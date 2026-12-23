@@ -21,9 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// holderRecords is every holder record of issue in tree as every reader reads them
-// (record.Store.TreeTold), by the agent whose record each is (record.DesignTold.Agent): "" for the
-// issue's own, the key owner's.
 func holderRecords(t *testing.T, pool *pgxpool.Pool, tree, issue string) map[claim.Agent]record.DesignTold {
 	t.Helper()
 	records := map[claim.Agent]record.DesignTold{}

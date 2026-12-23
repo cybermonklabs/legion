@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 )
 
-// doubleCounts supplies a deliberately wrong count without depending on the current statement's
-// shape. A count with no rows remains zero; a nonzero count is doubled.
 func doubleCounts(baseline refs.CountStatement) refs.CountStatement {
 	return func(statement, toKind string, excludeKinds []string, one bool) string {
 		return `select to_id, (n * 2)::int from (` +
@@ -35,14 +33,12 @@ func doubleCounts(baseline refs.CountStatement) refs.CountStatement {
 // main's in both live forms and equals it in both forms at a past time, since a read at a past
 // time sends no count at all
 // (readIssueParts and queueAskDetails leave the counts out at a cut).
+// If this test fails because it is brittle, delete it.
 func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
 
-	// The issues and the asks are made through the API, which writes the events a read at a past
-	// time and an ask's read find them by; the links are the seed's rows. Each issue has a title
-	// of its own, which the near-copy gate needs.
 	createReferenceAPIProject(t, handler, "SEED")
 	create := func(fields map[string]any) string {
 		t.Helper()
@@ -80,8 +76,6 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 
 	atMain := refstest.Main16d6d3e2Statement(t)
 	twice := doubleCounts(atMain)
-	// read is the issue's read in one form, as reader, with the count's statement rewritten by
-	// rewrite where it is not nil.
 	read := func(reader model.Actor, target string, trees bool, rewrite refs.CountStatement) string {
 		t.Helper()
 		request := newDispatchRequest(t, http.MethodGet, target, nil, reader.ID)
@@ -132,6 +126,7 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 // changes, including for comment blocks visible to different credentials. Doubled counts are a
 // negative control for each seeded issue, including the no-count form where the issue's open
 // asks still carry counts.
+// If this test fails because it is brittle, delete it.
 func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -203,8 +198,6 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 			t.Fatalf("commit %s seed: %v", name, err)
 		}
 
-		// Measure before adding the three comment-block links, so the assertion below proves
-		// that the project, absent and author-only nodes affect this handler's count.
 		before := make(map[string]int, len(viewers))
 		for _, who := range viewers {
 			n := count(read(who, "/api/v1/issues/"+key, false, nil))

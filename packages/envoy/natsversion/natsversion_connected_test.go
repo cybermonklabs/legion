@@ -39,11 +39,6 @@ func TestConnectedRefusalWaitsOutAReconnect(t *testing.T) {
 	}
 
 	t.Run("a reconnect within the wait reads the server it reached", func(t *testing.T) {
-		// ConnectedRefusal runs off the test goroutine and the server restarts on it, so a
-		// failed restart fails the test where t.Fatal may be called. The restart waits for
-		// ConnectedRefusal's first look at the connection, which finds no version, so the
-		// answer is always one that waited out the reconnect, however late a loaded machine
-		// starts it.
 		ctx := testwait.Context(t)
 		looked := make(chan struct{})
 		looking := &lookingConn{Conn: conn, looked: func() { close(looked) }}
@@ -126,7 +121,6 @@ func TestConnectedRefusalDoesNotReadADrainingConnectionAsAVersion(t *testing.T) 
 	}
 }
 
-// lookingConn runs looked the first time the real connection reports no server version.
 type lookingConn struct {
 	*nats.Conn
 	once   sync.Once
@@ -141,8 +135,6 @@ func (c *lookingConn) ConnectedServerVersion() string {
 	return version
 }
 
-// reconnectBetweenReads is a connection whose reconnect completes just after its first version
-// read: that read answers "", and every later answer is a connected one.
 type reconnectBetweenReads struct {
 	mu      sync.Mutex
 	looks   int

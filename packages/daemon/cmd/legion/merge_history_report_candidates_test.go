@@ -22,10 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// censusStandIns is Dispatch and GitHub as the census's candidate reads read them, each GET
-// counted by its path: the issues' rows and results, and the pull requests a read names, by path.
-// Dispatch serves only the two reads the census makes of an issue, its row (rowPath) and its
-// results (resultsPath); any other request it is asked fails the test.
 type censusStandIns struct {
 	mu       sync.Mutex
 	gets     map[string]int
@@ -54,8 +50,6 @@ func newCensusStandIns(t *testing.T) *censusStandIns {
 			http.Error(w, `{"message":"Server Error"}`, http.StatusBadGateway)
 			return
 		}
-		// The key is the path's last segment before any /results: the cases below then serve the
-		// census's two reads of that issue alone, each at its exact path and query.
 		trimmed := strings.TrimSuffix(r.URL.Path, "/results")
 		key := trimmed[strings.LastIndexByte(trimmed, '/')+1:]
 		switch {
@@ -71,9 +65,6 @@ func newCensusStandIns(t *testing.T) *censusStandIns {
 			}
 			_ = json.NewEncoder(w).Encode(results)
 		default:
-			// A 500, which IssueRow does not fall back on (dispatch's issueReadNotServed): a read the
-			// census makes in place of the row read fails its stage, where a refusal IssueRow falls
-			// back on would pass to the next read with no error.
 			t.Errorf("the census asked Dispatch %s %s, which the stand-in does not serve: the census reads an issue's row at GET %s?%s and its results at GET %s",
 				r.Method, r.URL.RequestURI(), rowPath("<KEY>"), rowQuery, resultsPath("<KEY>"))
 			http.Error(w, `{"code":"NOT_SERVED","error":"the census's Dispatch stand-in does not serve this request"}`, http.StatusInternalServerError)
@@ -91,8 +82,6 @@ func newCensusStandIns(t *testing.T) *censusStandIns {
 			http.Error(w, `{"message":"Server Error"}`, http.StatusBadGateway)
 			return
 		}
-		// What a token-mode App mint asks of GitHub before any read of its own: the bot login its
-		// token acts as, the App whose id is checked against the file's, and that bot user.
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/graphql":
 			_, _ = w.Write([]byte(`{"data":{"viewer":{"login":"legion-implementer[bot]"}}}`))
@@ -121,46 +110,34 @@ func newCensusStandIns(t *testing.T) *censusStandIns {
 	return s
 }
 
-// rowPath and resultsPath are the paths of the census's two reads of issue key, the links stage's
-// and the results stage's: Dispatch's client reads the issue's row (IssueRow, its first read) at
-// rowPath with the query rowQuery, and its results (IssueResults) at resultsPath with none.
 func rowPath(key string) string { return "/api/v2/issues/" + key }
 
 func resultsPath(key string) string { return "/api/v1/issues/" + key + "/results" }
 
 const rowQuery = "exclude=artifacts"
 
-// count is how many GETs a stand-in was asked at path.
 func (s *censusStandIns) count(path string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.gets[path]
 }
 
-// setResult records issue's results answer under s.mu, so the handler reads it under the lock too.
 func (s *censusStandIns) setResult(issue string, results map[string]any) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.results[issue] = results
 }
 
-// setPull records the pull request GitHub answers at path under s.mu, so the handler reads it under
-// the lock too.
 func (s *censusStandIns) setPull(path string, pull map[string]any) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pulls[path] = pull
 }
 
-// candidateConfig is a legion.yaml of project ACME whose postgres_dsn is dsn and whose Dispatch is
-// dispatchURL, with a Dispatch token file and both GitHub Apps on a token command that releases
-// one installation token of acme.
 func candidateConfig(t *testing.T, dsn, dispatchURL string) string {
 	return candidateConfigOwners(t, dsn, dispatchURL, "acme")
 }
 
-// candidateConfigOwners is candidateConfig whose token command releases one installation token of
-// each owner, so a read of a repository of any of them mints a token.
 func candidateConfigOwners(t *testing.T, dsn, dispatchURL string, owners ...string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -197,8 +174,6 @@ github_apps:
 	return path
 }
 
-// censusClock is a clock a census test pins and advances by hand (mergeHistoryNow), so a retry's
-// due time does not turn on the machine's speed.
 type censusClock struct {
 	mu sync.Mutex
 	at time.Time
@@ -216,7 +191,6 @@ func (c *censusClock) advance(d time.Duration) {
 	c.at = c.at.Add(d)
 }
 
-// read is the values of the census's line label, by name.
 func (c census) read(label string) map[string]string {
 	fields := c.lines[label]
 	values := map[string]string{}
@@ -281,8 +255,6 @@ func TestMergeHistoryCensusResumesWithoutApplyingIt(t *testing.T) {
 		return read
 	}
 
-	// runToSettled runs passes until one spends no new GET past spent, bounded by settlePasses, so a
-	// read that never settles fails by name here, not when the binary's alarm panics with no log.
 	const settlePasses = 50
 	runToSettled := func(spent string) census {
 		t.Helper()
@@ -314,9 +286,6 @@ func TestMergeHistoryCensusResumesWithoutApplyingIt(t *testing.T) {
 	standIns.mu.Lock()
 	standIns.failing["/repos/acme/old-widgets/pulls/51"] = 1
 	standIns.mu.Unlock()
-	// A pass makes at most eight GET attempts, and the four candidate issues need more: the reads
-	// go on, pass by pass, until a pass makes none, which is where every issue is answered, unread,
-	// or waiting for a retry that is not due.
 	full := runToSettled("")
 	want := map[string]map[string]string{
 		"read_PARTIAL": {"candidates": "3", "answering": "1", "unread": "1", "unfinished": "1", "unfinished_active": "1", "unfinished_wait": "0"},
@@ -452,8 +421,6 @@ func TestMergeHistoryCensusJudgesEachCandidatesBase(t *testing.T) {
 	progressFile := filepath.Join(t.TempDir(), "census-progress.json")
 	rows := testdb.TableRows(t, st.Pool())
 
-	// One pass sends at most eight GET attempts and the three issues need nine (links, results and
-	// one candidate each), so a second run resumes from the progress file to finish the third.
 	var read census
 	for range 2 {
 		read = runCensus(t, "--config", config, "--project", "ACME", "--read-candidates", "--progress", progressFile, "--github-api", standIns.github.URL)
@@ -575,8 +542,6 @@ func TestMergeHistoryCensusWaitsForTheSlot(t *testing.T) {
 		done <- result{code, stdout}
 	}()
 
-	// The census tries the held slot every daemon.MergeReadSlotWait. Hold it for two of those tries,
-	// past when a census that ignored the slot would have sent a GET, then check none crossed.
 	time.Sleep(2 * daemon.MergeReadSlotWait)
 	if n := standIns.count(rowPath("ACME-1")); n != 0 {
 		slot.Release(context.Background())

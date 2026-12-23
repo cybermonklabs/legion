@@ -94,10 +94,6 @@ func TestShippedLegionYAMLExamplesMemoryPassesCheckConfig(t *testing.T) {
 			"        #   config_map: {name: legion-operator-memory}",
 			"        # - {volume: operator-memory, mount_path: /etc/legion-memory}",
 		)
-		// The example's two forms of the project entry are alternatives: the empty one it ships
-		// active, and the commented one that carries the optional keys. An operator turning memory
-		// on moves to the second, so this comments the first out, after the uncommenting above, to
-		// which a commented `WIDGETS: {}` would otherwise be the first `# WIDGETS:` line.
 		return strings.Replace(example, "\n  WIDGETS: {}", "\n  # WIDGETS: {}", 1)
 	})
 	cfg, err := configpkg.LoadForValidation(config, nil)
@@ -136,8 +132,6 @@ func TestShippedLegionYAMLExamplesExperimentsPassCheckConfig(t *testing.T) {
 			"        #   config_map: {name: legion-operator-experiments}",
 			"        # - {volume: operator-experiments, mount_path: /etc/legion-experiments}",
 		)
-		// The example's two forms of the project entry are alternatives, as the memory test says:
-		// the active empty one is commented out so the uncommented one is the project's whole entry.
 		return strings.Replace(example, "\n  WIDGETS: {}", "\n  # WIDGETS: {}", 1)
 	})
 	cfg, err := configpkg.LoadForValidation(config, nil)
@@ -162,8 +156,6 @@ func TestShippedLegionYAMLExamplesExperimentsPassCheckConfig(t *testing.T) {
 	}) {
 		t.Errorf("the plan-length variants = %+v, want %+v: the control arm names no file", plan.Variants, want)
 	}
-	// The `memory` block stays commented beside it, so the project declares the one experiment:
-	// a project writing the block and experiments.memory together is refused.
 	if memory := cfg.Projects["WIDGETS"].Memory; memory.Mode != "" {
 		t.Errorf("the WIDGETS memory block = %+v, want none: this test uncomments the experiments block alone", memory)
 	}
@@ -214,8 +206,6 @@ func TestShippedLegionYAMLExamplesCommitIssueTrailerReposPassesCheckConfig(t *te
 			"  # WIDGETS:",
 			"  #   commit_issue_trailer_repos: [acme/widgets]",
 		)
-		// The example's two forms of the project entry are alternatives, as the memory test says:
-		// the active empty one is commented out so the uncommented one is the project's whole entry.
 		return strings.Replace(example, "\n  WIDGETS: {}", "\n  # WIDGETS: {}", 1)
 	})
 	cfg, err := configpkg.LoadForValidation(config, nil)
@@ -239,8 +229,6 @@ func TestShippedLegionYAMLExamplesReviewOnGitHubPassesCheckConfig(t *testing.T) 
 			"  # WIDGETS:",
 			"  #   review_on_github: approve",
 		)
-		// The example's two forms of the project entry are alternatives, as the memory test says:
-		// the active empty one is commented out so the uncommented one is the project's whole entry.
 		return strings.Replace(example, "\n  WIDGETS: {}", "\n  # WIDGETS: {}", 1)
 	})
 	cfg, err := configpkg.LoadForValidation(config, nil)
@@ -266,16 +254,12 @@ func TestShippedLegionYAMLExamplesWatchedWorkflowsPassesCheckConfig(t *testing.T
 			"  #   watched_workflows:",
 		)
 		example = uncommentFoldedLines(t, example, "\n    watched_workflows:\n", "  #     - ")
-		// The example's two forms of the project entry are alternatives, as the memory test says:
-		// the active empty one is commented out so the uncommented one is the project's whole entry.
 		return strings.Replace(example, "\n  WIDGETS: {}", "\n  # WIDGETS: {}", 1)
 	})
 
 	var out, errb bytes.Buffer
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-	// The line after the project's steps line names the two entries, each with the events it
-	// resolved to; the explanation after them is the CLI's to word.
 	steps := defaultStepsTodayLine("WIDGETS")
 	before, after, found := strings.Cut(shippedExampleCheckOK, steps)
 	head := before + steps
@@ -390,12 +374,6 @@ func TestShippedLegionYAMLExampleRefusesAWorkerBackgroundAtTheSilenceBound(t *te
 	}
 }
 
-// memoryGuardExampleLines are the example's commented memory_guard block, line by line, as an
-// operator turning it on uncomments it: `issue_pods` first and `controller_pod` after it, in the
-// file's order, since uncommentExample takes the first commented line that starts with each, and
-// the two blocks carry the same members at the same defaults but the act share, 75 for issue pods
-// and 85 for the controller's pod, and the wait after a kill, 5 seconds for issue pods and 1 for
-// the controller's pod.
 var memoryGuardExampleLines = []string{
 	"    # memory_guard:",
 	"    #   issue_pods:",
@@ -461,8 +439,6 @@ func TestMemoryGuardTheShippedExampleRefusesAnActShareAboveItsRange(t *testing.T
 		t.Run(kind.name, func(t *testing.T) {
 			config := stageShippedExample(t, func(example string) string {
 				example = uncommentExample(t, example, memoryGuardExampleLines...)
-				// The kind's own act_percent, the one the example ships it with: the first after
-				// its key.
 				at := strings.Index(example, "\n      "+kind.name+":")
 				if at < 0 {
 					t.Fatalf("the uncommented example has no %s block", kind.name)
@@ -548,9 +524,6 @@ func TestShippedLegionYAMLExamplesSessionDatabasePassesCheckConfigOnlyWithTheAcc
 	}
 }
 
-// uncommentExample is the example with each named line uncommented, each line the start of one of
-// the example's own commented lines: the file comments a block out line by line, so turning it on
-// is one `# ` removed per line, and a line the example does not hold is the test's own mistake.
 func uncommentExample(t *testing.T, example string, lines ...string) string {
 	t.Helper()
 	for _, line := range lines {
@@ -564,10 +537,6 @@ func uncommentExample(t *testing.T, example string, lines ...string) string {
 	return example
 }
 
-// uncommentFoldedLines is the example with the commented lines that follow the line `after` ends
-// with uncommented, each one `# ` removed, for as long as a line starts with prefix: the body of a
-// folded scalar, read by its indent rather than its words. A key with no such line is the test's
-// own mistake.
 func uncommentFoldedLines(t *testing.T, example, after, prefix string) string {
 	t.Helper()
 	at := strings.Index(example, after)
@@ -591,10 +560,6 @@ func uncommentFoldedLines(t *testing.T, example, after, prefix string) string {
 	return head + rest
 }
 
-// stageShippedExample writes the shipped example as edit leaves it beside the files it names,
-// and answers the configuration's path, ready for `legion config check` to be run over
-// it: the check that passes (checkShippedExample) and the check a bad value makes fail
-// (TestShippedLegionYAMLExampleRefusesAWorkerSilenceUnderTheFloor) stage the same files.
 func stageShippedExample(t *testing.T, edit func(string) string) string {
 	t.Helper()
 	legionState(t)
@@ -614,7 +579,6 @@ func stageShippedExample(t *testing.T, edit func(string) string) string {
 		"operator-token": "operator\n",
 		"dispatch-token": "dispatch\n",
 		"envoy-token":    "envoy\n",
-		// The context the example names, and nothing the check would dial.
 		"kubeconfig": `apiVersion: v1
 kind: Config
 clusters: [{name: example, cluster: {server: "https://192.0.2.20:6443"}}]
@@ -633,16 +597,11 @@ current-context: legion-daemon
 	return config
 }
 
-// shippedExampleCheckOK is the whole stdout of `legion config check` on the shipped
-// example, the same under either session store the example shows.
 var shippedExampleCheckOK = "Config OK: project=WIDGETS design-gate-steps=spec\n" +
 	productionCheckTesterLine("WIDGETS") + defaultStepsTodayLine("WIDGETS") + modelsNoneLine +
 	defaultCacheLine +
 	"plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 
-// checkShippedExample runs `legion config check` on the shipped example as edit leaves
-// it, beside the files it names, and answers the file's path. It logs the command's exit code,
-// stdout and stderr, so a `-v` run shows what the check printed for each edit of the example.
 func checkShippedExample(t *testing.T, edit func(string) string) string {
 	t.Helper()
 	config := stageShippedExample(t, edit)

@@ -66,13 +66,10 @@ func TestLegionGhRunsItsGuardUnderTheCallersDeadline(t *testing.T) {
 		return func() string { return strconv.FormatInt(time.Now().Add(lead).UnixMilli(), 10) }
 	}
 	for _, tc := range []struct {
-		name string
-		// deadline is LEGION_GH_DEADLINE when the call starts, unset where it is nil.
+		name     string
 		deadline func() string
-		// resetIn is how many seconds after its answer the stand-in's spent limit resets.
-		resetIn int
-		// waits is whether the guard waits for the reset: it then reads REST a second time.
-		waits bool
+		resetIn  int
+		waits    bool
 	}{
 		{name: "a deadline 8 s ahead", deadline: later(8 * time.Second), resetIn: 60},
 		{name: "no deadline", resetIn: 5, waits: true},

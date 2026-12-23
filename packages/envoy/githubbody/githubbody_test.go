@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// pullRequestOpened is octokit's pull_request/opened example (scripts/fixtures/github/recorded),
-// with its repository's full name and its pull request's number written over, encoded again: the
-// bytes an envelope carries as GitHub sent them.
 func pullRequestOpened(t *testing.T, fullName string, number int) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "scripts", "fixtures", "github", "recorded", "pull_request-opened.json"))
@@ -34,7 +31,6 @@ func pullRequestOpened(t *testing.T, fullName string, number int) []byte {
 	return encoded
 }
 
-// withBody is an envelope of the GitHub lane on topic carrying raw whole as event's body.
 func withBody(topic, event string, raw []byte) listenerwire.Envelope {
 	return listenerwire.Envelope{Source: "github", Topic: topic, GithubEvent: event, GithubBody: string(raw)}
 }

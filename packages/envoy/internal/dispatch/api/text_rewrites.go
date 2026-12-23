@@ -14,50 +14,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
-// text_rewrites.go reads the `rewrite` every read of an ask carries (model.TextRewrite). It is
-// read beside the rest of what a read attaches, never by a write, never into an event payload,
-// and never at a cut (queueAskReadDetails, queueAskListDetails, queueAskEditsAndRewrite):
-//
-//   - A rewritten ask's comes from its newest ask.edited, where that edit is a rewrite; an edit
-//     after the rewrite that is no rewrite of its own leaves the wording the agent's again, and
-//     the ask carries no rewrite. Its original is the wording the edit replaced, or, for a refine,
-//     the wording before the run's first rewrite, which the refine's record holds.
-//   - A person's Rewrite that runs, or failed after the wording was last written, reads from
-//     ask_rewrites: rewriting until its run stopped (stoppedRun), failed after.
-
-// askRewriteBound is how long a person's Rewrite may run before a read takes it for one that
-// stopped, and a new request replaces it, where its row has no heartbeat, as a run of the build
-// before the heartbeat has none: twice a model call's bound (reviewer.DefaultTimeout, its wait for
-// the pacer included) and a minute more. A run is rewriting only until its first rewrite is
-// written or fails; its wait for the side question's answer, and its refine, come after. It is
-// also the bound of the run's draft stream.
 func askRewriteBound() time.Duration {
 	return 2*reviewer.DefaultTimeout + time.Minute
 }
 
-// askRewriteStopped is the reason a run a stopped process left reads with.
 const askRewriteStopped = "the rewrite did not finish"
 
-// runHeartbeat is how often a running Rewrite writes its row's heartbeat (modelrun.Beat), and
-// runHeartbeatLapse how long a heartbeat may go unwritten, three beats, before the run is taken for
-// one whose process stopped.
 const (
 	runHeartbeat      = 5 * time.Second
 	runHeartbeatLapse = inboxsql.RewriteHeartbeatLapse
 )
 
-// stoppedRun is the one condition that says the run of the row alias names stopped, which every
-// place that asks reads: it has not finished, and its heartbeat lapsed, or, for a row with no
-// heartbeat of its run, it started bound or longer ago. A heartbeat is the run's only at or after
-// its start: this build sets both in the statement that starts a run, while the build before the
-// heartbeat writes none and its upsert leaves the one an earlier run of the row wrote, which
-// would read its run as stopped at once during a rolling deploy.
 func stoppedRun(alias string, bound time.Duration) string {
 	return inboxsql.StoppedRewrite(alias, "interval '"+intervalOf(bound)+"'")
 }
 
-// stoppedAt is when the run of a row read as stopped stopped: its heartbeat's lapse, or, for a row
-// with no heartbeat of its run (stoppedRun), the end of its bound after its start.
 func stoppedAt(startedAt time.Time, heartbeatAt *time.Time, bound time.Duration) time.Time {
 	if heartbeatAt != nil && !heartbeatAt.Before(startedAt) {
 		return heartbeatAt.Add(runHeartbeatLapse)
@@ -65,7 +36,6 @@ func stoppedAt(startedAt time.Time, heartbeatAt *time.Time, bound time.Duration)
 	return startedAt.Add(bound)
 }
 
-// queueAskRewrites queues the read of the asks' rewrites in b, into into by ask id.
 func queueAskRewrites(b *pgx.Batch, askIDs []string, into map[string]model.TextRewrite) {
 	if len(askIDs) == 0 {
 		return
@@ -76,11 +46,6 @@ func queueAskRewrites(b *pgx.Batch, askIDs []string, into map[string]model.TextR
 	})
 }
 
-// askEditsAndRewriteStatement reads, $1 one ask's id, every ask.edited of that ask, oldest first,
-// each beside the ask's ask_rewrites row and whether its run still runs: the edits of the
-// single-ask read and its rewrite in one statement (queueAskEditsAndRewrite). The edits are read
-// by ask id in a materialized step, through events_ask_payload_id, as inboxsql.AskRewrites's are.
-// An ask never edited answers one row, which holds no edit.
 var askEditsAndRewriteStatement = `
 	with edits as materialized (
 		select e.id, e.created_at, e.payload
@@ -95,12 +60,6 @@ var askEditsAndRewriteStatement = `
 	left join ask_rewrites r on r.ask_id = k.id
 	order by e.id`
 
-// queueAskEditsAndRewrite queues in b the read of every rewording of the ask askID, oldest first,
-// into edits, and of its rewrite, where it has one, into rewrite, from one statement
-// (askEditsAndRewriteStatement): the single-ask read already reads the ask's ask.edited events for
-// its edits, and the newest of them is the one a rewrite reads, so the rewrite costs that read no
-// statement of its own (TestExpertPressStatementCounts). A read at a cut queues the edits alone,
-// from the cut's own events (inboxsql.AskEdits), and no rewrite.
 func queueAskEditsAndRewrite(ctx context.Context, b *pgx.Batch, askID string, edits *[]model.AskEdit, rewrite **model.TextRewrite) {
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		ids := []string{askID}
@@ -138,8 +97,6 @@ func scanAskEditsAndRewrite(rows pgx.Rows, askID string, bound time.Duration) ([
 			}
 			edits = append(edits, edit)
 		}
-		// The rows come oldest first, so the last row's is the rewrite: the newest edit's, or the
-		// run's.
 		var err error
 		if rewrite, err = row.textRewrite(bound); err != nil {
 			return nil, nil, err
@@ -151,9 +108,6 @@ func scanAskEditsAndRewrite(rows pgx.Rows, askID string, bound time.Duration) ([
 	return edits, rewrite, nil
 }
 
-// readAskRewrites reads the rewrites of the asks ids names in one query on q, by ask id: an ask
-// that carries none has no entry, and no ids cost no query. A Define of one ask reads its own
-// rewrite so (the server's defineSubject), with no ask read to stamp.
 func readAskRewrites(ctx context.Context, q queryer, ids []string) (map[string]model.TextRewrite, error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -170,7 +124,6 @@ func readAskRewrites(ctx context.Context, q queryer, ids []string) (map[string]m
 	return rewrites, nil
 }
 
-// applyAskRewrites stamps each ask with its rewrite, where it has one.
 func applyAskRewrites(asks []*model.Ask, rewrites map[string]model.TextRewrite) {
 	for _, ask := range asks {
 		if rewrite, held := rewrites[ask.ID]; held {
@@ -179,7 +132,6 @@ func applyAskRewrites(asks []*model.Ask, rewrites map[string]model.TextRewrite) 
 	}
 }
 
-// scanAskRewrites reads inboxsql.AskRewrites's rows, whose bound was bound, into into by ask id.
 func scanAskRewrites(rows pgx.Rows, bound time.Duration, into map[string]model.TextRewrite) error {
 	defer rows.Close()
 	for rows.Next() {
@@ -190,7 +142,6 @@ func scanAskRewrites(rows pgx.Rows, bound time.Duration, into map[string]model.T
 	return rows.Err()
 }
 
-// scanAskRewrite reads one row of inboxsql.AskRewrites, whose bound was bound, into into.
 func scanAskRewrite(source pgx.Row, bound time.Duration, into map[string]model.TextRewrite) error {
 	var row askRewriteRow
 	if err := source.Scan(&row.id, &row.editedAt, &row.previous, &row.rewrite, &row.state, &row.startedAt,
@@ -207,7 +158,6 @@ func scanAskRewrite(source pgx.Row, bound time.Duration, into map[string]model.T
 	return nil
 }
 
-// askRewriteRow is one rewrite read: running is whether its run still runs.
 type askRewriteRow struct {
 	id                                 string
 	editedAt                           *time.Time
@@ -219,13 +169,9 @@ type askRewriteRow struct {
 	running                            bool
 }
 
-// textRewrite is the ask's rewrite as its two sources give it, nil for none: its newest
-// ask.edited, where that edit is a rewrite, and its ask_rewrites row, whose run is taken for one
-// that stopped once the row says it no longer runs (stoppedRun, which bound is the age bound of).
 func (row askRewriteRow) textRewrite(bound time.Duration) (*model.TextRewrite, error) {
 	var (
 		rewritten *model.TextRewrite
-		// wordingAt is when an edit last wrote the ask's wording, zero where none did.
 		wordingAt time.Time
 	)
 	if row.editedAt != nil {

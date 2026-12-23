@@ -55,8 +55,6 @@ func TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore(t *test
 	if fixed.Entry != 4 || fixed.Task == retry.Task {
 		t.Fatalf("the implementer's start after the tester's failure = %+v; want entry 4 on the work of that failure, not the restart's task %q", fixed, retry.Task)
 	}
-	// The turn that took the retry ended with the implementer's completion, which retires the
-	// claim's pending delivery (store's RetireDelivery), and the lane then delivers entry 4.
 	if _, err := pool.Exec(context.Background(), `delete from pending_task_deliveries where claim_token = $1 and delivery_id = 'outbox:delivered'`,
 		string(token)); err != nil {
 		t.Fatalf("retire the retry's delivery as the end of the turn that took it does: %v", err)

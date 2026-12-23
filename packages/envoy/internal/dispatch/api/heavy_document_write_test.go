@@ -9,18 +9,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies"
 )
 
-// heavyWrite is one heavy body as this package writes it: the name its row carries, the bytes
-// that go out, and whether the write is answered 201 rather than refused.
 type heavyWrite struct {
 	name, body string
 	stored     bool
 }
 
-// heavyWrites is every heavy body of pmdoc/heavybodies flattened into the writes this package
-// makes of them, the shapes grown to full size (Grow) first and the nested bare-directive bodies
-// after: the order the verdict test's subtests and BenchmarkHeavyDocumentWrite's sub-benchmarks
-// are named in, which is why both take their rows from here rather than flattening the two lists
-// apart.
 func heavyWrites() []heavyWrite {
 	shapes, nested := heavybodies.Shapes(), heavybodies.NestedDirectives()
 	writes := make([]heavyWrite, 0, len(shapes)+len(nested))

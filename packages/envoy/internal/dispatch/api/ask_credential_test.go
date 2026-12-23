@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -129,4 +130,25 @@ func TestTheAskReadsBindTheReadersCredentialAsJSON(t *testing.T) {
 			}
 		})
 	}
+}
+
+func namesAbsent(header, place string) bool {
+	segments := strings.Split(place, "/")
+	for _, pointer := range strings.Split(header, ",") {
+		named := strings.Split(strings.TrimSpace(pointer), "/")
+		if len(named) != len(segments) {
+			continue
+		}
+		match := true
+		for index := range named {
+			if named[index] != "*" && named[index] != segments[index] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
 }

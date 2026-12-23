@@ -23,9 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// newControllerHarness is a harness that mints controller grants, whose daemon launches the
-// project's controller itself (`controller: daemon`) when launched is true and leaves it to the
-// operator (`controller: operator`) otherwise.
 func newControllerHarness(t *testing.T, launched bool) *harness {
 	t.Helper()
 	h := newHarness(t)
@@ -33,8 +30,6 @@ func newControllerHarness(t *testing.T, launched bool) *harness {
 	return h
 }
 
-// serve replaces the harness's server with one over the same store, supervisor, machines and boot
-// tokens, whose daemon launches the project's controller itself when controllerLaunched is true.
 func (h *harness) serve(controllerLaunched bool) {
 	h.t.Helper()
 	h.handler = NewServer("127.0.0.1", 8437, Options{
@@ -44,17 +39,12 @@ func (h *harness) serve(controllerLaunched bool) {
 	}).Handler
 }
 
-// restartAPI is a daemon restart as the routes see it: boot tokens that know only what the store
-// holds, so a token of a launch its claim has since replaced is unknown.
 func (h *harness) restartAPI(controllerLaunched bool) {
 	h.t.Helper()
 	h.tokens = NewBootTokens(h.store)
 	h.serve(controllerLaunched)
 }
 
-// launchController creates the daemon's own controller's claim as its keeper does — the
-// controller role, on no issue and no tree — and launches it, returning its token and the boot
-// token its launch minted.
 func (h *harness) launchController() (claim.Token, string) {
 	h.t.Helper()
 	token := claim.ControllerToken(testProject)
@@ -75,8 +65,6 @@ func (h *harness) controllerSecret(bearer string) *httptest.ResponseRecorder {
 	return h.controllerSecretFor(bearer, DaemonAPIVersion())
 }
 
-// controllerSecretFor is the secret request of a `legion controller start` that held its plugin
-// to contract.
 func (h *harness) controllerSecretFor(bearer string, contract int) *httptest.ResponseRecorder {
 	h.t.Helper()
 	header := http.Header{}
@@ -86,7 +74,6 @@ func (h *harness) controllerSecretFor(bearer string, contract int) *httptest.Res
 	return h.request(http.MethodPost, "/legion/v1/controller/secret", ControllerSecretRequest{PluginContract: contract}, header)
 }
 
-// mintedSecret is what `legion controller start` fetches with the operator's bearer.
 func (h *harness) mintedSecret() string {
 	h.t.Helper()
 	recorder := h.controllerSecret(testOperatorToken)
@@ -101,8 +88,6 @@ func (h *harness) mintedSecret() string {
 	return answer.Secret
 }
 
-// registeredController registers session with the controller capability and returns what the
-// controller learned.
 func (h *harness) registeredController(capability, session string) ControllerRegisterResponse {
 	h.t.Helper()
 	recorder := h.register(capability, session)
@@ -119,8 +104,6 @@ func (h *harness) controllerSessionGrant(session, secret string) *httptest.Respo
 	return h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{SessionID: session, Secret: secret}, nil)
 }
 
-// newControllerCredentialHarness sets whether the daemon launches its controller and which
-// repositories it serves, defaulting to two under sjawhar and acme.
 func newControllerCredentialHarness(t *testing.T, tokens appauth.Source, launched bool, project ...ghrepo.Repository) *harness {
 	t.Helper()
 	h := newHarness(t)
@@ -141,7 +124,6 @@ func (h *harness) controllerGitHubCredential(secret string) *httptest.ResponseRe
 	return h.request(http.MethodPost, "/legion/v1/controller/github-credential", ControllerCredentialRequest{Secret: secret}, nil)
 }
 
-// failingTokens is a token source whose every mint fails, for the credential routes' 502.
 type failingTokens struct{}
 
 func (failingTokens) Token(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
@@ -158,16 +140,12 @@ func (failingTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string
 	return []string{"acme", "sjawhar"}, nil
 }
 
-// uninstalledTokens is an App installed on no account at all, which is what a daemon with no
-// GitHub owner to act as means: the bundle holds no directory, whatever the records name.
 type uninstalledTokens struct{ handoffTokens }
 
 func (uninstalledTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
 	return nil, nil
 }
 
-// refusingTokens is handoffTokens for every owner but one, whose read permissions GitHub refuses
-// (appauth.ErrNarrowingRefused, its 422).
 type refusingTokens struct {
 	handoffTokens
 	owner string
@@ -180,8 +158,6 @@ func (t refusingTokens) ReadToken(ctx context.Context, role appauth.AppRole, own
 	return t.handoffTokens.ReadToken(ctx, role, owner)
 }
 
-// rateLimitedTokens refuses owner's read leases as GitHub's rate limit does: the narrowing
-// sentinel a 422 carries, wrapped in the trouble that 422 also is.
 type rateLimitedTokens struct {
 	handoffTokens
 	owner string
@@ -242,7 +218,6 @@ func TestAControllerSecretForAnotherContractLeavesTheIncumbentControllerAsItWas(
 	if recorder := h.controllerSessionGrant("ses_incumbent", registration.Secret); recorder.Code != http.StatusOK {
 		t.Fatalf("the incumbent's grant after the refusals = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
-	// Its capability still registers: a reclaim of the incumbent session is not refused.
 	h.registeredController(capability, "ses_incumbent")
 }
 
@@ -533,9 +508,6 @@ func TestControllerGitHubCredential(t *testing.T) {
 	}
 }
 
-// installedTokens is refusingTokens over a review App installed on owners of its own, where
-// handoffTokens answers the two accounts the harnesses' project serves repositories under: the
-// installations are the account's choice alone.
 type installedTokens struct {
 	refusingTokens
 	installed []string
@@ -616,7 +588,6 @@ func TestControllerGitHubCredentialAnswersTheOwnersTheReviewAppIsInstalledOn(t *
 	if want := []string{"acme", "cybermonklabs"}; !slices.Equal(answer.Installed, want) {
 		t.Errorf("the answer's installed = %q, want %q: the accounts the review App is installed on, sorted, whatever directories the bundle holds", answer.Installed, want)
 	}
-	// The wire itself, since a nil slice and an empty one decode alike into the Go field.
 	var body map[string]any
 	if err := json.Unmarshal(raw, &body); err != nil {
 		t.Fatalf("decode the body as an object: %v", err)
@@ -676,8 +647,6 @@ func TestControllerGitHubCredentialWhenTheMintFails(t *testing.T) {
 	refused(t, h.controllerGitHubCredential(secret), http.StatusBadGateway, "GITHUB_TOKEN_FAILED")
 }
 
-// serveSteps replaces the harness's server with one over the same store whose deployment gates
-// steps, which is what the controller secret route answers.
 func (h *harness) serveSteps(steps []record.DesignStep) {
 	h.t.Helper()
 	h.handler = NewServer("127.0.0.1", 8437, Options{
@@ -723,8 +692,6 @@ func TestControllerSecretAnswersTheConfiguredSteps(t *testing.T) {
 			if !slices.Equal(answer.DesignGateSteps, tc.steps) {
 				t.Errorf("designGateSteps = %v, want %v", answer.DesignGateSteps, tc.steps)
 			}
-			// The wire itself, since a nil slice and an empty one decode alike into the Go
-			// field and are different bodies to the CLI that reads them.
 			var body map[string]any
 			if err := json.Unmarshal(raw, &body); err != nil {
 				t.Fatalf("decode the body as an object: %v", err)
@@ -740,9 +707,6 @@ func TestControllerSecretAnswersTheConfiguredSteps(t *testing.T) {
 	}
 }
 
-// controllerRegistration registers session as the project's controller in the launch form
-// launched names: the daemon's own controller with its launch's boot token, or the operator's with
-// the capability `legion controller start` fetched; it answers the body, which must be a 200.
 func (h *harness) controllerRegistration(launched bool, session string) []byte {
 	h.t.Helper()
 	if launched {

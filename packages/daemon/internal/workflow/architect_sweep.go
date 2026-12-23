@@ -86,18 +86,6 @@ func ArchitectAtWork(ctx context.Context, tx pgx.Tx, store record.Store, root re
 	return handed != nil, err
 }
 
-// resumeOwed is the third root of ArchitectAtWork, asked of a root that stands in a phase that
-// carries a run (record.Issue.CarriesRun), which its caller has already answered: the root is not
-// waiting on a person, and the entry of its architect's row was raised by a resume that the claim
-// of run has not been given, an entry of the architect's own that the claim's given entry of the
-// architect's role is weighed against (GivenEntry).
-//
-// The wait is read as record.Issue.AwaitingPerson, the reading the second stall arm makes (admit's
-// architectClaimUnreachable), rather than as the phase alone. The two answer alike for every
-// record the sweep reads: the store refuses a root in awaiting_person that names no ask and no
-// gate version it waits on (issues_awaiting_shape), and it reads such a root's wait back whenever
-// either is set (record's scanIssue), so a root standing in awaiting_person always carries its
-// Awaiting.
 func resumeOwed(root record.Issue, entry record.PhaseEntry, run record.RoleRun) bool {
 	if !entry.Resumed || root.AwaitingPerson() {
 		return false
@@ -349,8 +337,6 @@ func (e *Engine) StartPromotedArchitect(ctx context.Context, tx pgx.Tx, root rec
 	return e.startArchitect(ctx, tx, root, true)
 }
 
-// startArchitect is StartArchitect's and StartPromotedArchitect's one body, promoted being whether
-// the start names the root's re-admission.
 func (e *Engine) startArchitect(ctx context.Context, tx pgx.Tx, root record.Issue, promoted bool) error {
 	if record.OnNextChange(root) {
 		stands, err := e.architectWorkStands(ctx, tx, root)
@@ -374,8 +360,6 @@ func (e *Engine) startArchitect(ctx context.Context, tx pgx.Tx, root record.Issu
 	return e.enqueueArchitectStart(ctx, tx, root, task, kept, entry, promoted)
 }
 
-// architectWorkStands says whether root's architect has not yet been given the work of the entry
-// its phases row names: the row names an entry, and the claim was given an earlier one or none.
 func (e *Engine) architectWorkStands(ctx context.Context, tx pgx.Tx, root record.Issue) (bool, error) {
 	rows, err := e.store.Phases(ctx, tx, root.Key)
 	if err != nil {
@@ -400,10 +384,6 @@ func (e *Engine) architectWorkStands(ctx context.Context, tx pgx.Tx, root record
 	return GivenEntry(run, claim.RoleArchitect) < row.Entry, nil
 }
 
-// architectStartWork is the task a root architect's start carries, derived from the record as it
-// stands (ArchitectStartOf, which reads the roots that rest on its approval too) with what its tree
-// is owed and nothing claims (ParkedDecisionTask), and the kept decisions that task names, which
-// the row that carries it claims.
 func (e *Engine) architectStartWork(ctx context.Context, tx pgx.Tx, root record.Issue) (string, *record.KeptDecisions, error) {
 	decided, kept, err := e.ParkedDecisionTask(ctx, tx, root)
 	if err != nil {
@@ -417,10 +397,6 @@ func (e *Engine) architectStartWork(ctx context.Context, tx pgx.Tx, root record.
 	return ArchitectStartTask(start), kept, nil
 }
 
-// enqueueArchitectStart writes the start row of root's architect for entry, carrying task and
-// claiming the kept decisions that task names in this same transaction, naming the root's
-// re-admission where it is the promotion's, which a person's or the controller's todo brings
-// (StartPromotedArchitect).
 func (e *Engine) enqueueArchitectStart(ctx context.Context, tx pgx.Tx, root record.Issue, task string,
 	kept *record.KeptDecisions, entry int64, promoted bool,
 ) error {

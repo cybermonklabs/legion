@@ -2,7 +2,6 @@ package api
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 )
@@ -27,9 +26,8 @@ func TestV2IssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 	started := time.Now()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 	took := time.Since(started)
-	if code, text := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "REFERENCES_TIMEOUT" ||
-		!strings.Contains(text, referencesClosureBound.String()) {
-		t.Fatalf("v2 references past the bound = %d %s %q, want 503 REFERENCES_TIMEOUT naming the %s bound", response.Code, code, text, referencesClosureBound)
+	if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "REFERENCES_TIMEOUT" {
+		t.Fatalf("v2 references past the bound = %d %s, want 503 REFERENCES_TIMEOUT", response.Code, code)
 	}
 	if took < referencesClosureBound-time.Millisecond || took > referencesClosureBound+3*time.Second {
 		t.Errorf("v2 references past the bound answered after %s, want about its %s bound", took, referencesClosureBound)

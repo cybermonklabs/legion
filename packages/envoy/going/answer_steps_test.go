@@ -22,10 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// stepsLine is the steps field of a run that makes two model calls, the second asked again: the
-// seeding search, the model call whose reply the check refused, and the call that asks again,
-// each with its start and end in milliseconds and each model call with what the pacer drew for it
-// and what it spent.
 var stepsLine = regexp.MustCompile(`^search (\d+)-(\d+); ` +
 	`model (\d+)-(\d+) drew (\d+) spent 2200; model (\d+)-(\d+) drew (\d+) spent 3300 asked again$`)
 
@@ -46,13 +42,11 @@ func TestTheShortAnswerLogsEachFieldOfItsSteps(t *testing.T) {
 		return json.RawMessage(fmt.Sprintf(`{"prompt_tokens":%d,"completion_tokens":%d,"total_tokens":%d}`, prompt, completion, prompt+completion))
 	}
 	replies := []goingtest.Reply{
-		// A count no item gave, which the check refuses.
 		{Final: &goingtest.Final{Answer: "DEMO has 42 issues in progress."}, Usage: usage(2000, 200)},
 		{Final: &goingtest.Final{Answer: "The DEMO issues in progress are on DEMO's board."}, Usage: usage(3000, 300)},
 	}
 	for _, c := range []struct {
-		name string
-		// tokensPerMinute is the deployment's quota, none where zero.
+		name            string
 		tokensPerMinute int
 		fields          []string
 	}{
@@ -98,8 +92,6 @@ func TestTheShortAnswerLogsEachFieldOfItsSteps(t *testing.T) {
 				n, _ := strconv.Atoi(match[at])
 				return n
 			}
-			// Each step's start and end, in the order stepsLine writes them: each step starts where
-			// the one before it ended.
 			times := []int{number(1), number(2), number(3), number(4), number(6), number(7)}
 			if !slices.IsSorted(times) || times[2] != times[1] || times[4] != times[3] {
 				t.Errorf("steps = %q, want each step to start where the one before it ended", steps)
@@ -113,7 +105,6 @@ func TestTheShortAnswerLogsEachFieldOfItsSteps(t *testing.T) {
 				"asked_again": true, "ended": "answered", "code": "",
 			}
 			if c.tokensPerMinute > 0 {
-				// The answerer's share of the deployment's quota is a quarter of it.
 				want["pacer_tokens_a_minute"] = float64(c.tokensPerMinute / 4)
 			}
 			for field, value := range want {
@@ -128,9 +119,6 @@ func TestTheShortAnswerLogsEachFieldOfItsSteps(t *testing.T) {
 	}
 }
 
-// noReplyLine is the steps field of a run whose one model call was out as its attempt ended short
-// of an answer: the seeding search, then that call, marked as one that left no step, with what the
-// pacer drew for it.
 var noReplyLine = regexp.MustCompile(`^search (\d+)-(\d+); model (\d+)-(\d+) drew (\d+) no reply$`)
 
 // TestTheShortAnswerLogsTheCallOutAsItsAttemptEnds: a run whose deadline passes while the model
@@ -270,7 +258,6 @@ func checkPacerHold(t *testing.T) {
 	}
 }
 
-// stepsRecord is the fields of the one "going: the short answer's steps" line that logged holds.
 func stepsRecord(t *testing.T, logged string) map[string]any {
 	t.Helper()
 	var line map[string]any

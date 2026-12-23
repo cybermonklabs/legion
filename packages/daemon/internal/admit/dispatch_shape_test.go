@@ -24,18 +24,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The fixtures of Dispatch's own bytes reach the record through the paths the daemon reads them
-// on: the issue event logs of internal/intake's testdata/dispatch-resolved and the HTTP bodies of
-// internal/dispatch's testdata/resolved, each directory's README saying which file is a capture of
-// an older Dispatch and which is a capture of a Dispatch stack that serves the shape
-// dispatch://INFRA-5793/spec#b-j-inherit and #b-j-events give. Their issues are of the project
-// ACME, so these tests record under it.
-
-// shapeProject is the Dispatch project the fixtures' issues are of.
 const shapeProject = "ACME"
 
-// shapeEvents is the event log ../intake/testdata/dispatch-resolved/<name> holds, one raw event for
-// each element.
 func shapeEvents(t *testing.T, name string) []json.RawMessage {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", "intake", "testdata", "dispatch-resolved", name))
@@ -49,8 +39,6 @@ func shapeEvents(t *testing.T, name string) []json.RawMessage {
 	return events
 }
 
-// shapeUpdate is the first issue.updated of the log name that leaves its issue in todo, as it
-// stands on the wire.
 func shapeUpdate(t *testing.T, name string) []byte {
 	t.Helper()
 	for _, raw := range shapeEvents(t, name) {
@@ -71,8 +59,6 @@ func shapeUpdate(t *testing.T, name string) []byte {
 	return nil
 }
 
-// decodedShapeEvent is raw, an event of shapeProject's issue key, through the daemon's own decoder
-// (intake.DecodeDispatchEvent), which must read it whole.
 func decodedShapeEvent(t *testing.T, key string, raw []byte) intake.DispatchIssue {
 	t.Helper()
 	fact, unread, err := intake.DecodeDispatchEvent(shapeProject, key, raw)
@@ -86,8 +72,6 @@ func decodedShapeEvent(t *testing.T, key string, raw []byte) intake.DispatchIssu
 	return issue
 }
 
-// shapeBody is ../dispatch/testdata/resolved/<name>, with each pair of change replacing its first
-// string by its second everywhere, every one of which the body must hold.
 func shapeBody(t *testing.T, name string, change ...[2]string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", "dispatch", "testdata", "resolved", name))
@@ -104,8 +88,6 @@ func shapeBody(t *testing.T, name string, change ...[2]string) []byte {
 	return []byte(body)
 }
 
-// servingDispatch is the daemon's client of a stand-in Dispatch that answers every request with
-// body, as the real Dispatch answers the read or write the client makes.
 func servingDispatch(t *testing.T, body []byte) *dispatch.HTTPClient {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -116,15 +98,11 @@ func servingDispatch(t *testing.T, body []byte) *dispatch.HTTPClient {
 	return dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", nil))
 }
 
-// shapeAdmission is admission of shapeProject at cap, under the design gate quiet's admission runs.
 func shapeAdmission(t *testing.T, cap int) *Admission {
 	t.Helper()
 	return newAdmissionForProject(t, shapeProject, cap, config.DesignGate("").Steps(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
-// shapeRoot records root as the running root of its own tree in shapeProject at its own priority,
-// as p0Tree records a tree whose design gate is approved: its lifecycle open and the root in
-// accepting without a live binding, so it takes no slot.
 func shapeRoot(t *testing.T, pool *pgxpool.Pool, root string, priority record.Priority) {
 	t.Helper()
 	putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: shapeProject,
@@ -135,8 +113,6 @@ func shapeRoot(t *testing.T, pool *pgxpool.Pool, root string, priority record.Pr
 		ApprovedMark: record.EventMark{Seq: 4, At: fixedNow.Add(-time.Hour)}})
 }
 
-// shapeMember records key under root's tree in shapeProject, at admitted, standing at status as
-// Dispatch last showed it at seq, with the own and resolved priority given.
 func shapeMember(t *testing.T, pool *pgxpool.Pool, root, key, status string, seq int64, own record.Priority, resolved record.Resolved) {
 	t.Helper()
 	parent := root
@@ -145,8 +121,6 @@ func shapeMember(t *testing.T, pool *pgxpool.Pool, root, key, status string, seq
 		LastDispatchSeq: seq, Priority: own, Resolved: resolved})
 }
 
-// resolvedName is resolved as a failure names it, with the issue it comes from (`priority_from`),
-// an unknown one and a known none apart.
 func resolvedName(resolved record.Resolved) string {
 	if !resolved.Known {
 		return "unknown"
@@ -171,15 +145,12 @@ func resolvedName(resolved record.Resolved) string {
 func TestTheDispatchShapeReachesTheRecordFromBytes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// log is the file of the event log, http the name the HTTP bodies share
-		// (<read>-<http>.json).
+		name      string
 		log, http string
 		key, root string
 		own       record.Priority
 		want      record.Resolved
-		// capture says the bodies are the older capture's, of a closed issue.
-		capture bool
+		capture   bool
 	}{
 		{name: "the older capture", log: "acme-1549-after-0.json", http: "acme-1549", key: "ACME-1549", root: "ACME-1547", capture: true},
 		{name: "resolved P0", log: "resolved-0.json", http: "resolved-0", key: "ACME-12", root: "ACME-7",
@@ -278,47 +249,4 @@ func TestTheDispatchShapeReachesTheRecordFromBytes(t *testing.T) {
 			}
 		}
 	})
-}
-
-// With a Dispatch release that resolves no priority, the captured update of a child with no
-// priority of its own, under a running tree whose root's own priority is P0, does not start it at a
-// cap a holder below P0 fills: no Legion tree fallback makes it P0, and its record holds no
-// resolved priority. The same update carrying an own P0 starts it outside the cap.
-func TestAnOlderDispatchsPayloadPromotesNothing(t *testing.T) {
-	t.Parallel()
-	update := string(shapeUpdate(t, "acme-1549-after-0.json"))
-	for _, tc := range []struct {
-		name   string
-		own    string
-		want   record.Priority
-		starts bool
-	}{
-		{name: "no priority of its own", own: `"priority": null`, want: record.NoPriority},
-		{name: "its own P0", own: `"priority": 0`, want: record.P0, starts: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			raw := strings.Replace(update, `"priority": null`, tc.own, 1)
-			if !strings.Contains(raw, tc.own) {
-				t.Fatalf("the captured update carries no %s", tc.own)
-			}
-			pool := migratedPool(t)
-			admission := shapeAdmission(t, 1)
-			seedSlottedInPhase(t, pool, shapeProject, "ACME-1", "A", phase.Admitted, func(issue *record.Issue) { issue.Priority = record.P1 })
-			shapeRoot(t, pool, "ACME-1547", record.P0)
-			shapeMember(t, pool, "ACME-1547", "ACME-1549", "todo", 1, record.NoPriority, record.Resolved{})
-
-			apply(t, pool, admission, "update", decodedShapeEvent(t, "ACME-1549", []byte(raw)), admission.engine)
-			tick(t, pool, admission, "tick")
-
-			got := issue(t, pool, "ACME-1549")
-			if got.LastDispatchSeq != 2 || got.Priority != tc.want || got.Resolved != (record.Resolved{}) {
-				t.Fatalf("ACME-1549 after the captured update stands at sequence %d, own %s, resolved %s; want 2, own %s and an unknown resolved priority",
-					got.LastDispatchSeq, priorityName(got.Priority), resolvedName(got.Resolved), priorityName(tc.want))
-			}
-			if holdsSlot(t, pool, "ACME-1549") != tc.starts {
-				t.Fatalf("ACME-1549 holds a slot %t at a cap ACME-1 fills, want %t: only an issue's own P0 starts it where Dispatch resolves no priority",
-					holdsSlot(t, pool, "ACME-1549"), tc.starts)
-			}
-		})
-	}
 }

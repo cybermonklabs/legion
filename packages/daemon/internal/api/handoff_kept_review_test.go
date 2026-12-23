@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// keptReviewHolds fails the opened of acme/widgets#42 as a review kept for it whose read failed
-// fails its recording (intake.KeptReviewHold), ahead of the workflow in the fact's transaction.
 type keptReviewHolds struct{}
 
 func (keptReviewHolds) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {

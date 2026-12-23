@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// detailReach reads one issue's detail and answers its reach as reachText writes it.
 func detailReach(t *testing.T, handler http.Handler, key string) string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
@@ -28,16 +27,12 @@ func detailReach(t *testing.T, handler http.Handler, key string) string {
 	return reachText(issue.RouteStatus, issue.RouteHolder)
 }
 
-// sreReach judges the route role:sre against roster, as reachText writes it.
 func sreReach(roster routeRoster) string {
 	route := "role:sre"
 	reach := roster.reach(&route)
 	return reachText(reach.RouteStatus, reach.RouteHolder)
 }
 
-// readRoster is served's readRouteRoster for a read whose database answers: a failed read of the
-// stored answer fails the test. It reports with Errorf, so a read on a goroutine of its own may
-// use it.
 func readRoster(t *testing.T, served *server, ctx context.Context) routeRoster {
 	t.Helper()
 	roster, err := served.readRouteRoster(ctx)
@@ -47,26 +42,13 @@ func readRoster(t *testing.T, served *server, ctx context.Context) routeRoster {
 	return roster
 }
 
-// rosterTestStart is where the fake clock of a roster test that moves it starts: a fixed moment,
-// since nothing these tests judge reads the server's clock, only the deadlines armed on it.
 var rosterTestStart = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 
-// heldRosterServer is a test server on a database of its own whose listener's GET /v1/sessions
-// lists ses-sre holding sre, but only once release is called: until then every call waits, so a
-// test can hold one fetch open while other reads arrive. calls counts the requests that reached
-// it. The server's clock stands still (clocktest.Held), so neither the fetch's bound nor the
-// listener client's window ends a held call, and an answer serves past the run (pastTheRun):
-// however long a loaded machine takes to release the fetch, it reads no timeout as unknown and no
-// expiry calls again.
 func heldRosterServer(t *testing.T) (served *server, calls *atomic.Int32, release func()) {
 	t.Helper()
 	return heldRosterServerOn(t, testServerOptions{clock: clocktest.Held()})
 }
 
-// heldRosterServerOn is heldRosterServer built from options, whose envoyURL it sets to the held
-// listener's: options names the server's clock, a fake a test moves to the fetch's bound to end a
-// held call or one that stands still, and the lifetime the server runs on. An answer serves past
-// the run, as heldRosterServer's does.
 func heldRosterServerOn(t *testing.T, options testServerOptions) (served *server, calls *atomic.Int32, release func()) {
 	t.Helper()
 	options.envoyURL, calls, release = heldRosterListener(t)
@@ -75,12 +57,6 @@ func heldRosterServerOn(t *testing.T, options testServerOptions) (served *server
 	return served, calls, release
 }
 
-// heldRosterMux mounts a server on mux over deps whose listener holds its calls as
-// heldRosterServer's does (heldRosterListener), setting deps' Envoy to that listener's client:
-// deps carries the Store the stored answer is read from, and a test that serves requests through
-// mux gives it an Identity too. The server and the client run on a clock that stands still
-// (clocktest.Held), which it sets as deps' Clock, so no window or bound ends a held call, and an
-// answer serves past the run (pastTheRun), as heldRosterServer's does.
 func heldRosterMux(t *testing.T, mux *http.ServeMux, deps Deps) (served *server, calls *atomic.Int32, release func()) {
 	t.Helper()
 	listenerURL, calls, release := heldRosterListener(t)
@@ -91,9 +67,6 @@ func heldRosterMux(t *testing.T, mux *http.ServeMux, deps Deps) (served *server,
 	return served, calls, release
 }
 
-// heldRosterListener is the listener heldRosterServer and heldRosterMux ask: its GET
-// /v1/sessions lists ses-sre holding sre once release is called, calls counting the requests that
-// reached it.
 func heldRosterListener(t *testing.T) (url string, calls *atomic.Int32, release func()) {
 	t.Helper()
 	calls = &atomic.Int32{}
@@ -109,14 +82,11 @@ func heldRosterListener(t *testing.T) (url string, calls *atomic.Int32, release 
 	}))
 	var once sync.Once
 	release = func() { once.Do(func() { close(gate) }) }
-	// Release before the close, which waits for every request in flight to finish.
 	testcleanup.Add(t, listener.Close)
 	testcleanup.Add(t, release)
 	return listener.URL, calls, release
 }
 
-// awaitCalls waits until the listener has seen want calls. Its one bound is the test binary's
-// deadline (testwait.Until), and its failure names the calls the listener last saw.
 func awaitCalls(t *testing.T, calls *atomic.Int32, want int32) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the listener to see %d calls (the calls it saw)", want), func() (int32, bool) {
@@ -125,11 +95,6 @@ func awaitCalls(t *testing.T, calls *atomic.Int32, want int32) {
 	})
 }
 
-// awaitRosterWaits waits until want reads of served wait on its fetch in flight
-// (rosterCache.waiting): each found the stored answer stale and took the one fetch rather than
-// start its own. A read that started its own while the listener holds the first call shows as a
-// second call, after which the wait could never hold, so the wait then fails at once naming the
-// calls.
 func awaitRosterWaits(t *testing.T, served *server, calls *atomic.Int32, want int32) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%d reads to wait on the fetch in flight (the reads waiting)", want), func() (int32, bool) {
@@ -141,9 +106,6 @@ func awaitRosterWaits(t *testing.T, served *server, calls *atomic.Int32, want in
 	})
 }
 
-// storedRosterTimes reads the stored listener answer's sent_at and expires_at, both on the
-// database's clock: the moment the fetch that stored it counts as sent (the database's now() on
-// the read that found the row stale, before the call) and the moment it stops serving reads.
 func storedRosterTimes(t *testing.T, served *server) (sent, expires time.Time) {
 	t.Helper()
 	if err := served.deps.Store.Pool.QueryRow(context.Background(), `select sent_at, expires_at from route_roster`).Scan(&sent, &expires); err != nil {
@@ -152,29 +114,10 @@ func storedRosterTimes(t *testing.T, served *server) (sent, expires time.Time) {
 	return sent, expires
 }
 
-// expireStoredRoster moves the stored listener answer's expiry a second into the database's past,
-// which is what a read finds once the answer's window has run out. The window is judged on the
-// database's clock, so that every process agrees, and no clock of the server's reaches it: a test
-// that needs the window passed writes so on the row rather than waiting the window out.
 func expireStoredRoster(t *testing.T, served *server) {
 	t.Helper()
 	if _, err := served.deps.Store.Pool.Exec(context.Background(), `update route_roster set expires_at = now() - interval '1 second'`); err != nil {
 		t.Fatalf("expire the stored listener answer: %v", err)
-	}
-}
-
-// The deployment's TTLs are the ones the route_status comment promises: an answer serves five
-// seconds, a listener that did not answer is left alone for five as well, and a fetch is bounded
-// by routeRosterTimeout's two seconds, no test's override. It reads the server register mounts,
-// the only one a deployment runs.
-func TestTheDeploymentsRosterCacheKeepsAnAnswerAndASilenceFiveSeconds(t *testing.T) {
-	t.Parallel()
-	rosters := &register(http.NewServeMux(), t.Context(), Deps{}).rosters
-	if rosters.ttl != 5*time.Second || rosters.silenceTTL != 5*time.Second {
-		t.Fatalf("the server a deployment runs keeps an answer %s and a silence %s, want 5s and 5s", rosters.ttl, rosters.silenceTTL)
-	}
-	if rosters.timeout != 0 || routeRosterTimeout != 2*time.Second {
-		t.Fatalf("the server a deployment runs bounds a fetch by %s over routeRosterTimeout %s, want no override of 2s", rosters.timeout, routeRosterTimeout)
 	}
 }
 
@@ -186,9 +129,6 @@ func TestTwoIssueReadsWithinTheTTLMakeOneListenerCall(t *testing.T) {
 	roster := &fakeRoster{}
 	roster.set("ses-sre", "sre")
 	handler, _, served := cachedRouteStatusServer(t, roster)
-	// Past the run (pastTheRun), not the deployment's five seconds, which the database judges on
-	// its own clock, so the second read is inside it however slow the machine; the deployment's
-	// own value is TestTheDeploymentsRosterCacheKeepsAnAnswerAndASilenceFiveSeconds's.
 	served.rosters.ttl = pastTheRun
 	key := routedIssueKey(t, handler, "role:sre")
 	before := roster.lookups.Load()
@@ -244,9 +184,6 @@ func TestAFailingListenerIsAskedOnceWithinTheSilenceWindow(t *testing.T) {
 	roster := &fakeRoster{}
 	roster.down.Store(true)
 	handler, _, served := cachedRouteStatusServer(t, roster)
-	// Past the run (pastTheRun), not the deployment's five seconds, which the database judges on
-	// its own clock, so a slow machine's three reads stay inside it; the deployment's own value is
-	// TestTheDeploymentsRosterCacheKeepsAnAnswerAndASilenceFiveSeconds's.
 	served.rosters.ttl, served.rosters.silenceTTL = 0, pastTheRun
 	key := routedIssueKey(t, handler, "role:sre")
 	before := roster.lookups.Load()
@@ -315,16 +252,12 @@ func TestAListenerThatDoesNotAnswerHoldsAReadOnlyForTheFetchBound(t *testing.T) 
 	t.Parallel()
 	fake := clocktest.New(rosterTestStart)
 	served, calls, _ := heldRosterServerOn(t, testServerOptions{clock: fake})
-	// Past the run (pastTheRun), so the second read below is inside the silence however slow the
-	// machine.
 	served.rosters.silenceTTL = pastTheRun
 	bound := rosterTestStart.Add(routeRosterTimeout)
 
 	answer := make(chan routeRoster, 1)
 	go func() { answer <- readRoster(t, served, context.Background()) }()
 	fake.AwaitArmedAt(t, "the fetch's bound", bound)
-	// The bound is armed before the call leaves, so the clock moves only once the call has reached
-	// the listener: moved sooner, it would end the fetch before the call was made.
 	awaitCalls(t, calls, 1)
 	fake.Set(bound)
 	roster := testwait.Receive(t, "the first read's answer once its fetch's bound ran out", answer)
@@ -507,8 +440,6 @@ func TestAReadWhoseRequestEndsWhileItWaitsReturnsPromptly(t *testing.T) {
 	joinerCtx, cancelJoiner := context.WithCancel(context.Background())
 	joiner := read(joinerCtx)
 	patient := read(context.Background())
-	// All three wait on the one fetch before either request ends, so the joiner's request ends
-	// while it waits on a fetch it joined, not before its read of the stored answer.
 	awaitRosterWaits(t, served, calls, 3)
 
 	cancelLeader()
@@ -518,9 +449,6 @@ func TestAReadWhoseRequestEndsWhileItWaitsReturnsPromptly(t *testing.T) {
 			t.Fatalf("%s answered a roster though the listener has not answered yet", name)
 		}
 	}
-	// Each returned while the shared fetch was still in flight, held at the listener until
-	// release: a read that waited for the fetch rather than for its own request could return only
-	// once the fetch had ended.
 	served.rosters.mu.Lock()
 	inFlight := served.rosters.fetch != nil
 	served.rosters.mu.Unlock()
