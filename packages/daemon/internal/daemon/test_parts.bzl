@@ -1,0 +1,170 @@
+"""The parts of //packages/daemon/internal/daemon:daemon_test that run their tests apart."""
+
+load("//bazel/go:defs.bzl", "anchored", "go_tagged_inner", "go_test_part")
+load("//bazel/tools:defs.bzl", "with_tools_test")
+
+_PLUGIN_PACK = [
+    "TestTheAgentModelCheckOnTheRealOhMyPi",
+    "TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName",
+    "TestThePromptReferenceProbeOnTheRealOhMyPi",
+    "TestTheRealPluginsOnTheRealOhMyPi",
+]
+
+_NATS_GRANT_SERVERS = [
+    "TestDaemonPermissionsOnRealServers",
+    "TestEachFreshGenerationsConnectionIsWatchedForItsReconnect",
+    "TestEveryConnectionOfAFreshDaemonDialsAsItsOwn",
+]
+
+_KEPT_PROPERTY = [
+    "TestKeptDecisionsReachTheCurrentArchitectOnce",
+]
+
+_STEP_MODELS_CHAIN = [
+    "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
+    "TestStepModelsLive",
+    "TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome",
+]
+
+# The tests of daemon_test's binary that a part runs, which daemon_test's shards skip.
+PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS
+
+def daemon_test_parts(daemon_test_env):
+    """Declares the parts, after daemon_test, whose env daemon_test_env is."""
+    go_test_part(
+        name = "daemon_kept_property_test",
+        size = "large",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_KEPT_PROPERTY),
+        ],
+        deadline = 1800,
+        env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],
+        services = [
+            "nats_jetstream",
+            "postgres",
+        ],
+        shared = True,
+        tags = [
+            "cpu:16",
+            "exclusive-if-local",
+            "x86_64",
+        ],
+    )
+
+    go_test_part(
+        name = "daemon_nats_grant_servers_test",
+        size = "medium",
+        timeout = "moderate",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_NATS_GRANT_SERVERS),
+        ],
+        data = ["//packages/envoy/internal/testnats/cmd/natsimage"],
+        deadline = 60,
+        env = daemon_test_env | {
+            "LEGION_TEST_NATS_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsimage)",
+        },
+        services = ["postgres"],
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "git",
+            "jj",
+            "nats_servers",
+        ],
+    )
+
+    plugin_pack_data = native.glob(["testdata/**"]) + [
+        "//:bun.lock",
+        "//:package.json",
+        "//packages/cipher-client:tree",
+        "//packages/contracts:files_all",
+        "//packages/envoy-client:tree",
+        "//packages/pi-envoy:tree",
+        "//packages/pi-legion:tree",
+        "//packages/pi-shared:tree",
+        "//patches:tree",
+        "//scripts:bundled-dependencies.ts",
+        "//scripts:daemon-contract.sh",
+        "//scripts/e2e/lib:pack-plugin.sh",
+        "//scripts:pi-plugin-prepack.sh",
+        "//scripts:third-party-notices.ts",
+        "//skills:tree",
+    ]
+
+    go_test_part(
+        name = "daemon_plugin_pack_test",
+        size = "large",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_PLUGIN_PACK),
+        ],
+        data = plugin_pack_data,
+        deadline = 900,
+        env = {},
+        env_inherit = [],
+        services = [],
+        tags = ["x86_64"],
+        tools = [
+            "bun",
+            "bun_checkout",
+            "jq",
+            "omp",
+            "source_tree",
+        ],
+    )
+
+    go_tagged_inner(
+        name = "daemon_step_models_chain_test_inner",
+        of = "daemon_plugin_pack_test",
+        tag = "e2e",
+    )
+
+    with_tools_test(
+        name = "daemon_step_models_chain_test",
+        args = [
+            "$(rootpath :daemon_step_models_chain_test_inner)",
+            "-test.run",
+            anchored(_STEP_MODELS_CHAIN),
+            "-test.v",
+        ],
+        data = plugin_pack_data + [
+            ":daemon_step_models_chain_test_inner",
+            ":test_files",
+            "//:bazel_pins",
+            "//:go_work",
+            "//packages/claude-envoy:tree",
+            "//packages/daemon/cmd/legion",
+            "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+            "//scripts:e2e/step-models-check.sh",
+            "//scripts/e2e/lib:dispatch-read.sh",
+            "//scripts/e2e/lib:step-models-check.ts",
+        ],
+        deadline = 2400,
+        env = {
+            "GO_TEST_RUN_FROM_BAZEL": "1",
+            "LEGION_TEST_BUILD_BAZEL": "1",
+            "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+            "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
+        },
+        services = [
+            "nats_jetstream",
+            "postgres",
+        ],
+        tags = ["x86_64"],
+        test = "step-models-chain-run.sh",
+        tools = [
+            "bun",
+            "bun_checkout",
+            "claude",
+            "jj",
+            "jq",
+            "omp",
+            "source_tree",
+            "tmux",
+        ],
+    )
