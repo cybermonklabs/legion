@@ -38,13 +38,15 @@ func (h holdings) text() string {
 // once for the function whatever routes stop at it. reads marks a stop that holds the reads'
 // not-founds beneath it: a walk and a writer stop, and, in place of a route stop and an at-call,
 // which hold none, the not-found stop of their function (notFound), once for it whatever routes
-// stop at it or name it at-call, which holds nothing else.
+// stop at it or name it at-call, which holds nothing else. unreadWrites is a walk or a route
+// stop's UnreadWrites.
 type heldStop struct {
 	key, named, route               string
 	nodes                           []*node
 	callers                         []*node
 	testers                         map[*node]bool
 	drops, returns, notFound, reads bool
+	unreadWrites                    map[string]string
 }
 
 // heldStops is every stop whose holdings Census.Held pins: each walk and route stop of table that
@@ -62,7 +64,7 @@ func (r *run) heldStops(table Census) []heldStop {
 	for _, name := range slices.Sorted(maps.Keys(table.Walk)) {
 		if nodes := r.c.named[name]; len(nodes) > 0 {
 			held = append(held, heldStop{key: "walk " + name, named: "the walk stop of " + name, nodes: nodes, callers: r.callersOf(name), testers: reaching(name, mapped),
-				drops: table.Walk[name].Kind == Drops, reads: true})
+				drops: table.Walk[name].Kind == Drops, reads: true, unreadWrites: table.Walk[name].UnreadWrites})
 			holding[name] = holding[name] || table.Walk[name].Kind == Holds
 		}
 	}
@@ -75,7 +77,8 @@ func (r *run) heldStops(table Census) []heldStop {
 		for _, name := range slices.Sorted(maps.Keys(table.Routes[route])) {
 			if nodes := r.c.named[name]; len(nodes) > 0 {
 				held = append(held, heldStop{key: "route " + route + " " + name, named: route + ": the route stop of " + name, route: route, nodes: nodes,
-					callers: r.routeCallersOf(route, name), testers: reaching(name, walks), drops: table.Routes[route][name].Kind == Drops})
+					callers: r.routeCallersOf(route, name), testers: reaching(name, walks), drops: table.Routes[route][name].Kind == Drops,
+					unreadWrites: table.Routes[route][name].UnreadWrites})
 				holding[name] = holding[name] || table.Routes[route][name].Kind == Holds
 				readers[name] = true
 			}
@@ -211,6 +214,7 @@ func (r *run) holdings(table Census) (holdings, []finding) {
 	for _, stop := range r.heldStops(table) {
 		items := r.heldBy(stop)
 		held[stop.key] = items
+		faults = append(faults, r.unreadWriteFaults(stop, items)...)
 		was := pinned[stop.key]
 		delete(pinned, stop.key)
 		if maps.Equal(items, was) {

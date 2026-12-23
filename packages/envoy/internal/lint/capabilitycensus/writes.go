@@ -268,6 +268,27 @@ const (
 	tablesWalk
 )
 
+// reports reports whether a walk of mode makes a finding of what it meets that the capability
+// route refuses: the route's own walk, and the tables walk, which reads each as a statement whose
+// writes it cannot read (tablesOf).
+func (mode walkMode) reports() bool {
+	return mode == routeWalk || mode == tablesWalk
+}
+
+// holds reports whether a walk of mode makes an item of each write and each statement whose SQL
+// it cannot read, which a stop's pins hold (Census.Held), in place of judging it: the walk beneath
+// a Drops stop or an entry of Census.ValueMethods.
+func (mode walkMode) holds() bool {
+	return mode == dropsWalk || mode == valueWalk
+}
+
+// writeFinding is a finding of a walk of the writes, with the fault its message begins with, before
+// the advice (writesWalk.report).
+type writeFinding struct {
+	finding
+	fault string
+}
+
 // writesWalk is one walk of the reader, of the four its mode names.
 type writesWalk struct {
 	c     *checker
@@ -287,7 +308,7 @@ type writesWalk struct {
 	judging    bool
 	sites      map[*node][]writeSite
 	statements []writeStatement
-	findings   []finding
+	findings   []writeFinding
 	items      map[string]int
 	resolved   map[int]bool
 	called     map[SiteKey]bool
@@ -337,14 +358,16 @@ type writesWalk struct {
 // runFaults the fault of each that does not resolve; converted each type of the module a
 // declaration of the production closure converts to an interface or gives as a type argument
 // (convertedTypes), the types a value handed as an interface can have; and, once read each, the
-// methods of a type (methodsOf) and the types of converted whose method set holds an interface's
-// methods (typesHolding).
+// methods of a type (methodsOf), the types of converted whose method set holds an interface's
+// methods (typesHolding), and what Postgres's parser reads of the relations of a text
+// (writesWalk.relations).
 type writeTables struct {
 	through   map[runMethod]types.Type
 	runFaults []finding
 	converted []string
 	methods   map[string]typeMethods
 	holding   map[string][]string
+	parsed    map[string]sqlRelations
 }
 
 // writes is each finding of the walk of the capability route's writes, of the entries of
@@ -364,7 +387,7 @@ func (c *checker) writes(r *run, table Census, judges map[string]judge) []findin
 	findings = append(findings, c.asOfReadFault(table)...)
 	w.tx, w.begin = c.routeTransaction(handler)
 	if w.tx == nil {
-		w.findings = append(w.findings, c.findingAt(handler, checkWrites, "the census finds no read-only BeginTx the handler's transaction is begun with, "+
+		findings = append(findings, c.findingAt(handler, checkWrites, "the census finds no read-only BeginTx the handler's transaction is begun with, "+
 			"so it cannot tell a statement on the check's transaction from one off it: begin it as tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, …})"))
 	}
 	for _, route := range slices.Sorted(maps.Keys(judges)) {
@@ -380,7 +403,9 @@ func (c *checker) writes(r *run, table Census, judges map[string]judge) []findin
 	w.visit(handler)
 	w.settleRowReads()
 	w.judgeStatements()
-	findings = append(findings, w.findings...)
+	for _, found := range w.findings {
+		findings = append(findings, found.finding)
+	}
 	for index, entry := range table.Resolution {
 		if !w.resolved[index] {
 			findings = append(findings, c.staleAt(entry.Site.Function, checkWrites, "Census.Resolution names its "+entry.Site.Form+" "+strconv.Itoa(entry.Site.Ordinal)+
@@ -486,7 +511,7 @@ func (c *checker) newWritesWalk(r *run, table Census, mode walkMode) *writesWalk
 	if c.written == nil {
 		through, faults := c.resolveRuns()
 		c.written = &writeTables{through: through, runFaults: faults, converted: c.convertedTypes(), methods: map[string]typeMethods{},
-			holding: map[string][]string{}}
+			holding: map[string][]string{}, parsed: map[string]sqlRelations{}}
 	}
 	w := &writesWalk{
 		c: c, table: table, mode: mode, sql: c.pass.ResultOf[sqltext.Analyzer].(*sqltext.Result),

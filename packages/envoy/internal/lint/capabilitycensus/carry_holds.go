@@ -443,8 +443,7 @@ func (r *run) tablesOf(windowed *node, from, to token.Pos, nodes ...*node) []sta
 		}
 	}
 	for _, found := range w.findings {
-		what, _, _ := strings.Cut(found.message, ": ")
-		what = "is where the walk of the writes reports that " + what
+		what := "is where the walk of the writes reports that " + found.fault
 		tables = append(tables, statementTables{name: found.subject, at: place{at: found.at, site: found.site}, unwritten: what, unreadable: what})
 	}
 	return tables

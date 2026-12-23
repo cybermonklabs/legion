@@ -1,8 +1,10 @@
 package capabilitycensus
 
 import (
+	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
 )
@@ -78,4 +80,64 @@ func (c *checker) carriesOut(n *node, named string) []finding {
 		faults = append(faults, c.findingAt(n, checkDrops, named+" is Drops, and "+way+": "+dropsAdvice))
 	}
 	return faults
+}
+
+// unreadWriteFaults is, for a stop that sets UnreadWrites, the fault of each function whose item
+// of items, what the stop holds, is "<function> writes unread" and whose code the stop does not
+// pin as it hashes now (unreadWriteCode), and of each pin that names no such function, each at
+// the stop's function.
+func (r *run) unreadWriteFaults(stop heldStop, items map[string]int) []finding {
+	if stop.unreadWrites == nil {
+		return nil
+	}
+	now := map[string][]string{}
+	for item := range items {
+		name, unread := strings.CutSuffix(item, " writes unread")
+		if !unread {
+			continue
+		}
+		now[name] = nil
+		for _, n := range r.c.named[name] {
+			if hash := r.unreadWriteCode(n); hash != "" && !slices.Contains(now[name], hash) {
+				now[name] = append(now[name], hash)
+			}
+		}
+	}
+	var faults []finding
+	for _, name := range slices.Sorted(maps.Keys(now)) {
+		pin, pinned := stop.unreadWrites[name]
+		if pinned && slices.Contains(now[name], pin) {
+			continue
+		}
+		was := "pins no code of " + name
+		if pinned {
+			was = "pins the code of " + name + " as " + pin
+		}
+		faults = append(faults, r.c.findingAt(stop.nodes[0], checkStop, fmt.Sprintf("%s %s in UnreadWrites, which writes beneath it what the census "+
+			"cannot read, and that code now hashes to %s: read the stop's reason again against that code, and pin its hash in UnreadWrites "+
+			"(capabilitycensus.Stops) where the reason holds for it", stop.named, was, orNone(now[name]))))
+	}
+	for _, name := range slices.Sorted(maps.Keys(stop.unreadWrites)) {
+		if _, held := now[name]; !held {
+			faults = append(faults, r.c.findingAt(stop.nodes[0], checkStop, stop.named+" pins the code of "+name+" in UnreadWrites, which writes "+
+				"nothing beneath it that the census cannot read: take the pin out"))
+		}
+	}
+	return faults
+}
+
+// unreadWriteCode is the hash of n's code an UnreadWrites pin reads: a literal's own code, or a
+// declared function's code and the code that builds each statement its QueryRows build at run
+// time (builtCode.siteCode), its code alone where the program keeps no text of it.
+func (r *run) unreadWriteCode(n *node) string {
+	if hash := r.c.literalCode(n); hash != "" {
+		return hash
+	}
+	if r.c.code == nil {
+		r.c.code = newBuiltCode(r.c.prog)
+	}
+	if hash := r.c.code.siteCode(n); hash != "" {
+		return hash
+	}
+	return r.c.code.hashes[textName(n)]
 }

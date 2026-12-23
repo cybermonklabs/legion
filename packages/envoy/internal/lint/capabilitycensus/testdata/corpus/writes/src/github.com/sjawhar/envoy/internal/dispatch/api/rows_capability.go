@@ -114,6 +114,9 @@ func (s *server) callerOf(ctx context.Context, pool *pgxpool.Pool, r *http.Reque
 		if err := s.touchAgentToken(ctx, pool, token[0]); err != nil {
 			return err
 		}
+		if err := s.touchQualifiedToken(ctx, pool, token[0]); err != nil {
+			return err
+		}
 		if err := s.markAgentTokenSeen(ctx, pool, token[0]); err != nil {
 			return err
 		}
@@ -135,6 +138,16 @@ func (s *server) callerOf(ctx context.Context, pool *pgxpool.Pool, r *http.Reque
 // corpus: writes/admitted-resolution-token
 func (s *server) touchAgentToken(ctx context.Context, pool *pgxpool.Pool, token string) error {
 	if _, err := pool.Exec(ctx, `update agent_tokens set last_used_at = now() where token_hash = $1`, token); err != nil {
+		return err
+	}
+	return nil
+}
+
+// The same record, at a site whose entry in the caller resolution's list names the table with its
+// schema, public, as the write does.
+// corpus: writes/admitted-resolution-schema-qualified
+func (s *server) touchQualifiedToken(ctx context.Context, pool *pgxpool.Pool, token string) error {
+	if _, err := pool.Exec(ctx, `update public.agent_tokens set last_used_at = now() where token_hash = $1`, token); err != nil {
 		return err
 	}
 	return nil

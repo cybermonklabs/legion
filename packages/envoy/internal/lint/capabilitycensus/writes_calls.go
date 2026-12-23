@@ -27,15 +27,15 @@ func (w *writesWalk) nonSQLWrite(n *node, at place, name, path, recv, method str
 	switch {
 	case path == docsPath && recv == "Service":
 		if _, read := w.table.DocsReads[name]; !read {
-			w.report(n, at, "it calls "+name+", a method of docs.Service that Census.DocsReads does not name as a read, so the capability route may write through it: "+
+			w.report(n, at, "it calls "+name+", a method of docs.Service that Census.DocsReads does not name as a read, so the capability route may write through it",
 				"read through a method the list names, with why it writes nothing, or move the call out of the judge's path")
 		}
 		return true
 	case path == docsPath && recv == "Ledger" && method == "Queue":
-		w.report(n, at, "it calls "+name+", which queues a document write for the ledger's write phase: the capability route writes nothing, so move the call out of the judge's path")
+		w.report(n, at, "it calls "+name+", which queues a document write for the ledger's write phase", "the capability route writes nothing, so move the call out of the judge's path")
 		return true
 	case path == graphstorePath && recv == "" && slices.Contains(graphstoretest.WriteFunctions(), method):
-		w.report(n, at, "it calls "+name+", a graphstore writer: the capability route writes nothing, so move the call out of the judge's path")
+		w.report(n, at, "it calls "+name+", a graphstore writer", "the capability route writes nothing, so move the call out of the judge's path")
 		return true
 	}
 	return false
@@ -71,7 +71,7 @@ func (w *writesWalk) unkeptCalls(n *node, where place, ref program.Ref, name str
 	for _, call := range w.unkept[ref] {
 		if _, _, statement := outsideStatement(call); statement {
 			w.report(n, where, "it calls "+name+", which runs "+call.String()+", a statement the program summary keeps no text of, so the walk of the "+
-				"capability route's writes cannot judge it: send it from a function of the module with a constant")
+				"capability route's writes cannot judge it", "send it from a function of the module with a constant")
 			continue
 		}
 		w.outside(n, where, call, name)
@@ -144,13 +144,13 @@ func (w *writesWalk) depsRule(n *node, x *ast.CallExpr, field *types.Var, key Si
 	switch {
 	case !named:
 		w.report(n, at, "it calls "+what+", a field of Deps main wires in, which Census.Calls names neither a read nor followed into its implementations, "+
-			"so the capability route may write through it: move the call out of the judge's path, or name it with why it writes nothing")
+			"so the capability route may write through it", "move the call out of the judge's path, or name it with why it writes nothing")
 	case entry.Read:
 	default:
 		for _, name := range entry.Followed {
 			implementations := slices.DeleteFunc(slices.Clone(w.c.named[name]), func(each *node) bool { return !each.api && each.fn == nil })
 			if len(implementations) == 0 {
-				w.report(n, at, "it calls "+what+", which Census.Calls follows into "+name+", a function outside package api's closure, so the walk cannot judge it: "+
+				w.report(n, at, "it calls "+what+", which Census.Calls follows into "+name+", a function outside package api's closure, so the walk cannot judge it",
 					"name the call a read, with why it writes nothing, or move it out of the judge's path")
 				continue
 			}
@@ -304,7 +304,7 @@ func (w *writesWalk) readSummary(n *node) {
 		case statementAt[call.At]:
 		case kind == sendsSQL && (call.SQL == nil || via != ""):
 			w.report(n, at, "it calls "+outside.String()+", which sends a statement whose SQL the program summary keeps no text of, so the walk of the "+
-				"capability route's writes cannot judge it: send it from a function of the module with a constant")
+				"capability route's writes cannot judge it", "send it from a function of the module with a constant")
 		default:
 			statement := writeStatement{fn: n, at: at, kind: kind, recv: onOther, sql: sql}
 			if kind == sendsSQL {
@@ -338,7 +338,7 @@ func (w *writesWalk) readSummary(n *node) {
 				add(site.Call.At, method, writeStatement{fn: n, at: at, kind: kind, recv: onOther, sql: -1})
 			} else if !statementAt[site.Call.At] && method != "SendBatch" {
 				w.report(n, at, "it calls "+site.Name+", which sends a statement whose SQL the program summary keeps no text of, so the walk of the capability "+
-					"route's writes cannot judge it: send it through an interface with no Commit, or on a pool")
+					"route's writes cannot judge it", "send it through an interface with no Commit, or on a pool")
 			}
 		case site.Call.Names.Interface > 0 && !module:
 			w.implementations(site, call)
@@ -366,7 +366,7 @@ func (w *writesWalk) readSummary(n *node) {
 		w.statements = append(w.statements, each.write)
 	}
 	for _, write := range fn.Function.StoreWrites {
-		w.report(n, placeOf(n, write.At), "it calls graphstore's "+write.Name+", a graphstore writer: the capability route writes nothing, so move the call out of the judge's path")
+		w.report(n, placeOf(n, write.At), "it calls graphstore's "+write.Name+", a graphstore writer", "the capability route writes nothing, so move the call out of the judge's path")
 	}
 	for _, literal := range w.c.held[fn] {
 		w.edge(w.c.nodes[literal], writeSite{caller: n, at: placeOf(n, literal.Function.At), passed: true})
@@ -605,7 +605,7 @@ func (w *writesWalk) outside(n *node, where place, call outsideCall, via string)
 			return
 		}
 		w.report(n, where, "it calls "+call.String()+through+", outside the module, which Census.ResultOnly does not name as computing only its result nor "+
-			"Census.ThirdParty or Census.OutboundReads as a read, so the capability route may write through it: move the call out of the judge's path, or name it with why it writes nothing")
+			"Census.ThirdParty or Census.OutboundReads as a read, so the capability route may write through it", "move the call out of the judge's path, or name it with why it writes nothing")
 		return
 	}
 	if entry, read := w.table.ThirdParty[call.String()]; read && !pgxRead(call) {
@@ -624,7 +624,7 @@ func (w *writesWalk) outside(n *node, where place, call outsideCall, via string)
 				continue
 			}
 			w.report(n, where, "it calls "+call.String()+", which Census.ThirdParty follows into "+name+", a function outside package api's closure, so the walk "+
-				"cannot judge what the call runs: name the implementation main hands it, or move the call out of the judge's path")
+				"cannot judge what the call runs", "name the implementation main hands it, or move the call out of the judge's path")
 		}
 		for _, name := range entry.FollowedInterfaces {
 			for _, method := range w.moduleImplementations(name) {
@@ -676,7 +676,7 @@ func (w *writesWalk) enterDeclared(n *node, where place, fn *types.Func, edge fu
 	name := funcName(fn)
 	ref := program.Ref{Path: fn.Pkg().Path(), Name: name[strings.Index(name, ".")+1:]}
 	if !w.c.listed(ref) {
-		w.report(n, where, "it runs "+name+", which no summary keeps or lists as not kept, so the walk cannot judge what it runs: "+
+		w.report(n, where, "it runs "+name+", which no summary keeps or lists as not kept, so the walk cannot judge what it runs",
 			"move the call out of the judge's path")
 		return
 	}

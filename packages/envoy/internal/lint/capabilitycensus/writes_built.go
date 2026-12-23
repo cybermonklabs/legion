@@ -39,11 +39,11 @@ func (w *writesWalk) unread(statement writeStatement, at reading) {
 	entry, named := w.table.BuiltReads[statement.key]
 	built := w.builder(statement, entry.Functions)
 	if !named {
-		advice := ": name the statement with a constant"
+		advice := "name the statement with a constant"
 		if built.read && len(built.others) == 0 && len(built.writes) == 0 {
 			advice += ", or name it in Census.BuiltReads with why each text it builds only reads, pinning the code that builds it, which hashes to " + built.hash
 		}
-		w.report(at.fn, at.at, unread+advice)
+		w.report(at.fn, at.at, unread, advice)
 		return
 	}
 	w.builtMet[statement.key] = true
@@ -52,24 +52,24 @@ func (w *writesWalk) unread(statement writeStatement, at reading) {
 	called := slices.DeleteFunc(slices.Clone(entry.Uncalled), func(name string) bool { return !w.c.code.called[name] })
 	switch {
 	case !built.read:
-		w.report(at.fn, at.at, unread+", and the census holds no text of the code that builds it, so its entry of Census.BuiltReads cannot pin it: name the statement with a constant")
+		w.report(at.fn, at.at, unread+", and the census holds no text of the code that builds it, so its entry of Census.BuiltReads cannot pin it", "name the statement with a constant")
 	case len(built.missing) > 0:
-		w.report(at.fn, at.at, unread+", and its entry of Census.BuiltReads pins the code of "+strings.Join(built.missing, ", ")+", which the census holds no text of: "+
+		w.report(at.fn, at.at, unread+", and its entry of Census.BuiltReads pins the code of "+strings.Join(built.missing, ", ")+", which the census holds no text of",
 			"name each function as program.TextName does")
 	case len(others) > 0:
-		w.report(at.fn, at.at, unread+", and its text takes "+strings.Join(others, "; ")+", which no hash of code holds, so its entry of Census.BuiltReads cannot pin it: "+
+		w.report(at.fn, at.at, unread+", and its text takes "+strings.Join(others, "; ")+", which no hash of code holds, so its entry of Census.BuiltReads cannot pin it",
 			"build the text from constants, package-level declarations and functions of the module alone")
 	case len(stale) > 0:
-		w.report(at.fn, at.at, "Census.BuiltReads names "+strings.Join(stale, "; ")+" among the leaves of its statement's text, which the text no longer takes: take them off the entry")
+		w.report(at.fn, at.at, "Census.BuiltReads names "+strings.Join(stale, "; ")+" among the leaves of its statement's text, which the text no longer takes", "take them off the entry")
 	case len(called) > 0:
 		w.report(at.fn, at.at, unread+", and its entry of Census.BuiltReads holds only while no non-test file calls "+strings.Join(called, ", ")+
-			", which the program calls or takes as a value: call it from tests alone, or name the statement with a constant")
+			", which the program calls or takes as a value", "call it from tests alone, or name the statement with a constant")
 	case len(built.writes) > 0:
 		w.report(at.fn, at.at, unread+", and the code that builds it holds "+strings.Join(built.writes, ", ")+", which reads as a write, a lock or a transaction's begin or end, "+
-			"so its entry of Census.BuiltReads cannot pass it: send each text a statement of its own, built from constants")
+			"so its entry of Census.BuiltReads cannot pass it", "send each text a statement of its own, built from constants")
 	case built.hash != entry.Code:
-		w.report(at.fn, at.at, "Census.BuiltReads pins the code that builds its statement as "+entry.Code+", and that code now hashes to "+built.hash+
-			": read again each function and declaration the statement's text is built from, and pin its hash where the entry's reason holds for it, or take the entry off")
+		w.report(at.fn, at.at, "Census.BuiltReads pins the code that builds its statement as "+entry.Code+", and that code now hashes to "+built.hash,
+			"read again each function and declaration the statement's text is built from, and pin its hash where the entry's reason holds for it, or take the entry off")
 	default:
 		w.judgeBuilt(statement, at, built)
 	}
@@ -83,7 +83,7 @@ func (w *writesWalk) judgeBuilt(statement writeStatement, at reading, built buil
 	texts, more := w.c.code.builtTexts(built.in, built.text)
 	if more {
 		w.report(at.fn, at.at, "it sends a statement whose SQL is built at run time, and the code that builds it can build more than "+strconv.Itoa(maxBuiltTexts)+
-			" texts, which the census does not read, so it cannot tell each from a write: build fewer")
+			" texts, which the census does not read, so it cannot tell each from a write", "build fewer")
 		return
 	}
 	standing := ", a text its code builds, " + strings.TrimSpace(builtPart) + " standing for each part built at run time"
@@ -107,7 +107,7 @@ func (w *writesWalk) judgeBuilt(statement writeStatement, at reading, built buil
 		if len(calling) > 1 {
 			calls = ", and " + strconv.Itoa(len(calling)-1) + " more texts it builds, which between them call "
 		}
-		w.report(at.fn, at.at, "it sends "+strconv.Quote(calling[0])+standing+calls+strings.Join(unproven, ", ")+", "+unprovenAdvice)
+		w.report(at.fn, at.at, "it sends "+strconv.Quote(calling[0])+standing+calls+strings.Join(unproven, ", ")+", "+unprovenFault, unprovenAdvice)
 	}
 	for index, text := range texts {
 		if w.judgeRead(statement, at, strconv.Quote(text)+standing, text, reads[index]) {

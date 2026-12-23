@@ -26,7 +26,19 @@ var walkStops = map[string]WalkStop{
 	"api.server.readThroughPullRequests": {Kind: Drops, Reason: "it stores what GitHub says about a commit's pull requests after the result's own transaction committed " +
 		"(delivery.Attributor.ReadThroughCommitPulls), and a failure is only logged: its writes are the pull requests, their heads and former heads, their link " +
 		"and commit reads, the branch's commits, the check states it moves to a head's new key, the effects it applies once (applied_deliveries), and the " +
-		"owner locks and events that record them"},
+		"owner locks and events that record them", UnreadWrites: map[string]string{
+		"delivery.Attributor.HeadAttributedTo":                                "21bafedfcf069d76",
+		"delivery.Attributor.resolveAttributionCandidates":                    "100c926dfffb6262",
+		"delivery.upsertHeadRow":                                              "782af1a8102631c7",
+		"delivery.upsertPullRequestHeadInTx":                                  "95750a1625336025",
+		"events.Broker.QueueAppendWithLogins":                                 "ca8c1a5908990de8",
+		"events.lockEventOwner":                                               "1ab14c505aee1f65",
+		"store.QueueLockOwner":                                                "053033f591d7c935",
+		"store.WriteBatch.Send":                                               "435b3668b44eb24f",
+		"store.argumentReleaser.TraceRelease":                                 "06521e0a66d4ac5c",
+		"store.lockOwnersAt":                                                  "5df00ec6d75fad5d",
+		"the function literal #1 in delivery.writeHeadAttributionAndLinkRead": "a88250755cb1d56b",
+	}},
 	"api.blockContent": {Kind: Drops, Reason: "a typed block's content for its tree, rendered apart from its document: a content pmdoc.Render refuses is logged " +
 		"and answered empty, so it refuses nothing"},
 	"api.searchHitSnippet": {Kind: Drops, Reason: "a search hit's snippet and its tree, which scanSearchRows reads into an answer's body, as the related-item check of a " +

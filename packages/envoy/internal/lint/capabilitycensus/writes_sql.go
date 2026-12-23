@@ -131,21 +131,23 @@ func (w *writesWalk) judgeStatement(statement writeStatement, at reading) {
 		return
 	case begins:
 		if !statement.admitted && !w.admits(statement, at, "", nil) {
-			w.report(at.fn, at.at, "it begins a transaction beside the capability route's own read-only one, whose commit can write: read on the check's transaction")
+			w.report(at.fn, at.at, "it begins a transaction beside the capability route's own read-only one, whose commit can write", "read on the check's transaction")
 		}
 		return
 	case commits:
 		if !w.admits(statement, at, "", nil) {
-			w.report(at.fn, at.at, "it commits a transaction, which on the check's transaction would end its read-only mode and anywhere else writes: the capability route ends its transaction with a rollback alone")
+			w.report(at.fn, at.at, "it commits a transaction, which on the check's transaction would end its read-only mode and anywhere else writes",
+				"the capability route ends its transaction with a rollback alone")
 		}
 		return
 	case rollsBack:
 		if !at.onTx && !w.admits(statement, at, "", nil) {
-			w.report(at.fn, at.at, "it rolls back a transaction other than the check's read-only one, which the capability route alone begins: read on the check's transaction")
+			w.report(at.fn, at.at, "it rolls back a transaction other than the check's read-only one, which the capability route alone begins",
+				"read on the check's transaction")
 		}
 		return
 	case copies:
-		if w.mode != routeWalk {
+		if w.mode.holds() {
 			w.items[at.fn.name+" writes copy"]++
 			return
 		}
@@ -153,7 +155,7 @@ func (w *writesWalk) judgeStatement(statement writeStatement, at reading) {
 		if at.onTx {
 			where = "on the check's read-only transaction, which still lets it copy into a temporary table, and the census does not read the table it names"
 		}
-		w.report(at.fn, at.at, "it copies rows into a table "+where+": the capability route writes nothing, so move the copy out of the judge's path")
+		w.report(at.fn, at.at, "it copies rows into a table "+where, "the capability route writes nothing, so move the copy out of the judge's path")
 		return
 	}
 	switch {
@@ -163,23 +165,25 @@ func (w *writesWalk) judgeStatement(statement writeStatement, at reading) {
 		for _, text := range at.texts {
 			w.judgeText(statement, at, uncommented(text))
 		}
-	case w.mode != routeWalk:
+	case w.mode.holds():
 		w.items[at.fn.name+" writes unread"]++
 	default:
 		w.unread(statement, at)
 	}
 }
 
-// judgeText judges text, one SQL a reading of statement sends. Beneath a stop, a write is an item
-// of each relation it writes where Postgres's scanner and parser both read it and the code that
-// sends it names its table, and otherwise one of a write the census cannot read.
+// judgeText judges text, one SQL a reading of statement sends. Beneath a stop, a text Postgres's
+// scanner and parser both read is an item of each relation it writes; a text the scanner does not
+// read, a write whose relation the parse does not name or whose table its code builds at run time,
+// and a text the parser does not read that holds a write's keyword, an item of a write the census
+// cannot read.
 func (w *writesWalk) judgeText(statement writeStatement, at reading, text string) {
-	if w.mode != routeWalk {
+	if w.mode.holds() {
 		read, relations := w.readSQL(text), w.relations(text)
 		switch {
-		case runtimeTable(at.fn, text), relations.unnamed:
+		case runtimeTable(at.fn, text), relations.unnamed, read.unread != "":
 			w.items[at.fn.name+" writes unread"]++
-		case read.unread == "" && relations.parsed:
+		case relations.parsed:
 			for _, table := range relations.writes {
 				w.items[at.fn.name+" writes "+table]++
 			}
@@ -191,64 +195,67 @@ func (w *writesWalk) judgeText(statement writeStatement, at reading, text string
 	w.judgeRead(statement, at, strconv.Quote(text), text, w.readSQL(text))
 }
 
-// unprovenAdvice ends the report of a statement that calls what provenCall cannot prove.
-const unprovenAdvice = "which the census cannot show changes nothing outside the statement's transaction, as a call such as pg_current_xact_id's or " +
-	"setseed's does: the capability route changes nothing, so call only a built-in readOnlyBuiltins names, with why it changes nothing, or a function " +
-	"of readOnlyFunctions, which the census proves from the migrations"
+// unprovenFault and unprovenAdvice end the report of a statement that calls what provenCall cannot
+// prove.
+const (
+	unprovenFault  = "which the census cannot show changes nothing outside the statement's transaction, as a call such as pg_current_xact_id's or setseed's does"
+	unprovenAdvice = "the capability route changes nothing, so call only a built-in readOnlyBuiltins names, with why it changes nothing, or a function " +
+		"of readOnlyFunctions, which the census proves from the migrations"
+)
 
 // judgeRead judges text, one SQL a reading of statement sends, which read reads and what names,
 // and reports whether it reported it.
 func (w *writesWalk) judgeRead(statement writeStatement, at reading, what, text string, read sqlRead) bool {
-	fault := ""
+	fault, advice := "", ""
 	switch {
 	case read.control:
 		if !w.admits(statement, at, "", nil) {
-			fault = "it sends " + what + ", which begins or ends a transaction: a commit would end the check's read-only mode, and the capability route " +
+			fault, advice = "it sends "+what+", which begins or ends a transaction", "a commit would end the check's read-only mode, and the capability route "+
 				"begins and ends its own transaction alone"
 		}
 	case read.locks || slices.ContainsFunc(read.calls, lockingFunction):
 		if !w.admits(statement, at, "", nil) {
-			fault = "it sends " + what + ", which takes a lock, notifies, moves a sequence or sets the session, as a read-only transaction " +
-				"still lets it: a judge takes no lock and changes nothing another transaction sees"
+			fault, advice = "it sends "+what+", which takes a lock, notifies, moves a sequence or sets the session, as a read-only transaction still lets it",
+				"a judge takes no lock and changes nothing another transaction sees"
 		}
 	case read.unread != "":
 		if !w.admits(statement, at, "", nil) {
-			fault = "it sends " + what + ", " + read.unread + ", so the census cannot tell the functions it calls, which can take a lock or write " +
-				"on any transaction: send SQL the scanner reads, with block comments alone"
+			fault, advice = "it sends "+what+", "+read.unread+", so the census cannot tell the functions it calls, which can take a lock or write on any transaction",
+				"send SQL the scanner reads, with block comments alone"
 		}
 	case len(read.unproven) > 0:
 		if !w.admits(statement, at, "", nil) {
-			fault = "it sends " + what + ", which calls " + strings.Join(read.unproven, ", ") + ", " + unprovenAdvice
+			fault, advice = "it sends "+what+", which calls "+strings.Join(read.unproven, ", ")+", "+unprovenFault, unprovenAdvice
 		}
 	case at.onTx:
 		if !read.readOnly && !w.admits(statement, at, "", nil) {
-			fault = "it sends " + what + ", which is neither a read nor DDL, so the check's read-only transaction can run it: a write reaches " +
-				"a temporary table, which a name with no schema can be, and a set, a prepare or a listen changes what the check's later statements read or outlives " +
+			fault, advice = "it sends "+what+", which is neither a read nor DDL, so the check's read-only transaction can run it", "a write reaches "+
+				"a temporary table, which a name with no schema can be, and a set, a prepare or a listen changes what the check's later statements read or outlives "+
 				"the check on its connection: send only reads there"
 		}
 	case keyedwrite.Writes(text):
 		relations := w.relations(text)
 		if runtimeTable(at.fn, text) || relations.table == "" || !w.admits(statement, at, relations.table, relations.columns) {
-			fault = "it sends " + what + ", a write off the check's read-only transaction: the capability route writes nothing, so read on the check's " +
+			fault, advice = "it sends "+what+", a write off the check's read-only transaction", "the capability route writes nothing, so read on the check's "+
 				"transaction, or move the write out of the judge's path; only the caller resolution's writes Census.Resolution names pass, reached from the handler alone"
 		}
 	case read.reads:
 	default:
-		fault = "it sends " + what + ", which is neither a read nor a write the census reads: the capability route reads alone"
+		fault, advice = "it sends "+what+", which is neither a read nor a write the census reads", "the capability route reads alone"
 	}
 	if fault != "" {
-		w.report(at.fn, at.at, fault)
+		w.report(at.fn, at.at, fault, advice)
 	}
 	return fault != ""
 }
 
 // sqlRead is what Postgres's scanner reads of a statement's text: the name of each function the
-// text calls (calledName), each of those it calls that provenCall cannot show changes nothing
-// outside the statement's transaction (unproven), why the census cannot read those, "" where it
-// can, each name the text holds, an identifier or a keyword no grammar reserves, once (names), and
-// what it reads of the text's statements, each as statementReads reads it: whether each only
-// reads, whether a read-only transaction runs each as a read or refuses it, and whether any begins
-// or ends a transaction, or takes a lock or notifies.
+// text calls (calledName), at each parenthesis provenCall reads as a call, each of those it calls
+// that provenCall cannot show changes nothing outside the statement's transaction (unproven), why
+// the census cannot read those, "" where it can, each name the text holds, an identifier or a
+// keyword no grammar reserves, once (names), and what it reads of the text's statements, each as
+// statementReads reads it: whether each only reads, whether a read-only transaction runs each as a
+// read or refuses it, and whether any begins or ends a transaction, or takes a lock or notifies.
 type sqlRead struct {
 	calls, unproven, names []string
 	unread                 string
@@ -325,9 +332,9 @@ func scanSQL(text string, functions []string) (read sqlRead) {
 			if unread != "" {
 				return sqlRead{unread: "which holds " + strconv.Quote(unread) + " before a parenthesis, a token the census reads neither as a function's name nor as no name"}
 			}
-			if name != "" {
+			if calls, proven := provenCall(text, tokens, index, functions); name != "" && calls {
 				read.calls = append(read.calls, name)
-				if !provenCall(text, tokens, index, functions) && !slices.Contains(read.unproven, name) {
+				if !proven && !slices.Contains(read.unproven, name) {
 					read.unproven = append(read.unproven, name)
 				}
 			}
@@ -459,46 +466,47 @@ var namesNoCall = []pg_query.Token{pg_query.Token_AS, pg_query.Token_TYPECAST, p
 var grammarPairs = [][2]pg_query.Token{{pg_query.Token_ON, pg_query.Token_CONFLICT}, {pg_query.Token_ORDER, pg_query.Token_BY},
 	{pg_query.Token_GROUP_P, pg_query.Token_BY}, {pg_query.Token_PARTITION, pg_query.Token_BY}}
 
-// provenCall reports whether the parenthesis tokens[open], of text, calls a built-in of
-// readOnlyBuiltins, by its name alone or in pg_catalog, a function of functions
-// (Census.ReadFunctions), by its name alone or in public, or no function: where the name is a
-// keyword Postgres's grammar reads there itself (a reserved or a column-name keyword, unquoted and
-// with no schema, which no function can be named, or the second of grammarPairs), follows a token
-// of namesNoCall, or names a common table expression whose column list the parenthesis opens
+// provenCall reads the parenthesis tokens[open], of text. calls is whether it calls a function: it
+// calls none where nothing comes before it, where the name before it is a keyword Postgres's
+// grammar reads there itself (a reserved or a column-name keyword, unquoted and with no schema,
+// which no function can be named, or the second of grammarPairs), follows a token of namesNoCall,
+// or names a common table expression whose column list the parenthesis opens
 // (commonTableColumns), or where the parenthesis opens a common table expression's query after as
 // not materialized, where not before a call of a function named materialized cannot follow as.
-// Any other function the migrations create is none of these, though it can write nothing, since
+// proven is whether the function it calls is a built-in of readOnlyBuiltins, by its name alone or
+// in pg_catalog, or a function of functions (Census.ReadFunctions), by its name alone or in
+// public. Any other function the migrations create is neither, though it can write nothing, since
 // one can still take a lock or notify (priority_members_lock, the *_notify functions).
-func provenCall(text string, tokens []*pg_query.ScanToken, open int, functions []string) bool {
+func provenCall(text string, tokens []*pg_query.ScanToken, open int, functions []string) (calls, proven bool) {
 	at := previousToken(tokens, open)
 	if at < 0 {
-		return true
+		return false, false
 	}
 	name, schema, before := tokens[at], "", previousToken(tokens, at)
 	if before >= 0 && tokens[before].GetToken() == pg_query.Token_ASCII_46 {
 		owner := previousToken(tokens, before)
 		if owner < 0 {
-			return false
+			return true, false
 		}
 		schema, before = tokenName(text, tokens[owner]), previousToken(tokens, owner)
 	}
 	switch kind := name.GetKeywordKind(); {
 	case schema == "" && name.GetToken() != pg_query.Token_IDENT && (kind == pg_query.KeywordKind_RESERVED_KEYWORD || kind == pg_query.KeywordKind_COL_NAME_KEYWORD):
-		return true
+		return false, false
 	case before >= 0 && slices.Contains(namesNoCall, tokens[before].GetToken()):
-		return true
+		return false, false
 	case schema == "" && before >= 0 && slices.Contains(grammarPairs, [2]pg_query.Token{tokens[before].GetToken(), name.GetToken()}):
-		return true
+		return false, false
 	case schema == "" && commonTableColumns(tokens, at, open):
-		return true
+		return false, false
 	case schema == "" && name.GetToken() == pg_query.Token_MATERIALIZED && before >= 0 && tokens[before].GetToken() == pg_query.Token_NOT:
 		if as := previousToken(tokens, before); as >= 0 && tokens[as].GetToken() == pg_query.Token_AS {
-			return true
+			return false, false
 		}
 	}
 	called := tokenName(text, name)
 	_, builtin := readOnlyBuiltins[called]
-	return builtin && (schema == "" || schema == "pg_catalog") || slices.Contains(functions, called) && (schema == "" || schema == "public")
+	return true, builtin && (schema == "" || schema == "pg_catalog") || slices.Contains(functions, called) && (schema == "" || schema == "public")
 }
 
 // commonTableColumns reports whether tokens[name], before the parenthesis tokens[open], names a
@@ -615,12 +623,14 @@ func lockingFunction(name string) bool {
 
 // sqlRelations is what Postgres's parser reads of the relations a statement's text writes and
 // reads (relationsOf). parsed is whether the parser reads the text. writes is each relation an
-// insert, an update, a delete, a merge or a truncate writes, as relationName names it, and each
-// writing SQL function the text calls ("<name>()"); unnamed is whether such a write names no
-// relation. reads is each relation the text names (a RangeVar), a write's own among them, less the
-// common table expressions it defines. table and columns are the one table a lone insert or update
-// that writes nothing else writes, and the columns it writes, sorted, as the trace test of package
-// api reads them; "" for any other text.
+// insert, an update, a delete, a merge, a truncate, a copy from and a select into (a create table
+// as among them) writes, as relationName names it, and each writing SQL function the text calls
+// ("<name>()"); unnamed is whether such a write names no relation. reads is each relation the text
+// names (a RangeVar), a write's own among them, but where a common table expression stands for the
+// name: one with no schema, within the with that defines it, past the expressions before it in a
+// list that is not recursive. table and columns are the one table a lone insert or update that
+// writes nothing else writes, and the columns it writes, sorted, as the trace test of package api
+// reads them; "" for any other text.
 type sqlRelations struct {
 	parsed, unnamed bool
 	writes, reads   []string
@@ -631,13 +641,10 @@ type sqlRelations struct {
 // relations is what Postgres's parser reads of text, a statement's collapsed text, once for each
 // text under the checker (relationsOf).
 func (w *writesWalk) relations(text string) sqlRelations {
-	if w.c.parsed == nil {
-		w.c.parsed = map[string]sqlRelations{}
-	}
-	read, ok := w.c.parsed[text]
+	read, ok := w.c.written.parsed[text]
 	if !ok {
 		read = relationsOf(text)
-		w.c.parsed[text] = read
+		w.c.written.parsed[text] = read
 	}
 	return read
 }
@@ -657,23 +664,28 @@ func relationsOf(text string) (read sqlRelations) {
 		return sqlRelations{}
 	}
 	read.parsed = true
-	var named, ctes []string
 	write := func(relation *pg_query.RangeVar) {
 		if relation.GetRelname() == "" {
 			read.unnamed = true
-		} else if name := relationName(relation); !slices.Contains(read.writes, name) {
+			return
+		}
+		name := relationName(relation)
+		if !slices.Contains(read.writes, name) {
 			read.writes = append(read.writes, name)
 		}
+		// Postgres reads a write's relation as a table, whatever common table expression holds its name.
+		if !slices.Contains(read.reads, name) {
+			read.reads = append(read.reads, name)
+		}
 	}
-	var visit func(message protoreflect.Message)
-	visit = func(message protoreflect.Message) {
+	// hiding is the name of each common table expression the with lists around message define.
+	var visit func(message protoreflect.Message, hiding []string)
+	visit = func(message protoreflect.Message, hiding []string) {
 		switch x := message.Interface().(type) {
 		case *pg_query.RangeVar:
-			if name := relationName(x); !slices.Contains(named, name) {
-				named = append(named, name)
+			if name := relationName(x); (x.GetSchemaname() != "" || !slices.Contains(hiding, x.GetRelname())) && !slices.Contains(read.reads, name) {
+				read.reads = append(read.reads, name)
 			}
-		case *pg_query.CommonTableExpr:
-			ctes = append(ctes, x.GetCtename())
 		case *pg_query.InsertStmt:
 			write(x.GetRelation())
 		case *pg_query.UpdateStmt:
@@ -686,6 +698,12 @@ func relationsOf(text string) (read sqlRelations) {
 			for _, relation := range x.GetRelations() {
 				write(relation.GetRangeVar())
 			}
+		case *pg_query.CopyStmt:
+			if x.GetIsFrom() {
+				write(x.GetRelation())
+			}
+		case *pg_query.IntoClause:
+			write(x.GetRel())
 		case *pg_query.FuncCall:
 			names := x.GetFuncname()
 			if len(names) == 0 {
@@ -695,31 +713,53 @@ func relationsOf(text string) (read sqlRelations) {
 				read.writes = append(read.writes, call+"()")
 			}
 		}
+		inner := hiding
+		with := message.Descriptor().Fields().ByName("with_clause")
+		if with != nil && message.Has(with) {
+			clause := message.Get(with).Message().Interface().(*pg_query.WithClause)
+			var names []string
+			for _, each := range clause.GetCtes() {
+				names = append(names, each.GetCommonTableExpr().GetCtename())
+			}
+			for index, each := range clause.GetCtes() {
+				seen := names[:index]
+				if clause.GetRecursive() {
+					seen = names
+				}
+				visit(each.GetCommonTableExpr().ProtoReflect(), slices.Concat(hiding, seen))
+			}
+			inner = slices.Concat(hiding, names)
+		}
 		message.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
 			switch {
+			case field == with:
 			case field.IsList() && field.Message() != nil:
 				for index := range value.List().Len() {
-					visit(value.List().Get(index).Message())
+					visit(value.List().Get(index).Message(), inner)
 				}
 			case !field.IsMap() && field.Message() != nil:
-				visit(value.Message())
+				visit(value.Message(), inner)
 			}
 			return true
 		})
 	}
-	visit(tree.ProtoReflect())
-	read.reads = slices.DeleteFunc(named, func(name string) bool { return slices.Contains(ctes, name) })
+	visit(tree.ProtoReflect(), nil)
 	read.table, read.columns = loneWrite(tree, read)
 	return read
 }
 
-// relationName is relation's name as the census names a table: with its schema before it, but the
-// schema public.
+// relationName is relation's name as the census names a table (tableName).
 func relationName(relation *pg_query.RangeVar) string {
-	if schema := relation.GetSchemaname(); schema != "" && schema != "public" {
-		return schema + "." + relation.GetRelname()
+	return tableName(relation.GetSchemaname(), relation.GetRelname())
+}
+
+// tableName is the table name in schema as the census names a table: with its schema before it,
+// but the schema public. Census.Resolution's tables are read by the same rule (admits).
+func tableName(schema, name string) string {
+	if schema == "" || schema == "public" {
+		return name
 	}
-	return relation.GetRelname()
+	return schema + "." + name
 }
 
 // loneWrite is the table read's one write writes and the columns it writes, sorted, where tree is
@@ -851,13 +891,18 @@ func runtimeTable(fn *node, text string) bool {
 
 // admits reports whether Census.Resolution admits statement on this reading: its site is an
 // entry's, which the walk from the handler reaches and no judge's does, and what it writes is the
-// entry's table and columns, or nothing for an entry of no table.
+// entry's table, named by tableName's rule as the parse names table, and columns, or nothing for an
+// entry of no table.
 func (w *writesWalk) admits(statement writeStatement, at reading, table string, columns []string) bool {
-	if w.mode != routeWalk {
+	if w.mode.holds() {
 		return false
 	}
 	for index, entry := range w.table.Resolution {
-		if entry.Site != statement.key || entry.Table != table || !slices.Equal(entry.Columns, columns) {
+		named := entry.Table
+		if schema, name, qualified := strings.Cut(entry.Table, "."); qualified {
+			named = tableName(schema, name)
+		}
+		if entry.Site != statement.key || named != table || !slices.Equal(entry.Columns, columns) {
 			continue
 		}
 		if w.judged[statement.fn] || w.judged[at.fn] {
