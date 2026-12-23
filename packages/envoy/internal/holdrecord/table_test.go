@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// workflows is every workflow of the hold's table, in the design's order.
 func workflows() []Workflow {
 	return []Workflow{WorkflowCutover, WorkflowRollback, WorkflowSelectionRecovery, WorkflowBucketsCreate, WorkflowBucketsRecreate,
 		WorkflowBucketsRestore, WorkflowStreamsUpdate, WorkflowHubRestore, WorkflowStreamsCensus}
@@ -28,9 +27,6 @@ func TestASecondProcessRunningTheSameCommandIsAdmitted(t *testing.T) {
 	}
 }
 
-// admittedOps is a record in which command c of w has every entry it needs before its admission:
-// hold set's intent and done, a done hold prove first for an epochal command, and each command it
-// requires done.
 func admittedOps(w Workflow, c string) []Operation {
 	ops := []Operation{{Command: CommandSet, State: StateIntent}, {Command: CommandSet, State: StateDone}}
 	if Epochal(w, c) {

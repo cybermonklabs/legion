@@ -35,7 +35,7 @@ func clientOf(server *projectaccesstest.Server) *projectaccess.Client {
 
 // TestAccessReadsTheK3Answer: every field of Dispatch's answer reaches Answer, for a person the
 // project's list names and for one it does not. The answer names no repositories, as Dispatch's
-// does not (GET /api/v1/access/projects/{key}).
+// does not (GET /api/v1/projects/{key}/membership).
 func TestAccessReadsTheK3Answer(t *testing.T) {
 	client := clientOf(standIn(t))
 	// The client reads AskedAt on its own clock (UseClock), so the moment it stamps is the one
@@ -191,7 +191,7 @@ func TestAccessSendsTheAccountToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []seen{
-		{"/api/v1/access/projects/PRIV", "carol@example.com", "Bearer the-broker-account-token-not-a-secret"},
+		{"/api/v1/projects/PRIV/membership", "carol@example.com", "Bearer the-broker-account-token-not-a-secret"},
 		{"/api/v1/access/person", "carol@example.com", "Bearer the-broker-account-token-not-a-secret"},
 	}
 	if !reflect.DeepEqual(requests, want) {
@@ -434,7 +434,7 @@ func projectServer(t *testing.T, during func(project string, call int) bool) (*h
 	var mu sync.Mutex
 	calls := map[string]int{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		project := strings.TrimPrefix(r.URL.Path, "/api/v1/access/projects/")
+		project := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/projects/"), "/membership")
 		mu.Lock()
 		calls[project]++
 		call := calls[project]
