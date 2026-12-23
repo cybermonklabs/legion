@@ -29,8 +29,9 @@ type planBackend struct {
 	lookups    goingplan.Lookups
 	issues     map[string]model.Issue
 	// holders is what the plan call read about the holder of each claim it judged, by issue key,
-	// before its leased transaction (fetchHolderLiveness asks the listener with nothing held);
-	// unjudged collects each claim this transaction found that no entry speaks for (build).
+	// before its leased transaction (readPlanClaimHolders before the first build, then each claim a
+	// build left unjudged; fetchHolderLiveness asks the listener with nothing held); unjudged
+	// collects each claim this transaction found that no entry speaks for (build).
 	holders  map[string]planHolder
 	unjudged map[string]model.IssueClaim
 }
@@ -220,7 +221,7 @@ func (b *planBackend) claimPermitted(issue model.Issue, release bool) error {
 	if !release && issue.ClosedAt != nil {
 		return goingplan.Refusal{Reason: "a closed issue cannot be claimed"}
 	}
-	rule := personRule{forcible: !release, override: release && b.writer.credential.Holds(model.ScopePerson)}
+	rule := planClaimRule(b.writer.credential, release)
 	judge := judgement{holder: issue.Claim}
 	if held, read := b.holders[issue.Key]; read && sameHolder(held.judged.holder, issue.Claim) {
 		if held.err != nil {
@@ -234,6 +235,53 @@ func (b *planBackend) claimPermitted(issue model.Issue, release bool) error {
 		return goingplan.Refusal{Reason: "the issue's claim is held by someone else"}
 	}
 	return err
+}
+
+// planClaimRule is the taking rule a plan's claim change is judged by: a claim may be forced, and a
+// release by a credential that holds the person scope acts over any holder.
+func planClaimRule(credential *model.Credential, release bool) personRule {
+	return personRule{forcible: !release, override: release && credential.Holds(model.ScopePerson)}
+}
+
+// readPlanClaimHolders reads, with no transaction open, the holder of each issue a claim change of
+// proposal names, and what the listener answers about each holder the taking rule needs that for
+// (judgeHolder), into holders, so the plan's first build already judges those claims and only a
+// holder that moves after this read costs the call its one redo. A change or a reference the build
+// will refuse is left for the build to answer.
+func (s *server) readPlanClaimHolders(ctx context.Context, actor model.Actor, proposal agentwire.PlanProposal, holders map[string]planHolder) error {
+	for _, change := range proposal.Changes {
+		if change.Tool != "dispatch_claim" {
+			continue
+		}
+		var args struct {
+			Issue   string `json:"issue"`
+			Release bool   `json:"release"`
+		}
+		if json.Unmarshal(change.Arguments, &args) != nil {
+			continue
+		}
+		keys, err := s.planIssueKeys(ctx, s.deps.Store.Pool, args.Issue)
+		if err != nil {
+			continue
+		}
+		rule := planClaimRule(actor.Credential, args.Release)
+		for _, key := range keys {
+			claim, err := s.readIssueClaim(ctx, key)
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			judged := judgement{holder: claim}
+			if !errors.Is(claimBlockedBy(claim, actor, rule, judged, time.Now()), errHolderUnjudged) {
+				continue
+			}
+			judged.live, err = s.fetchHolderLiveness(ctx, *claim)
+			holders[key] = planHolder{judged: judged, err: err}
+		}
+	}
+	return nil
 }
 
 func goingPlanPermission(err error) error {
@@ -394,10 +442,7 @@ func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error
 	if issue, ok := b.issues[ref]; ok {
 		return issue, nil
 	}
-	if named, ok := text.ParseRef(ref, b.server.deps.Origins); ok && named.Kind == "issue" {
-		ref = named.IssueKey
-	}
-	keys, err := issueRefKeysOn(ctx, b.q, ref)
+	keys, err := b.server.planIssueKeys(ctx, b.q, ref)
 	if err != nil {
 		return model.Issue{}, goingPlanPermission(err)
 	}
@@ -424,6 +469,15 @@ func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error
 	}
 	b.issues[ref], b.issues[issue.Key] = issue, issue
 	return issue, nil
+}
+
+// planIssueKeys is the keys of the issues ref names (issueRefKeysOn), as q reads them; ref may be an
+// issue's dispatch:// reference.
+func (s *server) planIssueKeys(ctx context.Context, q queryer, ref string) ([]string, error) {
+	if named, ok := text.ParseRef(ref, s.deps.Origins); ok && named.Kind == "issue" {
+		ref = named.IssueKey
+	}
+	return issueRefKeysOn(ctx, q, ref)
 }
 
 type goingPlanAsk struct {

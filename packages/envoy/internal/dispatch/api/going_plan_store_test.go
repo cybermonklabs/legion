@@ -577,40 +577,53 @@ func TestE4PlanAuthorityReplaysSavedClaimOnlyWhileVisible(t *testing.T) {
 }
 
 // A plan's claim of an issue a session holds is judged by the listener's answer about that
-// session, which the call reads with no transaction open: the first build finds the holder
-// unjudged and rolls back, the call asks the listener once, and the second build decides. A live
-// holder keeps the issue, so the plan is refused and nothing is stored; a holder the listener
-// knows nothing of holds nothing, so the plan is stored. A holder that lets the issue go while the
-// listener is asked is no longer the holder that answer speaks for: the second build judges the
-// issue as it stands, unclaimed, and stores the plan.
+// session, which the call reads with no transaction open, before its first build. A live holder
+// keeps the issue, so the plan is refused and nothing is stored; a holder the listener knows
+// nothing of holds nothing, so the plan is stored. moves is the claim's holder after each read the
+// listener answers, in turn: "session:<id>", "user:<login>", or "" for none. A holder that lets the
+// issue go, or that moves to a person or to the caller, while the listener is asked is judged as
+// it stands, with no read of a holder that is no session; a holder that moves to another session
+// is read once more and judged on the second build; one that moves again is refused as contended.
 func TestE4PlanJudgesASessionHoldersClaimByTheListenersAnswer(t *testing.T) {
 	t.Parallel()
+	const (
+		heldElsewhere = "the issue's claim is held by someone else"
+		contended     = "the issue's claim changed while the plan was checked"
+	)
 	for _, tc := range []struct {
 		name, holder string
-		refused      bool
-		letGo        bool
+		moves, asked []string
+		refusal      string
 	}{
-		{"a live holder keeps the issue", "s-live", true, false},
-		{"a gone holder holds nothing", "s-gone", false, false},
-		{"a holder that lets the issue go while the listener is asked holds nothing", "s-live", false, true},
+		{"a live holder keeps the issue", "s-live", nil, []string{"s-live"}, heldElsewhere},
+		{"a gone holder holds nothing", "s-gone", nil, []string{"s-gone"}, ""},
+		{"a holder that lets the issue go while the listener is asked holds nothing", "s-live", []string{""}, []string{"s-live"}, ""},
+		{"a holder that moves to another session once is judged on the second build", "s-live",
+			[]string{"session:s-gone"}, []string{"s-live", "s-gone"}, ""},
+		{"a holder that moves to another session twice is refused as contended", "s-live",
+			[]string{"session:s-live-2", "session:s-live-3"}, []string{"s-live", "s-live-2"}, contended},
+		{"a holder that moves to a person is refused as held by someone else", "s-live", []string{"user:carol"}, []string{"s-live"}, heldElsewhere},
+		{"a holder that moves to the caller leaves the claim to the caller", "s-live", []string{"user:bob"}, []string{"s-live"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var asked atomic.Int32
-			var letGo atomic.Pointer[func(context.Context) error]
+			asked := make(chan string, 8)
+			var move atomic.Pointer[func(context.Context) error]
 			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || r.URL.Path != "/v1/registry/"+tc.holder {
+				session, found := strings.CutPrefix(r.URL.Path, "/v1/registry/")
+				if r.Method != http.MethodGet || !found {
 					http.NotFound(w, r)
 					return
 				}
-				asked.Add(1)
-				if release := letGo.Load(); release != nil {
-					if err := (*release)(r.Context()); err != nil {
+				asked <- session
+				if hand := move.Load(); hand != nil {
+					if err := (*hand)(r.Context()); err != nil {
 						http.Error(w, err.Error(), http.StatusInternalServerError)
 						return
 					}
 				}
-				writeSessionRecord(t, w, `[{"session_id":"s-live","title":"working"}]`, tc.holder)
+				writeSessionRecord(t, w, `[{"session_id":"s-live","title":"working"},{"session_id":"s-live-2","title":"working"},
+					{"session_id":"s-live-3","title":"working"}]`, session)
 			}))
 			testcleanup.Add(t, listener.Close)
 			mux, db, deps, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
@@ -618,28 +631,39 @@ func TestE4PlanJudgesASessionHoldersClaimByTheListenersAnswer(t *testing.T) {
 			seedMember(t, db, deps, "bob", "full", "")
 			seedExec(t, db, "give the issue's claim to a session", `update issues
 				set claimed_by = jsonb_build_object('kind', 'session', 'id', $2::text), claimed_at = now() where key = $1`, issue, tc.holder)
-			if tc.letGo {
-				release := func(ctx context.Context) error {
+			var moved atomic.Int32
+			hand := func(ctx context.Context) error {
+				next := int(moved.Add(1)) - 1
+				if next >= len(tc.moves) {
+					return nil
+				}
+				kind, id, held := strings.Cut(tc.moves[next], ":")
+				if !held {
 					_, err := db.Pool.Exec(ctx, `update issues set claimed_by = null, claimed_at = null where key = $1`, issue)
 					return err
 				}
-				letGo.Store(&release)
+				_, err := db.Pool.Exec(ctx, `update issues
+					set claimed_by = jsonb_build_object('kind', $2::text, 'id', $3::text) where key = $1`, issue, kind, id)
+				return err
 			}
+			move.Store(&hand)
 			id := e4StartRun(t, mux, db, "bob")
 			client, req := e4Lease(t, served, id)
-			args, err := json.Marshal(map[string]string{"issue": issue})
-			if err != nil {
-				t.Fatal(err)
-			}
-			req.Proposal = &agentwire.PlanProposal{Summary: "Claim the held issue", Changes: []agentwire.PlanChange{
-				{Tool: "dispatch_claim", Arguments: args},
-			}}
+			req.Proposal = &agentwire.PlanProposal{Summary: "Claim the held issue", Changes: []agentwire.PlanChange{e4Claim(t, issue)}}
 			reply, err := client.Call(testwait.Context(t), req)
-			if got := asked.Load(); got != 1 {
-				t.Errorf("the listener was asked about the holder %d times, want once", got)
+			var sessions []string
+			for len(asked) > 0 {
+				sessions = append(sessions, <-asked)
 			}
-			if tc.refused {
+			if !slices.Equal(sessions, tc.asked) {
+				t.Errorf("the listener was asked about %v, want %v", sessions, tc.asked)
+			}
+			if tc.refusal != "" {
 				e4RequirePlanRefusal(t, reply, err, agentwire.CodeCallRefused, "")
+				var refused *agentwire.Error
+				if !errors.As(err, &refused) || !strings.Contains(refused.Message, tc.refusal) {
+					t.Errorf("refusal %v, want one that says %q", err, tc.refusal)
+				}
 				e4RequirePlanCounts(t, db, id, e4PlanCounts{})
 				return
 			}
