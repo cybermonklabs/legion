@@ -27,9 +27,10 @@ go_module_proxy(
 # its own fixture's among them, runs Gazelle with the nested Bazel of the head's module graph:
 # @registry_head_bazel holds the Bazel, the repository cache and the fixture's tree of the head's
 # files, and :head_modules the module tree, which it reads with downloads off, so it reads no
-# network. Its other fixtures read their testdata and fixture_modules. It reserves the two CPUs its
-# nested build runs actions on (registryCPUs in declared_test.go), and the peak memory, in MB, that
-# its process tree held in a run of its fixture in an issue pod, and a tenth more.
+# network. Its other fixtures read their testdata and fixture_modules. It reserves four CPUs and
+# the peak memory, in MB, that its process tree held in sizing run 51265339421 on an arm64 CI
+# runner, and a tenth more: its nested build hands actions two CPUs (registryCPUs in
+# declared_test.go), and the tree's use, Bazel's server and Gazelle beside them, reached 3.7.
 go_test(
     name = "registry_test",
     size = "large",
@@ -79,8 +80,8 @@ go_test(
         "LEGION_REGISTRY_TYPESCRIPT": "$(rlocationpath @registry_inputs//:typescript)",
     },  # keep
     tags = [
-        "cpu:2",
-        "resources:memory:1690",
+        "cpu:4",
+        "resources:memory:1429",
     ],
     deps = [
         "//tools/moves/internal/check",

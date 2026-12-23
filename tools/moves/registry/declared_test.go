@@ -155,7 +155,7 @@ func setupMoveTools(t *testing.T, modules string) {
 	declaredGo(t, modules)
 }
 
-// registryCPUs is the CPUs a nested build runs on, the cpu tag of //tools/moves/registry:registry_test.
+// registryCPUs is the CPUs a nested build hands its actions.
 const registryCPUs = "2"
 
 // bazelTools are the programs a bazel_format map runs.
