@@ -24,3 +24,7 @@ import Engine.Proofs.Outbox.ReceiptEpoch
 import Engine.Proofs.Outbox.WorkAuthorStamp
 import Engine.Proofs.Outbox.DrainPhase
 import Engine.Proofs.Outbox.Witness
+import Engine.Proofs.Outbox.WorkProgress
+import Engine.Proofs.Outbox.DrainProgress
+import Engine.Proofs.Outbox.GrantDispositionFrame
+import Engine.Proofs.R9.ParentOutbox
