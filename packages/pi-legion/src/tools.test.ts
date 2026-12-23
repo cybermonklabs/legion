@@ -291,7 +291,10 @@ test("an A2 worker can report, declare a wait and read the build", () => {
   expect(op).toMatchObject({ enum: ["report", "declare_wait", "read_build"] });
 });
 
-test("an A2 report retries the same request under the pane's own Dispatch identity", async () => {
+test.each([
+  ["implementer", null],
+  ["reviewer", "daf2c200-6e1a-4325-8cf4-036378c5e782"],
+] as const)("A2 %s report replays its launch identity", async (role, round) => {
   const writes: string[] = [];
   const request = "e115361e-9b32-48bd-a1d2-15ffe72d7132";
   const attempt = "0149118c-5d06-43bb-8027-50f529d29856";
@@ -340,23 +343,35 @@ test("an A2 report retries the same request under the pane's own Dispatch identi
     handoffReport: noHandoffReport,
     branchHead: noBranchHead,
     dispatch: async () => client,
-    session: () => claimSession("implementer"),
+    session: () => claimSession(role),
     env: {
       LEGION_ISSUE_MODE: "a2",
-      LEGION_ROLE: "implementer",
+      LEGION_ROLE: role,
       LEGION_SESSION_REQUEST_ID: request,
       LEGION_SESSION_ATTEMPT: attempt,
       LEGION_RUN_EPOCH: "3",
       LEGION_MODE_EPOCH: "2",
+      ...(round ? { LEGION_REVIEW_ROUND_ID: round } : {}),
     },
   });
   const args = {
     op: "report",
-    outcome: "done",
+    outcome: round ? "pass" : "done",
     summary: "Sent the work.",
     evidence: {
       end_commit: "1111111111111111111111111111111111111111",
       link: "https://example.com/proof",
+      ...(round
+        ? {
+            pull_requests: [
+              {
+                repo: "acme/widgets",
+                number: 42,
+                head: "1111111111111111111111111111111111111111",
+              },
+            ],
+          }
+        : {}),
     },
   };
   expect((await tool.execute("", args, undefined, undefined, context())).isError).toBe(true);
@@ -372,7 +387,12 @@ test("an A2 report retries the same request under the pane's own Dispatch identi
     expected_revision: 7,
     run_epoch: 3,
     mode_epoch: 2,
-    evidence: { start_commit: null, end_commit: args.evidence.end_commit, pull_requests: [] },
+    round_id: round,
+    evidence: {
+      start_commit: null,
+      end_commit: args.evidence.end_commit,
+      pull_requests: args.evidence.pull_requests ?? [],
+    },
   });
   const refused = await tool.execute(
     "",
