@@ -258,8 +258,6 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	recordRead("reconcile pull request heads", headErr)
 	recordRead("reconcile parent pull requests", parentErr)
 	recordRead("close pull requests", closeErr)
-	// jobs counts both workflow steps' jobs reads, which the pass logs once below, so the log shows
-	// how many jobs requests a pass made and how many the stored jobs spared it.
 	var jobs jobReads
 	recordRead("reconcile deploy workflow runs", r.reconcileWorkflow(ctx, owner, repo, settings.DeployRepo, settings.DeployWorkflowPath, DeliveryRunKindDeploy, production, now, &jobs))
 	if settings.PRChecksWorkflowPath != settings.DeployWorkflowPath {
@@ -320,12 +318,6 @@ func runsProgressScope(repoFull, workflowPath string) string {
 	return repoFull + " " + workflowPath
 }
 
-// runsStepScope is the regular runs step's scope: the workflow, and the production job names and
-// apply step its runs' jobs were stored under (RunJobs). PutSettings deletes every progress row,
-// but a pass that read the settings before a change still records progress after each window;
-// under the old rule's scope that progress says nothing to a pass under the new rule, which lists
-// the whole backfill window again and so reaches the runs that pass stored under the old rule
-// (ListRunIDsSkippingJobs reads their jobs again).
 func runsStepScope(repoFull, workflowPath string, production Production) string {
 	applyStep := "none"
 	if production.ApplyStep != nil {
@@ -342,8 +334,6 @@ func (r *Reconcile) stepSince(ctx context.Context, step, scope string, now time.
 	return sinceThrough(through, now), nil
 }
 
-// sinceThrough is where a step whose progress stands at through, zero where it has none, starts
-// its window at now (stepSince).
 func sinceThrough(through, now time.Time) time.Time {
 	floor := now.Add(-BackfillWindow)
 	if through.IsZero() {
@@ -355,11 +345,6 @@ func sinceThrough(through, now time.Time) time.Time {
 	return floor
 }
 
-// runsStepSince is stepSince for kind's regular runs step. Where the step has no progress of its
-// own under scope, as at its first pass after the deploy that names it, it starts from the
-// progress the previous release keeps for the step where that progress can stand for the
-// production rule in force (previousRunsProgress), rather than from the backfill window, whose
-// listing reads the jobs of every completed run in it once more.
 func (r *Reconcile) runsStepSince(ctx context.Context, kind DeliveryRunKind, repoFull, workflowPath, scope string, now time.Time) (time.Time, error) {
 	step := runsStep(kind)
 	through, err := ReconcileProgressThrough(ctx, r.pool, step, scope)
@@ -687,17 +672,10 @@ func runsStep(kind DeliveryRunKind) string {
 	return previousRunsStep(kind) + "/production"
 }
 
-// previousRunsStep is the name under which a release whose regular runs step's scope holds no
-// production rule keeps that step's progress.
 func previousRunsStep(kind DeliveryRunKind) string {
 	return "runs/" + string(kind)
 }
 
-// jobReads counts, across the workflow steps of one pass, the completed runs whose jobs the pass
-// read from GitHub (read: each call of ListWorkflowRunJobs, a failed one too) and the completed
-// runs it read no jobs of because ListRunIDsSkippingJobs named them (skipped). runOnce logs both
-// once a pass. The runs backfills hand reconcileRun a nil *jobReads, which counts nothing: their
-// reads are not part of that line.
 type jobReads struct {
 	read, skipped int
 }
