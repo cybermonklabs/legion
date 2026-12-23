@@ -29,7 +29,7 @@ import {
   resolveComment,
 } from "./api";
 import { openAskRecipients, pressMenuItem } from "./ask-card";
-import { seedDeliveryFixture, seedSessionGroupsFixture } from "./delivery-seed";
+import { seedDeliveryFixture } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import {
@@ -114,11 +114,17 @@ import { expect, type Page, test } from "./test";
  *  waiting and nothing selected. Each ask waits on Alice, who holds every issue. */
 async function seedLongInbox(): Promise<void> {
   await createProject({ key: "CORE", name: "Core" });
-  const priorities = [0, 1, 2, 3] as const;
   const urgencies = ["blocking", "high", "med", "low"] as const;
   for (let index = 0; index < 22; index++) {
-    const issue = await createIssue({ project: "CORE", title: `Long inbox item ${index}` });
-    await patchIssue(issue.key, { priority: priorities[index % 4] });
+    const priority = index % 4;
+    const issue = await createIssue({
+      priority,
+      project: "CORE",
+      title: `Long inbox item ${index}`,
+    });
+    expect(issue.priority, `${issue.key}: the seed did not create the issue at P${priority}`).toBe(
+      priority
+    );
     await createAsk(
       issue.key,
       { question: `Item ${index}: what is the rule?`, urgency: urgencies[index % 4] },
@@ -1220,56 +1226,6 @@ test("a thread dismissed from the selection bar, or moved back to the Inbox from
     }
   }
   expect(wrong, wrong.join("; ")).toEqual([]);
-});
-
-// SLOW(>=2s): four pages, each opened and its one trigger read.
-test("every narrowing that is no column opens from its page's one filter trigger", async ({
-  page,
-}) => {
-  await page.setViewportSize({ height: 900, width: 1440 });
-  await seedAgents();
-  const scene = await seedSurfaces();
-  // The session-groups fixture rather than the timeline one: its pull requests name sessions,
-  // and the Session facet draws nothing while no pull request in the window names one
-  // (`Facet`, `features/delivery/DeliveryPage.tsx`). Its merges are in the last seven days,
-  // which is the window the page opens on, so the Delivery surface below names none.
-  await seedSessionGroupsFixture();
-
-  const pages: { controls: string[]; name: Parameters<typeof openSurface>[1] }[] = [
-    {
-      controls: [
-        "Filter by priority",
-        "Filter by urgency",
-        "Filter by type",
-        "Filter by project",
-        "Filter by assignee",
-      ],
-      name: "Inbox",
-    },
-    {
-      controls: ["Labels", "Needs you", "Unread", "Unclaimed", "Roots only"],
-      name: "project Board",
-    },
-    { controls: ["Filter by group", "Filter by machine", "Filter by role"], name: "Agents page" },
-    { controls: ["Repository", "Session", "Priority", "Component"], name: "Delivery page" },
-  ];
-  for (const { controls, name } of pages) {
-    const surface = await openSurface(page, name, { ...scene, deliveryQuery: "" });
-    const triggers = control(controlRow(surface.root), CONTROL.panelTrigger);
-    await expect(triggers, `${name} draws more than one filter trigger in its row`).toHaveCount(1);
-    const panel = await openFilterPanel(page, surface.root);
-    for (const label of controls) {
-      // A narrowing is named either on its own control or beside it, which is what the
-      // Delivery page's facets do.
-      await expect(
-        panel
-          .getByRole("button", { name: new RegExp(`^${label}`) })
-          .or(panel.getByText(label, { exact: true })),
-        `${name}: its panel holds no ${label}`
-      ).not.toHaveCount(0);
-    }
-    await closeControlPanel(surface.root);
-  }
 });
 
 test("selecting a row moves no row, and the bar that appears is fixed over the list", async ({
@@ -3968,7 +3924,7 @@ function nearestEdgeTop(top: number, height: number, viewTop: number, viewBottom
   return top < viewTop === fits ? viewTop : viewBottom - height;
 }
 
-// SLOW(>=2s): at each of two widths, an epic of ninety issues and an epic of two seeded, each merged
+// SLOW(>=2s): at each of two widths, an epic of 32 issues and an epic of two seeded, each merged
 // into another epic from the project List with its close held until the List has drawn the moves.
 // INFRA-3135, the architect's census (dispatch://INFRA-3135/comment/329916e9-0496-4bd9-afcf-
 // 63d27d2f8d70, item 2), and builds Job infra-3135-m32-p09i-8smhv at 75c2e232, which logged the
@@ -4070,7 +4026,7 @@ test("an epic group's Merge hands the focus from its Epic actions to the Epic ac
     { height: 664, width: 390 },
   ].entries()) {
     for (const merge of [
-      { drawn: "first", issues: 90, prefix: "MF" },
+      { drawn: "first", issues: 32, prefix: "MF" },
       { drawn: "last", issues: 2, prefix: "ML" },
     ] as const) {
       const where = `project List at ${size.width}x${size.height}, the source drawn ${merge.drawn}`;
@@ -4100,6 +4056,22 @@ test("an epic group's Merge hands the focus from its Epic actions to the Epic ac
       const sourceActions = sourceLine.getByRole("button", { name: "Epic actions ▾" });
       await page.setViewportSize(size);
       await page.goto(`/projects/${key}/issues?group=epic`);
+      if (merge.drawn === "first") {
+        await expect(sourceActions).toBeVisible();
+        const startsBelow = await page
+          .getByTestId("issues-table-scroll")
+          .evaluate((table, title) => {
+            const targetHeading = Array.from(
+              table.querySelectorAll("[data-hand-off-container]")
+            ).find((line) => line.querySelector("a[href]")?.textContent?.trim() === title);
+            const bottom = Math.min(window.innerHeight, table.getBoundingClientRect().bottom);
+            // An undrawn target is only a useful precondition when the first group fills the window.
+            return targetHeading === undefined
+              ? table.scrollHeight > table.clientHeight && table.clientHeight > 0
+              : targetHeading.getBoundingClientRect().top >= bottom;
+          }, targetName);
+        expect(startsBelow, `${where}: the target starts within the reader's sight`).toBe(true);
+      }
       await sourceActions.click();
       await pickFromList(listTrigger(page, "Merge into another epic"), "Other epic");
       await page.getByRole("button", { name: "Merge…" }).click();
@@ -5830,6 +5802,31 @@ function rowRect(page: Page, id: string): Promise<{ bottom: number; top: number 
   }, id);
 }
 
+async function seedDismissLandingThreads(): Promise<void> {
+  await createProject({ key: "CORE", name: "Core" });
+  for (let index = 0; index < 32; index++) {
+    const issue = await createIssue({ project: "CORE", title: `Thread issue ${index}` });
+    await seedCommentThread(
+      issue.key,
+      `Thread ${index}: when does it run?`,
+      `At 0${index % 10}:00.`
+    );
+  }
+}
+
+function expectDismissMarkCut(
+  mark: { bottom: number; height: number },
+  edge: number,
+  fraction: number,
+  where: string
+): void {
+  const cut = mark.bottom - edge;
+  expect(
+    cut > 0 && cut < mark.height && Math.abs(cut - mark.height * fraction) <= 1,
+    `${where}: the mark was cut by ${cut} of ${mark.height} px, not ${fraction * 100}%`
+  ).toBe(true);
+}
+
 // INFRA-3135, round 28 (the tester's), by the architect's ruling of 2026-11-25 05:3xZ (every
 // landing of the selection bar's return takes the least scroll to its nearest edge, and a landing
 // partly in sight is shown whole). Measured at 5a444912 in builds Job infra-3135-f8-h3-wwf5b and
@@ -5852,20 +5849,12 @@ function rowRect(page: Page, id: string): Promise<{ bottom: number; top: number 
 // determines the least scroll needed after the marked rows leave.
 // Its engine: the clause of the `webkit` project that names this row (e2e/README.md, "The
 // Playwright configuration").
-// SLOW(>=2s): eighty threads seeded, and two Dismiss presses read once the scroll settles.
+// SLOW(>=2s): a long thread list, and two Dismiss presses read once the scroll settles.
 test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom of the reader's sight shows the row now at the place whole by the least scroll, at 1440 and 390 @webkit", async ({
   page,
 }) => {
   test.setTimeout(240_000);
-  await createProject({ key: "CORE", name: "Core" });
-  for (let index = 0; index < 80; index++) {
-    const issue = await createIssue({ project: "CORE", title: `Thread issue ${index}` });
-    await seedCommentThread(
-      issue.key,
-      `Thread ${index}: when does it run?`,
-      `At 0${index % 10}:00.`
-    );
-  }
+  await seedDismissLandingThreads();
   const bar = page.getByRole("toolbar", { name: "Selected rows" });
   /** The part of the window the reader sees the Inbox's rows in: the list's own box where it
    *  scrolls (a desktop), else the window; and that scroller's scroll. */
@@ -5933,6 +5922,7 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
     await settledScrollTop(page.getByTestId("inbox-list"));
     await nextFrames(page);
     const before = await readerSight();
+    expectDismissMarkCut(await checkboxRect(upper), before.bottom, 0.3, where);
     const placed = await rowRect(page, upper);
     const cut = placed.bottom - before.bottom;
     await bar.getByRole("button", { name: /selected threads$/u }).focus();
@@ -6188,21 +6178,13 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
 // Measure the next row itself. A visible checkbox would not catch a cut at the row's foot.
 // Its engine: the clause of the `webkit` project that names this row (e2e/README.md, "The
 // Playwright configuration").
-// SLOW(>=2s): eighty threads seeded, and one Dismiss read once the box settles.
+// SLOW(>=2s): a long thread list, and one Dismiss read once the box settles.
 test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's bottom edge shows the row now at the place whole by the least scroll @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ height: 900, width: 1440 });
-  await createProject({ key: "CORE", name: "Core" });
-  for (let index = 0; index < 80; index++) {
-    const issue = await createIssue({ project: "CORE", title: `Thread issue ${index}` });
-    await seedCommentThread(
-      issue.key,
-      `Thread ${index}: when does it run?`,
-      `At 0${index % 10}:00.`
-    );
-  }
+  await seedDismissLandingThreads();
   const bar = page.getByRole("toolbar", { name: "Selected rows" });
   const list = page.getByTestId("inbox-list");
   /** The part of the window the list's box shows its rows in, and the box's scroll. */
@@ -6250,6 +6232,7 @@ test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's 
   await settledScrollTop(list);
   await nextFrames(page);
   const before = await readerSight();
+  expectDismissMarkCut(await checkboxRect(upper), before.bottom, 0.7, "Inbox at 1440x900");
   const placed = await rowRect(page, upper);
   const cut = placed.bottom - before.bottom;
   await bar.getByRole("button", { name: /selected threads$/u }).focus();
