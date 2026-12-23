@@ -307,11 +307,11 @@ func SessionClause(sessionExpr, viewerParam string) string {
 // registry row's fields. Pass the verified projects from the row being displayed, not a separate
 // roster snapshot. Prior activity does not authorize a newer title, host, or state.
 func RosterFieldsClause(sessionExpr, projectsExpr, viewerParam string) string {
-	return clause("RosterFieldsClause", fmt.Sprintf(`(%[4]s or (%[1]s) = %[3]s::jsonb->>'session'
+	return clause("RosterFieldsClause", fmt.Sprintf(`coalesce(%[4]s or (%[1]s) = %[3]s::jsonb->>'session'
 		or case
 			when %[2]s is null then not %[5]s
 			when jsonb_typeof(%[2]s) = 'array' then %[2]s <@ (%[3]s::jsonb->'sees')
-			else false end)`, sessionExpr, projectsExpr, viewerParam,
+			else false end, false)`, sessionExpr, projectsExpr, viewerParam,
 		ViewerFlag(viewerParam, "all"), ViewerFlag(viewerParam, "private")))
 }
 
