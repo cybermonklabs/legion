@@ -69,3 +69,28 @@ func TestFlowGateFirstRestartOpensRunForPreRecordMember(t *testing.T) {
 		t.Fatalf("restarted pre-record member: got no in-flight identity (%v), want a new run", err)
 	}
 }
+
+func TestFlowGateFirstRestartOpensRunForMemberParkedBeforeBoot(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission, lines := readmittedAdmission(t, 1)
+	runningTree(t, pool, false)
+	ctx := t.Context()
+	apply(t, pool, admission, "old-daemon-park", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 2,
+		Type: "issue.updated", Status: "backlog", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
+	if _, err := applyRankedFact(t, ctx, pool, "daemon", "first-flow-boot", intake.DaemonBooted{Boot: 1}, admission.engine, admission); err != nil {
+		t.Fatal(err)
+	}
+	apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 3,
+		Type: "issue.updated", Status: "todo", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
+	registerApprovedSpec(t, pool, admission, "root-gate")
+	if holdsSlot(t, pool, rmRoot) {
+		t.Fatal("the gate-first path promoted the root, want the restart to run without promotion")
+	}
+	assertMembersBack(t, pool, admission, lines)
+	var restarted int64
+	if err := pool.QueryRow(ctx, `select id from flow_runs where project=$1 and issue=$2 and ended_at is null`,
+		testProject, rmImplementing).Scan(&restarted); err != nil {
+		t.Fatalf("member parked before boot: got no in-flight identity (%v), want a new run", err)
+	}
+}

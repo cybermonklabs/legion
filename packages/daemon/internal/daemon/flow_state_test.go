@@ -13,6 +13,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -149,4 +151,35 @@ func TestStateFlowSnapshotRetriesAcrossFollowCommit(t *testing.T) {
 		}
 	}
 	t.Fatalf("reading after the follow commit: got %+v, want one known in-flight run in %s", flow.Repositories, after)
+}
+
+type recordReadCounter struct {
+	*source
+	reads int
+}
+
+func (s *recordReadCounter) Record(ctx context.Context, tx pgx.Tx, key string, caller *runtime.CallerPod) (api.State, []supervise.Claim, error) {
+	s.reads++
+	return s.source.Record(ctx, tx, key, caller)
+}
+
+func TestIssueRecordDoesNotRetryForChangingFlowReasons(t *testing.T) {
+	t.Parallel()
+	r := newObservedRig(t)
+	src := &recordReadCounter{source: r.src}
+	var version uint64
+	src.flowVersion = func() [2]uint64 {
+		version++
+		return [2]uint64{version}
+	}
+	server := api.NewServer("127.0.0.1", 0, api.Options{
+		State: src, StateTransactions: r.claims.Pool(), OperatorToken: testOperatorToken, Log: quietLogger(),
+	}).Handler
+	req := httptest.NewRequest(http.MethodGet, "/legion/v1/issues/LEGION-301/record", nil).WithContext(t.Context())
+	req.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, req)
+	if response.Code != http.StatusOK || src.reads != 1 {
+		t.Fatalf("record during flow reason changes: got HTTP %d, %d reads; want HTTP 200, one read: %s", response.Code, src.reads, response.Body)
+	}
 }
