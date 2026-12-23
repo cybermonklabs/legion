@@ -260,7 +260,7 @@ func validateNode(n *Node, depth int) error {
 			}
 		}
 	case "table":
-		if len(n.Children) < 2 || n.Children[0].Type != "table_header_row" || !childrenAre(n.Children[1:], "table_row") {
+		if len(n.Children) < 1 || n.Children[0].Type != "table_header_row" || !childrenAre(n.Children[1:], "table_row") {
 			return fmt.Errorf("%w: table requires a header row followed by rows", ErrSchema)
 		}
 	case "table_header_row":
