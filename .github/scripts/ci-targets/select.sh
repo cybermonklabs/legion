@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# select.sh: the targets job's step "Select each leg's tests from the graph" (ci.yaml). On a pull
-# request it lists the targets the change impacts against the base (impacted.sh); it writes the
-# shared Go closure's inputs (ci-executed); it fetches the live test times (live-times.sh fetch,
-# kept in the run's ci-targets artifact beside the selection that read them); and it runs
-# targets.py select over all three, into $RUNNER_TEMP/ci-targets.
-#
-# Env: $RUNNER_TEMP/route (the route ci-route.sh wrote), CI_JOB and CI_LEG_FRESH (the dispatch's
-# inputs), GH_TOKEN and GITHUB_REPOSITORY (live-times.sh), and GITHUB_WORKSPACE.
 set -euo pipefail
 
 out=$RUNNER_TEMP/ci-targets

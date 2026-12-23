@@ -1,31 +1,4 @@
 #!/usr/bin/env bash
-# The merge job's verdict, which its four readings do not give: they report, and this one fails
-# the job on an upstream job whose result is neither success nor skipped, and on a merged report
-# that holds a failed row.
-#
-# Who runs it, and what it takes:
-#
-#   .github/scripts/dispatch-browser-verdict.sh <shard> <alone>
-#       <multiprocess> <visual> <verified-github> <layout>
-#
-# The six are the results of six of the eight jobs the merge job needs, in that order:
-# `${{ needs.shard.result }}`, `${{ needs.alone.result }}`, `${{ needs.multiprocess.result }}`,
-# `${{ needs.visual.result }}`, `${{ needs.verified-github.result }}` and
-# `${{ needs.layout.result }}`. The other two, embedder and multiprocess-witness, are not passed:
-# neither uploads a blob report, a failure of either fails the nightly workflow that calls this
-# one, and reading three names it. Each result is `success`, `skipped`, `failure` or
-# `cancelled`, and `failure` and `cancelled` are what this script fails on, by job name. A lane
-# whose jobs all skipped reaches no verdict: the merge job runs only where a shard, an alone leg or
-# the layout job ran, and reading one fails a leg that owed a blob report and uploaded none.
-#
-# It reads $RUNNER_TEMP/report.json, the report the merge step wrote, for the failed rows of the
-# run. The third of the job's failures, a leg that owed a blob report and uploaded none, is
-# reading one's, where it is found.
-# The runner sets $RUNNER_TEMP for every step.
-#
-# Run from anywhere, with $RUNNER_TEMP set:
-#   .github/scripts/dispatch-browser-verdict.sh success skipped skipped success skipped success
-# CI runs it in dispatch-browser.yaml's merge job.
 set -euo pipefail
 
 usage() {

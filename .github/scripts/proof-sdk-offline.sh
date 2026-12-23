@@ -1,42 +1,10 @@
 #!/usr/bin/env bash
-# Prove the cold and warm frozen installs use the committed proof SDK tarball, with the native
-# fault proxy, its refusal/pass probes and its log verdict. Never install over the checkout.
-#
-# Two halves, so the test reaches no network and Bazel keys its result on the install's inputs:
-#
-#   proof-sdk-offline.sh fetch <out>
-#     The build action of @proof_sdk_offline_fetch (.github/scripts/proof_sdk_offline.bzl), with
-#     the network, in a copy of the install's inputs (//:bun_install_inputs). It seeds the
-#     community skill packages into a cache of its own and copies only those two GitHub packages
-#     into an empty Bun cache, then runs the cold frozen install behind the fault proxy, which
-#     refuses the proof SDK's old GitHub route and passes the package registry. It writes the
-#     cache that install filled to <out>/cache, and the install's exit and the proxy's log to
-#     <out>/proxy.log.
-#     What pins the cache: every registry package is the version and sha512 bun.lock names, which
-#     Bun checks as it downloads; each skill package is the commit its pi-legion tag resolves to
-#     when the action runs, which no input pins, but Bun keeps it under that commit's name and the
-#     frozen install takes it only where it is the commit bun.lock names. Where a tag has moved
-#     upstream, the install asks GitHub for bun.lock's commit, the proxy refuses it, and that
-#     refusal is the cached verdict until an input changes.
-#     An install that fails while the proxy refused nothing (a registry that did not answer, a
-#     stale lockfile, a failed patch) fails the action, so no partial cache is kept. Any refusal is
-#     the verdict, which the test reads, and the action then keeps no cache.
-#
-#   proof-sdk-offline.sh check <fetched>
-#     //.github/scripts:proof_sdk_offline, the test, in the sandbox with no network. It fails on
-#     the fetch's refusals, exit and pass count as the one-step test failed on its own install,
-#     then installs cold (no node_modules) and warm again from a copy of that cache behind the
-#     same proxy: each must finish with no request refused. With no network, a package the cache
-#     does not hold fails the install, so every byte came out of the cache (the registry's packages
-#     and the seeded skills) or the checkout.
 set -euo pipefail
 
 proxy_script=${CI_FAULT_PROXY:-.github/scripts/ci-fault-proxy.py}
 fault_hosts=api.github.com,codeload.github.com,objects.githubusercontent.com
 pid=
 
-# start_proxy <dir>: the fault proxy in fail mode for fault_hosts, logging to <dir>/proxy.log;
-# sets proxy to its URL and pid to its process.
 start_proxy() {
   log="$1/proxy.log"
   local port_file="$1/proxy.port"
@@ -73,7 +41,6 @@ cleanup() {
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
   fi
-  # The test keeps the proxy's log, also where a probe or an install stopped it early.
   if [ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ] && [ -f "${log:-}" ]; then
     cp "$log" "$TEST_UNDECLARED_OUTPUTS_DIR/ci-fault-proxy.log"
   fi
@@ -81,7 +48,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# tally <log>: refused and passed, the requests the proxy refused and passed, each printed by host.
 tally() {
   local seen
   seen=$(awk '$2 == "504" || $2 == "pass" {
@@ -112,7 +78,6 @@ fetch() {
   mkdir -p "$cache"
   seed="$work/seed"
   mkdir -p "$seed"
-  # The seed manifest: pi-legion's two community skill packages, each a github: dependency.
   SEED_MANIFEST="$seed/package.json" bun -e '
     const deps = (await Bun.file("packages/pi-legion/package.json").json()).dependencies ?? {};
     const superpowers = deps.superpowers, compound = deps["compound-engineering"];
@@ -125,11 +90,6 @@ fetch() {
       name: "role-skill-cache", private: true,
       dependencies: { superpowers, "compound-engineering": compound },
     }));'
-  # The seed resolves its two tags with no lockfile, so it also writes registry manifests (which
-  # change from one fetch to the next) and the registry dependencies at their newest versions,
-  # neither of which bun.lock pins. So it installs into a cache of its own, and the GitHub packages
-  # alone (Bun's @GH@<owner>-<repo>-<commit>@@@1 directories) go into the cache the frozen install
-  # fills, which takes every other package at bun.lock's version and sha512.
   BUN_INSTALL_CACHE_DIR="$work/seed-cache" bun install --cwd "$seed" --ignore-scripts
   seeded=0
   for dir in "$work/seed-cache"/@GH@*@@@1; do
@@ -160,20 +120,15 @@ fetch() {
   fi
   { printf '# proof-sdk-offline fetch: the cold frozen install exited %s\n' "$status"; cat "$log"; } > "$out"
   if [ "$status" = 0 ] && [ "$refused" = 0 ]; then
-    # Beside each package's <name>@<version>@@@1 directory Bun writes a link to it by its absolute
-    # path, which a build output cannot hold; Bun finds a package by its directory alone.
     find "$cache" -type l -delete
     find "$cache" -mindepth 1 -type d -empty -delete
   else
-    # A refusal is the verdict, which the test reads from the log; the cache is not what a fetch
-    # from the registry alone would fill, so none is kept.
     find "$cache" -mindepth 1 -delete
   fi
 }
 
 check() {
   local dir=${1:?usage: proof-sdk-offline.sh check <fetched>} fetched fetch_log work status
-  # The fetch's output, a runfiles path ($(rlocationpath) in the target's args).
   [[ "$dir" = /* ]] || dir="$TEST_SRCDIR/$dir"
   fetched=$dir/cache
   fetch_log=$dir/proxy.log
@@ -192,13 +147,9 @@ check() {
     exit 1
   fi
 
-  # This script runs in a copy of its runfiles' main tree (bazel/sh/harness.sh): the install's
-  # inputs as the checkout holds them, with no node_modules, which the installs write here.
   work="$TEST_TMPDIR/proof-sdk-offline"
   mkdir -p "$work/cache"
   export BUN_INSTALL_CACHE_DIR="$work/cache"
-  # Bun refuses a read-only cache and skips each link of a cache it copies a package from, and the
-  # action's outputs are read-only links in the runfiles: a copy of real files, writable.
   cp -RL "$fetched/." "$BUN_INSTALL_CACHE_DIR/"
   chmod -R u+w "$BUN_INSTALL_CACHE_DIR"
   start_proxy "$work"

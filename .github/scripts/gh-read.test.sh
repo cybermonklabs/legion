@@ -1,27 +1,4 @@
 #!/usr/bin/env bash
-# Tests for gh-read.sh: gh_wait_reset, which waits out a spent API budget when its reset falls
-# before the job's or the step's limit and fails by name when it does not, and gh_read's ladder,
-# which takes each attempt through it.
-#
-# Every case runs the real gh against a stand-in GitHub, a local HTTP server
-# (.github/scripts/gh-read-stand-in.py), so the answers the helper reads, their status and
-# headers, are the ones gh gets. gh reaches it as GitHub's local host (GH_HOST=github.localhost,
-# which gh calls over plain http at api.github.localhost) through HTTP_PROXY. The server spends the
-# repository's budget at the first route a case calls, for as many seconds as the case asks, so
-# the refusal does not hang on how fast gh starts on a loaded machine: until then it answers every
-# route 403 with x-ratelimit-remaining: 0, x-ratelimit-reset: that epoch and GitHub's own message,
-# and its rate_limit route reports the core budget at 0 with that reset; after it, a route answers
-# what the case asked for (a body, or a 404).
-#
-# The helper reads the job's start and the step's start off the process tree, as the Runner.Worker
-# process GitHub's runner starts for each job and that process's child, the step's shell. A case
-# runs the helper in a bash under a stand-in Runner.Worker (bash under that name), so the job
-# starts when the case does. The last case reads the real one, on a GitHub runner only, and never
-# under Bazel: ci-leg.sh prepare runs it alone (--runner-worker) on its step's shell.
-#
-# Run from anywhere: .github/scripts/gh-read.test.sh
-# CI runs it as //.github/scripts:gh_read_test in a test-arm64 leg, whose prepare step runs the last
-# case.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -57,10 +34,6 @@ source "$script_dir/test-lib.sh"
 
 at_least() { [ "$1" -ge "$2" ] && echo true || echo false; }
 
-# runner_worker_case reads the job's start off the real Runner.Worker. It holds only when
-# this harness runs on the step's own shell under that worker, not under a Bazel server, so
-# ci-leg.sh prepare runs it alone (--runner-worker) in the leg whose part holds
-# //.github/scripts:gh_read_test, first, early in the job.
 runner_worker_case() {
   echo "case: on a GitHub runner, the job's start is read off the real Runner.Worker"
   if [ "${GITHUB_ACTIONS:-}" != true ]; then
@@ -68,8 +41,6 @@ runner_worker_case() {
   elif [ -n "${TEST_SRCDIR:-}" ]; then
     echo "  SKIP: under Bazel no Runner.Worker is among this test's parents; ci-leg.sh prepare runs this case on its step's shell"
   else
-    # ci-leg.sh prepare runs this case first, early in its leg's job, so the job started less than
-    # 30 minutes ago and no later than now.
     local now deadline
     now=$(date +%s)
     if deadline=$(JOB_TIMEOUT_MINUTES=30 bash -c 'source "$1"; _gh_read_deadline' _ "$script_dir/gh-read.sh"); then
@@ -94,8 +65,6 @@ if ! command -v gh > /dev/null; then
   exit 1
 fi
 
-# The stand-in GitHub is .github/scripts/gh-read-stand-in.py: its header names the files a case
-# writes to its state directory ($work/state here) and what each makes it answer.
 
 stand_in() {
   local server_script=${4:-"$script_dir/gh-read-stand-in.py"}
@@ -117,13 +86,8 @@ mkdir -p "$work/state" "$work/bin" "$work/gh-config"
 stand_in "$work/state" "$work/port"
 port=$(<"$work/port")
 
-# The stand-in runner process: bash under the name GitHub's runner starts each job as.
 ln -s "$(command -v bash)" "$work/bin/Runner.Worker"
 
-# github <spend for seconds|never> [<answer>]: this case's GitHub. `never` leaves the budget
-# whole; a number spends it, at the case's first route request, until that many seconds after it.
-# The answer once the budget is back is a 200 with {"title": "t"} unless the case names 404. The
-# log starts empty.
 github() {
   rm -f "$work/state"/*
   [ "$1" = never ] || echo "$1" > "$work/state/spend-for"
@@ -145,8 +109,6 @@ drive() {
   done
   shift
   local -a command=(bash -c "source \"\$GH_READ\"; $1")
-  # `; exit` keeps the stand-in worker a process of its own: a `-c` holding one command alone
-  # would exec it, and the worker would be gone from the tree the helper reads.
   [ -z "$worker" ] || command=("$work/bin/Runner.Worker" -c '"$@"; exit $?' worker "${command[@]}")
   set +e
   out=$(cd "$work" && env -u JOB_TIMEOUT_MINUTES -u STEP_TIMEOUT_MINUTES -u GITHUB_TOKEN \
@@ -160,24 +122,17 @@ drive() {
   err=$(<"$work/err")
 }
 
-# calls <path>: how many requests the stand-in GitHub answered for that path.
 calls() { awk -v path="$1" '$3 == path' "$work/state/log" | wc -l | tr -d ' '; }
-# nth_at <path> <n>: the epoch (whole seconds) of the n-th request for that path.
 nth_at() { awk -v path="$1" -v n="$2" '$3 == path && ++seen == n { split($1, t, "."); print t[1] }' "$work/state/log"; }
 spent_until() { cat "$work/state/spent-until"; }
 utc() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 errors() { grep -c '^::error::' <<<"$err" || true; }
 warnings() { grep -c '^::warning::' <<<"$err" || true; }
-# refusals: how many requests the stand-in refused for the secondary limit.
 refusals() { [ -f "$work/state/refused" ] && wc -l < "$work/state/refused" | tr -d ' ' || echo 0; }
-# gap_at_least <path> <seconds>: whether the second request for that path came at least that many
-# seconds after the first, by the stand-in's own clock.
 gap_at_least() {
   awk -v path="$1" -v want="$2" '$3 == path { t[++n] = $1 } END { print (n >= 2 && t[2] - t[1] >= want) ? "true" : "false" }' \
     "$work/state/log"
 }
-# logged_wait_names <pattern>: whether the helper logged no wait (a host slower than the wait has
-# none left to sleep and logs none, gh-read.sh's header) or exactly one, matching the pattern.
 logged_wait_names() {
   { [ "$(warnings)" -eq 0 ] || { [ "$(warnings)" -eq 1 ] && grep -q -e "$1" <<<"$err"; }; } && echo true || echo false
 }
@@ -210,16 +165,9 @@ fi
 SH
 } > "$work/clockbin/date"
 chmod +x "$work/clockbin/sleep" "$work/clockbin/date"
-# drive_on_clock <as for drive>: drive with the stand-in clock's sleep and date first on PATH, so a
-# wait the helper sleeps takes a second and a call it makes after the wait reaches the stand-in that
-# many seconds later by the stand-in's clock. The case's `github` starts the clock at the real time.
 drive_on_clock() { drive PATH="$work/clockbin:$PATH" "$@"; }
 
 echo "case: a spent budget whose reset falls before the job's limit is waited out"
-# The wait's line is logged when the helper sleeps; a host slower than the 10 s window has nothing
-# left to sleep and logs none (gh-read.sh's header). So these rows, and the like rows below, read the
-# wait off the stand-in's clock (the second call comes no sooner than the reset) and read the line
-# only when one was logged.
 github 10
 drive_on_clock JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset gh api repos/o/r/pulls/1'
 reset=$(spent_until)
@@ -234,12 +182,6 @@ check "and fails nothing" "$(is "$(errors)" 0)"
 check "gh's own words for the refusal stay in the log, once: the answered call printed none" \
   "$(is "$(grep -c 'API rate limit exceeded for installation ID 1' <<<"$err")" 1)"
 
-# The rows above read the wait's line only when one was logged, since a slow host may have no wait
-# left to sleep. These two hold a wait the helper sleeps to its line: the wait is an hour off under a
-# two-hour limit, so the helper sleeps on any host, and a stand-in sleep first on PATH records the
-# seconds and returns at once. The seconds are the hour less the time the helper took to decide, so
-# the rows hold them to the hour less ten minutes, which no host takes.
-# sleep_stand_in: a sleep for the next drive that records its arguments in $work/sleepbin/slept.
 sleep_stand_in() {
   rm -rf "$work/sleepbin"
   mkdir -p "$work/sleepbin"
@@ -247,8 +189,6 @@ sleep_stand_in() {
   chmod +x "$work/sleepbin/sleep"
 }
 slept() { cat "$work/sleepbin/slept" 2>/dev/null; }
-# drive_recording_sleep <as for drive>: drive with that stand-in sleep first on PATH, so a case that
-# must not sleep reads whether the helper slept from the record, not from the time it took.
 drive_recording_sleep() {
   sleep_stand_in
   if [ "$1" = --no-worker ]; then
@@ -282,8 +222,6 @@ check "and logged that wait, once, naming the retry-after, the seconds and the j
 check "then answered the call after it" "$(is "$status|$out" '0|{"title":"t"}')"
 rm -rf "$work/sleepbin"
 
-# A case that must not wait spends the budget for a minute or more, so a wait would take that
-# long, and reads from a stand-in sleep's record that the helper never slept.
 echo "case: a spent budget whose reset falls past the job's limit fails by name at once"
 github 3600
 drive_recording_sleep JOB_TIMEOUT_MINUTES=1 -- 'gh_wait_reset gh api repos/o/r/pulls/1'
@@ -296,9 +234,6 @@ check "naming the reset and the limit" \
 check "and nothing on stdout" "$(is "$out" '')"
 
 echo "case: a reset before the limit but inside the margin is not waited for"
-# The margin is the time the call and the rest of the step still need after the wait: a reset 40 s
-# away under a one-minute limit leaves less than the 30 s margin. With no margin this case sleeps
-# 40 s.
 github 40
 drive_recording_sleep JOB_TIMEOUT_MINUTES=1 -- 'gh_wait_reset gh api repos/o/r/pulls/1'
 check "fails" "$(is "$status" 75)"
@@ -393,7 +328,6 @@ check "naming the value" "$(contains "$err" "JOB_TIMEOUT_MINUTES is 'ten', not a
 
 echo "case: no Runner.Worker among the step's parents, so no start to measure from"
 if [ "${GITHUB_ACTIONS:-}" = true ]; then
-  # On a runner the real Runner.Worker is an ancestor of every process this harness starts.
   echo "  SKIP: on a GitHub runner every process of this harness runs under its job's Runner.Worker"
 else
   github 60
@@ -403,8 +337,6 @@ else
   check "naming why" "$(contains "$err" 'no Runner.Worker process is among its parents')"
 fi
 
-# Every script that calls the helper runs under set -euo pipefail, most with inherit_errexit: a
-# refused run inside the helper must not end the caller before the helper decides.
 strict='set -euo pipefail; shopt -s inherit_errexit;'
 echo "case: a caller under set -e still gets the wait"
 github 3
@@ -457,7 +389,6 @@ drive JOB_TIMEOUT_MINUTES=1 -- 'gh_read gh api repos/o/r/pulls/1'
 check "fails with the helper's status" "$(is "$status" 75)"
 check "calls the route once, not three times" "$(is "$(calls /repos/o/r/pulls/1)" 1)"
 
-# one_request <path>: the public permanent result and the absence of another attempt.
 one_request() {
   check "returns the helper's permanent status" "$(is "$status" 77)"
   check "after one request, not three" "$(is "$(calls "$1")" 1)"
@@ -472,12 +403,6 @@ drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_read gh api repos/o/r/pulls/1
 one_request /repos/o/r/pulls/1
 check "gh's words reach stderr" "$(contains "$err" '^gh: Not Found (HTTP 404)$')"
 
-# A secondary rate limit spends no budget: GitHub's answer names how long to wait in a retry-after
-# header. Its documentation asks for at least a minute where the answer names none, but such an
-# answer is told apart from any other 403 by its message alone, which the helper does not read
-# (the case below).
-# secondary <status> <retry-after|none> [always]: this case's GitHub refuses the first route call
-# (every route call, with `always`) for a secondary rate limit.
 secondary() {
   echo "$1 $2" > "$work/state/secondary"
   [ "${3:-}" != always ] || touch "$work/state/secondary-always"
@@ -513,8 +438,6 @@ check "gh's own words for the refusal stay in the log, once" \
 check "and none of gh's request trace does" "$(is "$(contains "$err" '^\* Request\|^< \|^> ')" false)"
 
 echo "case: a 403 that names a secondary rate limit, with no retry-after and the budget whole, is gh's own failure"
-# Its status and headers are a plain 403's, and the helper decides a rate limit from those alone:
-# the message is the server's text. The ladder (gh_read), or the caller, decides what comes next.
 github never
 secondary 403 none
 drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset gh api repos/o/r/pulls/1'
@@ -539,9 +462,6 @@ check "after waiting once" "$(is "$(calls /repos/o/r/pulls/1)" 2)"
 check "naming it" "$(contains "$err" "^::error::GitHub refused this call for its rate limit again after the wait")"
 
 echo "case: a wrapped command's answer is read through the wrapper"
-# The gh on PATH while the command runs is the helper's own (gh-read.sh's header), so a wrapper
-# that runs gh by name hands the helper the answer of the last gh it ran: the browser lane's bash
-# wrapper, and a shell function that runs the command under timeout, as `wrap` here does.
 wrap='wrap() { timeout 30 "$@"; };'
 github never
 secondary 403 3
@@ -569,9 +489,6 @@ check "calls the route twice" "$(is "$(calls /repos/o/r/pulls/1)" 2)"
 check "the second call came the 2 s retry-after after the first: the helper waited, the ladder would not" \
   "$(gap_at_least /repos/o/r/pulls/1 2)"
 
-# Only the answer decides a rate limit: its status, and its x-ratelimit-remaining and retry-after
-# headers, as GitHub's documentation defines each limit. The message is the server's text, which
-# a gateway's 504 can carry as well as GitHub's own refusal.
 
 echo "case: a 504 whose message names the API budget is gh's own failure"
 github never
@@ -580,8 +497,6 @@ drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset gh api repos/o/r/p
 own_failure /repos/o/r/pulls/1 '^gh: API rate limit exceeded for installation ID 1\. (HTTP 504)$'
 
 echo "case: a 404 that spent the last of the budget is gh's own failure"
-# The call that spends the budget's last unit carries x-ratelimit-remaining: 0 with its own
-# answer; only a 403, a 429 or GraphQL's 200 is a refusal.
 github never
 reply 404 "Not Found" spent
 drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset gh api repos/o/r/pulls/1'
@@ -608,9 +523,6 @@ source "$script_dir/gh-read-response-cases.sh"
 source "$script_dir/gh-read-rate-cases.sh"
 
 echo "case: in a Legion pane, whose gh refuses unless it is the first gh on PATH, the call goes through"
-# A pane's gh (`legion gh`) exits 2 when the first gh on PATH is not its own wrapper. The helper's
-# gh takes its own directory off PATH before it runs the real one; the gh first on PATH here does
-# what the pane's does.
 rm -rf "$work/panebin"
 mkdir -p "$work/panebin"
 printf '%s\n' '#!/usr/bin/env bash' \
@@ -625,8 +537,6 @@ drive JOB_TIMEOUT_MINUTES=5 PATH="$work/panebin:$PATH" -- 'gh_wait_reset bash -c
 check "and so is one through bash -c, gh's answer unread" "$(is "$status|$out|$err" '0|{"title":"t"}|')"
 rm -rf "$work/panebin"
 
-# These routines inspect only the identity published by the case's pre-exec gh wrapper.
-# cat, test, rm, kill, wait and sleep are the I/O seams for disposable state fixtures.
 prepare_pid_record() {
   rm -f -- "$1" "$1.next"
 }
@@ -634,7 +544,6 @@ prepare_pid_record() {
 pid_record_state() {
   local identity pid ticks stat proc tail
   local -a fields=()
-  # A sentinel keeps command substitution from discarding extra trailing record lines.
   if ! identity=$(cat -- "$1" 2>/dev/null && printf .); then
     echo invalid
     return
@@ -645,7 +554,6 @@ pid_record_state() {
     echo invalid
     return
   fi
-  # Cleanup supplies the identity it first read, so a changed publication cannot name a new target.
   if [ -n "${2:-}" ] && [ "$identity" != "$2" ]; then
     echo gone
     return
@@ -654,7 +562,6 @@ pid_record_state() {
   ticks=${identity#* }
   proc="/proc/$pid/stat"
   if stat=$(cat -- "$proc" 2>/dev/null) && [[ $stat == "$pid ("*") "* ]]; then
-    # comm may contain spaces and closing parentheses. Field 3 follows its LAST closing one.
     tail=${stat##*) }
     if [[ $tail =~ ^[RSDZTtXxKWPI](\ -?[0-9]+){18}\ [0-9]+(\ -?[0-9]+)*$ ]]; then
       read -r -a fields <<<"$tail"
@@ -684,7 +591,6 @@ stop_recorded_instance() {
     live) ;;
     *) return 1 ;;
   esac
-  # Read the publication and start identity again immediately before signaling.
   state=$(pid_record_state "$record" "$identity")
   case $state in
     invalid) return 1 ;;
@@ -705,12 +611,6 @@ stop_recorded_instance() {
 }
 
 echo "case: a TERM, an INT or a HUP sent to the helper's gh alone (timeout --foreground) reaches the real gh"
-# The helper's gh runs the real one as a child for `gh api`, so it passes the signal on and waits.
-# The route holds its answer 30 s, and the stand-in logs the request before that hold, so one call
-# logged shows the real gh had started and sent it before the signal came, 5 s in: the trap's
-# forwarding is then the only thing that ends it before the hold does. The wrapper publishes
-# its own PID and start ticks before exec, so observation needs only that process's stat.
-# -k 10 makes a helper's gh that does not end on the signal a KILL's 137.
 mkdir -p "$work/maskbin"
 {
   printf '#!/usr/bin/env bash\nset -euo pipefail\nreal_gh=%q\n' "$(command -v gh)"
@@ -744,9 +644,6 @@ for signal in TERM INT HUP; do
 done
 
 echo "case: the real gh starts with INT and QUIT at their default, not ignored"
-# A background simple command starts with both ignored, and gh keeps an ignored INT until it
-# installs a handler of its own, so an INT that comes first would be lost. The helper's gh starts
-# gh from a subshell whose exec does not ignore them.
 rm -rf "$work/maskbin"
 mkdir -p "$work/maskbin"
 cat > "$work/maskbin/gh" <<'PY'
@@ -782,11 +679,6 @@ check "exits 137, timeout's status for a KILL" "$(is "$status" 137)"
 check "and TMPDIR is empty" "$(is "$(ls -A "$work/tmpcase")" '')"
 rm -rf "$work/tmpcase"
 
-# gh release view, edit and upload send a GraphQL lookup and a REST request together, so both are
-# open at once. The helper reads gh's request trace (GH_DEBUG=api) for `gh api` alone, which has
-# one request open at a time: a trace of two open requests let the second answer's headers and
-# body through to the log, a draft release's name and body among them, ahead of release-push.sh's
-# leak guard.
 echo "case: gh release view through the helper prints the release and nothing on stderr"
 github never
 touch "$work/state/release"
@@ -818,13 +710,6 @@ check "with nothing of the release on stderr" "$(is "$(contains "$err" "the draf
 check "and no line of a trace" "$(is "$(contains "$err" '^\* Request\|^< \|^> \|^{')" false)"
 
 echo "case: gh release view under a secondary rate limit: the stand-in refuses one of its two requests, not both"
-# gh sends the GraphQL lookup and the REST read together, so both requests reach the secondary
-# step at once. The hold-secondary knob holds the first until the second has made the same check:
-# under the lock the second waits, finds the refusal given and is answered; without it both would
-# be refused. Which of the two takes the lock first is the threads' race, so what gh then does is
-# not this case's to fix: when the GraphQL lookup is refused gh reads the release from the REST
-# answer, and when the REST read is refused the helper has no answer of gh release view's to read
-# and the rate_limit route finds the budget whole, so gh's failure is the helper's.
 github never
 touch "$work/state/release"
 secondary 403 3
@@ -833,10 +718,6 @@ drive JOB_TIMEOUT_MINUTES=1 -- 'gh_wait_reset gh release view v1 --repo o/r --js
 check "the stand-in refused one request for the secondary limit, not both" "$(is "$(refusals)" 1)"
 check "both requests reached it" "$(is "$(calls /graphql)|$(calls /repos/o/r/releases/tags/v1)" '1|1')"
 
-# A raw answer is printed into gh's request trace as it came, and a line of it can read like gh's
-# own end of a request. The trace of one request runs from its `* Request at` line to its last
-# `* Request took` line, so no line of the body can end it early; a paginated read, several
-# requests in turn, is not traced at all.
 echo "case: a raw answer's line that reads like gh's own end of a request does not end the trace"
 github never
 printf '%s\n' "a raw file's first line" '* Request took 1.5ms' 'a raw line after the forged end of the request' \
@@ -856,10 +737,6 @@ check "prints the raw answer on stdout, whole" "$(contains "$out" '^a raw line a
 check "and nothing on stderr" "$(is "$err" '')"
 
 echo "case: the wait is measured from after the rate_limit read, not before it"
-# The rate_limit route takes 5 s to answer a reset 3 s after the refusal: the budget is back by the
-# time the answer arrives, so the call goes again at once and logs no wait. A clock read before the
-# probe would see the reset still ahead and sleep for it, logging the wait. The 5 s are real, so the
-# helper's own bound on that read (timeout 30) meets a slow answer too.
 github 3
 echo 5 > "$work/state/rate-limit-delay"
 drive JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset gh api repos/o/r/pulls/1'
@@ -868,10 +745,6 @@ check "calls the route twice" "$(is "$(calls /repos/o/r/pulls/1)" 2)"
 check "logs no wait: the reset passed while the rate-limit read answered" "$(is "$(warnings)" 0)"
 
 echo "case: gh_read with no limit set keeps its ladder's retries for a rate limit"
-# With no limit the helper cannot wait, and says so; the ladder still makes its later attempts, as
-# it did before the helper. The stand-in refuses the route's first two calls for the spent budget,
-# its reset an hour off, and answers the third: refusals counted, not a reset the attempts must
-# straddle, so a slow host changes nothing.
 github never
 echo 2 > "$work/state/refuse-calls"
 drive -- 'gh_read gh api repos/o/r/pulls/1'
@@ -882,11 +755,6 @@ check "the two refused ones each named the missing limit" \
   "$(is "$(grep -c 'names no time limit to wait within' <<<"$err")" 2)"
 
 echo "case: a rate-limit read that overlaps the first spend reads the reset whole"
-# The hold-spend-read knob makes a rate_limit read and the first spend's write overlap: the read
-# holds until the spend's request has arrived and opened spent-until, and the spend holds the
-# opened, empty file until the read is done. Under the lock the read comes before the spend can
-# open the file; read outside it, it would find the file empty, raise, and answer nothing (an EOF
-# to gh). The case starts the spend once the stand-in has logged the read, not after a pause.
 github 10
 date +%s%N > "$work/state/hold-spend-read"
 cat > "$work/overlap.sh" <<'SH'
@@ -908,12 +776,6 @@ check "both reached the stand-in" "$(is "$(calls /rate_limit)|$(calls /repos/o/r
 rm -f "$work/overlap.sh" "$work/limit" "$work/limit.err"
 
 echo "case: an error of the stand-in's own reaches the log as its traceback"
-# The stand-in drops one kind of error alone: a ConnectionError, its write into a socket gh
-# closed. Any other error is a fault of its own, and it prints the traceback, so a case the fault
-# breaks shows why beside it; a fault that printed nothing left gh's EOF as its only trace (run
-# 45066092231: an int('') on a half-written spent-until). A second stand-in, its stderr kept in a
-# file, takes a spend that is no number. The server prints an error before it closes the
-# connection, so the traceback is in the file by the time the request has ended.
 mkdir -p "$work/fault-state"
 echo 'not a number' > "$work/fault-state/spend-for"
 stand_in "$work/fault-state" "$work/fault-port" "$work/fault-err"
@@ -936,12 +798,6 @@ check "and prints a traceback that names the fault" \
   "$(contains "$(<"$work/fault-err")" "^ValueError: invalid literal for int() with base 10: 'not a number'$")"
 
 echo "case: a socket closed under the stand-in's answer prints nothing"
-# gh drops the slower of two requests it raced, and the stand-in's write into that socket raises a
-# ConnectionError, which is no fault and prints nothing. A third stand-in, its stderr kept in a
-# file, holds a release's answer release-delay seconds. The client resets its connection once the
-# stand-in has logged the request, a second before the answer is due, so the answer is written
-# into a reset socket. The stand-in's thread count back at idle says the request has ended, and
-# with it any traceback the stand-in would print, before the file is read.
 mkdir -p "$work/drop-state"
 touch "$work/drop-state/release"
 echo 1 > "$work/drop-state/release-delay"

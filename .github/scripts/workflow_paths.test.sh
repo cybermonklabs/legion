@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tests for workflow_paths.py's YAML loader and its reading of a workflow's `on:` (events).
-# Run from anywhere: .github/scripts/workflow_paths.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -13,7 +11,6 @@ source "$script_dir/test-lib.sh"
 
 ln -s "$script_dir/workflow_paths.py" "$work/workflow_paths.py"
 
-# The target's declared PyYAML is on the caller's PYTHONPATH (bazel/tools/defs.bzl), which stays.
 unique_load() {
   PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$work${PYTHONPATH:+:$PYTHONPATH}" python3 -c 'import sys, json, yaml
 import workflow_paths as wp
@@ -23,8 +20,6 @@ except yaml.YAMLError as error:
     print("refused:", wp.one_line(error))' "$1"
 }
 
-# events_of <yaml>: the keys events() reads from the document, each as text, sorted, as JSON, or
-# the exception it raised.
 events_of() {
   PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$work" python3 -c 'import sys, json, yaml
 import workflow_paths as wp
@@ -62,7 +57,6 @@ check "and so is an anchored merge key no alias names" \
   "$(is "$(unique_load $'site: [b]\n&merge <<: {}\n')" '{"site": ["b"]}')"
 
 echo "case: UniqueKeyLoader refuses a merge key written as an alias"
-# The loader refuses the first key-position alias of a merge-tagged scalar at the alias's line.
 check "an alias of a merge key is refused, naming its line, the alias and the merge key's line" \
   "$(contains "$(unique_load $'site: [b]\n&merge <<: {}\n*merge : {}\n')" \
     "^refused: the mapping key '<<' of line 3 is the merge key of line 2 written as an alias (\*merge)")"

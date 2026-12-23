@@ -1,86 +1,8 @@
 #!/usr/bin/env bash
-# Bun is a toolchain, and CI must run the one this repository locks. The pin lives in
-# `.bun-version`. A Dockerfile that declares `ARG BUN_VERSION` must give it the pinned version
-# as its default (nothing passes `--build-arg`, so the default is what every image build
-# resolves), and this check fails until the two agree. One file declares it today:
-# packages/daemon/docker/worker.Dockerfile, whose notices stage fetches Bun's licence at
-# `bun-v${BUN_VERSION}`. A Dockerfile that reads the variable nowhere declares no ARG for it:
-# that default would decide nothing, and a bump would carry an edit that changes no build.
-#
-# What this gate is for is accidental drift: an unpinned setup-bun step, a floating Docker tag, a
-# Bun install that never reads `.bun-version`. It does not try to stop someone who is deliberately
-# overriding the version, since that person can edit this file too. One such shape is known and
-# left uncovered on purpose: `container.options: --env INPUT_BUN-VERSION=…`, which the runner
-# splices into its `docker create` argv, so a step's nested setup-bun reads it. Review catches
-# that, not this script.
-#
-# `oven-sh/setup-bun` cannot enforce its own pin: a missing version file is a `warning()`, and
-# `bun-version` and `bun-download-url` both win over the file when a step sets them. So every
-# job installs Bun through `.github/actions/setup-bun`, and this check fails, in code order:
-#
-#   1. `.bun-version` missing, empty, or not an exact `X.Y.Z` — `1` or `1.3` is a floating tag,
-#      which is the original defect wearing a pinned-looking file,
-#   2. a workflow or action file that cannot be parsed as YAML, or a Dockerfile or manifest that
-#      cannot be decoded as text,
-#   3. a `run:` step that installs or runs an unpinned Bun — the install script, a global
-#      npm/pnpm/yarn install, a `mise use`, a release archive, a `docker run oven/bun:<tag>`, or
-#      a fetch of an `@oven/bun-*` npm package, which holds the same binary the release archive
-#      does and which `.github/actions/setup-bun` reaches as its second source through a URL it
-#      builds from `.github/ci-tools.yaml`, naming no such package itself,
-#   4. a `run:` step that writes an `INPUT_*` variable into `$GITHUB_ENV`, which every later step
-#      inherits — by redirect, heredoc, `tee -a`, or the `{name}<<{delimiter}` form,
-#   5. `oven-sh/setup-bun` (matched case-insensitively) named anywhere but
-#      `.github/actions/setup-bun/action.yml`,
-#   6. an `env:` naming an `INPUT_*` variable at workflow, job, `container:` or step level — an
-#      action reads its inputs from `INPUT_*`, either way,
-#   7. a job `container:` or `services:` image on `oven/bun` whose tag is not the pinned one,
-#   8. that wrapper missing, a step of it that prepends `$GITHUB_PATH` (rule 4 holds its
-#      `$GITHUB_ENV` half, there and everywhere else), or the wrapper not holding exactly one
-#      setup-bun step — that step holds `bun-version-file: .bun-version` and may also pass
-#      `no-cache` (which only turns setup-bun's own cache off and cannot change the version),
-#      and any other input fails; it is checked for what it is, not only for what other files
-#      are not. Its other steps are free to read the pin and restore the cache the version
-#      names, which is what the wrapper does today: what they may not do is hand a later step
-#      an input or a bun of their own, since both outlive this action,
-#   9. that wrapper's last step not calling `ci_tools_verify` on the bun `command -v bun`
-#      gives — oven-sh/setup-bun verifies no checksum of its own, so the bun a lane runs is
-#      held to the `.github/ci-tools.yaml` row of this runner's build variant there and
-#      nowhere else, and a wrapper that lost that step would leave every job of this
-#      repository running whatever the download, the cache or a second source put on PATH,
-#      with this gate green,
-#  10. a `FROM oven/bun` (case-insensitive) whose tag does not come from `${BUN_VERSION}`, a
-#      `FROM` on `ghcr.io/cybermonklabs/legion/ci` — the package every image a CI job fetches is
-#      published into, named by digest — whose digest no row of `.github/ci-images.yaml` holds,
-#      or whose row copies another Bun release (a row is a copy of an upstream image or a build
-#      of a recipe in this repository), an `ARG BUN_VERSION` default that disagrees with the
-#      pin, or a `RUN` of a Dockerfile (backslash continuations joined) that installs Bun. The
-#      row is the one place that says which Bun a base image carries, so a Bun raise keeps the
-#      `oven/bun` row its FROMs leave, and a kept row may go once no pin or FROM names it,
-#  11. a tool-manager manifest (any mise file, `.tool-versions`) naming bun,
-#  12. a `MODULE.bazel` that does not call `bun_toolchain`, the rule bazel/bun/repositories.bzl
-#      defines, exactly once with `version_file = "//:.bun-version"`, or that names a Bun archive
-#      of its own: the Bun every Bazel Bun target runs is the one that rule fetches, and it reads
-#      its release from the pin (and holds the binary to the `.github/ci-tools.yaml` row of the
-#      host), so the pin decides it only while MODULE.bazel hands the rule the pin.
-#
-# Files are discovered by walking the tree, not by asking git, so an unsnapshotted change cannot
-# read green locally. Workflows and actions are parsed as YAML, never grepped, and an image
-# reference is read with the grammar of .github/scripts/ci_images.py, which is the grammar
-# .github/scripts/check-ci-images.sh reads a row of .github/ci-images.yaml with. Every problem
-# is printed with its file and line; the only non-zero exit is a named problem.
-#
-# Run from anywhere: .github/scripts/check-bun-version.sh
-# CI runs it as //.github/scripts:check_bun_version, and its tests as
-# //.github/scripts:check_bun_version_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-# The reference grammar is .github/scripts/ci_images.py's, beside this script in the repository
-# it checks, which PYTHONPATH names: a reference this gate reads is the reference the image gate
-# reads, so a row one of them counts as an oven/bun row is a row the other counts as one too.
-# PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the tree. The caller's
-# PYTHONPATH stays after it: a Bazel target's declared PyYAML is there (bazel/tools/defs.bzl).
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import re
 import sys

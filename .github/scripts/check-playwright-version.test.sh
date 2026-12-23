@@ -1,19 +1,5 @@
 #!/usr/bin/env bash
-# Tests for `check-playwright-version.sh`: the head it passes, each refusal it names, and the
-# repository's own tree, which the last case runs the real check over.
-#
-# Each case builds a miniature repository under a temporary directory and symlinks the real
-# script, and the reference grammar it reads an image reference with (ci_images.py), into it, so
-# the code under test is the code CI runs, not a copy that can drift: the script resolves its
-# root from its own path (`cd "$(dirname "$0")/../.."`), which the symlink puts at the fixture
-# root, and imports the module from the .github/scripts under it.
-#
-# Run from anywhere: .github/scripts/check-playwright-version.test.sh
-# CI runs it as //.github/scripts:check_playwright_version_test, in a test leg of ci.yaml.
 set -euo pipefail
-# Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
-# command substitution on its own: without this, a tree that failed to build is used anyway and
-# the case reports on whatever is there.
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -24,20 +10,11 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# The Playwright the fixture tree agrees on, and the one a drift case moves a single side to.
-# Neither is the release the repository itself resolves, so a case that read the real tree
-# instead of its fixture would fail rather than pass by accident.
 FIXTURE_VERSION=1.59.2
 OTHER_VERSION=1.60.3
-# Made-up digests: nothing pulls them, and what each case reads is the row they match.
 BASE_DIGEST=sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071
 WEED_DIGEST=sha256:9f8e7d6c5b4a30219f8e7d6c5b4a30219f8e7d6c5b4a30219f8e7d6c5b4a3021
 
-# fixture <name>: a tree that passes — a bun.lock resolving Playwright, the row of the base
-# image that copies that same release, and a browser Dockerfile built on that row's digest, with
-# a named stage above the base as the repository's own file has. Echoes the fixture root. Each
-# case names its own tree: two cases sharing a name would share a tree, so a repeated name is
-# refused here rather than surfacing as the `ln -s` below failing.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then

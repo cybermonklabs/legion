@@ -1,17 +1,4 @@
 #!/usr/bin/env bash
-# Sourced by the two harnesses of the private-name check: check-private-names.test.sh (the rules
-# the script spells, its modes and a pull request's text) and check-private-names-terms.test.sh
-# (the deployment's own term list, PRIVATE_NAME_TERMS): what both read and neither alone does. It
-# creates the run's temporary directory, tees the harness's own output to a log that
-# finish_self_log scans with the guard at the end, sources test-lib.sh, and holds the name pieces,
-# the placeholder terms, the fixture repository and the stand-in GitHub API the cases share.
-#
-# Each case builds a miniature git repository under that directory and symlinks the real script
-# into it, so the script under test is the file CI runs: it resolves its root from its own path,
-# which the symlink puts at the fixture root. The names it hunts are assembled from pieces below,
-# so neither this file nor a harness holds one and the check scans them like any other file.
-#
-# Not executable: a harness sources it after its own `set -euo pipefail` and `set +x`.
 # shellcheck disable=SC2034 # the pieces, terms and paths below are the harnesses' to read
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -20,13 +7,6 @@ pr_text_script="$script_dir/check-pr-text.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# Every case's stdout (echoed "case:" lines and `check`'s PASS/FAIL lines) is the harness's own
-# output — the log of its target in a test leg of ci.yaml — so it is also teed to self_log, which
-# finish_self_log, the last case of each harness, scans with the guard itself: a future case that
-# prints an assembled form or a placeholder term turns red there, in the suite, before it ever
-# reaches a real job log. `exec 3>&1 4>&2` keeps the real terminal fds reachable so the redirection
-# can be undone before reading the file: a process substitution's write end must close (and its
-# process be waited on) before its output is guaranteed to be flushed to disk.
 self_log="$work/suite-output.log"
 exec 3>&1 4>&2
 exec > >(tee "$self_log") 2>&1
@@ -57,19 +37,12 @@ vendored_nats="packages/claude-envoy/dist/envoy-channel.js"
 tailnet_suffix="ts.net"
 tailnet_label="realtailnet"
 
-# The term list every case runs the guard under, unless a case sets its own: placeholder terms
-# standing in for the deployment's own list (PRIVATE_NAME_TERMS, an Actions secret), on a pull
-# request's event. One holds regex characters, to show a term is a fixed string, and one a "/",
-# standing in for an owner/repository form. Whatever list or event the job's own environment
-# holds is replaced, never read: no test leg of ci.yaml holds the deployment's list.
 planted="zephyr-orchard"
 planted_dotted="copper.kettle"
 planted_owner="lanternfish/harbor-map"
 planted_terms=$(printf '%s\n' "$planted" "$planted_dotted" "$planted_owner")
 export GITHUB_EVENT_NAME=pull_request
 export PRIVATE_NAME_TERMS=$planted_terms
-# gh-read.sh's knob for the waits of its ladder, which check-pr-text.sh also waits by before it
-# reads a list again: no case waits for a read again unless it sets its own.
 export GH_RETRY_SECONDS=0
 
 names_planted() {
@@ -106,10 +79,6 @@ run_check() {
   set -e
 }
 
-# run_check_as <event> <terms> <root> [path...]: run_check under that GITHUB_EVENT_NAME and
-# PRIVATE_NAME_TERMS, where `-` leaves the variable unset (a run outside Actions, a job that maps
-# no secret). With stdout_only=yes in its environment, `out` holds the script's stdout alone: the
-# verdict a caller reads there, apart from the notice or warning on stderr.
 run_check_as() {
   local event=$1 list=$2 root=$3
   shift 3
@@ -124,14 +93,6 @@ run_check_as() {
   set -e
 }
 
-# argv_grep <file> <log>: writes a grep for a case's PATH that appends to <log> each pattern it is
-# handed on its command line (an -e or --regexp value, or the first operand when it has neither -e
-# nor -f), never a file's path, then runs the grep that PATH named when argv_grep ran, with the
-# same arguments. A call shaped as check-private-names.sh's search runs grep (-o and -Z) also
-# appends one line, `<search grep -f>` when its patterns came from a file and `<search grep -e>`
-# otherwise, so a case sees that the search itself reached this grep: the masking's own greps fill
-# the log too. Both paths are written into the script as it is made, before the case puts it on
-# PATH, so it never finds itself as the grep it runs.
 argv_grep() {
   {
     printf '#!/usr/bin/env bash\nREAL_GREP=%q\nARGV_LOG=%q\n' "$(command -v grep)" "$2"
@@ -159,11 +120,6 @@ GREP
   chmod +x "$1"
 }
 
-# failing_git <dir> <word>...: writes <dir>/git, a git that fails as a read that breaks does when
-# its arguments hold every <word>, and runs the git that PATH named when failing_git ran otherwise.
-# short_git <dir>: writes <dir>/git, a git whose `log -z` exits 0 with its first record alone, as a
-# read that comes back short does, and that runs that git otherwise. A case puts <dir> first on
-# PATH for one run.
 failing_git() {
   local dir=$1
   shift
@@ -198,16 +154,6 @@ GIT
   chmod +x "$1/git"
 }
 
-# THE PULL REQUEST'S HISTORY, for a case whose script reads git: a commit list GraphQL answers
-# short. The bare repository pr_remote (`$work/remote/example/repo`, the GITHUB_SERVER_URL
-# run_pr_text names) holds main and refs/pull/7/head, as GitHub's does, and serves a partial clone
-# (uploadpack.allowFilter) and a commit fetched by its id (uploadpack.allowAnySHA1InWant). A case
-# builds commits with git itself in the work tree pr_src, on the branch `pr`, which pr_start puts
-# back on main (made, with docs/notes.md of three lines, the first time): pr_git_commit commits,
-# pr_many adds many commits at once, and pr_push pushes main and the head, names the head in the
-# event and in the pull request as GitHub has it now, and writes the comparison GraphQL answers
-# (`$work/compare`, a page of 100 a JSON object, and `$work/pr-commits`) from git's own list of
-# main..head.
 pr_src="$work/pr-src"
 pr_remote="$work/remote/example/repo"
 pr_git() {
@@ -230,14 +176,10 @@ pr_start() {
   pr_git checkout -q -f -B pr main
   pr_git clean -q -f -d -x
 }
-# pr_git_commit <message>: commits what is staged, or nothing, with that message, at the date
-# pr_many writes too.
 pr_git_commit() {
   GIT_AUTHOR_DATE=2026-11-01T00:00:00Z GIT_COMMITTER_DATE=2026-11-01T00:00:00Z \
     pr_git commit -q --allow-empty -m "$1"
 }
-# pr_many <n> <message>: n more commits on the branch, each changing nothing, with that message,
-# written by one git fast-import; the first names the branch's tip as its parent.
 pr_many() {
   local n=$1 message=$2 i bytes when parent
   bytes=$(printf '%s\n' "$message" | LC_ALL=C wc -c)
@@ -268,59 +210,6 @@ pr_push() {
     > "$work/compare"
 }
 
-# write_pr_text <title> <body> <commit message> [branch] [author email] [committer email]: writes
-# the fixture check-pr-text.sh reads as CI runs it. A pull_request event payload carries the head
-# the run checks (its base and head sha, and its one commit). The stand-in `gh` stands in for
-# GitHub's GraphQL server for the script's two queries (`gh api graphql --input -`: PrText, and
-# ThreadComments for a review thread's comments past its first 20, or from their first page when
-# it names no cursor, which it answers as PrText answers that page). It answers only the fields a
-# round asks for (each `@include` flag), in GraphQL's own shapes, so the real filters that feed the
-# required check run for real, rather than filters the stub fakes; it refuses a read of another
-# repository or pull request, or one not sent as --input -. A pull request other than #7, N, is
-# one it answers when a case lays it out under `$work/pr.N` as `$work` is laid out for #7, and it
-# answers find-pr-payload.sh's QueuedPull read of a pull request with its number and its event's
-# base and head sha: pr-title-check.sh's merge-group case reads two. The files it answers from keep the
-# REST shapes the cases write. The pull request as it is now is `$work/pull` (the event's own
-# unless a case rewrites it): title, body, head.ref, base.ref and updated_at. The comparison of
-# the base branch
-# with the head the query names comes from `$work/compare` (one REST compare page a JSON object,
-# as `gh api --paginate` prints them: each a GraphQL page, the first's total_commits the
-# totalCount) when that head is the event's, and from `$work/pr-commits`, whatever head the pull
-# request has by then, when it is not: a run that asked for the pull request's head rather than
-# the event's would read the later commit the mid-run-push case appends there. Each commit is
-# answered with its message, its author and its committer, though PrText asks for its message
-# alone: a case shows the script reads neither of the others. The issue comments, reviews and
-# review threads come a page of
-# 100 at a time: page N of each is `$work/<list>.N` (`comments`, `reviews` or `review-comments`;
-# each item in the REST shape, its id GraphQL's fullDatabaseId), the totalCount is the items of
-# every page a case wrote, a next page follows while page N+1 exists, and page N's cursor is "N".
-# An item of a `review-comments` page is a review thread holding that one comment or, when the
-# item is a list, those comments: on the thread's first page as many as PrText asks for, then 100 a
-# page. A page that is not a list is answered as it is. `$work/cut.<list>` (commits, comments,
-# reviews, threads, or thread for each thread's comments) holding N makes page N say no more
-# follow while the totalCount still counts every page, as GitHub's comparison does at 1000
-# commits; `$work/miscount.<list>` (comments, reviews, threads, or thread for each thread's
-# comments) holding N makes the first N
-# answers that carry that list (for thread, PrText's that ask for the threads and every
-# ThreadComments answer) report a totalCount one fewer than the items the list holds across its
-# pages, as GitHub's answer did on #5960 (5 counted, 6 listed); `$work/null.thread` holding N
-# answers every review thread's comments as null, no page, in the Nth answer that carries them
-# (counted as for miscount.thread); `$work/base-gone` answers no base
-# branch; `$work/compare-not-found` answers the comparison as GitHub answers one it cannot make,
-# null with a NOT_FOUND error at its path, on which gh fails; `$work/graphql-fails` holding N
-# fails the Nth GraphQL call as gh fails on an answer that carries an error; and
-# `$work/graphql-rate-limited` holding `N SECONDS` answers the Nth GraphQL call as GraphQL answers
-# a spent budget (HTTP 200, an error of type RATE_LIMITED, "API rate limit already exceeded", gh
-# failing on it), the budget back SECONDS later, and with `N SECONDS type` the same error with
-# words that name no rate limit (gh-read.sh reads neither: the rate_limit route decides). GET
-# /rate_limit (`gh api rate_limit --jq <filter>`, as gh-read.sh reads it) answers that reset for
-# the graphql budget at 0 until it passes, and both budgets whole otherwise. Any other call, a REST
-# read among them, it refuses. A case rewrites those files, then calls run_pr_text, which runs the
-# script and sets `out` and `status`; the stub logs each call it is handed to `$work/calls`, a
-# GraphQL call as `graphql <operation> <variables>`. It answers only the pull request's scalar
-# fields the query selects, so a field the script stops asking for is absent, as GitHub leaves it.
-# The repository's history, which the script reads with git, is a bare repository under
-# `$work/remote` (THE PULL REQUEST'S HISTORY above), which run_pr_text names as GITHUB_SERVER_URL.
 mkdir -p "$work/bin"
 cat > "$work/bin/gh" <<'GH'
 #!/usr/bin/env bash
@@ -510,16 +399,12 @@ case "$1 $2" in
 esac
 GH
 chmod +x "$work/bin/gh"
-# pr_commit <message> [author email] [committer email]: one commit as both routes list it.
 pr_commit() {
   jq -nc --arg msg "$1" --arg author_email "${2:-dev@example.com}" \
     --arg committer_email "${3:-dev@example.com}" \
     '{commit: {message: $msg, author: {name: "Dev", email: $author_email},
                committer: {name: "Dev", email: $committer_email}}}'
 }
-# write_pr_event <title> <body> [branch]: the event payload and the pull request as GitHub has it
-# now, with the placeholder head event-head-sha until pr_push names a commit, and no list, cut or
-# failure a case wrote before.
 write_pr_event() {
   local title=$1 body=$2 branch=${3:-fix/keep-the-order}
   printf '%s' "$body" > "$work/pr-body"
@@ -542,8 +427,6 @@ write_pr_text() {
   jq -nc --argjson commit "$commit" '{total_commits: 1, commits: [$commit]}' > "$work/compare"
   jq -nc --argjson commit "$commit" '[$commit]' > "$work/pr-commits"
 }
-# The script's git runs under no configuration of this machine (a URL rewrite, a signing
-# setting), as on a runner.
 run_pr_text() {
   if [ $# -gt 0 ]; then write_pr_text "$@"; fi
   : > "$work/calls"
@@ -554,10 +437,6 @@ run_pr_text() {
   status=$?
   set -e
 }
-# run_pr_text_in_job <minutes>: run_pr_text as a job's step, under a job limit of that many
-# minutes (JOB_TIMEOUT_MINUTES, no step limit) and a stand-in Runner.Worker (bash under the name
-# GitHub's runner starts each job as), whose start gh-read.sh reads as the job's: the job starts
-# when the case does. Also sets `seconds`, the run's wall time.
 mkdir -p "$work/job"
 ln -s "$(command -v bash)" "$work/job/Runner.Worker"
 run_pr_text_in_job() {
@@ -565,8 +444,6 @@ run_pr_text_in_job() {
   : > "$work/calls"
   started=$(date +%s)
   set +e
-  # `; exit $?` keeps the worker from replacing itself with the script, which would take it out
-  # of the process tree the helper reads.
   out=$(env -u STEP_TIMEOUT_MINUTES JOB_TIMEOUT_MINUTES="$1" GITHUB_EVENT_PATH="$work/event.json" \
     GITHUB_REPOSITORY=example/repo GITHUB_SERVER_URL="file://$work/remote" PR_TEXT_TEST_DIR="$work" \
     GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
@@ -575,8 +452,6 @@ run_pr_text_in_job() {
   set -e
   seconds=$(($(date +%s) - started))
 }
-# app: who posted an item a case writes, unless the case says otherwise: an App installed on the
-# repository, which posts as a Bot, with the association every Legion App's comments carry here.
 app='{"user": {"login": "dev-app[bot]", "type": "Bot"}, "author_association": "CONTRIBUTOR"}'
 items() {
   local list='[]'
@@ -597,11 +472,7 @@ by() {
 }
 
 clean_pr() { write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"; }
-# receipt <output>: the JSON object of a run's PR_TEXT_RECEIPT line.
 receipt() { sed -n 's/^PR_TEXT_RECEIPT //p' <<< "$1"; }
-# receipt_is <output> <mode> <rules> <updated_at>: true when the run printed one receipt, and it is
-# exactly that mode's, with those rules (a JSON list), for #7 at the event's head, with that
-# updated_at; false otherwise.
 receipt_is() {
   if [ "$(grep -c '^PR_TEXT_RECEIPT ' <<< "$1" || true)" = 1 ] &&
     jq -e --arg mode "$2" --argjson rules "$3" --arg at "$4" \
@@ -612,8 +483,6 @@ receipt_is() {
     echo false
   fi
 }
-# receipts <output>: how many PR_TEXT_RECEIPT lines the run printed, so a run that must print none
-# is told from one that printed one.
 receipts() { grep -c '^PR_TEXT_RECEIPT ' <<< "$1" || true; }
 
 finish_self_log() {

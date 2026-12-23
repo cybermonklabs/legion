@@ -1,36 +1,4 @@
 #!/usr/bin/env bash
-# Writes the THIRD_PARTY_NOTICES of every Go release archive this repository ships into the
-# directory it is given, after it checks that the release binaries Bazel cross-built for the test are
-# the ones the target lists and release-build-legion.sh name; it prints the SHA-256 of each binary
-# and the line count of each file it wrote.
-#
-# //.github/scripts:go_release_notices runs it, with the record of each binary it built
-# (families/release.bzl there): a file named <command>_<os>_<arch> that holds the binary's SHA-256.
-#
-# What it covers, per release target: `legion` (release.yaml's legion_build job), over
-# `release-push.sh legion-targets`; the listener and the agent-secrets pair
-# (release-envoy-listener.yaml), over the envoy list of .github/go-release-targets.json; the
-# agent-secrets client, over .github/agent-secrets-client-targets.json; and every envoy-infra
-# command (release-envoy-infra.yaml), over .github/envoy-infra-targets.json. Each notices file is
-# written with that release build's own GOOS and GOARCH, and its CGO_ENABLED wherever the release
-# sets one, so the notices are the ones the release ships, and a module whose license cannot be
-# determined fails the pull request before a release does. The listener's release build sets none,
-# so its notices here are written with the default of the runner this script runs on, which on
-# ubuntu-24.04-arm is not the release's (the loop below says why that leaves them the same).
-#
-# Writing notices loads packages without type-checking them, so the commands no other target
-# compiles for every release target are compiled too, by Bazel before the test starts: `legion` for
-# each of its targets, linked with the release's -X list, the darwin agent-secrets client, and every
-# command of packages/envoy/infra/cmd for each envoy-infra target, each with cgo off, as their release
-# builds set CGO_ENABLED=0. A compile error on one platform, or an -X the linker refuses, fails the
-# pull request rather than the release after the merge. This script fails when a target list names a
-# binary that was not built, or a binary was built that no list names, and when the go command that
-# release-build-legion.sh's link mode runs is not the one legion was built as: CGO_ENABLED=0, the
-# target's GOOS and GOARCH, and the -X list LEGION_RELEASE_LDFLAGS holds, which the target sets from
-# the x_defs it links legion with.
-#
-# Run from anywhere:
-#   LEGION_RELEASE_LDFLAGS=<-X list> .github/scripts/go-release-notices.sh <notices directory> <record>...
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -42,8 +10,6 @@ fail() {
 notices=${1:-}
 [ -n "$notices" ] || fail "needs the directory to write the notices into"
 shift
-# The directory and the records are resolved before the cd, so a relative path is the caller's, and
-# the go commands below run from the repository root whatever directory the caller started this in.
 mkdir -p "$notices"
 notices=$(cd "$notices" && pwd)
 declare -A built=()
@@ -66,7 +32,6 @@ if [ -n "$infra_targets" ]; then
   infra_commands=$(go -C packages/envoy/infra list ./cmd/...)
 fi
 
-# The binaries the lists name, against the ones Bazel built.
 expected=()
 for target in "${legion[@]}"; do expected+=("legion_${target/\//_}"); done
 for target in $client_targets; do expected+=("cipher_${target/\//_}"); done
@@ -94,9 +59,6 @@ if [ -n "$missing$unlisted" ]; then
   exit 1
 fi
 
-# The go command release-build-legion.sh's link mode runs for each legion target, read by running
-# the mode with a go of this script's own first on PATH, which records its environment and words, one
-# a line, and builds nothing. Each must be the build of the binary Bazel linked for that target.
 [ -n "${LEGION_RELEASE_LDFLAGS:-}" ] ||
   fail "LEGION_RELEASE_LDFLAGS is unset or empty: set it to the -X list legion's release binaries are linked with"
 recorder=$(mktemp -d)
@@ -125,10 +87,6 @@ for target in "${legion[@]}"; do
   fi
 done
 
-# One subshell per release target: the GOOS, GOARCH and CGO_ENABLED it exports, and the cd below,
-# end with it, so no target's environment reaches the next. The notices script is run from inside
-# its module: it reads the module of the directory it runs in (`go list -m`, and go-licenses over
-# the packages it is given), and takes no -C.
 for target in "${legion[@]}"; do
   (
     export CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}"
@@ -140,15 +98,6 @@ for arch in $arches; do
   (
     export GOOS=linux GOARCH="$arch"
     cd packages/envoy
-    # The listener's release build sets no CGO_ENABLED, so its notices are written with the
-    # default; the agent-secrets pair's sets 0, which is exported after it rather than before.
-    # The default is the runner's: cgo on for the native architecture and off for the other one,
-    # so on ubuntu-24.04-arm it is the reverse of the release's on ubuntu-24.04. The notices do not
-    # change with it: the one package cgo adds is the standard library's runtime/cgo, and
-    # measured on 2026-11-17 at go1.27.3 the listener's notices are byte for byte the same with
-    # CGO_ENABLED 0 and 1 for each of amd64 and arm64, while amd64's and arm64's differ. The
-    # listener itself is compiled in the release's own mode by //packages/envoy:pack_envoy_binaries,
-    # which runs on an x86_64 runner for that reason.
     ../../scripts/go-third-party-notices.sh "$notices/legion-envoy-$arch" ./cmd/listener
     export CGO_ENABLED=0
     ../../scripts/go-third-party-notices.sh "$notices/agent-secrets-$arch" ./cmd/cipher ./cmd/cipher-helper

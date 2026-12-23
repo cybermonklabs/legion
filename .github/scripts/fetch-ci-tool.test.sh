@@ -1,21 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `fetch-ci-tool.sh`: for this machine's row of a tool released as a bare binary
-# (shfmt), as a tarball (nats-server) and as a zip (natscli), it puts the executable at <out> and
-# names the tool, the version and the row; a release whose bytes are not the row's digest, and an
-# archive that holds nothing at the member path the file names, are refused, and neither leaves
-# anything at <out> or beside it; a tool the file names no row for is refused before any fetch;
-# and a system other than Linux (a uname stand-in answering Darwin and arm64) is refused before
-# any fetch, naming the system and the machine. A last case holds each row the file names to the
-# repository's own .github/ci-tools.yaml, so a row renamed or removed there fails here rather than
-# at the first script that fetches it.
-#
-# NO CASE REACHES THE NETWORK. A fixture manifest (CI_TOOLS_MANIFEST) names each release at its
-# github.com address, and CI_TOOLS_GITHUB_BASE=file://<dir> serves those addresses from a
-# directory this file builds. The copies' registry (CI_TOOLS_GHCR_BASE) is a port of 127.0.0.1
-# that nothing listens on: no case here reads a second source, and one that did would fail.
-#
-# Run from anywhere: .github/scripts/fetch-ci-tool.test.sh
-# CI runs it in ci.yaml's test job (//.github/scripts:fetch_ci_tool_test).
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -34,14 +17,12 @@ case $(uname -m) in
 esac
 
 release=$work/release
-# stand_in <path> <name>: an executable at <path> that prints "<name> stand-in" and its arguments.
 stand_in() {
   mkdir -p "$(dirname "$1")"
   printf '#!/bin/sh\necho "%s stand-in $*"\n' "$2" >"$1"
   chmod +x "$1"
 }
 
-# The three releases, each at the path under $release that its github.com address names.
 shfmt_url=https://github.com/mvdan/sh/releases/download/v3.14.1/shfmt_v3.14.1_linux_$arch
 stand_in "$release/${shfmt_url#https://github.com/}" shfmt
 nats_url=https://github.com/nats-io/nats-server/releases/download/v2.15.3/nats-server-v2.15.3-linux-$arch.tar.gz
@@ -58,12 +39,10 @@ import zipfile
 with zipfile.ZipFile(sys.argv[1], "w") as archive:
     archive.write(sys.argv[2], sys.argv[3])
 PY
-# A tarball that holds the binary at a path other than the one fetch-ci-tool.sh names.
 misplaced_url=https://github.com/nats-io/nats-server/releases/download/v2.15.3/misplaced-linux-$arch.tar.gz
 tar -czf "$release/${misplaced_url#https://github.com/}" -C "$work/tar/nats-server-v2.15.3-linux-$arch" nats-server
 
 digest_of() { sha256sum "$release/${1#https://github.com/}" | cut -d' ' -f1; }
-# row <name> <version> <url> <digest>: one manifest row whose primary is <url>.
 row() {
   cat <<EOF
   - name: $1
@@ -81,8 +60,6 @@ row() {
     mirror_member: ""
 EOF
 }
-# manifest <file> <nats-server url> <nats-server digest>: the fixture manifest, whose nats-server
-# row the caller names, for the cases that serve it other bytes or another archive.
 manifest() {
   {
     printf 'registry: ghcr.io/cybermonklabs/legion/ci\ntools:\n'
@@ -95,8 +72,6 @@ manifest "$work/manifest.yaml" "$nats_url" "$(digest_of "$nats_url")"
 manifest "$work/wrong-digest.yaml" "$nats_url" "$(digest_of "$shfmt_url")"
 manifest "$work/misplaced.yaml" "$misplaced_url" "$(digest_of "$misplaced_url")"
 
-# fetch <manifest> <tool> <out>: runs the helper over the fixture, with its status in $status and
-# what it printed in $out_text.
 fetch() {
   status=0
   out_text=$(env CI_TOOLS_MANIFEST="$1" CI_TOOLS_GITHUB_BASE="file://$release" \
@@ -104,7 +79,6 @@ fetch() {
     "$helper" "$2" "$3" 2>&1) || status=$?
 }
 mkdir -p "$work/runner-temp"
-# left_in <directory>: every entry of <directory>, so a case can say nothing was left there.
 left_in() { find "$1" -mindepth 1 2>/dev/null | sort | tr '\n' ' '; }
 
 echo "a bare release binary"
@@ -146,9 +120,6 @@ check "it names the tool, the system and the machine" \
   "$(contains "$out_text" "names no row of .github/ci-tools.yaml for no-such-tool on a $(uname -s) $(uname -m) machine")"
 check "it makes no directory for <out>" "$(is "$(left_in "$work/out/none")" "")"
 
-# A macOS host answers `uname -m` with arm64 (or x86_64), and every row is a Linux build. Here a
-# uname stand-in first on PATH answers Darwin and arm64, and the manifest serves both shfmt rows,
-# so a helper that read the machine alone would fetch a Linux binary and succeed.
 echo "a system other than Linux"
 {
   printf 'registry: ghcr.io/cybermonklabs/legion/ci\ntools:\n'

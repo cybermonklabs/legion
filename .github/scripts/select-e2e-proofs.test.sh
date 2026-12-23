@@ -1,20 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `select-e2e-proofs.sh`: the matrix e2e.yaml's proof job runs, whether that run must
-# build its head's worker image first (head_worker_image), and the refusal a line
-# this script cannot read gets. The discipline this suite holds is that no input reaches a
-# traceback: every refusal names the file, the row and the remedy, so the case that proves a
-# hosted row with `jj` deleted is refused by name also asserts that the output holds no
-# `Traceback`.
-#
-# Each case builds a miniature repository under a temporary directory and symlinks the real
-# script into it, so the script under test is the file e2e.yaml runs. The fixtures' scripts and
-# rows are invented. One case runs the script over the repository's own
-# .github/e2e-scripts.json and scripts/e2e/, so the real data is checked too, and the last one
-# reads scripts/e2e/*.sh for each kind proof that reads its own head's worker image and holds its
-# row to head_worker_image true.
-#
-# Run from anywhere: .github/scripts/select-e2e-proofs.test.sh
-# CI runs it as //.github/scripts:select_e2e_proofs_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -26,9 +10,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# fixture <name>: a tree that passes — two hosted proofs, one of them with packages, the pinned
-# Oh My Pi and an evidence variable, one proof of the `elsewhere` list, and a scripts/e2e/ holding
-# all three. Echoes the fixture root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -81,9 +62,6 @@ JSON
   echo "$root"
 }
 
-# run_select <root> <event> [requested]: runs the fixture's copy of the script. Sets out, status,
-# proofs, the matrix the run wrote to its GITHUB_OUTPUT, and head_worker_image, what it wrote there
-# for that key.
 run_select() {
   local root=$1 event=$2 requested=${3:-}
   : > "$root/github-output"
@@ -96,7 +74,6 @@ run_select() {
   head_worker_image=$(sed -n 's/^head_worker_image=//p' "$root/github-output")
 }
 
-# write_row_key <root> <list> <index> <key> <json value>: sets one key of one row.
 write_row_key() {
   python3 - "$1/.github/e2e-scripts.json" "$2" "$3" "$4" "$5" <<'PY'
 import json
@@ -110,7 +87,6 @@ path.write_text(json.dumps(data, indent=2) + "\n")
 PY
 }
 
-# drop_row_key <root> <list> <index> <key>: deletes one key of one row.
 drop_row_key() {
   python3 - "$1/.github/e2e-scripts.json" "$2" "$3" "$4" <<'PY'
 import json
@@ -124,7 +100,6 @@ path.write_text(json.dumps(data, indent=2) + "\n")
 PY
 }
 
-# write_row <root> <list> <index> <json row>: replaces one whole row.
 write_row() {
   python3 - "$1/.github/e2e-scripts.json" "$2" "$3" "$4" <<'PY'
 import json
@@ -138,29 +113,23 @@ path.write_text(json.dumps(data, indent=2) + "\n")
 PY
 }
 
-# write_file <root> <text>: replaces the list file with text of any shape, JSON or not.
 write_file() {
   printf '%s\n' "$2" > "$1/.github/e2e-scripts.json"
 }
 
-# proof_count: how many entries the run wrote.
 proof_count() {
   python3 -c 'import json, sys; print(len(json.loads(sys.argv[1])))' "$proofs"
 }
 
-# proof_scripts: every entry's script, in the order the run wrote them.
 proof_scripts() {
   python3 -c 'import json, sys; print(" ".join(e["script"] for e in json.loads(sys.argv[1])))' "$proofs"
 }
 
-# proof_keys <index>: one entry's keys, sorted and comma-separated.
 proof_keys() {
   python3 -c 'import json, sys; print(",".join(sorted(json.loads(sys.argv[1])[int(sys.argv[2])])))' \
     "$proofs" "$1"
 }
 
-# proof_field <index> <key>: one key of one entry. A string is printed as it stands, every other
-# value in its JSON form, so a boolean reads true or false.
 proof_field() {
   python3 -c 'import json, sys
 value = json.loads(sys.argv[1])[int(sys.argv[2])][sys.argv[3]]
@@ -485,9 +454,6 @@ check "a pull_request run with no GITHUB_OUTPUT and no list file fails" "$(is "$
 check "  and names the event alone" \
   "$(is "$out" "::error::EVENT is 'pull_request', and e2e.yaml starts on workflow_dispatch and schedule alone. Give this script one of those, as e2e.yaml's select job does.")"
 
-# The real data, through the real script: every hosted row of .github/e2e-scripts.json against the
-# scripts/e2e/ of this repository.
-#
 readers=$(python3 - "$script_dir/../../scripts/e2e" <<'PY'
 import pathlib
 import re

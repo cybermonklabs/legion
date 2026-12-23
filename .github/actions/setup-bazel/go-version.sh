@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# go-version.sh: prints the Go version go.work names, as rules_go's go_sdk.from_file reads it
-# (`MODULE.bazel#go_sdk.from_file`): its toolchain line, else its go line, without the "go".
-# With --output it writes `go-version=<version>` to $GITHUB_OUTPUT instead, the output
-# actions/setup-go gives, so a Go cache key that names the version reads the same text in a job
-# that runs no setup-go as in a fill that does. host-go.sh holds Bazel's SDK to the same version.
-#
-# A version with no patch number (go 1.27) fails: go.dev serves no archive of that
-# name, and setup-go would report the patch release it installed, not the line's text.
-#
-# Usage: go-version.sh [--output] [go.work]   (default: $GITHUB_WORKSPACE/go.work)
 set -euo pipefail
 
 fail() {

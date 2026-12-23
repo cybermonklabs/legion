@@ -158,9 +158,6 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the action file and line" "$(contains "$out" ".github/actions/local/action.yml:5: 'actions/setup-go@$SHA' lacks go-download-base-url")"
 
-# A setup-go step spelled with the case GitHub ignores, on line 7, with no inputs: GitHub resolves
-# `Actions/setup-go@<sha>` and `actions/Setup-Go@<sha>` to the same action, so the rule holds
-# either spelling to the two inputs.
 for spelling in Actions/setup-go actions/Setup-Go; do
   echo "case: '$spelling', a spelling GitHub resolves to actions/setup-go, is held to the rule"
   root=$(fixture "setup-go-case-${spelling//\//-}")
@@ -181,8 +178,6 @@ YAML
     "$(contains "$out" "^::error::.github/workflows/ci.yaml:7: '$spelling@$SHA' lacks go-download-base-url: https://go.dev/dl and token: '' under with:")"
 done
 
-# A composite action with a setup-go step and no inputs, at .github/actions/<dir>/go/action.yml:
-# a workflow can call one committed under vendor/ or .venv/ like any other.
 for dir in vendor .venv; do
   echo "case: a composite action under a $dir directory is read"
   root=$(fixture "setup-go-under-$dir")

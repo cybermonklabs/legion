@@ -1,31 +1,6 @@
 #!/usr/bin/env bash
-# Tests for the fourth rule of `check-private-names.sh`, the deployment's own term list
-# (PRIVATE_NAME_TERMS), and for the masking and event handling that came with it: a planted term
-# refused in a line and in a path, in any case and by grep's own case folding, its absence passing;
-# a path, a named target and another command's message masked so the log never prints a term or a
-# fragment of one, overlapping terms and a traced run included; several files a mask prints alike
-# counted one by one; the allowed hosts of the committed rules never excusing a term; an unset
-# list warning on a pull request's event and a review's, and outside Actions, its stdout saying
-# that the list was not checked, and failing on the merge queue's, a push's and a dispatched
-# run's; a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checking the committed rules on every
-# event and refusing a list it was handed; a terms run (PRIVATE_NAME_RULES=terms) applying the
-# list alone, refusing an empty list on every event and a public-only run; a scan of another tree
-# (PRIVATE_NAME_SCAN_ROOT) by this checkout's script; the six compound-engineering files in
-# Pi Legion's tree, copied from the installed package, passing only as audited, while a changed
-# byte, a copy elsewhere, another match, a term, another rule and a path are refused; a
-# pull request's text through check-pr-text.sh, list-only (PR_TEXT_LIST_ONLY=yes) too, a
-# stranger's login never printed; and private-names-text-rules.sh, which chooses whether
-# private-names.yaml's text step is list-only, over local repositories and a stand-in gh.
-#
-# The terms are placeholders this file and check-private-names-test-lib.sh set, never a real
-# term, and every case is named by a neutral label, since this script's own output is the CI log;
-# the last case runs the guard over that captured log.
-#
-# Run from anywhere, after `bun install`: .github/scripts/check-private-names-terms.test.sh
-# CI runs it as //.github/scripts:check_private_names_terms_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
-# No tracing: a traced run would print every term the cases below expand.
 set +x
 
 # shellcheck source=.github/scripts/check-private-names-test-lib.sh
@@ -42,9 +17,6 @@ check "counts the finding" "$(contains "$out" '^check-private-names: 1 finding(s
 check "does not print the term" "$(is "$(names_planted "$out")" false)"
 
 echo "case: a run with the list says how many terms it read, and never a term"
-# Each job that maps the secret runs the check once, so its log holds this line once: the proof,
-# on a pull request's own run, that the job read the list. An unset list prints the warning
-# instead.
 terms_read='^check-private-names: PRIVATE_NAME_TERMS: 3 terms read$'
 root=$(fixture term-count-line)
 run_check "$root"
@@ -115,9 +87,6 @@ check "and in the path's own report" "$(contains "$out" "^::error::docs/<name>/n
 check "prints neither half of it" "$(is "$(names_planted "$out")" false)"
 
 echo "case: a path that grep's case folding matches to a term is masked by that same folding"
-# Three spellings grep -F -i folds to a term in a UTF-8 locale and Bash's own lowercasing does not:
-# a long s for an s and a dotless i for an i, against ASCII terms, and a final sigma for a medial
-# one, against a Greek term. Each file is clean inside; only its name names a term.
 root=$(fixture term-folding)
 folding_terms=$(printf '%s\n' moss lift κοσμοσ)
 mkdir -p "$root/docs/a" "$root/docs/b" "$root/docs/c"
@@ -136,10 +105,6 @@ folded=$(LC_ALL=C.UTF-8 grep -i -F -e moss -e lift -e κοσμοσ <<< "$out" ||
 check "prints no spelling grep folds to a term" "$(is "$folded" "")"
 
 echo "case: a Kelvin sign and a dotless i fold to a term the same way in both scan modes"
-# The repository scan and a named path's scan, and the masking of each, run one grep with one
-# pattern per term, so a spelling one of them folds to a term, the others fold too. A file named
-# with a Kelvin sign holds the term in ASCII, so its line is a hit whose path must be masked; a
-# file named with a dotless i is clean; a third file holds the dotless spelling in its text.
 kelvin=$'\xe2\x84\xaa'
 dotless_i=$'\xc4\xb1'
 fold_terms=$(printf '%s\n' kelp lift)
@@ -181,8 +146,6 @@ check "escapes a clean name's colon and comma in the annotation's file property"
 check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
 
 echo "case: two terms that overlap across a path's parts leave no fragment of either"
-# sorrel/wicket and wicket/tamarind share their middle part. Masking the first occurrence alone
-# would leave the tail of the second in the log.
 root=$(fixture term-overlap)
 overlap_terms=$(printf '%s\n' sorrel/wicket wicket/tamarind)
 mkdir -p "$root/docs/sorrel/wicket/tamarind"
@@ -223,8 +186,6 @@ check "names it masked" "$(contains "$out" '^check-private-names: docs/<name>/mi
 check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
 
 echo "case: another command's message about a path that holds a term is masked"
-# find cannot read the locked directory, and says so with its path. Root reads it anyway, so the
-# case needs an unprivileged user, as CI's runner is.
 if [ "$(id -u)" = 0 ]; then
   check "runs as an unprivileged user, which this case needs" false
 else
@@ -261,8 +222,6 @@ check "xtrace in SHELLOPTS: fails on its hits" "$(is "$status" 1)"
 check "xtrace in SHELLOPTS: prints no spelling of a term" "$(is "$(names_planted "$out")" false)"
 
 echo "case: an allowed host of the committed rules is no exception for a term"
-# Each line passes the committed rules: a reserved example host, and the NATS client's property in
-# the bundle that vendors it, each an exception to the host rule.
 root=$(fixture term-allowed-hosts)
 allowed_example="flax.$internal.$example_host_suffix"
 allowed_property="this.$internal.drain"
@@ -278,8 +237,6 @@ check "the reserved example host is named" "$(contains "$out" "docs/notes.md:1: 
 check "the vendored property is named" "$(contains "$out" "$vendored_nats:1: names a term of the deployment's own list")"
 
 echo "case: the built docs site, scanned as docs-pages.yaml's site_names job scans it"
-# That job downloads the site docs-site.yaml's build job built to docs/site/dist and runs the
-# check over that path from the checkout's root with the list, on a push, as this case does.
 root=$(fixture term-site)
 mkdir -p "$root/docs/site/dist/reference"
 printf '<p>clean</p>\n' > "$root/docs/site/dist/index.html"
@@ -293,15 +250,8 @@ check "names the page and its line" \
 check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
 
 echo "case: the packed plugin's dist/ and legion/, scanned as the private-names-packed-plugin action scans them"
-# The action lays the tarball's two directories out at packages/claude-envoy below a directory of
-# its own, which is no git repository, and runs the checkout's script from that directory with
-# PRIVATE_NAME_SCAN_ROOT naming it, over packages/claude-envoy, which holds only those two (this
-# case names them): so the vendored NATS client's exception, a path, holds for that client's
-# bundle there as in the repository, and for no other file.
 plugin_tree="$work/term-plugin-tree"
 plugin_paths=(packages/claude-envoy/dist packages/claude-envoy/legion)
-# run_tree <tree> <path>...: this checkout's script, run from <tree> with PRIVATE_NAME_SCAN_ROOT
-# naming it, over the <path>s, on a merge group with the planted terms.
 run_tree() {
   local tree=$1
   shift
@@ -336,11 +286,6 @@ check "names the file and its line" \
 check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
 
 echo "case: the packed Codex plugin's whole package, scanned as the private-names-packed-plugin action scans it"
-# The action's Codex mode lays the tarball's whole package/ tree out at packages/claude-envoy below
-# a directory of its own, which is no git repository, and runs the checkout's script from that
-# directory with PRIVATE_NAME_SCAN_ROOT naming it, over packages/claude-envoy: so every path the
-# package ships is read, its dot directory included, and the vendored NATS client's exception holds
-# for that client's bundle there, the Claude plugin's same file, and for no other file.
 codex_tree="$work/term-codex-tree"
 codex_root="$codex_tree/packages/claude-envoy"
 codex_files=(.codex-plugin/plugin.json bin/dispatch dist/envoy-channel.js hooks/hooks.json
@@ -372,7 +317,6 @@ for file in "${codex_files[@]}"; do
   printf '%s\n' "$kept" > "$codex_root/$file"
 done
 
-# run_tree_as <terms> <tree> <path>...: run_tree under that term list in place of the planted one.
 run_tree_as() {
   local list=$1 tree=$2
   shift 2
@@ -384,7 +328,6 @@ run_tree_as() {
   status=$?
   set -e
 }
-# names_text <text> <spelling>: true when the text holds that spelling, in any case.
 names_text() { grep -q -i -F -- "$2" <<< "$1" && echo true || echo false; }
 sha256_of() {
   local sum
@@ -395,12 +338,6 @@ noun=$company_proper
 caps=${company_proper^^}
 
 echo "case: the packed Pi Legion plugin's audited compound-engineering files pass only as listed"
-# check-private-names.sh lets the listed matches of the proper-noun rule pass in six files of the
-# compound-engineering package that the Pi Legion plugin bundles, only while each file's whole
-# bytes are the audited ones. Each file is copied from the install bun.lock pins (the target runs
-# with the Bun runner's node_modules) and held to its audited SHA-256 before a case uses it. The
-# action lays the pi-legion tarball's whole package/ tree out at packages/pi-legion below a
-# directory of its own and scans that path from there, as run_tree does.
 repo_dir=$(cd "$script_dir/../.." && pwd)
 audited_installed=
 for candidate in "$repo_dir/packages/pi-legion/node_modules/compound-engineering" \
@@ -440,7 +377,6 @@ audited_saved="$work/audited-files"
 mismatched=()
 for file in "${audited_files[@]}"; do
   mkdir -p "$audited_saved/$(dirname "$file")" "$audited_root/$(dirname "$file")"
-  # The install's files may be read-only; each case writes its copies.
   cp "$audited_installed/$file" "$audited_saved/$file"
   chmod u+w "$audited_saved/$file"
   [ "$(sha256_of "$audited_saved/$file")" = "${audited_sha256[$file]}" ] || mismatched+=("$file")
@@ -451,7 +387,6 @@ if [ ${#mismatched[@]} -gt 0 ]; then
   echo "  FAIL: the installed compound-engineering package is not the one bun.lock pins: ${mismatched[*]}" >&2
   exit 1
 fi
-# restore_audited: the six files back as audited, and the package's own file clean.
 restore_audited() {
   local file
   for file in "${audited_files[@]}"; do cp "$audited_saved/$file" "$audited_root/$file"; done
@@ -608,9 +543,6 @@ check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
 rm "$audited_root/docs/$planted-notes.md"
 
 echo "case: a release's rendered changelog entries, scanned as the private-names-release-notes action scans them"
-# The action downloads the entries a release's build job rendered (release-push.sh fold-notes) to
-# $RUNNER_TEMP/private-names-release-notes, outside the checkout, and runs the check over that one
-# file from the checkout's root, on a push or a dispatched run; the publish job posts that file.
 root=$(fixture term-release-notes)
 notes_dir="$work/term-release-notes-runner-temp/private-names-release-notes"
 mkdir -p "$notes_dir"
@@ -636,7 +568,6 @@ check "a missing file exits 2, so an artifact without the entries never passes a
 echo "case: an unset or empty list on a pull request's event warns, and keeps the other rules' exit"
 root=$(fixture terms-unset-pr)
 unset_warning='^::warning::check-private-names: PRIVATE_NAME_TERMS is unset or empty, so only the'
-# The command that runs the check with the list from a secrets broker, public-only off.
 by_hand='run the check under it: agent-secrets PRIVATE_NAME_TERMS -- env PRIVATE_NAME_PUBLIC_ONLY=no \.github/scripts/check-private-names\.sh \[path\.\.\.\]$'
 run_check_as pull_request - "$root"
 check "pull_request, unset: exits 0" "$(is "$status" 0)"
@@ -657,8 +588,6 @@ run_check_as pull_request - "$root"
 check "a hit of the rules the script spells still fails" "$(is "$status" 1)"
 check "and still warns" "$(contains "$out" "$unset_warning")"
 check "names the hit" "$(contains "$out" 'docs/notes.md:1: names the private deployment repository')"
-# A review on a fork's pull request runs with no secret, as the pull request's own events do, so a
-# review event warns the same way and keeps the committed rules' result.
 root=$(fixture terms-unset-review)
 run_check_as pull_request_review - "$root"
 check "pull_request_review, unset: exits 0 and warns" "$(is "$status:$(contains "$out" "$unset_warning")" 0:true)"
@@ -675,9 +604,6 @@ check "pull_request_review, empty, the same hit: fails, at its line" \
   "$(is "$status:$(contains "$out" 'docs/notes.md:2: names the private deployment repository')" 1:true)"
 
 echo "case: an unset or empty list says on stdout that the deployment's own list was not checked"
-# The warning above is stderr's, so a reader of stdout alone would take a pass of the rules this
-# script spells for a pass of the list. stdout says, beside the verdict, that the list was not
-# checked; outside Actions it ends with the broker command, and on an event it names none.
 root=$(fixture terms-unset-stdout)
 printf 'Ask the %s team.\n' "${planted^}" > "$root/docs/notes.md"
 unchecked="the deployment's own list (PRIVATE_NAME_TERMS) was not checked"
@@ -731,8 +657,6 @@ run_check_as merge_group - "$root"
 check "merge_group, unset, over a tree with a hit: still exits 2" "$(is "$status" 2)"
 check "and reports no finding, having scanned nothing" "$(is "$(contains "$out" 'finding(s)')" false)"
 
-# run_public_only <event> <terms> <root> [path...]: run_check_as with PRIVATE_NAME_PUBLIC_ONLY=yes,
-# as CI's jobs that run a pull request's own workflow files run the check.
 run_public_only() {
   export PRIVATE_NAME_PUBLIC_ONLY=yes
   run_check_as "$@"
@@ -741,12 +665,6 @@ run_public_only() {
 public_notice='^::notice::check-private-names: a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checked only the rules this script spells'
 
 echo "case: a public-only run checks the rules this script spells on every event, with no list"
-# ci.yaml's private-names and pr-title jobs, pr-title.yaml's job, docs-site.yaml's build job and
-# the Bazel tests //.github/scripts:check_private_names, //packages/claude-envoy:pack (the packed
-# plugin's check), both in test-arm64 legs, and //docs/site:build (the built site's), in a
-# test-x86_64 leg, hold no private-name terms and no release credential (the test legs receive
-# only the four R2 cache secrets, the others no secret), so they run public-only and say so;
-# private-names.yaml's job reads the list, with main's scripts.
 root=$(fixture terms-public-only)
 for event in pull_request merge_group push workflow_dispatch; do
   run_public_only "$event" - "$root"
@@ -781,9 +699,6 @@ run_check_as merge_group - "$root"
 unset PRIVATE_NAME_PUBLIC_ONLY
 check "PRIVATE_NAME_PUBLIC_ONLY=no on the merge queue with no list: exits 2, as unset does" "$(is "$status" 2)"
 
-# run_list_only <event> <terms> <root> [path...]: run_check_as with PRIVATE_NAME_RULES=terms, as
-# check-pr-text.sh runs the check in private-names.yaml's text step on an edit of a pull request's
-# title or body.
 run_list_only() {
   export PRIVATE_NAME_RULES=terms
   run_check_as "$@"
@@ -847,11 +762,6 @@ check "PRIVATE_NAME_RULES other than all or terms: exits 2" "$(is "$status" 2)"
 check "says which values it takes" "$(contains "$out" 'PRIVATE_NAME_RULES must be all or terms')"
 
 echo "case: PRIVATE_NAME_SCAN_ROOT scans another tree with this checkout's script"
-# private-names.yaml's job checks main out at trusted/ and the pull request's head at
-# candidate/, and runs trusted/'s script with PRIVATE_NAME_SCAN_ROOT naming candidate/: the head's
-# files are read as data, and its own copy of the script, here one that passes everything, never
-# runs.
-# run_scan_root <terms> <script root> <scan root>: the script of <script root> over <scan root>.
 run_scan_root() {
   set +e
   out=$(
@@ -953,15 +863,11 @@ check "its receipt names the public-only mode, the title rule and rules 1 to 3" 
   "$(receipt_is "$out" public-only '["title","1","2","3"]' 2026-12-18T09:30:00Z)"
 
 echo "case: a pull request's text check that did not reach its verdict prints no receipt"
-# check-pr-text.sh and gh-read.sh copied beside a stand-in check-private-names.sh, so the check can
-# end as no finished run of it does: killed after it read the list, not started, or stopped partway
-# before its closing line.
 stubbed="$work/stubbed-check"
 mkdir -p "$stubbed"
 cp "$script_dir/check-pr-text.sh" "$script_dir/gh-read.sh" "$stubbed/"
 real_pr_text_script=$pr_text_script
 pr_text_script="$stubbed/check-pr-text.sh"
-# stub_check <shell text>: the stand-in check, which runs that text.
 stub_check() {
   printf '#!/usr/bin/env bash\n%s\n' "$1" > "$stubbed/check-private-names.sh"
   chmod +x "$stubbed/check-private-names.sh"
@@ -984,8 +890,6 @@ GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS='' run_pr_text
 check "public-only, a check that does not start: prints no receipt" "$(is "$(receipts "$out")" 0)"
 unset PRIVATE_NAME_PUBLIC_ONLY
 pr_text_script=$real_pr_text_script
-# The report's sed fails on a temporary directory whose name holds a parenthesis, and loses the
-# check's report with it: the run has no verdict, whatever the check's own exit was.
 mkdir -p "$work/tmp(x"
 TMPDIR="$work/tmp(x" GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS='' run_pr_text
 check "a lost report: exits 2, the check's refusal, not sed's 1" "$(is "$status" 2)"
@@ -993,9 +897,6 @@ check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
 TMPDIR="$work/tmp(x" GITHUB_EVENT_NAME=pull_request_target run_pr_text
 check "a lost report from a check that passed: exits 2, no verdict" "$(is "$status" 2)"
 check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
-# A read of the check's report that fails (grep's exit 2) is no "absent", and a receipt jq cannot
-# write is no empty receipt: each leaves the run with no verdict. Shims put first on PATH fail only
-# the receipt's own grep and jq calls and run the real tools for every other call.
 shims="$work/receipt-shims"
 mkdir -p "$shims"
 printf '#!/usr/bin/env bash\nif [ "${1-}" = -qE ] && [[ ${2-} == *"PRIVATE_NAME_TERMS: [0-9]+ terms? read"* ]]; then exit 2; fi\nexec %q "$@"\n' \
@@ -1015,9 +916,6 @@ check "a receipt jq cannot write: exits 2, no verdict" "$(is "$status" 2)"
 check "and prints no receipt, not an empty one" "$(is "$(grep -c '^PR_TEXT_RECEIPT' <<< "$out" || true)" 0)"
 check "and says why" "$(contains "$out" "^::error::check-pr-text: the receipt could not be written")"
 rm "$shims/jq"
-# A report the script cannot print (its cat fails), and a receipt line it cannot print, each leave
-# exit 2 too, not set -e's 1. The cat shim fails only on the report; BASH_ENV defines a printf that
-# fails only for the receipt's format, and runs the builtin otherwise.
 printf '#!/usr/bin/env bash\nif [ "${1-}" != "${1%%/report}" ]; then exit 1; fi\nexec %q "$@"\n' \
   "$(command -v cat)" > "$shims/cat"
 chmod +x "$shims/cat"
@@ -1072,12 +970,6 @@ check "PR_TEXT_LIST_ONLY other than yes or no: exits 2, and reads nothing" \
   "$(is "$status:$(wc -l < "$work/calls")" 2:0)"
 
 echo "case: private-names.yaml's text step is list-only only where the base is main, the head keeps the check's four files and GitHub runs its pull_request workflows"
-# private-names-text-rules.sh, which private-names.yaml runs from main's checkout, decides it. The
-# pull request's history is a bare repository served as GITHUB_SERVER_URL, holding main and each
-# case's head as refs/pull/7/head; the head is checked out at depth 1, as actions/checkout leaves
-# it; and a stand-in gh answers the two reads, GitHub's compare of main's commit with the head (its
-# merge_base_commit, from $rules_dir/merge-base) and the pull request's mergeable state (from
-# $rules_dir/mergeable), each refused while $rules_dir/<read>-refused exists, and logs each call.
 rules_dir="$work/text-rules"
 rules_src="$rules_dir/src"
 rules_remote="$rules_dir/remote/example/repo"
@@ -1117,10 +1009,6 @@ case "$1 $2" in
 esac
 GH
 chmod +x "$rules_dir/bin/gh"
-# rules_case <from> <message> <edit>: a head branched from <from>, with <edit> run in its tree and
-# committed with <message>, pushed beside main as refs/pull/7/head and checked out at depth 1; the
-# event names it, with main as its base and the repository's default branch, and the merge base the
-# stand-in answers is git's own.
 rules_case() {
   rules_git -C "$rules_src" checkout -q -f -B head "$1"
   (cd "$rules_src" && eval "$3")
@@ -1137,8 +1025,6 @@ rules_case() {
   rules_git -C "$rules_dir/head" fetch -q --depth 1 --no-tags "file://$rules_remote" refs/pull/7/head
   rules_git -C "$rules_dir/head" checkout -q --detach FETCH_HEAD
 }
-# run_text_rules: the script as private-names.yaml's step runs it, from main's commit, over the
-# head's checkout; sets `out`, `status` and `decision`, the list_only it wrote to GITHUB_OUTPUT.
 run_text_rules() {
   : > "$rules_dir/calls"
   : > "$rules_dir/output"
@@ -1158,16 +1044,12 @@ check "reads GitHub's compare of main's commit with the event's head" \
   "$(contains "$(< "$rules_dir/calls")" "^api repos/example/repo/compare/$(rules_git -C "$rules_src" rev-parse main)\.\.\.$rules_head")"
 check "reads #7's mergeable state" "$(contains "$(< "$rules_dir/calls")" '^api graphql .*number=7')"
 check "says the text step applies the list alone" "$(contains "$out" 'the text step applies the list alone$')"
-# A stacked pull request retargeted to main and retitled in one edit.
 jq '.changes = {base: {ref: {from: "feature"}}, title: {from: "fix: the old title"}}' "$rules_dir/event.json" \
   > "$rules_dir/event-base.json"
 mv "$rules_dir/event-base.json" "$rules_dir/event.json"
 run_text_rules
 check "an edit that changes the base beside the title: every rule, naming the base, and nothing is read" \
   "$(is "$status:$decision:$(contains "$out" 'changes its base')::$(cat "$rules_dir/calls")" "0:no:true::")"
-# A task pull request into a join branch cut from main: its merge commit, which pr-title.yaml's run
-# checks out, takes its copies of the four from the join branch and the head together, so the
-# comparison with main does not establish which copies that run applies.
 rules_case main "fix: keep the order" 'printf "more\n" >> docs/notes.md'
 jq '.pull_request.base.ref = "legion/INFRA-1234"' "$rules_dir/event.json" > "$rules_dir/event-base.json"
 mv "$rules_dir/event-base.json" "$rules_dir/event.json"
@@ -1194,7 +1076,6 @@ rules_case main "fix: change a mode" 'chmod +x .github/scripts/gh-read.sh'
 run_text_rules
 check "gh-read.sh's mode changed, its blob the same: every rule, naming it" \
   "$(is "$decision:$(contains "$out" 'changes .github/scripts/gh-read.sh against')" no:true)"
-# The link leads to a copy of main's own text, so only the entry, a link's, differs.
 rules_case main "fix: link the check" 'mv .github/scripts/check-pr-text.sh docs/check-pr-text.sh &&
   ln -s ../../docs/check-pr-text.sh .github/scripts/check-pr-text.sh'
 run_text_rules
@@ -1240,8 +1121,6 @@ check "a merge base the fetch cannot bring: every rule, saying so" \
   "$(is "$status:$decision:$(contains "$out" 'could not be fetched')" 0:no:true)"
 
 echo "case: a term the list holds beside a byte-order mark or a no-break space still matches"
-# [[:space:]] holds neither, so a term kept with one matched nothing while the count line said it
-# was read.
 root=$(fixture terms-bom-nbsp)
 printf 'Ask the %s team.\n' "${planted^}" > "$root/docs/notes.md"
 run_check_as merge_group "$(printf '\xef\xbb\xbf%s\n%s\n' "$planted" "$planted_dotted")" "$root"
@@ -1254,10 +1133,6 @@ check "no-break spaces and blanks on both sides: fails" "$(is "$status" 1)"
 check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
 
 echo "case: no term reaches a command's arguments, which any process of the job can read"
-# argv_grep (check-private-names-test-lib.sh) logs each pattern a grep is handed on its command
-# line, never a file's path, which is the tree's own text and not the list's. The term is in a path
-# here as well as in a file, so the run masks the path, which runs every term's own pattern over it
-# (term_spans).
 root=$(fixture terms-argv)
 printf 'Ask the %s team.\n' "${planted^}" > "$root/docs/notes.md"
 mkdir -p "$root/docs/${planted^^}"

@@ -1,21 +1,10 @@
 #!/usr/bin/env bash
-# Tests for the record of a bun test run: bun_test_record.py's rule, bun_test_run.py, the wrapper
-# that writes the record, and bun_test_reports.py, the reader of a run's artifacts.
-#
-# The cases follow the rule's five clauses: for each, the run that keeps it reads whole, and each
-# way a run can break it (the instances bun 1.4.4 was seen or probed to give) reads as an unknown
-# line naming that clause, and, where bun exited 0, fails the step. Every record is written by the
-# real wrapper running the real bun (the one setup-bun installed) on scratch test files, but for
-# the shapes of the rule's clauses bun does not give on demand, which a stand-in bun writes; the
-# job list and the artifacts are a store directory read with --offline, or a stand-in gh for the
-# reader's own REST reads.
 set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=test-lib.sh
 source "$script_dir/test-lib.sh"
 reader="$script_dir/bun_test_reports.py"
 wrapper="$script_dir/bun_test_run.py"
-# The Python that runs both, by its own path, for the cases whose PATH holds no bun or no gh.
 python=$(python3 -c 'import sys; print(sys.executable)')
 
 work=$(mktemp -d)
@@ -171,13 +160,9 @@ read_store "$work/s-ok"
 check "exits 0" "$(is "$status" 0)"
 check "one pass row and no unknown line" "$(is "$(grep -c '"status": "pass"' <<<"$out"):$(unknowns)" 1:0)"
 
-# A test that takes long enough to be stopped in.
 package slow slow.test.ts "$imports
 test(\"slow\", async () => { await Bun.sleep(1500); });"
 until_file() { for _ in $(seq 300); do [ -e "$1" ] && return 0; sleep 0.1; done; return 1; }
-# start_slow <runner temp> [setsid|step]: the wrapper on the slow file in the background: as is, in
-# a session of its own (setsid), or as the last command of a step script bash runs, as the runner
-# runs a step's `run:`; sets launched, and checks the run's marker is there while bun runs.
 start_slow() {
   local temp=$1 seen=false
   printf 'cd %q\n%q %q test bun test\n' "$ws/packages/slow" "$python" "$wrapper" > "$temp.step.sh"
@@ -284,8 +269,6 @@ read_store "$work/s-term"
 check "the reader exits 1, naming clause 2: bun wrote no report" \
   "$(is "$status:$(contains "$out" '"unknown": "clause 2: it has no report: bun exited 143 and wrote none')" 1:true)"
 
-# A stand-in bun, for the shapes of a record bun does not give on demand: it writes STANDIN_REPORT
-# (a file) as its report, prints STANDIN_STDERR on its standard error, and exits STANDIN_EXIT.
 mkdir -p "$work/standin"
 cat > "$work/standin/bun" <<'EOF'
 #!/usr/bin/env bash
@@ -338,9 +321,6 @@ check "and wrote zero errors at status 0" \
   "$(is "$(exit_of "$work/t-holder/bun-test-reports/packages/holder/test.xml")" '{"status": 0, "errors": 0}')"
 
 echo "case: a child a test leaves writes past the summary buffer's limit across bun's exit, before the wrapper reaps bun"
-# The real bun, and a child that writes to bun's standard error from inside the test until 2 s
-# later, so its output keeps arriving between bun's summary and the reap. The step's output goes to
-# /dev/null, not into a variable: the child writes far more than a variable should hold.
 package flood flood.test.ts "$imports
 test(\"leaves a child writing\", async () => {
   const child = Bun.spawn([\"sh\", \"-c\", \"exec timeout 2 yes 'a line a leaked child writes' >&2\"], { stdin: \"ignore\", stdout: \"ignore\", stderr: \"inherit\" });
@@ -393,7 +373,6 @@ while IFS='|' read -r shape errors_on_failure; do
         printf '%0100000d' 0 > "$input"
         handoff=100000 trailer=$block ;;
       same-read-bare-Ran|carriage-return-Ran)
-        # A single write after the handoff puts the summary and the progress line in one read.
         printf 'child: ready\n' > "$input"
         handoff=13
         if [ "$shape" = same-read-bare-Ran ]; then
@@ -420,7 +399,6 @@ while IFS='|' read -r shape errors_on_failure; do
           full_copy=false
         fi ;;
       5000-digit-count)
-        # wrap strips the last newline; the here-string restores it for the byte comparison.
         if ! cmp -s "$input" - <<<"$wrap_log"; then full_copy=false; fi ;;
     esac
     check "$shape, status $bun_status" \
@@ -483,8 +461,6 @@ check "the wrapper exits 0 and records zero errors" \
 
 echo "case: the last summary supplies the error count when the stderr reader is slow"
 earlier_summary=$' 0 pass\n 2 errors\nRan 0 tests across 1 file. [0.10s]\n'
-# The reader receives the earlier block, then pauses. The trailer fills the step's pipe,
-# but bun can write its own summary into the copier's input pipe and exit.
 printf -v trailer '%08191d\n%s' 0 "$summary_error"
 WRAP_STDERR_HANDOFF_AT=${#earlier_summary} WRAP_STDERR_DELAY=2 STANDIN_STDERR_TRAILER=$trailer \
   standin "$work/t-slow-stderr" test "$work/failed.xml" "$earlier_summary" 1
@@ -643,8 +619,6 @@ EOF
 done
 
 echo "case: clause 2: a -t pattern beside the report that is not a literal name is refused, never compiled"
-# An artifact is written by the run's own tests too: a pattern built to backtrack, against a long
-# test name, would hang a reader that compiled it.
 package long long.test.ts "$imports
 test(\"$(printf 'a%.0s' $(seq 64))!\", () => {});"
 wrap "$work/t-long" long test bun test
@@ -657,7 +631,6 @@ status=$?
 set -e
 check "a backtracking pattern: exits 1 at once, naming clause 2 and the special characters" \
   "$(is "$status:$(contains "$out" '"unknown": "clause 2: its -t pattern test.xml.t is not a literal name: it holds \$ ( ) +')":$(( $(date +%s) - started < 10 )) 1:true:1)"
-# The one bound counts characters, including when UTF-8 needs four bytes for each one.
 python3 -c 'print(chr(0x1f600) * 1001, end="")' > "$work/s-bad-t/bun-test-reports-101/packages/long/test.xml.t"
 read_store "$work/s-bad-t"
 check "a pattern longer than the bound: exits 1, naming it" \
@@ -724,8 +697,6 @@ check "and prints both tests the report holds" "$(is "$(row 'fails here' | grep 
 clean_beside loadfail
 
 echo "case: clause 3: a file that does not load, in a run whose summary also prints the snapshot it added"
-# bun 1.4.4 prints `snapshots: +1 added` between ` 1 error` and `Ran N tests across M files.` when
-# a run writes a new snapshot (--update-snapshots, or CI=false).
 package snapload a.test.ts "$imports
 test(\"snaps\", () => { expect({ a: 1 }).toMatchSnapshot(); });
 test(\"fails here\", () => { expect(1).toBe(2); });"
@@ -1046,10 +1017,6 @@ mkdir -p "$work/s-partial/bun-test-reports-999.partial"
 read_store "$work/s-partial"
 check "a download's .partial directory left in the store is no artifact" "$(is "$status:$(unknowns)" 0:0)"
 
-# A stand-in gh on PATH answers the reader's REST reads of run 7 from files, so the reader's own
-# job listing is held: GH_ANSWERS names a directory with one file per path it answers (`--slurp`
-# wraps the one page in a list, as gh does), and a path it holds no file for fails as GitHub's
-# 502 did.
 mkdir -p "$work/bin" "$work/answers"
 cat > "$work/bin/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -1072,8 +1039,6 @@ job() {
 }
 answer "actions/runs/7" '{"id": 7, "run_attempt": 2}'
 answer "actions/runs/7/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes), $(job 102 'go / go' 2026-11-27T10:00:00Z no)]}"
-# The second attempt re-ran go / go (a new id, a new time) and lists pkg / pkg again, a copy under
-# a new id with its first run's start and end, whose artifact is 101's.
 answer "actions/runs/7/attempts/2/jobs?per_page=30" "{\"jobs\": [$(job 201 'pkg / pkg' 2026-11-27T10:00:00Z yes), $(job 202 'go / go' 2026-11-27T11:00:00Z no)]}"
 answer "actions/runs/7/artifacts?per_page=100" '{"artifacts": [{"id": 9, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}]}'
 read_run() {
@@ -1094,7 +1059,7 @@ check "and no unknown line" "$(is "$(unknowns)" 0)"
 check "keeps the attempt in the store's job list" "$(contains "$(cat "$work/s8/jobs.json")" '"id": 101, "name": "pkg / pkg", "conclusion": "success", "attempt": 1')"
 
 echo "case: a job re-run in a later attempt prints each attempt's tests with its attempt"
-zipped() { # zipped <dir> <zip>: the artifact GitHub serves for an uploaded directory
+zipped() {
   python3 - "$1" "$2" <<'EOF'
 import sys, zipfile
 from pathlib import Path
@@ -1108,7 +1073,6 @@ answer "actions/runs/7/attempts/2/jobs?per_page=30" "{\"jobs\": [$(job 201 'pkg 
 answer "actions/runs/7/artifacts?per_page=100" '{"artifacts": [{"id": 9, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}, {"id": 10, "name": "bun-test-reports-201", "expired": false, "size_in_bytes": 4096}]}'
 zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/9/zip)"
 zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/10/zip)"
-# A download cut short in an earlier read left its .partial directory in the store.
 mkdir -p "$work/s-rerun/bun-test-reports-101.partial/packages"
 printf 'stale' > "$work/s-rerun/bun-test-reports-101.partial/packages/stale.xml"
 read_run "$work/s-rerun"

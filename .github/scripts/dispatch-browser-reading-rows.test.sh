@@ -1,51 +1,5 @@
 #!/usr/bin/env bash
-# Tests for `dispatch-browser-reading-rows.sh`, reading one of dispatch-browser.yaml's merge job.
-# The cases cover what it says about the legs' blob reports and row counts for each way its two
-# input steps can end. The download ("Download every leg's blob report") succeeded, failed, was
-# cancelled, was skipped, or ended in a conclusion the script does not know. The selection after
-# a download that succeeded ("Take the newest attempt of each leg's blob report") succeeded,
-# failed, was skipped, or was cancelled part of the way or after it had copied every leg. Where
-# both succeeded, the cases cover a group's blob or count absent, every leg's blob absent, a count
-# that holds no number, a merged report that is absent, not JSON, JSON whose stats jq cannot sum,
-# or stats that sum to no whole number, and a merged total equal to, under or over the legs'. One
-# case holds the script to its caller's jobs. The run holds jobs that are not this caller's
-# (ci.yaml's own, an outer workflow's), so the fixture uses the caller names dispatch-browser and
-# dispatch-browser-pr to prove the read does not confuse them or match just a caller's prefix. The
-# last cases hold it to the shard legs' manifests: a leg of several groups, a group its manifest
-# names that left nothing, a group whose two lists are empty beside a count of 0, a blob report no
-# manifest names, one group in two manifests, a shard leg with no manifest, and a manifest that
-# names no group or holds a line that is no group's identity.
-#
-# The case it was written for is run 44754426131, attempt 1. There the job's time limit
-# cancelled the merge job's `bun install`, both steps were skipped, and this reading said "no
-# blob report arrived from: shard-1 shard-2 shard-3 shard-4", though each shard had uploaded its
-# blob before the merge job started. The first case drives that shape.
-#
-# Each case builds a root holding what the merge job's earlier steps leave in $RUNNER_TEMP: the
-# downloaded artifacts, the selected blob reports, row counts, row lists and manifests, and the
-# merged report. Each shard leg's group carries a number that is not its leg's, so a reading that
-# took a file named for the leg as its group's reads nothing. The
-# root also holds a copy of the script under test, the real one beside this file, and a
-# stand-in for .github/scripts/dispatch-browser-run-reads.sh, which the script calls relative
-# to its working directory. The stand-in writes a fixture's jobs of the caller it is handed
-# instead of reading GitHub; the real read, which keeps only the jobs named under that caller,
-# is dispatch-browser-run-reads.test.sh's. The root's bin/ holds a stand-in `bun`, first
-# on the call's PATH, for the script's reading of the groups' row lists
-# (packages/dispatch/e2e/tools/leg-rows.ts, whose own tests are leg-rows.test.ts): it records its
-# arguments and answers with the case's status. The script is run from that root through
-# the merge job's own call: the step "Reading one, the rows" as dispatch-browser.yaml beside
-# this directory writes it, with each `${{ steps.<id>.conclusion }}` replaced by the case's
-# conclusion and `${{ inputs.job }}` by the case's caller. So a workflow that passes the script
-# the wrong conclusion or no caller fails here too.
-#
-# NO CASE REACHES THE NETWORK OR PLAYWRIGHT: each one is directories, files and the script.
-#
-# Run from anywhere: .github/scripts/dispatch-browser-reading-rows.test.sh
-# CI runs it as //.github/scripts:dispatch_browser_reading_rows_test, in a test leg of ci.yaml.
 set -euo pipefail
-# Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
-# command substitution on its own: without this, a tree that failed to build is used anyway and
-# the case reports on whatever is there.
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -57,8 +11,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# The one `run:` line of the workflow that calls the script (its merge job), so the call cannot
-# drift from what the cases below drive.
 mapfile -t step_runs < <(
   grep -E '^ +run: \.github/scripts/dispatch-browser-reading-rows\.sh( |$)' "$workflow" |
     sed -E 's/^ +run: //'
@@ -69,21 +21,8 @@ if [ "${#step_runs[@]}" -ne 1 ]; then
 fi
 step_run=${step_runs[0]}
 
-# The id of the job that calls dispatch-browser.yaml, which the merge job's call passes as
-# `${{ inputs.job }}`: dispatch-browser-nightly.yaml's dispatch-browser, unless a case says otherwise.
 caller=dispatch-browser
 
-# fixture <name>: one case's root, with its $RUNNER_TEMP, its step summary, the script under
-# test, the stand-in run-reads script and the stand-in bun. The stand-in bun takes only
-# leg-rows.ts, appends its arguments to bin/bun.calls, and exits with the status in
-# bin/leg-rows.status (0 when there is none), printing an error line when that is not 0. The
-# stand-in run-reads takes only the `jobs` mode with its out-file and caller, appends its
-# arguments to run-reads.calls, and writes the jobs in `jobs.<caller>.json` to the out-file, in
-# the shape the real read writes: an array of {id, name, conclusion, leg}. A caller the case
-# holds no jobs for fails it. The fixture holds dispatch-browser's: the four shards ran and the
-# alone leg was skipped, so it owes no blob. It carries a leg name, so only the script's filter on
-# the conclusion keeps it out of the legs that owe one. Echoes the root. A repeated name is
-# refused here rather than surfacing as one case reading another's files.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -127,9 +66,6 @@ JOBS
   echo "$root"
 }
 
-# group <root> <identity> <rows>: one group's blob report, row count and two row lists as the
-# selection step leaves them in selected-blobs. The script tests for the zip; it does not read
-# it, so a line of text stands in for Playwright's blob.
 group() {
   mkdir -p "$1/temp/selected-blobs/blob-report" "$1/temp/selected-blobs/rows"
   printf '%s\n' "$2" > "$1/temp/selected-blobs/blob-report/report-$2.zip"
@@ -138,8 +74,6 @@ group() {
   printf '%s\n' 'fixture row' > "$1/temp/selected-blobs/rows/$2.ran.jsonl"
 }
 
-# manifest <root> <leg> <identity>...: a shard leg's manifest in selected-blobs, naming the groups
-# it ran, one a line.
 manifest() {
   local root=$1 leg=$2
   shift 2
@@ -147,10 +81,6 @@ manifest() {
   printf '%s\n' "$@" > "$root/temp/selected-blobs/rows/$leg.targets"
 }
 
-# leg <root> <leg> <rows>: what one leg leaves in selected-blobs. A shard leg shard-<k> ran one
-# group here, full-shard-<k>0, which its manifest names: a group's number is not its leg's, so a
-# reading that took a file named for the leg as its group's would read nothing. An alone leg
-# leaves its blob report and row count, named for the leg.
 leg() {
   case "$2" in
     shard-*)
@@ -165,8 +95,6 @@ leg() {
   esac
 }
 
-# downloaded <root> <leg> <rows>: a shard leg's artifact as the download leaves it in
-# $RUNNER_TEMP/blobs, which this script does not read: only the selection's copy is read.
 downloaded() {
   local dir="$1/temp/blobs/$caller-blob-$2-1" name="full-shard-${2#shard-}0"
   mkdir -p "$dir/blob-report" "$dir/rows"
@@ -175,17 +103,11 @@ downloaded() {
   printf '%s\n' "$3" > "$dir/rows/$name.txt"
 }
 
-# merged <root> <expected> <unexpected> <flaky> <skipped>: the merged report's stats, which is
-# all of report.json this script reads.
 merged() {
   jq -n --argjson e "$2" --argjson u "$3" --argjson f "$4" --argjson s "$5" \
     '{stats: {expected: $e, unexpected: $u, flaky: $f, skipped: $s}}' > "$1/temp/report.json"
 }
 
-# two_callers <root>: a fixture holding the jobs of two callers whose ids share a prefix,
-# dispatch-browser and dispatch-browser-pr, so the shared prefix cannot make the read confuse
-# their jobs. dispatch-browser-pr has the fixture's legs under its own name, its alone leg
-# skipped. dispatch-browser's alone leg ran, so its jobs owe that leg's blob report.
 two_callers() {
   local scripts="$1/.github/scripts"
   jq 'map(.name |= sub("^dispatch-browser / "; "dispatch-browser-pr / "))' \
@@ -195,12 +117,6 @@ two_callers() {
   mv "$scripts/jobs.alone-ran.json" "$scripts/jobs.dispatch-browser.json"
 }
 
-# run_rows <root> <download conclusion> <selection conclusion>: the merge job's call of the
-# script, with its two conclusions and $caller filled in, run from that root with the five
-# variables the runner sets and the token the step gives it. A call holding an expression this
-# harness does not fill is refused rather than run with the expression's text as an argument.
-# Sets `out` to the combined output and `status` to the exit code. Not a subshell, so both
-# survive the call.
 # shellcheck disable=SC2016 # the workflow's `${{ … }}` expressions are matched as written
 run_rows() {
   local cmd=$step_run
@@ -270,9 +186,6 @@ check "the leg the lane skipped owes nothing and is not named" \
   "$(is "$(contains "$out" 'alone')" false)"
 
 echo "case: the merge job's step passes the script both conclusions and its caller"
-# The script is only as right as the call: a step that passed the download's conclusion alone
-# could not tell a selection that never completed from a leg that sent nothing, and one that
-# passed no caller would read no lane's jobs as its own.
 # shellcheck disable=SC2016 # the workflow's `${{ … }}` expressions are matched as written
 check "the call passes the download step's conclusion" \
   "$(contains "$step_run" '"${{ steps.download-blobs.conclusion }}"')"
@@ -300,8 +213,6 @@ check "the table calls shard 2's blob not read, which it was not" \
   "$(is "$(table_rows "$root" '^| shard-2 | not read | not read |$')" 1)"
 
 echo "case: the download succeeded and the selection failed"
-# This reading reads only what the selection wrote, so a selection that failed leaves it
-# nothing, though every artifact is on the runner.
 root=$(fixture selection-failed)
 for each in 1 2 3 4; do downloaded "$root" "shard-$each" 30; done
 run_rows "$root" success failure
@@ -318,7 +229,6 @@ check "the table says neither each leg's count nor its blob was read" \
 check "and holds no MISSING" "$(is "$(table_rows "$root" 'MISSING')" 0)"
 
 echo "case: the download succeeded and the selection was skipped"
-# A skipped step writes no line of its own, so the message sends the reader to the job's log.
 root=$(fixture selection-skipped)
 for each in 1 2 3 4; do downloaded "$root" "shard-$each" 30; done
 run_rows "$root" success skipped
@@ -332,10 +242,6 @@ check "the table says neither each leg's count nor its blob was read" \
 check "and holds no MISSING" "$(is "$(table_rows "$root" 'MISSING')" 0)"
 
 echo "case: the selection was cancelled after it had copied part of the legs"
-# The selection copies each leg's blob reports, then its rows. Cancelled after shard 1 whole and
-# shard 2's blob and manifest, it leaves shard 2's group with no count and shards 3 and 4 with
-# nothing, so they stand under their own names. Shards 1 and 2 stand as the groups their
-# manifests name, as far as this job read them.
 root=$(fixture selection-cancelled-part)
 for each in 1 2 3 4; do downloaded "$root" "shard-$each" 30; done
 leg "$root" shard-1 30
@@ -360,8 +266,6 @@ check "the notice says this job has no merged report, with each count as read" \
   "$(contains "$(notice_line)" "rows::this job has no merged report to hold against the legs' counts: full-shard-10 30, full-shard-20 not read, shard-3 not read, shard-4 not read$")"
 
 echo "case: the selection was cancelled after it had copied every leg"
-# Every blob and count is in front of this reading, but the merge step after the selection never
-# ran, so there is no merged report to hold them against.
 root=$(fixture selection-cancelled-whole)
 for each in 1 2 3 4; do downloaded "$root" "shard-$each" 30; done
 for each in 1 2 3 4; do leg "$root" "shard-$each" 30; done
@@ -398,9 +302,6 @@ check "the table marks that leg's blob MISSING" \
   "$(is "$(table_rows "$root" '^| shard-4 | not read | MISSING |$')" 1)"
 check "the notice counts the three legs read" \
   "$(contains "$(notice_line)" 'holds 120 rows, against 120 printed by the 3 legs whose count this job read')"
-# The row lists are read only once every owed blob arrived, so their reading adds no second error
-# line to a missing blob's (Tester4660-2's finding: the stand-in bun answers 0 whatever it reads,
-# so without this check a reading moved before the missing-blob branch passed every check).
 check "and reads no row list, since a leg's blob is missing" "$(is "$(bun_calls "$root")" "")"
 
 echo "case: a restored group report contains an empty blob"
@@ -414,8 +315,6 @@ check "names the group whose report is empty" \
   "$(contains "$(error_line)" "no blob report arrived from: full-shard-40;")"
 
 echo "case: the download and the selection succeeded and no leg uploaded a blob"
-# The download succeeds with no artifact, the selection writes empty directories and exits 0, and
-# the merge step fails with nothing to merge. There is no merged report to be short of rows.
 root=$(fixture success-none)
 run_rows "$root" success success
 check "fails the step" "$(is "$status" 1)"
@@ -430,8 +329,6 @@ check "the notice says this job has no merged report" \
 check "and reads no row list, since a leg's blob is missing" "$(is "$(bun_calls "$root")" "")"
 
 echo "case: the download and the selection succeeded, one leg uploaded no blob, and there is no merged report"
-# The merge step failed or the job's limit stopped it. The leg that sent no blob is named; there
-# is no merged report to be short of its rows.
 root=$(fixture success-one-missing-no-report)
 leg "$root" shard-1 30
 leg "$root" shard-2 40
@@ -529,11 +426,6 @@ check "fails when the failed layout job uploaded nothing" "$(is "$status" 1)"
 check "names its missing blob" "$(contains "$(error_line)" 'no blob report arrived from: alone-chromium-layout;')"
 
 echo "case: a caller whose id starts with dispatch-browser reads its own legs and none of dispatch-browser's"
-# The fixture holds two callers' legs under the same leg names to test caller isolation:
-# dispatch-browser's, and those of dispatch-browser-pr, a caller id of recorded runs. The script
-# hands the jobs read its caller's id and keeps that caller's jobs alone. Here dispatch-browser's
-# alone leg ran, so reading that other caller would name a leg as having sent no blob to this
-# caller, which never ran it.
 caller=dispatch-browser-pr
 root=$(fixture prefixed-caller)
 two_callers "$root"
@@ -548,8 +440,6 @@ check "the notice holds this caller's four shards' groups and nothing else" \
   "$(contains "$(notice_line)" 'holds 120 rows, against 120 printed by the legs (full-shard-10 30, full-shard-20 30, full-shard-30 30, full-shard-40 30)$')"
 check "and dispatch-browser's alone leg is not named" "$(is "$(contains "$out" 'alone')" false)"
 caller=dispatch-browser
-# The control: the same blobs read as dispatch-browser's merge job. Its jobs owe the alone leg's
-# blob, which this run never sent, so the fixture's two callers are told apart by the caller alone.
 root=$(fixture dispatch-browser-caller)
 two_callers "$root"
 for each in 1 2 3 4; do leg "$root" "shard-$each" 30; done
@@ -562,8 +452,6 @@ check "having handed the read its own id" \
   "$(is "$(run_reads_calls "$root")" "jobs $root/temp/jobs.json dispatch-browser")"
 
 echo "case: every owed blob arrived, the counts agree, and the groups' row lists do not"
-# The counts cannot see a row no group ran, nor one two groups ran; the row lists can, and the
-# step fails on them though every count agrees.
 root=$(fixture lists-disagree)
 leg "$root" shard-1 30
 leg "$root" shard-2 40
@@ -631,8 +519,6 @@ check "and not that the merge dropped rows" \
   "$(is "$(contains "$(error_line)" 'dropped')" false)"
 
 echo "case: every owed blob arrived and one group's count is absent"
-# The merge holds every row; only shard 4's group's count is missing. Read as a short total, this
-# would say the merge dropped rows it did not drop.
 root=$(fixture count-absent)
 leg "$root" shard-1 30
 leg "$root" shard-2 40
@@ -649,8 +535,6 @@ check "and not saying the merge dropped rows" \
   "$(is "$(contains "$(error_line)" 'the merge dropped rows')" false)"
 
 echo "case: every owed blob arrived and three groups' count files hold no number"
-# The groups' suite scripts write the count file from the log's last "Running N tests" line, so a
-# count file that holds no number is a log that printed no such line this job could read.
 root=$(fixture count-empty)
 leg "$root" shard-1 30
 leg "$root" shard-2 40
@@ -672,8 +556,6 @@ check "the notice counts the one group read, as one" \
   "$(contains "$(notice_line)" 'holds 180 rows, against 30 printed by the 1 leg whose count this job read (full-shard-10 30, full-shard-20 not read, full-shard-30 not read, full-shard-40 not read)$')"
 
 echo "case: every owed blob arrived and there is no merged report"
-# The merge step failed, or the job's limit or cancellation skipped it; the job's log says which.
-# This reading has nothing to hold the counts against, and says so in its notice.
 root=$(fixture no-report)
 leg "$root" shard-1 30
 leg "$root" shard-2 40
@@ -697,7 +579,6 @@ check "fails the step" "$(is "$status" 1)"
 check "with the row lists' own line" "$(contains "$(error_line)" 'stand-in leg-rows: a row of the selection ran on no shard leg')"
 
 echo "case: every owed blob arrived, one group's count file holds no number, and there is no merged report"
-# A required count stays required when no merged report exists.
 root=$(fixture no-report-count-empty)
 leg "$root" shard-1 30
 leg "$root" shard-2 40
@@ -721,9 +602,6 @@ check "names the group whose required count is absent" \
   "$(contains "$(error_line)" 'read no row count of: full-shard-30, so this reading cannot compare')"
 
 echo "case: every owed blob arrived and jq cannot sum the merged report's stats"
-# Not JSON, JSON of another shape (an array), and a count that is a string each end jq with an
-# error of its own. The step names the sum it could not make, and claims nothing of the report's
-# syntax, which only the first of the three gets wrong.
 for shape in not-json array string-count; do
   root=$(fixture "report-$shape")
   leg "$root" shard-1 30
@@ -743,7 +621,6 @@ for shape in not-json array string-count; do
   check "$shape: prints exactly one ::error:: line" "$(is "$(errors)" 1)"
   check "$shape: naming the stats jq could not sum, and the report" \
     "$(contains "$(error_line)" "::error::jq could not sum the stats of the merged report $root/temp/report.json (jq's own message is above)")"
-  # jq 1.7 begins each message with "jq: "; jq 1.6, Debian 12's, prints a parse error without it.
   check "$shape: with jq's own message in the output" "$(contains "$out" '^\(jq: \)\{0,1\}\(parse error\|error (at\)')"
   check "$shape: and claiming nothing of the report's syntax" \
     "$(is "$(contains "$(error_line)" 'not JSON')" false)"
@@ -752,10 +629,6 @@ for shape in not-json array string-count; do
 done
 
 echo "case: every owed blob arrived and the merged report's stats sum to no whole number"
-# An empty report, a report with no stats and one whose stats sum to a fraction: jq sums each,
-# to nothing, `null` and 179.5. A test on such a sum fails inside the comparison's `if`, where
-# `set -e` does not reach, so the step passed having compared nothing. The notice and the summary
-# are written before the errors, and give no row count for such a report.
 for shape in empty null fraction; do
   root=$(fixture "stats-$shape")
   leg "$root" shard-1 30
@@ -789,14 +662,11 @@ for shape in empty null fraction; do
     "$(contains "$(cat "$root/summary.md")" "^The merged report's stats sum to '$sum_shown', so this job has no whole number of rows to hold against the legs' counts in the table above\.$")"
 done
 
-# two_legs <root>: $caller's jobs, two shard legs that both succeeded and no alone leg.
 two_legs() {
   jq -n --arg caller "$caller" '[1, 2] | map({id: (10 + .), name: "\($caller) / shard-share (\(.))",
     conclusion: "success", leg: "shard-\(.)"})' > "$1/.github/scripts/jobs.$caller.json"
 }
 
-# several <root>: the full lane's two legs, where shard-1 ran groups 7 and 301 and shard-2 ran
-# group 12, with a merged report that holds their 9 rows.
 several() {
   two_legs "$1"
   manifest "$1" shard-1 full-shard-7 full-shard-301
@@ -834,7 +704,6 @@ check "the table marks its blob MISSING" \
 check "and reads no row list" "$(is "$(bun_calls "$root")" "")"
 
 echo "case: a group whose two lists are empty beside a count of 0"
-# Its runner fails a group that selects no row, so empty lists are a fault whatever the count.
 root=$(fixture group-empty-lists)
 several "$root"
 : > "$root/temp/selected-blobs/rows/full-shard-301.selection.jsonl"
@@ -877,8 +746,6 @@ check "prints exactly one ::error:: line" "$(is "$(errors)" 1)"
 check "naming the group and both manifests" \
   "$(contains "$(error_line)" "::error::full-shard-7 is named by both $root/temp/selected-blobs/rows/shard-1.targets and $root/temp/selected-blobs/rows/shard-2.targets")"
 check "and reads no row list" "$(is "$(bun_calls "$root")" "")"
-# Where the selection did not complete, its manifests are read as far as they read, and the step
-# fails on the selection alone.
 root=$(fixture group-twice-unselected)
 several "$root"
 manifest "$root" shard-2 full-shard-12 full-shard-7
@@ -889,8 +756,6 @@ check "naming the selection step" \
   "$(contains "$(error_line)" "the step \"Take the newest attempt of each leg's blob report\" was cancelled")"
 
 echo "case: a shard leg with no manifest"
-# Its group's files are gone with its manifest, and files named for the leg itself are no
-# group's: the count beside them is not read.
 root=$(fixture leg-no-manifest)
 several "$root"
 rm "$root/temp/selected-blobs/rows/shard-2.targets" \
@@ -919,8 +784,6 @@ check "naming the manifest and its leg" \
 echo "case: a manifest line that is no group's identity"
 root=$(fixture manifest-not-an-identity)
 several "$root"
-# A line of the form <lane>-shard-<n> for a lane other than full: only full-shard-<n> is a group's
-# identity.
 manifest "$root" shard-2 other-shard-12
 run_rows "$root" success success
 check "fails the step" "$(is "$status" 1)"

@@ -1,15 +1,4 @@
 #!/usr/bin/env bash
-# Tests for quality-report-post.sh, the post of the quality-report check run from a pull request
-# run's artifact. Each case writes the artifact's files and the workflow_run event's run id,
-# attempt and head, and runs the real script, and the real post-check-run.sh it posts with, with a
-# stand-in `gh` first on PATH that records each check run posted.
-#
-# The negative controls: an artifact whose provenance names another run, another attempt or
-# another head, one with no provenance, and one whose provenance is not an object each fail the
-# step by name and post nothing. The positive case posts exactly one check run, on the event's
-# head, with the external id quality-report:<run id> and the report's own conclusion and summary.
-#
-# Run from anywhere: .github/scripts/quality-report-post.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -46,7 +35,6 @@ other_sha=89abcdef0123456789abcdef0123456789abcdef
 posted() { find "$work" -maxdepth 1 -name 'posted.*.json' | wc -l | tr -d ' '; }
 field() { jq -r "$1" "$work/posted.0.json"; }
 
-# artifact <provenance JSON or - for none> [conclusion]: a fresh artifact directory.
 artifact() {
   rm -rf "$work/report" "$work"/posted.*.json "$work/calls"
   mkdir "$work/report"
@@ -56,7 +44,6 @@ artifact() {
   echo '{}' > "$work/report/report.json"
 }
 
-# post: runs the script for run 41, attempt 2, at head_sha; sets out and status.
 post() {
   set +e
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GH_RETRY_SECONDS=0 \

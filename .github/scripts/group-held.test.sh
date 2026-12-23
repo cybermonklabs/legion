@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# Tests for group-held.sh: which runs it reads a branch for, what two reads of a real bare
-# repository (served through file:// at $GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git) decide, that a
-# read that failed or listed nothing never stops a run, and what --withhold asks of a stand-in gh.
-# It also reads the steps of ci.yaml that run it.
-#
-# It needs git, python3 with PyYAML, and no network.
-#
-# Run from anywhere: .github/scripts/group-held.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -18,8 +10,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# python3 by its own path, read under the caller's HOME: a version manager's shim of it finds its
-# tool through HOME, which the next line replaces.
 python3_bin=$(python3 -I -c 'import sys; print(sys.executable)')
 export GIT_CONFIG_NOSYSTEM=1 HOME="$work/home"
 mkdir -p "$HOME" "$work/bin"
@@ -28,9 +18,6 @@ git config --global user.name ci
 git config --global init.defaultBranch main
 git config --global protocol.file.allow always
 
-# The served repository: o/r, whose main is at `root` unless a case moves it. The run's head is
-# `head`, a child of root; `merged` is a child of head (main holding the head), and `other` a child
-# of root beside head (main moved on without it). Its upload-pack serves --filter, as GitHub's does.
 server="$work/server"
 mkdir -p "$server/o"
 git init --quiet --bare "$server/o/r.git"
@@ -50,7 +37,6 @@ git -C "$work/src" push --quiet "$server/o/r.git" "$root:refs/heads/main" "$head
 queue=gh-readonly-queue/main/pr-17-0123456789abcdef0123456789abcdef01234567
 train=force-march/keep-results-proof
 
-# branch_at <branch> <commit or absent>: sets the served branch, or deletes it.
 branch_at() {
   if [ "$2" = absent ]; then
     git -C "$server/o/r.git" update-ref -d "refs/heads/$1" 2>/dev/null || true
@@ -59,14 +45,11 @@ branch_at() {
   fi
 }
 
-# The stand-in sleep: the pause between the reads runs the command in $work/between, if any, so a
-# case moves the branch between the first read and the second. It never sleeps.
 cat > "$work/bin/sleep" <<SH
 #!/usr/bin/env bash
 echo "sleep \$*" >> "$work/sleeps"
 [ ! -s "$work/between" ] || bash "$work/between"
 SH
-# The stand-in gh: logs its arguments, and refuses when $work/gh-refuses exists.
 cat > "$work/bin/gh" <<SH
 #!/usr/bin/env bash
 echo "gh \$*" >> "$work/calls"
@@ -77,8 +60,6 @@ fi
 SH
 chmod +x "$work/bin/sleep" "$work/bin/gh"
 
-# run_held <event> <ref> [args...]: group-held.sh as a step of that run, its output in out and its
-# exit in status. The variables after the case's own set the server and the repository.
 run_held() {
   local event=$1 ref=$2
   shift 2
@@ -295,14 +276,6 @@ run_held merge_group "refs/heads/$queue" --now
 check "it exits 2" "$(is "$status" 2)"
 check "it prints the usage" "$(contains "$out" '^::error::usage: group-held.sh \[--withhold\]')"
 
-# The wiring: each job that starts work for a group runs group-held.sh: targets before it selects,
-# pr-title before its text check, private-names before its scan, each test leg before its first
-# setup step and again right before its ordinary bazel test, and ci-ok, with --withhold under
-# always(), right before it judges, holding actions: write. A check that cannot stop its job is a
-# fault too: one with continue-on-error, or with an if: other than pr-title's checkout's own (no
-# schedule), and a test step that a status function (always(), failure(), cancelled()) lets run
-# after a stop.
-# wiring prints one fault a line, nothing when every step is in place.
 wiring() {
   "$python3_bin" - "$1" <<'PY'
 import re, sys, yaml

@@ -1,11 +1,4 @@
 #!/usr/bin/env bash
-# Tests for rules 12 to 14 and 18 of check-workflow-files.sh: push conditions, the merge-group
-# private-names job, cache save and restore pairs, and the go test lines of results jobs.
-# Each case builds a miniature repository and runs the real check-workflow-files.sh in it.
-#
-# It needs python3 with PyYAML.
-#
-# Run from anywhere: .github/scripts/ci-workflow-rules.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -16,9 +9,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# fixture <name>: a ci.yaml with the jobs app, image (a pull request's alone) and lint, and
-# pr-title and ci-ok, the jobs main's ruleset requires, named as the real ci.yaml names them, with
-# check-workflow-files.sh linked in. Echoes the fixture root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -67,7 +57,6 @@ YAML
   echo "$root"
 }
 
-# run_check <root>: the check in the fixture.
 run_check() {
   local root=$1
   set +e
@@ -76,7 +65,6 @@ run_check() {
   set -e
 }
 
-# replace <file> <old> <new>: one literal replacement, failing the case loudly if <old> is absent.
 replace() {
   local file=$1 old=$2 new=$3 text
   text=$(<"$file")
@@ -87,12 +75,8 @@ replace() {
   printf '%s\n' "${text/"$old"/"$new"}" > "$file"
 }
 
-# has <text> <string>: true/false for check, a fixed-string match: these strings hold [ and $,
-# which contains would read as a regex.
 has() { grep -Fq -- "$2" <<<"$1" && echo true || echo false; }
 
-# calls_workflow <root>: a `suite` job of ci.yaml that calls .github/workflows/suite.yaml, whose
-# `rows` job builds ./cmd/app, with the verdict job's need that goes with it.
 calls_workflow() {
   local root=$1
   replace "$root/.github/workflows/ci.yaml" "    needs: [app, image, lint]" \
@@ -122,10 +106,6 @@ check "exits 0" "$(is "$status" 0)"
 check "and says what rules 12 to 14 and 18 held" \
   "$(contains "$out" '^.github/workflows/ci.yaml and the workflows it calls gate no job or step on a push')"
 
-# router <root>: the fixture's ci.yaml with the router job `targets` and the private-names job a
-# merge group, the merge bot's staging push and the scheduled run get the check from, as the real
-# ci.yaml holds them, ci-ok's need of that job, and the push trigger of the bot's branches that the
-# job's if: tests.
 router() {
   replace "$1/.github/workflows/ci.yaml" "on: [pull_request]" $'on:\n  pull_request:\n  push:\n    branches: [\'automation/merge-bot/**\']'
   replace "$1/.github/workflows/ci.yaml" "    needs: [app, image, lint]" "    needs: [app, image, lint, private-names]"
@@ -181,12 +161,9 @@ for drift in name if first-attempt push-arm needs secret verdict; do
     if) replace "$root/.github/workflows/ci.yaml" "    if: ($group_if) || github.event_name == 'schedule'" \
           "    if: \${{ ($group_if) || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}"
         want="job private-names carries \`if: ($group_if) || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'\`: give it" ;;
-    # The shape before a merge group's failed jobs could be re-run: a re-run could not clear a
-    # scan that an infrastructure failure cut.
     first-attempt) replace "$root/.github/workflows/ci.yaml" "    if: ($group_if) || github.event_name == 'schedule'" \
                      "    if: ((github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt == '1') || github.event_name == 'schedule'"
                    want="job private-names carries \`if: ((github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt == '1') || github.event_name == 'schedule'\`: give it" ;;
-    # The shape before the merge bot's staging push: no run of the bot's push would post the check.
     push-arm) replace "$root/.github/workflows/ci.yaml" "    if: ($group_if) || github.event_name == 'schedule'" \
                 "    if: (github.event_name == 'merge_group') || github.event_name == 'schedule'"
               want="job private-names carries \`if: (github.event_name == 'merge_group') || github.event_name == 'schedule'\`: give it" ;;
@@ -225,17 +202,12 @@ check "names the job and the comparison" \
 check "and nothing else" "$(contains "$out" '^1 problem(s) across ')"
 
 echo "case: a comparison of github.ref or github.ref_name, and startsWith of github.ref, are no push gate"
-# ci.yaml's own conditions compare github.ref with refs/heads/main on a dispatch; ci-route.sh, not
-# this rule, holds which runs they admit.
 root=$(fixture push-gate-free)
 replace "$root/.github/workflows/ci.yaml" "    if: github.event_name == 'pull_request'" \
   "    if: github.event_name == 'pull_request' && github.ref != 'refs/heads/main' && github.ref_name != 'main' && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')"
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
-# cache_workflow <root>: the shape .github/workflows/ci-caches.yaml and ci.yaml have here - a fill
-# job that looks the family's key up, builds only on a miss and saves the entry, and a restore of
-# that same key and those same paths in the job that reads it.
 cache_workflow() {
   cat > "$1/.github/workflows/ci-caches.yaml" <<'YAML'
 name: CI caches
@@ -297,7 +269,6 @@ check "names both path lists" \
   "$(contains "$out" 'job fill saves family go-app from ~/go/pkg/mod, ~/.cache/go-build, but job app of .github/workflows/ci.yaml restores it into ~/go/pkg/mod, ~/.cache/go-build, ~/.cache/legion')"
 
 echo "case: a family ci-caches.yaml fills that no workflow but ci-caches.yaml itself restores"
-# ci-caches.yaml's own lookup of go-app reads nothing, so it does not make the fill a read one.
 root=$(fixture cache-unrestored)
 cache_workflow "$root"
 replace "$root/.github/workflows/ci.yaml" 'key: go-app-${{ runner.os }}' 'key: go-other-${{ runner.os }}'
@@ -307,9 +278,6 @@ check "names the family nothing restores" \
   "$(contains "$out" 'job fill saves cache family go-app, which no actions/cache/restore of a workflow of this repository but the fill workflows reads')"
 
 
-# A restore of a family no workflow saves misses on every run and fails nothing. A misspelled
-# family name (go-envoy-tests- for go-envoy-test) is such a family: the paired-key rules above
-# read it as a family of its own, and they hold it to nothing.
 echo "case: a restore of a family no workflow of the repository saves"
 root=$(fixture cache-restore-unsaved)
 cache_workflow "$root"
@@ -320,16 +288,12 @@ check "fails" "$(is "$status" 1)"
 check "names the file, the job, the family and the families a save writes" \
   "$(contains "$out" '::error file=.github/workflows/ci.yaml::job app restores cache family go-apps, which no actions/cache/save of any workflow or local action of this repository writes: .* name a family a save writes (go-app)')"
 
-# docs_restore <root>: cache_workflow's fixture with a second restore in ci.yaml, of the family
-# go-docs, which ci-caches.yaml does not save; the cases below give a save of it to another file.
 docs_restore() {
   cache_workflow "$1"
   replace "$1/.github/workflows/ci.yaml" "      - name: Test the app" \
     $'      - id: go-docs\n        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: |\n            ~/go/pkg/mod\n            ~/.cache/go-build\n          key: go-docs-${{ runner.os }}\n      - name: Test the app'
 }
 
-# docs_save <root> <key>: a workflow of its own, docs.yaml, whose build job restores go-docs as
-# the step go-cache and saves it under <key>, as docs-site.yaml saves go-docs here.
 docs_save() {
   cat > "$1/.github/workflows/docs.yaml" <<YAML
 name: Docs
@@ -411,10 +375,6 @@ run_check "$root"
 check "exits 0 ($status)" "$(is "$status" 0)"
 check "names no unsaved family" "$(is "$(contains "$out" 'restores cache family go-docs')" false)"
 
-# release_restore <root> <key>: a workflow ci.yaml does not call - a release build, as
-# release.yaml and release-envoy-infra.yaml are here - restoring the go-app entry ci-caches.yaml
-# fills, under <key>. Its restore misses as silently as one of ci.yaml's when its key drifts, so
-# the save is held to it too, and it is a reader of the fill as ci.yaml's run is.
 release_restore() {
   cat > "$1/.github/workflows/release.yaml" <<YAML
 name: Release
@@ -487,11 +447,6 @@ check "fails" "$(is "$status" 1)"
 check "names the job and the family" \
   "$(contains "$out" "job fill's actions/cache/restore of family go-app has restore-keys")"
 
-# refill_workflow <root>: cache_workflow's shape with the fill made again on every push, as
-# ci-caches.yaml's Go families but go-envoy-infra are filled: the fill's restore
-# downloads the family's newest entry (no lookup-only, and its key and a `-` as restore-keys), its
-# builds and its save run on every push, and its save names the commit after the key ci.yaml
-# restores.
 refill_workflow() {
   local caches="$1/.github/workflows/ci-caches.yaml" gate=$'      - if: steps.go-app.outputs.cache-hit != \'true\'\n'
   cache_workflow "$1"
@@ -522,8 +477,6 @@ check "fails" "$(is "$status" 1)"
 check "names the job, the family and what the fill then builds" \
   "$(contains "$out" "job fill's actions/cache/restore of family go-app is \`lookup-only: true\`, but this workflow saves the family under \`-\\\${{ github.sha }}\`.* or each fill compiles everything from nothing")"
 
-# An expression can evaluate to true, and the check does not evaluate it, so the fill's restore of
-# a family saved under the commit may set no lookup-only at all.
 echo "case: a family saved under the commit whose ci-caches.yaml restore is a lookup by expression"
 root=$(fixture cache-refill-lookup-expression)
 refill_workflow "$root"
@@ -551,8 +504,6 @@ check "fails" "$(is "$status" 1)"
 check "names the job, the family and the restore-keys it must take" \
   "$(contains "$out" "job fill's actions/cache/restore of family go-app has restore-keys (none), but a family this workflow saves under .* takes exactly \`go-app-\\\${{ runner.os }}-\`")"
 
-# The entry under the restores' own key wins every restore as an exact match, so a family saved
-# both under the commit and without it fills nobody with its commit entries.
 echo "case: a family ci-caches.yaml saves both under the commit and without it"
 root=$(fixture cache-refill-both)
 refill_workflow "$root"
@@ -581,16 +532,12 @@ check "names the family and both keys" \
 check "and says which keys a save may carry, and what another suffix does" \
   "$(contains "$out" "a save's key must be the restore's, or the restore's followed by .*; that restore takes it only by prefix, .* so under any other suffix each fill's entry piles up beside the last")"
 
-# save_key <root> <key>: ci-caches.yaml's lookup fill saving under <key> instead of the key its
-# lookup names.
 save_key() {
   replace "$1/.github/workflows/ci-caches.yaml" \
     $'cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: |\n            ~/go/pkg/mod\n            ~/.cache/go-build\n          key: go-app-${{ runner.os }}' \
     $'cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: |\n            ~/go/pkg/mod\n            ~/.cache/go-build\n          key: '"$2"
 }
 
-# A save under the key its lookup computed lands where the lookup and every reader look: the
-# rule reads that restore step's key text in its place.
 echo "case: a lookup fill of ci-caches.yaml that saves under the key its lookup computed"
 root=$(fixture cache-computed-key)
 cache_workflow "$root"
@@ -690,8 +637,6 @@ check "fails" "$(is "$status" 1)"
 check "names the job and the step id it cannot find" \
   "$(contains "$out" "job fill saves under .*, but no actions/cache/restore of that job has the id go-other")"
 
-# A save evaluates its own hashFiles() after the build, which can change a file it hashes, so the
-# entry can land under a key no lookup asks for.
 echo "case: a save of ci-caches.yaml whose own key holds hashFiles()"
 root=$(fixture cache-save-hashfiles)
 cache_workflow "$root"
@@ -701,12 +646,6 @@ check "fails" "$(is "$status" 1)"
 check "names the job, the key and what to save under instead" \
   "$(contains "$out" "job fill saves under .*hashFiles('mod/go.mod').*, which holds hashFiles(): the save evaluates it after the build.*save under the key the lookup computed")"
 
-# A job of ci.yaml that calls a local workflow gives it its steps, cache steps among them, so the
-# rule reads those jobs' restores as it reads ci.yaml's own, and names the file that holds them.
-# Read over ci.yaml alone, the fill below would be a family nothing restores.
-#
-# suite_cache <root>: a second family, go-suite, that ci-caches.yaml's fill job saves and only
-# the called workflow's `rows` job restores. Call it after cache_workflow and calls_workflow.
 suite_cache() {
   cat >> "$1/.github/workflows/ci-caches.yaml" <<'YAML'
       - if: steps.go-app.outputs.cache-hit != 'true'
@@ -741,9 +680,6 @@ check "names the called workflow's job and both keys" \
   "$(contains "$out" 'job fill saves family go-suite under key .*, but job rows of .github/workflows/suite.yaml restores it under .*-v2')"
 
 
-# action_cache_fixture <root>: cache_workflow's fixture with a local composite action
-# (.github/actions/setup-bazel) that restores one shared bazel-repository cache per OS and
-# architecture, as the real one does, beside a ci-caches.yaml job that fills it.
 action_cache_fixture() {
   cache_workflow "$1"
   mkdir -p "$1/.github/actions/setup-bazel"
@@ -832,8 +768,6 @@ check "fails" "$(is "$status" 1)"
 check "names the call, the action and the family no save writes" \
   "$(contains "$out" 'job app, through action .github/actions/setup-bazel/action.yml, restores cache family bazel-repository, which no actions/cache/save of any workflow or local action of this repository writes')"
 
-# The remote cache holds the builds and test results a job reuses, so no actions/cache step of a
-# workflow or local action may name a Bazel disk cache, by its family or its path.
 echo "case: a setup-bazel restore of the Bazel disk cache"
 root=$(fixture cache-action-disk-restore)
 action_cache_fixture "$root"
@@ -864,8 +798,6 @@ check "fails" "$(is "$status" 1)"
 check "names the fill, its job and step, and the path" \
   "$(contains "$out" "file=.github/workflows/ci-caches.yaml::job bazel-repository step 'actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9' uses actions/cache/save on the Bazel disk cache (path /tmp/legion-bazel/disk-cache)")"
 
-# A key or path that a step takes from an input names the Bazel disk cache as well: the action's
-# defaults give it one, or a call does, here through a called workflow's own input.
 echo "case: a composite action's input defaults name the Bazel disk cache"
 root=$(fixture cache-action-disk-input-default)
 action_cache_fixture "$root"
@@ -941,8 +873,6 @@ check "fails" "$(is "$status" 1)"
 check "names the call and the input its key still reads" \
   "$(contains "$out" 'job app restores cache family bazel-repository through action .github/actions/setup-bazel/action.yml under key `bazel-repository-.*-${{ inputs.flavor }}-.*` into /tmp/legion-bazel/repository-cache, a key or a path that still reads an input of the action')"
 
-# matrix_action_fill <root>: a repository-cache fill with an input-dependent key, so matrix
-# resolution changes which calls its saves serve.
 matrix_action_fill() {
   action_cache_fixture "$1"
   replace "$1/.github/actions/setup-bazel/action.yml" $'runs:\n' \
@@ -980,8 +910,6 @@ run_check "$root"
 check "an excluded platform with no include is unserved" "$(is "$status" 1)"
 check "names image, not app" "$(contains "$out" 'job image restores cache family bazel-repository.*but no save')"
 
-# suite_bazel_cache <root>: the called workflow's rows job sets Bazel up too, so it restores the
-# shared repository cache the fill saves.
 suite_bazel_cache() {
   replace "$1/.github/workflows/suite.yaml" "      - name: Build the app" \
     $'      - uses: ./.github/actions/setup-bazel\n      - name: Build the app'
@@ -1031,22 +959,16 @@ replace "$root/.github/workflows/ci.yaml" "      - name: Build" \
 run_check "$root"
 check "the disabled repository restore asks for no missing cache" "$(is "$status" 0)"
 
-# container_bazel_job <root>: after action_cache_fixture and calls_workflow, the called workflow's
-# rows job runs in a container: and sets Bazel up there, as dispatch-browser.yaml's shard and
-# alone jobs do, while ci-caches.yaml's fills run on the bare runner.
 container_bazel_job() {
   container_job "$1"
   suite_bazel_cache "$1"
 }
 
-# container_job <root>: after calls_workflow, the called workflow's rows job runs in a container:.
 container_job() {
   replace "$1/.github/workflows/suite.yaml" $'  rows:\n    runs-on: ubuntu-24.04' \
     $'  rows:\n    runs-on: ubuntu-24.04\n    container:\n      image: ghcr.io/example/ci:1\n      options: --user 1001'
 }
 
-# bazel_cache_root <root> <dir>: setup-bazel's restore and ci-caches.yaml's save of the repository
-# cache under <dir> in place of /tmp/legion-bazel, the two still naming the same path.
 bazel_cache_root() {
   local file text old="path: /tmp/legion-bazel/repository-cache" new="path: $2/bazel-repository-cache"
   for file in "$1/.github/actions/setup-bazel/action.yml" "$1/.github/workflows/ci-caches.yaml"; do
@@ -1067,7 +989,6 @@ container_bazel_job "$root"
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
-# The three roots a runner gives a container job's steps as other directories than a bare job's.
 for named in 'runner-temp|${{ runner.temp }}|\${{ runner.temp }}' \
   'workspace|${{ github.workspace }}|\${{ github.workspace }}' 'home|~|~'; do
   IFS='|' read -r name dir pattern <<<"$named"
@@ -1115,10 +1036,6 @@ run_check "$root"
 check "exits 0: the save and the restore see one home" "$(is "$status" 0)"
 
 echo "case: a job that runs the results action runs go test only as a line of the report rule's list"
-# go test -json runs the test binary with -test.v=test2json, whose frame lines carry a mark, and a
-# -v replaces it, so a test could print a line that reads as its own pass. So a job that runs the
-# results action runs go test only as a line of ci_workflow_rules.py's REPORT_FORMS, whole and word
-# for word. A job that does not run the action is not read, whatever it runs.
 root=$(fixture report-forms)
 cat > "$root/.github/workflows/results.yaml" <<'YAML'
 name: Results
@@ -1155,8 +1072,6 @@ check "passes with the listed line, a comment, and a job that does not run the a
 check "and says what it read" \
   "$(contains "$out" '; ./.github/actions/dispatch-results: run by 1 job(s), which run 1 listed go test line(s)$')"
 check "and reads nothing of the job that does not run the action" "$(is "$(has "$out" "job no-report")" false)"
-# The listed line changed: a -v before the package or after it, a -test.v after -args, and a go
-# test that is not on the list. Each is refused, naming the line and the list.
 for row in 'go -C "$dir" test -json -count=1 -v -run "^($names)\$" .' \
   'go -C "$dir" test -json -count=1 -run "^($names)\$" . -v' \
   'go -C "$dir" test -json -count=1 -run "^($names)\$" . -args -test.v=true' \
@@ -1168,15 +1083,12 @@ for row in 'go -C "$dir" test -json -count=1 -v -run "^($names)\$" .' \
     "$(has "$out" "::error file=.github/workflows/results.yaml::.github/workflows/results.yaml job go-checks step \"Run the tests the checks name\" runs \`$row$tail\`, which is not on the list of lines a job that runs ./.github/actions/dispatch-results $list")"
   replace "$root/.github/workflows/results.yaml" "$row$tail" "$command$tail"
 done
-# A second go test beside the listed line is refused too: the job runs go test only as a line of
-# the list.
 replace "$root/.github/workflows/results.yaml" "          exit \"\$status\"" \
   $'          exit "$status"\n      - run: go test -json -v ./mod/... > /dev/null'
 run_check "$root"
 check "fails with a go test beside the listed line" \
   "$(has "$out" "step \"go test -json -v ./mod/... > /dev/null\" runs \`go test -json -v ./mod/... > /dev/null\`, which is not on the list")"
 replace "$root/.github/workflows/results.yaml" $'\n      - run: go test -json -v ./mod/... > /dev/null' ""
-# A job whose report another command makes runs no line of the list.
 replace "$root/.github/workflows/results.yaml" "$command$tail" "go run ./tools/make-report"
 run_check "$root"
 check "fails when no line of the job is on the list" "$(is "$status" 1)"

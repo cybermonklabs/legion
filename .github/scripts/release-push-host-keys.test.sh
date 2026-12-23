@@ -1,17 +1,5 @@
 #!/usr/bin/env bash
-# Tests for `release-push.sh push-tag`'s pinned host keys against GitHub itself, the cases of
-# release-push.test.sh that reach the network. Two pushes reach github.com over SSH with a
-# throwaway key no repository trusts, so each push is refused; what matters is which refusal: with
-# the pinned host keys, GitHub's host key is accepted and the throwaway key refused, and with a
-# copy of the script whose one pinned key GitHub does not hold, the host key is refused before any
-# login. A comparison of the pinned keys with `gh api meta`'s ssh_keys shows a rotation first.
-# Each prints a SKIP line and counts nothing when the network or a gh sign-in is missing.
-#
-# Run from anywhere: .github/scripts/release-push-host-keys.test.sh
-# CI runs it as //.github/scripts:release_push_host_keys_test, in a test leg of ci.yaml.
 set -euo pipefail
-# Hermetic: the developer's global/system git config must not reach the seed repository or the
-# script under test. Needs git >= 2.32.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -22,9 +10,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# The leak guard's engine seam, as release-push.test.sh fills it: push-tag runs this repository's
-# private-name rules over what it publishes, and this stand-in, which loads the rule file and
-# passes everything, stands in for the gitleaks the script would fetch.
 mkdir -p "$work/bin"
 cat > "$work/bin/leak-engine" <<'ENGINE'
 #!/usr/bin/env bash
@@ -42,7 +27,6 @@ ENGINE
 chmod +x "$work/bin/leak-engine"
 export RELEASE_PUSH_LEAK_ENGINE="$work/bin/leak-engine"
 
-# The deploy key push-tag pushes with: a throwaway key, which no repository trusts.
 ssh-keygen -q -t ed25519 -N '' -C release-push-test -f "$work/deploy"
 
 pt="$work/pt"
@@ -55,8 +39,6 @@ git -C "$pt/a" tag pkg-v1.0.1
 echo
 echo "Case: push-tag holds GitHub's host keys and refuses any other"
 if timeout 10 bash -c '</dev/tcp/github.com/22' 2>/dev/null; then
-  # github_push <script> [VAR=value...]: runs <script> push-tag against a repository that does not
-  # exist, with the throwaway key; leaves rc, out and left.
   github_push() {
     local script=$1
     shift

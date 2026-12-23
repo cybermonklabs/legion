@@ -1,27 +1,4 @@
 #!/usr/bin/env bash
-# Check that a CI Postgres service allows the connections a Dispatch test lane needs.
-#
-# A lane's server must allow testlimits.FullSizeServerConnections
-# (packages/envoy/internal/dispatch/testlimits) beyond its own superuser_reserved_connections. On a
-# smaller server the rows that need production's pool sizes refuse by name (requireProductionPools,
-# packages/envoy/cmd/dispatch/connection_ceiling_test.go). A server smaller than the processes open
-# would not fail where the size is wrong, but later, as a 53300 refusal (`remaining connection
-# slots are reserved for roles with the SUPERUSER attribute`) inside a room, a lease or a socket,
-# and nothing in the failure would name the cause.
-#
-# Usage: pg-connection-ceiling.sh <container>
-#   container  the service container id (${{ job.services.postgres.id }})
-#
-# It holds no number of its own: //packages/envoy/internal/dispatch/store/cmd/connections prints
-# testlimits.FullSizeServerConnections, and this script adds only the server's own
-# superuser_reserved_connections. Bazel builds and runs that program (`bazel run --config=ci`,
-# after setup-bazel, so a leg takes it from the remote cache), not the runner's go, which would
-# compile it and its modules into the job's Go caches. The server's max_connections is on its
-# command line, which .github/scripts/postgres-service-settings.sh writes for every CI Postgres
-# service, so this script changes nothing: it reads `show max_connections` and fails, naming both
-# numbers, when the server allows less than the lane needs. A command-line setting outranks
-# `alter system`, so an alter and a restart here could not raise it; the fix for that failure is the
-# command line.
 set -euo pipefail
 
 container=${1:?the service container id}

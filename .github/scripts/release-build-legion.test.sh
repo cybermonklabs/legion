@@ -36,7 +36,6 @@ SH
   echo "$root"
 }
 
-# The stamp the build cases give, in the form scripts/daemon-contract-order.sh --stamp prints.
 stamp='v1:entry-one,entry-two'
 
 run_build() {
@@ -85,8 +84,6 @@ for target in linux/amd64 darwin/arm64; do
     "$(is "$(cat "$root/out/$dir/THIRD_PARTY_NOTICES")" "dir=daemon CGO_ENABLED=0 GOOS=$os GOARCH=$arch args=./cmd/legion")"
 done
 
-# The stamp numbers the daemon's contract entries; an unstamped binary numbers them by id instead,
-# so the build must not start without one, and must not pack the archives before it says so.
 for order in unset ''; do
   echo "case: the build refuses to start when the contract-order stamp is ${order:-empty}"
   root=$(fixture "build-no-stamp-${order:-empty}")
@@ -114,8 +111,6 @@ check "says so, as release-push.sh legion-targets does" \
 check "packs no archive" "$(is "$(find "$root/assets" -type f 2>/dev/null | wc -l)" 0)"
 
 echo "case: the build stops at a target that is not <os>/<arch>"
-# go builds an empty GOOS or GOARCH for the host's own, so the empty target would pack a host
-# binary as legion--.tar.gz.
 root=$(fixture build-bad-target)
 printf '{\n  "legion": ["linux/amd64", ""],\n  "envoy": ["amd64"]\n}\n' > "$root/.github/go-release-targets.json"
 run_build "$root"

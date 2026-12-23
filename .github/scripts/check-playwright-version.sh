@@ -1,50 +1,8 @@
 #!/usr/bin/env bash
-# Playwright is a client and a set of browsers built to answer it, and the two are one release:
-# the browsers every CI job that can launch WebKit or Firefox drives are baked into the browser
-# image (.github/docker/browser.Dockerfile), while the client that drives them is the Playwright
-# bun.lock resolves. Nothing makes those two agree by construction — the image's Playwright is
-# its base image's, and bun.lock's is the manifests' — so a bump of one without the other is a
-# head where every browser job either fails on a protocol the other end does not speak, or, when
-# the two are close enough to talk, passes while the suite drives browsers it was never run
-# against. This check fails until the two name one release.
-#
-# Both versions are read out of the tree. No registry is called and nothing on the network is
-# reached: the image's version is its base image's row in .github/ci-images.yaml, which is the
-# one place the tree says which image a digest is a copy of, exactly as
-# .github/scripts/check-bun-version.sh reads a Bun base's row. This check therefore says that the
-# two strings agree; that the published bytes carry that Playwright is the image's own build.
-#
-# A tree holding no .github/docker/browser.Dockerfile passes first of all, saying so: no CI
-# image carries Playwright's browsers there, so nothing can disagree with the lockfile and
-# there is no base to read. A tree that holds the Dockerfile and no row for its base is rule 4's
-# refusal, not that pass. Otherwise it fails, in code order:
-#
-#   1. bun.lock missing, or resolving no `playwright` — the client every suite imports,
-#   2. .github/docker/browser.Dockerfile unreadable as text, or holding no base `FROM`,
-#   3. that base `FROM` naming no digest, so no row can be found for it,
-#   4. that digest held by no row of .github/ci-images.yaml, which that file missing or
-#      unparseable also reaches,
-#   5. that row carrying no `upstream:` tag a Playwright release reads out of — a row carries
-#      exactly one of `upstream:` and `built:`, and an image this repository builds is a copy of
-#      no published Playwright,
-#   6. the two releases disagreeing.
-#
-# Every problem is printed with the file and line to edit, and the only non-zero exit is a named
-# problem.
-#
-# Run from anywhere: .github/scripts/check-playwright-version.sh
-# CI runs it as //.github/scripts:check_playwright_version, and its tests as
-# //.github/scripts:check_playwright_version_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-# The reference grammar is .github/scripts/ci_images.py's, beside this script in the repository
-# it checks, which PYTHONPATH names: the digest this gate reads out of a FROM is read as
-# .github/scripts/check-ci-images.sh reads a reference, and the upstream tag it reads is the one
-# that check reads a row's repository with. PYTHONDONTWRITEBYTECODE keeps the import from
-# leaving a __pycache__ in the tree. The caller's PYTHONPATH stays after it: a Bazel target's
-# declared PyYAML is there (bazel/tools/defs.bzl).
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import re
 import sys

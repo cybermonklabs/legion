@@ -1,6 +1,4 @@
 #!/bin/sh
-# A file command outlives the step's log block. Env values need a delimiter;
-# PATH has no delimited form, so a path must occupy exactly one line.
 
 _ci_file_env_record() (
     case $1 in
@@ -57,8 +55,6 @@ ci_file_path() (
     printf '%s\n' "$1" >> "$GITHUB_PATH"
 )
 
-# A program's NAME=value output has already lost value boundaries. Admit the
-# complete expected set exactly once before returning any line to its caller.
 ci_file_command_read() (
     if [ "$#" -eq 0 ]; then
         echo 'ci-file-command: expected variable names are required' >&2

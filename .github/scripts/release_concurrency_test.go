@@ -229,7 +229,6 @@ func TestProductionSlotCoversAllPublishersBeforeAnyBuild(t *testing.T) {
 		want(t, "untested replacement pin", expressionText(stopped.outputs["release_sha"]), "")
 		wantNames(t, w.reachedBuilds(t, stoppedCtx, gates, builds, stopped), nil)
 		wantFinished(t, q, s)
-		// A rerun keeps the original event SHA instead of capturing the now-untested tip.
 		want(t, "manual rerun starts", q.enter(verifiedSlot, verified.id), "running")
 		retry := repo.preflight(t, older, verifiedCtx, gateEvidence{untestedTip: true})
 		want(t, "manual rerun pin", retry.outputs["release_sha"], any(older))
@@ -300,7 +299,6 @@ func TestProductionPushAndDispatchOverlap(t *testing.T) {
 					"GITHUB_WORKFLOW_REF": repoName + "/.github/workflows/" + packagesFile + "@" + ref}, object{"inputs": inputs})
 				buildCtx := with(with(req.ctx, "inputs", inputs), "needs", object{"ref": success(refOutputs).context()})
 				want(t, "Listener build admitted", jobEnabled(t, jobNamed(t, listener, "release_build"), buildCtx), true)
-				// The checkout is shallow so the real history step must fetch the preceding release tag.
 				repo.git(t, "fetch", "--no-tags", "--depth=1", "origin", pin)
 				history := repo.listenerStep(t, "release_build", "", "Fetch the run's history and the legion-envoy-v* tags")
 				repo.shellStep(t, history, pin, true, map[string]string{"RELEASE_SHA": pin}, nil)
@@ -323,7 +321,6 @@ func TestProductionPushAndDispatchOverlap(t *testing.T) {
 			const tag = "legion-envoy-v1.0.1"
 			firstTag := repo.git(t, "rev-parse", "refs/tags/"+tag)
 			want(t, "first tag", firstTag, repo.older)
-			// Persist the actual tag in the bare origin; the pending build must fetch it.
 			repo.git(t, "--git-dir", repo.origin(), "update-ref", "refs/tags/"+tag, firstTag)
 			repo.git(t, "tag", "-d", tag)
 			want(t, "first tag is absent locally", repo.git(t, "tag", "--list", tag), "")

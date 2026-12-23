@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# leg-failed-targets.sh <job> <leg> <frozen rc>: a failed test leg's failed-target file,
-# $RUNNER_TEMP/leg-failed/failed-targets.json, for ci-leg.sh failed-targets; its test is in
-# ci-leg.test.sh. The queries run under the frozen rc so they reuse the ordinary run's Bazel
-# server. A failed query fails the script, so ci-ok reads the leg as unexplained.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -44,8 +40,6 @@ if [ -n "$tools" ]; then
   rc_query "the inputs of the tools ci.yaml executes" \
     "let t = set($tools) in kind(\"source file\", deps(\$t)) + buildfiles(deps(\$t))" > "$work/tools.txt"
 fi
-# The failed targets' own tags and local attribute, which say whether each ran in the sandbox with
-# no server the job's tests share (merge-bot-check failed-targets --rules).
 : > "$work/rules.jsonl"
 if [ -n "$labels" ]; then
   printf 'set(%s)\n' "${labels# }" > "$work/rules.query"

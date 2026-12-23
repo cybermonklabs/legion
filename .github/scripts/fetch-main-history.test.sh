@@ -1,19 +1,7 @@
 #!/usr/bin/env bash
-# Tests for `fetch-main-history.sh`: in a checkout one commit deep, as actions/checkout leaves a
-# run's tree, it fetches main's whole history and the release tags without their files; against
-# an origin no fetch can reach, it makes three attempts, cleans up after each, and fails.
-#
-# The origin is a bare repository over file:// with main, two release tags and a tag of another
-# name. pkill and pgrep are stand-ins on PATH that record their arguments: the script's own would
-# kill every git process of the machine the harness runs on.
-#
-# Run from anywhere: .github/scripts/fetch-main-history.test.sh
-# CI runs it as //.github/scripts:fetch_main_history_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
-# The fixtures are judged on git's defaults wherever the harness runs: no git variable of the
-# environment and no configuration file of the machine or of the user.
 while read -r name; do
   unset "$name"
 done < <(compgen -e GIT_)
@@ -31,8 +19,6 @@ export GIT_CEILING_DIRECTORIES=$work
 
 git_fixture() { git -c user.name='CI test' -c user.email=ci-test@example.com "$@"; }
 
-# The origin: 6 commits on main, the release tags legion-envoy-v1.0.0 and legion-envoy-v1.1.0, and
-# a tag the fetch must leave out.
 origin="$work/origin.git"
 git_fixture init -q --bare -b main "$origin"
 git_fixture -C "$origin" config uploadpack.allowReachableSHA1InWant true
@@ -51,7 +37,6 @@ for i in 1 2 3 4 5 6; do
 done
 git_fixture -C "$seed" push -q --tags "$origin" main
 
-# The stand-ins: each records its arguments; pgrep finds no process.
 stubs="$work/stubs"
 mkdir -p "$stubs"
 for tool in pkill pgrep; do
@@ -59,12 +44,11 @@ for tool in pkill pgrep; do
   chmod +x "$stubs/$tool"
 done
 
-run() { # run DIRECTORY: the script from DIRECTORY, its output in $out and its status in $status
+run() {
   status=0
   out=$(cd "$1" && PATH="$stubs:$PATH" "$script" 2>&1) || status=$?
 }
 
-# A checkout one commit deep at main's tip, as actions/checkout leaves it.
 checkout="$work/checkout"
 git_fixture clone -q --no-tags --depth=1 --single-branch --branch main "file://$origin" "$checkout"
 check "the fixture checkout is shallow" "$(is "$(git -C "$checkout" rev-parse --is-shallow-repository)" true)"
@@ -78,7 +62,6 @@ check "origin/main is fetched" "$(is "$(git -C "$checkout" rev-parse origin/main
 check "a tag of another name is left out" "$(is "$(git -C "$checkout" tag --list 'other-*')" "")"
 check "it kills nothing when the first attempt completes" "$(is "$([ -e "$stubs/calls" ] && echo yes || echo no)" no)"
 
-# An origin no fetch reaches: each attempt fails, and the script cleans up after each.
 unreachable="$work/unreachable"
 git_fixture clone -q --no-tags --depth=1 --single-branch --branch main "file://$origin" "$unreachable"
 git -C "$unreachable" remote set-url origin "file://$work/no-such-origin.git"

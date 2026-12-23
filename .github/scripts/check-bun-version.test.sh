@@ -1,26 +1,5 @@
 #!/usr/bin/env bash
-# Tests for `check-bun-version.sh`: every rule it enforces, one case each, plus the shapes six
-# review rounds planted by hand and threw away. The gate's rule set changed in four of those
-# rounds — twice because a rule was missing rather than wrong — so the probes live here now.
-#
-# Each case builds a miniature repository under a temporary directory and symlinks the real
-# script, and the reference grammar it reads an image reference with (ci_images.py), into it, so
-# the code under test is the code CI runs, not a copy that can drift: the script resolves its
-# root from its own path (`cd "$(dirname "$0")/../.."`), which the symlink puts at the fixture
-# root, and imports the module from the .github/scripts under it.
-#
-# No case runs the gate over this repository's own tree: the target
-# //.github/scripts:check_bun_version does ("Check every Bun install reads .bun-version"), in a
-# test leg of ci.yaml, on every change to a file it reads (its data is those files of //:tree,
-# families/tree_checks.bzl), so a case here would only run that same check a second time in the
-# same CI run.
-#
-# Run from anywhere: .github/scripts/check-bun-version.test.sh
-# CI runs it as //.github/scripts:check_bun_version_test, in a test leg of ci.yaml.
 set -euo pipefail
-# Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
-# command substitution on its own: without this, a tree that failed to build is used anyway and
-# the case reports on whatever is there.
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -31,15 +10,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# fixture <name>: a tree that passes — the pin, the wrapper action, one workflow using it, and
-# a Dockerfile whose Bun tag comes from the ARG. Echoes the fixture root. Each case names its
-# own tree: two cases sharing a name would share a tree, so a repeated name is refused here
-# rather than surfacing as the `ln -s` below failing.
-#
-# The wrapper holds the install and then the digest check of rule 9, which is what the real one
-# holds, so a case that gives the wrapper another input writes it with on_setup_bun below and
-# one that gives it another step writes it with before_the_check: a line appended to the end of
-# this file would land inside that check's script.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -92,11 +62,6 @@ run_check() {
   set -e
 }
 
-# wrapper_lines <root> <before|after> <anchor> <line…>: those lines written into the wrapper at
-# the one line holding <anchor>, in the order given and with their indentation as written. The
-# wrapper's last step is the digest check of rule 9, so a case that hands the wrapper another
-# input or another step writes it here rather than at the end of the file, where it would land
-# inside that check.
 wrapper_lines() {
   local root=$1 where=$2 anchor=$3
   shift 3
@@ -309,9 +274,6 @@ printf 'ARG BUN_VERSION=1.3.14\nFROM oven/bun:${BUN_VERSION}-slim AS cli\n' > "$
 run_check "$root"
 check "a -slim suffix on the ARG tag passes" "$(is "$status" 0)"
 
-# The Bun base of this repository's own Dockerfiles is a copy in ghcr.io/cybermonklabs/legion/ci, named
-# by digest, so the version it carries is the `upstream` its row in .github/ci-images.yaml names. The
-# digests below are made up: nothing pulls them, and what each case reads is the row they match.
 echo "case: rule 6 — a Bun base in the mirror package"
 mirror_row() {
   cat > "$1/.github/ci-images.yaml" <<YAML
@@ -354,8 +316,6 @@ check "names the release that row copies" "$(contains "$out" 'is the copy of doc
 check "and says to add the pinned row and keep the old one" \
   "$(contains "$out" 'add a row for oven/bun:1.3.14 to .github/ci-images.yaml and name its digest here, and keep the row this FROM names')"
 
-# An upstream whose registry host is named `built` reads like the prefix of no other row kind:
-# the row's key, `upstream:` or `built:`, is what says which kind it is.
 root=$(fixture mirror-bun-drift-built-host)
 mirror_row "$root" built:5000/oven/bun:1.4.2-slim
 printf 'FROM ghcr.io/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071 AS plugin\n' \
@@ -364,8 +324,6 @@ run_check "$root"
 check "a copy of another Bun release from a host named built fails" "$(is "$status" 1)"
 check "names the release that row copies" "$(contains "$out" 'is the copy of built:5000/oven/bun:1.4.2-slim')"
 
-# A digest no row holds says no Bun release, so it is refused: the row is the one place that says
-# which Bun a base image carries, and a Bun raise keeps the oven/bun row it leaves for that reason.
 root=$(fixture mirror-digest-unknown)
 mirror_row "$root" docker.io/oven/bun:1.3.14-slim
 printf 'FROM ghcr.io/cybermonklabs/legion/ci@sha256:9f8e7d6c5b4a30219f8e7d6c5b4a30219f8e7d6c5b4a30219f8e7d6c5b4a3021 AS plugin\n' \
@@ -389,10 +347,6 @@ printf 'FROM ghcr.io/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f
 run_check "$root"
 check "a row whose upstream host carries a port passes" "$(is "$status" 0)"
 
-# A job's services: and container: images name the package as ghcr.io:443, so that the runner
-# pulls them with no login (rule 4 of check-ci-images.sh), and a Dockerfile may name it that way
-# too: one package under either spelling of its host (ci_images.canonical_host), so a base on it
-# is read against the rows either way. Another port is another registry, and no row of this file.
 root=$(fixture mirror-bun-443-drift)
 mirror_row "$root" docker.io/oven/bun:1.4.2-slim
 printf 'FROM ghcr.io:443/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071 AS plugin\n' \
@@ -422,8 +376,6 @@ printf 'FROM ghcr.io:5000/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3
 run_check "$root"
 check "another port is another registry, and no row of this file, so the base is no Bun of ours" "$(is "$status" 0)"
 
-# A FROM's flags (`--platform=…`) come before its image, and are no image: each rule reads the
-# image the FROM names after them, under either spelling of the package's host.
 for host in ghcr.io ghcr.io:443; do
   root=$(fixture "mirror-bun-platform-drift-$host")
   mirror_row "$root" docker.io/oven/bun:1.4.2-slim
@@ -543,10 +495,6 @@ check "a step of the wrapper prepending \$GITHUB_PATH fails" "$(is "$status" 1)"
 check "says what that path does to a later step" "$(contains "$out" 'prepends \$GITHUB_PATH, which every step after this action keeps')"
 check "and one rule catches it, not two" "$(contains "$out" '1 place(s)')"
 
-# What this branch's wrapper is: the install, then the second source the pin decides between,
-# then the check of the binary that ended up installed. A step that writes no $GITHUB_PATH and
-# no INPUT_* hands a later step nothing, so how many of them there are is not the gate's
-# business.
 root=$(fixture wrapper-three-steps)
 cat > "$root/.github/actions/setup-bun/action.yml" <<'YAML'
 name: Setup Bun
@@ -571,8 +519,6 @@ check "a wrapper of three steps, one of them setup-bun on the version file, pass
 check "and says every install reads the pin" "$(contains "$out" 'every Bun install reads .bun-version (1.3.14)')"
 
 echo "case: rule 9 — the wrapper's last step holds the installed bun to its row"
-# oven-sh/setup-bun verifies no checksum, and this call is the one place the Bun a job runs is
-# held to a digest, so the gate requires it rather than trusting it to survive an edit.
 root=$(fixture wrapper-verifies)
 run_check "$root"
 check "the wrapper as it stands passes" "$(is "$status" 0)"
@@ -594,8 +540,6 @@ check "a wrapper whose last step keeps the comment and loses the call fails" "$(
 check "saying what the missing check would let through" \
   "$(contains "$out" 'oven-sh/setup-bun verifies no checksum, so without that call this action would leave on PATH, for every job of this repository, whatever the download, the cache or the second source wrote')"
 
-# The check is the last step because a step after it runs with the bun it allowed on PATH and
-# can put another one there.
 root=$(fixture wrapper-check-not-last)
 cat >> "$root/.github/actions/setup-bun/action.yml" <<'YAML'
     - shell: bash
@@ -831,8 +775,6 @@ YAML
 run_check "$root"
 check "an unsnapshotted workflow is read" "$(is "$status" 1)"
 
-# module_bazel <root> <version_file value> [line…]: a MODULE.bazel whose bun_toolchain call reads
-# its release from the value given, with the extra lines after it.
 module_bazel() {
   local root=$1 version_file=$2
   shift 2

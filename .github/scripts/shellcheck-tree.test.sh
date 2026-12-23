@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `shellcheck-tree.sh`: which results it reads (git's shell class, not every result), and
-# each way it fails: an error ShellCheck reported, another exit, a result with no exit line, a
-# shell-class path with no result, and a class that lists no path. Each case writes a scratch tree
-# of results, a paths file and an attributes file, and runs the real script over them; no
-# ShellCheck runs.
-#
-# Run from anywhere: .github/scripts/shellcheck-tree.test.sh
-# CI runs it as //.github/scripts:shellcheck_tree_test, in a test leg of ci.yaml.
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -17,8 +9,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# fixture: a tree of four paths, of which a.sh and d/b.sh are of the shell class; the fixture
-# under testdata/ is a .sh of the test-data class, whose result holds an error that must go unread.
 fixture() {
   rm -rf "$work/case"
   mkdir -p "$work/case/results/d/testdata"

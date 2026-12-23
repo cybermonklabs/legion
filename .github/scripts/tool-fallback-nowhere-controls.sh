@@ -1,19 +1,4 @@
 #!/usr/bin/env bash
-# The negative control's own reading: all nine installs with nowhere to go must have failed, and
-# each must have failed in its own time rather than being ended by the runner at its
-# `timeout-minutes`, which leaves the same outcome behind.
-#
-# Who runs it: the step "Check all nine installs with nowhere to go failed, and failed in their
-# own time" of .github/workflows/tool-fallback.yaml's tool-fallback job. It takes no argument and
-# reads the eighteen variables the step's `env:` map sets: CRANE, CHANGIE, GOTESTSUM, JJ, BUN,
-# ELAN, UV, PULUMI_DOCKER and PULUMI_CLI, the `outcome` of each install with nowhere to go, and the
-# same names with `_AT` appended, the whole number of seconds each mark step wrote. The job checks
-# out this repository in its first step, so this script and the rig it reads the bound from are
-# both in the checkout when the step runs.
-#
-# Run from the repository root: .github/scripts/tool-fallback-nowhere-controls.sh
-# CI runs it in tool-fallback.yaml's tool-fallback job, at the step "Check all nine
-# installs with nowhere to go failed, and failed in their own time".
 set -euo pipefail
 
 echo "a merge base from before this change reads none of the CI_TOOLS_* seams, so each of these installs has the one source it always had: the release asset this fault holds for crane, changie, jj, bun, elan and uv, and get.pulumi.com, which this job does not fault, behind the dead proxy the pulumi step carries for that reason"
@@ -27,26 +12,6 @@ if [ -n "$wrong" ]; then
   echo "::error::the install with nowhere to go for$wrong served bytes with its primary behind the fault or behind a dead proxy and its second source pointed at a dead port, so it read something this job did not serve — a cache, a tool the runner image carries, or a request that went around the proxy — and the passes below would then say nothing about the second source" >&2
   exit 1
 fi
-# Each install's own window: from its own mark to the mark of the install after it,
-# and for the last of them to this step's own time. No install here may reach the
-# seconds .github/scripts/ci-tools-proof.sh holds every timed install to, which
-# this step reads from that script rather than writing the number again: the rig holds
-# the twenty corrupted cases below to that same bound, and a bound written in two
-# places is a bound that drifts, with the job then refusing two different things.
-# INSTALL_BOUND in that script is where the number lives, and the comment on it says
-# why it is the number it is. A window also names the install that hung.
-# A mark this step cannot read as a number is refused before any arithmetic, the way
-# `report` refuses a case whose mark holds no `started=`: a window read with no clock
-# is exactly the window the clock exists to catch, so it may not pass quietly. Left to
-# the arithmetic below, an empty mark reads as a large negative number, which is under
-# the bound, and then stops the loop on the empty operand with the step exiting 0 and
-# some windows never read.
-# A bound this step cannot read is refused too, for a different reason, since the step
-# would fail either way: driven with the guard taken out, an empty bound leaves
-# `[ "$seconds" -lt "" ]` failing on every window, so all nine land in `slow` and the
-# step exits 1 saying they `took  seconds or more`. That reading sends a reader to the
-# nine installs, which did nothing wrong, instead of to the rig that answered
-# nothing. The guard buys the right name, not the failure.
 bound=$(.github/scripts/ci-tools-proof.sh install-bound)
 case "$bound" in
   '' | *[!0-9]*)

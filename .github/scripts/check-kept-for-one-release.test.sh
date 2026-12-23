@@ -1,18 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `check-kept-for-one-release.sh`: a repository whose every listed id is named by a
-# marker, and whose every marker names a listed id, passes, a marker in a file git has not been
-# told about and one ending in a carriage return counted; a marker whose id the list does not name
-# fails, naming its file and line; a listed id no marker names fails, naming the list's line; and a
-# sentence that goes on after the id is no marker, so the id it names is still unmarked.
-#
-# Each case builds a miniature git repository under a temporary directory and symlinks the real
-# script into it, so the script under test is the file CI runs: it resolves its root from its own
-# path, which the symlink puts at the fixture root. No case runs the check over this repository's
-# own tree: the target //.github/scripts:check_kept_for_one_release does ("Check every thing kept
-# for one release is listed and marked"), in a test leg of ci.yaml, on every change.
-#
-# Run from anywhere: .github/scripts/check-kept-for-one-release.test.sh
-# CI runs it as //.github/scripts:check_kept_for_one_release_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -26,13 +12,10 @@ source "$script_dir/test-lib.sh"
 
 command -v git > /dev/null || { echo "  FAIL: git is required" >&2; exit 1; }
 
-# The marker's words, in two pieces so this file holds no marker the real check would read.
 words='kept for one'
 words+=' release'
 list=packages/dispatch/e2e/acceptance/root-deletes.txt
 
-# fixture <name>: a repository whose list holds the ids alpha and beta, and whose one tracked file
-# marks both. Echoes its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -49,7 +32,6 @@ fixture() {
   echo "$root"
 }
 
-# run_check <root>: sets `out` to the combined output and `status` to the exit code.
 run_check() {
   local root=$1
   set +e

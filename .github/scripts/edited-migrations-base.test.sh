@@ -1,41 +1,7 @@
 #!/usr/bin/env bash
-# Tests for `edited-migrations-base.sh`: the base ci.yaml measures a run's tree against, for each
-# event a run of it starts on.
-#
-# Each case gives the script the repository a job of ci.yaml runs it in: a clone one commit deep
-# at the commit the run tests, as actions/checkout leaves it (over file://, so git honours
-# --depth), with the real .github/scripts/fetch-main-history.sh run in it, as the job's step
-# "Fetch HEAD's and main's history, without their files" does. That leaves a partial clone holding
-# HEAD's and main's whole history and no file of an older commit, and the script then reads git
-# and fetches nothing. The fixture's history has the real shapes: a main that is one line of
-# commits, as the queue lands them; a branch forked from it; a branch that merged main after it
-# forked; a branch that holds a newer commit of main along a long path beside a short path to an
-# older one, whose merge base is the newer one; a merge queue of three groups, each entry's commit
-# on the one ahead of it and the first on main's tip; a no-fast-forward merge, whose second parent
-# is off main's first-parent line; a merge train's batch that merged main's tip as a second
-# parent; and a history that shares no commit with main.
-#
-# The cases that prove the script reads the history rather than fetching it give it a repository
-# that lacks what it needs: a checkout the history step never ran in, which is shallow; one whose
-# fetch brought HEAD's history alone, so refs/remotes/origin/main names nothing; and a
-# migration-base no commit of the repository. Each is refused by name, because a fetch here would
-# hide a job that skipped the history step and would make a developer's whole clone shallow. One
-# case gives the script a git whose merge-base fails with 128 rather than answers.
-# Three cases run the script in a whole clone instead, as a developer's clone or worktree is: each
-# finds the same base and leaves the clone whole. The last three write the no-base fact outside
-# Actions only, and only for a run with no base.
-#
-# Run from anywhere: .github/scripts/edited-migrations-base.test.sh
-# CI runs it as //.github/scripts:edited_migrations_base_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
-# The fixtures are judged on git's defaults wherever the harness runs, so every git variable the
-# environment sets goes before any git runs. GIT_CONFIG_GLOBAL and GIT_CONFIG_NOSYSTEM, below, keep
-# out only the configuration files, not configuration in the environment: a Legion pod sets
-# core.hooksPath=/dev/null through GIT_CONFIG_COUNT, GIT_CONFIG_KEY_0 and GIT_CONFIG_VALUE_0, so
-# the failing merge-base row's hook never ran there. GIT_CONFIG_PARAMETERS (what `git -c` hands
-# on), GIT_NO_REPLACE_OBJECTS or GIT_DIR would change a case too.
 while read -r name; do
   unset "$name"
 done < <(compgen -e GIT_)
@@ -57,17 +23,12 @@ git_fixture() {
 
 origin="$work/origin.git"
 git_fixture init -q --bare "$origin"
-# GitHub serves any commit reachable from a ref by its sha, and a filtered fetch; a bare repository
-# serves only its tips, and no filter, unless told otherwise.
 git_fixture -C "$origin" config uploadpack.allowReachableSHA1InWant true
 git_fixture -C "$origin" config uploadpack.allowFilter true
 stream="$work/history.fi"
 : > "$stream"
 mark=0
 
-# commit <text> [<parent mark> [<merge mark>]]: a commit whose 0001_init.sql holds <text>, so each
-# commit's file is an object of its own, and a case tells a commit the checkout holds the file of
-# from one it does not.
 commit() {
   mark=$((mark + 1))
   {
@@ -94,9 +55,6 @@ line() {
   done
 }
 
-# Main: one line of commits with the branches' fork points in it. The counts are small, since no
-# reader of this history walks it by a depth any more: every repository a case builds holds each
-# history whole.
 line 5 'main, below the branches'
 line 5 'main, early' "$mark"
 early_mark=$mark
@@ -114,34 +72,22 @@ line 3 'merged branch, before the merge' "$early_mark"
 commit 'Merge main into the branch' "$mark" "$later_mark"
 line 2 'merged branch, after the merge' "$mark"
 merged_mark=$mark
-# A branch that holds main's newer commit through a long path of its own, and then merged a branch
-# of one commit on an older commit of main: two paths back to main, and the merge base is the
-# newer commit, the one only the long path reaches.
 line 20 'two paths, the long one' "$newer_mark"
 long_mark=$mark
 commit 'two paths, the short one' "$later_mark"
 short_mark=$mark
 commit 'Merge the short path' "$long_mark" "$short_mark"
 two_paths_mark=$mark
-# An ordinary no-fast-forward merge keeps main as its first parent, and its second parent is off
-# main's first-parent line.
 line 3 'no-fast-forward side' "$early_mark"
 no_ff_side_mark=$mark
 commit 'Merge no-fast-forward side into main' "$main_tip_mark" "$no_ff_side_mark"
 no_ff_mark=$mark
-# The commit the queue builds for a group's first entry: the change, on main's tip. The queue
-# builds each group on the head of the group ahead of it, so the second entry's commit is on the
-# first's, and the third's on the second's.
 commit 'merge group entry' "$main_tip_mark"
 entry_mark=$mark
 commit 'merge group entry 2' "$entry_mark"
 entry2_mark=$mark
 commit 'merge group entry 3' "$entry2_mark"
 entry3_mark=$mark
-# A merge train's batch, as on a force-march/ ref: commits on an older commit of main, a merge of
-# main's tip as their second parent, and two commits after it. The run names main's tip as its
-# migration-base, which is off the batch's first-parent line, so the range the registry reads runs
-# down to the fork point.
 line 6 'batch, before the merge' "$fork_mark"
 commit 'Merge main into the batch' "$mark" "$main_tip_mark"
 line 2 'batch, after the merge' "$mark"
@@ -185,10 +131,6 @@ unrelated=${shas[$unrelated_mark]}
 } > "$work/refs"
 git_fixture -C "$origin" update-ref --stdin < "$work/refs"
 
-# The stand-ins the history step runs beside git: its own pkill and pgrep would kill every git
-# process of the machine the harness runs on, as fetch-main-history.test.sh says, so each records
-# its arguments instead and finds no process. A case fails if the step ever calls one, since that
-# means a fetch of the fixture origin did not complete.
 stubs="$work/stubs"
 mkdir -p "$stubs"
 for tool in pkill pgrep; do
@@ -196,8 +138,6 @@ for tool in pkill pgrep; do
   chmod +x "$stubs/$tool"
 done
 
-# shallow_checkout <branch>: the tree actions/checkout leaves for a run on <branch>, one commit
-# deep, in a directory of its own; prints the directory.
 shallow_checkout() {
   local dir
   dir=$(mktemp -d "$work/checkout.XXXXXX")
@@ -205,8 +145,6 @@ shallow_checkout() {
   echo "$dir"
 }
 
-# fresh_checkout <branch>: that same tree with the history step run in it, as every job of ci.yaml
-# that reads history runs it after its checkout; prints the directory.
 fresh_checkout() {
   local dir
   dir=$(shallow_checkout "$1")
@@ -214,9 +152,6 @@ fresh_checkout() {
   echo "$dir"
 }
 
-# checkout <branch>: fresh_checkout's tree for <branch> and origin's main of the moment, made once
-# and shared by the cases that read it, since the script writes nothing in it; prints the
-# directory. A case that changes its checkout makes a fresh one.
 checkout() {
   local key
   key="$(tr / _ <<< "$1")@$(git_fixture -C "$origin" rev-parse refs/heads/main)"
@@ -225,9 +160,6 @@ checkout() {
   readlink "$work/made/$key"
 }
 
-# pick <checkout> <event> <ref> <sha> <migration-base> [--require-ancestor]: sets the runner's
-# inputs and captures the script's stdout, stderr and exit code. A timeout bounds a broken loop.
-# GITHUB_ACTIONS is true, as in a run of ci.yaml, unless the case sets actions to another value.
 pick() {
   local dir=$1 event=$2 ref=$3 sha=$4 base=$5
   shift 5
@@ -239,12 +171,6 @@ pick() {
   err=$(cat "$work/err")
 }
 
-# stored <checkout> <object id>: true when the checkout's own object store holds the object. The
-# history step's fetch leaves the files out (--filter=blob:none), which makes the checkout a
-# partial clone of origin, where git fetches any object it lacks from origin as it reads it: a read
-# such as `git cat-file -e` would answer true for every object origin holds. The list of the
-# store's objects reads no further than the store (git warns, on stderr, that it lists no object
-# the remote holds, which is the point). A list git could not make answers neither true nor false.
 stored() {
   local objects
   objects=$(git -C "$1" cat-file --batch-all-objects --batch-check='%(objectname)' 2> /dev/null) || {
@@ -254,10 +180,8 @@ stored() {
   grep -qxF -- "$2" <<< "$objects" && echo true || echo false
 }
 
-# holds <checkout> <sha>: true when the commit is in the checkout, for the check to read.
 holds() { stored "$1" "$2"; }
 
-# file_of <commit>: the object of the commit's 0001_init.sql in the fixture origin.
 file_of() { git_fixture -C "$origin" rev-parse "$1:0001_init.sql"; }
 
 echo "fixture: the checkout a case runs in is what the history step leaves, and its shallow twin is what actions/checkout leaves"
@@ -294,7 +218,6 @@ echo "case: a branch with a long path to a newer commit of main and a short one 
 check "the merge base of the whole histories is the newer commit" \
   "$(is "$(git_fixture -C "$origin" merge-base "$two_paths" "$main_tip")" "$newer")"
 dir=$(checkout two-paths)
-# The CI step runs the script from packages/envoy, a directory below the checkout's root.
 mkdir -p "$dir/packages/envoy"
 pick "$dir/packages/envoy" workflow_dispatch refs/heads/two-paths "$two_paths" ''
 check "it answers" "$(is "$status" 0)"
@@ -321,11 +244,6 @@ check "it does not call that a failure of git merge-base" \
   "$(is "$(contains "$err" 'git merge-base .* exited')" false)"
 
 echo "case: a git merge-base that fails rather than answers is named, with git's message"
-# A git on PATH ahead of the real one that answers `git merge-base <a> <b>` with exit 128 and a
-# message of its own, as a missing or unreadable object makes git do, and hands every other call
-# to the real git. A broken object store cannot stand in here: in the partial clone the history
-# step leaves, git tries to fetch a missing object from origin and, for a broken replace ref,
-# retries without end.
 broken_git="$work/broken-git"
 mkdir -p "$broken_git"
 real_git=$(command -v git)
@@ -371,9 +289,6 @@ check "the base is main's tip" "$(is "$out" "$main_tip")"
 check "it names the base and why" \
   "$(contains "$err" "^edited-migrations base: $main_tip, the merge base of HEAD $entry with main $main_tip: a merge group lands onto main, and from there it checks every entry ahead of it in the queue too\$")"
 
-# The queue builds the second group on the first group's head, E1, which is the event's
-# merge_group.base_sha and the commit's first parent; a passing second group must have checked E1's
-# change too, or the queue could land E1 on the word of a group that never checked it.
 echo "case: a merge group behind another compares with main's tip M, not with E1, the head of the group ahead"
 dir=$(checkout "$queue2_ref")
 pick "$dir" merge_group "refs/heads/$queue2_ref" "$entry2" ''
@@ -384,9 +299,6 @@ check "it names the base and why" \
 check "both queue entries are in the checked history" \
   "$(is "$(git -C "$dir" rev-list --first-parent --count "$out..HEAD")" 2)"
 
-# A chained staging is built on the staged commit of the group ahead, E1; its push must check E1's
-# change too, from main, as a merge group behind another does. A push of any other branch keeps
-# the first parent.
 echo "case: the merge bot's staging push of a chained group checks from main, not from the group ahead"
 dir=$(checkout "$staging_ref")
 pick "$dir" push "refs/heads/$staging_ref" "$entry2" ''
@@ -396,8 +308,6 @@ check "it names the base and why" \
   "$(contains "$err" "^edited-migrations base: $main_tip, the merge base of HEAD $entry2 with main $main_tip: a staging is a merge group of the bot's: ")"
 check "both chained entries are in the checked history" \
   "$(is "$(git -C "$dir" rev-list --first-parent --count "$out..HEAD")" 2)"
-# A staging that the merge bot's runner tests is pushed under automation/merge-bot-run/, and its
-# base is a staging's base too.
 echo "case: the merge bot's runner staging push of a chained group checks from main, not from the group ahead"
 dir=$(checkout "$runner_staging_ref")
 pick "$dir" push "refs/heads/$runner_staging_ref" "$entry2" ''
@@ -409,8 +319,6 @@ dir=$(checkout "$queue2_ref")
 pick "$dir" push "refs/heads/$queue2_ref" "$entry2" ''
 check "a push of another branch compares with its first parent" "$(is "$out" "$entry")"
 
-# Main moves to E1 for these two runs alone and back after them: every case below reads main at
-# main's tip.
 echo "case: once the group ahead has merged, a merge group compares with main's new tip, that group's head"
 git_fixture -C "$origin" update-ref refs/heads/main "$entry" "$main_tip"
 dir=$(checkout "$queue2_ref")
@@ -496,9 +404,6 @@ check "the registry's range reads whole: HEAD's first-parent line down to the fo
   "$(is "$(git -C "$dir" rev-list --first-parent --parents "$main_tip..HEAD")" \
     "$(git_fixture -C "$origin" rev-list --first-parent --parents "$main_tip..$batch")")"
 
-# The three cases the one-fetch design turns on: the script reads the history a job's step fetched,
-# so it refuses a repository that lacks what it needs instead of fetching, which would hide a job
-# that skipped that step and would make a developer's whole clone shallow.
 echo "case: a checkout the history step never ran in is shallow, and every event is refused by name"
 for row in "push refs/heads/main $main_tip main" "merge_group refs/heads/$queue2_ref $entry2 $queue2_ref"; do
   read -r event ref sha branch <<< "$row"
@@ -531,9 +436,6 @@ check "it names the commit it cannot read" \
   "$(contains "$err" "^::error::migration-base 1111111111111111111111111111111111111111 names no commit this repository holds, so this workflow_dispatch run on refs/heads/feature cannot check from it\$")"
 check "it prints no base" "$(is "$out" "")"
 
-# Origin holds the merged branch's tip, which neither the feature branch's history nor main's
-# holds, so the history step leaves the checkout a partial clone that lacks a commit origin can
-# serve. Git would fetch it from origin the moment a read names it; the script must refuse it.
 echo "case: a migration-base the checkout lacks and origin holds is refused, and is not fetched"
 dir=$(fresh_checkout feature)
 check "the control holds: the checkout is a partial clone of origin" \
@@ -546,9 +448,6 @@ check "it names the commit the repository does not hold" \
 check "it prints no base" "$(is "$out" "")"
 check "it fetches nothing: the checkout still lacks the merged branch's tip" "$(is "$(holds "$dir" "$merged")" false)"
 
-# whole_clone <branch>: a whole clone checked out at <branch>, every branch's commits with their
-# parents and files and main at refs/remotes/origin/main, as a developer's clone, and each worktree
-# that shares it, holds them; prints the directory.
 whole_clone() {
   local dir
   dir=$(mktemp -d "$work/whole.XXXXXX")
@@ -586,7 +485,6 @@ check "it names the base and why" \
   "$(contains "$err" "^edited-migrations base: $newer, the merge base of HEAD $two_paths with main $main_tip: ")"
 check "the clone is not shallow, and the branch's whole history still reads" "$(stays_whole "$dir" "$two_paths")"
 
-# The no-base fact (CI_COMPARISON_KIND=none, #8626's readers): written for a run with no base alone.
 echo "case: a run outside GitHub Actions that names no event has no base, and the script prints the no-base fact"
 dir=$(checkout main)
 actions='' pick "$dir" '' '' '' ''

@@ -1,39 +1,9 @@
 #!/usr/bin/env bash
-# live-times.sh: the live test times, the measured test times the leg packer reads beside the
-# checked-in .github/ci/test-times.json (targets.py select --times). They live out of the tree, as
-# the artifact test-times of the newest run on main of .github/workflows/ci-test-times.yaml, which
-# folds every group run (the merge bot's staging pushes) into them each hour, so the packer packs
-# from current times and no pull request edits a shared file to keep them so.
-#
-#   live-times.sh fetch <file>
-#       Writes the newest live table to <file>: the newest unexpired test-times artifact of a run
-#       on main. Where none can be read (no run yet, an expired artifact, a failed call, an artifact
-#       with no table) it writes nothing, says why in a ::notice:: line and exits 0, and the packer
-#       reads the checked-in table alone: the times decide only which leg a test runs on.
-#   live-times.sh fold <dir>
-#       Writes <dir>/test-times.json: the newest live table, else the checked-in one, with the CI
-#       runs of staging pushes that ended in the last day and that the table has not folded yet (its
-#       supplemental_heads), the latest MAX_RUNS of them to end, folded in by `test-times
-#       supplement`, the earliest to end first, one run at a time, so each test's row holds the last
-#       folded run that executed it whole (the latest, unless a fold takes a run that ended before
-#       one an earlier fold took: a backlog beyond MAX_RUNS, as on the first folds, or a retried
-#       run). A run whose evidence cannot be read is named in a ::warning:: and left out; the next
-#       fold tries it again.
-#       Where a call to list or download the newest live table fails, it writes nothing, says so
-#       in an ::error:: line and exits 1, so the workflow keeps no table and the last one stays
-#       the newest: a failed call is no proof that none exists.
-#
-# Env: GH_TOKEN (reads this repository's Actions) and GITHUB_REPOSITORY. fold runs bazel from the
-# checkout's root. Its test: live-times.test.sh.
 set -euo pipefail
 
 NAME=test-times
 TABLE=.github/ci/test-times.json
 STAGING=automation/merge-bot/
-# A run's evidence is about 37 calls of the run's token (its run, its artifact list and one download
-# for each of its 34 or so artifacts), and GitHub gives that token 1,000 calls an hour in a
-# repository (more on Enterprise Cloud): 8 runs are about 300, and an hour ends 1 or 2 (34 in the
-# day before 2026-12-21T04:41Z).
 MAX_RUNS=8
 
 one_line() { tr '\n' ' ' | cut -c1-300; }
@@ -90,7 +60,6 @@ fold() {
     | sort > "$scratch/runs.tsv"
   jq -r '(.supplemental_heads // {}) | keys[]' "$table" > "$scratch/folded.txt"
   cut -f2 "$scratch/runs.tsv" | grep -vxF -f "$scratch/folded.txt" | tail -n "$MAX_RUNS" > "$scratch/unfolded.txt" || true
-  # The commands in the loop read no line of the list: each takes /dev/null as its standard input.
   while read -r id; do
     mkdir -p "$scratch/runs/$id"
     if ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" < /dev/null > "$scratch/runs/$id/run.json" \

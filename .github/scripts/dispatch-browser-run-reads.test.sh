@@ -1,39 +1,5 @@
 #!/usr/bin/env bash
-# Tests for `dispatch-browser-run-reads.sh`, the two reads dispatch-browser.yaml's merge job
-# makes of its own run: the jobs of this attempt, which the merge job's readings name legs from,
-# and the line that says a blob download could not be completed.
-#
-# Each case writes the one slurped page a stand-in `gh` answers with - the array of page objects
-# `gh api --paginate --slurp` prints - or the whole job list of an attempt, which the stand-in
-# pages as GitHub does, and how many calls that stand-in refuses first, then runs
-# the real script with the stand-in first on PATH and reads the file it wrote, the arguments the
-# stand-in recorded and the lines the script printed. The ladder's waits are the case's own,
-# `retry_seconds` seconds for the first and twice that for the second, which `fixture` resets to
-# 0. A stand-in `sleep` records each wait the ladder asks for through the `sleep` on PATH, and
-# the cases read those records, not how long the drive took: two cases set the knob to 1 and read
-# the waits 1 s and 2 s, or 1 s. The control runs the drive of a gh answering at once under
-# strace and holds it to none of the calls TIMED_WAITS lists, the census of the kernel's calls
-# that wait out a time their caller gives them, arm a clock their caller sets, or wait for a
-# signal or a lock (a futex, an fcntl or an ioctl counted only where it waits, leases or sets a
-# terminal's attributes or a timed break). A `sleep` by any path, a `read -t`, a timed futex or
-# futex_wait, semtimedop, mq_timedreceive, io_uring, a timerfd, alarm and pause, flock, a lock
-# wait by fcntl, any setsockopt (SO_RCVTIMEO, SO_LINGER and the rest) and a terminal's VTIME set
-# by any of its setters each make one. The waits the comment above TIMED_WAITS names as not
-# seen - a `timeout N cmd` wait, which makes only the calls the drive's own `timeout` bounds
-# make, a blocking call a timer_create timer or a process outside the drive's tree ends, a timer
-# the kernel keeps itself (TCP's SYN and retransmission timers), and a busy loop in user space -
-# make none.
-#
-# NO CASE REACHES THE NETWORK: every case is files, a stand-in gh, a stand-in `timeout` that
-# four cases opt into call by call and that otherwise execs the real one, a stand-in `sleep` that
-# records and returns, and the script.
-#
-# Run from anywhere: .github/scripts/dispatch-browser-run-reads.test.sh
-# CI runs it as //.github/scripts:dispatch_browser_run_reads_test, in a test leg of ci.yaml.
 set -euo pipefail
-# The fixtures are built in command substitutions, and bash does not carry errexit into one on
-# its own: without this, a page that failed to build is read anyway and the case reports on
-# whatever is there.
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -45,9 +11,6 @@ trap 'rm -rf "$work"' EXIT
 source "$script_dir/test-lib.sh"
 
 run_attempt=4
-# The id of the job that calls dispatch-browser.yaml, which every `jobs` drive passes: only the
-# jobs named `<caller> / <job>`, or `<outer> / <caller> / <job>` under one outer job's name, are
-# that lane's.
 caller=dispatch-browser
 
 mkdir -p "$work/bin" "$work/calls"
@@ -119,128 +82,15 @@ cat "$work/page.json"
 GH
 chmod +x "$work/bin/gh"
 
-# The real `timeout`, resolved before the stand-in below can shadow it: the stand-in execs it
-# for every call no case asked it to stand in for. A host without `timeout` on PATH is refused
-# here by name, because `type -P` answering nothing under `set -euo pipefail` ends this file at
-# this line with no output at all - which tells such a host less than the failing cases naming
-# `timeout: command not found` that it got before the stand-in existed.
 real_timeout=$(type -P timeout) ||
   { echo "dispatch-browser-run-reads.test.sh needs timeout (GNU coreutils) on PATH" >&2
     exit 1; }
 
-# The control's tracer, refused by name where there is none, in the shape of the guards above.
-# GitHub's ubuntu-24.04-arm image, on which a test-arm64 leg of ci.yaml runs this file, has strace:
-# that job's log read on 2026-11-21 (image version 20261116.188.1) holds `strace is already the
-# newest version (6.8-0ubuntu2)`. So no step installs it, and an image without it fails here.
 real_strace=$(type -P strace) ||
   { echo "dispatch-browser-run-reads.test.sh needs strace on PATH for its negative control" >&2
     exit 1; }
-# The system calls the control's trace lists. They are the census of the kernel's x86_64, arm64
-# and i386 syscall tables (torvalds/linux master c44104f3642d, read on 2026-11-21) for calls that
-# wait out a time their caller gives them, arm a clock their caller sets, or wait for a signal or
-# a lock, in three groups, with every other such call named below as unlisted and why.
-#
-# Calls that take a timeout of their own: nanosleep, clock_nanosleep, select (and i386's old
-# select), _newselect (i386), pselect6, poll, ppoll, epoll_wait, epoll_pwait, epoll_pwait2,
-# rt_sigtimedwait, futex, futex_wait (kernel 6.7), futex_waitv, semtimedop, mq_timedreceive,
-# mq_timedsend, recvmmsg, io_getevents, io_pgetevents and io_uring_enter, with the i386 ABI's
-# *_time64 names for the ones that have them. A sleep binary and bash's sleep builtin make
-# clock_nanosleep or nanosleep, `read -t` makes pselect6, a thread or a helper waiting on a futex
-# with a timeout makes futex. arm64 has no select, poll, epoll_wait, alarm or pause: on GitHub's
-# ubuntu-24.04-arm runner (kernel 7.0.0-1017-azure, strace 6.8, 2026-11-21) glibc's alarm made
-# setitimer and its pause made ppoll, and io_uring was allowed (io_uring_disabled 0): a 1 s
-# io_uring_enter waited and ended ETIME there.
-#
-# Calls that arm a clock a later call waits out: timerfd_settime (a read of the timerfd waits),
-# setitimer and alarm, sched_setattr (under SCHED_DEADLINE, sched_yield sleeps to the next
-# period), io_uring_setup and io_uring_register, so that every use of io_uring, whose timeouts
-# are its own (IORING_OP_TIMEOUT, a cancel with a timeout), is counted, and every setsockopt. Of
-# socket(7) and tcp(7)'s options these set a time a later call waits out: SO_RCVTIMEO and
-# SO_SNDTIMEO (recv, send, accept, connect), SO_LINGER (close and shutdown wait up to l_linger
-# seconds for unsent data), SO_BUSY_POLL (a blocking recv, poll or epoll_wait busy-polls that
-# many microseconds), TCP_USER_TIMEOUT (unacknowledged data ends the connection after that
-# long), TCP_KEEPIDLE and TCP_KEEPINTVL (a silent peer ends a waiting recv after them),
-# TCP_DEFER_ACCEPT (accept waits up to that long for data), TCP_LINGER2 and TCP_SYNCNT (the
-# kernel's own FIN_WAIT2 and SYN timers). The drive makes no setsockopt at all, so the list
-# counts every one rather than name the options one by one; i386 sets them through socketcall,
-# whose subcall strace names setsockopt. Of the file and terminal options, every request that
-# sets a terminal's attributes sets VTIME, which a later read of the terminal waits out: TCSETS,
-# TCSETSW and TCSETSF (termios, as tcsetattr makes them), TCSETS2, TCSETSW2 and TCSETSF2
-# (termios2), TCSETA, TCSETAW and TCSETAF (the legacy termio) and TCSETX, TCSETXW and TCSETXF
-# (termiox) are the setters x86_64's and arm64's ioctl lists hold, the BSD TIOCSETP and TIOCSETN
-# being absent from both. TCSBRKP and TCSBRK send a break that lasts a given number of
-# deciseconds, or a fixed quarter second, and the call waits it out; TIOCSSERIAL sets a serial
-# port's closing_wait, which a later close waits out. fcntl's F_SETLEASE makes another process's
-# open or truncate of the file wait up to fs.lease-break-time for the holder. All of these are
-# counted.
-#
-# Calls that wait for a signal or a lock and that the drive at this file's head makes none of:
-# pause, flock, and fcntl or fcntl64 with F_SETLKW or F_OFD_SETLKW.
-#
-# Not listed, with why:
-# - timer_create, timer_settime, rt_sigsuspend, sigsuspend (i386), wait4, waitid and waitpid
-#   (i386): the drive's own `timeout` bounds arm their clock with timer_settime and wait in
-#   rt_sigsuspend and wait4 (2, 2 and 40 of them traced at this head on 2026-11-21), so a
-#   `timeout N cmd` wrapping a blocking command, or any blocking call a timer_create timer's
-#   signal ends, makes only calls the drive makes too, and is not seen.
-# - read, readv, pread64, preadv, preadv2, write and its kin, recvfrom, recvmsg, accept, accept4,
-#   connect, sendto, sendmsg, sendmmsg, sendfile, splice, tee, vmsplice, msgrcv, msgsnd, semop,
-#   getrandom and ptrace: they wait on a pipe, a socket, a device, a queue or another process,
-#   and their caller gives them no time to wait out, and the drive makes reads and writes all the
-#   time. Such a call can still wait out a timer the kernel keeps itself: a blocking connect to a
-#   loopback listener whose accept queue is full waits out TCP's SYN retransmission timeout (1 s
-#   at first), and a send waits out TCP's retransmission timer. Those kernel-internal timers are
-#   a class no list of calls can see. In 3 traced runs on 2026-11-21 the drive made 8 connect
-#   calls per run, all AF_UNIX to the absent nscd socket, non-blocking, none a TCP connect.
-#   Another process in the drive's tree is traced under -f; one outside it, such as a network
-#   peer, is not seen.
-# - close and shutdown: they wait out SO_LINGER's time, and the setsockopt that set it is
-#   counted; the drive closes files all the time.
-# - restart_syscall: it resumes an interrupted wait, whose first call is already traced.
-# - sched_yield and rseq_slice_yield: they give up the CPU and wait out no clock (sched_yield's
-#   SCHED_DEADLINE case is sched_setattr's, above).
-# - clock_gettime, clock_getres, gettimeofday, time, times, getitimer, timer_gettime,
-#   timerfd_gettime, sched_rr_get_interval, clock_settime, clock_adjtime, adjtimex,
-#   settimeofday, stime, utime, utimes, utimensat and futimesat, and their 64 and _time64 forms:
-#   they read or set a clock or a file's times and wait for nothing.
-# - prctl with PR_SET_TIMERSLACK lengthens a timed wait that is counted already; setrlimit and
-#   prlimit64 with RLIMIT_CPU or RLIMIT_RTTIME signal after CPU time is used, which ends only a
-#   busy loop (below). The drive's prlimit64 calls read RLIMIT_STACK, RLIMIT_NPROC and
-#   RLIMIT_NOFILE.
-# - A device's own ioctl requests that carry a timeout (SG_IO, USBDEVFS_BULK, I2C_TIMEOUT,
-#   TIOCSRS485's delays and the like): no list can name every driver's requests. The drive's
-#   ioctl calls are TCGETS, TIOCGPGRP and TIOCGWINSZ, and none of them sets a time.
-# - i386's ipc and socketcall multiplexers need no names of their own: strace names their
-#   subcalls (semtimedop, setsockopt), and the list matches those, as a 32-bit helper traced on
-#   2026-11-21 showed.
-# - A busy loop in user space, which spins on the clock with no system call. io_uring with
-#   SQPOLL polled from user space is one, after an io_uring_setup the list counts.
-#
-# A regex, so strace matches only the calls the host's architectures have. What the trace
-# establishes is that the drive made none of these calls, counted as timed_waits counts them, and
-# no more. Every unlisted case named above can still wait unseen: a blocking call a timer_create
-# timer's signal ends, which its caller gave a time through timer_settime, a `timeout N cmd`, a
-# process outside the traced tree, a device's own timed ioctl request and a busy loop; so can a
-# timer the kernel keeps itself (TCP's SYN and retransmission timers and the like). No check here
-# reads elapsed time to make up for those.
 TIMED_WAITS='/^(nanosleep|clock_nanosleep(_time64)?|select|_newselect|pselect6(_time64)?|poll|ppoll(_time64)?|epoll_wait|epoll_pwait|epoll_pwait2|rt_sigtimedwait(_time64)?|futex(_time64|_waitv|_wait)?|semtimedop(_time64)?|mq_timedreceive(_time64)?|mq_timedsend(_time64)?|recvmmsg(_time64)?|io_getevents|io_pgetevents(_time64)?|io_uring_setup|io_uring_enter|io_uring_register|timerfd_settime(64)?|setitimer|alarm|sched_setattr|setsockopt|pause|flock|fcntl(64)?|ioctl)$'
 
-# timed_waits <trace>: the calls of a strace log the control counts, one per line. A call begins
-# a line `<pid> <name>(`, where strace pads a short pid with spaces (`4     futex(`, as in a fresh
-# PID namespace or on a runner whose pids are short), so the separator is any run of blanks; one
-# another process's call interrupted goes on in a `<... name resumed>` line, which is no new call
-# and is passed over. A futex, futex_time64, futex_wait or futex_waitv call counts only where its
-# timeout argument is a struct, `{tv_sec=`: a lock's FUTEX_WAIT has NULL there and FUTEX_WAKE has
-# no timeout at all. An fcntl or fcntl64 counts only where it is F_SETLKW (F_SETLKW64 on i386),
-# F_OFD_SETLKW or F_SETLEASE, and an ioctl only where it is one of the terminal requests above
-# (TCSET followed by S, A or X, TCSBRK, TCSBRKP or TIOCSSERIAL). Every call of the other names
-# counts. The drive at this file's head makes none that counts: traced on 2026-11-21, in each of
-# 3 runs it made 0 of every listed call but futex, fcntl and ioctl, 27 futex(FUTEX_WAKE_PRIVATE)
-# calls, none of them timed, 51 fcntl calls (F_GETFD, F_SETFD, F_DUPFD, F_DUPFD_CLOEXEC and
-# F_GETFL), none of them a lock wait or a lease, and 26 ioctl calls (TCGETS, TIOCGPGRP and
-# TIOCGWINSZ), none of them a setter. A `/usr/bin/sleep 1` after gh answered made
-# clock_nanosleep, a `read -t 1` on a FIFO pselect6, and a 1 s FUTEX_WAIT_PRIVATE futex with
-# `{tv_sec=1, tv_nsec=0}`.
 timed_waits() {
   { grep -E '^[0-9]+[[:space:]]+[a-z_0-9]+\(' "$1" || true; } |
     { grep -Ev '^[0-9]+[[:space:]]+(futex(_time64|_waitv|_wait)?|fcntl(64)?|ioctl)\(' || true; }
@@ -249,34 +99,6 @@ timed_waits() {
   grep -E '^[0-9]+[[:space:]]+ioctl\([^,]*, (TCSET[SAX]|TCSBRK|TIOCSSERIAL)' "$1" || true
 }
 
-# The stand-in `timeout`, beside the stand-in `gh` and opted into per call. It records the
-# whole argument list of every call it is given but gh-read.sh's own rate_limit read (the last
-# paragraph here), one file per call, whether or not it stands in for that call, so
-# `timeout_calls` and `timeout_args` read the bound and the command that was wrapped in every
-# drive in this file.
-#
-# Standing in is what is opt-in, and the reason is not the recording: a stand-in every case
-# used would still catch a dropped bound through `timeout_calls`. It is that a call it stands
-# in for exits at once without running gh - with 124, which is what the real timeout exits
-# when its bound fires, or with whatever status the case asked for instead - and every other
-# case in this file needs gh's answer: the page it writes, the stderr of the calls it refuses,
-# the arguments it records.
-#
-# A case asks for call `<n>` to be stood in for by writing `$work/stub-timeout.<n>`, counting
-# from 0, so `stub-timeout.<n>` names attempt n + 1 of the ladder: this stand-in is called
-# once for every attempt, whether it stands in for that call, joins a kill branch, or execs.
-# An empty file is the bound firing, which is 124, and a file holding a status is answered with
-# that status instead, which is how the case about an attempt exiting 127 is staged.
-#
-# The stand-in gh's `stderr.<n>` counts from 0 too and counts something else - gh's own calls,
-# which hold no call for an attempt this stand-in answered itself. So `stderr.<n>` names gh's
-# own n-th call rather than attempt n + 1, and in a case that mixes the two the two
-# numberings drift apart. `fixture` removes those files again, and a call no file was written
-# for runs the real timeout this execs, so that attempt's gh is bounded as the script asked.
-#
-# gh-read.sh's own read of the rate_limit route, `timeout 30 gh api rate_limit ...`, is no
-# attempt: the helper makes it after an attempt that exited 1, since a paginated read leaves it
-# no answer to read. It goes to the real timeout unrecorded, and the stand-in gh answers it apart.
 cat > "$work/bin/timeout" <<TIMEOUT
 #!/usr/bin/env bash
 set -euo pipefail
@@ -307,13 +129,6 @@ exit "\${answered:-124}"
 TIMEOUT
 chmod +x "$work/bin/timeout"
 
-# The stand-in `sleep`, which the ladder in gh-read.sh calls between attempts. It records the
-# seconds of each call, one file per call, and returns at once: what the cases read is the wait
-# the ladder asked for, not how long it took, so no case waits it out. The cases about the waits
-# read these records and not the drive's wall-clock time, which a loaded host stretches. Two
-# checks here held a drive to at most 1 s of SECONDS: measured 2026-11-21 on a shared 288-CPU dev
-# box, one of them failed in an unforced run with nothing wrong in the script, and with each `cat`
-# delayed both did.
 cat > "$work/bin/sleep" <<SLEEP
 #!/usr/bin/env bash
 set -euo pipefail
@@ -322,14 +137,8 @@ printf '%s\n' "\$*" > "$work/sleep-calls/call.\$calls"
 SLEEP
 chmod +x "$work/bin/sleep"
 
-# The stand-in for the runner's per-job process, which gh-read.sh reads the job's start off: bash
-# under the name Runner.Worker (drive_limited runs the script under it).
 ln -s "$(type -P bash)" "$work/bin/Runner.Worker"
 
-# page <id>|<name>|<conclusion>...: the page the stand-in answers with. `--slurp` collects the
-# pages into one array, so the answer is an array of page objects and each holds a `jobs` array.
-# `run_attempt` is in each job because the jobs API puts it there; nothing in the script reads
-# it any more, which is what the entries this writes are held against.
 page() {
   jq -n '[{total_count: ($ARGS.positional | length),
     jobs: [$ARGS.positional[] | split("|")
@@ -338,11 +147,6 @@ page() {
     --args "$@" > "$work/page.json"
 }
 
-# happy_page: one attempt of a run of this lane, as the jobs API names it. A called workflow's
-# job is named `<the caller's job> / <this job>`, with its matrix leg in brackets after it, and
-# the caller's own jobs are in the same list: `lint` and `dispatch-multiprocess`, which no
-# caller's prefix names. The fixture also holds both callers' jobs under the same job names
-# to prove the read keeps them apart, including caller names that share a prefix.
 happy_page() {
   page "11|dispatch-browser / shard-share (1)|success" \
     "12|dispatch-browser / shard-share (2)|failure" \
@@ -357,13 +161,6 @@ happy_page() {
     "20|dispatch-browser-pr / merge|null"
 }
 
-# outer_page: one attempt of a run in which ci.yaml is itself a called workflow, as the jobs API
-# named run 46163941895's when the approval job of another workflow called ci.yaml, so
-# every job of the run was named under `approval / `, ci.yaml's own as `approval / <job>` or
-# `approval / <job> / <its job>` and this workflow's as `approval / <caller> / <job>`. Beside this
-# lane's jobs it holds sibling callers' legs under the same outer name. Those jobs hold the filter
-# to the caller's whole segment even when another caller's name starts with this lane's.
-# One leg has two outer names, deeper than the filter reads, as a separate isolation control.
 outer_page() {
   page "31|approval / dispatch-browser / shard-share (1)|success" \
     "32|approval / dispatch-browser / shard-share (2)|failure" \
@@ -384,14 +181,6 @@ outer_page() {
     "45|approval / nightly / dispatch-browser / shard-share (3)|failure"
 }
 
-# fixture <refused calls> [<stderr of a refused call>]: a fresh call log and no out-file, a
-# stand-in that refuses that many calls and then answers, and the happy page for the answer. It
-# also puts the ladder's wait back to 0, so a case that does not ask for one waits not at all
-# and the three that do set `retry_seconds` themselves after calling it. Any per-call `stderr.<n>`
-# an earlier case wrote goes with it, so one case's faults never answer another's call, and so
-# do the stand-in `timeout`'s per-call `stub-timeout.<n>` and `kill-wrapper.<n>` files and its own
-# call log, and the stand-in `sleep`'s call log, and the job list a case wrote for the stand-in
-# to page, so a later case is answered from its own page.
 fixture() {
   rm -rf "$work/calls" "$work/out.json" "$work/timeout-calls" "$work/sleep-calls" "$work/rate-calls"
   rm -f "$work"/stderr.* "$work"/stub-timeout.* "$work"/kill-wrapper.* "$work/run-jobs.json"
@@ -403,8 +192,6 @@ fixture() {
   happy_page
 }
 
-# drive <argument>...: the real script with the stand-in first on PATH. Sets `out` to its
-# combined output and `status` to its exit code. Not a subshell, so both survive the call.
 drive() {
   set +e
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
@@ -413,10 +200,6 @@ drive() {
   set -e
 }
 
-# drive_limited [NAME=value...] -- <argument>...: drive, under a stand-in for the runner's
-# per-job process (bash under the name Runner.Worker, which gh-read.sh reads the job's start
-# off), with the NAME=value pairs set and JOB_TIMEOUT_MINUTES and STEP_TIMEOUT_MINUTES unset
-# unless a pair sets them, so a case decides the limit gh-read.sh's wait is held to.
 drive_limited() {
   local -a assignments=()
   while [ "$1" != -- ]; do
@@ -445,9 +228,6 @@ field() { jq -r --argjson id "$1" ".[] | select(.id == \$id) | $2" "$work/out.js
 errors() { grep -c '::error::' <<<"$out" || true; }
 error_line() { grep '::error::' <<<"$out" || true; }
 wrote_out_file() { [ -e "$work/out.json" ] && echo yes || echo no; }
-# sleeps: the arguments of each call the ladder made to the stand-in `sleep`, in order and joined
-# by `|`, so one call given two arguments (`1 2`) reads apart from two calls; nothing where it made
-# none.
 sleeps() {
   local n=0 waits=""
   while [ -f "$work/sleep-calls/call.$n" ]; do
@@ -505,7 +285,6 @@ check "and under an outer caller keeps its cancelled conclusion" \
   "$(is "$(field 52 '"\(.leg) \(.conclusion)"')" 'alone-chromium-layout cancelled')"
 
 echo "case: the route is this run's attempt endpoint"
-# The same drive: what the stand-in recorded is what the script asked GitHub for.
 check "names this run's attempt" "$(contains "$(args)" "/attempts/$run_attempt/jobs")"
 check "under this repository and run" "$(contains "$(args)" 'repos/o/r/actions/runs/41/')"
 check "thirty to a page" "$(contains "$(args)" 'jobs?per_page=30')"
@@ -514,12 +293,6 @@ check "slurps the pages, since gh refuses --slurp beside --jq" \
   "$(contains "$(args)" '--paginate --slurp')"
 
 echo "case: an attempt of more jobs than a page: thirty to a page, and every page read"
-# Run 46179591750, a pull request labelled full-ci, had 122 jobs to an attempt, and GitHub
-# answered each read of them at 100 to a page with HTTP 502 in the merge jobs of attempts 2, 3
-# and 4, so the merge job failed with every browser row passed. The stand-in pages this
-# attempt's 122 jobs as GitHub does and refuses a page of more than 50 of them, so a read at 100
-# to a page fails here as it failed there, and a read of the first page alone misses the lane's
-# jobs on the pages after it: the lane's five are on pages 1 to 5 of 30.
 fixture 0
 jq -n '[range(1; 123) as $n | {id: $n, name: "ci job \($n)", conclusion: "success", run_attempt: 2}]
   | .[0].name = "dispatch-browser / multiprocess"
@@ -540,9 +313,6 @@ check "and the merge job on page 5 is in it" "$(is "$(field 122 .name)" 'dispatc
 check "prints no ::error:: line" "$(is "$(errors)" 0)"
 
 echo "case: the other caller's merge job reads its own jobs alone"
-# This fixture holds both caller names together. dispatch-browser-pr's merge job must read its
-# own legs and none of dispatch-browser's, or it would name that caller's red leg as its own. The
-# shared prefix does not make them the same caller.
 fixture 0
 drive jobs "$work/out.json" dispatch-browser-pr
 check "exits 0" "$(is "$status" 0)"
@@ -552,10 +322,6 @@ check "with its own conclusion" "$(is "$(field 19 .conclusion)" failure)"
 check "and dispatch-browser's shard-share (1) is not in it" "$(is "$(jq -r '[.[] | select(.id == 11)] | length' "$work/out.json")" 0)"
 
 echo "case: under an outer job's name, the caller's legs are found, each with its leg"
-# Run 46163941895's merge job, job 141044122226, failed on 2026-11-28 and took ci-ok with it,
-# because the filter held each name to start with `<caller> / ` and every leg of that run started
-# `approval / `: reading one found no shard or alone leg. The leg is read after the caller's
-# segment, so it is the one the same job gets without the outer name.
 fixture 0
 outer_page
 drive jobs "$work/out.json" "$caller"
@@ -585,8 +351,6 @@ check "and a leg named under two outer names" \
 check "prints no ::error:: line" "$(is "$(errors)" 0)"
 
 echo "case: under the same outer name, the other caller's merge job reads its own jobs alone"
-# The other side of the same page: dispatch-browser-pr's legs are found under `approval / ` too,
-# and none of dispatch-browser's, whose segment `dispatch-browser` only starts that caller's id.
 fixture 0
 outer_page
 drive jobs "$work/out.json" dispatch-browser-pr
@@ -598,9 +362,6 @@ check "and dispatch-browser's shard-share (1) is not in it" \
   "$(is "$(jq -r '[.[] | select(.id == 31)] | length' "$work/out.json")" 0)"
 
 echo "case: a project name holding a digit, a capital and a space is one leg"
-# The capture takes any project that holds no `)`. It read `[a-z-]*` once, which silently
-# dropped a project named with a digit or a capital, and a leg absent from reading one's list
-# is a leg whose missing blob nothing reports.
 fixture 0
 page "21|dispatch-browser / alone-share (Edge 2 alone)|success"
 drive jobs "$work/out.json" "$caller"
@@ -662,8 +423,6 @@ check "every attempt's gh output still reaches the log" \
 check "and the ladder waited 1 s and then 2 s" "$(is "$(sleeps)" "1|2")"
 
 echo "case: a refusal gh printed no HTTP status for"
-# A resolution failure prints no status line, and a line that named one anyway would send a
-# reader looking for a 502 that never happened.
 fixture 3 "could not resolve host: api.github.com"
 drive jobs "$work/out.json" "$caller"
 check "fails the step" "$(is "$status" 1)"
@@ -677,12 +436,6 @@ check "while gh's own words reach the log" \
   "$(contains "$out" '^could not resolve host: api.github.com$')"
 
 echo "case: an earlier attempt answered a status and the last attempt did not"
-# The ladder's three attempts need not fail for one reason: during the 2026-11-08 incident the
-# jobs API answered 502 and GitHub's hosts were also refusing connections, and a refused
-# connection prints no status at all. The line reports the attempt that decided the failure,
-# which is the last one, so it must not hand that attempt a status an earlier attempt
-# answered: a reader sent to GitHub's API health by a 502 that did not decide the failure is
-# exactly the mis-reading this lane's messages exist to end.
 fixture 3 "error connecting to api.github.com"
 printf '%s\n' 'gh: Server Error (HTTP 502)' > "$work/stderr.0"
 drive jobs "$work/out.json" "$caller"
@@ -702,18 +455,6 @@ check "the later attempts' too" \
   "$(is "$(grep -c '^error connecting to api.github.com$' <<<"$out" || true)" 2)"
 
 echo "case: an attempt the 30 s bound ended is reported as a timeout and not as a bare refusal"
-# The stand-in answers 124 at once without gh, so this case costs none of the 90 s a hanging gh
-# under the real bound would. These count/argument checks fail if the production bound is
-# dropped (the stand-in is never called) or changed (the recorded bound is no longer 30).
-# The gh here would answer, so the bound is the only thing that can fail this drive.
-# The killed-wrapper cases opt into the same timeout boundary, where the stand-in joins the
-# real helper before killing its captured direct parent.
-#
-# All three calls are asked for, so every attempt ends at the bound and the line has one thing
-# to say about all three. That is why this case alone holds nothing about which attempt the
-# line read: with every attempt the same, a script reading `status.1`, or reading a 124 on any
-# attempt as the deciding one, answers the same words. The cases after this one are where
-# the attempts differ.
 fixture 0
 touch "$work/stub-timeout.0" "$work/stub-timeout.1" "$work/stub-timeout.2"
 drive jobs "$work/out.json" "$caller"
@@ -735,16 +476,6 @@ check "and says nothing of the earlier attempts, which ended the same way" \
   "$(is "$(contains "$(error_line)" 'where attempt')" false)"
 
 echo "case: the bound ended the first two attempts and the third answered a status"
-# What the line reports is what the attempt that decided the failure did, and that attempt is
-# the last one the ladder made. Here the first two calls are bounded and gh answers the third
-# with HTTP 502, so a script that read the deciding attempt's words from `status.1`, or that
-# took a 124 on any attempt as the one that decided, would call this read a timeout it was
-# not. Both mutations were made of a scratch copy of the script on 2026-11-08: the copy
-# reading `status.1` fails 8 checks and the copy taking a 124 on any attempt as the deciding
-# one fails 3, all of them in this case. With this case and the one after it taken out of the
-# file, measured the same day, the second copy fails nothing that is left, while the first is
-# still caught in two later cases, failing 4 checks: two in the 127 case and two in the first
-# killed-wrapper case.
 fixture 3 "HTTP 502"
 touch "$work/stub-timeout.0" "$work/stub-timeout.1"
 drive jobs "$work/out.json" "$caller"
@@ -762,13 +493,6 @@ check "while the two that did stop at it are named, each with its own attempt nu
     'where attempt 1 stopped at its 30 s bound and attempt 2 stopped at its 30 s bound')"
 
 echo "case: the first two attempts answered a status and the bound ended the third"
-# The reverse, and a shape the bound exists for rather than one this lane has measured: the
-# jobs API answering 502 while a later attempt is left hanging until the bound ends it. The
-# 2026-11-08 incident was not that shape - its three attempts failed on 502s in 17, 19 and 18
-# seconds, which the script's own comment reads as answered rather than left hanging. The
-# attempt the bound ended is the one that decided the failure, so the line must not hand it the
-# status the earlier two were answered, and must still say what those two did, since they did
-# something else.
 fixture 3 "HTTP 502"
 touch "$work/stub-timeout.2"
 drive jobs "$work/out.json" "$caller"
@@ -786,15 +510,6 @@ check "while those two are named with it, each with its own attempt number" \
     'where attempt 1 answered HTTP 502 and attempt 2 answered HTTP 502')"
 
 echo "case: the deciding attempt exited a status that is neither 1 nor 124"
-# The third branch names the status it read rather than calling the attempt refused, and the
-# statuses that are not 1 are the reason: `timeout` exits 127 where it could not run gh at all
-# (`timeout: failed to run command 'gh'`) and the attempt exits 137 for a gh that was killed,
-# and nothing refused anything in either. Every other case that reaches that branch exits 1,
-# so without this one a script printing a fixed `exited 1, printing no HTTP status` passes the
-# whole file: measured 2026-11-08, that copy fails 2 checks, both in this case, and with this
-# case taken out of the file it fails none, which is what the file as it stands fails without
-# this case too. The stand-in timeout answers with the status the case wrote in its file, 127
-# here, and with 124 where a case wrote no status at all.
 fixture 3 "HTTP 502"
 printf '%s\n' 127 > "$work/stub-timeout.2"
 drive jobs "$work/out.json" "$caller"
@@ -814,17 +529,6 @@ check "while the two that were answered a status are named with their own number
     'where attempt 1 answered HTTP 502 and attempt 2 answered HTTP 502')"
 
 echo "case: an attempt whose wrapper was killed leaves no exit status on record"
-# The timeout stand-in waits for gh/helper completion, then kills its captured direct parent
-# before the wrapper can record status. The quiet third gh writes an empty stderr file.
-# This holds the missing-status description, not arbitrary death while gh is still running.
-#
-# The kill is held as well: the timeout stand-in captures its direct parent from `$PPID` in
-# `wrapper`, waits for its real timeout/helper child, then calls `kill -9 "$wrapper"`.
-# If that kill fails, the stand-in prints a staging diagnostic and exits 70. The wrapper then
-# records that status, so the missing-status and staging checks fail.
-#
-# The attempt is still counted, because the wrapper counts it before it runs gh, so the line
-# says three attempts and names the two that answered.
 fixture 3 "HTTP 502"
 : > "$work/stderr.2"
 touch "$work/kill-wrapper.2"
@@ -849,18 +553,6 @@ check "and the attempt the wrapper never finished is still counted" \
   "$(contains "$(error_line)" 'the ladder made 3 attempts')"
 
 echo "case: a killed wrapper whose gh had printed a status before it died"
-# The other half of that shape. The wrapper dies with no `status.<n>` written either way, but
-# here gh had already put `HTTP 503` on the stderr the redirection made, so that attempt is
-# described from its own stderr and the fourth branch is not what it gets. This case is what
-# holds the order of those two reads: measured 2026-11-08, a copy of describe_attempt asking
-# whether the status file is missing before it greps the stderr calls this attempt one that
-# left no exit status on record, and fails 2 checks, both in this case.
-#
-# The order is held only while the kill reaches the wrapper. A kill that failed leaves the
-# `HTTP 503` in `stderr.3` and a 70 in `status.3`, and the line still reads `answered HTTP
-# 503`, so this case holds the staging twice over: that the stand-in printed none of its own
-# words, and that nothing echoed `stderr.3` to the log, which the wrapper does after gh
-# returns and a killed wrapper never reaches.
 fixture 3 "HTTP 502"
 printf '%s\n' 'gh: Server Error (HTTP 503)' > "$work/stderr.2"
 touch "$work/kill-wrapper.2"
@@ -886,8 +578,6 @@ check "and the attempt the wrapper never finished is still counted" \
 for capture in api-404 pages-json-404-slurp; do
   echo "case: permanent browser read emits one failure with no output ($capture)"
   fixture 1
-  # Route-pairing variant: unchanged captured SDK bytes answer the counted consumer command.
-  # A second command would receive happy_page.
   cp "$script_dir/testdata/gh-read/$capture.stderr" "$work/stderr.0"
   drive jobs "$work/out.json" "$caller"
   check "reader normalizes its result to 1" "$(is "$status" 1)"
@@ -910,16 +600,6 @@ check "prints no ::error:: line" "$(is "$(errors)" 0)"
 check "and waited the ladder's first second" "$(is "$(sleeps)" 1)"
 
 echo "case: the negative control, a gh that answers at once"
-# The two cases above read the waits the ladder asked of `sleep`, and this one holds that a gh
-# answering at once makes the drive make none of the calls TIMED_WAITS lists, as timed_waits
-# counts them. A wait the stand-in does not record - a sleep binary by its absolute path,
-# `read -t`, a timed futex or futex_wait, semtimedop, mq_timedreceive, io_uring_enter with a
-# timeout, a timerfd, alarm and pause, flock, an F_OFD_SETLKW lock wait, SO_RCVTIMEO, a close that
-# waits out SO_LINGER, a terminal read that waits out a VTIME set by TCSETS, TCSETA or TCSETS2,
-# any of them after the answer, of any length - makes one, so the drive runs under strace and
-# timed_waits must find none. The waits the comment above TIMED_WAITS names as not seen pass. The
-# knob is 100000 and the real `timeout 120` still bounds the drive, so a wait the size of the
-# knob also ends it with 124.
 fixture 0
 set +e
 out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
@@ -935,15 +615,6 @@ check "and makes none of the calls the trace lists" "$(is "$(grep -c . <<<"$wait
 [ -z "$waits" ] || sed 's/^/    traced: /' <<<"$waits"
 
 echo "case: timed_waits reads a trace line whatever the padding of its pid and the ABI's names"
-# The parser of the control's trace, on lines in the shape strace 6.8 writes. The pid-4 and pid-5
-# lines were written in a fresh PID namespace on this file's x86_64 box, where strace pads a
-# one-digit pid with blanks (`4     futex(`), the *_time64, _newselect, i386 multiplexer and
-# fcntl64 F_SETLKW64 and F_SETFD ones by a 32-bit helper; the pid-2149, 2156, 2164, 2178, 2224,
-# 2229, 2234 and 2239 ones on GitHub's ubuntu-24.04-arm runner; the seven-digit ones on the x86_64
-# box outside a namespace; all on 2026-11-21. The others are those lines with the pid re-padded or
-# under the name i386 gives the call (fcntl64 with F_SETLKW), or a lock's NULL-timeout wait, a
-# wake, a setsockopt of another option and a resumed call built in the same shape. Each `yes`
-# line counts, each `no` line does not.
 while IFS='|' read -r want line; do
   printf '%s\n' "$line" > "$work/trace-line"
   got=no
@@ -1015,13 +686,6 @@ no|4     <... futex resumed>) = -1 ETIMEDOUT (Connection timed out)
 no|3662081 <... clock_nanosleep resumed>0x7fff1f4bea20) = 0
 TRACE
 
-# RATE_LIMITED: the jobs read refused for the repository's spent API budget, as run 44995550797's
-# merge job was at 07:10:31Z on 2026-11-22 (`gh: API rate limit exceeded for installation (HTTP
-# 403)`), where main's ladder made its three attempts in seconds and decided the read failed. The
-# read goes through gh_read and so through gh-read.sh's gh_wait_reset. A paginated read leaves it
-# no answer of its own to read, so it reads the spent budget and its reset from `gh api
-# rate_limit`, not from gh's words, and waits for the reset when it falls at least 30 s before the
-# job's limit. The stand-in `sleep` records the wait and returns at once, so no case waits it out.
 rate_limited="gh: API rate limit exceeded for installation (HTTP 403)"
 
 echo "case: RATE_LIMITED, the reset before the job's limit: the read waits for it and answers"
@@ -1065,14 +729,6 @@ check "each naming the limit it lacks" \
 check "asks sleep only for the ladder's two waits" "$(is "$(sleeps)" '0|0')"
 
 echo "case: blobs-refused names the download step that failed and nothing beyond it"
-# What this job knows of a refused blob download is which step failed and on which attempt.
-# It does not know what the download action called: with no `github-token` the action lists
-# over the internal Twirp `ListArtifacts` and GETs a signed blob-storage URL, which job
-# 128735037875 of #2983 shows as `Redirecting to blob download url:
-# https://<storage account>.blob.core.windows.net/actions-results/...` before its five-retry
-# error (read 2026-11-08), and a digest mismatch fails the same step with no retry at all.
-# So the line names no route and no retry count, and the drive gives the mode neither the
-# repository nor the run id, which it no longer reads.
 fixture 0
 set +e
 out=$(PATH="$work/bin:$PATH" GITHUB_REPOSITORY='' GITHUB_RUN_ID='' \

@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tests for .github/scripts/daily-report.sh. DAILY_REPORT_TEST_BAZEL_CACHE names the built
-# //tools/bazelci/cmd/bazel-cache used by the real-comparator cases.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -11,24 +9,19 @@ shapes="$script_dir/../../tools/bazelci/testdata/bazel"
 source "$script_dir/test-lib.sh"
 
 work=$(mktemp -d)
-# One removal, of this harness's own root by its exact path.
 trap 'rm -rf "$work"' EXIT
 
-# new_case <what it tests>: a fresh case directory, $case, with its legs directory.
 new_case() {
   echo "case: $1"
   case=$(mktemp -d "$work/case.XXXXXX")
   mkdir -p "$case/legs"
 }
 
-# selection <legs JSON>: the case's selection.json of run 4711, each leg {labels, daily[, daily_withheld]}.
 selection() {
   jq -n --argjson legs "$1" '{run_id: "4711", run_attempt: "1", head_sha: "0123456789abcdef0123456789abcdef01234567",
     route: "full", complete: true, legs: $legs}' > "$case/selection.json"
 }
 
-# leg_ran <job> <leg> <label>...: the leg's artifact after a daily step that ran the labels from
-# nothing with no cache serving it: daily/set.txt and an empty cache-hit record.
 leg_ran() {
   local job=$1 leg=$2
   shift 2
@@ -38,8 +31,6 @@ leg_ran() {
   : > "$dir/fresh/cache-hits.txt"
 }
 
-# report: runs the tool over the case, as run 4711, with a step summary; stdout in $out, stderr in
-# $err, exit status in $status.
 report() {
   status=0
   out=$(GITHUB_RUN_ID=4711 GITHUB_STEP_SUMMARY="$case/summary.md" bash "$tool" "$case/selection.json" "$case/legs" \
@@ -47,16 +38,12 @@ report() {
   err=$(< "$case/err")
 }
 
-# counts: selected/compared/same_cached/same_executed/failed/differ/not_compared/unknown/external/withheld.
 counts() {
   jq -r '.counts | "\(.selected)/\(.compared)/\(.same_cached)/\(.same_executed)/\(.failed)/\(.differ)/\(.not_compared)/\(.unknown)/\(.external)/\(.withheld)"' \
     "$case/out/report.json"
 }
 
-# ------------------------------------------------------------------------- the real comparator
 
-# real <cached BEP> <fresh BEP> <label>: one leg of arm64 over the label, compared by the real
-# comparator, then the report; the comparator's status in $comparison.
 real() {
   selection "{\"test-arm64\": {\"1\": {\"labels\": [\"$3\"], \"daily\": [\"$3\"]}}}"
   leg_ran test-arm64 1 "$3"
@@ -72,9 +59,6 @@ if [ -n "${DAILY_REPORT_TEST_BAZEL_CACHE:-}" ]; then
     *) comparator="$script_dir/../../$DAILY_REPORT_TEST_BAZEL_CACHE" ;;
   esac
   [ -x "$comparator" ] || { echo "daily-report.test.sh: DAILY_REPORT_TEST_BAZEL_CACHE names no program: $comparator" >&2; exit 1; }
-  # A captured invocation that tested //:pass_test alone and executed it; the same with its result
-  # marked as the remote cache serves one (executionInfo.cachedRemotely); and the same executed in
-  # another invocation.
   pass="$shapes/../uploads/build/results/bep.json"
   jq -c 'if .id.testResult then .testResult.executionInfo.cachedRemotely = true else . end' "$pass" > "$work/served.json"
   sed 's#c5098dee-30d6-4a63-8832-e767510a7024#c5098dee-30d6-4a63-8832-e767510a7025#' "$pass" > "$work/again.json"
@@ -84,7 +68,6 @@ if [ -n "${DAILY_REPORT_TEST_BAZEL_CACHE:-}" ]; then
   check "the report counts it the same with the cache serving" "$(is "$(counts)" "1/1/1/0/0/0/0/0/0/0")"
   check "and passes" "$(is "$status" 0)"
   new_case "the real comparator: a result the cache served, failed from nothing"
-  # The failure shape, its //:fail_test renamed //:pass_test, FAILED, as a run from nothing executed it.
   sed 's#//:fail_test#//:pass_test#g' "$shapes/failure/bep.json" > "$case/fresh.json"
   real "$work/served.json" "$case/fresh.json" //:pass_test
   check "the comparator found a difference" "$(is "$comparison" 1)"

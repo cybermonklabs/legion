@@ -1,29 +1,4 @@
 #!/usr/bin/env bash
-# Harness for .github/scripts/graph-checks.sh over a scratch checkout whose five checked programs
-# are stand-ins: each records that it ran and its arguments, and exits with the status its case
-# gives it (a file named for it in the case's directory). A stand-in that exits 124 stands for a
-# check that `timeout` stopped at its ceiling, since that is the status timeout gives. A stand-in
-# Bazel answers `bazel run //tools/bazelci/cmd/ci-executed` with an ExecutedByCI JSON, and
-# `bazel test --config=remote //bazel/remote:all_files` with 4, the status of a run that took every
-# option and found no test, or the status its case gives (a file named bazel-test). Cases:
-#   all pass          exits 0, runs the five checks in order with their ceilings, hands the
-#                     graph-input checker the --execution file, and hands every check that reads
-#                     the graph (the inventory and the audit's two programs) one rule-graph file in
-#                     --rules, a new one for each run, and prints none of Bazel's output for the
-#                     remote check;
-#   one fails         a failed inventory fails the command, naming it, and the other checks run;
-#   past a ceiling    an image check stopped at its ceiling fails as incomplete, naming the bound;
-#   audit fails       a failed graph-input checker fails the audit, and the Go name lists do not run
-#                     after it in the same ceiling;
-#   planted modes fail  a failed planted-mode check fails the command, naming it;
-#   remote refused    a remote option Bazel refuses (exit 2) fails the remote configuration check,
-#                     the last, which prints Bazel's ERROR line and names the exit; so does a run
-#                     that exits 0, which is not the no-test status;
-#   no execution      with no --execution, the command asks Bazel for ExecutedByCI over the checkout
-#                     and hands the checker what it printed;
-#   usage             an unknown argument exits 2 and runs no check.
-#
-# Run from anywhere: bash .github/scripts/graph-checks.test.sh
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -36,9 +11,6 @@ trap 'rm -rf "$work"' EXIT
 tree=$work/tree
 mkdir -p "$tree/.github/scripts" "$tree/bazel"
 cp "$script_dir/graph-checks.sh" "$tree/.github/scripts/"
-# stand_in <path>: a program at <path> of the scratch checkout that records its run and arguments in
-# $CASE_DIR/ran and the file its --rules names (else "none") in $CASE_DIR/rules, and exits with the
-# status in $CASE_DIR/<its name>, else 0.
 stand_in() {
   local name
   name=$(basename "$1")
@@ -55,7 +27,6 @@ SH
 stand_in .github/scripts/check-image-trigger-paths.sh
 stand_in bazel/test-inventory.sh
 stand_in .github/scripts/check-planted-modes.sh
-# The two Python programs run as `python3 <path>`, so the stand-ins are Python that exec a stand-in shell.
 for program in graph_inputs.py go_name_lists.py; do
   stand_in ".github/scripts/$program.sh"
   printf 'import os, sys\nos.execv("%s", ["%s"] + sys.argv[1:])\n' \
@@ -77,7 +48,6 @@ esac
 SH
 chmod +x "$work/bazel"
 
-# run <name> [args...]: runs the command in the scratch checkout with the case's statuses.
 run() {
   local name=$1 status=0
   shift

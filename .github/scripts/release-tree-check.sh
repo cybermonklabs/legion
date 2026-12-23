@@ -1,31 +1,9 @@
 #!/usr/bin/env bash
-# release-tree-check: decides whether a main commit's tree was tested by a passing CI run,
-# so that a release is cut only from a tree some CI run passed.
-#
-# Staging and dispatch runs are matched by tree, not commit, because a tested group lands on main
-# as new squash commits, not as the commit its run tested.
-#
-# A dispatch's inputs are read from its event-fields artifact because no field the runs API serves
-# records its route, and a dispatch that named a job or two-builds-previous ran part of CI while
-# its ci-ok could still pass.
-#
-# Under force-march/ the account of every attempt is read because each test job's `if:` and
-# ci-ok's read the account that started their attempt, so another account's re-run can skip a
-# failed leg that a later train attempt's ci-ok passes over; no job's `if:` reads it on main.
-#
-# The branch is compared exactly because ci.yaml's conditions ignore case and would read
-# Force-March/x as the train.
-#
-# Its tests are in release-tree-check.test.sh, which sets RELEASE_TREE_CHECK_GH to a stub.
-# With no explicit commit, run from a trusted repository checkout whose origin is GitHub:
-# an attestation cannot sign a different source commit than GITHUB_SHA.
 set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
-# _gh: the one way this script calls gh. In production, gh_wait_reset waits out a spent API
-# budget within JOB_TIMEOUT_MINUTES. In tests, RELEASE_TREE_CHECK_GH names a stub gh.
 if [ -n "${RELEASE_TREE_CHECK_GH:-}" ]; then
   _gh() { "$RELEASE_TREE_CHECK_GH" "$@"; }
 else
@@ -40,9 +18,6 @@ if [[ -z ${COMMIT_SHA:-} ]]; then
   [[ $GITHUB_SHA =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid receiving source SHA." >&2; exit 2; }
   git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
   if [[ "$GITHUB_SHA" != "$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')" ]]; then
-    # A source behind main's tip is still checked when main's history holds it: main can move
-    # after a run starts and before this check reads it, and an operator's rerun of a tested
-    # arrival that a newer arrival replaced keeps that arrival's commit.
     depth=()
     if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
       depth+=(--unshallow)
@@ -64,7 +39,6 @@ COMMIT_TREE=${COMMIT_TREE:-$(git rev-parse --verify "$COMMIT_SHA^{tree}")}
 
 echo "tree of $COMMIT_SHA is $COMMIT_TREE" >&2
 
-# The workflow-scoped endpoint identifies CI.
 since=$(date -u -d '3 days ago' +%F)
 tested=false
 fields_dir=$(mktemp -d)
@@ -124,7 +98,6 @@ for event in merge_group push workflow_dispatch; do
             why="has attempt $n, whose account could not be read"
             break
           fi
-          # ci-route.sh's refusal is an ::error:: line, which would annotate this job: drop it.
           route=$(GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF="refs/heads/$branch" \
             GITHUB_TRIGGERING_ACTOR="$account" CI_JOB='' TWO_BUILDS_PREVIOUS='' \
             "$script_dir/ci-route.sh" 2>/dev/null) || route=''

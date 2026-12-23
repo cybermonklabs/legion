@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
-# Tests for the CI tool manifest checker and model tools installer.
 set -euo pipefail
-# Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
-# command substitution on its own: without this, a tree that failed to build is used anyway and
-# the case reports on whatever is there.
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -16,8 +12,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# The digests the fixtures use. Made up: nothing fetches them, and what each case reads is the
-# row and the pin they match.
 TOOL=0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071
 QUINT_AARCH64=1b2c3d4e5f6071821b2c3d4e5f6071821b2c3d4e5f6071821b2c3d4e5f607182
 JJ=2c3d4e5f607182932c3d4e5f607182932c3d4e5f607182932c3d4e5f60718293
@@ -35,7 +29,6 @@ UV_WHEEL=https://files.pythonhosted.org/packages/py3/u/uv/uv-6.6.6-py3-none-any.
 PLUGIN_URL=https://github.com/example/pulumi-docker/releases/download/v4.4.4/pulumi-resource-docker-v4.4.4-linux-amd64.tar.gz
 PLUGIN_VENDOR=https://get.pulumi.com/releases/plugins/pulumi-resource-docker-v4.4.4-linux-amd64.tar.gz
 
-# pins <root>: writes the pins the fixture rows answer to.
 pins() {
   local root=$1
   printf '%s\n' 9.9.9 > "$root/.bun-version"
@@ -59,11 +52,6 @@ const DockerPluginVersion = "4.4.4"
 GO
 }
 
-# fixture <name> [<base-tool>]: a green tree with five rows, the pins they agree with,
-# and a workflow and an action that fetch a tool through the helper and name no URL
-# of their own. Echoes the fixture root. Each case names its own tree: two cases sharing a name
-# would share a tree, so a repeated name is refused here rather than surfacing as the `ln -s`
-# below failing.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -73,10 +61,6 @@ fixture() {
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/actions/install-tool" \
     "$root/packages/daemon/docker" "$root/packages/envoy/infra/internal/pulumitest"
   ln -s "$check_script" "$root/.github/scripts/check-ci-tools.sh"
-  # The gate reads this repository's own name out of what repo-paths.sh answers, and stops with
-  # no verdict at all when it cannot run it, so the fixture holds the real script beside the
-  # gate. The name every fixture is judged against is the one that script defaults to,
-  # cybermonklabs/legion, because the gate takes GITHUB_REPOSITORY out of its environment.
   ln -s "$repo_paths_script" "$root/.github/scripts/repo-paths.sh"
   pins "$root"
   cat > "$root/.github/ci-tools.yaml" <<YAML
@@ -176,8 +160,6 @@ YAML
   echo "$root"
 }
 
-# run_gate <root>: the check under test against that tree. Sets `out` to the combined output and
-# `status` to the exit code. Not a subshell, so both survive the call.
 run_gate() {
   set +e
   out=$("$1/.github/scripts/check-ci-tools.sh" 2>&1)
@@ -185,8 +167,6 @@ run_gate() {
   set -e
 }
 
-# platform_row <root> <name> <version> <asset-platform>: appends a platform build.
-# Both URLs hold the version so rule 1 accepts them independently of the base row.
 platform_row() {
   local platform=$4
   cat >> "$1/.github/ci-tools.yaml" <<YAML
@@ -234,8 +214,6 @@ done
 GH=8293a4b5c6d7e8f90718293a4b5c6d7e8f90718293a4b5c6d7e8f90718293a4b
 GH_ARCHIVE=93a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f607182
 
-# gh_row <root> <version>: appends a gh row at that version in the shape of the manifest's own,
-# its binary taken out of the release tarball, whose digest is $GH_ARCHIVE.
 gh_row() {
   cat >> "$1/.github/ci-tools.yaml" <<YAML
 
@@ -255,8 +233,6 @@ gh_row() {
 YAML
 }
 
-# gh_pins <root> <ARG GH_TOOL> <ARG GH_SHA256>: adds the two gh ARGs to the fixture's Dockerfile,
-# an empty one written as a bare `ARG <name>`, which declares the argument with no value.
 gh_pins() {
   local tool=${2:+=$2} sha=${3:+=$3}
   printf 'ARG GH_TOOL%s\nARG GH_SHA256%s\n' "$tool" "$sha" >> "$1/packages/daemon/docker/worker.Dockerfile"
@@ -281,8 +257,6 @@ check "and says which of the two to move" \
   "$(contains "$out" 'move this row to the ARG.s version, or the ARG to the row.s.')"
 
 echo "case: rule 2 — the gh row's primary_digest and ARG GH_SHA256 disagree"
-# The row's own `digest` is of the binary inside the tarball, so the literal that answers to the
-# ARG is `primary_digest`: both are the digest of the release tarball the binary comes out of.
 root=$(fixture pin-gh-digest)
 gh_row "$root" 7.7.7
 gh_pins "$root" gh@7.7.7 "$GH"
@@ -305,7 +279,6 @@ check "and the ARG GH_SHA256" \
   "$(contains "$out" "this file declares no ARG GH_SHA256=<value>")"
 
 echo "case: rule 2 — no gh row, and a Dockerfile with no gh ARG"
-# Every other fixture: the gh ARGs are read only where a gh row exists.
 root=$(fixture pin-gh-absent)
 run_gate "$root"
 check "exits 0" "$(is "$status" 0)"
@@ -375,16 +348,12 @@ check "refuses the empty pin" "$(is "$status" 1)"
 check "names the Apalache pin field" \
   "$(contains "$out" "the quint row's apalache_version must be a release version")"
 
-# The python3 the installer cases put on a PATH of their own: the interpreter python3 reports as
-# sys.executable, not the first python3 on the caller's PATH, which can be a version manager's
-# shim (mise's) that refuses to run from a PATH that holds no mise.
 python=$(python3 -I -c 'import sys; print(sys.executable)')
 [[ $python == /* && -x $python ]] || {
   echo "python3 did not report an absolute executable path: $python" >&2
   exit 1
 }
 
-# installer_fixture <name> <uname -s result>: a minimal tree that must never try to fetch.
 installer_fixture() {
   local root="$work/$1"
   mkdir -p "$root/bin" "$root/$model_tools" "$root/.github/scripts"
@@ -415,8 +384,6 @@ check "exits 1" "$(is "$status" 1)"
 check "prints only the Linux requirement" "$(is "$out" 'install-model-tools: Linux is required')"
 check "does not create an installation directory" "$(is "$([[ -e $root/not-installed ]] && echo yes || echo no)" no)"
 
-# Use the real pairing helper, but fail without reaching the network if the
-# installer attempts a fetch.
 quint_installer_fixture() {
   local root
   root=$(quint_fixture "$@")

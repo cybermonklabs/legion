@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# Exercise setup-bazel's host go (host-go.sh) with a stand-in bazel and a stand-in Go SDK under a
-# stand-in output base, and the Go version the jobs' cache keys read (go-version.sh). The SDK that
-# rules_go's go_host_compatible_sdk_label names exists only once the stand-in fetched it, and
-# becomes the host go: GOTOOLCHAIN=local, GOROOT as its repository's path under the output base
-# (also where that path is a link into a repository contents cache), and its bin and the GOPATH bin
-# on PATH. Every Bazel command is a `mod`, `fetch` or `info`, which analyse no target, with no
-# startup option of its own. Each broken copy fails naming what it found: a repository map that
-# fails or names no repository it should, a fetch or an info that fails, a missing defs.bzl or one
-# that names no SDK, a missing SDK, a go of another version, a GOROOT whose go is another one, and
-# a go.work with no version or one with no patch number.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -26,14 +16,6 @@ LABEL_REPO=rules_go++go_sdk+go_host_compatible_sdk_label
 SDK_NAME=main___download_0_linux_amd64
 SDK_REPO=rules_go++go_sdk+main___download_0_linux_amd64
 
-# A stand-in bazel. It records each call, all its words, and whether the OIDC request reached it.
-# `mod ... dump_repo_mapping <repo>` prints the map that $STUB_MAP_<n> holds for the main
-# repository (n=main), rules_go (n=rules_go) and the label repository (n=label), or fails where
-# $STUB_MAP_FAIL names that n. `fetch --repo=@@<repo>` writes the label repository's defs.bzl
-# ($STUB_DEFS; none where $STUB_DEFS is the word none), or moves the SDK that sdk() staged under
-# $STUB_OUTPUT_BASE/staged into external/ (behind a link from a contents cache directory where
-# $STUB_CONTENTS_CACHE is set), and fails where $STUB_FETCH_FAIL names <repo>. `info output_base`
-# prints $STUB_OUTPUT_BASE and exits $STUB_INFO_STATUS.
 mkdir -p "$work/bin"
 cat > "$work/bin/bazel" <<'SH'
 #!/usr/bin/env bash
@@ -85,9 +67,6 @@ esac
 SH
 chmod +x "$work/bin/bazel"
 
-# sdk <base> <GOVERSION> [GOROOT]: stage a stand-in Go SDK under <base>/staged/$SDK_REPO, which
-# the stand-in bazel's fetch moves to <base>/external/$SDK_REPO. Its go answers go env; its GOROOT
-# is the resolved directory of its own executable, as a real go's is, unless [GOROOT] names another.
 sdk() {
   local base=$1 version=$2 root=${3:-}
   local go="$base/staged/$SDK_REPO/bin/go" answer
@@ -114,8 +93,6 @@ MAP_RULES_GO='{"go_default_sdk":"rules_go++go_sdk+go_default_sdk","go_host_compa
 MAP_LABEL='{"go_default_sdk":"rules_go++go_sdk+go_default_sdk","main___download_0_linux_amd64":"rules_go++go_sdk+main___download_0_linux_amd64"}'
 DEFS=$'\nHOST_COMPATIBLE_SDK = Label("@main___download_0_linux_amd64//:host_compatible_root_file")'
 
-# run <case> <go.work text> [VAR=value ...]: host-go.sh in a fresh checkout and runner files, its
-# output in $out and its status in $status.
 run() {
   local name=$1 gowork=$2
   shift 2
@@ -250,8 +227,6 @@ run nowork none
 check "it fails" "$(is "$status" 1)"
 check "naming the missing go.work" "$(contains "$out" "^::error::go-version: there is no $work/nowork/checkout/go.work")"
 
-# version <case> <go.work text>: go-version.sh --output in a fresh checkout, its output in $out,
-# its status in $status and what it wrote to the step's outputs in $outputs.
 version() {
   local name=$1 gowork=$2
   dir="$work/version-$name"

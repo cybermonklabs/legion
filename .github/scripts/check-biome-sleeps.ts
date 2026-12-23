@@ -1,18 +1,3 @@
-// The sleep policy of .github/scripts/check-biome-sleeps.sh, which runs this file after its own run
-// of the plugin: what would keep the sleep rule, .github/biome/no-test-sleep.grit, from a test file
-// in scope, or let the Bun list, .github/biome/bun-sleep-allowlist.json, grow.
-// .github/ci-notes/ci-job-lint.md#the-sleep-rule-of-the-typescript-tests lists each check.
-//
-// Prints each problem as "check-biome-sleeps: <where>: <what>", then the configurations whose
-// canary the plugin reported, and then one line with the count of problems, or that the policy is
-// clean, and what the list was compared with. Exits 0 when the policy holds, 1 when it breaks a
-// rule, naming each, and 2 when it cannot read the policy, naming why.
-//
-// The list is compared with the list at BIOME_SLEEP_BASE, the change base that
-// .github/scripts/with-legion-base.sh sets from LEGION_BASE_SHA. With no BIOME_SLEEP_BASE (a run
-// that carries CI_COMPARISON_KIND=none, or a local run), only the fixed boundary below holds.
-//
-// Run from anywhere, after `bun install`: bun .github/scripts/check-biome-sleeps.ts
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,25 +9,12 @@ const MATCHER = ".github/biome/no-test-sleep.grit";
 const LIST = ".github/biome/bun-sleep-allowlist.json";
 const BIOME = "node_modules/.bin/biome";
 const SUFFIXES = [".test.ts", ".test.tsx", ".e2e.ts"];
-// A test file in scope is a tracked file of one of SUFFIXES outside the two directories of
-// LEFT_OUT. This check requires nothing of those two paths.
 const LEFT_OUT = ["packages/dispatch/e2e", "packages/dispatch/web/src"];
-// The packages whose own configurations run this rule, since a root override does not reach their
-// files.
 const OWN_CONFIGURATIONS = ["packages/claude-envoy", "packages/test-fixtures"];
-// What the root's plugin override leaves out: each directory of LEFT_OUT and OWN_CONFIGURATIONS.
 const SCOPE_EXCLUSIONS = [...LEFT_OUT, ...OWN_CONFIGURATIONS].map((dir) => `${dir}/**`);
 const CATEGORIES = ["outside-process-or-server", "timing-as-subject"];
-// The category of a PENDING entry, and of no other.
 const PENDING_CATEGORY = "converted-by-pull-request";
 const LEAST_REASON_WORDS = 8;
-// The fixed boundary of the list: the keys of SEED, ADDED and PENDING. It is fixed here: no run
-// reads it from the list, from a scan or from a commit, and no flag turns it off. Every run refuses
-// a key outside it, so a test file that is not here, a new or a renamed one too, converts its
-// sleeps rather than joining the list. A file that leaves the list stays here: the list at the
-// base keeps it from coming back.
-//
-// SEED: the 26 test files of the initial seed (INFRA-7799 R12).
 const SEED: ReadonlySet<string> = new Set([
   "packages/claude-envoy/tests/answers-hook.test.ts",
   "packages/claude-envoy/tests/channel-fatal-exit.test.ts",
@@ -71,38 +43,19 @@ const SEED: ReadonlySet<string> = new Set([
   "scripts/e2e/lib/install-model-gateway.test.ts",
   "scripts/sessions/__tests__/message-wait.test.ts",
 ]);
-// ADDED: each test file R12 adds to the boundary after the seed, with the one category its entry
-// takes.
 const ADDED: ReadonlyMap<string, string> = new Map([
-  // Its row tests that the spawned server still answers 11 s after the request, past Bun's
-  // default idle timeout of 10 s: the span is the subject, and no fake clock reaches that process.
   ["packages/pi-legion/scripts/skill-scenarios/model-standin.test.ts", "timing-as-subject"],
 ]);
-// PENDING: each test file whose sleeps an open pull request converts, by that pull request's
-// number. Its entry takes PENDING_CATEGORY and a reason that names the pull request. The pull
-// request removes its own entries, here and in the list, in the change that converts them.
 const PENDING: ReadonlyMap<string, string> = new Map([
   ["packages/claude-envoy/tests/codex-delivery.test.ts", "#8671"],
   ["packages/claude-envoy/tests/mod-link.test.ts", "#8671"],
   ["packages/claude-envoy/tests/mod.test.ts", "#8671"],
 ]);
 const BOUNDARY = `the fixed boundary (${SEED.size} seed paths, ${ADDED.size} added, ${PENDING.size} pending)`;
-// The comments that would silence the rule: a biome-ignore, biome-ignore-all or biome-ignore-start
-// comment that names the category lint, lint/plugin or lint/plugin/no-test-sleep, first or after
-// the categories of other rules: Biome 2.5.15 honours each category of
-// `biome-ignore lint/suspicious/noExplicitAny lint/plugin: why`. Each category before the colon is
-// read as Biome reads it, a name and an optional value in parentheses. Of the nine comments with
-// one category, Biome 2.5.15 silences the rule with eight (a range that starts with the category
-// lint leaves it standing), and this check refuses all nine. A comment whose categories are all of
-// other rules, such as lint/suspicious/noExplicitAny, lint/pluginX or lint/plugin/other, is none.
-// The match runs from biome-ignore to the category it found, which the problem line quotes.
 const SUPPRESSION =
   /\bbiome-ignore(?:-all|-start)?(?:\s+[^\s:(]+(?:\([^)]*\))?)*?\s+lint(?:\/plugin(?:\/no-test-sleep)?)?(?=[\s:(]|$)/;
 const GLOB = /[*?[\]{}]/;
-// The most bytes of paths one Biome command line takes, well under the kernel's argument limit.
 const ARGUMENT_BYTES = 100_000;
-// The canary each configuration that runs the plugin gets in each run: a test file with one
-// Bun.sleep call, which the rule reports, written as the harness writes its sleepy test files.
 const CANARY = [
   'import { test } from "bun:test";',
   "",
@@ -111,10 +64,8 @@ const CANARY = [
   "});",
   "",
 ].join("\n");
-// How the message of each diagnostic of the rule starts (register_diagnostic in the matcher).
 const RULE_MESSAGE = "no-test-sleep: ";
 
-/** A policy this check cannot read, which it exits 2 for: what it would hold the tree to is unknown. */
 class Unreadable extends Error {}
 
 const problems: string[] = [];
@@ -166,20 +117,17 @@ function run(argv: readonly string[], cwd = ROOT): Run {
   };
 }
 
-/** What a failed command said, on one line, or its exit status where it said nothing. */
 function said(done: Run): string {
   const text = done.stderr.trim() || done.stdout.trim() || `exit ${done.exitCode}`;
   return text.replace(/\s*\n\s*/g, " ");
 }
 
-/** git's output, trimmed; throws, naming what it could not do, where git fails. */
 function git(args: readonly string[], what: string, cwd = ROOT): string {
   const done = run(["git", ...args], cwd);
   if (done.exitCode !== 0) throw new Unreadable(`could not ${what}: ${said(done)}`);
   return done.stdout.trim();
 }
 
-/** The batches of `paths` that each fit on one command line. */
 function batches(paths: readonly string[]): string[][] {
   const all: string[][] = [];
   let batch: string[] = [];
@@ -209,8 +157,6 @@ function readList(text: string, where: string): Json {
   return entries;
 }
 
-/** Each entry's problems, a key outside the fixed boundary among them; returns the keys that name
- *  a test file in scope. */
 function checkEntries(entries: Json, tracked: ReadonlySet<string>, scope: ReadonlySet<string>) {
   const keys = Object.keys(entries);
   const listed: string[] = [];
@@ -274,9 +220,6 @@ function checkEntries(entries: Json, tracked: ReadonlySet<string>, scope: Readon
   return listed;
 }
 
-/** Each test file of `files` that a verbose lint run does not list under "Files processed:". One
- *  rule that reads syntax alone is enough to list them, and leaves out the project scan the
- *  type-aware rules start, which takes most of a run over every test file of the tree. */
 function checkDiscovery(files: readonly string[]): void {
   const processed = new Set<string>();
   for (const batch of batches(files)) {
@@ -336,7 +279,6 @@ function parseConfig(path: string, text: string, ts: typeof TypeScript): Json {
   return parsed;
 }
 
-/** A file's text, or undefined where it does not exist; any other failure to read it throws. */
 function readIfPresent(path: string): string | undefined {
   try {
     return readFileSync(join(ROOT, path), "utf8");
@@ -346,7 +288,6 @@ function readIfPresent(path: string): string | undefined {
   }
 }
 
-/** Every tracked Biome configuration, by its directory ("" for the root). */
 function readConfigs(tracked: ReadonlySet<string>, ts: typeof TypeScript): Map<string, Config> {
   const configs = new Map<string, Config>();
   const paths = [...tracked].filter((path) => {
@@ -363,7 +304,6 @@ function readConfigs(tracked: ReadonlySet<string>, ts: typeof TypeScript): Map<s
   return configs;
 }
 
-/** The configuration a file is under: the nearest one up its tree. */
 function ownerOf(file: string, configs: ReadonlyMap<string, Config>): Config | undefined {
   let dir = posix.dirname(file);
   for (;;) {
@@ -374,7 +314,6 @@ function ownerOf(file: string, configs: ReadonlyMap<string, Config>): Config | u
   }
 }
 
-/** A path a configuration names, from the repository root. */
 function resolved(config: Config, path: string): string {
   return posix.normalize(posix.join(config.dir === "" ? "." : config.dir, path));
 }
@@ -391,8 +330,6 @@ function pluginOverrides(config: Config): Json[] {
 
 const globs = new Map<string, Bun.Glob>();
 
-/** Whether one pattern of Biome's takes the path: a glob, or a path that names the file itself or
- *  a directory above it. */
 function matches(pattern: string, path: string): boolean {
   const bare = pattern.replace(/^\.\//, "");
   if (!GLOB.test(bare)) {
@@ -407,8 +344,6 @@ function matches(pattern: string, path: string): boolean {
   return glob.match(path);
 }
 
-/** Whether an includes list takes the path: any of its patterns does, and none of its "!" ones. An
- *  override with no includes takes no file, as Biome reads it. */
 function includes(patterns: unknown, path: string): boolean {
   const all = strings(patterns);
   const kept = all.filter((pattern) => !pattern.startsWith("!"));
@@ -419,9 +354,6 @@ function includes(patterns: unknown, path: string): boolean {
   );
 }
 
-/** Whether the linter, and so a plugin, runs on the path under the configuration: its linter (the
- *  root's first, where it extends the root), then every override that takes the path, in order.
- *  An inherited override's globs read the path from the nested configuration's directory. */
 function linterOn(config: Config, root: Config | undefined, path: string): boolean {
   const layers =
     config.json.extends === "//" && root !== undefined && root !== config
@@ -444,8 +376,6 @@ function linterOn(config: Config, root: Config | undefined, path: string): boole
   return on && (only === undefined || includes(only, path));
 }
 
-/** What a "!" entry of a plugin override leaves out where it is not one file: a force-ignore, a
- *  glob or a directory; undefined for one file. */
 function exclusionKind(
   body: string,
   path: string,
@@ -457,10 +387,6 @@ function exclusionKind(
   return undefined;
 }
 
-/** Each test file in scope that the rule does not run on, and each "!" entry of a plugin override
- *  that breaks the rule of the "!" entries: beside the root's scope paths, each "!" entry is a list
- *  key, in the plugin override of the configuration that holds the key's file, and each listed
- *  file in scope has exactly one such entry there. */
 function checkConfigurations(
   configs: ReadonlyMap<string, Config>,
   files: readonly string[],
@@ -473,7 +399,6 @@ function checkConfigurations(
     for (let dir = posix.dirname(path); dir !== "."; dir = posix.dirname(dir)) directories.add(dir);
   }
   const scopePaths = `the root's scope paths (${SCOPE_EXCLUSIONS.join(", ")})`;
-  // How many "!" entries of the plugin overrides of its own configuration leave out each list key.
   const leftOut = new Map<string, number>();
   for (const config of configs.values()) {
     for (const override of pluginOverrides(config)) {
@@ -561,16 +486,8 @@ function checkConfigurations(
   }
 }
 
-/** Each comment of `file` as TypeScript's own parser finds them, as its start and end, in the
- *  order of the file. A scanner alone cannot tell a regular expression from a division, the `}`
- *  that resumes a template from one that closes a block, or JSX text from code: the parser rescans
- *  each of those. Every comment is trivia before some token, so the comments are the comment
- *  ranges of each token's trivia, trailing and leading, up to where that token starts; JSDoc nodes
- *  are skipped, as their text is the comment itself. So the text of a string, a template or a
- *  regular expression is never read as a comment. */
 function commentRanges(ts: typeof TypeScript, file: TypeScript.SourceFile): [number, number][] {
   const text = file.text;
-  // Comment start to comment end: a token's trailing and leading ranges can name one comment twice.
   const comments = new Map<number, number>();
   const visit = (node: TypeScript.Node): void => {
     if (node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode) {
@@ -593,8 +510,6 @@ function commentRanges(ts: typeof TypeScript, file: TypeScript.SourceFile): [num
   return [...comments].sort((a, b) => a[0] - b[0]);
 }
 
-/** Each comment of a test file in scope that suppresses the rule, read apart from strings that
- *  hold a suppression's text. */
 function checkSuppressions(files: readonly string[], ts: typeof TypeScript): void {
   for (const path of files) {
     const text = readFileSync(join(ROOT, path), "utf8");
@@ -613,7 +528,6 @@ function checkSuppressions(files: readonly string[], ts: typeof TypeScript): voi
   }
 }
 
-/** The file a diagnostic of Biome's JSON report names, from the repository root, or "". */
 function diagnosticFile(diagnostic: Json): string {
   const location = isObject(diagnostic.location) ? diagnostic.location : {};
   const named = isObject(location.path) ? location.path.file : location.path;
@@ -621,8 +535,6 @@ function diagnosticFile(diagnostic: Json): string {
   return posix.normalize(isAbsolute(named) ? relative(ROOT, named) : named);
 }
 
-/** The diagnostics of a lint run's JSON report, or undefined where the run exited non-zero and
- *  printed nothing; throws, naming the run, where it printed a report this check cannot read. */
 function reportOf(done: Run, what: string): unknown[] | undefined {
   if (done.exitCode !== 0 && done.stdout.trim() === "") return undefined;
   let report: unknown;
@@ -638,8 +550,6 @@ function reportOf(done: Run, what: string): unknown[] | undefined {
   return diagnostics;
 }
 
-/** The file of each plugin diagnostic of a report that `counts` takes; throws, naming the run,
- *  where one of them names no file. */
 function pluginFiles(
   diagnostics: readonly unknown[],
   what: string,
@@ -655,8 +565,6 @@ function pluginFiles(
   return files;
 }
 
-/** The directory an includes pattern names before its first glob, from the configuration's
- *  directory: "" where it names none. */
 function patternDir(pattern: string): string {
   const bare = pattern.replace(/^\.\//, "");
   const glob = bare.search(GLOB);
@@ -665,19 +573,11 @@ function patternDir(pattern: string): string {
   return slash < 0 ? "" : literal.slice(0, slash);
 }
 
-/** Whether the files.includes of a configuration, where it has one, take the path. */
 function filesInclude(json: Json, path: string): boolean {
   const files = isObject(json.files) ? json.files : {};
   return !Array.isArray(files.includes) || includes(files.includes, path);
 }
 
-/** Where the canary of a configuration that runs the plugin goes, from the repository root: a path
- *  in a directory that exists, that the configuration holds (the nearest one up its tree), that
- *  one of its plugin overrides includes and none of their "!" entries leaves out, that the linter
- *  is on for, and that Biome reads: the files.includes of the configuration and of the root take
- *  it, and git does not ignore it. The directories tried are the configuration's own, each one a
- *  plugin override's includes name before their first glob, and each one of a test file in scope
- *  that the configuration holds; undefined where none of them holds such a path. */
 function canaryPath(
   config: Config,
   configs: ReadonlyMap<string, Config>,
@@ -722,12 +622,6 @@ function canaryPath(
   return undefined;
 }
 
-/** Each configuration whose overrides name the plugin, whose canary the plugin does not report:
- *  the test file of CANARY, written for this run at the path canaryPath gives, linted in one run
- *  under the tree's own configurations, and removed before this returns. Returns the
- *  configurations whose canary the plugin reported. Biome's own clean run does not show that the
- *  rule ran: Biome 2.5.15 can skip a configured plugin and say nothing (fixed in 2.6.7), and
- *  reports a plugin that fails to run as an info and exits 0 (fixed in 2.6.5). */
 function checkCanaries(configs: ReadonlyMap<string, Config>, files: readonly string[]): string[] {
   const name = `check-biome-sleeps-canary-${randomUUID()}`;
   const canaries: { readonly config: Config; readonly path: string }[] = [];
@@ -748,12 +642,9 @@ function checkCanaries(configs: ReadonlyMap<string, Config>, files: readonly str
   let done: Run;
   try {
     for (const { path } of canaries) {
-      // "wx": a file already at the path fails the run, and stays as it was.
       writeFileSync(join(ROOT, path), CANARY, { flag: "wx" });
       written.push(path);
     }
-    // --only=plugin: the canary needs the plugin alone, and the type-aware rules would start a
-    // scan of the whole project first.
     done = run([
       BIOME,
       "lint",
@@ -766,8 +657,6 @@ function checkCanaries(configs: ReadonlyMap<string, Config>, files: readonly str
     for (const path of written) rmSync(join(ROOT, path), { force: true });
   }
   const what = "Biome's canary run";
-  // Biome 2.5.15 prints no report where it cannot load the plugin, as for a matcher it cannot
-  // compile: the plugin then reported no canary, which is this check's finding.
   const diagnostics = reportOf(done, what);
   const reported =
     diagnostics === undefined
@@ -798,8 +687,6 @@ function checkCanaries(configs: ReadonlyMap<string, Config>, files: readonly str
   return seen;
 }
 
-/** Each listed file the rule reports no sleep in: a lint run of the matcher alone, in a
- *  configuration of its own, over the listed files. */
 function checkStale(files: readonly string[], configs: ReadonlyMap<string, Config>): void {
   const dir = mkdtempSync(join(tmpdir(), "check-biome-sleeps-"));
   try {
@@ -847,9 +734,6 @@ function checkStale(files: readonly string[], configs: ReadonlyMap<string, Confi
   }
 }
 
-/** The base the list is compared with: BIOME_SLEEP_BASE, which .github/scripts/with-legion-base.sh
- *  sets to the change base, LEGION_BASE_SHA, once it has checked that the checkout holds it; none
- *  where it is unset. This check fetches nothing: a base the checkout lacks is unreadable. */
 function resolveBase(): Base | undefined {
   const explicit = process.env.BIOME_SLEEP_BASE ?? "";
   if (explicit === "") return undefined;
@@ -868,10 +752,6 @@ function resolveBase(): Base | undefined {
   return { sha: done.stdout.trim(), label };
 }
 
-/** Each key of the list that the list at the base lacks, where the base holds a list; returns what
- *  the list was compared with. checkEntries holds every key to the fixed boundary on every run, so
- *  with no base, or a base that holds no list, the boundary is the only limit, and the run proves
- *  no shrink-only result. */
 function checkBase(entries: Json): string {
   const base = resolveBase();
   if (base === undefined) {
@@ -916,9 +796,6 @@ function main(ts: typeof TypeScript): number {
     .sort();
   const listed = checkEntries(entries, tracked, new Set(files));
   const configs = readConfigs(tracked, ts);
-  // The first Biome run: a plugin Biome cannot load, as a matcher it cannot compile, stops the
-  // verbose and the plugin-only runs, each of which exits 2, and the canaries name each
-  // configuration before them.
   const canaried = checkCanaries(configs, files);
   if (files.length > 0) checkDiscovery(files);
   checkConfigurations(configs, files, entries, new Set(listed), tracked);
@@ -941,10 +818,6 @@ function main(ts: typeof TypeScript): number {
   return 0;
 }
 
-/** Loads typescript, which this check parses configurations and comments with. The import is
- *  dynamic, inside the try below, because Bun exits 1 for a static import it cannot resolve, before
- *  any code of this file runs: a typescript package that does not load is a policy this check
- *  cannot read, which exits 2. */
 async function loadTypeScript(): Promise<typeof TypeScript> {
   try {
     return (await import("typescript")).default;

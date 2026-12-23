@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tests for check-workflow-files.sh; .github/ci-notes/README.md describes the harness scope.
-# Run from anywhere: .github/scripts/check-workflow-files.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -79,8 +77,6 @@ check "names GitHub's cap and what it does to the run" \
   "$(contains "$out" 'is 500,001 bytes, above GitHub.s own cap of 500,000 bytes (500 KB): GitHub starts no run at all')"
 check "reports it once, not twice" "$(is "$(errors "$out")" 1)"
 
-# calls_fixture <name> <count>: a workflow, calls.yaml, with one job for each of <count> reusable
-# workflows of this repository, r1.yaml to r<count>.yaml, which it calls. Echoes the fixture root.
 calls_fixture() {
   local root n
   root=$(fixture "$1")
@@ -235,7 +231,6 @@ check "names the alias's own line and the plain key's, not the anchor's" \
 check "reports it once" "$(is "$(errors "$out")" 1)"
 
 echo "case: a key written as an alias that repeats no key"
-# Rule 4 refuses this key-position alias even though it repeats no key.
 root=$(fixture aliased-key-once)
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'
 name: Build
@@ -323,8 +318,6 @@ check "names the merge key's alias line, alias and first key and line" \
 check "reports it once" "$(is "$(errors "$out")" 1)"
 
 echo "case: a key holding a newline and a workflow command, and its upper-case twin"
-# The message repeats both keys, and the runner reads each line of a step's output as a command
-# of its own: unescaped, the newline in each key would start a ::warning the file never asked for.
 root=$(fixture forged-command)
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'
 name: Build
@@ -346,9 +339,6 @@ check "starts no line with ::warning, in either case" "$(is "$(grep -ci '^::warn
 check "reports it once" "$(is "$(errors "$out")" 1)"
 
 echo "case: a file name holding a comma and a colon, and a key holding the legacy ##[ command"
-# The runner ends a command's properties at the first `::` and splits them on `,`, so the file
-# name is escaped as a property; and it recognises `##[` anywhere in a line, so the message's keys
-# are escaped as the check escapes an annotation's message.
 root=$(fixture escaped-property)
 cat > "$root/.github/workflows/a,b:c.yaml" <<'YAML'
 name: Build
@@ -492,8 +482,6 @@ check "refuses those two and nothing else" "$(contains "$out" '^2 problem(s) acr
 
 echo "case: calls that pass each secret their callee reads, by name or by inherit, and a call of a callee that reads none"
 root=$(fixture call-secrets-held)
-# A secret named in a quoted string or outside an expression is text, GITHUB_TOKEN is every job's,
-# and a secret declared without required: true is one the workflow runs without.
 cat > "$root/.github/workflows/called.yaml" <<'YAML'
 name: Called
 on:
@@ -557,8 +545,6 @@ check "and says every call passes what its callee reads" "$(contains "$out" 'pas
 
 echo "case: calls that pass neither by name nor by inherit a secret their callee reads"
 root=$(fixture call-secrets-short)
-# called.yaml declares no secret. Each of its jobs names the Environment that holds the secret it
-# reads, and that does not pass the secret: the call must.
 cat > "$root/.github/workflows/called.yaml" <<'YAML'
 name: Called
 on: workflow_call
@@ -638,8 +624,6 @@ check "not the call that inherits" "$(is "$(contains "$out" "job 'dynamic-inheri
 check "refuses those three and nothing else" "$(contains "$out" '^3 problem(s) across the 4 workflow file(s) under .github/workflows$')"
 
 echo "case: a check posted on a merge group alone sets no condition for the other jobs of its file"
-# The private-name guard's check must not be supplied by a job with different conditions.
-# The file holds no job named `targets`, which would make it the CI router.
 merge_group_file() {
   cat > "$1/.github/workflows/ci.yaml" <<YAML
 name: CI
@@ -680,7 +664,6 @@ merge_group_file "$root" "$merge_group_if" "github.event_name == 'merge_group'"
 run_check "$root"
 check "a merge-group name whose condition is not the job's if: exits 1" "$(is "$status" 1)"
 check "names the drift" "$(contains "$out" "job 'private-names' is named private-names, a check main's ruleset requires, where")"
-# Widening the if: admits a pull request; narrowing it drops the scheduled check.
 for drift in widened merge-group-only; do
   case $drift in
     widened) drift_if="$merge_group_job_if || github.event_name == 'pull_request'" label="an if: that admits a pull request too" ;;
@@ -696,9 +679,6 @@ for drift in widened merge-group-only; do
 done
 
 echo "case: a required check's name of four arms, beside the if: of its three conditions"
-# A private-names job may run on every attempt of a merge group, on the scheduled run and on a
-# dispatch, named for each: rule 9 reads any number of conditioned arms, and the three-arm form
-# above still passes.
 dispatch_if="(github.event_name == 'workflow_dispatch' && github.run_attempt == '1')"
 four_arm_if="($merge_group_if) || github.event_name == 'schedule' || $dispatch_if"
 four_arm_file() {
@@ -736,8 +716,6 @@ for drift in three-arm-if other-order; do
     "$(has_text "$out" ".github/workflows/ci.yaml: job 'private-names' is named private-names, a check main's ruleset requires, where \`$merge_group_if\` holds, and private-names (schedule) where \`github.event_name == 'schedule'\` holds, and private-names (dispatch) where \`$dispatch_if\` holds, and runs where \`$drift_if\` holds. GitHub evaluates the name only where the job runs, so its \`if:\` must be \`$four_arm_if\`")"
   check "$label: refuses that one and nothing else" "$(contains "$out" '^1 problem(s) across the 1 workflow file(s) under .github/workflows$')"
 done
-# A required check's name in an arm between the first and the last is still a form the rule
-# cannot read.
 root=$(fixture merge-group-check-middle-arm)
 four_arm_file "$root" "$dispatch_if" "$four_arm_if"
 replace_text() { local file=$1 text; text=$(<"$file"); printf '%s\n' "${text/"$2"/"$3"}" > "$file"; }
@@ -786,10 +764,6 @@ run_check "$root"
 check "a job of a workflow that runs only when called, whose check carries the caller's prefix: exits 0" "$(is "$status" 0)"
 
 echo "case: private-names.yaml's trigger leaves out no base branch"
-# GitHub runs main's copy of the file whatever the pull request's base, so a base filter on its
-# trigger can only leave bases out: a pull request into one of them gets no run, and nothing else
-# checks its head and text against the deployment's list.
-# base_trigger <fixture> <on: block>: private-names.yaml with that trigger, through the check.
 base_trigger() {
   local root
   root=$(fixture "$1")
@@ -805,9 +779,6 @@ base_trigger base-every $'on:\n  pull_request_target:\n'"$types"
 check "no base filter: exits 0" "$(is "$status" 0)"
 check "  and says the trigger, under the key written on, has no base-branch filter" \
   "$(contains "$out" "^.github/workflows/private-names.yaml's pull_request_target trigger, under the key written \`on\`, has no base-branch filter$")"
-# The filter that keeps the run to pull requests into main: a pull request into any other base,
-# such as a task's into its legion/<KEY> join branch, gets a pr-title check and no private-names
-# run.
 base_trigger base-main-only $'on:\n  pull_request_target:\n'"$types"$'\n    branches: [main]'
 check "branches: [main], under which a pull request into any other base gets no run: exits 1" "$(is "$status" 1)"
 check "  names the filter and why the workflow takes none" \
@@ -827,13 +798,11 @@ base_trigger base-no-target 'on: pull_request'
 check "no pull_request_target trigger: exits 1" "$(is "$status" 1)"
 check "  names the missing trigger" \
   "$(has_text "$out" ".github/workflows/private-names.yaml has no pull_request_target trigger, so no pull request gets this workflow's run from main's copy of the file")"
-# A loaded document holds a `yes` key as it holds `on`; GitHub reads the triggers only from `on`.
 base_trigger base-yes-key 'yes: pull_request_target'
 check "a key yes, which loads as the key on does, and no key on: exits 1" "$(is "$status" 1)"
 check "  names the missing key" \
   "$(has_text "$out" ".github/workflows/private-names.yaml has no key written \`on\`, the key GitHub's workflow syntax reads the triggers from")"
 check "  and never says the trigger has no base-branch filter" "$(is "$(has_text "$out" "has no base-branch filter")" false)"
-# A file whose `on:` the rule cannot read runs on no pull request either, and is no pass.
 for shape in empty list; do
   root=$(fixture "base-$shape-file")
   case $shape in
@@ -853,7 +822,6 @@ check "a tree with no private-names.yaml: exits 0" "$(is "$status" 0)"
 check "  and says its bases are UNKNOWN, not checked" \
   "$(has_text "$out" "the base branches .github/workflows/private-names.yaml runs on UNKNOWN: there is no such file, so rule 9 read no trigger of it")"
 
-# Rule 11's refused expression and its valid, literal replacement.
 old_text='  The calling step runs after the job'"'"'s go test step with `if: ${{ !cancelled() }}`: under a
   step'"'"'s default `if: success()`, a go test step whose test failed skips this one.'
 new_text='  The calling step runs after the job'"'"'s go test step with an `if:` whose expression is
@@ -943,9 +911,6 @@ check "names the file and says it is not valid YAML" \
   "$(contains "$out" '^::error file=.github/actions/broken/action.yml::.github/actions/broken/action.yml is not valid YAML: ')"
 check "and that rule 11 could not read it" "$(has_text "$out" "rule 11 cannot read its text for an expression")"
 
-# The shared loader refuses what the runner's own action reader refuses (a repeated key, a merge
-# key written as an alias). The fixture holds a ci.yaml and a ci-caches.yaml, as the repository
-# does, so the rules over ci.yaml run too; its ci.yaml fails on its own (a push condition).
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'
 name: CI
 on: pull_request
@@ -973,8 +938,6 @@ for fault in repeated-key aliased-merge-key; do
 done
 
 echo "case: an on: list that holds a mapping is read without a Python traceback, and the faults of the files before and after it are reported"
-# build.yaml's on: list holds a mapping. broken.yaml sorts before it and deploy.yaml after it, each
-# with a fault of its own, so a run that stops at the list, or at its first fault, fails a row.
 root=$(fixture on-list-mapping)
 printf 'name: Build\non: [push, {pull_request: {branches: [main]}}]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo build\n' \
   > "$root/.github/workflows/build.yaml"

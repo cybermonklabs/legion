@@ -1,18 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `go-cache-working-set.sh`: after a fill's build, Go's build cache holds the entries
-# that build used and no others, and a build on what is left compiles only what changed.
-#
-# The first cases run the real go over a scratch module, with a GOCACHE of their own: they are the
-# check that the Go this repository pins still marks the cache entries a build uses
-# (cmd/go/internal/cache/cache.go's markUsed), which is what the script reads; a Go that stopped
-# would fail them. The later cases run the script against a stand-in `go` that only answers
-# `go env GOCACHE` and `go env GOMODCACHE`, over cache files written here, for what no small real
-# build reaches: an output another action wrote before, the second family of a job, the files that
-# are not entries, a build that reads none of the restored entries, relative state directories,
-# and the module zips `end` and `zips` delete.
-#
-# Run from anywhere: .github/scripts/go-cache-working-set.test.sh
-# CI runs it as //.github/scripts:go_cache_working_set_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -40,9 +26,6 @@ lacks() { grep -q -- "$2" <<<"$1" && echo false || echo true; }
 
 module=$work/module
 mkdir -p "$module/a" "$module/b"
-# source_file <file> <text>: writes a source file a minute old. go records some cache entries only for
-# files at least two seconds old (cmd/go's modTimeCutoff), so a build straight after a write would
-# add on the next fill what this one skipped; a fill's checkout is minutes old by its build.
 source_file() {
   printf '%s\n' "$2" >"$1"
   touch -m -d '1 minute ago' "$1"
@@ -50,11 +33,6 @@ source_file() {
 source_file "$module/go.mod" $'module example.com/m\n\ngo 1.21'
 source_file "$module/a/a.go" $'package a\n\nfunc A() int { return 1 }'
 source_file "$module/b/b.go" $'package b\n\nimport "example.com/m/a"\n\nfunc B() int { return a.A() + 1 }'
-# A module cache of the caller's own, with a zip in it, exported as a Legion pod exports the issue's
-# shared GOMODCACHE: `end` deletes the zips of `go env GOMODCACHE`, so a real-go case that read the
-# caller's would delete them while every check passed. The export below must win over it, the guard
-# after it stops the run before any `end` when it does not, and the last real-go case checks the
-# zip is still there.
 caller_zip=$work/caller-modcache/cache/download/example.com/z/@v/v1.0.0.zip
 mkdir -p "$(dirname "$caller_zip")"
 printf 'zip\n' >"$caller_zip"
@@ -64,11 +42,9 @@ if [[ $(go env GOMODCACHE) != "$work"/* ]]; then
   echo "FAIL: go env GOMODCACHE is $(go env GOMODCACHE), outside this run's $work, so a real-go end would delete its zips"
   exit 1
 fi
-# build: the stand-in fill's build, with the commands it ran on stderr in $work/x.log (-x).
 build() {
   (cd "$module" && go build -x ./... 2>"$work/x.log")
 }
-# compiled: the packages the last build compiled, by import path.
 compiled() {
   grep -o -- '-p example.com/m/[a-z]*' "$work/x.log" | sed 's/^-p //' | sort -u | tr '\n' ' ' || true
 }
@@ -108,9 +84,6 @@ build
 check "the build compiled b alone, not a" "$(is "$(compiled)" "example.com/m/b ")"
 run end "$work/fill3"
 echo "  $out"
-# A build that compiles writes a few entries a build that hits never reads (cmd/go's intermediate
-# outputs), so the next fill at the same commit, which only hits, drops them; the one after that
-# finds nothing to drop and nothing to add: the cache is that commit's working set.
 run begin "$work/fill4"
 build
 run end "$work/fill4"
@@ -140,9 +113,6 @@ echo "case: no real-go end touched the caller's own module cache"
 check "the zip in the exported GOMODCACHE the run replaced is still there" "$( [ -f "$caller_zip" ] && echo true || echo false)"
 unset GOCACHE GOFLAGS GOENV GOTOOLCHAIN GOPATH GOMODCACHE
 
-# --- a stand-in go over cache files written here -------------------------------------------------
-# fake_cache <dir>: a cache directory with a stand-in `go` beside it on PATH, which answers
-# `go env GOCACHE` with <dir>/cache, `go env GOMODCACHE` with <dir>/mod and nothing else.
 fake_cache() {
   local dir=$1
   mkdir -p "$dir/cache/00" "$dir/cache/ab" "$dir/cache/cd" "$dir/cache/fuzz/x" "$dir/bin"
@@ -151,7 +121,6 @@ fake_cache() {
   chmod +x "$dir/bin/go"
 }
 hexid() { printf '%064d' "$1"; }
-# action <cache> <dir> <id> <output id>: an action file naming that output, as Go writes one.
 action() {
   printf 'v1 %s %s %20d %20d\n' "$3" "$4" 10 1 >"$1/$2/$3-a"
 }
@@ -176,7 +145,7 @@ now=$(date +%s)
 age=$((now - $(stat -c %Y "$c/ab/$out_id-d")))
 check "begin ages the entries past Go's hour, short of its five-day trim" \
   "$( ((age >= 3600 && age < 5 * 86400)) && echo true || echo false)"
-touch "$c/00/$used_id-a" # the build reads this action and finds its output already there
+touch "$c/00/$used_id-a"
 PATH=$fake/bin:$PATH run end "$fake/state"
 check "end exits 0" "$(is "$status" 0)"
 check "keeps the action the build read" "$( [ -e "$c/00/$used_id-a" ] && echo true || echo false)"
@@ -225,9 +194,7 @@ v=$fake/mod/cache/download/example.com/x/@v
 mkdir -p "$v" "$fake/mod/example.com/x@v1.0.0/testdata" "$fake/mod/cache/download/example.com/y/@v"
 for f in v1.0.0.zip v1.0.0.ziphash v1.0.0.mod v1.0.0.info list; do printf '%s\n' "$f" >"$v/$f"; done
 printf 'package x\n' >"$fake/mod/example.com/x@v1.0.0/x.go"
-# A zip a module ships in its own tree is the module's file, not a download.
 printf 'fixture\n' >"$fake/mod/example.com/x@v1.0.0/testdata/fixture.zip"
-# Three MiB, so the count's megabytes are no rounding of a few bytes to 0.
 head -c 3145728 /dev/zero >"$fake/mod/cache/download/example.com/y/@v/v2.0.0.zip"
 PATH=$fake/bin:$PATH run begin "$fake/state"
 PATH=$fake/bin:$PATH run end "$fake/state"

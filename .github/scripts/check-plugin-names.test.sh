@@ -1,19 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `check-plugin-names.sh`: a clean tree passes; a line or a path naming the pre-split
-# plugin @sjawhar/pi-legion-envoy fails, naming the file and line; a file git has not been told
-# about counts; each class of the allowlist passes through one representative, and a path that
-# merely begins like an allowlisted directory, or a changelog fragment of a package whose
-# changelog is not allowlisted, does not.
-#
-# Each case builds a miniature git repository under a temporary directory and symlinks the real
-# script into it, so the script under test is the file CI runs: it resolves its root from its own
-# path, which the symlink puts at the fixture root. No case runs the checker over this
-# repository's own tree: the target //.github/scripts:check_plugin_names does ("Check no current
-# file names the pre-split Oh My Pi plugin"), in a test leg of ci.yaml, in every merge group, so a case
-# here would only run that same check a second time in the same CI run.
-#
-# Run from anywhere: .github/scripts/check-plugin-names.test.sh
-# CI runs it as //.github/scripts:check_plugin_names_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 

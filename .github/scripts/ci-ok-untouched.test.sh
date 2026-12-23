@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tests for ci-ok-untouched.sh, with a stand-in gh and merge-bot-check in a scratch repository.
-# Run from anywhere: .github/scripts/ci-ok-untouched.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -42,7 +40,6 @@ exit "\${CHECK_STATUS:-0}"
 CHECK
 chmod +x "$work/check"
 
-# untouched <base.txt> [VAR=value ...]: sets out, status, verdict and summary.
 untouched() {
   rm -rf "$work/targets" "$work/check-args" "$work/runner"
   mkdir -p "$work/targets" "$work/runner"
@@ -98,18 +95,12 @@ untouched "$base"
 check "a ci-targets download that fails is unknown" "$(is "$status:$verdict" 0:unknown)"
 check "it names the download" "$(contains "$summary" "could not be downloaded")"
 
-# A clone that lacks the base fetches it from origin. A whole clone stays whole (INFRA-2257: a
-# fetch with a depth made a developer's whole clone shallow, so every worktree of it read cut
-# history), and a shallow one, as actions/checkout leaves the runner's, still fetches one commit
-# deep. The origin is a bare copy of the scratch repository with a branch side one commit past
-# base; each clone takes main alone, so it lacks side's tip.
 mv "$work/bin/gh.off" "$work/bin/gh"
 origin=$work/origin.git
 git clone -q --bare "$repo" "$origin"
 git -C "$origin" config uploadpack.allowAnySHA1InWant true
 side_tip=$(git -C "$origin" -c user.name=t -c user.email=t@t commit-tree -p "$base" -m side "$base^{tree}")
 git -C "$origin" update-ref refs/heads/side "$side_tip"
-# clone <name> [git clone option...]: a clone of origin's main alone with this script beside it.
 clone() {
   local dir=$work/$1
   shift

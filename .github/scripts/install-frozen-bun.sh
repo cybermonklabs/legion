@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Run from the repository root. Pass the time limit in seconds for each attempt.
-# Retry only a timeout or a transient registry error. Each attempt has a 5 s kill grace.
 set -euo pipefail
 
 if [[ $# -ne 1 || ! $1 =~ ^[1-9][0-9]*$ ]]; then
@@ -14,7 +12,6 @@ trap 'rm -rf -- "$work"' EXIT
 
 for attempt in 1 2; do
   printf 'bun install --frozen-lockfile: attempt %s of 2.\n' "$attempt" >&2
-  # Use regular files so a child that inherits a stream cannot hold a logging pipe open.
   out="$work/$attempt.out"
   err="$work/$attempt.err"
   status=0
@@ -30,7 +27,6 @@ for attempt in 1 2; do
   if grep -Fq 'error: lockfile had changes, but lockfile is frozen' "$err"; then
     reason='the frozen lockfile is out of date'
     retry=false
-  # Bun can exit with either status. Require the signal diagnostic from timeout too.
   elif { [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; } &&
     grep -Fxq "timeout: sending signal TERM to command 'bun'" "$err"; then
     reason="the attempt reached its $seconds s time limit"

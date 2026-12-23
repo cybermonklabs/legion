@@ -48,8 +48,6 @@ prepare() {
   printf 'module=%s\npackage=%s\ntests=%s\n' "$module" "$package" "$tests" >> "$GITHUB_OUTPUT"
 }
 
-# Reuse the worker's per-test reduction; the Actions lane additionally requires an intact event
-# stream for this exact package before it may interpret a missing event as a missing test.
 report() {
   local evidence=$1 package=$2 test_csv=$3 go_exit=$4 module_dir=$5 state rows verdict reason=''
   local log="$evidence/go.jsonl"

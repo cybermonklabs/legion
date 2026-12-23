@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Tests for rule 10 of check-workflow-files.sh (bun_test_steps.py): every bun test of ci.yaml's run
-# runs under bun_test_run.py, and every job that runs one keeps its reports with the upload step.
-#
-# Each case builds a miniature repository under a temporary directory and symlinks the real
-# check-workflow-files.sh into it; the script imports the rule from beside its own file, so the
-# rule under test is the module CI runs.
-#
-# Run from anywhere: .github/scripts/bun_test_steps.test.sh
-# CI runs it as //.github/scripts:bun_test_steps_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 

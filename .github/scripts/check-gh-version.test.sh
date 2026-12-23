@@ -1,11 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `check-gh-version.sh`: the saved gh help names the gh the worker image pins.
-#
-# Each case builds a miniature repository under a temporary directory and symlinks the real
-# script into it, so the script under test is the file CI runs.
-#
-# Run from anywhere: .github/scripts/check-gh-version.test.sh
-# CI runs it as //.github/scripts:check_gh_version_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 

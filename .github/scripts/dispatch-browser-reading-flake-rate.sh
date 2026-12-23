@@ -1,18 +1,4 @@
 #!/usr/bin/env bash
-# Reading two of the merge job: how many rows of the run passed on a retry, as a count and as a
-# percentage, with one line per flaky row for the step summary and one `::notice::` for a reader
-# of the log.
-#
-# Who runs it: the step "Reading two, the flake rate" of
-# .github/workflows/dispatch-browser.yaml's merge job, whose comment says why a flake can be read
-# from the merged report alone. It takes no argument: it reads $RUNNER_TEMP/report.json, the
-# report the merge step wrote, and writes to $GITHUB_STEP_SUMMARY. A run with no merged report is
-# a warning and exit 0 here, reading one having already said why there is none.
-# The runner sets $RUNNER_TEMP and $GITHUB_STEP_SUMMARY for every step.
-#
-# Run from anywhere, with $RUNNER_TEMP and $GITHUB_STEP_SUMMARY set:
-#   .github/scripts/dispatch-browser-reading-flake-rate.sh
-# CI runs it in dispatch-browser.yaml's merge job, at the step "Reading two, the flake rate".
 set -euo pipefail
 
 report="$RUNNER_TEMP/report.json"
@@ -38,8 +24,6 @@ rows=$(jq -r '[.. | objects | select(has("specs")) | .specs[] as $spec | $spec.t
   fi
 } >> "$GITHUB_STEP_SUMMARY"
 echo "::notice title=dispatch-browser flake rate::$flaky flaky rows of $total, $rate per cent"
-# One line per flaky row, so a log reader gets what the summary got. A row's trace is in
-# its leg's dispatch-browser-test-results artifact, which is uploaded on a green run too.
 [ -z "$rows" ] || echo "$rows" | while IFS= read -r row; do
   echo "::notice title=dispatch-browser flaky row::$row"
 done

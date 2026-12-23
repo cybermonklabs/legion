@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# The contract check runs here with its base, DAEMON_API_CONTRACT_BASE, which it refuses beside the
-# no-base fact.
 unset CI_COMPARISON_KIND
 
 root=$(git rev-parse --show-toplevel)
@@ -19,8 +17,6 @@ step() {
   echo "== $*"
 }
 
-# One scratch repository holding HEAD's tree. git's own identity is the test's, so the test needs
-# no configuration of the machine it runs on.
 step "the base: HEAD's tree as one commit"
 git -C "$root" archive HEAD | tar -x -C "$repo"
 cd "$repo"
@@ -114,7 +110,6 @@ anchor = '\t\t{"GET /readyz", s.readyz},\n'
 assert anchor in text, "server.go: no readyz route to add the probe's route after"
 open(path, "w").write(text.replace(anchor, anchor + '\t\t{"GET /legion/v1/merge-order-probe", s.mergeOrderProbeRoute},\n', 1))
 PY
-  # Two tests hold every route of the table to a row of their own, as they do for any new route.
   python3 - "$api/fact_apply_test.go" "$api/storable_text_test.go" <<'PY'
 import re, sys
 rows = {
@@ -132,9 +127,6 @@ PY
   branch_a_test_rows "$entry"
 }
 
-# branch_b_changes ENTRY: a new key of the state, written on every body, and the band that takes
-# it off a caller whose strip is below the entry's number. The field is a line of state.go that
-# branch a leaves alone; the band and its function are the entry file's.
 branch_b_changes() {
   local entry=$1
   write_rows "$entry" '		bands: []stateNarrowing{{contract: @ENTRY@, state: withoutMergeOrderKey, dropped: "mergeOrderKey"}},' '// withoutMergeOrderKey is the state without the key this entry adds, for a caller below it.
@@ -168,8 +160,6 @@ branch_a_changes "$entry_a"
 (cd packages/daemon && go test -count=1 ./internal/api/ -update >"$scratch/update-a.txt" 2>&1) ||
   { cat "$scratch/update-a.txt"; fail "branch a: go test ./internal/api -update failed"; }
 commit "a: an entry with a new answer and its route"
-# Two entries made in one second take one id, which TestNoTwoEntriesShareAnId refuses; an author
-# makes entries minutes apart, and the test waits a second for the same reason.
 sleep 1
 
 step "branch b: an entry with a new state key and its band"

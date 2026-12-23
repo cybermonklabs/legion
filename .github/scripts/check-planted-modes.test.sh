@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# Harness for .github/scripts/check-planted-modes.sh over a scratch git repository that stores one
-# planted file 100644 and one 100755, whose name holds a space. Cases:
-#   executable        the 100755 file fails the check (exit 1), naming it whole and not the other;
-#   control           the same file stored 100644 passes (exit 0);
-#   work tree         files the file system marks 0555, as a remote executor gives a Bazel input,
-#                     still pass, since the check reads the stored mode alone;
-#   nothing listed    a repository that stores no file there exits 2, UNKNOWN, not 0;
-#   no repository     a directory git cannot read exits 2.
-#
-# Run from anywhere: bash .github/scripts/check-planted-modes.test.sh
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -19,7 +9,6 @@ script=$script_dir/check-planted-modes.sh
 work=$(mktemp -d)
 trap 'chmod -R u+w "$work"; rm -rf "$work"' EXIT
 
-# fixture_git is git with the machine's own config left out.
 fixture_git() {
   env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c user.name=fixture \
     -c user.email=fixture@example.invalid -c init.defaultBranch=main "$@"

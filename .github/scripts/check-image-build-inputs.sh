@@ -1,55 +1,8 @@
 #!/usr/bin/env bash
-# An image stage that runs a Bun build copies the repository into itself a piece at a time, so a
-# build that starts to import a file outside the pieces it copies fails only when the image is
-# built - and the worker image is built only in a merge group whose change reaches its inputs, on
-# a dispatch and after the merge, and the release image after the merge. The worker image's plugin
-# stage once stopped building that way, when the contracts imported the dashboard's pages file
-# from packages/envoy, which that stage never copied. So every file such a build reads must be put
-# in place by a COPY of its own stage, above the RUN that runs it.
-#
-# What a build reads is derived, never listed: for each row of image_build_entries.py's STAGES,
-# this check runs each build the row names - `bun build <entry> --metafile=<scratch>/meta.json`,
-# whose metafile's `inputs` are every module the bundler loaded, or the build script's own function
-# that returns every file it read - and keeps the files inside the repository and outside
-# node_modules, which `bun install` puts in place from the manifests and the lockfile
-# (check-bun-workspace-manifests.sh holds those COPY lines). It then reads the stage as Docker
-# would: each COPY and ADD of the stage above the step's RUN instruction, and each bind mount of
-# that RUN, with the WORKDIR it runs under, puts the context files its sources match - after the
-# .dockerignore that shapes the context (`<Dockerfile>.dockerignore` beside the Dockerfile, else
-# the context's own) - where Docker puts them: a file source at its destination, or under it where
-# the destination ends in `/` or the line names more than one source or a wildcard, and a
-# directory source's contents under its destination. A file the build reads counts as copied only
-# where a COPY puts it at `<root>/<its path>`, the place the build resolves it from. A COPY below
-# the step, a COPY from another stage or image, and a COPY to another place count for nothing.
-#
-# Fails on:
-#   1. a file a build reads that no COPY above its step puts in place, naming the step's line, the
-#      file and the entry that reads it,
-#   2. a build that does not run, leaves no metafile or report this check can read, or reads no
-#      file of the repository, since that is a build of unknown inputs, never one of none,
-#   3. a row whose Dockerfile, stage or step this check cannot find, or whose step matches more than
-#      one RUN of its stage,
-#   4. a RUN instruction of any Dockerfile of the repository that runs a Bun build - `bun build`,
-#      `bun run`, `bun pm pack` (whose prepack builds), `vite build`, or Bun on a script of the
-#      context - that no row's step names, so a new build stage is read the day it is written,
-#   5. no row at all, since that checks nothing.
-#
-# What it does not read: a file a build reads by path at run time rather than imports (the
-# skills pi-plugin-prepack.sh stages, which `COPY skills skills` puts in place; a JSON schema a
-# generator opens), save where the build script reports it itself (claude-envoy's
-# buildLegionPlugin); a file another stage writes, which counts as not copied; and how a build
-# resolves what node_modules holds.
-#
-# Run from anywhere, after `bun install`: .github/scripts/check-image-build-inputs.sh
-# CI runs it as //.github/scripts:check_image_build_inputs, and its tests as
-# //.github/scripts:check_image_build_inputs_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-# The table and the path model this check reads, beside this script in the repository it checks.
-# PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the tree. The caller's
-# PYTHONPATH stays after it: a Bazel target's declared PyYAML is there (bazel/tools/defs.bzl).
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import json
 import os

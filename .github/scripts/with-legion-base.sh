@@ -1,34 +1,4 @@
 #!/usr/bin/env bash
-# with-legion-base.sh <NAME> <command> [<argument>...]: runs the command, from the repository's
-# root, with the environment variable NAME set to the change base, the commit LEGION_BASE_SHA
-# names, once the checkout holds that commit.
-#
-# The Bazel targets of the checks that compare a change with its base run through it: the daemon
-# API contract check (NAME DAEMON_API_CONTRACT_BASE), the TypeScript tests' sleep rule (NAME
-# BIOME_SLEEP_BASE), the Dispatch boundary check (NAME DISPATCH_MODULES_BASE) and the check of new
-# test sleeps in Envoy (NAME BASE). The base is the one the targets job computes with
-# .github/scripts/edited-migrations-base.sh and writes to base.txt: on a merge group main's commit
-# under the group, on a dispatch its migration-base or the merge base with main. The leg passes it
-# to the tests that declare env_inherit = ["LEGION_BASE_SHA"]. A test that runs without it fails here,
-# naming the variable, rather than comparing with a base of its own choosing.
-#
-# The checkout holds that commit already: every job of .github/workflows/ci.yaml that reads
-# history runs .github/scripts/fetch-main-history.sh right after actions/checkout, which leaves
-# HEAD's whole history in it without the files, and each test leg checks in `ci-leg.sh validate`
-# that base.txt's commit is an ancestor of its HEAD. So this script fetches nothing and refuses a
-# checkout that lacks the commit, naming it: a fetch with a depth would make a developer's whole
-# clone shallow, and one without a depth would hide a job whose history step did not run.
-#
-# A run with no base carries the no-base fact CI_COMPARISON_KIND=none in place of LEGION_BASE_SHA
-# (edited-migrations-base.sh writes it outside Actions alone, and ci-leg.sh exports it): then this
-# script sets no NAME and runs the command as it is, and a checker that reads the fact
-# (check-daemon-api-contract.sh among #8626's readers) runs its head-only rules. The fact beside a
-# LEGION_BASE_SHA, or a CI_COMPARISON_KIND of another value, is refused: a run has its base or none.
-#
-# Exits 2 when LEGION_BASE_SHA is unset or empty without the no-base fact, when both are set, or
-# when it names no commit this checkout holds; otherwise it is the command.
-#
-# Run in the checkout: LEGION_BASE_SHA=<commit> .github/scripts/with-legion-base.sh <NAME> <command>...
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -55,9 +25,6 @@ if [ -z "$base" ]; then
   exit 2
 fi
 
-# The checkout is a partial clone of origin, where a read of a missing object fetches it, so the
-# look is made with lazy fetching off: the answer is what this checkout holds, not what origin
-# would send.
 if ! GIT_NO_LAZY_FETCH=1 git cat-file -e "$base^{commit}" 2>/dev/null; then
   echo "::error::LEGION_BASE_SHA ($base) names no commit this checkout holds: the job's step that runs .github/scripts/fetch-main-history.sh fetches HEAD's and main's whole history, and the base is a commit of it" >&2
   exit 2

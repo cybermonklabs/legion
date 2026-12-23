@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 
-# Run from the repository root. Each declaration must be in the Dispatch binary.
 if ! files=$(git -c core.quotePath=false ls-files -- 'packages/envoy/**/operating_limits.go'); then
   echo 'operating limits: cannot read the tracked declarations' >&2
   exit 2

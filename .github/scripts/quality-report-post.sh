@@ -1,33 +1,4 @@
 #!/usr/bin/env bash
-# Posts the quality-report check run that a pull request's CI run left behind as its
-# `quality-report` artifact. .github/workflows/quality-report-post.yaml runs it: a workflow_run job
-# that runs main's copy of this file and holds `checks: write`, which no job of the pull request's
-# own run holds.
-#
-# The artifact is data the pull request's run wrote, so this runs nothing from it, and it posts
-# nothing unless the artifact proves it is that run's: its provenance.json must name the run id,
-# the run attempt and the head commit that the workflow_run event names. An artifact that names
-# another run, another attempt or another head is refused, the step fails, and no check run is
-# posted. The same refusal is what would show it if a pull request run's workflow_run head_sha were
-# ever not the pull request's head, which the `pr-title` job writes into provenance.json: every
-# post would then be refused by name rather than land on a commit no ruleset reads.
-#
-# What it posts, as the lint job posted it before the cut: the conclusion the report wrote
-# (success, or neutral where a tool did not read some changed files; anything else, a missing file
-# included, is posted as failure), the report's check-summary.md as the summary, and the external
-# id `quality-report:<run id>`.
-#
-# Its inputs, from the step's env:
-#   REPORT_DIR         the directory the artifact was downloaded to. It holds provenance.json
-#                      ({"run_id", "run_attempt", "head_sha"}), conclusion and check-summary.md,
-#                      beside report.json, which this does not read.
-#   RUN_ID             github.event.workflow_run.id
-#   RUN_ATTEMPT        github.event.workflow_run.run_attempt
-#   HEAD_SHA           github.event.workflow_run.head_sha
-#   DETAILS_URL        where the check links: the triggering run's page.
-#   GH_TOKEN, GITHUB_REPOSITORY, and optionally GH_RETRY_SECONDS, as post-check-run.sh reads them.
-#
-# Run from anywhere. Its test is quality-report-post.test.sh beside it.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -52,7 +23,6 @@ provenance="$REPORT_DIR/provenance.json"
 if ! jq -e 'type == "object"' "$provenance" > /dev/null 2>&1; then
   refuse "the artifact's provenance.json is not a JSON object"
 fi
-# Each field is read as text: a run id or an attempt written as a number is the same run.
 field() {
   jq -r --arg name "$1" '.[$name] | if type == "string" or type == "number" then tostring else "" end' "$provenance"
 }

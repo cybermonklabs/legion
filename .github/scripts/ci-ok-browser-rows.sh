@@ -1,28 +1,4 @@
 #!/usr/bin/env bash
-# ci-ok's browser row accounting: the first step of the ci-ok job of ci.yaml. It downloads this run's
-# `ci-targets` artifact, whose browser-expected.json names each browser target the `targets` job
-# selected with its lane and shard or its project, and every `bazel-bep-test-browser-<leg>`
-# artifact, the records each test-browser leg uploaded, and hands both to the reader,
-# packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts. The reader maps each expected label
-# to its record and fails by name on an expected label with no record, a label with more than one,
-# a record of a label nobody expected, or a missing blob or row list a target owes, then holds each
-# lane's rows to legRowFaults. Its exit status is this script's.
-#
-# Only the test-browser legs' artifacts are handed on: every record in them must be an expected
-# label, so a leg of another job would read as unexpected records. Before the reader runs, the
-# script holds browser-expected.json's labels to the test-browser legs' label lists in the same
-# artifact's selection.json, the lists the legs ran: a selected browser target that
-# browser-expected.json left out would otherwise be owed no record, and its rows would be read by
-# nobody. A selection.json of another run fails too.
-#
-# Its inputs, from the step's env:
-#   GH_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_ID   as Actions sets them; the job needs actions: read.
-#   RUNNER_TEMP                                  where the downloads go (browser-rows/ under it).
-#   JOB_TIMEOUT_MINUTES                          for gh-read.sh's wait, as the job's env sets it.
-#   BUN                                          optional: the bun to run the reader with (bun).
-# It runs from the checkout's root, whatever the working directory.
-#
-# Its test is ci-ok-browser-rows.test.sh beside it.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -45,8 +21,6 @@ work="$RUNNER_TEMP/browser-rows"
 rm -rf "$work"
 mkdir -p "$work/records"
 
-# download <artifact> <directory>: one artifact of this run into a directory of its own, emptied
-# first, so a retry of gh_read's ladder never finds the files an attempt before it left.
 download() {
   rm -rf "$2"
   mkdir -p "$2"

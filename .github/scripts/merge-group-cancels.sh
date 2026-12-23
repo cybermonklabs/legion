@@ -1,125 +1,10 @@
 #!/usr/bin/env bash
-# merge-group-cancels is the reference decision of a merge-group cancel, and performs none: given
-# the repository's ci.yaml runs and the facts of one merge-queue event, it says which runs a
-# canceller would cancel. CI runs no canceller of its own: a run whose group the queue no longer
-# holds starts no new test work, finishes the tests it is running, and withholds its verdict
-# (.github/ci-notes/group-held.md). Dispatch's merge-group cancel (packages/envoy/mergegroupcancel,
-# off in production) is this decision written again in Go, and both answer every case of
-# .github/merge-group-cancels.cases.json alike. This script makes no GitHub call, and reads every
-# fact from its environment, so a test drives it from fixtures with no network. It has two modes,
-# one per event.
-#
-# The started mode, RUN_ID and HEAD_BRANCH set, for a newer group's first run. What there is to
-# cancel: the queue builds a newer group for a pull request when it rebuilds after a change below
-# it, and the older group then tests a tree that will not land. A group that can no longer merge
-# because the group below it failed is the queue's own to rebuild.
-#
-# The removal mode, REMOVED_REF set, for the deletion of a gh-readonly-queue branch. The queue
-# keeps a group's branch at the group's head while the group is in the queue and deletes it when
-# the group leaves, merged or removed (a failing check, a conflict, a person's dequeue). What there
-# is to cancel: a removed group's ci.yaml run tests a tree that will not land.
-#
-# A replacement run is a workflow_dispatch run of ci.yaml that runs one job of a merge-group run
-# again, on that run's own branch and head. It tests the tree the run it
-# names tests, so both modes judge it as they judge a merge-group run: what cancels that run
-# cancels it too. A workflow_dispatch run of RUNS is a replacement only when all four hold:
-#   * its actor is github-actions[bot], the account of a dispatch that a verdict job's
-#     GITHUB_TOKEN makes;
-#   * its whole displayTitle matches
-#       ^CI replacement: run ([0-9]+), work ([a-z0-9_-]+), attempt ([12]), head ([0-9a-f]{40}|[0-9a-f]{64})$
-#     where `$` is the title's end, so a title that ends in a newline does not match;
-#   * the title's head is the run's own headSha;
-#   * the run the title names is a merge-group run of RUNS on the replacement's own headBranch, at
-#     the replacement's own headSha.
-# Every other workflow_dispatch run, and a run of any other event, is kept, with a line on stderr
-# that says why. A run with no event is a merge-group run: a listing of merge-group runs alone gives
-# no event, so this rule changes nothing such a listing decides.
-#
-# Its inputs, from the step's env. The started mode:
-#   RUN_ID       the asking run's databaseId.
-#   HEAD_BRANCH  the asking run's head branch, a gh-readonly-queue name:
-#                `gh-readonly-queue/<base>/pr-<pull request number>-<parent sha>`, which is where
-#                the pull request this group tests is read from.
-#   RUNS         a JSON array of this repository's ci.yaml runs, each
-#                {"databaseId": <n>, "headBranch": "…", "status":
-#                "queued|in_progress|completed", "createdAt": "<RFC3339>"}, in any order. Only
-#                `completed` counts as completed: every other status GitHub gives a run (queued,
-#                in_progress, waiting, requested, pending) is a run still holding or waiting for
-#                runners. A run may carry "event": with none, or with "merge_group", it is a
-#                merge-group run; a "workflow_dispatch" run also carries "headSha", "displayTitle"
-#                and "actor" (the REST answer's actor.login, which `gh run list --json` does not
-#                give), and one without them is no replacement, so it is kept. A run whose "event"
-#                is no string is refused. A listing of merge-group runs alone:
-#                  gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml --event merge_group \
-#                    --json databaseId,headBranch,status,createdAt
-# The removal mode:
-#   REMOVED_REF  the deleted branch as the delete event names it, with no refs/heads/: a
-#                gh-readonly-queue/<base>/pr-<n>-<parent sha> name. Set beside RUN_ID or
-#                HEAD_BRANCH it is refused, naming both: the two modes are one or the other.
-#   RUNS         as above, each run also carrying "headSha": "<sha>". From:
-#                  gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml --event merge_group \
-#                    --branch "$REMOVED_REF" --json databaseId,headBranch,headSha,status,createdAt
-#   READ_FIRST, READ_SECOND
-#                two outputs of `git ls-remote <remote> refs/heads/<REMOVED_REF> refs/heads/<base>`,
-#                taken seconds apart: `<sha>\t<ref>` lines. Each must be set; an empty one is a read
-#                that listed nothing.
-#   MERGED       optional: the head SHAs of RUNS that <base> contains, space-separated.
-#   REMOVED_HEAD optional: the removed group's head, a commit sha of 40 hex digits, refused as
-#                anything else. The destroyed event of GitHub's merge_group webhook names it; the
-#                delete event does not.
-#   REASON       optional: the destroyed event's reason, which GitHub gives as `dequeued`,
-#                `invalidated` or `merged`. The delete event gives none.
-#
-# The started mode's act: it cancels every run of RUNS of the same pull request that has not
-# completed and was created before this run (createdAt strictly earlier, the asking run excluded),
-# each replacement of such a run among them. A replacement is judged as a merge-group run, so one
-# created at or after the asking run is kept, and the removal of its group cancels it instead.
-# The order is createdAt's, then databaseId's, never the order the runs started in — a run
-# created earlier can start later, and the newer group is still the one that will land. It
-# cancels nothing at all when RUNS does not hold the asking run: GitHub's run list lags seconds
-# behind a run that has just started, and this act runs in that run's first job, so the list it
-# was given can hold a group of the same pull request created after this one while this one is
-# still missing. Without this run's own createdAt no listed group can be shown to be the older
-# one, and dating this run `now` would make a newer group — the group that will land — look older
-# and cancel it. The cost is that one lagging start reclaims no runner, and only a later group of
-# that pull request reclaims those older groups: its own start cancels every group of it created
-# before itself.
-#
-# The removal mode's act: it judges only the runs of RUNS whose headBranch is REMOVED_REF, each
-# replacement as a merge-group run, and cancels one only on a confirmed ref change: the run has not
-# completed, its headSha is REMOVED_HEAD where that is set, its headSha is not in MERGED, and in
-# both reads the branch is absent or names a commit other than that headSha. A run at another head
-# than REMOVED_HEAD is another head of the branch: a group the queue built under the same name,
-# which that group's own removal judges. A merged group's run tested the tree that landed, and its
-# ci-ok is what let the merge happen. A branch at the run's head in either read is a group the
-# queue still holds, or holds again. A branch at another head in both reads is the group the queue
-# built again under the same name: the old group's run is cancelled and the new head's run is
-# kept. A read that lists no refs/heads/<base> read nothing a missing branch can be judged by, so
-# the mode cancels nothing, prints `UNKNOWN: <READ_FIRST or READ_SECOND> listed no
-# refs/heads/<base>` on stderr and exits 3. REASON `merged` is a group that landed: its runs
-# tested the tree that landed, so the mode cancels nothing, says so on stderr and exits 0 before
-# it judges any read, so it is never UNKNOWN. REASON `dequeued` or `invalidated`, an unset or
-# empty REASON and any other word are judged by the rules above alone; another word is named on
-# stderr.
-#
-# It prints one line per run to force-cancel on stdout, in the order the caller must act on
-# them: `cancel <run id>`. The reasoning — which run, and why — goes to stderr, so the job log
-# holds the decision beside the act. It exits 0 whenever it could decide, 3 for the removal mode's
-# UNKNOWN read, and 1 on a bad input, which it names.
-#
-# Run from anywhere:
-#   RUN_ID=... HEAD_BRANCH=... RUNS=... .github/scripts/merge-group-cancels.sh
-#   REMOVED_REF=... RUNS=... READ_FIRST=... READ_SECOND=... [MERGED=...] [REMOVED_HEAD=...] \
-#     [REASON=...] .github/scripts/merge-group-cancels.sh
-#   REMOVED_REF=... .github/scripts/merge-group-cancels.sh base
-#   REMOVED_REF=... READ_SECOND=... .github/scripts/merge-group-cancels.sh tip
-# `base` prints REMOVED_REF's base branch and refuses a name that is no queue branch; `tip` prints
-# the commit READ_SECOND names for that base branch, or nothing. A removal needs both before its
-# decision, and takes them from here, so a caller and the decision read a branch name and a ref
-# line one way.
-# Its harness is //.github/scripts:merge_group_cancels_test; find the label in ordinary/bep.json
-# across bazel-bep-* artifacts, then its retained test.log and test.xml. It runs every case of
-# .github/merge-group-cancels.cases.json and the cases of its environment.
+
+
+
+
+
+
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -173,8 +58,6 @@ emit() {
   done <<<"$1"
 }
 
-# The definitions both programs share: which runs are merge-group runs, and which workflow_dispatch
-# runs are replacements of them, by the header's four rules.
 read -r -d '' runs_program <<'JQ' || true
 def merge_group: (.event // "merge_group") == "merge_group";
 # `\z` and not `$`, which jq also matches before a newline that ends the title.
@@ -299,7 +182,6 @@ removal() {
   [[ -z ${REMOVED_HEAD:-} || $REMOVED_HEAD =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||
     fail "REMOVED_HEAD is not a commit sha: $REMOVED_HEAD"
   check_runs 'databaseId, headBranch, headSha, status and createdAt' true
-  # A merged group's runs tested the tree that landed: the reason decides before any read is judged.
   case ${REASON:-} in
     merged)
       echo "REASON is merged: the group of $REMOVED_REF landed, so its runs tested the tree that landed, no read is judged and nothing is cancelled" >&2
@@ -308,7 +190,6 @@ removal() {
     '' | dequeued | invalidated) ;;
     *) echo "REASON is $REASON, none of merged, dequeued and invalidated: the runs of $REMOVED_REF are judged by the keep rules alone" >&2 ;;
   esac
-  # A read that lists no base branch read nothing: a branch missing from it is not shown gone.
   for read_name in READ_FIRST READ_SECOND; do
     if [ -z "$(ref_tip "${!read_name}" "refs/heads/$base")" ]; then
       echo "UNKNOWN: $read_name listed no refs/heads/$base, so it read nothing a missing branch can be judged by, and nothing is cancelled" >&2

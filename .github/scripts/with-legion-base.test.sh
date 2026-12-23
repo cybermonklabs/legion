@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Harness for .github/scripts/with-legion-base.sh in a scratch git repository holding a copy of the
-# script, whose command prints the variable it was handed and the no-base fact. Cases: a base sets
-# the variable to the resolved commit; a base the repository does not hold is refused, since the
-# script fetches nothing and the job's history step puts the base in the checkout; the no-base fact
-# CI_COMPARISON_KIND=none runs the command with no variable set and the fact in its environment;
-# the fact beside a base, a CI_COMPARISON_KIND of another value, and neither a base nor the fact
-# each exit 2 and run no command.
-#
-# Run from anywhere: bash .github/scripts/with-legion-base.test.sh
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -25,7 +16,6 @@ base=$(git -C "$repo" rev-parse HEAD)
 printf '#!/usr/bin/env bash\necho "NAME=${THE_BASE-unset} KIND=${CI_COMPARISON_KIND-unset}"\n' > "$work/show"
 chmod +x "$work/show"
 
-# run <env assignment>...: runs the script with only those base variables, as env -u leaves it.
 run() {
   status=0
   out=$(env -u LEGION_BASE_SHA -u CI_COMPARISON_KIND "$@" "$repo/.github/scripts/with-legion-base.sh" THE_BASE "$work/show" 2> "$work/err") || status=$?

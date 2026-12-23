@@ -100,7 +100,6 @@ if failures:
 PY
 check 'dispatch routes, service environment and module mode match the request' "$(is "$route_status" 0)"
 
-# Run the workflow's first post-checkout shell step with a real checkout, not a copy of its guard.
 repo="$work/checkout"
 fixture_git_env() (
   unset "${!GIT_@}"
@@ -164,7 +163,6 @@ done
 prepare 'module:./pkg:TestPassed' 'child-adoption'
 check 'refuses a script and a named Go test in the same dispatch' "$(is "$status" 1)"
 
-# Go's package and test events are evidence; output whose text looks like a test result is not.
 evidence="$work/evidence"
 mkdir "$evidence"
 log="$evidence/go.jsonl"
@@ -172,7 +170,6 @@ result="$evidence/results.json"
 package=example.com/module/pkg
 report() {
   status=0
-  # An early exit must not leave the previous case's evidence looking current.
   rm -f -- "$result" "$evidence/verdict.tsv" "$evidence/envoy-skip-check.json"
   : > "$evidence/summary.md"
   out=$(cd "${report_checkout:-$PWD}" && GITHUB_STEP_SUMMARY="$evidence/summary.md" \

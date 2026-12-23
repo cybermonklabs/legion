@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# .github/actions/install-elan/install.sh <elan home>
-#
-# The action beside this script runs it in CI with $RUNNER_TEMP/elan.
-# To install elan yourself, pass a directory of your choice.
-# To fetch and install, use Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later,
-# curl, tar, and Python 3 with PyYAML.
-# This script installs nothing if <elan home>/bin/elan already exists.
-# Otherwise it fetches the elan row of .github/ci-tools.yaml (elan-aarch64 on aarch64) through ci_tools_fetch.
-# It runs elan-init without a default toolchain, so lake installs the project's toolchain on its first build.
 set -euo pipefail
 
 if [[ $# != 1 || -z $1 ]]; then
@@ -55,7 +46,6 @@ esac
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/ci-tools.sh
 source "$script_dir/../../scripts/ci-tools.sh"
-# Only the checkout's manifest pins this install. The helper's override is for tests.
 export CI_TOOLS_MANIFEST="$script_dir/../../ci-tools.yaml"
 stage=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/elan-init.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT

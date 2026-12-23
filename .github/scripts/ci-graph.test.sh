@@ -1,28 +1,4 @@
 #!/usr/bin/env bash
-# Harness for .github/scripts/ci-graph.sh over scratch repositories and a stand-in Bazel. The
-# stand-in answers the one query the script asks (--output=streamed_jsonproto) with
-# $STUB_DIR/answer.jsonl in that file's order, keeps each call in $STUB_DIR/calls, a --query_file as
-# the query it holds, and fails as Bazel does where $STUB_DIR/query-fails exists. Cases:
-#   graph            the file is the tree record of HEAD's tree, then the answer's RULE lines
-#                    sorted by name and no other line; Bazel is asked once, for the rule graph of
-#                    //...;
-#   one tree         a run over the answer in another order, and a run at another commit of the
-#                    same tree, write the same bytes (cmp) and give the same digests;
-#   env              --env prints the graph's path, the SHA-256 of `git ls-files -s` and that of
-#                    the graph's bytes, as three NAME=value lines; a missing graph's input digest is
-#                    the marker's; a commit that changes only a file's mode moves the tree digest
-#                    and the record's tree;
-#   GIT_DIR          a GIT_DIR of another repository changes neither the graph nor --env;
-#   empty            --empty writes only the checkout's TREE record with pattern none, makes no
-#                    Bazel call, and --env hashes those bytes;
-#   pattern          --pattern asks for that pattern and records it; RuleGraph reads the Go import
-#                    path and embedded sources from the saved graph without querying again;
-#   query fails      a failed query exits non-zero, with Bazel's error, and leaves <out> as it was;
-#   write fails      a missing parent, directory output or failed write exits non-zero;
-#   no repository    outside a repository each form exits non-zero and writes no graph;
-#   usage            missing, empty and extra arguments exit 2.
-#
-# Run from anywhere: bash .github/scripts/ci-graph.test.sh
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -73,23 +49,18 @@ echo 'module(name = "scratch")' > "$repo/MODULE.bazel"
 git -C "$repo" add -A
 git -C "$repo" commit -qm one
 
-# graph <name> [<NAME=value>...]: ci-graph.sh <work>/<name>.jsonl in the scratch repository, under
-# each NAME=value; its output in <name>.out and its status in <name>.status.
 graph() {
   local name=$1 status=0
   shift
   (cd "$repo" && env "$@" "$ci_graph" "$work/$name.jsonl") > "$work/$name.out" 2>&1 || status=$?
   echo "$status" > "$work/$name.status"
 }
-# env_of <graph> [<NAME=value>...]: what ci-graph.sh --env prints for the graph in the scratch
-# repository; a failed run prints only what it printed, which no check takes.
 env_of() {
   local graph=$1
   shift
   (cd "$repo" && env "$@" "$ci_graph" --env "$graph") || true
 }
 digest_lines() { sed -n '2,3p' <<<"$1"; }
-# same <a> <b>: true where both are the same text and it is not empty.
 same() { [ -n "$1" ] && [ "$1" = "$2" ] && echo true || echo false; }
 
 echo "graph"

@@ -1,27 +1,4 @@
 #!/usr/bin/env bash
-# ci-graph.sh [--pattern P] <out> | --empty <out> | --env <graph>: the build graph of the repository
-# of the working directory, for the tests that read it (bazel/staged_graph.bzl).
-#
-# <out> gets a tree record, one JSON line {"type":"TREE","tree":"<HEAD^{tree}>","pattern":"<P>"},
-# then the RULE lines of the repository's one shared graph query, bazel/bazel_patterns.py's
-# RuleGraph, over P (default //...), sorted by rule name. The record names the tree and not the
-# commit, so a staging commit, a merge group's commit and main of one tree make the same bytes.
-# Bazel prints streamed_jsonproto in no fixed order. RuleGraph keeps only RULE lines, so
-# its readers skip the record. The query asks for no target's dependencies, so Bazel fetches only
-# the rule repositories that BUILD files load. A failed query leaves <out> as it was.
-#
-# --empty <out> writes only the current tree's record with pattern none, without asking Bazel.
-#
-# --env <graph> prints the inputs of a test that reads the graph as NAME=value lines, the form
-# $GITHUB_ENV takes: CI_SIZE_GRAPH, the graph's path; CI_SIZE_TREE_DIGEST, the SHA-256 of what
-# `git ls-files -s` prints, each file's mode and blob, since Bazel keys no file's mode;
-# CI_SIZE_INPUT_DIGEST, the SHA-256 of the graph's bytes, or of the marker `missing` when there is
-# no such file, so a missing graph keys another result.
-#
-# It reads the repository of its working directory, never its own checkout's, and imports
-# bazel_patterns from its own checkout, so one copy serves an older commit or a scratch
-# repository. Every inherited GIT_* variable is cleared first: a GIT_DIR outranks the working
-# directory. BAZEL names the Bazel command (default: bazel). Exit 2 on a usage error.
 set -euo pipefail
 
 usage() { echo "usage: ci-graph.sh [--pattern P] <out> | --empty <out> | --env <graph>" >&2; exit 2; }

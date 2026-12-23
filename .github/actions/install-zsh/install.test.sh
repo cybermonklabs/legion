@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# No case reaches the network. Each case starts an HTTP origin of its own on 127.0.0.1 that serves
-# `ports/<file>`, and `launchpad/<file>` as a 303 to `librarian/<file>`, as Launchpad answers, and
-# writes every path it is asked for to a log.
-#
-# The curl first on the cases' PATH runs the real one with `--retry-max-time 1` after the
-# installer's arguments, which curl reads as the last word on that option, so a source that does not
-# serve costs a second rather than the pinned minute. It writes down each call's arguments first,
-# and while a case's `curl-exit` file holds a code it exits with that code and fetches nothing.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -86,9 +78,6 @@ with socketserver.TCPServer(("127.0.0.1", 0), Handler) as server:
     server.serve_forever()
 PY
 
-# origin <name>: this case's origin, serving both fixture packages from ports and from Launchpad,
-# with its server running. Sets `root`, `log` and `base`. A repeated name is refused, since two
-# cases sharing a directory would see each other's edits.
 origin() {
   local name=$1 waited=0 file
   root="$work/origins/$name/root"
@@ -119,9 +108,6 @@ origin() {
   done
 }
 
-# run <argument>: the installer against this case's origin and `pins`, with stdout in `out`, stderr
-# in `err` and the exit in `status`. Its temporary directory is a fresh `tmp`, which `leftovers`
-# reads afterwards.
 pins=$fixture_pins
 run() {
   tmp="$work/tmp"
@@ -140,8 +126,6 @@ asked_for() { grep -qxF -- "$1" "$log" && echo true || echo false; }
 asked_nothing() { [ -s "$log" ] && echo false || echo true; }
 leftovers() { find "$tmp" -mindepth 1 | sort; }
 nothing_at() { [ -e "$1" ] && echo false || echo true; }
-# every_call <option> <value>: whether each fetch of the run handed curl that option with that
-# value, and the run made one.
 every_call() {
   local call calls=0
   for call in "$curl_calls"/call.*; do

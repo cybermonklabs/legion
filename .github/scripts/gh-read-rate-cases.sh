@@ -1,18 +1,7 @@
 #!/usr/bin/env bash
-# Sourced by gh-read.test.sh for its rate cases: the warnings and the report gh-read.sh writes
-# from the rate headers of the answers it reads (its header, "What it reports, and when it warns").
-# The harness owns work, its stand-in servers, drive helpers and test-lib.sh's counters.
-#
-# A case's expected lines come from the stand-in's own record of the rate headers it served
-# (`served`, gh-read-stand-in.py's header), not from what gh-read.sh read, and each case shows the
-# stand-in served what it plants. Each case runs as a job of its own: a new RUNNER_TEMP.
-#
-# Not executable: the harness sources it after its own set -euo pipefail and test-lib.sh.
 # shellcheck disable=SC2034,SC2154 # work, script_dir and results belong to the harness; case variables are shared
 
 mkdir -p "$work/ratebin"
-# answer-rate <remaining> <limit> <resource> <reset>: the rate headers of the stand-in's next 200s
-# (body-headers) and replies (reply-headers), used the limit less the remaining.
 {
   printf '#!/usr/bin/env bash\nstate=%q\n' "$work/state"
   cat <<'SH'
@@ -20,7 +9,6 @@ printf 'x-ratelimit-limit: %s\nx-ratelimit-remaining: %s\nx-ratelimit-used: %s\n
   "$2" "$1" "$(($2 - $1))" "$4" "$3" | tee "$state/reply-headers" > "$state/body-headers"
 SH
 } > "$work/ratebin/answer-rate"
-# clock-at <epoch>: the stand-in's clock, and so its answers' Date, reads <epoch> now.
 {
   printf '#!/usr/bin/env bash\nstate=%q\nreal_date=%q\n' "$work/state" "$(command -v date)"
   cat <<'SH'
@@ -30,9 +18,6 @@ SH
 } > "$work/ratebin/clock-at"
 chmod +x "$work/ratebin/answer-rate" "$work/ratebin/clock-at"
 
-# rate_case <name>: this case's GitHub, whole, answering 200 with {"title": "t"}; a new job's
-# RUNNER_TEMP; and the stand-in's clock at the middle of the next UTC hour, so the answers of a
-# case that crosses no hour itself share one. Sets `mid` (that time) and `reset` (20 minutes on).
 rate_case() {
   echo "case: $1"
   github never
@@ -49,11 +34,8 @@ reports() { grep '^gh-read\.sh: rate report: ' <<<"$err" || true; }
 lines() { if [ -z "$1" ]; then echo 0; else wc -l <<<"$1" | tr -d ' '; fi; }
 requests() { wc -l < "$work/state/log" | tr -d ' '; }
 served() { cat "$work/state/served" 2> /dev/null || true; }
-# served_at <n>: the epoch of the Date of the n-th answer the stand-in served with rate headers.
 served_at() { awk -v n="$1" 'NR == n { print $1 }' "$work/state/served"; }
 hour_of() { date -u -d "@$(($1 - $1 % 3600))" +%Y-%m-%dT%H:00Z; }
-# warning <budget> <resource> <remaining> <limit> <threshold> <reset> <at>, and report_line with
-# the same arguments: the lines gh-read.sh's header gives.
 warning() {
   printf 'gh-read.sh: rate warning: budget=%s resource=%s remaining=%s limit=%s used=%s threshold=%s reset=%s at=%s' \
     "$1" "$2" "$3" "$4" "$(($4 - $3))" "$5" "$(utc "$6")" "$(utc "$7")"
@@ -62,10 +44,6 @@ report_line() {
   printf 'gh-read.sh: rate report: budget=%s resource=%s hour=%s lowest_remaining=%s limit=%s used=%s threshold=%s reset=%s at=%s' \
     "$1" "$2" "$(hour_of "$7")" "$3" "$4" "$(($4 - $3))" "$5" "$(utc "$6")" "$(utc "$7")"
 }
-# expected_reports <budget> <percent>: one script run's report lines, from the stand-in's served
-# record alone: for each resource and UTC hour of the answers' Date, the first answer of the
-# lowest remaining, its threshold <percent> of its limit rounded up. With nothing served it gives a
-# line no report matches, so a case that served nothing cannot pass on two empty texts.
 expected_reports() {
   local hour resource remaining limit at reset
   if ! [ -s "$work/state/served" ]; then
@@ -189,7 +167,6 @@ for percent in 150 1000; do
   check "and the report gives the limit as its threshold" "$(is "$(reports)" "$(expected_reports actions-token 100)")"
 done
 
-# check-pr-text.sh's shape: an EXIT trap set after sourcing gh-read.sh, replaced later in the run.
 cat > "$work/later-trap.sh" <<'SH'
 set -euo pipefail
 shopt -s inherit_errexit
@@ -336,8 +313,6 @@ check "three posts, each answered with the rate headers" "$(is "$(calls /repos/o
 check "one warning and one report line" \
   "$(is "$(rate_warnings)|$(reports)" "$(warning actions-token core 1000 15000 3000 "$reset" "$(served_at 1)")|$(expected_reports actions-token 20)")"
 
-# check-pr-text.sh up to its first read: the GraphQL read of the pull request, answered NOT_FOUND,
-# which the script refuses by name, with its EXIT trap already set after it sourced gh-read.sh.
 rate_case "check-pr-text.sh, refused at its first read, reports that read once, with its exit status"
 printf '%s\n' '{"data":{"repository":{"pullRequest":null}},"errors":[{"type":"NOT_FOUND","path":["repository","pullRequest"],"message":"Could not resolve to a PullRequest with the number of 7."}]}' \
   > "$work/state/body"
@@ -424,10 +399,7 @@ check "it fails by name, as before" "$(is "$status|$(errors)" '75|1')"
 check "one warning, 0 of 15000" "$(is "$(rate_warnings)" "$(warning actions-token core 0 15000 3000 "$(spent_until)" "$(served_at 1)")")"
 check "and the report's lowest is 0" "$(is "$(reports)" "$(expected_reports actions-token 20)")"
 
-# The call gh_wait_reset makes once it has waited out a reset is read like any other: its answer
-# here names another resource, so it has a warning and a report line of its own.
 rate_case "the call made after waiting out a reset is read and reported too"
-# The job's limit is read off the real clock, so this case's stand-in clock starts at it.
 rm -f "$work/state/clock-offset"
 echo 3 > "$work/state/spend-for"
 drive_rate GITHUB_ACTIONS=true JOB_TIMEOUT_MINUTES=5 RESET="$reset" PATH="$work/clockbin:$work/ratebin:$PATH" -- \

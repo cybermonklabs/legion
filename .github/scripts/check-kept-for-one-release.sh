@@ -1,29 +1,9 @@
 #!/usr/bin/env bash
-# Some things are kept for one release, for the root's own pull request to
-# delete: packages/dispatch/e2e/acceptance/root-deletes.txt lists them, one line each, its id, a
-# tab, the thing, a tab, and what holds it. Every place in the repository that serves a kept thing
-# carries one marker comment, the words "kept for one release", a colon, a space and the id, with
-# the id the last thing on its line (blanks and a carriage return after it aside). A sentence that
-# only begins with those words, one that goes on after the id, is no marker. This check fails on a
-# marker whose id the list does not name, which is a kept thing nobody would delete, and on a
-# listed id no marker names, which is a thing the root's pull request would look for and not find.
-# It also refuses a list line of another shape, an id of another shape, and an id listed twice.
-#
-# It scans every file git tracks, a file under an ignored path included, plus every untracked file
-# git does not ignore, so a new file is caught before it is added. Binary files are skipped, and so
-# is the list itself. Every finding is printed as a GitHub annotation naming the file and line; the
-# only non-zero exits are findings (1) and a list or a search that cannot be read (2).
-#
-# Run from anywhere: .github/scripts/check-kept-for-one-release.sh
-# CI runs it over the repository as //.github/scripts:check_kept_for_one_release, beside
-# //.github/scripts:check_plugin_names, and its tests as
-# //.github/scripts:check_kept_for_one_release_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
 list=packages/dispatch/e2e/acceptance/root-deletes.txt
-# The marker's words, in two pieces so this file holds no marker.
 words='kept for one'
 words+=' release'
 id_shape='[a-z0-9][a-z0-9-]*'
@@ -37,8 +17,6 @@ matches=$(mktemp)
 findings=$(mktemp)
 trap 'rm -f "$matches" "$findings"' EXIT
 
-# run <command...>: appends the command's output to $matches; a failed search (exit 2 or more,
-# where grep's 1 means no match) stops the check.
 run() {
   local status=0
   "$@" >> "$matches" || status=$?
@@ -48,7 +26,6 @@ run() {
   fi
 }
 
-# The list's ids, in its order.
 declare -A listed=()
 listed_ids=()
 number=0
@@ -83,10 +60,6 @@ if [ "${#listed_ids[@]}" -eq 0 ]; then
   printf '%s:1: lists no kept thing\n' "$list" >> "$findings"
 fi
 
-# The markers. --untracked adds the files git has not been told about, but skips a tracked file
-# under an ignored path, which the plain pass reads; a tracked file appears in both, so the rows
-# are deduplicated below. core.quotePath=false prints a non-ASCII path as it is, so the annotation
-# names a real file.
 marker_regex="$words: ($id_shape)[[:blank:]"$'\r'"]*\$"
 run git -c core.quotePath=false grep -n -I -E --untracked -e "$marker_regex" -- . ":(exclude)$list"
 run git -c core.quotePath=false grep -n -I -E -e "$marker_regex" -- . ":(exclude)$list"

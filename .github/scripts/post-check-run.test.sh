@@ -1,16 +1,4 @@
 #!/usr/bin/env bash
-# Tests for post-check-run.sh, the one script that posts a check run (quality-report-post.sh posts
-# the quality-report check run with it). Each case runs the real script with a stand-in `gh`
-# first on PATH that records the body of each check run posted, and answers each post with a
-# link, with the captured permanent refusal of a check-run POST, or with a transient HTTP 502.
-#
-# The cases: a post with no EXTERNAL_ID fails and posts nothing, since that field is what tells a
-# posted check run from a job's own check run of the same name; a post carries the external_id it
-# was given; a neutral conclusion is posted as neutral; a conclusion other than success, neutral
-# or failure fails and posts nothing; a permanent refusal is tried once and fails the step; and a
-# transient refusal is tried three times, with the same body each time, and then fails the step.
-#
-# Run from anywhere: .github/scripts/post-check-run.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -52,14 +40,11 @@ chmod +x "$work/bin/gh"
 posted() { find "$work" -maxdepth 1 -name 'posted.*.json' | wc -l | tr -d ' '; }
 field() { jq -r "$1" "$work/posted.${2:-0}.json"; }
 
-# fresh: no post recorded and no refusal planted.
 fresh() {
   rm -f "$work"/posted.*.json "$work/calls" "$work/post-fails" "$work/post-transient"
   printf '## The check\n\nrows\n' > "$work/summary.md"
 }
 
-# post <external id or - for none> [conclusion]: runs the script for the check pr-title on
-# abc123; sets out and status.
 post() {
   local -a marker=()
   if [ "$1" != - ]; then marker=("EXTERNAL_ID=$1"); fi

@@ -1,15 +1,4 @@
 #!/usr/bin/env bash
-# Prints the lines setup-bazel adds to ~/.bazelrc for CI's sandbox: the option lines of FILE
-# (sandbox.bazelrc beside this script by default), and LEGION_TEST_SANDBOX, which names
-# linux-sandbox and the first 12 hex digits of the SHA-256 of those option lines. The variable is
-# in every test's key, so a change to an option changes every test's key. Each line is cut at its
-# first `#`, where Bazel starts a comment unless the `#` is quoted or escaped, and the spaces around
-# it are dropped, in the lines' order; so a change to a comment or that spacing changes no key. A
-# quote or a backslash would make Bazel read the file otherwise (a quoted or escaped `#` starts no
-# comment, and a line that ends in `\` joins the next, the printed LEGION_TEST_SANDBOX line among
-# them), so the script refuses an option line with a quote and any line with a backslash.
-#
-# Usage: sandbox-rc.sh [FILE]
 set -euo pipefail
 file=${1:-"$(dirname "${BASH_SOURCE[0]}")/sandbox.bazelrc"}
 if [ ! -r "$file" ]; then

@@ -11,11 +11,6 @@ source "$script_dir/test-lib.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# entry <artifact dir> <NNN> <harness> <started> <exit> <wall> [<time> <line>]...: a harness's
-# complete record. Its command returned <wall> seconds after it started, so its .ended is the
-# sum; its .seconds holds <wall> too, as the recorder writes it, though the reader reads only
-# .ended. The stamper read the whole log, so .lines.end and .logbytes both hold the bytes its
-# lines stand for, each line's bytes and the newline after it.
 entry() {
   local d=$1 n=$2 bytes
   mkdir -p "$d"
@@ -44,14 +39,11 @@ sizes() {
   printf '%s\n' "$4" > "$1/$2.logbytes"
 }
 
-# judged <artifact dir> <text>: the pool's judged file, the number of entries its wait found.
 judged() {
   mkdir -p "$1"
   printf '%s\n' "$2" > "$1/judged"
 }
 
-# job <id> <name> [<step name> <conclusion>]...: one job of a jobs payload, its steps in order. A
-# conclusion of `null` is written as JSON's null, which GitHub gives a step of a job still running.
 job() {
   local id=$1 name=$2 steps="" conclusion
   shift 2
@@ -75,9 +67,6 @@ read_run() {
   err=$(< "$work/err")
 }
 
-# pick <key>=<value> <key>...: the rows of $out whose first key has that value, each as its values
-# of the other keys, tab-separated, a null as `null`. A line of $out that is not JSON prints as
-# such, so it fails the check that reads it rather than ending this script.
 pick() {
   python3 -c '
 import json, sys
@@ -101,8 +90,6 @@ for line in sys.stdin:
 
 count_rows() { grep -c . <<< "$out" || true; }
 
-# strict_json: `ok` when every line of $out is JSON with no Infinity or NaN in it, which most
-# readers of JSON refuse, else the first line that is not.
 strict_json() {
   python3 -c '
 import json, sys
@@ -122,8 +109,6 @@ print("ok")
 ' <<< "$out"
 }
 
-# A run whose every record is complete. Its jobs payload is a list of two pages, as a reader of
-# the API saves one.
 m="$work/complete"
 a="$m/artifacts"
 mkdir -p "$a"
@@ -133,8 +118,6 @@ printf '[{"total_count":5,"jobs":[%s,%s]},{"total_count":5,"jobs":[%s,%s,%s]}]\n
   "$(job 105 'test (no harness reached)' "$wait_step" success)" \
   "$(job 103 'test (cancelled)' "$wait_step" skipped "$cancel_step" null)" \
   "$(job 104 docs "$wait_step" skipped)" > "$m/jobs.json"
-# The indented PASS and FAIL lines are test-lib.sh's, the third with the carriage return of a
-# CRLF line.
 entry "$a/harness-times-101" 000 .github/scripts/plain.test.sh 1764000000.250000000 1 4.0 \
   1764000001.000000 '  PASS: the first check' \
   1764000001.500000 'some output that is no case' \
@@ -145,16 +128,12 @@ entry "$a/harness-times-101" 001 .github/scripts/blocks.test.sh 1764000000.50000
   1764000001.250000 '  PASS: a check under it' \
   1764000002.000000 '  FAIL: a failing check' \
   1764000002.500000 'case: the second block'
-# Lines read in one poll share its time, and a first line can be stamped in the microsecond its
-# harness started: tap.test.sh's last line has the time of the line before it, and quiet.test.sh's
-# first the time of its start. Neither is a time that runs backwards.
 entry "$a/harness-times-101" 002 .github/scripts/tap.test.sh 1764000000.750000000 1 2.0 \
   1764000001.000000 'ok 1 - the tap pass' \
   1764000001.500000 'not ok 2 - the tap fail' \
   1764000001.750000 'the tail form: PASS' \
   1764000002.000000 'the failing tail: FAIL' \
   1764000002.000000 'ok'
-# Its log's last line had no newline after it, so the log is one byte shorter than its records.
 entry "$a/harness-times-101" 003 .github/scripts/quiet.test.sh 1764000000.000000000 0 2.5 \
   1764000000.000000 'building' \
   1764000002.000000 'done'
@@ -232,8 +211,6 @@ printf '{"total_count":9,"jobs":[%s,%s,%s,%s,%s,%s,%s,%s,%s]}\n' \
 d="$a/harness-times-202"
 entry "$d" 000 .github/scripts/before.test.sh 1764000100.000000000 0 1.0 \
   1764000100.500000 '  PASS: before the short read'
-# Its records stand for 32 bytes of the log; the stamper says it read 60, the recorder that the
-# log held 90.
 entry "$d" 001 .github/scripts/short-read.test.sh 1764000100.000000000 1 5.0 \
   1764000100.500000 '  PASS: a line the stamper kept'
 sizes "$d" 001 60 90
@@ -258,17 +235,12 @@ rm "$d/007.started"
 entry "$d" 008 .github/scripts/no-time.test.sh 1764000100.000000000 0 1.0
 printf 'soon\t  PASS: a case with no time\n' > "$d/008.lines"
 sizes "$d" 008 29 29
-# The stamper and the recorder agree on the log's 27 bytes, its one line and the newline after
-# it, but the record of that line in its .lines has no newline after it: the write of that record
-# stopped part of the way.
 entry "$d" 009 .github/scripts/torn.test.sh 1764000100.000000000 1 1.0
 printf '1764000100.250000\t  PASS: a record cut short' > "$d/009.lines"
 sizes "$d" 009 27 27
 entry "$d" 010 .github/scripts/lines-lost.test.sh 1764000100.000000000 1 1.0 \
   1764000100.250000 '  PASS: a case whose .lines was lost'
 rm "$d/010.lines"
-# Its log grew after the stamper finished, from a process it left behind, so the wait dropped its
-# .logbytes; its bound had stopped it.
 entry "$d" 011 .github/scripts/no-logbytes.test.sh 1764000100.000000000 124 1.0 \
   1764000100.250000 '  PASS: a case before its bound stopped it'
 rm "$d/011.logbytes"
@@ -278,8 +250,6 @@ ended "$d" 012 soon
 entry "$d" 013 .github/scripts/early-ended.test.sh 1764000100.000000000 1 1.0 \
   1764000100.250000 '  PASS: a case of a harness that ended before it started'
 ended "$d" 013 1764000099.500000000
-# Its .exit was written but its .ended was not, as a failed write of .ended leaves it. Its
-# .seconds still says 1.0, and its one case line is whole.
 entry "$d" 014 .github/scripts/no-ended.test.sh 1764000100.000000000 1 1.0 \
   1764000100.250000 '  PASS: a case of a harness whose end was not written'
 rm "$d/014.ended"
@@ -427,17 +397,6 @@ echo "case: a run whose one job's one harness is UNKNOWN exits 1, its one row pr
 check "it exits 1" "$(is "$status" 1)"
 check "and printed exactly one row" "$(is "$(count_rows)" 1)"
 
-# A run whose every record is complete, to read a harness's exit status and its end. Job 501's one
-# harness passed two cases and was then stopped by its bound, as `timeout` stops one, so all it
-# says of its failure and of the 898 seconds after its last case is its exit status and its
-# .ended, which its wall seconds round up to 900.0. Job 502's harness passed its last check and
-# then exited 1; the stamper read that line in its drain, after the command returned, so the
-# line's time is past its .ended. Job 503's harnesses exited 0: the first ended two seconds after
-# its last case line, the second 0.06 s after it, the third 0.05 s after it, and the fourth before
-# it. The last two are records whose .ended and whose wall seconds, 2.0 for both, fall on opposite
-# sides of the 0.05 s: the first's .ended is 0.02 s after its last case line, where its wall
-# seconds put the end 0.06 s after it, and the second's 0.08 s after it, where they put it 0.04 s
-# after. Job 504 ran a pool and has no artifact.
 m="$work/exits"
 a="$m/artifacts"
 mkdir -p "$a"
@@ -554,8 +513,6 @@ check "the job on the second page is read from its download" "$(is "$(pick job=3
 check "the job whose artifact expired is one UNKNOWN row saying so" "$(contains "$(pick job=302 kind why)" $'^unknown\tits artifact harness-times-302 has expired')"
 check "the job whose download failed is one UNKNOWN row with gh's reason" "$(contains "$(pick job=303 kind why)" $'^unknown\tgh run download of its artifact harness-times-303 exited 1: no valid artifacts found to download$')"
 check "it exits 1" "$(is "$status" 1)"
-# A reader that never called gh left no log of calls; that fails the checks below rather than
-# ending this script before its tally.
 calls=$(cat "$g/fixture/calls" 2> /dev/null || true)
 check "it asked for two pages of jobs, 30 to a page, two of artifacts, then downloaded 301 and 303 and not the expired 302" "$(is "$(sed 's/ -D .*//' <<< "$calls")" $'api repos/o/r/actions/runs/7/jobs?filter=all&per_page=30&page=1\napi repos/o/r/actions/runs/7/jobs?filter=all&per_page=30&page=2\napi repos/o/r/actions/runs/7/artifacts?per_page=100&page=1\napi repos/o/r/actions/runs/7/artifacts?per_page=100&page=2\nrun download 7 -R o/r -n harness-times-301\nrun download 7 -R o/r -n harness-times-303')"
 check "each download went to a directory of its own under the reader's temporary directory" "$(contains "$calls" "^run download 7 -R o/r -n harness-times-301 -D $g/tmp/harness-case-times\.[^/]*/harness-times-301\$")"

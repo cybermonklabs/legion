@@ -1,17 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `release-tree-check.sh`: whether a main commit's tree was tested by a passing CI run,
-# so that a release is cut only from a tree some CI run passed.
-#
-# release-tree-check.sh fetches data from GitHub through gh and makes the decision. Each case
-# sets RELEASE_TREE_CHECK_GH to a stub gh that returns fixture data, sets COMMIT_SHA, COMMIT_TREE
-# and GITHUB_REPOSITORY, and runs the script. The stub handles `gh api` with
-# their --jq flag, keying fixtures on the URL, so the script's own jq filters (including the
-# tree_id select) run against the fixture data and produce the right answer for each tree.
-# The admission cases also run in a real checkout, with the event SHA, staging head,
-# checked-out revision and current origin/main represented separately.
-#
-# Run from anywhere: .github/scripts/release-tree-check.test.sh
-# CI runs it as //.github/scripts:release_tree_check_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -27,24 +14,19 @@ else
   trap 'rm -rf "$work"' EXIT
 fi
 
-# --- Fixture data ---
-# A merge-bot group: the last commit has the tested tree; earlier ones do not.
 prefix_sha=9f00e1a60a430000000000000000000000000000
 prefix_tree=f56c713529000000000000000000000000000000
 tested_sha=901d96f939910000000000000000000000000000
 tested_tree=5eee376cb0fa0000000000000000000000000000
 
-# A queue-landed commit.
 queued_sha=6666666666666666666666666666666666666666
 queued_tree=ffffffffffffffffffffffffffffffffffffffff
 
-# The staging push CI run that tested the group's tree.
 staging_run_id=50696953315
 staging_head=8888888888888888888888888888888888888888
 staging_suite=136987866029
 staging_branch="automation/merge-bot/abc/1"
 
-# A train dispatch run on force-march.
 train_run_id=49311924628
 train_head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 train_suite=888888888
@@ -52,15 +34,6 @@ train_branch="force-march/gM77"
 
 repo="cybermonklabs/legion"
 
-# --- Stub gh ---
-# The stub returns fixture data from STUB_* env vars, keyed by URL for gh api calls.
-# It applies --jq filters by piping fixture data through real jq, so the script's own
-# select(.head_commit.tree_id == ...) runs against the fixture and chooses the right answer.
-# STUB_CHECK_RUNS_<sha> variables provide per-commit check-run responses.
-# STUB_EVENT_FIELDS_<run id> holds the event-fields.json of that run's event-fields artifact;
-# `gh run download` of a run with none, or of another artifact name, fails as gh does.
-# STUB_ATTEMPT_<run id>_<n> holds the login of the account that started attempt n of that run;
-# a read of an attempt with none fails, as GitHub's 404 does.
 stub_dir="$work/stub"
 mkdir -p "$stub_dir"
 cat > "$stub_dir/gh" << 'STUB'
@@ -143,9 +116,7 @@ fi
 STUB
 chmod +x "$stub_dir/gh"
 
-# --- Fixture builders ---
 
-# Staging push CI run as the runs API returns it.
 staging_push_response() {
   jq -n --argjson id "$staging_run_id" --arg branch "$staging_branch" \
     --arg head "${2:-$staging_head}" --arg tree "$1" --argjson suite "$staging_suite" \
@@ -154,8 +125,6 @@ staging_push_response() {
       check_suite_id: $suite}]}'
 }
 
-# Train dispatch CI run: train_dispatch_response <tree> [<branch>] [<attempts>]. By default on
-# train_branch, with one attempt; attempts sets which account started each.
 train_dispatch_response() {
   jq -n --argjson id "$train_run_id" --arg branch "${2:-$train_branch}" \
     --arg head "$train_head" --arg tree "$1" --argjson suite "$train_suite" \
@@ -165,8 +134,6 @@ train_dispatch_response() {
       check_suite_id: $suite, run_attempt: $attempt}]}'
 }
 
-# event-fields.json as ci.yaml's "Record dispatch inputs" step writes it for a dispatch of <ref>:
-# event_fields <ref> [<job>] [<two-builds-previous>], each input empty unless given.
 event_fields() {
   jq -nc --arg ref "$1" --arg job "${2:-}" --arg previous "${3:-}" \
     '{event_name: "workflow_dispatch", sha: "", ref: $ref, pull_request: null,
@@ -174,8 +141,6 @@ event_fields() {
                "migration-base": "", "two-builds-previous": $previous}}'
 }
 
-# attempts <run id> <login>...: the account that started each attempt of the run, attempt 1
-# first, as the attempts API serves it; an attempt not given has none to read.
 attempts() {
   local id=$1 n=1 var login
   shift
@@ -186,7 +151,6 @@ attempts() {
   done
 }
 
-# Check-runs response with one passing ci-ok keyed to a suite.
 passing_ci_ok_suite() {
   jq -n --arg name "$1" --argjson suite "$2" \
     '{"check_runs": [{name: $name, conclusion: "success", check_suite: {id: $suite}}]}'
@@ -204,8 +168,6 @@ native_runs() {
 no_runs='{"workflow_runs": []}'
 no_check_runs='{"check_runs": []}'
 
-# run_tree_check <COMMIT_SHA> <COMMIT_TREE>: runs the script with the stub; out holds its
-# stdout and err its stderr.
 run_tree_check() {
   set +e
   out=$(COMMIT_SHA="$1" COMMIT_TREE="$2" GITHUB_REPOSITORY="$repo" \
@@ -216,13 +178,7 @@ run_tree_check() {
   err=$(<"$work/err")
 }
 
-# =============================================================================
-# The prefix and final cases use the SAME staging push run and check-suite fixture.
-# Only the requested commit and tree change, so the tree_id filter is what makes
-# the difference: the prefix tree does not match and the final tree does.
-# =============================================================================
 
-# Shared setup: the staging push CI run with the tested tree and passing ci-ok.
 staging_fixture=$(staging_push_response "$tested_tree")
 staging_ci_ok_fixture=$(passing_ci_ok_suite ci-ok "$staging_suite")
 
@@ -232,18 +188,14 @@ echo "case: prefix commit has no matching CI run"
 export STUB_PUSH_RUNS="$staging_fixture"
 export STUB_DISPATCH_RUNS="$no_runs"
 export "STUB_CHECK_RUNS_${prefix_sha}=$no_check_runs"
-# The staging head's ci-ok is seeded — it would match if the tree filter let the run through.
 export "STUB_CHECK_RUNS_${staging_head}=$staging_ci_ok_fixture"
 run_tree_check "$prefix_sha" "$prefix_tree"
 check "decides" "$(is "$status" 0)"
 check "not tested" "$(is "$out" "tested=false")"
 
-# =============================================================================
 echo "=== Merge-bot group: last commit (tested tree) is released ==="
-# =============================================================================
 
 echo "case: last commit's tree matches the staging push run"
-# Same fixtures as prefix: same run, same ci-ok. Only the commit and tree differ.
 export STUB_PUSH_RUNS="$staging_fixture"
 export STUB_DISPATCH_RUNS="$no_runs"
 export "STUB_CHECK_RUNS_${tested_sha}=$no_check_runs"
@@ -252,25 +204,19 @@ run_tree_check "$tested_sha" "$tested_tree"
 check "decides" "$(is "$status" 0)"
 check "tested" "$(is "$out" "tested=true")"
 
-# =============================================================================
 echo "=== Staging push uses plain ci-ok, not ci-ok (dispatch) ==="
-# =============================================================================
 
 echo "case: staging push with only ci-ok (dispatch) in its suite is NOT released"
-# If the script wrongly asked for ci-ok (dispatch) on a push event, this would pass.
 STUB_PUSH_RUNS=$(staging_push_response "$tested_tree")
 export STUB_PUSH_RUNS
 export STUB_DISPATCH_RUNS="$no_runs"
 export "STUB_CHECK_RUNS_${tested_sha}=$no_check_runs"
-# Only ci-ok (dispatch) in the suite — wrong name for a push event.
 export "STUB_CHECK_RUNS_${staging_head}=$(passing_ci_ok_suite "ci-ok (dispatch)" "$staging_suite")"
 run_tree_check "$tested_sha" "$tested_tree"
 check "decides" "$(is "$status" 0)"
 check "not tested (wrong name)" "$(is "$out" "tested=false")"
 
-# =============================================================================
 echo "=== Merge queue: queue-landed commit is released ==="
-# =============================================================================
 
 echo "case: merge-group run at commit with passing ci-ok"
 STUB_MG_API_RUNS=$(native_runs)
@@ -295,9 +241,7 @@ check "decides" "$(is "$status" 0)"
 check "not tested" "$(is "$out" "tested=false")"
 unset STUB_MG_API_RUNS
 
-# =============================================================================
 echo "=== Train dispatch: ci-ok (dispatch) for off-main dispatch ==="
-# =============================================================================
 
 echo "case: train dispatch on force-march with ci-ok (dispatch) is released"
 export STUB_PUSH_RUNS="$no_runs"
@@ -312,9 +256,6 @@ check "decides" "$(is "$status" 0)"
 check "tested" "$(is "$out" "tested=true")"
 
 echo "case: a dispatch on the train's prefix in another letter case is NOT released"
-# ci.yaml's conditions read Force-March/ as the train's prefix, as GitHub's startsWith ignores
-# case, and start ci-ok there for a train actor whatever the dispatch names. The passing ci-ok
-# (dispatch) the case above seeded counts only under the prefix as written.
 STUB_DISPATCH_RUNS=$(train_dispatch_response "$tested_tree" Force-March/gM77)
 export STUB_DISPATCH_RUNS
 export "STUB_EVENT_FIELDS_${train_run_id}=$(event_fields refs/heads/Force-March/gM77)"
@@ -324,9 +265,6 @@ check "not tested" "$(is "$out" "tested=false")"
 check "says the branch is no train's" "$(contains "$err" "a dispatch of Force-March/gM77, is on neither main nor a branch under force-march/")"
 
 echo "case: a train actor's re-run of a dispatch that named a job is NOT released"
-# Attempt 1, by an actor outside ci-route.sh's TRAIN_ACTORS, took the named route and skipped
-# ci-ok; attempt 2, a train actor's re-run of the named job, ran ci-ok again without targets,
-# and it passed over the named route's jobs. Only the inputs are the same in every attempt.
 STUB_DISPATCH_RUNS=$(train_dispatch_response "$tested_tree" "$train_branch" 2)
 attempts "$train_run_id" "legion-implementer[bot]" "sjawhar-agent[bot]"
 export STUB_DISPATCH_RUNS
@@ -360,10 +298,6 @@ check "not tested" "$(is "$out" "tested=false")"
 check "says it read no inputs" "$(contains "$err" "has no dispatch inputs to read from an event-fields artifact")"
 
 echo "case: a train run that another account re-ran in between is NOT released"
-# Attempt 1, the train's, failed a test-arm64 leg. Attempt 2, another account's re-run of the
-# failed jobs, skipped test-arm64 and ci-ok, whose if: reads the account. Attempt 3, the train
-# account's re-run of one test-x86_64 leg, ran ci-ok again, which passed over the skipped
-# test-arm64. The inputs are empty, so only the accounts of the attempts tell the run apart.
 STUB_DISPATCH_RUNS=$(train_dispatch_response "$tested_tree" "$train_branch" 3)
 export STUB_DISPATCH_RUNS
 export "STUB_EVENT_FIELDS_${train_run_id}=$(event_fields "refs/heads/$train_branch")"
@@ -386,9 +320,7 @@ check "decides" "$(is "$status" 0)"
 check "not tested" "$(is "$out" "tested=false")"
 check "names the attempt it could not read" "$(contains "$err" "attempt 3, whose account could not be read")"
 
-# =============================================================================
 echo "=== No runs at all ==="
-# =============================================================================
 
 echo "case: commit with no CI runs is not released"
 nobody=0000000000000000000000000000000000000001
@@ -400,9 +332,7 @@ run_tree_check "$nobody" "$nobody_tree"
 check "decides" "$(is "$status" 0)"
 check "not tested" "$(is "$out" "tested=false")"
 
-# =============================================================================
 echo "=== Run with failing ci-ok ==="
-# =============================================================================
 
 echo "case: tree-matching run with failing ci-ok is NOT released"
 STUB_PUSH_RUNS=$(staging_push_response "$tested_tree")
@@ -416,9 +346,7 @@ run_tree_check "$tested_sha" "$tested_tree"
 check "decides" "$(is "$status" 0)"
 check "not tested" "$(is "$out" "tested=false")"
 
-# =============================================================================
 echo "=== Main dispatch (bypass) uses plain ci-ok ==="
-# =============================================================================
 
 bypass_sha=7777777777777777777777777777777777777777
 bypass_tree=0000000000000000000000000011111111111111
@@ -427,9 +355,6 @@ bypass_suite=999999990
 
 echo "case: main dispatch with plain ci-ok is released, whatever account started its attempts"
 export STUB_PUSH_RUNS="$no_runs"
-# A workflow_dispatch on main uses ci-ok (plain), not ci-ok (dispatch). The bypass check starts it
-# as github-actions[bot], no train account; on main no job's if: reads the account, so the
-# script reads no attempt of it.
 bypass_dispatch=$(jq -n --argjson id "$bypass_run_id" --arg head "$bypass_sha" \
   --arg tree "$bypass_tree" --argjson suite "$bypass_suite" \
   '{"workflow_runs": [{id: $id, event: "workflow_dispatch", head_branch: "main",
@@ -444,12 +369,9 @@ run_tree_check "$bypass_sha" "$bypass_tree"
 check "decides" "$(is "$status" 0)"
 check "tested" "$(is "$out" "tested=true")"
 
-# =============================================================================
 echo "=== Tree-matching run that did not conclude success ==="
-# =============================================================================
 
 echo "case: a run with conclusion=failure and passing ci-ok is NOT released"
-# This exercises the .conclusion == "success" check in rule B.
 failed_run_head=dddddddddddddddddddddddddddddddddddddddd
 failed_run_suite=777777770
 failed_push=$(jq -n --argjson id 50700000099 --arg head "$failed_run_head" \
@@ -499,7 +421,6 @@ check "prefix tree differs from the staged tree" \
 git clone -q --no-checkout "$history" "$checkout"
 git -C "$checkout" switch -q --detach "$project_sha"
 
-# The event is a cue; list-runs and check-runs are the evidence read by the real gate.
 route_push_runs=$(staging_push_response "$stage_tree" "$stage_sha")
 stage_ci_ok=$(passing_ci_ok_suite ci-ok "$staging_suite")
 completion_payload() {
@@ -627,5 +548,4 @@ run_admission push refs/heads/main "$main_final" "$(push_payload "$main_prefix" 
   STUB_PUSH_RUNS="$route_push_runs" "STUB_CHECK_RUNS_${stage_sha}=$stage_ci_ok"
 check_pin "$main_final"
 
-# =============================================================================
 summary "release-tree-check"

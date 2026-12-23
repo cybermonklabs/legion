@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# Tests for ci-log-guard.sh: a server's text that a guarded command copies to the log reaches the
-# runner as no workflow command, in any of the three forms, from either stream, on a failed
-# attempt and on a successful one; the step's own commands around the block still work; the
-# command's exit status and a captured standard output come back unchanged.
-#
-# The log is read by .github/scripts/ci-log-parse.py, which applies the runner's rules and reads
-# each log in the four stream orders its header names; a case passes only when all four agree.
-#
-# The stand-in client run with no guard shows every planted command in every order.
-#
-# A step that holds credentials or checks nothing out defines the guard inline, as does a step whose
-# checkout may lack the library. Every definition in every workflow and composite action file is
-# read: each definition is driven with the stand-in client as the library is, and each npm publish
-# step is run whole against a stand-in npm.
-#
-# Run from anywhere: .github/scripts/ci-log-guard.test.sh
-# CI runs it as //.github/scripts:ci_log_guard_test, in a test leg of ci.yaml.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -26,15 +26,15 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# parse <stdout file> <stderr file>: the commands the runner would act on, one per line.
+
 parse() { python3 "$script_dir/ci-log-parse.py" "$1" "$2"; }
 
-# count <text> <regex>: how many lines of the parse match.
+
 count() { grep -c -- "$2" <<<"$1" || true; }
 
-# The stand-in client: what go, gh or crane print when a server answers 504 with a body that
-# plants each form, on both streams, and then exits with $1. The last write of each stream has no
-# newline, as a body cut short would.
+
+
+
 cat > "$work/client" <<'SH'
 #!/usr/bin/env bash
 for s in out err; do
@@ -54,10 +54,10 @@ chmod +x "$work/client"
 
 lib="$script_dir/ci-log-guard.sh"
 
-# step <name> <shell body>: runs the body under bash -e with the library sourced, and keeps its
-# standard output, its standard error and its exit status in files of their own. A run-step
-# template sends a step's standard output to standard error; step keeps the two apart, so the parse
-# reads each stream, and the two in each of the runner's read orders.
+
+
+
+
 step() {
   local name=$1 body=$2 status=0
   bash -e -c ". '$lib'; $body" >"$work/$name.out" 2>"$work/$name.err" || status=$?
@@ -105,8 +105,8 @@ for attempt in 0 7; do
     "$(contains "$(cat "$work/guard-$attempt.err")" 'planted-out-legacy')"
 done
 
-# Under bash -e a failing command would end the shell before the close if the guard ran it as a
-# plain command; the step's last line runs only if the shell is still there.
+
+
 step guard-errexit "
   ci_log_guard '$work/client' 9 || true
   ci_log_guard '$work/client' 9
@@ -130,7 +130,7 @@ for helper in ci_log_guard ci_log_guard_stderr; do
   check "$helper unterminated prefix: the command ran" "$(is "$(cat "$work/open-prefix-$helper.status")" 0)"
 done
 
-# A step's own warning on stderr survives every read order, even beside stdout.
+
 step own-on-stdout "
   ci_log_guard '$work/client' 0
   echo '::warning::own-on-stdout'
@@ -162,7 +162,7 @@ for attempt in 0 7; do
     "$(is "$(cmp -s "$work/value-$attempt.value" "$work/value-$attempt.expected" && echo same)" same)"
 done
 
-# The stderr guard leaves stdout where the caller sends it: here a file, as retry_fetch sends it.
+
 step value-file "ci_log_guard_stderr '$work/client' 0 >'$work/value-file.value'"
 check "stderr guard to a file: the file holds no marker" \
   "$(is "$(grep -c -e 'stop-commands' -e '^::[0-9a-f]\{32\}::$' "$work/value-file.value" || true)" 0)"
@@ -170,10 +170,10 @@ check "stderr guard to a file: the file holds no marker" \
 echo
 echo "The inline guard of the steps that hold credentials or check nothing out"
 
-# Every inline definition in every workflow and composite action file, not only the first, found by
-# the function's name however its line is spaced. Each ci_log_guard_stderr definition gets its own
-# executable library, with the ci_log_guard defined after it in the same step, if any. A step's
-# whole publish body is driven only once.
+
+
+
+
 repo=$(cd "$script_dir/../.." && pwd)
 python3 - "$repo" "$work" <<'PY'
 import pathlib
@@ -240,12 +240,12 @@ if defined_files != found_files:
 (work / "inline.rows").write_text("".join(f"{row}\n" for row in rows))
 PY
 mapfile -t inline <"$work/inline.rows"
-# The inventory itself, with file and step identities, is printed with the behavioral assertions.
 
-# A stand-in npm for a whole publish step: `npm view <name> name` finds the package (with
-# $NPM_VIEW_EXIT set, it answers with the planted forms and exits with it), `npm view` of a version
-# finds none published, and `npm publish` answers as a registry's 4xx would have it print, planting
-# each form on both streams, and exits with $NPM_EXIT.
+
+
+
+
+
 mkdir -p "$work/npm-bin" "$work/package"
 cat > "$work/npm-bin/npm" <<SH
 #!/usr/bin/env bash
@@ -260,9 +260,9 @@ SH
 chmod +x "$work/npm-bin/npm"
 echo '{"name": "@example/plugin"}' >"$work/package/package.json"
 
-# publish_step <name> <script>: runs a publish step's text under bash -e, in the package's
-# directory, with the step's env, npm the stand-in, and CI_LOG_STEP_WRITER the writer beside this
-# file, which with no token file prints the step's own workflow command plainly on standard error.
+
+
+
 publish_step() {
   local name=$1 script=$2 status=0
   (cd "$work/package" && PATH="$work/npm-bin:$PATH" VERSION=1.2.3 NAME=@example/plugin STEM=example \
@@ -294,7 +294,7 @@ for row in "${inline[@]}"; do
     check "$file \"$name\", its inline guard, exit $attempt: the command's exit status comes back" \
       "$(is "$(cat "$work/inline-$n-$attempt.status")" "$attempt")"
     [ "$guards" = both ] || continue
-    # The inline ci_log_guard, its stdout left to it: the client's stdout goes inside the block.
+
     step "inline-guard-$n-$attempt" "
       ci_log_guard '$work/client' $attempt && rc=0 || rc=\$?
       echo '::warning::own-after' >&2
@@ -319,9 +319,9 @@ for row in "${inline[@]}"; do
         "$(is "$(cat "$work/publish-$n-$attempt.status")" "$attempt")"
     done
   fi
-  # A step that reads the package first and prints npm's reply when the read fails: the read
-  # answers with the planted forms and exits 1, which is no E404, so the step prints its own error
-  # and npm's reply and exits 1.
+
+
+
   if [ "$definition_index" = 0 ] &&
     grep -q -E '^([^#]*[^#[:alnum:]_./-])?npm[[:space:]]+view[[:space:]]+[^[:space:]]+[[:space:]]+name([^[:alnum:]_-]|$)' "$work/inline.$n.run"; then
     NPM_VIEW_EXIT=1 publish_step "read-$n" "$work/inline.$n.run"
@@ -356,8 +356,8 @@ check "ci_log_guard refuses to run no command" "$(is "$(cat "$work/no-command.st
 step no-command-stderr "ci_log_guard_stderr"
 check "ci_log_guard_stderr refuses to run no command" "$(is "$(cat "$work/no-command-stderr.status")" 2)"
 
-# ci_log_first_line: a file's first line, and standard input's, each carriage return a space, so
-# a quote of a server's words inside a step's own ::error:: line ends nowhere but at its newline.
+
+
 printf 'HTTP 409\r::warning::planted-first\rlast\nsecond line\n' >"$work/words"
 got=$(bash -c ". '$lib'; ci_log_first_line '$work/words'")
 check "ci_log_first_line prints a file's first line, each carriage return a space" \
@@ -365,7 +365,7 @@ check "ci_log_first_line prints a file's first line, each carriage return a spac
 got=$(bash -c ". '$lib'; ci_log_first_line" <"$work/words")
 check "and standard input's, with no file named" "$(is "$got" 'HTTP 409 ::warning::planted-first last')"
 
-# Sourcing and calling leave the caller's shell as it was: no option set, no variable left.
+
 cat >"$work/state.sh" <<'SH'
 before= after=
 snap() { set -o; shopt; compgen -v | grep -v -x -e _ -e BASH_COMMAND -e BASH_LINENO \
@@ -386,8 +386,8 @@ check "sourcing and calling set no option and leave no variable" \
 echo
 echo "Under dash, as a /bin/sh caller sources the library"
 
-# The library is POSIX sh with `local`: a /bin/sh caller (dash on the CI image) sources it and gets
-# the same blocks, statuses and value.
+
+
 cat >"$work/state-sh.sh" <<'SH'
 before= after=
 snap() { set -o; set | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | grep -v -x -e _ -e LINENO -e OPTIND; }

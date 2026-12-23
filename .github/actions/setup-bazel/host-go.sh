@@ -1,27 +1,4 @@
 #!/usr/bin/env bash
-# host-go.sh: makes the Go SDK Bazel already uses the job's host go, what actions/setup-go does
-# with the same Go and no download of its own.
-#
-# rules_go's go_sdk extension takes its version from go.work (`MODULE.bazel#go_sdk.from_file`) and
-# fetches that go.dev archive into Bazel's output base, from the repository cache setup-bazel
-# restored before this step. The extension also writes the repository go_host_compatible_sdk_label,
-# whose defs.bzl names the first SDK that runs on the host (rules_go's go/private/extensions.bzl,
-# host_compatible_toolchain; Gazelle reads the same file). This script finds that repository and
-# the SDK's through `bazel mod dump_repo_mapping`, fetches both with `bazel fetch --repo` and reads
-# the output base with `bazel info`: none of the three loads or analyses a target, so they add no
-# analysis that a later command would discard. They pass no startup option, so the server they
-# start takes the rc startup line every later Bazel command of the job takes, and none replaces it.
-#
-# Then, as setup-go does: GOTOOLCHAIN=local into $GITHUB_ENV, and the SDK's bin and `go env
-# GOPATH`'s bin onto $GITHUB_PATH (the GOPATH bin first, as setup-go leaves them). GOROOT goes into
-# $GITHUB_ENV as the SDK repository's path under the output base, external/<repository>, not the
-# path it resolves to: go takes its root from its executable's resolved path, which a repository
-# contents cache moves to a new directory with each entry, and GOROOT is in each test's key
-# (.bazelrc's test:ci --test_env=GOROOT), so the keys would change with each entry.
-#
-# The SDK must be the Go go.work names (go-version.sh reads it): a repository map that names no
-# repository it should, a defs.bzl that names no SDK, an SDK whose bin/go is no executable go, or a
-# go of another version fails the step, naming what it found.
 set -euo pipefail
 
 fail() {
@@ -32,12 +9,8 @@ fail() {
 started=$(date +%s%N)
 want=$(bash "$(dirname "${BASH_SOURCE[0]}")/go-version.sh")
 
-# Bazel writes its client's environment into the build events of a command that writes them, and
-# a server these commands start serves the job's later commands: neither holds the OIDC request.
 unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
 
-# mapped <repository> <name>: the canonical name that <repository>'s repository map gives <name>.
-# The map is one JSON object of names to canonical names, neither of which holds a quote.
 mapped() {
   local map
   map=$(bazel mod --lockfile_mode=error dump_repo_mapping "$1") ||

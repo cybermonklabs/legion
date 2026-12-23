@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# From the checkout root, print the browser identities as environment assignments.
-# With --bazelrc <path>, write them as Bazel test environment options instead.
 set -euo pipefail
 
 fail() { printf 'dispatch-browser-runtime-inputs: %s\n' "$*" >&2; exit 1; }

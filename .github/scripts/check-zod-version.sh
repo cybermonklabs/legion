@@ -1,23 +1,4 @@
 #!/usr/bin/env bash
-# Every workspace that shares schemas shares one zod 4. Oh My Pi's schema converter reads
-# internals only its own zod instance produces, and `@legion/contracts` hands schemas to
-# claude-envoy's `z.toJSONSchema`, so two zod 4 copies meeting in one call fail the typecheck or
-# the load. A range lets `bun install` resolve a package to the newest zod and nest it beside the
-# hoisted one; that is how a second zod 4 appeared once already. So each manifest names one exact
-# version, the same one, and this check fails until they agree. Raising zod is every one of those
-# edits together, and `bun install` rewrites the lockfile from them.
-#
-# The set is every manifest that declares zod — the root `package.json` and each workspace it
-# lists — in any dependency section, so a new workspace joins it by declaring zod.
-#
-# It checks manifests, not `bun.lock`: an exact pin in every manifest leaves the lockfile nothing
-# to nest, and a failure here names the manifest that drifted. Packages outside the workspace set
-# that declare zod (`@assistant-ui/react` and `astro` among them) nest their own, which no Legion
-# schema crosses.
-#
-# Run from anywhere: .github/scripts/check-zod-version.sh
-# CI runs it as //.github/scripts:check_zod_version, and its tests as
-# //.github/scripts:check_zod_version_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

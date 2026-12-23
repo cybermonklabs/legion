@@ -1,96 +1,4 @@
 #!/usr/bin/env bash
-# Copies every image .github/ci-images.yaml names an upstream for into the package that file's
-# `registry:` names, so no CI job fetches an image from a third-party registry
-# (sjawhar/legion#2512). `crane copy` keeps the manifest digest, so a copy's digest is its
-# upstream's digest, and a consumer that pins the row pins that one string. A row carrying
-# `built:` where a copied row carries `upstream:` is an image this repository builds rather than
-# copies: .github/workflows/ci-image-build.yaml builds and pushes it, this script copies nothing
-# for it, and the package mode of .github/scripts/check-ci-images.sh is what reads whether the
-# package holds it.
-#
-# Per row: `crane digest <registry>:<tag>` reads the digest the tag points at now. A tag that
-# already points at the row's digest is held, and nothing is copied, so the common run copies
-# nothing and takes seconds. Any other answer is copied with
-# `crane copy <the row's upstream>@<the row's digest> <registry>:<tag>`. crane parses that source
-# with go-containerregistry's `name.NewDigest`, which drops a tag written before the `@`, so the
-# source names the row's repository at the row's digest whatever tag the row's upstream carries.
-# The copy never names the row's upstream tag alone: an upstream tag floats, and two runs that
-# read it on different days copy different bytes under one mirror tag. After the copy the same
-# read runs again, up to six times with waits of 1, 2, 4, 8 and 16 seconds between them, until the
-# tag names the row's digest: a registry can answer "not found", or the digest the tag named
-# before, for a moment after it wrote the tag. A copy whose tag still names another digest after
-# those reads fails, naming the row: a consumer moved onto the row pins the digest the row says,
-# and the package now holds other bytes under that tag. So does one whose tag none of those reads
-# could resolve.
-#
-# NO READ OF AN UPSTREAM TAG CAN STAND HERE. An upstream tag floats: the bytes
-# docker.io/library/nats:2.15.1-alpine names this month are not the bytes it named last month.
-# A run that read a row's upstream tag, and refused the row when the answer was not the row's
-# digest, could not tell a row written now with a wrong label from a row written long ago with
-# a right one. It would fail the second one on every run until a person rewrote the row. The
-# two paragraphs below bind a row's label to its bytes, and neither reads a tag.
-#
-# THE GO CHECK, ON EVERY TAGGED LIBRARY/GOLANG ROW. Everywhere else, which Go a row carries is the
-# text of that row's upstream tag (.github/scripts/check-ci-images.sh rules 3 and 7), so a row
-# labelled with one Go and holding the digest of another passes every other gate. library/golang
-# writes its own version into the image config, so the bytes themselves say which Go they are:
-# `crane config --platform linux/amd64 <a reference at the row's digest>` answers a config whose
-# `.config.Env` holds GOLANG_VERSION. This run reads it for every library/golang row whose
-# upstream names a tag, held or copied, and fails when it is not the version that tag names. A
-# library/golang row whose upstream names a digest alone carries no version to compare, so this
-# run skips it; rule 7 of check-ci-images.sh refuses any reference on such a row, and rule 3 asks
-# for a tagged row at the pin. Where it reads it
-# is wherever those bytes are: `crane copy` keeps the manifest digest, so the package's copy and
-# the upstream are the same bytes under the same digest, and the answer is the same from either.
-# A row the package holds is read in the package, `<registry>@<the row's digest>`, so a run that
-# copies nothing — the common one — reads no registry but the package this repository publishes.
-# A row this run copies is read at `<the row's upstream>@<the row's digest>` before the copy, so
-# bytes whose label is wrong never land in the package; that read is a read of the upstream, as
-# the copy beside it is. The read asks for the row's digest and for no tag, so its answer is the
-# same on every day. No read of a tag could say as much.
-#
-# THE BUN SIDE. An oven/bun image declares its version in no part of its config, so no read of
-# this kind can hold a Bun row to its label. The builds that run those bytes hold them to the
-# pin instead, and both copy .bun-version into the stage: the plugin stage of
-# packages/daemon/docker/worker.Dockerfile, whose build script refuses any Bun but the one that
-# file pins, and the web stage of packages/envoy/docker/Dockerfile, which refuses a
-# `bun --version` that is not that file's content.
-#
-# It prints one line for each row the package already holds, two for each row it copies (the
-# copy it starts, then the digest that copy landed at) and one between them for each read of the
-# copied tag that has to wait, one for each row this repository builds
-# rather than copies, one more before either copy line for each library/golang row (the
-# reference it read and the Go those bytes carry), and one summary line at the end, which
-# accounts for every row. It copies with `crane` from PATH (.github/actions/install-crane
-# installs it) under a login that may write the package.
-#
-# Run from anywhere: .github/scripts/mirror-ci-images.sh
-# CI runs it in the ci-images job of .github/workflows/image-publish.yaml, on each push to main
-# and on a dispatch of any branch: that job is the one copy path. The package mode of
-# .github/scripts/check-ci-images.sh, the Bazel test //.github/scripts:check_ci_images_package,
-# reads the package after it. Its tests are the Bazel test //.github/scripts:mirror_ci_images_test.
-#
-# PIN-BUILT. `mirror-ci-images.sh pin-built <dockerfile> <digest>` moves the built row of a
-# Dockerfile .github/scripts/ci_images.py registers onto a digest a run of image-publish.yaml
-# pushed, and copies nothing. It first reads, with `crane config`, every platform
-# BUILT_IMAGES registers for that Dockerfile: each must be at that digest and carry, in the
-# Dockerfile's recipe label, the recipe hash of this tree. It then runs
-# `gh attestation verify` with ci_images.attestation_verify_args: the digest must carry an
-# attestation that the registered signer workflow of this repository made on a GitHub-hosted
-# runner, at the row's source ref when BUILT_IMAGES names one. Only then does it write the row's
-# new `digest:` and `tag:`, and every tracked text file of the repository that pulls or pins the
-# image by the old digest or the old tag, such as bazel/images/tags.bzl, MODULE.bazel and the tar
-# stage of packages/daemon/docker/worker.Dockerfile, onto the new ones. A record keeps its
-# bytes: a file under a testdata directory, which a test compares as it was recorded, the history
-# under docs/plans and docs/solutions, and a CHANGELOG.md, which only a release writes. It writes
-# every file or none: a refusal or a write that fails leaves the tree as it was, and where putting
-# back a replaced file fails too, the refusal names each file left holding the new digest or tag.
-# It adds no row: a Dockerfile's first row is written by hand. gh 2.98 refuses a certificate
-# identity or a self-hosted runner with only `verifying with issuer`, which names no field, so a
-# refusal of the attestation adds the signer workflow, source ref and runner of each attestation gh
-# finds for the digest with --repo alone, a read that decides nothing.
-# A person runs it at the root of a checkout, with crane, gh and git on PATH, after the
-# dispatch of image-publish.yaml, or for the tar-build row the push to main, prints the digest.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -361,11 +269,6 @@ if [ "${1:-}" = pin-built ]; then
   exit
 fi
 
-# The reference grammar is .github/scripts/ci_images.py's, beside this script in the repository
-# it copies for, which PYTHONPATH names: the gate reads a row's upstream with the same two
-# functions, so a row it counts as the library/golang row is a row this script checks.
-# PYTHONDONTWRITEBYTECODE keeps the imports from leaving a __pycache__ in the tree. The caller's
-# PYTHONPATH stays after it: a Bazel target's declared PyYAML is there (bazel/tools/defs.bzl).
 rows=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 - <<'PY'
 import yaml
 
@@ -417,8 +320,6 @@ if [ -z "$rows" ]; then
   exit 1
 fi
 
-# image_go <reference>: the GOLANG_VERSION of that image's config, which library/golang's own
-# build writes there. Prints nothing where the config carries no such entry.
 image_go() {
   crane config --platform linux/amd64 "$1" | PYTHONDONTWRITEBYTECODE=1 python3 -c '
 import json
@@ -448,19 +349,12 @@ copied=0
 built=0
 while IFS=$'\t' read -r registry tag digest source kind claimed_go; do
   if [ "$kind" = "built" ]; then
-    # Nothing to copy, and nothing to read: .github/workflows/ci-image-build.yaml builds this
-    # row's image and pushes it into the package, so this script writes no tag for it and
-    # `crane digest` here would read one nothing writes. `check-ci-images.sh package` is what
-    # reads whether the package holds this row, as it does for every other row.
     echo "built  $registry:$tag $digest ($source)"
     built=$((built + 1))
     continue
   fi
   have=$(crane digest "$registry:$tag" 2>/dev/null || true)
   if [ "$have" = "$digest" ]; then
-    # The Go check on the package's own copy: `crane copy` kept the manifest digest, so those
-    # are this row's bytes under this row's digest, and a run that copies nothing — the common
-    # one — reads no registry but the package.
     if [ -n "$claimed_go" ]; then
       check_go "$registry@$digest" "$claimed_go" "${source%@*}"
     fi
@@ -468,8 +362,6 @@ while IFS=$'\t' read -r registry tag digest source kind claimed_go; do
     held=$((held + 1))
     continue
   fi
-  # The same check at the upstream the copy below reads, and before it: bytes whose label is
-  # wrong never land in the package. The copy reads that registry anyway.
   if [ -n "$claimed_go" ]; then
     check_go "$source" "$claimed_go" "${source%@*}"
   fi

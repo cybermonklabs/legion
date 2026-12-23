@@ -1,20 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `check-legion-release-paths.sh`: every tracked file each package of this repository
-# the `legion` binary links compiles or embeds, for each target .github/go-release-targets.json
-# lists for it, the go.mod and go.sum of its module, and the go.work its build reads with its
-# go.work.sum, is covered by release.yaml's LEGION_VERSION_ARGS, read as the release reads it:
-# expanded by bash at the root, parsed by release-push.sh, matched by git. The case that matters
-# is the one the check exists for: a package the binary links that the list does not cover, on the
-# runner's own target or on another one.
-#
-# Each case builds a miniature repository under a temporary directory, a git repository whose
-# every file is added to the index before the check runs, with a daemon module whose `replace`
-# reaches an envoy module as the real one does. It symlinks the real script, release-push.sh and
-# release-build-legion.sh into it, so the scripts under test are the files CI and the release run
-# and the `go list` and `git ls-files` they run are real ones. Needs Go, jq and git.
-#
-# Run from anywhere: .github/scripts/check-legion-release-paths.test.sh
-# CI runs it as //.github/scripts:check_legion_release_paths_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -28,9 +12,6 @@ source "$script_dir/test-lib.sh"
 
 covering='packages/daemon/ packages/envoy/used/ packages/envoy/deep/ packages/envoy/go.mod packages/envoy/go.sum'
 
-# fixture <name>: a tree that passes. Its legion command links the daemon's own helper package and
-# the envoy module's used, which links deep; envoy's unused is linked by nothing. Its target list
-# names a linux and a darwin target for legion, as the real one does. Echoes its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -74,8 +55,6 @@ release() {
     "$2" "$version_job" > "$1/.github/workflows/release.yaml"
 }
 
-# step_job <run line>...: the job of release.yaml that runs legion's version step, with <run
-# line>s as that step's `run:`, so a case can change the step's commands and nothing else.
 step_job() {
   local line body=''
   for line in "$@"; do
@@ -83,7 +62,6 @@ step_job() {
   done
   printf 'jobs:\n  legion_build:\n    runs-on: ubuntu-latest\n    steps:\n      - name: Determine next version\n        id: version\n        run: |\n%s' "$body"
 }
-# The version step's one command, and its job, as the real ones run it.
 # shellcheck disable=SC2016 # the step's text, which bash expands in the step and not here
 step_command='.github/scripts/release-push.sh version legion-v $LEGION_VERSION_ARGS >> "$GITHUB_OUTPUT"'
 version_job="$(step_job "$step_command")"$'\n'
@@ -127,9 +105,6 @@ check "exits 1" "$(is "$status" 1)"
 check "names the package the import brought in" "$(contains "$out" 'would release no legion: packages/envoy/unused/\.')"
 
 echo "case: a package the binary links only when it is built for another target"
-# The release builds legion for each target of the list, and a file a build constraint keeps to
-# one of them brings in its imports there alone: darwin.go links unused only into the darwin
-# binary, which no runner of this check is.
 root=$(fixture other-target)
 printf '//go:build darwin\n\npackage main\n\nimport _ "github.com/example/envoy/unused"\n' \
   > "$root/packages/daemon/cmd/legion/darwin.go"
@@ -145,9 +120,6 @@ check "exits 1" "$(is "$status" 1)"
 check "names the go.sum" "$(contains "$out" 'would release no legion: packages/envoy/go.sum\.')"
 
 echo "case: a go.work binds the modules, and the list does not name it"
-# The release builds in workspace mode when a go.work is above packages/daemon, as the real one
-# is, and the go.work's own lines (a go or godebug line, a use, a replace) set what the binary
-# builds with, so a change to it alone must release one, as a change to a module's go.mod does.
 root=$(fixture gowork-unnamed)
 gowork "$root"
 run_check "$root"
@@ -171,8 +143,6 @@ check "exits 1" "$(is "$status" 1)"
 check "names the go.work.sum alone" "$(contains "$out" 'covers 1 of what the legion binary is built from, so a change to it alone would release no legion: go.work.sum\.')"
 
 echo "case: a go.work outside the repository"
-# GOWORK may name one anywhere; a change to a file outside the repository is no commit the list
-# can name, so the check cannot hold it to the list and refuses it.
 root=$(fixture gowork-outside)
 mkdir -p "$work/gowork-outside-parent"
 printf 'go 1.22\n\nuse (\n\t%s/packages/daemon\n\t%s/packages/envoy\n)\n' "$root" "$root" > "$work/gowork-outside-parent/go.work"
@@ -181,8 +151,6 @@ check "exits 1" "$(is "$status" 1)"
 check "says it is outside the repository" "$(contains "$out" 'is outside the repository')"
 
 echo "case: a module the workspace uses that links nothing into legion, whose go.mod the list does not name"
-# In workspace mode the require lines of every module go.work uses feed one version selection, so
-# a change to such a module's go.mod alone can change what legion links.
 root=$(fixture gowork-other-module)
 gowork "$root"
 mkdir -p "$root/packages/other"
@@ -196,8 +164,6 @@ check "exits 1" "$(is "$status" 1)"
 check "names its go.mod and go.sum" "$(contains "$out" 'would release no legion: packages/other/go.mod, packages/other/go.sum\.')"
 
 echo "case: a module the workspace uses that is outside the repository"
-# go.work may use a module anywhere; a change to its go.mod is no commit the list can name, so the
-# check cannot hold it to the list and refuses it.
 root=$(fixture gowork-module-outside)
 gowork "$root"
 mkdir -p "$work/gowork-module-outside-parent/other"
@@ -209,11 +175,6 @@ check "exits 1" "$(is "$status" 1)"
 check "says the module is outside the repository" "$(contains "$out" "gowork-module-outside-parent/other/go.mod the legion build's go.work uses is outside the repository")"
 
 echo "case: the version step reads the list as the check does not"
-# The check expands LEGION_VERSION_ARGS as the step that runs release-push.sh version legion-v
-# does: from the workflow's env, unquoted in bash, at the root, with the command alone in its
-# run:. A job or step env that sets the variable, a working directory or a shell other than bash
-# at the step, its job's defaults or the workflow's, another command in the step, and no such step
-# or two make the release read another list.
 root=$(fixture job-env)
 version_job="${version_job/    runs-on: ubuntu-latest/    runs-on: ubuntu-latest
     env:
@@ -293,11 +254,6 @@ run_check "$root"
 check "a comment and a blank line beside the command: exits 0" "$(is "$status" 0)"
 
 echo "case: no step before the version step, and no env, changes the environment it reads the list in"
-# GitHub gives a later step the environment an earlier step writes to $GITHUB_ENV or $GITHUB_PATH,
-# by any name for them, and bash reads a startup file or its options from BASH_ENV, ENV, SHELLOPTS
-# and BASHOPTS. So a step with a run: before the version step is refused whatever it runs, but for
-# the test of main a later case admits, and each of those names is refused in the workflow's, the
-# job's and the step's env.
 before_lines=(
   "echo 'LEGION_VERSION_ARGS=-- packages/' >> \"\$GITHUB_ENV\""
   "echo 'LEGION_VERSION_ARGS=-- packages/' >> \"\${GITHUB_ENV}\""
@@ -341,14 +297,8 @@ run_check "$root"
 check "another name in the workflow's and the job's env: exits 0" "$(is "$status" 0)"
 
 echo "case: the test of main alone may come before the version step"
-# Each job of release.yaml that releases runs `[ "$GITHUB_REF" = refs/heads/main ]` first, which
-# writes nothing to $GITHUB_ENV or $GITHUB_PATH. So the check admits that one step before the
-# version step, and only while its run:, stripped, is that text alone, it sets no env, shell or
-# working-directory, and neither its job's nor the workflow's default shell takes it out of bash.
 # shellcheck disable=SC2016 # the step's text, which bash expands in the step and not here
 main_test='[ "$GITHUB_REF" = refs/heads/main ]'
-# main_job <run line>...: the version job with a step named Main only before the version step,
-# with <run line>s as that step's `run:`, so a case can change its commands and nothing else.
 main_job() {
   local line body=''
   for line in "$@"; do
@@ -358,14 +308,12 @@ main_job() {
       - name: Main only
         run: |$body}"
 }
-# main_key <key lines>: main_job with the test alone, and <key lines> as keys of that step.
 main_key() {
   local job
   job=$(main_job "$main_test")
   printf '%s' "${job/      - name: Main only/      - name: Main only
         $1}"
 }
-# sh_default <job> <where>: <job>, with sh as the default shell of its job or of the workflow.
 sh_default() {
   case $2 in
     job) printf '%s' "${1/    runs-on: ubuntu-latest/    runs-on: ubuntu-latest
@@ -377,8 +325,6 @@ sh_default() {
 }
 main_named='legion version step (job legion_build) comes after the step "Main only", which runs a command'
 root=$(fixture main-test)
-# The step as release.yaml writes it, single-quoted; a variable, since bash would take quotes
-# written in the substitution's replacement as its own.
 main_step="      - run: '$main_test'"
 version_job="${version_job/    steps:/    steps:
 $main_step}" release "$root" "$covering"
@@ -459,33 +405,24 @@ run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
 echo "case: a glob that names every package below a directory"
-# The release's bash expands packages/envoy/* at the repository's root to each entry of
-# packages/envoy, and git reads each of those as covering every file below it.
 root=$(fixture glob-envoy)
 release "$root" 'packages/daemon/ packages/envoy/*'
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
 echo "case: a glob git matches across directories, which bash leaves as it is"
-# No entry of packages/envoy matches *.go, so the release's bash passes the word on unchanged,
-# and git's pathspec, whose * matches a /, reads it as every .go file below packages/envoy.
 root=$(fixture glob-git)
 release "$root" 'packages/daemon/ packages/envoy/*.go packages/envoy/go.mod packages/envoy/go.sum'
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
 echo "case: a glob bash expands where git alone would match nothing"
-# git reads packages/envoy/[du]*/ as a pattern no file's path matches, since no file's path ends
-# in a /. The release's bash expands the word first, at the repository's root, to deep/, unused/
-# and used/ under packages/envoy, and git reads those.
 root=$(fixture glob-bash)
 release "$root" 'packages/daemon/ packages/envoy/[du]*/ packages/envoy/go.mod packages/envoy/go.sum'
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
 echo "case: an exclude whose glob takes a linked package back out"
-# git reads the exclude's first * as matching a, so it takes every file under
-# packages/envoy/a/internal/ out of the list, and the binary links that package through a.
 root=$(fixture exclude-glob)
 mkdir -p "$root/packages/envoy/a/internal"
 printf 'package internal\n\nfunc F() {}\n' > "$root/packages/envoy/a/internal/f.go"
@@ -498,8 +435,6 @@ check "exits 1" "$(is "$status" 1)"
 check "names the package the exclude takes out" "$(contains "$out" 'would release no legion: packages/envoy/a/internal/\.')"
 
 echo "case: a file of a linked package that git does not track is not required"
-# Go compiles packages/envoy/deep/gen.go, but git does not track it, so no commit can change it
-# and no path of the list can release a change to it: the list may leave it out.
 root=$(fixture untracked)
 printf 'package deep\n\nfunc gen() {}\n' > "$root/packages/envoy/deep/gen.go"
 mkdir -p "$root/.git/info"
@@ -507,7 +442,6 @@ printf 'packages/envoy/deep/gen.go\n' >> "$root/.git/info/exclude"
 release "$root" 'packages/daemon/ packages/envoy/used/ packages/envoy/deep/deep.go packages/envoy/go.mod packages/envoy/go.sum'
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
-# The same file tracked is one a commit can change, and the list leaves it out.
 root=$(fixture tracked)
 printf 'package deep\n\nfunc gen() {}\n' > "$root/packages/envoy/deep/gen.go"
 release "$root" 'packages/daemon/ packages/envoy/used/ packages/envoy/deep/deep.go packages/envoy/go.mod packages/envoy/go.sum'
@@ -516,8 +450,6 @@ check "the same file tracked: exits 1" "$(is "$status" 1)"
 check "the same file tracked: names its package" "$(contains "$out" 'would release no legion: packages/envoy/deep/\.')"
 
 echo "case: a file of a linked package that no target compiles is not required"
-# A README, a test and a file only windows compiles are in the package's directory, but no
-# legion target's build reads them, so a list naming the compiled file alone covers the package.
 root=$(fixture not-compiled)
 printf 'deep does nothing.\n' > "$root/packages/envoy/deep/README.md"
 printf 'package deep\n\nimport "testing"\n\nfunc TestDeep(t *testing.T) { Deep() }\n' > "$root/packages/envoy/deep/deep_test.go"
@@ -585,8 +517,6 @@ check "exits 1 with no target list" "$(is "$status" 1)"
 check "says it could not read it" "$(contains "$out" 'could not read the legion targets of .github/go-release-targets.json')"
 
 echo "case: a target that is not <os>/<arch>"
-# go builds an empty GOOS or GOARCH for the host's own and refuses a padded one only when it
-# builds, so release-push.sh legion-targets refuses both, and this check with it, by name.
 root=$(fixture target-empty)
 printf '{\n  "legion": ["linux/amd64", ""],\n  "envoy": ["amd64"]\n}\n' > "$root/.github/go-release-targets.json"
 run_check "$root"
@@ -599,9 +529,6 @@ check "a padded target: exits 1" "$(is "$status" 1)"
 check "a padded target: names it" "$(contains "$out" 'release-push.sh legion-targets: the legion target " darwin/arm64" is not <os>/<arch>')"
 
 echo "case: a listing longer than one environment variable can hold"
-# 500 packages with 245-character directory names make a go list output of about 180 KiB, more
-# than the 128 KiB one environment variable holds: the check handed its listing over in one once,
-# and CI's runner refused the python with "Argument list too long".
 root=$(fixture long-listing)
 pad=$(printf '%0240d' 0)
 imports=""

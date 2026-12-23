@@ -1,20 +1,4 @@
 #!/usr/bin/env bash
-# Tests for .github/scripts/pg-connection-ceiling.sh, the check that a CI Postgres service allows
-# the connections a Dispatch test lane needs. It takes that number from Bazel, `bazel run
-# --config=ci //packages/envoy/internal/dispatch/store/cmd/connections` from the checkout's root,
-# and runs no go: a stand-in go first on PATH records each call and fails, so a script that ran
-# `go run` for the number fails each case that reaches it. A server that allows the number plus
-# its superuser reserve passes and prints both; one that allows less fails, naming both numbers
-# and the fix; a failed `bazel run`, a program that prints no number and a server that answers no
-# number each fail by name; and a call with no container id is a usage error.
-#
-# Each case runs the script beside this file from another directory, with stand-ins first on PATH
-# that record every call: bazel, which answers that one `run` with STUB_SERVER (1000 by default)
-# and exits STUB_BAZEL_EXIT (0 by default); docker, which answers `docker exec <id> psql -U postgres
-# -Atc <sql>` with STUB_RESERVED (3) for superuser_reserved_connections and STUB_ALLOWED for `show
-# max_connections`; and go.
-#
-# Run from anywhere: .github/scripts/pg-connection-ceiling.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -25,7 +9,6 @@ root=$(cd "$script_dir/../.." && pwd)
 source "$script_dir/test-lib.sh"
 
 work=$(mktemp -d)
-# One removal, of this harness's own root by its exact path.
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/bin" "$work/elsewhere"
 
@@ -57,8 +40,6 @@ exit 97
 STUB
 chmod +x "$work/bin/bazel" "$work/bin/docker" "$work/bin/go"
 
-# check_ceiling [<container>]: runs the script from $work/elsewhere, its stdout in $out, stderr in
-# $err, exit status in $status, and the stand-ins' calls in $calls.
 check_ceiling() {
   : > "$work/calls"
   status=0

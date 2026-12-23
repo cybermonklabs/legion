@@ -71,8 +71,6 @@ git branch "legion/$project-1" feature
 git branch legion/LEGION-1 main
 git branch legion/ACME-1 main
 git branch legion/UTF-8-example main
-# A whole clone, as a developer's is: edited-migrations-base.sh reads the base from the history
-# the repository holds and fetches nothing, and it refuses a shallow one.
 git clone -q --no-tags "file://$work" "$work/checkout"
 cd "$work/checkout"
 export GITHUB_EVENT_NAME=pull_request GITHUB_SHA

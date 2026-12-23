@@ -1,21 +1,6 @@
 #!/usr/bin/env bash
-# Harness for .github/scripts/cache-superseded.sh: commit mode over the shared per-platform
-# repository caches (bazel-repository-<os>-<arch>), and build mode over the Dispatch builds' keys
-# (dispatch-<build>-build-<os>-<arch>-<hash>-<commit>), using a stand-in gh on PATH for the cache
-# list and deletes. Build cases cover main's head and the order of build commits, not creation
-# order alone. Build mode reads both with git, so its cases run the git on PATH against a bare
-# repository served through file:// at $GITHUB_SERVER_URL/owner/repo.git, told to serve a filter
-# and any commit by its SHA as GitHub serves them. Its main is a root commit, OLD, NEW (KEEP's
-# build commit), LATER and SHA (main's head and the run's commit), and its branch side forks at
-# OLD with SIDE; UNFETCHABLE names no commit it holds. The stand-in gh refuses GitHub's ref and
-# compare routes, so a case whose run reads either through the API fails.
-#
-# Run from anywhere: bash .github/scripts/cache-superseded.test.sh
 set -euo pipefail
 
-# The fixtures are judged on git's defaults wherever the harness runs, so every git variable the
-# environment sets goes before any git runs (edited-migrations-base.test.sh says which ones a
-# Legion pod sets).
 while read -r name; do
   unset "$name"
 done < <(compgen -e GIT_)
@@ -55,10 +40,6 @@ esac
 SH
 chmod +x "$bin/gh"
 
-# run_superseded <caches json> <stdin> <argument>...: runs the script with the stand-in gh first on
-# PATH, SHA as the run's commit (main's head unless a case sets another), and its git reading the
-# fixture's server, or SERVER_URL where a case names another. Sets status, out and deleted;
-# $work/calls holds the run's gh calls and $work/git-trace its git trace.
 run_superseded() {
   local caches_json=$1 stdin_bases=$2
   shift 2
@@ -77,9 +58,7 @@ run_superseded() {
   deleted=$(tr '\n' ' ' < "$STUB_DELETED" | sed 's/ $//')
 }
 
-# api_reads: how many GitHub API calls (`gh api`) the last run made.
 api_reads() { grep -c '^api ' "$work/calls" || true; }
-# git_runs <command>: how many times the last run started `git <command>`, a lazy fetch among them.
 git_runs() { grep -c "trace: built-in: git $1 " "$work/git-trace" || true; }
 
 git_fixture() {
@@ -94,7 +73,6 @@ git_fixture -C "$origin" config uploadpack.allowFilter true
 git_fixture -C "$origin" config uploadpack.allowAnySHA1InWant true
 fixture="$work/fixture"
 git_fixture init -q -b main "$fixture"
-# commit <subject>: commits on the fixture's branch and prints the commit.
 commit() {
   git_fixture -C "$fixture" commit -q --allow-empty -m "$1" &&
     git_fixture -C "$fixture" rev-parse HEAD
@@ -108,11 +86,9 @@ git_fixture -C "$fixture" checkout -q -b side "$OLD"
 SIDE=$(commit side)
 git_fixture -C "$fixture" push -q "$origin" main side
 UNFETCHABLE=ffffffffffffffffffffffffffffffffffffffff
-# A server whose repository has no main.
 git_fixture init -q --bare "$work/empty/owner/repo.git"
 
 echo "case: commit keeps its platform's new repository entry and deletes that platform's older ones"
-# Entries are ordered newest-first, as GitHub returns for --sort created_at --order desc.
 caches=$(cat <<JSON
 [
   {"id": 100, "key": "bazel-repository-Linux-X64-$NEW", "ref": "refs/heads/main"},
@@ -196,10 +172,6 @@ HASH_NEW=dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
 HASH_OLD=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
 PREVIOUS_KEEP="dispatch-previous-build-Linux-X64-$HASH_NEW-$NEW"
 FIRST_ROLLOUT_KEEP="dispatch-first-rollout-build-Linux-X64-$HASH_NEW-$NEW"
-# builds <commit>: every ref's entries of the two builds, newest first, as GitHub returns for
-# --sort created_at --order desc, with main's older first-rollout entry (403) built at <commit>.
-# The stand-in answers every --key with all of them, so each cleanup must pick its own build's
-# entries out of the list.
 builds() {
   cat <<JSON
 [
@@ -267,12 +239,6 @@ check "warns that entry 403 built a diverged commit" \
   "$(contains "$out" '::warning::entry 403 built a commit that diverged')"
 check "fetches main's history, then SIDE, which main's lacks, by its SHA" \
   "$(is "$(git_runs fetch)/$(contains "$(cat "$work/git-trace")" "built-in: git fetch .* origin $SIDE")" 2/true)"
-# A fetch can start git's automatic maintenance in the background. If it creates an entry after
-# the EXIT trap's rm lists its parent, rm can fail and replace the run's exit code under errexit.
-# The check above shows the trace holds the run's two fetches. The harness clears every inherited
-# GIT_ variable, GIT_TRACE_BARE among them, so each record starts a line with its time and source
-# line. A path argument holding a newline and then a whole launch record would read as a launch
-# and fail this check; it cannot hide a real one.
 maintenance_launch='^[^[:space:]]\{1,\}[[:space:]][^[:space:]]\{1,\}[[:space:]]*trace: run_command: git maintenance run --auto\([[:space:]]\|$\)'
 check "a fetch path containing git maintenance is not a maintenance launch" \
   "$(is "$(contains '0 run-command.c:1 trace: run_command: git fetch /tmp/git maintenance/repo' "$maintenance_launch")" false)"

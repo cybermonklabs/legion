@@ -1,42 +1,4 @@
 #!/usr/bin/env bash
-# Which scripts/e2e proofs one run of .github/workflows/e2e.yaml makes. The answer is the matrix
-# that workflow's proof job runs, `proofs` in $GITHUB_OUTPUT, one entry per proof, and
-# `head_worker_image` beside it, which says whether the run builds its head's worker image before
-# the proof starts. e2e.yaml's select job runs this script, and e2e.yaml's header says what
-# .github/e2e-scripts.json's two lists hold and why a refused script is a failed job.
-#
-# This script reads three variables: EVENT, the event that started the run, `workflow_dispatch`
-# or `schedule`, the two e2e.yaml starts on; REQUESTED, the script a `workflow_dispatch` asks for,
-# with or without its `.sh`; and GITHUB_OUTPUT, the file the matrix is written to. A
-# `workflow_dispatch` selects the one row it names. The nightly `schedule` selects every row of
-# `hosted`, in name order, except a row carrying `"dispatch_only": true`. A dispatch can check
-# out a branch head and build its worker image before a proof that needs that exact image
-# (shared-clone-kind.sh). It can also select a head whose answer must match a frozen baseline
-# (results-many-heads.sh), without treating later intended changes on main as defects.
-#
-# Every refusal names the file, the row and the remedy, and no input reaches a traceback. The
-# script prints one `::error::` line per problem and exits 1 on:
-#
-#   1. an EVENT other than the exact `workflow_dispatch` and `schedule` names, before it checks
-#      GITHUB_OUTPUT or reads the list;
-#   2. a list file it cannot read, that is no JSON, or whose top level is not an object with a
-#      `hosted` list and an `elsewhere` list;
-#   3. a row that is not an object, or that has no `script` string;
-#   4. a hosted row that lacks a key the matrix carries, or that holds the wrong kind of value
-#      for one. MATRIX below is the one list of those keys and of the kind each one holds, so a
-#      key added there is a key the validation then demands of every hosted row;
-#   5. an `elsewhere` row with no `needs` text, which is the text a refusal of that script prints;
-#      a hosted row whose `dispatch_only` or `head_worker_image`, keys it may leave out, is not a
-#      boolean; or a hosted row whose `head_worker_image` is true while its `dispatch_only` is
-#      not;
-#   6. a script under scripts/e2e/ that neither list names, or a row naming a script the tree
-#      does not hold;
-#   7. a `workflow_dispatch` for a script of the `elsewhere` list, with what that script's own
-#      header says it needs, or a `workflow_dispatch` for a name in neither list.
-#
-# Run from anywhere: .github/scripts/select-e2e-proofs.sh
-# e2e.yaml's select job runs it, and its tests run as //.github/scripts:select_e2e_proofs_test, in
-# a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

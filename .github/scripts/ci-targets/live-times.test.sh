@@ -1,18 +1,4 @@
 #!/usr/bin/env bash
-# The cases of live-times.sh, run through the real script with a stand-in gh, which answers from a
-# fixture of the Actions API, and a stand-in bazel, whose `test-times supplement` folds a run into
-# the table as one row and one supplemental head.
-#
-# fetch: the newest unexpired test-times artifact of a run on main of this repository, not one of
-# another branch, of a fork, nor an expired one; a failed list, no such artifact, a failed download,
-# and an artifact with no table or a table with no targets object each write nothing, say why in a
-# ::notice:: line and exit 0. fold: from the newest live table, else the checked-in one, the staging
-# runs of the last day that the table has not folded, at most the latest 8 to end, in the order the
-# runs ended, each with its run.json and its artifacts beside it; a run whose download or fold
-# fails is named in a ::warning:: and left out, and the next is folded; a fold whose list or
-# download of the newest table fails exits 1 and keeps no table.
-#
-# Run from anywhere: .github/scripts/ci-targets/live-times.test.sh
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/test-lib.sh
@@ -21,7 +7,6 @@ SCRIPT=$here/live-times.sh
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
-# The stand-ins, on PATH: gh answers from $FAKE_DIR and logs each call to $FAKE_DIR/calls.
 mkdir -p "$scratch/bin"
 cat > "$scratch/bin/gh" <<'PY'
 #!/usr/bin/env python3
@@ -54,7 +39,6 @@ else:
     sys.stderr.write(f"stand-in gh: no answer for {args}\n")
     sys.exit(1)
 PY
-# bazel run //tools/bazelci/cmd/test-times -- supplement --runs <id> --artifacts <dir> --out <table>
 cat > "$scratch/bin/bazel" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -69,7 +53,6 @@ mv "$table.new" "$table"
 SH
 chmod +x "$scratch/bin/gh" "$scratch/bin/bazel"
 
-# fixture <name>: a new $FAKE_DIR and checkout under $scratch/<name>, with the checked-in table.
 fixture() {
   local dir=$scratch/$1
   mkdir -p "$dir/fake" "$dir/repo/.github/ci"
@@ -79,7 +62,6 @@ fixture() {
   echo '{"workflow_runs": []}' > "$dir/fake/runs.json"
   echo "$dir"
 }
-# artifact <fake> <id> <run> <branch> <expired> <head repository>: one entry of the list.
 artifact() {
   jq --argjson id "$2" --argjson run "$3" --arg branch "$4" --argjson expired "$5" --argjson head "$6" \
     '.artifacts += [{id: $id, expired: $expired, created_at: "2026-12-21T0\($id % 10):00:00Z",
@@ -87,7 +69,6 @@ artifact() {
     "$1/artifacts.json" > "$1/a.json"
   mv "$1/a.json" "$1/artifacts.json"
 }
-# zipped <fake> <id> <member> <text>: the artifact's zip, holding one member.
 zipped() {
   python3 - "$1/zip-$2" "$3" "$4" <<'PY'
 import sys, zipfile
@@ -95,7 +76,6 @@ with zipfile.ZipFile(sys.argv[1], "w") as archive:
     archive.writestr(sys.argv[2], sys.argv[3])
 PY
 }
-# run_script <dir> <args>...: live-times.sh in <dir>/repo, its output in <dir>/out and status in <dir>/status.
 run_script() {
   local dir=$1
   shift
@@ -138,7 +118,6 @@ for name in list none download member targets; do
   check "$name: says why" "$(contains "$(cat "$dir/out")" '^::notice::live test times: ')"
 done
 
-# runs <fake> <id> <updated_at> <branch>...: the ci.yaml runs the list answers.
 runs() {
   local fake=$1
   shift

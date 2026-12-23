@@ -1,21 +1,5 @@
 #!/usr/bin/env bash
-# Tests for `dispatch-browser-reading-leg-exits.sh`, reading three of dispatch-browser.yaml's merge
-# job: what each leg that did not succeed is named with, read from its own blob reports. A shard
-# leg's reports are its groups', each named in the leg's manifest; an alone leg's is named for the
-# leg. Each case builds the $RUNNER_TEMP the merge job's earlier steps leave - the jobs list with
-# one failed job, and the selected blob reports and manifests - and reads the step summary.
-#
-# A stand-in `bunx`, first on the call's PATH, takes the place of `playwright merge-reports`: it
-# appends the reports it was handed to $RUNNER_TEMP/seen and writes a merged report whose failed
-# rows are the sum of theirs, so a fixture's blob report is one line of JSON holding its stats.
-#
-# NO CASE REACHES THE NETWORK OR PLAYWRIGHT: each one is directories, files and the script.
-#
-# Run from anywhere: .github/scripts/dispatch-browser-reading-leg-exits.test.sh
-# CI runs it from dispatch-browser-reading-rows.test.sh.
 set -euo pipefail
-# Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
-# command substitution on its own: without this, a tree that failed to build is used anyway.
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -35,9 +19,6 @@ jq -s '{stats: {unexpected: (map(.stats.unexpected) | add)}}' "$4"/*.zip > "$PLA
 BUNX
 chmod +x "$work/bin/bunx"
 
-# fixture <name> <leg>: one case's root, holding its $RUNNER_TEMP, whose jobs list has one job,
-# on <leg>, that failed. Echoes the root. A repeated name is refused here rather than surfacing as
-# one case reading another's files.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -52,20 +33,16 @@ fixture() {
   echo "$root"
 }
 
-# report <root> <name> <failed>: the selected blob report report-<name>.zip, with <failed> failed
-# rows.
 report() {
   printf '{"stats":{"unexpected":%s}}\n' "$3" > "$1/temp/selected-blobs/blob-report/report-$2.zip"
 }
 
-# manifest <root> <leg> <line>...: the shard leg's manifest, one line for each argument.
 manifest() {
   local root=$1 leg=$2
   shift 2
   printf '%s\n' "$@" > "$root/temp/selected-blobs/rows/$leg.targets"
 }
 
-# run_exits <root>: runs the script over that root's $RUNNER_TEMP, setting `out` and `status`.
 run_exits() {
   set +e
   out=$(PATH="$work/bin:$PATH" RUNNER_TEMP="$1/temp" GITHUB_WORKSPACE="$1/workspace" \
@@ -74,7 +51,6 @@ run_exits() {
   set -e
 }
 
-# seen <root>: the file names of the reports the stand-in merge was handed, sorted, on one line.
 seen() {
   if [ -f "$1/temp/seen" ]; then sed 's#.*/##' "$1/temp/seen" | LC_ALL=C sort | paste -sd ' ' -; fi
 }

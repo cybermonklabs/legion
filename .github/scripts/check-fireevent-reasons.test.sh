@@ -1,18 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `check-fireevent-reasons.sh`: a call with no comment above it fails and is named with a
-# GitHub annotation; a reason on the line above passes, and one six lines up does not; the four ways
-# a reader found of satisfying the check without writing a reason all fail — an arithmetic `*` line
-# above the call, a `//` inside a string before the call on its own line, that same URL on the line
-# above, and the direct `fireEvent(node, event)` form the dotted pattern never saw; a call named
-# inside a comment is prose and is not counted; and the real repository passes over a count of calls
-# it actually found, so a run that scanned nothing fails rather than reporting a clean scan.
-#
-# Each case builds a miniature tree under a temporary directory and symlinks the real script into
-# it, so the script under test is the file CI runs: it resolves its root from its own path, which
-# the symlink puts at the fixture root.
-#
-# Run from anywhere: .github/scripts/check-fireevent-reasons.test.sh
-# CI runs it as //.github/scripts:check_fireevent_reasons_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -158,8 +144,6 @@ EOF
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
-# The count matters as much as the exit status here: a script that resolved the wrong root would
-# scan nothing, find nothing bare, and print the same cheerful line.
 echo "case: the real repository passes, over calls it actually found"
 set +e
 out=$("$check_script" 2>&1)

@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# ci-ok-untouched.sh: merge-bot-check untouched over ci-ok's own run
-# (.github/actions/untouched-failures). It writes verdict=pass|fail|unknown to $GITHUB_OUTPUT and
-# exits 0 whatever it finds: an error here is unknown, and ci-ok-judge.sh admits a failed test job
-# only on pass.
-#
-# Env beside what Actions sets (the job needs actions: read): CHECK_RUN_ID, ci-ok's own
-# job.check_run_id; STAGING, true on the merge bot's staging push; JOB_TIMEOUT_MINUTES, for
-# gh-read.sh; MERGE_BOT_CHECK, optional, the command that runs merge-bot-check.
 set -uo pipefail
 shopt -s inherit_errexit
 
@@ -48,9 +40,6 @@ if ! [[ $base =~ ^[0-9a-f]{40}$ ]]; then
   note "ci-ok untouched: UNKNOWN: ci-targets' base.txt holds \"$base\", not a commit id"
   finish
 fi
-# One commit deep into a shallow checkout, as actions/checkout leaves the runner's; with its history
-# into a whole one, which a depth would make shallow, cutting the history every worktree of a
-# shared clone reads (INFRA-2257).
 depth=()
 [ "$(git rev-parse --is-shallow-repository 2> /dev/null)" != true ] || depth=(--depth=1)
 if ! git cat-file -e "$base^{commit}" 2> /dev/null && ! git fetch --no-tags "${depth[@]}" origin "$base"; then

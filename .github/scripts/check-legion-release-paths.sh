@@ -1,76 +1,8 @@
 #!/usr/bin/env bash
-# release.yaml's version step for the Go `legion` reads only the paths $LEGION_VERSION_ARGS names
-# after its `--`: a commit that changes none of them releases no `legion`, and its release archive
-# and the tmux daemon's binary keep the code before it. Those paths are written by hand
-# (.github/ci-notes/release.md, "The Go legion's version arguments and the command that prints its
-# envoy packages"), and a package the binary comes to link through packages/daemon's `replace` on
-# ../envoy is one a hand forgets: packages/envoy/programfile, the writer of every program file the
-# daemon runs, was linked for a whole pull request before anyone saw it missing.
-#
-# So this check holds the list to what the release builds legion from. It asks each question a
-# program answers for the release of that program, and holds the one rule no program answers:
-# how GitHub Actions runs the step that reads the list.
-#   * The words of LEGION_VERSION_ARGS: release.yaml's step that runs `release-push.sh version
-#     legion-v $LEGION_VERSION_ARGS` expands the variable unquoted, in bash, at the repository's
-#     root, so bash splits it on the default IFS and expands each word that matches a path of the
-#     checkout. This script reads the value from the workflow's env with a YAML parser and expands
-#     it the same way, in bash, at the root, with IFS and globbing as bash starts them. That the
-#     step reads it so is the rule it holds, from that step's text and GitHub Actions' scoping: it
-#     fails when no step or more than one runs that command; when that step's `run:`, comment
-#     lines and blank lines apart, is anything but the command and its `>> "$GITHUB_OUTPUT"`;
-#     when a step of its job before it has a `run:`, since GitHub gives a later step what such a
-#     step writes to $GITHUB_ENV or $GITHUB_PATH under any name for them (${GITHUB_ENV},
-#     ${{ github.env }}), unless that `run:`, stripped, is exactly
-#     `[ "$GITHUB_REF" = refs/heads/main ]`, the test that fails the job off main and writes
-#     nothing, the step sets no env, shell or working-directory, and its job's defaults and the
-#     workflow's leave it in bash; when its job's env or its own sets the variable; when the
-#     workflow's, the job's or the step's env sets BASH_ENV, ENV, SHELLOPTS or BASHOPTS, the
-#     names through which bash or sh reads a startup file or its options from the environment;
-#     and when a working directory, or a shell other than bash, is set for it at the step, its
-#     job's defaults or the workflow's. It does not read what an action an earlier step uses
-#     writes. An IFS or GLOBIGNORE in an env is not refused: measured with bash 5.2.21, neither
-#     changes how `bash -e` splits and expands the list.
-#   * Which of those words are the paths: release-push.sh's own parse of `version`'s arguments,
-#     which `release-push.sh version-paths` runs and prints.
-#   * Which files those paths cover: git, which reads them as pathspecs when release-bump.sh runs
-#     `git log ... -- <paths>`. `git ls-files -- <paths>` at the root lists the files they cover,
-#     and `git ls-files` the files git tracks.
-#   * Which targets legion is built for: `release-push.sh legion-targets`, which the build runs.
-#   * With which environment and command: release-build-legion.sh, whose modes run what its build
-#     runs.
-#   * Which files a target's binary is built from: go. `go list -deps -f` over ./cmd/legion, run
-#     through release-build-legion.sh list, names for each package the files it compiles or
-#     embeds (GoFiles, CgoFiles, CFiles, CXXFiles, MFiles, HFiles, FFiles, SFiles, SwigFiles,
-#     SwigCXXFiles, SysoFiles and EmbedFiles, in its directory) and its module's go.mod (GoMod),
-#     beside which is the module's go.sum. `go list -m`, through release-build-legion.sh modules,
-#     names the go.mod of each module the build's go.work uses, linked or not: each one's require
-#     lines feed the one version selection the binary is built with. `go env GOWORK`, through
-#     release-build-legion.sh env, names the go.work the build reads, beside which is its
-#     go.work.sum: in workspace mode its go, godebug, use and replace lines set what the binary
-#     builds with.
-# A file of those that git does not track is named by no commit, so no path can release a change
-# to it, and it is not required.
-#
-# It fails naming each package directory of this repository with a required file the paths do
-# not cover, and each module or workspace file the paths do not cover. It fails, too, when
-# release-push.sh legion-targets refuses the legion targets, when go list or go env fails for a
-# target, when the go.work the build reads or a module it uses is outside
-# the repository, when release.yaml has no LEGION_VERSION_ARGS or its step does not read the list
-# as this script does (above), when release-push.sh refuses its words, when git cannot list the
-# files, and when go list printed no package of this repository: a check that compared nothing
-# would read the same as one that found nothing missing.
-#
-# Run from anywhere: .github/scripts/check-legion-release-paths.sh
-# CI runs it as the Bazel test //.github/scripts:check_legion_release_paths, and its tests as
-# //.github/scripts:check_legion_release_paths_test, in ci.yaml's test-arm64 job, which holds no
-# release credential.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-# Every listing goes to python in a file, not in a variable of its environment: the legion binary
-# links hundreds of packages, and their module-cache paths overran one variable's limit (128 KiB,
-# "Argument list too long") on CI's runner.
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 release=.github/workflows/release.yaml
@@ -82,10 +14,6 @@ if ! .github/scripts/release-push.sh legion-targets >"$work/targets" 2>"$work/er
 fi
 mapfile -t targets <"$work/targets"
 
-# One line for each package go list prints that is not of the standard library: its directory,
-# its module's go.mod, and each file it compiles or embeds, separated by tabs. Every target's
-# listing goes to the one file, and the go.work each target's build reads (a path, or empty for
-# none found, or off for GOWORK=off) to another.
 format='{{if not .Standard}}{{.Dir}}{{"\t"}}{{with .Module}}{{.GoMod}}{{end}}'
 for field in GoFiles CgoFiles CFiles CXXFiles MFiles HFiles FFiles SFiles SwigFiles SwigCXXFiles SysoFiles EmbedFiles; do
   format+="{{range .$field}}{{\"\\t\"}}{{.}}{{end}}"
@@ -204,8 +132,6 @@ PY
   exit 1
 fi
 
-# The paths release-push.sh's version reads from the words release.yaml's step gives it: the
-# variable unquoted, so split and expanded here as there.
 # shellcheck disable=SC2086 # $arguments is the argument list, split and expanded on purpose
 if ! .github/scripts/release-push.sh version-paths legion-v $arguments >"$work/paths" 2>"$work/errors"; then
   echo "::error file=$release::release-push.sh refused $release's LEGION_VERSION_ARGS, as the release's version step would, so the paths whose change releases the Go legion are unknown:" >&2
@@ -214,8 +140,6 @@ if ! .github/scripts/release-push.sh version-paths legion-v $arguments >"$work/p
 fi
 mapfile -d '' -t paths <"$work/paths"
 
-# The files the paths cover, and the files git tracks, each ended by a NUL. With no path at all,
-# git ls-files lists every file, as git log with none reads every commit.
 if ! git ls-files -z -- "${paths[@]}" >"$work/covered" 2>"$work/errors" ||
   ! git ls-files -z >"$work/tracked" 2>>"$work/errors"; then
   echo "::error::git ls-files failed at the repository's root, so the files LEGION_VERSION_ARGS covers are unknown:" >&2

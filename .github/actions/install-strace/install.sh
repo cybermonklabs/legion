@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Version 6.8 alone cannot identify the corrected recorder.
-# source.json's patches hold only the upstream C fix, so the parser sees no unrelated output changes.
 set -euo pipefail
 
 mode=install
@@ -41,7 +39,6 @@ sha256() {
 verify_sha256() {
   [[ -n $2 && $(sha256 "$1") == "$2" ]] || fail "SHA-256 verification failed for $1; expected $2"
 }
-# One "<file> <sha256>" line for each entry of source.json's patches, in their order.
 listed=$(python3 -B -c 'import json, sys; [print(p["file"], p["sha256"]) for p in json.load(open(sys.argv[1]))["patches"]]' "$script_dir/source.json") ||
   fail "$script_dir/source.json holds no patches list"
 input_files=(source.json install.sh)
@@ -63,8 +60,6 @@ if [[ -v ImageOS ]]; then platform_fields+=("ImageOS=$ImageOS"); fi
 if [[ -v ImageVersion ]]; then platform_fields+=("ImageVersion=$ImageVersion"); fi
 platform=$(python3 -B -c 'import json, sys; print(json.dumps(dict(f.split("=", 1) for f in sys.argv[1:]), sort_keys=True))' "${platform_fields[@]}")
 platform_hash=$(printf '%s\n' "$platform" | sha256sum)
-# 32 hex digits, not 64: .github/scripts/cache-superseded.sh's hash mode reads every 64-hex part of
-# a key as the inputs hash, and this part must keep another runner image's entry apart.
 platform_hash=${platform_hash:0:32}
 if [[ $mode == identity ]]; then
   printf 'platform=%s\ninputs=%s\n' "$platform_hash" "$inputs_hash"
@@ -106,7 +101,6 @@ if [[ -f $binary && -x $binary && -f $dest/install-identity.json ]]; then
 fi
 if [[ $reused == false ]]; then
   [[ $mode == install ]] || fail "$dest/install-identity.json is not this recipe's, this platform's and its binary's identity"
-  # Replace only a directory this script published, so a mistyped argument deletes nothing.
   if [[ -e $dest && ! -f $dest/install-identity.json ]]; then
     [[ -d $dest && -z $(find "$dest" -mindepth 1 -maxdepth 1 -print -quit) ]] ||
       fail "$dest holds files and no install-identity.json"
@@ -136,10 +130,6 @@ if [[ $reused == false ]]; then
   done
   (
     cd -- "$source_dir"
-    # The compiler whose version the identity records. No -g: debug info would hold this run's
-    # random build directory, and the build-id hashes it, so two builds of one recipe would differ
-    # and change the key of every test of ci.yaml's test-x86_64 legs (LEGION_RUNNER_TOOLS hashes
-    # this binary).
     CC=gcc CFLAGS=-O2 ./configure --prefix="$stage" --enable-mpers=no --enable-stacktrace=no --with-libselinux=no
     make -j2 SUBDIRS="bundled src"
     install -D -m 0755 src/strace "$stage/bin/strace"

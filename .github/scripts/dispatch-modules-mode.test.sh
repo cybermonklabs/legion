@@ -1,50 +1,11 @@
 #!/usr/bin/env bash
-# Tests for `dispatch-modules-mode.sh`: the check that "Dispatch reaches Envoy through public
-# packages" (//.github/scripts:dispatch_boundary) runs first, `check --exact` or `check`, for each
-# kind of change from the run's base, DISPATCH_MODULES_BASE, to HEAD, whatever the event.
-#
-# The fixture origin's main: a root that holds the lint file (packages/envoy/.golangci-boundaries.yml,
-# a rule written by hand and nothing between its markers, as it is committed), write's outputs (two
-# lint package markers in packages/envoy/internal/dispatch/tables/lint-packages, and the baseline),
-# two module notes, one with its claims in a block list and one with them on one line,
-# packages/envoy/go.mod and the nested module packages/envoy/infra, a Go file in each directory of
-# the code that makes write's outputs, and two Go packages; a commit that adds a marker, as main
-# moves on under open branches; and one that adds tools/moves/registry/registry_test.go, main's
-# tip. A merge group is two entries, each a commit the queue builds on the one before it, the first
-# on main's tip: its base is that tip, as the targets job writes it to base.txt, so the change from
-# the base holds both entries, and the head's diff from its first parent holds the last entry
-# alone. A merge onto main is a branch forked at the root, whose one commit makes the change, and a
-# merge commit, its first parent a commit of main and its second the branch, as a train lands a
-# branch: its base is that commit of main, and the diff from the second parent, or from the merge
-# base, holds main's own edits of the markers. Each case makes the checkout CI makes: a clone of
-# its ref one commit deep, as actions/checkout leaves a run's tree (over file://, so git honours
-# --depth), and then .github/scripts/fetch-main-history.sh in it, the step every job of ci.yaml
-# that reads history runs after its checkout, which leaves the checkout whole and the older files
-# out of it.
-#
-# The script reads no event and fetches nothing of its own: one case gives it four events and reads
-# one answer, one runs it with the checkout's origin gone, on a change to a module note whose older
-# copy the checkout lacks. One case runs it through with-legion-base.sh, as the target does, with
-# the base in LEGION_BASE_SHA. The last cases refuse a base the checkout does not hold (a checkout
-# one commit deep that the history step did not reach) and a base that names no commit, and run it
-# with the no-base fact of a run outside CI, CI_COMPARISON_KIND=none, under which it chooses check
-# and reads no history; with another value of that fact; with the fact beside a base; and with
-# neither.
-#
-# Run from anywhere: .github/scripts/dispatch-modules-mode.test.sh
-# CI runs it as //.github/scripts:dispatch_modules_mode_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
-# The fixtures are judged on git's defaults wherever the harness runs, so every git variable the
-# environment sets goes before any git runs, and every git runs with no configuration file of the
-# machine or of the user: a Legion pod sets configuration through GIT_CONFIG_COUNT, and GIT_DIR
-# would point every case at another repository.
 while read -r name; do
   unset "$name"
 done < <(compgen -e GIT_)
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-# Each case sets the base, the no-base fact and the event it runs with itself.
 unset CI_COMPARISON_KIND DISPATCH_MODULES_BASE LEGION_BASE_SHA GITHUB_EVENT_NAME
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -55,10 +16,8 @@ source "$script_dir/test-lib.sh"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-# No case may find a repository above its directory.
 export GIT_CEILING_DIRECTORIES=$work
 
-# git_fixture <args>: git with an identity for the fixture's commits.
 git_fixture() { git -c user.name='CI test' -c user.email=ci-test@example.com "$@"; }
 
 config=packages/envoy/.golangci-boundaries.yml
@@ -66,8 +25,6 @@ markers=packages/envoy/internal/dispatch/tables/lint-packages
 registry_test=tools/moves/registry/registry_test.go
 asks=packages/envoy/internal/dispatch/asks/asks.go
 
-# The origin. GitHub serves any commit reachable from a ref by its sha; a bare repository serves
-# only its tips unless told otherwise.
 origin="$work/origin.git"
 git_fixture init -q --bare -b main "$origin"
 git_fixture -C "$origin" config uploadpack.allowReachableSHA1InWant true
@@ -75,7 +32,6 @@ git_fixture -C "$origin" config uploadpack.allowFilter true
 seed="$work/seed"
 git_fixture init -q -b main "$seed"
 
-# put <path> <line>...: writes the lines to <path> in the seed's tree.
 put() {
   local path=$1
   shift
@@ -83,8 +39,6 @@ put() {
   printf '%s\n' "$@" > "$seed/$path"
 }
 
-# lint_file [<line>]: the lint file, with a rule written by hand, <line> after it if given, and
-# nothing between its markers.
 lint_file() {
   put "$config" 'version: "2"' 'linters:' '  settings:' '    depguard:' '      rules:' \
     '        dispatch-reaches-envoy-through-public-packages:' '          files:' \
@@ -93,17 +47,14 @@ lint_file() {
     '        # Module rules end: filled in a copy by go run ./cmd/dispatch-modules lint; committed empty.'
 }
 
-# commit <message>: commits the seed's whole tree; prints the commit.
 commit() {
   git_fixture -C "$seed" add -A
   git_fixture -C "$seed" commit -q -m "$1"
   git_fixture -C "$seed" rev-parse HEAD
 }
 
-# The changes, each made on the seed's tree as it stands.
 add_to_list() { put "$markers/going" ./going/...; }
 edit_go() { printf '%s\n' '' 'func Asked() {}' >> "$seed/$asks"; }
-# rename_in <path>: a rename map's substitution of the package's path in one file.
 rename_in() {
   local text
   text=$(< "$seed/$1")
@@ -129,13 +80,11 @@ tables_code=packages/envoy/internal/dispatch/tables/modules.go
 notes_code=packages/envoy/internal/dispatch/architecture/notes/parse.go
 modules_code=packages/envoy/cmd/dispatch-modules/write.go
 issues=packages/envoy/internal/dispatch/issues/issues.go
-# asks_note <depends_on> <claim>...: the module note of asks, its claims a block list.
 asks_note() {
   local depends=$1
   shift
   put "$note" '---' 'parent: dispatch-server' "depends_on: [$depends]" 'paths:' "${@/#/  - }" '---'
 }
-# issues_note <claims>: the module note of issues, its claims a list on one line.
 issues_note() { put "$inline_note" '---' 'parent: dispatch-server' 'depends_on: [dispatch-lib]' "paths: [$1]" '---'; }
 add_claim() { asks_note dispatch-lib packages/envoy/internal/dispatch/asks packages/envoy/internal/dispatch/feed; }
 add_inline_claim() { issues_note 'packages/envoy/internal/dispatch/issues, packages/envoy/internal/dispatch/feed'; }
@@ -144,7 +93,6 @@ edit_depends() { asks_note 'dispatch-lib, dispatch-graph' packages/envoy/interna
 add_baseline_line() { printf '%s\n' 'internal/dispatch/issues internal/dispatch/model dispatch-module-order-issues INFRA-2' >> "$seed/$baseline"; }
 add_ignore_line() { printf '%s\n' 'ignore ./internal/dispatch/issues' >> "$seed/$envoy_mod"; }
 add_nested_module() { put packages/envoy/tools/scratch/go.mod 'module example.com/scratch'; }
-# edit_code <file>: a new function in the Go file.
 edit_code() { printf '%s\n' '' 'func Added() {}' >> "$seed/$1"; }
 edit_tables_code() { edit_code "$tables_code"; }
 edit_notes_code() { edit_code "$notes_code"; }
@@ -154,10 +102,6 @@ add_package() { put packages/envoy/internal/dispatch/feed/feed.go 'package feed'
 empty_package() { rm "$seed/$issues"; }
 add_test_package() { put packages/envoy/internal/dispatch/feedtest/feed_test.go 'package feedtest'; }
 add_file() { put packages/envoy/internal/dispatch/asks/more.go 'package asks'; }
-# add_unloaded_packages: a package in each kind of directory that go's ... wildcard does not load
-# from packages/envoy: under testdata, under a directory whose name starts with _ or ., under a
-# vendor directory that is not the last element, and in the nested module packages/envoy/infra,
-# where it also empties one.
 add_unloaded_packages() {
   put packages/envoy/internal/dispatch/asks/testdata/fixture/fixture.go 'package fixture'
   put packages/envoy/internal/dispatch/_scratch/scratch.go 'package scratch'
@@ -189,10 +133,6 @@ put "$registry_test" 'package registry_test'
 registry=$(commit 'main merges the move registry and its test')
 git_fixture -C "$seed" push -q "$origin" "$registry:refs/heads/main"
 
-# merge_onto <name> <main commit> <change>: a branch forked at the root, whose one commit makes
-# <change>, and its merge onto <main commit>: that commit's tree with <change> made, its first
-# parent <main commit> and its second the branch. Its base is <main commit>. Pushes the merge
-# commit to the origin as refs/heads/<name>; sets merge.
 merge_onto() {
   local name=$1 base=$2 change=$3 branch tree
   git_fixture -C "$seed" checkout -q --detach "$root"
@@ -217,7 +157,6 @@ merge_onto neither "$registry" edit_go
 neither_merge=$merge
 merge_onto lint "$registry" edit_lint_file
 lint_merge=$merge
-# The merges onto main whose cases below only choose a check: name, then change.
 declare -A merges=()
 for change in claim:add_claim inline-claim:add_inline_claim note-deleted:delete_note \
   depends:edit_depends baseline:add_baseline_line ignore-line:add_ignore_line \
@@ -229,10 +168,6 @@ for change in claim:add_claim inline-claim:add_inline_claim note-deleted:delete_
   merges[${change%%:*}]=$merge
 done
 
-# group <name> <change> <change>: a merge group of two entries on main's tip, the group's base:
-# the first entry makes the first change, and the second, built on the first, the second. Pushes
-# the second entry, the group's head, to the origin as refs/heads/gh-readonly-queue/main/<name>,
-# as the queue does; sets first, head and queue_ref.
 group() {
   git_fixture -C "$seed" checkout -q --detach "$registry"
   "$2"
@@ -252,9 +187,6 @@ early_first=$first
 early_head=$head
 early_ref=$queue_ref
 
-# fetch-main-history.sh kills every git and git-remote-http process of the runner between its
-# attempts, which on a shared machine would be the harness's own. These stand-ins kill nothing
-# and find no process, so an attempt that does not complete still cleans up here.
 stubs="$work/stubs"
 mkdir -p "$stubs"
 for tool in pkill pgrep; do
@@ -262,8 +194,6 @@ for tool in pkill pgrep; do
   chmod +x "$stubs/$tool"
 done
 
-# shallow_checkout <branch>: the tree actions/checkout leaves for a run on <branch>, one commit
-# deep, in a directory of its own; prints the directory.
 shallow_checkout() {
   local dir
   dir=$(mktemp -d "$work/checkout.XXXXXX")
@@ -271,10 +201,6 @@ shallow_checkout() {
   echo "$dir"
 }
 
-# checkout <branch>: that checkout after the history step, .github/scripts/fetch-main-history.sh,
-# which leaves it whole and without the older files, as a test leg's checkout is when the step
-# that runs the script runs; prints the directory. A history step that fails leaves no fixture
-# a case could pass or fail on its own merits, so it stops the harness with git's output.
 checkout() {
   local dir
   dir=$(shallow_checkout "$1")
@@ -286,8 +212,6 @@ checkout() {
   echo "$dir"
 }
 
-# run <dir> <command>...: runs the command in <dir>; sets out (stdout), err (stderr) and status.
-# Under `timeout`, so a git read that hung fails its case instead of the job.
 run() {
   local dir=$1
   shift
@@ -298,18 +222,14 @@ run() {
   err=$(cat "$work/err")
 }
 
-# choose <dir> [<base>]: runs the script in <dir> with DISPATCH_MODULES_BASE=<base>, as
-# with-legion-base.sh sets it, or with no DISPATCH_MODULES_BASE where no <base> is given.
 choose() {
   local dir=$1
   shift
   run "$dir" env ${1:+"DISPATCH_MODULES_BASE=$1"} "$script"
 }
 
-# holds <dir> <sha>: true when the commit is in the checkout, for the check to read.
 holds() { git -C "$1" cat-file -e "$2^{commit}" 2> /dev/null && echo true || echo false; }
 
-# changed <from> <to>: the files the origin's diff between two commits changes, one line each.
 changed() { git_fixture -C "$origin" diff --name-only --no-renames "$1" "$2"; }
 
 echo "fixture: a merge group's change from its base holds every entry, and its head's diff from its first parent the last alone"
@@ -367,7 +287,6 @@ echo "case: a merge that adds a move map and edits a marker, at a head that hold
 dir=$(checkout move)
 check "the change edits a marker" \
   "$(is "$(changed "$registry" "$move_merge" | grep -cxF -e "$markers/internal--dispatch--asks")" 1)"
-# The target runs the script from packages/envoy; from the checkout's root (other cases) or there it reads the same paths.
 choose "$dir/packages/envoy" "$registry"
 check "it answers" "$(is "$status" 0)"
 check "it prints check" "$(is "$out" check)"
@@ -407,8 +326,6 @@ check "it prints check" "$(is "$out" check)"
 check "it names the change it read" \
   "$(contains "$err" "^dispatch-modules mode: check: the change from $registry, the base, to $lint_merge ")"
 
-# exact_case <branch> <what it does> <named>: a merge whose change is an input of write's outputs
-# runs check --exact and names that input.
 exact_case() {
   local branch=$1 does=$2 named=$3
   echo "case: $branch, which $does, runs check --exact"
@@ -432,8 +349,6 @@ exact_case modules-code 'changes a non-test Go file of cmd/dispatch-modules' "$m
 exact_case package 'adds a package' 'packages/envoy/internal/dispatch/feed (a package it adds)'
 exact_case empty-package 'empties a package' 'packages/envoy/internal/dispatch/issues (a package it empties)'
 
-# check_case <branch> <what it does>: a merge whose change is no input of write's outputs runs
-# check.
 check_case() {
   local branch=$1 does=$2
   echo "case: $branch, which $does, runs check"
@@ -461,7 +376,6 @@ check "it raises no error" "$(is "$(contains "$err" '::error')" false)"
 
 echo "case: through with-legion-base.sh, as //.github/scripts:dispatch_boundary runs it, the base in LEGION_BASE_SHA"
 dir=$(checkout "$late_ref")
-# The wrapper runs its command from the root of the checkout it is in.
 mkdir -p "$dir/.github/scripts"
 cp "$script_dir/with-legion-base.sh" "$dir/.github/scripts/"
 run "$dir" env "LEGION_BASE_SHA=$registry" "$dir/.github/scripts/with-legion-base.sh" DISPATCH_MODULES_BASE "$script"

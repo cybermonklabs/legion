@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `squawk-migrations.sh`: which migrations the CI lint hands Squawk, in which mode, which
-# names it refuses, and how its log lines name them.
-#
-# Each case builds a fixture repository with a base commit and a head commit and runs the script
-# there with SQUAWK set to a stub, which records each call's arguments and fails for an unreadable
-# file or one whose text holds the word FINDING, as Squawk fails for a finding. The stub stands in
-# for Squawk, since what is under test is the file selection, the transaction mode and the
-# script's own log lines, not Squawk's rules.
-#
-# Run from anywhere: .github/scripts/squawk-migrations.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -30,8 +20,6 @@ git_fixture() {
     -c user.email=ci-test@example.com "$@"
 }
 
-# The stub: one line per call in $work/calls, the mode then the files; exit 2 when it cannot read
-# the configuration or a file it is given, and exit 1 when such a file holds FINDING.
 stub="$work/squawk"
 cat >"$stub" <<'STUB'
 #!/usr/bin/env bash
@@ -65,8 +53,6 @@ chmod +x "$stub"
 store=packages/envoy/internal/dispatch/store/migrations
 cipher=packages/envoy/internal/cipher/store/migrations
 
-# repo <name>: a fixture repository whose base commit holds one migration with a finding, which the
-# script must never lint; prints its directory. The caller adds the head's files and commits them.
 repo() {
   local dir="$work/$1"
   mkdir -p "$dir/$store" "$dir/$cipher"
@@ -78,8 +64,6 @@ repo() {
   echo "$dir"
 }
 
-# run <dir>: runs the script from dir at the head against the base, capturing its output and exit
-# code.
 run() {
   local dir=$1
   : >"$work/calls"
@@ -128,7 +112,6 @@ check "it prints the non-ASCII file's finding" "$(contains "$out" 'stub-finding'
 check "it hands Squawk the unquoted non-ASCII filename" \
   "$(is "$calls" "transaction $store/20261209120000_café.up.sql")"
 
-# The line that refuses an added migration's name, before the name shell-quoted.
 refusal="squawk-migrations: refusing an added migration whose name holds a control character, which no migration name needs and which Squawk's report would print raw:"
 
 echo "case: an added migration whose filename holds a newline is refused and starts no line of the log"

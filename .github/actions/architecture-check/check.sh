@@ -1,41 +1,4 @@
 #!/usr/bin/env bash
-# The script of the composite action beside it (action.yml): it builds packages/envoy's
-# architecture-check command from the checkout of this repository the runner fetched for the
-# action, and runs it over a notes directory of the caller's checkout. The action runs it as
-# `bash "$GITHUB_ACTION_PATH/check.sh" <mode>`, so its file mode does not matter, and a person can
-# run it by hand the same way, with GITHUB_WORKSPACE pointed at any tree.
-#
-# Usage: check.sh build | check.sh run | check.sh go-path
-#
-#   build    Builds ./cmd/architecture-check of $GITHUB_ACTION_PATH/../../../packages/envoy into
-#            $RUNNER_TEMP/architecture-check/bin/architecture-check, with its module cache in
-#            $RUNNER_TEMP/architecture-check/mod and its build cache in
-#            $RUNNER_TEMP/architecture-check/build, the two directories the action's cache steps
-#            restore and save. The build is .github/scripts/build-envoy-command.sh, the one build
-#            of both composite actions of this repository, which holds the settings that keep the
-#            caller's job out of it. It exits with go build's status.
-#   run      Runs that binary, or ARCHITECTURE_CHECK_BINARY when set to an absolute executable
-#            path, over ARCHITECTURE_CHECK_PATH, resolved against GITHUB_WORKSPACE (an
-#            absolute path stays as it is), with --allow-empty when ARCHITECTURE_CHECK_ALLOW_EMPTY
-#            is `true`. The binary's standard error goes to the log, and its standard output to
-#            $RUNNER_TEMP/architecture-check/stdout, which this script then prints. When that
-#            output holds the count line, `architecture-check: <dir>: <n> notes, the set is valid`
-#            or `... the set is refused` (`note` for one), it appends `count=<n>` to GITHUB_OUTPUT.
-#            It exits with the binary's status: 0 valid, 1 refused, 2 not judged (no count line
-#            then).
-#   go-path  Checks that the Go on PATH is the release packages/envoy/go.mod names. It reads the
-#            toolchain line of go.mod if present, else the go line, and compares with the output
-#            of `GOTOOLCHAIN=local GOWORK=off GOENV=off go env GOVERSION`, the same settings
-#            build-envoy-command.sh uses, so the caller's own GOTOOLCHAIN, go env -w file or
-#            workspace cannot change the version. It refuses a go line without a patch number
-#            (such as `go 1.27`). When the two differ, it exits 2 with a line naming both
-#            releases and saying to install go.mod's release before the action.
-#
-# build and run need GITHUB_ACTION_PATH and RUNNER_TEMP. run also needs GITHUB_WORKSPACE,
-# GITHUB_OUTPUT, ARCHITECTURE_CHECK_PATH and ARCHITECTURE_CHECK_ALLOW_EMPTY, which is exactly
-# `true` or `false`. go-path needs GITHUB_ACTION_PATH only. A missing variable, an
-# ARCHITECTURE_CHECK_ALLOW_EMPTY of any other value, a run before a build, or a mode other than
-# the three is exit 2, with one line on standard error.
 set -euo pipefail
 
 usage='usage: check.sh build|run|go-path'
@@ -98,9 +61,6 @@ run() {
   exit "$status"
 }
 
-# go_path checks that the Go on PATH is the release packages/envoy/go.mod names. The action's
-# go-path mode (its input `go` set to `path`) runs it before the build, so a caller whose Go differs
-# from go.mod's release sees a refusal naming both releases instead of a build failure.
 go_path() {
   local gomod="$GITHUB_ACTION_PATH/../../../packages/envoy/go.mod"
   [ -r "$gomod" ] || refuse "packages/envoy/go.mod not found"
@@ -126,16 +86,11 @@ go_path() {
   fi
   [ -n "$want" ] || refuse "could not read the go or toolchain line from packages/envoy/go.mod"
 
-  # Path mode needs a full release (go1.N.N): a go line without a patch number such as `go 1.27`
-  # gives go1.27, which no release is named.
   case "$want" in
     go[0-9]*.[0-9]*.[0-9]*) ;;
     *) refuse "packages/envoy/go.mod names $want, which is not a full release (such as go1.27.0): path mode needs a full release" ;;
   esac
 
-  # Read with the build's own settings (GOTOOLCHAIN=local GOWORK=off GOENV=off), the same ones
-  # build-envoy-command.sh uses, so the caller's own GOTOOLCHAIN, go env -w file or workspace
-  # cannot change the version and GOTOOLCHAIN=auto cannot download an unchecked toolchain.
   local got
   got=$(GOTOOLCHAIN=local GOWORK=off GOENV=off go env GOVERSION) || refuse "go env GOVERSION failed"
 

@@ -1,70 +1,6 @@
 #!/usr/bin/env bash
-# Tests for `mirror-ci-images.sh`: it copies the rows the package does not hold, it copies no row
-# the package already holds, it asks for the row's digest and never an upstream tag, a run whose
-# package holds every row reads nothing outside that package, it refuses a library/golang row —
-# held or being copied — whose image carries another Go than the row's tag names, it reads which
-# repository a row names as .github/scripts/ci_images.py does, it copies nothing and reads no
-# registry for a row this repository builds rather than copies, it reads a copied tag again while
-# the registry does not show it yet and fails naming the row when it never does, and it fails
-# naming the row when a copy lands at another digest. Its `pin-built` mode moves a built row, and
-# every tracked file pinning that row's old digest or tag, onto a new digest only when every
-# platform ci_images.py registers for the Dockerfile carries this tree's recipe in that
-# Dockerfile's own label and gh accepts an attestation of the digest by the registered signer
-# workflow of this repository, on a GitHub-hosted runner, at the source ref ci_images.py registers
-# for the row (main, for the tar-build row) or at any ref where it registers none; it leaves
-# records, binary and untracked files, files a symlink reaches and longer names holding the old
-# ones as they were; and a refusal or a failed write leaves the checkout as it was.
-#
-# NO CASE REACHES THE NETWORK. Every case but the pin-built ones puts a stand-in `crane` first on
-# PATH, which reads and writes a stand-in registry under $CRANE_STATE: `tags` is one
-# `<reference>\t<digest>` line per tag `crane digest` can read, `upstreams` is one
-# `<reference>\t<digest>` line per reference a copy can read, `configs` is one
-# `<reference>\t<GOLANG_VERSION>` line per reference `crane config` can read, `package` is one
-# digest per line, `copied` is one reference per line the stand-in copied, `references` is
-# every reference the stand-in was asked for, in the order it was asked, which is what a case
-# reads to say where a run went, `lag`, where a case writes it, is how many reads of a tag a copy
-# has just written answer "not found" first, and `stale`, where a case writes it, how many answer
-# the digest the tag named before the copy, as a registry does for a moment after a write. The
-# stand-in `sleep` beside it waits for nothing and appends each wait it was asked for to `sleeps`,
-# so a case reads the waits without taking them. The cases before the last build a miniature
-# repository under a temporary directory and symlink the real script, and the reference grammar
-# it reads a row with (ci_images.py), into it, so the script under test is the file CI runs: it
-# resolves its root from its own path (`cd "$(dirname "$0")/../.."`), which the symlink puts at
-# the fixture root.
-#
-# The last of the mirror's cases is the ordering a copy and the gate keep: the package mode of
-# check-ci-images.sh reads which rows the package holds, so the copy for this change must run
-# before it. It runs both scripts over the repository's own .github/ci-images.yaml, against a
-# stand-in package that holds every row but one, and drives the gate through its documented
-# CI_IMAGES_MANIFEST_HEAD seam.
-#
-# THE PIN-BUILT CASES each run `mirror-ci-images.sh pin-built` in a git checkout of their own,
-# $work/<name>/repo, holding the three Dockerfiles ci_images.py registers, the build workflow
-# their recipe hashes, a row built from each, and the files that pin one of those rows
-# (move_fixture). Their stand-ins are in $work/pin-bin, and their state is beside the checkout,
-# in $work/<name>/state, so a snapshot of the whole checkout — every path, its type, its mode,
-# and the sha256 of a file's bytes or a symlink's target — holds what pin-built may write and
-# nothing else: each refusal compares the snapshot taken before the run with one taken after.
-# The stand-in crane answers `crane config --platform <platform> <reference>` from a JSON file
-# per digest and platform; the stand-in gh applies each flag of `gh attestation verify` the way
-# gh documents it to the JSON attestation records of the state, so a case fails when pin-built
-# drops or loosens a flag that restricts which attestation passes, and no case compares an argv.
-#
-# One case follows the ordering case, and it is not the mirror's: it runs the tag step of the
-# publish job of .github/workflows/ci-image-build.yaml, which this test's data holds, from this
-# repository's own root, with stand-ins of its own that log under $TAG_STATE. What the paragraphs
-# above say of the stand-in crane, $CRANE_STATE and the miniature repositories is not true of it.
-#
-# Run from anywhere: .github/scripts/mirror-ci-images.test.sh
-# CI runs it as the Bazel test //.github/scripts:mirror_ci_images_test.
 set -euo pipefail
-# Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
-# command substitution on its own: without this, a tree that failed to build is used anyway and
-# the case reports on whatever is there.
 shopt -s inherit_errexit
-# Every git variable the environment sets goes before any git runs, and every git runs with no
-# configuration file of the machine or of the user: GIT_DIR would point pin-built's `git grep` at
-# another repository, and a Legion pod sets configuration through GIT_CONFIG_COUNT.
 while read -r name; do
   unset "$name"
 done < <(compgen -e GIT_)
@@ -80,8 +16,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# The digests the fixtures use. Made up: nothing is pulled, and what each case reads is the row
-# they match.
 NATS=sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071
 BUN=sha256:1b2c3d4e5f6071821b2c3d4e5f6071821b2c3d4e5f6071821b2c3d4e5f607182
 GOLANG=sha256:3d4e5f60718293a43d4e5f60718293a43d4e5f60718293a43d4e5f60718293a4
@@ -89,10 +23,6 @@ OTHER=sha256:9f8e7d6c5b4a30219f8e7d6c5b4a30219f8e7d6c5b4a30219f8e7d6c5b4a3021
 BROWSER=sha256:60718293a4b5c6d760718293a4b5c6d760718293a4b5c6d760718293a4b5c6d7
 REGISTRY=ghcr.io/cybermonklabs/legion/ci
 
-# The pin-built cases' rows: each registered Dockerfile, the label its build writes the recipe
-# hash into, the platforms its image is built for, the digest its row holds and the digest a
-# case moves it to. They are written out here rather than read from ci_images.py, so a change
-# to what that file registers is a change these cases see.
 BROWSER_DOCKERFILE=.github/docker/browser.Dockerfile
 PGVECTOR_DOCKERFILE=.github/pgvector-textsearch/pgvector-textsearch.Dockerfile
 TAR_DOCKERFILE=.github/tar-build/tar-build.Dockerfile
@@ -122,10 +52,7 @@ declare -A NEXT_DIGEST=(
   ["$PGVECTOR_DOCKERFILE"]=$PGVECTOR_NEXT
   ["$TAR_DOCKERFILE"]=$TAR_NEXT
 )
-# The certificate identity of the registered signer workflow, before the `@<ref>` it ran at.
 SIGNER=https://github.com/cybermonklabs/legion/$BUILT_WORKFLOW
-# Every path a move writes, in the order its `changed` lines name them: the image list and the
-# pins pin_consumers writes, sorted.
 MOVED=(
   .github/ci-images.yaml
   .github/workflows/ci.yaml
@@ -135,23 +62,12 @@ MOVED=(
   packages/envoy/internal/testpg/testpg.go
   scripts/e2e/pull.sh
 )
-# The stage of packages/daemon/docker/worker.Dockerfile that each built image is the base of, as
-# the worker image's tar stage is built on the tar-build image.
 declare -A STAGE=(
   ["$BROWSER_DOCKERFILE"]=browser
   ["$PGVECTOR_DOCKERFILE"]=pgvector-textsearch
   ["$TAR_DOCKERFILE"]=tar
 )
 
-# The stand-in crane: `digest` prints what the registry's tag points at, and exits 1 where it
-# points at nothing, as crane does for a tag the registry does not hold. `copy` reads the
-# upstream's digest and writes it under the tag, so a copy lands where `upstreams` says, and the
-# first `lag` reads of that tag after it answer as crane does for a tag the registry does not hold,
-# and the next `stale` reads the digest the tag named before the copy.
-# `config` prints an image config of the shape library/golang's own build writes, carrying the
-# Go version `configs` gives that reference. Every reference it is asked for, whichever
-# subcommand asks, it appends to `references`: that file is what a case reads to say which
-# registries a run went to, and a real crane would reach the network for each line of it.
 mkdir -p "$work/bin"
 cat > "$work/bin/crane" <<'SH'
 #!/usr/bin/env bash
@@ -225,13 +141,6 @@ printf '%s\n' "$1" >> "${CRANE_STATE:?}/sleeps"
 SH
 chmod +x "$work/bin/sleep"
 
-# The stand-in for check-ci-images.sh's package reads: 200 for a digest the stand-in package
-# holds, and after it the legion.browser-image.source-sha256 label `labels` pairs with that
-# digest; 404 for the one row `missing` names until a copy lands it; and 200 for any other digest,
-# a pin no row holds, which the real package keeps after its row moves. The label is not
-# decoration: the gate's rule 10 reads it back out of a `built` row's image, and refuses a built
-# row this stand-in answered a status alone for, since a status alone answers for the manifest
-# and not for the label.
 head_script="$work/head.sh"
 cat > "$head_script" <<'SH'
 #!/usr/bin/env bash
@@ -248,10 +157,6 @@ echo "200${label:+ $label}"
 SH
 chmod +x "$head_script"
 
-# fixture <name>: a tree of two rows, with a stand-in registry that holds the first row's tag and
-# not the second's, and that reads each row's digest reference. Echoes the fixture root. Each
-# case names its own tree: two cases sharing a name would share a tree, so a repeated name is
-# refused here rather than surfacing as the `ln -s` below failing.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -283,13 +188,6 @@ YAML
   echo "$root"
 }
 
-# golang_row <root> <version>: appends a library/golang row to that tree, which the package does
-# not hold, with a stand-in registry that reads its digest reference and answers `crane config`
-# with an image carrying Go <version>. The row's own upstream tag names 1.27.1, so any other
-# <version> is an image whose bytes are another Go than its label claims. The config answers
-# alike at the upstream and in the package: `crane copy` keeps the manifest digest, so one
-# digest is one set of bytes wherever a run reads it, and a case that holds the row reads the
-# second line.
 golang_row() {
   local root=$1 version=$2
   cat >> "$root/.github/ci-images.yaml" <<YAML
@@ -304,10 +202,6 @@ YAML
   printf '%s\t%s\n' "$REGISTRY@$GOLANG" "$version" >> "$root/state/configs"
 }
 
-# browser_row <root>: appends the row this repository builds rather than copies, the image
-# .github/workflows/ci-image-build.yaml pushes. The stand-in registry is given no tag and no
-# upstream for it: a run that read either would be a run that reached a registry for a row
-# nothing copies.
 browser_row() {
   cat >> "$1/.github/ci-images.yaml" <<YAML
   - built: .github/docker/browser.Dockerfile
@@ -316,9 +210,6 @@ browser_row() {
 YAML
 }
 
-# run_mirror <root>: runs the script under test against that tree, with the stand-in crane first
-# on PATH, setting `out` to its combined output and `status` to its exit code. Not a subshell, so
-# both survive the call.
 run_mirror() {
   local root=$1
   set +e
@@ -328,15 +219,6 @@ run_mirror() {
   set -e
 }
 
-# The pin-built cases' stand-ins, in a directory of their own so the copying cases' crane above
-# stays as it is. Both read the fixture's state from $PIN_STATE and record each call there.
-#
-# crane answers `crane config --platform <platform> <reference>` and nothing else: from
-# registry/<reference>/<platform>.json, the config of the index's child of that platform, or,
-# where the reference is an image and no index, from registry/<reference>/image.json whatever
-# platform was asked, as crane answers for an image whose manifest lists no platforms. It fails
-# as crane does for a reference the registry does not hold and for an index with no child of
-# the platform asked. Each call appends `<platform> <reference>` to `crane-calls`.
 mkdir -p "$work/pin-bin"
 cat > "$work/pin-bin/crane" <<'SH'
 #!/usr/bin/env bash
@@ -363,25 +245,6 @@ fi
 SH
 chmod +x "$work/pin-bin/crane"
 
-# gh answers `gh attestation verify oci://<repository>@<digest>` over `attestations`, one JSON
-# record per line: the subject digest, the certificate's workflow identity
-# (https://github.com/<owner>/<repo>/<workflow path>@<ref>), the source repository and ref, and
-# the runner, github-hosted or self-hosted. It applies each flag as gh documents it: --repo is
-# required and fetches the records of that repository alone; --cert-identity-regex must match the
-# identity (Python's re.search, which agrees with Go's RE2 on these patterns); --signer-workflow W
-# asks only that the identity start with https://github.com/W, which is gh's prefix rule; with
-# neither, the identity must be a workflow of the --repo repository; --deny-self-hosted-runners
-# refuses a self-hosted record; and --source-ref must be the record's ref. A digest passes when
-# one of its records satisfies every flag given. It refuses a flag it does not know, so what
-# decides a run is what the flags pin-built passes restrict. Its refusals are gh 2.98's own words,
-# in gh's order: a 404 of the attestations API where --repo holds no record of the digest; then
-# the signature check, whose certificate identity holds the identity flags and the runner, and
-# which refuses with `verifying with issuer "sigstore.dev"`, naming no field
-# (pkg/cmd/attestation/verify/policy.go, verification/sigstore.go); then the certificate's
-# extensions, which name a source ref that is not --source-ref (`expected SourceRepositoryRef to
-# be <ref>, got <ref>`, verification/extensions.go). With `--format json` it prints each passing
-# record's certificate, as gh does. Each call appends its arguments, as a JSON list, to
-# `gh-calls`.
 cat > "$work/pin-bin/gh" <<'PY'
 #!/usr/bin/env python3
 import json
@@ -486,16 +349,11 @@ else:
 PY
 chmod +x "$work/pin-bin/gh"
 
-# tag_of <dockerfile> <digest>: the tag a built row of that Dockerfile and digest carries, its
-# file name without .Dockerfile and the first eight hex characters of the digest.
 tag_of() {
   local stem=${1##*/}
   echo "${stem%.Dockerfile}-${2:7:8}"
 }
 
-# pin_images <browser digest> <pgvector-textsearch digest> <tar-build digest>: an image list
-# holding a copied row and a row built from each registered Dockerfile at those digests, each
-# with the tag its digest gives it. An empty digest leaves its row out.
 pin_images() {
   local dockerfile digest
   printf 'registry: %s\n\nimages:\n' "$REGISTRY"
@@ -511,13 +369,6 @@ pin_images() {
   done
 }
 
-# pin_consumers <dir> <digest> <tag> <old digest> <old tag> <stage>: writes under <dir> the files
-# that pull or pin a built row, at <digest> and <tag> — a job's container inside .github, a
-# script, a Go package, the worker image's <stage> stage and MODULE.bazel outside it, and the
-# loader tag bazel/images/tags.bzl gives the image — each of them sorted into MOVED. Beside those
-# pins, the script and the loaders name another image whose digest or tag holds the old one
-# inside a longer word: those lines keep <old digest> and <old tag> whatever <digest> and <tag>
-# are, since a move leaves them.
 pin_consumers() {
   local dir=$1 digest=$2 tag=$3 old=$4 old_tag=$5 stage=$6
   mkdir -p "$dir/.github/workflows" "$dir/scripts/e2e" "$dir/packages/envoy/internal/testpg" \
@@ -571,10 +422,6 @@ IMAGE_TAGS = {
 BZL
 }
 
-# recipe <root> <dockerfile>: the sha256 of that tree's build recipe for <dockerfile>, which the
-# build stamps into the image it pushes, under the Dockerfile's label. It is ci_images.py's
-# recipe_sha256, the function pin-built holds that label to, so the hash here is the one the
-# build writes rather than a second copy of the rule.
 recipe() {
   (cd "$1" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=".github/scripts${PYTHONPATH:+:$PYTHONPATH}" \
     DOCKERFILE="$2" python3 -c '
@@ -586,10 +433,6 @@ print(recipe_sha256(os.environ["DOCKERFILE"], BUILT_WORKFLOW))
 ')
 }
 
-# image_config <root> <digest> <file> <platform> <label> <sha256>: writes the config the
-# stand-in crane answers from <file>.json at <digest> in that fixture's registry — a platform
-# for an index's child, `image` for an image that is no index — as an image built for
-# <platform> carrying <sha256> in <label>.
 image_config() {
   local file="${1%/repo}/state/registry/$REGISTRY@$2/$3.json"
   mkdir -p "$(dirname "$file")"
@@ -597,25 +440,11 @@ image_config() {
     "${4#*/}" "${4%/*}" "$5" "$6" > "$file"
 }
 
-# attest <root> <digest> <identity> <source repository> <source ref> <runner> [policy]: adds to
-# that fixture's attestation store a record of <digest>, as gh reads one. A policy of `refused`
-# makes gh refuse the record under pin-built's policy whatever its certificate holds.
 attest() {
   printf '{"digest": "%s", "identity": "%s", "repository": "%s", "source_ref": "%s", "runner": "%s", "policy": "%s"}\n' \
     "$2" "$3" "$4" "$5" "$6" "${7-}" >> "${1%/repo}/state/attestations"
 }
 
-# move_fixture <name> <dockerfile>: a checkout for a move of the row built from <dockerfile>
-# onto its NEXT_DIGEST. Echoes its root, $work/<name>/repo; the stand-in state is beside it, in
-# $work/<name>/state, and $work/<name>/expected holds each path of MOVED as the move leaves it.
-# The checkout holds the three registered Dockerfiles, the build workflow, a row built from each
-# (pin_images), the pins of that row (pin_consumers) and, beside them, what a move must leave as
-# it is: a file of longer names holding the old ones, a file git reads as text whose bytes are
-# not UTF-8, a file git reads as binary for its NUL byte, a tracked symlink to a file outside
-# the checkout, a tracked file whose directory became a symlink to a directory outside it, and
-# an untracked copy of a pin. The stand-in registry answers each platform registered for
-# <dockerfile> at the new digest with this tree's recipe in its label, and the attestation store
-# is empty, so the attestation a case adds, or a config it rewrites, decides the run.
 move_fixture() {
   local dockerfile=$2 base="$work/$1" root="$work/$1/repo" platform hash
   local old=${OLD_DIGEST[$2]} new=${NEXT_DIGEST[$2]} old_tag new_tag
@@ -656,8 +485,6 @@ YAML
   ln -s ../../outside/linked-pins.txt "$root/scripts/linked-pins.txt"
   printf '%s\n' "$REGISTRY@$old" > "$root/third_party/pins/pins.txt"
   git -C "$root" add --all --force
-  # After the index lists third_party/pins/pins.txt, which `git grep` then reads through the
-  # symlink its directory became, and before the untracked copy exists.
   mv "$root/third_party/pins" "$base/outside/pins"
   ln -s ../../outside/pins "$root/third_party/pins"
   cp -p "$root/scripts/e2e/pull.sh" "$root/scripts/e2e/pull.local.sh"
@@ -678,10 +505,6 @@ YAML
   echo "$root"
 }
 
-# snapshot <root>: one line per path of that checkout outside .git, sorted: the path, its type,
-# its mode, and the sha256 of a file's bytes or a symlink's target. Two snapshots differ when a
-# run added, removed, retyped, re-moded or rewrote any path, a staged file it left included.
-# .git is left out: git's own reads may refresh its index there, and no move writes it.
 snapshot() {
   python3 - "$1" <<'PY'
 import hashlib
@@ -710,7 +533,6 @@ print("\n".join(sorted(lines)))
 PY
 }
 
-# same <snapshot> <snapshot> <path>: true when both snapshots hold that path, alike.
 same() {
   local was now
   was=$(awk -F'\t' -v path="$3" '$1 == path' <<<"$1")
@@ -718,16 +540,12 @@ same() {
   [ -n "$was" ] && [ "$was" = "$now" ] && echo true || echo false
 }
 
-# without_paths <snapshot> <path>...: that snapshot less the lines of those paths.
 without_paths() {
   local snapshot=$1
   shift
   awk -F'\t' 'NR == FNR { skip[$0]; next } !($1 in skip)' <(printf '%s\n' "$@") - <<<"$snapshot"
 }
 
-# run_pin <root> <argument>...: runs the script under test in that checkout with those
-# arguments and the pin-built stand-ins first on PATH, setting `out` and `status` as run_mirror
-# does. run_pin_on <PATH> <root> <argument>... runs it under that PATH alone.
 run_pin_on() {
   local path=$1 root=$2
   shift 2
@@ -738,10 +556,6 @@ run_pin_on() {
 }
 run_pin() { run_pin_on "$work/pin-bin:$PATH" "$@"; }
 
-# path_without <tool>: a directory to be the whole PATH of a run that has every program
-# pin-built runs but <tool>: bash, dirname and python3 for the script, the machine's git and the
-# two stand-ins. Echoes it. Leaving the stand-ins' directory off PATH is not enough, since the
-# machine's PATH can hold a real crane, gh or git.
 path_without() {
   local dir="$work/without-$1" name
   mkdir "$dir"
@@ -759,12 +573,6 @@ path_without() {
   echo "$dir"
 }
 
-# check_move <root> <dockerfile> <snapshot before the run>: what every move holds. The row and
-# each pin of its old digest or tag read as move_fixture's expected tree says, the run names
-# those paths and no other, in order, and every other path of the checkout keeps its type, its
-# mode and its bytes, as do the files outside it that a symlink reaches. The run read each
-# platform registered for the Dockerfile at the new digest, and verified the new digest's
-# attestation once.
 check_move() {
   local root=$1 dockerfile=$2 before=$3 base="${1%/repo}" path after
   local old=${OLD_DIGEST[$2]} new=${NEXT_DIGEST[$2]} old_tag new_tag
@@ -804,8 +612,6 @@ check_move() {
     "$(is "$(wc -l < "$base/state/gh-calls") $(grep -c "\"oci://$REGISTRY@$new\"" "$base/state/gh-calls" || true)" "1 1")"
 }
 
-# check_refused <status> <root> <snapshot before the run>: the run exited <status> and left the
-# checkout as it was, path for path.
 check_refused() {
   check "exits $1" "$(is "$status" "$1")"
   check "leaves the whole checkout as it was" "$(is "$(snapshot "$2")" "$3")"
@@ -821,7 +627,6 @@ check "counts the row it held" \
   "$(contains "$out" '^1 row(s) already in the package, 1 copied, 0 built by this repository$')"
 check "copied that row alone" "$(is "$(cat "$root/state/copied")" "docker.io/oven/bun:1.3.14@$BUN")"
 check "and the package now holds its digest" "$(contains "$(cat "$root/state/package")" "$BUN")"
-# An upstream tag floats, so a reference without a digest names other bytes on another day.
 check "asked crane for no upstream tag" \
   "$(is "$(contains "$(cat "$root/state/references")" '^docker\.io/[a-z/]*:[^@]*$')" false)"
 
@@ -837,9 +642,6 @@ check "and says so" \
   "$(contains "$out" '^2 row(s) already in the package, 0 copied, 0 built by this repository$')"
 
 echo "case: a row this repository builds, beside the rows it copies"
-# A built row names the Dockerfile .github/workflows/ci-image-build.yaml builds the image from,
-# and that workflow pushes it: this script copies nothing for it and asks no registry about it.
-# The rows beside it are copied as they always were, and the summary accounts for all three.
 root=$(fixture builds-one-row)
 browser_row "$root"
 run_mirror "$root"
@@ -856,10 +658,6 @@ check "and asks crane about it nowhere" \
   "$(is "$(contains "$(cat "$root/state/references")" 'browser')" false)"
 
 echo "case: a run whose package holds every row"
-# The common run: the package holds each row, and nothing is copied. Every read it makes is a
-# read of the package this repository publishes, the Go check included, which reads the row's
-# digest there. A read of Docker Hub in this run would be a third-party fetch in a CI job on a
-# run that copies nothing, which is what this package exists to end (sjawhar/legion#2512).
 root=$(fixture holds-every-row)
 golang_row "$root" 1.27.1
 printf '%s\t%s\n' "$REGISTRY:bun-1.3.14-1b2c3d4e" "$BUN" >> "$root/state/tags"
@@ -878,11 +676,6 @@ check "and for no reference outside the package at all" \
   "$(is "$(grep -v "^${REGISTRY}[:@]" "$root/state/references" || true)" "")"
 
 echo "case: a held library/golang row whose image carries another Go than its tag names"
-# The row is labelled 1.27.1-alpine and its digest holds a Go 1.26.3 image. Every other gate
-# reads that label and never the bytes. library/golang writes its own version into the image
-# config, so this run reads it, and the package holds this row already: the read is of the
-# package's own copy at the row's digest, which `crane copy` kept, so it is the same bytes the
-# upstream holds under that digest.
 root=$(fixture golang-config-disagrees)
 golang_row "$root" 1.26.3
 printf '%s\t%s\n' "$REGISTRY:golang-1.27.1-alpine-3d4e5f60" "$GOLANG" >> "$root/state/tags"
@@ -902,8 +695,6 @@ check "and copies no golang row" \
   "$(is "$(contains "$(cat "$root/state/copied")" "golang")" false)"
 
 echo "case: a library/golang row being copied whose image carries another Go than its tag names"
-# The package does not hold this row, so the check reads the upstream the copy below would read,
-# and reads it first: bytes whose label is wrong never land in the package.
 root=$(fixture golang-copy-disagrees)
 golang_row "$root" 1.26.3
 run_mirror "$root"
@@ -955,8 +746,6 @@ check "after reading the tag five more times, with waits of 1, 2, 4, 8 and 16 se
   "$(is "$(tr '\n' ' ' < "$root/state/sleeps")" "1 2 4 8 16 ")"
 
 echo "case: a copy whose tag the registry shows only after a moment"
-# A registry can answer "not found" for a tag it has just written. The read after the copy runs
-# again after a wait, and the copy is not made again.
 root=$(fixture copy-shows-late)
 echo 1 > "$root/state/lag"
 run_mirror "$root"
@@ -976,7 +765,6 @@ check "after waits of 1, 2, 4, 8 and 16 seconds" "$(is "$(tr '\n' ' ' < "$root/s
 check "and names the digest it landed at" "$(contains "$out" "copied $REGISTRY:bun-1.3.14-1b2c3d4e $BUN")"
 
 echo "case: a copy whose tag the registry first shows at the digest it named before"
-# A tag that named another digest before the copy can still answer that digest for a moment.
 root=$(fixture copy-shows-the-old-digest-first)
 printf '%s\t%s\n' "$REGISTRY:bun-1.3.14-1b2c3d4e" "$OTHER" >> "$root/state/tags"
 echo 1 > "$root/state/stale"
@@ -1002,9 +790,6 @@ check "with waits of 1, 2, 4, 8 and 16 seconds between them" \
 check "and says nothing was copied" "$(is "$(contains "$out" '^copied ')" false)"
 
 echo "case: pin-built moves the browser row and every pin of it, on a pull request's attestation"
-# The browser row registers no source ref: a pull request that changes the recipe pins the
-# digest image-publish.yaml pushed for it, which is attested at the pull request's merge ref, and
-# any ref of this repository passes.
 root=$(move_fixture pin-browser "$BROWSER_DOCKERFILE")
 attest "$root" "$BROWSER_NEXT" "$SIGNER@refs/pull/2913/merge" cybermonklabs/legion \
   refs/pull/2913/merge github-hosted
@@ -1013,9 +798,6 @@ run_pin "$root" pin-built "$BROWSER_DOCKERFILE" "$BROWSER_NEXT"
 check_move "$root" "$BROWSER_DOCKERFILE" "$before"
 
 echo "case: pin-built moves the pgvector-textsearch row, reading both platforms, on a branch's attestation"
-# The PostgreSQL image is an index of a linux/amd64 and a linux/arm64 image, and each carries
-# the recipe in its own config, so the move reads both. Its row registers no source ref either:
-# a branch other than main passes.
 root=$(move_fixture pin-pgvector "$PGVECTOR_DOCKERFILE")
 attest "$root" "$PGVECTOR_NEXT" "$SIGNER@refs/heads/bump-pgvector-textsearch" cybermonklabs/legion \
   refs/heads/bump-pgvector-textsearch github-hosted
@@ -1024,8 +806,6 @@ run_pin "$root" pin-built "$PGVECTOR_DOCKERFILE" "$PGVECTOR_NEXT"
 check_move "$root" "$PGVECTOR_DOCKERFILE" "$before"
 
 echo "case: pin-built moves the tar-build row, on main's attestation"
-# The tar-build row registers refs/heads/main: it builds the tar stage of the worker image that
-# production runs, so only a digest main published moves it.
 root=$(move_fixture pin-tar-build "$TAR_DOCKERFILE")
 attest "$root" "$TAR_NEXT" "$SIGNER@refs/heads/main" cybermonklabs/legion refs/heads/main github-hosted
 before=$(snapshot "$root")
@@ -1035,9 +815,6 @@ check "moves the worker image's tar stage onto the new digest" \
   "$(contains "$(cat "$root/packages/daemon/docker/worker.Dockerfile")" "^FROM $REGISTRY@$TAR_NEXT AS tar$")"
 
 echo "case: pin-built leaves each record as it was recorded"
-# A record says what was true when it was written: a testdata snapshot, which a test compares as
-# it was recorded, the history under docs/plans and docs/solutions, and a CHANGELOG.md, which
-# only a release writes. Each names the old digest, and the move beside them goes on.
 root=$(move_fixture pin-records "$BROWSER_DOCKERFILE")
 attest "$root" "$BROWSER_NEXT" "$SIGNER@refs/heads/main" cybermonklabs/legion refs/heads/main github-hosted
 records=(
@@ -1068,8 +845,6 @@ for record in "${records[@]}"; do
 done
 
 echo "case: pin-built on a row already at the digest"
-# A run over the tree a move left verifies the digest again, since the row alone says nothing of
-# what wrote it, and then writes nothing.
 root=$(move_fixture pin-already-pinned "$TAR_DOCKERFILE")
 attest "$root" "$TAR_NEXT" "$SIGNER@refs/heads/main" cybermonklabs/legion refs/heads/main github-hosted
 run_pin "$root" pin-built "$TAR_DOCKERFILE" "$TAR_NEXT"
@@ -1086,8 +861,6 @@ check "names no changed file" "$(is "$(contains "$out" '^changed ')" false)"
 check "and leaves the whole checkout as it was" "$(is "$(snapshot "$root")" "$before")"
 
 echo "case: pin-built refuses an attestation another workflow of this repository made"
-# The source repository is this one, so --repo alone would pass it. The certificate names
-# ci.yaml, which signs no image this repository registers.
 root=$(move_fixture pin-other-workflow "$BROWSER_DOCKERFILE")
 attest "$root" "$BROWSER_NEXT" \
   "https://github.com/cybermonklabs/legion/.github/workflows/ci.yaml@refs/heads/main" \
@@ -1102,8 +875,6 @@ check "where gh names no field, the workflow its certificate names" \
 check "and says no file was written" "$(contains "$out" 'No file was written\.')"
 
 echo "case: pin-built refuses a workflow whose name only starts like the signer's"
-# gh's --signer-workflow matches a workflow's path as a prefix, which this name passes. The
-# identity pin-built asks for names the signer's whole path, up to the `@` of its ref.
 root=$(move_fixture pin-signer-prefix "$BROWSER_DOCKERFILE")
 attest "$root" "$BROWSER_NEXT" "$SIGNER-other.yaml@refs/heads/main" cybermonklabs/legion \
   refs/heads/main github-hosted
@@ -1117,9 +888,6 @@ check "for the workflow its certificate names" \
 check "and says no file was written" "$(contains "$out" 'No file was written\.')"
 
 echo "case: pin-built refuses an attestation of another repository"
-# Another repository can call this repository's reusable signer workflow, and the certificate
-# then names that workflow: --repo reads this repository's attestations alone, and the other
-# repository's run stored its attestation in that other repository.
 root=$(move_fixture pin-other-repository "$BROWSER_DOCKERFILE")
 attest "$root" "$BROWSER_NEXT" "$SIGNER@refs/heads/main" someone/legion-fork refs/heads/main \
   github-hosted
@@ -1133,8 +901,6 @@ check "for the repository whose attestations gh read" \
 check "and says no file was written" "$(contains "$out" 'No file was written\.')"
 
 echo "case: pin-built refuses an attestation made on a self-hosted runner"
-# Whoever holds a self-hosted runner can change what it builds, so the signer's name on its
-# attestation says nothing of the bytes.
 root=$(move_fixture pin-self-hosted "$BROWSER_DOCKERFILE")
 attest "$root" "$BROWSER_NEXT" "$SIGNER@refs/heads/main" cybermonklabs/legion refs/heads/main \
   self-hosted
@@ -1147,8 +913,6 @@ check "for the runner it was made on" "$(contains "$out" "names signer workflow 
 check "and says no file was written" "$(contains "$out" 'No file was written\.')"
 
 echo "case: pin-built refuses a digest with no attestation"
-# The store attests the row's old digest and not the new one: gh finds an attestation by the
-# digest of its subject.
 root=$(move_fixture pin-unattested "$BROWSER_DOCKERFILE")
 attest "$root" "$BROWSER" "$SIGNER@refs/heads/main" cybermonklabs/legion refs/heads/main github-hosted
 before=$(snapshot "$root")
@@ -1161,10 +925,6 @@ check "for the digest it found no attestation of" \
 check "and says no file was written" "$(contains "$out" 'No file was written\.')"
 
 echo "case: pin-built refuses a tar-build attestation for a branch whose workflow called the signer at main"
-# The caller of a reusable workflow names the ref it runs that workflow at, so a run for a feature
-# branch that calls ci-image-build.yaml@main carries a certificate naming main, which the
-# identity passes. The source ref, which --source-ref alone reads, is the branch the run was for,
-# and the tar-build row takes main's alone.
 root=$(move_fixture pin-tar-build-feature "$TAR_DOCKERFILE")
 attest "$root" "$TAR_NEXT" "$SIGNER@refs/heads/main" cybermonklabs/legion refs/heads/feature \
   github-hosted
@@ -1180,9 +940,6 @@ check "and the signer its certificate names" \
 check "and says no file was written" "$(contains "$out" 'No file was written\.')"
 
 echo "case: pin-built refuses a tar-build attestation whose signer ran at a ref that only starts with main"
-# The run was for main, and main's workflow called the signer at refs/heads/main-next, so the
-# signer's code is that branch's and not main's: only the identity, held to the whole of main's
-# ref, refuses it.
 root=$(move_fixture pin-tar-build-signer-ref "$TAR_DOCKERFILE")
 attest "$root" "$TAR_NEXT" "$SIGNER@refs/heads/main-next" cybermonklabs/legion refs/heads/main \
   github-hosted
@@ -1196,9 +953,6 @@ check "for the ref its certificate names" \
 check "and says no file was written" "$(contains "$out" 'No file was written\.')"
 
 echo "case: pin-built refuses what gh refuses, whatever certificate it names"
-# gh refuses this attestation under pin-built's policy with only `verifying with issuer`, and the
-# certificate pin-built then reads for its message names the signer at main on a GitHub-hosted
-# runner, every field the policy asks for: the read names them and decides nothing.
 root=$(move_fixture pin-refused-matching-certificate "$TAR_DOCKERFILE")
 attest "$root" "$TAR_NEXT" "$SIGNER@refs/heads/main" cybermonklabs/legion refs/heads/main \
   github-hosted refused
@@ -1212,8 +966,6 @@ check "and the certificate it read for the message" \
 check "and says no file was written" "$(contains "$out" 'No file was written\.')"
 
 echo "case: pin-built refuses a PostgreSQL digest carrying another image's label"
-# The configs carry the hash of this tree's pgvector-textsearch recipe, but in the browser
-# image's label: a digest is held to the label its own Dockerfile registers.
 root=$(move_fixture pin-pgvector-other-label "$PGVECTOR_DOCKERFILE")
 attest "$root" "$PGVECTOR_NEXT" "$SIGNER@refs/heads/main" cybermonklabs/legion refs/heads/main \
   github-hosted
@@ -1231,8 +983,6 @@ check "and says no file was written" "$(contains "$out" 'No file was written\.')
 check "and asks gh nothing" "$(is "$(cat "${root%/repo}/state/gh-calls")" "")"
 
 echo "case: pin-built refuses a label holding another recipe hash"
-# The amd64 child carries this tree's recipe and the arm64 child another: every registered
-# platform is read, and one child of another recipe is a digest this tree did not build.
 root=$(move_fixture pin-pgvector-other-recipe "$PGVECTOR_DOCKERFILE")
 attest "$root" "$PGVECTOR_NEXT" "$SIGNER@refs/heads/main" cybermonklabs/legion refs/heads/main \
   github-hosted
@@ -1260,8 +1010,6 @@ check "and says no file was written" "$(contains "$out" 'No file was written\.')
 check "and asks gh nothing" "$(is "$(cat "${root%/repo}/state/gh-calls")" "")"
 
 echo "case: pin-built refuses a PostgreSQL digest of a single amd64 image"
-# crane answers for an image that is no index with that image's config whatever platform is
-# asked, so the arm64 read gets an amd64 config: the digest has no arm64 image.
 root=$(move_fixture pin-pgvector-single-image "$PGVECTOR_DOCKERFILE")
 attest "$root" "$PGVECTOR_NEXT" "$SIGNER@refs/heads/main" cybermonklabs/legion refs/heads/main \
   github-hosted
@@ -1277,7 +1025,6 @@ check "and says no file was written" "$(contains "$out" 'No file was written\.')
 check "and asks gh nothing" "$(is "$(cat "${root%/repo}/state/gh-calls")" "")"
 
 echo "case: pin-built refuses a Dockerfile no row is built from, and adds none"
-# A Dockerfile's first row is written by hand: a move moves a row it finds.
 root=$(move_fixture pin-no-row "$TAR_DOCKERFILE")
 attest "$root" "$TAR_NEXT" "$SIGNER@refs/heads/main" cybermonklabs/legion refs/heads/main github-hosted
 pin_images "$BROWSER" "$PGVECTOR" "" > "$root/.github/ci-images.yaml"
@@ -1292,8 +1039,6 @@ check "and adds no row" \
 check "and says no file was written" "$(contains "$out" 'No file was written\.')"
 
 echo "case: pin-built refuses a Dockerfile BUILT_IMAGES does not register"
-# The file is in the tree and a row is built from it, and neither gives pin-built the label, the
-# platforms and the signer that registering it does.
 root=$(move_fixture pin-unregistered "$BROWSER_DOCKERFILE")
 attest "$root" "$BROWSER_NEXT" "$SIGNER@refs/heads/main" cybermonklabs/legion refs/heads/main \
   github-hosted
@@ -1351,10 +1096,6 @@ for tool in crane gh git; do
 done
 
 echo "case: pin-built writes nothing when one write fails"
-# It stages every new file beside its target before it replaces any, so a directory it cannot
-# write in stops it before the first replace. scripts/e2e sorts after every other path it
-# writes, so the image list and five pins were staged before that write failed: each staged
-# file is removed, and every target keeps its bytes.
 root=$(move_fixture pin-partial-write "$BROWSER_DOCKERFILE")
 attest "$root" "$BROWSER_NEXT" "$SIGNER@refs/heads/main" cybermonklabs/legion refs/heads/main \
   github-hosted
@@ -1363,7 +1104,6 @@ before=$(snapshot "$root")
 run_pin "$root" pin-built "$BROWSER_DOCKERFILE" "$BROWSER_NEXT"
 after=$(snapshot "$root")
 staged=$(find "$root" -name '*.pin-built-*')
-# Before any check, so the harness's rm -rf can empty the directory however the case ends.
 chmod u+w "$root/scripts/e2e"
 check "exits 1" "$(is "$status" 1)"
 check "names the write that failed" "$(contains "$out" "the write of scripts/e2e/pull.sh failed")"
@@ -1371,11 +1111,6 @@ check "and says no file was written" "$(contains "$out" 'No file was written\.')
 check "leaves the whole checkout as it was" "$(is "$after" "$before")"
 check "and no staged file behind" "$(is "$staged" "")"
 
-# replace_fault <root>: puts in that checkout's .github/scripts, which pin-built's PYTHONPATH
-# names, a sitecustomize.py that Python loads at start: where PIN_REPLACE_FAIL_AT is N, the Nth
-# os.replace of the run fails, and where PIN_RESTORE_FAILS names a path, Path.write_bytes of that
-# path fails. Either fails with EPERM, as a replace onto an immutable target does. Nothing else of
-# the run changes, so the failure lands in the replace phase, after earlier targets moved.
 replace_fault() {
   cat > "$1/.github/scripts/sitecustomize.py" <<'PY'
 import os
@@ -1407,8 +1142,6 @@ PY
 }
 
 echo "case: pin-built puts back the files it replaced when a later replace fails"
-# The image list is replaced first, then the second replace fails: the image list goes back to
-# its own bytes, every staged file is removed, and the checkout is as it was.
 root=$(move_fixture pin-replace-fails "$BROWSER_DOCKERFILE")
 attest "$root" "$BROWSER_NEXT" "$SIGNER@refs/heads/main" cybermonklabs/legion refs/heads/main \
   github-hosted
@@ -1424,9 +1157,6 @@ check "says the files replaced before it were put back" \
   "$(contains "$out" 'the files replaced before it were put back\. No file was written\.')"
 
 echo "case: pin-built names each file it could not put back"
-# The same failure, and putting back the image list fails too: the run says that file holds the
-# new digest and tag rather than that nothing was written, removes every staged file, and leaves
-# every other path as it was.
 root=$(move_fixture pin-restore-fails "$BROWSER_DOCKERFILE")
 attest "$root" "$BROWSER_NEXT" "$SIGNER@refs/heads/main" cybermonklabs/legion refs/heads/main \
   github-hosted
@@ -1446,9 +1176,6 @@ check "and every other path, with no staged file, as it was" \
   "$(is "$(without_paths "$after" .github/ci-images.yaml)" "$(without_paths "$before" .github/ci-images.yaml)")"
 
 echo "case: the gate's rule 9 before the copy, and after it"
-# The copy (image-publish.yaml's ci-images job) runs before the gate's package mode reads the package,
-# because that mode reads which rows the package holds. Here the stand-in package holds every
-# row of .github/ci-images.yaml but the last one this script copies.
 state="$work/ordering"
 mkdir -p "$state"
 : > "$state/copied"
@@ -1537,21 +1264,7 @@ check "the gate passes after the copy" "$(is "$status" 0)"
 check "with every row in the package" "$(contains "$out" "holds .* row(s), .* of them in the package")"
 
 echo "case: ci-image-build.yaml's tag step, while the registry does not show the index it pushed"
-# A registry can answer "not found" for a manifest it has just written, and `crane tag` reads the
-# image before it writes the tag, so the publish job's tag step tags again after a wait. The step's
-# `run:` is read out of the workflow by job and step name and run under `bash -e`, the shell GitHub
-# runs a `run:` with where neither the step nor a `defaults.run.shell` names one, from the
-# repository root, as the job's checkout leaves it, with the environment the job gives it for the
-# pgvector-textsearch image, an index of two platforms. The stand-in docker writes the index
-# digest into the metadata file, as buildx does; the stand-in crane fails its first `unseen` tags
-# as crane does for a manifest the registry does not show; the stand-in sleep waits for nothing
-# and logs each wait. Every stand-in logs its calls under $TAG_STATE, and python3 is the real one,
-# which runs ci_images.py's row_tag as the job does.
 build_workflow="$repository/.github/workflows/ci-image-build.yaml"
-# build_step_run <job> <step name>: that step's `run: |` body, unindented, read as
-# release-push.test.sh's workflow_step_run reads it. The job's lines come in on a here-string, not
-# a pipe: this awk exits at the body's end, and under pipefail the writing side of a pipe it left
-# could fail with SIGPIPE.
 build_step_run() {
   local job_lines
   job_lines=$(awk -v job="  $1:" '
@@ -1604,9 +1317,6 @@ SH
 chmod +x "$tag_bin/docker" "$tag_bin/crane" "$tag_bin/sleep"
 tag_state="$work/tag-state"
 tag_temp="$work/tag-temp"
-# run_tag_step <publish> <unseen>: runs the step with PUBLISH=<publish> and crane failing its first
-# <unseen> tags, setting `out` to its combined output and `status` to its exit code. Not a
-# subshell, so both survive the call. The row it starts from names $OTHER.
 run_tag_step() {
   rm -rf "$tag_state" "$tag_temp"
   mkdir -p "$tag_state" "$tag_temp/digests"
@@ -1627,7 +1337,6 @@ run_tag_step() {
   status=$?
   set -e
 }
-# tag_calls <n>: what the crane log holds after <n> tags of the index under its row's tag.
 tag_calls() {
   local i
   for ((i = 0; i < $1; i++)); do

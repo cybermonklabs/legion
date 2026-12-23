@@ -1,20 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `repo-paths.sh`: the seven paths it derives, under today's name and under the name the
-# repository moves to, and each value it refuses.
-#
-# The point of the script is that a repository rename is one environment value, so the two whole
-# tables are written out here as literals rather than derived: a case that recomputed the values
-# the way the script does would pass whatever either of them spelled. The mixed-case owner is the
-# one case where two keys disagree on purpose - npm matches a package's repository.url against the
-# publishing repository case-sensitively, while GitHub Pages serves a lowercased owner - and the
-# ${VERSION} in plugin_download_url is Pulumi's placeholder, which must survive this script
-# uninterpolated, so every expectation naming it is single-quoted here too.
-#
-# Each case runs the real script as a subprocess with GITHUB_REPOSITORY set (or unset) for that
-# case, so what is tested is what a workflow step gets.
-#
-# Run from anywhere: .github/scripts/repo-paths.test.sh
-# CI runs it as //.github/scripts:repo_paths_test, in a test leg of ci.yaml.
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

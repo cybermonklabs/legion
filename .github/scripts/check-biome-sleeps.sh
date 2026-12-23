@@ -1,25 +1,4 @@
 #!/usr/bin/env bash
-# The sleep rule of the TypeScript tests: Biome's plugin .github/biome/no-test-sleep.grit over the
-# whole tree, with the Biome that bun.lock pins and the tree's own configurations, which run it on
-# each *.test.ts, *.test.tsx and *.e2e.ts file outside packages/dispatch/e2e and
-# packages/dispatch/web/src that the Bun list (.github/biome/bun-sleep-allowlist.json) does not
-# name. Biome prints the file and the line of each real-clock sleep it reports. Then, whatever
-# Biome found, check-biome-sleeps.ts checks the policy that keeps the rule in force: the list, its
-# fixed boundary and its base, the configurations, the canaries and the suppressions.
-# .github/ci-notes/ci-job-lint.md#the-sleep-rule-of-the-typescript-tests lists each check.
-#
-# The whole-tree check (check-biome-tree.sh) skips the plugin; this check runs only the plugin
-# (--only=plugin), so neither pays for the other's rules.
-#
-# Exits 1 when Biome reports a sleep or the policy is broken, each named. Exits 2 when this check
-# cannot tell what Biome read or cannot read the policy, or when Biome itself fails. A run that read
-# nothing is never reported clean.
-#
-# Run from anywhere, after `bun install`: .github/scripts/check-biome-sleeps.sh. The policy compares
-# the list with the list at BIOME_SLEEP_BASE where it is set:
-# LEGION_BASE_SHA=<commit> .github/scripts/with-legion-base.sh BIOME_SLEEP_BASE .github/scripts/check-biome-sleeps.sh
-# CI runs it so, as the test target //.github/scripts:check_biome_sleeps, in a leg of a test job of
-# ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -44,7 +23,6 @@ bun .github/scripts/check-biome-sleeps.ts
 policy_status=$?
 set -e
 
-# Biome's summary line, `Checked <n> file(s) in <time>.`, is the record that the run read the tree.
 read_status=0
 if ! checked=$(grep -oE '^Checked [0-9]+ files? in ' "$log"); then
   echo "check-biome-sleeps: Biome printed no summary line, so this check cannot tell what it read" >&2
@@ -54,9 +32,6 @@ elif [[ "$checked" =~ ^Checked\ 0\  ]]; then
   read_status=2
 fi
 
-# Biome exits 1 for the diagnostics it reports, each a sleep, and with another status when it fails.
-# Any policy status other than 0 and 1 reads as 2, whether the policy set it or Bun failed to run it.
-# The worst of the three wins, 2 before 1.
 case $biome_status in
   0 | 1) ;;
   *) biome_status=2 ;;

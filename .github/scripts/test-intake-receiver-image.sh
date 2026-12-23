@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Build and check the normal receiver image before testing an actual-listener image control.
-# //packages/envoy:intake_receiver_image_{arm64,amd64} run it from the checkout; the listener is in
-# their runfiles (intake_receiver_image_check), where rules_go puts a go_binary at <name>_/<name>.
 set -euo pipefail
 usage='usage: test-intake-receiver-image.sh --file DOCKERFILE CONTEXT'
 test "$#" -eq 3 || { echo "$usage" >&2; exit 2; }
@@ -40,7 +37,6 @@ test -f "$listener" && test -x "$listener" || {
 printf 'target: //packages/envoy/cmd/listener:listener\npath: %s\n' "$listener" > "$out/listener.txt"
 sha256sum "$listener" > "$out/listener.sha256"
 
-# Each checker runs in its own shell, so capturing its exit does not disable its errexit.
 check_image() {
   local checked_image=$1 evidence=$2
   checker_status=0
@@ -50,7 +46,6 @@ check_image() {
   printf 'receiver image checker exit (%s): %s\n' "$checked_image" "$checker_status"
 }
 
-# The unique tag belongs to this invocation. Never replace or remove a caller's existing tag.
 docker buildx build --load --provenance=false --tag "$image" --file "$dockerfile" "$context"
 check_image "$image" "$out/normal"
 test "$checker_status" -eq 0
@@ -62,7 +57,6 @@ docker commit "$mutation_container" > "$scratch/control.image"
 control_image=$(<"$scratch/control.image")
 docker image inspect "$image" "$control_image" > "$out/images.json"
 
-# Read the committed image itself, not the mutation container or a fabricated rootfs list.
 docker create --cidfile "$scratch/control.cid" "$control_image" >/dev/null
 control_container=$(<"$scratch/control.cid")
 docker export "$control_container" | tar -t > "$out/control/files.txt"
@@ -70,7 +64,6 @@ cat "$out/control/files.txt"
 docker cp "$control_container:/usr/local/bin/envoy-listener" "$scratch/envoy-listener"
 cmp "$listener" "$scratch/envoy-listener"
 check_image "$control_image" "$out/control"
-# Only the checker's explicit inventory rejection counts. Docker and setup failures do not.
 test "$checker_status" -eq 65
 grep -Fx 'receiver-image-check: unexpected Envoy binaries' "$out/control/checker.log" >/dev/null
 printf 'actual-listener image control: rejected as expected\n'

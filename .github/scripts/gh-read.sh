@@ -1,147 +1,8 @@
 #!/usr/bin/env bash
-# The two ways the scripts beside this file, and the workflow steps that source it, make a GitHub
-# call with the run's token: gh_wait_reset, which every call goes through, and gh_read, a retry
-# ladder over it for transient failures.
-#
-# Sourced, never run: `source "$(dirname "${BASH_SOURCE[0]}")/gh-read.sh"`.
-#
-# gh_wait_reset [--stderr <file>] <command>...: runs the command once. When it fails on one of
-# GitHub's rate limits, it works out when GitHub will answer again and, when that falls before the
-# job's limit (or the step's, below) by at least GH_WAIT_MARGIN seconds, logs one ::warning:: line
-# naming the wait and the limit, sleeps until then and runs the command once more; when that time
-# has passed by the moment it would sleep (a slow host), it runs the command once more at once and
-# logs no wait. When that time falls past the limit, or no limit can be read, it runs nothing more
-# and fails by name at once. Any other failure keeps the command's status and stderr, not its
-# stdout: a failed call can print an error body or only the first pages of a list. The helper
-# returns the final run's status, the copy's status if the saved stdout cannot be read, or 75 if
-# the helper cannot wait for the rate limit or the retry hits it again. Its own lines go to
-# stderr. It copies stdout only after a successful run.
-#
-# --stderr <file> writes the stderr of the run it ended on to <file> instead of stderr, for a
-# caller that reads gh's words (a 404 told apart from a refusal); an earlier run's stderr, and
-# every line of the helper's own, still reach stderr, where the job log holds them.
-#
-# The two limits, told apart by the answer alone, its status and its headers, as GitHub's
-# documentation defines each (REST API, "Rate limits for the REST API", and GraphQL API, "Rate
-# limits and query limits for the GraphQL API", each under "Exceeding the rate limit"); never by
-# its message, which is the server's text: a gateway's 504 can say "API rate limit exceeded" as
-# well as GitHub's own refusal does.
-#   * The hourly budget: a 403 or a 429, or the 200 GraphQL answers its errors with, carrying
-#     x-ratelimit-remaining: 0. The helper reads the reset off GET /rate_limit, which GitHub
-#     serves free of the budget it reports ("Accessing this endpoint does not count against your
-#     REST API rate limit", docs.github.com, REST API, "Rate limit"). The core and graphql budgets
-#     are read, the two the callers spend, and the latest reset of those at 0 is waited for;
-#     neither at 0 means the window turned over since the refusal, and the command runs once more
-#     at once.
-#   * A secondary rate limit, which spends no budget: a 403, a 429 or that 200 carrying a
-#     retry-after header, whose seconds are waited. GitHub asks for at least a minute where a
-#     secondary limit's answer names no retry-after, but such an answer differs from any other 403
-#     by its message alone, so the helper does not wait for one: it is the command's own failure,
-#     which gh_read's ladder, or the caller, answers. gh_read reads the response message only
-#     to retain retries for a headerless secondary limit, never to choose a rate-limit wait.
-# Any other answer, a 504 whatever its message says, is the command's own failure.
-#
-# Where the answer comes from. While the command runs, the first gh on PATH is the helper's own, a
-# script in its work directory that runs the real gh (_gh_read_gh), with that directory taken off
-# PATH again first: a gh that checks it is the first gh on PATH, as a Legion pane's `legion gh`
-# does, still finds itself. So a command that runs gh by name through any wrapper (bash -c, or a
-# shell function that runs it under timeout) hands the helper the answer of the last gh it ran. gh
-# prints no header of an answer but under GH_DEBUG=api, which logs each request and its answer,
-# body and all, from a `* Request at` line to a `* Request took` line, so the helper's gh runs
-# `gh api` under GH_DEBUG=api, keeps the answer's status and headers, and hands on gh's stderr
-# without the log. Under gh_read it traces `gh run list` too. A paginated or run-list command
-# keeps its unread-budget representation for rate decisions. Its final response can separately
-# establish a permanent refusal, before any budget probe. Failed multi-request traces need
-# Python 3.9 or later and the SDK's validated body framing (_gh_read_json_pages).
-# Only a captured empty intermediate redirect is followed. Unsupported framing stays unknown.
-# gh release calls remain untraced: their concurrent requests can contain a draft's body before
-# release-push.sh's leak guard. Standalone non-api gh_wait_reset keeps its existing unread path.
-# When an unread command fails with gh's status 1, GET /rate_limit reports the budget it spends:
-# graphql for `gh api graphql`, core for other api routes and gh run/cache, and either for
-# commands that can use both. An unclassified refusal while that budget is at 0 can still wait.
-# A command that ran no gh by name (git, say) spends no budget, and its failure is its own.
-#
-# Where the limit comes from. GitHub enforces a job's timeout-minutes from the job's start, and
-# a step's from the step's, and the runner exposes neither the limit nor the start to a step.
-# So both limits are passed in: the job's env sets JOB_TIMEOUT_MINUTES, and a step that carries a
-# timeout-minutes of its own sets STEP_TIMEOUT_MINUTES, each the number it stands for, which
-# .github/scripts/check-workflow-files.sh holds equal (and it refuses a step with a limit of its
-# own that reaches this file and passes none):
-#   JOB_TIMEOUT_MINUTES   the job's timeout-minutes, measured from the job's start;
-#   STEP_TIMEOUT_MINUTES  optional: the step's own timeout-minutes, measured from the step's.
-# and both starts are read off the process tree: GitHub's runner starts one Runner.Worker process
-# for each job (actions/runner src/Runner.Listener/JobDispatcher.cs, the worker it spawns per job
-# request), before the job's first step, and each step's shell is that process's child. The
-# nearest Runner.Worker among this shell's parents is the job's start, and its child on the way
-# down is the step's. The earlier of the two limits set is the deadline. With neither set, with
-# no Runner.Worker among the parents (a container job, whose steps run in another process
-# namespace, or a run outside Actions), the helper has no deadline and does not wait.
-#
-# gh_read <command>...: makes up to three attempts through gh_wait_reset for transient failures.
-# A 401, 404 or 410 is permanent. So is a traced 403 whose headers and response message name no
-# rate limit, or a GraphQL 200 whose nonempty errors array contains only NOT_FOUND.
-# A 5xx, 408, 429, failed connection or unread 403 retains the ladder, with GH_RETRY_SECONDS
-# (10 by default) and twice that delay. Existing job/step bounds and rate waits do not change.
-# Results: 0 for complete-command success, including an explicitly handled internal gh failure;
-# 77 for a failed command whose final gh established a permanent refusal; 75 for the existing
-# terminal rate-limit/deadline failure; 1 for unknown failure or an exhausted transient ladder.
-# Failed stdout is suppressed. Every attempt keeps gh's own stderr, without a classifier line.
-# Retrying callers consume 77 at their retry boundary, not by parsing HTTP diagnostics again.
-# Except dispatch-worker-image.sh's first reads of a run it just dispatched, and of its jobs: they
-# retry gh's "(HTTP 404)", GitHub's lag, alone; 77's 401, 410, 403 and NOT_FOUND stay one request.
-# GH_READ_PERMANENT names a private marker throughout the wrapped command, including a nested
-# wait if used. Completed gh calls own it sequentially: each clears it, then a permanent answer
-# writes one fixed word. The last completed gh decides it. Current callers neither background
-# gh nor use a nested wait. Traced run-list stderr is buffered until gh ends.
-#
-# What it reports, and when it warns. The answer of each call gh_wait_reset reads as one status
-# and its headers (a traced `gh api` call without --paginate; not gh run list, not an answer split
-# over several requests: those stay unread here as for the rate decisions above) carries GitHub's
-# X-RateLimit-Resource, -Limit, -Remaining, -Used and -Reset headers. The helper keeps them with
-# the answer's time (its Date, else this host's clock) and the budget the call spent, and sends no
-# request to learn them. The budget:
-#   app-installation-<id>  the App installation a job names, for a call whose token (GH_TOKEN,
-#                          else GITHUB_TOKEN) equals the one it names:
-#                            GH_READ_APP_INSTALLATION  the installation's id;
-#                            GH_READ_APP_TOKEN         its token, compared in memory and written
-#                                                      nowhere;
-#   actions-token          the repository's Actions token: the token of a call in a job of GitHub
-#                          Actions (GITHUB_ACTIONS=true) that names no App, since a job that gives
-#                          gh another token names it;
-#   UNKNOWN                any other call: no token, no Actions job, or a token other than the
-#                          App's a job names. Never the Actions token.
-# A call whose Remaining is below the threshold writes one line, once per budget, resource and
-# reset in a job (marked under RUNNER_TEMP; outside a job, once in a script run):
-#   gh-read.sh: rate warning: budget=<b> resource=<r> remaining=<n> limit=<n> used=<n>
-#     threshold=<n> reset=<UTC> at=<UTC>
-# The threshold is 20% of the limit, rounded up, or GH_READ_WARN_PERCENT per cent of it where a
-# job sets that higher (a whole number; above 100 counts as 100, anything else as unset): a lower
-# setting still warns below 20%. Each script run keeps its answers under RUNNER_TEMP (TMPDIR
-# outside a job) and, when it ends, writes one line for each budget, resource and UTC hour of
-# their time: the answer with the lowest Remaining.
-#   gh-read.sh: rate report: budget=<b> resource=<r> hour=<UTC hour> lowest_remaining=<n>
-#     limit=<n> used=<n> threshold=<n> reset=<UTC> at=<UTC>
-# Both lines, one line each, go to the stderr the script run had when it sourced this file, so
-# no caller's stdout or exit status changes, and a caller that reads gh's stderr does not read
-# them. The script run is the shell that first sources this file: its subshells and command
-# substitutions add their answers to its own, another source in it changes nothing, and the gh
-# the helper puts first on PATH reports nothing. Its EXIT trap writes the report, and callers set
-# or replace an EXIT trap after sourcing this file, so the file defines `trap`: it passes every
-# call to the builtin, and then, in the script run's shell alone, puts the report back in front of
-# the EXIT command the call left, which runs after it with the $? the shell exits with. An EXIT
-# trap set before sourcing is kept the same way, a subshell's own among them. A script run that
-# ends in exec, or first sources this file inside its EXIT trap, writes no report.
 
-# Seconds the deadline must leave after the reset: the repeated call and what the step does after
-# it run in that time. A gh call takes about a second and a paginated read a few.
 GH_WAIT_MARGIN=30
-# This file's absolute path, for the gh the helper puts first on PATH, which sources it: a caller
-# may change directory after sourcing it by a relative path.
 _GH_READ_SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
 
-# Every status is taken with `|| status=$?` and every test sits in an `if`, so a caller under
-# `set -e` (and inherit_errexit) reaches the decision below rather than leaving at the first
-# refused run.
 gh_wait_reset() {
   local into='' dir status=0 kind reset=0 seconds until wake now pause limit deadline why failure=''
   if [ "${1:-}" = --stderr ]; then
@@ -164,16 +25,12 @@ gh_wait_reset() {
       budget\ *) reset=${kind#budget } kind=budget ;;
       secondary\ *) seconds=${kind#secondary } kind=secondary ;;
     esac
-    # Read after the rate_limit read, which can take its whole 30 s bound: a clock from before it
-    # would sleep that long past the reset, into the margin the deadline check left.
     now=$(date +%s)
     wake=$now
     if [ "$kind" = budget ] && [ "$reset" -gt 0 ]; then
       wake=$((reset + 1 > now ? reset + 1 : now))
       until="the API budget is spent until $(_gh_read_utc "$reset")"
     elif [ "$kind" = secondary ]; then
-      # A second past it, as for a reset: `now` is whole seconds, up to one behind the clock, so
-      # now + seconds can fall up to a second short of the wait GitHub asked for.
       wake=$((now + seconds + 1))
       until="GitHub's secondary rate limit asks this call to wait $seconds s (its retry-after), until $(_gh_read_utc "$wake")"
     fi
@@ -188,7 +45,6 @@ gh_wait_reset() {
       fi
     fi
     if [ -z "$failure" ]; then
-      # The refused run's words stay in the log; the run below is the one the caller gets.
       cat "$dir/err" >&2
       now=$(date +%s)
       pause=$((wake > now ? wake - now : 0))
@@ -219,7 +75,6 @@ gh_wait_reset() {
     echo "::error::$failure" >&2
     status=75
   elif [ "$status" -eq 0 ]; then
-    # A caller that checks the status in a condition disables errexit here.
     cat "$dir/out" || {
       status=$?
       printf 'gh-read.sh: could not read the saved output of %s (exit %s)\n' "${1##*/}" "$status" >&2
@@ -247,8 +102,6 @@ gh_read() {
       break
     fi
     [ "$status" -eq 75 ] || status=1
-    # Past a limit, later attempts meet the same refusal. Without a deadline the old ladder
-    # still retries: one of those attempts may follow a short reset.
     if [ "$status" -eq 75 ] && _gh_read_deadline > /dev/null; then
       break
     fi
@@ -258,11 +111,6 @@ gh_read() {
   return "$status"
 }
 
-# _gh_read_shim <dir>: writes <dir>/bin/gh, the gh the commands of one gh_wait_reset meet first
-# on PATH, and <dir>/gh, the path of the real one (the gh on PATH now, or the real gh an
-# enclosing gh_wait_reset named in GH_READ_GH, so a helper run inside another's command does not
-# take that one's gh for the real gh). Writes neither when there is no gh on PATH: the command
-# then runs as it is and leaves no answer to read.
 _gh_read_shim() {
   local real=${GH_READ_GH:-}
   [ -n "$real" ] || real=$(type -P gh) || return 0
@@ -284,23 +132,6 @@ _gh_read_run() {
   return "$status"
 }
 
-# _gh_read_gh <answer file> <gh argument>...: the real gh ($GH_READ_GH) with those arguments, as
-# the gh <dir>/bin/gh runs, with <dir>/bin taken off the front of PATH (the header says why). The
-# answer file gets an answer (_gh_read_answer), or `unread <budget>...`, the budgets the command
-# can spend (_gh_read_budgets), where no answer can be read. Standalone gh_wait_reset traces
-# single-request api calls only. With GH_READ_PERMANENT active, api and run-list calls are
-# traced, including pagination. The permanent classifier sees parsed response evidence, while
-# paginated/run-list and multi-request rate decisions retain the original unread representation.
-# An untraced gh clears the marker, so an unclassified last gh leaves the answer unknown.
-#
-# gh runs as a child here, so a TERM, INT or HUP sent to this process alone (`timeout
-# --foreground`) is passed on to it, and the log, in the helper's work directory, is removed once
-# gh ends. The traps are set before gh starts, and a signal that comes before its pid is known is
-# passed on once it is. gh starts from a subshell in the background: a background simple command
-# would start with INT and QUIT ignored and stdin at /dev/null, and gh keeps an ignored INT until
-# it sets a handler, while a subshell's exec starts it with the signals this process started with
-# (measured with bash 5.2.21; gh-read.test.sh holds it). The subshell hands gh this process's
-# stdin (`gh api --input -` reads it), or none where the caller closed it.
 _gh_read_gh() {
   local answer=$1 status=0 arg traced='' opaque='' classify='' trace pid='' pending='' stdin='' budgets parsed=0
   shift
@@ -335,7 +166,6 @@ _gh_read_gh() {
   pid=$!
   [ -z "$pending" ] || kill -s "$pending" "$pid" 2> /dev/null
   [ -z "$stdin" ] || exec {stdin}<&-
-  # A signal trapped above ends the wait with 128 + its number while gh still runs: wait again.
   while :; do
     status=0
     wait "$pid" || status=$?
@@ -360,11 +190,6 @@ _gh_read_gh() {
   return "$status"
 }
 
-# _gh_read_budgets <gh argument>...: the budgets a gh command can spend, as GET /rate_limit names
-# them: `graphql` for `gh api graphql`, `core` for any other `gh api` route (its first argument
-# that is no flag and no flag's value) and for `gh run`, `gh workflow` and `gh cache` (REST
-# routes alone: the actions API), and `core graphql` for a `gh workflow run` with no --ref (its
-# default-branch lookup is GraphQL) and for gh's other commands.
 _gh_read_budgets() {
   local arg skip='' route=''
   case ${1:-} in
@@ -413,10 +238,6 @@ _gh_read_budgets() {
   if [ "$route" = graphql ]; then echo graphql; else echo core; fi
 }
 
-# _gh_read_answer <log> <answer file> <budgets> [<classify>]: removes the first-request/last-trailer
-# window from stderr. Bodies can forge inner markers, so only the outer window removes trace bytes.
-# A single response supplies metadata directly. A multi-request trace leaves unread budgets
-# and returns 3 for the failed-command parser. Response evidence excludes outgoing bytes.
 _gh_read_answer() {
   awk -v answer="$2" -v budgets="$3" -v classify="${4:-}" '
     BEGIN {
@@ -453,13 +274,6 @@ _gh_read_answer() {
   ' "$1" "$1"
 }
 
-# _gh_read_json_pages <log> <answer> <budgets>: reads a failed multi-request SDK trace.
-# Writes validated status, URL and headers to <answer>, or unread budgets if parsing fails.
-# Appends failed-response evidence to <answer>.evidence and writes a validated GraphQL 200
-# body to <answer>.body. Python 3.9 or later is required.
-# Earlier bodies must have the SDK formatter boundary.
-# An intermediate redirect accepts only captured Content-Length: 0 plus its actual trailer
-# and next request. Stop at the first nonredirect failure, never scan its body for metadata.
 _gh_read_json_pages() {
   python3 - "$1" "$2" "$3" 2> /dev/null <<'PY'
 import re
@@ -572,10 +386,6 @@ except (OSError, ValueError, UnicodeError):
 PY
 }
 
-# Each completed gh clears the command-scoped marker once, and only that failed gh can
-# then set it.
-# Without an SDK trace, the fallback accepts gh's own plain/run-list first line for an unread
-# 401/404/410, but an unread 403 stays unknown and does not exclude a secondary limit.
 _gh_read_permanent() {
   local into=${GH_READ_PERMANENT:-} code url first
   [ -n "$into" ] || return 0
@@ -587,8 +397,6 @@ _gh_read_permanent() {
     401 | 404 | 410) ;;
     403)
       [ -s "$1.evidence" ] || return 0
-      # A missing response message is unknown. SDK omission notes and a bare HTTP 403
-      # diagnostic do not establish that the response excluded a headerless secondary limit.
       grep -qE '^gh: .+ \(HTTP 403\)$|^(failed to get runs: )?HTTP 403: .+ ' \
         "$1.evidence" || return 0
       [ -z "$(_gh_read_limit "$1")" ] || return 0
@@ -609,17 +417,6 @@ _gh_read_permanent() {
   printf 'permanent\n' > "$into"
 }
 
-# _gh_read_refusal <status> <dir>: what a failed run's answer (<dir>/answer) says, by its status
-# and headers alone (the header above): `secondary <seconds>` for a 403 or a 429, or a 200 from
-# GraphQL (the path /graphql, or GitHub Enterprise Server's /api/graphql; a REST route such as
-# repos/o/graphql only ends in it), with a retry-after; `budget` for one with
-# x-ratelimit-remaining: 0; nothing for any other answer (a REST 200 that spent the last unit
-# before gh failed on its own, say), or where no gh ran by name (an empty answer). An unread
-# answer is decided by GitHub's rate_limit route: `budget <reset>` when it shows a budget the
-# command spends at 0, nothing when it shows none or does not answer. It is asked only when the
-# command exited 1, which is how gh exits on an answer it refuses: a command its caller's timeout
-# ended (124) or a signal killed was answered nothing, and the read would add its 30 s bound to
-# every such attempt of an outage that holds connections open.
 _gh_read_refusal() {
   local code url path reset
   [ "$1" -ne 0 ] || return 0
@@ -631,7 +428,6 @@ _gh_read_refusal() {
   path=${path%%\?*}
   case $code in
     unread\ *)
-      # The budgets are words, unquoted on purpose.
       # shellcheck disable=SC2086
       if [ "$1" -eq 1 ] && reset=$(_gh_read_reset ${code#unread } 2> /dev/null) && [ "$reset" -gt 0 ]; then
         echo "budget $reset"
@@ -645,7 +441,6 @@ _gh_read_refusal() {
   _gh_read_limit "$2/answer"
 }
 
-# Header-only calculation shared by rate recovery and permanent classification. No network.
 _gh_read_limit() {
   local retry
   retry=$(_gh_read_header retry-after "$1")
@@ -662,9 +457,6 @@ _gh_read_header() {
   echo "${value%$'\r'}"
 }
 
-# _gh_read_reset [<budget>...]: prints the latest reset (epoch seconds) of the named budgets (core
-# and graphql when none is named) that GET /rate_limit reports at 0, or 0 when none is. Fails with
-# gh's words on stderr when the route does not answer, bounded like every read the ladder makes.
 _gh_read_reset() {
   local reset budget picks=''
   [ "$#" -gt 0 ] || set -- core graphql
@@ -696,9 +488,6 @@ _gh_read_deadline() {
       return 1
     fi
   done
-  # /proc/<pid>/stat: `<pid> (<comm>) <state> <ppid> ...`, the start time 20 fields after the
-  # comm, in clock ticks since boot. The comm can hold spaces and parentheses, so the fields are
-  # read after its last `)`.
   while [ "$pid" -gt 1 ] && read -r line 2> /dev/null < "/proc/$pid/stat"; do
     comm=${line#*\(}
     comm=${comm%)*}
@@ -735,10 +524,6 @@ _gh_read_stat_after_comm() {
 
 _gh_read_utc() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 
-# _gh_read_observe <answer file>: in the helper's gh, once the answer is decided. An answer read
-# as one status and its headers, with the five rate headers whole, adds a line to rate beside the
-# answer file: its time (Date, else this host's clock), its budget, its resource, limit,
-# remaining, used and reset, and the threshold in force (the header).
 _gh_read_observe() {
   local answer=$1 code='' line name value limit='' remaining='' used='' reset='' resource=''
   local date='' at='' percent=${GH_READ_WARN_PERCENT:-}
@@ -779,8 +564,6 @@ _gh_read_observe() {
     "$used" "$reset" "$(((limit * percent + 99) / 100))" >> "${answer%/answer}/rate"
 }
 
-# _gh_read_budget: the budget this gh's token spends, as the header names it. xtrace is off here,
-# so no trace prints a token.
 _gh_read_budget() {
   local -
   set +x
@@ -799,9 +582,6 @@ _gh_read_budget() {
   fi
 }
 
-# _gh_read_note <dir>: after each run of a command: adds the answers its gh calls kept (<dir>/rate)
-# to the script run's, and warns for each below its threshold, once per budget, resource and reset
-# in the job. A mark that cannot be made never silences a warning: only one that exists does.
 _gh_read_note() {
   local rate=$1/rate marks mark at budget resource limit remaining used reset threshold
   [ -s "$rate" ] || return 0
@@ -822,8 +602,6 @@ _gh_read_note() {
   rm -f "$rate"
 }
 
-# _gh_read_report: the script run's EXIT trap (the header): its report, once, from its own shell
-# alone. Returns the $? it was called with, for the caller's EXIT command after it.
 _gh_read_report() {
   local status=$?
   if [ "$BASHPID" = "${_GH_READ_OWNER:-}" ] && [ -z "${_GH_READ_REPORTED:-}" ]; then
@@ -837,7 +615,6 @@ _gh_read_report_lines() {
   local run=${_GH_READ_RUN:-} hour budget resource remaining limit used threshold reset at
   [ -n "$run" ] || return 0
   if [ -s "$run/answers" ]; then
-    # The first answer of the lowest Remaining in each budget, resource and hour.
     while read -r hour budget resource remaining limit used threshold reset at; do
       printf 'gh-read.sh: rate report: budget=%s resource=%s hour=%s lowest_remaining=%s limit=%s used=%s threshold=%s reset=%s at=%s\n' \
         "$budget" "$resource" "$(date -u -d "@$hour" +%Y-%m-%dT%H:00Z)" "$remaining" "$limit" "$used" \
@@ -855,9 +632,6 @@ _gh_read_report_lines() {
   rm -rf "$run"
 }
 
-# _gh_read_exit <action>: this shell's EXIT trap: the report, then <action> (none when empty) with
-# the $? the shell exits with. The condition keeps errexit off the report's status, and each branch
-# starts with that status as $?.
 _gh_read_exit() {
   if [ -z "$1" ]; then
     builtin trap -- '_gh_read_report || :' EXIT
@@ -870,13 +644,9 @@ fi" EXIT
   fi
 }
 
-# _gh_read_held <trap -p output>: sets _GH_READ_ACTION to the EXIT command that output sets, with
-# a trap _gh_read_exit set taken back to the command it wrapped, so that a trap saved with
-# `trap -p` and set again is wrapped once.
 _gh_read_held() {
   local -a words=()
   local head=$'if _gh_read_report; then\n' mid=$'\nelse\n' tail=$'\nfi' action='' inner size
-  # trap -p quotes its output to be read back as shell words: `trap -- '<command>' EXIT`.
   [ -z "$1" ] || eval "words=($1)"
   [ "${#words[@]}" -lt 3 ] || action=${words[2]}
   size=$(((${#action} - ${#head} - ${#mid} - ${#tail}) / 2))
@@ -889,9 +659,6 @@ _gh_read_held() {
   _GH_READ_ACTION=$action
 }
 
-# The trap callers set. The builtin reads their words, whatever their form; then, in the script
-# run's own shell, the EXIT command they leave gets the report put back in front of it (the header
-# says why). A trap already wrapped is wrapped again the same, so the call changes nothing more.
 trap() {
   local status=0 held
   # shellcheck disable=SC2064 # the caller's own words, passed on as they came
@@ -904,11 +671,6 @@ trap() {
   return "$status"
 }
 
-# _gh_read_begin: makes this shell the script run: its answers' directory, the stderr its lines go
-# to, and its EXIT trap, set around the EXIT command this shell already holds. A subshell prints
-# its parent's traps, which it does not run, until it changes a trap of its own, so a subshell
-# first resets a signal that no trap names: that changes no handler, and what still prints is its
-# own. With no such signal left, it keeps none.
 _gh_read_begin() {
   local held all probe='' sig
   _GH_READ_OWNER=$BASHPID _GH_READ_SHELL=$$ _GH_READ_REPORTED='' _GH_READ_LOG=''

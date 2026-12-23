@@ -1,20 +1,4 @@
 #!/usr/bin/env bash
-# The cases of .github/scripts/ci-targets/gate.py, run through the real program, and of the scripts
-# around it (pr-state.sh, cancel-runs.sh and gate.sh) over a stand-in gh that logs and counts each
-# call, so nothing here calls GitHub.
-#
-# decide: each row of "What a run does" (dispatch://INFRA-7964/spec, "The CI gate") with a draft's
-# row first, each with the event's copy of the labels set apart from the labels GitHub gives now;
-# the name ci-ok posts under for each (the plain ci-ok where the run checks its head, or fails an
-# older head or a hold over a pass); the head's standing pass read from the newest attempt's
-# verdicts, leaving out the ones the gate failed itself, so an attempt 1 that passed and an
-# attempt 2 that failed is no pass; a run an earlier version of the gate decided counted as one
-# whose pass could still come, and a run with no record whose gate job was cancelled or failed as
-# one whose pass cannot; and a planted fault in a copy of the program that each row catches.
-# The scripts: two reads on a run with no hold, the head's verdicts and runs under a hold, each
-# run's record read from the gate job its attempt carries, gh's two lines for no record told from a
-# failed download, and the gate job's end of a running run with none; the cancel of older runs
-# alone.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'

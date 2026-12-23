@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Check the native receiver image without any service configuration.
 set -euo pipefail
 image=${1:?usage: check-intake-receiver-image.sh IMAGE}
 scratch=$(mktemp -d)
@@ -27,7 +26,6 @@ while IFS= read -r file; do
 done < "$scratch/files"
 if [ "${#binaries[@]}" -ne 1 ] || [ "${binaries[0]}" != usr/local/bin/envoy-intake-receiver ]; then
   echo 'receiver-image-check: unexpected Envoy binaries' >&2
-  # Only this policy rejection uses 65. Cleanup failures replace it with a tool failure.
   exit 65
 fi
 docker run --rm "$image" --help

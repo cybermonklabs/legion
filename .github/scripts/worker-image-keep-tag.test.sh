@@ -1,52 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `worker-image-keep-tag.sh`: non-release runs keep any image the commit's tag names;
-# only release builds verify main's attestation and the release version before keeping it.
-#
-# Each case runs the real script with a stand-in `docker` and a stand-in `gh` first on PATH.
-#
-# The stand-in docker answers `docker buildx imagetools inspect --format <format> <ref>` as buildx
-# does: the digest read of the case's tag with the case's digest on stdout, or with the case's
-# refusal on stderr and exit 1; and the labels read of the image by that digest, the same way, with
-# the case's labels. The refusals are buildx's own words as release-push.test.sh records them for
-# release-envoy-listener.yaml's Determine latest step (buildx v0.38.1):
-# `ERROR: <image>:<tag>: not found` for a tag the registry does not hold, `unexpected status from
-# HEAD request to <url>: 503 Service Unavailable` for a registry that fails, and
-# `failed to authorize: ... 404 Not Found` for a token endpoint's 404.
-#
-# The stand-in gh holds the attestations the case gives for the image, one line each:
-# `<initiator>|<signer identity>|<source ref>|<source digest>|<runner>`. It answers the
-# attestations read as GitHub does, with `gh api --include`'s status line: 404 where it holds
-# none, else 200. It decides `gh attestation verify` as cli/cli v2.106.0 does, from the flags it
-# is given (pkg/cmd/attestation): it skips an attestation no user made (api/client.go); Sigstore
-# refuses one whose signer is not --cert-identity's or whose runner is not GitHub-hosted under
-# --deny-self-hosted-runners (verification/sigstore.go); and the policy refuses one whose source
-# digest or source ref is not --source-digest's or --source-ref's (verification/extensions.go).
-# With no terminal gh prints only its last line, so the stand-in prints `Error: no attestations
-# found`, `Error: verifying with issuer "sigstore.dev"` or the last attestation's
-# `Error: expected <field> to be <want>, got <have>`, and nothing when one passes.
-# A case can also make either read fail instead (LIST_FAULT, VERIFY_FAULT).
-#
-# Any other call of either stand-in is refused with exit 2. Every call is recorded, so a case says
-# what the script read and with which flags.
-#
-# The cases:
-#   1. no tag (buildx's not-found line): exit 0, no digest written, nothing else read;
-#   2. a non-release run in the interval before attestation: keeps the digest, writes kept=true,
-#      and reads no attestations or labels;
-#   3. a release over an unattested tag: builds and moves the tag without reading labels;
-#   4. a release over a main-attested tag with its own version label: keeps the digest and marker;
-#   5. a release over a tag attested under other terms: builds and moves the tag;
-#   6. a release over a main-attested tag with another version label: builds and moves the tag;
-#   7. a failed attestations read, or an unclassified verify error: exit 1 and no output keys;
-#   8. any other refusal of the tag read: exit 1 and no output keys;
-#   9. a digest that is not sha256:<64 hex>: exit 1 and nothing else read;
-#  10. a release build's refused labels read, and invalid labels JSON: exit 1;
-#  11. an empty input: exit 1 and no read.
-#
-# NO CASE REACHES THE NETWORK: every case is the stand-ins and the script.
-#
-# Run from anywhere: .github/scripts/worker-image-keep-tag.test.sh
-# CI runs it as //.github/scripts:worker_image_keep_tag_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -58,7 +10,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# has_line <text> <line>: true/false for check; whether one line of the text is exactly <line>.
 has_line() { grep -qxF -- "$2" <<<"$1" && echo true || echo false; }
 
 repo=cybermonklabs/legion
@@ -67,19 +18,15 @@ built_sha=b7563a8277b6f7c0f422231635dc920d5f053ce0
 tag="$image:sha-b7563a8277b6"
 released=sha256:76ac0d93baf93fe25cc6ca88cc8546e0f0e4ef0cc95bc053ffd0b59a4c4e8457
 dispatched=sha256:92dd09e49ef26dd923786ef2ae175bf5b4d3b51a3df8c42acacfad0a1b17abe2
-# Another commit, which an image main attested for it was not built from.
 other_sha=a0cbcf0fde5ac203a00f6d768b640f6591987774
 signer="https://github.com/$repo/.github/workflows/worker-image.yaml"
 
-# attested <source digest> [<ref>] [<runner>] [<initiator>]: an attestation this workflow signed
-# in a run started on <ref> (refs/heads/main by default).
 attested() {
   local ref=${2:-refs/heads/main}
   printf '%s|%s@%s|%s|%s|%s' "${4:-user}" "$signer" "$ref" "$ref" "$1" "${3:-github-hosted}"
 }
 main_attested=$(attested "$built_sha")
 
-# labels <revision> <version>: the labels the build step writes, with the Dockerfile's source.
 labels() {
   printf '{"org.opencontainers.image.revision":"%s","org.opencontainers.image.source":"https://github.com/cybermonklabs/legion","org.opencontainers.image.version":"%s"}' "$1" "$2"
 }
@@ -93,8 +40,6 @@ verify_call() {
   printf 'gh [attestation][verify][oci://%s@%s][--repo][%s][--source-digest][%s][--cert-identity][%s@refs/heads/main][--source-ref][refs/heads/main][--deny-self-hosted-runners]' \
     "$image" "$1" "$repo" "$built_sha" "$signer"
 }
-# reads <digest> [verify]: the calls of a case that reads the attestations of <digest>, and
-# verifies them with `verify`.
 reads() {
   printf '%s\n%s' "$digest_read" "$(list_read "$1")"
   [ -z "${2:-}" ] || printf '\n%s' "$(verify_call "$1")"
@@ -193,10 +138,6 @@ exit 2
 SH
 chmod +x "$work/bin/docker" "$work/bin/gh"
 
-# keep <release_version> <tag answer> <attestations> [<labels answer>]: runs the script as the step
-# runs it, with the stand-ins first on PATH and $list_fault and $verify_fault as their faults. It
-# leaves the exit status in $rc, what the script printed (stdout and stderr) in $out, what it wrote
-# to $GITHUB_OUTPUT in $written and the stand-ins' calls in $calls.
 list_fault=""
 verify_fault=""
 keep() {
@@ -216,7 +157,6 @@ keep() {
   written=$(<"$work/output")
   calls=$(<"$work/calls")
 }
-# Each row checks the exit status, every output key and every tool call, in order.
 result() {
   check "$1" "$(is "$rc|$written|$calls" "$2|$3|$4")"
 }

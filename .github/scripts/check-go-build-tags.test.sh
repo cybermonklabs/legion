@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `check-go-build-tags.sh`: every tag a Go file needs set is declared by a
-# `# gazelle:build_tags` line of its package or a package above it, and the check says what it read.
-#
-# Each case builds a miniature repository under a temporary directory and symlinks the real
-# script into it, so the script under test is the file CI runs.
-#
-# Run from anywhere: .github/scripts/check-go-build-tags.test.sh
-# CI runs it as //.github/scripts:check_go_build_tags_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -18,8 +10,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# fixture <name>: a root BUILD.bazel with main's exclude of testdata Go files, and a package
-# packages/a that declares natslive.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -35,7 +25,6 @@ fixture() {
   echo "$root"
 }
 
-# go_file <root> <path> <build line>: a Go file of package x whose constraint is the line.
 go_file() {
   mkdir -p "$(dirname "$1/$2")"
   printf '%s\n\npackage x\n' "$3" > "$1/$2"

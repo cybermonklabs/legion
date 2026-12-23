@@ -102,9 +102,6 @@ run_check "$root"
 check "a file copied into a directory passes" "$(is "$status" 0)"
 
 echo "case: a bind mount of the RUN puts its source at its target, in each spelling Docker reads"
-# The check and check-image-trigger-paths.sh read a mount by one grammar (workflow_paths.py):
-# the type is bind when it names none, the source is source= or src=, the target target=, dst= or
-# destination=.
 for spelling in "type=bind,source=data,target=/repo/data" "src=data,target=/repo/data" "source=data,dst=/repo/data"; do
   root=$(fixture "mount-${spelling//[=,\/]/-}")
   write_dockerfile "$root"
@@ -121,8 +118,6 @@ run_check "$root"
 check "a mount from another stage counts for nothing" "$(is "$status" 1)"
 
 echo "case: an instruction word ends at any white space, and a continued line is one instruction, as BuildKit reads them"
-# BuildKit's splitCommand splits an instruction at the first run of [\t\v\f\r ] after its word, so a
-# tab after COPY or RUN makes the same instruction as a space; the shared grammar reads both.
 root=$(fixture tab-copy)
 write_dockerfile "$root"
 sed -i 's|^COPY data/pages.json data/pages.json$|COPY\tdata/pages.json data/pages.json|' "$root/docker/app.Dockerfile"
@@ -134,8 +129,6 @@ sed -i '/data\/pages.json/d' "$root/docker/app.Dockerfile"
 sed -i 's|^RUN bun build|RUN\t--mount=type=bind,source=data,target=/repo/data bun build|' "$root/docker/app.Dockerfile"
 run_check "$root"
 check "a RUN with a tab before its mount passes" "$(is "$status" 0)"
-# BuildKit ends a line at a line feed alone (bufio.ScanLines), so a vertical tab, a form feed or a
-# lone carriage return after COPY is white space inside the instruction, not the end of its line.
 for space in 'vertical tab:\v' 'form feed:\f' 'carriage return:\r'; do
   name=${space%%:*}
   root=$(fixture "copy-${name// /-}")
@@ -162,7 +155,6 @@ check "names the dropped file" "$(contains "$out" 'which reads data/pages.json')
 printf 'data\n!data/pages.json\n' > "$root/.dockerignore"
 run_check "$root"
 check "passes once a later ! line takes it back" "$(is "$status" 0)"
-# Docker reads a .dockerignore by the same lines, so a vertical tab inside a line ends no pattern.
 root=$(fixture ignored-vertical-tab)
 write_dockerfile "$root"
 printf 'other\vdata\n' > "$root/.dockerignore"

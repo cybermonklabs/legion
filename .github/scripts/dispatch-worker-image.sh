@@ -1,83 +1,4 @@
 #!/usr/bin/env bash
-# Builds the worker image of an e2e.yaml run's head before a kind proof reads it, or waits on a
-# build of that head already started: reads worker-image.yaml's dispatched runs of SHA, validates
-# every page against total_count, leaves out each probe (a run titled `Worker Image probe`, a
-# dispatch with publish false, which pushes no image and holds no group of SHA), and waits on a
-# success, else the oldest queued or in progress; when
-# there is none, dispatches .github/workflows/worker-image.yaml on REF. Its build job builds,
-# probes and pushes REF's head, or keeps the image its ghcr.io/cybermonklabs/legion-worker:sha-<12 hex>
-# tag already names. It prints which run it took, the reused or the dispatched one, with its id
-# and URL, reads that run once to hold it to SHA, then reads the run's jobs until its build job
-# completes, and exits 0 when that job succeeded, printing the job's URL and the run's.
-# The proof does not wait for the run's attest job, which gives it nothing it reads.
-# A commit's publishing builds share one group, so a build job that has not started can wait there behind
-# another run's build of SHA past the step's limit, and that run completes only after its attest
-# job. So once the run's jobs list a build job that has not started, it reads the list again, and
-# a run there completed with success ends the wait with exit 0, naming that run; else the list
-# names the holder, the oldest run there queued or in progress that it has not waited on, and
-# later rounds read the holder's jobs instead of the list, since a successful build job of SHA
-# built or kept its image. The holder's build need not hold the group: a build job queued
-# for a runner holds its commit's group, so while this job's own build waits for a runner, the
-# holder's can wait behind it. The holder's build job's success ends the wait with exit 0,
-# whatever the holder's own status, naming the holder and that job, and its end without success,
-# or jobs that list no build job, send it back to the list.
-# GitHub cancels a commit's pending build when a newer run of the commit queues its own, so when
-# the build job completes cancelled, it reads that list again, up to MOVE_READS reads WAIT_SECONDS
-# apart, until one names a run it has not waited on that completed with success or is queued or in
-# progress (a failed or cancelled run does not stop it), and ends the wait at a success there, as
-# above, or else waits instead on the oldest such run queued or in progress, naming both runs, up
-# to MOVES_MAX times; it dispatches nothing more then.
-# e2e.yaml's head-worker-image job runs it when the select job writes head_worker_image=true, and
-# the proof job waits for that job.
-#
-# Its inputs, from the step's env:
-#   GH_TOKEN           the job's github.token, with `actions: write`, which the dispatch needs.
-#   GITHUB_REPOSITORY  owner/repo, as Actions sets it.
-#   REF                the branch the e2e run was dispatched on (github.ref_name).
-#   SHA                the commit the e2e run checks out (github.sha): the commit whose image the
-#                      proof reads.
-#   WAIT_SECONDS       optional: seconds between two reads of the run's jobs, and between two
-#                      reads of the list after a cancelled build job, 30 by default (the tests
-#                      set 0).
-#   NEW_RUN_WAIT_SECONDS optional: seconds between two reads of a run it dispatched, or of that
-#                      run's jobs, that GitHub answered 404, 10 by default (the tests set 7).
-#   GH_RETRY_SECONDS   optional: gh-read.sh's pause before a refused read is made again.
-#
-# It prints one ::error:: line and exits 1 when:
-#   * every read of worker-image.yaml's initial runs of SHA is refused, or their list is incomplete,
-#     capped or otherwise invalid (it then dispatches nothing),
-#   * the dispatch call fails,
-#   * GitHub's answer to the dispatch names no run (no workflow_run_id),
-#   * the run builds a commit other than SHA, at its first read,
-#   * every read of the run is refused,
-#   * GitHub answers 404 to each of the four first reads of a run it dispatched, or to each of the
-#     four first reads of that run's jobs,
-#   * every read of the run's jobs is refused,
-#   * the run's build job completes with any conclusion but success, cancelled included when
-#     MOVE_READS reads of the list after it hold no other run to wait on,
-#   * GitHub refuses every read of that list read again after a cancelled build job, or while the
-#     build job has not started, or every read of the holder's jobs,
-#   * a later list of runs is incomplete, capped or otherwise invalid (it stops without retrying),
-#   * the build jobs of MOVES_MAX + 1 runs it waited on each complete cancelled,
-#   * or the run completes while its jobs list no build job, so with no result of that job.
-#
-# It sends the dispatch once, through gh-read.sh's gh_wait_reset, since a dispatch GitHub took but
-# whose answer was lost would start a second build if sent again, and reads the list of runs, the
-# run and the run's jobs through gh_read, which ends a read at a 404. GitHub can answer 404 for a
-# run it has just created, so the first read of a run it dispatched, and the first read of that
-# run's jobs, each read again through a 404, up to four reads NEW_RUN_WAIT_SECONDS apart; any other
-# 404, a reused run's or one it moved to included, ends the script. Each round of the wait that
-# does not read the build job completed cancelled makes at most two calls: the read of the run's
-# jobs, then, while they list no build job, a read of the run, or, while they list a build job that
-# has not started, a read of the list of runs while it knows no holder, else a read of the holder's
-# jobs. A round that reads the build job completed cancelled makes the read of the run's jobs,
-# then, after each of the first MOVES_MAX cancelled build jobs, 1 to MOVE_READS reads of that list,
-# WAIT_SECONDS apart, and one read of the run it moves to when it moves; after one more cancelled
-# build job it reads the list no more. The step's timeout-minutes bounds the wait.
-#
-# Run from anywhere: GH_TOKEN=... GITHUB_REPOSITORY=... REF=... SHA=...
-#   .github/scripts/dispatch-worker-image.sh
-# Its tests are in dispatch-worker-image.test.sh, which a test leg of ci.yaml runs.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -92,33 +13,14 @@ for input in GH_TOKEN GITHUB_REPOSITORY REF SHA; do
   fi
 done
 WAIT_SECONDS=${WAIT_SECONDS:-30}
-# GitHub can answer 404 for 0.3-1.6 s after a dispatch, and the read 10 s later finds the run: 4
-# reads 10 s apart leave 30 s for it.
 NEW_RUN_WAIT_SECONDS=${NEW_RUN_WAIT_SECONDS:-10}
 NEW_RUN_READS=4
-# How many reads a 404 at the first read of the run, and at the first read of its jobs, may take:
-# NEW_RUN_READS for a run this script dispatched, until its jobs are first read; 1 for a reused one
-# and for one it moved to.
 new_run_reads=1
-# A pending build is cancelled only when a newer build of its commit is queued, and each of the 4
-# proofs .github/e2e-scripts.json marks head_worker_image dispatches one build at most: of one
-# wave of their builds, a job can wait on at most 3 that get cancelled.
 MOVES_MAX=3
-# 7 reads WAIT_SECONDS apart span 180 s at 30: over twice the 79 s GitHub's list has lagged a run.
 MOVE_READS=7
-# The runs this script waited on, in turn: the reused or dispatched one, then each it moved to.
 followed=()
-# The holder: the oldest run of SHA the list names queued or in progress that the script has not
-# waited on, taken while the build job of run run_id has not started, as "<id> <html_url>", or
-# nothing while the script knows none. Its build need not hold the commit's group, which run
-# run_id's own build holds while it waits for a runner; a successful build job of SHA built or
-# kept its image.
 holder=''
 
-# read_run <var> <reads> <what> <command>...: sets <var> to what gh_read <command>... printed and
-# returns gh_read's status. With <reads> above 1, a read gh_read ends on a 404 (its status 77, and
-# gh's words "(HTTP 404)") is made again, up to <reads> reads NEW_RUN_WAIT_SECONDS apart, and a 404
-# at the last of them prints one ::error:: line naming <what> and exits 1.
 read_run() {
   local var=$1 reads=$2 what=$3 n=1 output status=0 words
   shift 3
@@ -149,12 +51,6 @@ read_run() {
   return "$status"
 }
 
-# find_run [<note>]: reads worker-image.yaml's dispatched runs of SHA, validates every page against
-# total_count, and prints each run listed but a probe, newest first as GitHub lists them, with its
-# status and conclusion, <note> naming the read. Of the runs this script has not waited on yet, sets
-# success_run to one completed with success and live_run to the oldest queued or in progress, each as
-# "<id> <html_url>" or nothing when there is none. An invalid list exits 1 without retrying;
-# when GitHub refuses every read, returns gh_read's status.
 find_run() {
   local pages runs id status conclusion html_url listed=''
   success_run='' live_run=''
@@ -168,7 +64,6 @@ find_run() {
     echo "::error::Cannot use worker-image.yaml's dispatched runs of $SHA: the workflow-run list is incomplete or invalid (see the completeness error above). This job dispatches no further build."
     exit 1
   fi
-  # GitHub lists the newest run first, so this walks the list from its oldest run.
   while read -r id status conclusion html_url; do
     if [ -z "$id" ]; then
       continue
@@ -186,9 +81,6 @@ find_run() {
   echo "worker-image.yaml's dispatched runs of $SHA${1:+ ($1)}, newest first: ${listed:-none}"
 }
 
-# take_run: reads run run_id once, through read_run, to hold it to SHA, and sets url to its
-# html_url; prints one ::error:: line and exits 1 when GitHub refuses every read of it or it builds
-# another commit.
 take_run() {
   if ! read_run run "$new_run_reads" "worker-image.yaml run $run_id, which this job dispatched" \
     gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --jq '"\(.head_sha) \(.html_url)"'; then
@@ -202,9 +94,6 @@ take_run() {
   fi
 }
 
-# take_success <how run run_id stands>: prints that run success_run, a dispatched run of SHA this
-# script has not waited on, completed with success, so its build job built or kept SHA's image,
-# and exits 0.
 take_success() {
   local id html_url
   read -r id html_url <<<"$success_run"
@@ -212,10 +101,6 @@ take_success() {
   exit 0
 }
 
-# read_holder: reads the jobs of run holder once, through gh_read. A successful build job of
-# that run built or kept SHA's image, whatever the run's own status, so it then prints that run
-# and job and exits 0; one that completed otherwise, or jobs that list none, forget the holder,
-# so the next round reads the list again; one not completed is added to waiting.
 read_holder() {
   local id html_url build status conclusion job_id job_url
   read -r id html_url <<<"$holder"
@@ -268,8 +153,6 @@ fi
 followed=("$run_id")
 take_run
 
-# The build job builds, probes and pushes the image or keeps the image its tag already names;
-# the attest job gives the proof nothing it reads, so the wait ends at the build job's result.
 while :; do
   if ! read_run build "$new_run_reads" "the jobs of worker-image.yaml run $run_id ($url), which this job dispatched" \
     gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" \
@@ -281,8 +164,6 @@ while :; do
   if [ -n "$build" ]; then
     read -r status conclusion job_url <<<"$build"
     if [ "$status" = completed ]; then
-      # GitHub cancels a commit's pending build when a newer run of the commit queues its own, so
-      # another run of SHA may have taken this one's place, and GitHub's list can name it late.
       if [ "$conclusion" = cancelled ]; then
         if [ "${#followed[@]}" -gt "$MOVES_MAX" ]; then
           printf -v names '%s, ' "${followed[@]}"
@@ -335,10 +216,6 @@ while :; do
     fi
     waiting="run $run_id is $status, and its jobs list no build job yet"
   fi
-  # A build job that has not started can wait in its commit's group behind another run's build of
-  # SHA past the step's limit, though that build succeeded, and that run completes only after its
-  # attest job, so a success listed, or the success of the holder's build job, ends the wait. Jobs
-  # that list no build job have none waiting there yet, so that round reads the run alone.
   if [ -n "$build" ] && [ "$status" != in_progress ]; then
     if [ -n "$holder" ]; then
       read_holder

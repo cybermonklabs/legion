@@ -1,32 +1,5 @@
 #!/usr/bin/env bash
-# Tests for `release-bump.sh`: the version it computes for each kind of commit, and its refusal
-# of a previous version that is not a plain X.Y.Z, each field a number without leading zeros.
-# That version comes from a release tag's name, which anyone who can push a tag chooses, so each
-# refusal case is a name an attacker could pick.
-#
-# One repository holds a linear history, one commit per kind, each touching pkg/:
-#   seed (tag pkg-v1.2.3) -> fix -> feat -> feat! -> docs -> other (touches other/ only)
-# and each case runs the script under test over a range of it. The refusal cases use the
-# breaking-change range, where the script computes the major version with shell arithmetic,
-# which runs a command in the subscript of an array the script has set (`bump[$(…)]`); without
-# the refusal, that payload runs and comes back as the version. Each case checks nothing ran.
-# The leading-zero case uses the feature range, where `1.010.0` would read its minor field as
-# octal 8 and come back as `1.9.0`, lower than the version it bumps.
-#
-# Case 3 reads a --patch-path over the docs: commit, which bumps nothing on its own, so the
-# --patch-path read alone decides between a patch and none. A stub git first on PATH runs the
-# real one, and fails that read (`git log -1`) as git fails in a repository it cannot read when
-# GIT_FAIL_PATCH_READ is set: the failure must refuse, since none skips the release.
-#
-# Case 4 gives commits that touch pkg/ a message with no text to classify: U+2003 alone, which
-# the shell's [:space:] matches under C.UTF-8, the runner's locale, and an empty one. Each still
-# touches the paths, so it is never empty: none without a --patch-path, a patch with one.
-#
-# Run from anywhere: .github/scripts/release-bump.test.sh
-# CI runs it as //.github/scripts:release_bump_test, in a test leg of ci.yaml.
 set -euo pipefail
-# Hermetic: the developer's global/system git config (commit.gpgsign, core.hooksPath) must not
-# reach the fixture repository.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -138,7 +111,6 @@ check "a feat: in the range decides alone, and the --patch-path is never read: m
 
 echo
 echo "Case 4: a commit that touches the paths is never empty, whatever its message"
-# U+2003 (EM SPACE) as its UTF-8 bytes, so the message does not depend on the test's own locale.
 em=$(printf '\342\200\203')
 check "C.UTF-8's [:space:] matches U+2003, so this case reads that message as the runner's shell does" \
   "$(LC_ALL=C.UTF-8 bash -c '[[ $1 == [[:space:]] ]]' _ "$em" && echo true || echo false)"

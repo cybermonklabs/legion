@@ -1,19 +1,4 @@
 #!/usr/bin/env bash
-# Every build tag a Go file needs set is declared for its package. A file needs a tag set when its
-# //go:build line names the tag outside a negation, other than a platform's, a Go release's and
-# the tags Gazelle always ignores (race, cgo, purego, msan, gc, gccgo). Gazelle reads the tags of
-# each `# gazelle:build_tags` line in the package's BUILD.bazel and in every BUILD.bazel above it,
-# and puts a file whose tag none of them declares in no target's srcs. //:gazelle_test notices
-# that only for a file a BUILD.bazel already lists, and bazel/test-inventory.sh only for a test
-# file, so without this check a new library file would be compiled nowhere and no check would fail
-# (docs/testing/a-go-change-commits-the-build-files-gazelle-writes.md).
-#
-# Go files a `# gazelle:exclude` pattern covers are left out, since Gazelle never reads them.
-# UNDECLARED names the tags that stay undeclared on purpose, each with its reason.
-#
-# Run from anywhere: .github/scripts/check-go-build-tags.sh
-# CI runs it as //.github/scripts:check_go_build_tags, and its tests as
-# //.github/scripts:check_go_build_tags_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

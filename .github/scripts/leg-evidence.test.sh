@@ -1,26 +1,4 @@
 #!/usr/bin/env bash
-# Tests for .github/scripts/leg-evidence.sh, the evidence a test leg keeps beside a run's BEP: each
-# result's provenance in test-results.jsonl, each target's testlogs directory found by the test.log
-# URI the BEP names, each failed action's stderr the BEP names, the test2json events of each
-# executed result of a Go test leg/go-tests lists (a wrapper's among them, a reused result's and an
-# unlisted shell harness's not), converted with the Go SDK's test2json leg/test2json names and never
-# a go on PATH (a stand-in go first on PATH records each call and fails), a leg whose leg/test2json
-# is missing, a leg with no such list, a run that left no BEP, a cut-off BEP, a directory or file
-# that is gone or a URI that is no file path, and a usage it does not know.
-#
-# The fixture BEPs are Bazel's own, captured with --nobuild_event_json_file_path_conversion
-# (tools/bazelci/testdata/bazel/<shape>/command.txt): cold, three targets that ran (one of an
-# external repository, one with test outputs), and flaky, a test whose first attempt failed and
-# whose second passed. Each is staged as the Go tests of tools/bazelci/bep stage it: its testlogs
-# copied under $TMPDIR (mktemp -d honours it) and every URI into the captured testlogs directory
-# pointed at the copy.
-#
-# LEG_EVIDENCE_TEST_TEST2JSON names the Go SDK's test2json: the target passes //bazel/go:test2json,
-# from the root of the runfiles; run outside Bazel, set it to a test2json of your own (an absolute
-# path), such as one built into a new directory: `d=$(mktemp -d) && go build -o "$d/test2json"
-# cmd/test2json`.
-#
-# Run from anywhere: LEG_EVIDENCE_TEST_TEST2JSON=<test2json> .github/scripts/leg-evidence.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -31,11 +9,8 @@ shapes="$script_dir/../../tools/bazelci/testdata/bazel"
 source "$script_dir/test-lib.sh"
 
 work=$(mktemp -d)
-# One removal, of this harness's own root by its exact path.
 trap 'rm -rf "$work"' EXIT
 
-# stage <shape> <runner temp> <run> [<jq edit>]: the shape's BEP as <runner temp>/leg/<run>/bep.json,
-# its URIs pointed at a copy of its testlogs under <runner temp>/bazel-out/k8-fastbuild/testlogs.
 stage() {
   local shape=$1 temp=$2 run=$3 edit=${4:-.}
   local testlogs="$temp/bazel-out/k8-fastbuild/testlogs"
@@ -48,8 +23,6 @@ stage() {
   printf '%s\n' "${data//"$root"/"file://$testlogs/"}" | jq -c "$edit" > "$temp/leg/$run/bep.json"
 }
 
-# run_tool <runner temp> <argument>...: runs the script, its stdout in $out, stderr in $err, exit
-# status in $status.
 run_tool() {
   local temp=$1
   shift
@@ -142,11 +115,6 @@ check "exits 0" "$(is "$status" 0)"
 check "keeps both attempts written before the cut" "$(is "$(wc -l < "$temp/leg/ordinary/test-results.jsonl" | tr -d ' ')" 2)"
 check "still copies the directory" "$(is "$(test -f "$temp/leg/ordinary/testlogs/flaky_test/test.log" && echo yes)" yes)"
 
-# The Go cases run a copy of the script in a scratch checkout that holds a Go module, pkg/
-# (example.com/m/pkg), since the script finds a package's module from its own place. In the cold
-# shape, //:pass_test's result is relabelled //pkg:wrapped_test, a Go wrapper (an sh_test that runs
-# its inner go_test), its test.log the inner's -test.v output, and leg/go-tests lists it, as
-# ci-leg.sh prepare does; //:reports_test, which it does not list, is a shell harness.
 checkout="$work/checkout"
 mkdir -p "$checkout/.github/scripts" "$checkout/pkg"
 cp "$tool" "$checkout/.github/scripts/"
@@ -156,8 +124,6 @@ case ${LEG_EVIDENCE_TEST_TEST2JSON:?the Go SDK test2json the target passes (the 
   *) test2json="$script_dir/../../$LEG_EVIDENCE_TEST_TEST2JSON" ;;
 esac
 [ -x "$test2json" ] || { echo "leg-evidence.test.sh: LEG_EVIDENCE_TEST_TEST2JSON names no program: $test2json" >&2; exit 1; }
-# A stand-in go first on PATH for the Go cases, which records each call in $go_calls and fails: the
-# script converts with the test2json leg/test2json names and runs no go.
 standin="$work/standin"
 go_calls="$work/go-calls"
 mkdir -p "$standin"
@@ -167,8 +133,6 @@ printf 'go %s\n' "\$*" >> "$go_calls"
 exit 97
 EOF
 chmod +x "$standin/go"
-# stage_go <runner temp> [<jq edit>]: the cold shape so changed, leg/go-tests, and leg/test2json
-# naming the Go SDK's test2json, as ci-leg.sh prepare writes them.
 stage_go() {
   stage cold "$1" ordinary "if .id.testResult[\"label\"] == \"//:pass_test\" then .id.testResult[\"label\"] = \"//pkg:wrapped_test\" else . end | ${2:-.}"
   printf '%s\n' 'exec ${PAGER:-/usr/bin/less} "$0" || exit 1' 'Executing tests from //pkg:wrapped_test' \
@@ -177,8 +141,6 @@ stage_go() {
   printf '%s\n' //pkg:wrapped_test > "$1/leg/go-tests"
   printf '%s\n' "$test2json" > "$1/leg/test2json"
 }
-# run_copy <runner temp> <argument>...: run_tool over the scratch checkout's copy, with the
-# stand-in go first on PATH and $go_calls emptied first.
 run_copy() {
   local tool="$checkout/.github/scripts/leg-evidence.sh" path=$PATH
   : > "$go_calls"

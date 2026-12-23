@@ -1,39 +1,8 @@
 #!/usr/bin/env bash
-# The script of the composite action beside it (action.yml): it builds packages/envoy's spec-check
-# command from the checkout of this repository the runner fetched for the action, and runs
-# `spec-check tree` over a spec directory of the caller's checkout. The action runs it as
-# `bash "$GITHUB_ACTION_PATH/check.sh" <mode>`, so its file mode does not matter, and a person can
-# run it by hand the same way, with GITHUB_WORKSPACE pointed at any tree.
-#
-# Usage: check.sh build | check.sh run
-#
-#   build  Builds ./cmd/spec-check of $GITHUB_ACTION_PATH/../../../packages/envoy into
-#          $RUNNER_TEMP/spec-check/bin/spec-check, with its module cache in
-#          $RUNNER_TEMP/spec-check/mod and its build cache in $RUNNER_TEMP/spec-check/build, the
-#          two directories the action's cache steps restore and save. The build is
-#          .github/scripts/build-envoy-command.sh, the one build of both composite actions of
-#          this repository, which holds the settings that keep the caller's job out of it. It
-#          exits with go build's status.
-#   run    Runs `spec-check tree --dir <dir>` with that binary, or SPEC_CHECK_BINARY when set to
-#          an absolute executable path, <dir> being SPEC_CHECK_PATH
-#          resolved against GITHUB_WORKSPACE (an absolute path stays as it is), with --allow-empty
-#          when SPEC_CHECK_ALLOW_EMPTY is `true`. The binary's standard error goes to the log, and
-#          its standard output to $RUNNER_TEMP/spec-check/stdout, which this script then prints.
-#          When that output holds the count line, `spec-check: <dir>: <n> statements, <n> checks,
-#          <n> components, <n> interfaces, <n> terms; the tree is valid`, `... is refused` or
-#          `... is empty` (each noun in the singular for one), it appends `count=<n>`, the number
-#          of statements, to GITHUB_OUTPUT. It exits with the binary's status: 0 valid or empty,
-#          1 refused, 2 not judged (no count line then).
-#
-# Both modes need GITHUB_ACTION_PATH and RUNNER_TEMP. run also needs GITHUB_WORKSPACE,
-# GITHUB_OUTPUT, SPEC_CHECK_PATH and SPEC_CHECK_ALLOW_EMPTY, which is exactly `true` or `false`. A
-# missing variable, a SPEC_CHECK_ALLOW_EMPTY of any other value, a run before a build, or a mode
-# other than the two is exit 2, with one line on standard error.
 set -euo pipefail
 
 usage='usage: check.sh build|run'
 
-# refuse prints one line on standard error and exits 2, the status of a check that did not run.
 refuse() {
   echo "spec-check action: $*" >&2
   exit 2

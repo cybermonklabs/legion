@@ -1,40 +1,4 @@
 #!/usr/bin/env bash
-# Tests for check-go-work-sum.sh over fixture workspaces. A file proxy serves their requirements,
-# so no case reaches the network. Each check uses GOTOOLCHAIN=local and a cold module cache.
-#
-# Each workspace uses ./packages/envoy/infra and holds packages/daemon/docker/worker.Dockerfile, a
-# fixture of the worker image's go-modules stage in the real stage's shape: built FROM a go-base
-# stage whose WORKDIR is /src, a `go work edit -dropuse` that drops that module, then a RUN with a
-# bind mount that runs go mod download through /tmp/retry-fetch.sh; its comments name another
-# module to drop, which the check must not read.
-# With every hash committed and each go.mod at the workspace's resolution, the check passes. It
-# names a missing content hash, once, for the root workspace alone, a missing go.mod hash of an
-# unselected version, a hash held only outside the workspace, and a go.mod that requires a version
-# below the one the workspace resolves, with the diff go work sync makes to it, also where the
-# caller's GOCACHE is read-only.
-# A used module that commits a go.sum passes when that go.sum is tidy with no workspace, and is
-# named, with the diff, when it lacks a go.mod hash that go.work.sum holds.
-# Where only infra raises a module's version, the worker image's workspace selects the lower one:
-# the check names that version's content hash, which a download in the root workspace never
-# writes, and passes once go.work.sum holds it. It fails, naming the Dockerfile's line, when the
-# Dockerfile drops a module go.work does not use. A second `-dropuse` of b drops b too, and the
-# check names b and the content hash the smaller workspace needs: on a continued RUN, past a blank
-# line inside the continuation, with -print or -json given false, with the stage's go.work named
-# as the file (resolved against the WORKDIR), and in an exec-form RUN, also inside its `sh -c`.
-# The same text drops nothing in a RUN that prints it (echo), in a LABEL, after the download, in an
-# earlier or a later stage, or in a `go work edit` that writes no go.work (-print or -json true).
-# It fails, naming the Dockerfile, when there is no `-dropuse` before the download, no stage is
-# named go-modules or that stage runs no go mod download, and naming the line, on a heredoc RUN,
-# another `go work edit` flag (-use, -replace, -dropreplace, -go, -toolchain), a boolean value Go
-# refuses, another file or two files, a go work subcommand other than edit (use, sync), a script
-# other than the retry wrapper (handed the edit, the download or nothing), the wrapper handed
-# anything but the download, and another program handed a go command.
-# Each case checks that the checkout's sum files stay unchanged. The fifth case kills the check
-# with SIGKILL while a stand-in Go is writing to the copy, which it waits for up to the test's own
-# time limit.
-#
-# Run from anywhere: .github/scripts/check-go-work-sum.test.sh
-# CI runs it as //.github/scripts:check_go_work_sum_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -48,8 +12,6 @@ trap 'chmod -R u+w "$work" 2> /dev/null; rm -rf -- "$work"' EXIT
 
 export GOPROXY="file://$work/proxy" GOTOOLCHAIN=local GOFLAGS=-modcacherw GOWORK='' GOENV=off GONOSUMDB='' GOPRIVATE=''
 
-# The proxy serves two dep versions. The older go line in other makes Go read the go.mod of
-# dep v1.0.0 even though the workspace selects v1.1.0.
 python3 - "$work/proxy" <<'PY'
 import json, pathlib, sys, zipfile
 
@@ -72,18 +34,12 @@ for name, version, directives in (
         z.writestr(f"{module}@{version}/{name}.go", f"package {name}\n")
 PY
 
-# The real stage's drop, and its download: a bind mount and a shell script handed the command, as
-# packages/daemon/docker/worker.Dockerfile runs it, with a comment inside the continuation.
 DROP_RUN='RUN go work edit -dropuse=./packages/envoy/infra'
 DOWNLOAD_RUN='RUN --mount=type=bind,source=retry-fetch.sh,target=/tmp/retry-fetch.sh \
     sh /tmp/retry-fetch.sh go mod download \
 # Docker skips a comment inside a continued instruction: go work edit -dropuse=./a
     && echo downloaded'
 
-# write_dockerfile <root> <drop> <between> <download>: write <root>'s fixture of the worker
-# image's Dockerfile: a comment, a go-base stage whose WORKDIR is /src, and the go-modules stage
-# built FROM it, as the real one is, with its COPY (the drop starts on line 7); then each of
-# <drop>, <between> and <download> that is not empty, one after another.
 DROP_LINE=7
 write_dockerfile() {
   local part
@@ -97,9 +53,6 @@ write_dockerfile() {
   } > "$1/packages/daemon/docker/worker.Dockerfile"
 }
 
-# tree <name>: create a workspace using ./a and ./packages/envoy/infra, a module that requires
-# nothing, with a fixture of the worker image's Dockerfile that drops infra, and echo its root. It
-# keeps a Git index, as a checkout does.
 tree() {
   local root="$work/$1"
   mkdir -p "$root/.github/scripts" "$root/a" "$root/packages/envoy/infra" "$root/packages/daemon/docker"
@@ -125,10 +78,6 @@ MOD
   echo "$root"
 }
 
-# image_tree <name>: a workspace in which only packages/envoy/infra raises dep to v1.1.0: a
-# requires and imports other v1.0.0 alone, whose go.mod requires dep v1.0.0, and infra requires
-# and imports dep v1.1.0. Its go.work.sum holds what a download in that workspace writes. Echoes
-# its root.
 image_tree() {
   local root
   root=$(tree "$1")
@@ -146,8 +95,6 @@ selected=$(grep '^example\.com/dep v1\.1\.0 h1:' "$seed/go.work.sum" || true)
 unselected=$(grep '^example\.com/dep v1\.0\.0/go\.mod h1:' "$seed/go.work.sum" || true)
 check "the seed has the selected dep content hash" "$(is "${selected:+present}" present)"
 check "the seed has the unselected dep go.mod hash" "$(is "${unselected:+present}" present)"
-# The image seed: the same download again with infra dropped from go.work, as the worker image's
-# go-modules stage drops it, adds dep v1.0.0's content hash.
 image_seed=$(image_tree image-seed)
 image_only=$(grep '^example\.com/dep v1\.0\.0 h1:' "$image_seed/go.work.sum" || true)
 check "the image seed's root workspace download writes no dep v1.0.0 content hash" "$(is "${image_only:-absent}" absent)"
@@ -159,14 +106,11 @@ if ((FAIL > 0)); then
   summary "fixture seed"
 fi
 
-# stage_fixture <root>: track what the case wrote, as a checkout tracks it, and keep a copy of
-# its go.work.sum to compare with after the check.
 stage_fixture() {
   git -C "$1" add -A
   cp -- "$1/go.work.sum" "$1.committed"
 }
 
-# run_check <root>: stage the tree and run the check on a cold cache, recording output and status.
 run_check() {
   stage_fixture "$1"
   status=0
@@ -246,16 +190,11 @@ case "$1 $2" in
 esac
 SH
 chmod +x "$work/stand-in/bin/go" "$work/stand-in-root/bin/go"
-# Give the check its own process group so SIGKILL stops both it and the stand-in Go.
 set -m
 (cd "$root" && export PATH="$work/stand-in/bin:$PATH" STAND_IN_WROTE="$work/killed.wrote" TMPDIR="$work" &&
   exec .github/scripts/check-go-work-sum.sh > /dev/null 2>&1) &
 pid=$!
 set +m
-# Wait for the stand-in to write for as long as the test may run: Bazel's TEST_TIMEOUT, the test's
-# own limit, or, run by hand, the 120 s run_check gives each check. The check reads the Dockerfile
-# with python3 before it reaches the stand-in, which takes seconds on a loaded box, so a fixed wait
-# can end first. A check that exits before the stand-in writes ends the wait too.
 limit=${TEST_TIMEOUT:-120}
 until [[ -e "$work/killed.wrote" ]] || ((SECONDS >= limit)) || ! kill -0 "$pid" 2> /dev/null; do
   sleep 0.1
@@ -267,8 +206,6 @@ wait "$pid" 2> /dev/null || status=$?
 check "the check ends on SIGKILL" "$(is "$status" 137)"
 assert_unchanged "$root"
 
-# behind_tree <name>: a workspace using ./a, ./b and ./packages/envoy/infra, whose b requires dep
-# v1.0.0, below the v1.1.0 a requires and the workspace resolves, and imports it. Echoes its root.
 behind_tree() {
   local root
   root=$(tree "$1")
@@ -296,8 +233,6 @@ check "b/go.mod is still the committed file, byte for byte" \
 check "no b/go.sum was created" "$([[ ! -e "$root/b/go.sum" ]] && echo true || echo false)"
 assert_unchanged "$root"
 
-# Bazel's sandbox mounts the caller's GOCACHE read-only. go work sync writes the module index
-# there, and a package whose index it cannot write does not load, silently.
 echo "case 7: the caller's GOCACHE is read-only"
 root=$(behind_tree read-only-cache)
 cache="$work/gocache-read-only"
@@ -311,9 +246,6 @@ check "shows the requirement the sync raised" \
   "$(grep -Fxq -- '  +require example.com/dep v1.1.0' <<< "$out" && echo true || echo false)"
 assert_unchanged "$root"
 
-# standalone_tree <name>: a workspace using ./a, ./b and ./packages/envoy/infra, whose b requires
-# the dep version the workspace resolves, imports it, and commits the go.sum that go mod tidy with
-# no workspace writes. Echoes its root.
 standalone_tree() {
   local root
   root=$(tree "$1")
@@ -387,10 +319,6 @@ check "names the Dockerfile's line $drop_line and the flag that drops nothing" \
   "$(contains "$out" "^::error file=packages/daemon/docker/worker\.Dockerfile,line=$drop_line::go work edit -dropuse=\./packages/envoy/infra, in the worker image's go-modules stage, drops no module from go\.work")"
 assert_unchanged "$root"
 
-# dropuse_tree <name>: a workspace using ./a, ./b and ./packages/envoy/infra, in which b raises dep
-# to v1.1.0 and a alone selects v1.0.0: a requires and imports other v1.0.0, whose go.mod requires
-# dep v1.0.0, and b requires and imports dep v1.1.0. Its go.work.sum holds what a download in that
-# workspace writes, which is all a download without infra needs. Echoes its root.
 dropuse_tree() {
   local root
   root=$(tree "$1")
@@ -412,10 +340,6 @@ check "prints the worker image's success line, which names infra alone" \
   "$(contains "$out" '^no checksum is missing for the worker image: go mod download all in a copy of go\.work without packages/envoy/infra, as')"
 assert_unchanged "$root"
 
-# A dropuse_tree drops infra alone; were b dropped too, the image's workspace would select dep
-# v1.0.0 and need its content hash, which go.work.sum lacks.
-# passes_dropping_infra_alone <root>: run the check on a dropuse_tree whose Dockerfile holds text
-# that must drop nothing more, and check that it passes, dropping infra alone.
 passes_dropping_infra_alone() {
   run_check "$1"
   check "exits 0 (got $status)" "$(is "$status" 0)"
@@ -424,8 +348,6 @@ passes_dropping_infra_alone() {
   assert_unchanged "$1"
 }
 
-# fails_dropping_b <root>: run the check on a dropuse_tree whose Dockerfile drops b too, and check
-# that it names the workspace without b and infra and the content hash that workspace needs.
 fails_dropping_b() {
   run_check "$1"
   check "exits 1 (got $status)" "$(is "$status" 1)"
@@ -443,8 +365,6 @@ fails_dropping_b() {
 
 echo "case 14: a second -dropuse, on a continued RUN before the download, drops b too"
 root=$(dropuse_tree second-drop)
-# The flag is on a line of its own, below `go work edit`, so only a reading that joins the
-# instruction's continued lines finds it.
 write_dockerfile "$root" "$DROP_RUN" $'RUN echo the second edit \\\n    && go work edit \\\n    -dropuse=./b' "$DOWNLOAD_RUN"
 fails_dropping_b "$root"
 
@@ -545,8 +465,6 @@ check "names the Dockerfile's line $heredoc_line" \
   "$(contains "$out" "^::error file=packages/daemon/docker/worker\.Dockerfile,line=$heredoc_line::this RUN of stage go-modules holds a heredoc")"
 assert_unchanged "$root"
 
-# refused_at <root> <line> <message>: run the check on <root> and check that it fails, naming the
-# Dockerfile's <line> and <message>, a basic regular expression.
 refused_at() {
   run_check "$1"
   check "exits 1 (got $status)" "$(is "$status" 1)"

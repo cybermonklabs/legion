@@ -1,60 +1,4 @@
 #!/usr/bin/env bash
-# Starts .github/workflows/private-names.yaml on every open pull request into main that no Legion
-# daemon tracks, or that is approved, and whose head carries no `private-names` check run, so none
-# is held out of the merge queue once main's ruleset requires that check. Only a pull_request_target
-# event posts the check on a head (opened, synchronize, reopened, ready_for_review, edited), so a
-# pull request that saw none of those since the workflow merged has no `private-names` row, and a
-# required check with no row never passes.
-#
-# The start is a body edit, the cheapest event the workflow takes: an `edited` event runs that
-# workflow and pr-title.yaml, not
-# ci.yaml, so no suite runs again and no pull request leaves the queue. Each edit changes the body
-# exactly once: it appends MARKER, an HTML comment a reader of the rendered page does not see, after
-# a blank line, or removes it where the body already ends with it, so a second sweep of a pull
-# request whose run never started changes its body back. The body is read again just before its
-# edit, so an edit a person made since the listing is kept.
-#
-# It passes over a pull request from a fork, whose head the workflow skips (it posts no
-# `private-names` there), a draft, which `ready_for_review` starts the workflow for, and one on a
-# `legion/<KEY>` branch, the one shape of branch a Legion daemon tracks
-# (`packages/daemon/internal/claim/branch.go#BranchIssue`), whose review decision is not APPROVED: a
-# new check run on such a head wakes or messages that issue's Legion roles, and the pull request
-# takes the check at the push or edit that answers its review. An approved one is edited all the
-# same: main keeps an approval across pushes (`dismiss_stale_reviews_on_push` is false), and
-# nothing else would start the check on its head before the merge. A tracked pull request approved
-# after a sweep, with no push since the workflow merged, takes the check from the next run of the
-# sweep, which edits only heads still without one: run it again until its --dry-run would edit
-# none. A head that carries a `private-names` check run of any state is passed over too: a failed
-# one is a finding, not a missing row. The check runs read are those of the head's first SUITES
-# GitHub Actions check suites (app 15368).
-#
-# The listing is GraphQL, PAGE (10) pull requests a call, so a sweep of 480 open pull requests reads
-# them in 48 calls. A larger page is refused live: 50 pull requests with 50 check suites each failed
-# with "Resource limits for this query exceeded" on every try, and pages of 25 failed on the 13th
-# page, where pages of 10 read every pull request. A page that fails with that answer or a server
-# error (HTTP 5xx) is asked again after SWEEP_RETRY_SECONDS (default 20), up to RETRIES times in
-# all, before it is UNKNOWN.
-#
-# Each edit costs two REST calls. The sweep reads X-RateLimit-Remaining and X-RateLimit-Limit off
-# each edit's own answer and stops, naming what it left, when fewer than SWEEP_KEEP_CALLS remain
-# (a whole number; default a third of the limit): the REST budget is shared by every session the
-# token serves. A read or an edit GitHub refuses with 403 or 429, a spent budget or a secondary
-# limit, stops it the same way. SWEEP_PAUSE_SECONDS (default 1) is the wait after each edit, which
-# keeps the run under GitHub's secondary limit on requests that create content (80 a minute).
-#
-# Usage: GH_REPO=<owner>/<repo> .github/scripts/private-names-sweep.sh [--dry-run]
-# --dry-run lists the pull requests it would edit and edits none. gh needs a token that can read
-# pull requests and checks and, without --dry-run, write pull requests.
-#
-# A read that fails, a page that holds no list or that says more follow and names no cursor, a head
-# whose last commit is not the head, an edit whose answer carries no budget, or a listing short of
-# the total GitHub reports is UNKNOWN, never passed over as carrying the check: all but the last
-# stop the sweep, the last is named at the end with exit 1. Any other failed edit is named, the
-# sweep goes on, and it exits 1 at the end. The last line counts what it listed and what it did with
-# each, so a listing of none says 0.
-#
-# Run it with --dry-run before main's ruleset requires `private-names`, and without it right after.
-# Its tests are private-names-sweep.test.sh.
 set -euo pipefail
 
 repo=${GH_REPO:?GH_REPO must name the repository as owner/repo}
@@ -88,8 +32,6 @@ unknown() {
   exit 1
 }
 
-# refused <file holding gh's error output> <what was asked>: stops the sweep when GitHub refused
-# the call with 403 or 429, as the budget floor does, and does nothing otherwise.
 refused() {
   if grep -q -E 'HTTP (403|429)' "$1"; then
     echo "::error::private-names-sweep: stopped: GitHub refused $2 with $(grep -o -E 'HTTP (403|429)' "$1" | head -n 1), a spent budget or a secondary limit; run the sweep again after the reset" >&2
@@ -114,9 +56,6 @@ query(\$owner: String!, \$repo: String!, \$after: String) {
 }
 GRAPHQL
 
-# One line a pull request: its number, its head sha, `same` or `fork`, `draft` or `ready`, its head
-# branch, its review decision (`none` for none), the sha its last commit holds, and how many of the
-# check runs of its first SUITES Actions check suites are named CHECK.
 : > "$work/pulls"
 after=() total=''
 while :; do

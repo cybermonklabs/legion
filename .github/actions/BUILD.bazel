@@ -10,7 +10,6 @@ tree_files(
     name_suffixes = [".go"],
 )
 
-# Run the SDK's gofmt over the Go files of all actions in the sandbox.
 # keep
 sh_binary(
     name = "gofmt_command",
@@ -33,5 +32,4 @@ with_tools_test(
     ],
 )
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()

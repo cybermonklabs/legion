@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Sourced by gh-read.test.sh for its response cases.
-# The harness owns work, its stand-in servers, drive helpers and test-lib.sh's counters.
-# These cases read the harness's status, out and err and leave fixture state for later cases.
-#
-# Not executable: the harness sources it after its own set -euo pipefail and test-lib.sh.
 # shellcheck disable=SC2034,SC2154 # work, script_dir and results belong to the harness; case variables are shared
 
 echo "case: gh_read makes one request for a paginated read that gh answers (HTTP 404)"
@@ -24,8 +19,6 @@ check "one successful workflow lookup" "$(is "$(calls /repos/o/r/actions/workflo
 check "gh's first line opens with that prefix" "$(contains "$err" '^failed to get runs: HTTP 404: ')"
 
 echo "case: gh_read makes one run list for a gh run list that gh answers \`HTTP 404: …\`"
-# Verbatim gh 2.98.0 stderr, exit 1, from:
-# gh run list --repo cybermonklabs/legion --workflow 999999999999999 --limit 1
 mkdir -p "$work/run-list-bin"
 cat > "$work/run-list-bin/gh" <<SH
 #!/usr/bin/env bash
@@ -46,9 +39,8 @@ check "no failed stdout" "$(is "$out" '')"
 check "gh's line reaches stderr" "$(contains "$err" '^HTTP 404: workflow 999999999999999 not found on the default branch ')"
 rm -rf "$work/run-list-bin" "$work/run-list.count"
 
-# gh 2.98.0's captured stdout for:
-# gh api graphql -f 'query=query{repository(owner:"cybermonklabs",name:"legion")'\
-# '{pullRequest(number:999999999){number baseRefOid headRefOid}}}'
+
+
 not_found='{"data":{"repository":{"pullRequest":null}},"errors":[{"type":"NOT_FOUND","path":["repository","pullRequest"],"locations":[{"line":1,"column":55}],"message":"Could not resolve to a PullRequest with the number of 999999999."}]}'
 not_found_and_internal='{"data":{"repository":{"pullRequest":null}},"errors":[{"type":"NOT_FOUND","path":["repository","pullRequest"],"locations":[{"line":1,"column":55}],"message":"Could not resolve to a PullRequest with the number of 999999999."},{"type":"INTERNAL","message":"another error"}]}'
 echo "case: gh_read makes one request for a GraphQL 200 whose errors are all NOT_FOUND"
@@ -123,7 +115,6 @@ check "gh's final diagnostic remains last" "$(is "$(tail -n 1 <<<"$err")" 'gh: N
 
 for phrase in body header; do
   echo "case: gh_read classifies the response, not an outgoing rate-limit phrase ($phrase)"
-  # Actual gh 2.98.0 captures establish both outgoing phrases in GH_DEBUG=api.
   github never
   reply 403 "Resource not accessible by integration"
   if [ "$phrase" = body ]; then
@@ -167,7 +158,6 @@ check "preserves the run-list permission diagnostic" "$(contains "$err" '^failed
 echo "case: the last completed gh of an attempt decides its permanent marker"
 github never
 reply 502 "Bad Gateway"
-# Variant of the API 404 capture: its route is replayed by a separate gh first on PATH.
 mkdir -p "$work/two-bin"
 cat > "$work/two-bin/gh" <<SH
 #!/usr/bin/env bash
@@ -189,7 +179,6 @@ check "and both pauses" "$(is "$(slept | tr '\n' ' ')" '0 0 ')"
 echo "case: an untraced last gh clears an earlier permanent marker"
 github never
 reply 502 "Bad Gateway"
-# The two-bin gh above replays the API 404 capture first. gh cache list then runs untraced.
 : > "$work/two-count"
 sleep_stand_in
 drive JOB_TIMEOUT_MINUTES=5 PATH="$work/sleepbin:$work/two-bin:$PATH" -- \
@@ -325,7 +314,6 @@ check "calls GraphQL twice, the second no sooner than the reset" \
   "$(is "$(calls /graphql)|$(at_least "$(nth_at /graphql 2)" "$(spent_until)")" '2|true')"
 
 echo "case: a REST 200 that spent the last of the budget, with gh failing on its own filter, is gh's own failure"
-# Only GraphQL answers its refusal with a 200; a REST 200 is an answer, whatever gh then does.
 github never
 reply 200 "ok" spent
 drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset gh api repos/o/r/pulls/1 --jq "error(\"filter failed\")"'
@@ -337,7 +325,6 @@ drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset gh api repos/o/gra
 own_failure /repos/o/graphql 'filter failed'
 
 echo "case: a redirect gh follows leaves no answer read; the rate_limit route decides"
-# The next request's log comes after the redirect's body, so no line of it is surely gh's.
 github 3
 touch "$work/state/redirect"
 drive_on_clock JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset gh api repos/o/r/moved'
@@ -355,9 +342,6 @@ check "a redirect whose body reads like gh's log of a refusal, to a 504: gh's ow
   "$(is "$status|$(slept)|$(warnings)|$(errors)" '1||0|0')"
 
 echo "case: a command whose answer the helper does not read decides by the rate_limit route"
-# A paginated read (several requests) and gh's other commands run untraced (gh-read.sh's header),
-# so there is no answer of theirs to read; GitHub's rate_limit route, free of the budget, says
-# whether the budget the command spends is spent.
 github never
 reply 504 "API rate limit exceeded for installation ID 1."
 drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset gh api --paginate repos/o/r/pulls/1'
@@ -374,8 +358,6 @@ github 3
 drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset bash -c "gh api --paginate repos/o/r/pulls/1; exit 124"'
 check "a command its timeout ended (124) is answered nothing: no rate_limit read, no sleep" \
   "$(is "$status|$(calls /rate_limit)|$(slept)|$(calls /repos/o/r/pulls/1)" '124|0||1')"
-# A gh api whose log holds no answer, as a failed connection or a stand-in gh leaves: the gh first
-# on PATH here runs the real one with GH_DEBUG unset, so the helper's gh finds no request in the log.
 rm -rf "$work/nonebin"
 mkdir -p "$work/nonebin"
 printf '%s\n' '#!/usr/bin/env bash' "exec env -u GH_DEBUG $(command -v gh) \"\$@\"" > "$work/nonebin/gh"
@@ -387,9 +369,6 @@ check "a gh api whose log holds no answer is decided by the rate_limit route too
 rm -rf "$work/nonebin"
 
 echo "case: the rate_limit route is read for the budget the command spends, and only where gh ran"
-# A paginated REST read spends the core budget: a 404 of its own while the graphql budget is spent
-# (another caller spent it) is no refusal of this read. A command that ran no gh by name (git, a
-# shell's own exit) spends no budget at all.
 github never 404
 touch "$work/state/graphql-spent"
 drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset gh api --paginate repos/o/r/pulls/1'
@@ -403,11 +382,6 @@ check "a command that ran no gh fails as it did, with no rate_limit read and no 
   "$(is "$status|$(calls /rate_limit)|$(slept)|$(warnings)|$(errors)" '1|0||0|0')"
 
 echo "case: gh run, gh cache and gh workflow spend the core budget alone, and a dispatch is sent once"
-# They call the actions API's REST routes. A failure of their own while the graphql budget is spent
-# (another caller spent it) is no refusal of theirs: no wait, and so no second dispatch after a
-# failed one. The job's limit is two hours, so a wait for the graphql reset an hour off would be
-# taken. A `gh workflow run` that names no --ref asks GraphQL for the default branch first, so a
-# refusal of that lookup is waited for.
 github never 404
 touch "$work/state/graphql-spent"
 drive_recording_sleep JOB_TIMEOUT_MINUTES=120 -- 'gh_wait_reset gh run list --repo o/r --workflow ci.yaml --limit 1'

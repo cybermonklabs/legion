@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Exercises browser-leg preparation without building artifacts or starting external services. The
-# script reads the leg's manifest facts (playwright, dispatch_host, docs_chromium), never its
-# labels: each case gives the facts beside labels that would say the opposite under the old name
-# switch, so a preparation that followed a name would fail it.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$script_dir/test-lib.sh"
@@ -11,7 +7,6 @@ trap 'rm -rf "$work"' EXIT
 root=$work/root
 mkdir -p "$root/.github/scripts" "$root/packages/contracts" "$root/packages/dispatch" "$root/docs/site" "$work/bin" "$root/node_modules"
 cp "$script_dir/dispatch-e2e-prepare.sh" "$root/.github/scripts/"
-# Each stand-in logs its name, its arguments and the directory it runs in.
 for name in bun bunx docker go weed; do
   cat > "$work/bin/$name" <<'STUB'
 #!/usr/bin/env bash
@@ -23,9 +18,6 @@ export PATH="$work/bin:$PATH" CALLS="$work/calls" RUNNER_TEMP="$work" GITHUB_ENV
 manifest=$work/selection.json
 pg_pull='docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6'
 
-# prepare <labels JSON> <playwright> <dispatch_host> <docs_chromium>: runs the script over a
-# manifest whose test-x86_64 leg 3 holds those labels and facts; the calls in $calls, the exit
-# status in $status, the output in $output.
 prepare() {
   jq -n --argjson labels "$1" --argjson playwright "$2" --argjson host "$3" --argjson docs "$4" \
     '{legs: {"test-x86_64": {"3": {labels: $labels, playwright: $playwright, dispatch_host: $host,

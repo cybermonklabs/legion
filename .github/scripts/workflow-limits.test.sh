@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Local workflow calls resolve from the runfiles tree, not the source checkout.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)

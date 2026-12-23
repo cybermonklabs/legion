@@ -17,8 +17,6 @@ gofile() {
   printf '%s\n' "$@" >"$path"
 }
 
-# testcontainers <root>: the stand-in for testcontainers-go under <root>/tc, a module of that
-# path whose package has an init, as the real one's bootstrap does.
 testcontainers() {
   local root=$1
   gofile "$root/tc/go.mod" 'module github.com/testcontainers/testcontainers-go' '' 'go 1.22'
@@ -32,13 +30,6 @@ module() {
     'replace github.com/testcontainers/testcontainers-go => ../tc'
 }
 
-# shapes <root> <name>: the module example.com/<name> holding one package of each shape the
-# check reads. Nothing in it links the stand-in yet; each case adds what it tests.
-#   internal/testpg   imports the stand-in, as internal/testpg does
-#   internal/rig      imports testpg, as internal/cipher/ciphertest does
-#   internal/client   imports nothing, as internal/cipher/ciphertest/podclient
-#   cmd/seed          a command on client
-#   internal/helper   a test helper that starts the test binary, as internal/stacktest does
 shapes() {
   local root=$1 name=$2 m="$1/$2"
   module "$root" "$name"
@@ -94,8 +85,6 @@ shapes "$work" tests
 gofile "$work/tests/internal/rig/rig_test.go" 'package rig' '' \
   'import (' '	"os"' '	"os/exec"' '	"testing"' ')' '' \
   'func TestChild(t *testing.T) {' '	self, _ := os.Executable()' '	_ = exec.Command(self).Run()' '}'
-# internal/testpg's tests link the stand-in too, but name os.Args[0] only in a comment: they do
-# not start themselves, so a test pays the init once and the binary is not held to the rule.
 gofile "$work/tests/internal/testpg/testpg_test.go" 'package testpg' '' 'import "testing"' '' \
   '// os.Args[0] is the test binary; nothing here starts it.' \
   'func TestCount(t *testing.T) { _ = Count() }'
@@ -117,8 +106,6 @@ run_check viahelper
 check "exits 1" "$(is "$status" 1)"
 check "names the helper and the line in it that starts the binary" \
   "$(contains "$out" '^  example.com/viahelper/internal/rig: its tests import example.com/viahelper/internal/helper, which starts it (viahelper/internal/helper/helper.go:9)$')"
-# The generated test main imports the package under test itself beside its external tests, so
-# the shortest chain goes from the main straight to it.
 check "names the shortest chain" \
   "$(contains "$out" 'The import chain: example.com/viahelper/internal/rig.test -> example.com/viahelper/internal/rig -> example.com/viahelper/internal/testpg -> github.com/testcontainers/testcontainers-go$')"
 
@@ -154,7 +141,6 @@ echo "case: a main package in a testdata directory is a command too"
 shapes "$work" standins
 gofile "$work/standins/internal/rig/testdata/standin/standin.go" 'package main' '' \
   'import "example.com/standins/internal/rig"' '' 'func main() { println(rig.Start()) }'
-# A generator a build constraint leaves out of every build is no binary, and no error either.
 gofile "$work/standins/internal/client/testdata/gen/gen.go" '//go:build ignore' '' 'package main' '' 'func main() {}'
 run_check standins
 check "exits 1" "$(is "$status" 1)"
@@ -164,11 +150,6 @@ check "counts it beside cmd/seed, and not the excluded generator" \
   "$(contains "$out" '^standins: 1 of 2 binaries link no testcontainers-go (2 commands, 0 self-starting test binaries)$')"
 
 echo "case: a testdata directory with its own go.mod is a separate module, pruned with its subtree"
-# A testdata fixture that holds its own go.mod is the root of a different module (as #4240's
-# internal/dispatch/specgraph/testdata/citations/repo is): its packages belong to that module, so
-# `go list` of this module cannot load them. The walk prunes such a directory and its whole subtree
-# before go list sees it, so the check neither refuses nor reads into the fixture. Without the
-# prune this case refuses, which is how the next person who widens the walk learns the rule.
 shapes "$work" nestedmod
 gofile "$work/nestedmod/internal/client/testdata/repo/go.mod" 'module example.com/fixture' '' 'go 1.22'
 gofile "$work/nestedmod/internal/client/testdata/repo/repo.go" 'package repo' '' 'func Fixture() string { return "x" }'
@@ -181,11 +162,6 @@ check "counts the module's own command" \
   "$(contains "$out" '^nestedmod: 1 of 1 binaries link no testcontainers-go')"
 
 echo "case: a testdata src directory is an analysistest GOPATH tree, pruned with its subtree"
-# An analysistest fixture puts fake packages under testdata/src/ or testdata/<case>/src/ with
-# imports resolved against that GOPATH root rather than the enclosing module: `go list` of this
-# module cannot load them (packages/envoy/internal/lint's testdata trees). The walk prunes any
-# `src` directory under testdata and its whole subtree before go list sees it. Without the prune
-# this case refuses on the missing package imports inside the fixture's main packages.
 shapes "$work" gopathfixture
 gofile "$work/gopathfixture/internal/client/testdata/src/example.com/gopathfixture/internal/fake/fake.go" \
   'package fake' '' 'func V() int { return 1 }'

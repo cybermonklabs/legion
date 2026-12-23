@@ -1,37 +1,4 @@
 #!/usr/bin/env bash
-# Restore the test outputs of the browser group targets one leg of the nightly's shard job ran,
-# for the leg's artifact uploads.
-#
-#   dispatch-browser-shard-outputs.sh <leg> <bep.json>
-#
-# targets.txt beside <bep.json> holds the labels dispatch-browser-shard-by-name.sh recorded before
-# Bazel ran, each a group target of the full lane, //packages/dispatch:e2e_full_shard_<n>. The
-# group's runner names its outputs with the identity full-shard-<n>. Before it reads the BEP, this
-# writes the leg's manifest, $RUNNER_TEMP/leg-report/rows/shard-<leg>.targets, one identity a line
-# for each label, so a group that left nothing is still owed: the merge job's readings refuse a
-# blob report no manifest names and name each identity whose report did not arrive. A label list
-# that is missing, names no label, names a label twice or names a label that is no full-lane group
-# target fails the leg.
-#
-# For each label the BEP must hold exactly one test result, with no Bazel shard but the first.
-# From that result it copies:
-#   leg-report/blob-report/report-<identity>.zip and leg-report/rows/<identity>.txt,
-#     <identity>.seconds, <identity>.selection.jsonl and <identity>.ran.jsonl to
-#     $RUNNER_TEMP/leg-report/, which the leg uploads for the merge job;
-#   dispatch-e2e-record/* to $RUNNER_TEMP/dispatch-e2e-record/<identity>/, and test-results/* to
-#     $RUNNER_TEMP/test-results/<identity>/.
-# Those four leg-report files are required and not empty: a full-lane group selects rows, or its
-# runner fails it. A group that starts no file store
-# leaves no weed.log or file-store check, and none is required. A required file missing, an output
-# the BEP names that Bazel did not materialize, a leg-report output of another identity, a second
-# copy of one output, no result or more than one, and a result other than PASSED each fail the leg
-# by label and identity, while every other group's outputs and every available diagnostic are
-# still copied for upload.
-#
-# The BEP names every file Bazel materialized, after execution or test-result reuse alike.
-# Never borrow RUNNER_TEMP files an earlier step left.
-# The workflow passes --nozip_undeclared_test_outputs. A cached result brings its outputs through
-# setup-bazel's --remote_download_regex=.*testlogs/.* (remote-cache.sh).
 set -euo pipefail
 
 if [ "$#" -ne 2 ]; then
@@ -44,8 +11,6 @@ bep=$2
 targets="$(dirname "$bep")/targets.txt"
 label_pattern="^//packages/dispatch:e2e_full_shard_([1-9][0-9]*)$"
 
-# collect <label> <identity>: copy one group target's outputs, as the head says. Returns 1 on any
-# failure, having copied what it could.
 collect() {
   local label=$1 identity=$2 shape results shard status files failed=0
   local name uri relative source destination required
@@ -110,7 +75,6 @@ collect() {
       *) continue ;;
     esac
     source=${uri#file://}
-    # Bazel percent-encodes a file URI's path, such as a space in an attachment name.
     if [[ $source == *%* ]]; then
       source=$(python3 -c 'import sys, urllib.parse; sys.stdout.buffer.write(urllib.parse.unquote_to_bytes(sys.argv[1]))' "$source")
     fi
@@ -146,8 +110,6 @@ collect() {
   return "$failed"
 }
 
-# Clear once, including when the BEP or the label list is missing, so no files an earlier step
-# left can supply a report.
 rm -rf "$RUNNER_TEMP/leg-report" "$RUNNER_TEMP/dispatch-e2e-record" "$RUNNER_TEMP/test-results"
 
 if [ ! -f "$targets" ]; then

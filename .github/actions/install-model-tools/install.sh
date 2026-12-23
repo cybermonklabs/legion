@@ -1,18 +1,4 @@
 #!/usr/bin/env bash
-# .github/actions/install-model-tools/install.sh [--java] <tools dir>
-#
-# The action beside this script runs it in CI. To install the tools yourself, pass a directory of your choice.
-# To install, use Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later, curl, tar, and Python 3 with PyYAML.
-# This script installs Quint and its Rust evaluator. With --java, it also installs the Temurin JRE and Apalache.
-# Each tool comes from its row of .github/ci-tools.yaml through ci_tools_fetch, which checks the pinned digest.
-# Quint downloads its evaluator and Apalache without checking a checksum when it cannot find them.
-# This script puts them where Quint looks: $QUINT_HOME/rust-evaluator-v<version>
-# and $QUINT_HOME/apalache-dist-<version>/apalache.
-#
-# Standard output holds only NAME=value lines (QUINT, QUINT_VERSION, QUINT_HOME,
-# QUINT_EVALUATOR_VERSION, and with --java JAVA_HOME and APALACHE_VERSION), so a caller can append
-# it to $GITHUB_ENV; every other line goes to standard error. A row already installed from the
-# same digest is not fetched again. This script never runs Java.
 set -euo pipefail
 
 with_java=false
@@ -68,7 +54,6 @@ esac
 apalache_row=apalache
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-# Check and fetch from the same checkout manifest, not from the helper's test override.
 export CI_TOOLS_MANIFEST="$script_dir/../../ci-tools.yaml"
 # shellcheck source=.github/scripts/ci-tools.sh
 source "$script_dir/../../scripts/ci-tools.sh"
@@ -92,8 +77,6 @@ mkdir -p -m 0755 -- "$1"
 tools_dir=$(cd -- "$1" && pwd -P)
 quint_home="$tools_dir/quint-home"
 
-# Install one row. The staging directory and destination share a parent so the final move
-# publishes the complete payload and its marker in one rename.
 install_row() (
   local row=$1 version=$2 dest=$3 executable=$4 required_file=${5:-}
   local digest marker stage payload
@@ -140,7 +123,6 @@ install_row() (
   mv -T -- "$payload" "$dest"
 )
 
-# Read rows in this shell so command substitutions and install_row inherit the cache.
 ci_tools_digest "$quint_row" >/dev/null
 ci_tools_digest "$evaluator_row" >/dev/null
 quint_version=$(ci_tools_field "$quint_row" version)

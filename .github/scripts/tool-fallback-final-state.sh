@@ -1,19 +1,4 @@
 #!/usr/bin/env bash
-# What this runner holds after the twenty corrupted payloads: crane, changie, gotestsum, jj and
-# helm each answer the version its row pins, the jj on PATH is held to that row's own digest, and
-# neither the bun nor the bunx a refusal took away is back, so not one of those payloads was
-# installed.
-#
-# Who runs it: the step "Print what every tool answers now" of
-# .github/workflows/tool-fallback.yaml's tool-fallback job. ci-tools.sh verifies the bytes before
-# it puts them at their destination, so a refused fetch leaves nothing behind. It takes no
-# argument. That job checks this repository out in its first step, above every step below it, so
-# this script, the helper it sources and the rig it runs are all in the checkout when the step
-# runs.
-#
-# Run from the repository root: .github/scripts/tool-fallback-final-state.sh
-# CI runs it in tool-fallback.yaml's tool-fallback job, at the step "Print what every tool
-# answers now".
 set -euo pipefail
 
 # shellcheck source=.github/scripts/ci-tools.sh
