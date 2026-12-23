@@ -1154,13 +1154,13 @@ private theorem reverseAfterPrefix (merge : OpaqueMerge.State) (abort : Bool) (n
       (reverseTape merge abort (n + 1)) {} := by
   have atN : reverseTape merge abort n = reverseTail merge abort (n - 18) := by
     unfold reverseTape
-    split <;> first | omega | rw [if_neg (by omega)]
+    split <;> first | omega | rw [ite_eq_right (by omega)]
   have atNext : reverseTape merge abort (n + 1) = reverseTail merge abort (n + 1 - 18) := by
     unfold reverseTape
-    split <;> first | omega | rw [if_neg (by omega)]
+    split <;> first | omega | rw [ite_eq_right (by omega)]
   have label : reverseEvent abort n = .fleet .tick := by
     unfold reverseEvent
-    split <;> first | omega | rw [if_neg (by omega)]
+    split <;> first | omega | rw [ite_eq_right (by omega)]
   have actor : reverseOwner n = .daemon := by
     simp [reverseOwner, show ¬ n < 14 by omega, show ¬ n < 17 by omega]
   have next : n + 1 - 18 = n - 18 + 1 := by omega
