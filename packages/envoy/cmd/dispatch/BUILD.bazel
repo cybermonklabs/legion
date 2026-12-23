@@ -712,7 +712,7 @@ go_tagged_inner(
         name = "issue_create_" + kind + "_bundle",
         srcs = [
             "issue-create.sh",
-            "//packages/cipher-client:tree",
+            "//packages/cipher-client:srcs",
             "//scripts:e2e/issue-create-" + kind + ".ts",
         ] + (["//packages/dispatch:package.json"] if kind == "clients" else []),
         command = [
