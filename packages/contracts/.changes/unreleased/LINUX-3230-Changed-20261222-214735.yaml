@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  A plan_task's `pull_request` becomes creatable from block schema version 24 instead of 23. The
+  `dispatch` command's help says 24.
+time: 2026-12-22T21:47:35Z
+custom:
+    Issue: LINUX-3230
