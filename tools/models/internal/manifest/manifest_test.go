@@ -319,6 +319,31 @@ func TestCIPartsRejectUnsupportedOrIncompletePlans(t *testing.T) {
 		{"simulated hold fault", "", "parts search only faults of inductive holds: proved-fault", func(f *fixture, _ []fields) {
 			f.fault()["violates"] = "mutex"
 		}},
+		{"preservation needs a step", "[6].step", "only a preservation obligation requires a step name", func(_ *fixture, legs []fields) {
+			legs[6]["obligation"] = "preserve"
+		}},
+		{"initial obligation lists a member", "[6]", "the full proof, initiation and false-init control each run once without members", func(_ *fixture, legs []fields) {
+			legs[6]["obligation"], legs[6]["members"] = "init", []string{"proved"}
+		}},
+		{"preservation lists a member", "[6]", "a preservation obligation checks the invariant, not individual holds", func(_ *fixture, legs []fields) {
+			legs[6]["obligation"], legs[6]["step"], legs[6]["members"] = "preserve", "branch", []string{"proved"}
+		}},
+		{"two parts check the same step", "[7].step", "duplicate name", func(f *fixture, legs []fields) {
+			legs[6]["obligation"], legs[6]["step"] = "preserve", "branch"
+			f.depth("ci")["legs"] = append(slices.Clone(legs), fields{"name": "copy", "part": "inductive", "obligation": "preserve", "step": "branch"})
+		}},
+		{"unknown obligation", "[6].obligation", "expected init, false-init, preserve or implies", func(_ *fixture, legs []fields) {
+			legs[6]["obligation"] = "unknown"
+		}},
+		{"obligation on a hold shard", "[1]", "only an inductive part can name a proof obligation", func(_ *fixture, legs []fields) {
+			legs[1]["obligation"] = "init"
+		}},
+		{"full and split proof mixed", "", "cannot combine full and separate inductive obligations", func(f *fixture, legs []fields) {
+			f.depth("ci")["legs"] = append(slices.Clone(legs), fields{"name": "initial", "part": "inductive", "obligation": "init"})
+		}},
+		{"incomplete partition", "", "inductive obligations require one initiation, one false-init control and at least one preservation part", func(_ *fixture, legs []fields) {
+			legs[6]["obligation"] = "init"
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, legs := ciPartFixture(t)

@@ -60,15 +60,15 @@ step_test(
 
 _AGENTSESSION_PARTS = {
     "scripted": ["cpu:16", "exclusive-if-local"],
-    "inductive-init": ["cpu:16", "exclusive-if-local"],
-    "inductive-false-init": ["cpu:16", "exclusive-if-local"],
-    "inductive-gateway": ["cpu:16", "exclusive-if-local"],
-    "inductive-driver": ["cpu:16", "exclusive-if-local"],
-    "inductive-executor": ["cpu:16", "exclusive-if-local"],
-    "inductive-faults": ["cpu:16", "exclusive-if-local"],
-    "inductive-crash": ["cpu:16", "exclusive-if-local"],
-    "inductive-log": ["cpu:16", "exclusive-if-local"],
-    "inductive-start": ["cpu:16", "exclusive-if-local"],
+    "inductive-init": ["cpu:2"],
+    "inductive-false-init": ["cpu:2"],
+    "inductive-gateway": ["cpu:2"],
+    "inductive-driver": ["cpu:2"],
+    "inductive-executor": ["cpu:2"],
+    "inductive-faults": ["cpu:2"],
+    "inductive-crash": ["cpu:2"],
+    "inductive-log": ["cpu:2"],
+    "inductive-start": ["cpu:2"],
     "hold-one": [],
     "hold-two": [],
     "hold-three": [],
@@ -149,7 +149,7 @@ step_test(
 )
 
 # A sample or fault part reserves one CPU per checker it runs at once (one CPU by default).
-# The scripted checks and Apalache proof run alone to avoid contention.
+# A proof obligation reserves two CPUs for Apalache; only the scripted checks run alone.
 [
     step_test(
         name = "formal_model_agentsession_" + part.replace("-", "_"),

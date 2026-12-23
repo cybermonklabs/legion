@@ -517,27 +517,29 @@ func TestCIPartsRunOnlyTheirOwnChecks(t *testing.T) {
 func TestCIPartsProofObligations(t *testing.T) {
 	const refuted = "[violation] Found an issue (10ms).\nerror: found a counterexample\n"
 	for _, tc := range []struct {
-		name, obligation, init, step, steps, inv string
-		output                                   checker.Output
-		exit                                     int
+		name                   string
+		obligation             manifest.Obligation
+		init, step, steps, inv string
+		output                 checker.Output
+		exit                   int
 	}{
-		{"init", "init", "init", "init", "0", "strong", checker.Output{Text: simOK}, 0},
-		{"bad initiation", "init", "init", "init", "0", "strong", checker.Output{Code: 1, Text: refuted}, 1},
-		{"control", "false-init", "init", "init", "0", "false", checker.Output{Code: 1, Text: refuted}, 0},
-		{"escaped control", "false-init", "init", "init", "0", "false", checker.Output{Text: simOK}, 1},
-		{"checker error is not a refutation", "false-init", "init", "init", "0", "false", checker.Output{Code: 1, Text: "parse error"}, 1},
-		{"preservation", "preserve", "proofAssume", "proofGroup", "1", "strong", checker.Output{Text: simOK}, 0},
-		{"bad preservation", "preserve", "proofAssume", "proofGroup", "1", "strong", checker.Output{Code: 1, Text: refuted}, 1},
-		{"implication", "implies", "proofAssume", "init", "0", "proved", checker.Output{Text: simOK}, 0},
-		{"bad implication", "implies", "proofAssume", "init", "0", "proved", checker.Output{Code: 1, Text: refuted}, 1},
+		{"init", manifest.ObligationInit, "init", "init", "0", "strong", checker.Output{Text: simOK}, 0},
+		{"bad initiation", manifest.ObligationInit, "init", "init", "0", "strong", checker.Output{Code: 1, Text: refuted}, 1},
+		{"control", manifest.ObligationFalseInit, "init", "init", "0", "false", checker.Output{Code: 1, Text: refuted}, 0},
+		{"escaped control", manifest.ObligationFalseInit, "init", "init", "0", "false", checker.Output{Text: simOK}, 1},
+		{"checker error is not a refutation", manifest.ObligationFalseInit, "init", "init", "0", "false", checker.Output{Code: 1, Text: "parse error"}, 1},
+		{"preservation", manifest.ObligationPreserve, "proofAssume", "proofGroup", "1", "strong", checker.Output{Text: simOK}, 0},
+		{"bad preservation", manifest.ObligationPreserve, "proofAssume", "proofGroup", "1", "strong", checker.Output{Code: 1, Text: refuted}, 1},
+		{"implication", manifest.ObligationImplies, "proofAssume", "init", "0", "proved", checker.Output{Text: simOK}, 0},
+		{"bad implication", manifest.ObligationImplies, "proofAssume", "init", "0", "proved", checker.Output{Code: 1, Text: refuted}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, m, _ := inductiveFixture(t)
 			leg := manifest.Leg{Name: "obligation", Part: manifest.PartInductive, Obligation: tc.obligation, Stages: []string{"inductive"}}
-			if tc.obligation == "preserve" {
+			if tc.obligation == manifest.ObligationPreserve {
 				leg.Step = tc.step
 			}
-			if tc.obligation == "implies" {
+			if tc.obligation == manifest.ObligationImplies {
 				leg.Members = []string{"proved"}
 			}
 			depth := m.Depths["ci"]

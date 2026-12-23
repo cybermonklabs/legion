@@ -57,18 +57,23 @@ echo "steps-agree.sh: stepOnce and stepWeighted take the same branches"
 # The manifest chooses the preservation selectors. Each is a disjunction of unmodified named
 # actions in the same protocol instance; sorted lists retain duplicates, so overcoverage fails.
 if (( $# != 1 )); then
+  malformed_proof() {
+    printf 'steps-agree.sh: %s\n' "$1" >&2
+    exit 2
+  }
   model=${2:?expected inductive model file}
   manifest=${3:?expected model manifest}
   entry=$(jq -ce '.models[] | select(.id == "agentsession") | .depths.ci' "$manifest")
   module=$(jq -er '.inductive.module' <<<"$entry")
   inv=$(jq -er '.inductive.invariant' <<<"$entry")
   proof=$(awk -v module="$module" '$0 == "module " module " {" { inside=1 } inside { print } inside && /^}$/ { exit }' "$model")
-  grep -Fxq '  action step = P::stepOnce' <<<"$proof"
-  grep -Fxq "  action proofAssume = $inv" <<<"$proof"
-  selectors=$(jq -er '[.legs[] | select(.part == "inductive" and .obligation == "preserve") | .step] | select(length > 0)[]' <<<"$entry")
+  grep -Fxq '  action step = P::stepOnce' <<<"$proof" || malformed_proof "$module must define step as P::stepOnce"
+  grep -Fxq "  action proofAssume = $inv" <<<"$proof" || malformed_proof "$module must define proofAssume as $inv"
+  selectors=$(jq -er '[.legs[] | select(.part == "inductive" and .obligation == "preserve") | .step] | select(length > 0)[]' <<<"$entry") ||
+    malformed_proof 'expected at least one preservation selector in the manifest'
   covered=()
   while IFS= read -r name; do
-    [[ $name =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]
+    [[ $name =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || malformed_proof "expected a selector action name, got '$name'"
     line=$(grep -E "^  action $name = any \{.*\}$" <<<"$proof") || {
       echo "steps-agree.sh: missing preservation selector $name in $module" >&2
       exit 2
@@ -76,9 +81,9 @@ if (( $# != 1 )); then
     line=${line#*\{}
     line=${line%\}}
     read -r -a branches_for_part <<<"${line//,/ }"
-    [[ ${#branches_for_part[@]} -gt 0 ]]
+    [[ ${#branches_for_part[@]} -gt 0 ]] || malformed_proof "$name must list at least one protocol action"
     for action in "${branches_for_part[@]}"; do
-      [[ $action =~ ^P::[A-Za-z_][A-Za-z0-9_]*$ ]]
+      [[ $action =~ ^P::[A-Za-z_][A-Za-z0-9_]*$ ]] || malformed_proof "$name must list protocol actions as P::action, got '$action'"
       covered+=("${action#P::}")
     done
   done <<<"$selectors"

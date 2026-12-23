@@ -259,7 +259,7 @@ func (s *session) runChecks(ctx context.Context, model selection.Model, depth ma
 // faults start after both search stages, as each checker runs alone.
 func (s *session) quintChecks(ctx context.Context, model selection.Model, depth manifest.Depth, checks modelChecks) error {
 	m := model.Model
-	if model.Leg.Obligation != "" {
+	if model.Leg.SeparateObligation() {
 		return s.stage("inductive", func() error { return s.ciInductiveObligation(ctx, model, depth) })
 	}
 	switch model.Leg.Part {
@@ -455,7 +455,7 @@ func (s *session) leanChecks(ctx context.Context, model selection.Model, depth m
 }
 
 func (s *session) recordMissing(model selection.Model, start int, fuzz, expired string) {
-	if model.Leg.Obligation != "" {
+	if model.Leg.SeparateObligation() {
 		return // The separate obligation reports its own verdict.
 	}
 	switch model.Leg.Part {

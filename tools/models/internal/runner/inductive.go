@@ -185,14 +185,13 @@ func names(props []manifest.Property) []string {
 	return out
 }
 
-// check runs one inductive check on tree within the stage's timeout, which starts once the check
-// holds its slot: the start of its own Apalache server, then quint verify against that server, which
-// ends at the deadline. The server's CPU counts in the check's.
 func (ind *inductive) check(ctx context.Context, s *session, tree string) checker.Output {
 	flags := append([]string{"--inductive-invariant", ind.bounds.Invariant, "--invariants"}, names(ind.holds)...)
 	return ind.verify(ctx, s, tree, flags)
 }
 
+// verify runs one check within the inductive bound. It starts its own Apalache server once the
+// check holds a slot; both the server startup and Quint's command use the same deadline.
 func (ind *inductive) verify(ctx context.Context, s *session, tree string, flags []string) checker.Output {
 	release, out := s.holdSlots(ctx, 1, true)
 	if release == nil {
@@ -284,18 +283,45 @@ func (s *session) ciInductiveObligation(ctx context.Context, m selection.Model, 
 		return err
 	}
 	leg := m.Leg
-	init, step, steps := "init", "init", "0"
-	properties := []string{ind.bounds.Invariant}
-	detail := ind.bounds.Invariant + " holds initially"
+	var init, step, steps, detail string
+	var properties []string
+	interpret := func(v verdict.Verdict) verdict.Verdict {
+		switch {
+		case v.Status == verdict.Pass:
+			v.Detail = "proved: " + detail
+		case v.Counterexample:
+			v.Detail = "refuted: " + detail
+		}
+		return v
+	}
 	switch leg.Obligation {
-	case "false-init":
+	case manifest.ObligationInit:
+		init, step, steps = "init", "init", "0"
+		properties = []string{ind.bounds.Invariant}
+		detail = ind.bounds.Invariant + " holds initially"
+	case manifest.ObligationFalseInit:
+		init, step, steps = "init", "init", "0"
 		properties = []string{"false"}
-	case "preserve":
+		interpret = func(v verdict.Verdict) verdict.Verdict {
+			switch {
+			case v.Counterexample:
+				return verdict.Verdict{Status: verdict.Pass, Detail: "caught: false fails in an initial state"}
+			case v.Status == verdict.Pass:
+				return verdict.Verdict{Status: verdict.Fail, Detail: "false-init control found no initial counterexample"}
+			default:
+				return v
+			}
+		}
+	case manifest.ObligationPreserve:
 		init, step, steps = "proofAssume", leg.Step, "1"
+		properties = []string{ind.bounds.Invariant}
 		detail = leg.Step + " preserves " + ind.bounds.Invariant
-	case "implies":
-		init, properties = "proofAssume", names(ind.holds)
+	case manifest.ObligationImplies:
+		init, step, steps = "proofAssume", "init", "0"
+		properties = names(ind.holds)
 		detail = "implication from " + ind.bounds.Invariant + " to " + leg.Name + "'s holds"
+	default:
+		return fmt.Errorf("unknown inductive obligation %q", leg.Obligation)
 	}
 	ind.limits += fmt.Sprintf(" part=%s init=%s step=%s steps=%s", leg.Name, init, step, steps)
 	var v verdict.Verdict
@@ -313,21 +339,12 @@ func (s *session) ciInductiveObligation(ctx context.Context, m selection.Model, 
 		elapsed = out.Elapsed
 		s.time(m.ID, "inductive", ind.limits, elapsed, used)
 		saved := ind.save(s, leg.Name, out)
-		v = verdict.InductiveObligation(out)
-		if leg.Obligation == "false-init" {
-			switch {
-			case v.Counterexample:
-				v = verdict.Verdict{Status: verdict.Pass, Detail: "caught: false fails in an initial state"}
-			case v.Status == verdict.Pass:
-				v = verdict.Verdict{Status: verdict.Fail, Detail: "false-init control found no initial counterexample" + saved}
-			}
-		} else if v.Status == verdict.Pass {
-			v.Detail = "proved: " + detail
-		} else if v.Counterexample {
-			v.Detail = "refuted: " + detail + saved
+		v = interpret(verdict.InductiveObligation(out))
+		if v.Status == verdict.Fail {
+			v.Detail += saved
 		}
 	}
-	if leg.Obligation != "implies" || v.Status != verdict.Pass {
+	if leg.Obligation != manifest.ObligationImplies || v.Status != verdict.Pass {
 		row := ind.row("", "", v)
 		row.Elapsed = elapsed
 		s.record(row)

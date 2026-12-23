@@ -280,7 +280,7 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 	}
 	assigned := map[Part]set{PartInductive: {}, PartWitness: {}, PartFaults: {}}
 	names, count := make(set), make(map[Part]int)
-	proofs := make(map[string]int)
+	proofs := make(map[Obligation]int)
 	steps := make(set)
 	for i, item := range items {
 		where := fmt.Sprintf("%s[%d]", field, i)
@@ -297,18 +297,18 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 		}
 		count[part]++
 		if part == PartInductive {
-			obligation := leg.text("obligation")
+			obligation := Obligation(leg.text("obligation"))
 			proofs[obligation]++
-			if leg.has("step") != (obligation == "preserve") {
+			if leg.has("step") != (obligation == ObligationPreserve) {
 				return v.error(where+".step", "only a preservation obligation requires a step name")
 			}
 			switch obligation {
-			case "", "init", "false-init":
+			case "", ObligationInit, ObligationFalseInit:
 				if leg.has("members") || proofs[obligation] > 1 {
 					return v.error(where, "the full proof, initiation and false-init control each run once without members")
 				}
 				continue
-			case "preserve":
+			case ObligationPreserve:
 				if leg.has("members") {
 					return v.error(where, "a preservation obligation checks the invariant, not individual holds")
 				}
@@ -316,7 +316,7 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 					return err
 				}
 				continue
-			case "implies":
+			case ObligationImplies:
 				// The member census below assigns each implication once.
 			default:
 				return v.error(where+".obligation", "expected init, false-init, preserve or implies")
@@ -355,7 +355,7 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 		return v.error(field, "cannot combine full and separate inductive obligations")
 	}
 	if count[PartInductive] > 0 && proofs[""] == 0 &&
-		(proofs["init"] != 1 || proofs["false-init"] != 1 || proofs["preserve"] == 0) {
+		(proofs[ObligationInit] != 1 || proofs[ObligationFalseInit] != 1 || proofs[ObligationPreserve] == 0) {
 		return v.error(field, "inductive obligations require one initiation, one false-init control and at least one preservation part")
 	}
 	for _, p := range facts.props {
