@@ -22,6 +22,12 @@ The command prints one event per line and exits non-zero without printing the pa
 
 Use `scripts/e2e/engine-cases.sh engine-events --source <checkout>` with the [single-node rig inputs](single-node-acceptance.md) to check that path. The rig sets its own daemon identity for the command; it does not use the driver's identity. The evidence directory retains the command's JSON Lines and the NATS control: the daemon and monitor receive the same status event, while the equivalent daemon user without the engine subscription grant gets a permission error.
 
+The recovery cases use scratch Dispatch, PostgreSQL and a NATS daemon credential:
+
+- `v-engine-replay` checks boot recovery, publication after Dispatch restarts, and a dropped status event followed by a different issue's event. Add `--control skip-snapshot-after-gap` to make the last check fail on the stale issue.
+- `feed-burst` sends check events on the issue and engine subjects and measures how fast an unrelated eligibility change reaches the daemon.
+- `v-engine-request-answer` drops an architect authority reply after Dispatch commits. It checks that the original request completes once after retry and that a stale request queues one architect notice.
+
 ## Daemon fault controls
 
 Build the daemon for the scratch rig with `go build -tags enginefault ./cmd/legion` from `packages/daemon`. A build without `enginefault` ignores these settings.
