@@ -84,7 +84,8 @@ def publisher(ns, image, transport, role, origin):
     privacy = "/fixture-auth/dispatch"
     broker_token = "/fixture-auth/broker"
     values = {
-        "PORT": 8080, "ENVOY_LISTEN_HOST": "0.0.0.0", "ENVOY_MACHINE_ID": name,
+        "PORT": 8080, "ENVOY_LISTEN_HOST": "127.0.0.1" if transport == "socket" else "0.0.0.0",
+        "ENVOY_MACHINE_ID": name,
         "NATS_URLS": "nats://fence-proof-hub:4222", "ENVOY_ALLOW_REMOTE_NATS": 1,
         "ENVOY_NATS_REPLICAS": 1, "NATS_SERVICE_TOKEN_FILE": "/fixture-auth/nats",
         "ENVOY_DELIVERY_PRIVACY_URL": dispatch, "ENVOY_DELIVERY_PRIVACY_ACCOUNT_TOKEN_FILE": privacy,
@@ -104,6 +105,11 @@ def publisher(ns, image, transport, role, origin):
                  "lifecycle": {"preStop": {"exec": {"command": ["/bin/sh", "-c", "sleep 8"]}}},
                  "volumeMounts": [mount("identity", "/fixture-auth"), mount("trust", "/fixture-trust")],
                  "securityContext": {"allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}}}
+    if transport == "socket":
+        container["readinessProbe"] = {
+            "exec": {"command": ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]},
+            "periodSeconds": 2,
+        }
     spec = {"serviceAccountName": "listener-" + role, "automountServiceAccountToken": False,
             "terminationGracePeriodSeconds": 40, "containers": [container],
             "volumes": [projected("identity", token("broker", "agent-secrets"), token("nats", "envoy-nats"),

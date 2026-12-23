@@ -89,11 +89,24 @@ python3 "$kit/backend-config.py" "$ns" "$transport" "$row/discovery.json" >"$row
 # issuer under the fixture trust bundle. The renderer matches Dispatch accounts by issuer name.
 stage backends
 start_fence_backends
-stage publishers
+stage publisher-create
 python3 "$kit/workloads.py" publishers "$ns" "$tree" "$transport" | k create -f - >/dev/null
-kf rollout status --timeout=120s deploy/fence-proof-target
-kf rollout status --timeout=120s deploy/fence-proof-survivor
+for role in target survivor; do
+  stage "publisher-$role-ready"
+  if ! kf rollout status --timeout=120s "deploy/fence-proof-$role"; then
+    if kf logs -l "app=fence-proof-$role" -c listener >"$row/publisher-startup.log" 2>/dev/null; then
+      if grep -Fq 'is not loopback' "$row/publisher-startup.log"; then
+        printf '%s\n' 'nonloopback-auth' >"$row/publisher-startup-reason"
+      elif grep -Fq 'the broker did not admit this listener' "$row/publisher-startup.log"; then
+        printf '%s\n' 'broker-admission' >"$row/publisher-startup-reason"
+      fi
+    fi
+    fail 'publisher Deployment did not become ready'
+  fi
+done
+stage publisher-fencer-ready
 kf wait --for=condition=Ready --timeout=60s pod/fence-proof-fencer
+stage publisher-forward
 forward fence-proof-target 18081 8080
 forward fence-proof-survivor 18082 8080
 for port in 18081 18082; do

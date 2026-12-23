@@ -200,7 +200,7 @@ for transport in "${transports[@]}"; do
           local stage=unknown
           if [ -r "$row/proof-stage" ]; then stage=$(<"$row/proof-stage"); fi
           case "$stage" in
-            kind-create|kind-api|fixture-identity|namespace|load-fixture-images|render-hub|hub-ready|hub-provision|issuer-discovery|backends|backend-trust|backend-secrets|backend-config|backend-issuer-access|backend-pods|backend-readiness|backend-forwards|backend-health|backend-seed|backend-front-door|publishers|actors|front-door|preflight|mounted-test) ;;
+            kind-create|kind-api|fixture-identity|namespace|load-fixture-images|render-hub|hub-ready|hub-provision|issuer-discovery|backends|backend-trust|backend-secrets|backend-config|backend-issuer-access|backend-pods|backend-readiness|backend-forwards|backend-health|backend-seed|backend-front-door|publisher-create|publisher-target-ready|publisher-survivor-ready|publisher-fencer-ready|publisher-forward|actors|front-door|preflight|mounted-test) ;;
             *) stage=unknown ;;
           esac
           printf 'Hosted fixture stopped: stage=%s exit=%s\n' "$stage" "$rc" >&2
@@ -211,7 +211,7 @@ for transport in "${transports[@]}"; do
               printf 'Preparation line and exit: %s\n' "$origin" >&2
             fi
           fi
-          if [[ "$stage" == backend-* ]] && [ -r "$case_log" ]; then
+          if [[ "$stage" == backend-* || "$stage" == publisher-* ]] && [ -r "$case_log" ]; then
             if grep -Fq 'timed out waiting for the condition' "$case_log"; then
               printf 'Backend Kubernetes command: readiness timeout\n' >&2
             elif grep -Fq 'Error from server (Invalid)' "$case_log"; then
@@ -221,6 +221,12 @@ for transport in "${transports[@]}"; do
             elif grep -Fq 'Error from server (NotFound)' "$case_log"; then
               printf 'Backend Kubernetes command: not found\n' >&2
             fi
+          fi
+          if [ -r "$row/publisher-startup-reason" ]; then
+            case "$(<"$row/publisher-startup-reason")" in
+              nonloopback-auth) printf 'Publisher startup: inbound authentication requires loopback\n' >&2 ;;
+              broker-admission) printf 'Publisher startup: broker admission failed\n' >&2 ;;
+            esac
           fi
           if [ -s "$row/backend-status.tsv" ]; then
             while IFS=$'\t' read -r container state detail; do
