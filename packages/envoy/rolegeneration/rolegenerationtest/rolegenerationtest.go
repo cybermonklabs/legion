@@ -61,10 +61,8 @@ const (
 // value shaped like Cloud Storage's, which counts microseconds.
 const DefaultGeneration int64 = 1765000000000000
 
-// maxPartBytes bounds each part of an upload; a generation body is a few hundred bytes at most.
 const maxPartBytes = 1 << 20
 
-// defaultContentType is the content type Cloud Storage gives an object whose upload names none.
 const defaultContentType = "application/octet-stream"
 
 var crc32cTable = crc32.MakeTable(crc32.Castagnoli)
@@ -103,8 +101,6 @@ type Server struct {
 
 type objectKey struct{ bucket, name string }
 
-// object is one live object: its bytes, its generation and its content type. An object never
-// changes; a later write replaces it whole.
 type object struct {
 	raw         []byte
 	generation  int64
@@ -198,8 +194,6 @@ func (s *Server) Requests() []Request {
 	return slices.Clone(s.requests)
 }
 
-// storeLocked makes raw the live object of key under the next generation and records the
-// version. The caller holds s.mu.
 func (s *Server) storeLocked(key objectKey, raw []byte, contentType string) *object {
 	o := &object{raw: slices.Clone(raw), generation: s.next, contentType: contentType}
 	s.next++
@@ -208,8 +202,6 @@ func (s *Server) storeLocked(key objectKey, raw []byte, contentType string) *obj
 	return o
 }
 
-// readParameters and uploadParameters are the query parameters the Go client sends for a media
-// read and a multipart upload of these calls; any other makes the request unexpected.
 var (
 	readParameters   = []string{"alt", "prettyPrint", "projection"}
 	uploadParameters = []string{"alt", "ifGenerationMatch", "name", "prettyPrint", "projection", "uploadType"}
@@ -245,7 +237,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.unexpected(w, r, "", "", fmt.Sprintf("the fake serves a media read and a multipart upload, not %s %s", r.Method, r.URL.RequestURI()))
 }
 
-// read answers bucket/name's bytes, or 404.
 func (s *Server) read(w http.ResponseWriter, bucket, name string) {
 	s.mu.Lock()
 	o := s.objects[objectKey{bucket, name}]
@@ -270,14 +261,11 @@ func (s *Server) read(w http.ResponseWriter, bucket, name string) {
 	_, _ = w.Write(o.raw)
 }
 
-// resource is the part of an upload's JSON object resource the server reads.
 type resource struct {
 	Name        string `json:"name"`
 	ContentType string `json:"contentType"`
 }
 
-// upload reads a multipart upload whole, calls the BeforeUpload hook, then under the lock checks
-// its ifGenerationMatch against the live object and stores it, or answers 412.
 func (s *Server) upload(w http.ResponseWriter, r *http.Request, bucket string, query url.Values) {
 	condition := query.Get("ifGenerationMatch")
 	var match int64 = -1
@@ -349,8 +337,6 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, bucket string, q
 	})
 }
 
-// readMultipart reads a multipart/related upload body whole: the JSON object resource, then the
-// object's bytes and their part's content type, and nothing after them.
 func readMultipart(r *http.Request) (resource, []byte, string, error) {
 	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mediaType != "multipart/related" || params["boundary"] == "" {
@@ -382,7 +368,6 @@ func readMultipart(r *http.Request) (resource, []byte, string, error) {
 	return res, raw, media.Header.Get("Content-Type"), nil
 }
 
-// unexpected logs and answers 400 for a request the fake does not serve.
 func (s *Server) unexpected(w http.ResponseWriter, r *http.Request, bucket, name, why string) {
 	s.mu.Lock()
 	s.requests = append(s.requests, Request{Method: r.Method, Kind: KindUnexpected, Bucket: bucket, Name: name, IfGenerationMatch: r.URL.Query().Get("ifGenerationMatch"), Status: http.StatusBadRequest})
@@ -391,7 +376,6 @@ func (s *Server) unexpected(w http.ResponseWriter, r *http.Request, bucket, name
 	writeError(w, http.StatusBadRequest, errorItem{Message: why, Domain: "global", Reason: "invalid"})
 }
 
-// unescapeObject reads a JSON API path's bucket and object segments, each path-escaped.
 func unescapeObject(escapedBucket, escapedName string) (bucket, name string, ok bool) {
 	bucket, err := url.PathUnescape(escapedBucket)
 	if err != nil || bucket == "" {
@@ -404,7 +388,6 @@ func unescapeObject(escapedBucket, escapedName string) (bucket, name string, ok 
 	return bucket, name, true
 }
 
-// onlyParameters reports whether query names no parameter but those in allowed.
 func onlyParameters(query url.Values, allowed []string) bool {
 	for key := range query {
 		if !slices.Contains(allowed, key) {
@@ -414,8 +397,6 @@ func onlyParameters(query url.Values, allowed []string) bool {
 	return true
 }
 
-// objectResource is the part of Cloud Storage's JSON object resource the Go client reads after an
-// upload, its numbers as decimal strings as Cloud Storage writes them.
 type objectResource struct {
 	Kind           string `json:"kind"`
 	Bucket         string `json:"bucket"`
@@ -428,7 +409,6 @@ type objectResource struct {
 	MD5Hash        string `json:"md5Hash"`
 }
 
-// errorItem is the one item of Cloud Storage's JSON error.
 type errorItem struct {
 	Message      string `json:"message"`
 	Domain       string `json:"domain"`
@@ -437,8 +417,6 @@ type errorItem struct {
 	Location     string `json:"location,omitempty"`
 }
 
-// writeError answers status with Cloud Storage's JSON error holding item, whose message is the
-// error's message too.
 func writeError(w http.ResponseWriter, status int, item errorItem) {
 	type body struct {
 		Code    int         `json:"code"`
@@ -462,13 +440,10 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_, _ = w.Write(raw)
 }
 
-// encodeCRC32C is raw's CRC32C as Cloud Storage writes it: Castagnoli, four bytes big-endian, in
-// base64.
 func encodeCRC32C(raw []byte) string {
 	return base64.StdEncoding.EncodeToString(binary.BigEndian.AppendUint32(nil, crc32.Checksum(raw, crc32cTable)))
 }
 
-// encodeMD5 is raw's MD5 in base64, as Cloud Storage writes it.
 func encodeMD5(raw []byte) string {
 	sum := md5.Sum(raw)
 	return base64.StdEncoding.EncodeToString(sum[:])
