@@ -111,11 +111,18 @@ export function Figures({ items }: { items: { value: number | "—"; label: stri
   );
 }
 
-export function ViewState({ error }: { error: Error | null }) {
+export function ViewState({ error, retry }: { error: Error | null; retry?: () => void }) {
   return error ? (
-    <p role="alert" className="text-sm text-danger">
-      {error.message}
-    </p>
+    <div className="flex items-start gap-3">
+      <p role="alert" className="pt-2 text-sm text-danger">
+        {error.message}
+      </p>
+      {retry && (
+        <Button variant="secondary" onClick={retry}>
+          Retry
+        </Button>
+      )}
+    </div>
   ) : (
     <p role="status" className="text-sm text-text-muted">
       Reading sources…

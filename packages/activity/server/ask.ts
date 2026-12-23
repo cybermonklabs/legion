@@ -27,10 +27,11 @@ export type AskDependencies = {
 
 const ASK_LIMIT = 2_000;
 const SCHEMA_LIMIT = 4_000;
-const workedExamples = Array.from(
-  agentGuide.matchAll(/^### [345]\. ([^\n]+)\n\n```sql\n([\s\S]+?)\nSETTINGS[^\n]*\n```/gm),
-  ([, question, statement]) => `${question}:\n${statement}`
-).join("\n\n");
+const exampleBlock = /<!-- ask-examples:start -->([\s\S]+?)<!-- ask-examples:end -->/.exec(
+  agentGuide
+)?.[1];
+if (!exampleBlock) throw new Error("The Ask examples are missing from the agent query guide.");
+const workedExamples = exampleBlock.trim().replace(/^SETTINGS[^\n]*\n/gm, "");
 
 const scopedGuide = `The supplied scope.issueKeys are the COMPLETE resolved union of the selected roots and their descendants. The rootKey and relatedRoots are entry points, not filters. A question naming those roots together with "tree", "trees" or "subtree" means all the keys. For non-session sources use the server-bound array activity_issue_keys, e.g. WHERE has(activity_issue_keys, issue_key). Do not enumerate just the root keys or use a project prefix as membership.
 

@@ -99,7 +99,6 @@ export function DiscoveryView() {
     queryKey: discoveryKey,
     queryFn: ({ signal }) => api<DiscoveryData>("/api/discovery", { signal }),
     refetchInterval: 60_000,
-    retry: false,
   });
   const decide = useMutation({
     mutationFn: (body: { id: number; status: Decision }) =>
@@ -129,7 +128,10 @@ export function DiscoveryView() {
   const checked = read.data?.lastRun;
   const errors = checked?.checks.filter((check) => check.error).length ?? 0;
   return (
-    <section aria-labelledby="discovery-title" className="mx-auto min-w-0 max-w-5xl space-y-4">
+    <section
+      aria-labelledby="discovery-title"
+      className="mx-auto min-h-0 w-full min-w-0 max-w-5xl flex-1 space-y-4 overflow-y-auto"
+    >
       <header>
         <h1 id="discovery-title" className="text-2xl font-semibold tracking-tight">
           Discovery

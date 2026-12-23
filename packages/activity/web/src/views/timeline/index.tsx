@@ -440,7 +440,7 @@ export function Timeline(props: ViewProps) {
     <TimelineContent
       key={query}
       data={result.data}
-      tree={props.tree}
+      tree={result.data.tree}
       window={window}
       query={query}
     />

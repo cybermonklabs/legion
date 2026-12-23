@@ -4,6 +4,8 @@ Use the browser to inspect an issue tree or issue group, then open a session or 
 Use the same service's JSON API when a person or agent needs the data without rendering the page.
 The service reads as the team transcript-store reader; publish it only to an audience authorized for that scope.
 
+See the Timeline at [desktop](docs/public-timeline-desktop.png) and [phone](docs/public-timeline-phone.png) sizes with fictional records.
+
 ## Run locally
 
 From the repository root:
@@ -21,6 +23,7 @@ A pod sets `TRANSCRIPT_STORE_URL` and `TRANSCRIPT_STORE_TOKEN_FILE` instead; the
 `ACTIVITY_DISPATCH_URL` and `VITE_DISPATCH_URL` set browser links to Dispatch records (during server start and web build, respectively).
 The server listens on loopback at port 8788 unless `ACTIVITY_PORT` is set.
 Set `ACTIVITY_ORIGIN` to the public HTTPS origin if a reverse proxy terminates HTTPS; the server checks that browser POSTs come from this origin.
+To build without changing the running app's files, use `bun run build --outDir /absolute/path` from this package and set `ACTIVITY_WEB_DIR` to that path when starting the new process.
 
 ## Read the timeline
 

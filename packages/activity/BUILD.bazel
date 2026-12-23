@@ -2,6 +2,7 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
 _APP = glob(["server/**", "shared/**", "web/src/**", "web/index.html"]) + [
+    "docs/agents.md",
     "package.json",
     "tsconfig.json",
     "vite.config.ts",

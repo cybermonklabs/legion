@@ -366,7 +366,7 @@ export function StatusSinceView(props: ViewProps) {
           </Tabs>
         </>
       ) : (
-        <ViewState error={query.error} />
+        <ViewState error={query.error} retry={() => void query.refetch()} />
       )}
     </section>
   );

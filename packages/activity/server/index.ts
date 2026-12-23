@@ -1,3 +1,5 @@
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { ZodError } from "zod";
 import { RequestError, type Route } from "./routes";
 import { createStore, type Store, StoreReadError } from "./store";
@@ -19,7 +21,9 @@ const routes: Route[] = [
   ...discoveryRoutes,
 ];
 const registered = new Map(routes.map((route) => [`${route.method} ${route.path}`, route]));
-const dist = new URL("../web/dist/", import.meta.url);
+const dist = process.env.ACTIVITY_WEB_DIR
+  ? pathToFileURL(`${resolve(process.env.ACTIVITY_WEB_DIR)}/`)
+  : new URL("../web/dist/", import.meta.url);
 
 export function createHandler(store: Store) {
   return async (request: Request): Promise<Response> => {

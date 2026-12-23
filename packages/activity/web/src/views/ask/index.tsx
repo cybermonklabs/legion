@@ -289,7 +289,10 @@ export function AskView({ tree, rootKey }: ViewProps) {
   );
   const runtime = useLocalRuntime(adapter);
   return (
-    <section aria-labelledby="ask-title" className="mx-auto min-w-0 max-w-4xl space-y-5">
+    <section
+      aria-labelledby="ask-title"
+      className="mx-auto min-h-0 w-full min-w-0 max-w-4xl flex-1 space-y-5 overflow-y-auto"
+    >
       <header>
         <h1 id="ask-title" className="text-2xl font-semibold tracking-tight">
           Ask the data

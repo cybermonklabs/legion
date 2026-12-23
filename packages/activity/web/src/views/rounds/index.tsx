@@ -333,7 +333,7 @@ export function RoundsView(props: ViewProps) {
         </>
       ) : (
         <>
-          <ViewState error={query.error} />
+          <ViewState error={query.error} retry={() => void query.refetch()} />
           {allTime && query.error && (
             <Button variant="secondary" onClick={() => selectPull(choice, false)}>
               Back to selected window

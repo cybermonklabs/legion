@@ -1,4 +1,4 @@
-import type { SessionTie, TimeWindow } from "./types";
+import type { SessionTie, TimeWindow, Tree } from "./types";
 
 export type ActivityPhase = "model" | "tool" | "waiting";
 export type Span = [from: number, to: number, phase: ActivityPhase];
@@ -26,6 +26,7 @@ export interface TimelineSession {
 }
 
 export interface TimelineData {
+  tree: Tree;
   window: TimeWindow;
   readAt: string;
   sessions: TimelineSession[];

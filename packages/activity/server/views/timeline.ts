@@ -199,6 +199,7 @@ async function timeline(context: RouteContext): Promise<Response> {
     link: eventLink({ id, at, issueKey, source, detail, ...rest }),
   }));
   return Response.json({
+    tree: selected,
     window,
     readAt: new Date().toISOString(),
     sessions: lanes,

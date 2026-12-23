@@ -70,6 +70,8 @@ ORDER BY last_event_at DESC LIMIT 1
 SETTINGS max_memory_usage = 1500000000
 ```
 
+<!-- ask-examples:start -->
+
 ### 3. Find pull requests linked to the experiment
 
 ```sql
@@ -104,6 +106,8 @@ FROM (
 GROUP BY type ORDER BY events DESC, type ASC LIMIT 4
 SETTINGS max_memory_usage = 1500000000
 ```
+
+<!-- ask-examples:end -->
 
 ### 6. Inspect recorded Dispatch actions for one issue
 

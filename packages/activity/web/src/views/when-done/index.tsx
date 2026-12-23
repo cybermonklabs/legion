@@ -171,7 +171,7 @@ export function WhenDoneView(props: ViewProps) {
           )}
         </>
       ) : (
-        <ViewState error={query.error} />
+        <ViewState error={query.error} retry={() => void query.refetch()} />
       )}
     </section>
   );
