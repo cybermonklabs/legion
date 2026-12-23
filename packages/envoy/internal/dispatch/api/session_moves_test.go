@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // sessionMoveWatch is the subject of the session watch's service-account token, which the tests'
@@ -169,7 +170,7 @@ func TestSessionMoveReservationRequiresCurrentRegistrationProof(t *testing.T) {
 				}
 				WriteJSON(w, http.StatusOK, info)
 			}))
-			t.Cleanup(listener.Close)
+			testcleanup.Add(t, listener.Close)
 			issuer := newServiceTokenIssuer(t)
 			rig := newBrokerTokenRigOn(t, testServerOptions{
 				envoyURL: listener.URL, oidc: issuer.verifier(t), sessionMoveConsumers: []ServiceSubject{{Subject: sessionMoveWatch}},
@@ -270,7 +271,7 @@ func TestFirstSessionMoveAssignmentUsesRegistrationOwner(t *testing.T) {
 					"session_id": brokerTestSession, "registration_principal": tc.principal,
 				})
 			}))
-			t.Cleanup(listener.Close)
+			testcleanup.Add(t, listener.Close)
 			issuer := newServiceTokenIssuer(t)
 			rig := newBrokerTokenRigOn(t, testServerOptions{
 				envoyURL: listener.URL, oidc: issuer.verifier(t), sessionMoveConsumers: []ServiceSubject{{Subject: sessionMoveWatch}},
@@ -310,7 +311,7 @@ func TestSessionMoveAssignmentRechecksOwnerAfterListenerLookup(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
 	listener := httptest.NewUnstartedServer(nil)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	rig := newBrokerTokenRigOn(t, testServerOptions{
 		envoyURL: "http://" + listener.Listener.Addr().String(), oidc: issuer.verifier(t),
 		sessionMoveConsumers: []ServiceSubject{{Subject: sessionMoveWatch}},
@@ -598,7 +599,7 @@ func TestSessionMoveReservationRequiresConfiguredConsumers(t *testing.T) {
 			"session_id": brokerTestSession, "registration_principal": "person:" + brokerTestPerson, "key_thumbprint": caller.jkt,
 		})
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	rig := newBrokerTokenRigOn(t, testServerOptions{envoyURL: listener.URL})
 	const token = "box-session-with-no-consumers"
 	answer := personScopedTokenAnswer(caller.jkt)
@@ -646,7 +647,7 @@ func TestASessionMoveReservationIsBoundToTheLiveRegistrationsKey(t *testing.T) {
 					"proof_hash": moveProofHash(proof),
 				})
 			}))
-			t.Cleanup(listener.Close)
+			testcleanup.Add(t, listener.Close)
 			issuer := newServiceTokenIssuer(t)
 			rig := newBrokerTokenRigOn(t, testServerOptions{
 				envoyURL: listener.URL, oidc: issuer.verifier(t), sessionMoveConsumers: []ServiceSubject{{Subject: sessionMoveWatch}},
@@ -715,7 +716,7 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 		}
 		WriteJSON(w, http.StatusOK, answer)
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	issuer := newServiceTokenIssuer(t)
 	rig := newBrokerTokenRigOn(t, testServerOptions{
 		envoyURL: listener.URL, oidc: issuer.verifier(t), sessionMoveConsumers: []ServiceSubject{{Subject: sessionMoveWatch}},

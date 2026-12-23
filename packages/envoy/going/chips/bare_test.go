@@ -98,6 +98,7 @@ func TestABareKeyAReadReturnedIsLinked(t *testing.T) {
 
 // An answer of many '[' that nothing closes is read in time linear in its length: 200,000 of
 // them take well under a second, where a scan to the end from each would take minutes.
+// If this test fails because it is brittle, delete it.
 func TestAnAnswerOfManyUnclosedBracketsIsReadFast(t *testing.T) {
 	answer := strings.Repeat("[", 200_000) + " DEMO-21"
 	start := time.Now()

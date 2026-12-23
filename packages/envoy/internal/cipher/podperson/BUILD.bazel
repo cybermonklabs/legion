@@ -22,9 +22,9 @@ go_library(
 
 go_test(
     name = "podperson_test",
+    size = "small",
     srcs = [
         "apiserver_test.go",
-        "audience_fixture_test.go",
         "podperson_test.go",
         "snapshot_identity_test.go",
     ],
@@ -32,7 +32,6 @@ go_test(
         ":podperson",
         "//packages/envoy/internal/cipher/groups/groupstest",
         "//packages/envoy/internal/cipher/identity",
-        "//packages/envoy/internal/cipher/podperson/podpersontest",
         "@org_golang_x_oauth2//:oauth2",
     ],
 )

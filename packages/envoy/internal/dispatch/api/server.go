@@ -62,6 +62,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -243,6 +244,10 @@ type Deps struct {
 	// IssueCreateScope requires person or issue-create before createIssueFrom writes anything
 	// (cmd/dispatch: DISPATCH_ISSUE_CREATE_SCOPE). False preserves existing create behavior.
 	IssueCreateScope bool
+	// OutageIssueProjects are the project keys whose proven Legion daemon may open its project's
+	// outage issue while IssueCreateScope is on (cmd/dispatch:
+	// DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS; outageIssueGranted). Empty grants no daemon.
+	OutageIssueProjects []string
 	// ProjectRepositoryReaders are the verified service-account tokens that may read
 	// GET /api/v2/access/projects/{key}/repositories, each a subject bound to its issuer
 	// (cmd/dispatch: DISPATCH_PROJECT_REPOSITORY_READERS; listsServiceAccount). Empty refuses
@@ -274,6 +279,21 @@ type Deps struct {
 	// (uploadTooLarge). Empty is a deployment that names none.
 	LargeFileStorage string
 	TestHooksEnabled bool
+	// BeforeDeliveryCommit is what a test process runs inside the transaction of every write
+	// that makes a delivery, after its write batch and before its commit, with the kind and the
+	// id of the post it writes; its error rolls that write back. nil, which every deployment
+	// leaves it, runs nothing; only a test process sets it (cmd/dispatch:
+	// DISPATCH_TEST_DELIVERY_COMMIT, under the test hooks), so an end-to-end run can hold a
+	// write open at that point and kill the process there, or end it in a rollback. register
+	// wires it into the server's own seam (server.beforeDeliveryCommit), which a test of this
+	// package sets directly and with the transaction beside it.
+	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
+	// Notices is the process's one shared LISTEN connection (the pglisten.Hub cmd/dispatch
+	// builds), the one a message create's and a Retry's wait for the relay's outcome hears on: the
+	// relay's settle notice (dispatch_delivery_settled) for the attempt it waits on, and the hub's
+	// redial, after which a notice sent while it had no connection is read again. Its handlers are
+	// registered before the hub runs. Nil is a server that hears none.
+	Notices *pglisten.Hub
 	// CredentialCheck is how often a document socket and a live socket resolve their caller again
 	// (whileCallerResolves), each closing at the first check that refuses the caller. The check
 	// reads the identity cache (IdentityCache) and a broker token's kept answer
@@ -363,15 +383,6 @@ type Deps struct {
 	// row), so a test that changes the listener's sessions sees the change at its next read. A
 	// deployment leaves it false.
 	ListenerRosterUncached bool
-	// OutboxPublishes is that an outbox publishes this deployment's events: cmd/dispatch sets it
-	// unless NATS is disabled (DISPATCH_NATS_DISABLED=1). A mention's send then goes only once no
-	// earlier event of its comment's owner still owes a send its recipient may take
-	// (model.MentionCopyHolderSQL, deliverResolvedCommentMention), the order the outbox keeps for its
-	// own sends; the recipient is the session the send goes to, or, for a send to a role no live
-	// session holds, the role it is published for (mentionCopyRecipientOf). With no outbox no event
-	// is ever sent, so there is no order to keep with them and the wait would never end: the send
-	// goes at once, as it does in every test of this package that runs no outbox.
-	OutboxPublishes bool
 	// CIRecords is the read interface of the listener's CI record bucket the check states settler
 	// reads each head's CI from (checkStatesCIAt): a cistore.Reader opened WithSettlerLookup, and
 	// nil where the process runs with no NATS, where each check CI proves reads unknown for
@@ -382,8 +393,8 @@ type Deps struct {
 	// settler then wakes itself when the record of a current head leaves the bucket, as it does for
 	// a former head (recordCIExpiry).
 	CheckStatesCurrentHeadExpiry bool
-	// Metrics is the process's registry, which register adds the gauges of the mention sends held
-	// behind an earlier event to (registerHeldGauges); nil adds none, as this package's tests run.
+	// Metrics is the process's registry, which register adds the API's own gauges and counters
+	// to; nil adds none, as this package's tests run.
 	Metrics *metrics.Registry
 	// AnswersLatency times each answers read this process serves, GET
 	// /api/v1/agents/{session_id}/answers and GET /api/v2/agents/{session_id}/answers alike
@@ -416,13 +427,11 @@ type Deps struct {
 	// resolves its caller again (whileCallerResolves), a live socket's age (serveLiveSocket), the
 	// delivery hub's moments and its one timer, which wakes its worker for a view's recompute, a
 	// window's expiry or the freshness verdict's crossing (register's hubClockOf), the bound on
-	// each listener lookup of a comment's route and mentions (resolveMentionTarget's
-	// mentionLookupTimeout), the read of a role's holder (roleHolderMayBe), the bound on
 	// listRouteRoster's read of the listener's session list (routeRosterTimeout, or
 	// rosterCache.timeout where a test sets one), the budget of a broadcast's resolution of its
 	// recipients (resolveBroadcastSessions, broadcastResolveAllowance), the listener client's
-	// window, the take-over's tries (takeoverRetry), the related-item check's allowance
-	// (relatedBounds), an agent view's wait for its replay (agentStreamReplayTimeout), its re-arm
+	// window, the related-item check's allowance (relatedBounds), an agent view's wait for its
+	// replay (agentStreamReplayTimeout), its re-arm
 	// of the session (agentStreamWatchInterval) and its retry after a failed relay call
 	// (agentStreamRetry), a going run's window and its stream's deadline (startGoingRun,
 	// streamGoingAnswer), the since read's wait (sinceHorizon), the bounded closure read's start,
@@ -470,8 +479,8 @@ type Deps struct {
 	// (telemetryStatusOf).
 	Telemetry *telemetry.Reader
 	// Logger is where the server writes the lines it writes through log: each request's access-log
-	// line and the one debug line of a request its client closed (accesslog.HandlerOn), the mention
-	// sender's lines (startMentionSender), and every line of each route, loop and helper that calls
+	// line and the one debug line of a request its client closed (accesslog.HandlerOn), and every
+	// line of each route, loop and helper that calls
 	// log, since a function that writes one line there writes all of its lines there. Nil means
 	// each of them goes to the handler slog.Default() has when the line is written, as every
 	// deployment runs; a line of any other function of the package, which writes through slog
@@ -643,6 +652,8 @@ type DepsInput struct {
 	AgentSecretsTokenFile string
 	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE. See Deps.IssueCreateScope.
 	IssueCreateScope bool
+	// OutageIssueProjects is DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS. See Deps.OutageIssueProjects.
+	OutageIssueProjects []string
 	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
 	// Deps.ProjectRepositoryReaders.
 	ProjectRepositoryReaders []ServiceSubject
@@ -658,6 +669,14 @@ type DepsInput struct {
 	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE. See Deps.LargeFileStorage.
 	LargeFileStorage string
 	TestHooksEnabled bool
+	// BeforeDeliveryCommit is for test processes only (cmd/dispatch:
+	// DISPATCH_TEST_DELIVERY_COMMIT); see Deps.BeforeDeliveryCommit.
+	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
+	// Notices is the process's one shared LISTEN hub, on which register registers the relay's
+	// settle notices a waiting request reads (delivery_intent_wait.go); see Deps.Notices. Its
+	// caller runs the hub after it builds the server, since a hub takes no registration once it
+	// runs (pglisten.Hub).
+	Notices *pglisten.Hub
 	// CredentialCheck replaces how often the document and live sockets resolve their caller again
 	// (Deps.CredentialCheck). Zero keeps one second; only a test process sets another
 	// (cmd/dispatch: DISPATCH_TEST_CREDENTIAL_CHECK, under the test hooks).
@@ -680,9 +699,6 @@ type DepsInput struct {
 	// ListenerRosterUncached is for end-to-end test processes only; see
 	// Deps.ListenerRosterUncached.
 	ListenerRosterUncached bool
-	// OutboxPublishes is that an outbox publishes this deployment's events; see
-	// Deps.OutboxPublishes.
-	OutboxPublishes bool
 	// CIRecords is the settler's reader of the listener's CI record; see Deps.CIRecords.
 	CIRecords delivery.CIRecords
 	// CheckStatesCurrentHeadExpiry; see Deps.CheckStatesCurrentHeadExpiry.
@@ -758,9 +774,6 @@ func NewDeps(input DepsInput) (Deps, error) {
 		}
 		if input.Clock != nil {
 			options = append(options, envoy.WithClock(input.Clock))
-		}
-		if input.TestHooksEnabled {
-			options = append(options, envoy.WithSendRecorder())
 		}
 		envoyClient = envoy.New(envoyURL, options...)
 	}
@@ -838,6 +851,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AgentPublisher:           input.AgentPublisher,
 		AgentSecrets:             agentSecretsClient,
 		IssueCreateScope:         input.IssueCreateScope,
+		OutageIssueProjects:      input.OutageIssueProjects,
 		ProjectRepositoryReaders: input.ProjectRepositoryReaders,
 		SessionMoveConsumers:     input.SessionMoveConsumers,
 		ExclusionRosterReaders:   input.ExclusionRosterReaders,
@@ -846,6 +860,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Files:                    input.Files,
 		LargeFileStorage:         input.LargeFileStorage,
 		TestHooksEnabled:         input.TestHooksEnabled,
+		BeforeDeliveryCommit:     input.BeforeDeliveryCommit,
+		Notices:                  input.Notices,
 		CredentialCheck:          check,
 		RouteRosterTTL:           input.RouteRosterTTL,
 		ListenerTakeoverWindow:   input.ListenerTakeoverWindow,
@@ -855,7 +871,6 @@ func NewDeps(input DepsInput) (Deps, error) {
 		HorizonStallAfter:        input.HorizonStallAfter,
 		HorizonWarnEvery:         input.HorizonWarnEvery,
 		ListenerRosterUncached:   input.ListenerRosterUncached,
-		OutboxPublishes:          input.OutboxPublishes,
 		CIRecords:                input.CIRecords,
 		Metrics:                  input.Metrics,
 		AnswersLatency:           input.AnswersLatency,
@@ -1058,11 +1073,12 @@ func (s *server) background() Background {
 		Wait:                      s.waitBackground,
 		ListenAgent:               s.listenAgentAtItsDirectory,
 		ArmExit:                   s.natsExit.arm,
-		ResumeDeliveries:          s.resumeOwedDeliveries,
+		SettleDeliveries:          s.settleOwedDeliveries,
 		EventHead:                 s.eventFeedHead,
 		EventHorizon:              s.horizon,
 		RunCheckStates:            s.runCheckStates,
 		PostSystemMessage:         s.postSystemMessage,
+		RelayIntent:               s.relayIntent,
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.openAPI.load,
@@ -1082,10 +1098,10 @@ type Background struct {
 	// ArmExit starts the absolute deadline for any agent-stream join or queued publish.
 	// Call it once, before draining HTTP.
 	ArmExit func(time.Time)
-	// ResumeDeliveries is one pass of the delivery sweep (resumeOwedDeliveries): every delivery a
-	// process that died left owed is sent, once, under its own attempt number. The maintenance loop
-	// runs it (RunMaintenanceSweep).
-	ResumeDeliveries func(context.Context) error
+	// SettleDeliveries is one pass of the delivery sweep (settleOwedDeliveries): it settles the
+	// owed attempts nothing can send any more and sends none, since the outbox's relay sends every
+	// delivery (dispatch://INFRA-7343). The maintenance loop runs it (RunMaintenanceSweep).
+	SettleDeliveries func(context.Context) error
 	// EventHead is the event_head GET /auth/whoami answers (eventFeedHead): an id at or below which
 	// every event is already final, which a page resumes its first events subscription from.
 	EventHead func(context.Context) (int64, error)
@@ -1109,6 +1125,12 @@ type Background struct {
 	// says a role-routed event was recorded undelivered with it (internal/dispatch/outbox,
 	// postUndeliveredNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
+	// RelayIntent relays one delivery intent (model.DeliveryIntent) that a write of this API
+	// committed: it sends the intent's post to its addressee through the Envoy listener, and
+	// settles the intent and its attempt on the answer in a transaction whose last statement before
+	// its commit is the fence's lock of the outbox's publisher hold. The outbox calls it for each
+	// intent it relays, with the intent's turn on its chain (outbox.Deps.Intents).
+	RelayIntent model.RelayFunc
 	// TimeAuth wraps a handler mounted beside the API route table that resolves a caller (the
 	// /auth routes that resolve one, the RUM forward and the GitHub proxy) so each request carries
 	// an authentication-time accumulator observed once the handler
@@ -1144,7 +1166,6 @@ func (s *server) waitBackground() {
 	}
 	s.deliveryHub.wait()
 	s.eventRelay.wait()
-	s.mentions.wait()
 	if s.testHooks != nil {
 		s.testHooks.wait()
 	}
@@ -1366,8 +1387,26 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	}
 	s.eventRelay = newEventStreamRelay(s, lifetime)
 	s.takeBootMark()
-	s.mentions = s.startMentionSender()
-	s.registerHeldGauges(deps.Metrics)
+	// The relay's settle notices the waiting requests of this process read (R5,
+	// delivery_intent_wait.go): one handler for the channel the relay's settle notifies and one
+	// callback for each new connection of the hub, registered here, before cmd/dispatch runs the
+	// hub - a registration made after Run panics (pglisten.Hub). Neither blocks: each signals the
+	// waiters it names and returns.
+	if deps.Notices != nil {
+		s.settleNotices = newSettleNotices()
+		deps.Notices.Handle(model.DeliverySettledChannel, s.settleNotices.settled)
+		deps.Notices.OnConnected(s.settleNotices.connected)
+	}
+	// A test process's hold or rollback of every delivery write (Deps.BeforeDeliveryCommit) is
+	// the server's own seam, with the write's transaction dropped: the setting that sets it names
+	// the post alone, and the seam's other callers are this package's tests, which read the
+	// transaction.
+	if deps.BeforeDeliveryCommit != nil {
+		hook := deps.BeforeDeliveryCommit
+		s.beforeDeliveryCommit = func(ctx context.Context, _ pgx.Tx, write deliveryWrite) error {
+			return hook(ctx, write.PostKind, write.PostID)
+		}
+	}
 	s.unguardedReplacements = registerUnguardedReplacements(deps.Metrics)
 	s.documentRepairs = registerDocumentRepairs(deps.Metrics)
 	s.unguardedFileReplacements = registerUnguardedFileReplacements(deps.Metrics)
@@ -1385,6 +1424,12 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		// A mutating row the project check cannot decide would serve a project-scoped caller a
 		// write nothing judged, so the table is refused rather than mounted (project_scope.go).
 		panic("api.Register: the route table holds a mutating row the project-scope check cannot decide: " + strings.Join(undecidable, "; "))
+	}
+	if misplaced := controllerRuleFaults(routes); len(misplaced) > 0 {
+		// The controller rule admits a writer without the scopes the row names, so a row that
+		// names it anywhere but in place of settings on a project's write is refused rather than
+		// mounted (controller_rule.go).
+		panic("api.Register: the route table names the controller rule where it may not stand: " + strings.Join(misplaced, "; "))
 	}
 	if refused := readClassRefusals(routes); len(refused) > 0 {
 		// A GET route with no class is one nobody has read for what it writes, a GET route stating
@@ -1601,6 +1646,12 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// the same intent sent again without the header would be answered the key reused.
 		handler = s.withinGoingRun(handler, keyedWrite)
 		handler = s.gateDelegatedWrite(route, decoder, handler)
+		// Just inside the project check, once the project the row writes is known and a
+		// credential named for another project was refused it, and outside the keyed layer, so a
+		// row that names the controller rule admits its project's controller there, or refuses
+		// a credential that lacks the row's scopes before it claims an idempotency key
+		// (gateControllerRule).
+		handler = s.gateControllerRule(route, handler)
 		// Outside the keyed layer and the upload's spool, so a write to another project's
 		// object, into another session's own rows, or by a machine's credential that names no
 		// person claims no idempotency key and costs no body (withinProjectScope,
@@ -1656,7 +1707,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// idempotency key, so the person who ticks the scope back is not answered the stored
 		// refusal under the same key. It is inside the drain, so a client that asked to be
 		// told to continue is handled as it is for every other early answer.
-		handler = s.gateRouteScopes(route.OAuthScopes, handler)
+		handler = s.gateRouteScopes(route, handler)
 	}
 	// Outside the scope gate and every layer inside it, so a request that sends as_of to a row
 	// that holds no history, or an as_of the row cannot read, is refused before anything the row
@@ -1773,7 +1824,7 @@ func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 // routeContext is the request context of a row of the route table, made in one copy of the
 // request: transaction tracking, as trackTransactions marks it, and every call to GitHub the row
 // makes tagged as the API's (GitHubCaller), as TagGitHubCalls tags it. The results read tags its
-// own calls narrower (resultsCaller, deriveCIResults).
+// own calls narrower (ResultsCaller, deriveCIResults).
 func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		handler(w, r.WithContext(githubrate.WithCaller(poolguard.WithTransactionTracking(r.Context()), GitHubCaller)))
@@ -1782,7 +1833,7 @@ func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 
 // GitHubCaller is the caller kind of every call to GitHub a row of the route table makes
 // (githubrate.WithCaller), which the rate reading and the GitHub series on /metrics count the
-// process's own calls by, unless a narrower kind tags the call: the results read's (resultsCaller).
+// process's own calls by, unless a narrower kind tags the call: the results read's (ResultsCaller).
 const GitHubCaller = "api"
 
 // GitHubProxyCaller is the caller kind of every call to GitHub the GitHub proxy makes
@@ -2322,11 +2373,11 @@ func (s *server) credentialOf(r *http.Request) (credentialKind, string) {
 
 // The three credentials every request of their kind shares. Each is a fact of the deployment
 // rather than of one request — a browser's cookie holds every scope (model.Scopes: person,
-// approve, p0 and issue-create), the shared agent token holds none, and a verified service-account
-// token of the one bare issuer URL holds none with ServiceAccount set — and the cookie's is on the
-// dashboard's hottest path, so allocating any of them per request would be waste. Nothing writes a
-// Credential or appends to its Scopes: Holds reads, actScopes copies the slice header onto the act
-// it records, and tokenScopes builds a set of its own.
+// approve, p0, settings and issue-create), the shared agent token holds none, and a verified
+// service-account token of the one bare issuer URL holds none with ServiceAccount set — and the
+// cookie's is on the dashboard's hottest path, so allocating any of them per request would be
+// waste. Nothing writes a Credential or appends to its Scopes: Holds reads, actScopes copies the
+// slice header onto the act it records, and tokenScopes builds a set of its own.
 var (
 	scopelessCredential      = &model.Credential{}
 	serviceAccountCredential = &model.Credential{ServiceAccount: true}
@@ -2618,21 +2669,23 @@ func missingScopeError(scope, message string) *apiError {
 // credential holds is said once, on routeDecl.OAuthScopes. The first scope the credential lacks,
 // in the order the row declares them, is 403 OAUTH_SCOPE_REQUIRED (refuseMissingScope); a caller
 // that does not resolve at all answers through writeAuthenticationError, as every gate on this
-// server does.
+// server does. On a row that names the controller rule (routeRow.OAuthAlternative), a credential
+// that proves a session is let through without the scopes, since the rule needs the project the
+// row writes, which is known only further in: gateControllerRule decides it there.
 //
 // The caller it resolved rides along (resolvedCallerKey), so no layer behind it verifies the
 // same bearer twice or presents the same DPoP proof twice.
 //
 // The gate's work, the resolution it makes included, is the request's time on authentication
 // (authTime), which ends before anything is answered or the handler runs.
-func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) gateRouteScopes(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		timed := authTimeOf(r.Context())
 		timed.start()
 		actor, human, err := s.optionalActor(r)
 		lacked := -1
-		if err == nil {
-			lacked = slices.IndexFunc(scopes, func(scope string) bool {
+		if err == nil && !(route.OAuthAlternative == controllerRule && provesControllerSession(actor)) {
+			lacked = slices.IndexFunc(route.OAuthScopes, func(scope string) bool {
 				return !actor.Credential.Holds(scope)
 			})
 		}
@@ -2642,8 +2695,8 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 			return
 		}
 		if lacked >= 0 {
-			refuseMissingScope(w, r, scopes[lacked], fmt.Sprintf(
-				"this request's credential does not hold the %s scope, which this route requires", scopes[lacked]))
+			refuseMissingScope(w, r, route.OAuthScopes[lacked], fmt.Sprintf(
+				"this request's credential does not hold the %s scope, which this route requires", route.OAuthScopes[lacked]))
 			return
 		}
 		handler(w, r.WithContext(context.WithValue(
@@ -3133,6 +3186,20 @@ func personLogin(actor model.Actor) (string, bool) {
 		person = *actor.Owner
 	}
 	return model.CanonicalLogin(person), true
+}
+
+func (s *server) settingsWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
+	if s.callerHoldsScope(r, model.ScopePerson) {
+		return s.actingPerson(w, r)
+	}
+	if !actorNamesWriter(supplied) {
+		sent := requestSessionSent(r)
+		warnOfALoneCR(r, "session", sent)
+		if session := strings.TrimSpace(sent); session != "" {
+			supplied = &model.Actor{Kind: "session", ID: session}
+		}
+	}
+	return s.requireActor(w, r, supplied)
 }
 
 // actSessionFromBody records on actor's act the session the request body names, for the

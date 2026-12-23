@@ -970,7 +970,9 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         await post("subscribe", "/v1/interests/subscribe", subscribeBody(input), {
           actingSession: input.sessionID,
           busUnansweredStands: true,
-          registrationProof: input.registrationProof,
+          ...(input.registrationProof !== undefined && {
+            registrationProof: input.registrationProof,
+          }),
         }),
         "POST",
         "/v1/interests/subscribe",
