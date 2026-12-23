@@ -71,9 +71,6 @@ const (
 	// run in the census's transaction, such as EXPLAIN or a multi-statement text. Exec records such
 	// a statement's command tag, which observes it.
 	UnobservedBare Unobserved = "bare"
-	// UnobservedTransactionControl is a self-contained batch's own begin or commit, which the
-	// census's transaction stands for.
-	UnobservedTransactionControl Unobserved = "transaction-control"
 )
 
 const OracleComment = "/* dispatch write oracle */"

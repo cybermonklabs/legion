@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -130,43 +129,23 @@ func (b guardedBatch) Close() error {
 	return err
 }
 
-// Tx never exposes a raw pgx transaction. The only explicit bare batch allowed
-// already queues its matching COMMIT, so it has no transaction to hand out.
+// Tx never exposes a raw pgx transaction, and has none to hand out: checkBatch refuses a batch that
+// begins one.
 func (b guardedBatch) Tx() pgx.Tx { return nil }
-
-// selfContainedBatch reports whether batch bounds a transaction of its own: it has at least two
-// items, its first is begin and its last is commit, each compared without case or outer spaces.
-func selfContainedBatch(batch *pgx.Batch) bool {
-	n := batch.Len()
-	return n >= 2 &&
-		strings.EqualFold(strings.TrimSpace(batch.QueuedQueries[0].SQL), "begin") &&
-		strings.EqualFold(strings.TrimSpace(batch.QueuedQueries[n-1].SQL), "commit")
-}
 
 // checkBatch classes each item of batch before any of it is sent, and reports whether an item
 // writes (Write or Copy). An error refuses the whole batch, so none of its items runs.
 //
 // Every item is classed on its own (checkedClass), which refuses an item of transaction control,
-// begin and commit included, and in a Snapshot (snapshot) what a Snapshot refuses. A bare batch,
-// one sent on the pool outside a transaction (bare), may hold transaction control only as a
-// self-contained batch (selfContainedBatch): begin first and commit last, each with no arguments,
-// and only Read or Lock items between them. Such a batch with any other item between them is
-// refused. Any other bare batch may hold writes, as a batch in a transaction may outside a
+// begin and commit included, on the bare pool as in a transaction, and in a Snapshot (snapshot)
+// what a Snapshot refuses. A bare batch may hold writes, as a batch in a transaction may outside a
 // Snapshot.
-func checkBatch(batch *pgx.Batch, bare, snapshot bool) (bool, error) {
-	n := batch.Len()
-	selfContained := bare && selfContainedBatch(batch)
+func checkBatch(batch *pgx.Batch, snapshot bool) (bool, error) {
 	var wrote bool
-	for i, item := range batch.QueuedQueries {
-		if selfContained && (i == 0 || i == n-1) && len(item.Arguments) == 0 {
-			continue
-		}
+	for _, item := range batch.QueuedQueries {
 		class, err := checkedClass(item.SQL, item.Arguments, snapshot)
 		if err != nil {
 			return false, err
-		}
-		if selfContained && class != Read && class != Lock {
-			return false, &RefusedMethodError{Method: "self-contained batch with a non-read or non-lock item"}
 		}
 		wrote = wrote || writes(class)
 	}
@@ -204,7 +183,7 @@ func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 	if err := t.refusal(); err != nil {
 		return errBatchResults{err: err}
 	}
-	wrote, err := checkBatch(batch, false, t.state.snapshot)
+	wrote, err := checkBatch(batch, t.state.snapshot)
 	if err != nil {
 		return errBatchResults{err: err}
 	}
@@ -254,7 +233,7 @@ func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 		return guardedBatch{&cutBatchResults{ctx: ctx, tx: t.inner, statements: bound}, s.attempt}
 	}
 	if observingCensus() {
-		return guardedBatch{sampleBatch(ctx, classCensus, batch, t.inner, false, nil), s.attempt}
+		return guardedBatch{sampleBatch(ctx, classCensus, batch, t.inner, nil), s.attempt}
 	}
 	return guardedBatch{t.inner.SendBatch(ctx, batch), s.attempt}
 }

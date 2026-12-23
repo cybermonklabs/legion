@@ -288,7 +288,7 @@ Until the owed second end is sent, the transaction refuses every statement and c
 Whether to send the second end is the caller's, and a second end that succeeds puts the record back as a first one would have: the savepoint's writes are undone, and the parent keeps the writes it had before.
 `BackendPID`, `TxStatus` and `ConnClosed` answer the backend's process id, the transaction status and whether the connection is closed without handing out the transaction's connection, and share one rule at a cut: each refuses as `Conn` does, whether or not the transaction has ended.
 Outside a cut, `TxStatus` and `ConnClosed` also refuse with `pgx.ErrTxClosed` on a transaction or savepoint whose level has ended, as the level's statement, batch, copy and end methods do: the state they would read can be another caller's once the connection is back in the pool.
-On the bare pool, a batch of `BEGIN`, reads or locks, and `COMMIT` is allowed for the event horizon.
+The bare pool refuses transaction-control SQL as well, in a batch as in a statement sent alone.
 
 `WithAttempt` starts a request's attempt record.
 The store records committed writes, commits whose answer it lost, bare writes, and the SQLSTATE and the place of each serialization failure or deadlock.
@@ -303,11 +303,11 @@ A reset of that connection is its end come earlier: the server closed it, as a d
 A sample on a connection the server ended, by a FATAL answer such as a terminated backend's or by the end of its stream, closes it and samples once more on a new one, since a test can end every other backend of its database.
 That connection cannot read a relation the observed transaction created and has not committed, so a lock on one is marked unresolved, with its OID in the lock's identity, and `classcorpus` labels a statement that holds such a `RowExclusiveLock` Write.
 For a batch it samples, the census sends the items one at a time, in the transaction the pipeline would use, and takes each sample while no item runs.
-It samples no batch under an as-of cut, which the cut's own path sends, and no bare batch other than a self-contained one that holds an item which is neither a read nor runs alike in a transaction, which goes out as a pipeline.
+It samples no batch under an as-of cut, which the cut's own path sends, and no bare batch that holds an item which is neither a read nor runs alike in a transaction, which goes out as a pipeline.
 An item's failure stops later items, as in the pipeline.
 A callback's or a scan's error stops the reads and the callbacks, not the items.
 Each sample runs without the statement's cancellation; a sample that fails names its statement on stderr and fails the test binary.
-A text that no run observed is written with its causes (`txrecord.Unobserved`): a statement that failed, or that an earlier item's failure kept from running; one read alone through `Query` or `QueryRow` that cannot run in the census's transaction, such as `EXPLAIN`; and a self-contained batch's own begin and commit.
+A text that no run observed is written with its causes (`txrecord.Unobserved`): a statement that failed, or that an earlier item's failure kept from running; and one read alone through `Query` or `QueryRow` that cannot run in the census's transaction, such as `EXPLAIN`.
 From `packages/envoy`, use `go run ./internal/dispatch/store/cmd/classcorpus label --texts <dir> --out <tsv>` to compare the PostgreSQL parse-tree and observed classes.
 The TSV has a `normalized` column with libpg_query's text after replacing literals with parameters; an unparseable statement has an empty value.
 Settle the classes in the plain TSV before compressing it for `internal/dispatch/store/testdata/classof_sent.tsv.gz`.

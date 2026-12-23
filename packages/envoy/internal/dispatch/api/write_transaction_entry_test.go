@@ -301,8 +301,9 @@ func (s *writeGuardGraph) sqlCall(call *ast.CallExpr) (op guardSQLCall, ok bool)
 	return
 }
 
-// The store accepts only this textual transaction in a bare batch: an opening BEGIN, a
-// closing COMMIT and reads or locks between them (the event horizon's observation).
+// A raw batch may bound its own transaction only as this text: an opening BEGIN, a closing COMMIT
+// and reads or locks between them. The event horizon's observation and mark send such a batch on
+// the connection HorizonDB.Acquire returns.
 func (s *writeGuardGraph) selfContainedRead(op guardSQLCall) bool {
 	if op.method != "SendBatch" || len(op.texts) < 2 {
 		return false

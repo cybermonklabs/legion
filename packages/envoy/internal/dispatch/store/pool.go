@@ -1722,7 +1722,7 @@ func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 	if err := p.guard(ctx); err != nil {
 		return errBatchResults{err: err}
 	}
-	wrote, err := checkBatch(batch, true, false)
+	wrote, err := checkBatch(batch, false)
 	if err != nil {
 		return errBatchResults{err: err}
 	}
