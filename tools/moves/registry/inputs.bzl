@@ -51,9 +51,7 @@ def _project(rctx, environment):
             git = rctx.path(Label("@alpine_tools_linux_%s//:bin/git" % arch))
             rctx.watch(git)
             rctx.watch(Label("//bazel/tools:alpine-tools.lock.json"))
-            # Keep external transport helpers (such as ssh) available to Git.
-            path = rctx.getenv("PATH", "")
-            environment["PATH"] = "%s:%s" % (git.dirname, path) if path else str(git.dirname)
+            environment["LEGION_REGISTRY_GIT"] = str(git)
     environment.update({
         "CGO_ENABLED": "0",
         "GOARCH": "",
