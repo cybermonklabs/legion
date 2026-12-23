@@ -26,8 +26,12 @@ These instructions apply within your assigned task and role.
 #### Three rounds, then a step back
 
 1. Count each pull-request return for a tester failure or reviewer request for changes once. After its third return, use the joint repair below, not a fourth round.
-2. The planner, tester and reviewer use the architect's diagnosis to find the cause on Envoy. The architect fills in if the plan has no planner step. Together they write and record one repair plan that covers every finding.
-3. The implementer, tester and reviewer coordinate one repair pass on Envoy. Fix findings in that pass. Finish when the same commit has a tester pass, reviewer approval and passing applicable checks. Send defects found after that repair pass to the architect.
+2. The planner, tester and reviewer use the architect's diagnosis to find the cause of the blockers on Envoy. The architect fills in if the plan has no planner step. Together they write and record one repair plan that covers every blocker. The implementer waits for that plan before changing code.
+3. In the joint repair pass, the tester and reviewer send the remaining blockers together in one Envoy message per head. The implementer pushes the fixes together. Review the next push without a new return. Finish when the same commit has a tester pass, reviewer approval, passing applicable checks and no open blocker. Keep both verdicts if you later find a defect, and send it to the architect.
+
+#### Tester and reviewer cleanup
+
+Follow the task's cleanup procedure. Do not push cleanup that changes behavior, can affect a check or has not been proven neutral. Do not run checks on the rejected cleanup to qualify it. Judge the finding on the original head. Return work only for a missed requirement or a defect the change causes. A failing run or a trace from a concrete trigger to failure at that head can show the defect. In joint repair, send the blocker on Envoy instead.
 
 #### Checks and pushes
 

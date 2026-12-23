@@ -1,0 +1,4 @@
+kind: Changed
+body: |-
+  Reviewers and testers return work for reproducible defects or missed requirements, not for
+  hardening proposals. They send those proposals to the requester as notes.

@@ -51,11 +51,11 @@ Never delete by glob in a shared directory such as `$TMPDIR`.
 
 | Smell | Cost | Remedy |
 |---|---|---|
-| The PR pushes a file from under 1000 lines to over 1000 | more to scan for every change | First reduce the file's size by decomposing it into helpers, modules or local abstractions. Accept this growth only when the PR names the caller or constraint that keeps the code there. |
+| The PR pushes a file from under 1000 lines to over 1000 | more to scan for every change | Consider local helpers or modules. Name the caller or constraint that keeps the code there. |
 | Ad-hoc conditionals, special cases, one-off booleans, nullable modes or flags that add cases to unrelated or already complex code. This includes a branch for one input value in a busy function or a branch whose name or comment says it is temporary. | each later change reads every branch | Change the state model to eliminate conditionals or make the special case part of a simpler default flow. If neither removes the branch, move it to its own function or use an abstraction step 7 allows. |
 | Repeated conditionals or condition chains | each new case edits every chain | Use a typed model or explicit dispatcher. |
 | Copy-pasted logic or duplicate branches | a fix lands in one copy | Extract a helper or pure function and collapse the copies into one flow. |
-| Brittle or hidden behavior, such as relying on a value's string form or position without stating the assumption. Generic mechanisms that hide simple data-shape assumptions. | the assumption breaks with no error | State the assumption in direct code: a typed field, named constant or explicit check. |
+| Brittle or hidden behavior, such as relying on a value's string form or position without stating the assumption. Generic mechanisms that hide simple data-shape assumptions. | the assumption is hard to see | State the assumption in direct code, such as a typed field or named constant. |
 | Thin wrappers, identity abstractions, pass-through helpers | one more layer to cross | Delete the layer. |
 | Optionality, `unknown`, `any`, casts or loose ad-hoc objects that hide valid values without a reason. A fallback that silently supplies a value when the guarantee is unclear. | the type hides what the value is | Use explicit typed models or shared contracts to simplify control flow. |
 | Feature logic in shared paths. Implementation details leaking through APIs. Logic in the wrong file, layer or package. | every caller of the shared path pays | Move the logic to the package that already reads or writes the data (`grep` its type). |
@@ -66,9 +66,9 @@ Never delete by glob in a shared directory such as `$TMPDIR`.
 
 ## Approval bar
 
-- Block only for a structural defect (such as a structural regression, a hacky abstraction or a boundary leak), or a correctness or security defect you see.
+- Read Verdict and Findings in `skill://thermonuclear-deep-review`. Apply that approval bar to structure and maintenance findings too.
 
-- Report improvements to comments, wording, style and other nonblocking code quality as notes, not approval conditions.
+- Report structural or maintenance improvements that do not meet that bar as notes.
 
 - Say directly and without rudeness when a finding blocks. A finding phrased as "maybe" or "consider" reads as optional.
 
@@ -93,4 +93,4 @@ A PR gate reads only this first line:
 
 Write one entry per finding: `path:line`, the smell, the cost it adds and the remedy. Report few findings, each one you are sure of.
 Order findings by the rubric's cost groups: step 2's structural regressions and missed code-judo moves, then rows 2-3, 7-8, 1, 9-10, then the rest.
-Write each as a plain request: `this adds another special-case branch to an already busy flow. Move it into its own function.`
+State a note as an option, not a request to change the head. For a blocker, state what fails or which requirement the head misses.
