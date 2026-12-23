@@ -463,8 +463,8 @@ func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, 
 		}
 		slices.Sort(files)
 		files = slices.Compact(files)
-		if len(listed) >= PullRequestFilesMost && pull.ChangedFiles != len(files) {
-			return false, false, fmt.Errorf("GitHub lists %d entries of #%d, the most it lists, naming %d files, and counts %d", len(listed), head.Number, len(files), pull.ChangedFiles)
+		if pull.ChangedFiles != len(files) {
+			return false, false, fmt.Errorf("GitHub lists %d entries of #%d naming %d files, but counts %d", len(listed), head.Number, len(files), pull.ChangedFiles)
 		}
 		named := len(files)
 		for _, f := range listed {

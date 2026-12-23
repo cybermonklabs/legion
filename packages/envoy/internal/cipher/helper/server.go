@@ -57,7 +57,7 @@ func (s *Server) clock() clock.Clock {
 
 func (s *Server) exchangeBound() time.Duration {
 	if s.ExchangeBound > 0 {
-		return s.ExchangeBound
+		return min(s.ExchangeBound, maxExchangeBound)
 	}
 	return DefaultExchangeBound
 }
@@ -144,6 +144,11 @@ func (s *Server) handle(ctx context.Context, conn *net.UnixConn) {
 	var resp Response
 	switch req.Op {
 	case "register":
+		if req.WaitSeconds < 0 || int64(req.WaitSeconds) > MaxWaitSeconds {
+			peer.Close()
+			resp = Response{Code: CodeBadRequest, Error: fmt.Sprintf("wait_seconds is out of range: a register waits 0 to %d seconds", MaxWaitSeconds)}
+			break
+		}
 		wait := time.Duration(req.WaitSeconds) * time.Second
 		if wait > 0 {
 			deadline.set(wait + s.exchangeBound())
@@ -162,7 +167,7 @@ func (s *Server) handle(ctx context.Context, conn *net.UnixConn) {
 	case "sign":
 		resp = s.sign(peer, pid, req.Method, req.URL)
 	case "sign-request":
-		resp = s.signRequest(peer, pid, req.Secrets, req.Reason, req.LifetimeSeconds, req.Locations)
+		resp = s.signRequest(peer, pid, req)
 	case "sign-launcher":
 		resp = s.signLauncher(peer, pid, req.Method, req.URL)
 	case "unregister":
@@ -599,8 +604,8 @@ func (s *Server) sign(peer *Peer, pid int, method, url string) Response {
 	return Response{OK: true, Proof: compact, EnrollmentID: id, RuntimeID: cur.RuntimeID}
 }
 
-func (s *Server) signRequest(peer *Peer, pid int, names []string, reason string, lifetimeSeconds *int, locations []string) Response {
-	if len(names) == 0 {
+func (s *Server) signRequest(peer *Peer, pid int, req Request) Response {
+	if len(req.Secrets) == 0 {
 		peer.Close()
 		return Response{Code: CodeBadRequest, Error: "sign-request needs at least one secret name"}
 	}
@@ -611,7 +616,7 @@ func (s *Server) signRequest(peer *Peer, pid int, names []string, reason string,
 	if st := sess.snapshot(); st.EnrollmentID == "" {
 		return s.notEnrolled(st)
 	}
-	compact, err := record.Sign(sess.identity().Key, s.Broker.URL.Raw(), record.SecretDetails(names, locations), reason, "", lifetimeSeconds, time.Now())
+	compact, err := record.SignAgentRequest(sess.identity().Key, s.Broker.URL.Raw(), req.Secrets, req.Reason, req.LifetimeSeconds, req.Locations, time.Now(), req.SessionLabel)
 	if err != nil {
 		return Response{Code: CodeSign, Error: err.Error()}
 	}

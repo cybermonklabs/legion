@@ -85,6 +85,10 @@ func appliedOnce(ctx context.Context, db windowDB, effect string, write func(q d
 	if deliveryIDOf(ctx) == "" {
 		return write(db)
 	}
+	return appliedInTx(ctx, db, effect, write)
+}
+
+func appliedInTx(ctx context.Context, db windowDB, effect string, write func(q dbWriter) error) error {
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		return err

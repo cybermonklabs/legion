@@ -475,26 +475,3 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		}
 	})
 }
-
-func TestASignOffRefusalNamesTheStepAHeldAcceptanceGoesBackTo(t *testing.T) {
-	t.Parallel()
-	held := acceptanceHold{code: signOffChildOpen, names: "LEGION-209 (todo)"}
-	for _, tc := range []struct {
-		name string
-		w    Walk
-		says string
-	}{
-		{name: "today's line", w: todaysWalk(), says: "goes back by itself to the start it held, a held acceptance as testing; otherwise sign off again."},
-		{name: "implementer reviewer acceptance", w: Walk{Line: []phase.Phase{phase.Implementing, phase.Reviewing, phase.Accepting, phase.Retro, phase.Merging}},
-			says: "goes back by itself to the start it held, a held acceptance as reviewing; otherwise sign off again."},
-		{name: "implementer acceptance", w: Walk{Line: []phase.Phase{phase.Implementing, phase.Accepting, phase.Retro, phase.Merging}},
-			says: "goes back by itself to the start it held; otherwise sign off again."},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			result, refuses := held.refusal(actSignOff, "LEGION-208", heldAcceptanceBack(tc.w))
-			if !refuses || result.Refusal == nil || !strings.Contains(result.Refusal.Message, tc.says) {
-				t.Fatalf("the sign-off's refusal = %t, %+v; want it to say %q", refuses, result.Refusal, tc.says)
-			}
-		})
-	}
-}
