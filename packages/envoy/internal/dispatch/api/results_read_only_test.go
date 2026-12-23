@@ -1046,6 +1046,7 @@ const (
 	parityPullCommits  = "GET /repos/{owner}/{repo}/pulls/{number}/commits"
 	parityCompare      = "GET /repos/{owner}/{repo}/compare/{basehead}"
 	parityCheckRuns    = "GET /repos/{owner}/{repo}/commits/{sha}/check-runs"
+	parityGraphQL      = "POST /graphql"
 )
 
 // parityLinkedCall is the name a call of route about parityLinkedRepo is counted under.
@@ -1520,6 +1521,10 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) strin
 			return
 		}
 		fmt.Fprintf(w, `{"status":%q}`, comparison)
+	})
+	route(parityGraphQL, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
 	})
 	return githubtest.Server(t, githubtest.Spec{Handle: heads.recording(mux).ServeHTTP})
 }

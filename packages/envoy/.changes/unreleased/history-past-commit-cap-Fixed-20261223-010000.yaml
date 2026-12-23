@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  Dispatch reads a pull request's whole history past GitHub's 10,000-commit cap. GitHub's
+  comparison counts and lists only the newest 10,000 commits, and keeps the true count as
+  `ahead_by`. Dispatch now takes the commits the comparison left out from comparisons of the merge
+  base with each unread parent dated no later than the oldest commit listed, reading those parents'
+  dates through GraphQL. It credits the pull request from that history only where it read exactly
+  `ahead_by` distinct commits, the head and every listed commit among them, and otherwise leaves
+  the history unproven as before. A history may hold up to 20,000 commits, its comparisons listing
+  at most 40,000 and its dates read in at most 10 queries. Each Dispatch process reads one such
+  history at a time, and only a results read does: a read that does not get its turn within its
+  deadline, and an intake's head write, leave the history unread for that read only.
+time: 2026-12-23T01:00:00Z
+custom:
+  Issue: INFRA-8661

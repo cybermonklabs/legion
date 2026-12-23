@@ -1,0 +1,189 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// cappedPull is pull request 62, open at pastHeadCommit on a branch whose title and messages name
+// no issue, as GitHub serves a history past its 10,000-commit cap: a chain of n commits on
+// cappedBase holding unheadedCommit, whose count and comparison total stop at 10,000, whose
+// comparison lists the newest 10,000 by committer date over 40 pages with the true count as
+// ahead_by, and whose commit list is the newest 250. The commits the comparison leaves out come
+// from comparisons of cappedBase with an edge, and their dates from GraphQL.
+type cappedPull struct {
+	n       int
+	commits []map[string]any
+	index   map[string]int
+	// gap, where set, sees each comparison of an edge before it is answered.
+	gap func(r *http.Request)
+}
+
+const cappedBase = "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7"
+
+var cappedStart = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+
+func newCappedPull(n int) *cappedPull {
+	p := &cappedPull{n: n, index: map[string]int{}}
+	parent := cappedBase
+	for i := range n {
+		sha := fmt.Sprintf("c8%038x", i)
+		switch i {
+		case n - 1:
+			sha = pastHeadCommit
+		case n - 150:
+			sha = unheadedCommit
+		}
+		p.commits = append(p.commits, map[string]any{"sha": sha, "parents": []any{map[string]any{"sha": parent}},
+			"commit": map[string]any{"message": fmt.Sprintf("step %d", i), "committer": map[string]any{"date": p.at(i).Format(time.RFC3339)}}})
+		p.index[sha] = i
+		parent = sha
+	}
+	return p
+}
+
+// at is the committer date of the i-th commit, a minute apart, and of the base before them all.
+func (p *cappedPull) at(i int) time.Time {
+	return cappedStart.Add(time.Duration(i) * time.Minute)
+}
+
+var cappedOID = regexp.MustCompile(`(c\d+):object\(oid:"([0-9a-f]{40})"\)`)
+
+// serve makes rig's GitHub answer p.
+func (p *cappedPull) serve(t *testing.T, rig *discoveryRig) {
+	t.Helper()
+	rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryAnswered(fmt.Sprintf(`[{"number":62,"title":"Tidy the build","body":"","html_url":"https://github.com/%s/pull/62",
+		"state":"open","merged":false,"updated_at":"2026-11-05T07:15:08Z",
+		"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}]`, parityRepo, pastHeadCommit, parityRepo)))
+	rig.github.answer(messagesKey(parityRepo, 62), cappedJSON(t, p.commits[p.n-250:]))
+	rig.github.answer(parityPull+" of "+parityRepo, cappedJSON(t, map[string]any{
+		"number": 62, "title": "Tidy the build", "body": "", "html_url": "https://github.com/" + parityRepo + "/pull/62",
+		"state": "open", "merged": false, "updated_at": "2026-11-05T07:15:08Z", "commits": 10_000,
+		"head": map[string]any{"ref": "legion/x", "sha": pastHeadCommit, "repo": map[string]any{"full_name": parityRepo}},
+		"base": map[string]any{"ref": "main", "sha": cappedBase, "repo": map[string]any{"full_name": parityRepo}},
+	}))
+	rig.github.holds(func(w http.ResponseWriter, r *http.Request, key string) bool {
+		switch {
+		case strings.HasPrefix(key, parityGraphQL):
+			p.dates(t, w, r)
+		case key == parityCompare+" of "+parityRepo:
+			p.compare(t, w, r)
+		default:
+			return false
+		}
+		return true
+	})
+}
+
+func (p *cappedPull) compare(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	_, tip := compareSides(r)
+	compared := p.commits
+	if tip != pastHeadCommit {
+		if p.gap != nil {
+			p.gap(r)
+		}
+		compared = nil
+		if i, held := p.index[tip]; held {
+			compared = p.commits[:i+1]
+		}
+	}
+	window := compared[max(0, len(compared)-10_000):]
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	page = max(page, 1)
+	from, to := min((page-1)*250, len(window)), min(page*250, len(window))
+	answer := map[string]any{"status": "ahead", "total_commits": len(window), "ahead_by": len(compared),
+		"merge_base_commit": map[string]any{"sha": cappedBase}, "commits": window[from:to]}
+	if len(compared) == 0 {
+		answer["status"] = "identical"
+	}
+	cappedJSON(t, answer).write(w)
+}
+
+func (p *cappedPull) dates(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Query string `json:"query"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		t.Errorf("decode the GraphQL query: %v", err)
+	}
+	repository := map[string]any{}
+	for _, match := range cappedOID.FindAllStringSubmatch(body.Query, -1) {
+		at := cappedStart.Add(-time.Hour)
+		if i, held := p.index[match[2]]; held {
+			at = p.at(i)
+		}
+		repository[match[1]] = map[string]any{"oid": match[2], "committedDate": at.Format(time.RFC3339)}
+	}
+	cappedJSON(t, map[string]any{"data": map[string]any{"repository": repository}}).write(w)
+}
+
+func cappedJSON(t *testing.T, body any) discoveryAnswer {
+	t.Helper()
+	text, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("encode %T: %v", body, err)
+	}
+	return discoveryAnswered(string(text))
+}
+
+// TestACutWritersReadFinishesAHistoryPastGitHubsCap: a writer's results read whose caller leaves
+// while the history of a pull request past GitHub's cap is being read goes on reading it, since a
+// writer's fetches outlive its caller to the read's GitHub deadline, and keeps it: the next
+// writer's read answers the pass at that pull request's commit as standing and asks GitHub for no
+// page of its history. A read-only caller's read that its caller leaves keeps nothing, so the next
+// read reads the history again.
+func TestACutWritersReadFinishesAHistoryPastGitHubsCap(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		caller discoveryCaller
+		kept   bool
+	}{
+		{name: "a writer's read", caller: discoveryWriter, kept: true},
+		{name: "a read-only caller's read", caller: discoveryReadOnly, kept: false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, _ := newDiscoveryIssue(t, fixtureAppPEM(t), true)
+			rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+			pull := newCappedPull(10_844)
+			var once sync.Once
+			gapAsked, left := make(chan struct{}), make(chan struct{})
+			pull.gap = func(*http.Request) {
+				once.Do(func() {
+					close(gapAsked)
+					<-left
+				})
+			}
+			pull.serve(t, rig)
+			reading, leave := context.WithCancel(t.Context())
+			response := rig.startAt(t, reading, row.caller, noCommitNamed)
+			testwait.Receive(t, "the cut read to ask for the history's gap", gapAsked)
+			leave()
+			close(left)
+			testwait.Receive(t, "the cut read to answer", response)
+			before := rig.github.snapshot()
+			again, asked := rig.read(t, discoveryWriter, "the next writer's read")
+			comparisons := asked[parityCompare+" of "+parityRepo]
+			if row.kept && comparisons != 0 {
+				t.Fatalf("the next read asked %d comparison pages (%v), want none: the cut read kept the history", comparisons, rig.github.since(before))
+			}
+			if !row.kept && comparisons == 0 {
+				t.Fatalf("the next read asked no comparison page, want the history read again: a read-only caller's cut read keeps nothing")
+			}
+			if summary := rig.summary(again); !strings.Contains(summary, "k1 compared with [pull request 51 at 1111111], pass_stands yes") {
+				t.Fatalf("the next read answered %s, want k1's pass standing", summary)
+			}
+		})
+	}
+}

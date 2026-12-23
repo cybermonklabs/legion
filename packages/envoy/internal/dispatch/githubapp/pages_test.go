@@ -402,7 +402,7 @@ func comparePages(t testing.TB, total, size int) []string {
 
 // wantWholeComparison fails t unless commits are the total commits comparePage numbers, oldest
 // first.
-func wantWholeComparison(t *testing.T, commits []Commit, total int) {
+func wantWholeComparison(t *testing.T, commits []ComparedCommit, total int) {
 	t.Helper()
 	if len(commits) != total {
 		t.Fatalf("the walk answered %d commits, want %d, whole", len(commits), total)
@@ -489,8 +489,8 @@ func TestACompareListingIsWholeOrFails(t *testing.T) {
 			var told []int
 			limit := cmp.Or(row.limit, 16<<20)
 			commits, read, err := pageTestClient(t, base).CompareCommitList(t.Context(), "acme", "widgets", "b0a5e", "c0ffee", 250, 10_000, 4, limit, token, nil,
-				func(total, pagesLeft int) error {
-					told = []int{total, pagesLeft}
+				func(first ComparisonHead, pagesLeft int) error {
+					told = []int{first.Total, pagesLeft}
 					return row.afterFirst
 				})
 			if row.failed == nil {
@@ -574,7 +574,7 @@ func TestACompareListingAsksThePagesAfterPage1SideBySide(t *testing.T) {
 				}
 			}})
 			type walk struct {
-				commits []Commit
+				commits []ComparedCommit
 				read    int
 				err     error
 			}
@@ -584,10 +584,10 @@ func TestACompareListingAsksThePagesAfterPage1SideBySide(t *testing.T) {
 			go func() {
 				commits, read, err := pageTestClient(t, base).CompareCommitList(t.Context(), "acme", "widgets", "b0a5e", "c0ffee", 250, 10_000, row.width, 16<<20,
 					func() (string, error) { return fmt.Sprintf("token-%d", tokens.Add(1)), nil }, nil,
-					func(total, pagesLeft int) error {
+					func(first ComparisonHead, pagesLeft int) error {
 						mu.Lock()
 						defer mu.Unlock()
-						told = []int{total, pagesLeft, len(asked)}
+						told = []int{first.Total, pagesLeft, len(asked)}
 						return nil
 					})
 				walked <- walk{commits, read, err}
@@ -671,7 +671,7 @@ func TestAComparePageThatFailsEndsTheWalk(t *testing.T) {
 		}
 	}})
 	type walk struct {
-		commits []Commit
+		commits []ComparedCommit
 		read    int
 		err     error
 	}

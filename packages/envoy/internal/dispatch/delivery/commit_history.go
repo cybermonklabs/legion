@@ -27,15 +27,18 @@ import (
 const historyCaller = accesslog.HistoryCaller
 
 // errHistoryTooLong is a history read past the limit, which the same read meets again: a
-// comparison past maxHistoryCommits (githubapp.CompareCommitList), or one whose total reaches
-// githubCommitCap (fetchCommitMessagesWithToken).
+// comparison past maxHistoryCommits (githubapp.CompareCommitList), and a history past
+// githubCommitCap that names no count past the cap, counts more than maxHistoryCommits, or needs
+// its comparisons to list more than maxHistoryListed commits or more than maxGapDateQueries to read
+// (readPastCap).
 var errHistoryTooLong = githubapp.PageLimitError((maxHistoryCommits + comparePageSize - 1) / comparePageSize)
 
 // githubCommitCap is where GitHub stops counting a history: a pull request's `commits` and a
-// comparison's `total_commits` answer at most 10,000
-// (`gh api repos/cybermonklabs/legion/pulls/12291` answered `commits: 10000` for a branch 10,844
-// commits ahead of its base). A total at the cap can be of a history GitHub cut there, which also
-// matches a pull request's count cut alike, so the read refuses it as past the limit.
+// comparison's `total_commits` answer at most 10,000, and the comparison lists the newest 10,000 by
+// committer date (`gh api repos/cybermonklabs/legion/pulls/12291` answered `commits: 10000` for a
+// branch 10,844 commits ahead of its base). The comparison's `ahead_by` keeps the true count, so a
+// total at the cap is whole only where `ahead_by` equals it, and past that the read reads the
+// commits the comparison left out (comparisonPastCap, readPastCap).
 const githubCommitCap = 10_000
 
 // errCommitListIncomplete is what a commitListIncompleteError unwraps to.
@@ -133,15 +136,14 @@ const historyReadMessage = "dispatch delivery: a pull request's history was read
 // commitHistoryMemoFloor is the least the process's memo of whole histories holds, and its bound
 // where the process's memory is not known: about 64 MiB. A measured history of 4,205 commits took
 // 1.9 MB as a decoded []string, 451 bytes a commit, so the floor holds 21 histories of #10241's
-// 6,829 commits and 14 of maxHistoryCommits' 10,000. A process holds a share of its memory between
-// this and memorybudget.Ceiling
-// (NewCommitHistories).
+// 6,829 commits, 14 of githubCommitCap's 10,000 and 7 of maxHistoryCommits' 20,000. A process holds
+// a share of its memory between this and memorybudget.Ceiling (NewCommitHistories).
 const commitHistoryMemoFloor = 64 << 20
 
 // commitHistoryReadBytes bounds one history the memo keeps: a history whose messages and their
 // string headers pass it is not kept, so no later read takes it from the memo. At 451 bytes a
-// commit, as measured, a history of maxHistoryCommits takes 4.5 MB, so the memo keeps every
-// history of that measured size; one whose messages average more than about 1.6 KB a commit at
+// commit, as measured, a history of maxHistoryCommits takes 9 MB, so the memo keeps every history
+// of that measured size; one whose messages average more than about 800 bytes a commit at
 // maxHistoryCommits, or that holds 256 messages at GitHub's 65,536-character cut, passes it.
 const commitHistoryReadBytes = 16 << 20
 
@@ -155,9 +157,11 @@ const (
 
 // CommitHistories is the process's memo of whole histories: each one's messages, oldest first, by
 // the repository, lowercased, and the base and head commits, which fix those messages. It holds
-// answers and never a read under way, so no read waits on another's. It keeps no history past its
-// bound on one history (commitHistoryReadBytes), and drops the history it kept longest ago first
-// once it holds more than its bound. A nil memo holds nothing.
+// answers and never a read under way, so no read waits on another's answer; it also holds the
+// process's one read of a history past GitHub's cap (takePastCap), which a read past the cap
+// waits for. It keeps no history past its bound on one history (commitHistoryReadBytes), and drops
+// the history it kept longest ago first once it holds more than its bound. A nil memo holds
+// nothing.
 type CommitHistories struct {
 	mu        sync.Mutex
 	held      map[commitHistoryKey]*list.Element
@@ -165,6 +169,7 @@ type CommitHistories struct {
 	size      int64
 	bound     int64
 	readBound int64
+	pastCap   chan struct{}
 }
 
 // commitHistoryKey is the key CommitHistories keeps a history under.
@@ -188,7 +193,7 @@ func NewCommitHistories() *CommitHistories {
 // newCommitHistories is a memo of whole histories that holds bound bytes in all, and none past
 // readBound on one history.
 func newCommitHistories(bound, readBound int64) *CommitHistories {
-	return &CommitHistories{bound: bound, readBound: readBound}
+	return &CommitHistories{bound: bound, readBound: readBound, pastCap: make(chan struct{}, 1)}
 }
 
 // historyMemoSize is what CommitHistories counts a history of messages at: each message's bytes and
@@ -368,19 +373,27 @@ func comparePagesWide(ctx context.Context) int {
 // A longer or capped list takes the pull request's count, base and head (options.pull, or a read
 // of the pull request through options.reads), and an uncapped list as long as that count, ending
 // at that head, is whole. Past that, the history is the comparison of base...head, its pages after
-// page 1 asked comparePagesWide at a time, accepted only where page 1's total is under
-// githubCommitCap and is the count (both checked before any other page, so they cost one page),
-// every page holds that total, the commits read are that total, the last is the head and every
-// listed commit is among them. A miss of the count, of the head or of a listed commit is a
-// *commitListIncompleteError, and so is a read of the pull request whose head is not the caller's
-// (options.head). A later page whose total is not page 1's, and pages whose commits do not add up
-// to it, fail with CompareCommitList's own errors; a comparison past maxHistoryCommits, or whose
-// total reaches githubCommitCap, is errHistoryTooLong.
+// page 1 asked comparePagesWide at a time, accepted only where page 1's total is the count
+// (checked before any other page, so it costs one page), every page holds that total, the commits
+// read are that total, the last is the head and every listed commit is among them. A miss of the
+// count, of the head or of a listed commit is a *commitListIncompleteError, and so is a read of the
+// pull request whose head is not the caller's (options.head). A later page whose total is not page
+// 1's, and pages whose commits do not add up to it, fail with CompareCommitList's own errors; a
+// comparison past maxHistoryCommits is errHistoryTooLong.
+//
+// A comparison at GitHub's cap whose ahead_by is not larger than its total names no count of what
+// it left out, and is refused (errNoCountPastCap). One that leaves commits out (comparisonPastCap)
+// first waits, after its page 1, for the process's one read of such a history
+// (CommitHistories.takePastCap), which it holds until it returns; a read that does not get it
+// fails with a *pastCapBusyError. The commits the comparison left out are then read through
+// readPastCap, and the commits its comparisons list count against maxHistoryListed with the
+// head's.
 //
 // The process's memo of whole histories (options.memo) is asked twice: before any page, at the
 // caller's base and head (options.base, options.head); and just before the comparison's page 1,
 // at the pull request's base and head, once every check above has passed. A history it holds at
-// either answers the read. Where options.fills is set, the read hands it each history it validates
+// either answers the read, and so does one it holds once a read past the cap has waited for the
+// process's read of one. Where options.fills is set, the read hands it each history it validates
 // through the comparison (CommitHistories.keep).
 func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, options historyOptions) (messages []string, calls int, err error) {
 	repoFull := owner + "/" + repo
@@ -474,14 +487,32 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 		}
 		return body, status, header, err
 	}
+	var (
+		head       githubapp.ComparisonHead
+		pastCap    bool
+		remembered []string
+		release    = func() {}
+	)
+	defer func() { release() }()
 	commits, pages, err := client.CompareCommitList(ctx, owner, repo, pull.base, pull.head, comparePageSize, maxHistoryCommits, comparePagesWide(ctx), commitPageLimit,
-		token, countedRetry, func(total, pagesLeft int) error {
-			if total >= githubCommitCap {
-				return fmt.Errorf("the history of PR #%d at %s...%s may be cut: its comparison counts %d commits, and GitHub counts none past its cap of %d: %w",
-					number, pull.base, pull.head, total, githubCommitCap, errHistoryTooLong)
+		token, countedRetry, func(first githubapp.ComparisonHead, pagesLeft int) error {
+			head = first
+			var err error
+			if pastCap, err = comparisonPastCap(first); err != nil {
+				return fmt.Errorf("the history of PR #%d at %s...%s may be cut: %w", number, pull.base, pull.head, err)
 			}
-			if total != want {
-				return incomplete(total, "the comparison counts another number of commits")
+			if first.Total != want {
+				return incomplete(first.Total, "the comparison counts another number of commits")
+			}
+			if pastCap {
+				if release, err = options.memo.takePastCap(ctx); err != nil {
+					release = func() {}
+					return err
+				}
+				if held, ok := options.memo.at(repoFull, pull.base, pull.head); ok {
+					remembered = held
+					return errRememberedPastCap
+				}
 			}
 			firstLeft = pagesLeft
 			if options.reserve != nil {
@@ -490,11 +521,22 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 			return nil
 		})
 	calls += pages
+	if errors.Is(err, errRememberedPastCap) {
+		return remembered, calls, nil
+	}
 	if err != nil {
 		return nil, calls, err
 	}
 	if len(commits) == 0 || commits[len(commits)-1].SHA != pull.head {
 		return nil, calls, incomplete(len(commits), "the comparison does not end at the head")
+	}
+	if pastCap {
+		var read int
+		commits, read, err = readPastCap(ctx, waits, client, token, countedRetry, owner, repo, head, commits, incomplete)
+		calls += read
+		if err != nil {
+			return nil, calls, err
+		}
 	}
 	held := make(map[string]struct{}, len(commits))
 	for _, commit := range commits {
@@ -505,7 +547,10 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 			return nil, calls, incomplete(len(commits), "the comparison lacks the listed commit "+commit.SHA)
 		}
 	}
-	messages = commitMessagesOf(commits)
+	messages = make([]string, len(commits))
+	for i, commit := range commits {
+		messages[i] = commit.Message
+	}
 	if options.fills {
 		options.memo.keep(repoFull, pull.base, pull.head, messages)
 	}

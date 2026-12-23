@@ -490,13 +490,59 @@ type Commit struct {
 	Message string
 }
 
-// commitEntry is one commit as GitHub's pull request commit list and its comparison both hold
-// it, limited to the two fields a history read takes.
+// commitEntry is one commit as GitHub's pull request commit list holds it, limited to the two
+// fields a history read takes.
 type commitEntry struct {
 	SHA    string `json:"sha"`
 	Commit struct {
 		Message string `json:"message"`
 	} `json:"commit"`
+}
+
+// ComparedCommit is one commit of a comparison (CompareCommitList): its sha and message, its
+// parents' shas and its committer's date, the date GitHub orders a comparison by.
+type ComparedCommit struct {
+	Commit
+	Parents     []string
+	CommittedAt time.Time
+}
+
+// ComparisonHead is what a comparison's page 1 says of the whole comparison: Total, its
+// total_commits, which GitHub stops at 10,000 however many commits it compares; AheadBy, its
+// ahead_by, the commits of the head that the merge base does not hold, which GitHub does not stop;
+// MergeBase, the commit it compared from; and Status.
+type ComparisonHead struct {
+	Total, AheadBy int
+	MergeBase      string
+	Status         string
+}
+
+// compareEntry is one commit as a comparison holds it, limited to the fields a history read takes.
+type compareEntry struct {
+	SHA     string `json:"sha"`
+	Parents []struct {
+		SHA string `json:"sha"`
+	} `json:"parents"`
+	Commit struct {
+		Message   string `json:"message"`
+		Committer struct {
+			Date time.Time `json:"date"`
+		} `json:"committer"`
+	} `json:"commit"`
+}
+
+func appendCompared(commits []ComparedCommit, entries []compareEntry) []ComparedCommit {
+	for _, entry := range entries {
+		parents := make([]string, len(entry.Parents))
+		for i, parent := range entry.Parents {
+			parents[i] = parent.SHA
+		}
+		commits = append(commits, ComparedCommit{
+			Commit:  Commit{SHA: entry.SHA, Message: entry.Commit.Message},
+			Parents: parents, CommittedAt: entry.Commit.Committer.Date,
+		})
+	}
+	return commits
 }
 
 func appendCommits(commits []Commit, entries []commitEntry) []Commit {
@@ -551,17 +597,20 @@ func (c *Client) PullRequestCommitList(ctx context.Context, owner, repo string, 
 // CompareCommitList reads the commits of base...head (`GET
 // /repos/{owner}/{repo}/compare/{base}...{head}`), oldest first, perPage asked to a page, each page
 // within limit and under a token of its own, and answers them only whole. It decodes only each
-// page's status, total_commits and each commit's sha and message, never the files page 1 holds.
-// GitHub may serve fewer commits a page than were asked, so the pages the walk reads are sized from
-// the commits page 1 holds: ceil(total / those). Page 1's total fixes them, so once page 1 has
-// answered the walk asks pages 2 to the last by their numbers, never by GitHub's next-page links,
-// width of them (at least 1) under way at once, each as one before it ends, and lays their commits
-// out in page order.
+// page's status, total_commits, ahead_by and merge base, and each commit's sha, message, parents
+// and committer date, never the files page 1 holds. GitHub may serve fewer commits a page than were
+// asked, so the pages the walk reads are sized from the commits page 1 holds: ceil(total / those).
+// Page 1's total fixes them, so once page 1 has answered the walk asks pages 2 to the last by their
+// numbers, never by GitHub's next-page links, width of them (at least 1) under way at once, each as
+// one before it ends, and lays their commits out in page order. Whole means every commit
+// total_commits counts: past GitHub's 10,000-commit cap that is the newest 10,000 of the AheadBy
+// commits, and only the caller can tell, from the ComparisonHead.
 //
 // afterFirst, where it is not nil, runs once page 1 is decoded and before any other page is asked
-// for, with the total and the pages the walk will still read, and an error it answers ends the walk
-// with that error: a caller that holds what page 1 must agree with, or a budget the rest must fit,
-// decides there (a PageRetry sees only one page's raw bytes, so it cannot).
+// for, with what page 1 says of the comparison and the pages the walk will still read, and an error
+// it answers ends the walk with that error: a caller that holds what page 1 must agree with, or a
+// budget the rest must fit, decides there (a PageRetry sees only one page's raw bytes, so it
+// cannot).
 //
 // The walk fails, answering no commit, where a page's total differs from page 1's; where page 1's
 // total passes maxCommits, after page 1 and before afterFirst, with a wrapped
@@ -574,7 +623,7 @@ func (c *Client) PullRequestCommitList(ctx context.Context, owner, repo string, 
 // (readPagesSideBySide). The count it answers is of pages, each once however many tries the retry
 // made: it includes a page that failed to read, a cut one among them, but not a token mint that
 // failed before it.
-func (c *Client) CompareCommitList(ctx context.Context, owner, repo, base, head string, perPage, maxCommits, width int, limit int64, token func() (string, error), retry PageRetry, afterFirst func(total, pagesLeft int) error) ([]Commit, int, error) {
+func (c *Client) CompareCommitList(ctx context.Context, owner, repo, base, head string, perPage, maxCommits, width int, limit int64, token func() (string, error), retry PageRetry, afterFirst func(first ComparisonHead, pagesLeft int) error) ([]ComparedCommit, int, error) {
 	if c == nil {
 		return nil, 0, ErrNoAppKey
 	}
@@ -586,9 +635,13 @@ func (c *Client) CompareCommitList(ctx context.Context, owner, repo, base, head 
 		return nil, 0, err
 	}
 	type comparePage struct {
-		Status  string        `json:"status"`
-		Total   int           `json:"total_commits"`
-		Commits []commitEntry `json:"commits"`
+		Status    string `json:"status"`
+		Total     int    `json:"total_commits"`
+		AheadBy   int    `json:"ahead_by"`
+		MergeBase struct {
+			SHA string `json:"sha"`
+		} `json:"merge_base_commit"`
+		Commits []compareEntry `json:"commits"`
 	}
 	var read atomic.Int64
 	readPage := func(ctx context.Context, page int) (comparePage, error) {
@@ -630,11 +683,12 @@ func (c *Client) CompareCommitList(ctx context.Context, owner, repo, base, head 
 		pages = (total + len(first.Commits) - 1) / len(first.Commits)
 	}
 	if afterFirst != nil {
-		if err := afterFirst(total, pages-1); err != nil {
+		head := ComparisonHead{Total: total, AheadBy: first.AheadBy, MergeBase: first.MergeBase.SHA, Status: status}
+		if err := afterFirst(head, pages-1); err != nil {
 			return nil, int(read.Load()), err
 		}
 	}
-	later := make([][]commitEntry, pages-1)
+	later := make([][]compareEntry, pages-1)
 	err = readPagesSideBySide(ctx, 2, pages, width, func(ctx context.Context, page int) error {
 		comparison, err := readPage(ctx, page)
 		if err != nil {
@@ -659,9 +713,9 @@ func (c *Client) CompareCommitList(ctx context.Context, owner, repo, base, head 
 	case held < total:
 		return nil, int(read.Load()), fmt.Errorf("%s ended with %d of the %d commits GitHub counts (%s)", what, held, total, status)
 	}
-	commits := appendCommits(make([]Commit, 0, total), first.Commits)
+	commits := appendCompared(make([]ComparedCommit, 0, total), first.Commits)
 	for _, entries := range later {
-		commits = appendCommits(commits, entries)
+		commits = appendCompared(commits, entries)
 	}
 	return commits, int(read.Load()), nil
 }
