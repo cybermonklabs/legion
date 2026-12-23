@@ -1,9 +1,3 @@
-// The one held-open Chromium page of the dispatch-session-settings driver, signed in to Dispatch as
-// alice: the session's live view, its header (what it shows, and its pickers), the composer, the
-// thread as shown, the agent view's first replay, and a screenshot per check.
-//
-// Playwright is resolved from packages/dispatch, the package that owns the browser suite, and
-// launched on the Chromium the rig names: a pod has no Playwright browser of its own (INFRA-42).
 import { createRequire } from "node:module";
 import { LIVE_SOCKET_WEB_BUILD_PARAM } from "../../../packages/contracts/src/dispatch-api-limits";
 import { readAgentReplay } from "./agent-replay";
@@ -27,8 +21,6 @@ interface Page {
   url(): string;
 }
 
-/** What the header shows: the model and thinking level, as the picker's value or the pill's
- *  text, whether each is a picker and what it offers, the switch line and the notice. */
 export interface Header {
   readonly model: string | null;
   readonly modelPicker: boolean;
@@ -86,7 +78,6 @@ export class Browser {
     return this.#session;
   }
 
-  /** Opens the session's live view on the one page. */
   async live(session: string): Promise<void> {
     this.#session = session;
     await this.page.goto(`${this.#rig.dispatchUrl}/agents/${encodeURIComponent(session)}/live`, {
@@ -134,7 +125,6 @@ export class Browser {
     }, undefined);
   }
 
-  /** Waits until the header satisfies `wanted`; answers it and how long that took. */
   async headerUntil(
     what: string,
     limitMs: number,
@@ -162,7 +152,6 @@ export class Browser {
     await this.page.getByRole("combobox", { name: "Thinking level" }).selectOption(level);
   }
 
-  /** Types `body` in the composer and presses Send, as the person sends a message. */
   async send(body: string): Promise<void> {
     await this.page.getByRole("combobox", { name: "Delivery mode" }).selectOption("steer");
     const composer = this.page.getByTestId("agent-composer");
@@ -170,8 +159,6 @@ export class Browser {
     await composer.getByRole("button", { name: "Send" }).click({ timeout: 60_000 });
   }
 
-  /** The thread as the page shows it: the viewer's messages, everyone else's with the author
-   *  the page names, the session's Dispatch replies, and each streamed turn's model label. */
   async thread(): Promise<{
     mine: string[];
     others: { author: string; text: string }[];
@@ -192,10 +179,6 @@ export class Browser {
     }, undefined);
   }
 
-  /** The first replay the session's agent view serves a page that opens, read over a live socket
-   *  of the page's own, as its person: its frames. A view Dispatch refused or ended, an empty
-   *  replay and a session that never answered each fail the read, saying which
-   *  (`readAgentReplay`). */
   async replay(session: string): Promise<{ kind: string; seq: number; [key: string]: unknown }[]> {
     const socket = new URL("/ws/live", this.#rig.dispatchUrl);
     socket.protocol = socket.protocol === "https:" ? "wss:" : "ws:";
@@ -217,7 +200,6 @@ export class Browser {
     return replay.frames;
   }
 
-  /** Keeps the page as <evidence>/checks/<NN>-<name>.png, NN the running check's number. */
   async shot(name: string): Promise<void> {
     const file = `${this.#rig.evidence}/checks/${String(currentNumber()).padStart(2, "0")}-${name}.png`;
     await this.page.screenshot({ fullPage: true, path: file }).catch(() => undefined);

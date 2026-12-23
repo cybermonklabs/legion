@@ -112,9 +112,6 @@ func (r *rowFactsRead) dest() []any {
 }
 
 func (r *rowFactsRead) done(m *Machine) rowFacts {
-	// Both rows carry the one roster reading this read rests on, so the projects a person's pod
-	// of a role namespace names (credentialProjects) and the person it acts for (operatorOf) are
-	// one roster's answer.
 	m.readRoster(&r.asked, &r.facts.holder)
 	r.facts.sessionProjects = m.credentialsProjects(r.asked, r.facts.holder)
 	return r.facts
@@ -360,9 +357,6 @@ func (m *Machine) hideFromSession(ctx context.Context, enrollmentID string, fact
 		if err != nil {
 			return false, time.Time{}, err
 		}
-		// A project the session's credential names is asked about for its person, who sees it
-		// public or on its list; any other project for nobody, which Dispatch answers by its
-		// visibility alone, so only a public one, or a key of no project, passes.
 		var its, others []string
 		for _, project := range slices.Concat(privateProjects(tagged), facts.sessionProjects, record.ReasonProjects(facts.reason)) {
 			if slices.Contains(named, project) {
