@@ -188,7 +188,8 @@ theorem delayedArchitectDebtSurvivesUntilDue (r : Runner Original) (input : Inpu
     clear low
     induction d with
     | zero => exact ⟨res, occupied, resKey, paid⟩
-    | succ d prior => exact currentAdmittedSlotPersists r boot (begin+d) key
+    | succ d prior =>
+      exact currentAdmittedSlotPersists r boot (begin+d) key
         (current _ (by omega) (by omega)) (prior (by omega))
   intro k low high
   have owns := boundedModeEpochKeepsNativeOwnership r cfg begin k key initial.modeEpoch owed.2.2

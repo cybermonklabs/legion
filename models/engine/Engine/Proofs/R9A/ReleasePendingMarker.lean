@@ -125,24 +125,16 @@ private theorem nativeFinishCapture {s t : RuleRunner.State} {p e limits episode
       cases ‹GapControls.Step _ _ _ _ _›
       exact ⟨by assumption, by simp only [RuleRunner.NativeState.captureGap, cfg]⟩
 
-theorem finishReleaseReopens (r : Runner Original) (n episode : Nat)
-    (seen : Seen r n (.finishRelease episode)) :
-    (fleet (r.state n)).release = .active episode ∧ (fleet (r.state (n+1))).release = .ready episode := by
-  have original := r.nativeStepAt n (r.event n) rfl (by
-    intro action wrong
-    change timedEvent (r.event n) = _ at seen
-    rw [wrong] at seen
-    cases seen)
-  have move : RuleRunner.Step Original (r.state n) (r.owner n) (r.event n) (r.state (n+1)) :=
-    by simpa only [Runner.policy, ite_self] using original
+private theorem nativeFinishPhases {s t : RuleRunner.State} {p e episode}
+    (move : RuleRunner.Step Original s p e t) (seen : timedEvent e = some (.finishRelease episode)) :
+    (fleet s).release = .active episode ∧ (fleet t).release = .ready episode := by
   have phases {s t : TimedFleet.State} {p} (finish : TimedFleet.Step s p (.finishRelease episode) t) :
       s.fleet.release = .active episode ∧ t.fleet.release = .ready episode := by
     cases finish
     cases ‹Fleet.Step _ _ _ _›
     exact ⟨by assumption, rfl⟩
-  rcases finishLabel seen with direct | gap
-  · rw [direct] at move
-    cases move with
+  rcases finishLabel seen with rfl | rfl
+  · cases move with
     | fleet => exact phases (Audit.originalStep (by assumption))
     | admission =>
       cases ‹AdmissionControls.MoveWith _ _ _ _ _› with
@@ -153,10 +145,20 @@ theorem finishReleaseReopens (r : Runner Original) (n episode : Nat)
       rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with step | ⟨_, step⟩
       · exact phases step
       · cases step
-  · rw [gap] at move
-    cases move
-    cases ‹GapControls.Step _ _ _ _ _›
-    exact phases (by assumption)
+  · cases move
+    case gap =>
+      cases ‹GapControls.Step _ _ _ _ _›
+      exact phases (by assumption)
+
+theorem finishReleaseReopens (r : Runner Original) (n episode : Nat)
+    (seen : Seen r n (.finishRelease episode)) :
+    (fleet (r.state n)).release = .active episode ∧ (fleet (r.state (n+1))).release = .ready episode := by
+  have original := r.nativeStepAt n (r.event n) rfl (by
+    intro action wrong
+    change timedEvent (r.event n) = _ at seen
+    rw [wrong] at seen
+    cases seen)
+  exact nativeFinishPhases (by simpa only [Runner.policy, ite_self] using original) seen
 
 #print axioms finishReleaseReopens
 

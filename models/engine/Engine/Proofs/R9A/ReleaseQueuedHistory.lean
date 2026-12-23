@@ -127,8 +127,9 @@ theorem pendingTicketHistory (r : Runner Original) (boot : Boots r) (before last
     obtain ⟨b, still, noPending⟩ := nonpendingAttemptNeverPending r k id a known nonpending last earlier
     cases Option.some.inj (still.symm.trans pending.2.2.2)
     exact noPending rfl
+  refine ⟨stored, unsent, fresh, ?_⟩
   cases a
-  simp_all
+  simpa only [exactKey, exactRole, phase] using known
 
 /-- Exact launch availability at an arbitrary pending cut forces that same
 queue entry to leave pending at or after that cut. -/

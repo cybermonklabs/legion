@@ -1,3 +1,4 @@
+import Engine.Proofs.Ownership.Authority
 import Engine.Proofs.R9A.DelayedReleaseSample
 import Engine.Proofs.R9A.ReleaseOrdering
 import Engine.Proofs.R9A.ReleasePendingMarker
@@ -161,6 +162,29 @@ private theorem cancelledStartAtExactIssue (r : Runner Original) (input : InputT
   subst other
   cases exactIssue
   exact taken
+
+/-- The currency-loss branch uses an authoritative Dispatch write, not a
+different observation of the cursor or loss of process availability. -/
+theorem releaseCurrencyInvalidationHasDispatchWriter (r : Runner Original) (b : Boundary)
+    (n id : Nat) (key : EscalationKey)
+    (owed : ¬ StartNoLongerOwed r b n id key)
+    (invalidated : ¬ (timed (r.state (n+1))).current key ∨
+      ∃ row, (world (r.state (n+1))).dispatch.issues key.issue = some row ∧ row.modeEpoch ≠ b.attemptMode id) :
+    r.owner n = .dispatch := by
+  apply Classical.byContradiction
+  intro other
+  have same := (Ownership.singleOwner r n).1 (.core .issue) other
+  change (world (r.state (n+1))).dispatch.issues = (world (r.state n)).dispatch.issues at same
+  rcases invalidated with inactive | ⟨row, found, changed⟩
+  · have prior : (timed (r.state n)).current key :=
+      Classical.byContradiction fun lost => owed (Or.inl lost)
+    obtain ⟨row, read, exactKey, active⟩ := prior
+    have next : (world (r.state (n+1))).dispatch.issues key.issue = some row := by rwa [same]
+    exact inactive ⟨row, next, exactKey, active⟩
+  · rw [same] at found
+    exact owed (Or.inr (Or.inl ⟨row, found, changed⟩))
+
+#print axioms releaseCurrencyInvalidationHasDispatchWriter
 
 /-- An already-pending start is sent in the original ready gap, or its
 first invalidation is in the gap and that same ticket settles obsolete. -/
