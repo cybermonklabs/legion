@@ -543,7 +543,13 @@ var warnedKeys = map[string]string{
 	"pod_update_notice_hours":    "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
 	"github_session_rest_budget": "legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
 	"controller_only_exchange":   "under dispatch_token_broker, which a daemon with a dispatch_url needs to boot, every session trades for a Dispatch credential of its own, so a setting that gave one to the daemon-launched controller alone has nothing left to do; remove controller_only_exchange from legion.yaml",
-	"role_prompt_files":          "no launch reads a deployment's role prompt files any more, and the daemon opens none of the files this key names: a repository's role file, .legion/roles/<role>.md, adds to or replaces one of Legion's roles in that repository's work, and a plan_role block of an issue's plan defines a role the plan names; remove role_prompt_files from legion.yaml",
+	"role_prompt_files": "Legion still starts. It ignores the setting's value, opens none of the files it lists and logs one warning per start. " +
+		"Remove role_prompt_files from the file you pass to legion start --config (./legion.yaml by default). " +
+		"To keep reviewer instructions, put them in the Markdown file .legion/roles/reviewer.md on the default branch of the repository listed for the issue in Dispatch, Legion's issue tracker. For planner, implementer or tester, use that role's name instead of reviewer. " +
+		"By default, the file adds to Legion's instructions when a new agent starts. To replace Legion's instructions, put 'mode: replace' between two lines of '---' at the top. In either case, the file takes priority except for how the agent receives tasks, reports results and uses legion commands. " +
+		"For a testing role called prober on one issue, edit that issue's plan.md in Dispatch. Start the role block with ':::plan_role{#prober type=\"testing\"}'. Put the test instructions below it. End with ':::' on its own line. " +
+		"Add prober to steps in the task's opening line. For example, ':::plan_task{#a steps=\"implementer prober\"}' runs prober in task a after the agent that writes the change. Keep existing steps such as tester. Have the issue's architect (the Legion agent that owns it) run register_plan on the revised plan. " +
+		"For details, see docs/site/src/content/docs/legion/repository-guides.md and docs/site/src/content/docs/legion/concepts.md in the Legion repository.",
 }
 
 // migrationKeys are the keys refused with a migration message, mapped to that message verbatim.

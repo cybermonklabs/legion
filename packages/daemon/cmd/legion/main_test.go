@@ -1264,7 +1264,7 @@ func TestStartLogsEachConfigurationWarningOnceAsItBoots(t *testing.T) {
 		if len(notices) != 1 {
 			t.Fatalf("the boot log carries %d warnings naming role_prompt_files, want one: %s", len(notices), errb.String())
 		}
-		for _, named := range []string{".legion/roles/<role>.md", "plan_role"} {
+		for _, named := range []string{".legion/roles/reviewer.md", "plan_role"} {
 			if !strings.Contains(notices[0], named) {
 				t.Errorf("the boot's warning %q does not name %q", notices[0], named)
 			}

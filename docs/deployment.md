@@ -1130,8 +1130,43 @@ Dispatch identity the broker can issue").
 
 `legion.yaml` defines no role.
 The loader refuses a file that sets `roles`, so the daemon does not boot and `legion config check` exits 1, with the message `roles was replaced by the roles an issue's plan defines, each a plan_role block of its plan, and by a repository's role files, .legion/roles/<role>.md, each of which adds to or replaces one of Legion's roles in that repository's work or, for a name none of Legion's, defines a role of its own: remove roles from legion.yaml`.
-`role_prompt_files` is retired: the loader accepts a file that still sets it, reads no value from it and opens none of the files it names, and the daemon boots with one warning naming the key, which boot logs once and `legion config check` prints after its OK line.
-A role's prompt comes from the repository's `.legion/roles/<role>.md` or from a `plan_role` block of the issue's plan; remove the key from `legion.yaml`.
+
+Legion still starts with `role_prompt_files` in `legion.yaml` and logs one warning per start.
+Legion ignores the setting's value and opens none of the files it lists.
+If the rest of the configuration passes, `legion config check --config legion.yaml`
+prints the warning after `Config OK` and exits successfully.
+Remove `role_prompt_files` from the file you pass to `legion start --config` (`./legion.yaml` by default).
+
+To keep reviewer instructions, put them in the Markdown file `.legion/roles/reviewer.md` on the default branch
+of the repository listed for the issue in Dispatch, Legion's issue tracker.
+For `planner`, `implementer` or `tester`, use that role's name instead of `reviewer`.
+By default, the file adds to Legion's instructions when a new agent starts.
+To replace Legion's instructions, put these lines at the top of the file:
+
+```yaml
+---
+mode: replace
+---
+```
+
+In either case, the file takes priority except for how the agent receives tasks, reports results and uses `legion` commands.
+See the [repository guide](site/src/content/docs/legion/repository-guides.md#a-file-for-each-of-legions-roles).
+
+For a testing role called `prober` on one issue, edit that issue's `plan.md` in Dispatch.
+Copy the block below and replace the sample sentence with the test instructions.
+
+```markdown
+:::plan_role{#prober type="testing"}
+Test each parser that the change modifies.
+:::
+```
+
+Add `prober` to `steps` in the task's opening line. For example,
+`:::plan_task{#a steps="implementer prober"}` runs `prober` in task `a` after the agent that writes the change.
+Keep existing steps such as `tester`.
+Have the issue's architect (the Legion agent that owns it) run `register_plan` on the revised plan.
+See the [issue plan guide](site/src/content/docs/legion/concepts.md#the-plan-of-an-issue).
+
 A role beyond Legion's own comes from an issue's plan: a `plan_role` block names the role, its type and, where it names one, its model, and the block's text is the role's prompt ([Concepts](site/src/content/docs/legion/concepts.md), "The plan of an issue").
 It also comes from a role file of the issue's repository (below).
 A role's name is a word of `a-z`, `0-9` and `-` that starts with a letter, at most 32 characters, and a plan gives a role of its own none of the names Legion holds already (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`, `controller`, `sub-owner`, `acceptance` among them).

@@ -1,5 +1,27 @@
 kind: Removed
-body: Legion no longer reads `role_prompt_files` in `legion.yaml`. A file that still sets it boots, and the daemon opens none of the files it names; boot logs one warning that names the key, and `legion config check` prints it after its OK line. Put a built-in role's prompt in the repository's `.legion/roles/<role>.md`, or define a role in a `plan_role` block of the issue's plan, then remove the key.
+body: |-
+    Legion still starts with `role_prompt_files` in `legion.yaml` and logs one warning per start.
+    Legion ignores the setting's value and opens none of the files it lists.
+    If the rest of the configuration passes, `legion config check --config legion.yaml`
+    prints the warning after `Config OK` and exits successfully.
+    Remove `role_prompt_files` from the file you pass to `legion start --config` (`./legion.yaml` by default).
+
+    To keep reviewer instructions, put them in the Markdown file `.legion/roles/reviewer.md` on the default branch
+    of the repository listed for the issue in Dispatch, Legion's issue tracker.
+    For `planner`, `implementer` or `tester`, use that role's name instead of `reviewer`.
+    By default, the file adds to Legion's instructions when a new agent starts.
+    To replace Legion's instructions, put `mode: replace` between two lines of `---` at the top.
+    In either case, the file takes priority except for how the agent receives tasks, reports results and uses `legion` commands.
+    See the [repository guide](https://github.com/cybermonklabs/legion/blob/main/docs/site/src/content/docs/legion/repository-guides.md#a-file-for-each-of-legions-roles).
+
+    For a testing role called `prober` on one issue, edit that issue's `plan.md` in Dispatch.
+    Start the role block with `:::plan_role{#prober type="testing"}`.
+    Put the test instructions below it. End with `:::` on its own line.
+    Add `prober` to `steps` in the task's opening line. For example,
+    `:::plan_task{#a steps="implementer prober"}` runs `prober` in task `a` after the agent that writes the change.
+    Keep existing steps such as `tester`.
+    Have the issue's architect (the Legion agent that owns it) run `register_plan` on the revised plan.
+    See the [issue plan guide](https://github.com/cybermonklabs/legion/blob/main/docs/site/src/content/docs/legion/concepts.md#the-plan-of-an-issue).
 time: 2026-12-21T11:38:03.099733968Z
 custom:
     Issue: pr11613

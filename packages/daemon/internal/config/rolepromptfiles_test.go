@@ -12,7 +12,7 @@ import (
 // step roles, loads whatever the key holds: an empty map, null, a map that names a file, and a bare
 // path. Each load settles what the same file without the key settles, but for one warning, which
 // names the key and the two places a role's prompt comes from: a repository's
-// .legion/roles/<role>.md and a plan_role block of an issue's plan. The file without the key loads
+// .legion/roles/reviewer.md and a plan_role block of an issue's plan. The file without the key loads
 // with no warning, and a key Legion never had is still refused. On Linux the test also holds that
 // the loader opens none of the files the key names: the one named here is a directory, which no
 // read as a file can take, and inotify records every open of it (opensOf).
@@ -51,7 +51,7 @@ func TestLoadIgnoresRolePromptFilesWithOneWarningAndOpensNoneOfItsFiles(t *testi
 			t.Errorf("Load with role_prompt_files: %s warned %q, want one warning", value, cfg.Warnings)
 			continue
 		}
-		for _, named := range []string{"role_prompt_files", ".legion/roles/<role>.md", "plan_role"} {
+		for _, named := range []string{"role_prompt_files", ".legion/roles/reviewer.md", "plan_role"} {
 			if !strings.Contains(cfg.Warnings[0], named) {
 				t.Errorf("Load with role_prompt_files: %s warned %q, which does not name %q", value, cfg.Warnings[0], named)
 			}
