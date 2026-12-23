@@ -399,8 +399,9 @@ func TestTheKeeperRetriesAControllerWhoseLaunchesRanOut(t *testing.T) {
 // A daemon that restarts finds its controller's claim in the store with the process it launched and
 // re-adopts it: the keeper launches no second controller over the one still running. The restarted
 // keeper passes on the test's ticks, and takes each only once its pass before has returned, so the
-// sixth tick is taken once five passes after its first have run; what those passes posted to the
-// claim's machine is decided once the machine's inbox is drained.
+// sixth tick is taken once five passes after its first have run. The orphan sweep, which could
+// launch it too, runs six more times, which span at least five of its intervals; what those passes
+// posted to the claim's machine is decided once the machine's inbox is drained.
 func TestARestartedDaemonReadoptsItsControllerAndLaunchesNoSecond(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -433,6 +434,7 @@ func TestARestartedDaemonReadoptsItsControllerAndLaunchesNoSecond(t *testing.T) 
 	for range 6 {
 		sendKeeperTick(t, ticks)
 	}
+	awaitOrphanSweeps(t, rt, 6)
 	record.mu.Lock()
 	listener := record.conns.(*stream.Listener)
 	record.mu.Unlock()

@@ -613,10 +613,8 @@ type stopSteps struct {
 	steps []string
 	// failed is each read a step could not make, which the row reports.
 	failed []error
-	// heldAfterStop is the session holding the project's key once the "stop" step ended the hold's
-	// session; tookAtRelease is whether a foreign take succeeded at "release"; stampedAtRelease
-	// whether the boot was stamped by then.
-	heldAfterStop    int32
+	// tookAtRelease is whether a foreign take succeeded at "release"; stampedAtRelease whether the
+	// boot was stamped by then.
 	tookAtRelease    bool
 	stampedAtRelease bool
 	// checkAtStop is the goroutine dump's entry of the hold's check still in its loop as the "stop"
@@ -694,7 +692,7 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		// atStop is the row's work at the stop's first step, on a session of its own (observer).
-		atStop func(project string, observer *pgx.Conn, taken <-chan error, holder int32, steps *stopSteps) error
+		atStop func(t *testing.T, project string, observer *pgx.Conn, taken <-chan error, holder int32, exits *atomic.Int32) error
 		// foreignWaits starts a foreign wait for the key before the stop.
 		foreignWaits bool
 		// servesEnd begins the stop by closing the daemon's API listener rather than by its
@@ -704,7 +702,7 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 		heldAtRelease bool
 	}{
 		{name: "a hold another session takes at the stop's first step is not read", foreignWaits: true,
-			atStop: func(_ string, observer *pgx.Conn, taken <-chan error, holder int32, _ *stopSteps) error {
+			atStop: func(t *testing.T, _ string, observer *pgx.Conn, taken <-chan error, holder int32, exits *atomic.Int32) error {
 				if err := endBackend(observer, holder); err != nil {
 					return err
 				}
@@ -716,18 +714,27 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 				case <-time.After(10 * time.Second):
 					return errors.New("the foreign session did not take the key within 10 s of the daemon's session's end")
 				}
+				// The span is the test's subject: no exit may happen over it.
+				if testwait.Holds(3*check, testwait.Poll, func() bool { return exits.Load() != 0 }) {
+					t.Errorf("the daemon called its exit %d times in its stop, want none", exits.Load())
+				}
 				return nil
 			}},
 		{name: "at the release the boot is stamped and the hold is the daemon's", heldAtRelease: true},
 		{name: "a stop that begins at serve's end stops the check", servesEnd: true,
-			atStop: func(project string, observer *pgx.Conn, _ <-chan error, holder int32, steps *stopSteps) error {
+			atStop: func(t *testing.T, project string, observer *pgx.Conn, _ <-chan error, holder int32, _ *atomic.Int32) error {
 				if err := endBackend(observer, holder); err != nil {
 					return err
 				}
-				pid, _, err := readKeyHolder(observer, project)
-				steps.mu.Lock()
-				steps.heldAfterStop = pid
-				steps.mu.Unlock()
+				var pid int32
+				var err error
+				// The span is the test's subject: no server session may take the key again over it.
+				if testwait.Holds(3*check, check, func() bool {
+					pid, _, err = readKeyHolder(observer, project)
+					return err != nil || pid != 0
+				}) && err == nil {
+					t.Errorf("server session %d took the key again three checks after the stop's first step, want the check stopped", pid)
+				}
 				return err
 			}},
 	} {
@@ -760,7 +767,7 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 						steps.mu.Unlock()
 					}
 					if row.atStop != nil {
-						err = row.atStop(cfg.Project, stopReader, taken, holder.Load(), steps)
+						err = row.atStop(t, cfg.Project, stopReader, taken, holder.Load(), &exits)
 					}
 				case "release":
 					var stopped *time.Time
@@ -832,9 +839,6 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 			}
 			if row.heldAtRelease && steps.tookAtRelease {
 				t.Error("a foreign take of the key succeeded at the step before the release, want it the daemon's until then")
-			}
-			if row.servesEnd && steps.heldAfterStop != 0 {
-				t.Errorf("server session %d took the key again at the stop's first step, want the check stopped", steps.heldAfterStop)
 			}
 			if steps.checkAtStop != "" {
 				t.Errorf("the hold's check was still in its loop as the stop's first step began, want it stopped before:\n%s", steps.checkAtStop)
