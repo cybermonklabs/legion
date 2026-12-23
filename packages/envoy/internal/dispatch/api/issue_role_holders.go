@@ -51,10 +51,10 @@ type issueRoleHolderRecord struct {
 // The /api/v1 route of the build before this one deletes and inserts every pair at each
 // publication, so its publication of the stored pairs raises it too. A write that only repairs
 // the legacy copy or changes a claim leaves the answered fold and its revision unchanged.
-// Revision is 0 for a fold that no transaction changed since that migration, one more for each
-// write of this build that changed a pair of the fold it answers (putIssueRoleHoldersFrom),
-// and one more for each other transaction that changed a pair of issue_role_holders or
-// issue_role_session_holders, whose triggers count it.
+// Revision is 0 for a fold that no transaction changed since migration 20261202231036, one more
+// for each write of this build that changed a pair of the fold it answers
+// (putIssueRoleHoldersFrom), and one more for each other transaction that changed a pair of
+// issue_role_holders or issue_role_session_holders, whose triggers count it.
 type issueRoleHolders struct {
 	Issue    string                  `json:"issue"`
 	Holders  []issueRoleHolderRecord `json:"holders"`
@@ -366,11 +366,11 @@ func foldRoleHolders(records []issueRoleHolderSetRecord) []issueRoleHolderRecord
 // of the fold the new fold does not hold in one statement, then inserts the new set and upserts
 // its fold in one statement, and, where the answered fold changed a pair, raises the revision once
 // and appends the issue.role_holders_changed event. The revision triggers on both tables
-// (migrations 20261202231036 and 20261222211500) read legion.role_holder_revision, which no earlier
-// build sets, and then raise nothing. That leaves a repair of the legacy copy uncounted, while
-// earlier builds' writes are still counted. The answer is one more than the revision it read where
-// its fold's pairs differ from the fold it read, since the write raises it then, else the revision
-// it read.
+// (migrations 20261202231036 and 20261222211500) skip a transaction that set
+// legion.role_holder_revision, as this write does and no earlier build's does. That leaves a
+// repair of the legacy copy uncounted, while earlier builds' writes are still counted. The answer
+// is one more than the revision it read where its fold's pairs differ from the fold it read, since
+// the write raises it then, else the revision it read.
 func putIssueRoleHoldersFrom[A any](
 	s *server, w http.ResponseWriter, r *http.Request,
 	input issueRoleHolderSetInput,

@@ -895,9 +895,10 @@ func relatedRecordRetryable(err error) bool {
 	return s.TransactionRollback() || s.ObjectNotInPrerequisiteState()
 }
 
-// These rows commit after the request marked its key. Their transaction is taken
-// store.WithoutBeforeCommit as insertRelatedChecks takes its: it keeps the request's fence step,
-// so a raise between the request's commit and the suggestions' commit still refuses these rows.
+// The rows persistSuggestions writes commit after the request marked its key. Their transaction is
+// taken store.WithoutBeforeCommit as insertRelatedChecks takes its: it keeps the request's fence
+// step, so a raise between the request's commit and the suggestions' commit still refuses these
+// rows.
 func (s *server) persistSuggestions(ctx context.Context, source suggestionSource, suggestions *displaymodel.Suggestions) {
 	type row struct {
 		role string

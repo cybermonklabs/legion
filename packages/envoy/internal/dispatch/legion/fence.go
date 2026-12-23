@@ -35,7 +35,7 @@ type Fence struct {
 }
 
 // The two advisory-lock namespaces of the fence, each a first key of its own in the module's
-// two-key lock space (store.OwnerLockNamespace's list).
+// two-key lock space.
 const (
 	// FenceGateNamespace is the first key of a project's fence gate ("FENC"), its second the
 	// hashtext of the project's key, as an owner lock's is. A daemon write's transaction that wrote

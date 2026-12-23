@@ -712,7 +712,7 @@ func txFromContext(ctx context.Context) (pgx.Tx, bool) {
 }
 
 // A step that the transaction takes just before its COMMIT (store.BeforeCommit, the Legion fence's
-// among them) and that refuses it stops it too. No COMMIT was sent, so the outcome is known: Commit
+// among them) can refuse the transaction. Then no COMMIT was sent, so the outcome is known: Commit
 // returns the *store.RolledBackBeforeCommit that holds the step's error, nothing reaches a room, and
 // the live writes are dropped. When the commit itself returns any other error its outcome is
 // unknown, so the rooms the transaction wrote are failed and reload the durable document.
