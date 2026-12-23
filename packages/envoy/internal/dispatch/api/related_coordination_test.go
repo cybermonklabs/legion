@@ -481,7 +481,7 @@ func TestTheRelatedMeaningSearchWalksBeforeItReadsItsKeywordsInOneSnapshot(t *te
 	answered := make(chan searched, 1)
 	go func() {
 		picked := relatedTerms{Terms: []relatedTerm{{Lexeme: word, IDF: 3}}, TSQuery: "'" + word + "'"}
-		response, err := srv.relatedMeaningSearch(ctx, "RORD", everyProjectViewer, picked, queryVector(), nil, false)
+		response, err := srv.relatedMeaningSearch(withHeldViewer(ctx, everyProjectViewer), "RORD", picked, queryVector(), nil, false)
 		answered <- searched{response, err}
 	}()
 	awaitLockWaits(t, ctx, database, "the check's keyword statement to wait on document_search_chunks", func(waiting func(like string) int) bool {
@@ -1114,7 +1114,7 @@ const relatedLagWord = "obsidian"
 func relatedLagSearch(t *testing.T, srv *server, comment string) bool {
 	t.Helper()
 	picked := relatedTerms{Terms: []relatedTerm{{Lexeme: relatedLagWord, IDF: 3}}, TSQuery: "'" + relatedLagWord + "'"}
-	response, err := srv.relatedKeywordSearch(t.Context(), "RLAG", everyProjectViewer, picked, nil, false)
+	response, err := srv.relatedKeywordSearch(withHeldViewer(t.Context(), everyProjectViewer), "RLAG", picked, nil, false)
 	if err != nil {
 		t.Fatalf("the check's keyword search: %v", err)
 	}

@@ -367,12 +367,93 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"graph_tuples": {"RowExclusiveLock"},
 		},
 		"20261222140000_artifact_versions_issues_search_forms": {},
+		// Main's migrations that the eighth merge brings in. The new tables, functions and receipts lock
+		// no existing relation above a read; each nullable column takes its table's ACCESS EXCLUSIVE for
+		// the catalog write alone, on tables no long read holds; going_run_grants' foreign key adds its
+		// trigger on agent_tokens; the moves' two triggers take pull_request_heads in SHARE ROW
+		// EXCLUSIVE; and the plan-task supertags restate their nodes as the earlier supertag rows do.
+		"20261222135800_merge_bot_claim_held": {},
+		"20261222135801_merge_window_repositories_private": {
+			"merge_window_repositories": {"AccessExclusiveLock"},
+		},
+		"20261222141718_ci_check_runs": {},
+		"20261222141800_role_holder_session_proof": {
+			"issue_role_session_holders": {"AccessExclusiveLock"},
+		},
+		"20261222141900_going_run_tables": {
+			"agent_tokens":     {"ShareRowExclusiveLock"},
+			"server_processes": {"AccessExclusiveLock"},
+		},
+		"20261222142000_pull_request_heads_read_via": {
+			"pull_request_heads": {"AccessExclusiveLock"},
+		},
+		"20261222142001_pull_request_moves_owed": {
+			"pull_request_heads": {"ShareRowExclusiveLock"},
+		},
+		"20261222142100_graph_supertags_plan_task_workspace": {
+			"graph_nodes":  {"RowExclusiveLock"},
+			"graph_tuples": {"RowExclusiveLock"},
+		},
+		"20261222174908_merge_window_step_pull_request": {},
+		"20261222175000_release_pass_receipts":          {},
+		// Main's migrations that the ninth merge brings in. Each trigger takes its table's SHARE ROW
+		// EXCLUSIVE, under the 500 ms lock_timeout its file sets where it names one; each concurrent
+		// build takes SHARE UPDATE EXCLUSIVE, which no read or write of its table waits on; the
+		// nullable columns take ACCESS EXCLUSIVE for the catalog write alone; and the seed and the
+		// fill write rows of the new owed table and of legion_current.
+		"20261222175200_ask_rewrite_draft": {
+			"ask_rewrites": {"AccessExclusiveLock"},
+		},
+		"20261222175300_server_processes_membership_notify": {
+			"server_processes": {"ShareRowExclusiveLock"},
+		},
+		"20261222175301_search_items_queue_notify": {
+			"search_items_queue": {"ShareRowExclusiveLock"},
+		},
+		"20261222175302_build_announcements_notify": {
+			"server_build_announcements": {"ShareRowExclusiveLock"},
+		},
+		"20261222175303_build_announcements_unpublished": {
+			"server_build_announcements": {"ShareUpdateExclusiveLock"},
+		},
+		"20261222175304_task_progress_owed": {},
+		"20261222175305_issue_task_progress_rules_rule": {
+			"issue_task_progress_rules": {"ShareUpdateExclusiveLock"},
+		},
+		"20261222175306_task_progress_owe": {},
+		"20261222175307_task_progress_owe_versions": {
+			"artifact_versions": {"ShareRowExclusiveLock"},
+		},
+		"20261222175308_task_progress_owe_issues": {
+			"issues": {"ShareRowExclusiveLock"},
+		},
+		"20261222175309_task_progress_owed_seed": {},
+		"20261222175310_server_processes_heartbeat_at": {
+			"server_processes": {"ShareUpdateExclusiveLock"},
+		},
+		"20261222175400_merge_window_base_force_pushes": {},
+		"20261222194300_legion_current_changed_at": {
+			"legion_current":      {"AccessExclusiveLock"},
+			"legion_observations": {"AccessExclusiveLock"},
+		},
+		"20261222194310_legion_current_changed_at_fill": {
+			"legion_current": {"RowExclusiveLock"},
+		},
 		// The nullable columns and the trigger of github_rate_limits take its ACCESS EXCLUSIVE and
 		// SHARE ROW EXCLUSIVE. It is no held relation: each statement on it is one short row read or
 		// upsert.
 		"20261222194400_github_rate_limits_shared_until": {
 			"github_rate_limits": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
 		},
+		"20261222194500_going_plans": {},
+	}
+
+	// Every migration of this change names its locks here, so a migration that a merge brings in
+	// without its entry fails here rather than passing with its locks unread.
+	for _, stem := range pendingStems {
+		if _, ok := wantAboveAccessRead[stem]; !ok {
+			t.Errorf("%s is among this change's migrations and wantAboveAccessRead has no entry for it", stem)
+		}
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

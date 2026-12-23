@@ -286,7 +286,7 @@ func (s *server) openAsk(
 	var written bool
 	err = s.deps.Docs.WithPrepared(r.Context(), nil, func(ctx context.Context) error {
 		var stale error
-		ask, advice, suggestions, written, stale = s.openAskPrepared(w, r.WithContext(ctx), owner, input, readBack, actor, kind, urgency, multiple, askedOf)
+		ask, advice, suggestions, written, stale = s.openAskPrepared(w, r.WithContext(ctx), owner, input, readBack, actor, kind, urgency, multiple, askedOf, people)
 		return stale
 	})
 	if err != nil {
@@ -300,7 +300,7 @@ func (s *server) openAsk(
 // resolved to a signed-in login before the transaction begins. It answers
 // docs.ErrPreparationStale, having written nothing, where the document state prepared before it
 // no longer stands, and nil otherwise, where it has written the response.
-func (s *server) openAskPrepared(w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack, actor model.Actor, kind, urgency string, multiple bool, askedOf *string) (model.Ask, *writeAdvice, *displaymodel.Suggestions, bool, error) {
+func (s *server) openAskPrepared(w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack, actor model.Actor, kind, urgency string, multiple bool, askedOf *string, people *[]string) (model.Ask, *writeAdvice, *displaymodel.Suggestions, bool, error) {
 	tx, err := s.beginHolding(r.Context(), owner.hold())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -420,7 +420,7 @@ func (s *server) openAskPrepared(w http.ResponseWriter, r *http.Request, owner o
 		At: ask.CreatedAt, Author: actor, Question: true,
 	}, bodyPersonMentions(input.Question, s.deps.Origins), nil, people); err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, nil, false, nil
 	}
 	// The asker follows the ask it opened, and a session asker is a node of the store from this
 	// write on; its node learns the ask.opened event below, right after that event's insert. The

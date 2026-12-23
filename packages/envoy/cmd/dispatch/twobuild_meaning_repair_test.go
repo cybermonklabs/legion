@@ -62,7 +62,7 @@ func TestAnEarlierBuildsRepairKeepsNoWriteOfThisBuildWaitingInItsTransaction(t *
 	t.Parallel()
 	build := openPreviousBuild(t)
 	database := storetest.OpenFrom(t, "the previous build alone, "+build.dir, func(url string) error {
-		migrateInOrder(t, url, build.executable())
+		migrateInOrder(t, url, laneStep{build.executable(), "boot"})
 		return nil
 	})
 	builds := &twoBuilds{dispatchPair: newPairOn(t, database), build: build, executable: currentTwoBuildExecutable(t)}
@@ -382,7 +382,7 @@ func TestAnEarlierBuildsWriteRunsThisTreesVectorTrigger(t *testing.T) {
 	t.Parallel()
 	build := openPreviousBuild(t)
 	database := storetest.OpenFrom(t, "the previous build alone, "+build.dir, func(url string) error {
-		migrateInOrder(t, url, build.executable())
+		migrateInOrder(t, url, laneStep{build.executable(), "boot"})
 		return nil
 	})
 	builds := &twoBuilds{dispatchPair: newPairOn(t, database), build: build, executable: currentTwoBuildExecutable(t)}
