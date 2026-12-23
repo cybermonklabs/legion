@@ -78,10 +78,6 @@ go_test_part(
     ],
     deadline = 60,
     shared = True,
-    tags = [
-        "cpu:4",
-        "x86_64",
-    ],
 )
 
 # TestSimulation's control fence-without-epoch (internal/agentsession/sim/controls), applied to a
