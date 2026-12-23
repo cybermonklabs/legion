@@ -56,6 +56,7 @@ import {
 import { OmpTurnPins } from "./omp-turn-pins";
 import { entryTime, isCount, isTime } from "./omp-turn-rules";
 import { UnheldChildren } from "./omp-unheld-children";
+import { RestoreReads } from "./restore-reads";
 import { transcriptHistoryStart } from "./transcript-branch";
 import { transcriptMessages } from "./transcript-messages";
 
@@ -91,14 +92,6 @@ interface Child extends ChildTimes {
   /** Whether the work took the end this process's events gave its last run in an earlier serving
    *  (`#applyEarlierEnd`). */
   earlierEnd?: boolean;
-}
-
-/** The reads of the children's own sessions a restore began, and those such a read began of the
- *  children it named, while any is under way (`OmpAgentStreamTools.restored`): `reads` counts
- *  them, and the restore's own pass until it ends. */
-interface RestoreReads {
-  reads: number;
-  readonly done: PromiseWithResolvers<void>;
 }
 
 /** What a session's adapter needs of its host to mint and answer cursors. */
@@ -200,7 +193,7 @@ export class OmpAgentStreamTools {
    *  one behind a compaction's cut that a restore read no record of, with a work of its own. */
   readonly #unheld: UnheldChildren;
   /** The reads the newest restore began, until none is under way (`restored`). */
-  #restoring: RestoreReads | undefined;
+  readonly #restoreReads = new RestoreReads();
 
   constructor(host: OmpAgentStreamHost) {
     this.#host = host;
@@ -289,8 +282,7 @@ export class OmpAgentStreamTools {
     entries: readonly unknown[] = branch
   ): void {
     this.stop();
-    const restoring: RestoreReads = { done: Promise.withResolvers<void>(), reads: 1 };
-    this.#restoring = restoring;
+    const ended = this.#restoreReads.begin();
     this.#requested.clear();
     this.#forgotten.clear();
     this.#unheld.clear();
@@ -324,7 +316,7 @@ export class OmpAgentStreamTools {
       openTaskCalls(branch.slice(liveStart))
     );
     this.#exits.read();
-    this.#readEnded(restoring);
+    ended();
   }
 
   /**
@@ -334,22 +326,7 @@ export class OmpAgentStreamTools {
    * holds the session's own children but none that their own sessions name.
    */
   restored(): Promise<void> | undefined {
-    return this.#restoring === undefined ? undefined : this.#restoreRead();
-  }
-
-  async #restoreRead(): Promise<void> {
-    for (let restoring = this.#restoring; restoring !== undefined; restoring = this.#restoring) {
-      await restoring.done.promise;
-    }
-  }
-
-  /** One read `restoring` counts ended: the last lets its waiters go. */
-  #readEnded(restoring: RestoreReads | undefined): void {
-    if (restoring === undefined) return;
-    restoring.reads -= 1;
-    if (restoring.reads > 0) return;
-    if (this.#restoring === restoring) this.#restoring = undefined;
-    restoring.done.resolve();
+    return this.#restoreReads.settled();
   }
 
   /**
@@ -595,9 +572,7 @@ export class OmpAgentStreamTools {
       if (following.by === "poll") following.stop();
     }
     this.#following.clear();
-    const restoring = this.#restoring;
-    this.#restoring = undefined;
-    restoring?.done.resolve();
+    this.#restoreReads.stop();
   }
 
   /**
@@ -972,8 +947,7 @@ export class OmpAgentStreamTools {
       return;
     }
     child.reading = true;
-    const restoring = this.#restoring;
-    if (restoring !== undefined) restoring.reads += 1;
+    const ended = this.#restoreReads.join();
     const calls = this.#fileOf(id, child, path);
     const generation = this.#generation;
     const current = () => generation === this.#generation && this.#work.facts(id) === child;
@@ -1002,7 +976,7 @@ export class OmpAgentStreamTools {
           // again, though the child's end has let go of its watch.
           this.#readCalls(id, child, true);
         }
-        this.#readEnded(restoring);
+        ended();
       }
     })();
   }

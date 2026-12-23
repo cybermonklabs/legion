@@ -67,7 +67,11 @@ interface BranchEntry {
   readonly [field: string]: unknown;
 }
 
-function managed(session: string, read: () => readonly BranchEntry[]): SessionContext {
+function managed(
+  session: string,
+  read: () => readonly BranchEntry[],
+  file = SESSION_FILE
+): SessionContext {
   const base = sessionContext(session);
   return {
     ...base,
@@ -77,7 +81,7 @@ function managed(session: string, read: () => readonly BranchEntry[]): SessionCo
       getEntries: read,
       getEntry: (id: string) => read().find((entry) => entry.id === id),
       getLeafId: () => read().at(-1)?.id ?? null,
-      getSessionFile: () => SESSION_FILE,
+      getSessionFile: () => file,
     },
   };
 }
@@ -236,14 +240,12 @@ describe("envoy OMP extension", () => {
     );
     const fixture = createPi();
     const session = "ses_tools_running";
-    const recorded = readFileSync(SESSION_FILE, "utf8")
+    const lines = readFileSync(SESSION_FILE, "utf8")
       .split("\n")
-      .filter((line) => line !== "")
-      .map((line) => JSON.parse(line) as BranchEntry);
-    const branch = recorded.slice(
-      0,
-      recorded.findIndex((entry) => entry["customType"] === "async-result")
-    );
+      .filter((line) => line !== "");
+    const recorded = lines.map((line) => JSON.parse(line) as BranchEntry);
+    const delivered = recorded.findIndex((entry) => entry["customType"] === "async-result");
+    const branch = recorded.slice(0, delivered);
     const running = ["ChronicPerch", "DefiniteSparrow"].map((id) => ({
       agentId: id,
       id,
@@ -252,8 +254,25 @@ describe("envoy OMP extension", () => {
       status: "running",
       type: "task",
     }));
+    // The session's own file and each child's hold only what they wrote while the host still runs
+    // the children: the recorded ones go on to each child's last reply and its dispose's exit, and
+    // to the exit of the session's process, ends a read of those files gives, which the host's
+    // list naming the children running does not outweigh.
+    const root = scratch();
+    const file = path.join(root, "session.jsonl");
+    writeFileSync(file, `${lines.slice(0, delivered).join("\n")}\n`);
+    mkdirSync(path.join(root, "session"));
+    for (const { id } of running) {
+      const recordedOwn = path.join(path.dirname(SESSION_FILE), "session", `${id}.jsonl`);
+      const own = readFileSync(recordedOwn, "utf8")
+        .split("\n")
+        .filter((line) => line !== "");
+      const lastReply = own.findLastIndex((line) => JSON.parse(line).message?.role === "assistant");
+      const beforeReply = `${own.slice(0, lastReply).join("\n")}\n`;
+      writeFileSync(path.join(root, "session", `${id}.jsonl`), beforeReply);
+    }
     const context = {
-      ...managed(session, () => branch),
+      ...managed(session, () => branch, file),
       getAsyncJobSnapshot: () => ({
         delivery: { delivering: false, pendingJobIds: [], queued: 0 },
         recent: [],
