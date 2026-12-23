@@ -384,7 +384,8 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	r.writeOverlays(work)
 
 	// Register these cleanups before the runtime's, so the panes stop before their socket
-	// directories are removed. Budget the bridge's full inbox suffix, even under a long TMPDIR.
+	// directories are removed. Each pane's TMPDIR has room for the bridge's inbox socket, so the
+	// inbox opens there, even where the run's own TMPDIR is long.
 	var claudeEnvironments map[claim.Token][]string
 	if backend == runtime.BackendClaude {
 		claudeEnvironments = make(map[claim.Token][]string, len(r.panes))

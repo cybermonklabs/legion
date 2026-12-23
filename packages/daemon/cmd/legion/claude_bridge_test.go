@@ -50,8 +50,8 @@ func TestClaudeBridgeRefusesWhatItCannotRun(t *testing.T) {
 func TestClaudeBridgeNamesAClaudeItCannotStart(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it runs `legion claude-bridge` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
-	// The bridge opens its inbox under the process TMPDIR, so a test that runs it in-process
-	// places that directory itself, with room for the inbox's socket.
+	// The test places the process TMPDIR itself, with room for the inbox's socket, so the bridge
+	// it runs in-process opens its inbox in a directory of the test's own.
 	t.Setenv("TMPDIR", testtmp.Dir(t, claudebridge.InboxLongestPath))
 	var stdout, stderr bytes.Buffer
 	code := run(context.Background(), []string{"legion", "claude-bridge", "--", "/nonexistent/claude", "--resume", "s"}, &stdout, &stderr)
