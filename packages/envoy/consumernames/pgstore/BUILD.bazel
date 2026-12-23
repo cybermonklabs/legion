@@ -25,6 +25,7 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/envoy/consumernames",
+        "//packages/envoy/consumernames/consumernamestest",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",

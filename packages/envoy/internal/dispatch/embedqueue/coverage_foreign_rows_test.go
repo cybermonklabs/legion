@@ -236,17 +236,21 @@ func TestForeignRowsReadsEmbeddingsThroughTheModelIndexes(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	mustExec(t, database.Pool, `alter table embeddings alter column embedding set storage extended`)
-	mustExec(t, database.Pool, `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding,
-		                        embedded_at, dead, dead_model, confirmed_failures)
-		select k.kind, k.kind || '-' || g, s.text, s.hash,
-		       case when g % 100 >= 2 then s.hash end, case when g % 100 >= 2 then $2::text end,
-		       case when g % 100 >= 2 then $3::vector end, case when g % 100 >= 2 then now() end,
-		       g % 100 = 1, case when g % 100 = 1 then $2::text end, case when g % 100 = 1 then 10 else 0 end
-		from unnest($1::text[]) k(kind), generate_series(1, $4::int) g,
-		     lateral (select 'A text of the plan fixture ' || k.kind || ' ' || g as text) t,
-		     lateral (select t.text, `+contentHash("t.text")+` as hash) s`,
-		coverageKinds, configuredIdentity, zeroVector, foreignRowsPlanRowsPerKind)
+	// The planner fixture reads only embeddings. Suppress the coverage triggers while
+	// seeding so the insert does not also refresh coverage for 8,000 synthetic issue IDs.
+	withTableTriggersOff(t, database, "embeddings", func(q querier) {
+		mustExec(t, q, `
+			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding,
+			                        embedded_at, dead, dead_model, confirmed_failures)
+			select k.kind, k.kind || '-' || g, s.text, s.hash,
+			       case when g % 100 >= 2 then s.hash end, case when g % 100 >= 2 then $2::text end,
+			       case when g % 100 >= 2 then $3::vector end, case when g % 100 >= 2 then now() end,
+			       g % 100 = 1, case when g % 100 = 1 then $2::text end, case when g % 100 = 1 then 10 else 0 end
+			from unnest($1::text[]) k(kind), generate_series(1, $4::int) g,
+			     lateral (select 'A text of the plan fixture ' || k.kind || ' ' || g as text) t,
+			     lateral (select t.text, `+contentHash("t.text")+` as hash) s`,
+			coverageKinds, configuredIdentity, zeroVector, foreignRowsPlanRowsPerKind)
+	})
 	// A plan is chosen on the table's statistics, which a table just filled has none of until it
 	// is analyzed; the vacuum marks its pages all-visible, as autovacuum has production's.
 	mustExec(t, database.Pool, `vacuum analyze embeddings`)

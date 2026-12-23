@@ -1634,7 +1634,10 @@ check prints those fields unquoted. It prints no password,
 since it never has one, and quotes what a peer chose, a route's `remote_id` and `remote_name` and
 an address from a log line, so no peer can write a line of its own on the operator's terminal. So
 anything that can reach a pod's port 6222 can keep the check from reaching 0, though not make it
-pass.
+pass. If stdout cannot write the output, the command reports the failure on stderr without
+changing its exit code: `record` still exits 0 once it writes the record, and `check` keeps its
+verdict's exit code and names that verdict in the error. If a command cannot stop a port-forward
+as it ends, it reports the failure on stderr because that forward may still run.
 
 Exit 0 says two things, and no more. Of the routes held when the check read them: each joins two
 of the hub's servers. Of the password: from the hangup that began the reload that loaded

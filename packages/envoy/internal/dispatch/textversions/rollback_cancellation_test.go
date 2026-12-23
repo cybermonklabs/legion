@@ -64,7 +64,7 @@ func TestKeywordTransactionRollbackHonorsCallerCancellation(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse signing key: %v", err)
 			}
-			head, err := processes.Register(t.Context(), database.Pool, processes.Instance{Commit: "head", SigningKeys: keys.Fingerprints()})
+			head, err := processes.Register(t.Context(), database.Pool, processes.Instance{Commit: "head", SigningKeys: keys.Fingerprints()}, nil)
 			if err != nil {
 				t.Fatalf("register a process of this build: %v", err)
 			}

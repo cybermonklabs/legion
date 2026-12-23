@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // scheduledEvery is the scheduled read's interval these tests set (kvwatch.WithScheduledRead). No
@@ -236,10 +235,7 @@ func TestARescanIsArmedAtEachCompletedReadAndNeverDuringOne(t *testing.T) {
 
 		// The watcher's own end clears it: the connection it reads through closes.
 		bustest.Close(t, endingClient)
-		testwait.Until(t, "the watcher's own end", func() (error, bool) {
-			err := w.Err()
-			return err, err != nil
-		})
+		eventually(t, "the watcher's own end", func() bool { return w.Err() != nil })
 		scheduledReadsAre(t, timers, 4, false, "after the watcher ended on its own")
 		if err := w.Rewatch(context.Background(), conn); err != nil {
 			t.Fatalf("the rewatch after the watcher's end: %v", err)

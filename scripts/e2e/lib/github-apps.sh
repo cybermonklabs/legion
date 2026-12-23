@@ -273,17 +273,27 @@ require_app_inputs() {
     fi
   done
   github_apps_read=("${roles_read[@]}")
-  app_key_unsets=()
-  # The implement App's profile names are the only names in the list below that depend on the
-  # role that was read, since its releases are the only credential of a run that comes from the
-  # broker: the names after them are stripped whatever roles this call read, and no variable of
-  # the caller's shell is read for any of them.
+  # The implement App's profile names are the only names in the list that depend on the role that
+  # was read, since its releases are the only credential of a run that comes from the broker.
   if [[ " ${roles_read[*]} " == *" implement "* ]]; then
-    app_key_unsets+=(-u "$implement_app_secret" -u "${implement_app_secret}_READ")
+    app_credential_unsets "$implement_app_secret"
+  else
+    app_credential_unsets
   fi
-  # Strip the default profiles, the retired review credentials, the review key command and every
-  # exported variable whose name holds PRIVATE_KEY. The key command can itself hold a key even
-  # when it passes the checks above, so no process the run starts may inherit it.
+}
+
+# app_credential_unsets [SECRET...] sets app_key_unsets: `-u NAME` for each broker secret SECRET
+# the caller's role Apps take tokens from and its read profile SECRET_READ, then for the implement
+# default's two, LEGION_REVIEW_APP, GH_REVIEW_APP_PRIVATE_KEY_B64, LEGION_E2E_REVIEW_APP_KEY_COMMAND
+# and every exported variable whose name holds PRIVATE_KEY (require_app_inputs says why each), so
+# no process the run starts inherits an App credential. No variable of the caller's shell is read
+# for a name; a rig whose review App is a broker secret too names both.
+app_credential_unsets() {
+  local name
+  app_key_unsets=()
+  for name in "$@"; do
+    app_key_unsets+=(-u "$name" -u "${name}_READ")
+  done
   for name in "$default_implement_app_secret" "${default_implement_app_secret}_READ" LEGION_REVIEW_APP \
     GH_REVIEW_APP_PRIVATE_KEY_B64 LEGION_E2E_REVIEW_APP_KEY_COMMAND; do
     app_key_unsets+=(-u "$name")

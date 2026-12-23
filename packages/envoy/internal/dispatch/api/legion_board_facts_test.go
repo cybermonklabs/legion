@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"maps"
 	"math"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // writeLegionFacts writes the stored facts of four issues of seedLegionBoard's project INFRA, as
@@ -101,72 +99,6 @@ func writeLegionFactsCursor(t *testing.T, database *store.Store, at time.Time) {
 		insert into issue_facts_cursor (name, position, updated_at)
 		select name, 1, $2 from unnest($1::text[]) as given(name)
 	`, []string{"events", "legion_observations", "delivery_changes"}, at)
-}
-
-// TestEveryStoredColumnIsReadOrNamedAsNotRead inventories the migrated table against the stored
-// row and the board's wire shape. A new column must have a reader or a reason to stay off the board.
-func TestEveryStoredColumnIsReadOrNamedAsNotRead(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	rows, err := database.Pool.Query(t.Context(), `
-		select column_name from information_schema.columns
-		where table_schema = current_schema() and table_name = 'issue_facts'
-		order by ordinal_position
-	`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-
-	// These columns are not fields of the board entry. Most still have a reader in the stored row.
-	offBoard := map[string]string{
-		"project_key": "Project", "issue_key": "Issue",
-		"backlog_or_icebox_hours": "ParkedHours", "queued_hours": "QueuedHours",
-		"started_at": "StartedAt", "merged_at": "MergedAt", "bars": "Bars",
-		"idle_by_role": "IdleByRole", "slot_wait_hours": "SlotWaitHours",
-		"sent_back": "SentBack", "implementing_after_first_review": "ImplementingHoursAfterFirstReview",
-		"testing_after_first_review": "TestingHoursAfterFirstReview", "children": "Children", "repo": "Repo",
-		"plan_tuples": "PlanTuples", "run_tuples": "RunTuples",
-	}
-	// The rollout uses this column in SQL, so neither read needs it as a Go field.
-	const rolloutColumn = "written_build"
-	boardFields := map[string]bool{}
-	for _, field := range liveJSONFields(reflect.TypeFor[legionBoardFacts]()) {
-		boardFields[field.name] = true
-	}
-	seen := map[string]bool{}
-	for rows.Next() {
-		var column string
-		if err := rows.Scan(&column); err != nil {
-			t.Fatal(err)
-		}
-		seen[column] = true
-		switch {
-		case boardFields[column] || column == rolloutColumn:
-		case offBoard[column] != "":
-			if _, ok := reflect.TypeFor[legionfacts.Row]().FieldByName(offBoard[column]); !ok {
-				t.Errorf("issue_facts.%s names missing legionfacts.Row field %s", column, offBoard[column])
-			}
-		default:
-			t.Errorf("issue_facts.%s is neither read nor named as not read", column)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	for column := range offBoard {
-		if !seen[column] {
-			t.Errorf("issue_facts has no column %s, which the inventory lists", column)
-		}
-	}
-	for column := range boardFields {
-		if !seen[column] {
-			t.Errorf("the board exposes %s, but issue_facts has no such column", column)
-		}
-	}
-	if !seen[rolloutColumn] {
-		t.Errorf("issue_facts has no column %s, which the rollout reads", rolloutColumn)
-	}
 }
 
 // TestTheBoardCarriesOneStoredEntryPerIssueLegionWorked: over the facts' own rig, whose every

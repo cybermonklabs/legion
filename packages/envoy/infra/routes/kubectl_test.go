@@ -202,7 +202,9 @@ func routePort(t *testing.T, h *fakeHub, pod string) int {
 				return
 			}
 			go func() {
-				defer conn.Close()
+				// The client's reads are what a test judges; the stand-in's own close has no
+				// one to report to.
+				defer func() { _ = conn.Close() }()
 				_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 				info, _, err := h.RouteExchange(context.Background(), pod, nil)
 				if err != nil {
@@ -286,7 +288,7 @@ func TestKubectlReadsTheHubThroughKubectl(t *testing.T) {
 	t.Run("control: a nats container not running", func(t *testing.T) {
 		h := cleanHub()
 		src, dir := fakeKubeHub(t, h)
-		defer src.Close()
+		t.Cleanup(func() { require.NoError(t, src.Close()) })
 		pod := kubePod("envoy-nats-1", "uid-envoy-nats-1", "10.0.0.11", true, 0, started)
 		statuses := pod["status"].(map[string]any)["containerStatuses"].([]any)
 		statuses[1].(map[string]any)["state"] = map[string]any{"waiting": map[string]any{"reason": "CrashLoopBackOff"}}
@@ -299,7 +301,7 @@ func TestKubectlReadsTheHubThroughKubectl(t *testing.T) {
 	t.Run("control: a port-forward that exits before it listens", func(t *testing.T) {
 		h := cleanHub()
 		src, dir := fakeKubeHub(t, h)
-		defer src.Close()
+		t.Cleanup(func() { require.NoError(t, src.Close()) })
 		rec := recordOf(t, h)
 		require.NoError(t, os.Remove(filepath.Join(dir, "port-envoy-nats-2-8222")))
 		report := routes.Check(context.Background(), src, rec)
@@ -309,7 +311,7 @@ func TestKubectlReadsTheHubThroughKubectl(t *testing.T) {
 	t.Run("control: a route port whose INFO lacks auth_required", func(t *testing.T) {
 		h := cleanHub()
 		src, _ := fakeKubeHub(t, h)
-		defer src.Close()
+		t.Cleanup(func() { require.NoError(t, src.Close()) })
 		rec := recordOf(t, h)
 		h.setInfo("envoy-nats-1", authInfo("NSERVER1", false))
 		report := routes.Check(context.Background(), src, rec)
@@ -319,7 +321,7 @@ func TestKubectlReadsTheHubThroughKubectl(t *testing.T) {
 	t.Run("control: a route port that takes the route user with no password", func(t *testing.T) {
 		h := cleanHub()
 		src, _ := fakeKubeHub(t, h)
-		defer src.Close()
+		t.Cleanup(func() { require.NoError(t, src.Close()) })
 		rec := recordOf(t, h)
 		h.setAnswer("envoy-nats-2 empty password", `-ERR 'Rejecting connection from gateway "envoy-infra-routes-probe" on the Route port'`)
 		report := routes.Check(context.Background(), src, rec)
@@ -329,7 +331,7 @@ func TestKubectlReadsTheHubThroughKubectl(t *testing.T) {
 	t.Run("control: a log rotated past the start", func(t *testing.T) {
 		h := cleanHub()
 		src, dir := fakeKubeHub(t, h)
-		defer src.Close()
+		t.Cleanup(func() { require.NoError(t, src.Close()) })
 		rec := recordOf(t, h)
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "log-envoy-nats-0"), []byte(stamp(strings.SplitN(h.logs["envoy-nats-0"], "\n", 2)[1])), 0o600))
 		report := routes.Check(context.Background(), src, rec)
@@ -346,7 +348,7 @@ func TestKubectlForwardWritesItsPIDBeforeItListens(t *testing.T) {
 	t.Setenv("FAKE_KUBECTL_FORWARD_DELAY", "0.2")
 	h := cleanHub()
 	src, dir := fakeKubeHub(t, h)
-	defer src.Close()
+	t.Cleanup(func() { require.NoError(t, src.Close()) })
 	_, err := src.Monitor(context.Background(), "envoy-nats-1", "/varz")
 	require.NoError(t, err)
 	_, _, err = src.RouteExchange(context.Background(), "envoy-nats-1", nil)
@@ -371,7 +373,7 @@ func TestKubectlRefusesAReadBeforeItsCluster(t *testing.T) {
 		Namespace: "envoy", StatefulSet: "envoy-nats", Kubectl: filepath.Join(dir, "kubectl"), Context: "example-context", MonitorPort: 8222, RoutePort: 6222,
 	})
 	require.NoError(t, err)
-	defer src.Close()
+	t.Cleanup(func() { require.NoError(t, src.Close()) })
 	require.NoError(t, os.Remove(filepath.Join(dir, "calls")))
 	reads := map[string]func() error{
 		"Pods":          func() error { _, err := src.Pods(ctx); return err },
@@ -402,7 +404,7 @@ func TestKubectlClusterInAPodWithNoKubeconfig(t *testing.T) {
 	ctx := context.Background()
 	h := cleanHub()
 	src, dir := fakeKubeHub(t, h)
-	defer src.Close()
+	t.Cleanup(func() { require.NoError(t, src.Close()) })
 	kubectl := filepath.Join(dir, "kubectl")
 	t.Setenv("KUBERNETES_SERVICE_HOST", "10.96.0.1")
 	t.Setenv("KUBERNETES_SERVICE_PORT", "443")
@@ -776,7 +778,7 @@ func TestKubectlKeepsAProxysPasswordOutOfItsErrors(t *testing.T) {
 			ctx := context.Background()
 			h := cleanHub()
 			src, dir := fakeKubeHub(t, h)
-			defer src.Close()
+			t.Cleanup(func() { require.NoError(t, src.Close()) })
 			run := func(args ...string) (int, string) {
 				t.Helper()
 				var stdout, stderr bytes.Buffer

@@ -23,7 +23,7 @@ import (
 
 // An approval request reads the document's approval twice inside its own transaction, once
 // before and once after it opens or renews the ask, each a batch on that transaction
-// (attachApproval, queueApprovals). Run in two concurrent waves, one on documents of their own
+// (queueApprovals). Run in two concurrent waves, one on documents of their own
 // and one on a single document, every request finishes, none fails, each document is left
 // awaiting its one open request, and the transactions give every connection back. What one
 // request answers in sequence - 201 for the first, 200 for a repeat - is reviews_test.go's
@@ -160,7 +160,7 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 //     taken before it waits;
 //  13. the document's settled version number (settledVersionNumber);
 //  14. a batch of 3: the approval before the write - the latest review and the open request
-//     (attachApproval's queueApprovals) - and, in one statement, the transaction's now(), which
+//     (queueApprovals) - and, in one statement, the transaction's now(), which
 //     dates the new ask's node and is the default its row's created_at takes, with the spec of the
 //     document's issue, the question map its events name (requestApproval);
 //  15. the open approval ask naming this document, which there is none of
@@ -227,10 +227,11 @@ func TestApprovalRequestsCostAtMostTwentyThreeRoundTrips(t *testing.T) {
 		settle: time.Hour,
 	})
 	issue := createInteractionIssue(t, handler, "APPRC", "Count the request", "A spec")
-	// A booted process has made the text_trees partition of its display-tree version before it
+	// A step-off boot has made the text_trees partition of its display-tree version before it
 	// serves a request (cmd/dispatch's ensureTextTreePartitionAtBoot), so its display-tree stores
-	// find that version in its pool's ensured set and send no catalog read. This server did not
-	// boot, so the test makes the partition on the traced pool, before the count.
+	// find that version in its pool's ensured set and send no catalog read; a step-on process, whose
+	// partition migrate made, sends one at its first store. This server did not boot, so the test
+	// makes the partition on the traced pool, before the count.
 	if err := store.EnsureTextTreePartition(context.Background(), traced.Pool, pmdoc.DisplayTreeVersionNow()); err != nil {
 		t.Fatalf("make the partition of display-tree version %d: %v", pmdoc.DisplayTreeVersionNow(), err)
 	}

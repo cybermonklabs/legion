@@ -170,6 +170,7 @@ func TestTheGateAnswersBranchlessCIForTheExplicitBodyClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.evidence = mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck, "go-checks"}}
+	recordAssigneeGateAcceptanceOf(t, r, 70, headCommit)
 	results, ready := r.readinessAt(t, headCommit, 70)
 	if !results.Read || len(results.Failing) != 0 || !ready.Ready {
 		t.Fatalf("the passing branchless check of the body claim did not stand: results=%+v readiness=%+v", results, ready)

@@ -627,7 +627,11 @@ func postDispatchJSON(t *testing.T, port int, path, body string) []byte {
 	request.Header.Set("Authorization", "Bearer "+dispatchToken)
 	response, err := http.DefaultClient.Do(request)
 	require.NoError(t, err)
-	defer response.Body.Close()
+	defer func() {
+		if err := response.Body.Close(); err != nil {
+			t.Errorf("close Dispatch's response: %v", err)
+		}
+	}()
 	answer, err := io.ReadAll(response.Body)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusCreated, response.StatusCode, "POST %s: %s", path, answer)

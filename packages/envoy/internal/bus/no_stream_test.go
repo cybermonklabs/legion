@@ -939,3 +939,43 @@ func TestAStoredPublishToADeletedStreamWithStreamNamesRefusedIsSentOnce(t *testi
 		t.Fatalf("want the refusal logged once: got %d WARN records for %s in:\n%s", got, jsAPI("STREAM.NAMES"), logs.String())
 	}
 }
+
+type wrongNotificationAck struct {
+	nats.JetStreamContext
+	ack nats.PubAck
+}
+
+func (p wrongNotificationAck) PublishMsg(*nats.Msg, ...nats.PubOpt) (*nats.PubAck, error) {
+	return &p.ack, nil
+}
+
+func TestStoredNotificationRejectsWrongStreamOrZeroSequence(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		ack  nats.PubAck
+	}{
+		{"wrong stream", nats.PubAck{Stream: "WRONG", Sequence: 42}},
+		{"zero sequence", nats.PubAck{Stream: Stream}},
+		{"positive sequence", nats.PubAck{Stream: Stream, Sequence: 3}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			client, _ := countedClient(t)
+			js := client.JS()
+			client.mu.Lock()
+			client.js = wrongNotificationAck{js, row.ack}
+			client.mu.Unlock()
+			reported := false
+			sequence, err := client.PublishStoredEachWithin(rowWait(t), offSubjectEnvelope, time.Hour,
+				func(string, bool, bool) { reported = true })
+			if row.name == "positive sequence" {
+				if err != nil || sequence != 3 || !reported {
+					t.Fatalf("valid acknowledgement returned %d, %v, reported=%t", sequence, err, reported)
+				}
+			} else if !errors.Is(err, ErrUnacknowledged) || sequence != 0 || reported {
+				t.Fatalf("invalid acknowledgement returned %d, %v, reported=%t", sequence, err, reported)
+			}
+		})
+	}
+}

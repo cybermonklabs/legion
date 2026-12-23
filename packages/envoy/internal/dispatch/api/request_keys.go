@@ -376,9 +376,10 @@ func keyedMethod(route apiRoute) bool {
 }
 
 // answerHoldsSecret is every route whose answer carries a credential, by method and pattern. A key
-// never keeps such an answer: request_keys would hold the plaintext for a day where the route's own
-// table holds only its hash. The request is released as a 5xx's is, so a write it committed answers
-// a repeat with 409 KEY_COMMITTED - made, and not shown again - and one it did not runs again.
+// never keeps such an answer: request_keys would hold the plaintext for contracts.IdempotencyKeyTTL
+// where the route's own table holds only its hash. The request is released as a 5xx's is, so a
+// write it committed answers a repeat with 409 KEY_COMMITTED - made, and not shown again - and one
+// it did not runs again.
 var answerHoldsSecret = map[string]bool{
 	http.MethodPost + " /api/v1/me/agent-tokens": true,
 }

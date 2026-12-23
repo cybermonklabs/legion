@@ -35,6 +35,7 @@ go_test(
         "auth_budget_test.go",
         "budget_test.go",
         "ci_copy_marker_ids_test.go",
+        "ci_copy_retry_test.go",
         "ci_copy_test.go",
         "ci_lane_lines_test.go",
         "ci_lane_test.go",

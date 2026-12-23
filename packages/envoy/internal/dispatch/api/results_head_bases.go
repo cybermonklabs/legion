@@ -31,7 +31,7 @@ type gateOpenHeads struct {
 func (g *gateOpenHeads) forIssue(ctx context.Context, s *server, issue string, broad []delivery.AttributedHead) ([]delivery.AttributedHead, error) {
 	var broadOpen []int
 	for _, h := range broad {
-		if h.Open && strings.EqualFold(h.Repo, g.repo) {
+		if h.Open && strings.EqualFold(h.RowRepo(), g.repo) {
 			broadOpen = append(broadOpen, h.Number)
 		}
 	}
@@ -47,7 +47,7 @@ func (g *gateOpenHeads) heads(ctx context.Context, s *server, issue string, broa
 		return nil, err
 	}
 	broad = slices.DeleteFunc(broad, func(h delivery.AttributedHead) bool {
-		return h.Open && strings.EqualFold(h.Repo, g.repo)
+		return h.Open && strings.EqualFold(h.RowRepo(), g.repo)
 	})
 	return append(broad, claimed...), nil
 }
@@ -229,12 +229,19 @@ func pullRequestBases(heads []delivery.AttributedHead, issueRepo *string, open, 
 // a repository it does not resolve to names that repository as its link names it, lowercased
 // (AttributedHead.LinkedRepo), whatever issueRepo is, so a reader can tell it from a pull request
 // of the same number in the issue's own repository.
+//
+// The head of a pull request of a fork's parent (AttributedHead.PullRepo) names the parent, the
+// repository the pull request is in, as its row does, so a reader sees a pull request that exists;
+// its head's commit is of the fork Dispatch learned it through (AttributedHead.Repo), which the
+// basis carries apart (model.CheckBasis.HeadRepo) for the placement of a result (resultBasisAt).
 func headBasis(head delivery.AttributedHead, issueRepo *string) model.CheckBasis {
 	number := head.Number
 	basis := model.CheckBasis{Kind: model.CheckBasisPullRequest, Commit: head.HeadSHA, PullRequest: &number, Merged: !head.Open}
 	switch {
 	case head.LinkedRepo != "":
 		basis.Repo = head.LinkedRepo
+	case head.PullRepo != "":
+		basis.Repo, basis.HeadRepo = head.PullRepo, head.Repo
 	case issueRepo != nil && !strings.EqualFold(head.Repo, *issueRepo):
 		basis.Repo = head.Repo
 	}

@@ -18,10 +18,9 @@ import (
 // composed, a line break after the line included, and a second send of what the first sent changes
 // nothing. A task that opens with the line but holds no line break is sent as it was kept.
 //
-// A task an earlier release composed holds the line after its continue line and a space, and
-// nothing but the directory marks where such a line ends. A send writes it again whole where the
-// directories hold no full stop followed by a space, and sends it as it was kept where the
-// directory the send would write holds one.
+// A task an earlier release composed holds the line after its continue line and a space, and only
+// the directory's own end, the one `/<issue key>.` on the line, marks where such a line ends. A
+// send writes it again whole, a directory that holds a full stop followed by a space included.
 func TestASendWritesTheWorkingCopyLineUpToItsLineBreak(t *testing.T) {
 	t.Parallel()
 	const (
@@ -94,7 +93,7 @@ func TestASendWritesTheWorkingCopyLineUpToItsLineBreak(t *testing.T) {
 			composedLine: line(under(plainRoot), left), follows: " Continue root.", send: under(plainRoot), asKept: true},
 		{name: "a task an earlier release composed, whose new directory holds a full stop and a space",
 			kept:         earlierOpening + line(under(plainRoot), left) + resume,
-			composedLine: line(under(plainRoot), left), at: len(earlierOpening), follows: resume, send: under(fullStopRoot), asKept: true},
+			composedLine: line(under(plainRoot), left), at: len(earlierOpening), follows: resume, send: under(fullStopRoot)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !strings.HasPrefix(tc.kept[tc.at:], tc.composedLine+tc.follows) {

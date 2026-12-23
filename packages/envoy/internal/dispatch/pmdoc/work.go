@@ -32,7 +32,8 @@ func UpdateWork() uint64 { return updateWork.Load() }
 // The tab scan in readSource counts through the first tab or to the end of the source.
 // tildeParser counts the run of tildes read by Goldmark's delimiter scan, even if the run is too long
 // to become a delimiter. withoutHTMLComments and htmlCommentEnd count each search for an HTML
-// comment opener or closer through its match or to the end if there is none. Coverage does not
+// comment opener or closer through its match or to the end if there is none, and so does
+// headlineTagReader's search for the `-->` that ends a comment (commentCloser). Coverage does not
 // count the bytes of these scans.
 func ScanWork() uint64 { return scanWork.Load() }
 

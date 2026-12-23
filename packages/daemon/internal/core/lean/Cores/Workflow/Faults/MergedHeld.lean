@@ -59,7 +59,7 @@ def literalAttestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : R
     return ([], "", "")
   else if t.wait != "" then
     return ([], "ATTESTATION_WAITING", attestationWaitingWords)
-  let (expected, ready) := completionInputs s t t.«at»
+  let (expected, ready) := completionInputs s t t.«at» fails
   if !ready then
     return ([], "ATTESTATION_INPUT_RUNNING", inputRunningWords)
   let read := r.read

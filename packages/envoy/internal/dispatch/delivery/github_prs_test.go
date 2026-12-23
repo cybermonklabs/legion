@@ -62,9 +62,30 @@ type fakeGitHub struct {
 	// installationStatus, keyed by "owner/repo", answers that repository's installation lookup
 	// with the status and GitHub's error body rather than the installation: 404 is a repository
 	// the App is not installed on, or one deleted. answerInstallation sets it, under mu, since a
-	// test changes it between passes.
-	mu                 sync.Mutex
-	installationStatus map[string]int
+	// test changes it between passes. suspendedInstallation, keyed the same way, answers the
+	// installation with a suspended_at, which GitHub sets while an owner has the App suspended:
+	// the lookup finds it and no token can be minted for it.
+	mu                    sync.Mutex
+	installationStatus    map[string]int
+	suspendedInstallation map[string]bool
+}
+
+// suspendInstallation makes the installation lookup of repo ("owner/repo") answer an installation
+// GitHub has suspended.
+func (f *fakeGitHub) suspendInstallation(repo string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.suspendedInstallation == nil {
+		f.suspendedInstallation = map[string]bool{}
+	}
+	f.suspendedInstallation[repo] = true
+}
+
+// installationSuspended reports whether suspendInstallation named repo.
+func (f *fakeGitHub) installationSuspended(repo string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.suspendedInstallation[repo]
 }
 
 // answerInstallation makes the installation lookup of repo ("owner/repo") answer status, and
@@ -106,11 +127,15 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			fmt.Fprintf(w, `{"message":%q}`, http.StatusText(status))
 			return
 		}
-		if err := json.NewEncoder(w).Encode(map[string]any{
+		answer := map[string]any{
 			"id":          f.installID,
 			"app_slug":    "delivery-test",
 			"permissions": f.permissions,
-		}); err != nil {
+		}
+		if f.installationSuspended(r.PathValue("owner") + "/" + r.PathValue("repo")) {
+			answer["suspended_at"] = "2026-11-30T00:00:00Z"
+		}
+		if err := json.NewEncoder(w).Encode(answer); err != nil {
 			f.t.Errorf("encode installation: %v", err)
 		}
 	})

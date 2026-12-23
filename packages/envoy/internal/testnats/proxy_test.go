@@ -156,7 +156,8 @@ func echoListener(t *testing.T) string {
 				return
 			}
 			go func() {
-				defer conn.Close()
+				// The peer ended the echo; closing its socket sends no result the test reads.
+				defer func() { _ = conn.Close() }()
 				_, _ = io.Copy(conn, conn)
 			}()
 		}

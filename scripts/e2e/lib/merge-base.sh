@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Sourced by broker-boot-recovery.sh, cache-remake-kind.sh, dispatch-openapi-document.sh,
+# Sourced by broker-boot-recovery.sh, cache-remake-kind.sh,
 # dispatch-served-addresses.sh, issue-create-clients.sh, issue-create-receiver.sh,
 # issue-pod-start-kind.sh and lib/hnsw-freeze.sh; no settings are read here.
 

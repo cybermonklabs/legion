@@ -80,9 +80,9 @@ func (a collaboratorsAnswer) sessionIDs() []string {
 type collaboratorsListenerKind int
 
 const (
-	// listenerRefusing fails the test on any request but a session lookup: nothing a test that runs
+	// The zero value fails the test on any request but a session lookup: nothing a test that runs
 	// beside it does asks the listener anything else.
-	listenerRefusing collaboratorsListenerKind = iota
+	_ collaboratorsListenerKind = iota
 	// listenerFailing answers 503, as a listener with no NATS responder does.
 	listenerFailing
 	// listenerHolding answers no request at all, a session lookup included, until the test ends,

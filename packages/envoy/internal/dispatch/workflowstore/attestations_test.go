@@ -310,7 +310,7 @@ func TestAnAssigneesAcceptanceIsNoRunOfThePlansAcceptanceStep(t *testing.T) {
 	if _, err := tryPutOwn(pool, passedAt(uuid.NewString()), alice, minute(1)); err != nil {
 		t.Fatalf("alice's acceptance at the plan's acceptance step: %v", err)
 	}
-	read, err := AcceptanceSteps(context.Background(), pool, "LEG-1", daemon.ID)
+	read, err := AcceptanceSteps(context.Background(), pool, "LEG-1")
 	planned := Step{Task: "default", Place: 3, Generation: 1, Kind: StepKindStep, Role: RoleAcceptance}
 	if err != nil || len(read) != 1 || !reflect.DeepEqual(read[0].Step, planned) {
 		t.Fatalf("the plan's acceptance after alice's = %+v, %v; want its planned identity alone, %+v", read, err, planned)
@@ -318,9 +318,40 @@ func TestAnAssigneesAcceptanceIsNoRunOfThePlansAcceptanceStep(t *testing.T) {
 
 	daemons := uuid.NewString()
 	put(t, pool, passedAt(daemons), minute(2))
-	read, err = AcceptanceSteps(context.Background(), pool, "LEG-1", daemon.ID)
+	read, err = AcceptanceSteps(context.Background(), pool, "LEG-1")
 	if err != nil || len(read) != 1 || read[0].ID != daemons || read[0].Result != ResultPassed {
 		t.Fatalf("the plan's acceptance after the daemon's run = %+v, %v; want the daemon's run %s, passed", read, err, daemons)
+	}
+}
+
+func TestAcceptanceStepsSelectsTheNewerUnprovenDaemonRun(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	putPlan(t, pool, PlanWrite{ID: uuid.NewString(), Issue: "LEG-1", Generation: new(int64(1)), Source: new(PlanSourceDefault),
+		Tasks: []PlanTask{{ID: "default", Steps: []string{"implementer", "reviewer", "acceptance:owner"}}}}, minute(0))
+
+	older := acceptedAt(uuid.NewString(), commitOf("e"))
+	older.Place, older.StartedAt = new(3), new(minute(0))
+	proven := daemon
+	proven.Proven = true
+	if _, err := committed(pool, func(ctx context.Context, tx pgx.Tx) (Step, error) {
+		step, _, err := PutStep(ctx, tx, older, proven, minute(1))
+		return step, err
+	}); err != nil {
+		t.Fatalf("record the older proven run: %v", err)
+	}
+	selected, err := AcceptanceSteps(t.Context(), pool, "LEG-1")
+	if err != nil || len(selected) != 1 || selected[0].ID != older.ID ||
+		!selected[0].MadeBy.Proven || selected[0].Result != ResultPassed {
+		t.Fatalf("acceptance before the new run = %+v, %v; want proven passed run %s", selected, err, older.ID)
+	}
+
+	newer := startOf(acceptanceOf(uuid.NewString()), minute(2))
+	newer.Place = new(3)
+	put(t, pool, newer, minute(2))
+	selected, err = AcceptanceSteps(t.Context(), pool, "LEG-1")
+	if err != nil || len(selected) != 1 || selected[0].ID != newer.ID ||
+		selected[0].MadeBy.Proven || selected[0].Result != "" {
+		t.Fatalf("acceptance after the new run = %+v, %v; want newer unproven run %s, not older pass %s", selected, err, newer.ID, older.ID)
 	}
 }
 
@@ -405,8 +436,8 @@ func TestAPersonsAcceptanceRefusesAVersion5IDThatIsNotItsOwn(t *testing.T) {
 		})
 	}
 	put(t, pool, startOf(implementer(derived), minute(1)), minute(1))
-	if maker := stepOf(t, pool, "LEG-1", derived).MadeBy; !reflect.DeepEqual(maker, daemon) || !stepOf(t, pool, "LEG-1", derived).MadeBySession(daemon.ID) {
-		t.Fatalf("the daemon's run at its derived id was made by %+v, want the daemon", maker)
+	if step := stepOf(t, pool, "LEG-1", derived); !reflect.DeepEqual(step.MadeBy, daemon) {
+		t.Fatalf("the daemon's run at its derived id was made by %+v, want the daemon", step.MadeBy)
 	}
 }
 

@@ -304,6 +304,27 @@ func TestTopologyApplyPrintsEachChange(t *testing.T) {
 	})
 }
 
+type brokenStdout struct{}
+
+func (brokenStdout) Write([]byte) (int, error) {
+	return 0, errors.New("write /dev/stdout: no space left on device")
+}
+
+func TestTopologyReportsLinesItCannotPrint(t *testing.T) {
+	// Not parallel: each three-member cluster runs alone in the shared issue pod.
+	h := startHub(t, calloutBinary(t), 0, false)
+	var stderr bytes.Buffer
+	require.Equal(t, 1, run(testwait.Context(t), h.args("check"), "", brokenStdout{}, &stderr), stderr.String())
+	require.Contains(t, stderr.String(), "no space left on device")
+	stderr.Reset()
+	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "", brokenStdout{}, &stderr), stderr.String())
+	require.Contains(t, stderr.String(), "no space left on device")
+	h.settle(t, reconcile.FixedNames)
+	stderr.Reset()
+	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "fixed", brokenStdout{}, &stderr), stderr.String())
+	require.Empty(t, stderr.String(), "an apply that changed nothing has no line to print")
+}
+
 // refusalLog records when each timestamped refusal was written. cancel ends A6's context in
 // response to that event, not after a guessed sleep.
 type refusalLog struct {

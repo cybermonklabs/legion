@@ -1,5 +1,5 @@
-import { dirname, join, normalize } from "node:path/posix";
-import type ts from "typescript";
+import { dirname, join, normalize, resolve } from "node:path/posix";
+import ts from "typescript";
 import type { SourceFile } from "./source";
 import { parseScript } from "./typescript";
 
@@ -40,5 +40,44 @@ export class ScriptIndex {
       if (source !== undefined) return source;
     }
     return undefined;
+  }
+
+  /** Type-check the supplied text at its source path. Imports may read the filesystem without
+   *  becoming input files for the other design rules or locations for findings. */
+  program(root: string): ts.Program {
+    const texts = new Map<string, string>();
+    const directories = new Set<string>();
+    for (const [path, text] of this.#texts) {
+      const absolute = resolve(root, path);
+      texts.set(absolute, text);
+      for (let dir = dirname(absolute); !directories.has(dir); dir = dirname(dir)) {
+        directories.add(dir);
+      }
+    }
+
+    const options: ts.CompilerOptions = {
+      allowJs: true,
+      jsx: ts.JsxEmit.ReactJSX,
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+      noEmit: true,
+      skipLibCheck: true,
+      strict: true,
+      target: ts.ScriptTarget.ES2022,
+      types: [],
+    };
+    const host = ts.createCompilerHost(options, true);
+    const { getSourceFile } = host;
+    host.getCurrentDirectory = () => root;
+    host.fileExists = (path) => texts.has(path) || ts.sys.fileExists(path);
+    host.readFile = (path) => texts.get(path) ?? ts.sys.readFile(path);
+    host.directoryExists = (path) => directories.has(path) || ts.sys.directoryExists(path);
+    host.getSourceFile = (path, language, onError, fresh) => {
+      const text = texts.get(path);
+      return text === undefined
+        ? getSourceFile(path, language, onError, fresh)
+        : ts.createSourceFile(path, text, language, true);
+    };
+    return ts.createProgram([...texts.keys()], options, host);
   }
 }

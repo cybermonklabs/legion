@@ -535,6 +535,14 @@ theorem Rf.returnInputs {st : Stepping} {ids : List String} {base : FailedInput}
   ok_unfold [Workflow.returnInputs]
   repeat' rf_step
 
+theorem Rf.shareFailedInput {st : Stepping} {t : Task} {row : Row} {c : Handoff} {id : String}
+    (h : Rf X G st) : Rf X G (Workflow.shareFailedInput st t row c id) :=
+  shareFailedInput_preserves h fun _ _ => rf_emit h
+
+theorem Rf.shareFailedInputs {st : Stepping} {t : Task} {row : Row} {c : Handoff} {ids : List String}
+    (h : Rf X G st) : Rf X G (Workflow.shareFailedInputs st t row c ids) :=
+  shareFailedInputs_preserves (fun _ _ hp _ => rf_emit hp) ids st h
+
 /-- The hold of the inputs while a task verifies holds one task at a time (`waitVerifying`). -/
 theorem Rf.holdInputs {st : Stepping} {ids : List String} (h : Rf X G st) : Rf X G (Workflow.holdInputs st ids) := by
   induction ids generalizing st with
@@ -542,11 +550,10 @@ theorem Rf.holdInputs {st : Stepping} {ids : List String} (h : Rf X G st) : Rf X
   | cons id ids ih =>
     unfold Workflow.holdInputs
     exact ih (by split <;> first | exact h | exact Rf.waitVerifying h)
-
 theorem Rf.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Rf X G st) :
     Rf X G (returnAttested st ti c).2 := by
   show RfP X G _
-  ok_unfold [Workflow.returnAttested]
+  ok_unfold [Workflow.returnAttested, Workflow.returnInputs]
   repeat' rf_step
 
 theorem Rf.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}

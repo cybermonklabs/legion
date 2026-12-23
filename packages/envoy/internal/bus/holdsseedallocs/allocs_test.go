@@ -31,7 +31,7 @@ import (
 // This file's //go:build !race keeps the test out of the race build, as the standard library keeps
 // its allocation tests out of it: the race runtime allocates on its own and disables the tiny
 // allocator, so AllocsPerRun would count those allocations as HoldsSeed's. Its cost counterpart,
-// TestHoldsSeedCostIsLinear (internal/bus), still runs there.
+// TestHoldsSeedCostIsLinear (natscred, where bus.HoldsSeed is defined), still runs there.
 //
 //nolint:paralleltest // it counts every allocation of the process (testing.AllocsPerRun), which a test beside it would be counted into.
 func TestHoldsSeedAllocatesAtMostOneCopyPerDecoding(t *testing.T) {

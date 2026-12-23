@@ -21,6 +21,11 @@ import { type ReactNode, useId, useState } from "react";
 
 export const title = "Controls";
 
+const ICON_ROWS = [
+  ["icons", ICON_NAMES.slice(0, 4)],
+  ["icons-more", ICON_NAMES.slice(4)],
+] as const;
+
 function Section({ heading, children }: { heading: string; children: ReactNode }) {
   const id = useId();
   return (
@@ -64,9 +69,13 @@ export function Page() {
         </div>
       </Section>
       <Section heading="Icons">
-        <div className={CONTROL_ROW} data-row="icons">
-          {ICON_NAMES.map((name) => (
-            <IconButton icon={name} key={name} label={name} />
+        <div className="flex flex-col gap-4">
+          {ICON_ROWS.map(([row, names]) => (
+            <div className={CONTROL_ROW} data-row={row} key={row}>
+              {names.map((name) => (
+                <IconButton icon={name} key={name} label={name} />
+              ))}
+            </div>
           ))}
         </div>
       </Section>

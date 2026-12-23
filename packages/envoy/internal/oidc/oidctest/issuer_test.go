@@ -1,6 +1,7 @@
 package oidctest
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -20,8 +21,10 @@ func authorizeAt(t *testing.T, issuer *Issuer, clientID, redirectURI string) (st
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer response.Body.Close()
-	raw, _ := io.ReadAll(response.Body)
+	raw, err := io.ReadAll(response.Body)
+	if err = errors.Join(err, response.Body.Close()); err != nil {
+		t.Fatalf("read the authorization's answer: %v", err)
+	}
 	return response.StatusCode, response.Header.Get("Location"), string(raw)
 }
 

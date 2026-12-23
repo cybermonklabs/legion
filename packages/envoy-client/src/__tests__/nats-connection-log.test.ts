@@ -1,9 +1,11 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { randomBytes, randomInt } from "node:crypto";
 import dns from "node:dns";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { connect, ErrorCode, NatsError, nkeys } from "nats";
 import { LoggableError, natsFailureReason } from "../errors";
 import { natsDialedAddress, natsDialFailure, natsServersForLog } from "../nats-connection";
+import { holdNatsTimers } from "./held-nats-timers";
 
 // What a log prints of a failed NATS dial: the servers by the setting that named them
 // (natsServersForLog), never by their text, and why the dial failed (natsFailureReason), an
@@ -48,7 +50,7 @@ function unresolved(syscall: string) {
  *  at the URL parser, the resolver or the socket, and the error is nats.js's own. The resolver is
  *  the stand-in {@link unresolved}, so no row asks a DNS server and none waits on how fast the
  *  machine's DNS answers; an address is dialed for real. */
-async function realFailure(server: string, timeout = 5_000): Promise<unknown> {
+async function realFailure(server: string): Promise<unknown> {
   const real = { lookup: dns.lookup, resolve4: dns.resolve4, resolve6: dns.resolve6 };
   resolverAsked = [];
   Object.assign(dns, {
@@ -57,7 +59,7 @@ async function realFailure(server: string, timeout = 5_000): Promise<unknown> {
     resolve6: unresolved("queryAaaa"),
   });
   try {
-    const connection = await connect({ servers: [server], reconnect: false, timeout });
+    const connection = await connect({ servers: [server], reconnect: false, timeout: 5_000 });
     await connection.close();
   } catch (error) {
     return error;
@@ -225,7 +227,17 @@ describe("a failed dial's line holds no part of the server", () => {
 });
 
 // A server that takes the connection and never sends its INFO, for a dial that times out.
-const mute = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+let muteConnections = 0;
+const mute = Bun.listen({
+  hostname: "127.0.0.1",
+  port: 0,
+  socket: {
+    open() {
+      muteConnections += 1;
+    },
+    data() {},
+  },
+});
 
 /** A peer that speaks enough of NATS to send a nonce, and answers the CONNECT with the `-ERR`
  *  `answer` makes of the CONNECT's own text. */
@@ -279,9 +291,23 @@ describe("a failed dial's line says why it failed", () => {
     );
   });
 
+  // nats.js's own handshake timer ends the dial, and nats.js arms it before it dials, so with
+  // nats.js's timers held the row runs it once the dial has reached the server.
   test("a server that never answers: TIMEOUT", async () => {
-    const error = await realFailure(`nats://127.0.0.1:${mute.port}`, 500);
-    expect(natsFailureReason(error)).toBe("TIMEOUT");
+    const nats = holdNatsTimers();
+    const before = muteConnections;
+    try {
+      const failing = realFailure(`nats://127.0.0.1:${mute.port}`);
+      await until(
+        "the dial to reach the server that never answers",
+        () => muteConnections > before
+      );
+      nats.runOldest();
+      const error = await settled("the dial once its handshake timer ran", failing);
+      expect(natsFailureReason(error)).toBe("TIMEOUT");
+    } finally {
+      nats.release();
+    }
   });
 
   test("a server that does not parse: ERR_INVALID_URL, and its URL is not quoted", async () => {

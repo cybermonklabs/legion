@@ -45,7 +45,7 @@ import {
 import { documentEditor } from "./editor";
 import { nextFrames } from "./frames";
 import { functionInPage } from "./function-in-page";
-import { pinFontFaces } from "./layout-check";
+import { expectPinnedFaces, pinFontFaces } from "./layout-check";
 import type { LayoutReading } from "./layout-measure";
 import { routeLegacyDist } from "./legacy-web-dist";
 import { type Bounded, settledValue, settlesWithin } from "./settled";
@@ -341,11 +341,12 @@ export async function openLayoutPage(
   return { context, page };
 }
 
-/** Opens `path` and draws its text in the pinned faces (`pinFontFaces`), so a width read off it is
- *  the same width on every machine and in both builds. */
+/** Opens `path` with its text drawn in the pinned faces from its first frame (`pinFontFaces`), so a
+ *  width read off it is the same width on every machine and in both builds. */
 export async function visit(page: Page, path: string): Promise<void> {
-  await page.goto(path);
   await pinFontFaces(page);
+  await page.goto(path);
+  await expectPinnedFaces(page);
 }
 
 /** The editor `view` draws its document in. */

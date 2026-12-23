@@ -22,6 +22,14 @@ func (fakeKeyManagement) GetPublicKey(context.Context, *kmspb.GetPublicKeyReques
 	return nil, status.Error(codes.Internal, "the fake Cloud KMS holds no public key")
 }
 
+func (fakeKeyManagement) Encrypt(context.Context, *kmspb.EncryptRequest, ...gax.CallOption) (*kmspb.EncryptResponse, error) {
+	return nil, status.Error(codes.Internal, "the fake Cloud KMS seals nothing")
+}
+
+func (fakeKeyManagement) Decrypt(context.Context, *kmspb.DecryptRequest, ...gax.CallOption) (*kmspb.DecryptResponse, error) {
+	return nil, status.Error(codes.Internal, "the fake Cloud KMS opens nothing")
+}
+
 func (f fakeKeyManagement) Close() error {
 	f.closes.Add(1)
 	return nil

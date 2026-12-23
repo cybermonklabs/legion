@@ -348,6 +348,23 @@ func TestKMSAppBindingSettingIsRead(t *testing.T) {
 	}
 }
 
+func TestSlackChainKMSKeySetting(t *testing.T) {
+	const setting = "BROKER_SLACK_CHAIN_KMS_KEY"
+	const key = "projects/acme/locations/global/keyRings/agent-secrets/cryptoKeys/slack-login-chains"
+	for _, input := range []string{"", key, "projects/x/keyRings/y", key + "/cryptoKeyVersions/1"} {
+		e := validEnv()
+		e[setting] = input
+		cfg, err := Load(env(e))
+		if input == "" || input == key {
+			if err != nil || cfg.SlackChainKMSKey != input {
+				t.Errorf("valid %s was not kept: %v", setting, err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), setting) {
+			t.Errorf("invalid %s did not report the setting: %v", setting, err)
+		}
+	}
+}
+
 // TestAppOperationsBindingsAreReadFromTheirSetting: BROKER_GITHUB_APP_OPERATIONS binds each caller
 // of the App operations to the stored secret its operations are made as and the App id that
 // secret must name, whitespace-separated <caller>=<SECRET NAME>:<App id> entries; unset binds
