@@ -167,6 +167,50 @@ theorem bootToUndeliveredDutyDeparture (merge : OpaqueMerge.State) :
     .next (.next (.next (.next launched ready) (firstTurn merge)) (basisStep merge)) (debtStep merge),
     ⟨rfl, rfl⟩, ⟨_, rfl, rfl, rfl⟩, departStep merge, rfl, ⟨_, rfl, rfl, rfl⟩, rfl, rfl⟩
 
+def dutyDepartureState (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  match n with
+  | 7 => buffered merge
+  | 8 => connected merge
+  | 9 => correctedBasis merge
+  | 10 => withDebt merge
+  | _ => if n < 7 then RuleRunner.grantLaunchState merge n else departed merge
+
+def dutyDepartureEvent (n : Nat) : RuleRunner.Event :=
+  match n with
+  | 6 => .ingress (.ready 3)
+  | 7 => .acceptReady 3
+  | 8 => .fleet basisEvent
+  | 9 => .duties (.check rootKey subject (some .holds) 4)
+  | 10 => .fleet endEvent
+  | _ => RuleRunner.grantLaunchEvent n
+
+def dutyDepartureOwner (n : Nat) : Part :=
+  match n with
+  | 8 | 9 => .dispatch
+  | _ => RuleRunner.grantLaunchOwner n
+
+theorem dutyDeparturePrefixEdge (merge : OpaqueMerge.State) (n : Nat) (within : n < 11) :
+    ComposedStep Original (dutyDepartureState merge n) {} (dutyDepartureOwner n)
+      (dutyDepartureEvent n) none (dutyDepartureState merge (n + 1)) {} := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+  · exact ⟨RuleRunner.grantLaunchStep merge 0 (by decide), rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨RuleRunner.grantLaunchStep merge 1 (by decide), rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨RuleRunner.grantLaunchStep merge 2 (by decide), rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨RuleRunner.grantLaunchStep merge 3 (by decide), rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨RuleRunner.grantLaunchStep merge 4 (by decide), rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨RuleRunner.grantLaunchStep merge 5 (by decide), rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨.ingress _ _ rfl, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨firstTurn merge, rfl, Or.inr (Or.inr ⟨.ready 3, rfl, Or.inl rfl⟩)⟩
+  · exact ⟨basisStep merge, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨debtStep merge, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨departStep merge, rfl, Or.inr (Or.inl trivial)⟩
+  · omega
+
+#print axioms dutyDepartureState
+#print axioms dutyDepartureEvent
+#print axioms dutyDepartureOwner
+#print axioms dutyDeparturePrefixEdge
+
 #print axioms bootToUndeliveredDutyDeparture
 
 end Engine.V7.Contracts.Proofs.R9

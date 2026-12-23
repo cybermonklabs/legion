@@ -384,7 +384,7 @@ private theorem pendingEstablishesMode {s t : RuleRunner.State} {p event key dut
     (pending : (fleet t).engine.pending key = some duty) :
     t.keepsMode t.fleet := by
   have carried := step.preservesModeAttachment.2
-  cases step <;> try assumption <;> try exact carried (prior pending)
+  cases step <;> first | assumption | exact carried (prior pending) | skip
   case fleet =>
     expose_names
     cases e <;> try exact keepsMode

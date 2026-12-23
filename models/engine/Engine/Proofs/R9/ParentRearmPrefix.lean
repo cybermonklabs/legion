@@ -128,7 +128,7 @@ private theorem reserveStep (s : RuleRunner.State) (i id : Nat)
     subst row
     cases route
     · exact Admission.State.precedesSelf _ _ _
-    · rcases other.2.1 with active | active <;> cases active
+    · rcases other.2.1 with h | h | h | h <;> cases h
   have raw : Fleet.Step (fleet s) .daemon (.admission (.reserve id)) _ :=
     .admission _ _ _ _ (.reserve _ i id todo .needsGrant candidate free new ranks) trivial openRelease
   apply liftBase raw gap bound trivial
