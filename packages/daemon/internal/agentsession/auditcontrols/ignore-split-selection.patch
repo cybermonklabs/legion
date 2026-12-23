@@ -1,7 +1,7 @@
 diff --git a/packages/daemon/cmd/legion-harness/harness.go b/packages/daemon/cmd/legion-harness/harness.go
 --- a/packages/daemon/cmd/legion-harness/harness.go
 +++ b/packages/daemon/cmd/legion-harness/harness.go
-@@ -162,21 +162,5 @@
+@@ -172,21 +172,5 @@
  func newHarnessGatewayCommand(stdout, stderr io.Writer) *cobra.Command {
 -	cmd := &cobra.Command{
 -		Use:   "gateway",
@@ -16,7 +16,7 @@ diff --git a/packages/daemon/cmd/legion-harness/harness.go b/packages/daemon/cmd
 -	cmd.RunE = cli.Runs(func(ctx context.Context, _ []string) int {
 -		logger := slog.New(slog.NewTextHandler(stderr, nil))
 -		if err := runHarnessGateway(ctx, flags, routes, cmd.InOrStdin(), stdout, logger); err != nil && ctx.Err() == nil {
--			fmt.Fprintf(stderr, "legion harness gateway: %v\n", err)
+-			fmt.Fprintf(stderr, "legion-harness gateway: %v\n", err)
 -			return 1
 -		}
 -		return 0
@@ -28,20 +28,20 @@ diff --git a/packages/daemon/cmd/legion-harness/harness.go b/packages/daemon/cmd
 diff --git a/packages/daemon/cmd/legion-harness/harness_driver.go b/packages/daemon/cmd/legion-harness/harness_driver.go
 --- a/packages/daemon/cmd/legion-harness/harness_driver.go
 +++ b/packages/daemon/cmd/legion-harness/harness_driver.go
-@@ -465,8 +465,4 @@
+@@ -538,8 +538,4 @@
 -		logger := slog.New(slog.NewTextHandler(stderr, nil))
 -		if err := runHarnessDriver(ctx, dsnFile, df, toolUser, logger); err != nil && ctx.Err() == nil {
--			fmt.Fprintf(stderr, "legion harness driver: %v\n", err)
+-			fmt.Fprintf(stderr, "legion-harness driver: %v\n", err)
 -			return 1
 -		}
 +		<-ctx.Done()
  		return 0
  	})
  	return cmd
-@@ -523,8 +519,4 @@
+@@ -599,8 +595,4 @@
 -		logger := slog.New(slog.NewTextHandler(stderr, nil))
 -		if err := runHarnessExecutor(ctx, dsnFile, id, listen, tokenFile, url, ef, logger); err != nil && ctx.Err() == nil {
--			fmt.Fprintf(stderr, "legion harness executor: %v\n", err)
+-			fmt.Fprintf(stderr, "legion-harness executor: %v\n", err)
 -			return 1
 -		}
 +		<-ctx.Done()

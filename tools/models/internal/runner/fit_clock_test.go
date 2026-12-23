@@ -30,7 +30,7 @@ type fitMeter struct {
 	commands          int
 	slots, peakSlots  int
 	heapGiB, peakHeap float64
-	shorten           func(int, time.Duration) time.Duration
+	shorten           func(int, bool, time.Duration) time.Duration
 }
 
 func (fm *fitMeter) add(slots int, gib float64) {
@@ -266,7 +266,7 @@ func fitSelect(t *testing.T, root string, m manifest.Model, leg string, jobs int
 	return models[0]
 }
 
-func fitRun(t *testing.T, root string, model selection.Model, families []fitFamily, jobs int, sample ...func(int, time.Duration) time.Duration) (time.Duration, *fitMeter) {
+func fitRun(t *testing.T, root string, model selection.Model, families []fitFamily, jobs int, sample ...func(int, bool, time.Duration) time.Duration) (time.Duration, *fitMeter) {
 	t.Helper()
 	s := &session{Runner: Runner{Root: root, Stdout: io.Discard, Stderr: io.Discard}, work: t.TempDir(),
 		options: Options{Depth: "deep", Jobs: jobs, RunNumber: fitRunNumber}, env: checker.Environment(), java: true, apalache: "0.62.4"}
@@ -545,7 +545,7 @@ func fitClockCapture(t *testing.T, meter *fitMeter, jobs int, respond func(check
 			bound = time.Until(c.Deadline)
 		}
 		if meter.shorten != nil {
-			bound = meter.shorten(index, bound)
+			bound = meter.shorten(index, c.Args[0] == "git", bound)
 		}
 		slots, gib := 1, 0.0
 		if isTLC(c) {
@@ -738,12 +738,25 @@ func TestFitMatchesRunnerOnAFakeClock(t *testing.T) {
 	}
 }
 
-// Run with MODELS_FIT_DURATION_SAMPLES=256 to measure the early-exit allowance.
-// This samples list-scheduling anomalies; it does not prove a bound on shorter runs.
+// Use MODELS_FIT_DURATION_SAMPLES and MODELS_FIT_ZERO_GIT_SAMPLES to choose trial counts.
+// The second cohort runs every Git command at zero time and every other command at its cap.
+// Neither cohort proves a bound on shorter runs.
 func TestFitDurationAnomalies(t *testing.T) {
-	count, err := strconv.Atoi(os.Getenv("MODELS_FIT_DURATION_SAMPLES"))
-	if err != nil || count <= 0 {
-		t.Skip("set MODELS_FIT_DURATION_SAMPLES to run the early-exit experiment")
+	samples := func(key string) int {
+		t.Helper()
+		text := os.Getenv(key)
+		if text == "" {
+			return 0
+		}
+		n, err := strconv.Atoi(text)
+		if err != nil || n < 0 {
+			t.Fatalf("%s must be a nonnegative sample count, got %q", key, text)
+		}
+		return n
+	}
+	count, zeroGit := samples("MODELS_FIT_DURATION_SAMPLES"), samples("MODELS_FIT_ZERO_GIT_SAMPLES")
+	if count == 0 && zeroGit == 0 {
+		t.Skip("set MODELS_FIT_DURATION_SAMPLES or MODELS_FIT_ZERO_GIT_SAMPLES to run the early-exit experiment")
 	}
 	const seed = 0xA24B
 	for _, model := range fitModels(t) {
@@ -774,8 +787,14 @@ func TestFitDurationAnomalies(t *testing.T) {
 					}
 					var longest time.Duration
 					worstSample := -1
-					for i := range count {
-						shorten := func(index int, bound time.Duration) time.Duration {
+					for i := range count + zeroGit {
+						shorten := func(index int, git bool, bound time.Duration) time.Duration {
+							if i >= count {
+								if git {
+									return 0
+								}
+								return bound
+							}
 							// Retain the original 200 samples. Later samples include multiple
 							// near-cap exits as well as wider single- and multi-command draws.
 							if (i < 200 && i%2 == 1 || i >= 200 && i%4 == 0) && index != (i/2)%baseline.commands {
@@ -807,7 +826,7 @@ func TestFitDurationAnomalies(t *testing.T) {
 					}
 					estimate := time.Duration(math.Round(full.WorstMinutes * float64(time.Minute)))
 					overshoot := max(0, longest-estimate)
-					t.Logf("duration samples=%d seed=%d longest=%s cap=%s overshoot=%s longest_sample=%d", count, seed, longest, estimate, overshoot, worstSample)
+					t.Logf("duration samples=%d zero_git_samples=%d seed=%d longest=%s cap=%s overshoot=%s longest_sample=%d", count, zeroGit, seed, longest, estimate, overshoot, worstSample)
 					if overshoot > manifest.ScheduleAnomalyAllowance {
 						t.Errorf("overshoot %s exceeds allowance %s", overshoot, manifest.ScheduleAnomalyAllowance)
 					}

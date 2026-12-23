@@ -19,9 +19,8 @@ The daemon is one pipeline, and each stage has one home:
 
 One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the shim and helpers each pane and pod runs.
 
-`legion harness` replaces its process with `cmd/legion-harness` in the same directory.
-The companion alone links the model clients and serves Agent Client Protocol (ACP) sessions from its own Postgres event log.
-`legion harness run` starts its gateway, driver and tool executor together; `gateway`, `driver` and `executor` start them separately.
+`cmd/legion-harness` alone links the model clients and serves Agent Client Protocol (ACP) sessions from its own Postgres event log.
+`legion-harness run` starts its gateway, driver and tool executor together; `legion-harness gateway`, `legion-harness driver` and `legion-harness executor` start them separately.
 The executor starts `cmd/legion-toolwrap` from beside `legion-harness` for each tool call.
 The worker image and release archive keep the three executables together.
 

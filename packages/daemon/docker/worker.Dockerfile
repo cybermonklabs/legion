@@ -2531,7 +2531,7 @@ COPY --from=plugin /out/claude-envoy /opt/legion/claude-envoy
 # links the commit), so a new commit rebuilds only the layers from here down, never the probe layer and
 # its natives.
 COPY --from=go /out/legion /opt/legion/bin/legion
-# `legion harness` replaces itself with this companion in the same directory.
+# legion-harness runs separately from the Legion CLI.
 COPY --from=go /out/legion-harness /opt/legion/bin/legion-harness
 # legion-toolwrap (packages/daemon/cmd/legion-toolwrap): the supervisor of one harness tool call.
 # The harness executor starts it from the directory of the harness executable.
@@ -2851,7 +2851,7 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     rm /tmp/dispatch-help; \
     agent_secrets="$(command -v agent-secrets)"; test "$agent_secrets" = /opt/legion/bin/agent-secrets; \
     harness="$(command -v legion-harness)"; test "$harness" = /opt/legion/bin/legion-harness; \
-    legion harness run --help >/dev/null; \
+    "$harness" run --help >/dev/null; \
     toolwrap="$(command -v legion-toolwrap)"; echo "legion-toolwrap: $toolwrap"; test "$toolwrap" = /opt/legion/bin/legion-toolwrap; \
     version="$(legion version)"; echo "$version"; \
     expected="legion (devel) commit ${LEGION_REVISION}"; \

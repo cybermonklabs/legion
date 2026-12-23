@@ -37,7 +37,7 @@ func TestHarnessConfigReadsTheRecordAndOutputDirs(t *testing.T) {
 				}
 			}
 		}
-		code, _, stderr := legionRun(t, "harness", cmd(io.Discard, io.Discard).Name(), "--config", old)
+		code, _, stderr := harnessRun(t, cmd(io.Discard, io.Discard).Name(), "--config", old)
 		if code != 1 || !strings.Contains(stderr, "field dir not found") {
 			t.Errorf("harness.executor.dir: exit %d, stderr %q; want unknown key", code, stderr)
 		}
@@ -67,7 +67,7 @@ func TestHarnessToolUserChecksAtStart(t *testing.T) {
 					}
 					ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 					defer cancel()
-					args := []string{"harness", command.name, command.listen, "127.0.0.1:0", "--postgres-dsn-file", r.dsnFile,
+					args := []string{command.name, command.listen, "127.0.0.1:0", "--postgres-dsn-file", r.dsnFile,
 						"--toolwrap", r.toolwrap, "--tool-user", tc.user}
 					cmd := exec.CommandContext(ctx, harnessExecutable(t), append(args, command.flags...)...)
 					cmd.Env = append(os.Environ(), testMainEnv+"=1", "XDG_CACHE_HOME="+r.cache)
@@ -124,7 +124,7 @@ func TestHarnessToolUserRefusesRoot(t *testing.T) {
 		t.Run(command, func(t *testing.T) {
 			for _, name := range []string{"root", alias} {
 				t.Run(name, func(t *testing.T) {
-					code, _, stderr := legionRun(t, "harness", command, "--tool-user", name)
+					code, _, stderr := harnessRun(t, command, "--tool-user", name)
 					if code != 1 || !strings.Contains(stderr, "--tool-user") ||
 						!strings.Contains(stderr, `"`+name+`"`) || !strings.Contains(stderr, "uid 0") {
 						t.Fatalf("a uid-0 tool user was accepted: %s --tool-user %s exited %d: %s", command, name, code, stderr)
@@ -152,18 +152,18 @@ func TestAHarnessFlagWinsOverTheConfigFile(t *testing.T) {
 		"run":      {"--stdio", "--stdio-actor", "person:a@example.com"},
 	}
 	for command, extra := range commands {
-		code, _, stderr := legionRun(t, append([]string{"harness", command, "--config", cfg}, extra...)...)
+		code, _, stderr := harnessRun(t, append([]string{command, "--config", cfg}, extra...)...)
 		if code != 1 || !strings.Contains(stderr, fromFile) {
-			t.Errorf("harness %s --config = %d, stderr %q; want the DSN file of the config, %s, read", command, code, stderr, fromFile)
+			t.Errorf("legion-harness %s --config = %d, stderr %q; want the DSN file of the config, %s, read", command, code, stderr, fromFile)
 		}
-		code, _, stderr = legionRun(t, append([]string{"harness", command, "--config", cfg, "--postgres-dsn-file", fromFlag}, extra...)...)
+		code, _, stderr = harnessRun(t, append([]string{command, "--config", cfg, "--postgres-dsn-file", fromFlag}, extra...)...)
 		if code != 1 || !strings.Contains(stderr, fromFlag) || strings.Contains(stderr, fromFile) {
-			t.Errorf("harness %s --config --postgres-dsn-file = %d, stderr %q; want the flag's DSN file, %s, read", command, code, stderr, fromFlag)
+			t.Errorf("legion-harness %s --config --postgres-dsn-file = %d, stderr %q; want the flag's DSN file, %s, read", command, code, stderr, fromFlag)
 		}
 	}
-	code, _, stderr := legionRun(t, "harness", "migrate", "--config", writeFile(t, "bad.yaml", "harness:\n  postgres_dns_file: x\n"))
+	code, _, stderr := harnessRun(t, "migrate", "--config", writeFile(t, "bad.yaml", "harness:\n  postgres_dns_file: x\n"))
 	if code != 1 || !strings.Contains(stderr, "postgres_dns_file") {
-		t.Errorf("harness migrate with a misspelled key = %d, stderr %q; want the key refused", code, stderr)
+		t.Errorf("legion-harness migrate with a misspelled key = %d, stderr %q; want the key refused", code, stderr)
 	}
 }
 
@@ -195,7 +195,7 @@ func TestHarnessConfigActors(t *testing.T) {
 		for _, tc := range cases {
 			t.Run(command+"/"+tc.name, func(t *testing.T) {
 				cfg := writeFile(t, "harness.yaml", "harness:\n  postgres_dsn_file: "+missing+"\n"+tc.config)
-				code, stdout, stderr := legionRun(t, append([]string{"harness", command, "--config", cfg}, tc.flags...)...)
+				code, stdout, stderr := harnessRun(t, append([]string{command, "--config", cfg}, tc.flags...)...)
 				if code != 1 || stdout != "" || !strings.Contains(stderr, tc.stderr) {
 					t.Errorf("exit %d, stdout %q, stderr %q; want exit 1, empty stdout and stderr containing %q", code, stdout, stderr, tc.stderr)
 				}
@@ -221,8 +221,8 @@ func TestReservedActorRefused(t *testing.T) {
 		for _, command := range []string{"run", "gateway"} {
 			t.Run(command+"/"+tc.source, func(t *testing.T) {
 				cfg := writeFile(t, "harness.yaml", "harness:\n  postgres_dsn_file: "+missing+"\n"+tc.config)
-				args := append([]string{"harness", command, "--config", cfg}, tc.flags...)
-				code, stdout, stderr := legionRun(t, args...)
+				args := append([]string{command, "--config", cfg}, tc.flags...)
+				code, stdout, stderr := harnessRun(t, args...)
 				if code != 1 || stdout != "" || !strings.Contains(stderr, tc.flag+` "service:unrecorded"`) {
 					t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1 and a refusal naming the marker in %s", code, stdout, stderr, tc.flag)
 				}

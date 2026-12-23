@@ -30,7 +30,7 @@ import (
 
 func init() { registerHarnessCommand(newHarnessClientCommand) }
 
-// clientFlags name the agent `legion harness client` talks to: a gateway's listener and the token
+// clientFlags name the agent `legion-harness client` talks to: a gateway's listener and the token
 // it takes, or a command whose stdin and stdout carry ACP.
 type clientFlags struct {
 	connect   string
@@ -39,7 +39,7 @@ type clientFlags struct {
 	legion    bool
 }
 
-// newHarnessClientCommand is `legion harness client`: one ACP connection driven from the command
+// newHarnessClientCommand is `legion-harness client`: one ACP connection driven from the command
 // line, for the methods no stock client sends and for scripts.
 func newHarnessClientCommand(stdout, stderr io.Writer) *cobra.Command {
 	var (
@@ -69,9 +69,9 @@ result, 1 at the first error, and 2 for bad arguments.`,
 			return err
 		},
 	}
-	cmd.Flags().StringVar(&flags.connect, "connect", "", "the address of a gateway's listener (legion harness run or gateway --listen)")
+	cmd.Flags().StringVar(&flags.connect, "connect", "", "the address of a gateway's listener (legion-harness run or legion-harness gateway --listen)")
 	cmd.Flags().StringVar(&flags.tokenFile, "token-file", "", "the file holding this caller's token for the --connect listener")
-	cmd.Flags().StringVar(&flags.agent, "agent", "", `a command, run by /bin/sh, that serves ACP on its stdin and stdout, such as "legion harness run --stdio --stdio-actor person:owner@example.com --config harness.yaml"`)
+	cmd.Flags().StringVar(&flags.agent, "agent", "", `a command, run by /bin/sh, that serves ACP on its stdin and stdout, such as "legion-harness run --stdio --stdio-actor person:owner@example.com --config harness.yaml"`)
 	cmd.Flags().BoolVar(&flags.legion, "legion", false, "opt in to Legion's ACP extensions at initialize, as the daemon and Dispatch do")
 	cmd.RunE = cli.Runs(func(ctx context.Context, _ []string) int {
 		return runHarnessClient(ctx, flags, requests, stdout, stderr)
@@ -299,14 +299,14 @@ func atPath(v json.RawMessage, path []string) (json.RawMessage, bool) {
 }
 
 // peerEndBound is how long the client waits, once it sent its last request and closed its side,
-// for the agent to end its side of the connection and for an agent it started to exit: `legion
-// harness run --stdio` releases its leases first. An agent still running then is stopped.
+// for the agent to end its side of the connection and for an agent it started to exit:
+// `legion-harness run --stdio` releases its leases first. An agent still running then is stopped.
 const peerEndBound = 10 * time.Second
 
 func runHarnessClient(ctx context.Context, flags clientFlags, requests []clientRequest, stdout, stderr io.Writer) int {
 	stderr = &lockedWriter{w: stderr}
 	fail := func(format string, a ...any) int {
-		fmt.Fprintf(stderr, "legion harness client: "+format+"\n", a...)
+		fmt.Fprintf(stderr, "legion-harness client: "+format+"\n", a...)
 		return 1
 	}
 	var token string
@@ -333,7 +333,7 @@ func runHarnessClient(ctx context.Context, flags clientFlags, requests []clientR
 	case <-time.After(peerEndBound):
 	}
 	if err := link.Close(); err != nil {
-		fmt.Fprintf(stderr, "legion harness client: %v\n", err)
+		fmt.Fprintf(stderr, "legion-harness client: %v\n", err)
 	}
 	// The link is closed, so the reader stops: nothing reaches stdout after this run.
 	<-conn.Done()
@@ -492,7 +492,7 @@ func (r *printingReader) Read(p []byte) (int, error) {
 		if !r.lines.Scan() {
 			if err := r.lines.Err(); err != nil {
 				if errors.Is(err, bufio.ErrTooLong) {
-					fmt.Fprintf(r.diag, "legion harness client: the agent sent a message longer than %d bytes, which ends the connection\n", clientMaxLine)
+					fmt.Fprintf(r.diag, "legion-harness client: the agent sent a message longer than %d bytes, which ends the connection\n", clientMaxLine)
 				}
 				return 0, err
 			}
@@ -504,7 +504,7 @@ func (r *printingReader) Read(p []byte) (int, error) {
 		}
 		r.line.Reset()
 		if err := json.Compact(&r.line, raw); err != nil {
-			fmt.Fprintf(r.diag, "legion harness client: the agent sent a line that is no JSON (%v): %.200q\n", err, raw)
+			fmt.Fprintf(r.diag, "legion-harness client: the agent sent a line that is no JSON (%v): %.200q\n", err, raw)
 			continue
 		}
 		r.line.WriteByte('\n')

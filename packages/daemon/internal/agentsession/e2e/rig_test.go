@@ -20,24 +20,19 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/programfile"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const legionPackage = "github.com/sjawhar/legion/daemon/cmd/legion"
-
 // The binaries a run starts. A Bazel test names each by its runfile path in the variable;
 // a run outside Bazel builds each once with go build. A control run can name a mutant.
 var binaries = map[string]struct{ env, pkg string }{
 	"legion-harness":  {"LEGION_HARNESS_E2E_HARNESS", "github.com/sjawhar/legion/daemon/cmd/legion-harness"},
-	"legion":          {"LEGION_HARNESS_E2E_LEGION", legionPackage},
 	"legion-toolwrap": {"LEGION_HARNESS_E2E_TOOLWRAP", "github.com/sjawhar/legion/daemon/cmd/legion-toolwrap"},
 	"mockmodel":       {"LEGION_HARNESS_E2E_MOCKMODEL", "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/mockmodel"},
 	"historyfixture":  {"LEGION_HARNESS_E2E_HISTORYFIXTURE", "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/historyfixture"},
@@ -45,7 +40,6 @@ var binaries = map[string]struct{ env, pkg string }{
 
 var builds struct {
 	mu    sync.Mutex
-	pair  string
 	dir   string
 	paths map[string]string
 }
@@ -78,12 +72,7 @@ func binary(t *testing.T, name string) string {
 	}
 	initBuildDir(t)
 	path := filepath.Join(builds.dir, name)
-	var cmd *exec.Cmd
-	if b.pkg == legionPackage {
-		cmd = exec.Command("go", "build", "-o", path, "-ldflags", leakguardtest.NoNetworkLinked, legionPackage)
-	} else {
-		cmd = exec.Command("go", "build", "-o", path, b.pkg)
-	}
+	cmd := exec.Command("go", "build", "-o", path, b.pkg)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build %s: %v\n%s", b.pkg, err, out)
 	}
@@ -103,45 +92,7 @@ func initBuildDir(t *testing.T) {
 	}
 }
 
-// legionBinary gives Legion and its companion real adjacent paths. Bazel's
-// runfiles live in separate directories, and a symlink would not change
-// what os.Executable reports after launching it.
-func legionBinary(t *testing.T) string {
-	t.Helper()
-	legion, harness := binary(t, "legion"), binary(t, "legion-harness")
-	if filepath.Dir(legion) == filepath.Dir(harness) &&
-		filepath.Base(legion) == "legion" && filepath.Base(harness) == "legion-harness" {
-		return legion
-	}
-	builds.mu.Lock()
-	defer builds.mu.Unlock()
-	if builds.pair == "" {
-		initBuildDir(t)
-		dir, err := os.MkdirTemp(builds.dir, "pair-")
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, file := range []struct{ from, name string }{{legion, "legion"}, {harness, "legion-harness"}} {
-			to := filepath.Join(dir, file.name)
-			if err := copyExecutable(file.from, to); err != nil {
-				t.Fatalf("stage %s: %v", file.name, err)
-			}
-		}
-		builds.pair = filepath.Join(dir, "legion")
-	}
-	return builds.pair
-}
-
-func copyExecutable(from, to string) error {
-	src, err := os.Open(from)
-	if err != nil {
-		return err
-	}
-	defer src.Close()
-	return programfile.Write(to, os.O_EXCL, 0o700, src)
-}
-
-// mode is how the harness runs: every part in one `legion harness run`, or the gateway, the driver
+// mode is how the harness runs: every part in one `legion-harness run`, or the gateway, the driver
 // and the executor each in a process of its own.
 type mode string
 
@@ -248,8 +199,8 @@ func newConfiguredRig(t *testing.T, m mode, opts rigOptions) *rig {
 	r.dbRead = dbRead
 	r.proxyDSNFile = r.file("proxy-dsn", proxyDSN+"\n")
 	// The schema comes from the binary under test, as a deployment brings it forward.
-	if out, err := exec.CommandContext(r.ctx, legionBinary(t), "harness", "migrate", "--postgres-dsn-file", r.dsnFile).CombinedOutput(); err != nil {
-		t.Fatalf("legion harness migrate: %v\n%s", err, out)
+	if out, err := exec.CommandContext(r.ctx, binary(t, "legion-harness"), "migrate", "--postgres-dsn-file", r.dsnFile).CombinedOutput(); err != nil {
+		t.Fatalf("legion-harness migrate: %v\n%s", err, out)
 	}
 	log, err := sessionlog.Open(r.ctx, r.dsn, sessionlog.Config{})
 	if err != nil {
@@ -397,14 +348,14 @@ func (r *rig) args(role string) []string {
 	model = append(model, r.driverArgs...)
 	switch role {
 	case "run":
-		args := []string{"harness", "run", "--postgres-dsn-file", r.proxyDSNFile, "--agent", "worker", "--executor-id", executorID}
+		args := []string{"run", "--postgres-dsn-file", r.proxyDSNFile, "--agent", "worker", "--executor-id", executorID}
 		args = append(args, r.gatewayArgs...)
 		return append(append(append(args, model...), r.toolArgs(r.recordDir, r.outputDir, r.workDir)...), timing...)
 	case "gateway":
-		args := []string{"harness", "gateway", "--postgres-dsn-file", r.dsnFile, "--agent", "worker", "--executor-id", executorID}
+		args := []string{"gateway", "--postgres-dsn-file", r.dsnFile, "--agent", "worker", "--executor-id", executorID}
 		return append(append(args, r.gatewayArgs...), routes...)
 	case "driver":
-		args := []string{"harness", "driver", "--postgres-dsn-file", r.proxyDSNFile}
+		args := []string{"driver", "--postgres-dsn-file", r.proxyDSNFile}
 		return append(append(args, model...), timing...)
 	case "executor":
 		return r.executorArgs(executorID, r.executorAddr, r.recordDir, r.outputDir, r.workDir)
@@ -414,13 +365,13 @@ func (r *rig) args(role string) []string {
 }
 
 func (r *rig) executorArgs(id, addr, records, output, work string) []string {
-	args := []string{"harness", "executor", "--postgres-dsn-file", r.dsnFile, "--executor-id", id,
+	args := []string{"executor", "--postgres-dsn-file", r.dsnFile, "--executor-id", id,
 		"--executor-listen", addr, "--executor-token-file", r.executorTokenFile}
 	return append(args, r.toolArgs(records, output, work)...)
 }
 
 func (r *rig) toolArgs(records, output, work string) []string {
-	// Use the test's toolwrap even when it lives apart from the Legion binary (for example under Bazel).
+	// The test's toolwrap can live apart from the harness (for example under Bazel).
 	args := []string{"--record-dir", records, "--output-dir", output, "--workdir", work, "--toolwrap", binary(r.t, "legion-toolwrap")}
 	if r.toolUser != "" {
 		args = append(args, "--tool-user", r.toolUser)
@@ -457,7 +408,7 @@ func (r *rig) spawnCommand(name, workDir string, args []string) *proc {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	cmd := exec.Command(legionBinary(r.t), args...)
+	cmd := exec.Command(binary(r.t, "legion-harness"), args...)
 	cmd.Dir = workDir
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(r.dir, "home"), "TMPDIR=" + os.TempDir()}
 	cmd.Stdout, cmd.Stderr = out, out

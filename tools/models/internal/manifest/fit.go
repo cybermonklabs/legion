@@ -27,11 +27,11 @@ const (
 	TranspileHeapGiB = 2
 	TLCOverheadGiB   = 0.25
 	SetupMinutes     = 15
-	// ScheduleAnomalyAllowance doubles the observed early-exit overshoot. In
-	// TestFitDurationAnomalies, seed 41547, stall confirmation exceeded its
-	// full-cap estimate by one minute. Charge the allowance against the hard
-	// job limit, not the 80% planning threshold; it is measured, not proved.
-	ScheduleAnomalyAllowance = 2 * time.Minute
+	// ScheduleAnomalyAllowance doubles the measured 9m50s overshoot when the
+	// ordering-and-replay leg ran every Git command at zero time (four slots).
+	// It protects the hard job limit, not the 80% planning threshold, and is
+	// empirical rather than a bound on unseen schedules.
+	ScheduleAnomalyAllowance = 2 * (9*time.Minute + 50*time.Second)
 )
 
 // NeedsIsolatedTLC reports whether the hosted runner can hold a TLC process and the shared
@@ -127,7 +127,8 @@ func FitAt(m Model, depth, leg string, r Runner, jobs int) FitResult {
 		terms = append(terms, fmt.Sprintf("the time term: %s of %s minutes (a worst case of %s and %d of setup)",
 			figure(worst+SetupMinutes), figure(limit), figure(worst), SetupMinutes))
 	}
-	if withAllowance := worst + SetupMinutes + ScheduleAnomalyAllowance.Minutes(); withAllowance > float64(r.LimitMinutes) {
+	withAllowance := worst + SetupMinutes + ScheduleAnomalyAllowance.Minutes()
+	if withAllowance > float64(r.LimitMinutes) {
 		terms = append(terms, fmt.Sprintf("the hard time limit: %s of %d minutes including setup and the schedule anomaly allowance",
 			figure(withAllowance), r.LimitMinutes))
 	}
@@ -138,6 +139,9 @@ func FitAt(m Model, depth, leg string, r Runner, jobs int) FitResult {
 	result := FitResult{Jobs: jobs, WorstMinutes: worst, HeapGiB: peak, Fits: len(terms) == 0}
 	if !result.Fits {
 		result.Reason = fmt.Sprintf("at --jobs %d, %s", jobs, strings.Join(terms, ", and "))
+		if sp.serialReason != "" && (worst+SetupMinutes > limit || withAllowance > float64(r.LimitMinutes)) {
+			result.Reason += "; " + sp.serialReason + ", so the estimate is the sum of the command bounds"
+		}
 	}
 	return result
 }
@@ -220,9 +224,10 @@ const quintLanes = 5
 
 // A span is the latest end and largest peaks of heap and slots across the simulated queue orders.
 type span struct {
-	high      time.Duration
-	peakHeap  float64
-	peakSlots int
+	high         time.Duration
+	peakHeap     float64
+	peakSlots    int
+	serialReason string
 }
 
 func spanOf(m Model, depth string, stages []string, props []Property, jobs int, transpileHeap float64) span {
@@ -236,14 +241,18 @@ func spanWithTranspiler(m Model, depth string, stages []string, props []Property
 	// A family deadline covers commands with different slot weights and their queues.
 	// Do not rely on an individual grant order for a deadline that covers several grants.
 	hasFamilies := (stages == nil || slices.Contains(stages, "exhaustive")) && runsFamilies(m, depth, props)
+	reason := "the leg includes a family deadline shared by several commands"
 	if !hasFamilies {
 		if result, _, complete := s.plan.longest(s.jobs, orderStateLimit, isolateJava); complete {
 			return result
 		}
+		reason = "the order search did not finish"
 	}
 	// A truncated search supplies no maximum. The sum of command caps is an upper
 	// bound in this model because time advances only while a command is running.
-	return s.plan.bounds(s.jobs, isolateJava)
+	serial := s.plan.bounds(s.jobs, isolateJava)
+	serial.serialReason = reason
+	return serial
 }
 
 const orderStateLimit = 500_000
@@ -922,9 +931,13 @@ func (s *schedule) faultLane(m Model, d Depth, runs func(string) bool, o faults)
 		}
 		s.plan.then([]int{notifications[i].node}, func() { p.add(t.run) })
 	}
-	// The Go faults share the one goTested notification and are queued in manifest order.
+	// Go faults share goTested, but it can close part way through a pool scan.
+	// Give each fault a separate notification so the search can admit either first.
 	for _, t := range later {
-		s.await(t.ready, func() { p.add(t.run) })
+		s.await(t.ready, func() {
+			gate := s.plan.add(orderNode{})
+			s.plan.then([]int{gate}, func() { p.add(t.run) })
+		})
 	}
 }
 

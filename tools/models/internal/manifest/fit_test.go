@@ -89,6 +89,29 @@ func TestFitOrderSearchCoversHeadOfLineBlocking(t *testing.T) {
 	}
 }
 
+func TestFitOrderSearchReleasesJavaAfterARequest(t *testing.T) {
+	var p orderPlan
+	for _, c := range []struct {
+		slots int
+		java  bool
+		bound time.Duration
+	}{
+		{1, false, 3 * time.Minute}, {2, false, time.Minute}, {1, false, 5 * time.Minute},
+		{1, true, 3 * time.Minute}, {2, true, 2 * time.Minute}, {2, true, 3 * time.Minute},
+	} {
+		heap := 0.0
+		if c.java {
+			heap = 1
+		}
+		p.command(3, c.slots, c.java, heap, c.bound, func() {})
+	}
+	// A CPU request can take a slot that a waiting Java command would have
+	// received if the active Java process had released its permit first.
+	if got, _, complete := p.longest(3, orderStateLimit, true); !complete || got.high != 13*time.Minute {
+		t.Fatalf("worst time = %s (complete %t), want 13m", got.high, complete)
+	}
+}
+
 // Increasing just the simulate cap to 30m makes the leg exceed the hosted time limit.
 func TestFitRefusesOversizedLeg(t *testing.T) {
 	m := fitCatalogModel(t, "agentsession")
@@ -147,10 +170,50 @@ func TestFitAirlock(t *testing.T) {
 func TestFitReservesAnomalyAllowanceAtHardLimit(t *testing.T) {
 	m := fitCatalogModel(t, "airlock")
 	r := HostedRunner
-	r.LimitMinutes = 52 + SetupMinutes // Fits the estimate plus setup, but leaves no reserve.
+	r.LimitMinutes = 84 // 52 + 15 fits the 67.2-minute planning cutoff, but not with the allowance.
 	got := FitAt(m, "deep", "", r, 4)
-	if got.Fits || !strings.Contains(got.Reason, "the hard time limit:") {
-		t.Fatalf("FitAt = %+v, want a separate hard-limit refusal for the anomaly allowance", got)
+	if got.Fits || !strings.Contains(got.Reason, "the hard time limit:") || strings.Contains(got.Reason, "the time term:") {
+		t.Fatalf("FitAt = %+v, want only a hard-limit refusal for the anomaly allowance", got)
+	}
+}
+
+func TestFitAllowanceCoversZeroGitOrderingAndReplay(t *testing.T) {
+	m := fitCatalogModel(t, "delivery-promise")
+	stages, props, err := selected(m, "deep", "ordering-and-replay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const jobs = 4
+	full := legSpan(m, "deep", "ordering-and-replay", jobs, TranspileHeapGiB).high
+	s := newSchedule(jobs, TranspileHeapGiB)
+	s.run(m, "deep", stages, props)
+	patches := 0
+	for i, command := range s.plan.nodes {
+		// In this catalog leg the only five-second commands are its four patches.
+		if command.kind == orderCommand && command.forTime == FaultPatchBound {
+			s.plan.nodes[i].forTime = 0
+			patches++
+		}
+	}
+	if patches != 4 {
+		t.Fatalf("found %d patch commands, want 4", patches)
+	}
+	short, _, complete := s.plan.longest(jobs, orderStateLimit, false)
+	if !complete || short.high != 252*time.Minute {
+		t.Fatalf("zero-time Git search = %s (complete %t), want 252m", short.high, complete)
+	}
+	if overshoot := short.high - full; overshoot <= 0 || overshoot > ScheduleAnomalyAllowance {
+		t.Fatalf("zero-time Git overshoot %s, want a positive overshoot within %s", overshoot, ScheduleAnomalyAllowance)
+	}
+}
+
+func TestFitExplainsFamilySerialBound(t *testing.T) {
+	m := fitCatalogModel(t, "role-epoch")
+	m.Inputs = append(m.Inputs, Input{Depth: "deep", Family: "sharded", Timeout: "1m"})
+	got := FitAt(m, "deep", "", HostedRunner, 4)
+	if got.Fits || !strings.Contains(got.Reason, "the leg includes a family deadline shared by several commands") ||
+		!strings.Contains(got.Reason, "the estimate is the sum of the command bounds") {
+		t.Fatalf("FitAt = %+v, want refusal explaining the serial family bound", got)
 	}
 }
 
