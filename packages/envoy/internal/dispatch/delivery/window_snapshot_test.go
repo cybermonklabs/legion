@@ -347,13 +347,23 @@ func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T
 		h.Approve(n, head)
 		h.Settle(n, head)
 	}
+	// judge evaluates the window's snapshot with the answer the worker gives each comparison it
+	// needs: the shared head and #3's head both change s.txt, so each conflicts. A member whose own
+	// comparison has no answer is Not judged and takes no verdict from the head's tops
+	// (mergewindow's judgeHead), so judging with no answers would leave #2 Not judged once #3 sits
+	// between #1 and #2.
 	judge := func(when string) mergewindow.HeadVerdict {
 		t.Helper()
 		snapshot, err := delivery.NewAttributor().LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
-		verdicts := mergewindow.Evaluate(snapshot, nil).Heads
+		answers := mergewindow.Answers{}
+		for _, q := range mergewindow.Needed(snapshot) {
+			answers[mergewindow.ConflictKey{Base: snapshot.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{
+				Question: q, Verdict: conflicts.VerdictConflict, Files: []string{"s.txt"}, Method: conflicts.MethodVersion}
+		}
+		verdicts := mergewindow.Evaluate(snapshot, answers).Heads
 		i := slices.IndexFunc(verdicts, func(v mergewindow.HeadVerdict) bool { return v.Head == head })
 		if i < 0 {
 			t.Fatalf("%s: no verdict of the shared head in %+v", when, verdicts)
