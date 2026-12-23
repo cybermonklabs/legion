@@ -465,8 +465,8 @@ func TestCheckResultsKeepTheRowIssueFactsKeeps(t *testing.T) {
 // both again, the private one first: Dispatch's login reads G linked to the private result, and
 // legion_reader reads it linked to the public one, as if the private result did not exist.
 // Controls: comparable without the head (C then links to B's successors), no ambiguity rule (B
-// links to one of two), and the public twin reading the trusted successor (it then names the
-// private result).
+// links to one of two), and the public twin computing the next check from every project's results,
+// not the public projects' alone (it then names the private result).
 func TestAVisitLinksTheNextComparableCheck(t *testing.T) {
 	store := migratedStoreWith(t, telemetrytest.EnvOptions())
 	holdTimelineRefreshes(t, store)
@@ -541,9 +541,9 @@ func TestAVisitLinksTheNextComparableCheck(t *testing.T) {
 		}
 		restore()
 	}
-	restore := changedView(t, store, "stage_visits_public", "v.public_next_check AS next_check", "v.next_check AS next_check")
+	restore := changedView(t, store, "stage_visits_public", "has(public_keys, splitByChar('-', c.check_issue)[1])", "1")
 	if got := store.Query(t, telemetrytest.Reader, publicQuery); !strings.Contains(got, private) {
-		t.Errorf("control: the public twin reading the trusted next check gives G no private successor:\n%s", got)
+		t.Errorf("control: the public twin computing the next check from every project's results gives G no private successor:\n%s", got)
 	}
 	restore()
 }
