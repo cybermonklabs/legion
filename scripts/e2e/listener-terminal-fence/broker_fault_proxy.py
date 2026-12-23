@@ -69,9 +69,16 @@ def main():
                 return
             record = None
             mode = ''
+            opening = False
             if self.path == '/v1/internal/delivery/admission':
                 data = json.loads(body)
                 op = data.get('operation')
+                opening = op == 'open'
+                if opening:
+                    print('fixture admission open: http=%s nats=%s' % (
+                        'present' if self.headers.get('Authorization') else 'missing',
+                        'present' if self.headers.get('X-Envoy-Publisher-NATS-Token') else 'missing',
+                    ), flush=True)
                 promise = data.get('promise_id')
                 write = data.get('write')
                 with lock:
@@ -97,10 +104,23 @@ def main():
             except urllib.error.HTTPError as e:
                 response = e
             except (OSError, urllib.error.URLError):
+                if opening:
+                    print('fixture admission response: 502 upstream-transport', flush=True)
                 self.output(502, b'{}')
                 return
             with response:
                 status, payload = response.status, response.read(1 << 20)
+            if opening:
+                try:
+                    code = json.loads(payload).get('code', '') if status != 200 else 'accepted'
+                except (ValueError, AttributeError):
+                    code = ''
+                if code not in ('accepted', 'DELIVERY_PUBLISHER_REFUSED', 'PUBLISHER_POD_UNAVAILABLE',
+                                'DATABASE_UNAVAILABLE', 'DELIVERY_ADMISSION_CLOSED', 'INVALID_REQUEST',
+                                'INVALID_TOKEN', 'UNAUTHORIZED', 'FORBIDDEN', 'IDENTITY_UNAVAILABLE',
+                                'UNAUTHENTICATED', 'AUTH_REQUIRED'):
+                    code = 'other'
+                print('fixture admission response: %d %s' % (status, code), flush=True)
             if record:
                 result = json.loads(payload) if status == 200 else {}
                 with lock:
