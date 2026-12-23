@@ -28,9 +28,6 @@ import (
 
 var repoName = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
-// requestTimeout bounds each GitHub and Dispatch request, from its send to the end of its body,
-// except an artifact download, which artifactDeadline bounds. It is a variable only so a test can
-// lower it.
 var requestTimeout = 2 * time.Minute
 
 type options struct {
@@ -38,13 +35,9 @@ type options struct {
 	run, self                                                            int64
 	days, layers                                                         int
 	staging                                                              bool
-	// githubTokenCommand is goal's --github-token-command, empty for GH_TOKEN.
-	githubTokenCommand string
-	// jobMinutesFile is goal's --job-minutes-file, job-minutes.sh's file, empty for none.
-	jobMinutesFile string
-	// mainRef is writer's and goal's --main-ref, the ref of main in the checkout whose
-	// first-parent history counts the merges into main.
-	mainRef string
+	githubTokenCommand                                                   string
+	jobMinutesFile                                                       string
+	mainRef                                                              string
 }
 
 type result struct{ failures, unknown, summary []string }
@@ -56,7 +49,6 @@ func (r *result) unread(format string, args ...any) {
 	r.unknown = append(r.unknown, fmt.Sprintf(format, args...))
 }
 
-// judged runs check and reports whether it added no UNKNOWN.
 func (r *result) judged(check func()) bool {
 	n := len(r.unknown)
 	check()
@@ -69,19 +61,14 @@ type subcommand struct {
 	newRecord   func() any
 	collect     func(context.Context, *apiClient, options, any) error
 	check       func(any, options) result
-	// failFirst exits 1 for a FAIL over an UNKNOWN: each FAIL such a check reports comes only from
-	// inputs it read, so one decides the run.
-	failFirst bool
+	failFirst   bool
 }
 
-// failingFirst is command with failFirst set.
 func failingFirst(command subcommand) subcommand {
 	command.failFirst = true
 	return command
 }
 
-// newSubcommand pairs a record type with its collector and checker. The record each subcommand
-// decodes and checks is the one its newRecord made, so the assertions below cannot fail.
 func newSubcommand[R any](name, description string, collect func(context.Context, *apiClient, options, *R) error, check func(*R, options) result) subcommand {
 	return subcommand{
 		name:        name,
@@ -99,23 +86,26 @@ const exitHelp = "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN (u
 
 var subcommands = []subcommand{
 	newSubcommand("required-set", `Checks the cutover's required checks, bypass list, merge settings and absent merge queue in ruleset 12331919 and in the rules GitHub applies to main, main's classic branch protection, and the triggers of ci.yaml on main.
-The ruleset is active, lets only the repository Admin role bypass it, through a pull request, and requires ci-ok and pr-title from App 15368 and merge-bot from App 5341240. It also accepts Dispatch verification from App 5341305 (DISPATCH_APP_ID in production). It fails any other required check, including private-names. It also fails a required check that names the wrong App or no App.
+An active ruleset must match ci.yaml on main. Require merge-bot from App 5341240. For a workflow with just ci, require ci from App 15368; the ruleset may also require private-names from that App. For the split workflow, require ci-ok and pr-title from App 15368. Either layout may require Dispatch verification from App 5341305. Unlisted checks and checks with a wrong or missing App fail.
 The ruleset must require one approving review with or without Dispatch verification, or zero approving reviews with Dispatch verification. With zero approving reviews, both the ruleset and the rules GitHub applies to main must require Dispatch verification from App 5341305.
 The ruleset has no merge_queue rule, a strict_required_status_checks_policy of false, a required_linear_history rule, and a pull_request rule whose allowed_merge_methods is squash alone. The pull_request rule must set require_code_owner_review to true even when it requires zero approving reviews. A missing pull_request rule or an explicit false fails. A record without the policy, the merge methods, the review count or the code-owner review setting is UNKNOWN.
 The bypass list passes empty or with only RepositoryRole 5 entries (actor_type RepositoryRole, actor_id 5) in bypass_mode pull_request; any other actor type, id or mode fails, and a null or missing list is UNKNOWN.
 main's rules hold the same required checks; a required check from any other ruleset, a merge_queue rule or a workflows rule from any ruleset fails.
 main's classic branch protection must require no status check; a 404 "Branch not protected" or a disabled protection is none, and any other answer but a 200 is UNKNOWN.
-ci.yaml, aliases resolved, fails without a merge_group trigger, which the rollback needs, or when the record holds another file or ref, or text whose git blob hash is not its sha; a live read whose text and sha differ is UNKNOWN, and so is a file that is not one YAML document, repeats a key, uses a merge key or names an empty or block-scalar event.
+The one-job workflow must trigger on pull_request and push, not merge_group. The split workflow must retain merge_group for rollback. The recorded path and ref must identify ci.yaml on main. The workflow text must match its git blob hash. An unreadable workflow gives UNKNOWN.
 Evidence: the GitHub ruleset, main's rules, main's classic branch protection and ci.yaml on main, live or recorded JSON.`,
 		collectRequiredSet, checkRequiredSet),
-	newSubcommand("staging", "Checks the merge bot's staging push run of .github/workflows/ci.yaml: its SHA, bot ref, push event, actor, ci-ok verdict and shared cache.\nThe run's actor and attempt 1's triggering actor must be App 5341240's bot user, legion-implementer[bot]; another identity fails.\nEvidence: the attempt-1 run with its actor and triggering actor, and its jobs, the run's latest attempt, and each test leg's bazel-bep artifact: its listed run and head, and the Bazel invocation options of its ordinary/bep.json for native cache writes.",
+	newSubcommand("staging", `Checks the merge bot's staging push of .github/workflows/ci.yaml at its expected SHA.
+The run and its ci-ok job, or its sole ci job, must pass. The actor and triggering actor must be the bot user of App 5341240.
+Each build, test or run invocation must name a remote cache and enable native cache writes. It must not disable cache reads or test result reuse.
+Evidence: GitHub's run, jobs and attempt number, and the canonical cache options for each Bazel invocation. For a one-job run, the check reads the complete invocation from root bep.json in bazel-bep. For a split run, it reads ordinary/bep.json or the empty-part marker in each leg's artifact.`,
 		collectStaging, checkStaging),
 	newSubcommand("github-stack", "Checks that the bot lands a group of one plain pull request and a native GitHub stack, as three identities: an agent profile's token of an App other than App 5341240 opens every pull request, App 5341240 approves each at its tested head through its GITHUB_LEGION_REVIEWER profile, and App 5341240 then, after a read of main, posts merge-bot on the plain pull request's head and squash-merges it at that head, and posts merge-bot on every layer's head and makes one merge-async call on the top layer with merge_method squash and sha at its tested head. It passes when main took the plain pull request's squash commit, then one squash commit per layer in stack order, each with one parent and the first on the tested main, every pull request was opened by another login than App 5341240's and reads merged by that App with its approval at its merged head from before its merge call, GitHub closed the stack, and main's tree is the staging tree, and when GitHub refuses each negative case, each on its own two-layer stack: a call with no merge_method (or one that leaves no merge commit), a lower layer without merge-bot, and a top head moved after its test, refused by the pinned sha.\nRules: main's rules must be the route's: linear history, squash as the one merge method, no merge_queue rule, no requirement that branches be up to date, merge-bot required from App 5341240, and exactly one approving review with a code owner's review (required_approving_review_count 1, require_code_owner_review true), as ruleset 12331919 holds, with no CODEOWNERS line that owns the run's files; anything else refuses the run before its first write.\nFaults: --no-merge-method, --lower-unposted, --moved-layer or --wrong-staging plants one fault in a live run's group, alone, and opens no negative case: the group's call names no merge_method, the lowest layer gets no merge-bot, the top layer's head moves after its test and before the call (GitHub's 400 or 409 for that stale sha refuses the call), or the staging holds a file no pull request holds. The check must then fail; a record that names a fault it does not show is UNKNOWN.\nTokens: GH_AUTHOR_TOKEN holds the agent profile's token, GH_REVIEWER_TOKEN App 5341240's reviewer-profile token, and GH_TOKEN App 5341240's installation token; the run refuses before any write when one is empty, and no flag takes them. Before any write, GH_TOKEN must read current_user_can_bypass never on each ruleset that applies main's linear history, pull_request or required-check rule; any other value, or none, is UNKNOWN, since a token that may bypass a ruleset merges past its rules.\nEvidence: the repository's name as GitHub answers it, the rules GitHub applies to main, current_user_can_bypass on each of their rulesets as GH_TOKEN reads it, the read of CODEOWNERS at main's head, the App's login from its own check run, each pull request's author, each layer's stack object, the staging commit, each approval, every read of main and every post, the merge answers and results, each pull request's merge with its commit's parents, the stack's open, main's head and tree at the end, and every write the run sent.\nWrites to the scratch repository.",
 		collectGithubStack, checkGithubStack),
 	newSubcommand("writer", "Checks that App 5341240's bot user, legion-implementer[bot], made every merge of the day into main, as the merge bot's journal records it.\nA commit lands on main when the update of main that brought it happened, as main's activity log records it (a force push brings the commits above the merge base of its before and after, from GitHub's compare); never by its committer date or its pull request's merged_at, which GitHub stamps up to a second later. Each commit on main's first-parent history that landed on the day is the squash commit of a layer of one row of the day's journal, which lists each row the bot wrote, posted or confirmed on the day, each row a layer of which landed on it, and each unit row open at its start. It is merged by legion-implementer[bot] at the head its group tested; a row's first layer is one commit on the commit the row read on main, which main held at the row's write, and each later layer one commit on the layer below; the next row read the commit the last merge made, unless the journal shows a stop (a row that confirmed no merge, or a drain) between them. A row's merged layers are a run from its lowest layer: a confirmed row's, and the run of a row whose failure the bot posted or whose merge GitHub refused, which count as the bot's merges unless its refused_kind says the merge was outside its landing. The newest merge-bot check run of App 5341240 posted at each merged head before its merge is a success posted no earlier than the row's write, and it still stands. At the day's end no merge-bot run of App 5341240 that GitHub lets through (success, neutral, skipped) stands on an open pull request's head, or a head the journal names, that the bot was not merging; the bot stops merging a head when it records its refusal (refused_at) or its failure post (failure_posted_at). A merge or a standing success that only a journal row not yet settled explains, one on a row whose give-up time the journal does not hold and whose success was replaced after midnight, or a refusal with no refused_kind or an unknown one, is UNKNOWN. The ruleset's bypass list passes required-set's rule: empty, or only RepositoryRole 5 in mode pull_request. The report lists each merge found done with its head, its parent and the time from its success to the merge.\nEvidence: the day's journal; --main-ref's first-parent history in the checkout, fetched past the day's end, with GitHub's main after it and, where they differ, GitHub's compare of the two; down that history, each commit's merged pull request with its merged_by, main's activity log and GitHub's compare of each force push in it, to the first commit that landed before the day and every row's write, or to the first the log read to its end cannot date; every open pull request; the merge-bot check runs of App 5341240 at each judged head; and ruleset 12331919, read last.",
 		collectWriter, checkWriter),
 	failingFirst(
-		newSubcommand("goal", "Checks R10 over the days from the cutover: the top-ranked 10% of ready pull requests wait at most 2 hours at the median and 4 hours at each hourly reading, merges a day hold their floor, no more are ready and not merged at the end than at the start, under 20% of group runs are cancelled, and no commit the bot merged adds a failed test.\nEvidence: main's own first-parent history at --main-ref (run goal in a fetched checkout of the repository), which counts the merges into main, each commit's merged pull request read through GitHub's commits/pulls; Dispatch's recorded groups, stagings and merge journal back to each pull request's creation, GitHub's merged pull requests of the window and of the week before the cutover with their stacks, group runs, each landed staging's exact-tree job artifacts and the main record at its last merge. The runner job-minutes of both weeks, which gate nothing, come from --job-minutes-file, the file cmd/merge-bot-check/job-minutes.sh writes from the spend dataset for the same --from and --days.",
+		newSubcommand("goal", "Checks R10 over the days from the cutover: the top-ranked 10% of ready pull requests wait at most 2 hours at the median and 4 hours at each hourly reading, merges a day hold their floor, no more are ready and not merged at the end than at the start, under 20% of group runs are cancelled, and no commit the bot merged adds a failed test.\nEvidence: main's first-parent history, GitHub's pull requests and group runs, and Dispatch's recorded groups, staging runs and merge journal. For a failed sole ci job, read bazel-bep and report any named tests. For a split run, read each failed leg's artifact and compare to the main record at the last merge. Use --job-minutes-file for both weeks' runner job-minutes. These minutes do not affect the verdict.",
 			collectGoal, checkGoal)),
 	failingFirst(
 		newSubcommand("private-names", "Checks whether private-names caused incorrect omissions from the day's recorded groups.\nEvidence: Dispatch groups, GitHub base-change and force-push timelines and check runs at each omitted head. An unchanged omission is also judged at the next recorded group; unrecorded passes are not judged.",

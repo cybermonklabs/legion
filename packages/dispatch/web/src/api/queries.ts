@@ -502,8 +502,8 @@ export const projectsQuery = () =>
   });
 
 /** The two settings the bar reads before it offers a person's typed words as a new issue: the
- *  label that issue carries and the session it is routed to. One read for the session: the
- *  deployment changes it only by restarting. */
+ *  label that issue carries and the session it is routed to. The deployment can change them
+ *  while Dispatch is running. */
 export const newIssueSettingsQuery = () =>
   queryOptions({
     queryKey: ["new-issue-settings"],
@@ -692,16 +692,13 @@ export const advancesIssuesQuery = (listing: AdvancesListing, open = false) =>
  *  (`GET /api/v1/issues?advances=<id>&limit=…&offset=0`), which a table read in pages draws while
  *  its whole read is out (`listingFirstPageQuery`). The production probe's fixture of this request
  *  is held equal to what it sends (`issue-pages.test.ts`), so the probe sends the request this page
- *  sends, and the lab's check c-paged-page sends it beside `listAll`, as the page sends its first
- *  page beside its whole read (`listall_spans` in `packages/dispatch/e2e/acceptance/lib.sh`). */
+ *  sends. */
 export const advancesIssuePage = (listing: AdvancesListing, open: boolean) =>
   api.listIssuePage({ ...advancesIssuesParams(listing, open), limit: ISSUE_PAGE_ROWS, offset: 0 });
 
 /** Every issue of an advances listing, closed ones included, in one whole read
  *  (`GET /api/v1/issues?advances=<id>`): what an issues table action checks itself against
- *  (`listAll`, `issues-table-actions.ts`). The lab's check c-paged-page imports it to time it
- *  where the app calls it, and holds that it sends exactly that one request (`listall_spans` and
- *  `listall_check` in `e2e/acceptance/lib.sh`). */
+ *  (`listAll`, `issues-table-actions.ts`). */
 export const everyAdvancesIssue = (listing: AdvancesListing) =>
   api.listIssues(advancesIssuesParams(listing));
 
