@@ -258,7 +258,7 @@ var (
 // reaches them.
 type rootTable struct {
 	name, what string
-	read       func(*program.Program, *routes.Table) []*program.Func
+	read       func(*program.Program) []*program.Func
 }
 
 var rootTables = []rootTable{
@@ -311,7 +311,7 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 	}
 	for _, t := range rootTables {
-		found := t.read(p, result.Routes)
+		found := t.read(p)
 		if len(found) == 0 {
 			program.Report(pass, api.Site(api.Clause), "the rule reads nothing off %s, which builds %s, so it would walk none of them", t.name, t.what)
 		}
@@ -432,8 +432,8 @@ func replays(p *program.Program, api *program.Package, declaration *routes.Decla
 // callsOf reads a table that is a function, ref, by what each call of its body builds (built):
 // the summary keeps no value of a map literal, so each call is taken as building one, one held in a
 // variable first (keyedReplays's upload) among them. None where ref is gone.
-func callsOf(ref program.Ref) func(*program.Program, *routes.Table) []*program.Func {
-	return func(p *program.Program, _ *routes.Table) []*program.Func {
+func callsOf(ref program.Ref) func(*program.Program) []*program.Func {
+	return func(p *program.Program) []*program.Func {
 		fn := p.Func(ref.Path, ref.Name)
 		if fn == nil {
 			return nil
@@ -449,8 +449,8 @@ func callsOf(ref program.Ref) func(*program.Program, *routes.Table) []*program.F
 // fieldsOf reads a table that is a struct type, typ, by each function the program stores in its
 // fields (program.Program.Fields) and what each call stored there builds (built), wherever in
 // the closure it is written, even in a function no call reaches. None where nothing is stored.
-func fieldsOf(typ string) func(*program.Program, *routes.Table) []*program.Func {
-	return func(p *program.Program, _ *routes.Table) []*program.Func {
+func fieldsOf(typ string) func(*program.Program) []*program.Func {
+	return func(p *program.Program) []*program.Func {
 		found, calls := p.Fields(typ)
 		for _, site := range calls {
 			found = append(found, built(p, site)...)

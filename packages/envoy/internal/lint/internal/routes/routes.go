@@ -502,15 +502,16 @@ func (r *reader) table() {
 
 // rereads puts on each routeDecl the Reread keyedRereads names for its "<method> <pattern>", as
 // v1Route puts it on the route's row, since a routeDecl names none. A value that is no method of
-// the package is that declaration's unread Reread; a table or a key the reader cannot read is an
-// unread Reread of the table, which only a rule that reads Rereads reports.
+// the package is that declaration's unread Reread; no keyedRereads, or a table or a key the reader
+// cannot read, is an unread Reread of the table, which only a rule that reads Rereads reports.
 func (r *reader) rereads() {
-	variable, ok := r.pass.Pkg.Scope().Lookup("keyedRereads").(*types.Var)
-	if !ok {
-		return
-	}
 	unread := func(at token.Pos, why string) {
 		r.result.Table.Unreadable = append(r.result.Table.Unreadable, Unread{Site: r.site(at), Field: FieldReread, Why: why, pos: at})
+	}
+	variable, ok := r.pass.Pkg.Scope().Lookup("keyedRereads").(*types.Var)
+	if !ok {
+		unread(r.pass.Files[0].Package, "no keyedRereads in the package, so the reader puts no route file's Reread on its declaration")
+		return
 	}
 	literal, ok := ast.Unparen(r.values[variable]).(*ast.CompositeLit)
 	if ok {
