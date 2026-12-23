@@ -12,6 +12,12 @@ private theorem unchanged {s t : World} (same : t.daemon.attempts = s.daemon.att
   intro id a found
   exact ⟨a.phase, by rw [same]; exact found⟩
 
+private theorem workerRedecisionKeepsAttempts (f : TimedFleet.State) (source : NativeDrain.CommittedWorker)
+    (successor : Option Nat) :
+    (NativeDrain.world (NativeDrain.writeWorkerRedecision f source successor)).daemon.attempts =
+      (NativeDrain.world f).daemon.attempts := by
+  cases successor <;> rfl
+
 private theorem outcome {a : Attempt} {rows : Table SessionId Attempt} {selected : SessionId}
     (stored : rows selected = some a) (phase : AttemptPhase) :
     ∀ id old, rows id = some old →
@@ -128,9 +134,7 @@ private theorem originalStepIdentity {s t : RuleRunner.State} {p e}
       | exact unchanged rfl
       | exact timedIdentity (by assumption)
       | exact outcome (‹TimedFleet.State.pending _ _ _›).2.2 .ended
-    case cancelWorkerReservation =>
-      rename_i successor _
-      cases successor <;> exact unchanged rfl
+    case cancelWorkerReservation => exact unchanged (workerRedecisionKeepsAttempts _ _ _)
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> first
     | exact unchanged rfl
