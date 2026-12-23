@@ -9,6 +9,7 @@ import {
   type InboxPressRoute,
   type NamedInboxPress,
 } from "../../lib/browser-timings";
+import { diagTrace } from "../../lib/diag-trace";
 import { inboxOpenPrefix } from "../../lib/inbox-open-end";
 import { useInboxOpenGeneration } from "../../lib/inbox-open-paint";
 import { TIMING_MARK } from "../../lib/timing-contract";
@@ -237,7 +238,8 @@ export function useInboxOpenResult(
   data: object | undefined,
   threadId: string,
   target: "thread" | "ask" = "thread",
-  response: object | undefined = data
+  response: object | undefined = data,
+  site = "?"
 ): void {
   const hasResult = data !== undefined;
   const matchesResponse = hasResult && open?.result === response;
@@ -249,14 +251,32 @@ export function useInboxOpenResult(
       open.ready -= 1;
     };
   }, [hasResult, open]);
+  const previous = useRef<readonly unknown[] | undefined>(undefined);
   useLayoutEffect(() => {
+    const deps = [generation, hasResult, matchesResponse, open, target, threadId] as const;
+    const names = ["generation", "hasResult", "matchesResponse", "open", "target", "threadId"];
+    const before = previous.current;
+    previous.current = deps;
+    diagTrace("hookEffect", {
+      changed: before === undefined ? "mount" : names.filter((_, i) => !Object.is(before[i], deps[i])),
+      hasResult,
+      matchesResponse,
+      open: open !== undefined,
+      p: open === undefined ? null : Math.round(open.press.started * 10) / 10,
+      site,
+    });
     if (open === undefined || !hasResult) return;
-    return drawInboxOpenResult(
+    const stop = drawInboxOpenResult(
       open.press,
       inboxOpenResultSelector(threadId, target),
       open.isCurrent,
       matchesResponse,
       inboxOpenPrefix(generation, threadId)
     );
+    return () => {
+      diagTrace("hookCleanup", { p: Math.round(open.press.started * 10) / 10, site });
+      stop?.();
+    };
   }, [generation, hasResult, matchesResponse, open, target, threadId]);
+  useLayoutEffect(() => () => diagTrace("hookUnmount", { site }), []);
 }

@@ -633,7 +633,7 @@ function CommentThreadBody({
   );
   const issueKey = owner?.kind === "issue" ? owner.issueKey : undefined;
   const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
-  useInboxOpenResult(timing.open, comments.data, thread.thread_id);
+  useInboxOpenResult(timing.open, comments.data, thread.thread_id, "thread", comments.data, "TB-comments");
   const replies = useMemo(
     () => (comments.data?.replies ?? []).map(commentTurn),
     [comments.data?.replies]
@@ -750,7 +750,7 @@ function MessageThreadBody({
   const options = inboxMessageQuery(issueKey, thread.thread_id);
   const timing = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.issueMessage);
   const messages = useQuery(inboxMessageQuery(issueKey, thread.thread_id, timing.read));
-  useInboxOpenResult(timing.open, messages.data, thread.thread_id);
+  useInboxOpenResult(timing.open, messages.data, thread.thread_id, "thread", messages.data, "TB-messages");
   if (messages.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (messages.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
@@ -838,7 +838,7 @@ function AskThreadBody({
   useInboxOpenResult(
     open,
     read.isSuccess && read.data.ask.id === thread.thread_id ? read.data : undefined,
-    thread.thread_id
+    thread.thread_id, "thread", read.isSuccess && read.data.ask.id === thread.thread_id ? read.data : undefined, "TB-ask-thread"
   );
   if (read.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (read.isError) {
@@ -1174,7 +1174,7 @@ function AgentThreadBody({
   useInboxOpenResult(
     timing.open,
     messages.isSuccess && read !== undefined ? drawn : undefined,
-    thread.thread_id
+    thread.thread_id, "thread", messages.isSuccess && read !== undefined ? drawn : undefined, "TB-agent-thread"
   );
   const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES, () => {
     if (!byRoot && listed !== undefined) {

@@ -354,7 +354,7 @@ function ApprovalBody({
     !artifactQuery.isPending &&
     (!artifactQuery.isError || artifactQuery.fetchStatus === "idle") &&
     (artifact === undefined ? artifactQuery.isError : documentsTerminal);
-  useInboxOpenResult(open, outcomeSettled ? ask : undefined, ask.id, "ask");
+  useInboxOpenResult(open, outcomeSettled ? ask : undefined, ask.id, "ask", outcomeSettled ? ask : undefined, "RP-answered");
   // The baseline the version is marked against, as the answer carried it: Go's reading where it
   // sent one, and the stored text itself where it did not - a pod of the build before this one,
   // or a version whose text is empty, for which the server builds no tree. The marks are drawn
@@ -686,7 +686,7 @@ export const ReadingPane = memo(function ReadingPane({
     openTiming,
     row.kind === "ask" && subjectOf(row.ask).kind === "card" ? row.ask : undefined,
     rowId(row),
-    "ask"
+    "ask", row.kind === "ask" && subjectOf(row.ask).kind === "card" ? row.ask : undefined, "RP-card"
   );
   // One tree for every row, so the document's owner stays where it is as the reader moves from
   // a thread to a question of the same document. A thread's flow and an answered ask's read the

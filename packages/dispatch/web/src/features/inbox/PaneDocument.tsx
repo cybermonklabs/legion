@@ -1129,7 +1129,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
       : undefined,
     item,
     "ask",
-    earlyForm?.kind === "ready" ? readinessAnswer : undefined
+    earlyForm?.kind === "ready" ? readinessAnswer : undefined, "PD-decision"
   );
   // A failed document builds nothing, though a decision's fall-back waits for its readiness.
   const builds =

@@ -11,6 +11,7 @@ import {
   twoFrameBound,
   untilBound,
 } from "./browser-timing-draws";
+import { diagObserver, diagTrace } from "./diag-trace";
 import {
   INBOX_OPEN_LATER_ATTRIBUTE,
   INBOX_OPEN_MISSING,
@@ -713,6 +714,8 @@ export function waitForInboxOpen(
     since,
     started,
   };
+  const diag = diagObserver(inboxOpen.identifierPrefix, started);
+  const p = Math.round(started * 10) / 10;
   const scrollShifted = (event: Event) => {
     if (event.target !== null) open.shifts.push({ at: performance.now(), scroller: event.target });
   };
@@ -742,6 +745,7 @@ export function waitForInboxOpen(
   };
   const finish = (): boolean => {
     if (!watch.stop()) return false;
+    diag.later("diagLate");
     clearTimeout(timeout);
     root.removeEventListener("load", loaded, true);
     root.removeEventListener("error", loaded, true);
@@ -760,6 +764,7 @@ export function waitForInboxOpen(
   const complete = (): boolean => {
     const end = completeContent(open);
     if (end === false) return false;
+    diagTrace("nativeEnd", { p });
     output(end.draw, end.record);
     return true;
   };
@@ -784,6 +789,16 @@ export function waitForInboxOpen(
     const draw = frameBound;
     if (draw === undefined || !draws.isWatching(receive)) return false;
     if (open.drawing && !ends && isCurrent()) return false;
+    diagTrace("endAtEstimate", {
+      current: isCurrent(),
+      drawing: open.drawing,
+      ends,
+      last: open.journal.last?.check,
+      lastAt: open.journal.last === undefined ? null : Math.round((open.journal.last.at - started) * 10) / 10,
+      p,
+      received: open.journal.received.length,
+      ...diag.pending(),
+    });
     outputMissed(draw);
     return true;
   };
@@ -809,6 +824,7 @@ export function waitForInboxOpen(
   const bound = twoFrameBound(since);
   const sample = () => {
     if (!isCurrent()) {
+      diagTrace("sampleNotCurrent", { estimated: frameBound !== undefined, p });
       if (endAtEstimate()) return;
       // A frame can come before the bound's timer: past the bound, the open ends over it.
       if (finish() && untilBound(started) === 0) inboxOpen.overBound();
@@ -834,9 +850,11 @@ export function waitForInboxOpen(
       return;
     }
     frameBound = draw;
+    diagTrace("estimate", { at: Math.round((draw.at - started) * 10) / 10, p });
     const waitNative = (wait: number) => {
       clearTimeout(timeout);
       timeout = setTimeout(() => {
+        diagTrace("nativeTimer", { current: isCurrent(), drawing: open.drawing, p });
         // A watcher's failure must not leave this open without its answer.
         const { attempt, rethrow } = failuresCollected("An Inbox open's native wait failed");
         // Entries the browser made and has not delivered yet can still complete the open:

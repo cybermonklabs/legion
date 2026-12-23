@@ -987,11 +987,20 @@ async function press(
     responses: session.responses.length,
     visibility: state.visibility.length,
   });
+  // Diagnostic only: the page's log of each Inbox open watch's arms, stops and ends.
+  await page.waitForTimeout(400);
+  const trace = await page.evaluate(() => {
+    const w = window as unknown as { __inboxOpenTrace?: object[] };
+    const taken = w.__inboxOpenTrace ?? [];
+    w.__inboxOpenTrace = [];
+    return taken;
+  });
+  const traced = { ...record, trace } as PressRecord;
   if (mark?.context.render_source !== RENDER_SOURCE.frameBound) {
-    writeFileSync(`${base}.json`, JSON.stringify(record, null, 1));
-    return record;
+    writeFileSync(`${base}.json`, JSON.stringify(traced, null, 1));
+    return traced;
   }
-  const explained = { ...record, afterEstimate: await readAfterEstimate(page) };
+  const explained = { ...traced, afterEstimate: await readAfterEstimate(page) };
   writeFileSync(`${base}.json`, JSON.stringify(explained, null, 1));
   return explained;
 }

@@ -100,7 +100,7 @@ function DoneAskCard({ answered }: { answered: AnsweredAsk }): ReactNode {
     open,
     thread.isSuccess && thread.data.ask.id === answered.id ? thread.data : undefined,
     answered.id,
-    "ask"
+    "ask", thread.isSuccess && thread.data.ask.id === answered.id ? thread.data : undefined, "DonePane"
   );
   const changing = view?.changing?.askId === answered.id ? view.changing : undefined;
   if (thread.isPending) return <LoadingSkeleton label={WORDS.loadingAsk} />;

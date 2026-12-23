@@ -25,6 +25,7 @@ import {
   type SendTiming,
 } from "./browser-timing-live";
 import { DISPATCH_TURN_PREFIX, dispatchId } from "./dispatch-turn-id";
+import { diagTrace } from "./diag-trace";
 import { waitForInboxOpen } from "./inbox-open-watch";
 import { rumMark, rumTracking, setRumUser, startRumView } from "./rum";
 import {
@@ -218,6 +219,7 @@ function watched(press: NamedPress): boolean {
 const pressBounds = new Set<() => void>();
 
 function clearNamedPresses(reason: "identity" | "view"): void {
+  diagTrace("clearNamedPresses", { reason, draws: namedDraws.size });
   for (const draw of namedDraws) {
     if (reason === "identity") draw.cancel();
     else draw.leaveView();
@@ -562,6 +564,7 @@ function markWriteOverBound(press: NamedWritePress): void {
  *  write again, and each attempt is timed (`timeRequest`). */
 export function dropNamedPress(press: NamedPress): void {
   if (press.name === TIMING_MARK.inboxOpen) {
+    diagTrace("dropNamedPress", { p: press.started, marked: press.marked });
     for (const draw of namedDraws) if (draw.press === press) draw.cancel();
   }
   endRun(press);
@@ -679,7 +682,10 @@ export function drawInboxOpenResult(
   identifierPrefix: string
 ): (() => void) | undefined {
   const root = document.getElementById("main-content");
-  if (root === null || press.marked || !recent(press) || !isCurrent()) return;
+  if (root === null || press.marked || !recent(press) || !isCurrent()) {
+    diagTrace("armRefused", { p: press.started, sel: selector.slice(0, 90), marked: press.marked, current: isCurrent(), recent: recent(press) });
+    return;
+  }
   const request = matchesResponse ? press.request : undefined;
   const requestStart = matchesResponse ? press.answeredRequestStart : undefined;
   let estimated = false;
@@ -739,7 +745,9 @@ export function drawInboxOpenResult(
     }
   );
   // The page's drops of the press, a new visit and an identity change end the open with its watch.
+  diagTrace("arm", { p: press.started, sel: selector.slice(0, 90), matchesResponse });
   const ends = () => {
+    diagTrace("namedDrawEnds", { p: press.started, sel: selector.slice(0, 90), marked: press.marked });
     cancel(true);
   };
   const watcher = { cancel: ends, leaveView: ends, press };
@@ -751,8 +759,11 @@ export function drawInboxOpenResult(
   // the bound. The open's last watch so stopped arms the bound again, for the time left.
   return () => {
     const { markOverBound } = press;
+    diagTrace("ownerStop", { p: press.started, sel: selector.slice(0, 90), marked: press.marked });
+    const cancelled = cancel();
+    diagTrace("ownerStopped", { p: press.started, cancelled, marked: press.marked });
     if (
-      !cancel() ||
+      !cancelled ||
       press.cancelBound !== undefined ||
       markOverBound === undefined ||
       press.marked ||
