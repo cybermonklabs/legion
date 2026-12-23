@@ -98,15 +98,21 @@ func releaseOneIndexWrites(t *testing.T, database *store.Store, post string) int
 type releaseOneWindow struct {
 	ID, Text string
 	Vector   bool
-	Parked   bool
 	Moved    bool
 }
 
 // releaseOneWindows is every window row of post on side ("comment" or "message"), in id order.
+// Only a comment_block row carries the moved mark, a column release 1's migrations add
+// (20261223091022_embeddings_moved), so a message-side read, which rows run on the base's schema
+// too, reads none.
 func releaseOneWindows(t *testing.T, database *store.Store, side, post string) []releaseOneWindow {
 	t.Helper()
+	moved := "false"
+	if side == "comment" {
+		moved = "moved"
+	}
 	rows, err := database.Pool.Query(context.Background(), `
-		select id, text_snapshot, embedding is not null, next_attempt_at >= '9999-12-31 00:00:00+00', moved
+		select id, text_snapshot, embedding is not null, `+moved+`
 		from embeddings where kind = $1 and id like $2 order by id`, side+"_block", side+"/"+post+"#%")
 	if err != nil {
 		t.Fatalf("read the windows of %s: %v", post, err)
@@ -115,7 +121,7 @@ func releaseOneWindows(t *testing.T, database *store.Store, side, post string) [
 	var windows []releaseOneWindow
 	for rows.Next() {
 		var window releaseOneWindow
-		if err := rows.Scan(&window.ID, &window.Text, &window.Vector, &window.Parked, &window.Moved); err != nil {
+		if err := rows.Scan(&window.ID, &window.Text, &window.Vector, &window.Moved); err != nil {
 			t.Fatalf("read a window of %s: %v", post, err)
 		}
 		windows = append(windows, window)
