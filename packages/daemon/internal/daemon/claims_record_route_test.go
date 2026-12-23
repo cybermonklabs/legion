@@ -293,14 +293,15 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 // other kind, shown among them (Store.ShownClaimsTx), reads claims across the project.
 var recordRouteKinds = []string{"token", "issue", "issue-probe", "issues", "issue-architects", "session", "tree", "tree-live", "live"}
 
-// omitRecordIssue removes a related issue from the projection's input as a negative control.
+// omitRecordIssue removes a related issue from the projection's input as a negative control. The
+// projection reads the project's records through projectRecords.Issues, which reads ProjectIssues.
 type omitRecordIssue struct {
 	record.Store
 	key string
 }
 
-func (s omitRecordIssue) Issues(ctx context.Context, tx pgx.Tx) ([]record.Issue, error) {
-	issues, err := s.Store.Issues(ctx, tx)
+func (s omitRecordIssue) ProjectIssues(ctx context.Context, tx pgx.Tx, project string) ([]record.Issue, error) {
+	issues, err := s.Store.ProjectIssues(ctx, tx, project)
 	if err != nil {
 		return nil, err
 	}
