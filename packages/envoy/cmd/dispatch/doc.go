@@ -51,8 +51,8 @@
 // did not stamp a commit.
 //
 // fleet_commit is the commit of the latest server.started announcement that all live processes
-// serve one build. It is null before the first announcement or the process’s first read. It may
-// lag by one announcer pass (startup.Interval).
+// serve one build. It is null before the first announcement or the process’s first read. Each
+// announcement's insert wakes every process's announcer, which reads it then.
 //
 // schema_version is the highest applied migration in schema_migrations. The same database probe
 // reads it. It is null when db is false.
@@ -275,10 +275,9 @@
 //
 // A role hold waits for a session. It does not count as a publish failure.
 //
-// envoy_dispatch_mention_sends_held and envoy_dispatch_mention_send_held_oldest_seconds report the
-// count and oldest wait of mention sends behind an earlier event.
 // envoy_dispatch_outbox_fallback_copies_held and
-// envoy_dispatch_outbox_fallback_copy_held_oldest_seconds do the same for fallback copies. These
+// envoy_dispatch_outbox_fallback_copy_held_oldest_seconds report the count and oldest wait of
+// fallback copies behind an earlier event. These
 // gauges omit owner labels because owner keys are private and unbounded.
 //
 // A held mention copy has no wait deadline. At MentionCopyHeldWarnAfter it logs one warning with
@@ -384,6 +383,11 @@
 // github_quota_inspection_gap records response identity and time when the body cannot be
 // classified. The observation still retains independently valid header evidence.
 // A new process has no refusal timestamp until it sees one, not a zero series.
+//
+// envoy_dispatch_github_rate_publications_total{result} counts each github_rate message the
+// process publishes (githubRatePass in githubrate_events.go): result stored (the notification
+// stream took it), duplicate (the stream held a message under its id already) or failed (no stream
+// confirmed a copy; the message's seq is then a gap a reader sees).
 //
 // envoy_dispatch_http_request_duration_seconds{method, route, code} is the server's time for each
 // request a route's line is written for (accesslog.Observer): from the route taking the request to

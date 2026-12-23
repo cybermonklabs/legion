@@ -9,16 +9,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// forkHeadSHA is the head of the fork's pull request a test's handoffGitHub lists.
 const forkHeadSHA = "f0f0000000000000000000000000000000000f0f"
 
-// The implementer's completion reads the open pull requests on the issue's branch through
-// githubrest.Client.OpenPullRequestsOn, which takes a listed pull request only when its head is in
-// its own base repository (its fork matrix is githubrest's
-// TestOpenPullRequestsOnTakesEachHeadInItsOwnBaseRepository). Here GitHub lists a fork's #43 on the
-// branch and the issue's own is closed: the branch has no open pull request of the repository's
-// own, so the completion is refused and nothing is recorded.
 func TestHandoffCompleteTakesNoPullRequestOfAFork(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	github.set(func(g *handoffGitHub) { g.fork, g.pullState = true, "closed" })
 	h := newWorkflowHandoffHarness(t, github, io.Discard)
