@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// countingLandReads is the stand-in GitHub of a landing, counting each read the bot makes of it by
-// kind, and each read of a member's Dispatch issue results (Bot.Results) as "issue".
 type countingLandReads struct {
 	*landingGitHub
 	mu    sync.Mutex
@@ -27,7 +25,6 @@ func (c *countingLandReads) count(kind string) {
 	c.reads[kind]++
 }
 
-// counted is each kind's count, and total the sum over every kind.
 func (c *countingLandReads) counted() (map[string]int, int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -69,10 +66,6 @@ func (c *countingLandReads) Changes(ctx context.Context, repo string, number int
 	return c.landingGitHub.Changes(ctx, repo, number, head)
 }
 
-// newIssueLandingRig is a landing rig whose group of n members, each with a Dispatch issue, has
-// passed its staging, with every read of the landing counted from here on. No member is a Legion
-// pull request, so the bot classifies each and reads no design gate (Bot.designGateReady): each
-// issue read is one read of the issue's results.
 func newIssueLandingRig(t *testing.T, n int) (*stagingRig, *landingGitHub, *countingLandReads) {
 	t.Helper()
 	r := newStagingRig(t)
@@ -99,16 +92,8 @@ func newIssueLandingRig(t *testing.T, n int) (*stagingRig, *landingGitHub, *coun
 	return r, g, c
 }
 
-// landingReadMembers is the size of the group whose landing's reads are counted: big enough that
-// reads growing with the square of the group (55 issue reads for ten members) stand apart from
-// reads growing with the group (ten).
 const landingReadMembers = 10
 
-// A landing's reads grow with its group, not with the square of it. Each step reads the members
-// not merged yet ready once, before its first merge, not once again before each merge; and it reads
-// each member's pull request once, not once to see whether it merged and again before its merge. A
-// group of ten lands in one step with one issue read and one pull request read for each member, and
-// at most six reads of every kind for each member.
 func TestMergeBotLandingReadsGrowWithTheGroupNotItsSquare(t *testing.T) {
 	r, g, c := newIssueLandingRig(t, landingReadMembers)
 	r.step(t)
@@ -121,8 +106,6 @@ func TestMergeBotLandingReadsGrowWithTheGroupNotItsSquare(t *testing.T) {
 	}
 }
 
-// changeHook is the stand-in GitHub of a landing with onChanges run at each read of a pull
-// request's change list, before the read answers: an error it answers is the read's.
 type changeHook struct {
 	*landingGitHub
 	onChanges func(number int) error
@@ -135,9 +118,6 @@ func (h changeHook) Changes(ctx context.Context, repo string, number int, head s
 	return h.landingGitHub.Changes(ctx, repo, number, head)
 }
 
-// A unit whose merge GitHub applied but whose answer the bot lost is the bot's own at the next
-// step, also where its change list can no longer be read: a merge already made needs no profile,
-// and the group lands at that step.
 func TestMergeBotLandingCountsAMergeDoneWithoutItsChangeList(t *testing.T) {
 	r, g := newLandingRig(t)
 	g.lose[1] = true
@@ -155,20 +135,11 @@ func TestMergeBotLandingCountsAMergeDoneWithoutItsChangeList(t *testing.T) {
 	}
 }
 
-// A member that stops being ready in the middle of a step, after the step read the members ready
-// and merged the members before it, does not merge. Where its head moves, or it is retargeted to
-// another base, before or while the step reads its change list, the read of its pull request that
-// follows stops it before any post. Where its head moves after that read, GitHub refuses the merge
-// pinned to its tested head (main moving mid-step is
-// TestMergeBotLandsDirectStoppingWhenMainMovesBetweenMerges). The members before it stay merged,
-// none after it merges, and no head the bot did not merge keeps merge-bot success.
 func TestMergeBotLandingStopsAMemberThatChangesMidStep(t *testing.T) {
 	for _, row := range []struct {
 		name, failure string
 		change        func(r *stagingRig, g *landingGitHub)
-		// called is whether the bot posted success on #3's tested head and asked GitHub to merge
-		// #3 pinned to it.
-		called bool
+		called        bool
 	}{
 		{"head moved before its reads", "member head, state or base changed", func(_ *stagingRig, g *landingGitHub) {
 			g.onMerge = func() {
@@ -207,8 +178,6 @@ func TestMergeBotLandingStopsAMemberThatChangesMidStep(t *testing.T) {
 					t.Fatalf("unmerged head %s holds merge-bot success; calls=%v", head, g.calls)
 				}
 			}
-			// A post records the number whose head it names as GitHub holds it then, so the post on
-			// a head that moved under it names no number: the head and conclusion identify it.
 			posted := slices.ContainsFunc(g.calls, func(c string) bool { return strings.HasSuffix(c, " head-3 success") })
 			asked := slices.Contains(g.merges(), "merge #3 head-3")
 			if posted != row.called || asked != row.called || slices.ContainsFunc(g.merges(), func(m string) bool { return strings.HasPrefix(m, "merge #3 ") && m != "merge #3 head-3" }) {

@@ -39,9 +39,7 @@ type landing struct {
 	s      Staging
 	// merged holds each stack merge request this step read merged: the merge of its unit is the
 	// bot's own call's, not one it found done.
-	merged map[string]bool
-	// restReady is whether this step read every member not merged yet ready (mergeUnit). The step
-	// reads them once, before its first merge, not again before each later merge.
+	merged    map[string]bool
 	restReady bool
 }
 
@@ -111,12 +109,6 @@ func (l *landing) step(ctx context.Context) error {
 	}
 	mainAt := l.s.BaseSHA
 	for i, unit := range StagingUnits(l.s.Members) {
-		// A unit's change lists are read before its pull requests, so landed's read of each pull
-		// request comes after them: a head, state or base that changes while the change lists are
-		// read stops the unit before its post. Drain merges nothing new, and a unit the journal
-		// confirms merged needs no profile, so neither reads one. A change list that cannot be read
-		// holds only a new merge, which waits for a later step: no merge takes a profile its read did
-		// not decide. A merge GitHub already applied needs none, so landed still judges the unit.
 		var workflows bool
 		var profileErr error
 		if _, confirmed := confirmedIn(merges, unit); !confirmed && mode != ModeDrain {
@@ -169,8 +161,6 @@ const (
 // first parent, with each layer's commit. If only the lowest layers merged that way (unitPartial),
 // they keep their successes and landed returns the last of their commits. The caller stops the
 // group, and the layers above go back for another test. A merge outside the landing ends the
-// group (unitStopped). Where none of the unit's pull requests merged (unitOpen with no error), it
-// answers each as it read it, in the unit's order, for mergeUnit to check before the unit's merge.
 func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Member, mainAt string) (unitState, string, []PullRequestState, error) {
 	if a, confirmed := confirmedIn(merges, unit); confirmed {
 		return unitLanded, a.top().Commit, nil, nil
@@ -216,7 +206,6 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 	return unitLanded, layers[len(layers)-1].Commit, nil, nil
 }
 
-// confirmedIn is merges' row that confirms unit's merge, where one does.
 func confirmedIn(merges []MergeAction, unit []Member) (MergeAction, bool) {
 	i := slices.IndexFunc(merges, func(a MergeAction) bool { return a.of(unit) && !a.ConfirmedAt.IsZero() })
 	if i < 0 {
@@ -297,23 +286,6 @@ func (l *landing) journalled(ctx context.Context, merges []MergeAction, unit []M
 	return id, true, err
 }
 
-// mergeUnit merges unit, none of whose pull requests merged, on main at mainAt. pulls is each of
-// the unit's pull requests as landed read it in this step, after the unit's change lists, in the
-// unit's order: each must still be open at its tested head and on its base. workflows is whether
-// those change lists touch a workflow file (membersChangeWorkflows), which chooses the merge's
-// profile. rest is every member not merged yet, unit first: each must still be ready, so no merge
-// lands a part of the tested group whose rest cannot follow. The step reads that once, before its
-// first merge (restReady): the window's read it judges by holds for the whole step. A later member
-// whose head, state or base changes after that is stopped before its own merge by landed's read of
-// its pull request, where the change came before that read; and where its head moved after that
-// read, by GitHub's refusal of the merge pinned to its tested head. Main must be mainAt, the commit
-// the landing's last merge made; before the group's first merge (first), main may instead be any
-// commit that holds the tree the staging was built on. The unit's journal row is written before
-// any post, and records the success once it went out on every head. It answers whether the unit
-// landed in this step, and main's commit after it. A stack merge GitHub has not run yet lands at a
-// later step. With less than landUnitBudget of the window lease left it starts no unit, and a unit
-// it starts runs on its own context (unitContext), with its merge's credential minted before its
-// journal row and its posts (PrepareMerge).
 func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, pulls []PullRequestState, workflows bool, rest []Member, mainAt string, first bool) (bool, string, error) {
 	prs := make(map[int]mergewindow.PullRequest, len(seen.snapshot.PullRequests))
 	for _, pr := range seen.snapshot.PullRequests {
