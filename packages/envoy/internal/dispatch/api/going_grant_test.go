@@ -57,7 +57,7 @@ func TestCommandBarRunGrantEndsWhenItsTokenExpires(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := served.goingGrantCallerOn(ctx, tx, run, budgetEnds, true); err != nil {
+	if _, err := served.goingGrantCallerHeld(ctx, tx, run, budgetEnds); err != nil {
 		t.Fatalf("live token did not resolve under the grant lock: %v", err)
 	}
 	var expiredAfterBegin bool
@@ -66,7 +66,7 @@ func TestCommandBarRunGrantEndsWhenItsTokenExpires(t *testing.T) {
 	if err != nil || !expiredAfterBegin {
 		t.Fatalf("expire the token after the transaction began: after=%t (%v)", expiredAfterBegin, err)
 	}
-	_, err = served.goingGrantCallerOn(ctx, tx, run, budgetEnds, true)
+	_, err = served.goingGrantCallerHeld(ctx, tx, run, budgetEnds)
 	var heldEnded goingGrantEnded
 	if !errors.As(err, &heldEnded) || heldEnded.Reason != "TOKEN_EXPIRED" {
 		t.Fatalf("held token grant: got %v, want TOKEN_EXPIRED", err)
@@ -99,7 +99,7 @@ func TestCommandBarRunGrantEndsWhenItsTokenExpires(t *testing.T) {
 			return
 		}
 		defer waiter.Rollback(ctx)
-		_, err = served.goingGrantCallerOn(ctx, waiter, run, budgetEnds, true)
+		_, err = served.goingGrantCallerHeld(ctx, waiter, run, budgetEnds)
 		done <- err
 	}()
 	waitForDatabaseLocks(t, holder, 1)

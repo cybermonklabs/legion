@@ -15,56 +15,80 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// errPlanClaimContended answers a plan call whose claim's holder changed under every build
+// (resolutionAttempts), as the claim routes answer a contended claim.
+var errPlanClaimContended = goingplan.Refusal{Reason: "the issue's claim changed while the plan was checked"}
+
+// planCall stores the proposal's plan and answers it. The call confirmed its caller's grant before
+// it came here, with no transaction open (authorizeCall); the leased transaction that stores the
+// plan rechecks the grant only through its own rows (authorizeLeasedCall). The listener's answer
+// about a claim's holder is read with nothing held too: a build that meets a holder it has no
+// answer for rolls back, the call reads that holder, and builds the plan again (resolveThenLock).
 func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
 	if request.Proposal == nil || request.Step < 1 || request.Row != nil {
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a plan call needs a proposal and a positive step, not an approved row")
 	}
 	var (
-		body []byte
-		plan *goingplan.Plan
+		body     []byte
+		plan     *goingplan.Plan
+		unjudged map[string]model.IssueClaim
 	)
-	err := goingrun.WithLeasedPlan(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
-		caller, refused := a.authorizeCallOn(ctx, tx, request, true)
-		if refused != nil {
-			return 0, refused
+	holders := make(map[string]planHolder)
+	_, err := resolveThenLock(ctx, func(ctx context.Context) (struct{}, error) {
+		for key, claim := range unjudged {
+			live, err := a.s.fetchHolderLiveness(ctx, claim)
+			holders[key] = planHolder{judged: judgement{holder: &claim, live: live}, err: err}
 		}
-		login := model.CanonicalLogin(caller.actor.ID)
-		run, err := goingrun.Read(ctx, tx, request.Run, login)
-		if err != nil {
-			return 0, err
-		}
-		backend, err := a.s.goingPlanBackend(ctx, tx, caller.actor)
-		if err != nil {
-			return 0, err
-		}
-		var inserted bool
-		plan, inserted, err = goingplan.KeepPlan(ctx, tx, run.ID, login, request.Step, *request.Proposal, func() (goingplan.Plan, error) {
-			return goingplan.Build(ctx, run, *request.Proposal, backend)
+		return struct{}{}, nil
+	}, func(ctx context.Context, _ struct{}) (struct{}, error) {
+		return struct{}{}, goingrun.WithLeasedPlan(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
+			caller, refused := a.authorizeLeasedCall(ctx, tx, request)
+			if refused != nil {
+				return 0, refused
+			}
+			login := model.CanonicalLogin(caller.actor.ID)
+			run, err := goingrun.Read(ctx, tx, request.Run, login)
+			if err != nil {
+				return 0, err
+			}
+			backend, err := a.s.goingPlanBackend(ctx, tx, caller.actor, holders)
+			if err != nil {
+				return 0, err
+			}
+			var inserted bool
+			plan, inserted, err = goingplan.KeepPlan(ctx, tx, run.ID, login, request.Step, *request.Proposal, func() (goingplan.Plan, error) {
+				built, err := goingplan.Build(ctx, run, *request.Proposal, backend)
+				if len(backend.unjudged) != 0 {
+					unjudged = backend.unjudged
+					return goingplan.Plan{}, errStaleResolution
+				}
+				return built, err
+			})
+			if err != nil {
+				return 0, err
+			}
+			if inserted {
+				return plan.Number, nil
+			}
+			return 0, nil
+		}, func(tx pgx.Tx) error {
+			caller, refused := a.authorizeLeasedCall(ctx, tx, request)
+			if refused != nil {
+				return refused
+			}
+			// The append can wait. Re-read the grant and visibility after it without rebuilding
+			// the saved rows or arguments.
+			reader, err := a.s.goingPlanReader(ctx, tx, caller.actor)
+			if err != nil {
+				return err
+			}
+			if err := reader.release(ctx, plan); err != nil {
+				return err
+			}
+			body, err = json.Marshal(goingPlanCallAnswer(plan))
+			return err
 		})
-		if err != nil {
-			return 0, err
-		}
-		if inserted {
-			return plan.Number, nil
-		}
-		return 0, nil
-	}, func(tx pgx.Tx) error {
-		caller, refused := a.authorizeCallOn(ctx, tx, request, true)
-		if refused != nil {
-			return refused
-		}
-		// The append and membership confirmation can both wait. Re-read
-		// visibility after them without rebuilding the saved rows or arguments.
-		reader, err := a.s.goingPlanReader(ctx, tx, caller.actor)
-		if err != nil {
-			return err
-		}
-		if err := reader.release(ctx, plan); err != nil {
-			return err
-		}
-		body, err = json.Marshal(goingPlanCallAnswer(plan))
-		return err
-	})
+	}, errPlanClaimContended)
 	if err != nil {
 		var refused *agentwire.Error
 		var invalid goingplan.Refusal
