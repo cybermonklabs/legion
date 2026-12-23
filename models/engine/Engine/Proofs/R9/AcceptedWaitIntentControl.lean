@@ -86,7 +86,7 @@ private theorem writerPreserved (s : RuleRunner.State) (row : Issue) (e : TimedF
     rw [slots]
     exact writer.within
   have unchanged : (t.native.drain.rows 0).effects (.start, 3) = (s.native.drain.rows 0).effects (.start, 3) := by
-    change ((if s.native.limits.isSome then s.native.drain.afterFleet s.fleet t.fleet e
+    change ((if s.native.limits.isSome then s.native.drain.afterFleet s.fleet e t.fleet
       else s.native.drain).rows 0).effects (.start, 3) = _
     simp only [writer.config, Option.isSome_some, ite_true]
     change (NativeDrain.captureQueue s.native.drain s.fleet t.fleet e 0 (.start, 3)).orElse
@@ -136,11 +136,11 @@ private theorem authorStep (s : RuleRunner.State) (row : Issue) (writer : Writer
         by_cases exactIssue : i = 0
         · subst i
           have actual : stamp id = effect := by
-            change (if decide (id = id ∧ (world s).agents.personAskIntents id = none) &&
-              (some ask).any (fun _ => decide (0 = 0)) then
-              (world s).dispatch.issues 0 |>.map (fun x => ⟨id, .personAsk, NativeDrain.issueMode x, x.modeEpoch⟩)
-              else none) = some effect at captured
-            simpa [fresh, writer.rowAt, writer.rowEpoch, NativeDrain.issueMode, writer.stepless, stamp] using captured
+            have read : (NativeDrain.world s.fleet).dispatch.issues 0 = some row := writer.rowAt
+            rw [read] at captured
+            simp [fresh, NativeDrain.issueMode, writer.stepless] at captured
+            change (⟨id, .personAsk, .a2, row.modeEpoch⟩ : OpaqueModeDrain.Effect) = effect at captured
+            rwa [writer.rowEpoch] at captured
           subst effect
           exact ⟨rfl, freshStamp, row, writer.rowAt,
             writer.process, writer.phase, writer.epoch, writer.rowEpoch, by simp [NativeDrain.issueMode, writer.stepless]⟩
@@ -252,7 +252,7 @@ private def beforeNudge (merge : OpaqueMerge.State) : RuleRunner.State :=
 private theorem tickStep (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (dutyDepartureState merge 10) .daemon (.fleet .tick) (beforeNudge merge) :=
   .fleet _ (.native (.tick _)) (by intro _ attached; cases attached) rfl trivial (Or.inl rfl)
-    ⟨trivial, trivial⟩ (blankCapture (s := dutyDepartureState merge 10) (t := beforeNudge merge) (e := .tick)
+    ⟨trivial, trivial⟩ (blankCapture (s := dutyDepartureState merge 10) (t := beforeNudge merge) (event := .tick)
       rfl (fun _ ⟨k, _⟩ => by cases k <;> rfl) (fun _ ⟨k, _⟩ => by cases k <;> rfl))
 
 private def nudged (merge : OpaqueMerge.State) : RuleRunner.State :=
@@ -384,10 +384,12 @@ theorem answerAndWakeAfterNewerIntent (merge : OpaqueMerge.State) :
     (fleet awake).occupied = (fleet declared).occupied ∧
     DutyClock awake (.work 8) = DutyClock answered (.work 8) := by
   obtain ⟨first, later, _, _⟩ := newerIntentKeepsAcceptedWait merge
-  have reached : RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) (secondDeclare merge) := by
-    induction later with
-    | initial => exact first
+  have append {a b c : RuleRunner.State} (front : RuleRunner.Path Original a b)
+      (back : RuleRunner.Path Original b c) : RuleRunner.Path Original a c := by
+    induction back with
+    | initial => exact front
     | next _ edge prior => exact .next prior edge
+  have reached := append first later
   refine ⟨reached, oldAnswerStep merge, ⟨oldAsk, rfl, rfl, rfl, rfl, ⟨dueRow, rfl, rfl, Or.inl rfl⟩⟩,
     ?_, rfl, oldWakeStep merge, rfl, rfl, rfl, rfl, rfl⟩
   rintro ⟨_, _, _, _, _, incompatible, _⟩
