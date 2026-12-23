@@ -218,6 +218,17 @@ func TestAnAfterMergePassBeforeALandingDoesNotStand(t *testing.T) {
 	after := rig.read(t, issue)["k5"]
 	wantBases(t, "the comparison stays at the landing", after, branchBasis("main", landing))
 	wantStands(t, "the pass at a commit containing the landing", after.PassStands, "yes", "", []string{later}, onMain)
+
+	t.Run("the unlanded merge does not restore the older direct merge", func(t *testing.T) {
+		put(71, "b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4", "work/71", integration,
+			"b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5", &issue, mergedHeadsAt.Add(3*time.Hour))
+		check := rig.read(t, issue)["k5"]
+		wantBases(t, "the landing still supersedes the earlier direct merge", check, branchBasis("main", landing))
+		if stands := check.result(t, early).CommitStands; stands.Answer != "other_commit" {
+			t.Fatalf("the pass before the landing stands %+v, want other_commit", stands)
+		}
+		wantStands(t, "the pass at the landing still stands", check.PassStands, "yes", "", []string{later}, onMain)
+	})
 }
 
 func TestAnAfterMergeLinkedPassSurvivesAnUnreadableOwnDefaultBranch(t *testing.T) {
