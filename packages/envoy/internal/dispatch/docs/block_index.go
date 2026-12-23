@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1299,7 +1300,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if document.version == 0 {
 		return false, false, nil
 	}
-	markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, document.id)
+	markdown, blocks, tree, hasState, err := s.indexedRead(ctx, document.id)
 	var unreadable error
 	switch {
 	case ctx.Err() != nil:
@@ -1311,8 +1312,8 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	}
 	// A tree the pass cannot read leaves the version's totals to the next edit of its rendering,
 	// which owes them (measureOwedIndexTotals); the index itself reads only the text.
-	var totalsTree *pmdoc.Node
-	if unreadable == nil && hasState {
+	totalsTree := tree
+	if unreadable == nil && hasState && totalsTree == nil {
 		totalsTree, _ = s.indexedTree(ctx, document.id)
 		if ctx.Err() != nil {
 			return false, false, ctx.Err()
@@ -1401,6 +1402,25 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		s.events.Publish(published)
 	}
 	return true, false, nil
+}
+
+// indexedRead is the text the owed-document pass indexes, as textWithBlocksAndState reads it, its
+// blocks, and the tree that read took it from where the read holds one: a cold read that folded
+// the stored history hands its tree over beside its rendering, so the pass measures the version's
+// totals over it (recordVersionTotals) rather than loading the document a second time
+// (indexedTree). A rendering from the read cache or the resident room comes with no tree.
+func (s *Service) indexedRead(ctx context.Context, artifactID string) (markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node, hasState bool, err error) {
+	read, tree, err := s.readDocument(ctx, artifactID)
+	switch {
+	case err != nil:
+		return "", nil, nil, false, err
+	case read != nil:
+		return read.markdown, slices.Clone(read.blocks), tree, true, nil
+	case tree == nil:
+		return "", nil, nil, false, nil
+	}
+	markdown, blocks, err = documentBlocks(tree)
+	return markdown, blocks, tree, err == nil, err
 }
 
 // indexedTree is the tree of artifactID the server serves, as the owed-document pass reads its
