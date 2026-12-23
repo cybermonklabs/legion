@@ -20,6 +20,17 @@ const (
 	tlcStackSize  = "-Xss515m"
 	tlcCollector  = "-XX:+UseParallelGC"
 	tlaProperties = "INIT q_init\nNEXT q_step\n"
+	// serverHost is the address a transpile dials the run's Apalache server at: an IP literal,
+	// which quint's gRPC client connects to without a DNS lookup, where `localhost` sent TXT
+	// queries for it through each search domain of the resolver.
+	serverHost = "127.0.0.1"
+	// statisticsOptInDomain is the name TLC's execution-statistics collector (in TLC and in the
+	// Apalache server, which holds it) resolves to learn whether the site opted in
+	// (util/ExecutionStatisticsCollector's getOptInDNSRecord, by default
+	// tlaplus-execution-stats-collection01 through each search domain of the resolver). `[` is a
+	// malformed IPv6 literal, which java.net.InetAddress refuses without a lookup, so the answer is
+	// "not opted in", as with no record, and the check reads no network.
+	statisticsOptInDomain = "-Dutil.ExecutionStatisticsCollector.domain=["
 )
 
 type tlaKey struct{ dir, file, module string }
@@ -158,7 +169,7 @@ func (q *search) transpile(ctx context.Context, dir, file, module string, limit 
 		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: %s", module, out.Problem)
 	}
 	args := []string{q.env["QUINT"], "compile", "--target=tlaplus", "--main", module,
-		"--invariant", "true", "--apalache-version", q.apalache, fmt.Sprintf("--server-endpoint=localhost:%d", proc.Port()), "--verbosity=0", file}
+		"--invariant", "true", "--apalache-version", q.apalache, fmt.Sprintf("--server-endpoint=%s:%d", serverHost, proc.Port()), "--verbosity=0", file}
 	out = q.session.captureHeld(ctx, checker.Command{Args: args, Dir: dir, Env: q.env, Timeout: limit, Deadline: deadline, SplitStderr: true})
 	if tool := verdict.Fetched(out); tool != "" {
 		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: Quint tried to fetch %s", module, tool)
@@ -220,7 +231,7 @@ func (q *search) runTLC(ctx context.Context, m *tlaModule, module string, c tlcC
 		return checker.Output{Code: -1, Problem: manifest.OneLine(err.Error())}
 	}
 	args := []string{filepath.Join(q.env["JAVA_HOME"], "bin", "java"),
-		"-Xmx" + cmp.Or(q.bounds.Heap, "1G"), tlcStackSize, tlcCollector, "-Djava.io.tmpdir=" + meta,
+		"-Xmx" + cmp.Or(q.bounds.Heap, "1G"), tlcStackSize, tlcCollector, "-Djava.io.tmpdir=" + meta, statisticsOptInDomain,
 		"-cp", q.jar(), "tlc2.TLC", "-deadlock", "-workers", cmp.Or(q.bounds.Workers.String(), "1"),
 		"-metadir", meta, main}
 	release, out := q.session.holdSlots(ctx, q.workers, true)

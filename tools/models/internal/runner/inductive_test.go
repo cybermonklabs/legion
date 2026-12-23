@@ -508,7 +508,7 @@ func TestCIPartsRunOnlyTheirOwnChecks(t *testing.T) {
 			}
 			s.model(t.Context(), chosen[0], nil)
 			if rows, exit := rowsOf(s.results.Rows), s.results.ExitCode(); !slices.Equal(rows, tc.rows) || exit != tc.exit {
-				t.Fatalf("rows %q, exit %d; want %q, exit %d", rows, exit, tc.rows, tc.exit)
+				t.Fatalf("rows %q, exit %d; want %q, exit %d; report: %+v", rows, exit, tc.rows, tc.exit, s.results.Rows)
 			}
 		})
 	}
@@ -566,7 +566,7 @@ func TestCIPartsProofObligations(t *testing.T) {
 			s.options.Report = filepath.Join(t.TempDir(), "report.jsonl")
 			s.model(t.Context(), chosen[0], nil)
 			if exit := s.results.ExitCode(); calls != 1 || exit != tc.exit {
-				t.Fatalf("checker ran %d times and exited %d; want 1 run and exit %d: %v", calls, exit, tc.exit, rowsOf(s.results.Rows))
+				t.Fatalf("checker ran %d times and exited %d; want 1 run and exit %d: %+v", calls, exit, tc.exit, s.results.Rows)
 			}
 			if _, err := os.Stat(filepath.Join(filepath.Dir(s.options.Report), "inductive-fixture-obligation.out")); err != nil {
 				t.Fatal(err)

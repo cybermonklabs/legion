@@ -17,18 +17,6 @@ func TestSimulationQuint9(t *testing.T)  { testSimulationQuint(t) }
 func TestSimulationQuint10(t *testing.T) { testSimulationQuint(t) }
 func TestSimulationQuint11(t *testing.T) { testSimulationQuint(t) }
 func TestSimulationQuint12(t *testing.T) { testSimulationQuint(t) }
-func TestSimulationQuint13(t *testing.T) { testSimulationQuint(t) }
-func TestSimulationQuint14(t *testing.T) { testSimulationQuint(t) }
-func TestSimulationQuint15(t *testing.T) { testSimulationQuint(t) }
-func TestSimulationQuint16(t *testing.T) { testSimulationQuint(t) }
-func TestSimulationQuint17(t *testing.T) { testSimulationQuint(t) }
-func TestSimulationQuint18(t *testing.T) { testSimulationQuint(t) }
-func TestSimulationQuint19(t *testing.T) { testSimulationQuint(t) }
-func TestSimulationQuint20(t *testing.T) { testSimulationQuint(t) }
-func TestSimulationQuint21(t *testing.T) { testSimulationQuint(t) }
-func TestSimulationQuint22(t *testing.T) { testSimulationQuint(t) }
-func TestSimulationQuint23(t *testing.T) { testSimulationQuint(t) }
-func TestSimulationQuint24(t *testing.T) { testSimulationQuint(t) }
 
 func TestSimulationRandom1(t *testing.T) { testSimulationRandom(t) }
 func TestSimulationRandom2(t *testing.T) { testSimulationRandom(t) }

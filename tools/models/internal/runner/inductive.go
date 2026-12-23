@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/buildjob"
@@ -210,7 +211,7 @@ func (ind *inductive) verify(ctx context.Context, s *session, tree string, flags
 		start = startApalache
 	}
 	env := maps.Clone(s.env)
-	env["JVM_ARGS"] = "-Xmx" + ind.bounds.Heap + " -Xss16m"
+	env["JVM_ARGS"] = strings.TrimSpace(env["JVM_ARGS"] + " -Xmx" + ind.bounds.Heap + " -Xss16m " + statisticsOptInDomain)
 	launcher := filepath.Join(s.env["QUINT_HOME"], "apalache-dist-"+s.apalache, "apalache", "bin", "apalache-mc")
 	waited, cancel := context.WithDeadline(ctx, deadline)
 	proc, err := start(waited, checker.Command{Args: []string{launcher, "server", "--port=0"}, Dir: work, Env: env}, 0)

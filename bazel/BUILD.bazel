@@ -18,6 +18,7 @@ exports_files(
 )
 
 exports_files([
+    "archives.MODULE.bazel",
     "chromium-runtime.lock.json",
     "firefox-runtime.lock.json",
     "webkit-runtime.lock.json",

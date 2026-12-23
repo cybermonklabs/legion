@@ -72,7 +72,7 @@ filegroup(
         "pinned/nats-server-config-reloader/go.mod",
         "pinned/nats-server-config-reloader/go.sum",
     ],
-    visibility = ["//packages/envoy/infra/gcp:__pkg__"],
+    visibility = ["//bazel/tools:__pkg__"],
 )
 
 # keep
