@@ -210,3 +210,10 @@ func controllerRuleFaults(routes []apiRoute) []string {
 	}
 	return faults
 }
+
+// namesControllerRule reports whether route admits a project's controller without its scopes,
+// as the row's alternative (OAuthAlternative) or as an authority rule's.
+func namesControllerRule(route apiRoute) bool {
+	return route.OAuthAlternative == controllerRule ||
+		slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool { return rule.Alternative == controllerRule })
+}

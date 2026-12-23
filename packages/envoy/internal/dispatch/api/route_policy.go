@@ -62,13 +62,6 @@ func (route apiRoute) handlerRefusalCodes() []apicode.Code {
 	return codes
 }
 
-// namesControllerRule reports whether route admits a project's controller without its scopes,
-// as the row's alternative (OAuthAlternative) or as an authority rule's.
-func namesControllerRule(route apiRoute) bool {
-	return route.OAuthAlternative == controllerRule ||
-		slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool { return rule.Alternative == controllerRule })
-}
-
 // layerRefusalCodes are the codes a layer the mount runs a /api/v2 row behind may write (the
 // decoder, the gates, the keyed layer and the drain): every code the published OpenAPI document
 // names for the row (openAPIOperationCodes), and the five it leaves out because no layer writes

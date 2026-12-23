@@ -497,10 +497,9 @@ var (
 	MessageIDInput  = both("MESSAGE_ID_INPUT", http.StatusBadRequest)
 	MessageInput    = both("MESSAGE_INPUT", http.StatusBadRequest)
 	MessageNotFound = both("MESSAGE_NOT_FOUND", http.StatusNotFound)
-	// MessageTargetChanged refused a message's create or Retry whose target changed while its
-	// delivery was being recorded. No route answers it now, since the relay sends each delivery
-	// after the request has answered, but the replay of an answer kept under its request key
-	// before that change still carries it.
+	// MessageTargetChanged refuses a message's create or Retry whose target changed while its
+	// delivery was being recorded. No route answers it: no request sends its delivery, which the
+	// relay sends after the request has answered.
 	MessageTargetChanged = both("MESSAGE_TARGET_CHANGED", http.StatusConflict)
 	// NearCopyCheckIDInput refuses a near-copy check's {id} in a path that is no whole uuid.
 	NearCopyCheckIDInput  = both("NEAR_COPY_CHECK_ID_INPUT", http.StatusBadRequest)
