@@ -3,6 +3,7 @@ import Engine.Proofs.R12b.ReplayHistory
 import Engine.Proofs.FairContinuation.Prefix
 import Engine.Proofs.R12b.SettledClock
 import Engine.Proofs.R12b.AttemptEnd
+import Engine.Proofs.R12b.Quiet
 
 namespace Engine.V7.Proofs.R12b.ParentTrace
 
@@ -568,5 +569,184 @@ theorem oneSlotEndsIdleReader (merge : OpaqueMerge.State) :
 
 #print axioms configuredOneSlotParentWait
 #print axioms configuredOneSlotParentFork
+
+private def personAsk : PersonAsk := ⟨key, 0, .issueProgress⟩
+private def personStamp : OpaqueModeDrain.Effect := ⟨2, .personAsk, .a2, 0⟩
+private def authorPersonLabel : TimedFleet.Event := .base (.engine (.engine (.authorAsk 2 3)))
+private def commitPersonLabel : TimedFleet.Event := .base (.engine (.engine (.commitAsk 2)))
+private def declarePersonLabel : TimedFleet.Event := .base (.engine (.engine (.declarePersonWait 0 2 3)))
+private def registerPersonLabel : TimedFleet.Event := .base (.engine (.engine (.acceptPersonWait 0)))
+
+private def personAuthored (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := due merge
+  capture s authorPersonLabel (withWorld s { (world s) with agents := { (world s).agents with
+    personAskIntents := put (world s).agents.personAskIntents 2 (some personAsk) } })
+
+private def personCommitted (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := personAuthored merge
+  capture s commitPersonLabel (withWorld s { (world s) with dispatch := { (world s).dispatch with
+    personAsks := put (world s).dispatch.personAsks 2 (some personAsk) } })
+
+private def personDeclared (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := personCommitted merge
+  capture s declarePersonLabel (withWorld s { (world s) with agents := { (world s).agents with
+    personWaitIntents := put (world s).agents.personWaitIntents 0 (some 2) } })
+
+def parentPersonWaiting (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := personDeclared merge
+  capture s registerPersonLabel (withWorld s { (world s) with daemon := { (world s).daemon with
+    personWaits := put (world s).daemon.personWaits 0 (some 2) } })
+
+private theorem authorPerson (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) :
+    RuleRunner.Step (rules v) (due merge) .agent (.fleet authorPersonLabel) (personAuthored merge) := by
+  let s := due merge
+  let t := (personAuthored merge).fleet
+  have edge : TimedFleet.Step s.fleet .agent authorPersonLabel t :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _
+      (.authorAsk _ 2 0 3 personAsk parent rfl rfl rfl rfl ⟨rfl, rfl⟩ (List.mem_cons_self ..)) rfl)
+      trivial trivial) trivial trivial
+  apply liftNative v edge rfl rfl
+    (keepsBootFleet v _ (fun h => h) (fun h => h) (Or.inr trivial)) trivial
+    ⟨trivial, personAsk, rfl, ⟨parent, rfl, rfl, Or.inl rfl⟩, heldAtChoice merge,
+      ⟨rfl, rfl⟩, Or.inl ⟨⟨parent, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩
+  refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro i ⟨kind, id⟩ effect queued
+    cases kind <;> try cases queued
+    by_cases hi : i = 0 <;> by_cases hd : id = 2
+    · subst i; subst id
+      have same : personStamp = effect := Option.some.inj queued
+      subst effect
+      exact ⟨rfl, rfl, parent, rfl, (by intro h; cases h), rfl, rfl, rfl, rfl⟩
+    all_goals
+      change (if (decide (2 = id ∧ (none : Option PersonAsk) = none) &&
+        ((put (fun _ => none) 2 (some personAsk) id).any (fun a => decide (a.key.issue = i))))
+        then _ else none) = some effect at queued
+      simp [hi, hd, Ne.symm, put, personAsk, key] at queued
+  · rintro _ ⟨kind, _⟩ fired; cases kind <;> cases fired
+
+private theorem commitPerson (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) :
+    RuleRunner.Step (rules v) (personAuthored merge) .dispatch (.fleet commitPersonLabel) (personCommitted merge) := by
+  let s := personAuthored merge
+  let t := (personCommitted merge).fleet
+  have edge : TimedFleet.Step s.fleet .dispatch commitPersonLabel t :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _
+      (.commitAsk _ 2 personAsk parent rfl rfl rfl rfl) rfl) trivial trivial) trivial trivial
+  apply liftNative v edge rfl rfl
+    (keepsBootFleet v _ (fun h => h) (fun h => h) (Or.inr trivial)) trivial ⟨trivial, trivial⟩
+  refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro _ ⟨kind, _⟩ _ queued; cases kind <;> cases queued
+  · rintro i ⟨kind, id⟩ fired
+    cases kind <;> try cases fired
+    by_cases hi : i = 0 <;> by_cases hd : id = 2
+    · subst i; subst id
+      refine ⟨?_, fun _ => rfl⟩
+      intro effect stored
+      have same : personStamp = effect := Option.some.inj stored
+      subst effect
+      exact ⟨parent, rfl, Or.inl ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
+    all_goals
+      change (decide (2 = id ∧ (none : Option PersonAsk) = none) &&
+        ((put (fun _ => none) 2 (some personAsk) id).any (fun a => decide (a.key.issue = i)))) = true at fired
+      simp [hi, hd, Ne.symm, put, personAsk, key] at fired
+
+private theorem declarePerson (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) :
+    RuleRunner.Step (rules v) (personCommitted merge) .agent (.fleet declarePersonLabel) (personDeclared merge) := by
+  let s := personCommitted merge
+  let t := (personDeclared merge).fleet
+  have edge : TimedFleet.Step s.fleet .agent declarePersonLabel t :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _
+      (.declarePersonWait _ 2 0 3 personAsk parent rfl rfl rfl rfl ⟨rfl, rfl⟩ (List.mem_cons_self ..)) rfl)
+      trivial trivial) trivial trivial
+  apply liftNative v edge rfl rfl
+    (keepsBootFleet v _ (fun h => h) (fun h => h) (Or.inr trivial)) trivial
+    ⟨trivial, personAsk, rfl, rfl, ⟨parent, rfl, rfl, Or.inl rfl⟩, heldAtChoice merge,
+      ⟨rfl, rfl⟩, Or.inl ⟨⟨parent, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩
+  refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro _ ⟨kind, _⟩ _ queued; cases kind <;> cases queued
+  · rintro _ ⟨kind, _⟩ fired; cases kind <;> cases fired
+
+private theorem registerPerson (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) :
+    RuleRunner.Step (rules v) (personDeclared merge) .daemon (.fleet registerPersonLabel) (parentPersonWaiting merge) := by
+  let s := personDeclared merge
+  let t := (parentPersonWaiting merge).fleet
+  have edge : TimedFleet.Step s.fleet .daemon registerPersonLabel t :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _
+      (.acceptPersonWait _ 0 2 rfl rfl) rfl) trivial trivial) trivial trivial
+  apply liftNative v edge rfl rfl
+    (keepsBootFleet v _ (fun h => h) (fun h => h) (Or.inr trivial)) trivial
+    ⟨trivial, 2, personAsk, rfl, rfl, rfl, rfl, ⟨parent, rfl, rfl, Or.inl rfl⟩, heldAtChoice merge⟩
+  refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro _ ⟨kind, _⟩ _ queued; cases kind <;> cases queued
+  · rintro _ ⟨kind, _⟩ fired; cases kind <;> cases fired
+
+/-- An actual, unanswered person wait can coexist with the overdue child
+wait. It disables the competing idle-choice offer, not the child duty. -/
+theorem parentCanWaitOnPersonWithoutPayingChild (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) :
+    RuleRunner.Path (rules v) (due merge) (parentPersonWaiting merge) ∧
+    (world (parentPersonWaiting merge)).openPersonWait key ∧
+    ¬ NativeChoice.idleScope (parentPersonWaiting merge).fleet key ∧
+    NativeTiming.parentDue {} (parentPersonWaiting merge).fleet duty ∧
+    (fleet (parentPersonWaiting merge)).engine.owed duty = none := by
+  have dueNow := (configuredOneSlotParentWait merge .original).2.2.2.2.2.1
+  refine ⟨.next (.next (.next (.next .initial (authorPerson merge v)) (commitPerson merge v))
+      (declarePerson merge v)) (registerPerson merge v),
+    ⟨2, personAsk, rfl, rfl, rfl, rfl⟩, ?_, dueNow, rfl⟩
+  intro idle
+  exact idle.2.2.1 2 personAsk rfl rfl rfl
+
+def personWaitClock (merge : OpaqueMerge.State) (n : Nat) :=
+  Settled.atClock (parentPersonWaiting merge) (1 + n)
+
+theorem personWaitClockStep (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) (n : Nat) :
+    RuleRunner.Step (rules v) (personWaitClock merge n) .daemon (.fleet .tick) (personWaitClock merge (n + 1)) := by
+  have noWorker (id : Nat) (other : EscalationKey) :
+      (world (parentPersonWaiting merge)).daemon.attempts id ≠ some ⟨other, .worker, .running⟩ := by
+    intro observed
+    by_cases same : id = 3
+    · subst id; cases observed
+    · change put (put (fun _ : Nat => (none : Option Attempt)) 3 (some ⟨key, .architect, .pending⟩))
+        3 (some ⟨key, .architect, .running⟩) id = some _ at observed
+      simp [put, same] at observed
+  exact settledClockStep (rules := rules v) (parentPersonWaiting merge) (1 + n)
+    rfl rfl rfl rfl noWorker
+
+private def personWaitQueued (merge : OpaqueMerge.State) (n : Nat) : TimedFleet.State :=
+  let s := personWaitClock merge n
+  { s.fleet with fleet := { (fleet s) with engine := { (fleet s).engine with
+    pending := put (fleet s).engine.pending duty (some ⟨1 + n, 1 + n + 1⟩) } } }
+
+theorem personWaitEnqueueFork (merge : OpaqueMerge.State) (n : Nat) :
+    let s := personWaitClock merge n
+    RuleRunner.Step Original s .daemon (.fleet enqueueLabel)
+      (parentEnqueueState s duty (personWaitQueued merge n)) ∧
+    RuleRunner.Step (rules .dropsOverdueChildDuty) s .daemon (.fleet enqueueLabel)
+      (parentEnqueueState s duty s.fleet) ∧
+    duty.current (world s) ∧ (fleet s).engine.owed duty = none := by
+  let s := personWaitClock merge n
+  have initial := (parentCanWaitOnPersonWithoutPayingChild merge .original).2.2.2.1
+  have nowDue : NativeTiming.parentDue {} s.fleet duty :=
+    ⟨initial.1, initial.2.1, Or.inl rfl, 0, rfl, Nat.le_add_right 1 n⟩
+  obtain ⟨_, _, _, _, _, _, _, _, unheld⟩ := nowDue.1
+  have actual : TimedFleet.Step s.fleet .daemon enqueueLabel (personWaitQueued merge n) :=
+    .base _ _ _ _ (.engine _ _ _ _ (.overdueChild _ duty 0 (1 + n) 1 (1 + n + 1)
+      rfl nowDue.1 rfl (unheld rfl) (Nat.le_add_right 1 n) (Or.inl rfl) rfl) trivial trivial) trivial trivial
+  have envelope : NativeTiming.parentEnvelope s.fleet (personWaitQueued merge n) duty {} := by
+    intro entry _ found
+    have equal : (⟨1 + n, 1 + n + 1⟩ : ParentDuty) = entry := Option.some.inj found
+    subst entry
+    exact ⟨nowDue, rfl, rfl⟩
+  have drain : Original.permitsDrainFleet s enqueueLabel (personWaitQueued merge n) := by
+    refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ wrote; cases kind <;> cases wrote
+    · rintro _ ⟨kind, _⟩ wrote; cases kind <;> cases wrote
+  obtain ⟨good, bad, _⟩ := nativeParentEnqueueExact duty rfl rfl rfl rfl {} rfl actual envelope drain
+  exact ⟨good, bad, nowDue.1, rfl⟩
+
+#print axioms personWaitClock
+#print axioms personWaitClockStep
+#print axioms personWaitEnqueueFork
+
+#print axioms parentPersonWaiting
+#print axioms parentCanWaitOnPersonWithoutPayingChild
 
 end Engine.V7.Proofs.R12b.ParentTrace
