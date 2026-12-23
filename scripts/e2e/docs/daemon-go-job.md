@@ -44,12 +44,12 @@ The worker image has no `make`, so the Job does not build it.
 The bucket keeps one build under `out/builds/prepush-strace/<inputs>/`, where `<inputs>` is the hash that `install.sh --identity` prints on its `inputs=` line; it changes when `install-strace`'s `source.json`, `install.sh` or a patch changes.
 The build depends on those inputs alone, so the path names no project, and the client of every project reads the same build.
 That directory holds the binary as `strace` and the `install-identity.json` that `install.sh` wrote beside it, which records the inputs hash and the binary's SHA-256.
-The client reads that file, refuses the run when no build of the current inputs is there, copies the binary into the run's input and records its object, generation, SHA-256 and inputs hash as `prepush_strace` in `config.json`.
+The client reads that file, refuses the run when no build of the current inputs is there, and records the binary's object, generation and SHA-256 and the inputs hash as `prepush_strace` in `config.json`.
 A versioned bucket keeps the version that a replace or a delete leaves, and gcloud lists it; the client counts only the live object.
-When gcloud cannot list or read that file, or cannot copy the binary, the client refuses with gcloud's error and says the read or copy failed, not that the build is missing, and prints no rebuild command.
+When gcloud cannot list or read that file, or cannot read the binary's generation, the client refuses with gcloud's error and says the read failed, not that the build is missing, and prints no rebuild command.
 The client's checkout must hold the same `.github/actions/install-strace` as the tree the Job tests (`--ref` with `--patch`), because the inputs hash is the checkout's; otherwise the client refuses the run.
 The runner sets the variable only after the copy it fetched matches that SHA-256; on a mismatch it stops before any step.
-`--dry-run` copies no recorder, and its `config.json` has `"prepush_strace": null`.
+`--dry-run` reads no recorder, and its `config.json` has `"prepush_strace": null`.
 When the bucket holds no build of the current inputs, the client's refusal prints the command that builds a recorder and uploads it.
 When that file records other inputs, the refusal prints the same command and says the objects there must be removed first: the upload never replaces an object.
 Run it on a machine that has `make` and a glibc no newer than the worker image's, such as Ubuntu 24.04:
@@ -68,7 +68,14 @@ The runner reuses an executable on `PATH` only if both its version and SHA-256 m
 `LEGION_BUILD_JOB_SETTINGS` names an untracked JSON file with `bucket`, `labelDomain`, `managerKubeconfig`, `nodeSelector`, `owner` and `project`.
 The client needs `gcc`, `ldd`, `sha256sum` and `python3` for `install.sh --identity`, beside git, jq, kubectl and gcloud.
 The optional `namespace` defaults to `builds`.
-The bucket holds Job inputs and output, and the kubeconfig names the MultiKueue manager.
+The kubeconfig names the MultiKueue manager.
+`bucket` holds what runs share: the snapshots, the Go module archives, the jj and nats-server copies and the prepush strace recorder.
+The optional `worker`, `{"cluster": "<worker>", "bucket": "<its build bucket>", "account": "<service account>"}`, names the worker cluster that runs the Job.
+With it, the Job's pod template carries the annotation `<labelDomain>/cluster: <worker>`, which holds the Job and each retry of its pod to that worker, and the run's own inputs and outputs are in `worker.bucket`.
+Set `worker.bucket` to the bare bucket name that the worker gives its build pods in `BUILD_IO_BUCKET`, without `gs://` or an object path; with `worker`, `bucket` must be a bare bucket name too.
+If `worker.account` names a service account, the client uses it with `--impersonate-service-account` and `--verbosity=error` to write and read the run's own objects.
+The account is for a `worker.bucket` that the client's own account cannot write, so the client refuses it when `worker.bucket` is `bucket`, whose shared objects the client writes as itself.
+Without `worker`, MultiKueue picks the worker, and the run's inputs and outputs are in `bucket`.
 
 ```sh
 scripts/e2e/daemon-go-job.sh --ref HEAD \
@@ -105,11 +112,11 @@ Older checkouts whose NATS grant target declares `requires-docker` also report t
 The client prints `CI only, not run here` with the test name and what the Job lacks.
 If selection fails for a step, the Job names that step in the client output and runs all its requested tests.
 The Job runs the checkout script and the runner (`lib/daemon-go-job-run.sh`) from the client's tree, not from the commit under test.
-The Job reads its staged inputs from the build bucket.
+The Job reads its staged inputs from the run's bucket.
 A test that reads a file of another commit can still fetch it from GitHub.
 A module not in the cache can come from the module proxy.
 A node that is not x86_64 builds nats-server itself, as below.
-Its checkout (`lib/daemon-go-job-checkout.sh`) is made from two packs the client puts in the bucket.
+Its checkout (`lib/daemon-go-job-checkout.sh`) is made from two packs the client stages.
 The snapshot pack holds an anchor commit of main, its whole tree, and the commits and trees of its history without their files; the anchor is the newest first-parent ancestor of the checkout's merge base with `origin/main` committed before the start of the base's six-hour UTC window.
 The bucket keeps one snapshot per anchor under `out/builds/<project>/legion-snapshot/`, and the first client that needs it makes and uploads it.
 The run's own pack holds the commits and trees of the checkout's and `origin/main`'s history that the anchor's lacks, and every file the checkout's tree adds to the anchor's, so the two packs hold the whole history without its files, as a clone filtered by `blob:none` holds it.
@@ -141,7 +148,7 @@ The snapshot and module copies in that bucket use `daemon-go-cache/<project>/` a
 A regional upload sets Custom-Time.
 Before downloading a regional snapshot or module archive, the pod tries to renew that generation's Custom-Time, then downloads the same generation.
 A failed upload or renewal does not prevent the pod from using verified bytes.
-The NATS server and jj regional copies use their source object names followed by `.sha256-<digest>`.
+The NATS server, jj and prepush strace recorder copies there use their source object names followed by `.sha256-<digest>`.
 On a regional miss or digest mismatch, the pod reads the submitted generation from the source bucket.
 After a regional snapshot or module digest mismatch, the pod uses verified source bytes to replace the corrupt generation only if it is still live.
 If the submitted snapshot or module generation's download fails, the pod pins the current generation, verifies its bytes against the digest in the Job, and tries to renew that generation.
@@ -149,7 +156,7 @@ The pod stops without a cache-miss marker if either source download succeeds but
 If neither source generation is readable before tests start, the pod writes a cache-miss marker.
 The client submits at most one replacement Job within the original wait limit, and only when the marker matches the Job's sole failed pod and Kubernetes reports that pod's cache-miss exit.
 If the client cannot pin the replacement inputs, it exits 3 without a verdict.
-The run's own inputs (its pack, tools, configuration and patch) and its outputs stay in the settings' bucket.
+The run's own inputs (its pack, tools, configuration and patch) and its outputs are in the run's bucket: `worker.bucket`, or `bucket` without `worker`.
 
 `--race` enables the Go race detector; it is off by default.
 The runner enables cgo for Go tests.
@@ -199,7 +206,7 @@ When Envoy cannot report the title, the Job uses `Daemon Go test Job`.
 
 `--out` must name a new or empty directory.
 The output directory holds the Job manifest, `config.json` (the configuration the Job reads), `run.json`, `step-<n>.log`, `step-<n>.stderr.log`, `verdict.tsv`, and `artifacts/`.
-The same run data, except the manifest, is copied to the bucket.
+The same run data, except the manifest, is copied to the run's bucket.
 The client prints `RESULT <name> pass|fail|skip|missing|not_run packages=<packages> skipped_subtests=<count>` for each name and a final `VERDICT pass|fail|skip`.
 `run.json` records nonzero subtest skip counts by step and test.
 For an Envoy step, the Job runs the shared `database-skips.sh` checker on its JSON log if the tested tree contains `packages/envoy/scripts/database-skips.sh`.
