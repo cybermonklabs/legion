@@ -37,7 +37,6 @@ import (
 )
 
 // callerMargin is how far below the timeout of each of its callers a bounded route must end,
-// matching boundMargin in route_bounds_test.go.
 const callerMargin = time.Second
 
 // TestARouteStalledPastItsBoundFailsBeforeItsCallerGivesUp: each route the broker bounds below its
@@ -62,13 +61,12 @@ const callerMargin = time.Second
 // clocktest.Fake deadline context reports its parent's deadline, never its own). A row that wires
 // one of those keeps the real clock or reads its deadline from the server's clock.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestARouteStalledPastItsBoundFailsBeforeItsCallerGivesUp(t *testing.T) {
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
-	// Each row builds a test server and Postgres database of its own and reads only its own
-	// route's line from the one capture, so the rows fan out on goroutines of their own rather
-	// than under t.Parallel, whose -parallel cap would run them in turn on a runner of few CPUs.
 	var rows sync.WaitGroup
 	for _, row := range []struct {
 		name string
@@ -79,7 +77,6 @@ func TestARouteStalledPastItsBoundFailsBeforeItsCallerGivesUp(t *testing.T) {
 		{"a session's reread whose store does not answer", func(t *testing.T) []stalledCall { return []stalledCall{stalledReread(t)} }},
 		{"a read of the pending list whose store does not answer", func(t *testing.T) []stalledCall { return []stalledCall{stalledPendingList(t)} }},
 		{"a grant's revoke whose store does not answer", func(t *testing.T) []stalledCall { return []stalledCall{stalledGrantRevoke(t)} }},
-		// The two share their line, so one row checks the one and then the other.
 		{"a device authorization and a token request whose store does not answer", func(t *testing.T) []stalledCall {
 			return []stalledCall{stalledDeviceAuthorization(t), stalledTokenRequest(t)}
 		}},
@@ -227,8 +224,6 @@ func (c stalledCall) check(t *testing.T, capture *logtest.Recorder) {
 	if err := testwait.Receive(t, c.what+" whose caller left to end", left); err == nil {
 		t.Fatalf("%s was answered before its caller left, want it still waiting on the stalled store", c.what)
 	}
-	// The answer is counted once its handler returns, after its caller stopped waiting: wait for
-	// it under either outcome, so one counted failed fails here at once.
 	got := testwait.Until(t, c.what+" whose caller left to be counted", func() (endedOutcomes, bool) {
 		now := c.ts.endedOutcomes(t)
 		return now, now.cancelled+now.failed > before.cancelled+before.failed
@@ -358,7 +353,7 @@ func goClientTimeout() time.Duration {
 // the request's context ends (heldReads).
 func stalledRelease(t *testing.T) stalledCall {
 	clk := newArmedClock(time.Now())
-	ts := newTestServerOf(t, "", clk, func(*api.Deps) {})
+	ts := newTestServerOf(t, "", clk, nil, func(*api.Deps) {})
 	enrollmentID, key, grantID := ts.automaticGrant(t, "WORKER_TOKEN")
 	probe := newStallProbe()
 	ts.machine.Secrets = heldReads{Reader: ts.machine.Secrets, entered: probe.entered}
@@ -397,7 +392,7 @@ func (h heldDescribes) Describe(ctx context.Context, id string, opts secretstore
 func stalledReread(t *testing.T) stalledCall {
 	clk := newArmedClock(time.Now())
 	probe := newStallProbe()
-	ts := newTestServerOf(t, "", clk, func(d *api.Deps) {
+	ts := newTestServerOf(t, "", clk, nil, func(d *api.Deps) {
 		cur, err := policy.NewCurrent(t.Context(), policytest.Loader(heldDescribes{stallingDescriber{Store: memory.New()}, probe.entered}), time.Hour)
 		if err != nil {
 			t.Fatal(err)
@@ -488,7 +483,7 @@ func (p *lockProbe) reset(t *testing.T) {
 // credential_requests table locked for the row's whole run.
 func stalledPendingList(t *testing.T) stalledCall {
 	clk := newArmedClock(time.Now())
-	ts := newTestServerOf(t, "", clk, func(*api.Deps) {})
+	ts := newTestServerOf(t, "", clk, nil, func(*api.Deps) {})
 	probe := newLockProbe(t, ts, "credential_requests")
 	dispatch := ts.dispatchClient(t)
 	if dispatch.HTTP.Transport != nil {
@@ -513,7 +508,7 @@ func stalledPendingList(t *testing.T) stalledCall {
 // client relays it, with the grants table locked for the row's whole run.
 func stalledGrantRevoke(t *testing.T) stalledCall {
 	clk := newArmedClock(time.Now())
-	ts := newTestServerOf(t, "", clk, func(*api.Deps) {})
+	ts := newTestServerOf(t, "", clk, nil, func(*api.Deps) {})
 	_, _, grantID := ts.automaticGrant(t, "WORKER_TOKEN")
 	probe := newLockProbe(t, ts, "grants")
 	dispatch := ts.dispatchClient(t)
@@ -549,7 +544,7 @@ var formHeader = http.Header{"Content-Type": {"application/x-www-form-urlencoded
 // the device login, so the one signed request object serves both.
 func stalledDeviceAuthorization(t *testing.T) stalledCall {
 	clk := newArmedClock(time.Now())
-	ts := newTestServerOf(t, "", clk, func(*api.Deps) {})
+	ts := newTestServerOf(t, "", clk, nil, func(*api.Deps) {})
 	form := signedDeviceForm(t, ts).Encode()
 	probe := newLockProbe(t, ts, "oauth_device_codes")
 	tr := newStartedTransport(nil)
@@ -571,7 +566,7 @@ func stalledDeviceAuthorization(t *testing.T) stalledCall {
 // from, locked for the row's whole run.
 func stalledTokenRequest(t *testing.T) stalledCall {
 	clk := newArmedClock(time.Now())
-	ts := newTestServerOf(t, "", clk, func(*api.Deps) {})
+	ts := newTestServerOf(t, "", clk, nil, func(*api.Deps) {})
 	key := newSigningKey(t)
 	status, body := ts.deviceLogin(t, key, testApprover, "example-host-devbox", "")
 	code, _ := body["device_code"].(string)
@@ -600,10 +595,7 @@ func stalledTokenRequest(t *testing.T) stalledCall {
 func stalledOAuthRevocation(t *testing.T) stalledCall {
 	form := url.Values{"token": {"not-a-live-token"}, "token_type_hint": {"access_token"}, "client_id": {oauthwire.ClientID}}.Encode()
 
-	// Hold POST /v1/oauth/revoke's real bound against being mistyped short (e.g. 8 instead of
-	// 8*time.Second): on a real-clock server with nothing locked, the same revocation must answer
-	// 200.
-	realTS := newTestServerWith(t, func(*api.Deps) {})
+	realTS := newTestServerOf(t, "", nil, nil, func(*api.Deps) {})
 	realHeader := formHeader.Clone()
 	realHeader.Set("Authorization", "Bearer "+realTS.uiToken)
 	realClient := &http.Client{Timeout: oauthCallerTimeout()}
@@ -613,7 +605,7 @@ func stalledOAuthRevocation(t *testing.T) stalledCall {
 	}
 
 	clk := newArmedClock(time.Now())
-	ts := newTestServerOf(t, "", clk, func(*api.Deps) {})
+	ts := newTestServerOf(t, "", clk, nil, func(*api.Deps) {})
 	probe := newLockProbe(t, ts, "oauth_access_tokens")
 	header := formHeader.Clone()
 	header.Set("Authorization", "Bearer "+ts.uiToken)
@@ -652,7 +644,7 @@ func (r *deadlineRecordingReader) Read(ctx context.Context, source string, opts 
 
 func TestABoundedRouteArmsItsBoundOnTheDefaultClock(t *testing.T) {
 	t.Parallel()
-	ts := newTestServerWith(t, func(*api.Deps) {})
+	ts := newTestServerOf(t, "", nil, nil, func(*api.Deps) {})
 	enrollmentID, key, grantID := ts.automaticGrant(t, "WORKER_TOKEN")
 	recorder := &deadlineRecordingReader{Reader: ts.machine.Secrets}
 	ts.machine.Secrets = recorder

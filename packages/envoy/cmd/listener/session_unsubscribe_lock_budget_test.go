@@ -1,10 +1,5 @@
 package main
 
-// An unsubscribe's refollow writes the session consumer's filter under the session's lock, and it
-// waits for that lock only until the route's budget ends (sendRequestBudget). A lock held past
-// that budget leaves the filter as it was, and the route still answers 200 inside the client's
-// attempt. The fences on the same write are session_consumer_filter_fence_test.go's.
-
 import (
 	"context"
 	"fmt"
@@ -24,18 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// lockNotFreeLine is what a write of a session consumer's filter logs when the session's lock was
-// not free within the write's budget (storedFilterWrite).
 const lockNotFreeLine = "session consumer filter left unchanged: the session's lock was not free within the filter write's budget; the session's next heartbeat sets it"
 
-// An unsubscribe whose session's lock is held past the route's budget answers 200 and leaves the
-// consumer's filter as it was. A registration of the session holds that lock across its consumer
-// call and its writes, and the test holds it here in the same way. The route's filter write
-// (refollow) waits for the lock only until the route's budget of 3.5 s ends (sendRequestBudget,
-// storedFilterWrite, lockWithin), because the client reads no answer after its own 5 s attempt.
-// The topic is out of the row by then, so the route answers 200 and the listener logs one WARN
-// line. The filter keeps the topic until a later filter write. Control: the same unsubscribe sent
-// again with the lock free is such a write, and it takes the topic out of the filter.
 func TestAnUnsubscribeWhoseSessionLockIsHeldPastTheBudgetAnswers200AndLeavesTheFilter(t *testing.T) {
 	t.Parallel()
 	if sendRequestBudget >= contracts.ListenerCallTimeout {
@@ -75,7 +60,6 @@ func TestAnUnsubscribeWhoseSessionLockIsHeldPastTheBudgetAnswers200AndLeavesTheF
 	answered := startBudgetAnswer(fake, rig.mux.ServeHTTP, request().WithContext(t.Context()))
 	fake.AwaitArmedAt(t, "the held-lock unsubscribe's request budget", deadline)
 	awaitUsers(2, "the unsubscribe to wait for the held session lock")
-	// The consumer has a budget of its own, but the earlier route deadline must end the wait.
 	if armed := fake.Armed(); len(armed) == 0 || !armed[0].Equal(deadline) {
 		t.Fatalf("the held-lock unsubscribe armed %v, want the request budget %s to end the wait first", armed, deadline)
 	}
@@ -93,8 +77,6 @@ func TestAnUnsubscribeWhoseSessionLockIsHeldPastTheBudgetAnswers200AndLeavesTheF
 		t.Fatalf("with the session's lock held, the unsubscribe answered %d, want 200: the topic is out of the row, and only the filter write gave up", status)
 	}
 	unlock()
-	// The wait that gave up takes the lock once it is free and releases it at once (lockWithin),
-	// so nothing writes the filter after the test lets the lock go.
 	awaitUsers(0, "the held session lock and its canceled waiter to release")
 	requireFilter := func(topics ...string) {
 		t.Helper()
@@ -120,7 +102,6 @@ func TestAnUnsubscribeWhoseSessionLockIsHeldPastTheBudgetAnswers200AndLeavesTheF
 		t.Fatalf("with the session's lock free, the unsubscribe answered %d (%s), want 200", control.Code, control.Body.String())
 	}
 	requireFilter(kept)
-	// One line for the two unsubscribes: the control's write found the lock free.
 	rig.requireOneLogLine(t, "WARN", lockNotFreeLine, sessionID, map[string]any{
 		"after": filterAfterUnsubscribe,
 		"error": context.DeadlineExceeded.Error(),

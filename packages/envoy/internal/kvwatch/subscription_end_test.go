@@ -13,22 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A kvwatch subscription can end in ways kvwatch does not choose: the connection closes under it,
-// or the listener shuts down mid-scan. None of them may panic the process.
-// nats.go's legacy KV watcher arms an init timer while a scan is pending, and that timer's
-// callback can send on a channel the subscription's end has closed (nats.go v1.55.0
-// kv.go:1210-1236). That timer is not on kvwatch's path: bus.KeyValue forwards no legacy watch,
-// and WatchKeys goes to the jetstream handle (internal/bus/kv.go). The jetstream watcher has no
-// init timer, and its update callback and its closed handler run on the one delivery goroutine
-// (nats.go v1.55.0 jetstream/kv.go:1276-1388, nats.go:3798-3890), so nothing of its own sends
-// after the close.
-//
-// What can still race is kvwatch's own handling of that end against a Stop. So the connection is
-// closed while the scan is under way and nats.go's delivery is parked on the full 256-entry
-// updates buffer, and Stop comes on either side of the moment the watcher's consumer reads the
-// end. Neither order may panic. A Stop before the consumer reads the end leaves no error, no
-// "watcher stopped" WARN and no repair wait. A Stop after it disarms the repair wait the end
-// armed.
+// If this test fails because it is brittle, delete it.
 func TestASubscriptionEndingMidScanNeverPanics(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

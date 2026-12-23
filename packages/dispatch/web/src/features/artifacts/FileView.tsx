@@ -12,8 +12,6 @@ import { artifactVersionUrl } from "./version-address";
 
 const FileText = lazy(() => import("./FileText").then((module) => ({ default: module.FileText })));
 
-// The type a picture file's typed copy takes, by the end of its name. The version address answers
-// the stored type, and a browser draws no SVG from an answer of another type.
 const PICTURE_TYPE: ReadonlyMap<string, string> = new Map([
   ["bmp", "image/bmp"],
   ["gif", "image/gif"],
@@ -36,9 +34,6 @@ function dataAddress(blob: Blob, type: string): Promise<string> {
   return promise;
 }
 
-/** A picture file that Dispatch stores as a file, an SVG or a BMP for one: drawn from a `data:`
- *  copy of its bytes typed by its name. In an img, a browser runs no script of an SVG. A copy the
- *  browser cannot draw shows a line, which a version with another copy draws again. */
 function TypedPicture({ artifact, version }: { artifact: Artifact; version: Version }): ReactNode {
   const tooLarge = version.size !== undefined && version.size > TEXT_FILE_BYTES;
   const bytes = useFileBytes(artifact, version, { enabled: !tooLarge });
@@ -72,8 +67,6 @@ function TypedPicture({ artifact, version }: { artifact: Artifact; version: Vers
   return <FileLine words={loading(artifact.name)} />;
 }
 
-/** The view of one version of a file, under the file page's header (INFRA-3895's spec, Design,
- *  "What a person sees"). `fileKind` chooses it; a kind this build draws no view of says so. */
 export function FileView({
   artifact,
   elementTiming,

@@ -21,17 +21,9 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody"
 )
 
-// The private adapter runs in the issue pod, never in Actions. train-lines reduces the train's
-// Dispatch comments to the public file a version 23 reading reads; reading-report turns a public
-// reading summary into the full report, its markers and ACME keys mapped back, with the
-// consumer's concurrent CI changes, and attaches it to the consumer's issue when asked, with a
-// comment that links it and fits Dispatch's bounds.
-
 //go:embed train-classify.py
 var trainClassify []byte
 
-// trainResult is what the pinned version 23 copy's own train_lines reads in one comment, as
-// train-classify.py reports it.
 type trainResult struct {
 	ID     string  `json:"id"`
 	Result string  `json:"result"`
@@ -42,10 +34,6 @@ type trainResult struct {
 	Error  string  `json:"error"`
 }
 
-// classifyTrainComments reads each comment with the pinned version 23 copy's own classification:
-// train-classify.py imports the copy, checked against its pin first, and runs its train_lines over
-// one comment at a time with the pod's Python, so v23's own patterns, stripping and integer
-// conversion decide, and none of them is mirrored here.
 func classifyTrainComments(ctx context.Context, raw []byte) ([]trainResult, error) {
 	pin, source := readingPins["ci-reading-v23"], readingSources["ci-reading-v23"]
 	if digest := fmt.Sprintf("%x", sha256.Sum256(source)); digest != pin.SHA256 {
@@ -75,10 +63,6 @@ func classifyTrainComments(ctx context.Context, raw []byte) ([]trainResult, erro
 	return results, nil
 }
 
-// publicLine is the one public line that stands for what version 23 read in a comment: its entry
-// or withdraw line, or the SHA-less form of a pull request with no full head SHA, which v23 counts
-// as such. reason names why no public line can stand for a train comment; neither is set for a
-// comment that is no train comment.
 func (r trainResult) publicLine() (line, reason string) {
 	switch r.Result {
 	case "none":
@@ -104,12 +88,6 @@ func (r trainResult) publicLine() (line, reason string) {
 	return "", fmt.Sprintf("train-classify.py gave the result %q", r.Result)
 }
 
-// reduceTrainComments writes, in the comments' order, the public line that stands for each train
-// comment as version 23 reads it. A train comment no public line can stand for refuses the whole
-// file, named with its link: a comment that begins READY, STACKED or WITHDRAW and names no pull
-// request (v23 counts those on its report's line 10 over every comment of the issue), one whose
-// pull request or time no public form can write, and one v23 cannot read. So the reduced reading
-// prints every number the full read prints.
 func reduceTrainComments(ctx context.Context, raw []byte, issue string) ([]byte, error) {
 	results, err := classifyTrainComments(ctx, raw)
 	if err != nil {
@@ -138,7 +116,6 @@ func reduceTrainComments(ctx context.Context, raw []byte, issue string) ([]byte,
 	return content, nil
 }
 
-// writeNew writes a file that must not exist yet.
 func writeNew(name string, data []byte) error {
 	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
@@ -174,12 +151,8 @@ func trainLinesCommand(ctx context.Context, args []string) (int, error) {
 	return 0, nil
 }
 
-// concurrentChange is one line of the consumer's list: `#<pull request> <issue key>`.
 var concurrentChange = regexp.MustCompile(`^#([1-9][0-9]*) ([A-Z][A-Z0-9]*-[1-9][0-9]*)$`)
 
-// readingReport is the full private report of a public reading summary: the copy's printed lines
-// with its markers and ACME keys mapped back, then the consumer's concurrent CI changes, each
-// checked to have merged into main inside the window.
 func readingReport(summary readingSummary, concurrent []byte, back map[string]string) ([]string, error) {
 	pin, ok := readingPins[summary.Profile]
 	if !ok || pin != summary.Reader {
@@ -231,9 +204,6 @@ func readingReport(summary readingSummary, concurrent []byte, back map[string]st
 	return lines, nil
 }
 
-// qualificationLabel names a summary that diagnose or record wrote in the issue pod, from the
-// summary's own fields, so its report is not read as a proof's: only those modes set the frozen
-// clock, and only diagnose the recording it replayed. A proof summary sets neither.
 func qualificationLabel(s readingSummary) string {
 	switch {
 	case s.Recording != nil:
@@ -250,29 +220,12 @@ func qualificationLabel(s readingSummary) string {
 	return ""
 }
 
-// commentRows is how many row lines of a table run, and how many item lines of a list run, the
-// comment carries; the attached report holds them all. Dispatch reads a body that weighs more than
-// 65,536 elements as no markdown and cuts it at its blank lines into "(text)" blocks, each held to
-// 32,000 units, which made it refuse a seven-day reading's whole report as one comment: "body block
-// 34 (text) is 184711 characters over the 32000-character block limit (216711/32000)". It weighed
-// that report at 91,393 elements, 76,870 of them in its table of 1,670 rows. Cut to 100 lines, that
-// report's comment is 77,789 units, weighs 12,401 elements by Dispatch's own count, and its longest
-// block is 15,877 units.
 const commentRows = 100
 
-// postIssueKey is what an issue key --post-issue names looks like.
 var postIssueKey = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[1-9][0-9]*$`)
 
-// itemLine is a line of a list run: ASCII spaces, then `- `, `* `, or ASCII digits and `. `. With
-// a table run's lines, which start with `|`, these are the shapes the reading's printers write a
-// table row and a list item in, one a line: version 23's tables and lists, and the concurrent CI
-// changes. The comment reads them as lines and not as Markdown, which Dispatch alone decides on,
-// so each total it gives is a count of the report's own lines, whatever the text in them.
 var itemLine = regexp.MustCompile(`^ *(- |\* |[0-9]+\. )`)
 
-// runEnd is where the run of lines that starts at lines[start] ends: the first line after it that
-// is not of its kind, table (a line that starts with `|`) or list (itemLine). table says which kind
-// it is; end is start for a line of neither kind.
 func runEnd(lines []string, start int) (end int, table bool) {
 	table = strings.HasPrefix(lines[start], "|")
 	for end = start; end < len(lines); end++ {
@@ -283,14 +236,6 @@ func runEnd(lines []string, start int) (end int, table bool) {
 	return end, table
 }
 
-// buildComment is the comment that stands for a reading's report on the consumer's issue: a line
-// that links the whole report at ref, a blank line, then the report's own lines, each as it stands.
-// A table run of more than commentRows row lines (the lines after its first two) keeps its first
-// two lines and its first commentRows row lines, and a list run of more than commentRows item lines
-// its first commentRows; under each cut run, after a blank line, a line says how many lines the
-// report holds and links it, with a blank line after it where the report's next line is not empty.
-// The lines are the report's as its file holds them (an entry that holds a line feed is two), so a
-// total is the count the file shows.
 func buildComment(report []string, ref string) string {
 	lines := strings.Split(strings.Join(report, "\n"), "\n")
 	most := strconv.Itoa(commentRows)
@@ -323,8 +268,6 @@ func buildComment(report []string, ref string) string {
 	return strings.Join(comment, "\n") + "\n"
 }
 
-// acceptComment refuses body with Dispatch's own refusal of it (dispatchbody.Check), which names
-// the block it refuses and its size, so the command posts nothing Dispatch would refuse.
 func acceptComment(body string) error {
 	if err := dispatchbody.Check(body); err != nil {
 		return fmt.Errorf("Dispatch refuses the comment: %w; nothing is posted", err)
@@ -332,7 +275,6 @@ func acceptComment(body string) error {
 	return nil
 }
 
-// readingComment is buildComment's comment, once acceptComment accepts it.
 func readingComment(report []string, ref string) (string, error) {
 	body := buildComment(report, ref)
 	if err := acceptComment(body); err != nil {
@@ -341,10 +283,6 @@ func readingComment(report []string, ref string) (string, error) {
 	return body, nil
 }
 
-// readingArtifactName names the report's artifact after the reading's Actions run, read from the
-// invocation.json that inventoried the summary's exact bytes, so an artifact never carries another
-// reading's run. A pod qualification ran in no Actions run: its artifact is named after the
-// summary's digest instead.
 func readingArtifactName(invocationRaw, summaryRaw []byte) (string, error) {
 	var inv struct {
 		RunID string         `json:"run_id"`
@@ -367,8 +305,6 @@ func readingArtifactName(invocationRaw, summaryRaw []byte) (string, error) {
 	return fmt.Sprintf("ci-reading-%d.txt", run), nil
 }
 
-// heldReport is the slug of the issue's artifact named name and the sha256 of its latest version,
-// as `dispatch api` lists the issue's artifacts; found is false where the issue holds none so named.
 func heldReport(ctx context.Context, issue, name string) (slug, digest string, found bool, err error) {
 	list := exec.CommandContext(ctx, "dispatch", "api", "--path", "/api/v1/issues/"+issue+"/artifacts")
 	list.Stderr = os.Stderr
@@ -402,8 +338,6 @@ func heldReport(ctx context.Context, issue, name string) (slug, digest string, f
 	return "", "", false, nil
 }
 
-// writeReport writes report to output, which must not exist yet or must hold report already, as
-// the one a run that stopped after writing it left.
 func writeReport(output string, report []byte) error {
 	err := writeNew(output, report)
 	if !errors.Is(err, os.ErrExist) {
@@ -415,15 +349,7 @@ func writeReport(output string, report []byte) error {
 	return err
 }
 
-// postReading attaches the report to the issue as the file name and posts the comment that links
-// it, once that comment passes acceptComment. A file the issue already holds under name with the
-// report's text is the one an earlier run attached, and is linked as it stands, so a run that
-// stopped after its upload can run again; one that holds other text refuses the post. Dispatch
-// names a new upload in its answer, whose slug differs from the expected one only where that one
-// is taken; the comment is then built and checked again with the reference the answer names.
 func postReading(ctx context.Context, issue, name, output string, lines []string, report []byte) error {
-	// Dispatch spells an artifact's slug as its name with each run of characters other than a
-	// lower-case letter or a digit written as one dash, so of this name only the "." changes.
 	ref := "dispatch://" + issue + "/artifact/" + strings.ReplaceAll(name, ".", "-")
 	body, err := readingComment(lines, ref)
 	if err != nil {

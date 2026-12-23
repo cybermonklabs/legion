@@ -96,6 +96,10 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels, takeDeadline, delivery.WithShortTestHolds(boot.DeliveryShortHolds))
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
+			// exitBoot's os.Exit skips main's deferred stop of the rate publisher, which runs by now:
+			// end the process's loops first, as the other exits do, then stop it.
+			cancel()
+			state.stopGitHubRate()
 			state.exitBoot()
 		}
 		// dispatch://INFRA-3931: each project whose legion_settings row names a Legion daemon has
@@ -112,6 +116,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)
 			cancel()
 			stopIntakes()
+			state.stopGitHubRate()
 			state.exitBoot()
 		}
 		// The CI intake, the one writer of Dispatch's CI record, reads
