@@ -18,22 +18,6 @@ const withdrawnDecision = "\n:::ask{#close-decision urgency=\"med\" multiple=\"f
 
 const specFormTreeTemplate = "api spec form tree under ACME-1 (clonedSpecFormTree)"
 
-// A reopen and the repair pass each open an approval request again and, in the same transaction,
-// move it to the latest version of each document that a settlement wrote while the issue was
-// closed (docs.Service.FollowClosedIssueVersions). Each judges the versions that the request
-// names once it has moved. A request opened at a clean version 1, whose spec a browser edit
-// breaks while the issue is closed, at version 2, is left resolved with the findings of version 2
-// as its reason, and the read route refuses version 2 too: each of the seven fixture texts of
-// v-form, one at a time, on each of the two paths. The control, the control of v-form: an edit to
-// a statement of two sentences of 25 words each leaves the request open at version 2.
-//
-// The other order: a document that the reopen leaves owed, because it holds a block ask that the
-// close withdrew or a browser edit of the closed period that no settlement saved yet, is judged
-// at the version that the request named, and the request opens there. The settlement that the
-// reopen leaves owed then moves the open request to its version with no judgment, as each version
-// write moves an open request: the request names that version and waits on its agent, and a
-// person's approval of a version that breaks the form is refused. The control: a clean edit is
-// approved.
 // If this test fails because it is brittle, delete it.
 func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 	t.Parallel()

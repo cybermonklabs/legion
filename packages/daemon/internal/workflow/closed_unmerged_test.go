@@ -70,8 +70,6 @@ func noneOpenAfter(key, repo string, number int) intake.PullRequestBranchReadDon
 	return intake.PullRequestBranchReadDone{Issue: key, Generation: 1, Repo: repo, Number: number}
 }
 
-// A pull request closed with no merge while another of its issue's set is open tells the architect
-// in a notice of its own kind and moves nothing (dispatch://INFRA-5910 D5).
 func TestAPullRequestClosedUnmergedWhileAnotherIsOpenKeepsTheOtherInTheSet(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -117,8 +115,6 @@ func TestAPullRequestClosedUnmergedWhileAnotherIsOpenKeepsTheOtherInTheSet(t *te
 	}
 }
 
-// The last open pull request of an issue's set closed with no merge, after another merged, makes
-// the daemon judge the close again (dispatch://INFRA-5910 D5, Verification v16 c-unmerged).
 func TestTheLastOpenPullRequestClosedUnmergedAfterAnotherMergedJudgesTheCloseAgain(t *testing.T) {
 	t.Parallel()
 	merging := func(t *testing.T) (*pgxpool.Pool, func(string, intake.Fact) intake.Result, record.Issue) {
@@ -191,9 +187,6 @@ func TestTheLastOpenPullRequestClosedUnmergedAfterAnotherMergedJudgesTheCloseAga
 	})
 }
 
-// The last open pull request of an issue's set closed with no merge, while none merged, tells the
-// architect as the daemon does today (dispatch://INFRA-5910 D5), once the daemon's read of the
-// issue's branch on GitHub finds no other pull request open there.
 func TestTheLastOpenPullRequestClosedUnmergedWithNoneMergedTellsTheArchitectAsToday(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -249,9 +242,6 @@ func TestTheLastOpenPullRequestClosedUnmergedWithNoneMergedTellsTheArchitectAsTo
 	}
 }
 
-// Close and early-merge notices name the pull request's task: a is reviewing while b leaves the
-// issue in implementing. Close cases cover a known open peer, a peer found by the branch read,
-// and no peer; the early merge has no peer.
 func TestCloseNoticesNameTheClosedPullRequestsTaskPhase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

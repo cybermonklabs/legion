@@ -8,9 +8,6 @@ import (
 	"testing"
 )
 
-// A dispatch client older than this release reads the singular route on every issue create and
-// takes null as "no model": it is kept with that contract, answering the project's first source,
-// so a client and server that ship separately do not turn every create into "Could not check".
 func TestArchitectureSourceSingularReadForOlderClients(t *testing.T) {
 	t.Parallel()
 	handler, _ := newArchitectureSourceServer(t, twoSourceFake())
@@ -37,10 +34,6 @@ func TestArchitectureSourceSingularReadForOlderClients(t *testing.T) {
 	}
 }
 
-// `dispatch architecture-sync` from a client older than this release posts the singular sync and
-// prints the one row it answers. It is kept: every source is attempted, and the row answered is
-// the first that failed, or the first when none did, so a failure on any source reaches that
-// client. An access failure is recorded on its row rather than refused with a 409.
 func TestArchitectureSourceSingularSyncForOlderClients(t *testing.T) {
 	t.Parallel()
 	sync := func(t *testing.T, handler http.Handler, project string) *httptest.ResponseRecorder {

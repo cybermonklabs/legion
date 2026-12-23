@@ -1,10 +1,3 @@
-// broker_values_line_test.go drives every broker-answer value this CLI prints to a terminal -
-// request and grant ids, a request's state, who decided it and the broker's sentence about it, the
-// approver a pending request waits on, the ids enroll, a pod's enrolment and a sign-in print, a
-// pod refusal's code, and the cells of the machine and grant tables - with a control character in
-// it, each of which must print on one line. The ids register prints are driven in
-// hostmode_linux_test.go (TestRegisterPrintsTheBrokersEnrollmentOnOneLine), beside register's
-// other tests, since register takes the helper's answer only on Linux.
 package main
 
 import (

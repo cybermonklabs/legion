@@ -238,10 +238,6 @@ test("a release the reader stopped says in Details that it may have been made, n
   }
 });
 
-// A release the reader stopped may have been made, so the press that sent it still answers the
-// claim's going up to the bound after its end: the read that finds the claim gone 2 s later takes
-// the claim's box away with the focus on Release, and the focus goes to the row's None, not to the
-// page's body.
 test("a release the reader stopped, read made after it, hands Release's focus to the row's None", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const agents = spyOn(api, "listAgentStates").mockImplementation(
@@ -285,10 +281,6 @@ test("a release the reader stopped, read made after it, hands Release's focus to
   }
 });
 
-// The press that sent a release the reader stopped answers the claim's going only up to the bound
-// after the stop (`openEndingBound`): a read that finds the claim gone later than that is no
-// answer of the reader's press, so the claim's box goes with the focus on Release and the focus
-// stays on the page's body, as it does for any change the reader did not make.
 test("guard: a release the reader stopped, read made past the bound after it, leaves Release's focus on the page's body", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const agents = spyOn(api, "listAgentStates").mockImplementation(

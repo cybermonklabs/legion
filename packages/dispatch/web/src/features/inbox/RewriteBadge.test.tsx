@@ -109,9 +109,6 @@ test("a failed rewrite reads Rewrite failed, says why only in its tooltip, and t
   }
 });
 
-// The card draws the badge in its header after who asked, in the page's main content
-// (`AskHeader`'s `badge`), and the press draws Rewriting… in the button's place at once
-// (`useAskRewrite`'s `running`).
 test("Rewrite failed hands the focus on at its press", async () => {
   const user = userEvent.setup();
   const stopFocusFixup = emulateChromiumFocusFixup();

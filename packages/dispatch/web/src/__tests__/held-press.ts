@@ -4,8 +4,6 @@ import type { UserEvent } from "@testing-library/user-event";
 
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 
-/** The name when `control` holds the focus, else the focused element's tag, so a failure prints
- *  `BODY` when the focus drops to the page body. */
 export function focusedName(control: Element, name: string): string | undefined {
   return document.activeElement === control ? name : document.activeElement?.tagName;
 }

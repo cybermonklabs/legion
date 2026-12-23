@@ -52,16 +52,6 @@ func stepRunsOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	return runs
 }
 
-// A run whose place no step of the walk of its run holds ends at the next settle of its issue,
-// stopped, and the daemon logs why. The way back of a rollback dropped the plan rows of task a
-// while the implementer ran task a's step 1, so after the roll forward the issue walks today's
-// line, where no step is task a's: no start and no end of that line names the place, and the
-// settle, which reads every open run of the issue a fact touched, is where it ends. Its end is the
-// record its start wrote, ended, under the id of that start, and it names the session and the
-// model of the daemon's read of the implementer at that end, as every end of a run does. The runs
-// of today's line go on as any run does: the boot opens implementing's, the move to testing ends
-// it and starts testing's, which stays open. The control is the same issue with its plan rows
-// kept: task a's step 1 ends passed with the move, naming the same read, and nothing is logged.
 func TestARunOnNoStepOfItsWalkEndsAtTheNextSettle(t *testing.T) {
 	t.Parallel()
 	for _, dropped := range []bool{true, false} {
@@ -119,11 +109,6 @@ func TestARunOnNoStepOfItsWalkEndsAtTheNextSettle(t *testing.T) {
 	}
 }
 
-// After the issue-plan way back clears task-stopped or children and drops the plan, a roll
-// forward gives the held issue the default plan with a plain hold. The retry releases a stopped
-// root into the phase it is held from, a person's todo on it starts that phase's role, and the
-// last child's leave of a parent held for its children applies and starts no retro. Each control
-// keeps its plan rows and the reason of the hold, which its plan holds.
 func TestAHoldWhosePlanRowsTheWayBackDroppedIsAPlainHold(t *testing.T) {
 	t.Parallel()
 	for _, dropped := range []bool{false, true} {

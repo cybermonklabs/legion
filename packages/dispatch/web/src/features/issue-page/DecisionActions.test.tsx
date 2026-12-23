@@ -343,9 +343,6 @@ test("Keep keeps the focus while its Keep is out, held rather than disabled, and
   }
 });
 
-// Guard: Keep puts the focus on the decision's own row at its press (`keepFocusOnRow`), before its
-// write goes out, so how that write ends decides nothing: a Keep that lands with no answer to give
-// (`KEY_COMMITTED`) leaves the focus on the row through the read after it.
 test("guard: Keep pressed by keyboard puts the focus on the decision's row at its press, and a landing with no answer leaves it there", async () => {
   const keepDecision = spyOn(api, "keepDecision").mockRejectedValue(
     new ApiError(409, { code: "KEY_COMMITTED", error: "already made" })
@@ -414,11 +411,6 @@ test("Send change keeps the focus while its change is out, held rather than disa
   }
 });
 
-// The same for the Send on a kept Change's own line, which a reload draws where Dispatch has not
-// confirmed the Change: while the read of the document its press starts is out, it is held, never
-// disabled, so it keeps the focus, and a second press reads nothing and sends nothing. The write
-// that follows the read stands in for the kept one and takes the line away, and the press's
-// hand-off keeps the focus in the page's main rather than dropping it to the body.
 test("unknown outcome: a kept Change's Send keeps the focus while its read is out, held rather than disabled, and keeps it in the page once its write takes the line away", async () => {
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
   const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
@@ -426,11 +418,8 @@ test("unknown outcome: a kept Change's Send keeps the focus while its read is ou
   try {
     const { key, kept } = await keptChangeOf();
 
-    // Page 2, after the reload: the line's Send pressed with Enter while the spec's text read is
-    // held.
     const { client, writes } = reloadWith(key, kept);
     client.setQueryData(["decisions", KEY], read);
-    // The issue page draws the controls inside its main, the region a hand-off walks back over.
     const second = render(<main>{changePage(client)}</main>);
     const stopFocusFixup = emulateChromiumFocusFixup();
     const reread = Promise.withResolvers<ArtifactText>();
@@ -476,9 +465,6 @@ test("unknown outcome: a kept Change's Send keeps the focus while its read is ou
   }
 });
 
-// The Retry on the line of a kept Change that never went out sends it again, and that write takes
-// the line away at once: the press's hand-off keeps the focus in the page's main rather than
-// dropping it to the body, and the press sends the Change once.
 test("nothing went out: a kept Change's Retry keeps the focus in the page once its write takes the line away", async () => {
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
   const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
@@ -486,7 +472,6 @@ test("nothing went out: a kept Change's Retry keeps the focus in the page once i
   try {
     const { key, kept } = await keptChangeOf({ held: true });
 
-    // Page 2, after the reload: the line's Retry pressed with Enter, and Dispatch never answers it.
     const { client, writes } = reloadWith(key, kept);
     client.setQueryData(["decisions", KEY], read);
     const second = render(<main>{changePage(client)}</main>);
@@ -518,9 +503,6 @@ test("nothing went out: a kept Change's Retry keeps the focus in the page once i
   }
 });
 
-// A kept Change's Discard drops the write in the browser and sends nothing, and its press takes
-// the line away with it at once. The tree draws the controls inside the decision's row, which
-// stays: the focus goes to it, so it never drops to the page's body and the row's body stays open.
 test("unknown outcome: a kept Change's Discard hands the focus on at its press", async () => {
   answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
   const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
@@ -528,7 +510,6 @@ test("unknown outcome: a kept Change's Discard hands the focus on at its press",
   try {
     const { key, kept } = await keptChangeOf();
 
-    // Page 2, after the reload: the line's Discard pressed with Enter.
     const { client, writes } = reloadWith(key, kept);
     client.setQueryData(["decisions", KEY], read);
     const second = render(

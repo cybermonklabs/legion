@@ -84,9 +84,6 @@ type artifactDeletedBody struct {
 	Error     string      `json:"error"`
 }
 
-// Error names the document, who deleted it and when, and that this Dispatch does not restore it,
-// so a client that reads only the message still says all of it and is offered no restore that
-// would be refused (restoreNotAvailable).
 func (refusal *artifactDeletedRefusal) Error() string {
 	by := refusal.artifact.DeletedBy
 	return fmt.Sprintf("artifact %s (%s) was deleted by %s %s at %s; this Dispatch does not restore documents yet",

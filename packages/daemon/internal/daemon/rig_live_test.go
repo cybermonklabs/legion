@@ -67,141 +67,68 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The gateway a run's panes take their turns from when the run takes it (rigModelGateway): the
-// base URL of an `anthropic-messages` endpoint (an issue pod's ANTHROPIC_BASE_URL when unset), the
-// key as an Oh My Pi `!command` that prints it or as a file holding it, and the model id.
 const (
 	rigModelBaseEnv       = "LEGION_E2E_MODEL_BASE_URL"
 	rigModelKeyCommandEnv = "LEGION_E2E_MODEL_KEY_COMMAND"
 	rigModelKeyFileEnv    = "LEGION_E2E_MODEL_KEY_FILE"
 	rigModelIDEnv         = "LEGION_E2E_MODEL"
-	// rigModelDefault is the model a gateway run names none of: the one the package's other
-	// gateway proof runs by default, the fleet's own (sessionsDefaultModel).
-	rigModelDefault = sessionsDefaultModel
-	// rigModelProvider is the provider name the run's models.yml gives the model, the stand-in's
-	// or the gateway's.
-	rigModelProvider = "rig-model"
-	// rigSessionAge is the session bucket's age production's listener runs with: the
-	// ENVOY_SESSION_MAX_AGE the deployment repository sets on it, which is also
-	// session.BucketMaxAge at testenvoy.PinnedRevision. Whenever the pins move, read it again as
-	// RIG.md's "The pins and how they move" says.
-	rigSessionAge = 2 * time.Hour
+	rigModelDefault       = sessionsDefaultModel
+	rigModelProvider      = "rig-model"
+	rigSessionAge         = 2 * time.Hour
 )
 
-// rigLeaveOutEnv names a part a run leaves out, which a negative control of a proof sets:
-// rigLeaveOutListener starts no listener, and the empty value runs every part.
 const (
 	rigLeaveOutEnv      = "LEGION_E2E_RIG_LEAVE_OUT"
 	rigLeaveOutListener = "listener"
 )
 
-// rigRunEnv is the mark of a run's processes (scripts/e2e/lib/process-tree.sh's run_marks), the
-// run's scratch directory, which lib/live-rig.sh exports: the panes are told it (localRuntime's
-// environment), and the listener and the nats-server carry it from this process, so the run's
-// teardown names every process the run left (marked_processes).
 const rigRunEnv = "LEGION_E2E_RUN"
 
-// rigListenerClient bounds each read the rig makes of the listener itself, so a read of one that
-// never answers, as the socket a run that leaves the listener out points at, ends as a read that
-// got no answer.
 var rigListenerClient = &http.Client{Timeout: 10 * time.Second}
 
-// rigOptions are what a proof asks of its rig.
 type rigOptions struct {
-	// script is the proof's entry script under scripts/e2e, which a rig missing an input names.
-	script string
-	// model is the model the proof runs on (rigModelFor): rigModelStandin for a proof whose claims
-	// must each do what it names, rigModelGateway for one that needs a real model's turns, and
-	// rigModelEither for one that passes on either.
-	model rigModel
-	// dispatch starts a scratch Dispatch that publishes its events on the rig's NATS, which every
-	// pane is told (DISPATCH_URL, DISPATCH_TOKEN_FILE). The daemon's own Dispatch stays the
-	// stand-in unless the proof points it there before it boots (cfg.DispatchURL,
-	// cfg.DispatchTokenFile).
-	dispatch bool
-	// listenerBinary replaces the pinned listener when the proof tests this checkout's listener.
-	listenerBinary string
-	// listenerEnv configures the listener process for the proof.
-	listenerEnv []string
-	// dispatchTokenFile names Dispatch's identity for calls to this run's listener.
-	dispatchTokenFile string
-	// listenerPublishDeny adds a NATS fault for a proof of a refused listener write.
+	script              string
+	model               rigModel
+	dispatch            bool
+	listenerBinary      string
+	listenerEnv         []string
+	dispatchTokenFile   string
 	listenerPublishDeny []string
-	// supervising, where set, is handed the supervisor each boot builds and the function that
-	// applies one fact with the workflow's own handlers, once that boot has built both and before
-	// it restores any claim (overrides.supervising): a proof posts an event to a claim's machine
-	// through the supervisor, as the daemon's own passes post one (supervisor.post). Unset, the
-	// boot hands them to nobody, as it does for every other proof.
-	supervising func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
-	// headListener builds the listener from this checkout for a proof of an unreleased listener.
-	// The production-pin proofs leave this false.
-	headListener bool
-	// project, where set, is the daemon's project key in place of the random one testConfig
-	// chooses: a proof whose secrets broker the script configures before the driver starts names
-	// the project that broker's exchange entries name.
-	project string
-	// dispatchBinary, where set, is the archived Dispatch the scratch server runs in place of this
-	// checkout's (scratchDispatchOptions.binary), and dispatchEnv settings the server runs with
-	// after the rig's own (scratchDispatchOptions.env), such as a secrets broker of the proof's own.
-	dispatchBinary string
-	dispatchEnv    []string
+	supervising         func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
+	headListener        bool
+	project             string
+	dispatchBinary      string
+	dispatchEnv         []string
 }
 
-// rig is one run of the rig.
 type rig struct {
 	liveAgentProof
-	opts  rigOptions
-	built *built
-	relay *rigRelay
-	nats  *rigNATS
-	// listener is the running listener, and nil where the run left it out (rigLeaveOutEnv).
-	listener *testenvoy.Listener
-	// listenerURL and listenerToken are where the rig's own reads of the listener go and the bearer
-	// they carry: the listener's, or, where the run left it out, the socket the front points at,
-	// which never answers, and the token the rig gave the daemon.
+	opts                       rigOptions
+	built                      *built
+	relay                      *rigRelay
+	nats                       *rigNATS
+	listener                   *testenvoy.Listener
 	listenerURL, listenerToken string
 	front                      *rigFront
 	scratch                    *scratchDispatch
 	standin                    *paneStandin
-	// githubAPI is an optional GitHub server for proofs that complete a phase.
-	githubAPI string
-	// choice is the model the run takes (rigModelFor), and model the selector every pane's turns
-	// go to.
-	choice   rigModel
-	model    string
-	home     string
-	profile  string
-	evidence string
-	// apiSocket is the daemon's API port, held from startRig until the test ends and handed to
-	// each boot (heldSocketListen), so no other process takes the port while the daemon restarts.
-	apiSocket *os.File
-	// booted is when the latest boot began.
-	booted time.Time
-	// failedAt is the assertion the running step failed at (fails), which step prints.
-	failedAt string
-	// root is the top-level test, whose life the daemon's is: a daemon a step restarts must outlive
-	// that step, which r.t is while it runs.
-	root *testing.T
-	// afterPanes are the cleanups a proof gave cleanupAfterPanes.
-	afterPanes []func()
+	githubAPI                  string
+	choice                     rigModel
+	model                      string
+	home                       string
+	profile                    string
+	evidence                   string
+	apiSocket                  *os.File
+	booted                     time.Time
+	failedAt                   string
+	root                       *testing.T
+	afterPanes                 []func()
 }
 
-// cleanupAfterPanes registers cleanup to run once the runtime's cleanup has stopped every pane,
-// where a test's own t.Cleanup runs before it, since startRig registers the runtime's first. A
-// server the panes reach, such as a proof's proxy in front of the daemon, closes there:
-// httptest.Server.Close waits for every request it serves, and a pane's request that nothing
-// answers, held by the proxy or forwarded to the daemon's API socket, which the rig holds after
-// the daemon stopped (apiSocket), ends only when its pane stops. These cleanups run last added,
-// first called, each one even when an earlier one fails or panics.
 func (r *rig) cleanupAfterPanes(cleanup func()) {
 	r.afterPanes = append(r.afterPanes, cleanup)
 }
 
-// startRig builds and starts everything but the daemon: the proof seeds what the daemon holds at
-// its boot (seed) and then boots it (boot). It skips the test, naming the variable and the script
-// that sets it, only where the run gives no Oh My Pi, no pinned listener or no grants: a driver run
-// outside its script, as every live proof of this package skips. Every other input the script
-// always gives fails the test, with the reason, when it cannot be used.
 func startRig(t *testing.T, opts rigOptions) *rig {
 	t.Helper()
 	fixtureenv.Live(t)
@@ -251,10 +178,6 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	r.cfg.DispatchURL = r.board.url
 	r.cfg.NatsDaemonNkeySeedFile = r.nats.daemonSeedFile
 	if leaveOut == rigLeaveOutListener {
-		// A socket that listens and is never accepted on: the front's request to it is taken by
-		// the kernel and never answered, so each call a pane or the daemon makes through the front
-		// runs out its own deadline and reads as a listener it cannot reach. A refused dial would
-		// instead be answered by the front itself, with a 502, which is an answer.
 		held, err := testport.ListenLoopback()
 		if err != nil {
 			t.Fatalf("hold a socket for the left-out listener: %v", err)
@@ -266,7 +189,6 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		writeProofFile(t, r.cfg.EnvoyTokenFile, r.listenerToken)
 	} else {
 		if opts.headListener || opts.listenerBinary != "" {
-			// A listener of this checkout creates none of the buckets it copies.
 			r.nats.provisionCopiedBuckets()
 		}
 		r.listener = testenvoy.Start(t, listenerBinary, r.nats.url, testenvoy.Options{
@@ -293,12 +215,6 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	}
 	root := proofCheckoutRoot(t)
 	if opts.dispatch {
-		// The driver runs from a temporary directory, so the checkout is named rather than found
-		// from the working directory.
-		// Scratch Dispatch publishes its outbox as Dispatch's own NATS user (dispatchURL) in every
-		// proof: a comment's mention kept for a role's first holder waits behind the issue's
-		// earlier events until the outbox has published them (relayIntentLane in
-		// internal/dispatch/outbox), so an outbox that cannot publish would hold it for good.
 		var env []string
 		if opts.dispatchTokenFile != "" {
 			env = []string{"ENVOY_URL=" + r.front.url, "ENVOY_ACCOUNT_TOKEN_FILE=" + opts.dispatchTokenFile}
@@ -312,9 +228,6 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	r.profile = "legion-rig-" + strings.ToLower(r.cfg.Project)
 	installProofPlugins(t, root, work, r.home, r.profile, omp)
 	r.writeProfile(model)
-	// Every pane of the profile opens the profile's agent.db at its start, and two that make it at
-	// once race on its tables ("table settings already exists"), so one of the first launches died
-	// and was charged a launch failure. `omp config list` makes it, once, before any pane starts.
 	initialise := exec.Command(omp, "config", "list")
 	initialise.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + r.home, "OMP_PROFILE=" + r.profile, "LANG=C.UTF-8"}
 	if out, err := initialise.CombinedOutput(); err != nil {
@@ -324,8 +237,6 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	writeRoleOverlay(t, overlay, r.model)
 
 	r.relay = newRigRelay(t)
-	// Registered before the runtime, so its cleanup has stopped every pane when this runs
-	// (cleanupAfterPanes). Each deferred call runs even when one before it panics or ends the test.
 	t.Cleanup(func() {
 		for _, cleanup := range r.afterPanes {
 			defer cleanup()
@@ -334,16 +245,10 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	local := newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, r.home, r.profile)
 	local.daemonURL, local.envoyURL, local.natsURLs = r.cfg.DaemonURL, r.front.url, r.cfg.NatsURLs
 	if r.scratch != nil {
-		// Panes reach the rig's own Dispatch where the rig runs one, as a pod's roles reach the
-		// deployment's (DISPATCH_URL, DISPATCH_TOKEN_FILE); the stand-in the daemon reads otherwise
-		// serves the daemon's own reads alone.
 		local.dispatchURL, local.dispatchTokenFile = r.scratch.base, filepath.Join(work, "dispatch-token")
 		writeProofFile(t, local.dispatchTokenFile, r.scratch.token+"\n")
 	}
 	local.overlays = func(claim.Token) []string { return []string{overlay} }
-	// Every secret of a spec is a file its pane is told, the daemon's Envoy token among them, which
-	// the real listener asks for, and each claim keeps a state home of its own (the file header of
-	// rig_runtime_live_test.go says why).
 	local.secretFiles, local.stateHome = rigSecretFiles, rigRoleStateHome
 	if run := os.Getenv(rigRunEnv); run != "" {
 		local.environment = append(local.environment, rigRunEnv+"="+run)
@@ -373,9 +278,6 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	return r
 }
 
-// modelInputs reads the model the run takes (rigModelFor) and, for the gateway, where it is and its
-// key, and fails the test on a model the proof does not take and on a gateway run that names no
-// base URL or no key.
 func (r *rig) modelInputs(t *testing.T) rigModelInputs {
 	t.Helper()
 	choice, err := rigModelFor(r.opts.model)
@@ -411,18 +313,11 @@ func (r *rig) modelInputs(t *testing.T) rigModelInputs {
 	return in
 }
 
-// rigModelInputs is the model a run takes and, for the gateway, the base URL it names, its key as a
-// command or a file, and the model id.
 type rigModelInputs struct {
 	choice                  rigModel
 	base, command, file, id string
 }
 
-// writeProfile writes the profile every pane runs: the one provider its turns go to and the
-// settings a pane needs to run unattended. The stand-in's provider is a server of the run's own;
-// the gateway's names its key as an Oh My Pi command, which Oh My Pi runs at each call, as
-// scripts/e2e/lib/install-key-file-model-route.sh names its key: the key is written into no file
-// of the run, and a key file the operator's volume refreshes is read afresh.
 func (r *rig) writeProfile(in rigModelInputs) {
 	t := r.t
 	t.Helper()
@@ -444,8 +339,6 @@ func (r *rig) writeProfile(in rigModelInputs) {
 			key = "!" + strings.TrimPrefix(in.command, "!")
 		}
 		r.model = rigModelProvider + "/" + in.id
-		// The gateway passes Anthropic's signatures through and signs nothing itself, so earlier
-		// thinking goes as text, as an issue pod's own gateway provider sets it.
 		provider = fmt.Sprintf("  %s:\n    baseUrl: %s\n    auth: apiKey\n    api: anthropic-messages\n    apiKey: %s\n"+
 			"    compat:\n      replayUnsignedThinking: false\n"+
 			"    models:\n      - {id: %s, name: %s, reasoning: true, input: [text], contextWindow: 1000000, maxTokens: 128000}\n",
@@ -455,12 +348,9 @@ func (r *rig) writeProfile(in rigModelInputs) {
 		"# Written by packages/daemon/internal/daemon/rig_live_test.go.\nproviders:\n"+provider)
 	writeProofFile(t, filepath.Join(agent, "config.yml"),
 		"# Written by packages/daemon/internal/daemon/rig_live_test.go.\nenabledModels:\n  - "+r.model+"\n"+
-			// A fresh profile opens Oh My Pi's setup wizard, and a pane waiting on it never starts.
 			"startup:\n  setupWizard: false\n")
 }
 
-// listenerHealth is the listener's /healthz, read directly, and nil where the run left the
-// listener out.
 func (r *rig) listenerHealth() map[string]any {
 	r.t.Helper()
 	if r.listener == nil {
@@ -478,11 +368,6 @@ func (r *rig) listenerHealth() map[string]any {
 	return health
 }
 
-// ---- what the daemon holds at its boot ----------------------------------------------------------
-
-// rigSeed is one issue a proof seeds, with the worker of its phase mid-launch and the task that
-// phase's start left pending on its claim: the state admission's repair of a slotted worker
-// passes over (provider_error_retry_live_test.go's seed says why).
 type rigSeed struct {
 	issue              string
 	phase              phase.Phase
@@ -491,10 +376,6 @@ type rigSeed struct {
 	repository, branch string
 }
 
-// seed records issues as the daemon holds them at its boot, before it boots: each a root handed to
-// Legion in its phase, holding its tree's admission slot with its lifecycle open, its worker's
-// claim mid-launch, which the boot launches again, and the task that phase's start left pending on
-// the claim.
 func (r *rig) seed(seeds ...rigSeed) {
 	t := r.t
 	t.Helper()
@@ -527,8 +408,6 @@ func (r *rig) seed(seeds ...rigSeed) {
 			t.Fatalf("open the lifecycle of %s: %v", s.issue, err)
 		}
 		token := r.admitLaunching(s.issue, s.role)
-		// Unconfirmed and unread: the launch this seed interrupts never put the task in front of an
-		// agent, so the relaunched pane is sent it once it reports ready.
 		if err := r.st.PutDelivery(ctx, token, supervise.Delivery{
 			ID: "seeded-start-" + randomSuffix(t), Task: s.task, Generation: 1, Phase: s.phase, QueuedAt: time.Now(),
 		}); err != nil {
@@ -539,7 +418,6 @@ func (r *rig) seed(seeds ...rigSeed) {
 	}
 }
 
-// token is the claim token of role on key, as the daemon spells it.
 func (r *rig) token(key string, role claim.Role) claim.Token {
 	r.t.Helper()
 	token, err := claim.NewToken(r.project, key, role)
@@ -549,9 +427,6 @@ func (r *rig) token(key string, role claim.Role) claim.Token {
 	return token
 }
 
-// admitLaunching records role's claim on issue, a root, mid-launch, as a launch the boot finds
-// interrupted leaves it: generation 1, launching, with a boot token no process holds, so the boot
-// launches it again. It answers the claim's token.
 func (r *rig) admitLaunching(issue string, role claim.Role) claim.Token {
 	t := r.t
 	t.Helper()
@@ -566,18 +441,10 @@ func (r *rig) admitLaunching(issue string, role claim.Role) claim.Token {
 	return token
 }
 
-// ---- the daemon ---------------------------------------------------------------------------------
-
-// boot starts the daemon over the rig, on the API port every pane was told. The daemon is the
-// top-level test's, so one a step restarts runs on into the next step. A boot that fails, a daemon
-// that exits before it serves or does not answer /healthz, fails the running test (r.t) rather than
-// the top-level one (startDaemonLoggingFor), at the assertion daemon-boot, and the daemon's reads
-// fail that test too: in a step, that step alone.
 func (r *rig) boot() {
 	r.bootWith(nil)
 }
 
-// bootWith starts the same daemon with the proof's extra overrides, if any.
 func (r *rig) bootWith(edit func(*overrides)) {
 	r.t.Helper()
 	r.booted = time.Now()
@@ -591,13 +458,6 @@ func (r *rig) bootWith(edit func(*overrides)) {
 	r.d.t = r.t
 }
 
-// restartDaemon stops the daemon and starts it again on the same API port, whose socket the rig
-// holds throughout (apiSocket); the runtime, its panes and the relay stay, as a daemon restart
-// leaves a pod's processes, and each shim's redial reaches the new daemon's worker stream through
-// the relay, which the boot hands the stream's new address (overrides). The new daemon's reads
-// fail the running step, as the old one's did (step), and so does a new daemon that does not come
-// up (boot): the step prints its FAIL line and the next step runs. It answers when the old daemon
-// stopped and when the new one answered /healthz.
 func (r *rig) restartDaemon() (stopped, serving time.Time) {
 	r.t.Helper()
 	r.d.stop()
@@ -606,12 +466,6 @@ func (r *rig) restartDaemon() (stopped, serving time.Time) {
 	return stopped, time.Now()
 }
 
-// overrides is the daemon the rig boots: the local runtime's own wiring (daemonOverrides) over the
-// rig's runtime, whose factory also records what the daemon handed it (built), points every shim's
-// worker-shim command at the relay (localRuntime.stream, which agentCommand reads) and hands the
-// daemon's own stream address to the relay; the API listener on the socket the rig holds; the
-// workflow's App tokens stood in for; and, where the proof asks for them (rigOptions.supervising),
-// the supervisor the boot builds and its function that applies a fact, handed to the proof.
 func (r *rig) overrides() overrides {
 	o := r.rt.daemonOverrides(r.rt)
 	build := o.runtime
@@ -635,7 +489,6 @@ func (r *rig) overrides() overrides {
 	return o
 }
 
-// conn is the daemon's own connection to token's shim, as its worker stream holds it now.
 func (r *rig) conn(token claim.Token) (runtime.Conn, bool) {
 	r.built.mu.Lock()
 	conns := r.built.conns
@@ -646,12 +499,6 @@ func (r *rig) conn(token claim.Token) (runtime.Conn, bool) {
 	return conns.Conn(token)
 }
 
-// ---- what the listener holds --------------------------------------------------------------------
-
-// rigSessionRow is one row of the listener's session list (GET /v1/sessions,
-// listenerwire.SessionInfo at testenvoy.PinnedRevision): the session, the state its last
-// registration puts it in, that registration in Unix milliseconds, and the row as the listener
-// wrote it.
 type rigSessionRow struct {
 	SessionID string `json:"session_id"`
 	State     string `json:"state"`
@@ -659,9 +506,6 @@ type rigSessionRow struct {
 	raw       json.RawMessage
 }
 
-// sessionRow is session's row of the listener's own session list, the sessions that stopped
-// answering listed too (include=unresponsive), with found false where the list holds no row for
-// it, and the error of a list the listener did not answer.
 func (r *rig) sessionRow(session string) (rigSessionRow, bool, error) {
 	req, err := http.NewRequest(http.MethodGet, r.listenerURL+"/v1/sessions?include=unresponsive", nil)
 	if err != nil {
@@ -697,8 +541,6 @@ func (r *rig) sessionRow(session string) (rigSessionRow, bool, error) {
 	return rigSessionRow{}, false, nil
 }
 
-// lastSeen is the session's last registration as the listener's own list reads it, 0 when the
-// list has no row for it.
 func (r *rig) lastSeen(session string) int64 {
 	r.t.Helper()
 	row, _, err := r.sessionRow(session)
@@ -708,16 +550,10 @@ func (r *rig) lastSeen(session string) int64 {
 	return row.LastSeen
 }
 
-// roleHolder is the session the listener names as the holder of token's role, and that holder's
-// state (GET /v1/roles/<token>, read as the daemon reads it: notify.HTTPPublisher.RoleHolder).
 func (r *rig) roleHolder(token claim.Token) (holder, state string, err error) {
 	return notify.New(r.listenerURL, r.listenerToken).RoleHolder(context.Background(), string(token))
 }
 
-// storedFor is every message the listener's stream holds for session, on either form of its agent
-// subject (notifications.agent.<session>, which the pinned listener stores a role's message for
-// its holder on, and notifications.agent.<project or _>.<session>, agentSubjectDelivery in its
-// cmd/listener/delivery.go), oldest first.
 func (r *rig) storedFor(session string) []storedMessage {
 	stored := r.nats.storedOn("notifications.agent." + session)
 	stored = append(stored, r.nats.storedOn("notifications.agent.*."+session)...)
@@ -725,13 +561,6 @@ func (r *rig) storedFor(session string) []storedMessage {
 	return stored
 }
 
-// ---- what the daemon told -----------------------------------------------------------------------
-
-// roleNotices is every notice of kind the listener stored for the live holder of token's role
-// (noticesFor). The daemon publishes a role's notice to notifications.role.<token>
-// (notify.RoleTopicPrefix), and the listener stores it on its holder's own agent subject
-// (storedFor). It fails the running step where the listener names no live holder of the role, so
-// no check reads an absence from a role that nobody held.
 func (r *rig) roleNotices(token claim.Token, kind string) []rigNotice {
 	r.t.Helper()
 	holder, state, err := r.roleHolder(token)
@@ -742,8 +571,6 @@ func (r *rig) roleNotices(token claim.Token, kind string) []rigNotice {
 	return r.noticesFor(holder, kind)
 }
 
-// noticesFor is every notice of kind the listener stored for session (storedFor), oldest first,
-// with the moment and the sequence the stream stored each at.
 func (r *rig) noticesFor(session, kind string) []rigNotice {
 	var notices []rigNotice
 	for _, stored := range r.storedFor(session) {
@@ -757,8 +584,6 @@ func (r *rig) noticesFor(session, kind string) []rigNotice {
 	return notices
 }
 
-// heldClaim finds token in the operator's inventory, which omits retired claims from closed trees.
-// Use r.d.claim to read one of those claims by token.
 func (r *rig) heldClaim(token claim.Token) (api.OperatorClaim, bool) {
 	for _, held := range r.d.claims() {
 		if held.Token == token {
@@ -768,13 +593,6 @@ func (r *rig) heldClaim(token claim.Token) (api.OperatorClaim, bool) {
 	return api.OperatorClaim{}, false
 }
 
-// ---- what the run left running ------------------------------------------------------------------
-
-// markedProcesses is what the run's teardown reads, marked_processes over the run's mark: each
-// process of the run still alive, by its pid, with its start time, the clock ticks /proc/<pid>/stat
-// gives (process-tree.sh's proc_start, as startTicks reads it). It is run through bash from this
-// driver with the driver's own environment, so it fails the step where the driver runs outside the
-// script, which marks the run.
 func (r *rig) markedProcesses() map[int]uint64 {
 	r.t.Helper()
 	run := os.Getenv(rigRunEnv)
@@ -805,14 +623,6 @@ func (r *rig) markedProcesses() map[int]uint64 {
 	return marked
 }
 
-// ---- how a step runs and fails ------------------------------------------------------------------
-
-// step runs one step as a subtest of its own, between its `== name` and `ok name (<s>s)` lines,
-// with the rig's reads failing that subtest rather than the whole run: the step's test is every
-// handle's a step reads through (the rig's own, the runtime's, the daemon's and the nats-server's),
-// since a FailNow of the top-level test from inside a subtest ends the whole run. A step that fails
-// prints `FAIL name at <assertion> (<s>s)`, naming the assertion it failed at (fails), which a
-// script's negative control reads back; the next step runs.
 func (r *rig) step(name string, body func()) {
 	parent := r.t
 	parent.Run(name, func(t *testing.T) {
@@ -836,14 +646,12 @@ func (r *rig) step(name string, body func()) {
 	})
 }
 
-// fails ends the running step at its named assertion.
 func (r *rig) fails(assertion, format string, args ...any) {
 	r.t.Helper()
 	r.failedAt = assertion
 	r.t.Fatalf(assertion+": "+format, args...)
 }
 
-// clockAt is a moment as the run's records print it.
 func clockAt(at time.Time) string {
 	if at.IsZero() {
 		return "never"

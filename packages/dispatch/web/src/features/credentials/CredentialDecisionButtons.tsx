@@ -24,13 +24,6 @@ export interface ApprovalButton {
   readonly mutate: () => void;
 }
 
-/**
- * The Approve/Deny button pair `MachineLoginPage` renders for a pending machine login: that page
- * builds its own `approve`/`deny` mutations, whose POST bodies carry the code the operator typed,
- * then hands them here for the shared press hold and verbatim broker-error rendering. With no
- * `approve`, only Deny shows: a record nobody may approve any more, such as a
- * service's machine login from before services logged in with their tokens.
- */
 export function CredentialDecisionButtons({
   approve,
   deny,

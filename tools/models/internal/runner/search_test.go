@@ -525,8 +525,6 @@ func TestOnlySameEntrySimulationBacksTLC(t *testing.T) {
 	}
 }
 
-// The simulate and exhaustive stages run side by side, so the simulation may or may not have run when
-// the interrupt lands; either way a witness that another entry's simulation reached ends with no pass.
 func TestInterruptedWitnessTLCRequiresResultFromItsOwnEntry(t *testing.T) {
 	s, m := searchFixture(t)
 	m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "reached", Kind: "witness"}, {Name: "missed", Kind: "witness"}}

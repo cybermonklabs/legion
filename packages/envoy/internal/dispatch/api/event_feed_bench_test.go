@@ -24,17 +24,6 @@ texts rather than reading them:
 
 Next step is a typed decode of the few fields that can hold a stored text.`
 
-// BenchmarkTheActivityFeedsWarmRead measures GET /api/v1/issues/{key}/events as the 1.2x bound
-// states it: the same feed read by a caller holding `Dispatch-Trees: 1`, which is sent every
-// stored text's ProseMirror tree, and by the base reader, which sends no header and is sent none.
-// Both arms go through the mux Register mounts - the access log, the compression layer and the
-// handler - and take gzip, which is what a browser's warm read does, so the ratio between them is
-// the ratio the bound is about.
-//
-// Two feeds are read. The first is the bound's own: 200 comment.created events, one shape. The
-// second is mixed - comments, an ask opened and answered, messages, and issue updates, which hold
-// no stored text at all - so the type-driven decode is exercised on every shape the feed carries
-// and not only on a comment's.
 func BenchmarkTheActivityFeedsWarmRead(b *testing.B) {
 	logtest.SetDefault(b, slog.NewTextHandler(io.Discard, nil))
 

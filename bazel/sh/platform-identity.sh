@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Identify the Debian system programs and libraries that cached tests may use.
-# Declared tools have their own runfile keys and do not belong in this list.
 set -euo pipefail
 export LC_ALL=C
 
@@ -67,12 +65,10 @@ for name in "${programs[@]}"; do
 done
 sort -u -o "$work/candidates" "$work/candidates"
 
-# Debian's package database can record either spelling across the /usr merge.
 while read -r file; do
   printf '%s\n' "$file"
   case $file in /usr/*) printf '%s\n' "${file#/usr}" ;; *) printf '/usr%s\n' "$file" ;; esac
 done <"$work/candidates" >"$work/asked"
-# dpkg-query returns 1 for unknown paths and 2 if it could not read the database.
 # shellcheck disable=SC2016
 if ! xargs -d '\n' sh -c 'dpkg-query -S "$@"; status=$?; [ "$status" -le 1 ] || exit 255' sh \
   <"$work/asked" >"$work/owners" 2>"$work/dpkg-error"; then
@@ -107,7 +103,6 @@ for package in "${extra_packages[@]}"; do
   fi
 done
 
-# Include the installed C toolchain and library headers used by cgo.
 queue=(gcc libc6-dev)
 declare -A visited=()
 while ((${#queue[@]})); do
@@ -187,6 +182,4 @@ if [[ -n $manifest ]]; then
   cp "$work/files" "$manifest/files.txt"
   cp "$work/programs" "$manifest/programs.txt"
 fi
-# A command can resolve to another file already in the inventory. Key its name
-# and resolved path as well as the bytes of the selected files.
 printf 'LEGION_PLATFORM=%s\n' "$(cat "$work/programs" "$work/files" | sha256sum | cut -c1-64)"

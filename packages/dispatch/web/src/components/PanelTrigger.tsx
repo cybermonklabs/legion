@@ -133,8 +133,6 @@ export function PanelTrigger({
             ? (event) => {
                 if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
                 if (inputMethodKey(event)) return;
-                // The arrow opens the panel and scrolls nothing. It is a press of the trigger, as
-                // Enter and Space are (`heldPress`): refused while held, else it arms the hand-off.
                 event.preventDefault();
                 if (ariaDisabled) return;
                 armHeldControl(event.currentTarget);

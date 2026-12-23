@@ -234,6 +234,7 @@ exports_files(
         "third-party-notices.ts",
     ],
     visibility = [
+        "//docs/site:__pkg__",
         "//packages/claude-envoy:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",

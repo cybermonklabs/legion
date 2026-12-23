@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipher/proxy_trust_fifo_linux_test.go
-//
-// The skip decision and a named pipe, observed so the check cannot miss: Linux's inotify reports
-// every open of the pipe, and a pipe filled before the decision runs holds bytes whatever order
-// the goroutines are scheduled in.
 package main
 
 import (

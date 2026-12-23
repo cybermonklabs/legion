@@ -1,8 +1,3 @@
-// cross_daemon_exchange_test.go drives the REAL compiled broker over HTTP, on a real Postgres,
-// against a local OpenID issuer standing in for the cluster's, with two deployments' daemons
-// listed for one pod account: the session name the first daemon's pods trade under is not the
-// second daemon's to register, and a pod whose registration under it the second daemon is refused
-// trades nothing under it.
 package main
 
 import (

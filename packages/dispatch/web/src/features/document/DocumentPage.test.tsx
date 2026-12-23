@@ -75,7 +75,7 @@ function renderDocumentPage(beside: ReactNode = null) {
         <DocumentRuntime.Provider value={runtime.runtime}>
           <MarginProvider>
             {beside}
-            {/* The shell draws the document inside main. */}
+            {}
             <main>
               <Routes>
                 <Route element={<DocumentPage />} path="/projects/:key/documents/:slug" />
@@ -508,9 +508,6 @@ test("Unsubscribe hands the focus on once its write lands", async () => {
   }
 });
 
-// An unsubscribe that may have been made - stopped, with no verdict of Dispatch's - is read again
-// as one that landed is. That read finds the agent gone, which takes Unsubscribe away while the
-// press is still the reader's: the focus goes to Name version, as after a landing.
 test("an Unsubscribe that may have been made reads the subscribers again and hands the focus on once that read lands", async () => {
   const stopFixup = emulateChromiumFocusFixup();
   const page = await unsubscribing(async (subscribers) => {
@@ -530,10 +527,6 @@ test("an Unsubscribe that may have been made reads the subscribers again and han
   }
 });
 
-// The Retry of a refused unsubscribe goes at its press, and the shared hand-off walks the focus
-// back onto Unsubscribe, held while the unsubscribe is out again. The read its landing starts then
-// takes that Unsubscribe away too, and the press follows its walk-back landing: the focus goes on
-// to Name version, never to the page's body.
 test("the Retry of a refused Unsubscribe hands the focus on once the read its landing starts takes the agent away", async () => {
   const stopFixup = emulateChromiumFocusFixup();
   let refuse = true;
@@ -642,10 +635,6 @@ test("after a refused unsubscribe, the next document's page shows no refusal and
   }
 });
 
-// The header's Name version is held, not disabled, while the version its dialog names is
-// saving. A reader who cancels the dialog while that save is out is given the focus back on
-// Name version as the dialog closes, which is still held then, its words Naming…; a disabled one
-// took no focus there, and it fell to the page's body.
 test("the header's Name version takes the focus back from its dialog cancelled while the save is out", async () => {
   const user = userEvent.setup();
   const mocks = [

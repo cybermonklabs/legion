@@ -84,23 +84,6 @@ func (s *finishBetweenReads) QueuedSeedSteps(ctx context.Context, tx pgx.Tx, pro
 }
 
 // If this test fails because it is brittle, delete it.
-// The status repair leaves an issue whose record holds a person's retro alone while a step of
-// another root still waits on its request with that step's pending-basis seed queued (rule 8 of
-// correctStatuses): LEGION-100 stands at accepting, whose status is needs_review, its record at
-// retro, and LEGION-208's spec step waits on its request with the registration's seed queued. The
-// tick queues no status write and names LEGION-100 in the run line's seeding list. The seed's
-// verdict, applied with its row still in the outbox, ends the wait on the retro; the next tick
-// then repairs LEGION-100 and names nobody as seeding.
-//
-// Each control is repaired at the first tick: the recorded status is no accepted one; the step the
-// seed reads has opened; the one waiting step is a root's of another project, whose seed this
-// project's queued seeds never hold; and the fence removed, the waiting step's seed no longer
-// queued. The read-order case runs the repair as the tick runs it (statusRepairTick), in a fact's
-// transaction under the fact lock, on the issues and running roots the tick reads, and commits the
-// outbox's finish of a set-back and its seed between correctStatuses' two reads of the outbox: read
-// in the repair's order, the pending status writes still hold the set-back and the repair waits;
-// read the other way round, neither read holds either row and the repair writes needs_review over
-// the retro.
 func TestTheStatusRepairWaitsForTheSeedOfAStepWaitingOnAnAncestorShownInRetro(t *testing.T) {
 	t.Parallel()
 	logging := func(t *testing.T) (*Engine, *bytes.Buffer) {

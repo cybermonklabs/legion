@@ -21,19 +21,10 @@ import {
 import { QueryError } from "./QueryError";
 import { RefusableButton } from "./RefusableButton";
 
-/** How a row's write ends: without Dispatch's verdict, so it may have been made; made with no
- *  answer to give (`409 KEY_COMMITTED`); or made with an answer while still out past the write
- *  deadline. */
 type Ending = "may have been made" | "no answer" | "late";
 
-/** When a late write lands: past the write deadline, and past the press's bound counted from the
- *  press (`focus-place.ts`'s `ACTION_BOUND_MS`), the longest a hold over the press keeps it live
- *  once no write keeps it. */
 const LATE_MS = SEND_DEADLINE_MS + REQUEST_DEADLINE_MS + 10_000;
 
-/** A row's write and read: the keyed write's attempt, out until the row lands or ends it, and
- *  the read of whether the write was made, which says no at first, while every later read waits
- *  for the row to say yes (`readMade`). */
 interface RowWrite {
   readonly attempt: () => Promise<{ readonly id: string }>;
   readonly end: (refusal: Error) => void;
@@ -58,8 +49,6 @@ function rowWrite(): RowWrite {
   };
 }
 
-/** Sends a keyed write of `write` and reads `["saved"]` with it. The page reads the write made
- *  from its answer, or from a read that says so. */
 function useSave(write: RowWrite) {
   const saved = useQuery({ queryFn: write.read, queryKey: ["saved"] });
   const save = useKeyedWrite({
@@ -73,8 +62,6 @@ function useSave(write: RowWrite) {
 
 type Control = "button" | "choice" | "field" | "submit" | "busy" | "retry";
 
-/** `held-press.test.tsx`'s `Save` over a keyed write, held through its answer: the control goes
- *  once the page reads the write made. */
 function HeldSave({
   control,
   write,
@@ -119,8 +106,6 @@ function HeldSave({
   );
 }
 
-/** `RefusableButton.test.tsx`'s `Removal` over a keyed write, busy while it is out: Remove goes
- *  once the page reads the write made. */
 function BusyRemoval({ write }: { write: RowWrite }): ReactNode {
   const { made, save } = useSave(write);
   return (
@@ -139,8 +124,6 @@ function BusyRemoval({ write }: { write: RowWrite }): ReactNode {
   );
 }
 
-/** `QueryError.test.tsx`'s `RetryPage` whose Retry sends the failed write again as a keyed write,
- *  held while it is out: the error goes once the page reads the write made. */
 function RetryWrite({ write }: { write: RowWrite }): ReactNode {
   const { made, save } = useSave(write);
   return (
@@ -163,8 +146,6 @@ function Page({ control, write }: { control: Control; write: RowWrite }): ReactN
   return <HeldSave control={control} write={write} />;
 }
 
-/** Draws `ui` on the fake clock over an app's client with the reader signed in, as each write
- *  needs, and lets its first read answer. */
 async function drawn(ui: ReactNode) {
   jest.useFakeTimers();
   const client = signedInClient();
@@ -184,11 +165,6 @@ async function drawn(ui: ReactNode) {
   return { client, end, user: userOnFakeClock() };
 }
 
-/** Ends the write the press sent as `ending` says, with `pressed` still focused until what draws
- *  the write made takes it away: the write's late answer, or a read that says it was made a while
- *  after an ending that leaves that open, once a press that only a hold over it kept live would
- *  have ended. That read is the one the store starts as a write lands with no answer, and a later
- *  read of the page's own after a write that may have been made. */
 async function endWrite(
   ending: Ending,
   write: RowWrite,
@@ -218,11 +194,6 @@ async function endWrite(
   await tick(0);
 }
 
-// Each primitive's three-case row (`held-press.test.tsx`, `RefusableButton.test.tsx`,
-// `QueryError.test.tsx`) over a keyed write that ends leaving open whether it was made, or lands
-// past the write deadline. The press stays the reader's while its write is out, and after an
-// ending left open through the read that draws it, so that read's removal of the control hands
-// the focus on long after the control's own hold has ended.
 test.each([
   [
     "heldPress hands the focus on when its keyed write may have been made and a later read takes its control away",
@@ -344,8 +315,6 @@ test.each([
   }
 });
 
-/** `QueryError.test.tsx`'s `Read`: a read's answer or, once a read of it failed, the error, with
- *  Retry held while a read is out. Back comes before it. */
 function ReadRetry({ read }: { read: () => Promise<string> }): ReactNode {
   const query = useQuery({ queryFn: read, queryKey: ["read"] });
   return (
@@ -364,9 +333,6 @@ function ReadRetry({ read }: { read: () => Promise<string> }): ReactNode {
   );
 }
 
-// A read that answered and then failed keeps the error over its answer while the read Retry sends
-// is out, so the error goes only as that read lands: past the write deadline, where Retry's own
-// hold keeps its press no longer, and past the press's bound counted from the press.
 test.each([
   [
     "Retry hands the focus on when the read it sent lands past the write deadline and takes the error away",
@@ -406,9 +372,6 @@ test.each([
   }
 });
 
-/** `held-press.test.tsx`'s `Toolbar` over a keyed write: Start sends it, and Show draws a line
- *  held through it (`useHeldThroughAnswer`). Neither Start nor Show is held. Start, Show and the
- *  line go once the page reads the write made. */
 function Toolbar({ write }: { write: RowWrite }): ReactNode {
   const { made, save } = useSave(write);
   const [shown, setShown] = useState(false);
@@ -434,9 +397,6 @@ function Holder({ pending }: { pending: boolean }): ReactNode {
   return <p>{useHeldThroughAnswer(pending) ? "Held" : "Idle"}</p>;
 }
 
-// `held-press.test.tsx`'s row of a line drawn before its write begins, over a keyed write that
-// ends leaving open whether it was made, or lands past the write deadline: what draws it takes
-// Start away, and the focus is handed on.
 test.each([
   [
     "useHeldThroughAnswer hands the focus on when its keyed write may have been made and a later read takes Start away",

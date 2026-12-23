@@ -58,8 +58,6 @@ export interface RoutedLegacyDist {
   readonly navigationCount: number;
 }
 
-/** Serves only the SPA document HTML and static assets of `dist` for `page`, leaving `/api/*`,
- *  `/auth/*`, and `/ws/*` untouched against the real Dispatch server. */
 export async function routeLegacyDist(
   page: Page,
   dist: Dist,
@@ -69,7 +67,6 @@ export async function routeLegacyDist(
   const routed = { navigationCount: 0 };
   const resolvedDistDir = resolve(dist.dir);
 
-  // A fulfilled navigation has no network address space. Scope LNA to this context and origin.
   if (page.context().browser()?.browserType().name() === "chromium") {
     await page.context().grantPermissions(["local-network-access"], { origin });
   }

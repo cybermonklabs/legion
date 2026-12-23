@@ -76,10 +76,6 @@ func withdrawByHand(t *testing.T, database *store.Store, askID, issue string) {
 	settleAskAsTheCatchUp(t, database, askID, change)
 }
 
-// An answer to an ask of a document a database holds marked deleted is refused 410
-// ARTIFACT_DELETED, a change of an answered ask's answer and a first answer, a decline and a
-// resolve of an open ask alike, at /api/v1 and /api/v2; each ask's row stays as it was, and the
-// document keeps the versions it held.
 func TestAnAnswerToAnAskOfADeletedDocumentIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -128,9 +124,6 @@ func TestAnAnswerToAnAskOfADeletedDocumentIsRefused(t *testing.T) {
 	}
 }
 
-// A close, then a mark a build of the marked delete left on one document, then a reopen: the close
-// withdraws every ask, and the reopen opens the asks of the live document and none of the marked
-// one's (restorableAsk), an ask of it an earlier release's close left withdrawn by hand among them.
 func TestTheReopenOpensNoAskOfADeletedDocument(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -155,11 +148,6 @@ func TestTheReopenOpensNoAskOfADeletedDocument(t *testing.T) {
 	requireAskReads(t, handler, earlier, "the marked document's ask an earlier close left withdrawn", "resolved", model.AskResolutionWithdrawn)
 }
 
-// The ask repair opens no ask of a document a database holds marked deleted: an issue reopened
-// once, an ask of a marked document and one of a live document each left withdrawn as an earlier
-// release's close leaves one. The repair, run for the issue through its test hook, opens the live
-// document's ask and answers it, leaves the marked document's closed, and its candidates name the
-// issue no more.
 func TestTheAskRepairOpensNoAskOfADeletedDocument(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
