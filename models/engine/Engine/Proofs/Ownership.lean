@@ -12,3 +12,4 @@ import Engine.Proofs.Ownership.AppliedOrigins
 import Engine.Proofs.Ownership.QueueOrigins
 import Engine.Proofs.Ownership.AuthorHistory
 import Engine.Proofs.Ownership.ReservationOrigin
+import Engine.Proofs.Ownership.AskOrigin

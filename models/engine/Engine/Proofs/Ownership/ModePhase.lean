@@ -1,5 +1,6 @@
 import Engine.Proofs.Ownership.Mode
 import Engine.Proofs.Ownership.GrantHandover
+import Engine.Proofs.Ownership.ControlHistory
 
 namespace Engine.V7.Contracts.Ownership
 
@@ -217,6 +218,35 @@ private theorem localPhaseMove {s t : RuleRunner.State} {p e limits}
     exact noPhaseMove (trainKeepsStamp (by assumption) i) (by intro _ bad; cases bad)
   case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery] at fault
 
+private theorem runPhaseMove (r : Runner Original) (n i : Nat)
+    (configured : (r.state n).native.limits = some limits) :
+    LocalPhaseMove (r.state n) (r.state (n+1)) (r.event n) i := by
+  cases tag : r.senderEvent n with
+  | some act =>
+    obtain ⟨label, pure, _⟩ := (r.senderMoveAt n act).mp tag
+    rw [pure, label]
+    exact noPhaseMove (unchangedStamp rfl) (by intro _ bad; cases bad)
+  | none =>
+    have exactMove := r.valid n
+    rw [tag] at exactMove
+    have actual : RuleRunner.Step Original (r.state n) (r.owner n) (r.event n) (r.state (n+1)) :=
+      by simpa only [Runner.policy, ite_self] using exactMove.1
+    exact localPhaseMove actual configured i
+
+theorem noControlStampStep (r : Runner Original) (n i : Nat) (x y : Issue)
+    (configured : (r.state n).native.limits = some limits)
+    (uncontrolled : (r.state (n+1)).native.drain.control i = none)
+    (before : (world (r.state n)).dispatch.issues i = some x)
+    (after : (world (r.state (n+1))).dispatch.issues i = some y) :
+    x.modeEpoch = y.modeEpoch := by
+  rcases runPhaseMove r n i configured with stable | ⟨old, target, draining⟩ | ⟨generation, ended⟩
+  · exact (stable.1 x y before after).1
+  · exact (noControlNoDraining (r.state (n+1)) i uncontrolled old target draining).elim
+  · have written := conclusionStoresControl r n i generation configured ended
+    simp [uncontrolled] at written
+
+#print axioms noControlStampStep
+
 theorem cutoverCoverage (r : Runner Original) (input : InputTrace) (n i : Nat) (x y : Issue)
     (boot : Boots r)
     (configured : (r.state n).native.limits = some limits)
@@ -229,18 +259,7 @@ theorem cutoverCoverage (r : Runner Original) (input : InputTrace) (n i : Nat) (
       (∃ d, ((project r input).modeLedger n i).nativeDispositions addr = some d ∧
         ((project r input).modeLedger (n+1) i).nativeDispositions addr = some d) ∨
       ∃ old new, addr = (.admissionGrant old, effect.id) ∧ GrantHandoverAt r n i effect.id old new := by
-  have track : LocalPhaseMove (r.state n) (r.state (n+1)) (r.event n) i := by
-    cases tag : r.senderEvent n with
-    | some act =>
-      obtain ⟨label, pure, _⟩ := (r.senderMoveAt n act).mp tag
-      rw [pure, label]
-      exact noPhaseMove (unchangedStamp rfl) (by intro _ bad; cases bad)
-    | none =>
-      have exactMove := r.valid n
-      rw [tag] at exactMove
-      have actual : RuleRunner.Step Original (r.state n) (r.owner n) (r.event n) (r.state (n+1)) :=
-        by simpa only [Runner.policy, ite_self] using exactMove.1
-      exact localPhaseMove actual configured i
+  have track := runPhaseMove r n i configured
   have remains : (r.state (n+1)).native.limits = some limits := by
     rw [r.configurationIsImmutable, ← r.configurationIsImmutable n]
     exact configured
