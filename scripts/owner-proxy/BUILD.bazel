@@ -17,6 +17,7 @@ _DATA = glob(
 # runs, so the filter ends in a slash.
 bun_test(
     name = "bun_test",
+    size = "small",
     srcs = glob(["**/*.test.ts"]),
     bun_args = ["scripts/owner-proxy/"],
     data = _DATA,
@@ -28,6 +29,7 @@ bun_test(
 # --diagnostic-level=warn --max-diagnostics=none scripts/owner-proxy` from the root).
 bun_script_test(
     name = "lint",
+    size = "small",
     command = [
         "bun",
         "x",
@@ -46,6 +48,7 @@ bun_script_test(
 # from the root).
 bun_script_test(
     name = "typecheck",
+    size = "small",
     command = [
         "bun",
         "x",

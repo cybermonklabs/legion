@@ -19,6 +19,7 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 # no --timeout each test would have Bun's 5 s, less than one run's own kill.
 bun_test(
     name = "bun_test",
+    size = "small",
     srcs = glob(["**/*.test.ts"]),
     bun_args = [
         "--timeout",
@@ -39,6 +40,7 @@ bun_test(
 # --diagnostic-level=warn --max-diagnostics=none scripts/sessions` from the root).
 bun_script_test(
     name = "lint",
+    size = "small",
     command = [
         "bun",
         "x",
@@ -57,6 +59,7 @@ bun_script_test(
 # scripts/sessions` from the root).
 bun_script_test(
     name = "typecheck",
+    size = "small",
     command = [
         "bun",
         "x",

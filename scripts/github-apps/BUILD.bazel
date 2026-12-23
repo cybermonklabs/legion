@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 # --diagnostic-level=warn --max-diagnostics=none scripts/github-apps` from the root).
 bun_script_test(
     name = "lint",
+    size = "small",
     command = [
         "bun",
         "x",
@@ -23,6 +24,7 @@ bun_script_test(
 # scripts/github-apps` from the root).
 bun_script_test(
     name = "typecheck",
+    size = "small",
     command = [
         "bun",
         "x",

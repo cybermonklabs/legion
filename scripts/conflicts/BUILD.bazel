@@ -6,6 +6,7 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 # biome.json and .gitignore, which its vcs.useIgnoreFile reads.
 bun_script_test(
     name = "lint",
+    size = "small",
     command = [
         "bun",
         "x",
@@ -24,6 +25,7 @@ bun_script_test(
 # scripts/conflicts` from the root, whose manifest pins TypeScript and Bun's types).
 bun_script_test(
     name = "typecheck",
+    size = "small",
     command = [
         "bun",
         "x",
