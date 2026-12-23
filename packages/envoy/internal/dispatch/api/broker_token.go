@@ -378,20 +378,21 @@ var issueCreateScopes = []string{model.ScopeIssueCreate}
 //     broker-provided wait, no Retry-After is supplied.
 //   - 503 PROOF_STORE_UNAVAILABLE — Dispatch's own DPoP proof store (dpopreplay.DPoPProofs) did
 //     not record the proof: it failed, or did not answer within its 2-second bound (dpopreplay's
-//     proofSpendTimeout). It always follows the broker's live answer (Verify asks the broker
-//     first), so the answer names the store and never the broker. It is a 503 with
+//     proofSpendTimeout). It follows the broker's first live answer, so the refusal
+//     names the store and never the broker. It is a 503 with
 //     Retry-After: 1 because the request did nothing, and a client does not retry a 401. Its log
 //     line, "dispatch: the DPoP proof store could not record a proof", names the failure's
 //     class alone (proofStoreFault) and never the caller's jti or htu, as the Envoy
 //     listener logs the same failure of its own store (cmd/listener, brokerTokenReason's
 //     check_failed).
 //
-// A token the verifier admits is still refused if Dispatch holds its person (brokerTokenHold).
+// If that first answer expires while Dispatch records the proof, the verifier asks the broker
+// again before Dispatch reads its recorded hold (brokerTokenHold).
 func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if s.deps.BrokerTokens == nil {
 		return model.Actor{}, false, errNoBrokerConfigured()
 	}
-	caller, err := s.deps.BrokerTokens.Verify(r.Context(), r)
+	caller, err := s.deps.BrokerTokens.VerifyForAdmission(r.Context(), r)
 	if err != nil {
 		return model.Actor{}, false, s.brokerTokenRefusal(err)
 	}
@@ -567,7 +568,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 }
 
 // brokerTokenRefusal is the refusal a broker-issued token gets for the verifier's error err
-// (ciphertoken.Verifier.Verify, and Live where a decision reads the token again), as
+// (ciphertoken.Verifier.VerifyForAdmission, and Live where a decision reads the token again), as
 // brokerTokenActor lists them.
 func (s *server) brokerTokenRefusal(err error) *apiError {
 	switch {

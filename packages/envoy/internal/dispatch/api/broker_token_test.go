@@ -1592,6 +1592,60 @@ func TestDispatchRefusesAHeldBrokerTokenThatNamesNoPerson(t *testing.T) {
 	}
 }
 
+type afterBrokerProofSpend func(context.Context, string, string, string, string, string, time.Time) (bool, error)
+
+func (f afterBrokerProofSpend) CheckAndSetDPoPProofUsed(ctx context.Context, jti, jkt, nonce, htm, htu string, expires time.Time) (bool, error) {
+	return f(ctx, jti, jkt, nonce, htm, htu, expires)
+}
+
+func TestDispatchRechecksStandingThatAgesWhileRecordingTheProof(t *testing.T) {
+	t.Parallel()
+	requireHoldDatabase(t)
+	for _, row := range []struct {
+		name string
+		held bool
+		want int
+	}{
+		{"now held", true, http.StatusUnauthorized},
+		{"still not held", false, http.StatusOK},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			const token = "token-whose-proof-outlasts-its-standing"
+			key := newBrokerCaller(t)
+			clk := clocktest.New(time.Now())
+			// This token is held through broker introspection alone: Dispatch
+			// does not know which person owns the session.
+			answer := serviceOnlyToken(key.jkt)
+			var rig *brokerTokenRig
+			rig = newBrokerTokenRig(t, func(o *ciphertoken.Options) {
+				o.Now = clk.Now
+				spend := o.Replay.CheckAndSetDPoPProofUsed
+				o.Replay = afterBrokerProofSpend(func(ctx context.Context, jti, jkt, nonce, htm, htu string, expires time.Time) (bool, error) {
+					used, err := spend(ctx, jti, jkt, nonce, htm, htu, expires)
+					fresh := answer
+					fresh.Held = row.held
+					rig.broker.Says(token, fresh)
+					clk.Advance(2 * time.Millisecond)
+					return used, err
+				})
+			})
+			rig.broker.Says(token, answer)
+			request := key.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)
+			if _, _, err := rig.deps.BrokerTokens.LiveKeptUntil(t.Context(), request); err != nil {
+				t.Fatal(err)
+			}
+			clk.Advance(ciphertoken.AffirmativeCacheTTL - time.Millisecond)
+			response := rig.serve(request)
+			if response.Code != row.want || (row.held && refusalCode(response.Body.Bytes()) != apicode.MembershipHeld.V1Name()) {
+				t.Fatalf("after proof recording crossed the deadline: status %d %s; want status %d", response.Code, response.Body.String(), row.want)
+			}
+			if calls := rig.broker.Count(); calls != 2 {
+				t.Fatalf("introspection calls = %d; want the original answer and a new one after proof recording", calls)
+			}
+		})
+	}
+}
+
 // TestAServiceOnlyBrokerTokenIsRefusedEveryWrite: the refusal is at the one chokepoint register
 // wraps every mutating row in, so it covers every write class — a project's object, the
 // deployment's own rows, a write whose project its body names, and a session's own rows — and
