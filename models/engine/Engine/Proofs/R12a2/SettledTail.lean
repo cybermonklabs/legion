@@ -252,7 +252,7 @@ private theorem closedSender {n p action next} (closed : Settled s mail)
     cases expired
 
 inductive Profile where
-  | original | undelivered | olderCheck | undrainedRelease | readyPriority | unreservedTurn
+  | original | undelivered | olderCheck | undrainedRelease | readyPriority | unreservedTurn | oversubscribed
 
 def Profile.rules (profile : Profile) : Rules :=
   { fleet := match profile with
@@ -261,6 +261,7 @@ def Profile.rules (profile : Profile) : Rules :=
     | .olderCheck => .creditsOldCheck
     | .undrainedRelease => .skipsReleaseDrain
     | .readyPriority => .ignoresReadyPriority
+    | .oversubscribed => .oversubscribes
     admission := match profile with
       | .unreservedTurn => .startsWithoutReservation
       | _ => .original }
@@ -284,6 +285,8 @@ private theorem auditIsTimed (closed : Settled s mail) {profile : Profile} {n p 
   | acceptsWrongCloseEvidence =>
     exact (closed.terminalAnswered _ _ (by assumption) (by assumption)).elim
   | skipsReleaseDrain => exact .inr ⟨_, rfl⟩
+  | oversubscribes =>
+    exact (closed.noCandidates _ _ _ (by assumption)).elim
   | _ => cases profile <;> contradiction
 
 private theorem nativeFleetTrace (closed : Settled s mail) {profile : Profile} {n p e t}
