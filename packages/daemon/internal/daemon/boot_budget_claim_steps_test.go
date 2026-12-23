@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -178,13 +179,9 @@ type letGoWrite struct {
 // holdEachWrite holds, for hold, each write of the daemon's that waits on one of locks, one write
 // after another in the order the daemon makes them, and then commits the lock that write waits
 // on; it answers each write, in that order. It reads which lock a write waits on from the backend
-// pg_blocking_pids names, so it needs no order of its own. While it holds a write it watches done:
-// a daemon that returns then fails the test with the error run returned, naming the lock whose
-// write it held. Just before each commit it checks that the write still waits on that lock; a
-// write that does not ended before the test let it go, so the test waits for run's error
-// (testwait.ReceiveWithin, as long as a daemon may take to stop, and a minute more) and fails with
-// it.
-func holdEachWrite(t *testing.T, pool *store.Pool, done <-chan error, logs *syncBuffer, hold time.Duration, locks ...*testLock) []letGoWrite {
+// pg_blocking_pids names, so it needs no order of its own. A write that is no longer blocked
+// before the test commits the lock fails with run's error.
+func holdEachWrite(t *testing.T, pool *store.Pool, done <-chan error, logs *syncBuffer, clock *clocktest.Fake, bound, hold time.Duration, locks ...*testLock) []letGoWrite {
 	t.Helper()
 	ctx := testwait.Context(t)
 	pending := slices.Clone(locks)
@@ -192,14 +189,8 @@ func holdEachWrite(t *testing.T, pool *store.Pool, done <-chan error, logs *sync
 	for len(pending) > 0 {
 		w := awaitWaiter(t, pool, done, logs, fmt.Sprintf("a write of the daemon's (%d of %d)", len(held)+1, len(locks)), "%", pending...)
 		t.Logf("a statement of the daemon's waits on the lock on %s from %s: %s", w.lock.what, w.began.UTC().Format(time.RFC3339Nano), w.query)
-		timer := time.NewTimer(hold)
-		select {
-		case err := <-done:
-			timer.Stop()
-			t.Fatalf("run returned %v (a deadline: %t) while the test held the write that waits on the lock on %s, %s after the write began; log:\n%s",
-				err, errors.Is(err, context.DeadlineExceeded), w.lock.what, time.Since(w.began), logs)
-		case <-timer.C:
-		}
+		requireBootTimers(t, clock, clock.Now().Add(bound))
+		clock.Advance(hold)
 		waits, err := w.stillWaits(ctx, pool)
 		if err != nil {
 			t.Fatalf("read whether the write still waits on the lock on %s: %v", w.lock.what, err)

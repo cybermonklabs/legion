@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -555,9 +556,16 @@ func suspendCall(token claim.Token) string { return "suspend " + string(token) }
 // returns, so the bound is that call's alone and never a budget over the calls after it. A test's
 // bootCallBegan is told of it before this returns (tellBootCall).
 func (p plan) claimCall(parent context.Context, call string) (context.Context, context.CancelFunc) {
-	began := p.bootCallMade()
-	ctx, cancel := context.WithTimeout(parent, p.claimCallBound())
-	p.tellBootCall(ctx, call, began)
+	clk := cmp.Or(p.bootClaimClock, clock.Real())
+	began := clk.Now()
+	deadline := began.Add(p.claimCallBound())
+	ctx, cancel := clk.WithDeadline(parent, deadline)
+	if p.bootCallBegan != nil {
+		if actual, ok := ctx.Deadline(); ok {
+			deadline = actual
+		}
+		p.bootCallBegan(call, began, deadline)
+	}
 	return ctx, cancel
 }
 
