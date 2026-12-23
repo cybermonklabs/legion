@@ -56,16 +56,7 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# The generator's tsconfig.json, which packages/dispatch's e2e/__tests__/manifest-resolution.test.ts
-# reads as tsc does (//packages/dispatch:bun_test_harness).
-# keep
-exports_files(
-    ["tsconfig.json"],
-    visibility = ["//packages/dispatch:__pkg__"],
-)
-
-# Job test-x86_64: differential.sh's refusals of the no-base fact, before it needs a checkout, and
-# of a third form (--base-build and --head-test) that cannot run, before it reads the corpus.
+# Job test-x86_64: differential.sh's refusals of the no-base fact, before it needs a checkout.
 harness_test(
     name = "differential_test",
     size = "small",
