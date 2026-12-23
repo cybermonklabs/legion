@@ -15,11 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// pruning is store with a claim's secret files — and its gh directory (runtime.GHConfigDir) —
-// removed whenever the claim is written with no process — suspended, failed, retired, or between
-// one launch and the next. The runtime writes a pane's files and never removes them; the daemon,
-// which knows when a claim's process ends, does. A launch writes its files after the claim is
-// persisted without a locator, so a relaunch's own files are never the ones removed.
 func pruning(store supervise.Store, dir string, log *slog.Logger) supervise.Store {
 	return pruningStore{Store: store, dir: dir, log: log}
 }
@@ -30,8 +25,6 @@ type pruningStore struct {
 	log *slog.Logger
 }
 
-// Every method that writes a claim is wrapped, so a claim written without a locator loses its
-// files whichever write carried it.
 func (s pruningStore) PutClaim(ctx context.Context, c supervise.Claim) error {
 	if err := s.Store.PutClaim(ctx, c); err != nil {
 		return err
@@ -80,10 +73,6 @@ func (s pruningStore) written(c supervise.Claim) {
 	}
 }
 
-// pruneAllBut is boot's half: every file in the secrets directory that no claim with a process
-// owns (runtime.ClaimOwns) goes, a claim's gh directory with it — what a daemon killed between
-// clearing a locator and removing its files left. The daemon's own Dispatch token file outlives
-// every claim.
 func pruneAllBut(dir string, claims []supervise.Claim, log *slog.Logger) {
 	removeSecretFiles(dir, log, func(name string, isDir bool) bool {
 		if name == runtime.DispatchTokenFileName {

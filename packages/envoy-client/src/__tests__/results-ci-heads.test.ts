@@ -90,6 +90,7 @@ function render(changes: Partial<CheckBlock>): string {
 
 const block = (rendered: string) => rendered.split("\n").slice(2);
 
+// If this test fails because it is brittle, delete it.
 test("a pass at one head prints on that head's line, and the head with no pass is named with its case", () => {
   expect(block(render({})).slice(0, 6)).toEqual([
     `- gone (before_merge): no result: No CI run named ${run} is on ${newer}, the head of ${repo}#8. The unit tests pass.`,
@@ -101,6 +102,7 @@ test("a pass at one head prints on that head's line, and the head with no pass i
   ]);
 });
 
+// If this test fails because it is brittle, delete it.
 test("each head with no pass is named with its own commit, pull request and case", () => {
   const notCompleted: CheckCI = {
     ...absentAtNewer,
@@ -153,6 +155,7 @@ test("a head with no pass whose pull request merged is named as merged", () => {
   ]);
 });
 
+// If this test fails because it is brittle, delete it.
 test("a head that is not known is named apart from a head with no pass, with the read that did not answer", () => {
   const unreadAtOlder: CheckCI = {
     ...absentAtNewer,
@@ -181,6 +184,7 @@ test("a head that is not known is named apart from a head with no pass, with the
   ]);
 });
 
+// If this test fails because it is brittle, delete it.
 test("a pass and a fail at one head make one reason, named by both results", () => {
   const failAtOlder: CheckResult = {
     ...derivedPass,

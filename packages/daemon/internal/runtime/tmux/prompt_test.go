@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
 
-// writeLaunchPrompt writes spec's composed system prompt to the claim's prompt file under host's
-// state directory, as launch does before the pane opens, and returns its path, for a test that runs
-// a launcher's command itself: Oh My Pi handed a path it cannot open would take the path's text for
-// its prompt.
 func writeLaunchPrompt(t *testing.T, spec runtime.SpawnSpec, host Host) string {
 	t.Helper()
 	prompt, err := runtime.ComposePrompt(spec.Prompt)
@@ -29,15 +25,6 @@ func writeLaunchPrompt(t *testing.T, spec runtime.SpawnSpec, host Host) string {
 	return promptFile
 }
 
-// The OMP command inside the shim, as runtime-tmux.ts:430 builds it: prefix and invocation,
-// `--model @default`, `--resume=<file> --resume-in-cwd` when resuming, `--mode rpc`
-// (processes.test.ts:1126 fresh, :3950 resumed), then `--append-system-prompt` on the path of the
-// claim's prompt file, one word quoted for the pane's shell when it needs to be, never the
-// prompt's text. The model flag rides both launches: a resumed session would otherwise run its
-// recorded model rather than the one the pod's overlay puts on the `default` role. From Oh My Pi
-// 18.18.6 of the fork (upstream oh-my-pi #18534), a resumed launch under the role alias appends a
-// replacement `model_change` for its resolved model, which later launches without the flag read.
-// Every role's resume keeps the pane's launch directory, the reviewer's and the architect's
 // alike, and a fresh launch carries no such flag. A fresh launch under a session the runtime chose
 // starts under `--session-id <it>`; a resume names its file and no chosen session.
 func TestInnerCommand(t *testing.T) {
@@ -61,9 +48,6 @@ func TestInnerCommand(t *testing.T) {
 	}
 }
 
-// A launch whose spec names the model of its role names that model where every other launch names
-// @default, quoted for the pane's shell as one word, so a role of a plan runs the model its block
-// names.
 func TestALaunchNamesTheModelOfItsRole(t *testing.T) {
 	t.Parallel()
 	const promptFile = "/state/secrets/legion-omp-legion-42-checker-system-prompt.md"
@@ -76,20 +60,6 @@ func TestALaunchNamesTheModelOfItsRole(t *testing.T) {
 	}
 }
 
-// The pane's shell command: the window's ownership marker run by the absolute tmux the daemon
-// resolved, PATH exported before anything runs (tmux replaces a pane's PATH from the spawning
-// client after copying the -e pairs — runtime-tmux.ts:609-625), and then the shim,
-// which the shell execs, told the same PATH and the workspace it runs the agent in. With provider
-// keys, the shim is pointed at the daemon-held directory whose files it exports into OMP's
-// environment alone; without, the flag is absent, as `--path` is for a pane with no PATH at all.
-// Where the deployment gives its panes a Unix user of their own, the shell execs the operator's
-// sudo on that user first, and the marker still runs as the daemon; the whole of that command is
-// read by TestAPaneRunsAsTheUserRuntimeTmuxNames.
-//
-// The last rows are the launch's own composition of that PATH: `runtime.tmux.pane_env`'s where
-// the operator names one there and the daemon's own otherwise, behind the launcher directory,
-// which leads it once however often either names it (launchPath). Whichever it is, it rides no
-// -e pair.
 func TestShimShellCommand(t *testing.T) {
 	t.Parallel()
 	got := shimShellCommand(shimCommand{

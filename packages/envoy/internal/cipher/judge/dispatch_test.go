@@ -1,6 +1,3 @@
-// packages/envoy/internal/cipher/judge/dispatch_test.go
-// The broker's read of Dispatch: what it asks for, what it presents, which answers are the
-// issue's absence and which are a failure, and that it only ever reads.
 package judge
 
 import (
@@ -13,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// newDispatchClient is the judge's Dispatch pointed at the stand-in, with a token file holding
-// token.
 func newDispatchClient(t *testing.T, d *dispatchStandIn, token string) Dispatch {
 	t.Helper()
 	return Dispatch{
@@ -24,9 +19,6 @@ func newDispatchClient(t *testing.T, d *dispatchStandIn, token string) Dispatch 
 	}
 }
 
-// TestIssueReadsTheIssueAndItsSpecWithTheProjectedToken: two GETs, each presenting the token as
-// it stands in the file, and nothing else. A read that writes would be a read the broker's
-// Dispatch credential is not there for.
 func TestIssueReadsTheIssueAndItsSpecWithTheProjectedToken(t *testing.T) {
 	stand := newDispatch(t, "doing", testSpec)
 	issue, err := newDispatchClient(t, stand, "projected-token").Issue(t.Context(), testIssue)
@@ -54,11 +46,6 @@ func TestIssueReadsTheIssueAndItsSpecWithTheProjectedToken(t *testing.T) {
 	}
 }
 
-// TestIssueReadsTheTokenAgainForEveryCall: a token rotated under the broker is used by the next
-// call, with no restart, as secrets.AzureLogin's projected token is. The reader's cache is
-// lapsed here (TTL zero, as ciphertoken.AccountToken's own doc says such a test does), since a
-// broker's reader holds what it read for ciphertoken.AccountTokenCacheTTL and the rotation this
-// proves is one a run meets 30 seconds later.
 func TestIssueReadsTheTokenAgainForEveryCall(t *testing.T) {
 	stand := newDispatch(t, "doing", testSpec)
 	path := filepath.Join(t.TempDir(), "dispatch-token")
@@ -85,9 +72,6 @@ func TestIssueReadsTheTokenAgainForEveryCall(t *testing.T) {
 	}
 }
 
-// TestIssueTellsAMissingIssueFromAFailedRead: a 404 on the issue is ErrNoIssue, which the judge
-// shows the model as an issue that is not found, and every other refusal is a failure of the
-// read, which hands the request to its person.
 func TestIssueTellsAMissingIssueFromAFailedRead(t *testing.T) {
 	for _, c := range []struct {
 		status int
@@ -115,8 +99,6 @@ func TestIssueTellsAMissingIssueFromAFailedRead(t *testing.T) {
 	}
 }
 
-// TestAnIssueWithNoSpecDocumentIsNoFailure: the spec read answering 404, or saying what it holds
-// is no document, leaves HasSpec false and the issue itself intact.
 func TestAnIssueWithNoSpecDocumentIsNoFailure(t *testing.T) {
 	for _, status := range []int{http.StatusNotFound, http.StatusBadRequest} {
 		stand := newDispatch(t, "doing", testSpec)
@@ -138,8 +120,6 @@ func TestAnIssueWithNoSpecDocumentIsNoFailure(t *testing.T) {
 	}
 }
 
-// TestIssueRefusesAnUnreadableToken: a token file the broker cannot read, or one that is empty,
-// is this deployment's own misconfiguration, and no call is made at all.
 func TestIssueRefusesAnUnreadableToken(t *testing.T) {
 	stand := newDispatch(t, "doing", testSpec)
 	for _, c := range []struct{ name, token string }{
@@ -165,10 +145,6 @@ func TestIssueRefusesAnUnreadableToken(t *testing.T) {
 	}
 }
 
-// TestAssigneeReadsTheIssueAlone: the broker asks Dispatch whose issue a Legion pod's claim names
-// in one GET of the issue, with the projected token, and never reads its spec. The answer is the
-// issue's assignee, and an issue nobody is assigned to answers "". A 404 is ErrNoIssue and any
-// other refusal a failure of the read, as for Issue.
 func TestAssigneeReadsTheIssueAlone(t *testing.T) {
 	stand := newDispatch(t, "doing", testSpec)
 	stand.issue["assignee"] = "ada@example.com"
@@ -194,9 +170,6 @@ func TestAssigneeReadsTheIssueAlone(t *testing.T) {
 	}
 }
 
-// TestTheJudgesIssueReadDoesNotReadTheAssignee: the judge's Issue decodes the issue's key, title
-// and status and nothing else, so an assignee Dispatch answers in another shape than a string
-// leaves the judge's read as it is, and fails the assignee read alone.
 func TestTheJudgesIssueReadDoesNotReadTheAssignee(t *testing.T) {
 	stand := newDispatch(t, "doing", testSpec)
 	stand.issue["assignee"] = map[string]any{"login": "ada@example.com"}
@@ -209,10 +182,6 @@ func TestTheJudgesIssueReadDoesNotReadTheAssignee(t *testing.T) {
 	}
 }
 
-// TestDispatchReadsAnAsk: the third read, GET /api/v1/asks/{id}, which the judge makes when a
-// request's reason cites an ask. It presents the same projected token, reads the ask
-// out of the body the route answers with, tells an ask Dispatch does not hold (404, ErrNoAsk)
-// from a read that failed, and refuses an answer that is no JSON object.
 func TestDispatchReadsAnAsk(t *testing.T) {
 	t.Run("the route, the token and the fields", func(t *testing.T) {
 		stand := newDispatch(t, "doing", testSpec)

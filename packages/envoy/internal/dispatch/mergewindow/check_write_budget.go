@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ReserveCheckWrite shares the window's installation quota, taking time from the database.
-// A zero id with no error is a refused reservation; no caller may send that write.
 func ReserveCheckWrite(ctx context.Context, pool *store.Pool, installation string) (int64, time.Time, error) {
 	if pool == nil {
 		return 0, time.Time{}, errors.New("check-write budget has no database")
@@ -17,8 +15,6 @@ func ReserveCheckWrite(ctx context.Context, pool *store.Pool, installation strin
 	return windowJournal.reserveCheckWrite(ctx, pool, installation, nil, PostsPerMinute, PostsPerHour)
 }
 
-// The window supplies its own clock and cap-wait limits; other writers use database time.
-// The transaction ends before any caller sends its HTTP request.
 func (j publicationJournal) reserveCheckWrite(ctx context.Context, pool *store.Pool, installation string, at *time.Time, perMinute, perHour int) (int64, time.Time, error) {
 	if installation == "" {
 		return 0, time.Time{}, errors.New("check-write token has no installation scope")
