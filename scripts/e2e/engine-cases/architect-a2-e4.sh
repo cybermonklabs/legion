@@ -241,22 +241,30 @@ e4_prep_reports() {
     [$pr.number, $pr.head] | @tsv' "$file" >"$run_dir/preparation-identity"
 }
 
+e4_preparation_opened_by() {
+  local actor=$1 head=$2
+  jq -e --arg user "$actor" --arg head "$head" '.user.login == $user and .head.sha == $head' \
+    "$run_dir/preparation-pr.json" >/dev/null
+}
+
 e4_prep_receipts() {
   local pr head
   IFS=$'\t' read -r pr head <"$run_dir/preparation-identity"
   runner track-branch --name "legion/$issue.preparation" >/dev/null
   runner track-pr --number "$pr" >/dev/null
-  timeout 120 gh api "repos/$repo/pulls/$pr" >"$run_dir/preparation-pr.json" &&
-    timeout 120 gh api "repos/$repo/pulls/$pr/reviews" >"$run_dir/preparation-reviews.json" &&
-    jq -e --arg user "$implement_app_login" --arg head "$head" '.user.login == $user and .head.sha == $head' \
-      "$run_dir/preparation-pr.json" >/dev/null &&
+  timeout 120 gh api "repos/$repo/pulls/$pr" >"$run_dir/preparation-pr.json" || return
+  timeout 120 gh api "repos/$repo/pulls/$pr/reviews" >"$run_dir/preparation-reviews.json" || return
+  if e4_preparation_opened_by "$review_app_login" "$head"; then
+    fail "the preparation judge accepted a pull request opened by the Review App"
+  fi
+  e4_preparation_opened_by "$implement_app_login" "$head" &&
     jq -e --arg user "$review_app_login" --arg head "$head" '
       any(.[]; .user.login == $user and .commit_id == $head and .state == "APPROVED")' \
       "$run_dir/preparation-reviews.json" >/dev/null
 }
 
 run_architect_a2_e4() {
-  local child source parent source_dir ask request attempt session sub_request path nonce_session cancel_reason
+  local child source parent source_dir ask edited_at request attempt session sub_request path nonce_session cancel_reason
   e4_fixture sub-owner
   child=$issue
   cat >"$work/e4-role-$child" <<'EOF'
@@ -295,7 +303,8 @@ EOF
   architect_a2_read "asks/$ask" >"$run_dir/ask-before-answer.json"
   jq -e '(.ask // .) | .state == "open" and (.question | contains("cedar") and contains("maple"))' \
     "$run_dir/ask-before-answer.json" >/dev/null
-  architect_a2_operator answer --ask "$ask" --edited-at null --text cedar >"$run_dir/answer.txt"
+  edited_at=$(jq -er '(.ask // .).edited_at // "null"' "$run_dir/ask-before-answer.json")
+  architect_a2_operator answer --ask "$ask" --edited-at "$edited_at" --text cedar >"$run_dir/answer.txt"
   until_true 600 "the same declared wait to wake and its answer obligation to be decided" e4_ask_answered "$ask"
   pass
 
