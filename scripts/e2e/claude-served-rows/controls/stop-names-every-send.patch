@@ -2,30 +2,25 @@ Control stop-names-every-send (rows two-sends-stop, two-sends-stop-records): the
 person's Send it held, as the attempt-order driver's bridge names every line it holds, so it names
 the started Send F beside G, the one Send it removed. It breaks the rule that a Stop names only the
 Sends it withdrew, in both of its layers, since either alone keeps that answer: the bridge's
-answerStop adds each Send the turn took, and the plugin takes an attempt the bridge names whose
-write it already holds, where it otherwise leaves such an attempt out of its answer.
+answerStop adds each Send the turn took, and the plugin names each message the bridge named that
+no attempt it holds accounts for, where it otherwise leaves such a message out of its answer.
 diff --git a/packages/claude-envoy/src/envoy-channel-server.ts b/packages/claude-envoy/src/envoy-channel-server.ts
-index 0a468faeba..fb727913a8 100644
+index 0a468faeba..ae03c4f169 100644
 --- a/packages/claude-envoy/src/envoy-channel-server.ts
 +++ b/packages/claude-envoy/src/envoy-channel-server.ts
-@@ -1584,8 +1584,6 @@ export function createChannelDelivery(input: {
-                   !elsewhere.has(entry.key) &&
-                   entry.delivery.id === id &&
-                   !waiting.has(entry) &&
--                  !entry.state.nativeWritten(entry.key) &&
--                  !entry.state.receiptConfirmed(entry.key) &&
-                   mayTake(entry.key)
-                 ) {
-                   candidates.add(entry.key)
-@@ -1602,8 +1600,6 @@ export function createChannelDelivery(input: {
-                     held.has(key) ||
-                     elsewhere.has(key) ||
-                     parseAttemptKey(key)?.messageId !== id ||
--                    state.nativeWritten(key) ||
--                    state.receiptConfirmed(key) ||
-                     (command !== undefined && command !== "queued") ||
-                     state.commandReplyPending(key) ||
-                     !mayTake(key)
+@@ -1762,11 +1762,7 @@ export function createChannelDelivery(input: {
+               }
+             }
+             if (answerOwed) void routing?.router.recover()
+-            for (const id of unidentified) {
+-              input.stderr(
+-                `envoy-channel: the Legion bridge withdrew message ${id}, which no attempt this session holds accounts for; the Stop's answer leaves it out, and the bridge's own answer of its line settles it\n`,
+-              )
+-            }
++            for (const id of unidentified) names.push({ id })
+             return late ? undefined : names
+           } finally {
+             stopHolds.delete(hold.promise)
 diff --git a/packages/daemon/internal/claudebridge/bridge.go b/packages/daemon/internal/claudebridge/bridge.go
 index c8aeb36a7e..f98431b58b 100644
 --- a/packages/daemon/internal/claudebridge/bridge.go
