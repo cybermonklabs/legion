@@ -463,9 +463,10 @@ func TestStepCheckReportsNoNegativeLoss(t *testing.T) {
 		t.Errorf("a complete notification reading was refused: %+v", clause)
 	}
 	line := renderedStepCheckClause(t, sc, "R6 notifications expected, received, lost and duplicate")
-	_, rest, found := strings.Cut(line, ", lost ")
+	_, reading, hasReading := strings.Cut(line, ": ")
+	_, rest, found := strings.Cut(reading, ", lost ")
 	printedLoss, _, hasDuplicate := strings.Cut(rest, ", duplicate ")
-	if !found || !hasDuplicate || printedLoss != "17" {
+	if !hasReading || !found || !hasDuplicate || printedLoss != "17" {
 		t.Errorf("reported notification loss = %q, want 17 in %q", printedLoss, line)
 	}
 }
