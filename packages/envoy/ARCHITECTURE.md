@@ -56,7 +56,7 @@ The three share one module, which pins their dependency versions, and one image;
   The wait for the results slot itself ends only with the read's own context (`takeResultsRead`).
   The deadline ends the GitHub calls alone, never the read's own context: its database reads and writes go on, and a call it cut is a failed read, never an answer refused for good.
 
-- A writer's results read of the API server registers each fetch of a commit's pull requests it planned, from the fetch's start until every fetch of that read has returned, which is before that read reads check runs and answers.
+- A writer's results read of the API server registers each fetch of a commit's pull requests it planned, from the fetch's start until that read has walked its results, every fetch has returned and, where its request ended, it has kept their answers, which is before that read reads check runs and answers.
   A later read of the same server whose planned fetch of that pair finds such a fetch under way, or landed with an answer no deadline cut, waits for that answer after its own access check and within its own deadline, instead of asking GitHub.
   Where that fetch failed for any cause but its deadline, the later read answers not known as that read does, and where the fetch was cut before it held a whole answer, the later read asks GitHub itself while its own request lasts.
   No other ask is joined: a read-only caller's fetch, and an ask a read's walk makes of a pair its planning left out, register nothing, and reads of separate processes do not join.
