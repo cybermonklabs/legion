@@ -4824,6 +4824,7 @@ private theorem repeatArmLateInput (bad : Bool) (n : Nat) :
   · exact originalRoundInput n
   · have aligned : 29 + n = 13 + (16 + n) := by omega
     rw [aligned]
+    change (repeatedInputs false).at (13 + (16 + n)) = _
     rw [mutantRoundInput, (shiftedRound n).1, (shiftedRound n).2]
 
 private theorem repeatArmLateOwner (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
@@ -4903,7 +4904,10 @@ private theorem repeatArmLateBegin (merge : OpaqueMerge.State) (bad : Bool)
   rw [dq, mq] at input
   have queued := repeatArmQueuedBeforeBegin merge bad q
   rw [step, exactPhase.2]
-  exact ⟨29 + (16 * q + 10), by omega, actor, input, queued.1, queued.2⟩
+  have exactInput : (repeatedInputs (!bad)).at (29 + (16 * q + 10)) = some (.releaseQueued (4 + q) actor) := by
+    change _ = some (.releaseQueued (3 + (q + 1)) actor) at input
+    rwa [show 3 + (q + 1) = 4 + q by omega] at input
+  exact ⟨29 + (16 * q + 10), by omega, actor, exactInput, queued.1, queued.2⟩
 
 #print axioms repeatArmLateBegin
 
@@ -4921,7 +4925,11 @@ private theorem repeatArmEarly (merge : OpaqueMerge.State) (bad : Bool) (n : Nat
   · let boot := repeatBootPrefix merge
     let suffix := paddedRepeatedRun merge
     by_cases common : n < 13
-    · simpa only [commonPrefixEvent, ite_true, common] using (boot.joinBefore suffix rfl rfl rfl).2 n common
+    · have observed := (boot.joinBefore suffix rfl rfl rfl).2 n common
+      change (mutantRepeatedRun merge).owner n = releasePrefixOwner n ∧
+        (mutantRepeatedRun merge).event n = commonPrefixEvent true n ∧
+        (mutantRepeatedRun merge).senderEvent n = releasePrefixSenderEvent n
+      exact ⟨observed.1, by simpa only [commonPrefixEvent, ite_true, common] using observed.2.1, observed.2.2⟩
     · let q := n - 13
       have eq : n = 13 + q := by dsimp [q]; omega
       have small : q < 16 := by omega
@@ -4962,6 +4970,7 @@ private structure ReleaseInputSample (bad : Bool) (n : Nat) (e : RuleRunner.Even
   noDisconnect : e ≠ .gap .disconnect
   noAgent : p ≠ .agent
   arrivedAt : ∀ req, w = some (.arrive req) → n = 6 ∧ req = .grant 3
+  acceptedAt : ∀ req, i = some (.senderAccepted req) → n = 6 ∧ req = .grant 3
   noReplyLoss : ∀ req, w ≠ some (.lose req)
   noSilence : ∀ req, w ≠ some (.silence req)
   noController : p ≠ .controller
@@ -4983,14 +4992,18 @@ private theorem commonPrefixInputSample (bad : Bool) (n : Nat) (early : n < 29) 
       (releasePrefixSenderEvent n) ((repeatedInputs (!bad)).at n) := by
   release_indices n <;> first | omega | (cases bad <;> constructor <;>
     simp [commonPrefixEvent, paddedRoundEvent, roundEvent, paddedPhase, phaseTaken,
-      repeatedInputs, repeatTakes, repeatedCommands, grantLaunchEvent, grantLaunchOwner])
+      repeatedInputs, repeatTakes, repeatedCommands, grantLaunchOwner])
+  all_goals intro a native same; subst a; cases native
 
 private theorem commonRoundInputSample (bad : Bool) (q phase : Nat) (bounded : phase < 16) :
     ReleaseInputSample bad (29 + 16 * q + phase) (commonRoundEvent bad q phase) .daemon none
       (roundCommands (q + 1) phase) := by
+  have queuedEpisode : 2 + q + 1 + 1 = 3 + (q + 1) := by omega
+  have endedEpisode : 2 + (q + 1) = 3 + q := by omega
   rcases phase with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | phase <;>
     first | omega | (cases bad <;> constructor <;> simp [commonRoundEvent, originalRoundEvent,
-      paddedRoundEvent, roundEvent, paddedPhase, phaseTaken, roundCommands, Nat.add_assoc])
+      paddedRoundEvent, roundEvent, paddedPhase, phaseTaken, roundCommands, Nat.add_assoc, queuedEpisode, endedEpisode])
+  all_goals first | omega | (intro a native same; subst a; first | rfl | cases native)
 
 private theorem repeatedInputSample (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
     let r := repeatedArm merge bad
@@ -5021,7 +5034,7 @@ private theorem repeatArmEarlyBegin (merge : OpaqueMerge.State) (bad : Bool)
     change timedEvent ((repeatedArm merge bad).event n) = _ at begin
     rwa [sampled] at begin
   release_indices n <;> first | omega | (cases bad <;>
-    simp [commonPrefixEvent, paddedRoundEvent, roundEvent, paddedPhase, phaseTaken, grantLaunchEvent] at event)
+    simp [commonPrefixEvent, paddedRoundEvent, roundEvent, paddedPhase, phaseTaken] at event)
   all_goals subst ep
   all_goals first
     | exact .inl rfl
@@ -5084,7 +5097,7 @@ theorem repeatedReleaseArmsCausal (merge : OpaqueMerge.State) (bad : Bool) :
   · intro n item received
     exact ((repeatedInputSample merge bad n).noStop item received).elim
   · intro n req arrival
-    obtain ⟨rfl, rfl⟩ := (repeatedInputSample merge bad n).arrivedAt req arrival
+    obtain ⟨rfl, rfl⟩ := (repeatedInputSample merge bad n).acceptedAt req arrival
     cases bad <;> exact ⟨6, Nat.le_refl _, by intro impossible; cases impossible⟩
 
 #print axioms repeatedReleaseArmsCausal
@@ -5176,8 +5189,8 @@ private theorem recurrenceFleetLabel {label : RuleRunner.Event} {e : TimedFleet.
     cases ‹NativeDuties.Duty› <;> simp at captured <;> (subst e; cases tag)
   case duties =>
     cases ‹NativeDuties.Event› <;> try (cases ‹NativeDuties.Duty›) <;>
-      simp at captured <;> (subst e; cases tag)
-  all_goals subst e; cases tag
+      simp_all [recurrenceHandler]
+  all_goals simp_all [recurrenceHandler]
 
 private theorem originalRecurringMove (merge : OpaqueMerge.State) (n : Nat)
     {p : Part} {label : RuleRunner.Event} {e : TimedFleet.Event} {t : RuleRunner.State}
@@ -5242,6 +5255,7 @@ private theorem originalStartsForExactKey (merge : OpaqueMerge.State) (k : Escal
   have native : RuleRunner.Step Original ((originalReleaseTail merge).state m) .daemon label t := by
     simpa only [Runner.policy, originalReleaseTail, Nat.not_lt_zero, ite_false] using move
   have actual := originalRecurringMove merge m (e := .start k id) trivial selected native
+  generalize t.fleet = next at actual
   cases actual
   cases ‹Fleet.Step _ _ _ _›
   have gate : (fleet ((originalReleaseTail merge).state m)).startsOpen ∧
@@ -5534,6 +5548,7 @@ private theorem originalNoExpiry (merge : OpaqueMerge.State) (id : SessionId) :
     Services (originalReleaseTail merge) .daemon (· = .queueExpired id) := by
   refine originalServiceImpossible merge (16 * (id + 1)) ?_
   intro n later _ t rfl move
+  have elapsed : 16 * (id + 1) ≤ n := later
   cases move
   have gone : id < 4 + n / 16 := by omega
   exact originalNoLateTicket merge gone (by assumption)
@@ -5555,6 +5570,7 @@ private theorem originalNoOldRetire (merge : OpaqueMerge.State) (id : SessionId)
     Services (originalReleaseTail merge) .daemon (· = .retireOlder id) := by
   refine originalServiceImpossible merge (16 * (id + 1)) ?_
   intro n later _ t rfl move
+  have elapsed : 16 * (id + 1) ≤ n := later
   cases move
   expose_names
   have gone : id < 4 + n / 16 := by omega
@@ -5598,8 +5614,8 @@ private theorem routineFleetLabel {label : RuleRunner.Event} {e : TimedFleet.Eve
       (subst e; simp [originalRoutineTag] at tag)
   case duties =>
     cases ‹NativeDuties.Event› <;> try (cases ‹NativeDuties.Duty›) <;>
-      simp at captured <;> (subst e; simp [originalRoutineTag] at tag)
-  all_goals subst e; simp [originalRoutineTag] at tag
+      simp_all [originalRoutineTag]
+  all_goals simp_all [originalRoutineTag]
 
 private theorem originalRoutineMove (merge : OpaqueMerge.State) (n : Nat)
     {p : Part} {label : RuleRunner.Event} {e : TimedFleet.Event} {t : RuleRunner.State}
@@ -5651,6 +5667,7 @@ private theorem originalTimedDaemon (merge : OpaqueMerge.State) (e : TimedFleet.
     intro n _ label t selected move
     have routine : otherDaemonTimed (.base action) := .inl ⟨tag, by intro ep impossible; cases impossible⟩
     have native := originalRoutineMove merge n (.inl routine) selected move
+    generalize t.fleet = next at native
     cases native
     exact originalNoDaemonBase merge n (by assumption) (by assumption) routine
 
@@ -5661,6 +5678,7 @@ private theorem originalTimedEnqueue (merge : OpaqueMerge.State) (duty : Dispatc
   rintro n _ label t ⟨id, selected⟩ move
   have routine : otherDaemonTimed (.base (.work (.enqueue id duty))) := .inr trivial
   have native := originalRoutineMove merge n (.inl routine) selected move
+  generalize t.fleet = next at native
   cases native
   exact originalNoDaemonBase merge n (by assumption) (by assumption) routine
 
@@ -5669,6 +5687,7 @@ private theorem originalTimedDispatch (merge : OpaqueMerge.State) (e : TimedFlee
   refine originalServiceImpossible merge 0 ?_
   intro n _ label t selected move
   have native := originalRoutineMove merge n (.inr tag) selected move
+  generalize t.fleet = next at native
   cases native
   exact originalNoDispatchBase merge n (by assumption) tag
 
