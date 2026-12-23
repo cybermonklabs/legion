@@ -10,10 +10,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var asOfCorpusDerived = []string{
-	"projects", "issues", "artifacts", "artifact_versions", "artifact_version_counts", "document_search", "events",
-	"issue_sessions", "asks", "comments", "messages",
-}
+var asOfCorpusDerived = func() []string {
+	tables := []string{
+		"projects", "issues", "artifacts", "artifact_versions", "artifact_version_counts", "document_search", "events",
+		"issue_sessions", "asks", "comments", "messages",
+	}
+	for _, entity := range store.HistoryEntities {
+		tables = append(tables, entity+"_history")
+	}
+	return tables
+}()
 
 func deriveAsOfCorpus(t *testing.T, database *store.Store) (bool, map[string]int64) {
 	t.Helper()

@@ -265,8 +265,8 @@ func namesIn(list string) []string {
 }
 
 // TableName is a table as a statement names it (raw), named as TouchedTables and RowWrittenTables
-// name it, or "" where raw is no table name. An unquoted name is folded to lower case without a
-// public. qualifier on the fast path. A name with quotes, ONLY or parentheses is read as
+// name it. An unquoted name is folded to lower case without a public. qualifier on the fast path.
+// A name with quotes, ONLY or parentheses is read as
 // alterTableTouch reads ALTER TABLE's relation (readRelation), so a recursive touch can resolve to
 // the same relation: a quoted part keeps its quotes where PostgreSQL needs them.
 func TableName(raw string) string {

@@ -317,15 +317,16 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnce(t *test
 	killed.waitHealthy(t)
 	key, _ := killed.createIssue(t)
 	inFlight := killed.mention(t, key, "In flight when the process was killed.", "session:s1", "session:s2", "session:s3")
-	testwait.Until(t, "the three in-flight sends to reach the listener", func() (withOutput[int], bool) {
+	testwait.Until(t, "each in-flight recipient's first send to reach the listener", func() (withOutput[map[receipt]int], bool) {
 		select {
 		case <-killed.Exited:
 			t.Fatalf("the first Dispatch exited (%s) before the in-flight sends arrived:\n%s",
 				killed.Cmd.ProcessState, killed.Output.String())
 		default:
 		}
-		arrived := len(listener.arrived)
-		return readWith(arrived, killed.Output), arrived >= 3
+		counts := listener.sendCounts()
+		return readWith(counts, killed.Output), counts[receipt{inFlight, "s1"}] > 0 &&
+			counts[receipt{inFlight, "s2"}] > 0 && counts[receipt{inFlight, "s3"}] > 0
 	})
 	queued := killed.mention(t, key, "Queued behind it.", "session:s1")
 
