@@ -504,9 +504,10 @@ func (s *Store) AwaitLaterVisibilityWrite(t testing.TB) {
 
 // natsConfig is the store's NATS configuration: a JetStream file store limit nats-server takes as
 // given, with no read of the disk (testnats.LargeFileStoreLimit, as main's CI lane tests give
-// their hubs). The CI stream reserves the topology row's byte limit, 101,265 MiB, in the store,
-// without writing it; a server with no limit takes 75% of its store directory's free disk, less
-// than that on a CI runner, and refuses the stream for insufficient storage resources.
+// their hubs). JetStream reserves the byte limit of the CIEventsStream row in topology/topology.go
+// (ciEventsMaxBytes) without writing that much data. Without an explicit limit, nats-server allows
+// 75% of the store directory's free disk, which can fall short on a CI runner and make stream
+// creation fail with "insufficient storage resources".
 var natsConfig = fmt.Sprintf("jetstream { max_file_store: %d }\n", int64(testnats.LargeFileStoreLimit))
 
 // Settle waits until the reader has taken and acknowledged every message each durable of the
