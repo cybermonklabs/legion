@@ -51,17 +51,21 @@ func TestAgentTypeSecretIsGrantedAtOnceAndMintsForEachRelease(t *testing.T) {
 	t.Parallel()
 	machine, enrollmentID, key, _ := newAppFixture(t, "GITHUB_APP_KEY")
 	retag(t, machine, requestTypeSecret("GITHUB_APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
+
+	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read App key", "GITHUB_APP_KEY"), "")
+	if err != nil || request.State != "granted" || request.GrantID == nil {
+		t.Fatalf("Create = %+v, %v; want automatic grant", request, err)
+	}
+	release, err := machine.Values(t.Context(), *request.GrantID, enrollmentID, ReleaseCall{})
+	if err == nil || release.Values != nil || release.Airlock != nil {
+		t.Fatalf("Values of an automatic grant without a minter = %+v, %v; want an error and nothing released", release, err)
+	}
 	calls := 0
 	machine.Minters = map[string]Minter{
 		policy.TypeGitHubApp: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 			calls++
 			return secrets.Minted{Value: "minted-token-" + string(rune('0'+calls))}, nil
 		},
-	}
-
-	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read App key", "GITHUB_APP_KEY"), "")
-	if err != nil || request.State != "granted" || request.GrantID == nil {
-		t.Fatalf("Create = %+v, %v; want automatic grant", request, err)
 	}
 	for want := 1; want <= 2; want++ {
 		release, err := machine.Values(t.Context(), *request.GrantID, enrollmentID, ReleaseCall{})
