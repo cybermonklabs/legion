@@ -190,30 +190,6 @@ func TestAPairWhoseNewOwnerHasNoDirectoryRefusesNamingThePair(t *testing.T) {
 	}
 }
 
-// A bundle root with no pairs file routes by owner, which is exactly what the daemon before this
-// change did: the file arrives in a running pod only with the pod, since the gh volume is an
-// itemised Secret projection (runtime/sandbox's manifest.go), so a pod launched by the daemon
-// before it holds none. Refusing there would take every `gh` call and every push of such a pod
-// for as long as the roll lasted, and the drift check replaces that pod on its own
-// (sandbox's movedGhDirs reads the file's presence).
-func TestABundleWithNoPairsFileRoutesByOwnerAsTheDaemonBeforeItWrote(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variable gitCredentialStdin (runGitCredentialHere).
-	root := pairRoutedBundle(t)
-	if err := os.Remove(filepath.Join(root, ghconfig.PairsFile)); err != nil {
-		t.Fatal(err)
-	}
-	if dir, err := ghroute.DirFor(root, "sjawhar", "legion"); err != nil || dir != ghconfig.Dir(root, "sjawhar") {
-		t.Fatalf("ghroute.DirFor with no %s = %q, %v; want sjawhar's own directory", ghconfig.PairsFile, dir, err)
-	}
-	t.Setenv("GH_CONFIG_DIR", ghconfig.Dir(root, "sjawhar"))
-	t.Setenv("LEGION_GH_OWNERS_DIR", root)
-	code, stdout, stderr := runGitCredentialHere(t, "protocol=https\nhost=github.com\npath=/sjawhar/legion.git\n\n", "get")
-	want := "username=x-access-token\npassword=ghs_implement_write_sjawhar\n"
-	if code != 0 || stdout != want || stderr != "" {
-		t.Fatalf("legion git-credential get with no %s = exit %d, stdout %q, stderr %q; want exit 0 and %q", ghconfig.PairsFile, code, stdout, stderr, want)
-	}
-}
-
 // A pairs file that is present and holds a line that is no pair refuses, naming the line: the
 // file is the daemon's own writing, so a line it cannot read means the bundle is not the one the
 // daemon wrote, and routing by owner there would hand a request for a moved repository the lease

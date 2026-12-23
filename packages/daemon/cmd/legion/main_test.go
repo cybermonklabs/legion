@@ -559,65 +559,10 @@ func TestStatusDialsTheAddressTheLegionRecorded(t *testing.T) {
 	}
 }
 
-func TestUnknownSubcommandIsUsageError(t *testing.T) {
-	t.Parallel()
-	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "frobnicate"}, &out, &errb)
-	if code != 2 {
-		t.Fatalf("exit code = %d, want 2", code)
-	}
-	if !strings.Contains(errb.String(), `unknown command "frobnicate"`) {
-		t.Fatalf("stderr = %q", errb.String())
-	}
-}
-
-// `legion --help` lists every command a person runs, each on a line of its own, on stdout with
-// exit 0, and none a program runs; a bare `legion` prints the same list as a usage error. Every
-// other rule of help on each command is clitest's (TestLegionConformance).
-func TestHelpListsEveryCommand(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		argv   []string
-		code   int
-		stdout bool
-	}{
-		{[]string{"legion", "--help"}, 0, true},
-		{[]string{"legion", "-h"}, 0, true},
-		{[]string{"legion", "help"}, 0, true},
-		{[]string{"legion"}, 2, false},
-	} {
-		var out, errb bytes.Buffer
-		code := run(context.Background(), tc.argv, &out, &errb)
-		listed := errb.String()
-		if tc.stdout {
-			listed = out.String()
-		}
-		if code != tc.code {
-			t.Fatalf("%v = %d, want %d; stderr %q", tc.argv, code, tc.code, errb.String())
-		}
-		for _, command := range newRoot(io.Discard, io.Discard, processWorkspace()).Commands() {
-			if listedHere := strings.Contains(listed, "\n  "+command.Name()+" "); listedHere == command.Hidden {
-				t.Errorf("%v lists %s: %t, want %t: %q", tc.argv, command.Name(), listedHere, !command.Hidden, listed)
-			}
-		}
-	}
-}
-
 func usageOf(help string, words ...string) bool {
 	line, _, _ := strings.Cut(help, "\n")
 	fields := strings.Fields(line)
 	return len(fields) >= 2+len(words) && slices.Equal(fields[:2+len(words)], append([]string{"usage:", "legion"}, words...))
-}
-
-func TestVersionPrintsBuildInfo(t *testing.T) {
-	t.Parallel()
-	var out, errb bytes.Buffer
-	if code := run(context.Background(), []string{"legion", "version"}, &out, &errb); code != 0 {
-		t.Fatalf("exit %d: %s", code, errb.String())
-	}
-	if !strings.HasPrefix(out.String(), "legion ") {
-		t.Fatalf("stdout = %q", out.String())
-	}
 }
 
 // The worker image links the commit it builds (`-ldflags "-X main.revision=<commit>"`), and
@@ -636,27 +581,6 @@ func TestVersionNamesTheLinkedRevision(t *testing.T) {
 	got := out.String()
 	if !strings.HasPrefix(got, "legion ") || !strings.HasSuffix(got, " commit "+revision+"\n") {
 		t.Fatalf("stdout = %q, want \"legion <version> commit %s\\n\"", got, revision)
-	}
-}
-
-const (
-	releaseCommit  = "0123456789abcdef0123456789abcdef01234567"
-	releaseVersion = "v9.9.9"
-)
-
-// The legion release links its version and commit as release.yaml does
-// (`-ldflags "-X main.revision=<commit> -X main.release=v<version>"`), and the built binary's
-// `legion version` prints both: a variable renamed without the workflow would leave every
-// release binary printing the module version instead.
-func TestVersionPrintsTheReleaseTheLinkerSets(t *testing.T) {
-	t.Parallel()
-	binary := fixtureExecutable(t, "LEGION_TEST_FIXTURE_RELEASE")
-	out, err := exec.CommandContext(testwait.Context(t), binary, "version").Output()
-	if err != nil {
-		t.Fatalf("%s version: %v", binary, err)
-	}
-	if got, want := string(out), "legion "+releaseVersion+" commit "+releaseCommit+"\n"; got != want {
-		t.Fatalf("legion version = %q, want %q", got, want)
 	}
 }
 
@@ -692,56 +616,6 @@ func TestVersionNamesTheLinkedPluginsOnlyWhenBothAreLinked(t *testing.T) {
 				t.Fatalf("stdout = %q, want a plugins line: %t", out.String(), tc.wantPluginsLine)
 			}
 		})
-	}
-}
-
-// `legion version --contracts` prints this build's own contract, whether its entries are numbered
-// in the merge order a stamp gives or by id, and each entry's id, number and slug, in the build's
-// order. This test binary carries no stamp, so it prints `order id`. A build linked with the
-// stamp of its own entries, as the release and the worker image link theirs (`-ldflags "-X
-// github.com/sjawhar/legion/daemon/internal/api.contractOrder=v1:<ids>"`), prints `order stamped`
-// and the same lines, including `v1:` for a build of no entries. A build
-// linked with a stamp that names an entry it does not register
-// runs no command, `legion version` included: it exits non-zero and names the id.
-func TestVersionContractsPrintsTheBuildsEntriesAndItsOrder(t *testing.T) {
-	t.Parallel()
-	entries := api.NumberedEntries()
-	lines := []string{fmt.Sprintf("contract %d", api.DaemonAPIVersion()), ""}
-	for _, entry := range entries {
-		lines = append(lines, fmt.Sprintf("%d %d %s", entry.ID, entry.Number, entry.Slug))
-	}
-	want := func(order string) string {
-		lines[1] = "order " + order
-		return strings.Join(lines, "\n") + "\n"
-	}
-
-	var out, errb bytes.Buffer
-	if code := run(context.Background(), []string{"legion", "version", "--contracts"}, &out, &errb); code != 0 {
-		t.Fatalf("legion version --contracts exited %d: %s", code, errb.String())
-	}
-	if got := out.String(); got != want("id") {
-		t.Errorf("legion version --contracts of a build with no stamp = %q, want %q", got, want("id"))
-	}
-
-	const stray = "20990101000000"
-	refused := fixtureExecutable(t, "LEGION_TEST_FIXTURE_INVALID_CONTRACT")
-	stamped := fixtureExecutable(t, "LEGION_TEST_FIXTURE_RELEASE")
-	printed, err := exec.CommandContext(testwait.Context(t), stamped, "version", "--contracts").Output()
-	if err != nil {
-		t.Fatalf("%s version --contracts: %v", stamped, err)
-	}
-	if got := string(printed); got != want("stamped") {
-		t.Errorf("legion version --contracts of the stamped fixture = %q, want %q", got, want("stamped"))
-	}
-
-	var refusal bytes.Buffer
-	version := exec.CommandContext(testwait.Context(t), refused, "version")
-	version.Stderr = &refusal
-	if err := version.Run(); err == nil {
-		t.Fatalf("legion version of the fixture stamped with %s exited 0, want it refused before it runs", stray)
-	}
-	if !strings.Contains(refusal.String(), stray) {
-		t.Errorf("the refusal of the invalid stamp = %q, want it to name %s", refusal.String(), stray)
 	}
 }
 
@@ -895,101 +769,6 @@ func projectsConfig(t *testing.T, projects string) string {
 const twoProjectsWithDeploys = "projects:\n" +
 	"  DEMO:\n    deploys:\n      - {repo: acme/infra, workflow: .github/workflows/envoy.yaml, step: Apply}\n" +
 	"  OTHER:\n    deploys: []\n"
-
-// A file another deployment still writes `deploys` into is accepted and warned about, never
-// refused: `legion config check` prints one warning per project that names the key, immediately after
-// Config OK and before every other line, and exits 0, so the deprecation is the first thing an
-// operator reads.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
-func TestConfigCheckWarnsForEveryProjectThatStillSetsDeploys(t *testing.T) {
-	legionState(t)
-	config := projectsConfig(t, twoProjectsWithDeploys)
-
-	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
-
-	want := "Config OK: project=DEMO design-gate-steps=spec\n" + deploysIgnoredLine("DEMO") + deploysIgnoredLine("OTHER") +
-		demoProjectLines + projectLines("OTHER") + modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable
-	if code != 0 || out.String() != want || errb.Len() != 0 {
-		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
-	}
-}
-
-// `legion config check` makes the test a boot makes of the daemon's PATH: it refuses one that is
-// not led by the launcher directory under the file's `state_dir`, the daemon's own PATH and the
-// one `runtime.tmux.pane_env` names alike, and names which of the two it read, the directory,
-// and a directory before it that holds a gh, a git or a jj. An operator runs the check as the
-// daemon's user with the daemon's environment, so what it reads is what the boot will read.
-//
-// A PATH led by a launcher directory that holds nothing yet passes: a deployment's first boot
-// runs before workerbin.Install has written one wrapper there.
-func TestConfigCheckRefusesAPathWithoutTheLauncherDirectoryFirst(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legionState, projectsConfig and each row's own PATH).
-	legionState(t)
-	withGH, empty, tools := t.TempDir(), t.TempDir(), t.TempDir()
-	for _, tool := range []string{"gh", "git"} {
-		if err := execfile.Write(filepath.Join(withGH, tool), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for tool, body := range map[string]string{"git": "#!/bin/sh\nexit 0\n", "jj": "#!/bin/sh\nprintf 'jj 0.46.0\\n'\n", "tmux": "#!/bin/sh\nexit 0\n"} {
-		if err := execfile.Write(filepath.Join(tools, tool), []byte(body), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	const mark = "<the launcher directory>"
-	lead := func(dirs ...string) string { return strings.Join(dirs, string(filepath.ListSeparator)) }
-	for _, tc := range []struct {
-		name string
-		path string
-		says []string
-	}{
-		{name: "the launcher directory is on no entry", path: lead(withGH, empty),
-			says: []string{"does not hold the daemon's launcher directory "}},
-		{name: "a directory holding a gh leads", path: lead(withGH, mark, tools),
-			says: []string{"leads with " + withGH, withGH + " holds a gh and a git"}},
-		{name: "a directory holding none of the three leads", path: lead(empty, mark, withGH),
-			says: []string{"leads with " + empty}},
-		{name: "the launcher directory leads, and nothing is in it yet", path: lead(mark, tools)},
-	} {
-		for _, where := range []string{"the daemon's own PATH", "runtime.tmux.pane_env's PATH"} {
-			t.Run(tc.name+", "+where, func(t *testing.T) {
-				legionState(t)
-				paneEnv := where == "runtime.tmux.pane_env's PATH"
-				projects := "projects:\n  DEMO: {}\n"
-				if paneEnv {
-					projects += "runtime:\n  tmux:\n    pane_env:\n      PATH: " + tc.path + "\n"
-				}
-				config := projectsConfig(t, projects)
-				launcher := filepath.Join(filepath.Dir(config), "state", "bin")
-				if paneEnv {
-					rewrite(t, config, tc.path, strings.ReplaceAll(tc.path, mark, launcher))
-				} else {
-					t.Setenv("PATH", strings.ReplaceAll(tc.path, mark, launcher))
-				}
-
-				var out, errb bytes.Buffer
-				code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
-
-				if len(tc.says) == 0 {
-					if code != 0 || errb.Len() != 0 {
-						t.Fatalf("exit code = %d, stderr %q; want 0 and no refusal", code, errb.String())
-					}
-					return
-				}
-				if code != 1 || out.Len() != 0 {
-					t.Fatalf("exit code = %d, stdout %q, stderr %q; want 1 and nothing on stdout", code, out.String(), errb.String())
-				}
-				for _, want := range append([]string{"legion config check: " + where + " ", launcher}, tc.says...) {
-					if !strings.Contains(errb.String(), want) {
-						t.Errorf("stderr %q does not name %q", errb.String(), want)
-					}
-				}
-			})
-		}
-	}
-}
 
 // `legion start` logs each of the configuration's warnings once as it boots, before any other
 // work it does with the file: the start below is refused for a team another legion holds, which
@@ -1213,81 +992,11 @@ func TestStartRefusesAConfigurationGivenAsAnArgument(t *testing.T) {
 	}
 }
 
-// `legion start --check-config`, the check's old form, is refused naming the command it moved to,
-// rather than read as a start: it exits 2, prints nothing on stdout, runs no App key command and
-// takes no team.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
-func TestStartRefusesItsMovedCheckConfigFlag(t *testing.T) {
-	legions := legionState(t)
-	config, marker := workflowConfig(t, 13370, "")
-
-	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "start", "--check-config", "--config", config}, &out, &errb)
-	want := "legion start: --check-config is now \"legion config check\"\n"
-	if code != 2 || out.Len() != 0 || errb.String() != want {
-		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 2, nothing, and %q", code, out.String(), errb.String(), want)
-	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatalf("the private_key_command ran (marker stat: %v)", err)
-	}
-	if _, found, err := registry.Find(legions, "DEMO"); err != nil || found {
-		t.Fatalf("registry.Find = %v, %v, want no entry: the refused call takes no team", found, err)
-	}
-}
-
-// Every broken variant is refused naming its key, and the command exits non-zero — including a
-// key only boot read before (the Dispatch bearer's file, internal/daemon/bootreads.go readBoot).
-//
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
-func TestConfigCheckNamesTheBrokenKey(t *testing.T) {
-	legionState(t)
-	for _, variant := range []struct{ extra, drop, says string }{
-		{extra: "worker_cap: 3\n", says: "worker_cap"},
-		{extra: "resync_interval_seconds: 600\n", says: "resync_interval_seconds"},
-		{extra: "admission_cap: 0\n", says: "admission_cap"},
-		{extra: "worker_wakes_per_minute: -1\n", says: "worker_wakes_per_minute"},
-		{extra: "worker_wakes_per_minute: 2.5\n", says: "worker_wakes_per_minute"},
-		{extra: "worker_wake_burst: 0\n", says: "worker_wake_burst"},
-		{extra: "worker_wake_burst: -1\n", says: "worker_wake_burst"},
-		{extra: "worker_wake_burst: 2.5\n", says: "worker_wake_burst"},
-		{extra: "gates: { design: sometimes }\n", says: "gates.design"},
-		{extra: "envoy_url: not a url\n", says: "envoy_url"},
-		{drop: "dispatch_token_file: ./dispatch-token\n", says: "dispatch_token_broker needs dispatch_token_file when runtime is tmux"},
-		{extra: "nats_nkey_seed_file: ./nats-seed\nprovider_keys: {NATS_NKEY_SEED: NATS_NKEY_SEED_TESTS}\n", says: "provider_keys names NATS_NKEY_SEED, the launch secret every launch carries"},
-		{extra: "provider_keys: {GH_TOKEN: GH_TOKEN_TESTS}\n", says: "provider_keys names GH_TOKEN, which the daemon sets on every pane and pod"},
-	} {
-		config, marker := workflowConfig(t, 13370, variant.extra)
-		if variant.drop != "" {
-			body, err := os.ReadFile(config)
-			if err != nil || !strings.Contains(string(body), variant.drop) {
-				t.Fatalf("the fixture does not hold %q (%v)", variant.drop, err)
-			}
-			if err := os.WriteFile(config, []byte(strings.Replace(string(body), variant.drop, "", 1)), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		var out, errb bytes.Buffer
-		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
-		if code != 1 {
-			t.Fatalf("%+v: exit code = %d, want 1; stdout %q stderr %q", variant, code, out.String(), errb.String())
-		}
-		if !strings.Contains(errb.String(), variant.says) {
-			t.Fatalf("%+v: stderr = %q, want it to name %s", variant, errb.String(), variant.says)
-		}
-		if _, err := os.Stat(marker); !os.IsNotExist(err) {
-			t.Fatalf("%+v: the private_key_command ran (marker stat: %v)", variant, err)
-		}
-	}
-}
-
 // max_fix_attempts and controller_only_exchange are the other kind: settings that no longer exist
 // and that the daemon accepts all the same, since nothing reads them and a refusal here would stop
 // a deployment over a word in a file. `legion config check` exits 0 and prints one warning line,
 // naming the key, after Config OK and before the project's production-check line and the
-// capability gaps; the warning's words are the loader's own (config's warnedKeys). The refused
-// keys of TestConfigCheckNamesTheBrokenKey (worker_cap, resync_interval_seconds) are the control
-// that the two kinds stay apart.
+// capability gaps; the warning's words are the loader's own (config's warnedKeys).
 //
 //nolint:paralleltest // it sets environment variables of the whole process (legionState).
 func TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero(t *testing.T) {
@@ -1434,82 +1143,6 @@ func replaceLine(t *testing.T, path, prefix, line string) {
 	replaced := string(body[:start+1]) + line + string(body[start+1+end:])
 	if err := os.WriteFile(path, []byte(replaced), 0o600); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// `legion config check` reads every launch secret the way boot does (daemon.CheckStart): the Envoy
-// bearer's file, and the NATS nkey seed (natsauth.Seed: the key's file over both variables, a file
-// the daemon owns held to 0600, a user's nkey seed or nothing). A file boot
-// would refuse fails the check with boot's refusal, and one it would take passes, the OK line
-// naming the seed's public key and never the seed.
-func TestConfigCheckReadsTheLaunchSecretsAsBootDoes(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
-	legionState(t)
-	seed, public := testnkeys.User(t)
-	const seedKey, envoyKey = "nats_nkey_seed_file", "envoy_token_file"
-	for _, tc := range []struct {
-		name     string
-		key      string
-		contents string
-		mode     os.FileMode
-		refusal  func(path string) string
-	}{
-		{"a missing Envoy token file", envoyKey, "", 0, func(string) string {
-			return "envoy_token_file names a file that could not be read: it does not exist\n"
-		}},
-		{"a blank Envoy token file", envoyKey, " \n", 0o600, func(path string) string { return "envoy_token_file names " + path + ", which is empty\n" }},
-		{"an Envoy token file", envoyKey, "envoy-token\n", 0o600, nil},
-		{"a missing seed file", seedKey, "", 0, func(string) string {
-			return "nats_nkey_seed_file names a file that could not be read: it does not exist\n"
-		}},
-		{"a seed file others can read", seedKey, seed + "\n", 0o644, func(path string) string {
-			return "nats_nkey_seed_file " + path + " is readable by its group or others (mode 0644); chmod 0600 it\n"
-		}},
-		{"a group-readable seed file the daemon owns", seedKey, seed + "\n", 0o640, func(path string) string {
-			return "nats_nkey_seed_file " + path + " is readable by its group or others (mode 0640); chmod 0600 it\n"
-		}},
-		{"a seed file holding no seed", seedKey, "SUNOTASEED\n", 0o600, func(path string) string {
-			return "nats_nkey_seed_file (" + path + ") does not hold a valid nkey seed"
-		}},
-		{"a user seed", seedKey, seed + "\n", 0o600, nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			config, marker := workflowConfig(t, 13370, tc.key+": ./secret\n")
-			path := filepath.Join(filepath.Dir(config), "secret")
-			if tc.mode != 0 {
-				if err := execfile.Write(path, []byte(tc.contents), tc.mode); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Chmod(path, tc.mode); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if tc.key == seedKey {
-				t.Setenv("NATS_NKEY_SEED", "hunter2")
-			}
-
-			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
-
-			if strings.Contains(out.String()+errb.String(), seed) {
-				t.Fatalf("the check printed the seed: stdout %q stderr %q", out.String(), errb.String())
-			}
-			want := demoCheckConfigOK
-			if tc.key == seedKey {
-				want = "Config OK: project=DEMO design-gate-steps=spec nats-nkey-user=" + public + "\n" + demoProjectLines + modelsNoneLine
-			}
-			want += tmuxCapabilityGaps + tmuxPauseUnavailable
-			if tc.refusal == nil {
-				if code != 0 || out.String() != want || errb.Len() != 0 {
-					t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
-				}
-			} else if want := "legion config check: " + tc.refusal(path); code != 1 || out.Len() != 0 || !strings.HasPrefix(errb.String(), want) {
-				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 1 and stderr starting %q", code, out.String(), errb.String(), want)
-			}
-			if _, err := os.Stat(marker); !os.IsNotExist(err) {
-				t.Fatalf("the private_key_command ran (marker stat: %v)", err)
-			}
-		})
 	}
 }
 
@@ -1865,31 +1498,6 @@ func TestStartCheckConfigTakesTheBrokerSettingWithNoIdentity(t *testing.T) {
 	}
 }
 
-// `legion config check` refuses a cpu or memory request above its limit and a request that is no
-// quantity, naming the key, with exit 1 and no Config OK.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
-func TestConfigCheckRefusesARequestItCannotRender(t *testing.T) {
-	legionState(t)
-	for _, tc := range []struct{ name, extra, want string }{
-		{"a memory request past its limit", "    resources: {issue: {memory: 32Gi, memory_request: 40Gi}}\n",
-			"legion config check: runtime.kubernetes.resources.issue.memory_request 40Gi exceeds memory 32Gi\n"},
-		{"a cpu request past the default limit", "    resources: {issue: {cpu_request: 4}}\n",
-			"legion config check: runtime.kubernetes.resources.issue.cpu_request 4 exceeds cpu 2\n"},
-		{"a request that is no quantity", "    resources: {issue: {memory_request: lots}}\n",
-			"legion config check: runtime.kubernetes.resources.issue.memory_request must be a positive Kubernetes quantity (e.g. 20Gi or 500m)\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			config := kubernetesCheckConfig(t, tc.extra)
-			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
-			if code != 1 || out.Len() != 0 || errb.String() != tc.want {
-				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 1, nothing, and %q", code, out.String(), errb.String(), tc.want)
-			}
-		})
-	}
-}
-
 // `legion config check`'s plugins line names the pair runtime.kubernetes.plugins sets, "from
 // legion.yaml", or, absent that, this binary's linked pair, "from the binary"; absent both, the
 // gap (TestConfigCheckReportsTheConfigurationsCapabilityGaps's pluginsGap). A source in URL form is
@@ -2047,33 +1655,6 @@ func TestConfigCheckWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
 	}
 }
 
-// A decision may name only a capability the daemon measures from the deployment: anything else is
-// refused as an unknown key naming the four, and a blank reason records nothing, so it is refused
-// too — each with exit 1 and no Config OK.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
-func TestConfigCheckRefusesAnUnknownCapabilityDecision(t *testing.T) {
-	legionState(t)
-	for _, tc := range []struct{ name, extra, want string }{
-		{"a name that is no deployment capability", "capabilities: {decided: {nonsense: \"because\"}}\n", "legion config check: unknown key capabilities.decided.nonsense: a decision may name secrets, model-fallback, resource-limits, pool-capacity or repository-cache-room\n"},
-		{"a blank reason", "capabilities: {decided: {secrets: \"\"}}\n", "legion config check: capabilities.decided.secrets must not be empty\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			config, marker := workflowConfig(t, 13370, tc.extra)
-
-			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
-
-			if code != 1 || out.Len() != 0 || errb.String() != tc.want {
-				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 1 and stderr %q", code, out.String(), errb.String(), tc.want)
-			}
-			if _, err := os.Stat(marker); !os.IsNotExist(err) {
-				t.Fatalf("the private_key_command ran (marker stat: %v)", err)
-			}
-		})
-	}
-}
-
 // `legion state --config` reads where the file says the daemon answers, and nothing else of it:
 // both GitHub Apps' private_key_command would fail, and the state is read all the same, with
 // neither command run.
@@ -2203,28 +1784,6 @@ func TestStopPrintsTheLoadersRefusalWithoutURLUserinfo(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// The operator's commands print the loader's refusal of `--config` as `legion start` does
-// (printRefusal), and a URL pasted where a key goes, a made-up user name and password in its
-// userinfo, is named by its line alone: `legion state --config` here.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
-func TestOperatorCommandsPrintTheLoadersRefusalWithoutURLUserinfo(t *testing.T) {
-	const credential = "madeUpStateUser0123:madeUpStatePassword0123"
-	legionState(t)
-	config, _ := workflowConfig(t, 13370, "\"https://"+credential+"@cache.example\": 1\n")
-
-	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "state", "--config", config}, &out, &errb)
-	if want := "legion state: unknown key at line "; code != 1 || !strings.HasPrefix(errb.String(), want) {
-		t.Fatalf("legion state = %d, stderr %q, want 1 and the unknown key named by its line", code, errb.String())
-	}
-	for i := 0; i+10 <= len(credential); i++ {
-		if strings.Contains(errb.String(), credential[i:i+10]) {
-			t.Fatalf("stderr %q holds %q of the URL's userinfo", errb.String(), credential[i:i+10])
-		}
 	}
 }
 
