@@ -14456,12 +14456,16 @@ func identifierXactOwn(w identifierXactWindow, kind identifierXactKind, v any, f
 // Legion facts consumer stores its Deps.Build as issue_facts_computed.computed_build
 // (internal/dispatch/legionfacts/consumer.go:870 at W, :1245 at B and H), which the server gives as
 // processBuild, the commit the build stamped into the binary (cmd/dispatch/build.go:37 at W, B and
-// H; startup_late_background.go:34 at W, :45 at B and H). Each is the commit /healthz reports,
-// which must be the commit the harness built for the stack (BuildCommit, BuiltCommit); a value is
-// never compared across sides.
+// H; startup_late_background.go:34 at W, :45 at B and H). A boot of B” 298a7f84 or the head after
+// it records each release pass it completed as release_pass_receipts.build, its release build
+// (RecordPassReceipt, readiness/readiness.go:46-52; resolveReleaseBuild,
+// cmd/dispatch/release_build.go:17-35 at 298a7f84), the commit stamped into the binary. Each is the
+// commit /healthz reports, which must be the commit the harness built for the stack (BuildCommit,
+// BuiltCommit); a value is never compared across sides.
 var identifierEffectBuildColumns = map[string]bool{
 	"near_copy_checks.build_commit":       true,
 	"issue_facts_computed.computed_build": true,
+	"release_pass_receipts.build":         true,
 }
 
 // identifierWToBBuildColumns names the columns a W-to-B comparison holds to each side's build as
@@ -25709,6 +25713,48 @@ func TestIdentifierWToBAnnouncementHoldsEachSideToItsOwnBuild(t *testing.T) {
 			return strings.HasPrefix(d, "table:server_build_announcements[seq=1].after.commit is not its own stack's build commit")
 		}) {
 			t.Errorf("%s: the announced commit must fail as not its own side's build: %v", name, res.Differences)
+		}
+	}
+}
+
+// TestIdentifierBToHPassReceiptsBindByEachSidesBuild holds a B-to-H pair of boot windows' release
+// pass receipts to each side's own build (identifierEffectBuildColumns): the receipts of the same
+// passes, each keyed by its own side's commit, pair and bind. A receipt that names the other side's
+// build or a third, a side whose process the harness did not build from its /healthz commit, and a
+// pass on one side alone fail.
+func TestIdentifierBToHPassReceiptsBindByEachSidesBuild(t *testing.T) {
+	t.Parallel()
+	const bBuild, hBuild, third = "298a7f84cee49e726c8f0e7f85faaa7d3b083517", "977ae0c7959c2d2b0f7c2b1e6b8a5b4a3c2d1e0f", "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+	start := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(5 * time.Second), End: start.Add(7 * time.Second)}
+	window := func(win identifierTimeWindow, health, built, build string, passes ...string) identifierObservedAnswer {
+		rows := []r4TableRow{}
+		for _, pass := range passes {
+			rows = append(rows, r4TableRow{Key: "pass=" + pass + ",build=" + build, Columns: map[string]any{"operation": "added",
+				"after": map[string]any{"pass": pass, "build": build, "completed_at": win.Start.Add(time.Second).Format(time.RFC3339Nano)}}})
+		}
+		effects := &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{"release_pass_receipts": rows}, Calls: map[string][]map[string]any{}, Probes: map[string]int64{}, Window: win}
+		return identifierObservedAnswer{Method: http.MethodGet, Status: http.StatusOK, Header: http.Header{}, Body: []byte("{}"), Window: win, RequestEffects: effects, BuildCommit: health, BuiltCommit: built}
+	}
+	compare := func(b, h identifierObservedAnswer) identifierComparisonResult {
+		return compareIdentifierAnswersUnrecorded(b, h, identifierComparisonConfig{Mode: compareBToH, IDBinder: newIdentifierIDBinder()})
+	}
+	passes := []string{"decisions-phase-1", "version-counts-fill"}
+	b := window(lWin, bBuild, bBuild, bBuild, passes...)
+	res := compare(b, window(rWin, hBuild, hBuild, hBuild, passes...))
+	if !res.Equal || !slices.ContainsFunc(res.Bindings, func(r identifierBindingRecord) bool { return r.Kind == "stack-build" }) {
+		t.Fatalf("each side's receipts of its own build must pair and bind: %v", res.Differences)
+	}
+	for name, h := range map[string]identifierObservedAnswer{
+		"the-other-side's-build":               window(rWin, hBuild, hBuild, bBuild, passes...),
+		"a-third-build":                        window(rWin, hBuild, hBuild, third, passes...),
+		"a-process-not-built-from-its-health":  window(rWin, hBuild, third, hBuild, passes...),
+		"a-pass-on-one-side":                   window(rWin, hBuild, hBuild, hBuild, passes[0]),
+		"receipts-of-a-window-the-other-lacks": window(rWin, hBuild, hBuild, hBuild),
+	} {
+		if compare(b, h).Equal {
+			t.Errorf("%s: a receipt that is not its own side's build's must fail", name)
 		}
 	}
 }
