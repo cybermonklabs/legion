@@ -424,8 +424,9 @@ const (
 // more than the messages it holds. Each owner id the publish gives a typed table must carry, in
 // that table's rows written since the publish began, exactly the insert times of its messages'
 // copies in events.bus, and at least two: a copy delivered again that reached events.bus and not
-// the typed table fails here. A message no durable reads, a recipient's copy, is not held and must
-// reach events.bus not at all.
+// the typed table fails here. A message the event store keeps no row of (Store.keeps), a
+// recipient's copy or a copy on a per-session form, is not held and must reach events.bus not at
+// all.
 //
 // The second way, each publish is sent again through send with no hold: the stream must store
 // what the route answered, a new message or none for a duplicate, and the case's rows read with
@@ -556,9 +557,9 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, publish
 	}
 	s.insertTimes(t, views, name, began, held)
 	for _, message := range sent.Messages {
-		if _, _, ok := testnatsstream.DurableOf(s.Carried, message.Subject); !ok {
+		if !s.keeps(message.Subject) {
 			if copies := s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(message)); copies != 0 {
-				t.Errorf("%s: the message on %s, which no durable reads, is %d rows of events.bus", name, message.Subject, copies)
+				t.Errorf("%s: the message on %s, of which the event store keeps no row, is %d rows of events.bus", name, message.Subject, copies)
 			}
 		}
 	}
@@ -790,8 +791,8 @@ func durableOf(s *Store, subject string) durable {
 	return durable{stream, name}
 }
 
-// heldSubjects are the subjects publish's route puts it on (Publish.Messages) that a durable reads,
-// each once. It logs each other subject: no reader takes a message there.
+// heldSubjects are the subjects publish's route puts it on (Publish.Messages) that the event store
+// keeps (Store.keeps), each once. It logs each other subject: no row comes of a message there.
 func (c Case) heldSubjects(t testing.TB, s *Store, publish Publish) []string {
 	t.Helper()
 	planned, err := publish.Messages()
@@ -800,8 +801,8 @@ func (c Case) heldSubjects(t testing.TB, s *Store, publish Publish) []string {
 	}
 	var subjects []string
 	for _, message := range planned {
-		if _, _, ok := testnatsstream.DurableOf(s.Carried, message.Subject); !ok {
-			t.Logf("%s: no durable of the event store reads %s, so the publish there is not held", c.publishName(publish), message.Subject)
+		if !s.keeps(message.Subject) {
+			t.Logf("%s: the event store keeps no row of a message on %s, so the publish there is not held", c.publishName(publish), message.Subject)
 			continue
 		}
 		if !slices.Contains(subjects, message.Subject) {
@@ -811,15 +812,23 @@ func (c Case) heldSubjects(t testing.TB, s *Store, publish Publish) []string {
 	return subjects
 }
 
-// read are the messages a durable reads.
+// read are the messages the event store keeps (Store.keeps).
 func (s *Store) read(messages []Message) []Message {
 	var read []Message
 	for _, message := range messages {
-		if _, _, ok := testnatsstream.DurableOf(s.Carried, message.Subject); ok {
+		if s.keeps(message.Subject) {
 			read = append(read, message)
 		}
 	}
 	return read
+}
+
+// keeps reports whether the event store makes a row of a message on subject: a durable reads it
+// (testnatsstream.DurableOf), and it is no copy for one session, which the reader drops though
+// clickhouse-notifications delivers it (contracts.UnderPerSessionFormPrefix).
+func (s *Store) keeps(subject string) bool {
+	_, _, read := testnatsstream.DurableOf(s.Carried, subject)
+	return read && !contracts.UnderPerSessionFormPrefix(subject)
 }
 
 // storedOn is how many messages the stream that holds each subject holds on it.

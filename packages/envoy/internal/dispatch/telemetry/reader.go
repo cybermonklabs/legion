@@ -7,7 +7,8 @@ import (
 
 // ReaderConfig is the reader's configuration, reader/redpanda-connect.yaml: Redpanda Connect
 // 4.123.0 bound to the durables clickhouse-notifications and clickhouse-ci, inserting each message
-// into events.bus_in as a user of the role legion_bus_writer. It holds no address and no secret:
+// but a copy on a per-session form (its pipeline's drop) into events.bus_in as a user of the role
+// legion_bus_writer. It holds no address and no secret:
 // it reads them from the LEGION_READER_* environment variables its header lists, and reads the bus
 // as the NATS user and password LEGION_READER_NATS_USER and LEGION_READER_NATS_PASSWORD name. The
 // envoy image ships it at /usr/local/share/legion/telemetry/redpanda-connect.yaml, and telemetrytest

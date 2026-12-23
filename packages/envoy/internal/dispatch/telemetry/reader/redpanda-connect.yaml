@@ -1,9 +1,9 @@
 # Legion's event store reader: Redpanda Connect 4.123.0. It reads the bus through the two
 # JetStream durables the listener and the CI lane declare, bound to them as they are (it creates
-# and changes no stream and no durable), and inserts each message into events.bus_in, whose view
-# writes it into events.bus with the store's own clock (REFERENCE.md). It acknowledges a message
-# only once the insert, with every view under it, has returned, so the bus delivers again what a
-# failed or unanswered insert did not store.
+# and changes no stream and no durable), and inserts each message, but a copy for one session
+# (pipeline, below), into events.bus_in, whose view writes it into events.bus with the store's own
+# clock (REFERENCE.md). It acknowledges a message only once the insert, with every view under it,
+# has returned, so the bus delivers again what a failed or unanswered insert did not store.
 #
 # It reads these environment variables; each is required, and only the HTTP address has a default:
 #   LEGION_READER_NATS_URLS             the NATS servers, comma-separated (nats://host:4222,...)
@@ -47,6 +47,21 @@ input:
             password: "${LEGION_READER_NATS_PASSWORD}"
         processors:
           - mapping: 'meta legion_stream = "ENVOY_CI_EVENTS"'
+
+# clickhouse-notifications takes notifications.dispatch.> and notifications.github.> whole, so it
+# delivers each copy a writer stores for one session on Dispatch's form
+# (notifications.dispatch.agent.<project>.<sid>) or the merge-state form
+# (notifications.github._._.merge_state.<sid>.<owner>.<repo>.<n>), and the listener never changes
+# a durable that exists (bus.EnsureClickHouseDurable), so a narrower filter would not reach a
+# deployed one. This mapping drops each such copy before the insert, so the store counts an event
+# from its owner subjects alone. A mapping that answers deleted() filters the message (benthos
+# v4.86.0 internal/bloblang/mapping/executor.go lines 192-195), and the pipeline acknowledges a
+# message it filters out (internal/pipeline/processor.go lines 85-87), so the durable does not
+# deliver it again. The two prefixes are native's DispatchAgentPrefix and GithubMergeStatePrefix,
+# written out since the file is embedded as it is; telemetry_test holds them to native's.
+pipeline:
+  processors:
+    - mapping: 'root = if @nats_subject.has_prefix("notifications.dispatch.agent.") || @nats_subject.has_prefix("notifications.github._._.merge_state.") { deleted() }'
 
 # One insert at a time, of at most 100 messages or 100 ms of them, into events.bus_in. The table
 # is a Null table the role legion_bus_writer may insert into and select from, not events.bus:
