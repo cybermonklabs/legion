@@ -55,7 +55,7 @@ type racedHeaderDeleteKV struct {
 
 func (kv *racedHeaderDeleteKV) DeleteWithHeader(ctx context.Context, key string, revision uint64, header natsgo.Header) error {
 	if kv.Lost() == 0 {
-		return kv.RacedKeyValue.Delete(key, natsgo.LastRevision(revision))
+		return kv.Delete(key, natsgo.LastRevision(revision))
 	}
 	return kv.base.DeleteWithHeader(ctx, key, revision, header)
 }
