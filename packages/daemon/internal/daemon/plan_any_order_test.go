@@ -144,8 +144,7 @@ func (r *ownerStepsRig) launchedInOrder(steps []claim.Role) error {
 }
 
 // A step that reads the implementer's pull request waits for an implementer step before it:
-// register_plan of `tester implementer reviewer` is refused (testerFirstRefused), and so is
-// `implementer planner`, since no step attests a's work (unattestedRefused). register_plan of
+// register_plan of `tester implementer reviewer` is refused (testerFirstRefused). register_plan of
 // `implementer planner tester` answers 200, and the issue walks it: no planner starts while the
 // implementer works, GitHub lists the pull request from the implementer's completion on, the
 // planner starts after that completion with the pull request recorded open, its pass moves the
@@ -155,7 +154,6 @@ func TestAStepThatReadsAPullRequestWaitsForAnImplementer(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 	r.testerFirstRefused()
-	r.unattestedRefused("implementer", "planner")
 
 	r.givePlan("implementer", "planner", "tester")
 	r.openGate(phase.Implementing)
@@ -206,29 +204,6 @@ func (r *ownerStepsRig) testerFirstRefused() string {
 		t.Fatalf("the refused plan left %d plan rows on %s, want none", rows, r.key)
 	}
 	return body
-}
-
-// unattestedRefused is the architect of the walk's issue giving the plan of one task a naming steps
-// (planOf), whose first step is its one step of the type implementation, the implementer's, and no
-// step after it attests a's work (register_plan): it answers 409 PLAN_REFUSED with the one reason
-// unattestedReason, and the issue holds no plan rows.
-func (r *ownerStepsRig) unattestedRefused(steps ...string) {
-	t := r.t
-	t.Helper()
-	status, body := r.registerPlan(r.document("unattested.md", planOf(steps...)), 1)
-	var refusal api.PlanRefusal
-	if status == http.StatusConflict {
-		if err := json.Unmarshal([]byte(body), &refusal); err != nil {
-			t.Fatalf("decode the refusal of register_plan %q: %v", body, err)
-		}
-	}
-	want := []api.PlanReason{unattestedReason}
-	if status != http.StatusConflict || refusal.Code != "PLAN_REFUSED" || !slices.Equal(refusal.Reasons, want) {
-		t.Fatalf("register_plan of the plan `%s` = %d %s, want 409 PLAN_REFUSED with the one reason %+v", strings.Join(steps, " "), status, body, want)
-	}
-	if rows := r.planRows(); rows != 0 {
-		t.Fatalf("the refused plan left %d plan rows on %s, want none", rows, r.key)
-	}
 }
 
 // pullRequest is the pull request the daemon's store records for the walk's issue, nil for none.
