@@ -180,18 +180,15 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 		}
 		return p.abandonAttempt(ctx, row)
 	}
-	// A head whose attribution did not read every source, as when GitHub failed or refused the
-	// read of its commits, does not say which issue the pull request belongs to: the read cleared
-	// its issue for want of the commit trailers, not for another issue. The step never abandons the
-	// attempt on such a head, since a dropped attempt is never made again for its entry
-	// (candidates) and the pull request would stay open under a posted close comment.
+	// Do not act on an incomplete attribution or an unavailable commit list. A title can
+	// settle attribution without commits, but the close still waits or defers. Do not
+	// drop an attempt here: a dropped attempt is never made again for its entry.
 	// A commit list GitHub failed to return now (an outage status, a timeout, a broken connection)
 	// waits for a later pass to read the head again. One GitHub refuses for good meets the same
 	// answer at every read, so waiting on it would spend one of the pass's fresh reads on it at
 	// every pass, ahead of the other candidates; it is deferred behind new work instead, as a
-	// locked head is (deferAttempt). Either way, a later read that completes the attribution lets
-	// the attempt proceed.
-	if !head.AttributionComplete {
+	// locked head is (deferAttempt). A later complete read lets the attempt proceed.
+	if !head.AttributionComplete || head.CloseCommitReadFailed {
 		if head.CommitReadUnanswered {
 			p.incomplete++
 			return nil
