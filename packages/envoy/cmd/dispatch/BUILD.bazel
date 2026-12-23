@@ -1065,8 +1065,12 @@ go_source_tree(
 
 # keep
 _TWOBUILD_LONG_CASES = [
+    "TestADeadMarkOfTheHeadStaysFailedAfterARollback",
+    "TestARollbackToTheReleaseBeforeKeepsEveryItem",
     "TestEveryVersionThePreviousReleaseWroteReadsBackTheSame",
+    "TestTheActivationReconcilesTheQueueWithTheOldShape",
     "TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration",
+    "TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource",
     "TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll",
     "TestTwoBuildsPassMessagesBothWays",
     "TestTwoBuildsReadAndEditEachOthersDocuments",
@@ -1100,7 +1104,7 @@ dispatch_build_test(
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
-    shard_count = 24,
+    shard_count = 28,
     tag = "twobuild",
     tags = [
         "cpu:5",
@@ -1170,7 +1174,7 @@ dispatch_build_test(
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
-    shard_count = 20,
+    shard_count = 24,
     tag = "twobuild",
     tags = [
         "cpu:2",

@@ -134,7 +134,7 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	}
 	db := b.database
 	holdHeadUpkeepRecount(t, db)
-	head := b.startCurrent(t, nil)
+	head := b.startCurrent(t, upkeepBlockIndexWake())
 	prepareUpkeepProject(t, db, head)
 	issue := createUpkeepIssue(t, head, "The head queues this issue")
 	upkeepVersion(t, head, issue.Key, "The head already applied this version.")
@@ -143,9 +143,9 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 		`{"body":"A comment whose window the release before writes again."}`, http.StatusCreated), &post))
 	commentOwner := "comment/" + post.ID
 	upkeepWaitFor(t, db, "the head to queue the pending issue", `select exists (select from embedding_queue where kind='issue' and id=$1)`, issue.Key)
-	upkeepWaitFor(t, db, "the head's block index to queue its pending window", `select exists (
+	waitForBlockIndex(t, db, "the head's block index to queue its pending window", `select exists (
 		select from embedding_queue where kind='document_block' and split_part(id,'#',1)=$1)`, issue.PrimaryArtifactID)
-	upkeepWaitFor(t, db, "the head's block index to queue the comment's window", `select exists (
+	waitForBlockIndex(t, db, "the head's block index to queue the comment's window", `select exists (
 		select from embedding_queue where kind='comment_block' and split_part(id,'#',1)=$1)`, commentOwner)
 	waitForNoOwnerOwedWindows(t, db)
 	waitForNoUpkeepMarks(t, db)
@@ -192,16 +192,18 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	// before's model holds every document call until the route read: no store lands between the
 	// route's read and the source statement's.
 	model := heldUpkeepModelOf(t, func([]string) bool { return true })
-	// The release before's block index starts before it registers, and its first pass can wait out
-	// a period the head's last pass served, so its registration can come first. The test holds the
-	// registry's lock, which each admission of processes.Register takes first
-	// (rankFirstRegistryLock), until the boot pass has written a comment or ask window mark: the
-	// routes count those windows, so a returning head that applied such a mark twice would show it,
-	// where a run whose standing marks were the document's alone compared no count they move. While
-	// the head is stopped only that registration turns marking off, so marking off during the hold
-	// means the registration did not wait for the lock.
+	// The release before's block index starts before it registers, but nothing orders its first
+	// pass before that registration. The test deletes the block-index periods already served (the
+	// lane template's boot), so that pass runs as the process starts rather than after the
+	// 30-second interval, and holds the registry's lock, which each admission of
+	// processes.Register takes first (rankFirstRegistryLock), until the boot pass has written a
+	// comment or ask window mark: the routes count those windows, so a returning head that applied
+	// such a mark twice would show it, where a run whose standing marks were the document's alone
+	// compared no count they move. While the head is stopped only that registration turns marking
+	// off, so marking off during the hold means the registration did not wait for the lock.
 	const countedWindowMark = `select exists (select from search_upkeep_marks
 		where source = 'window' and kind in ('comment_block', 'ask_part'))`
+	upkeepExec(t, db, `delete from duty_passes where lease = $1 or starts_with(lease, $1 || '/')`, docs.BlockIndexLease)
 	registry := holdInTransaction(t, db, fmt.Sprintf("select pg_advisory_xact_lock(%d)", rankFirstRegistryLock))
 	older := b.launchPrevious(t, model.env)
 	testwait.Until(t, "the release before's boot block index to leave a comment or ask window mark before it registers", func() (withOutput[bool], bool) {
@@ -333,7 +335,7 @@ func TestTheActivationReconcilesTheQueueWithTheOldShape(t *testing.T) {
 	b := newTwoBuilds(t)
 	db := b.database
 	holdHeadUpkeepRecount(t, db)
-	head := b.startCurrent(t, nil)
+	head := b.startCurrent(t, upkeepBlockIndexWake())
 	prepareUpkeepProject(t, db, head)
 	x := createUpkeepIssue(t, head, "Issue X at B")
 	z := createUpkeepIssue(t, head, rejectedUpkeepText)
@@ -343,7 +345,7 @@ func TestTheActivationReconcilesTheQueueWithTheOldShape(t *testing.T) {
 	var post model.Comment
 	upkeepRequire(t, json.Unmarshal(head.call(t, http.MethodPost, "/api/v1/issues/"+x.Key+"/comments", `{"body":"Window W will be removed."}`, http.StatusCreated), &post))
 	owner := "comment/" + post.ID
-	upkeepWaitFor(t, db, "the block index to queue window W", `select exists(select from embedding_queue where kind='comment_block' and split_part(id,'#',1)=$1)`, owner)
+	waitForBlockIndex(t, db, "the block index to queue window W", `select exists(select from embedding_queue where kind='comment_block' and split_part(id,'#',1)=$1)`, owner)
 	var w string
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select id from embedding_queue where kind='comment_block' and split_part(id,'#',1)=$1`, owner).Scan(&w))
 	upkeepWaitFor(t, db, "X, Y, Z and W to enter the head queue", `select count(*)=4 from embedding_queue where id=any($1)`, []string{x.Key, y, z.Key, w})
@@ -1166,6 +1168,26 @@ func upkeepSQLBool(t *testing.T, db *store.Store, sql string, args ...any) bool 
 func upkeepWaitFor(t *testing.T, db *store.Store, what, sql string, args ...any) {
 	t.Helper()
 	testwait.Eventually(t, what, func() bool { return upkeepSQLBool(t, db, sql, args...) })
+}
+
+// upkeepBlockIndexWake is the environment of a head process whose block-index pass
+// waitForBlockIndex wakes, so a window that pass writes does not wait out its 30-second reconcile
+// interval (docs.BlockIndexReconcileInterval).
+func upkeepBlockIndexWake() map[string]string {
+	return map[string]string{blockIndexWakeSetting: "1"}
+}
+
+// waitForBlockIndex is upkeepWaitFor for a fact a block-index pass writes: after each read that
+// finds sql false, it wakes the pass of every process started with upkeepBlockIndexWake.
+func waitForBlockIndex(t *testing.T, db *store.Store, what, sql string, args ...any) {
+	t.Helper()
+	testwait.Eventually(t, what, func() bool {
+		if upkeepSQLBool(t, db, sql, args...) {
+			return true
+		}
+		wakeTwoBuildBlockIndex(t, db)
+		return false
+	})
 }
 
 // Make a confirmed failure's retry due without sleeping through the production backoff.
