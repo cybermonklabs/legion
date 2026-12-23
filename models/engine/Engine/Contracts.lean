@@ -617,14 +617,22 @@ def WaitDeliveryDebt {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
   ∀ m ≥ n, ∀ attempt,
     (∀ k ≥ m, ∃ j ≥ k, DeliveryOpportunity r j key duty attempt) → DeliveryOutcome r b m key duty
 
+/-- Actual loss of a live reader before its first read of this duty keeps
+the same debt and clock with its replacement or its admitted person wait. -/
+def DepartedDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
+    (key : EscalationKey) (duty : DutyId) (attempt : SessionId) : Prop :=
+  ∃ m ≥ n, (world (r.state m)).currentArchitect key attempt ∧
+    ¬ (world (r.state (m + 1))).currentArchitect key attempt ∧
+    (∀ h, n ≤ h → h ≤ m → ¬ ReadDuty r b h duty key attempt) ∧
+    DutyOpen (r.state (m + 1)) key duty ∧ DutyClock (r.state (m + 1)) duty = DutyClock (r.state n) duty ∧
+    (ArchitectOwed (r.state (m + 1)) key ∨
+      (∃ fresh, fresh ≠ attempt ∧ (world (r.state (m + 1))).currentArchitect key fresh) ∨
+      ∃ ask, CurrentWait (r.state (m + 1)) key ask ∧ (world (r.state (m + 1))).dispatch.personAnswers ask = none ∧
+        (fleet (r.state (m + 1))).hasAdmittedSlot key ∧ WaitDeliveryDebt r b (m + 1) key duty)
+
 def LiveDelivery {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key duty attempt, FirstExecutable r n key duty → (world (r.state n)).currentArchitect key attempt →
-    DeliveryOutcome r b n key duty
-    ∨ ∃ m ≥ n, ¬ (world (r.state m)).currentArchitect key attempt ∧
-      (DutyOpen (r.state m) key duty → ArchitectOwed (r.state m) key ∨
-        (∃ fresh, fresh ≠ attempt ∧ (world (r.state m)).currentArchitect key fresh) ∨
-        ∃ ask, CurrentWait (r.state m) key ask ∧ (world (r.state m)).dispatch.personAnswers ask = none ∧
-          (fleet (r.state m)).hasAdmittedSlot key ∧ WaitDeliveryDebt r b m key duty)
+    DeliveryOutcome r b n key duty ∨ DepartedDuty r b n key duty attempt
 
 def RuntimeAvailable {rules : Rules} (r : Runner rules) (b : Boundary) (send : Nat)
     (id : SessionId) (ticket : StartClock) : Prop :=
@@ -647,11 +655,14 @@ def ReadyFrameService {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :
 
 def FreshDelivery {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key duty, FirstExecutable r n key duty →
-    ReadyFrameService r b →
-    (∃ send ≥ n, ∃ id ticket, ticket.key = key ∧ ticket.role = .architect ∧
-      ¬ (∃ a, (world (r.state send)).currentArchitect key a) ∧
-      DutyOpen (r.state send) key duty ∧ RuntimeAvailable r b send id ticket) →
-    DeliveryOutcome r b n key duty
+    ReadyFrameService r b → ∀ send id ticket, n ≤ send →
+      ticket.key = key → ticket.role = .architect →
+      (¬ ∃ a, (world (r.state send)).currentArchitect key a) →
+      DutyOpen (r.state send) key duty → RuntimeAvailable r b send id ticket →
+      DeliveryOutcome r b n key duty ∨ ∃ accepted > send,
+        Seen r accepted (.connected id) ∧ (world (r.state (accepted + 1))).currentArchitect key id ∧
+        DutyClock (r.state (accepted + 1)) duty = DutyClock (r.state n) duty ∧
+        DepartedDuty r b (accepted + 1) key duty id
 
 def SourceAtomic {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n src key id, b.sourceCommit n = some (src, key, id) →
@@ -807,7 +818,8 @@ def ExecutableDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
       (fleet (r.state (m + 1))).workReplies id = some reply ∧
       WorkReplyValid (world (r.state m)) (world (r.state (m + 1))) req reply) ∨
   (∃ attempt, (world s).currentArchitect key attempt ∧
-    ((∃ id, DutyOpen s key id ∧ DeliveryOutcome r b n key id) ∨ (b.awaitingChoice n key ∧
+    ((∃ id, DutyOpen s key id ∧ (DeliveryOutcome r b n key id ∨ DepartedDuty r b n key id attempt)) ∨
+      (b.awaitingChoice n key ∧
       ∃ m ≥ n, b.choiceAction m key ∨ IssueReplaced r m key ∨
         LiveRelease r m key ∨
         (ArchitectOwed (r.state m) key ∧ (JointLaunchAvailability r b (.architect key) →
