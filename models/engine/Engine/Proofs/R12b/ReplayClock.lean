@@ -78,12 +78,18 @@ theorem settledClockEdge (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) :
   have mode : s.keepsMode f := by
     intro _ impossible
     cases impossible
+  have native : (gapRules (selectedGap faulty)).permitsNativeGap s (.fleet .tick) f := by
+    have limits : s.native.limits = some {} := rfl
+    have buffered : s.native.pendingInput = none := rfl
+    simp [RuleRunner.Rules.permitsNativeGap, RuleRunner.Rules.permitsNativeFleet, limits,
+      RuleRunner.Rules.allowsNormal, buffered]
+  have actual := RuleRunner.Step.gap (rules := gapRules (selectedGap faulty)) (p := .daemon)
+    (e := .fleet .tick) (t := dst) (cursor := cursor) s tracked move mode (Or.inl rfl) native drain
   have edge : RuleRunner.Step (gapRules (selectedGap faulty)) s .daemon (.gap (.fleet .tick)) {
       s with
       fleet := f
       gap := some cursor
-      native := s.native.captureGap s.fleet (.fleet .tick) f } :=
-    .gap s tracked move mode (Or.inl rfl) (by cases faulty <;> exact ⟨trivial, trivial⟩) drain
+      native := s.native.captureGap s.fleet (.fleet .tick) f } := actual
   have equal : {
       s with
       fleet := f
