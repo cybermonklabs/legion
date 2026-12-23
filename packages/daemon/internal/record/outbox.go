@@ -909,9 +909,8 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 // OutboxRow is one effect that has not yet been completed. A claimed row carries a non-empty
 // lease token and its expiry; callers must present that exact token to finish or retry it.
 type OutboxRow struct {
-	ID   int64
-	Kind OutboxKind
-	// WriteMark orders the row's payload against a claim's stop or close, not its queue position.
+	ID        int64
+	Kind      OutboxKind
 	WriteMark int64 `json:"-"`
 	// Issue is the issue the effect belongs to. A project-level row carries the bare project key
 	// instead — the deployment's gated-steps publish, which belongs to no issue, and a project

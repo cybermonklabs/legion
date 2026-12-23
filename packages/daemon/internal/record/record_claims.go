@@ -254,9 +254,7 @@ type RoleClaim struct {
 	ActivityBackground      bool
 	ActivityBackgroundSince time.Time
 	ActivityNextReminderAt  time.Time
-	// RetiredAtWriteMark is the retiring request's place in outbox_write_mark_seq. It is
-	// compared with queued starts only while the claim is retired. Zero fences no start.
-	RetiredAtWriteMark int64
+	RetiredAtWriteMark      int64
 	// Role is the claim's own role (claims.role, supervise.Claim.Role), the role whose entries
 	// GivenEntry and Handshake are. A RoleRun read for a step of another role, which a claim whose
 	// agent works steps of two roles is, reads that role's entry through GivenEntryOf.

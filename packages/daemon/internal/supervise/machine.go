@@ -269,8 +269,7 @@ type Claim struct {
 	WorkAdvance WorkAdvance
 	// CompletionWrite is a transient proposal used only by a delivery's retirement.
 	CompletionWrite PhaseCompletion
-	// RetirementMark orders the retiring request against queued starts even if its write is owed.
-	RetirementMark int64 `json:"-"`
+	RetirementMark  int64 `json:"-"`
 	// SessionAgent is the agent whose session the claim holds, in the identity a workflow start
 	// names it by (plan.Agent.ID, StartWork.Agent): the agent of a key, or of a step with no key.
 	// One name can go to two agents of an issue in turn — a later version of a plan can give the
@@ -3438,8 +3437,6 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 			if err := judgeStanding(ctx, claimOf(ev), false); err != nil {
 				return err
 			}
-			// The cancelled launch finishes its queue row. It can do so only after the stop
-			// has a mark that distinguishes it from starts queued while the launch lets go.
 			request.retirementMark = m.reserveStopMark(ctx, request.Claim)
 			request.markAttempted = true
 			ev = request
@@ -3995,8 +3992,6 @@ func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver
 	return m.releaseHeld(ctx, row, task)
 }
 
-// An outbox start must see the retirement owed by an earlier stop before it changes the
-// claim. These entry points bypass Handle, which normally repairs writes before a retry.
 func (m *Machine) repairAndCheckRetirement(ctx context.Context, check func(context.Context) error) error {
 	if check != nil && m.claim.State == StateRetired && m.owedWrite != nil {
 		m.repair(ctx)

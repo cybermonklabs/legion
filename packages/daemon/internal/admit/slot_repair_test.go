@@ -83,8 +83,6 @@ func putWorkerTask(t *testing.T, pool *pgxpool.Pool, token claim.Token, generati
 	}
 }
 
-// The fixture writes the claim before queuing its owed row. Stamp the retirement afterward
-// to model a stop that overtook that start. An unstamped retirement precedes every start.
 func markStopAfterTheRow(t *testing.T, pool *pgxpool.Pool, issue string, token claim.Token) {
 	t.Helper()
 	ctx := context.Background()
@@ -271,8 +269,6 @@ type owedRepairRow struct {
 	state       supervise.ClaimState
 	suspendedBy supervise.SuspendSource
 	// stoppedAfterTheRow marks the claim with a write mark taken after the owed row was written,
-	// so the row was already written when the worker was stopped. Without it the claim carries
-	// the column's default, 0, which sorts before every queued start.
 	stoppedAfterTheRow bool
 	// holdsTask gives the claim the owed row's own task, of that row's generation and phase and
 	// unconfirmed, so the claim still works it.

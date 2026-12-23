@@ -514,21 +514,9 @@ func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *state
 
 // upsertClaim writes the row of claim c inside tx, putClaim's transaction.
 //
-// Retirement and its cutoff are stored together on the move into retired. A queued close uses
-// its own outbox write mark; a direct stop takes a mark before releasing the process. A repair
-// writes that same mark. A retirement without a request mark still takes one on its write.
-// Writing an already retired claim leaves its stored mark alone.
-//
-// The shared sequence orders requests and outbox writes, not transaction commits. A start
-// written after the retiring request has a higher mark even if the retirement write lands
-// later. A claim retired before the column existed has mark 0 and fences no start.
-// Admission and record.Store.StartPredatesRetirement both compare queued starts with this cutoff.
-//
 // The write that moves a claim into suspended or retired from a state that is neither stamps
 // stopped_at with this write's own time, Postgres's now(), a move between the
 // two keeps the moment the claim first stopped, and every write of a claim in any other state
-// clears it. The slot reading dates a stranded claim by it (record.Store.HolderClaims).
-// A claim an earlier release stopped holds none.
 //
 // The write that moves a claim into a state of a start under way that has not reached its agent's
 // ready — supervise's unready set (supervise.UnreadyStates: queued, launch_uncertain, launching,
