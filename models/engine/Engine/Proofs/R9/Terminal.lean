@@ -32,6 +32,7 @@ theorem terminalLabel {event : RuleRunner.Event} {act : TerminalAction}
     exact Or.inr (congrArg (fun a => RuleRunner.Event.gap (.fleet a)) (Option.some.inj label))
   case dutyInput duty attempt => cases duty <;> cases label
   case acceptReady => cases label
+  case recoverReady => cases label
   case eligibility => cases label
   case duties e =>
     cases e with

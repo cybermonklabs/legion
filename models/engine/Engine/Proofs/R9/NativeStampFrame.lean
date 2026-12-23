@@ -1,4 +1,4 @@
-import Engine.Contracts
+import Engine.Proofs.R9.GrantHandoverFrames
 
 namespace Engine.V7.Contracts.Proofs.R9
 
@@ -48,12 +48,13 @@ private theorem captureGapKeepsEffects {rules : Rules} {s : RuleRunner.State} {f
       simpa only [RuleRunner.NativeState.captureGap, RuleRunner.NativeState.afterFleet, cfg] using
         keepsEffects_refl s.native.drain
 
-private theorem attachedKeepsEffects (s : RuleRunner.NativeState) (i : IssueId)
+private theorem attachedKeepsEffects (s : RuleRunner.NativeState) (f : TimedFleet.State) (i : IssueId)
     (mode : OpaqueModeDrain.State) (e : OpaqueModeDrain.Event) :
-    KeepsEffects s.drain (s.afterAttachedMode i mode e).drain := by
+    KeepsEffects s.drain (s.afterAttachedMode f i mode e).drain := by
   unfold RuleRunner.NativeState.afterAttachedMode
   split
-  · cases e <;> exact fun _ _ _ h => h
+  · unfold NativeDrain.State.followAttached
+    split <;> exact fun j a effect known => switchAttachedKeepsEffect s.drain f i j mode e a effect known
   · exact keepsEffects_refl _
 
 private theorem setRowsKeepsEffects (s : NativeDrain.State) (i : IssueId) (row : NativeDrain.Rows)
@@ -71,6 +72,7 @@ private theorem nativeDrainKeepsEffects {s t : NativeDrain.State} {f g p e}
   | exact setRowsKeepsEffects _ _ _ rfl
   | expose_names
     exact captureKeepsEffects (fun i a effect q => (capture.queue i a effect q).2.1)
+  | exact fun _ _ _ known => handoverKeepsEffect known
 
 private theorem stepKeepsEffects {rules : Rules} {s t : RuleRunner.State} {p e}
     (step : RuleRunner.Step rules s p e t) : KeepsEffects s.native.drain t.native.drain := by
@@ -78,7 +80,7 @@ private theorem stepKeepsEffects {rules : Rules} {s t : RuleRunner.State} {p e}
   | exact keepsEffects_refl _
   | exact captureFleetKeepsEffects (by assumption)
   | exact captureGapKeepsEffects (by assumption)
-  | exact attachedKeepsEffects _ _ _ _
+  | exact attachedKeepsEffects _ _ _ _ _
   | expose_names
     cases event <;> exact keepsEffects_refl _
   | unfold RuleRunner.NativeState.recordReleaseEnd

@@ -147,6 +147,7 @@ private theorem stepEpoch {rules : Rules} {s t : RuleRunner.State} {p e limits}
   case gap => exact gapEpoch configured (by assumption) (by assumption)
   case eligibility => exact permittedEpoch configured (by assumption)
   case acceptReady => exact permittedEpoch configured (by assumption)
+  case recoverReady => exact permittedEpoch configured (by assumption)
   case mode => exact reflectAttachedEpoch (by assumption) (opaqueEpochNeverBackwards (by assumption))
   case workerClock =>
     expose_names
