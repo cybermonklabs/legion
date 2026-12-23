@@ -1410,8 +1410,8 @@ func r4NativeHealthzAnswer(t *testing.T, s *identifierRoleStack, ans httpAnswer,
 // right's, what each side's own process gives it: the build and schema it reported when it came up
 // (health, each stack's dispatchHealthzSnapshot), the time of each GitHub read's newest attempt
 // to the window its side's case observed, inside which every attempt of the case's stack ran, and
-// the listing bound a webhook redelivery sweep's cause names to that window less the sweep's
-// retention (r4NativeRedeliveryBound).
+// the listing bound a webhook redelivery sweep's cause names, where left's names one, to that
+// window less the sweep's retention (r4NativeRedeliveryBound).
 func r4NativeHealthzConfig(cfg *r4ComparisonConfig, answer string, left, right r4Observation, health [2]dispatchHealthzSnapshot) {
 	if cfg.AnswerConfigs == nil {
 		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
@@ -1451,8 +1451,16 @@ func r4NativeHealthzConfig(cfg *r4ComparisonConfig, answer string, left, right r
 				}}
 			}
 		}
+		// A cause names a listing bound only where the listing's own note is the sweep's first failure
+		// (listingFailed, redeliver/listing.go:316-322 at B 222d669e and H). The GitHub client notes an
+		// outage or 401 answer itself, before the listing does (send, githubapp/client.go:1612-1619 at B
+		// and H, :1714-1715 at B' ccd91893), and only the first failure is the cause (Attempt.fail,
+		// githubreads/githubreads.go:189-198 at B), so that cause names no bound and compares as it
+		// stands.
 		if cause, _ := identifierJSONPathValue(body, "$.github.webhook_redelivery.cause"); cause != nil {
-			answerCfg.TimestampPaths["$.github.webhook_redelivery.cause"] = identifierTimestampBinding{Derived: r4NativeRedeliveryBound(left.Window, right.Window)}
+			if text, _ := cause.(string); r4NativeRedeliveryBoundPattern.MatchString(text) {
+				answerCfg.TimestampPaths["$.github.webhook_redelivery.cause"] = identifierTimestampBinding{Derived: r4NativeRedeliveryBound(left.Window, right.Window)}
+			}
 		}
 	}
 	cfg.AnswerConfigs[answer] = answerCfg
@@ -1524,6 +1532,58 @@ func TestIdentifierR4NativeRedeliveryBoundIsEachSidesOwn(t *testing.T) {
 	} {
 		if res := judge(cause(at.Add(7*time.Second), ""), right); len(res.Differences) == 0 {
 			t.Errorf("%s: the causes must differ", name)
+		}
+	}
+}
+
+// TestIdentifierR4NativeHealthzConfigBindsOnlyANamedListingBound holds r4NativeHealthzConfig's
+// webhook redelivery cause: one that names a listing bound on the left binds through each side's
+// own bound, and one the GitHub client noted for an outage answer, naming none, compares as it
+// stands: equal where the texts are, and where H writes the left's lone CR as LF only under that
+// path's P09 permission. A cause naming a bound against one naming none differs either way round.
+func TestIdentifierR4NativeHealthzConfigBindsOnlyANamedListingBound(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 21, 4, 58, 40, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: at, End: at.Add(20 * time.Second)}
+	rWin := identifierTimeWindow{Start: at.Add(time.Minute), End: at.Add(80 * time.Second)}
+	const answer = "short-lf|healthz"
+	const path = "$.github.webhook_redelivery.cause"
+	note := func(body string) string {
+		return "GET http://127.0.0.1:61889/app/hook/deliveries?per_page=100: status 503: " + body
+	}
+	bound := func(sweep time.Time) string {
+		return "list webhook deliveries since " + sweep.Add(-r4NativeRedeliveryRetention).Format(time.RFC3339) + ": GET /app/hook/deliveries?per_page=100: status 404"
+	}
+	observe := func(role, cause string, win identifierTimeWindow) r4Observation {
+		body, err := json.Marshal(map[string]any{"github": map[string]any{"webhook_redelivery": map[string]any{"state": "failed", "cause": cause}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		obs := r4PreparedNewObservation(role)
+		obs.Window = win
+		obs.Answers[answer] = identifierObservedAnswer{Method: http.MethodGet, Status: http.StatusOK, Header: http.Header{}, Body: body, Window: win}
+		return *obs
+	}
+	p09 := []r4PermittedTransform{r4PreparedLineFeedsAt("P09-cause-healthz", r4JSONLocation(answer, path))}
+	for name, c := range map[string]struct {
+		left, right string
+		permitted   []r4PermittedTransform
+		equal       bool
+	}{
+		"a-client-note-on-both":                   {note("R4P09A\nR4P09B"), note("R4P09A\nR4P09B"), nil, true},
+		"a-client-note-lone-cr-as-lf-under-p09":   {note("R4P09A\rR4P09B"), note("R4P09A\nR4P09B"), p09, true},
+		"a-client-note-lone-cr-as-lf-without-p09": {note("R4P09A\rR4P09B"), note("R4P09A\nR4P09B"), nil, false},
+		"a-client-note-that-differs-else":         {note("R4P09A\nR4P09B"), note("R4P09A\nR4P09C"), nil, false},
+		"a-client-note-against-a-bound":           {note("R4P09A\nR4P09B"), bound(at.Add(65 * time.Second)), nil, false},
+		"a-bound-against-a-client-note":           {bound(at.Add(7 * time.Second)), note("R4P09A\nR4P09B"), nil, false},
+		"bounds-each-of-its-own-window":           {bound(at.Add(7 * time.Second)), bound(at.Add(65 * time.Second)), nil, true},
+		"a-bound-outside-its-own-window":          {bound(at.Add(7 * time.Second)), bound(at.Add(10 * time.Second)), nil, false},
+	} {
+		left, right := observe("B", c.left, lWin), observe("H", c.right, rWin)
+		cfg := r4ComparisonConfig{Permitted: c.permitted}
+		r4NativeHealthzConfig(&cfg, answer, left, right, [2]dispatchHealthzSnapshot{})
+		if res := compareR4BToH(left, right, r4Control(cfg)); res.Equal != c.equal {
+			t.Errorf("%s: equal=%t, want %t: %v", name, res.Equal, c.equal, res.Differences)
 		}
 	}
 }

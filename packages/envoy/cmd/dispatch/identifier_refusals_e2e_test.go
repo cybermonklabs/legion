@@ -873,6 +873,8 @@ type identifierListenerProxy struct {
 	sendChange chan struct{}
 	// holds are the send holds a case armed, by target session (HoldSends).
 	holds map[string]*identifierSendHold
+	// interestHolds are the interests-read holds a case armed, by subject (HoldInterestsUntil).
+	interestHolds map[string]*identifierInterestHold
 }
 
 // identifierSendHold keeps each send to one session from the listener until the case that armed
@@ -920,6 +922,87 @@ func (lp *identifierListenerProxy) heldSend(target string) *identifierSendHold {
 	return hold
 }
 
+// identifierInterestHold keeps each interests read of one subject from the listener until settled
+// reports its fact, polled while the read waits, or bound has passed since the read arrived;
+// reached records that a read arrived, and failed why a wait ended without the fact.
+type identifierInterestHold struct {
+	bound   time.Duration
+	settled func(context.Context) (bool, error)
+	reached atomic.Bool
+	mu      sync.Mutex
+	failed  error
+}
+
+// HoldInterestsUntil holds every interests read of subject (GET /v1/interests/?subject=,
+// envoy.Client.ListInterests) at the proxy, before it reaches the listener, until settled reports
+// true or bound passes from the read's arrival. A case arms it before a write whose answer reads
+// the interests of its event's owner subjects after the write committed and before it reads a row
+// a detached writer settles (writeRecipients, api/write_recipients.go:263-291 at B 222d669e and
+// H), so the answer reads that row as the detached writer left it. The returned result, called
+// once the answer is read, disarms the hold and reports whether a read waited and, where a wait
+// ended without the fact, why.
+func (lp *identifierListenerProxy) HoldInterestsUntil(subject string, bound time.Duration, settled func(context.Context) (bool, error)) (result func() (held bool, err error)) {
+	hold := &identifierInterestHold{bound: bound, settled: settled}
+	lp.mu.Lock()
+	if lp.interestHolds == nil {
+		lp.interestHolds = map[string]*identifierInterestHold{}
+	}
+	lp.interestHolds[subject] = hold
+	lp.mu.Unlock()
+	return func() (bool, error) {
+		lp.mu.Lock()
+		if lp.interestHolds[subject] == hold {
+			delete(lp.interestHolds, subject)
+		}
+		lp.mu.Unlock()
+		hold.mu.Lock()
+		defer hold.mu.Unlock()
+		return hold.reached.Load(), hold.failed
+	}
+}
+
+// heldInterests is the hold armed for interests reads of subject, nil where none is, marking that
+// a read arrived.
+func (lp *identifierListenerProxy) heldInterests(subject string) *identifierInterestHold {
+	lp.mu.Lock()
+	defer lp.mu.Unlock()
+	hold := lp.interestHolds[subject]
+	if hold != nil {
+		hold.reached.Store(true)
+	}
+	return hold
+}
+
+// await waits, for the read whose context is ctx, until the hold's fact holds, recording why where
+// the read ended or the bound passed first.
+func (h *identifierInterestHold) await(ctx context.Context) {
+	deadline := time.Now().Add(h.bound)
+	for {
+		ok, err := h.settled(ctx)
+		if err == nil && ok {
+			return
+		}
+		if !time.Now().Before(deadline) {
+			h.fail(fmt.Errorf("the fact the interests read waits for did not hold within %s (last read error: %v)", h.bound, err))
+			return
+		}
+		select {
+		case <-ctx.Done():
+			h.fail(fmt.Errorf("the held interests read ended before its fact held: %w", ctx.Err()))
+			return
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+func (h *identifierInterestHold) fail(err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.failed == nil {
+		h.failed = err
+	}
+}
+
 // TestIdentifierListenerProxyHoldsASendUntilReleased holds the proxy's send hold: a send to the held
 // session reaches the listener only after the release, which then reports it held, while a send to
 // another session passes at once; a hold no send reached reports none.
@@ -963,6 +1046,70 @@ func TestIdentifierListenerProxyHoldsASendUntilReleased(t *testing.T) {
 	}
 	if proxy.HoldSends("ses-idle")() {
 		t.Error("a hold no send reached must report none")
+	}
+}
+
+// TestIdentifierListenerProxyHoldsAnInterestsReadUntilItsFact holds the proxy's interests-read
+// hold: a read of the held subject reaches the listener only once the hold's fact holds, and the
+// result then reports it held with no failure, while a read of another subject passes at once; a
+// read whose fact never holds goes on once the bound passes and the result names the failure; a
+// hold no read reached reports none.
+func TestIdentifierListenerProxyHoldsAnInterestsReadUntilItsFact(t *testing.T) {
+	var reached atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached.Add(1)
+		_, _ = io.WriteString(w, `[]`)
+	}))
+	t.Cleanup(upstream.Close)
+	proxy := startIdentifierListenerProxy(t, upstream.URL)
+	client := &http.Client{Timeout: 10 * time.Second}
+	read := func(subject string) <-chan int {
+		done := make(chan int, 1)
+		go func() {
+			resp, err := client.Get(proxy.URL() + "/v1/interests/?subject=" + url.QueryEscape(subject))
+			if err != nil {
+				done <- 0
+				return
+			}
+			_ = resp.Body.Close()
+			done <- resp.StatusCode
+		}()
+		return done
+	}
+	const subject = "notifications.dispatch.issue.K-1.comment.created"
+	var settled atomic.Bool
+	asked := make(chan struct{}, 1)
+	result := proxy.HoldInterestsUntil(subject, time.Minute, func(context.Context) (bool, error) {
+		select {
+		case asked <- struct{}{}:
+		default:
+		}
+		return settled.Load(), nil
+	})
+	held := read(subject)
+	if status := <-read("notifications.dispatch.issue.K-2.comment.created"); status != http.StatusOK || reached.Load() != 1 {
+		t.Fatalf("a read of another subject must pass at once: status=%d reached=%d", status, reached.Load())
+	}
+	<-asked
+	if reached.Load() != 1 {
+		t.Fatalf("the held read reached the listener before its fact held: reached=%d", reached.Load())
+	}
+	settled.Store(true)
+	if status := <-held; status != http.StatusOK || reached.Load() != 2 {
+		t.Fatalf("the held read must reach the listener once its fact holds: status=%d reached=%d", status, reached.Load())
+	}
+	if wasHeld, err := result(); !wasHeld || err != nil {
+		t.Errorf("the result must report the read it held, with no failure: held=%t err=%v", wasHeld, err)
+	}
+	never := proxy.HoldInterestsUntil(subject, 100*time.Millisecond, func(context.Context) (bool, error) { return false, nil })
+	if status := <-read(subject); status != http.StatusOK {
+		t.Fatalf("a read whose fact never holds must go on once the bound passes: status=%d", status)
+	}
+	if wasHeld, err := never(); !wasHeld || err == nil {
+		t.Errorf("the result must name the bound the held read passed: held=%t err=%v", wasHeld, err)
+	}
+	if wasHeld, err := proxy.HoldInterestsUntil("notifications.dispatch.issue.K-3.comment.created", time.Minute, func(context.Context) (bool, error) { return true, nil })(); wasHeld || err != nil {
+		t.Errorf("a hold no read reached must report none: held=%t err=%v", wasHeld, err)
 	}
 }
 
@@ -1071,6 +1218,11 @@ func startIdentifierProxy(t *testing.T, targetURL string, dateless bool) *identi
 					rec.status = 0
 					return
 				}
+			}
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/interests/" {
+			if hold := lp.heldInterests(r.URL.Query().Get("subject")); hold != nil {
+				hold.await(r.Context())
 			}
 		}
 		rp.ServeHTTP(rec, r)
