@@ -98,7 +98,7 @@ Child creation under an ordinary parent succeeds on both issue APIs, child creat
 Each patch under `scripts/e2e/testdata/issue-create-clients-*.patch` mutates one production rule in a private source copy and is reversed after its run.
 Each control must compile (and typecheck for TypeScript mutants), retain real browser authentication and the unrelated public project read, and fail its named live assertions.
 A pull request that changes a patch, this driver or the code a patch applies to applies and builds that patch in the build graph, with no run ([control patches](control-patches.md)).
-The `old-constraint` patch also sets the pin of migration `20261211035406` in the newest baseline to the SHA-256 of the file it makes, since the store refuses a covered file whose text its pin does not name.
+The `old-constraint` patch keeps `issue-create` out of the constraint in each migration that sets it, `20261211035406` and `20261222194902`, since the later one sets the constraint again, and it sets the pin of `20261211035406` in the newest baseline to the SHA-256 of the file it makes, since the store refuses a covered file whose text its pin does not name.
 
 | Patch | Mutation | Required failed live assertions |
 | --- | --- | --- |

@@ -6,6 +6,14 @@
      add constraint agent_tokens_scopes_check
 -        check (scopes <@ array['person','approve','p0','issue-create'] and ('approve' <> all(scopes) or 'person' = any(scopes))) not valid;
 +        check (scopes <@ array['person','approve','p0'] and ('approve' <> all(scopes) or 'person' = any(scopes))) not valid;
+--- a/packages/envoy/internal/dispatch/store/migrations/20261222194902_agent_token_scopes_settings.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261222194902_agent_token_scopes_settings.up.sql
+@@ -14,4 +14,4 @@
+     -- squawk-ignore ban-drop-constraint
+     drop constraint agent_tokens_scopes_check,
+     add constraint agent_tokens_scopes_check
+-        check (scopes <@ array['person','approve','p0','settings','issue-create'] and ('approve' <> all(scopes) or 'person' = any(scopes))) not valid;
++        check (scopes <@ array['person','approve','p0','settings'] and ('approve' <> all(scopes) or 'person' = any(scopes))) not valid;
 --- a/packages/envoy/internal/dispatch/store/migrations/20261223055711_baseline.up.sql
 +++ b/packages/envoy/internal/dispatch/store/migrations/20261223055711_baseline.up.sql
 @@ -586,7 +586,7 @@
