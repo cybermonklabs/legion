@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1170,64 +1169,33 @@ func TestAVersionsCreditIsConsumedExactlyWhenItsCommitLands(t *testing.T) {
 		phase               int32
 		consumed, committed bool
 	}
-	var phase atomic.Int32
-	var readingsMu sync.Mutex
 	var readings []reading
-	stop, done := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(done)
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			state.mu.Lock()
-			read := reading{phase: phase.Load(), consumed: record.consumed}
-			err := service.store.Pool.QueryRow(ctx, `
-				select exists(select 1 from artifact_versions where artifact_id = $1 and number = $2)
-			`, artifactID, number).Scan(&read.committed)
-			state.mu.Unlock()
-			if err != nil {
-				t.Errorf("read whether the version committed: %v", err)
-				return
-			}
-			readingsMu.Lock()
-			readings = append(readings, read)
-			readingsMu.Unlock()
-			time.Sleep(time.Millisecond)
+	read := func(phase int32) {
+		taken := reading{phase: phase, consumed: record.consumed}
+		if err := service.store.Pool.QueryRow(ctx, `
+			select exists(select 1 from artifact_versions where artifact_id = $1 and number = $2)
+		`, artifactID, number).Scan(&taken.committed); err != nil {
+			t.Errorf("read whether the version committed: %v", err)
+			return
 		}
-	}()
-	awaitReading := func(at int32, wait time.Duration) bool {
-		phase.Store(at)
-		deadline := time.Now().Add(wait)
-		for time.Now().Before(deadline) {
-			readingsMu.Lock()
-			taken := slices.ContainsFunc(readings, func(read reading) bool { return read.phase == at })
-			readingsMu.Unlock()
-			if taken {
-				return true
-			}
-			time.Sleep(time.Millisecond)
+		readings = append(readings, taken)
+	}
+	tryRead := func(phase int32) {
+		if state.mu.TryLock() {
+			defer state.mu.Unlock()
+			read(phase)
 		}
-		return false
 	}
-	paused := pausedCommitTx{
-		Tx:     tx,
-		before: func() { awaitReading(1, 250*time.Millisecond) },
-		after:  func() { awaitReading(2, 250*time.Millisecond) },
-	}
+	state.mu.Lock()
+	read(0)
+	state.mu.Unlock()
+	paused := pausedCommitTx{Tx: tx, before: func() { tryRead(1) }, after: func() { tryRead(2) }}
 	if err := service.commitConsuming(ctx, paused, []roomCapture{{room: artifactID, capture: capture}}, nil); err != nil {
 		t.Fatalf("commit the version: %v", err)
 	}
-	if !awaitReading(3, 10*time.Second) {
-		t.Fatal("the reader took no reading once the commit returned")
-	}
-	close(stop)
-	<-done
-
-	readingsMu.Lock()
-	defer readingsMu.Unlock()
+	state.mu.Lock()
+	read(3)
+	state.mu.Unlock()
 	for _, read := range readings {
 		switch {
 		case read.consumed && !read.committed:
