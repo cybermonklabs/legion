@@ -3562,7 +3562,9 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	state, stated := envelopeHeadState(payload)
 	if state == "merged" && payload["action"] == "closed" {
 		if err := ensureProtectedBase(ctx, in.pool, in.github, repoFull, payload["base_ref"]); err != nil && !cannotSeeRepository(err) {
-			in.tuning.log.Warn("dispatch delivery: seed a protected default before finalizing", "repo", repoFull, "error", err)
+			// A finalized merge is not overwritten on replay. Keep the delivery retryable
+			// rather than cement an unprotected classification from a temporary read error.
+			return nil, markHeadNotStored(fmt.Errorf("seed protected default for %s before finalizing: %w", repoFull, err))
 		}
 	}
 	var checkedAt *time.Time

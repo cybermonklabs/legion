@@ -3,10 +3,15 @@
 package daemon
 
 import (
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +20,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -25,14 +31,16 @@ func init() { registerEngineContractCase("close-basis", testEngineCloseBasis) }
 func testEngineCloseBasis(t *testing.T) {
 	const repo = "sjawhar/legion-smoke"
 	const commit = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const installation = `{"id":713,"account":{"login":"sjawhar"},"permissions":{"contents":"read","metadata":"read","pull_requests":"read"}}`
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch path := request.URL.Path; {
 		case path == "/repos/"+repo+"/installation":
-			fmt.Fprint(w, `{"id":713}`)
+			fmt.Fprint(w, installation)
 		case path == "/app/installations":
-			fmt.Fprint(w, `[{"id":713,"account":{"login":"sjawhar"}}]`)
+			fmt.Fprint(w, "["+installation+"]")
 		case path == "/app/installations/713/access_tokens":
+			w.WriteHeader(http.StatusCreated)
 			fmt.Fprintf(w, `{"token":"scratch-installation-713","expires_at":%q}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
 		case path == "/repos/"+repo:
 			if request.Header.Get("Authorization") != "Bearer scratch-installation-713" {
@@ -86,9 +94,13 @@ func testEngineCloseBasis(t *testing.T) {
 	}
 	defer db.Close(t.Context())
 	var seq int64
-	if err := db.QueryRow(t.Context(), `update issues set mode='a2', status='in_progress',
-		claimed_by=jsonb_build_object('kind','session','id',$2::text), claimed_at=clock_timestamp()
-		where key=$1 returning last_seq`, issue, architectID).Scan(&seq); err != nil {
+	if _, err := db.Exec(t.Context(), `update issues set mode='a2', status='in_progress' where key=$1`, issue); err != nil {
+		t.Fatal(err)
+	}
+	request(http.MethodPut, path+"/claim", map[string]any{
+		"actor": map[string]string{"kind": "session", "id": architectID, "title": "Architect"},
+	}, architect, http.StatusOK)
+	if err := db.QueryRow(t.Context(), `select last_seq from issues where key=$1`, issue).Scan(&seq); err != nil {
 		t.Fatal(err)
 	}
 	request(http.MethodPut, path+"/work-record/delivery-set", engineevent.EngineDeliverySetRequest{
@@ -96,17 +108,21 @@ func testEngineCloseBasis(t *testing.T) {
 		ExpectedRecordRevision: 0, VerificationVersion: verification.Version.Number, Delivers: "repository",
 		PullRequests: []engineevent.EngineDeliveryPullRequest{{Repo: repo, Number: 21, TaskID: "deliver", CarrierIssue: issue}},
 	}, architect, http.StatusOK)
+	cli := engineArchitectCLI(r, architectID)
+	var record engineevent.EngineWorkRecord
+	decode(cli(0, "work", "read", "--issue", issue), &record)
+	if record.DeliverySet == nil || len(record.DeliverySet.PullRequests) != 1 ||
+		record.DeliverySet.PullRequests[0].Number != 21 || record.DeliverySet.PullRequests[0].TaskID != "deliver" {
+		t.Fatalf("work read omitted the binding: %+v", record.DeliverySet)
+	}
 	closeIssue := func(status int, missing ...string) {
 		t.Helper()
-		action, err := json.Marshal(engineevent.EngineCloseAction{ActionID: uuid.NewString(), Kind: "close", Result: "verified", TargetIssue: issue})
-		if err != nil {
-			t.Fatal(err)
+		exit := 0
+		if status == http.StatusConflict {
+			exit = 1
 		}
 		var answer engineevent.EngineHTTPAnswer
-		decode(request(http.MethodPost, path+"/work-record/decisions", engineevent.EngineWorkDecisionRequest{
-			RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: seq, AuthorityEpoch: new(int64(1)), ExpectedRecordRevision: 1,
-			ObligationIDs: []string{}, Defer: []engineevent.EngineObligationDeferral{}, Actions: []json.RawMessage{action},
-		}, architect, status), &answer)
+		decode(cli(exit, "work", "close", "--issue", issue, "--result", "verified"), &answer)
 		if len(missing) == 0 {
 			if answer.Answer != "committed" {
 				t.Fatalf("close should commit: %+v", answer)
@@ -160,6 +176,11 @@ func testEngineCloseBasis(t *testing.T) {
 			return err == nil
 		})
 	}
+	var seeded bool
+	if err := db.QueryRow(t.Context(), `select exists(select 1 from repository_protected_bases
+		where repo=$1 and base_ref='main' and source='github_default')`, repo).Scan(&seeded); err != nil || !seeded {
+		t.Fatalf("the non-train repository did not seed its GitHub default: %t (%v)", seeded, err)
+	}
 	closeIssue(http.StatusConflict, "after_merge")
 	request(http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]string{"check": "files", "verdict": "pass", "commit": commit, "observed": "Files are present."}, signedInAsThePerson, http.StatusCreated)
 	closeIssue(http.StatusOK)
@@ -179,5 +200,43 @@ func testEngineCloseBasis(t *testing.T) {
 	}
 	if !slices.Equal(holds, []bool{false, false, true}) {
 		t.Fatalf("close basis events before the status change: %v", holds)
+	}
+}
+
+func engineArchitectCLI(r *engineContractRig, session string) func(int, ...string) []byte {
+	t := r.t
+	t.Helper()
+	credentials := rankCredentials{t: t}
+	token, key, _ := credentials.mintWithKey(ciphertest.Introspection{
+		Session: session, Person: "smoke@example.test", ProjectScope: "named", Projects: []string{"LEGION"},
+	})
+	home := t.TempDir()
+	tokenFile, keyFile := filepath.Join(home, "token"), filepath.Join(home, "key.pem")
+	writeProofFile(t, tokenFile, token+"\n")
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeProofFile(t, keyFile, string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})))
+	return func(wantExit int, args ...string) []byte {
+		t.Helper()
+		cmd := exec.CommandContext(testwait.Context(t), "bun",
+			append([]string{"run", "packages/envoy-client/bin/dispatch.ts"}, args...)...)
+		cmd.Dir = r.root
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + home,
+			"DISPATCH_URL=" + r.dispatch.base, "DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=" + session,
+			"DISPATCH_STATE_DIR=" + home, "DISPATCH_BROKER_TOKEN_FILE=" + tokenFile, "DISPATCH_BROKER_DPOP_KEY_FILE=" + keyFile}
+		answer, err := cmd.Output()
+		if err == nil && wantExit == 0 {
+			return answer
+		}
+		if status, ok := err.(*exec.ExitError); ok {
+			if status.ExitCode() == wantExit {
+				return answer
+			}
+			t.Fatalf("dispatch %v: %v, want exit %d\n%s\n%s", args, status, wantExit, answer, status.Stderr)
+		}
+		t.Fatalf("dispatch %v: %v, want exit %d\n%s", args, err, wantExit, answer)
+		return nil
 	}
 }

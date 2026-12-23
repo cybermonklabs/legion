@@ -31,11 +31,8 @@ func testEngineWorkRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close(t.Context())
-	// Launch is outside this case; install the claim a launched architect would already hold.
-	var revision int64
-	if err := db.QueryRow(t.Context(), `update issues set mode='a2', status='in_progress',
-		claimed_by=jsonb_build_object('kind','session','id',$2::text), claimed_at=clock_timestamp()
-		where key=$1 returning last_seq`, key, architectID).Scan(&revision); err != nil {
+	// The daemon's admission is outside this case; the architect still takes custody itself.
+	if _, err := db.Exec(t.Context(), `update issues set mode='a2', status='in_progress' where key=$1`, key); err != nil {
 		t.Fatal(err)
 	}
 	path := "/api/v2/issues/" + key
@@ -46,6 +43,15 @@ func testEngineWorkRecord(t *testing.T) {
 			t.Fatalf("%s %s returned HTTP %d: %s; want %d", method, route, code, got, want)
 		}
 		return got
+	}
+	send(http.MethodGet, path+"/work-record", nil, architect, http.StatusForbidden)
+	send(http.MethodPut, path+"/claim", map[string]any{
+		"actor": map[string]string{"kind": "session", "id": architectID, "title": "Architect"},
+	}, architect, http.StatusOK)
+	send(http.MethodGet, path+"/work-record", nil, architect, http.StatusOK)
+	var revision int64
+	if err := db.QueryRow(t.Context(), `select last_seq from issues where key=$1`, key).Scan(&revision); err != nil {
+		t.Fatal(err)
 	}
 	decode := func(wire []byte, into any) {
 		t.Helper()

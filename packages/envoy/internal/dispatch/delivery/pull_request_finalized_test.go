@@ -3,6 +3,7 @@ package delivery
 import (
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -11,25 +12,30 @@ import (
 
 func TestAMergeIntoMainIsProtectedDelivery(t *testing.T) {
 	t.Parallel()
-	testFinalizedWebhook(t, "main", "a2", "merged", true, 1)
+	testFinalizedWebhook(t, "main", "a2", "merged", true, 1, false)
 }
 
 func TestAMergeIntoAnotherIssuesBranchIsFinalizedButNotProtected(t *testing.T) {
 	t.Parallel()
-	testFinalizedWebhook(t, "infra-x/branch", "a2", "merged", false, 1)
+	testFinalizedWebhook(t, "infra-x/branch", "a2", "merged", false, 1, false)
 }
 
 func TestAnA1FinalizedMergeOpensNoArchitectObligation(t *testing.T) {
 	t.Parallel()
-	testFinalizedWebhook(t, "main", "a1", "merged", true, 0)
+	testFinalizedWebhook(t, "main", "a1", "merged", true, 0, false)
 }
 
 func TestAnOrdinaryCloseRecordsClosedUnmerged(t *testing.T) {
 	t.Parallel()
-	testFinalizedWebhook(t, "main", "a2", "closed_unmerged", false, 1)
+	testFinalizedWebhook(t, "main", "a2", "closed_unmerged", false, 1, false)
 }
 
-func testFinalizedWebhook(t *testing.T, base, mode, wantOutcome string, wantProtected bool, wantObligations int) {
+func TestAColdDefaultBranchReadCanRetryBeforeFinalizing(t *testing.T) {
+	t.Parallel()
+	testFinalizedWebhook(t, "main", "a2", "merged", true, 1, true)
+}
+
+func testFinalizedWebhook(t *testing.T, base, mode, wantOutcome string, wantProtected bool, wantObligations int, coldRetry bool) {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
 	issue := seedHeadIssue(t, ctx, pool, 621)
@@ -39,11 +45,24 @@ func testFinalizedWebhook(t *testing.T, base, mode, wantOutcome string, wantProt
 	if _, err := pool.Exec(ctx, `insert into work_records(issue_key,record_revision) values ($1, 8)`, issue); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := pool.Exec(ctx, `insert into work_tasks (issue_key,task_id) values ($1,'delivery')`, issue); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into work_pr_bindings (repo,number,issue_key,task_id,carrier_issue)
+		values ('acme/widgets',621,$1,'delivery',$1)`, issue); err != nil {
+		t.Fatal(err)
+	}
 	fake := newFakeGitHub(t)
+	var failDefault atomic.Bool
+	failDefault.Store(coldRetry)
 	fake.handle("GET /repos/acme/widgets", func(w http.ResponseWriter, r *http.Request) {
 		if installationIDFromToken(r) != 1 {
 			t.Errorf("repository request used %q, want installation 1", r.Header.Get("Authorization"))
 			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if failDefault.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
 		mustEncode(t, w, map[string]any{"full_name": "acme/widgets", "default_branch": "main"})
@@ -54,7 +73,9 @@ func testFinalizedWebhook(t *testing.T, base, mode, wantOutcome string, wantProt
 	client := fake.newTestClient()
 	broker := events.NewBroker()
 	attributor := NewAttributor()
-	NewReconcile(pool, client, broker, attributor).runOnce(ctx)
+	if !coldRetry {
+		NewReconcile(pool, client, broker, attributor).runOnce(ctx)
+	}
 	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, broker, nil, attributor)
 	at := time.Now().UTC().Truncate(time.Second)
 	commit := strings.Repeat("b", 40)
@@ -63,6 +84,17 @@ func testFinalizedWebhook(t *testing.T, base, mode, wantOutcome string, wantProt
 		"title": issue + " work", "head_ref": "legion/work", "head_repo": "acme/widgets",
 		"head_sha": strings.Repeat("a", 40), "base_ref": base, "url": "https://github.com/acme/widgets/pull/621",
 		"updated_at": at.Format(time.RFC3339), "merged_at": at.Format(time.RFC3339), "merge_commit_sha": commit,
+	}
+	if coldRetry {
+		if _, err := intake.recordPullRequestHead(ctx, payload, 621); err == nil {
+			t.Fatal("temporary GitHub default-branch failure settled the merge instead of leaving it retryable")
+		}
+		var recorded bool
+		if err := pool.QueryRow(ctx, `select exists(select 1 from work_pr_finalized where issue_key=$1)`, issue).
+			Scan(&recorded); err != nil || recorded {
+			t.Fatalf("failed branch read recorded a finalization: %t (%v)", recorded, err)
+		}
+		failDefault.Store(false)
 	}
 	observations := []string{"false", "false"}
 	if wantOutcome == "merged" {
@@ -91,11 +123,15 @@ func testFinalizedWebhook(t *testing.T, base, mode, wantOutcome string, wantProt
 		t.Fatalf("finalization = %s %s commit=%v protected=%t obligation=%v (%v); want %s %s protected=%t, obligations=%d",
 			outcome, gotBase, gotCommit, protected, obligation, err, wantOutcome, base, wantProtected, wantObligations)
 	}
+	var moved bool
+	if err := pool.QueryRow(ctx, `select last_movement_at is not null from work_tasks where issue_key=$1 and task_id='delivery'`, issue).
+		Scan(&moved); err != nil || !moved {
+		t.Fatalf("finalization did not move its task: %t (%v)", moved, err)
+	}
 	var eventBase string
 	var eventProtected bool
 	if err := pool.QueryRow(ctx, `select payload->'payload'->>'base_ref',(payload->'payload'->>'protected_base')::boolean
-		from events where issue_key=$1 and type='pull_request.finalized'`, issue).Scan(&eventBase, &eventProtected);
-		err != nil || eventBase != base || eventProtected != wantProtected {
+		from events where issue_key=$1 and type='pull_request.finalized'`, issue).Scan(&eventBase, &eventProtected); err != nil || eventBase != base || eventProtected != wantProtected {
 		t.Fatalf("event has base %q protected=%t (%v); want %q protected=%t", eventBase, eventProtected, err, base, wantProtected)
 	}
 	for _, row := range []struct {

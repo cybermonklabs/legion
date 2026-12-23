@@ -28,8 +28,12 @@ func (r workReportRig) postFact(t *testing.T, who legionCredential, body map[str
 func (r workReportRig) factCount(t *testing.T, want int) {
 	t.Helper()
 	var n int
-	if err := r.database.Pool.QueryRow(t.Context(), `select count(*) from issue_session_facts where issue_key = $1`, r.issueKey).Scan(&n); err != nil { t.Fatal(err) }
-	if n != want { t.Fatalf("session facts=%d, want %d", n, want) }
+	if err := r.database.Pool.QueryRow(t.Context(), `select count(*) from issue_session_facts where issue_key = $1`, r.issueKey).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != want {
+		t.Fatalf("session facts=%d, want %d", n, want)
+	}
 }
 
 func TestARunningFactSetsTheAttemptAndTheArchitectSeesTheFact(t *testing.T) {
@@ -60,15 +64,21 @@ func TestARunningFactSetsTheAttemptAndTheArchitectSeesTheFact(t *testing.T) {
 	var attempt, session, agent string
 	if err := r.database.Pool.QueryRow(t.Context(), `
 		select current_attempt::text, session_id, agent_key from work_session_requests where request_id = $1::text::uuid
-	`, r.sessionRequest).Scan(&attempt, &session, &agent); err != nil { t.Fatal(err) }
+	`, r.sessionRequest).Scan(&attempt, &session, &agent); err != nil {
+		t.Fatal(err)
+	}
 	if attempt != r.attempt || session != reportWorkerSession || agent != "engine-implementer" {
 		t.Fatalf("attempt identity=%q %q %q", attempt, session, agent)
 	}
 	var published engineevent.SessionFactRecordedArchitect
 	if err := r.database.Pool.QueryRow(t.Context(), `
 		select payload from events where issue_key = $1 and type = 'session.fact_recorded'
-	`, r.issueKey).Scan(&published); err != nil { t.Fatal(err) }
-	if published.Payload.SessionAttempt != r.attempt { t.Fatalf("architect fact does not name this attempt: %+v", published) }
+	`, r.issueKey).Scan(&published); err != nil {
+		t.Fatal(err)
+	}
+	if published.Payload.SessionAttempt != r.attempt {
+		t.Fatalf("architect fact does not name this attempt: %+v", published)
+	}
 }
 
 func TestAReportAndItsObligationCommitTogetherWithNoArchitect(t *testing.T) {
@@ -76,7 +86,19 @@ func TestAReportAndItsObligationCommitTogetherWithNoArchitect(t *testing.T) {
 	daemon := r.credential(t, legionDaemonToken)
 	requireWorkEngineStatus(t, r.postFact(t, daemon, r.fact("running", reportWorkerSession)), http.StatusOK)
 	ctx := t.Context()
-	if _, err := r.database.Pool.Exec(ctx, `alter table work_obligations add constraint reject_report_control check (kind <> 'report')`); err != nil { t.Fatal(err) }
+	var moved bool
+	assertMovement := func(want bool) {
+		t.Helper()
+		if err := r.database.Pool.QueryRow(ctx, `
+			select last_movement_at is not null from work_tasks where issue_key=$1 and task_id='implementation'`,
+			r.issueKey).Scan(&moved); err != nil || moved != want {
+			t.Fatalf("report moved the task=%t (%v), want %t", moved, err, want)
+		}
+	}
+	assertMovement(false)
+	if _, err := r.database.Pool.Exec(ctx, `alter table work_obligations add constraint reject_report_control check (kind <> 'report')`); err != nil {
+		t.Fatal(err)
+	}
 	body := r.report()
 	r.workEventCount(t, "work.report_recorded", 0)
 	r.workEventCount(t, "work.obligation_opened", 0)
@@ -85,11 +107,15 @@ func TestAReportAndItsObligationCommitTogetherWithNoArchitect(t *testing.T) {
 	r.storedRequestCount(t, body["request_id"], 0)
 	r.workEventCount(t, "work.report_recorded", 0)
 	r.workEventCount(t, "work.obligation_opened", 0)
-	if _, err := r.database.Pool.Exec(ctx, `alter table work_obligations drop constraint reject_report_control`); err != nil { t.Fatal(err) }
+	assertMovement(false)
+	if _, err := r.database.Pool.Exec(ctx, `alter table work_obligations drop constraint reject_report_control`); err != nil {
+		t.Fatal(err)
+	}
 	requireWorkEngineStatus(t, r.postReport(t, r.worker, body), http.StatusOK)
 	r.reportCounts(t, 0, 1, 1)
 	r.workEventCount(t, "work.report_recorded", 1)
 	r.workEventCount(t, "work.obligation_opened", 1)
+	assertMovement(true)
 	reports, err := readWorkRecordReports(ctx, r.database.Pool, r.issueKey)
 	if err != nil || len(reports) != 1 || reports[0].ObligationID == nil {
 		t.Fatalf("work record reports: %+v, %v", reports, err)

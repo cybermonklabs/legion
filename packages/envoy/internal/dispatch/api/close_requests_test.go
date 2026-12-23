@@ -11,7 +11,20 @@ import (
 
 func TestVerifiedCloseRefusesAnEmptyDeliverySet(t *testing.T) {
 	t.Parallel()
+	for _, mode := range []string{"a1", "a2"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			testEmptyCloseRefusal(t, mode)
+		})
+	}
+}
+
+func testEmptyCloseRefusal(t *testing.T, mode string) {
+	t.Helper()
 	rig, caller, key, revision := newWorkLedgerRig(t)
+	if _, err := rig.database.Pool.Exec(t.Context(), `update issues set mode=$2 where key=$1`, key, mode); err != nil {
+		t.Fatal(err)
+	}
 	body := workLedgerBody(revision)
 	body["actions"] = []engineevent.EngineCloseAction{{ActionID: uuid.NewString(), Kind: "close", Result: "verified", TargetIssue: key}}
 	response := rig.serve(caller.presenting(t, http.MethodPost, "/api/v2/issues/"+key+"/work-record/decisions", "architect", body))
