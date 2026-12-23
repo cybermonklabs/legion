@@ -23,12 +23,9 @@ private theorem writesNonRunning {s t : World} {chosen : SessionId} {a : Attempt
 
 private theorem worldNonReady {s t : World} {p e} (step : Move s p e t)
     (ordinary : ∀ id, e ≠ .receiveRunning id) : RunningFrame s t := by
-  cases step <;> first
-    | exact sameAttempts rfl
-    | exact writesNonRunning rfl (by intro eq; cases eq)
-    | exact (ordinary _ rfl).elim
-  expose_names
-  exact ordinary id rfl
+  cases step <;> try exact sameAttempts rfl
+  case receiveRunning => exact (ordinary _ rfl).elim
+  all_goals exact writesNonRunning rfl (by intro eq; cases eq)
 
 private theorem fleetNonReady {s t : Fleet.State} {p e} (step : Fleet.Step s p e t)
     (ordinary : ∀ id, e ≠ .engine (.engine (.receiveRunning id))) : RunningFrame s.engine.world t.engine.world := by

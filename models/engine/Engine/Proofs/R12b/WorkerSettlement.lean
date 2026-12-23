@@ -543,6 +543,168 @@ theorem workerInputsFit {faulty : Bool} (tail : Runner (workerRules faulty)) (un
 #print axioms workerArrivalsMatch
 #print axioms workerInputsFit
 
+private theorem sameArrivalAwayFromReady (n : Nat) (h : n ≠ 8) :
+    (workerInput false).at n = (workerInput true).at n := by simp [h]
+
+private theorem noOriginalWorkerSend (tail : Runner Original) (uniform atCut mail)
+    (n : Nat) (early : n < 8) (k : EscalationKey) :
+    ¬ StartSent ((settledPrefix false).join tail uniform atCut mail) n workerId k := by
+  intro sent
+  have event := ((settledPrefix false).joinBefore tail uniform atCut mail).2 n (by omega)
+  have wrong : timedEvent (finalEvent false n) = some (.send workerId) :=
+    (congrArg timedEvent event.2.1).symm.trans sent.1
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | later <;> first | cases wrong | omega
+
+private theorem workerCausalComparison (good : Runner Original) (bad : Runner unsolicitedRules)
+    (gUniform gAt gMail bUniform bAt bMail) :
+    CausalArrivals ((settledPrefix false).join good gUniform gAt gMail)
+      ((settledPrefix true).join bad bUniform bAt bMail) (workerInput false) (workerInput true) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro n id input _
+    by_cases ready : n = 8
+    · subst n; cases input
+    · exact (sameArrivalAwayFromReady n ready).symm
+  · intro n id input cause
+    by_cases ready : n = 8
+    · subst n
+      have same : workerId = id := by exact Input.ready.inj (Option.some.inj input)
+      subst id
+      obtain ⟨m, early, k, sent⟩ := cause
+      exact (noOriginalWorkerSend good gUniform gAt gMail m early k sent).elim
+    · exact sameArrivalAwayFromReady n ready
+  · intro n req input _
+    by_cases ready : n = 8
+    · subst n; cases input
+    · exact (sameArrivalAwayFromReady n ready).symm
+  · intro n req input _
+    by_cases ready : n = 8
+    · subst n; cases input
+    · exact sameArrivalAwayFromReady n ready
+  · intro n stop input _
+    by_cases ready : n = 8
+    · subst n; cases input
+    · exact (sameArrivalAwayFromReady n ready).symm
+  · intro n stop input _
+    by_cases ready : n = 8
+    · subst n; cases input
+    · exact sameArrivalAwayFromReady n ready
+  · intro n duty id input _
+    by_cases ready : n = 8
+    · subst n; cases input
+    · exact (sameArrivalAwayFromReady n ready).symm
+  · intro n duty id input _
+    by_cases ready : n = 8
+    · subst n; cases input
+    · exact sameArrivalAwayFromReady n ready
+
+private noncomputable def workerPolicy (faulty : Bool) : Policy (workerRules faulty) Nat Unit := by
+  cases faulty
+  · exact Settled.policy (settledWorkerQuiet false) .original
+  · exact Settled.policy (settledWorkerQuiet true) .unsolicited
+
+private theorem workerReleaseCarry (faulty : Bool) : (settledPrefix faulty).ReleaseCarry := by
+  intro n early episode active _
+  cases faulty <;> worker_samples n <;> first | cases active | omega
+
+private theorem workerBoots {faulty : Bool} (tail : Runner (workerRules faulty)) (uniform atCut mail) :
+    Boots ((settledPrefix faulty).join tail uniform atCut mail) := by
+  have entry := ((settledPrefix faulty).joinBefore tail uniform atCut mail).1 0 (by decide)
+  unfold Boots
+  rw [entry.1, entry.2]
+  cases faulty <;> refine ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩ <;>
+    (intro _ impossible; cases impossible)
+
+def ControlTrigger {rules : Rules} (r : Runner rules) : Prop :=
+  (timed (r.state 6)).current key ∧ (fleet (r.state 6)).hasAdmittedSlot key ∧
+    (world (r.state 6)).daemon.attempts workerId = none ∧
+    ∀ req work, req.runEpoch = key.epoch →
+      (world (r.state 6)).dispatch.work key.issue req = some work → work.worker ≠ workerId
+
+private theorem workerTrigger {faulty : Bool} (tail : Runner (workerRules faulty)) (uniform atCut mail) :
+    ControlTrigger ((settledPrefix faulty).join tail uniform atCut mail) := by
+  unfold ControlTrigger
+  rw [((settledPrefix faulty).joinBefore tail uniform atCut mail).1 6 (by decide) |>.1]
+  cases faulty <;> exact ⟨⟨working, rfl, rfl, Or.inl rfl⟩,
+    ⟨grant, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩, rfl,
+    (fun _ _ _ missing => by cases missing)⟩
+
+private theorem workerOutcomes (good : Runner Original) (bad : Runner unsolicitedRules)
+    (gUniform gAt gMail bUniform bAt bMail) :
+    let g := (settledPrefix false).join good gUniform gAt gMail
+    let b := (settledPrefix true).join bad bUniform bAt bMail
+    ¬ Seen g 6 (.worker key workerId) ∧
+    Seen b 6 (.worker key workerId) ∧
+    (world (b.state 10)).daemon.attempts workerId = some ⟨key, .worker, .running⟩ ∧
+    ¬ WorkerRequested b := by
+  intro g b
+  have eGood := ((settledPrefix false).joinBefore good gUniform gAt gMail).2 6 (by decide)
+  have eBad := ((settledPrefix true).joinBefore bad bUniform bAt bMail).2 6 (by decide)
+  have xBad := ((settledPrefix true).joinBefore bad bUniform bAt bMail).1 10 (by decide)
+  have seen : Seen b 6 (.worker key workerId) := (congrArg timedEvent eBad.2.1).trans rfl
+  refine ⟨?_, seen, ?_, ?_⟩
+  · unfold Seen
+    rw [eGood.2.1]
+    intro impossible
+    cases impossible
+  · rw [xBad.1]
+    rfl
+  · intro property
+    obtain ⟨req, work, found, _, _⟩ := property 6 key workerId (Or.inl seen)
+    rw [((settledPrefix true).joinBefore bad bUniform bAt bMail).1 6 (by decide) |>.1] at found
+    cases found
+
+/-- The matched counterexample has a real first turn, but no authored
+request. The unchanged original progress theorem is a separate dependency. -/
+theorem workerMatchedRuns :
+    ∃ (good : Runner Original) (bad : Runner unsolicitedRules),
+      Boots good ∧ Boots bad ∧ CausalInputs good (workerInput false) ∧ CausalInputs bad (workerInput true) ∧
+      bad.originalUntil = 0 ∧ MatchedArrivals (workerInput false) (workerInput true) 6 false ∧
+      CausalArrivals good bad (workerInput false) (workerInput true) ∧
+      (∀ m ≤ 6, good.state m = bad.state m ∧ good.sender m = bad.sender m) ∧
+      (∀ m < 6, good.owner m = bad.owner m ∧ good.event m = bad.event m ∧ good.senderEvent m = bad.senderEvent m) ∧
+      Temporal good ∧ Temporal bad ∧ ControlTrigger good ∧ ControlTrigger bad ∧
+      ¬ Seen good 6 (.worker key workerId) ∧ Seen bad 6 (.worker key workerId) ∧
+      (world (bad.state 10)).daemon.attempts workerId = some ⟨key, .worker, .running⟩ ∧ ¬ WorkerRequested bad := by
+  obtain ⟨a, b, states, actions, start, aRuns, bRuns, aFair, bFair⟩ :=
+    Policy.pairedFairRun (workerPolicy false) (workerPolicy true) rfl 0
+  have aAt : a.state 0 = (settledPrefix false).state 21 := by
+    have same := (aRuns.2 0).1
+    rw [start] at same
+    exact same
+  have bAt : b.state 0 = (settledPrefix true).state 21 := by
+    have same := (bRuns.2 0).1
+    rw [start] at same
+    exact same
+  have aMail : a.sender 0 = (settledPrefix false).sender 21 := (aRuns.2 0).2.1
+  have bMail : b.sender 0 = (settledPrefix true).sender 21 := (bRuns.2 0).2.1
+  have aMoves (n : Nat) : a.owner n = .daemon ∧ a.event n = .fleet .tick ∧ a.senderEvent n = none := by
+    obtain ⟨_, _, actor, event, mail, _⟩ := aRuns.2 n
+    exact ⟨actor, event, mail⟩
+  have bMoves (n : Nat) : b.owner n = .daemon ∧ b.event n = .fleet .tick ∧ b.senderEvent n = none := by
+    obtain ⟨_, _, actor, event, mail, _⟩ := bRuns.2 n
+    exact ⟨actor, event, mail⟩
+  let good := (settledPrefix false).join a aRuns.1 aAt aMail
+  let bad := (settledPrefix true).join b bRuns.1 bAt bMail
+  refine ⟨good, bad, workerBoots a aRuns.1 aAt aMail, workerBoots b bRuns.1 bAt bMail,
+    workerInputsFit a aRuns.1 aAt aMail aMoves, workerInputsFit b bRuns.1 bAt bMail bMoves,
+    rfl, workerArrivalsMatch, workerCausalComparison a b aRuns.1 aAt aMail bRuns.1 bAt bMail, ?_, ?_,
+    (settledPrefix false).temporalJoin a aRuns.1 aAt aMail (workerReleaseCarry false) aFair,
+    (settledPrefix true).temporalJoin b bRuns.1 bAt bMail (workerReleaseCarry true) bFair,
+    workerTrigger a aRuns.1 aAt aMail, workerTrigger b bRuns.1 bAt bMail,
+    workerOutcomes a b aRuns.1 aAt aMail bRuns.1 bAt bMail⟩
+  · intro m early
+    have ga := ((settledPrefix false).joinBefore a aRuns.1 aAt aMail).1 m (by omega)
+    have ba := ((settledPrefix true).joinBefore b bRuns.1 bAt bMail).1 m (by omega)
+    rcases m with _ | _ | _ | _ | _ | _ | _ | later <;>
+      first | exact ⟨ga.1.trans ba.1.symm, ga.2.trans ba.2.symm⟩ | omega
+  · intro m early
+    have ga := ((settledPrefix false).joinBefore a aRuns.1 aAt aMail).2 m (by omega)
+    have ba := ((settledPrefix true).joinBefore b bRuns.1 bAt bMail).2 m (by omega)
+    rcases m with _ | _ | _ | _ | _ | _ | later <;>
+      first | exact ⟨ga.1.trans ba.1.symm, ga.2.1.trans ba.2.1.symm, ga.2.2.trans ba.2.2.symm⟩ | omega
+
+#print axioms workerMatchedRuns
+
 #print axioms workerShutdown
 
 end Engine.V7.Proofs.R12b.WorkerTrace
