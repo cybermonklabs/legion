@@ -1392,6 +1392,33 @@
       ]
     },
     {
+      "tool": "dispatch_engine_events",
+      "call": "valid",
+      "args": {
+        "after": 0,
+        "project": "CORE"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v2/engine/events?after=0&project=CORE",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{",
+        "  \"events\": [],",
+        "  \"next_after\": 0",
+        "}"
+      ]
+    },
+    {
       "tool": "dispatch_finding",
       "call": "valid",
       "args": {
@@ -2599,7 +2626,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- ref dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001 names no document, so dispatch read would read it and drop artifact spec: drop --artifact to read the ref, or read the document with --issue DSP-1 --artifact spec",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --as-of, --as-of-file, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --json, --no-json, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -2616,7 +2643,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- --events and --all-events both say how many events the read lists: name one, --events N for the last N or --all-events for every one",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --as-of, --as-of-file, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --json, --no-json, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -2632,7 +2659,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- --events lists an issue's events, which dispatch read prints only for an issue or its dispatch://KEY/log, not for an ask: drop --events",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --as-of, --as-of-file, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --json, --no-json, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -2647,7 +2674,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- message must be a full message id (uuid) or a dispatch://KEY/message/<id> reference",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --as-of, --as-of-file, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --json, --no-json, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -2663,7 +2690,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- project CORE and ref dispatch://DSP-1 name two owners; --ref dispatch://DSP-1 alone acts on DSP-1, and --project CORE alone acts on that project document",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --as-of, --as-of-file, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --json, --no-json, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -2678,7 +2705,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- dispatch read prints the live document's summary, so the version ref dispatch://DSP-1/artifact/spec@v2 names would be dropped: read that version with dispatch doc-read --ref dispatch://DSP-1/artifact/spec@v2",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --as-of, --as-of-file, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --json, --no-json, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -3668,6 +3695,209 @@
       "outcome": "result",
       "text": [
         "Session session-1 acts for person@example.com: issues you create without an assignee are assigned to person@example.com."
+      ]
+    },
+    {
+      "tool": "dispatch_work_close",
+      "call": "valid",
+      "args": {
+        "issue": "CORE-1",
+        "result": "verified"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v2/issues/CORE-1/work-record",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/CORE-1?referenced_by_count=none",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "POST",
+          "path": "/api/v2/issues/CORE-1/work-record/decisions",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "Prefer": "return=representation; include=\"dispatch-recipients\"",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actions": [
+              {
+                "action_id": "<id>",
+                "kind": "close",
+                "result": "verified",
+                "target_issue": "CORE-1"
+              }
+            ],
+            "authority_epoch": 1,
+            "defer": [],
+            "expected_record_revision": 4,
+            "expected_revision": 4,
+            "mode_epoch": 1,
+            "obligation_ids": [],
+            "request_id": "<id>",
+            "run_epoch": 1
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{",
+        "  \"request_id\": \"<id>\",",
+        "  \"request_kind\": \"work_decision\",",
+        "  \"answer\": \"committed\",",
+        "  \"reason\": null,",
+        "  \"current_revision\": 5,",
+        "  \"result\": null",
+        "}"
+      ]
+    },
+    {
+      "tool": "dispatch_work_decide",
+      "call": "valid",
+      "args": {
+        "file": "decision.json",
+        "issue": "CORE-1"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/v2/issues/CORE-1/work-record/decisions",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "Prefer": "return=representation; include=\"dispatch-recipients\"",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "request_id": "<id>"
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{",
+        "  \"request_id\": \"<id>\",",
+        "  \"request_kind\": \"work_decision\",",
+        "  \"answer\": \"committed\",",
+        "  \"reason\": null,",
+        "  \"current_revision\": 5,",
+        "  \"result\": null",
+        "}"
+      ]
+    },
+    {
+      "tool": "dispatch_work_delivery_set",
+      "call": "valid",
+      "args": {
+        "file": "delivery.json",
+        "issue": "CORE-1"
+      },
+      "requests": [
+        {
+          "method": "PUT",
+          "path": "/api/v2/issues/CORE-1/work-record/delivery-set",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "Prefer": "return=representation; include=\"dispatch-recipients\"",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "request_id": "<id>"
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{",
+        "  \"request_id\": \"<id>\",",
+        "  \"request_kind\": \"delivery_set\",",
+        "  \"answer\": \"committed\",",
+        "  \"reason\": null,",
+        "  \"current_revision\": 5,",
+        "  \"result\": null",
+        "}"
+      ]
+    },
+    {
+      "tool": "dispatch_work_read",
+      "call": "valid",
+      "args": {
+        "issue": "CORE-1"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v2/issues/CORE-1/work-record",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{",
+        "  \"run_epoch\": 1,",
+        "  \"mode_epoch\": 1,",
+        "  \"authority_epoch\": 1,",
+        "  \"record_revision\": 4",
+        "}"
+      ]
+    },
+    {
+      "tool": "dispatch_work_report",
+      "call": "valid",
+      "args": {
+        "file": "report.json",
+        "issue": "CORE-1"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/v2/issues/CORE-1/work-record/reports",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "Prefer": "return=representation; include=\"dispatch-recipients\"",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "request_id": "<id>"
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{",
+        "  \"request_id\": \"<id>\",",
+        "  \"request_kind\": \"report\",",
+        "  \"answer\": \"committed\",",
+        "  \"reason\": null,",
+        "  \"current_revision\": 5,",
+        "  \"result\": null",
+        "}"
       ]
     }
   ]
