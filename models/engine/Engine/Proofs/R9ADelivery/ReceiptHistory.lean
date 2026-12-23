@@ -64,6 +64,13 @@ private theorem readsAtComposedEdge {s t : RuleRunner.State} {p event}
   case acceptReady => exact unchanged (captureKeepsReads _ _ _ _)
   case recoverReady => exact unchanged (captureKeepsReads _ _ _ _)
   case eligibility => exact unchanged (captureKeepsReads _ _ _ _)
+  case ingress =>
+    cases ‹RuleRunner.Ingress› <;> exact unchanged rfl
+  case expireQueue => exact unchanged (failedWorkerKeepsReads _ _ _ _ .queueExpiry)
+  case releaseEndInput =>
+    apply unchanged
+    unfold RuleRunner.NativeState.recordReleaseEnd
+    split <;> rfl
   case dutyInput =>
     intro duty id
     rcases intakeFrame (‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _›) duty id with same | ⟨rfl, rfl, actual⟩
