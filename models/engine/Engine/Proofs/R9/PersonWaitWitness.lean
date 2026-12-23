@@ -23,7 +23,8 @@ private def waitingFixture (merge : OpaqueMerge.State) : RuleRunner.State := {
         architectAuthority := put (fun _ => none) personKey (some 8) } } } } }
   merge
   mode := OpaqueModeDrain.initial .a2
-  native := { limits := some {} } }
+  native := { limits := some {}, drain := ({} : NativeDrain.State).setRows 0
+    { effects := put (fun _ => none) (.start, 8) (some ⟨8, .start, .a2, 0⟩) } } }
 
 private def nextFleet (s : RuleRunner.State) (e : TimedFleet.Event) (f : TimedFleet.State) : RuleRunner.State :=
   { s with fleet := f, native := s.native.captureFleet s.fleet e f }
@@ -138,7 +139,7 @@ theorem permittedPersonWaitWitness (merge : OpaqueMerge.State) :
       simp [put, same] at current
   refine ⟨s, d, w, alone, answer, awake, ?_, ?_, ?_, held, rfl, ?_, ?_, ?_, rfl, ?_, ?_, rfl, held, ?_⟩
   · exact liftWaitEdge declared .declareWait rfl rfl rfl ⟨trivial, ask, rfl, rfl, ⟨personIssue, rfl, rfl, Or.inl rfl⟩,
-      held, ⟨rfl, rfl⟩⟩ rfl
+      held, ⟨rfl, rfl⟩, Or.inl ⟨⟨personIssue, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩ rfl
   · exact liftWaitEdge accepted .acceptWait rfl rfl rfl ⟨trivial, 3, ask, rfl, rfl, rfl, rfl,
       ⟨personIssue, rfl, rfl, Or.inl rfl⟩, held⟩ rfl
   · exact ⟨ask, rfl, rfl, rfl, rfl, rfl, ⟨personIssue, rfl, rfl, Or.inl rfl⟩⟩
