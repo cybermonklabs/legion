@@ -314,6 +314,8 @@ const InitExitUsage = 2
 // so the runtime keeps a kept volume for it. Every other failure exits 1.
 const InitExitOutsideVolume = 3
 
+const InitExitCheckoutMismatch = 4
+
 // ErrOutsideVolume is the cause of a failure outside the issue's volume. These failures wrap it
 // (OutsideVolume):
 //   - a refusal of `provision` before it touches the volume,

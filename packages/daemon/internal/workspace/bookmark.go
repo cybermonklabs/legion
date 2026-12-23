@@ -98,7 +98,6 @@ type virtualCopy struct {
 // that add is the whole checkout.
 func addWorkspace(ctx context.Context, run Runner, workspace Workspace, log func(string), virtual *virtualCopy) error {
 	cloneDir := workspace.Clone
-	workspaceName := filepath.Base(workspace.Dir)
 	remote := workspace.Bookmark + "@origin"
 	rows, err := readBookmark(ctx, run, workspace, workspace.Bookmark)
 	if err != nil {
@@ -167,6 +166,12 @@ func addWorkspace(ctx context.Context, run Runner, workspace Workspace, log func
 				workspace.Bookmark, listed(setAside), workspace.Dir, workspace.DefaultBranch, cloneDir))
 		}
 	}
+	return registerWorkspace(ctx, run, workspace, revision, virtual)
+}
+
+func registerWorkspace(ctx context.Context, run Runner, workspace Workspace, revision string, virtual *virtualCopy) error {
+	cloneDir := workspace.Clone
+	workspaceName := filepath.Base(workspace.Dir)
 	if err := os.MkdirAll(filepath.Dir(workspace.Dir), 0o700); err != nil {
 		return fmt.Errorf("create workspace parent: %w", err)
 	}

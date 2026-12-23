@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -422,6 +423,17 @@ func (s *hostSession) workspace(ctx context.Context, asked paneuser.Request) err
 	case paneuser.ActProvision:
 		var request workspace.Request
 		if request, err = provisionRequestOf(wanted, origin, daemons); err == nil {
+			if c := wanted.Checkout; c != nil {
+				target := workspace.Checkout(*c)
+				copy, err := (workspace.Runtime{Runner: run, Request: request}).Provision(ctx, target)
+				if err == nil {
+					done.Workspace = daemon.WorkspaceAt(copy.Workspace)
+					done.Checkout = &paneuser.CheckoutResult{Head: copy.Head, Base: copy.Base}
+					err = shareWithTheDaemon(copy.Workspace)
+				}
+				done.CheckoutMismatch = errors.Is(err, runtime.ErrCheckoutMismatch)
+				return s.finish(done, daemons.broke(), err)
+			}
 			var made workspace.Workspace
 			if made, err = workspace.Provision(ctx, run, request); err == nil {
 				done.Workspace, err = daemon.WorkspaceAt(made), shareWithTheDaemon(made)

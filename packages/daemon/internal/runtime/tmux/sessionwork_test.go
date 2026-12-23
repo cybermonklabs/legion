@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/handle"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func TestLaunchPromptCarriesHandleBrief(t *testing.T) {
@@ -74,6 +75,13 @@ func TestLaunchPromptCarriesHandleBrief(t *testing.T) {
 			return "---\ntype: implementation\nmodel: configured\n---\n" + baseText, nil
 		},
 	}
+	copyDir := t.TempDir()
+	f.provisionSession = func(_ context.Context, req workspace.Request, target workspace.Checkout) (workspace.Copy, error) {
+		if req.Repo.String() != "acme/widgets" || req.Issue != spec.Issue || target.Ref != "main" || target.Base != base || target.RequestID != requestID {
+			t.Fatalf("provisioned %+v, %+v, want the resolved repository and target", req, target)
+		}
+		return workspace.Copy{Workspace: workspace.Workspace{Dir: copyDir}, TargetRef: "refs/legion/target/" + requestID}, nil
+	}
 	stale := spec
 	stale.Session.RunEpoch++
 	if _, err := f.Spawn(t.Context(), stale); !errors.Is(err, runtime.ErrStaleHandle) {
@@ -97,5 +105,11 @@ func TestLaunchPromptCarriesHandleBrief(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(f.pairs(t), "\n"), token) {
 		t.Fatal("the pane environment must not carry the runtime credential")
+	}
+	if got := strings.Join(f.pairs(t), "\n"); !strings.Contains(got, "LEGION_CHECKOUT_TARGET=refs/legion/target/"+requestID) {
+		t.Fatalf("the pane did not receive the request's checkout target: %s", got)
+	}
+	if got := strings.Join(f.pairs(t), "\n"); !strings.Contains(got, "LEGION_WORKSPACE="+copyDir+"\n") {
+		t.Fatal("the pane did not start in the runtime's copy")
 	}
 }

@@ -30,6 +30,7 @@ go_library(
         "reviewclone.go",
         "revset_ids.go",
         "role_overlay.go",
+        "session.go",
         "stalelock.go",
         "start_at_branch.go",
         "steps.go",

@@ -5,6 +5,7 @@ package launcher
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -161,7 +162,41 @@ func roleWorkspace(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := prepareReviewObjects(ctx, dir); err != nil {
+	if payload := os.Getenv(workspace.CheckoutLaunchEnv); payload != "" {
+		var target workspace.Checkout
+		if err := json.Unmarshal([]byte(payload), &target); err != nil {
+			return fmt.Errorf("read launch checkout: %w", err)
+		}
+		git, jj := CompiledOnPath("git"), CompiledOnPath("jj")
+		if git == "" || jj == "" {
+			return errors.New("session checkout needs compiled git and jj executables")
+		}
+		run := workspace.NewPodRunnerEntering(roleSetupStarter, workspace.CommandTimeout,
+			map[string]string{"git": git, "jj": jj}, enterRoleUserNamespace(0))
+		copy, err := workspace.Attach(ctx, run, dir, os.Getenv(workspace.GitBaseURLVariable), target, func(line string) {
+			fmt.Fprintln(os.Stderr, "role-init: "+line)
+		})
+		if err != nil {
+			return err
+		}
+		dir = copy.Dir
+		if err := os.Setenv("LEGION_WORKSPACE", dir); err != nil {
+			return err
+		}
+		if err := os.Setenv(workspace.CheckoutTargetEnv, copy.TargetRef); err != nil {
+			return err
+		}
+		if copy.Base != "" {
+			for _, field := range [][2]string{{workspace.ReviewHeadEnv, copy.Head}, {workspace.ReviewBaseEnv, copy.Base}, {workspace.ReviewGitExecEnv, git}} {
+				if err := os.Setenv(field[0], field[1]); err != nil {
+					return err
+				}
+			}
+		}
+		if err := os.Unsetenv(workspace.CheckoutLaunchEnv); err != nil {
+			return err
+		}
+	} else if err := prepareReviewObjects(ctx, dir); err != nil {
 		return err
 	}
 	if err := os.Chdir(dir); err != nil {

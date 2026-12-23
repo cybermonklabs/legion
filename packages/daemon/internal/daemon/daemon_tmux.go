@@ -335,6 +335,19 @@ func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.
 				lease, err := tokens.ReadToken(ctx, appauth.Review, repo.Owner())
 				return lease.Token, err
 			}
+			locks := &provisionLocks{}
+			opts.ProvisionSession = func(ctx context.Context, req workspace.Request, target workspace.Checkout) (workspace.Copy, error) {
+				located, err := workspace.Location(req.StateDir, req.Repo, req.Issue)
+				if err != nil {
+					return workspace.Copy{}, err
+				}
+				lock, release := locks.stores.take(located.Clone, p.paneActs.CloneLockAcross)
+				defer release()
+				req.CredentialHelper, req.Origin = workspace.GitHubCredentialHelper, cfg.GitOrigin
+				req.StoreLock, req.CheckoutSlot = lock, locks.slot
+				token := func(ctx context.Context) (string, error) { return opts.OverlayReadToken(ctx, req.Repo) }
+				return p.paneActs.ProvisionSession(ctx, req, target, token, paneuser.Lines{Log: log})
+			}
 			// The two records the credentials write, shared by both as the Kubernetes runtime's
 			// three share them (appauth.Installed and appauth.LeftOut, kubernetes.go's
 			// sandboxRuntime). Both are the daemon's own (plan.installed, plan.left), since

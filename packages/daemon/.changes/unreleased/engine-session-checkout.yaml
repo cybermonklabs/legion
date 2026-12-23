@@ -1,0 +1,5 @@
+kind: Added
+body: Pin the revisions requested for review and testing without changing a shared working copy, and allow a session to start in a separate copy of the same repository.
+time: 2026-12-23T15:57:37Z
+custom:
+    Issue: INFRA-3570

@@ -586,6 +586,55 @@ func TestAKeptVolumeCarriesItsWorkspaceToTheIssuesNextPod(t *testing.T) {
 	}
 }
 
+func TestPodInitProvisionsNamedCommitInKeyedCopy(t *testing.T) {
+	t.Parallel()
+	rig := newInitRigOf(t, buildLegion(t), goldenOptions())
+	fixture := fixturegit.Isolated(t, t.TempDir())
+	seed := filepath.Join(rig.root, "seed")
+	writeFile(t, filepath.Join(seed, "first.txt"), "the requested commit\n")
+	fixture.Run(seed, "git", "add", "first.txt")
+	fixture.Run(seed, "git", "commit", "-m", "named commit")
+	head := strings.TrimSpace(fixture.Run(seed, "git", "rev-parse", "HEAD"))
+	writeFile(t, filepath.Join(seed, "later.txt"), "the remote tip\n")
+	fixture.Run(seed, "git", "add", "later.txt")
+	fixture.Run(seed, "git", "commit", "-m", "remote tip")
+	fixture.Run(seed, "git", "push", rig.github.remote, "HEAD:refs/heads/review")
+
+	spec := rootSpec(t)
+	l := launchOf(t, rig.r, spec)
+	l.checkout = workspace.Checkout{Ref: "refs/heads/review", Commit: head, CopyKey: "review", RequestID: "edfd488c-273d-4568-b1d3-40349c66ca1c"}
+	pod, err := rig.start(rig.r.podTemplate(l).Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := pod.workspace(testTree)
+	beside := filepath.Dir(shared)
+	entries, err := os.ReadDir(beside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keyed string
+	for _, entry := range entries {
+		if entry.IsDir() && entry.Name() != filepath.Base(shared) {
+			if keyed != "" {
+				t.Fatalf("more than one session copy beside %s", shared)
+			}
+			keyed = filepath.Join(beside, entry.Name())
+		}
+	}
+	if keyed == "" {
+		t.Fatalf("pod init argv did not make a separate copy beside %s", shared)
+	}
+	if body, err := os.ReadFile(filepath.Join(keyed, "first.txt")); err != nil || string(body) != "the requested commit\n" {
+		t.Fatalf("named checkout got %q, %v", body, err)
+	}
+	for _, path := range []string{filepath.Join(keyed, "later.txt"), filepath.Join(shared, "first.txt")} {
+		if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("unexpected file in provisioned tree %s: %v", path, err)
+		}
+	}
+}
+
 // writeFile writes body to path, with every directory above it.
 func writeFile(t *testing.T, path, body string) {
 	t.Helper()

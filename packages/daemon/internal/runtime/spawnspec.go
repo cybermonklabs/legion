@@ -140,8 +140,9 @@ type SessionStart struct {
 }
 
 var (
-	ErrRoleUnavailable = errors.New("role_unavailable")
-	ErrStaleHandle     = errors.New("stale_handle")
+	ErrRoleUnavailable  = errors.New("role_unavailable")
+	ErrStaleHandle      = errors.New("stale_handle")
+	ErrCheckoutMismatch = errors.New("checkout_mismatch")
 )
 
 // ValidateSpawnSpec is the refusal every runtime makes before anything touches its disk, its

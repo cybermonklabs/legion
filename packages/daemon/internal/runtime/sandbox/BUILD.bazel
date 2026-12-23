@@ -66,6 +66,7 @@ go_library(
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/repocache",
         "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/handle",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store/storetext",

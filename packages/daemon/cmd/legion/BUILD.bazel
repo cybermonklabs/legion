@@ -355,6 +355,7 @@ go_test(
         "working_copy_test.go",
         "workspace_cache_test.go",
         "workspace_init_checkout_test.go",
+        "workspace_init_exact_test.go",
         "workspace_init_packs_test.go",
         "workspace_init_pins_test.go",
         "workspace_init_steps_test.go",

@@ -5589,6 +5589,10 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if errors.Is(err, runtime.ErrStaleHandle) {
 			return errors.Join(err, m.failWithEngineCause(ctx, CauseLaunchRefused, err.Error(), "stale_handle"))
 		}
+		if errors.Is(err, runtime.ErrCheckoutMismatch) && m.deps.RecordEngineEnd != nil {
+			m.chargeLaunch(runtime.OutcomeLaunchFailed)
+			return errors.Join(err, m.failWithEngineCause(ctx, CauseLaunchRefused, err.Error(), "checkout_mismatch"))
+		}
 		if errors.Is(err, runtime.ErrRoleUnavailable) && m.deps.RecordEngineEnd != nil {
 			return errors.Join(err, m.failWithEngineCause(ctx, CauseLaunchRefused, err.Error(), "role_unavailable"))
 		}

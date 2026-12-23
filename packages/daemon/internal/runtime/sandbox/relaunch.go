@@ -26,6 +26,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/handle"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // Spawn starts a fresh agent for spec's claim, over whatever the claim's Sandbox already holds
@@ -315,7 +317,18 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // (docs/kubernetes/pausing-a-project.md names this window).
 func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (locator runtime.Locator, failed error) {
 	ctx = launching(ctx)
-	l, err := r.prepare(spec)
+	var checkout workspace.Checkout
+	if spec.Session.Mode == "a2" || spec.Session.RuntimeHandle != "" {
+		work, err := r.sessionWork.Resolve(ctx, &spec)
+		if err != nil {
+			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, err)
+		}
+		if err := r.sessionWork.Compose(ctx, &spec, work); err != nil {
+			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, err)
+		}
+		checkout = handle.Checkout(work)
+	}
+	l, err := r.prepareCheckout(spec, checkout)
 	if err != nil {
 		return runtime.Locator{}, err
 	}
@@ -405,12 +418,12 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// livePod do not read this rule: they know no launch's repository, so for such a pod they answer
 	// as for a live one until a launch replaces it.
 	notLive := "the pod was not live"
-	if live && beforeLaunchers(pod) && !l.spec.Repository.IsZero() {
+	if live && (l.checkout.Ref != "" || beforeLaunchers(pod)) && !l.spec.Repository.IsZero() {
 		if from, named := fetchRepository(pod); named && !r.renames.Same(from.String(), l.spec.Repository.String()) {
-			r.log.Warn("sandbox runtime: replacing a pod still in workspace-init that fills a clone of another repository than its issue's",
+			r.log.Warn("sandbox runtime: the pod has a different repository from the launch",
 				"pod", pod.Name, "uid", pod.UID, "podRepository", from.String(), "repository", l.spec.Repository.String(), "claim", spec.Claim)
 			live = false
-			notLive = "the pod has not started its launchers and fills a clone of " + from.String() + ", where the issue's repository is now " + l.spec.Repository.String()
+			notLive = "the pod has a clone of " + from.String() + ", but the launch requests " + l.spec.Repository.String()
 		}
 	}
 	_, accountDrifted := accountDrift(pod, l.kind.serviceAccount(r))
@@ -1832,6 +1845,10 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, st
 			return false, err
 		}
 		_, initExit := failedInit(view.pod)
+		if view.pod != nil && string(view.pod.UID) == loc.Sandbox.PodUID &&
+			initExit != nil && initExit.ExitCode == workspace.InitExitCheckoutMismatch {
+			return false, fmt.Errorf("%w: %s", runtime.ErrCheckoutMismatch, initExit.Message)
+		}
 		if view.pod == nil || string(view.pod.UID) != loc.Sandbox.PodUID || terminal(view.pod) || initExit != nil {
 			ended = true
 			return true, nil

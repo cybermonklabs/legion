@@ -141,6 +141,20 @@ type WorkspaceRequest struct {
 	OriginURL        string            `json:"origin_url,omitempty"`
 	GitBase          string            `json:"git_base,omitempty"`
 	GitCA            string            `json:"git_ca,omitempty"`
+	Checkout         *SessionCheckout  `json:"checkout,omitempty"`
+}
+
+type SessionCheckout struct {
+	Ref       string `json:"ref"`
+	Commit    string `json:"commit,omitempty"`
+	Base      string `json:"base,omitempty"`
+	CopyKey   string `json:"copy_key,omitempty"`
+	RequestID string `json:"request_id"`
+}
+
+type CheckoutResult struct {
+	Head string `json:"head"`
+	Base string `json:"base,omitempty"`
 }
 
 // WorkspaceAt is one workspace as the daemon located it (internal/workspace's Workspace): the
@@ -325,7 +339,9 @@ type ActLine struct {
 	// Error is why the act failed, on its done line, and "" where it did not, and why the entry
 	// of a passed line was passed over. It is the act's own words, which the daemon gives back to
 	// its caller or logs.
-	Error string `json:"error,omitempty"`
+	Error            string          `json:"error,omitempty"`
+	Checkout         *CheckoutResult `json:"checkout,omitempty"`
+	CheckoutMismatch bool            `json:"checkout_mismatch,omitempty"`
 }
 
 // ActReply is the daemon's answer to one question of an act's, written on the helper's own

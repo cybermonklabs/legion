@@ -75,6 +75,7 @@ type Options struct {
 	OverlayGit       string
 	OverlayOrigin    workspace.GitOrigin
 	OverlayReadToken func(context.Context, ghrepo.Repository) (string, error)
+	ProvisionSession func(context.Context, workspace.Request, workspace.Checkout) (workspace.Copy, error)
 	// StreamAddress is the worker stream listener's address, `unix://<path>` or `tcp://host:port`,
 	// passed to every pane's shim as `--connect`.
 	StreamAddress string
@@ -239,6 +240,8 @@ type Runtime struct {
 	socket           string
 	stateDir         string
 	sessionWork      handle.SessionWork
+	provisionSession func(context.Context, workspace.Request, workspace.Checkout) (workspace.Copy, error)
+	reviewGit        string
 	streamAddress    string
 	daemonURL        string
 	envoyURL         string
@@ -475,6 +478,8 @@ func New(opts Options) (*Runtime, error) {
 			Prompts:  opts.PromptComposer, Models: opts.ListedModels,
 			ReadRole: handle.NewRoleReader(opts.OverlayGit, opts.OverlayOrigin, overlayHost, opts.OverlayReadToken),
 		},
+		provisionSession:        opts.ProvisionSession,
+		reviewGit:               opts.OverlayGit,
 		streamAddress:           opts.StreamAddress,
 		daemonURL:               opts.DaemonURL,
 		envoyURL:                opts.EnvoyURL,
