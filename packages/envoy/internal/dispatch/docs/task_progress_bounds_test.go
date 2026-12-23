@@ -476,7 +476,10 @@ func (l *serverLog) named() string {
 	return ", each session the server ended read from its log"
 }
 
-var serverEndLine = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} UTC) \[(\d+)\] FATAL:  terminating connection due to (?:transaction|idle-in-transaction) timeout$`)
+// At log_error_verbosity=verbose, which bazel/postgres/pg_server.sh sets, the server writes the
+// SQLSTATE between the severity and the message: 25P03 for the idle bound and 25P04 for the
+// transaction bound. At the default verbosity it writes none.
+var serverEndLine = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} UTC) \[(\d+)\] FATAL:  (?:25P0[34]: )?terminating connection due to (?:transaction|idle-in-transaction) timeout$`)
 
 func (l *serverLog) endSessions(t *testing.T, sampled []*workerTransaction) {
 	t.Helper()
