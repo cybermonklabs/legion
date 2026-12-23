@@ -41,7 +41,6 @@ func TestGitIgnoresInheritedRepositoryAndConfiguration(t *testing.T) {
 	} {
 		t.Setenv(key, value)
 	}
-	// Both negative controls can reach only the owned decoy. Dir and -C alone do not fence Git.
 	plain := func(args ...string) string {
 		t.Helper()
 		cmd := exec.Command("git", append([]string{"-C", fixture}, args...)...)
@@ -107,7 +106,6 @@ func TestGuardFencesTheHomesAttributesAndExcludesFiles(t *testing.T) {
 	if got := plain("status", "--porcelain"); got != "?? b.planted" {
 		t.Fatalf("guarded Git read the home's excludes file: status %q", got)
 	}
-	// The negative control: a Git that reads none of the pairs reads both files of the same home.
 	t.Setenv("GIT_CONFIG_COUNT", "0")
 	if got := plain("check-attr", "quality-class", "--", "a.sh"); got != "a.sh: quality-class: planted" {
 		t.Fatalf("attributes negative control = %q, want the home's planted class", got)

@@ -56,7 +56,6 @@ func main() {
 		if refused == 1 {
 			record(verdict, port, "probing: the port was bound at the first bind")
 		}
-		// The server listens: from now on nothing but the server can hold the port.
 		if conn, err := net.DialTimeout("tcp4", address, time.Second); err == nil {
 			conn.Close()
 			record(verdict, port, fmt.Sprintf("refused: the port was bound at each of %d binds, until the server listened on it", refused))
@@ -70,10 +69,6 @@ func main() {
 	<-stop
 }
 
-// take binds 127.0.0.1:port with a socket that does not set SO_REUSEADDR (net.Listen sets it,
-// which on Linux would let it bind beside svcinit's hold, as the server does), and listens there,
-// keeping the socket open until porttaker exits. It reports false when the bind fails with
-// EADDRINUSE, and exits on any other error.
 func take(port int) bool {
 	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, syscall.IPPROTO_TCP)
 	if err != nil {
@@ -94,7 +89,6 @@ func take(port int) bool {
 	return true
 }
 
-// record replaces the verdict file with line, whole: the health check reads the file once it exists.
 func record(verdict string, port int, line string) {
 	fmt.Fprintf(os.Stderr, "porttaker: port %d %s\n", port, line)
 	tmp, err := os.CreateTemp(filepath.Dir(verdict), ".porttaker-*")

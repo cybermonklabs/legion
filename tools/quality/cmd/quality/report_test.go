@@ -47,9 +47,6 @@ func TestCensusCommandExitsOneWhenStdoutFails(t *testing.T) {
 	}
 }
 
-// fakeTool is a tool of the report whose Run a test decides. Its name is one of
-// census.ToolNames, whose classes select it. With no run set, it finds one finding on each file
-// of the side.
 type fakeTool struct {
 	name  string
 	units []string
@@ -73,7 +70,6 @@ func (f *fakeTool) Run(ctx context.Context, env run.Env, side run.Side, plan run
 	return res, nil
 }
 
-// useTools makes the report run tools in place of the real eight for one test.
 func useTools(t *testing.T, ts ...run.Tool) {
 	t.Helper()
 	saved := toolSet
@@ -84,8 +80,6 @@ func useTools(t *testing.T, ts ...run.Tool) {
 
 const testCensus = ".gitattributes quality-class=config\n*.md quality-class=markdown\n*.txt quality-class=text\n*.go quality-class=go\n*.yaml quality-class=yaml\n*.sh quality-class=shell\n"
 
-// mergeRepo makes a repository whose HEAD merges a branch holding change into main, as a pull
-// request run's checkout does, and returns it with main's tip (the merge's first parent).
 func mergeRepo(t *testing.T, change map[string]string) (repo, base string) {
 	t.Helper()
 	repo = testgit.Init(t, map[string]string{".gitattributes": testCensus, "README.md": "# r\n"})
@@ -199,11 +193,8 @@ func TestReportRefusesABaseTheCloneLacksAndFetchesNothing(t *testing.T) {
 	testgit.Git(t, origin, "checkout", "-q", "-b", "side", mainTip)
 	side := testgit.Commit(t, origin, map[string]string{"b.sh": "echo\n"}, nil, "side")
 	testgit.Git(t, origin, "checkout", "-q", "main")
-	// The origin serves any commit reachable from a ref by its sha, and a filtered fetch, as
-	// GitHub does, so a fetch by the report would bring the base rather than fail.
 	testgit.Git(t, origin, "config", "uploadpack.allowReachableSHA1InWant", "true")
 	testgit.Git(t, origin, "config", "uploadpack.allowFilter", "true")
-	// stored is true when the clone's own object store holds the object; it reads no remote.
 	stored := func(clone, object string) bool {
 		all := testgit.Git(t, clone, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)")
 		return slices.Contains(strings.Split(all, "\n"), object)
@@ -329,8 +320,6 @@ func TestReportWritesJSONAndSummary(t *testing.T) {
 // finding, and check-summary.md, the check run's, fits GitHub's limit: the same text for a report
 // that fits it, and for one that does not the findings that fit and how many it left out.
 func TestReportWritesBoundedCheckSummaryAndFullStepSummary(t *testing.T) {
-	// GitHub refuses a check run's summary longer than this many characters; a summary of no more
-	// bytes is within it.
 	const githubCheckSummaryChars = 65_535
 	const message = "グロブと単語分割を防ぐため、変数を二重引用符で囲んでください。"
 	for _, c := range []struct {
@@ -372,7 +361,6 @@ func TestReportWritesBoundedCheckSummaryAndFullStepSummary(t *testing.T) {
 			if appended := read(summaryFile); appended != step || stdout != "" {
 				t.Fatalf("the step summary appended %d bytes and stdout %q; want summary.md's %d bytes and nothing", len(appended), stdout, len(step))
 			}
-			// Each finding's line, its message whole: neither summary is the placeholder.
 			shown := func(s string) int { return strings.Count(s, " SC2086 "+message+"\n") }
 			if shown(step) != c.findings {
 				t.Fatalf("summary.md shows %d findings, want all %d", shown(step), c.findings)
@@ -409,7 +397,6 @@ func TestReportDeadlineFailsTheToolStillRunning(t *testing.T) {
 	}
 	useTools(t, &fakeTool{name: census.ShellCheck, run: block}, &fakeTool{name: census.Ryl})
 	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n", "b.yaml": "a: 1\n"})
-	// The deadline covers the report's own git reads too, so it leaves them room on a loaded box.
 	failedRow, _, r, err := reportIn(t, repo, reportFlags{deadline: 5 * time.Second}, noEnv, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -417,8 +404,6 @@ func TestReportDeadlineFailsTheToolStillRunning(t *testing.T) {
 	if !failedRow {
 		t.Fatal("the report did not fail although a tool ran past its deadline")
 	}
-	// The tool still running names its side; the tool the deadline kept from starting has none. A
-	// deadline that reached ShellCheck in its Plan would read "plan: ..." and fail this.
 	passed := "the report's 5s deadline passed"
 	for tool, want := range map[string]string{census.ShellCheck: "head: " + passed, census.Ryl: passed} {
 		if row := rowOf(t, r, tool); row.Status != run.StatusFailed || row.Reason != want {
@@ -537,7 +522,6 @@ exec "$QUALITY_TEST_REAL_GIT" "$@"
 	previous := log.Writer()
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(previous) })
-	// A wrong caller context must fail here rather than wait for the 14-minute report limit.
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	var stdout bytes.Buffer
@@ -785,17 +769,13 @@ func TestReportDeadlineCoversTheRecordRead(t *testing.T) {
 	}
 }
 
-// jobCreated is when waitAPI's job was queued; jobStarted is when the jobs of waitAPI and stubWorker
-// started after the usual 1m wait.
 var (
 	jobCreated = time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
 	jobStarted = jobCreated.Add(time.Minute)
 )
 
-// atJobMinute sets the report's clock to minutes after jobStarted.
 func atJobMinute(t *testing.T, minutes int) { atMinuteAfter(t, jobStarted, minutes) }
 
-// atMinuteAfter sets the report's clock to minutes after start.
 func atMinuteAfter(t *testing.T, start time.Time, minutes int) {
 	t.Helper()
 	saved := nowFunc
@@ -841,7 +821,6 @@ func TestReportDeadlineIsTheJobsTimeLeft(t *testing.T) {
 	}
 }
 
-// stubWorker makes the report read the job's Runner.Worker start as started, or as err.
 func stubWorker(t *testing.T, started time.Time, err error) {
 	t.Helper()
 	saved := workerStart
@@ -1000,8 +979,6 @@ func TestReportMarksACensusEdit(t *testing.T) {
 	}
 }
 
-// waitAPI answers the jobs route with one job on runner "runner-9" that was created at 10:00 and
-// that a runner took after wait.
 func waitAPI(t *testing.T, wait time.Duration, status int) (func(string) string, *http.Client) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1055,7 +1032,6 @@ func TestReportGivesAbsoluteRootsUnderARelativeTMPDIR(t *testing.T) {
 	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}, run: look})
 	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n"})
 	head := testgit.Git(t, repo, "rev-parse", "HEAD")
-	// The head is not checked out, so the report makes a worktree of it too.
 	testgit.Git(t, repo, "checkout", "-q", "--detach", "HEAD~1")
 	out := t.TempDir()
 	t.Chdir(repo)

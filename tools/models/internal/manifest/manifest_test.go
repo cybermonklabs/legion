@@ -162,8 +162,6 @@ func TestMain(m *testing.M) {
 	testcheckout.Main(m, "manifest_test.go")
 }
 
-// repositoryRoot is the repository Root finds from this package's directory of the checkout, the
-// directory the tests run in (TestMain).
 func repositoryRoot(t *testing.T) string {
 	t.Helper()
 	dir, err := os.Getwd()
