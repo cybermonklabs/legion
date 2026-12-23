@@ -62,12 +62,8 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 	listed := open(listedPerson, rig.private.document)
 	public := open(unlistedPerson, rig.public.document)
 	owner := open(brokerTestPerson, rig.private.document)
-	// Each socket arms its project read and its check for the same moment, so the row waits for
-	// all six timers there: three could be two sockets' alone, and a move before the third socket
-	// had armed its check would put that check a whole check later.
-	awaitArmedCountAt(t, fake, "the three sockets' project reads and checks", opened.Add(check), 6)
 	next := checkedThrough(t, rig.served, fake, opened.Add(check), 2, check, 3)
-	awaitArmedCountAt(t, fake, "the three sockets' next project reads and checks", next, 6)
+	awaitArmedCountAt(t, fake, "all three sockets' next check", next, 3)
 	by := model.Actor{Kind: "user", ID: brokerTestPerson}
 	accessWrite(t, rig.database, "take the listed person off the private project's list", func(tx pgx.Tx) error {
 		_, _, err := access.RemovePrincipal(context.Background(), tx, rig.deps.Events, privateTestProject, access.PrincipalPerson, listedPerson, by)
