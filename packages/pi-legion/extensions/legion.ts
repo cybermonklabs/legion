@@ -98,7 +98,7 @@ import {
   rereadRecords,
 } from "../src/controller-open-records";
 import { createControllerSession } from "../src/controller-session";
-import { ompHostStop } from "../src/host-stop";
+import { ompHostStop, quitOmpHost } from "../src/host-stop";
 import { createModelFallback } from "../src/model-fallback";
 import { RepositorySkills } from "../src/repository-skills";
 import { SkillCollections, sessionSkills } from "../src/role-skills";
@@ -146,9 +146,12 @@ process.once("exit", () => repositorySkills.dispose());
 // test can substitute a throwing stand-in without killing the test runner. The stall watch's
 // last step reaches this same seam, since that exit is the one the daemon reads as a death.
 // Production callers never override it.
-let exitProcess: (code: number) => never = (code) => process.exit(code) as never;
-export function setLegionBootstrapExitForTests(hook: (code: number) => never): void {
-  exitProcess = hook;
+const nativeExit = (code: number): never => process.exit(code) as never;
+let exitProcess = nativeExit;
+let quitHost: (code: number) => Promise<void> | undefined = quitOmpHost;
+export function setLegionBootstrapExitForTests(hook?: (code: number) => never): void {
+  exitProcess = hook ?? nativeExit;
+  quitHost = hook === undefined ? quitOmpHost : () => undefined;
 }
 
 // The process table the stall watch reads its evidence from and ends a stuck call's processes
@@ -529,13 +532,13 @@ export default function legionExtension(pi: PiApi): void {
     cyberPolicyRefusal,
   });
 
-  // A root architect's or phase worker's claim, and the operator-launched controller's. Each exit
-  // a failed claim makes waits for the host's stop where that stop has begun (`ompHostStop`).
+  // A worker whose registration failed must deregister its Envoy session before it can exit.
   const claimSession = createClaimSession({
     daemon: roleDaemon,
     persistedTranscript,
     exitProcess: (code) => exitProcess(code),
     hostStop: ompHostStop,
+    startShutdown: () => quitHost(1),
   });
   const controllerSession = createControllerSession({
     daemon: roleDaemon,
@@ -884,6 +887,10 @@ export default function legionExtension(pi: PiApi): void {
     // activity period below is not the ladder's to set.
     armStallWatch(session);
     context.setInterval(stallSweep, stallSweepMs(limits));
+    // Oh My Pi can start a turn when this handler times out while the daemon is still answering.
+    // Tool calls still require the session's registered claim.
+    registerLegionTool();
+    await activateLegionTool();
     // The controller registers through the controller session and gets the `legion` tool's
     // controller operations (`OPERATIONS.controller` in `src/tools.ts`); each but `read_state`
     // mints its own controller grant.
@@ -952,8 +959,7 @@ export default function legionExtension(pi: PiApi): void {
        * readings above run on.
        *
        * The measurement's input is snapshotted here, since the host's accessors answer only from
-       * a handler and throw at factory time, and it is read before `registerLegionTool()` below,
-       * so the rows see the tool surface `session_start` exposes.
+       * a handler and throw at factory time.
        */
       const capabilityClaim = claimSession.capability(context.sessionManager.getSessionId());
       if (capabilityClaim !== undefined) {
@@ -992,8 +998,6 @@ export default function legionExtension(pi: PiApi): void {
         }, CAPABILITY_TICK_MS);
       }
     }
-    registerLegionTool();
-    await activateLegionTool();
   });
 
   pi.on("before_agent_start", async (event, context) => {
