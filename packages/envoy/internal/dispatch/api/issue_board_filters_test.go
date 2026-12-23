@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestIssueListQAcceptsBoardFilters(t *testing.T) {
@@ -150,6 +149,10 @@ func TestIssueListClaimTakeablePagesAfterFiltering(t *testing.T) {
 	free := createProjectIssue(t, handler, "BOARD", "No claim yet", "")
 	closed := createProjectIssue(t, handler, "BOARD", "Done without a claim", "")
 	closeIssue(t, handler, closed)
+	person := createProjectIssue(t, handler, "BOARD", "A person holds this claim", "")
+	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+person+"/claim", map[string]any{}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("person claim: %d %s", response.Code, response.Body.String())
+	}
 	for _, test := range []struct{ issue, session string }{{active, "active-session"}, {gone, "ended-session"}} {
 		response := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+test.issue+"/claim",
 			map[string]any{"actor": claimActorBody(test.session, "Implementer")})
@@ -220,21 +223,9 @@ func TestIssueListClaimTakeableFollowsTheTakeRule(t *testing.T) {
 		{SessionID: "at-grace", State: envoy.StateUnresponsive, LastSeen: now.Add(-grace).UnixMilli()},
 		{SessionID: "past-grace", State: envoy.StateUnresponsive, LastSeen: now.Add(-grace - time.Second).UnixMilli()},
 	})
-	claimed := func(kind, id string) displaymodel.IssueSummary {
-		return displaymodel.IssueSummary{Key: id, Claim: &model.IssueClaim{
-			Actor: model.Actor{Kind: kind, ID: id},
-		}}
-	}
-	got := filterTakeableIssues([]displaymodel.IssueSummary{
-		claimed("session", "active"), claimed("session", "at-grace"),
-		claimed("session", "past-grace"), claimed("session", "gone"),
-		claimed("user", "alice"), {Key: "unclaimed", Status: "done"},
-	}, roster, now)
-	keys := make([]string, 0, len(got))
-	for _, item := range got {
-		keys = append(keys, item.Key)
-	}
-	if want := []string{"past-grace", "gone", "unclaimed"}; !slices.Equal(keys, want) {
-		t.Errorf("takeable claims = %v; want %v", keys, want)
+	blocked := roster.blockingClaimHolders(now)
+	slices.Sort(blocked)
+	if want := []string{"active", "at-grace"}; !slices.Equal(blocked, want) {
+		t.Errorf("sessions whose claims cannot be taken = %v; want %v", blocked, want)
 	}
 }

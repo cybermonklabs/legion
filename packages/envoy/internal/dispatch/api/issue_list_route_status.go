@@ -4,11 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -28,9 +26,11 @@ func routeStatusPredicate(parameter int) string {
 			else '` + model.RouteNoHolder + `' end) = ` + roster + `->>'status')`
 }
 
-func (s *server) routeStatusRoster(w http.ResponseWriter, r *http.Request, routeStatus string) (*routeRoster, []byte, bool) {
+func (s *server) routeStatusRoster(w http.ResponseWriter, r *http.Request, routeStatus string, known *routeRoster) (*routeRoster, []byte, bool) {
 	var roster routeRoster
-	if routeStatus != model.RouteUnknown {
+	if known != nil {
+		roster = *known
+	} else if routeStatus != model.RouteUnknown {
 		var err error
 		if roster, err = s.readRouteRoster(r.Context()); err != nil || !roster.answered {
 			return nil, nil, true
@@ -80,12 +80,13 @@ func (s *server) boardClaimRoster(w http.ResponseWriter, r *http.Request) (route
 	return routeRoster{}, false
 }
 
-func filterTakeableIssues(issues []displaymodel.IssueSummary, roster routeRoster, now time.Time) []displaymodel.IssueSummary {
-	return slices.DeleteFunc(issues, func(issue displaymodel.IssueSummary) bool {
-		if issue.Claim == nil {
-			return false
+func (r routeRoster) blockingClaimHolders(now time.Time) []string {
+	blocked := make([]string, 0, len(r.entries))
+	for id, index := range r.entries {
+		session := r.sessions[index]
+		if !judgeClaim(session.State, session.LastSeen, now).takeable {
+			blocked = append(blocked, id)
 		}
-		id := issueClaimSession(issue.Claim)
-		return id == "" || !roster.claimJudgement(id, now).takeable
-	})
+	}
+	return blocked
 }

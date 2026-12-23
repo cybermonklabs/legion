@@ -532,16 +532,26 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	routeStatus := filters.RouteStatus
 	takeable := filters.Claim == "takeable"
 	open := filters.Open || routeStatus != ""
+	var claimRoster *routeRoster
+	var blockingClaimHolders []string
+	if takeable {
+		roster, ok := s.boardClaimRoster(w, r)
+		if !ok {
+			return
+		}
+		claimRoster = &roster
+		blockingClaimHolders = roster.blockingClaimHolders(time.Now())
+	}
 	arguments := []any{projects, parseStatusFilter(filters.Status), strings.TrimSpace(filters.Parent),
 		store.MicrosecondCeiling(filters.UpdatedFrom), labels, open, priorities, unsetPriority,
 		store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo), advances, noAdvances, anyAdvances,
 		filters.Moved, filters.Own, labelsFrom, labelsTo, store.MicrosecondCeiling(filters.UpdatedTo), keys,
-		q, filters.OpenAsks, unreadLogin, filters.Roots}
+		q, filters.OpenAsks, unreadLogin, filters.Roots, blockingClaimHolders}
 	if filters.Pinned {
 		arguments = append(arguments, login)
 	}
-	inSQL := routeStatus == "" && !takeable
-	boardFilters := q != "" || filters.OpenAsks || filters.Unread || filters.Roots
+	inSQL := routeStatus == ""
+	boardFilters := q != "" || filters.OpenAsks || filters.Unread || filters.Roots || takeable
 	if inSQL && !boardFilters && len(projects) == 0 && keys == nil && len(advances) == 1 && !noAdvances && !anyAdvances {
 		decoded, _ := decodedV2(r)
 		if priority, onePriority := priorityPageRequest(decoded.values, advances, noAdvances, anyAdvances); onePriority {
@@ -566,7 +576,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 			arguments[0] = projects[0]
 		}
 		var ok bool
-		if listQuery, listed, argument, ok = s.rankListing(w, r, rankListingsV2[filters.Sort.Descending][scope], filters.Pinned, !takeable, source, routeStatus); !ok {
+		if listQuery, listed, argument, ok = s.rankListing(w, r, rankListingsV2[filters.Sort.Descending][scope], filters.Pinned, true, source, routeStatus, claimRoster); !ok {
 			return
 		}
 		if listed != nil {
@@ -581,19 +591,12 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	if argument != nil {
 		arguments = append(arguments, argument)
 	}
-	if takeable {
-		roster, ok := s.boardClaimRoster(w, r)
-		if !ok {
-			return
-		}
-		listed = &roster
+	if listed == nil {
+		listed = claimRoster
 	}
 	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus, listed)
 	if !ok {
 		return
-	}
-	if takeable {
-		issues = filterTakeableIssues(issues, *listed, time.Now())
 	}
 	if inSQL {
 		s.shapeComponentsReasons(r, issues)

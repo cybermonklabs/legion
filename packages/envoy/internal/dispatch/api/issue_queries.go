@@ -314,9 +314,11 @@ const issueListFiltersV2 = `where ` + issueListProjectFilterV2 + issueListFilter
 		    select mark.last_read_seq from user_issue_state mark
 		    where mark.issue_key = i.key and mark.login = $22
 		  ), 0))
-		  and (not $23::boolean or i.parent_key is null)`
+		  and (not $23::boolean or i.parent_key is null)
+		  and ($24::text[] is null or i.claimed_by is null
+		    or (i.claimed_by->>'kind' = 'session' and not (i.claimed_by->>'id' = any($24::text[]))))`
 
-const issueListFiltersV2Parameters = 23
+const issueListFiltersV2Parameters = 24
 
 const (
 	issueListProjectFilter   = `($1 = '' or i.project_key = $1)`
@@ -910,7 +912,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 			scope = rankScopeAll
 		}
 		var ok bool
-		if listQuery, listed, argument, ok = s.rankListing(w, r, rankListingsV1[scope], pinned, page != nil, source, routeStatus); !ok {
+		if listQuery, listed, argument, ok = s.rankListing(w, r, rankListingsV1[scope], pinned, page != nil, source, routeStatus, nil); !ok {
 			return
 		}
 		if listed != nil {
