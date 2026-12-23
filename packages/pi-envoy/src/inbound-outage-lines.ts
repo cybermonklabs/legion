@@ -34,7 +34,7 @@ export const INBOUND_UNAVAILABLE_LINES: Record<InboundOutageKind, OutageLines> =
   },
   refused: RECEIVES_NOTHING,
   unreached: {
-    log: (why) => `envoy: this session's registration reached no listener: ${why}`,
+    log: RECEIVES_NOTHING.log,
     pane: (why) =>
       `envoy: inbound messages are unavailable (${why}); registering again within ${UNREACHED_RETRY_MAX_MS / 1000} s until a registration is accepted`,
   },

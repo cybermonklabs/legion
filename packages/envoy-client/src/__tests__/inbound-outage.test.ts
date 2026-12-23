@@ -730,7 +730,7 @@ describe("one registration", () => {
         notice: "Envoy inbound unavailable",
         error: UNREACHED,
         detail:
-          "This session's registration reached no Envoy listener: the listener's name did not resolve, or nothing took the connection. Until a registration is accepted, nothing confirms that the listener holds this session's durable consumer, which is the only path an Envoy message reaches it by, so it may receive none. Everything else works, and the session registers again within 15 s, and again until a registration is accepted; what the stream stored meanwhile arrives once one is.",
+          "The listener gave this session no durable consumer, which is the only path an Envoy message reaches it by, so it receives none. Everything else works, and the session registers again within 15 s, and again until a registration is accepted; what the stream stored meanwhile arrives once a registration is accepted.",
       }),
       envoyNoticeText({
         notice: "Envoy inbound restored",

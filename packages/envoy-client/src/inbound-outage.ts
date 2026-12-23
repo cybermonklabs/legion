@@ -35,16 +35,16 @@ import { EnvoyApiError, EnvoyUnreachedError, isBusUnanswered } from "./transport
  *   which is the only path an Envoy message reaches it by, so it receives nothing until a
  *   registration is accepted.
  * - `unreached`: the registration reached no listener (`EnvoyUnreachedError`): the listener's name
- *   did not resolve, or nothing took the connection. Nothing confirms that the listener holds the
- *   session's consumer until a registration is accepted, and the session registers again within
- *   seconds rather than at the next heartbeat (`registrationRetry`), so its notice says so.
+ *   did not resolve, or nothing took the connection. It is told as `refused` is, that the session
+ *   receives nothing until a registration is accepted, except that the session registers again
+ *   within seconds rather than at the next heartbeat (`registrationRetry`).
  * - `no_relay`: no registration was sent, because the session holds no relay subject
  *   (`InboundUnavailable.noRelay`): its relay never opened, or one that was open was lost. It
  *   receives nothing until a registration is accepted, as after `refused`.
  *
  * The kinds say how little reaches the session (`OUTAGE_DEPTH`): everything may still reach it
- * after `unrecorded`, its other messages may after `github_withheld`, nothing does after `refused`
- * or `no_relay`, and nothing is confirmed to after `unreached`, which weighs as they do. An outage
+ * after `unrecorded`, its other messages may after `github_withheld`, and nothing does after
+ * `refused`, `unreached` or `no_relay`. An outage
  * is told once, and a later failure is told once more only where it lets less reach the session
  * than the told one.
  */
@@ -115,8 +115,8 @@ const UNAVAILABLE_NOTICES: Record<
   },
   refused: NO_CONSUMER_NOTICE,
   unreached: {
-    notice: "Envoy inbound unavailable",
-    detail: `This session's registration reached no Envoy listener: the listener's name did not resolve, or nothing took the connection. Until a registration is accepted, nothing confirms that the listener holds this session's durable consumer, which is the only path an Envoy message reaches it by, so it may receive none. Everything else works, and the session registers again within ${UNREACHED_RETRY_MAX_MS / 1000} s, and again until a registration is accepted; what the stream stored meanwhile arrives once one is.`,
+    notice: NO_CONSUMER_NOTICE.notice,
+    detail: `The listener gave this session no durable consumer, which is the only path an Envoy message reaches it by, so it receives none. Everything else works, and the session registers again within ${UNREACHED_RETRY_MAX_MS / 1000} s, and again until a registration is accepted; what the stream stored meanwhile arrives once a registration is accepted.`,
   },
   no_relay: NO_CONSUMER_NOTICE,
 };

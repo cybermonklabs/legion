@@ -688,8 +688,8 @@ test.each([0, 14_000, 33_000])(
 
 test("a session told that a registration reached no listener is told it registers again within 15 s, as the heartbeat says, and never that it waits for every heartbeat", async () => {
   const { stderr } = await registrationsThroughOutage(0)
-  expect(stderr.filter((line) => line.includes("reached no listener"))).toEqual([
-    "envoy-channel: this session's registration reached no listener (POST http://listener/v1/interests/subscribe got no answer: getaddrinfo ENOTFOUND); registering again within 15 s until a registration is accepted\n",
+  expect(stderr.filter((line) => line.includes("this session receives nothing"))).toEqual([
+    "envoy-channel: this session receives nothing (POST http://listener/v1/interests/subscribe got no answer: getaddrinfo ENOTFOUND); registering again within 15 s until a registration is accepted\n",
   ])
   expect(stderr.filter((line) => line.includes("registry heartbeat failed"))).toEqual([
     "envoy-channel: registry heartbeat failed (POST http://listener/v1/interests/subscribe got no answer: getaddrinfo ENOTFOUND); retrying within 15 s until a registration is accepted\n",
