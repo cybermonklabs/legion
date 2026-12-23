@@ -266,10 +266,11 @@ private theorem comp (s : RuleRunner.State) (addr : NativeDrain.Addr) (effect : 
     (available : (s.native.drain.ledger s.fleet 0).process ≠ .crashed)
     (openEffect : NativeDrain.Open s.native.drain 0 addr effect)
     (receipt : (s.native.drain.rows 0).receipts addr = some 0)
-    (earlier : 0 < (s.native.drain.ledger s.fleet 0).epoch) :
+    (earlier : 0 < (s.native.drain.ledger s.fleet 0).epoch)
+    (settled : s.native.drain.mayCompleteStart s.fleet 0 effect 0 := by intro kind; cases kind) :
     RuleRunner.Step Original s .dispatch (.drain (.complete 0 addr)) (markComplete s addr) := by
   have edge := NativeDrain.Step.complete s.native.drain s.fleet 0 addr effect 0
-    ⟨available, .a2, .a1, phase⟩ openEffect receipt earlier
+    ⟨available, .a2, .a1, phase⟩ openEffect receipt earlier settled
   have agrees : s.keepsMode s.fleet := by intro i h; rw [unattached] at h; cases h
   simpa only [markComplete, untracked, Option.map_none, RuleRunner.Rules.afterNativeDutyDrain] using
     (RuleRunner.Step.drain (rules := Original) s rfl edge agrees (Or.inr (Or.inl rfl)) trivial)
@@ -283,6 +284,7 @@ private theorem settles (merge : OpaqueMerge.State) :
     rfl rfl rfl (by intro h; cases h) ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl (by change 0 < 1; decide)
   have b := comp (markComplete (fencedWait merge) aGrant) aStart ⟨3, .start, .a2, 0⟩
     rfl rfl rfl (by intro h; cases h) ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl (by change 0 < 1; decide)
+    (by intro _; exact ⟨rfl, _, _, .ended, rfl, rfl, rfl, rfl, by decide, rfl⟩)
   have c := comp (markComplete (markComplete (fencedWait merge) aGrant) aStart) aExecution ⟨3, .executionGrant, .a2, 0⟩
     rfl rfl rfl (by intro h; cases h) ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl (by change 0 < 1; decide)
   have d := comp (markComplete (markComplete (markComplete (fencedWait merge) aGrant) aStart) aExecution)
@@ -981,6 +983,7 @@ private theorem settlesLive (merge : OpaqueMerge.State) (deferred : Bool := fals
   have b : RuleRunner.Step Original g .dispatch (.drain (.complete 0 aStart)) h := by
     cases deferred <;> exact comp _ aStart ⟨3, .start, .a2, 0⟩ rfl rfl rfl
       (by intro h; cases h) ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl (by change 0 < 1; decide)
+      (by intro _; exact ⟨rfl, _, _, .running, rfl, rfl, rfl, rfl, by decide, rfl⟩)
   have c : RuleRunner.Step Original h .dispatch (.drain (.complete 0 aExecution)) i := by
     cases deferred <;> exact comp _ aExecution ⟨3, .executionGrant, .a2, 0⟩ rfl rfl rfl
       (by intro h; cases h) ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl (by change 0 < 1; decide)
