@@ -75,7 +75,6 @@ filegroup(
     ],
 )
 
-# Run the Inbox list and Dismissed window apart from the send matrices.
 web_test_shard(
     name = "bun_test_web_inbox",
     size = "medium",
@@ -946,7 +945,6 @@ tool_step_test(
     tools = ["postgresql_server"],
 )
 
-# keep in their bazel-bep artifact. Every merge group runs it, as it runs :e2e_multiprocess.
 bun_script_test(
     name = "e2e_verified_github",
     before = _HOST_BROWSER_BEFORE,

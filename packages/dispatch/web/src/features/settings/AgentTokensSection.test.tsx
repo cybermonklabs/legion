@@ -2015,7 +2015,7 @@ async function mintLostWith(
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const { unmount } = render(
     <QueryClientProvider client={queryClient}>
-      {/* The shell draws Settings inside main. */}
+      {}
       <main>
         <AgentTokensSection />
       </main>

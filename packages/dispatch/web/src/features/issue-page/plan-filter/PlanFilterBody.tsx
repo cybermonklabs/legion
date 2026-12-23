@@ -172,12 +172,7 @@ export function PlanFilterBody({
           />
         </div>
       ))}
-      {/* The one control: the chart of time, or the ordered steps. A plan with no task has
-          nothing to switch between. The box is 22 px under the view row, and 10 px at 760 px
-          and below, as the prototype's `.plan` is: the issue's column already stands 10 px
-          under the row (`pt-2.5` of `[data-testid="issue-column"]`), so the box adds 12 px, and
-          nothing at 760 px and below. The 120 px above the page's foot are the box's, so the
-          steps keep them as the chart does. */}
+      {}
       {empty ? null : (
         // biome-ignore lint/a11y/useSemanticElements: two toggles of one control; a fieldset would draw a frame the picture has none of.
         <div

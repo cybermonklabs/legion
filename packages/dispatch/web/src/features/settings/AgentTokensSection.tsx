@@ -46,18 +46,12 @@ const agentTokensQueryKey = ["agent-tokens"] as const;
 
 const whoAmIScopesQueryKey = ["whoami-scopes"] as const;
 
-/** A mint Dispatch made and lost the answer to: the label it was pressed with, the tokens already
- *  listed under any label when it was pressed (`before`), and whether the token list has been read
- *  again since. */
 interface LostMint {
   readonly label: string;
   readonly before: readonly string[];
   readonly listed: boolean;
 }
 
-/** The live tokens labelled `label` that were not listed at the press, newest first: the tokens
- *  the lost mint can be. Read by id rather than by time, since the browser's clock and the
- *  database's need not agree. */
 function lostTokens(
   tokens: readonly AgentToken[] | undefined,
   { before, label }: LostMint
@@ -69,48 +63,16 @@ function lostTokens(
     .sort((a, b) => compareTimestamps(b.created_at, a.created_at));
 }
 
-/**
- * Settings, "Agent tokens". Its groups, in this order:
- *
- * 1. The heading and its sentence, with the primary New token at the right, which opens the New
- *    token dialog (`NewTokenDialog`).
- * 2. A new token's value, shown once, which takes the focus as it is drawn: above the list, as
- *    GitHub shows a new token at the top of its own, so it stands in view once the New token
- *    dialog closes however many tokens are listed.
- * 3. The tokens (`TokenList`): a table of one line per token where the column holds the table
- *    these tokens need with a 40-character name whole, as the reader's browser measures it, and
- *    a card of three lines per token where it does not.
- * 4. Where the deployment serves Dispatch sign-ins, the box that tells a session or tool to use
- *    one.
- * 5. A mint whose answer was lost, with the offer to replace the token it made, and a refused
- *    mint while its dialog is closed.
- *
- * A token's Edit, and a tap on its name on a card, opens its dialog (`EditTokenDialog`), where
- * its scopes change.
- */
 export function AgentTokensSection(): ReactNode {
   const queryClient = useQueryClient();
-  // The sign-in guidance shows only where the deployment serves Dispatch sign-ins.
   const signInServed = useDispatchSignIn();
-  /** Whether the New token dialog is open. */
   const [newTokenOpen, setNewTokenOpen] = useState(false);
-  /** The id of the token whose dialog is open. */
   const [editing, setEditing] = useState<string>();
   const [shownToken, setShownToken] = useState<CreatedAgentToken>();
-  /** The first line of the panel that shows a new token's value. */
   const shownHeading = useRef<HTMLHeadingElement>(null);
-  // A new token's value takes the focus as it is drawn, so the page shows its panel, at the top
-  // of the section, wherever the reader had scrolled. The New token dialog closes in the commit
-  // that draws the value, and gives the focus back to New token in its passive cleanup
-  // (`useDialog`); React runs every cleanup of a commit before any of its effects, so this
-  // effect's focus lands after that one. A mint from a lost mint's offer opens no dialog, and its
-  // value takes the focus all the same. The panel draws the focus as a ring round itself while the
-  // focus is anywhere inside it: its first line draws none of its own, and a script's focus
-  // matches no `:focus-visible` after a press of Create token with the pointer.
   useEffect(() => {
     if (shownToken !== undefined) shownHeading.current?.focus();
   }, [shownToken]);
-  /** When the token list was last read again after a mint whose answer was lost. */
   const [rereadAt, setRereadAt] = useState<number | undefined>(undefined);
   const [replacement, setReplacement] = useState<{
     lost: LostMint;
@@ -124,23 +86,15 @@ export function AgentTokensSection(): ReactNode {
     };
   }, []);
   const { copy, reset: resetCopyStatus, status: copyStatus } = useCopyFeedback();
-  // A token passes its expiry while the page is open: the list reads the clock on the tick every
-  // relative time follows, so the token moves under the ended tokens within it.
   useRelativeTimeTick();
   const now = Date.now();
   const tokens = useQuery({ queryKey: agentTokensQueryKey, queryFn: () => api.listAgentTokens() });
-  // The scopes Dispatch says the person at this browser holds (`GET /api/v1/whoami`). Set P0 and
-  // Create issues are drawn, in the New token dialog and in the Edit dialog of each token that
-  // writes, only once they name `p0` or `issue-create`: while the read has not answered, where it
-  // failed, and where an older build answered it, no such box is drawn and the dialogs work as
-  // before. A failed read says nothing on the page, since the rest of the section does not need it.
   const callerScopes = useQuery({
     queryKey: whoAmIScopesQueryKey,
     queryFn: () => api.whoAmIScopes(),
   });
   const mintScopes = offeredScopes(MINT_SCOPES, callerScopes.data);
   const writingScopes = offeredScopes(WRITING_SCOPES, callerScopes.data);
-  // The New token dialog shows a refused mint beside the label it was refused over.
   const createToken = useKeyedWrite({
     inline: true,
     label: (input: {
@@ -150,15 +104,11 @@ export function AgentTokensSection(): ReactNode {
       scopes: readonly DispatchTokenScope[];
     }) => `New agent token ${input.name}`,
     method: "POST",
-    // The whole set the boxes hold, `read` among them for a read-only token, and the expiry.
     write: ({ expiresAt, name: label, scopes }, bounds) =>
       api.createAgentToken({ expires_at: expiresAt, name: label, scopes: [...scopes] }, bounds),
     onSuccess: (created) => {
       setNewTokenOpen(false);
       if (created === null) {
-        // Minted, and its value - shown once only - is gone with the answer
-        // (`createToken.unanswered`): the token is listed once the list is read again, and the
-        // reader can replace it.
         setShownToken(undefined);
         void queryClient
           .invalidateQueries({ queryKey: agentTokensQueryKey })
@@ -166,8 +116,6 @@ export function AgentTokensSection(): ReactNode {
         return;
       }
       const { token, ...safeToken } = created;
-      // Each write's answer goes over any read of the list still out, which was asked before the
-      // write and would put back the list without it (`replaceQueryData`).
       replaceQueryData<AgentToken[]>(queryClient, agentTokensQueryKey, (current = []) => [
         safeToken,
         ...current,
@@ -188,10 +136,6 @@ export function AgentTokensSection(): ReactNode {
       );
     },
   });
-  /** One writing token's scopes, written as the whole set the token is to hold, which never holds
-   *  `read`: what its Edit dialog's boxes hold, and each word it holds that the dialog does not
-   *  draw (`scopesAfterChoice`). The list reads the set back from the answer, so its labels follow
-   *  the write rather than the press. The Edit dialog shows a refused change itself. */
   const setTokenScopes = useKeyedWrite({
     inline: true,
     label: (input: { id: string; name: string; scopes: WritingTokenScope[] }) =>
@@ -207,7 +151,6 @@ export function AgentTokensSection(): ReactNode {
       setEditing((open) => (open === input.id ? undefined : open));
     },
   });
-  /** Every token the page lists now, read at a press. */
   const listedIds = () => (tokens.data ?? []).map((token) => token.id);
   const mint = ({ expiresAt, name, scopes }: NewTokenInput) => {
     createToken.mutate({
@@ -217,9 +160,6 @@ export function AgentTokensSection(): ReactNode {
       scopes,
     });
   };
-  /** A mint whose value was lost with its answer, until the next mint or the reader writes
-   *  another label: the press's label and listed tokens, and whether the list has been read
-   *  again since it landed. */
   const unanswered = createToken.unanswered;
   const lost =
     replacement?.lost ??
@@ -232,8 +172,6 @@ export function AgentTokensSection(): ReactNode {
         });
   const candidates =
     replacement?.candidates ?? (lost === null ? [] : lostTokens(tokens.data, lost));
-  /** Revokes `token` - once the reader confirms it, by its label and when it was made - and then
-   *  mints another under its label, holding the scopes the lost one held, to the same expiry. */
   const replaceLost = (token: AgentToken) => {
     if (lost === null) return;
     const made = new Date(token.created_at).toLocaleString();
@@ -244,8 +182,6 @@ export function AgentTokensSection(): ReactNode {
     ) {
       return;
     }
-    // Keep the whole offer in place through both writes. The revoke's list update can change
-    // the choices, and starting the next mint clears the unanswered mint that opened the offer.
     setReplacement({ candidates, lost });
     void revokeToken
       .mutateAsync(token.id)
@@ -258,8 +194,6 @@ export function AgentTokensSection(): ReactNode {
           scopes: heldScopes(token.scopes),
         });
       })
-      // The hooks show their own refusals. Release the offer even if another press
-      // replaced either hook's observer before this replacement settled.
       .catch(() => undefined)
       .finally(() => setReplacement(null));
   };
@@ -272,8 +206,6 @@ export function AgentTokensSection(): ReactNode {
   };
   const actions: TokenActions = {
     edit: (token) => {
-      // An Edit dialog opens on no refusal of an earlier one; a change still out stays out, and
-      // holds this dialog's Save and boxes until it is answered, as one change at a time is made.
       if (!setTokenScopes.isPending) setTokenScopes.reset();
       setEditing(token.id);
     },
@@ -481,7 +413,7 @@ export function AgentTokensSection(): ReactNode {
           )}
         </div>
       )}
-      {/* A refused mint stands in its dialog while the dialog is open, and here once it is not. */}
+      {}
       {mintRefusal === null || newTokenOpen ? null : <div className="mt-4">{mintRefusal}</div>}
 
       {newTokenOpen ? (
@@ -522,6 +454,4 @@ export function AgentTokensSection(): ReactNode {
   );
 }
 
-/** A new token's settings to copy, as code: a line of it can run past a narrow screen, and the
- *  block then scrolls sideways (`ScrollingText`). */
 const COPY_BLOCK = `mt-2 overflow-x-auto rounded-md p-3 text-sm ${surfaceMutedBg} ${textPrimaryOnSurface}`;

@@ -1,12 +1,4 @@
-/** GitHub's body on the envelopes the real webhook listener of a `DISPATCH_E2E_GITHUB_EVENTS=1`
- *  run publishes for each non-CI kind: each row posts signed deliveries of octokit's examples (the
- *  events README lists them) and reads what the stack's own JetStream stored for each. With
- *  `DISPATCH_E2E_GITHUB_BODIES=1` the listener carries the body (`ENVOY_GITHUB_BODIES=on`), and
- *  each envelope must hold it byte for byte, or its marker for a body the hub cannot take; without
- *  it no envelope may hold any `github_*` field. Run against a listener built before the bodies,
- *  with the variable set, the first row fails at its `github_body`: that run is the rows' control.
- *
- *  @stack real the real webhook listener verifies each signed delivery and publishes it on the
+/** @stack real the real webhook listener verifies each signed delivery and publishes it on the
  *  stack's own JetStream, which the rows read back */
 import { randomBytes } from "node:crypto";
 import type { NatsConnection } from "nats";

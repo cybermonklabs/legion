@@ -340,7 +340,6 @@ test("below 1280 px Decline to answer of the last ask keeps the focus off the pa
     await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
     await user.click(shortRow("ask-a"));
     const view = await screen.findByTestId("inbox-reading-view");
-    // Decline to answer is the card's menu's, which More actions opens.
     act(() => within(view).getByRole("button", { name: "More actions" }).focus());
     await user.keyboard("{Enter}");
     await user.click(await screen.findByRole("menuitem", { name: "Decline to answer" }));
@@ -374,7 +373,6 @@ test("Decline to answer returns focus to its opener after a backdrop click in th
     await waitFor(() => expect(rowIds()).toEqual([only.id]));
     await user.click(shortRow(only.id));
     const view = await screen.findByTestId("inbox-reading-view");
-    // Decline to answer is the card's menu's: More actions opens it, and is the dialog's opener.
     const opener = within(view).getByRole("button", { name: "More actions" });
     act(() => opener.focus());
     await user.keyboard("{Enter}");
@@ -460,7 +458,6 @@ test("below 1280 px Request changes on the last approval leaves focus on the Inb
     await afterFrameAndTasks();
     expect(submit).toHaveFocus();
 
-    // The review can close the view while the older Inbox read still shows the row.
     getInbox.mockReturnValue(reread.promise);
     await act(async () => written.resolve(review));
     await waitFor(() => expect(view).not.toBeInTheDocument());
@@ -1482,17 +1479,12 @@ test("below 1280 px picking an option after j does not hand off the previous ite
     const scroller = within(view).getByTestId("inbox-pane-scroller");
     expect(address()).toBe("/?item=ask-b");
     expect(oldControl).not.toBeInTheDocument();
-    // The step's own loss is answered by the view: the next question's scroller takes the focus
-    // (`paneFocus`). The reader then leaves it for the body, where a later pick must hand on
-    // nothing of the previous item's lost focus.
     expect(scroller).toHaveFocus();
     act(() => scroller.blur());
     expect(document.body).toHaveFocus();
     expect(pressArmed()).toBe(false);
 
     act(() => {
-      // Send just the keydown so the live update commits in the turn that arms the option's
-      // click. The shortcut changes the picked option without focusing it.
       document.body.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "1" }));
       expect(pressArmed()).toBe(true);
       queryClient.setQueryData(["inbox"], [second]);

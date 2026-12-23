@@ -2303,10 +2303,6 @@ test("Clear conversation, held while its write is out, keeps the focus, and a se
   }
 });
 
-// A Clear Dispatch made with no answer to give (`409 KEY_COMMITTED`) has every read asked again,
-// and the read of the viewer's agent state is what draws it: the conversation and Clear go then,
-// while the press is still the reader's, and the focus goes to the control after Clear's place,
-// the composer's issue picker.
 test("Clear conversation that lands with no answer hands the focus on once the read after it draws the Clear", async () => {
   const user = userEvent.setup();
   const page = renderAgents({
@@ -3782,9 +3778,6 @@ test("Stop trying ends a late broadcast, and Retry sends it again under the same
   }
 });
 
-/** A reload of `page`, as far as kept sends go: it goes, its view and the spies it set, and its
- *  code stops, so nothing it still runs keeps anything more, and what it kept is there for the
- *  page after it. */
 function reloadTab(page: {
   readonly restore: () => void;
   readonly view: { readonly unmount: () => void };

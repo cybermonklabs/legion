@@ -60,7 +60,6 @@ async function openCappedGroups(
     )
     .filter({ visible: true });
   for (let presses = 0; ; presses += 1) {
-    // The caller settled the page, and each press below waits for its own group to open.
     const left = await closed.count();
     if (left === 0) {
       if (presses < atLeast) {
@@ -221,7 +220,6 @@ async function openInboxRow(page: Page, id: string): Promise<void> {
 
 const inboxItemOpened: LayoutState = {
   act: async (page) => {
-    // The list has settled before a state acts, and a row carries its id from its first frame.
     const id = await page.locator("[data-inbox-row]").first().getAttribute("data-inbox-row");
     if (id === null) throw new Error("the Inbox's first row carries no data-inbox-row id");
     await openInboxRow(page, id);
