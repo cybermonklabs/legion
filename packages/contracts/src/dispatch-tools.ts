@@ -2900,19 +2900,18 @@ export const dispatchToolSpecs = [
       "Use this command when you lead a parent issue as its architect and a child's spec or test plan is ready for approval.\n" +
       "Use it only when both issues belong to the same project.\n" +
       "You can approve requirements that only divide work already approved for the parent.\n" +
-      "You can approve a test plan that keeps every agreed check at least as strong.\n" +
+      "You can approve a test plan that keeps the child's last approved checks at least as strong.\n" +
       "The test plan can add new checks.\n" +
-      "You can add a missing subject or program mark without changing the check itself.\n" +
-      "A person must approve work outside the approved scope, removal of approved work, or a weaker check.\n" +
-      "A person must also approve changes to term definitions in the child's spec.\n\n" +
+      "A person must approve work outside the parent's approved scope, removal of approved child work, or a weaker check.\n" +
+      "A person must also approve additions, edits, or removals of term definitions in the child's spec.\n\n" +
       "Give the current version of either document or both.\n" +
-      "Dispatch prints a notice if a document is missing, unreadable, or no longer at the version you gave.\n" +
+      "If a document is missing, unreadable, or at a different version, Dispatch prints a notice and records no new approval.\n" +
       "If the version has changed, review the current version before you try again.\n" +
-      "On success, Dispatch prints the versions it recorded as approved.\n\n" +
+      "When Dispatch accepts your approval, it prints the approved versions.\n\n" +
       "If a person must approve one of the versions you give, Dispatch records no new approval for either document.\n" +
       "Dispatch reports the document, its version, and why it needs a person's approval.\n" +
       "A person must decide if Dispatch cannot tell whether an edited check is still as strong.\n" +
-      "If a person requests changes, wait for a person's approval before you approve a later version.\n" +
+      "If a person requests changes, Dispatch blocks parent approval until a person approves the document.\n" +
       "A parent approval leaves any open request for a person's approval unchanged.\n" +
       "Use dispatch request-approval on the child issue to ask the person to approve that version.",
     arguments: (z) => ({
@@ -2931,7 +2930,8 @@ export const dispatchToolSpecs = [
         .unknown()
         .optional()
         .describe(
-          "Give one entry for each new or changed child requirement.\n" +
+          "Give one entry for each requirement added or changed since the child's last approved spec.\n" +
+            "If the child has no approved spec, include every requirement.\n" +
             "Use the child requirement's block ID as the key.\n" +
             "Use the link to the approved parent requirement it helps deliver as the value.\n" +
             "Omit this map if no requirements are new or changed.\n" +
