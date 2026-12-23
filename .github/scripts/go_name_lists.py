@@ -47,8 +47,8 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
    -test.run are not compared; a tagged wrapper (--tagged) is no part; and a build is read from the
    target's attributes and every _test.go file of its directory, not its srcs, env, services or
    data.
-6. Each public telemetry container test that names TELEMETRY_STORE_IMAGE_HELPER reserves
-   `resources:memory:1500` or more: a part whose store runs two ClickHouse replicas reserves more.
+6. Each public `telemetry_containers_*_test` part reserves `resources:memory:1500` or more:
+   a part whose store runs two ClickHouse replicas reserves more.
    When the package is present, the graph must contain at least one such public test, so an empty
    enumeration cannot pass.
 
@@ -369,8 +369,8 @@ def go_tests(saved=None, *, graph=None) -> dict:
         if "//bazel/go:shard-partition-check.sh" in strings(attributes, "srcs"):
             continue
         tags = strings(attributes, "tags")
-        if (package == TELEMETRY_PACKAGE and "ci-inner" not in tags
-                and "TELEMETRY_STORE_IMAGE_HELPER" in env_of(attributes)):
+        if (label.startswith(f"//{TELEMETRY_PACKAGE}:telemetry_containers_")
+                and label.endswith("_test") and "ci-inner" not in tags):
             telemetry_parts += 1
             reserved = [int(tag[len(RESERVATION_TAG):]) for tag in tags
                         if tag.startswith(RESERVATION_TAG) and tag[len(RESERVATION_TAG):].isdigit()]

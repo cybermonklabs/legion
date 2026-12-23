@@ -1,38 +1,10 @@
 # shellcheck shell=sh
-# packages/envoy/scripts/lib/legacy-subjects-purge-nats.sh
-#
-# The NATS calls of legacy-subjects-purge.sh, run by the one-off Job that driver creates in the
-# cluster: the driver hands this file to the Job's container as its `sh -c` script, so it runs in
-# the nats-box image (busybox sh, the nats CLI, jq and base64). It connects as the nkey user of
-# NATS_NKEY (the seed file the driver's SecretProviderClass mounts) at NATS_URL, every call taking
-# NATS_INBOX_PREFIX as its inbox prefix when set, and:
-#
-#   1. reads the stream's info, and purges nothing unless its envoy_stream_id is STREAM_ID, the
-#      stream the gate's reading read;
-#   2. lists the stream's subjects under each family the rename moved, one page each, and purges
-#      nothing unless each was read whole; the old-form ones are the gate's own rule (FORMS_JQ,
-#      lib/legacy-subjects-gate-forms.jq, old_form);
-#   3. reads each old-form subject's last message (its subject, stream sequence and time alone),
-#      and purges nothing if any is after LAST_OLD_SEQ, the newest old-form message the reading
-#      found: one published since was published after (a1), (a2), (a3) and (b) were read, by a
-#      client the reading did not see, and a consumer may not have it yet;
-#   4. purges each old-form subject by itself, $JS.API.STREAM.PURGE.ENVOY_NOTIFICATIONS with the
-#      subject as the filter, a literal subject and never a wildcard, so no new-form message goes,
-#      and LAST_OLD_SEQ + 1 as its sequence, so it takes the messages up to LAST_OLD_SEQ alone: one
-#      published after step 3 read the subject is one a consumer may not have yet, and it stays;
-#   5. lists the stream's subjects again, for the driver to read back that no old-form one is left.
-#
-# Each call is printed as one line of five tab-separated fields, as legacy-subjects-gate-nats.sh
-# prints its reads: the call's name, its argument, the nats CLI's exit status, and its standard
-# output and standard error, each in base64 on one line. A refusal to purge is the line `refuse`
-# naming why. The last line is `end`, so a log cut short is told from one that is whole.
 set -u
 
 stream=ENVOY_NOTIFICATIONS
 work=$(mktemp -d "${WORK_DIR:-/tmp}/purge.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-# n runs the nats CLI with the inbox prefix the driver named, if any.
 n() {
   if [ -n "${NATS_INBOX_PREFIX:-}" ]; then
     nats "$@" --inbox-prefix "$NATS_INBOX_PREFIX"
@@ -41,18 +13,15 @@ n() {
   fi
 }
 
-# emit LEG ARG STATUS prints one call's line from the output and error the call left in $work.
 emit() {
   printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$(base64 -w 0 <"$work/out")" "$(base64 -w 0 <"$work/err")"
 }
 
-# request LEG ARG SUBJECT BODY makes one request and prints its line.
 request() {
   n req --raw "$3" "$4" >"$work/out" 2>"$work/err"
   emit "$1" "$2" "$?"
 }
 
-# refuse WHY prints the refusal and the end line, and stops: nothing more is called.
 refuse() {
   printf '%s' "$1" >"$work/out"
   : >"$work/err"
@@ -63,9 +32,6 @@ refuse() {
 
 printf '%s\n' "${FORMS_JQ:-}" >"$work/legacy-subjects-gate-forms.jq"
 
-# subjects LEG lists each family's subjects, one page each, printing each page, and writes the
-# old-form ones to $work/old; it returns 1 when a page was not read whole (a refused or failed
-# call, an answer that is no subject list, or fewer subjects than the server counts).
 subjects() {
   : >"$work/old"
   whole=0
@@ -101,7 +67,6 @@ while IFS= read -r subject; do
   seq=$(jq -r '.message.seq // empty' "$work/out" 2>/dev/null)
   case "$seq" in
     '' | *[!0-9]*)
-      # A subject whose messages expired since the list answers no message found, and holds none.
       jq -e '.error.err_code == 10037 or .error.code == 404' "$work/out" >/dev/null 2>&1 ||
         refuse "the last message of $subject was not read, so whether it came after the reading is not known"
       ;;
@@ -115,8 +80,6 @@ while IFS= read -r subject; do
   esac
 done <"$work/old-subjects"
 
-# The purge's seq keeps every message from that sequence on. With no LAST_OLD_SEQ, step 3 found no
-# old-form subject holding a message, so nothing is the reading's to purge.
 case "${LAST_OLD_SEQ:-}" in
   '' | *[!0-9]*) : >"$work/old-subjects" ;;
   *) keep_from=$((LAST_OLD_SEQ + 1)) ;;
