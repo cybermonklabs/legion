@@ -5,6 +5,9 @@ import {
   LegionAgentActionResponse,
   LegionChildRequest,
   LegionClaimRequest,
+  type LegionClaimTask,
+  LegionClaimTaskRequest,
+  LegionClaimTaskResponse,
   LegionCompactResponse,
   LegionControllerGrantRequest,
   LegionControllerNoticeRequest,
@@ -133,6 +136,9 @@ export type ActivityInput = z.input<typeof LegionActivityRequest>;
 /** `api.OwedRequest`: the claim, the session it records and the registration's secret, asking what
  * the claim owes now. */
 export type OwedInput = z.input<typeof LegionOwedRequest>;
+/** `api.ClaimTaskRequest`: the claim, the session it records and the registration's secret, asking
+ * for the task the daemon records for the claim's step. */
+export type TaskInput = z.input<typeof LegionClaimTaskRequest>;
 export type WaitNewsInput = z.input<typeof LegionWaitNewsRequest>;
 
 /** The credential a state or record read presents (daemon API contract entry 20261130025255):
@@ -218,6 +224,14 @@ export interface LegionDaemonClient {
     input: OwedInput,
     options?: { readonly signal?: AbortSignal }
   ) => Promise<LegionOwed>;
+  /** The task the daemon records for this session's claim's step, empty when there is nothing to
+   * start (`POST /legion/v1/claims/task`). It is authenticated by the claim, as `owed` is. The
+   * phase reminder asks it between the claim's turns and bounds it (`TASK_READ_BOUND_MS` in
+   * `src/phase-reminder.ts`), so `signal` aborts the request, its answer's body included. */
+  readonly task: (
+    input: TaskInput,
+    options?: { readonly signal?: AbortSignal }
+  ) => Promise<LegionClaimTask>;
   /** The deployment's idle-release records of one window: every release, resume and hold the
    * daemon recorded at or after `since`, oldest first. It is authenticated by the claim, as
    * `activity` is, and the claim's secret rides in the body rather than a query string, which
@@ -1141,6 +1155,14 @@ export function createLegionDaemonClient(
     // async, so a request the contract refuses comes back as a rejected promise, not a throw.
     owed: async (input, options) =>
       post("/legion/v1/claims/owed", LegionOwedRequest, LegionOwedResponse, input, options?.signal),
+    task: async (input, options) =>
+      post(
+        "/legion/v1/claims/task",
+        LegionClaimTaskRequest,
+        LegionClaimTaskResponse,
+        input,
+        options?.signal
+      ),
     declareWait: (input) =>
       post("/legion/v1/claims/wait", LegionWaitRequest, LegionWaitResponse, input),
     waitNews: (input, options) =>

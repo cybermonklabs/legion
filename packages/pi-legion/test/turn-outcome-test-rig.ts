@@ -38,12 +38,14 @@ interface Rig {
 
 /** The reporter over a daemon that answers `answer` to every report, or refuses it. The host's
  * cyber-policy classifier is `cyberPolicyRefusal`, one that marks nothing unless the case gives
- * its own, and every message it is asked about is kept in `classified`. */
+ * its own, and every message it is asked about is kept in `classified`. `carried` stands for the
+ * phase reminder's take of the carried delivery (`PhaseReminder.turnCarried`). */
 export function rig(
   options: {
     readonly claim?: (sessionID: string) => ClaimCapability | undefined;
     readonly answer?: (attempt: number) => Response;
     readonly cyberPolicyRefusal?: (message: unknown) => Promise<boolean>;
+    readonly carried?: () => string | undefined;
   } = {}
 ): Rig {
   const classified: unknown[] = [];
@@ -74,6 +76,7 @@ export function rig(
       classified.push(message);
       return options.cyberPolicyRefusal === undefined ? false : options.cyberPolicyRefusal(message);
     },
+    ...(options.carried === undefined ? {} : { carried: options.carried }),
   });
   return {
     report: reporter.report,

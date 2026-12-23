@@ -118,11 +118,13 @@ func (e *Engine) tellOwner(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 }
 
 // owedStep is the owner's acceptance an issue stands in whose run started and has not ended
-// (owedOwnersStep): the step, its open run and the task a resumed agent of the step is told.
+// (owedOwnersStep): the step, its open run, the task a resumed agent of the step is told, and the
+// head that task names (resumeTaskNaming), "" where it names none.
 type owedStep struct {
 	step standing
 	run  record.Run
 	task string
+	head string
 }
 
 // owedOwnersStep is the owner's acceptance issue stands in (ownersAcceptance) whose run started at
@@ -170,11 +172,11 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if open < 0 {
 		return owedStep{}, false, nil
 	}
-	task, err := e.resumeTaskOn(ctx, tx, s, nil, taskPull{})
+	task, head, err := e.resumeTaskNaming(ctx, tx, s, nil, taskPull{})
 	if err != nil {
 		return owedStep{}, false, err
 	}
-	return owedStep{step: step, run: runs[open], task: task}, true, nil
+	return owedStep{step: step, run: runs[open], task: task, head: head}, true, nil
 }
 
 // toldThisSession is the one rule of whether an owner-step of the run owed names already reached
@@ -288,12 +290,13 @@ func OwnerSilentPast(since time.Time, bound time.Duration, now time.Time) bool {
 // workerSilent does. The claim is the issue's own architect (record.OwnerClaim), the one the
 // notice goes to: up and between turns, in no update round, with no step after the one the sweep
 // read and no background work its own session reported, which leaves the fact unspent as
-// workerSilent leaves it. An owner arms no reminder of its own, so no next reminder is read. An
-// owner-step of the run still queued tells nothing (owedOwnersStep), and
-// its end starts the next silence. A silence within SilenceBound over the fact's bound leaves the
-// fact unspent too: the bound of an issue waiting on another is WaitSilenceBound, longer than the
-// one the sweep judged, and a later sweep mints the same fact again, which tells the owner once
-// that bound has passed.
+// workerSilent leaves it. The owner's plugin arms a timer of its own, which asks for this owner
+// step (OwnersStepTask), but no next reminder its session reports is read here: the pass tells the
+// owner on the silence bound alone. An owner-step of the run still queued tells nothing
+// (owedOwnersStep), and its end starts the next silence. A silence within SilenceBound over the
+// fact's bound leaves the fact unspent too: the bound of an issue waiting on another is
+// WaitSilenceBound, longer than the one the sweep judged, and a later sweep mints the same fact
+// again, which tells the owner once that bound has passed.
 func (e *Engine) ownerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerSilent) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
