@@ -16,7 +16,7 @@ import (
 )
 
 // BacklinkReportTick is how often each process reports its definition's queue (RunBacklinkReport).
-const BacklinkReportTick = time.Minute
+const BacklinkReportTick = 2 * time.Minute
 
 const backlinkReportTries = 5
 
