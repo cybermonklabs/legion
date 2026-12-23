@@ -150,8 +150,8 @@ func TestRigDaemon(t *testing.T) {
 		r.wantOwnMergeRecorded(commit)
 	})
 
-	// The same merge while ACME-1 is still reviewing does not end its review. Its recorded merge
-	// survives the remaining steps and the retro.
+	// The merge does not end ACME-1's review. Once its only task passes the remaining steps and
+	// completes retro, the issue takes its recorded merge and moves to verifying.
 	t.Run("the stacked merge before merging", func(t *testing.T) {
 		t.Parallel()
 		r := newStackedRigDaemon(t)
@@ -162,7 +162,8 @@ func TestRigDaemon(t *testing.T) {
 		r.mergeFact(r.number)
 		r.wantPhaseAfter("the stacked merge", phase.Reviewing)
 		r.passSteps(1, len(rigDaemonSteps))
-		r.retro()
+		rating := stepRecordsRating
+		r.work(claim.RoleImplementer, "", r.retroCompletion(&rating), phase.Verifying)
 		r.wantOwnMergeRecorded(doneByChecksMergeCommit)
 	})
 
