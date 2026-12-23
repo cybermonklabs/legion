@@ -49,7 +49,6 @@ go_library(
         "//packages/envoy/internal/lint/searchcallers",
         "//packages/envoy/internal/lint/searchitemswriters",
         "//packages/envoy/internal/lint/searchlabel",
-        "//packages/envoy/internal/lint/senderlocks",
         "//packages/envoy/internal/lint/specgraphimports",
         "//packages/envoy/internal/lint/storereads",
         "//packages/envoy/internal/lint/storewriters",

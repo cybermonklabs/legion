@@ -350,6 +350,11 @@ type DispatchArgs struct {
 	// before Dispatch creates an issue. Leave it false until the setting's rollout prerequisites
 	// hold (packages/envoy/cmd/dispatch/settings_issue_create.go). False leaves the variable unset.
 	IssueCreateScope bool `pulumi:"issueCreateScope,optional"`
+	// IssueCreateOutageProjects renders DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS, the project keys
+	// whose proven Legion daemon opens its own project's outage issue while IssueCreateScope is on.
+	// The daemon's broker token holds no issue-create, so a project left out gets no outage issue
+	// under enforcement. Each is a Dispatch project key, named once. Empty leaves the variable unset.
+	IssueCreateOutageProjects []string `pulumi:"issueCreateOutageProjects,optional"`
 	// NativeRemovalStep renders DISPATCH_NATIVE_REMOVAL_STEP: on when true, off otherwise, in every
 	// mode that runs Dispatch. The variable is never absent, so that a later Dispatch build that
 	// refuses to start without the setting can reach a stack that already renders it.
@@ -980,7 +985,7 @@ func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) (keys []st
 	bindings := make([]statetoken.Binding, 0, len(tokens))
 	for i, token := range tokens {
 		if !dispatchProjectKey.MatchString(token.Project) {
-			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d].project %q is no Dispatch project key: an upper-case letter, then 1 to 9 upper-case letters or digits", i, token.Project)
+			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d].project %q is no Dispatch project key: %s", i, token.Project, contracts.ProjectKeyRule)
 		}
 		if slices.Contains(keys, token.Project) {
 			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens names project %s twice: Dispatch reads one token file for each project", token.Project)
@@ -1002,6 +1007,21 @@ func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) (keys []st
 // the server creates keys by and the rule Dispatch's boot holds each
 // DISPATCH_PARENT_STATUS_RULE_PROJECTS key to.
 var dispatchProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
+
+// dispatchOutageIssueProjects is issueCreateOutageProjects as DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS
+// carries it. A key that is no Dispatch project key, and a key named twice, are refused naming the
+// input and the entry, as Dispatch refuses them at its boot.
+func dispatchOutageIssueProjects(projects []string) ([]string, error) {
+	for i, project := range projects {
+		if !dispatchProjectKey.MatchString(project) {
+			return nil, core.InputErrorf("issueCreateOutageProjects", "issueCreateOutageProjects[%d] %q is no Dispatch project key: %s", i, project, contracts.ProjectKeyRule)
+		}
+		if slices.Contains(projects[:i], project) {
+			return nil, core.InputErrorf("issueCreateOutageProjects", "issueCreateOutageProjects names %s twice", project)
+		}
+	}
+	return slices.Clone(projects), nil
+}
 
 // dispatchSeededInput names the first plain string input that holds an nkey seed. No component
 // input takes an nkey seed here: each value reaches a cloud resource, a Kubernetes object, or the
@@ -1171,6 +1191,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("trustedProxyRanges[%d]", i), true
 		}
 	}
+	for i, project := range args.IssueCreateOutageProjects {
+		if bus.HoldsSeed(project) {
+			return fmt.Sprintf("issueCreateOutageProjects[%d]", i), true
+		}
+	}
 	for i, table := range args.IndexUpkeepTables {
 		if bus.HoldsSeed(table) {
 			return fmt.Sprintf("indexUpkeepTables[%d]", i), true
@@ -1327,6 +1352,7 @@ type dispatchSettings struct {
 	migrateJobConnections                       int // Connection demand declared for the migration Job.
 	parentStatusRuleProjects                    []string
 	issueCreateScope                            bool
+	issueCreateOutageProjects                   []string
 	nativeRemovalStep                           bool
 	databaseGauge                               bool
 	indexUpkeepTables                           []string
@@ -1603,6 +1629,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"migrateDeadlineSeconds", args.MigrateDeadlineSeconds != nil},
 		{"parentStatusRuleProjects", len(args.ParentStatusRuleProjects) > 0},
 		{"issueCreateScope", args.IssueCreateScope},
+		{"issueCreateOutageProjects", len(args.IssueCreateOutageProjects) > 0},
 		{"nativeRemovalStep", args.NativeRemovalStep},
 		{"databaseGauge", args.DatabaseGauge != nil},
 		{"indexUpkeepTables", len(args.IndexUpkeepTables) > 0},
@@ -2851,6 +2878,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	s.parentStatusRuleProjects = args.ParentStatusRuleProjects
 	s.issueCreateScope = args.IssueCreateScope
+	if s.issueCreateOutageProjects, err = dispatchOutageIssueProjects(args.IssueCreateOutageProjects); err != nil {
+		return dispatchSettings{}, err
+	}
 	s.nativeRemovalStep = args.NativeRemovalStep
 	s.databaseGauge = args.DatabaseGauge != nil && *args.DatabaseGauge
 	s.indexUpkeepTables = slices.Clone(args.IndexUpkeepTables)

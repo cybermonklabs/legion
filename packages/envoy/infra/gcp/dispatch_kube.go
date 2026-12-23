@@ -997,6 +997,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.issueCreateScope {
 		appEnv = append(appEnv, valueEnv("DISPATCH_ISSUE_CREATE_SCOPE", "on"))
 	}
+	if len(s.issueCreateOutageProjects) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", strings.Join(s.issueCreateOutageProjects, " ")))
+	}
 	// The index upkeep's two settings follow, each only when set, so a deployment that sets neither
 	// renders what it always rendered. The gauge must read the instance Dispatch runs on, so it
 	// renders the connection name the proxy connects to.
