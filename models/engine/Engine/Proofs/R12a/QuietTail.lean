@@ -24,6 +24,13 @@ structure Frame where
   creationOrdinals : Table IssueId Nat := fun _ => none
   nextCreationOrdinal : Nat := 0
   releaseDebt : RuleRunner.ReleaseDebt := {}
+  finalization : NativeFinalization.State := {}
+  outcomesRecorded : ∀ key result, finalization.outcomes key = some result → finalization.recorded key ≠ none := by
+    intro _ _ missing
+    cases missing
+  recordsPublished : ∀ key result, finalization.recorded key = some result → finalization.published key ≠ none := by
+    intro _ _ missing
+    cases missing
 
 def Frame.state (f : Frame) : RuleRunner.State :=
   { fleet := {
@@ -34,15 +41,36 @@ def Frame.state (f : Frame) : RuleRunner.State :=
       now := f.now }
     merge := f.merge
     mode := OpaqueModeDrain.initial .a2
-    native := { limits := some f.limits, releaseEnds := f.releaseEnds, releaseDebt := f.releaseDebt } }
+    native := { limits := some f.limits, releaseEnds := f.releaseEnds, releaseDebt := f.releaseDebt
+                finalization := f.finalization } }
+
+theorem Frame.tick (f : Frame) (rules : Rules) :
+    RuleRunner.Step rules f.state .daemon (.fleet .tick) { f with now := f.now + 1 }.state := by
+  let s := f.state
+  let t := { f with now := f.now + 1 }.state
+  have allowed : rules.permitsDrainFleet s .tick t.fleet :=
+    NativeDrain.State.permitsUntracked (fun _ => rfl) (fun _ _ => rfl)
+      (NativeDrain.blankCaptureQueue .tick) (fun _ x found => ⟨x, found, rfl, rfl⟩)
+  have step : RuleRunner.Step rules s .daemon (.fleet .tick)
+      { s with fleet := t.fleet, native := s.native.captureFleet s.fleet .tick t.fleet } :=
+    .fleet _ (.native (.tick _)) (by intro _ missing; cases missing) rfl trivial
+      (Or.inr (by simp [TimedFleet.ParentCapacityControls.removedRule])) ⟨trivial, trivial⟩ allowed
+  have same : s.native.captureFleet s.fleet .tick t.fleet = t.native := by
+    simp [s, t, Frame.state, RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet,
+      NativeDrain.captureBlank (e := .tick) .tick, NativeDuties.State.captureFleet, NativeChoice.observesFleet]
+    funext id
+    rfl
+  rw [same] at step
+  exact step
 
 inductive Variant where
-  | original | foreignRank | staleRelease
+  | original | foreignRank | staleRelease | selfPass
 
 def Variant.fleet : Variant → Audit.Variant
   | .original => .original
   | .foreignRank => .writesForeignRank
   | .staleRelease => .staleReleaseCompletion
+  | .selfPass => .acceptsSelfPass
 
 def Variant.rules (variant : Variant) : Rules := { fleet := variant.fleet }
 
@@ -197,9 +225,10 @@ private theorem noNativeService {variant : Variant} {s : Frame} {p e t}
     case session => cases ‹s.state.native.duties.failures _ = some _›
     case finalized =>
       cases ‹NativeFinalization.Step _ _ _ _ _ _›
-      cases ‹s.state.native.finalization.outcomes _ = some _›
+      exact s.outcomesRecorded _ _ (by assumption) (by assumption)
   case finalization =>
-    cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _› <;> first | exact demand | contradiction
+    cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _› <;> try exact demand
+    exact s.recordsPublished _ _ (by assumption) (by assumption)
   case creditWrongDelivery =>
     have fault := ‹variant.rules.creditsWrongDelivery _ _ _›
     cases variant <;> simp [Variant.rules, Variant.fleet, RuleRunner.Rules.creditsWrongDelivery] at fault
