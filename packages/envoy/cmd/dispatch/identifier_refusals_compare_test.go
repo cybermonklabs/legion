@@ -15905,20 +15905,6 @@ func (c *identifierEffectContext) dropOneSidedTokenUses(res *identifierCompariso
 	c.left, c.right = &left, &right
 }
 
-// identifierTokenUseOnly reports whether row, a changed row of a token table, moved nothing but its
-// last_used_at: a use Dispatch stamped (api/agent_tokens.go agentTokenUse).
-func identifierTokenUseOnly(row r4TableRow) bool {
-	before, _ := row.Columns["before"].(map[string]any)
-	after, _ := row.Columns["after"].(map[string]any)
-	var moved []string
-	for _, col := range sortedMapKeys(before, after) {
-		if !jsonEqualExact(before[col], after[col]) {
-			moved = append(moved, col)
-		}
-	}
-	return row.Columns["operation"] == "changed" && slices.Equal(moved, []string{"last_used_at"})
-}
-
 // leaveOutSignInRefreshes takes refresh_token and confirmed_at (identifierSignInRefreshColumns) out
 // of the comparison of each people row whose change on its side holds a sign-in refresh that passed
 // that side's check (identifierRequestEffectDelta.SignInRefreshes), and out of the other side's row
