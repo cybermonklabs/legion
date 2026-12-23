@@ -152,24 +152,6 @@ func TestShellCheckEachParseReadsEachFilesStatus(t *testing.T) {
 	}
 }
 
-// TestShellCheckRunsTheImageWhenDockerIsOnPath: with docker, the program runs as the entrypoint of
-// one container of the image, with its limits and the tree mounted as its working directory;
-// without docker, the program on PATH runs with the same arguments.
-func TestShellCheckRunsTheImageWhenDockerIsOnPath(t *testing.T) {
-	loop := []string{"-c", shellcheckLoop, "sh", "error", "a.sh", "b.sh"}
-	args := shellcheckCommand("/work/repo", true, "sh", loop)
-	want := append([]string{
-		"--cpus", "1", "--memory", "8g", "--mount", "type=bind,src=/work/repo,dst=/repo", "-w", "/repo",
-		"--entrypoint", "sh", ShellCheckImage,
-	}, loop...)
-	if !reflect.DeepEqual(args, want) {
-		t.Errorf("docker arguments = %q, want %q", args, want)
-	}
-	if args := shellcheckCommand("/work/repo", false, "shellcheck", []string{"--version"}); !reflect.DeepEqual(args, []string{"--version"}) {
-		t.Errorf("arguments without docker = %q, want [--version]", args)
-	}
-}
-
 func TestShellCheckKilledIsUnreadableAndNamesTheMemoryLimit(t *testing.T) {
 	_, err := shellcheckParse(output{Exit: 137})
 	var unreadable *run.Unreadable
@@ -199,18 +181,8 @@ func TestShellCheckWithoutDockerRefusesAShellCheckOffItsPin(t *testing.T) {
 	}
 }
 
-// shellcheckRequire skips an integration test unless QUALITY_REQUIRE_TOOLS=1, and there fails it
-// when neither docker, which runs ShellCheckImage, nor shellcheck is on PATH.
-func shellcheckRequire(t *testing.T) {
-	t.Helper()
-	requireTools(t)
-	if !onPath("docker") && !onPath("shellcheck") {
-		t.Fatal("QUALITY_REQUIRE_TOOLS=1 and neither docker nor shellcheck is on PATH")
-	}
-}
-
 func TestIntegrationShellCheck(t *testing.T) {
-	shellcheckRequire(t)
+	requireNativeLint(t, "shellcheck")
 	// The planted file's name holds glob characters and a space, and the file its glob would
 	// match is clean: a path that a shell expanded would lint that file and miss the finding.
 	const planted = "scripts/a[1] b.sh"
@@ -260,7 +232,7 @@ func TestIntegrationShellCheck(t *testing.T) {
 // TestIntegrationShellCheckAtErrorSeverityFindsTheErrorAlone: the replay of the error
 // gate runs ShellCheck at error severity, which leaves a warning out.
 func TestIntegrationShellCheckAtErrorSeverityFindsTheErrorAlone(t *testing.T) {
-	shellcheckRequire(t)
+	requireNativeLint(t, "shellcheck")
 	dir := t.TempDir()
 	testgit.Write(t, dir, map[string]string{
 		"0/new/e.sh": "#!/bin/sh\nesc=$(printf '\\033')\nprintf '%s\\n' \"$esc[0m\"\n",

@@ -106,6 +106,36 @@ func cwSubject(head string, number int, merged bool, answer, reason string, resu
 	}
 }
 
+func TestACheckThatNamesNoBranchIsReadAtItsOwnSubjectWhereTheMergeIsOnANamedBranch(t *testing.T) {
+	t.Parallel()
+	facts := CloseFacts{Repo: cwRepo, Merge: Merge{Head: cwPartHead, Repo: cwRepo}}
+	for _, tc := range []struct {
+		name         string
+		merged       bool
+		foreignBasis bool
+	}{
+		{name: "merged", merged: true},
+		{name: "open"},
+		{name: "merged with the same commit in another repository", merged: true, foreignBasis: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check := cwBeforeMerge("c-whole", cwSubject(cwMergeHead, 7, tc.merged, dispatch.PassStandsYes, "", "r-whole"))
+			if tc.foreignBasis {
+				check.ComparedWith = append(check.ComparedWith, dispatch.CheckBasis{
+					Kind: dispatch.CheckBasisPullRequest, Commit: cwPartHead, Repo: cwLinkedRepo, Merged: true,
+				})
+			}
+			if facts.ReadAtMergeHead(check) {
+				t.Error("the close asks for a diagnostic read at a head the check does not apply to")
+			}
+			state, fresh := facts.checkAtNewestMerge(check, CheckReadAnswer{})
+			if fresh != tc.merged || fresh && state.State != CheckStatePass {
+				t.Errorf("close state = %+v, fresh = %t; want pass only when its own subject has merged", state, fresh)
+			}
+		})
+	}
+}
+
 // cwPart is a before_merge check of a part, which names the branch cwPartBranch, with one subject
 // for each head of a pull request on it, as cwBeforeMerge builds them. With no subject, it is
 // Dispatch's answer where no pull request is on that branch: no, for no_pull_request_on_branches.
@@ -257,6 +287,9 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 	// Its diagnostic read answers both checks at one commit, where Dispatch ignores deferral.
 	atHeadWithDeferred := cwAtHead("c-before", cwPass)
 	atHeadWithDeferred.Checks = append(atHeadWithDeferred.Checks, cwAtHead("c-whole", cwPass).Checks...)
+	primaryBasis := dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: cwMergeHead, Merged: true}
+	missingPrimary := cwBeforeMerge("c-before", cwSubject(cwOtherHead, 9, false, dispatch.PassStandsYes, "", "r-other"))
+	missingPrimary.ComparedWith = append(missingPrimary.ComparedWith, primaryBasis)
 	// ancestry is one proof that the close read stores under the answer's key merge_ancestry: a
 	// directed comparison in repo found that basisMerge, a merge on the base branch base, holds
 	// recordedMerge in its history.
@@ -279,7 +312,9 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 	// independent repair, where the check passes. Its read at the newest merge's own final head
 	// (atPrimaryHead) holds no result for the check.
 	atPrimaryHead := cwResults(cwCheck("c-before", dispatch.CheckBeforeMerge, cwNoResult, dispatch.CheckBasis{Kind: dispatch.CheckBasisNamed, Commit: cwMergeHead}))
-	repaired := CheckReadAnswer{Results: cwResults(cwBeforeMerge("c-before", cwSubject(cwRepairHead, 12, true, dispatch.PassStandsYes, "", "r-repair"))),
+	repairCheck := cwBeforeMerge("c-before", cwSubject(cwRepairHead, 12, true, dispatch.PassStandsYes, "", "r-repair"))
+	repairCheck.ComparedWith = append(repairCheck.ComparedWith, primaryBasis)
+	repaired := CheckReadAnswer{Results: cwResults(repairCheck),
 		AtMergeHead: &atPrimaryHead}
 	// unconfirmed is check as Dispatch answers it where its read could not learn which pull
 	// requests carry a result's commit: the pass is not known for read_failed, whatever each
@@ -528,16 +563,19 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 			facts: passing(oneCheck(cwPart("c-part"))),
 			want: CloseWait{Checks: []CheckWait{{Check: "c-part", State: CheckStateUnknown, Answer: dispatch.PassStandsNo,
 				Reason: dispatch.PassStandsReasonNoPullRequestOnBranches}}}},
-		{name: "a check that names no branch, whose one subject merged at another head with a pass, with no read at the merge's head",
-			facts: passing(oneCheck(cwBeforeMerge("c-before", cwSubject(cwOtherHead, 9, true, dispatch.PassStandsYes, "", "r-other")))),
-			want:  CloseWait{Unread: true}},
+		{name: "an unnamed check without applicable pull requests keeps its ordinary-read answer",
+			facts: passing(oneCheck(cwCheck("c-whole", dispatch.CheckBeforeMerge,
+				cwStands(dispatch.PassStandsNo, dispatch.PassStandsReasonNoPullRequestOnBranches)))),
+			want: CloseWait{Checks: []CheckWait{{Check: "c-whole", State: CheckStateUnknown, Answer: dispatch.PassStandsNo,
+				Reason: dispatch.PassStandsReasonNoPullRequestOnBranches}}}},
+		{name: "a check that applies at the merge head has no subject or diagnostic read there",
+			facts: passing(oneCheck(missingPrimary)), want: CloseWait{Unread: true}},
 		{name: "a whole-issue check that is not yet due keeps its wait reason without a diagnostic read",
 			facts: passing(oneCheck(deferred)),
 			want: CloseWait{Checks: []CheckWait{{Check: "c-whole", State: CheckStateUnknown, Answer: dispatch.PassStandsNo,
 				Reason: dispatch.PassStandsReasonNotYetDue}}}},
 		{name: "another check's passing diagnostic read cannot decide a whole-issue check that is not yet due",
-			facts: passing(CheckReadAnswer{Results: cwResults(deferred,
-				cwBeforeMerge("c-before", cwSubject(cwOtherHead, 9, false, dispatch.PassStandsYes, "", "r-other"))),
+			facts: passing(CheckReadAnswer{Results: cwResults(deferred, missingPrimary),
 				AtMergeHead: atHeadWithDeferred}),
 			want: CloseWait{Checks: []CheckWait{{Check: "c-whole", State: CheckStateUnknown, Answer: dispatch.PassStandsNo,
 				Reason: dispatch.PassStandsReasonNotYetDue}}}},

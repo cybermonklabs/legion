@@ -101,14 +101,36 @@ func lingeringWords(tree, role string, reported Phase, issue string) string {
 	return fmt.Sprintf("the tree %s is lingering after it left the workflow, so the %s's completion of phase %s of %s changed nothing", tree, role, reported, issue)
 }
 
+// stepWord is the engine's record.PlanStep.Role of step, the word a refusal names it by in
+// "step N (word)" (returnStep): the role the plan names it with. The line's role of the owner's
+// acceptance is its architect (record.PlaceRole), and the plan names it acceptance, the one role the
+// key owner goes with (plan/validate_steps.go:79); every other step's line role is its plan's.
+func stepWord(step LineStep) string {
+	if step.Owner {
+		return "acceptance"
+	}
+	return step.Role
+}
+
+// stepListWord is step's word in a refusal's list of its task's steps (the engine's plan.Words, its
+// plan.Step.String, plan/plan.go:58-63): its stepWord, then ":" and its plan key where it has one
+// (LineStep.Key, which the loader fills from the plan), so the owner's acceptance is
+// "acceptance:owner".
+func stepListWord(step LineStep) string {
+	if step.Key == "" {
+		return stepWord(step)
+	}
+	return stepWord(step) + ":" + step.Key
+}
+
 func returnNoPlanWords(n int64, issue string) string {
 	return fmt.Sprintf("returnTo is %d, and %s has no plan of tasks in Legion's record, so it has no step to name; send the fail again without returnTo; this report moved nothing",
 		n, issue)
 }
 
-func returnNoStepWords(n int64, task, issue string, reported Phase, roles string) string {
+func returnNoStepWords(n int64, task, issue string, reported Phase, steps string) string {
 	return fmt.Sprintf("returnTo is %d, and task %s of %s has no step that runs as %s now (its steps are %s), so this fail names no step of the task to return to; send the fail again without returnTo; this report moved nothing",
-		n, task, issue, reported, roles)
+		n, task, issue, reported, steps)
 }
 
 func returnPastWords(n int64, task, issue string, steps int64, sent string) string {
@@ -116,9 +138,9 @@ func returnPastWords(n int64, task, issue string, steps int64, sent string) stri
 		n, task, issue, steps, sent)
 }
 
-func returnNotBeforeWords(n int64, role, task, issue, sent string) string {
+func returnNotBeforeWords(n int64, word, task, issue, sent string) string {
 	return fmt.Sprintf("returnTo is %d, and step %d (%s) of task %s of %s is not before %s, the step that failed; send the fail again naming an earlier step, or without returnTo; this report moved nothing",
-		n, n, role, task, issue, sent)
+		n, n, word, task, issue, sent)
 }
 
 const failedTasksUnexpectedWords = "this completion attests no current inputs; nothing was recorded"
