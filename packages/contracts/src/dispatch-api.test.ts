@@ -18,9 +18,13 @@ import {
   type CreateCommentInput,
   type CreateMessageInput,
   DISPATCH_SERVER_STARTED_SUBJECT,
+  type DispatchEvent,
   DispatchServerStartedPayloadSchema,
   DispatchTargetedMessagePayloadSchema,
   everyBuildReadsSearch,
+  type Handoff,
+  HandoffRecordedPayloadSchema,
+  type HandoffSummary,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
   IDEMPOTENCY_KEY_IN_FLIGHT,
@@ -464,6 +468,47 @@ test("an issue event keeps a board move cause and rejects malformed causes", () 
   }
 });
 
+test("models a handoff record and its event, which carries its waits and never the body", () => {
+  const summary = {
+    author: { id: "implementer-session", kind: "session" },
+    created_at: "2026-10-26T12:00:00Z",
+    id: "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c",
+    issue_key: "DSP-1",
+    phase: "implement",
+    version: 2,
+  } satisfies HandoffSummary;
+  const handoff = { ...summary, body: '{\n  "schemaVersion": 1\n}' } satisfies Handoff;
+  expect(handoff.body).toBe('{\n  "schemaVersion": 1\n}');
+
+  const payload = { handoff_id: summary.id, phase: "implement", version: 2 };
+  expect(HandoffRecordedPayloadSchema.parse(payload)).toEqual(payload);
+  const waiting = { ...payload, waits_for: ["b/requests/DSP-2.md", "a/requests/DSP-1.md"] };
+  expect(HandoffRecordedPayloadSchema.parse(waiting)).toEqual(waiting);
+  const event: DispatchEvent = {
+    actor: summary.author,
+    created_at: summary.created_at,
+    id: 92,
+    issue_key: "DSP-1",
+    notify: false,
+    payload,
+    seq: 5,
+    type: "handoff.recorded",
+  };
+  expect(event.type).toBe("handoff.recorded");
+  // Strict: a body (or any field the Go writer does not emit) is refused, as are a version below 1
+  // and a waits_for the writer leaves out (an empty list) or never writes (a text, a list of numbers).
+  expect(HandoffRecordedPayloadSchema.safeParse({ ...payload, body: "{}" }).success).toBe(false);
+  expect(HandoffRecordedPayloadSchema.safeParse({ ...payload, version: 0 }).success).toBe(false);
+  for (const waits of [[], "DSP-2", [2], null]) {
+    expect(HandoffRecordedPayloadSchema.safeParse({ ...payload, waits_for: waits }).success).toBe(
+      false
+    );
+  }
+  expect(
+    HandoffRecordedPayloadSchema.safeParse({ ...payload, handoff_id: undefined }).success
+  ).toBe(false);
+});
+
 test("models Dispatch's announcement of its fleet's build and the subject it is published on", () => {
   expect(DISPATCH_SERVER_STARTED_SUBJECT).toBe("notifications.dispatch.server.started");
   const payload = {
@@ -515,7 +560,7 @@ test("the envelope Dispatch publishes for an announcement carries a payload this
   expect(DispatchServerStartedPayloadSchema.parse(JSON.parse(envelope.payload))).toEqual({
     commit: "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
     emits: ["step.recorded", "plan.recorded"],
-    emits_fields: [],
+    emits_fields: ["handoff.recorded:waits_for"],
     started_at: "2026-10-27T12:00:00Z",
   });
 });

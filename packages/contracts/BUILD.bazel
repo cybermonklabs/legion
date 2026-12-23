@@ -607,12 +607,33 @@ exports_files(
 exports_files(
     [
         "fixtures/daemon-api/plan-rating-cases.json",
-        "fixtures/dedupe-keys.json",
         "fixtures/dispatch-frame-verdicts.json",
     ],
     visibility = [
         "//packages/envoy/internal/contracts:__pkg__",
     ],
+)
+
+# The dedupe-key fixture's outbox_keys rows are read by both the listener's and the daemon's test
+# of the Legion daemon outbox key, and by the event store's test that its worker-events case
+# publishes under a key of the daemon's form.
+# keep
+exports_files(
+    [
+        "fixtures/dedupe-keys.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/record:__pkg__",
+        "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/dispatch/telemetry:__pkg__",
+    ],
+)
+
+# The daemon's worker-events golden, which the event store's worker-events case is held to.
+# keep
+exports_files(
+    ["fixtures/daemon-api/worker-events.json"],
+    visibility = ["//packages/envoy/internal/dispatch/telemetry:__pkg__"],
 )
 
 # Files the tests of other packages read, each named in the data of that test: the stop

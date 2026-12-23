@@ -68,8 +68,7 @@
       "entry": [
         "web/src/__tests__/act-rule*.fixture.tsx",
         "web/src/__tests__/hold-lazy-loads.ts",
-        "web/src/__tests__/hold-read-answers.ts",
-        "web/scripts/census/groups/*.ts"
+        "web/src/__tests__/hold-read-answers.ts"
       ]
     },
     "packages/dispatch/e2e": {

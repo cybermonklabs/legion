@@ -13,6 +13,7 @@ go_library(
 
 go_test(
     name = "cipheraddr_test",
+    size = "small",
     srcs = [
         "airlockproxy_test.go",
         "brokeraddr_test.go",

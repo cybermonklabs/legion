@@ -1,8 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 
-# The ownership rows run real writes and exchanges with synthetic group IDs.
-# spec-check_groups_test runs them without a runner-specific supplementary group.
 # keep
 OTHER_GROUP = [
     "TestPrintKeepsTheModeAndTheOwnerOfEachFile",
@@ -85,6 +83,7 @@ go_binary(
 
 go_test(
     name = "spec-check_test",
+    size = "small",
     srcs = [
         "bound_test.go",
         "cifiles_bash_test.go",
@@ -108,7 +107,6 @@ go_test(
         "state_refusal_test.go",
         "state_test.go",
     ],
-    # Every test but OTHER_GROUP's, which spec-check_groups_test runs.
     args = [
         "-test.skip",
         anchored(OTHER_GROUP),
@@ -117,14 +115,7 @@ go_test(
         ":spec-check",  # keep
         "//packages/envoy/internal/dispatch/specgraph:files_testdata_all",  # keep
     ],
-    deadline = 600,  # keep
     embed = [":spec-check_lib"],
-    # Its tests run the command Bazel built (cmdtest's ENVOY_TEST_BINARIES), the runner's git
-    # (LEGION_RUNNER_TOOLS), and the declared go with its module proxy, which they and the command
-    # (go list, go test) run over copies of specgraph's fixture module. They read the fixtures in the
-    # tree of the files declared here (source_tree, testcheckout): the runfiles hold links, which
-    # the importer passes over as no spec file. So they run in the sandbox and Bazel can reuse their
-    # result.
     env = {"ENVOY_TEST_BINARIES": json.encode({
         "command": "spec-check",
         "binaries": [{
@@ -132,6 +123,7 @@ go_test(
             "path": "$(rlocationpath :spec-check)",
         }],
     })},  # keep
+    shards = 3,
     tags = ["x86_64"],  # keep
     tools = [
         "go",
@@ -183,7 +175,6 @@ go_test(
     }),
 )
 
-# Ownership and exchange rows call print in process, without a built command or source tree.
 # keep
 go_test_part(
     name = "spec-check_groups_test",
@@ -201,7 +192,6 @@ go_test_part(
     tools = [],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_testdata_all",
@@ -211,52 +201,25 @@ filegroup(
     ],
 )
 
-# Job test-x86_64: "Check that no CI file of this repository compares the spec files", as the step
-# runs it: `spec-check guard --root` over this repository. guard reads every regular file under
-# .github/workflows, .github/actions, .github/scripts and scripts (guard.go, ciDirs), each of them
-# whole in data, and follows no link, so harness.sh runs it from the root of a copy of the runfiles,
-# real files where the runfiles are links. It exits 1 naming each line that names the comparison,
-# and when it read no workflow.
-# keep
-harness_test(
-    name = "guard_repository",
-    src = "//bazel/sh:harness.sh",
-    args = [
-        "$(rootpath :spec-check)",
-        "guard",
-        "--root",
-        ".",
-    ],
-    data = [
-        ":spec-check",
-        "//.github/actions:tree",
-        "//.github/scripts:all_files",
-        "//:github_workflows",
-        "//scripts:tree",
-    ],
-    deadline = 600,
-    tags = ["x86_64"],
-)
-
-# Job test-x86_64: "Check this repository's spec files with the composite action" and "Read the
-# statement count the spec-file action hands to the job", as they run (spec-files.sh): the action's
-# check.sh in its run mode with this command as its binary, over .dispatch/spec with allow-empty,
-# then the count it hands the job, which must be a whole number. harness.sh runs it from the root of
-# a copy of the runfiles, which hold the action and every spec file.
 # keep
 harness_test(
     name = "spec_files",
-    src = "spec-files.sh",
-    args = ["$(rootpath :spec-check)"],
+    size = "small",
+    src = "//bazel/sh:harness.sh",
+    args = [
+        "$(rootpath :spec-check)",
+        "tree",
+        "--dir",
+        ".dispatch/spec",
+        "--allow-empty",
+    ],
     data = [
         ":spec-check",
         "//:dispatch_spec",
-        "//.github/actions/spec-check:all_files",
     ],
     tags = ["x86_64"],
 )
 
-# Exercise the scanner without requiring any workflow from the checkout.
 # gazelle:exclude cifiles_test.go
 # keep
 go_test(

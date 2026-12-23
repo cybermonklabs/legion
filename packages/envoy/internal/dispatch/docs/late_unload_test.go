@@ -26,13 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A room of a document can report its unload after a later room of the same document has loaded,
-// and a browser's departure can run the settlement it owes after its room's close has returned.
-// The tests here hold those orders on one fixture (unloadAcrossAReload) and pin what each leaves:
-// the loads and resident bytes the service counts, and the room a late departure's settlement
-// loads, which is retired as that settlement ends unless a browser, a writer or another settlement
-// has taken it up (retireSettlementRoom).
-
 // The resident bytes the room figures report (RoomFigures, dispatch_rooms.resident_bytes) are the
 // bytes the loads ygo holds took, and each unload of a name ends the name's oldest load. A room
 // that loaded again before an earlier room of the same name reported its unload keeps the bytes it
@@ -43,16 +36,10 @@ func TestAnEarlierRoomsLateUnloadLeavesTheResidentRoomsBytesResident(t *testing.
 	t.Parallel()
 	r := unloadAcrossAReload(t)
 	r.releaseFirstRoom()
-	// What is left is the second room's load and its write.
 	if got := r.service.residentBytes.Load(); got != r.second {
 		t.Errorf("the resident bytes after the first room's late unload = %d, want the %d the second room counted with its write: that unload takes back the bytes of the load that ended", got, r.second)
 	}
 
-	// The second room's unload takes back what that load counted. Its browser's departure runs
-	// late, after the room's close has returned, as ygo may run it (holdDeparture): the settlement
-	// it owes the write loads the document into a room of its own (settlement.take), which the
-	// service retires as the departing browser's socket ends (retireSettlementRoom), so nothing is
-	// left counted, with no wait for ygo's idle sweep.
 	r.departLate()
 	r.requireLateSettlementLoadedARoom()
 	r.requireNothingCounted("once the late departure's settlement has ended")
@@ -125,8 +112,6 @@ func TestARoomALateSettlementLoadedStaysForAWriterThatTookItUp(t *testing.T) {
 	}
 	letSettle()
 	r.awaitSocketEnd("the second room's browser")
-	// The write's own settlement is armed once the write has ended; firing it now leaves nothing
-	// holding the room's record by the time the test retires the room.
 	fake.AwaitArmedAt(t, "the write's own settlement", fake.Now().Add(r.service.settle))
 	fake.Advance(r.service.settle)
 	testwait.Until(t, "the write and every settlement of the document to end", func() (string, bool) {
@@ -172,20 +157,11 @@ func TestARoomALateSettlementLoadedStaysForAWriterThatTookItUpWhileItLoaded(t *t
 	})
 }
 
-// writerTakesUpALoadingSettlementRoom holds the load of the room a late departure's settlement
-// makes while it decodes the stored history (bootstrapping), before its hook takes the room's
-// record, and opens a joined write held after its fork read. It lets the load go first, or, with
-// writeFirst, the write first, which commits and reaches its publish while the room still loads.
-// It then requires that room to stay resident once a retirement runs after every holder has ended
-// (TestARoomALateSettlementLoadedStaysForAWriterThatTookItUpWhileItLoaded).
 func writerTakesUpALoadingSettlementRoom(t *testing.T, writeFirst bool) {
 	fake := clocktest.New(time.Now())
 	r := unloadAcrossAReloadOnClock(t, fake)
 	r.releaseFirstRoom()
 
-	// The load held is the late departure's settlement's own, which carries its mark
-	// (withSettlementLoad): its hook is on the load's goroutine, ahead of the decode, and is handed
-	// the room's document, which GetDoc answers once the room has loaded.
 	var settlementDoc atomic.Pointer[crdt.Doc]
 	load := r.service.srv.OnLoadDocument
 	r.service.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
@@ -207,7 +183,6 @@ func writerTakesUpALoadingSettlementRoom(t *testing.T, writeFirst bool) {
 			<-letLoad
 		}
 	}
-	// The writer holds the writer slot from before its fork read, and is held after that read.
 	forked, letWrite := make(chan struct{}), make(chan struct{})
 	var writeOnce sync.Once
 	releaseWrite := func() { writeOnce.Do(func() { close(letWrite) }) }
@@ -285,8 +260,6 @@ func writerTakesUpALoadingSettlementRoom(t *testing.T, writeFirst bool) {
 			t.Fatal("the write published nothing, so nothing here is tested")
 		}
 	}
-	// No other room of the document loaded and nothing refused the publish; the room's text, read
-	// once nothing holds the record, says the publish reached the settlement's room.
 	settlementRoom := settlementDoc.Load()
 	if loads := r.loads.Load(); loads != 3 || !published.cold || refused.Load() {
 		t.Fatalf("after the write the document was loaded %d times, and the write forked cold: %v and had its publish refused: %v; want the settlement's room, the third load, published into by a cold write; nothing here is tested", loads, published.cold, refused.Load())
@@ -296,8 +269,6 @@ func writerTakesUpALoadingSettlementRoom(t *testing.T, writeFirst bool) {
 	}
 
 	r.awaitSocketEnd("the second room's browser")
-	// The write's own settlement is armed once the write has ended; firing it now leaves nothing
-	// holding the room's record by the time the test retires the room.
 	fake.AwaitArmedAt(t, "the write's own settlement", fake.Now().Add(r.service.settle))
 	fake.Advance(r.service.settle)
 	testwait.Until(t, "the write and every settlement of the document to end, and nothing else to hold the room's record", func() (string, bool) {
@@ -315,8 +286,6 @@ func writerTakesUpALoadingSettlementRoom(t *testing.T, writeFirst bool) {
 		}
 		return "nothing holds the room's record", true
 	})
-	// The settlement's load read the store before the write committed, so only the write's publish
-	// put the write's text into that room.
 	if got := docMarkdown(settlementRoom); !strings.Contains(got, "up while it loads.") {
 		t.Fatalf("the room the late settlement loaded holds %q, want the write's text: the write did not publish into it, so nothing here is tested", got)
 	}
@@ -344,10 +313,6 @@ func writerTakesUpALoadingSettlementRoom(t *testing.T, writeFirst bool) {
 func TestAnEarlierRoomsUnloadLeavesTheMarkOfASettlementRoomStillLoading(t *testing.T) {
 	t.Parallel()
 	r := unloadAcrossAReload(t)
-	// The second room leaves while the first room's unload is held. The first close holds the
-	// service's close gate for the room (roomServer.CloseRoom) until its unload returns, so the
-	// second room is closed by ygo's own CloseRoom, as in
-	// TestUnloadsOfTwoRoomsInEitherOrderLeaveNoResidentBytes; its unload ends the oldest load.
 	held, letDeparture := r.holdDeparture()
 	_ = r.socket.Close()
 	r.awaitHeld(held, "the second room's browser")
@@ -356,8 +321,6 @@ func TestAnEarlierRoomsUnloadLeavesTheMarkOfASettlementRoomStillLoading(t *testi
 	}
 	r.awaitUnload("the second room")
 
-	// The late departure's settlement loads a third room, held once its load hook has recorded it
-	// as the settlement's, and the first room's unload runs then.
 	letReady := r.awaitSettlementLoadHeld(letDeparture)
 	r.releaseFirstRoom()
 	letReady()
@@ -411,8 +374,6 @@ func TestTwoRetirementsInsideASettlementRoomAtOnceRetireIt(t *testing.T) {
 		}
 		switch entered.Add(1) {
 		case 1:
-			// The first retirement, inside the room: the second enters it too before the first
-			// goes on to the gate.
 			go func() {
 				defer close(secondDone)
 				r.service.retireSettlementRoom(r.room)
@@ -423,7 +384,6 @@ func TestTwoRetirementsInsideASettlementRoomAtOnceRetireIt(t *testing.T) {
 				t.Error("the second retirement never entered the room, so nothing here is tested")
 			}
 		case 2:
-			// The second, inside the room: it takes the gate only after the first has reserved.
 			close(secondIn)
 			select {
 			case <-firstReserved:
@@ -478,9 +438,6 @@ func TestAWriterOpeningAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAway(t 
 	r.releaseFirstRoom()
 	waits := testwait.Context(t)
 
-	// The retirement holds once it has reserved the record (afterRetireReserved), and the writer
-	// opens then. The hold ends once the writer has forked from the room, which it does with the
-	// writer slot taken (afterForkRead), or once it waits for the retirement (awaitingRetirement).
 	forked, waiting := make(chan struct{}, 1), make(chan struct{}, 1)
 	var waited atomic.Bool
 	r.service.afterForkRead = func(room string) {
@@ -524,10 +481,6 @@ func TestAWriterOpeningAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAway(t 
 			t.Error("the writer neither forked from the retiring room nor waited for its retirement")
 		}
 	}
-	// The retirement keeps its reservation until it has left the room, which is after ygo's close
-	// of the room has returned (afterRetireLeft): the writer is still waiting for it then, with no
-	// writer slot, so the close takes no room from under it, and the write forks from what the
-	// close left.
 	var left atomic.Bool
 	r.service.afterRetireLeft = func(room string) {
 		if room != r.room || !reserved.Load() || left.Swap(true) {
@@ -576,10 +529,6 @@ func TestASettlementStartingAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAw
 	r.releaseFirstRoom()
 	waits := testwait.Context(t)
 
-	// The retirement holds once it has reserved the record (afterRetireReserved): the document
-	// is made to owe a settlement, and one starts then. The hold ends once that settlement has
-	// taken its room and the document's lock (afterSettleLock), or once it waits for the
-	// retirement (awaitingRetirement). settledOn is the room it took.
 	locked, waiting := make(chan struct{}, 1), make(chan struct{}, 1)
 	var started, reachedLock, waited atomic.Bool
 	var settledOn atomic.Pointer[crdt.Doc]
@@ -615,9 +564,6 @@ func TestASettlementStartingAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAw
 			t.Error("the settlement neither took the retiring room nor waited for its retirement")
 		}
 	}
-	// The retirement keeps its reservation until it has left the room, which is after ygo's close
-	// of the room has returned (afterRetireLeft): the settlement is still waiting for it then, and
-	// has taken no room, so the close takes no room from under it.
 	var left atomic.Bool
 	r.service.afterRetireLeft = func(room string) {
 		if room != r.room || !reserved.Load() || left.Swap(true) {
@@ -648,9 +594,6 @@ func TestASettlementStartingAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAw
 	}
 }
 
-// errLateSettlementStopsShort is what afterSettleVersionWrite answers for the late departure's
-// settlement in the retry tests: it stops that settlement short once, after its version write, so
-// the settlement is retried (retrySettleLocked).
 var errLateSettlementStopsShort = errors.New("the test stops the late departure's settlement short once")
 
 // A late departure's settlement that stops short is retried on the settle timer
@@ -679,7 +622,6 @@ func TestARoomALateSettlementLoadedIsRetiredAsTheTimersRetryOfThatSettlementEnds
 			t.Fatal("no room of the document is resident once the departing browser's socket has ended, want the one the late settlement loaded: its retry holds the room's record")
 		}
 
-		// The retry is armed a settle delay after the late settlement stops short.
 		fake.AwaitArmedAt(t, "the late settlement's retry", fake.Now().Add(r.service.settle))
 		fake.Advance(r.service.settle)
 		r.awaitUnload("the room the late settlement loaded, which the timer's retry of that settlement retires as it ends,")
@@ -786,7 +728,6 @@ func TestARoomALateSettlementLoadedIsRetiredAsTheSynchronousSettlementThatTakesI
 	r.requireNothingCounted("once the synchronous settlement that took the retry over has ended")
 }
 
-// signal sends on c, a channel with room for one value, unless it already holds one.
 func signal(c chan struct{}) {
 	select {
 	case c <- struct{}{}:
@@ -794,9 +735,6 @@ func signal(c chan struct{}) {
 	}
 }
 
-// lateUnloadSettleDeadline is past any run. Both callers hand settleOwedNow testwait.Context(t),
-// which ends at the shared give-up and has no end under -timeout 0. This moment only keeps
-// settleOwedNow's own deadline from ending its wait first.
 var lateUnloadSettleDeadline = time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 // Two rooms of one document that have both left ygo's map can report their unloads in either
@@ -806,9 +744,6 @@ var lateUnloadSettleDeadline = time.Date(2100, time.January, 1, 0, 0, 0, 0, time
 func TestUnloadsOfTwoRoomsInEitherOrderLeaveNoResidentBytes(t *testing.T) {
 	t.Parallel()
 	r := unloadAcrossAReload(t)
-	// The first room's unload goes on past what releaseUnloadedRoom reads, then waits before it
-	// ends a load (beforeUnloadEndsLoad); only that unload waits, and a sync.Once would make the
-	// second wait for the first as well.
 	waiting := make(chan struct{})
 	proceed := make(chan struct{})
 	var proceedOnce sync.Once
@@ -825,10 +760,6 @@ func TestUnloadsOfTwoRoomsInEitherOrderLeaveNoResidentBytes(t *testing.T) {
 	r.letFirstUnload()
 	testwait.Receive(t, "the first room to begin its unload", waiting)
 
-	// The second room unloads in full while the first unload waits. The first close holds the
-	// service's close gate for the room (roomServer.CloseRoom) until its unload returns, so the
-	// second room is closed by ygo's own CloseRoom, as ygo's idle sweep and a last browser's
-	// departure retire a room, taking no gate.
 	_ = r.socket.Close()
 	r.awaitSocketEnd("the second room's browser")
 	if err := r.awaitSecondClose(r.service.srv.Server.CloseRoom); err != nil {
@@ -841,25 +772,6 @@ func TestUnloadsOfTwoRoomsInEitherOrderLeaveNoResidentBytes(t *testing.T) {
 	r.requireNothingCounted("once both rooms have unloaded")
 }
 
-// reloadedRoom is a document whose first room has left ygo's map with its unload held, and whose
-// second room has loaded and taken a write meanwhile (unloadAcrossAReload). first and second are
-// the resident bytes each load counted, and second is larger, so an unload that took back the
-// wrong load's bytes shows. loads counts the loads of the document (Service.bootstrapping).
-//
-// ended reports each end of a document socket of the room, once the service's handler has
-// returned. ygo calls OnLastPeer (Service.settleLastPeer) as the socket's browser leaves, before the
-// socket ends, and can do so after a close of the room has returned (sjawhar/ygo v1.55.1-sami.2,
-// provider/websocket/inject.go:483-485). That departure runs the settlement the document owes, and
-// when no room of the document is resident, the settlement's warm-up loads one (settlement.take),
-// counted under the name as any load is, which the socket's end retires unless someone took it up
-// (retireSettlementRoom). So the count is final once the socket has ended. hold, when set, holds
-// the next departure before it runs, so a test can run it after the room's close (holdDeparture).
-// holdAfter holds the departure after its settlement returns, before the socket ends
-// (holdDepartureEnd).
-//
-// The fixture holds its rooms resident (holdRoomsResident), so ygo's idle sweep retires none
-// of the rooms a test closes itself. Its Shutdown is joined through the shared wait, so a
-// Shutdown that never returns fails by name rather than at the binary's alarm.
 type reloadedRoom struct {
 	t              *testing.T
 	service        *Service
@@ -876,21 +788,15 @@ type reloadedRoom struct {
 	loads          atomic.Int32
 }
 
-// departureHold holds a departure of the room's last browser before or after its settlement.
-// held is closed once the departure reaches the hold. It continues once release is closed.
 type departureHold struct {
 	held, release chan struct{}
 }
 
-// unloadAcrossAReload loads a document's room, closes it, holds ygo's call of the room's unload,
-// and loads and writes to the room again while that unload is held.
 func unloadAcrossAReload(t *testing.T) *reloadedRoom {
 	t.Helper()
 	return unloadAcrossAReloadOnClock(t, nil)
 }
 
-// unloadAcrossAReloadOnClock is unloadAcrossAReload on a service whose clock is serviceClock (the
-// real clock when nil), for a test that fires the service's settlement timers by moving a fake.
 func unloadAcrossAReloadOnClock(t *testing.T, serviceClock clock.Clock) *reloadedRoom {
 	t.Helper()
 	database := storetest.Open(t)
@@ -942,13 +848,10 @@ func unloadAcrossAReloadOnClock(t *testing.T, serviceClock clock.Clock) *reloade
 	}
 	admitSocket(t, server.URL, r.room, "the socket that loads the first room").Close()
 	r.awaitSocketEnd("the first room's browser")
-	// The service holds this room alone, so the figure is the first room's load.
 	if r.first = service.residentBytes.Load(); r.first <= 0 {
 		t.Fatalf("the first room's load counted %d resident bytes, want the history it decoded; nothing here is tested", r.first)
 	}
 
-	// ygo calls the first room's unload, after taking the room out of its map, only once it is let
-	// go. Every unload of the room reports itself once it has run.
 	entering := make(chan struct{})
 	enter := make(chan struct{})
 	var enterOnce sync.Once
@@ -969,8 +872,6 @@ func unloadAcrossAReloadOnClock(t *testing.T, serviceClock clock.Clock) *reloade
 	go func() { r.closed <- service.srv.CloseRoom(r.room, true) }()
 	testwait.Receive(t, "the first room to reach its unload", entering)
 
-	// The room loads afresh while the first room's unload is held, so the service counts both
-	// loads, and a write the second room takes counts against it alone.
 	r.socket = admitSocket(t, server.URL, r.room, "the socket that loads the second room")
 	if _, err := joinedReplaceText(service, r.room, "A write the second room takes, longer than the seed.\n", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("write to the second room: %v", err)
@@ -981,8 +882,6 @@ func unloadAcrossAReloadOnClock(t *testing.T, serviceClock clock.Clock) *reloade
 	return r
 }
 
-// holdDeparture holds the next departure of the room's last browser before it runs, until letGo:
-// held is closed once the departure has reached the hold (awaitHeld).
 func (r *reloadedRoom) holdDeparture() (held <-chan struct{}, letGo func()) {
 	hold := &departureHold{held: make(chan struct{}), release: make(chan struct{})}
 	var once sync.Once
@@ -992,8 +891,6 @@ func (r *reloadedRoom) holdDeparture() (held <-chan struct{}, letGo func()) {
 	return hold.held, letGo
 }
 
-// holdDepartureEnd holds the next departure after its settlement returns, until letGo.
-// held is closed once the departure has reached the hold (awaitHeld).
 func (r *reloadedRoom) holdDepartureEnd() (held <-chan struct{}, letGo func()) {
 	hold := &departureHold{held: make(chan struct{}), release: make(chan struct{})}
 	letGo = sync.OnceFunc(func() { close(hold.release) })
@@ -1002,14 +899,11 @@ func (r *reloadedRoom) holdDepartureEnd() (held <-chan struct{}, letGo func()) {
 	return hold.held, letGo
 }
 
-// awaitHeld waits for who's departure to reach its hold (holdDeparture or holdDepartureEnd).
 func (r *reloadedRoom) awaitHeld(held <-chan struct{}, who string) {
 	r.t.Helper()
 	testwait.Receive(r.t, who+" to reach its departure hold", held)
 }
 
-// releaseFirstRoom lets the first room's held unload go (unloadAcrossAReload), and waits for that
-// room's close to return and its unload to run.
 func (r *reloadedRoom) releaseFirstRoom() {
 	r.t.Helper()
 	r.letFirstUnload()
@@ -1017,10 +911,6 @@ func (r *reloadedRoom) releaseFirstRoom() {
 	r.awaitUnload("the first room")
 }
 
-// closeUnderHeldDeparture closes the second room's browser's socket with its departure held
-// (holdDeparture), then closes the second room and waits for its unload, so the departure runs
-// after the room's close has returned, as ygo may run it. It answers the release of the held
-// departure.
 func (r *reloadedRoom) closeUnderHeldDeparture() func() {
 	r.t.Helper()
 	held, letDeparture := r.holdDeparture()
@@ -1042,19 +932,12 @@ func (r *reloadedRoom) awaitSecondClose(closeRoom func(string, bool) error) erro
 	return err
 }
 
-// departLate lets the second room's browser depart after the room's close has returned
-// (closeUnderHeldDeparture), and waits for that browser's socket to end.
 func (r *reloadedRoom) departLate() {
 	r.t.Helper()
 	r.closeUnderHeldDeparture()()
 	r.awaitSocketEnd("the second room's browser")
 }
 
-// holdLateSettlementInItsRoom lets the first room's held unload go (releaseFirstRoom), and closes
-// the second room while its browser's departure is held (closeUnderHeldDeparture). It then lets
-// the departure go and holds the settlement the departure runs once that settlement's warm-up has
-// loaded a room of its own, the document's third load (afterSettleWarm). It answers that room and
-// the release of the hold.
 func (r *reloadedRoom) holdLateSettlementInItsRoom() (settlementRoom *crdt.Doc, letSettle func()) {
 	r.t.Helper()
 	r.releaseFirstRoom()
@@ -1080,7 +963,6 @@ func (r *reloadedRoom) holdLateSettlementInItsRoom() (settlementRoom *crdt.Doc, 
 	return settlementRoom, letSettle
 }
 
-// counted answers the loads the service counts under the room's name and its resident bytes.
 func (r *reloadedRoom) counted() (loads int, bytes int64) {
 	r.service.roomSlots.mu.Lock()
 	loads = len(r.service.roomSlots.rooms[r.room].loads)
@@ -1088,9 +970,6 @@ func (r *reloadedRoom) counted() (loads int, bytes int64) {
 	return loads, r.service.residentBytes.Load()
 }
 
-// requireLateSettlementLoadedARoom requires that the settlement a late departure ran loaded the
-// document into a room of its own, the third load, and committed: otherwise no room was left for
-// the service to retire, and nothing is tested.
 func (r *reloadedRoom) requireLateSettlementLoadedARoom() {
 	r.t.Helper()
 	owed, err := settlementPending(context.Background(), r.service.store.Pool, r.room)
@@ -1099,11 +978,6 @@ func (r *reloadedRoom) requireLateSettlementLoadedARoom() {
 	}
 }
 
-// awaitSettlementLoadHeld lets the held departure go (holdDeparture) and holds the room its
-// settlement's warm-up loads once ygo's load hook (Service.onLoadDocument) has returned, before ygo
-// closes the room's ready barrier and hands the room to anyone, until letReady. It requires the
-// hold to find the room recorded as the settlement's and not yet handed out by GetDoc: otherwise
-// nothing is tested.
 func (r *reloadedRoom) awaitSettlementLoadHeld(letDeparture func()) (letReady func()) {
 	r.t.Helper()
 	reached, ready := make(chan struct{}), make(chan struct{})
@@ -1133,22 +1007,16 @@ func (r *reloadedRoom) awaitSettlementLoadHeld(letDeparture func()) (letReady fu
 	return letReady
 }
 
-// awaitUnload waits for the next unload of the room to have run.
 func (r *reloadedRoom) awaitUnload(what string) {
 	r.t.Helper()
 	testwait.Receive(r.t, what+" to report its unload", r.unloaded)
 }
 
-// awaitSocketEnd waits for the next end of a document socket of the room: who's browser has left,
-// the settlement its departure owed has run, and the socket has let go of the room's record
-// (reloadedRoom).
 func (r *reloadedRoom) awaitSocketEnd(who string) {
 	r.t.Helper()
 	testwait.Receive(r.t, who+"'s socket to end", r.ended)
 }
 
-// awaitFirstClose waits for the first room's close to return through the shared wait, so a
-// close that never returns fails by name before the binary's alarm.
 func (r *reloadedRoom) awaitFirstClose() {
 	r.t.Helper()
 	if err := testwait.Receive(r.t, "the first room's close to return", r.closed); err != nil {
@@ -1156,7 +1024,6 @@ func (r *reloadedRoom) awaitFirstClose() {
 	}
 }
 
-// requireNothingCounted requires that no bytes and no load of the room are counted.
 func (r *reloadedRoom) requireNothingCounted(when string) {
 	r.t.Helper()
 	if got := r.service.residentBytes.Load(); got != 0 {
