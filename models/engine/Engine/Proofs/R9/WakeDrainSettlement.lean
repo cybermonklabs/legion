@@ -19,6 +19,7 @@ theorem wakePendingStartOfNativeDrainService (r : Runner Original) (input : Inpu
     (source : (r.state (wake + 1)).native.duties.sources owed = some (.answer ask, key))
     (stored : (world (r.state (wake + 1))).dispatch.obligations owed = some record)
     (resolves : ∀ k ≥ wake + 1, ∀ fence epoch debt res,
+      (timed (r.state k)).pending id ticket → StartSettled r (project r input) k id ticket →
       ObservedEndedTicket r k id ticket → ¬ IssueReplaced r (k + 1) key →
       DutyOpen (r.state (k + 1)) key (.work owed) →
       wake + 1 ≤ fence → fence < k → DutyFenceAt r key.issue epoch fence →
@@ -27,7 +28,10 @@ theorem wakePendingStartOfNativeDrainService (r : Runner Original) (input : Inpu
       (∀ j, fence < j → j ≤ k + 1 → IssueDrainPhase (r.state j) key.issue .a2 .a1 ∧
         ((r.state j).native.drain.ledger (timed (r.state j)) key.issue).epoch = epoch + 1) →
       SameWakeRegistration r initial wake key ask res →
-      res ∈ (fleet (r.state (wake + 1))).occupied → WakeAnswerDrainExit r k epoch key res ask owed record) :
+      res ∈ (fleet (r.state (wake + 1))).occupied →
+      (res.route = .alreadyWorking ∨ ∃ reply, (fleet (r.state (wake + 1))).grantReplies res.id = some (.committed reply)) →
+      (∀ j, wake + 1 ≤ j → j ≤ k + 1 → ∃ epoch, CutoverRunAt (r.state j) key epoch res) →
+      WakeAnswerDrainExit r k epoch key res ask owed record) :
     WakePendingStart r (project r input) (wake + 1) key ask := by
   apply wakePendingStartOfRecordedContinuation r input boot causal service config (wake + 1) id owed ask key
     ticket record atWake belongs role source stored keyOfRecord
@@ -46,8 +50,8 @@ theorem wakePendingStartOfNativeDrainService (r : Runner Original) (input : Inpu
         stored keyOfRecord undecided ended draining
     obtain ⟨res, episode, held, paid, history⟩ :=
       exactWakeKeepsReservationThroughSettlement r boot initial wake (k + 1) key ask actual (by omega) notReplaced
-    have continuation := resolves k later fence epoch debt res ended notReplaced openDebt afterWake beforeSettlement
-      fenced snapshot keyOfDebt since due phase episode held
+    have continuation := resolves k later fence epoch debt res pending settled ended notReplaced openDebt afterWake beforeSettlement
+      fenced snapshot keyOfDebt since due phase episode held paid history
     obtain ⟨who, sameTicket, final, recorded⟩ := ended
     exact Or.inr ⟨who, sameTicket, by simpa only [belongs, role] using final,
       by simpa only [belongs] using recorded, sourceAfter, storedAfter, openDebt, res, paid, history,

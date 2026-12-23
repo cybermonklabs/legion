@@ -65,6 +65,8 @@ theorem wakeAnswerDrainExitOfRecordedResolution (r : Runner Original) (input : I
     (settled : StartSettled r (project r input) k id ticket) (result : ObservedEndedTicket r k id ticket)
     (drain : CutoverOwed r (k + 1) key)
     (resolution : ∀ m ≥ k + 1, ∀ abort, CutoverConclusion r m key.issue (epoch + 1) .a2 .a1 abort →
+      (∀ j, k + 1 ≤ j → j ≤ m →
+        CutoverRunAt (r.state j) key (epoch + 1) res ∧ IssueDrainPhase (r.state j) key.issue .a2 .a1) →
       ((r.state m).native.dutyDrain.resolve (timed (r.state m)) key.issue epoch (.work owed) = some ⟨debt, .handled⟩ ∧
         (world (r.state m)).dispatch.decided owed ≠ none) ∨
       ((r.state m).native.dutyDrain.resolve (timed (r.state m)) key.issue epoch (.work owed) = some ⟨debt, .carry⟩ ∧
@@ -101,7 +103,9 @@ theorem wakeAnswerDrainExitOfRecordedResolution (r : Runner Original) (input : I
   · have edge : CutoverConclusion r m key.issue (epoch + 1) .a2 .a1 abort := by simpa only [stamp] using selected
     have slot : CutoverRunAt (r.state (m + 1)) key (if abort then epoch + 2 else epoch + 1) res := by
       simpa only [stamp] using installed
-    have exactResolution := resolution m after abort edge
+    have exactResolution := resolution m after abort edge (fun j lo hi => by
+      have atCut := interval j (by omega) hi
+      exact ⟨atCut.1, atCut.2.1⟩)
     refine Or.inr ⟨abort, edge, slot, ?_⟩
     rcases exactResolution with ⟨handled, decided⟩ | ⟨carry, noSuccessor, remainsOpen⟩
     · exact Or.inl ⟨⟨debt, .handled⟩,

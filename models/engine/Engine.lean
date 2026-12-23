@@ -42,6 +42,7 @@ import Engine.Proofs.R9.WakeAbortResume
 import Engine.Proofs.R9.WakeAnswerConclusion
 import Engine.Proofs.R9.TypedAnswerWriter
 import Engine.Proofs.R9.WakeExactProposal
+import Engine.Proofs.R9.WakeDrainService
 import Engine.Proofs.R9.WorkingReader
 import Engine.Proofs.R9.WorkingClassification
 import Engine.Proofs.R9.WakeLegacyOrigin

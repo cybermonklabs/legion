@@ -262,10 +262,10 @@ theorem finalWakeAnswerWriterRecordsHandling (r : Runner Original) (n epoch owed
   rcases law with ⟨_, law⟩ | ⟨proposal, saved, _, notCarry, resolved⟩
   · have atFence := (NativeDutyDrain.State.frozenCut (f := timed (r.state n)) (duty := .work owed) frozen).trans snapshot
     cases law with
-    | handled exact stored handled =>
+    | handled captured stored handled =>
       cases Option.some.inj (stored.symm.trans atFence)
       exact ⟨rfl, handled⟩
-    | cancelled exact stored forbidden =>
+    | cancelled captured stored forbidden =>
       cases Option.some.inj (stored.symm.trans atFence)
       rcases forbidden with forbidden | impossible
       · rw [keyOfDebt] at forbidden

@@ -10,28 +10,43 @@ private inductive ChoiceUpdate (before after : RuleRunner.State) (event : RuleRu
   | opening (key : EscalationKey) (owed : Nat) (selected : event = .openChoice key owed)
       (same : after.native.choice = before.native.choice.openChoice key owed)
 
+private theorem choiceCaptured {s t : RuleRunner.State} {label : RuleRunner.Event}
+    (write : t.native.choice = s.native.captureChoice s.fleet t.fleet) : ChoiceUpdate s t label := by
+  unfold RuleRunner.NativeState.captureChoice at write
+  split at write
+  · exact .capture write
+  · exact .unchanged write
+
+private theorem fleetChoiceCaptured {s t : RuleRunner.State} {label : RuleRunner.Event} {event : TimedFleet.Event}
+    (write : t.native.choice = (s.native.captureFleet s.fleet event t.fleet).choice) : ChoiceUpdate s t label := by
+  change t.native.choice =
+    (if s.native.limits.isSome && NativeChoice.observesFleet event then s.native.choice.capture s.fleet t.fleet else s.native.choice) at write
+  split at write
+  · exact .capture write
+  · exact .unchanged write
+
+private theorem gapChoiceCaptured {s t : RuleRunner.State} {label : RuleRunner.Event} {event : GapControls.Event}
+    (write : t.native.choice = (s.native.captureGap s.fleet event t.fleet).choice) : ChoiceUpdate s t label := by
+  unfold RuleRunner.NativeState.captureGap at write
+  cases s.native.limits with
+  | none => exact .unchanged write
+  | some limits =>
+    cases event <;> first | exact .unchanged write | exact fleetChoiceCaptured write
+
 private theorem choiceUpdate {rules : Rules} {s t : RuleRunner.State} {p e}
     (step : RuleRunner.Step rules s p e t) : ChoiceUpdate s t e := by
   cases step <;> first
     | exact .unchanged rfl
     | exact .opening _ _ rfl rfl
-    | (unfold RuleRunner.NativeState.captureChoice; split <;> first | exact .capture rfl | exact .unchanged rfl)
-    | (unfold RuleRunner.NativeState.captureFleet; split <;> first | exact .capture rfl | exact .unchanged rfl)
+    | exact choiceCaptured rfl
+    | exact fleetChoiceCaptured rfl
+    | exact gapChoiceCaptured rfl
     | (unfold RuleRunner.NativeState.recordReleaseEnd; split <;> exact .unchanged rfl)
     | skip
-  case gap =>
-    expose_names
-    unfold RuleRunner.NativeState.captureGap
-    split <;> try exact .unchanged rfl
-    cases event <;> try exact .unchanged rfl
-    unfold RuleRunner.NativeState.captureFleet
-    split <;> first | exact .capture rfl | exact .unchanged rfl
   case drain =>
     expose_names
-    cases e <;> try exact .unchanged rfl
-    all_goals unfold RuleRunner.NativeState.captureChoice
-    all_goals split <;> first | exact .capture rfl | exact .unchanged rfl
-  all_goals expose_names; cases event <;> exact .unchanged rfl
+    cases e <;> first | exact .unchanged rfl | exact choiceCaptured rfl
+  all_goals cases ‹RuleRunner.Ingress› <;> exact .unchanged rfl
 
 /-- An idle candidate is retained; any loss is a real opening or a
 capture that records the loss of the idle scope. -/
