@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -412,7 +413,7 @@ func TestAQueuedGraphQLReadRechecksTheAppCooldown(t *testing.T) {
 	gate.awaitQueue(t)
 	// Another installation met a secondary limit. The wait on this installation's
 	// GraphQL scope must be checked again. Its ordinary REST scope remains free.
-	if err := ratelimit.New(gate.pool).Record(gate.ctx, GraphQLScope, time.Minute); err != nil {
+	if _, err := ratelimit.New(gate.pool).Record(gate.ctx, GraphQLScope, time.Minute, githubrate.CauseSecondaryLimit); err != nil {
 		t.Fatal(err)
 	}
 	gate.release()

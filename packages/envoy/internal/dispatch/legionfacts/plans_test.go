@@ -210,6 +210,7 @@ func TestTheOtherBuildsFilingsReadReadsTheWrittenBuildIndex(t *testing.T) {
 // statement, for both boards; and as the generic plan the reads run (BoardReadSettings), which
 // knows no value of the lists.
 func TestTheBoardsReadReadsItsRowsByKeyAndByRootAlone(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := factsDatabase(t)
 	if _, err := pool.Exec(ctx, `
@@ -422,16 +423,21 @@ func absent[V any](keys []string, set map[string]V) []string {
 // first, and the plan is taken with the planner's settings as filingsToCompute runs it. The keys
 // it answers are the ones the seed's own rule gives.
 func TestTheStoredFilingsReadKeepsItsIndexesUnderAGenericPlan(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := factsDatabase(t)
+	// This fixture is read directly from issue_filings. It never reads the change outbox,
+	// so do not enqueue a notification for each synthetic filing.
 	if _, err := pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('FILE', 'Filings', 'alice'), ('FOTH', 'Other', 'alice');
+		alter table issue_filings disable trigger issue_filings_changed;
 		insert into issue_filings (issue_key, project_key, filed_at, filer_role, filer_issue, class)
 		select project || '-' || n, project, now() - make_interval(hours => n),
 		       case when n % 3 = 0 then 'controller' else 'architect' end,
 		       case when n % 3 = 0 then '' else project || '-' || (n / 10 + 1) end,
 		       case when n % 3 = 0 then 'by_the_controller' else 'in_tree_at_design' end
 		from unnest(array['FILE', 'FOTH']) as project, generate_series(1, 3000) as n;
+		alter table issue_filings enable trigger issue_filings_changed;
 		analyze issue_filings;
 	`); err != nil {
 		t.Fatalf("seed the filings: %v", err)
@@ -468,6 +474,7 @@ func TestTheStoredFilingsReadKeepsItsIndexesUnderAGenericPlan(t *testing.T) {
 // analyzed store of 20,000 pull requests in four repositories. A join on the number cast to text
 // keys the probe on the repository alone and reads every pull request of it.
 func TestTheChangedPullRequestsReadProbesThePrimaryKey(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := factsDatabase(t)
 	if _, err := pool.Exec(ctx, `
@@ -536,6 +543,7 @@ func TestTheChangedPullRequestsReadProbesThePrimaryKey(t *testing.T) {
 // analyzed. Of the two merges read, one is still its issue's pull request's and the other's pull
 // request names no issue any more, and the read answers that one alone.
 func TestTheLostMergesReadProbesTheMergedFactsIndex(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := factsDatabase(t)
 	now := time.Date(2026, 11, 13, 0, 0, 0, 0, time.UTC)
