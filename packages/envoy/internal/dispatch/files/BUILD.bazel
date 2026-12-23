@@ -40,6 +40,7 @@ go_test(
         "gcs_test.go",
         "s3_server_test.go",
         "s3_test.go",
+        "sdk_line_test.go",
     ],
     data = [
         "//packages/envoy/internal/dispatch/files/filestest:all_files",  # keep
@@ -55,7 +56,10 @@ go_test(
         "//packages/envoy/internal/dispatch/files/filestest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/tests3",
+        "@com_github_aws_smithy_go//logging",
         "@org_golang_google_api//option",
     ],
 )
