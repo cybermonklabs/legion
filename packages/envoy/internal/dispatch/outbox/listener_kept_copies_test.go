@@ -236,9 +236,12 @@ func holdKeptCopiesFixture(code int) int {
 	return 0
 }
 
-// selectedByTheRun is whether this run's -test.run and -test.skip select the top-level test
-// named name, each matched whole against the name, as cmd/dispatch's early builds match them
-// (selectedTopLevel).
+// selectedByTheRun is whether this run selects the top-level test named name: its -test.run and
+// -test.skip, each matched whole against the name, as cmd/dispatch's early builds match them
+// (selectedTopLevel), and, in one shard of a go_test with shards, the shard's own list. A test the
+// binary declares in another shard is not this run's; a name the binary does not declare, a test
+// that is gone, is every shard's, so each shard refuses its row (bazel/go/wrapper.sh --shard
+// writes both lists before the binary runs).
 func selectedByTheRun(name string) bool {
 	if run := flag.Lookup("test.run").Value.String(); run != "" {
 		if matched, err := regexp.MatchString(run, name); err != nil || !matched {
@@ -250,7 +253,16 @@ func selectedByTheRun(name string) bool {
 			return false
 		}
 	}
+	if shard := os.Getenv("GO_TEST_SHARD_TESTS"); shard != "" {
+		return !listedIn(os.Getenv("GO_TEST_DECLARED_TESTS"), name) || listedIn(shard, name)
+	}
 	return true
+}
+
+// listedIn is whether file, one test name a line, lists name. A file it cannot read lists nothing.
+func listedIn(file, name string) bool {
+	data, err := os.ReadFile(file)
+	return err == nil && slices.Contains(strings.Split(strings.TrimSpace(string(data)), "\n"), name)
 }
 
 // runOutboxOn runs the outbox on deps until the test ends, as cmd/dispatch runs it, woken by the
