@@ -737,7 +737,7 @@ const PLAN_TASK_WRITE_RULES =
   "A plan_task's issue names one issue, written as dispatch://<KEY>. " +
   "A plan_task's attests names plan_task blocks in the same document. " +
   "A plan_task's workspace says where the task works: issue, its issue's working copy, which an absent workspace also means; worktree, a working copy of its own; or pod, a pod of its own. " +
-  "Dispatch reads attests and pull_request from block schema 20 and workspace from 22; it refuses to introduce pull_request before schema 23, and attests and workspace before schema 24. " +
+  "Dispatch reads attests and pull_request from block schema 20 and workspace from 22; it refuses to introduce pull_request, attests and workspace before schema 24. " +
   PLAN_ROLE_WRITE_RULE;
 
 const CHECK_PROVED_BY_CI =

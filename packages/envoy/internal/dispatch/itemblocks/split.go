@@ -15,6 +15,10 @@ type Block struct {
 	From, To int
 }
 
+// A body whose parse holds a content element (pmdoc.ContentSince), such as a requirement holding a
+// list, splits at blank lines too, as a body the parser refuses: a build that reads no such shape
+// refuses the body and cuts it so, and the two builds serve one database during a roll. The release
+// that makes the shape creatable decides when the cut follows the wider read.
 func Split(body string) []Block {
 	blocks, _ := split(body)
 	return blocks
@@ -27,7 +31,7 @@ func split(body string) ([]Block, *pmdoc.Node) {
 	var blocks []Block
 	ok := false
 	doc, starts, err := pmdoc.ParseWithSourceStarts(body)
-	if err != nil {
+	if err != nil || pmdoc.ContentSince(doc) > 0 {
 		doc = nil
 	} else {
 		blocks, ok = bySourceStarts(body, doc, starts)

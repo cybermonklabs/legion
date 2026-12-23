@@ -5,11 +5,19 @@
     },
     "id": {
       "type": "string"
+    },
+    "schema_creatable": {
+      "type": "integer"
+    },
+    "schema_version": {
+      "type": "integer"
     }
   },
   "required": [
     "id",
-    "commit"
+    "commit",
+    "schema_version",
+    "schema_creatable"
   ],
   "type": "object"
 }
