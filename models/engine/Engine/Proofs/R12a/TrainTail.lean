@@ -90,7 +90,7 @@ theorem ordinaryUrgency {rules : Rules} {s : RuleRunner.State} {event : RuleRunn
     (notRedelivery : rules.fleet ≠ .redeliversWorkerFirstTurn) (empty : s.native.pendingInput = none) :
     RuleRunner.NativeUrgency.permits rules s event := by
   unfold RuleRunner.NativeUrgency.permits
-  rw [if_neg notRedelivery]
+  rw [ite_eq_right notRedelivery]
   exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, empty]))
 
 #print axioms ordinaryUrgency
