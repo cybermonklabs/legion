@@ -32,6 +32,8 @@ var attemptReworkReasons = map[guardSite]string{
 	{"api", "server.fetchHolderLiveness"}:             "Reads current holder liveness before the claim transaction; it does not change the listener's record.",
 	{"api", "server.lookUpRoleHolderReply"}:           "Reads a role holder and its successors; it does not send the reply.",
 	{"api", "server.keptRoleHolder"}:                  "Reads the session holding the role before the reply's transaction opens; the read changes nothing at the listener, and a later attempt needs the current holder.",
+	{"api", "server.createSessionMove"}:               "Reads the listener's registry over HTTP before the write transaction begins; a repeat changes nothing there.",
+	{"api", "server.sessionMoveRegistryOwner"}:        "Reads the listener's registry over HTTP before the write transaction begins; a repeat changes nothing there.",
 	{"api", "server.embedQueryBounded"}:               "Computes a query vector; repeating the read does not write any Dispatch or model-service record.",
 	{"api", "server.putDeliverySettings"}:             "Reads GitHub installation access before the settings write; it does not change the installation.",
 	{"api", "server.unsubscribeSession"}:              "Reads current topics before the write, and removes the exact topics only after committing the pending-removal event.",

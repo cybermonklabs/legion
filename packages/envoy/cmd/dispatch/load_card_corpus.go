@@ -198,6 +198,7 @@ func execOneStatement(ctx context.Context, tx pgx.Tx, sql string) (pgconn.Comman
 	rows.Close()
 	return rows.CommandTag(), rows.Err()
 }
+
 func loadedSchemaVersion(markdown string) int {
 	if tree, err := pmdoc.ParseRendering(markdown); err == nil {
 		return pmdoc.DocumentSince(tree)
