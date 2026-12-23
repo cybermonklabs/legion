@@ -1,6 +1,8 @@
-/** This build's page through a rollback of lists in the four typed blocks and the roll forward
- *  after it, beside packages/envoy/cmd/dispatch/twobuild_rollback_test.go: Dispatch B is a process
- *  of the previous release and A one of this build, both serving this build's page. Before B
+/** This build's page beside a process of the previous release, as
+ *  packages/envoy/cmd/dispatch/twobuild_rollback_test.go runs one: Dispatch B is a process of the
+ *  previous release and A one of this build, both serving this build's page.
+ *
+ *  Through a rollback of lists in the four typed blocks and the roll forward after it: before B
  *  starts, the harness leaves a row of the previous release's form in `dispatch-pending-edits`,
  *  and a writable page taken offline keeps a list it typed in a requirement as an unsent row; while
  *  both builds serve, a page is admitted read-only; once A has stopped and B serves alone, the
@@ -8,14 +10,24 @@
  *  and `dispatch-pending-edits` is at version 1 without it; and once A serves alone again, the
  *  offline page sends its row and a page on the harness row's document sends that row.
  *
+ *  A paragraph-only block of each of the four types, made and edited on this build's page while A
+ *  serves alone, is stored with the bytes B stores, serving alone, for the same block made and
+ *  edited through its own edits route.
+ *
  *  @stack real two Dispatch processes over one Postgres, B the previous release's envoy-dispatch
  *  serving this build's dist (e2e/lists-rollback-run.sh), every page pinned to A */
 import { realpathSync } from "node:fs";
 
-import { createIssue, createProject, getArtifactText, listIssueArtifacts } from "./api";
+import {
+  createIssue,
+  createProject,
+  editArtifact,
+  getArtifactText,
+  listIssueArtifacts,
+} from "./api";
 import { builtSchemaVersion, installedVersion } from "./block-schema";
 import { changeOf, clientDoc, contextOn, paragraphText, routedPage } from "./document-checks";
-import { connectedDot, documentEditor, mountedEditorHandle, placeCaret } from "./editor";
+import { connectedDot, documentEditor, mountedEditorHandle, paste, placeCaret } from "./editor";
 import { binaryB, entryChunkIn, entryChunkOf, webDistOf } from "./harness-processes";
 import { keptKey, type StoredEditRow, seedPreviousReleaseRows } from "./kept-edits";
 import { startProcess, stopProcess } from "./process-control";
@@ -219,6 +231,18 @@ async function previousReleaseRow(document: PlainDocument): Promise<StoredEditRo
   };
 }
 
+/** Stops Dispatch B, the previous release, and waits until it has left the registry, so this
+ *  build serves alone. */
+async function thisBuildServesAlone(): Promise<void> {
+  await stopProcess("b");
+  await expect
+    .poll(async () => (await registry()).previous, {
+      message: "the previous release's stopped process deregistered",
+      timeout: 60_000,
+    })
+    .toBe(0);
+}
+
 // SLOW(>=2s): each process stopped and started again around a page held offline
 test("a page's unsent list waits in dispatch-pending-rows through a rollback and is sent after the roll forward, with the previous release's row", async ({
   browser,
@@ -228,15 +252,7 @@ test("a page's unsent list waits in dispatch-pending-rows through a rollback and
     "Dispatch B is a process of the previous release serving this build's page",
     previousReleaseServesThisPage
   );
-  await test.step("the previous release stops, so this build serves alone", async () => {
-    await stopProcess("b");
-    await expect
-      .poll(async () => (await registry()).previous, {
-        message: "the previous release's stopped process deregistered",
-        timeout: 60_000,
-      })
-      .toBe(0);
-  });
+  await test.step("the previous release stops, so this build serves alone", thisBuildServesAlone);
 
   await createProject({ key: PROJECT, name: "Rollback" });
   const harnessDocument = await plainDocument("harness");
@@ -415,5 +431,186 @@ test("a page's unsent list waits in dispatch-pending-rows through a rollback and
     });
   } finally {
     await context.close();
+  }
+});
+
+/** The document each build makes its paragraph-only blocks in. */
+const MADE_SPEC = "Opening paragraph of the made blocks.\n\nClosing paragraph of the made blocks.";
+
+/** The paragraph-only block of each of the four types: its type, the id the page writes it with,
+ *  the words of its paragraph and, for the reading, the id of the decision it stands in. */
+const MADE_BLOCKS = [
+  { id: "r-made", type: "requirement", words: "Requirement made on the page." },
+  { id: "c-made", type: "check", words: "Check made on the page." },
+  { id: "t-made", type: "plan_task", words: "Task made on the page." },
+  { decision: "d-made", id: "g-made", type: "reading", words: "Reading made on the page." },
+] as const;
+
+/** What each block's words gain at their end, typed on the page and written by the previous
+ *  release's edit. */
+const EDITED = " Edited.";
+
+/** The Markdown of a paragraph-only block of `type` with the id `id` holding `words`, inside a
+ *  decision with the id `decision` where one is given. */
+function paragraphOnly(type: string, id: string, words: string, decision?: string): string {
+  const block = `:::${type}{#${id}}\n${words}\n:::\n`;
+  return decision === undefined
+    ? block
+    : `::::decision{#${decision}}\nDecided on the page.\n\n${block}::::\n`;
+}
+
+/** A block of a stored document: its lines from its opening line to its closing line, as the store
+ *  holds them, and the id its opening line names. */
+interface StoredBlock {
+  readonly id: string;
+  readonly lines: string;
+}
+
+/** The block of `type` in `markdown` whose lines hold `words`. */
+function storedBlock(markdown: string, type: string, words: string): StoredBlock | undefined {
+  const lines = markdown.split("\n");
+  const opening = new RegExp(`^(:{3,})${type}\\{#([^\\s}]+)`, "u");
+  for (const [at, line] of lines.entries()) {
+    const [, fence, id] = opening.exec(line) ?? [];
+    if (fence === undefined || id === undefined) continue;
+    const close = lines.indexOf(fence, at + 1);
+    const block = lines.slice(at, close + 1).join("\n");
+    if (close > at && block.includes(words)) return { id, lines: block };
+  }
+  return undefined;
+}
+
+/** The Markdown of the newest version of document `id` the store holds. */
+async function storedMarkdown(id: string): Promise<string> {
+  const read = await sql(
+    `select to_json(markdown) from artifact_versions
+     where artifact_id = '${id}' and markdown is not null order by number desc limit 1`
+  );
+  return read === "" ? "" : (JSON.parse(read) as string);
+}
+
+/** Each block of `MADE_BLOCKS` in the newest version of document `id`, by its type, and the
+ *  reading's decision as `decision`, once that version holds each of them with its words edited. */
+async function storedMadeBlocks(id: string, writer: string): Promise<Map<string, StoredBlock>> {
+  const found = new Map<string, StoredBlock>();
+  await expect
+    .poll(
+      async () => {
+        const markdown = await storedMarkdown(id);
+        found.clear();
+        for (const block of MADE_BLOCKS) {
+          const edited = `${block.words}${EDITED}`;
+          const own = storedBlock(markdown, block.type, edited);
+          if (own !== undefined) found.set(block.type, own);
+          const decision =
+            "decision" in block ? storedBlock(markdown, "decision", edited) : undefined;
+          if (decision !== undefined) found.set("decision", decision);
+        }
+        return [...found.keys()].sort();
+      },
+      { message: `${writer} stores a version holding each block edited`, timeout: 60_000 }
+    )
+    .toEqual([...MADE_BLOCKS.map((block) => block.type), "decision"].sort());
+  return found;
+}
+
+/** The block `key` of `blocks`, which `storedMadeBlocks` found. */
+function madeBlock(blocks: ReadonlyMap<string, StoredBlock>, key: string): StoredBlock {
+  const block = blocks.get(key);
+  if (block === undefined) throw new Error(`the store holds no made ${key}`);
+  return block;
+}
+
+// SLOW(>=2s): the page's four pastes and edits, then each process stopped and started again
+test("a paragraph-only block of each type is made, edited and stored with the bytes the previous release stores for it", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  await test.step(
+    "Dispatch B is a process of the previous release serving this build's page",
+    previousReleaseServesThisPage
+  );
+  await test.step("the previous release stops, so this build serves alone", thisBuildServesAlone);
+
+  await createProject({ key: PROJECT, name: "Rollback" });
+  const made = await createIssue({
+    project: PROJECT,
+    spec: MADE_SPEC,
+    title: "Paragraph-only blocks",
+  });
+  const ours =
+    await test.step("this build's page makes and edits a paragraph-only block of each type, and this build stores them", async () => {
+      const context = await contextOn(browser, "a");
+      try {
+        const { page } = await routedPage(context);
+        await page.goto(`/issues/${made.key}/spec`);
+        await expect(documentEditor(page)).toContainText("Closing paragraph of the made blocks.");
+        await expect(connectedDot(page)).toHaveText("connected");
+        await expect(
+          documentEditor(page),
+          "this build alone admits the page writable"
+        ).toHaveAttribute("contenteditable", "true");
+        await mountedEditorHandle(page);
+        for (const block of MADE_BLOCKS) {
+          const decision = "decision" in block ? block.decision : undefined;
+          await placeCaret(page, "after", "Opening paragraph of the made blocks.");
+          await page.keyboard.press("Enter");
+          await paste(page, {
+            html: "",
+            text: paragraphOnly(block.type, block.id, block.words, decision),
+          });
+        }
+        for (const block of MADE_BLOCKS) {
+          await placeCaret(page, "after", block.words);
+          await page.keyboard.type(EDITED);
+        }
+        return await storedMadeBlocks(made.primary_artifact_id, "this build");
+      } finally {
+        await context.close();
+      }
+    });
+
+  await test.step("the previous release starts and this build's process stops, so the previous release serves alone", async () => {
+    await startProcess("b");
+    await stopProcess("a");
+    await expect
+      .poll(registry, { message: "only the previous release is registered", timeout: 60_000 })
+      .toEqual({ head: 0, previous: 1, previousLive: 1 });
+  });
+
+  const theirs =
+    await test.step("the previous release makes the same blocks and edits them through its edits route", async () => {
+      const onB = { process: "b" } as const;
+      // The same title and words as this build's issue, a near copy the server refuses unforced
+      // (409 POSSIBLE_DUPLICATE).
+      const issue = await createIssue(
+        { force: true, project: PROJECT, spec: MADE_SPEC, title: "Paragraph-only blocks" },
+        onB
+      );
+      const id = issue.primary_artifact_id;
+      for (const block of MADE_BLOCKS) {
+        // Each block under the id this build stored it with, so its opening line can be the same.
+        const decision = "decision" in block ? madeBlock(ours, "decision").id : undefined;
+        const markdown = paragraphOnly(
+          block.type,
+          madeBlock(ours, block.type).id,
+          block.words,
+          decision
+        );
+        await editArtifact(id, { ops: [{ after: "end", markdown, op: "insert" }] }, onB);
+        await editArtifact(
+          id,
+          { ops: [{ find: block.words, op: "replace", with: `${block.words}${EDITED}` }] },
+          onB
+        );
+      }
+      return await storedMadeBlocks(id, "the previous release");
+    });
+
+  for (const block of MADE_BLOCKS) {
+    expect(
+      madeBlock(ours, block.type).lines,
+      `this build stores the ${block.type} its page made and edited with the bytes the previous release stores for it`
+    ).toBe(madeBlock(theirs, block.type).lines);
   }
 });
