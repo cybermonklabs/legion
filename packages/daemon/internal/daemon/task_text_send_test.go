@@ -408,6 +408,10 @@ func TestQueuedLegacyBranchBriefGetsCurrentWorkingCopyInstructions(t *testing.T)
 			}
 			sender := &workflowRuntime{pool: pool, records: records}
 			d := *worker.Pending
+			got, _, err := sender.taskText(ctx, worker, d)
+			if err != nil {
+				t.Fatal(err)
+			}
 			for _, control := range []struct {
 				name   string
 				change func(*supervise.Delivery)
@@ -427,19 +431,21 @@ func TestQueuedLegacyBranchBriefGetsCurrentWorkingCopyInstructions(t *testing.T)
 				}},
 			} {
 				t.Run(control.name, func(t *testing.T) {
-					unrelated := d
-					control.change(&unrelated)
-					got, _, err := sender.taskText(ctx, worker, unrelated)
-					if err != nil || got != unrelated.Task {
-						t.Fatalf("sent brief = %q (%v), want the same bytes: %q", got, err, unrelated.Task)
+					saved := d
+					control.change(&saved)
+					want := saved.Task
+					// Old next-change metadata is not an implementation command for a reader,
+					// merger or separate retro. Its checkout instructions still get refreshed.
+					if control.name == "next_change" && tc.at != phase.Implementing {
+						want = got
+					}
+					sent, _, err := sender.taskText(ctx, worker, saved)
+					if err != nil || sent != want {
+						t.Fatalf("sent brief = %q (%v), want %q", sent, err, want)
 					}
 				})
 			}
 
-			got, _, err := sender.taskText(ctx, worker, d)
-			if err != nil {
-				t.Fatal(err)
-			}
 			if !strings.HasPrefix(got, copy+tc.want) || !strings.HasSuffix(got, queuedBody) {
 				t.Fatalf("sent brief = %q, want %q after the working copy line and the original brief after it", got, tc.want)
 			}

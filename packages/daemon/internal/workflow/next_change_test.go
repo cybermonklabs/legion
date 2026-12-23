@@ -163,14 +163,37 @@ func assertNoIssueBranchWrite(t *testing.T, pool *pgxpool.Pool, issue string) {
 // workerStart is issue's first start of a phase worker at generation, with its outbox id: a start
 // that carries a task and names a phase.
 func (r *waitRig) workerStart(issue string, generation uint64) (int64, record.SuperviseRequest, bool) {
+	return r.workerStartOfRole(issue, generation, "")
+}
+
+func (r *waitRig) workerStartOfRole(issue string, generation uint64, role claim.Role) (int64, record.SuperviseRequest, bool) {
 	r.t.Helper()
 	for _, row := range issueOutboxOf(r.t, r.pool, issue, "supervise") {
 		start := decodeSupervise(r.t, row)
-		if start.Op == "start" && start.Task != "" && start.Phase != "" && start.Generation == generation && start.CheckLook == 0 {
+		if start.Op == "start" && start.Task != "" && start.Phase != "" && start.Generation == generation &&
+			start.CheckLook == 0 && (role == "" || start.Role == role) {
 			return row.id, start, true
 		}
 	}
 	return 0, record.SuperviseRequest{}, false
+}
+
+func (r *waitRig) nextChangeImplementation(issue, head string) (int64, record.SuperviseRequest) {
+	t := r.t
+	t.Helper()
+	firstStep(t, r.pool, r.engine, issue)
+	_, planner, ok := r.workerStart(issue, changeGeneration)
+	if !ok || planner.Role != claim.RolePlanner || planner.StartAt != nil {
+		t.Fatalf("the first worker start of %s = %+v (%t), want a planner without a branch preparation command", issue, planner, ok)
+	}
+	taskMoves(t, r.pool, r.engine, issue, planner.PlanTask, TriggerPlannerCompleted, "")
+	id, start, ok := r.workerStartOfRole(issue, changeGeneration, claim.RoleImplementer)
+	want := record.StartAt{Bookmark: claim.IssueBranch(issue), Base: "main", MergedHead: head}
+	if !ok || start.StartAt == nil || *start.StartAt != want {
+		t.Fatalf("the implementer's start of %s = %+v (%t), want branch preparation %+v", issue, start, ok, want)
+	}
+	assertNoIssueBranchWrite(t, r.pool, issue)
+	return id, start
 }
 
 // architectStarts is the number of issue's start rows of the architect.
@@ -377,19 +400,11 @@ func TestAComputedFailStartsTheNextChangeOfAChild(t *testing.T) {
 		t.Fatalf("the reasons of %s = %+v, want %+v", waitChild, got, want)
 	}
 
-	firstStep(t, rig.pool, rig.engine, waitChild)
-	assertNoIssueBranchWrite(t, rig.pool, waitChild)
-	_, start, ok := rig.workerStart(waitChild, changeGeneration)
-	if !ok {
-		t.Fatalf("no worker start for %s at generation %d", waitChild, changeGeneration)
-	}
-	if start.StartAt == nil || *start.StartAt != (record.StartAt{Bookmark: claim.IssueBranch(waitChild), Base: "main", MergedHead: headTwo}) {
-		t.Fatalf("the first worker start of %s starts its working copy at %+v, want %s from main past the merged head %s", waitChild, start.StartAt, claim.IssueBranch(waitChild), headTwo)
-	}
+	rig.nextChangeImplementation(waitChild, headTwo)
 }
 
-// Retrying a worker replaces its queued start and preserves the instruction that moves its
-// working copy past the last merged head.
+// Retrying a worker replaces its first implementation start and preserves the instruction
+// that moves its working copy past the last merged head.
 func TestARetryWhileTheFirstStartWaitsKeepsItsStartAtTheBranch(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -397,12 +412,7 @@ func TestARetryWhileTheFirstStartWaitsKeepsItsStartAtTheBranch(t *testing.T) {
 	approvedGate(t, rig, waitChild)
 	rig.read(waitChild, answerOf(waitChild, nil, failing("c-after", waitChildMerge)))
 	rig.started(waitChild, changeGeneration, 1)
-	firstStep(t, rig.pool, rig.engine, waitChild)
-	assertNoIssueBranchWrite(t, rig.pool, waitChild)
-	first, start, ok := rig.workerStart(waitChild, changeGeneration)
-	if !ok || start.StartAt == nil {
-		t.Fatalf("the first worker start of %s = %d %+v (%t), want a start at the branch", waitChild, first, start, ok)
-	}
+	first, start := rig.nextChangeImplementation(waitChild, headTwo)
 
 	if result := rig.fact(intake.RestartPhase{Issue: waitChild, Role: start.Role}); result.Refusal != nil {
 		t.Fatalf("the operator's retry of %s's %s = %+v, want it applied", waitChild, start.Role, result.Refusal)
@@ -414,7 +424,8 @@ func TestARetryWhileTheFirstStartWaitsKeepsItsStartAtTheBranch(t *testing.T) {
 	var retry record.SuperviseRequest
 	for _, row := range issueOutboxOf(t, rig.pool, waitChild, "supervise") {
 		request := decodeSupervise(t, row)
-		if request.Op == "start" && request.Task != "" && request.Phase != "" && request.Generation == changeGeneration && request.CheckLook == 0 {
+		if request.Op == "start" && request.Role == start.Role && request.Task != "" && request.Phase != "" &&
+			request.Generation == changeGeneration && request.CheckLook == 0 {
 			starts, retry = append(starts, row.id), request
 		}
 	}
@@ -456,12 +467,7 @@ func TestAComputedFailStartsTheNextChangeOfARoot(t *testing.T) {
 	if got := rig.architectStarts(waitRoot); got != 0 {
 		t.Fatalf("architect starts after the root's next change = %d, want none: the tree's architect runs on", got)
 	}
-	firstStep(t, rig.pool, rig.engine, waitRoot)
-	assertNoIssueBranchWrite(t, rig.pool, waitRoot)
-	_, start, ok := rig.workerStart(waitRoot, changeGeneration)
-	if !ok || start.StartAt == nil || *start.StartAt != (record.StartAt{Bookmark: claim.IssueBranch(waitRoot), Base: "main", MergedHead: headOne}) {
-		t.Fatalf("the first worker start of %s = %+v (%t), want it to start past the merged head %s", waitRoot, start, ok, headOne)
-	}
+	rig.nextChangeImplementation(waitRoot, headOne)
 	if got := rig.architectStarts(waitRoot); got != 0 {
 		t.Fatalf("architect starts after the change's first step = %d, want none", got)
 	}
