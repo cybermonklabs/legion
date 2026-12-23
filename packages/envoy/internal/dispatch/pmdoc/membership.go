@@ -46,7 +46,55 @@ func AdmitsChild(parent, child string) bool {
 	if keepsAnyOrder(parent) {
 		return isBlockNodeType(child) || AdmitsAfterContent(parent, child)
 	}
-	switch typ.Content {
+	return ruleAdmits(typ.Content, child)
+}
+
+// ChildAdmission is AdmitsChildHolding's answer for one child of a node type.
+type ChildAdmission struct {
+	// Admitted reports whether the node type admits the child.
+	Admitted bool
+	// Shape is the content element (ContentElement) of the wider rule that decides a child only a
+	// wider rule admits: the one that admits it, or, for a refused child, the narrowest that would,
+	// which this build does not create and the document does not hold. It is the zero Element where
+	// the type's own rule admits the child, or no rule does.
+	Shape Element
+}
+
+// AdmitsChildHolding is AdmitsChild, and also admits a child that only a wider content rule its
+// manifest declares for parent admits (content_versions), where that rule's content element is
+// one the document already holds (holds) or one this build creates (ContentCreatable); the answer
+// names the element that decides (ChildAdmission). holds is asked about each declared wider rule
+// that admits child, narrowest first, and never about a child the type's own rule admits. Like
+// AdmitsChild it judges membership alone: which shape the block's children make in the end is the
+// block's own rule, which only the whole block can be held to.
+func AdmitsChildHolding(parent, child string, holds func(Element) bool) ChildAdmission {
+	if AdmitsChild(parent, child) {
+		return ChildAdmission{Admitted: true}
+	}
+	manifest := active.Load()
+	if _, typed := manifest.types[child]; !typed && !manifest.nodes[child] {
+		return ChildAdmission{}
+	}
+	var refused Element
+	for _, rule := range manifest.contentRules[parent] {
+		if !ruleAdmits(rule, child) {
+			continue
+		}
+		e := Element{Kind: ContentElement, Block: parent, Name: string(rule)}
+		if holds(e) || ContentCreatable(e) {
+			return ChildAdmission{Admitted: true, Shape: e}
+		}
+		if refused == (Element{}) {
+			refused = e
+		}
+	}
+	return ChildAdmission{Shape: refused}
+}
+
+// ruleAdmits reports whether a block whose children keep rule can hold child in any position or
+// count.
+func ruleAdmits(rule BlockContentRule, child string) bool {
+	switch rule {
 	case BlockContentParagraphs:
 		return child == "paragraph"
 	case BlockContentBlocks:

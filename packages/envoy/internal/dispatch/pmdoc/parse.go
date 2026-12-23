@@ -1351,13 +1351,36 @@ func parseTypedDirective(directive *typedDirective, source []byte, footnotes map
 // block: an `ask` written with a list first is read holding an empty paragraph ahead of it, since
 // ProseMirror fills a node's content expression from its left (`paragraph+ bullet_list?`). A
 // block whose content is `block+` takes what it is given, and so does one this build's manifest
-// does not declare, whose content rule it does not know (typedBlock).
+// does not declare, whose content rule it does not know (typedBlock). A block whose content is
+// `paragraph+` is filled only where its type declares no wider rule (content_versions): no fill
+// makes such a block opening with another block keep its own rule, so where a wider rule may keep
+// what the markdown wrote, the browser builds the block around exactly that, as it builds a
+// decision's.
 func opensWithAParagraph(name string) bool {
 	typ, ok := typedBlock(name)
-	if !ok {
+	switch {
+	case !ok:
+		return false
+	case typ.Content == BlockContentParagraphs:
+		return len(active.Load().contentRules[name]) == 0
+	}
+	return typ.Content == BlockContentParagraphsOptionalBulletList
+}
+
+// writesNoOpeningParagraph reports whether the renderer leaves out typed block n's opening empty
+// paragraph: where its schema fills one in again (opensWithAParagraph), and where n's children keep
+// its type's own `paragraph+`, which a build whose manifest declares no wider rule fills in, so a
+// paragraph-only block is written as that build writes it whatever rule the manifest widens.
+func writesNoOpeningParagraph(n *Node) bool {
+	if opensWithAParagraph(n.Type) {
+		return true
+	}
+	typ, ok := typedBlock(n.Type)
+	if !ok || typ.Content != BlockContentParagraphs {
 		return false
 	}
-	return typ.Content == BlockContentParagraphs || typ.Content == BlockContentParagraphsOptionalBulletList
+	children, _ := splitAdmitted(n.Type, n.Children)
+	return contentBreak(typ.Content, children) == ""
 }
 
 func parseList(list *ast.List, source []byte, footnotes map[int]string, depth int) (*Node, error) {
