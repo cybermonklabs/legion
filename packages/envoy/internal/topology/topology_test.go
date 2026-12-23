@@ -111,6 +111,7 @@ func shuffled(t *testing.T, rows []hubRow) []hubRow {
 // the next row from reading a stale replica.
 func (h *hub) clear(t *testing.T) {
 	t.Helper()
+	h.cluster.AwaitMetaApplied(t)
 	names := h.streamNames(t)
 	for _, name := range names {
 		sends := 0
@@ -118,12 +119,14 @@ func (h *hub) clear(t *testing.T) {
 			sends++
 			return h.admin.DeleteStream(name, nats.MaxWait(wait))
 		})
-		if err != nil && (sends == 1 || !errors.Is(err, nats.ErrStreamNotFound)) {
+		if sends > 1 && errors.Is(err, nats.ErrStreamNotFound) {
+			testwait.Until(t, "stream "+name+" to be removed after an unanswered delete", func() ([]string, bool) {
+				left := h.streamNames(t)
+				return left, !slices.Contains(left, name)
+			})
+		} else if err != nil {
 			t.Fatalf("clear the hub: delete stream %s: %v", name, err)
 		}
-	}
-	if len(names) == 0 {
-		return
 	}
 	h.cluster.AwaitMetaApplied(t)
 	if left := h.streamNames(t); len(left) > 0 {
@@ -643,20 +646,16 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 	}
 	var cases []hubRow
 	for _, row := range rows {
-		stores := topology.Declared()
-		if row.stream != "" {
-			stores = []topology.Store{rowNamed(t, row.stream)}
-		}
-		cases = append(cases, hubRow{row.name, func(t *testing.T, h *hub) { runCheckRow(t, h, row, stores) }})
+		cases = append(cases, hubRow{row.name, func(t *testing.T, h *hub) { runCheckRow(t, h, row, topology.Declared()) }})
 	}
 	cases = append(cases, hubRow{"consumer replicas", func(t *testing.T, h *hub) {
-		limited := *revisionsRow(t).Stream
+		stores := topology.Declared()
+		limited := *stores[0].Stream
 		limited.Retention = nats.LimitsPolicy
-		stores := []topology.Store{revisionsRow(t)}
 		stores[0].Stream = &limited
 		runCheckRow(t, h, checkRow{"consumer replicas", durableUpdated(func(c *nats.ConsumerConfig) { c.Replicas = 1 }), revisions, durable, "num_replicas", true}, stores)
 	}}, hubRow{"an undeclared metadata key whose name holds a newline", func(t *testing.T, h *hub) {
-		got := runCheckRow(t, h, checkRow{"an undeclared metadata key whose name holds a newline", updated(revisions, func(c *nats.StreamConfig) { c.Metadata[forgedMetadataKey] = "set" }), revisions, "", "metadata." + forgedMetadataKey, true}, []topology.Store{revisionsRow(t)})
+		got := runCheckRow(t, h, checkRow{"an undeclared metadata key whose name holds a newline", updated(revisions, func(c *nats.StreamConfig) { c.Metadata[forgedMetadataKey] = "set" }), revisions, "", "metadata." + forgedMetadataKey, true}, topology.Declared())
 		if line := got.String(); strings.Contains(line, "\n") || !strings.Contains(line, forgedMetadataField) {
 			t.Fatalf("Check printed %q, want one line that names the key as %s", line, forgedMetadataField)
 		}
@@ -666,7 +665,9 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		{"a declared consumer metadata key lacked", durableUpdated(func(c *nats.ConsumerConfig) { delete(c.Metadata, durableMetadataKey) }), revisions, durable, "metadata." + durableMetadataKey, true},
 	} {
 		cases = append(cases, hubRow{row.name, func(t *testing.T, h *hub) {
-			runCheckRow(t, h, row, []topology.Store{withDurableMetadata(revisionsRow(t))})
+			stores := topology.Declared()
+			stores[0] = withDurableMetadata(stores[0])
+			runCheckRow(t, h, row, stores)
 		}})
 	}
 	for _, row := range []struct {
@@ -682,11 +683,10 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		}, []string{"deliver_subject", "max_waiting"}},
 	} {
 		cases = append(cases, hubRow{row.name, func(t *testing.T, h *hub) {
-			stores := []topology.Store{revisionsRow(t)}
-			h.applied(t, stores)
+			h.applied(t, topology.Declared())
 			durableRemade(row.change)(t, h)
 			watch := h.watchWrites(t)
-			differences := h.check(t, stores)
+			differences := h.check(t, topology.Declared())
 			watch.requireNone(t, "Check")
 			want := make([]changeKey, len(row.fields))
 			for i, field := range row.fields {
@@ -1307,7 +1307,8 @@ func (h *hub) durableMade(t *testing.T, change func(*nats.ConsumerConfig)) {
 
 func TestTheFreshModeChecksAnExistingFixedNameDurable(t *testing.T) {
 	t.Parallel()
-	onHubs(t, 1, []hubRow{{"the row's settings", func(t *testing.T, h *hub) {
+	var cases []hubRow
+	cases = append(cases, hubRow{"the row's settings", func(t *testing.T, h *hub) {
 		h.durableMade(t, func(*nats.ConsumerConfig) {})
 		watch := h.watchWrites(t)
 		differences, owed := h.checkIn(t, []topology.Store{revisionsRow(t)}, reconcile.FreshNames)
@@ -1315,7 +1316,7 @@ func TestTheFreshModeChecksAnExistingFixedNameDurable(t *testing.T) {
 		if len(differences) > 0 || len(owed) > 0 {
 			t.Fatalf("Check in the fresh mode returned the differences %v and owed %v, want neither", differences, owed)
 		}
-	}}, {"an ack wait of 1 minute, a lower limit of unacknowledged deliveries and settings no row declares", func(t *testing.T, h *hub) {
+	}}, hubRow{"an ack wait of 1 minute, a lower limit of unacknowledged deliveries and settings no row declares", func(t *testing.T, h *hub) {
 		h.durableMade(t, func(c *nats.ConsumerConfig) {
 			c.AckWait = time.Minute
 			c.Description = "moved back through an in-place update"
@@ -1378,7 +1379,8 @@ func TestTheFreshModeChecksAnExistingFixedNameDurable(t *testing.T) {
 		if len(differences) > 0 || len(owed) > 0 {
 			t.Fatalf("after Apply Check returned differences %v and owed %v, want neither", differences, owed)
 		}
-	}}})
+	}})
+	onHubs(t, 1, cases)
 }
 
 type deleteBeforeUpdate struct {
