@@ -10,6 +10,7 @@ go_library(
 
 go_test(
     name = "pgdsn_test",
+    size = "small",
     srcs = ["pgdsn_test.go"],
     data = [
         "//packages/envoy/scripts:fixtures/pg-url.json",  # keep
