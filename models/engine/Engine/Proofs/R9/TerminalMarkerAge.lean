@@ -85,6 +85,7 @@ private theorem closeKeepsOlder {s t : World} {i : Nat} {row : Issue} {key : Esc
   · intro closed marker
     cases Option.some.inj marker
     have same := congrArg EscalationKey.epoch epoch
+    change key.epoch = row.row.basis.epoch at same
     change key.epoch < row.row.basis.epoch + 1
     omega
   · intro stop marker
@@ -94,7 +95,7 @@ private theorem grantEpochForward {before after : V3.IssueRow} {basis : V3.Basis
     (committed : V3.grantAdmission before basis true = some (after, grant)) : before.basis.epoch ≤ after.basis.epoch := by
   unfold V3.grantAdmission at committed
   split at committed
-  · have same := congrArg Prod.fst (Option.some.inj committed)
+  · have same : before.edit .in_progress false = after := congrArg Prod.fst (Option.some.inj committed)
     rw [← same]
     exact Nat.le_refl _
   · cases committed
@@ -103,18 +104,25 @@ private theorem coreMarkers {s t : World} {p e} (step : Move s p e t) : Preserve
   cases step <;> try exact unchanged rfl
   case create =>
     apply updates rfl
-    exact fun _ => ⟨fun _ h => by cases h, fun _ h => by cases h⟩
-  case admit => exact knownEdit (by assumption) rfl rfl rfl (grantEpochForward (by assumption))
+    intro _
+    exact ⟨(fun _ h => by cases h), (fun _ h => by cases h)⟩
+  case admit =>
+    expose_names
+    exact knownEdit current rfl rfl rfl (grantEpochForward committed)
   case close => exact closeKeepsOlder (by assumption) (by assumption) rfl
   case stop =>
     expose_names
-    exact stopFamilyKeepsOlder (by rw [epoch]; exact current) epoch
-  all_goals exact knownEdit (by assumption) rfl rfl rfl (Nat.le_refl _)
+    have scope := congrArg EscalationKey.issue epoch
+    change key.issue = i at scope
+    subst i
+    exact stopFamilyKeepsOlder current epoch
+  all_goals refine knownEdit ?_ rfl ?_ ?_ ?_
+  all_goals first | assumption | rfl | exact Nat.le_refl _
 
 private theorem versionMarkers {s t : V7.State} {p e} (step : V7.Step s p e t) : PreservesMarkers s.world t.world := by
   cases step <;> try exact unchanged rfl
   case engine => exact coreMarkers (by assumption)
-  case stopForChild => exact stopFamilyKeepsOlder (by assumption) rfl
+  case stopForChild => exact stopFamilyKeepsOlder (by assumption) (by assumption)
 
 private theorem admissionMarkers {s t : Admission.State} {p e} (step : Admission.Step s p e t)
     (allowed : Fleet.allowAdmission e) : PreservesMarkers s.world t.world := by
@@ -125,7 +133,11 @@ private theorem admissionMarkers {s t : Admission.State} {p e} (step : Admission
     split <;> try exact unchanged rfl
     split <;> try exact unchanged rfl
     split <;> try exact unchanged rfl
-    exact knownEdit (by assumption) rfl rfl rfl (grantEpochForward (by assumption))
+    refine knownEdit ?_ rfl ?_ ?_ ?_
+    · assumption
+    · rfl
+    · rfl
+    · exact grantEpochForward (by assumption)
   all_goals exact allowed.elim
 
 private theorem terminalMarkers {s t : World} {req : TerminalRequest} (step : TerminalCommit req s t) :
@@ -153,7 +165,9 @@ private theorem timedMarkers {s t : TimedFleet.State} {p e} (step : TimedFleet.S
 
 private theorem observedMarkers {s t : TimedFleet.State} {e} (step : AdmissionControls.DispatchObservation s e t) :
     PreservesMarkers (NativeDrain.world s) (NativeDrain.world t) := by
-  cases step <;> first | exact unchanged rfl | exact knownEdit (by assumption) rfl rfl rfl (Nat.le_refl _)
+  cases step <;> try exact unchanged rfl
+  all_goals refine knownEdit ?_ rfl ?_ ?_ ?_
+  all_goals first | assumption | rfl | exact Nat.le_refl _
 
 private theorem readyMarkers {s : TimedFleet.State} {id ticket w}
     (step : Move (NativeDrain.world s) .daemon (.receiveRunning id) w) :
@@ -164,13 +178,15 @@ private theorem readyMarkers {s : TimedFleet.State} {id ticket w}
 
 private theorem trainMarkers {flag s t f next p e} (step : NativeFinalization.StepWith flag s f p e t next) :
     PreservesMarkers (NativeDrain.world f) (NativeDrain.world next) := by
-  cases step <;> first | exact unchanged rfl | exact knownEdit (by assumption) rfl rfl rfl (Nat.le_refl _) | skip
+  cases step <;> try exact unchanged rfl
   case observeOpen =>
     unfold NativeFinalization.observeOpenFleet
-    split <;> first | exact unchanged rfl | exact knownEdit (by assumption) rfl rfl rfl (Nat.le_refl _)
+    split <;> try exact unchanged rfl
   case record =>
     unfold NativeFinalization.recordFleet
-    split <;> first | exact unchanged rfl | exact knownEdit (by assumption) rfl rfl rfl (Nat.le_refl _)
+    split <;> try exact unchanged rfl
+  all_goals refine knownEdit ?_ rfl ?_ ?_ ?_
+  all_goals first | assumption | rfl | exact Nat.le_refl _
 
 private theorem attachedMarkers (f : TimedFleet.State) (issue : IssueId) (next old : OpaqueModeDrain.State)
     (observes : RuleRunner.observeMode f issue old) :
@@ -188,7 +204,8 @@ private theorem drainMarkers {s t : NativeDrain.State} {f g p e owner}
   cases step <;> try exact unchanged rfl
   case fleet => cases addressed
   case cancelWorkerReservation => expose_names; cases successor <;> exact unchanged rfl
-  all_goals exact knownEdit (by assumption) rfl rfl rfl (Nat.le_refl _)
+  all_goals refine knownEdit ?_ rfl ?_ ?_ ?_
+  all_goals first | assumption | rfl | exact Nat.le_refl _
 
 private theorem nativeMarkers {s t : RuleRunner.State} {p e} (step : RuleRunner.Step Original s p e t) :
     PreservesMarkers (world s) (world t) := by
@@ -219,8 +236,13 @@ private theorem nativeMarkers {s t : RuleRunner.State} {p e} (step : RuleRunner.
   case duties =>
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact unchanged rfl
     case delivery => contradiction
-    case check => exact knownEdit (by assumption) rfl rfl rfl (Nat.le_refl _)
-    case finalized => expose_names; exact trainMarkers recorded
+    case check =>
+      refine knownEdit ?_ rfl ?_ ?_ ?_
+      all_goals first | assumption | rfl | exact Nat.le_refl _
+    case finalized =>
+      expose_names
+      intro invariant i x known
+      exact trainMarkers recorded invariant i x known
   case finalization => exact trainMarkers (by assumption)
   case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery] at fault
   case eligibility =>

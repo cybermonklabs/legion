@@ -43,14 +43,7 @@ theorem pendingChoiceOfObservedSupersession (r : Runner Original) (boot : Boots 
     (n : Nat) (key : EscalationKey) (since : Nat)
     (initial : (r.state n).native.choice.candidate key since)
     (scope : ∀ m ≥ n, (r.state m).native.choice.candidate key since →
-      NativeChoice.idleScope (timed (r.state m)) key)
-    (authoritative : ∀ m ≥ n, (r.state m).native.choice.candidate key since →
-      (r.state (m + 1)).native.choice.superseded key since →
-      ¬ NativeChoice.idleScope (timed (r.state (m + 1))) key →
-      IssueReplaced r (m + 1) key ∨ (∃ ask, CurrentWait (r.state (m + 1)) key ask) ∨
-        (∃ duty, DutyOpen (r.state (m + 1)) key duty) ∨
-        ∃ id req, (fleet (r.state (m + 1))).finalRequests id = some req ∧
-          req.key = key ∧ (fleet (r.state (m + 1))).finalReplies id = none) :
+      NativeChoice.idleScope (timed (r.state m)) key) :
     PendingChoice r n key := by
   apply Classical.byContradiction
   intro absent
@@ -68,7 +61,7 @@ theorem pendingChoiceOfObservedSupersession (r : Runner Original) (boot : Boots 
         subst actualSince
         exact absent ⟨since, initial, n + d, later, prior, Or.inl ⟨owed, selected, fresh, emitted, written⟩⟩
       · exact absent ⟨since, initial, n + d, later, prior, Or.inr
-          ⟨lost, marked, authoritative (n + d) later prior marked idle⟩⟩
+          ⟨lost, marked, idleScopeExitIsAuthoritative r boot (configured 0) (n + d) key (scope _ later prior) idle⟩⟩
   apply absent
   apply recurringIdleChoiceOpens r boot service limits configured n key since
   intro m later

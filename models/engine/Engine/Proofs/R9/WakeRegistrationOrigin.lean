@@ -308,6 +308,53 @@ private theorem acceptanceKeepsIntent {s t : RuleRunner.State} {p e i}
     cases ‹GapControls.Step _ _ _ _ _›
     exact timedAcceptanceKeepsIntent (by assumption)
 
+/-- A changed accepted pointer names the actual daemon acceptance. At
+that cut, its latest intent still matches; the answer bit need not be read. -/
+theorem newAcceptedWaitHasCurrentIntent (r : Runner Original) (boot : Boots r) {limits : Limits}
+    (configured : (r.state n).native.limits = some limits)
+    (key : EscalationKey) (id : Nat) (payload : PersonAsk)
+    (current : (timed (r.state (n + 1))).current key)
+    (fresh : (world (r.state n)).daemon.personWaits key.issue ≠ some id)
+    (registered : (world (r.state (n + 1))).daemon.personWaits key.issue = some id)
+    (stored : (world (r.state (n + 1))).dispatch.personAsks id = some payload) (belongs : payload.key = key) :
+    CurrentWait (r.state (n + 1)) key id := by
+  cases sender : r.senderEvent n with
+  | some action =>
+    rw [((r.senderMoveAt n action).mp sender).2.1] at registered
+    exact (fresh registered).elim
+  | none =>
+    have valid := r.valid n
+    rw [sender] at valid
+    have step : RuleRunner.Step Original (r.state n) (r.owner n) (r.event n) (r.state (n + 1)) := by
+      simpa only [Runner.policy, ite_self] using (valid.1 : RuleRunner.Step (r.policy n) _ _ _ _)
+    have selected := (nativeOrigin step key.issue id registered).resolve_left fresh
+    obtain ⟨actual, _, _, _, after, _, _, intent⟩ := acceptedSlotAt step selected limits configured
+    have exactId := Option.some.inj (registered.symm.trans after)
+    subst actual
+    have same := congrFun (acceptanceKeepsIntent step selected) key.issue
+    exact ⟨payload, stored, belongs, committedAskIsAuthored r boot (n + 1) id payload stored,
+      registered, same.trans intent, current⟩
+
+#print axioms newAcceptedWaitHasCurrentIntent
+
+/-- An established accepted pointer has its already committed payload.
+The payload cannot first appear after the pointer was written. -/
+theorem acceptedWaitHasCommittedPayload (r : Runner Original) (boot : Boots r) {limits : Limits}
+    (configured : ∀ j, (r.state j).native.limits = some limits) (n issue id : Nat)
+    (accepted : (world (r.state n)).daemon.personWaits issue = some id) :
+    ∃ payload, (world (r.state n)).dispatch.personAsks id = some payload := by
+  obtain ⟨author, earlier, seen, written⟩ := acceptedWaitHasWriter r boot n issue id accepted
+  change timedEvent (r.event author) = some (accepts issue) at seen
+  have actual := r.nativeStepAt author _ rfl (by intro a bad; rw [bad] at seen; cases seen)
+  have pinned : r.policy author = Original := by simp [Runner.policy]
+  rw [pinned] at actual
+  obtain ⟨oldId, payload, committed, _, after, _, _, _⟩ := acceptedSlotAt actual seen limits (configured author)
+  have sameId := Option.some.inj (written.symm.trans after)
+  subst oldId
+  exact ⟨payload, (recordedWakeRowsPersist r author n (Nat.le_of_lt earlier)).1 id payload committed⟩
+
+#print axioms acceptedWaitHasCommittedPayload
+
 /-- At the first cut of a new open wait the actual acceptance has just
 recorded the intent. A historical, already-answered registration cannot
 be mistaken for this new wait. -/
@@ -320,15 +367,8 @@ theorem firstOpenWaitHasCurrentIntent (r : Runner Original) (boot : Boots r) {li
   obtain ⟨id, payload, registered, stored, belongs, unanswered⟩ := waiting
   have fresh : (world (r.state n)).daemon.personWaits key.issue ≠ some id := by
     intro incumbent
-    obtain ⟨author, earlier, seen, written⟩ := acceptedWaitHasWriter r boot n key.issue id incumbent
-    change timedEvent (r.event author) = some (accepts key.issue) at seen
-    have actual := r.nativeStepAt author _ rfl (by intro a bad; rw [bad] at seen; cases seen)
-    have pinned : r.policy author = Original := by simp [Runner.policy]
-    rw [pinned] at actual
-    obtain ⟨oldId, original, committed, _, after, _, _, _⟩ := acceptedSlotAt actual seen limits (configured author)
-    have sameId := Option.some.inj (written.symm.trans after)
-    subst oldId
-    have oldPayload := (recordedWakeRowsPersist r author n (Nat.le_of_lt earlier)).1 id original committed
+    obtain ⟨original, oldPayload⟩ :=
+      acceptedWaitHasCommittedPayload r boot configured n key.issue id incumbent
     have newPayload := (recordedWakeRowsPersist r n (n + 1) (Nat.le_succ _)).1 id original oldPayload
     have agrees := Option.some.inj (stored.symm.trans newPayload)
     subst original
@@ -339,22 +379,8 @@ theorem firstOpenWaitHasCurrentIntent (r : Runner Original) (boot : Boots r) {li
         cases mark
         cases unanswered.symm.trans (configuredAnswerPersists r n id limits configured shown (n + 1) (Nat.le_succ _))
     exact noWait ⟨id, payload, incumbent, oldPayload, belongs, notAnswered⟩
-  cases sender : r.senderEvent n with
-  | some action =>
-    rw [((r.senderMoveAt n action).mp sender).2.1] at registered
-    exact (fresh registered).elim
-  | none =>
-    have valid := r.valid n
-    rw [sender] at valid
-    have step : RuleRunner.Step Original (r.state n) (r.owner n) (r.event n) (r.state (n + 1)) := by
-      simpa only [Runner.policy, ite_self] using (valid.1 : RuleRunner.Step (r.policy n) _ _ _ _)
-    have selected := (nativeOrigin step key.issue id registered).resolve_left fresh
-    obtain ⟨actual, _, _, _, after, _, _, intent⟩ := acceptedSlotAt step selected limits (configured n)
-    have exactId := Option.some.inj (registered.symm.trans after)
-    subst actual
-    have same := congrFun (acceptanceKeepsIntent step selected) key.issue
-    exact ⟨id, ⟨payload, stored, belongs, committedAskIsAuthored r boot (n + 1) id payload stored,
-      registered, same.trans intent, current⟩, unanswered⟩
+  exact ⟨id, newAcceptedWaitHasCurrentIntent r boot (configured n) key id payload current fresh registered stored belongs,
+    unanswered⟩
 
 #print axioms firstOpenWaitHasCurrentIntent
 

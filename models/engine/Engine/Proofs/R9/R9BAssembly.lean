@@ -6,7 +6,6 @@ import Engine.Proofs.R9.WakeProgress
 import Engine.Proofs.R9.WorkingClassification
 import Engine.Proofs.R9.WorkingReader
 import Engine.Proofs.R9.WorkerRetention
-import Engine.Proofs.Outbox.Progress
 
 namespace Engine.V7.Contracts.Proofs.R9
 
@@ -17,6 +16,7 @@ service for the current native reader, idle-choice service, and silent
 replacement. Wake settlement uses the same drain service as Working. -/
 theorem r9BOfExactServices (r : Runner Original) (input : InputTrace) (boot : Boots r)
     (causal : CausalInputs r input) (service : Temporal r)
+    (outboxes : OutboxProgress r)
     (drains : ∀ n key, (timed (r.state n)).current key → (fleet (r.state n)).hasAdmittedSlot key →
       ∀ old target, IssueDrainPhase (r.state n) key.issue old target → CutoverOwed r n key)
     (reader : ∀ n key attempt, (timed (r.state n)).current key → (fleet (r.state n)).hasAdmittedSlot key →
@@ -36,7 +36,6 @@ theorem r9BOfExactServices (r : Runner Original) (input : InputTrace) (boot : Bo
     intro n m key ask _ exactWake id ticket owed record queued belongs role source stored recordKey
     exact wakePendingStartOfAdmittedDrainService r input boot causal service config n m id ask owed key ticket record
       exactWake queued belongs role recordKey source stored (fun j current admitted phase => drains j key current admitted .a2 .a1 phase)
-  have outboxes := Outbox.outboxProgress r input boot causal service.2.1 service.1 input.limits config
   refine ⟨workingCasesOfDrainAndReaderService r input boot causal service config outboxes drains ?_,
     certifiedKeepPersonWait r input boot causal, wake, certifiedParentProgress r input boot causal service,
     silent, certifiedWorkerRetention r input boot⟩
