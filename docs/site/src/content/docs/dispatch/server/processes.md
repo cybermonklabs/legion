@@ -193,7 +193,7 @@ What the two processes share, and what each keeps to itself:
   A write by a release before that migration sets only `until`, and the migration's trigger then makes the whole hold hold every transport, since nothing says which limit it is.
   When a query with an installation token meets a secondary limit, Dispatch also records the limit under `graphql` and pauses every installation's GraphQL queries for the wait GitHub gave, as a precaution.
   A call under an active hold fails without asking GitHub, except for the rate reading's `ReadPastHold`, which is sent past a REST call's primary limit alone and held by the part of a hold that holds every transport.
-  The proxy can use a kept answer for a held read, or answers `503 GITHUB_RATE_LIMITED` with `Retry-After` and logs `dispatch: GitHub proxy answered a rate limit` at WARN (`proxyREST` in `internal/dispatch/githubapi/proxy.go`).
+  The proxy can use a kept answer for a held read, or answers `503 GITHUB_RATE_LIMITED` with `Retry-After` (`proxyREST` in `internal/dispatch/githubapi/proxy.go`; the [access log](/legion/dispatch/server/access-log/) page lists the proxy's answers and the lines they write).
   A delivery intake read fails and is acknowledged as any failure is, and the five-minute reconcile catches up once the limit ends.
   The [webhook redelivery sweep](/legion/dispatch/server/webhook-redelivery/) stops.
   A database that cannot be read or written leaves each process to GitHub's own answers, with a log line.
@@ -201,17 +201,9 @@ What the two processes share, and what each keeps to itself:
   GitHub budgets the installation, not the token, and storing tokens would put live credentials in Postgres and its backups.
   A repository's installation is remembered for ten minutes, so every process finds an App moved to another installation within that.
 
-- The GitHub proxy answers its other failures in the process that meets them (`proxyREST` in `internal/dispatch/githubapi/proxy.go`).
-  A repository with no installation, or with a suspended one, answers `404 GITHUB_APP_NOT_INSTALLED`, whose error says when the installation is suspended, and logs no line.
-  Each process remembers up to 256 such repositories for one minute, and answers them again without asking GitHub.
-  A server with no App key answers `503 GITHUB_TOKEN_UNAVAILABLE` and logs `dispatch: GitHub proxy has no App key` at WARN.
-  A token mint that fails for a reason other than a rate limit answers `502 GITHUB_UPSTREAM` and logs `dispatch: GitHub proxy could not mint an installation token` at WARN.
-  When GitHub answers a read with a `5xx`, the read gets no answer, or a limit holds it, the process serves its kept answer of that read if it was validated at most 10 minutes ago and no newer check-run read marked it stale.
-  That answer carries `Age` in whole seconds, and the proxy logs `dispatch: GitHub proxy served a kept answer` at WARN with GitHub's status, the read's error or the limit.
-  Without such an answer, a `5xx` answers `502 GITHUB_UPSTREAM` with `GitHub answered <status>`, and a read with no answer, such as a timeout or a dropped connection, answers `502 GITHUB_UPSTREAM` with `GitHub read failed`.
-  Both log `dispatch: GitHub proxy read failed` at WARN with GitHub's status or the read's error.
-  A body over the proxy's size limit, or a check-run or workflow-run body that does not decode, also answers `502 GITHUB_UPSTREAM`, with an error that names it, and logs the same WARN line.
-  A failed mint, or a read with no answer, whose client closed the request first logs no WARN line: its access-log line reads `499`.
+- Each process keeps the GitHub proxy's memory to itself (`internal/dispatch/githubapi/cache.go`), so two processes can answer one read differently for a while.
+  A process remembers up to `proxyAbsentRepositories` repositories with no installation, or a suspended one, each for `proxyAbsentWindow`, and answers each with the same `404` again without asking GitHub.
+  It keeps the answers of its own reads, and serves one it validated at most `proxyStaleIfError` ago when GitHub fails or limits that read, unless a newer check-run read marked it stale.
 
 - Dispatch processes share two PostgreSQL advisory locks per GitHub App installation, one for bulk GraphQL reads and one for targeted reads.
   A query holds its lock for one request and any work to record the response's cooldown.
@@ -533,10 +525,12 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
 - **Routes.**
   A route is added freely.
-  Build N answers a route that only build N+1 serves with the JSON `404 NOT_FOUND` `no route for <METHOD> <path>`, or `404 NO_ROUTE` with the same message under `/api/v2` (`writeNoRoute`), and it answers a known path asked with a method it does not serve the same way (`staticHandler` in `internal/dispatch/routes/router.go`).
+  Build N answers a route that only build N+1 serves with the JSON `404 NOT_FOUND` `no route for <METHOD> <path>`, or `404 NO_ROUTE` with the same message under `/api/v2` (`writeNoRoute`).
+  Every route the router mounts but the GitHub proxy takes only its own methods, so a known path under the server's roots (`serverRoots`: `/api`, `/v1`, `/auth`, `/ws` and `/healthz`) asked with a method it does not serve reaches `staticHandler` (`internal/dispatch/routes/router.go`) and is answered the same way.
   The page (`web/src/api/client.ts`), on either code, and the `dispatch` command (`packages/envoy-client/src/dispatch-http.ts`), on `404 NOT_FOUND` alone (`isNoRoute` in each), send that request again, with the same body, after 1, 2 and 4 seconds, each wait jittered by a quarter:
   no handler ran, and the next attempt can reach the other build.
   After the last attempt they say that the action is not offered yet because a release is in progress.
+  The GitHub proxy, `/api/github/rest/`, takes every method, and answers a signed-in caller's request with any method but `GET` with `405 METHOD_NOT_ALLOWED` (`proxyREST`).
   A route is removed only in the release after the one that stops calling it, so no page or command still serving calls a route that is gone.
 
 - **Query values and opaque tokens** (a cursor, a `kind`, an enum value in a query): reader-first.
