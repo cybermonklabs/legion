@@ -1,2 +1,2 @@
 import Engine.Proofs.R12b.ParentHistory
-import Engine.Proofs.R12b.EarlyWakePrefix
+import Engine.Proofs.R12b.EarlyDebt

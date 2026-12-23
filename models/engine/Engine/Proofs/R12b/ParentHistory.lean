@@ -2,8 +2,9 @@ import Engine.Proofs.R12b.ParentFork
 import Engine.Proofs.R12b.ReplayHistory
 import Engine.Proofs.FairContinuation.Prefix
 import Engine.Proofs.R12b.SettledClock
-import Engine.Proofs.R12b.AttemptEnd
 import Engine.Proofs.R12b.PulseTail
+import Engine.Proofs.R12b.PrefixSplice
+import Engine.Proofs.R12a2.CloseMail
 
 namespace Engine.V7.Proofs.R12b.ParentTrace
 
@@ -512,52 +513,6 @@ theorem oneSlotOpensIdleChoice (merge : OpaqueMerge.State) (v : ParentCapacityCo
   exact ⟨.openChoice _ key 8 0 {} rfl (choiceSeed merge) (idleAtChoice merge) ⟨rfl, rfl⟩ rfl,
     rfl, current, rfl⟩
 
-private def idleRead (s : RuleRunner.State) : NativeDuties.State :=
-  { s.native.duties with reads := put s.native.duties.reads (.work 8, 3) (some key) }
-
-def readIdleChoice (merge : OpaqueMerge.State) : RuleRunner.State :=
-  let s := openedChoice merge
-  { s with native := s.native.captureDutyInput (idleRead s) s.native.finalization (.work 8) 3 s.fleet.now }
-
-set_option maxHeartbeats 1000000 in
-/-- Native receipt of the competing idle choice is distinct from a receipt
-of the overdue child duty. It leaves the accepted child wait untouched. -/
-theorem oneSlotReadsIdleChoice (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) :
-    RuleRunner.Step (rules v) (openedChoice merge) .daemon (.dutyInput (.work 8) 3) (readIdleChoice merge) ∧
-    (readIdleChoice merge).native.duties.reads (.work 8, 3) = some key ∧
-    (readIdleChoice merge).native.firstDeliveryAt (.work 8, 3) = some 1 ∧
-    duty.current (world (readIdleChoice merge)) ∧ (fleet (readIdleChoice merge)).engine.owed duty = none := by
-  let s := openedChoice merge
-  have delivery : NativeDuties.Step s.native.duties s.fleet s.native.finalization .daemon
-      (.delivery (.work 8) 3) (idleRead s) s.fleet s.native.finalization :=
-    .delivery _ _ _ _ _ key ⟨choiceDebt, rfl, rfl, rfl⟩
-      ⟨parent, rfl, rfl, Or.inl rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, trivial⟩
-  have reader : s.nativeDutyReader key (.work 8) 3 :=
-    Or.inl ⟨⟨parent, rfl, rfl, rfl, rfl, rfl⟩, Or.inl rfl⟩
-  exact ⟨.dutyInput _ (.deliver delivery) (by intro _ impossible; cases impossible) (s.intakeOfReader _ _ _ reader),
-    rfl, rfl, (oneSlotOpensIdleChoice merge v).2.2.1, rfl⟩
-
-set_option maxHeartbeats 1000000 in
-def afterIdleReaderEnd (merge : OpaqueMerge.State) : RuleRunner.State :=
-  AttemptEnd.state (readIdleChoice merge) 3 ⟨key, .architect, .running⟩
-
-/-- Ending the reader after its delivery changes neither the child wait
-nor the unpaid child duty. -/
-theorem oneSlotEndsIdleReader (merge : OpaqueMerge.State) :
-    RuleRunner.Step (rules .dropsOverdueChildDuty) (readIdleChoice merge) .daemon
-      (.fleet (AttemptEnd.label 3)) (afterIdleReaderEnd merge) ∧
-    (world (afterIdleReaderEnd merge)).daemon.attempts 3 = some ⟨key, .architect, .ended⟩ ∧
-    duty.current (world (afterIdleReaderEnd merge)) ∧ (fleet (afterIdleReaderEnd merge)).engine.owed duty = none := by
-  have kept : (rules .dropsOverdueChildDuty).parent.keeps (AttemptEnd.label 3) := Or.inr (fun impossible => impossible)
-  exact ⟨AttemptEnd.step rfl rfl rfl rfl rfl kept, rfl,
-    (oneSlotReadsIdleChoice merge .dropsOverdueChildDuty).2.2.2.1, rfl⟩
-
-#print axioms afterIdleReaderEnd
-#print axioms oneSlotEndsIdleReader
-
-#print axioms readIdleChoice
-#print axioms oneSlotReadsIdleChoice
-
 #print axioms oneSlotOpensIdleChoice
 
 #print axioms laterMutantEnqueueOmitsDuty
@@ -773,15 +728,17 @@ private theorem captureKeepsBlockedChoice (choice : NativeChoice.State) (f : Tim
       · exact earlier
       · exact (empty k n candidate).elim
     · exact Or.inl
-  change { choice with candidate := (choice.capture f f).candidate,
-    superseded := (choice.capture f f).superseded } = choice
-  rw [candidates, superseded]
-  cases choice
-  rfl
+  have rebuilt : ({ choice with
+      candidate := (choice.capture f f).candidate
+      superseded := (choice.capture f f).superseded } : NativeChoice.State) = choice := by
+    rw [candidates, superseded]
+    cases choice
+    rfl
+  exact rebuilt
 
+set_option maxHeartbeats 1000000 in
 /-- On the selected fault, the still-owed enqueue label can be handled at
 every clock sample. The run does not advance the child duty by taking it. -/
-set_option maxHeartbeats 1000000 in
 theorem personWaitMutantEnqueueStutters (merge : OpaqueMerge.State) (n : Nat) :
     let s := personWaitClock merge n
     RuleRunner.Step (rules .dropsOverdueChildDuty) s .daemon (.fleet enqueueLabel) s := by
@@ -802,10 +759,11 @@ theorem personWaitMutantEnqueueStutters (merge : OpaqueMerge.State) (n : Nat) :
     split <;> simp
   have config : s.native.limits = some {} := rfl
   have pending : s.native.pendingRelease = none := rfl
+  have observes : NativeChoice.observesFleet enqueueLabel = true := rfl
+  have duties : s.native.duties.captureFleet s.fleet s.fleet enqueueLabel = s.native.duties := rfl
   have frame : s.native.captureFleet s.fleet enqueueLabel s.fleet = s.native := by
     simp only [RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet, config,
-      Option.isSome, ite_true, drain, meter, pending, enqueueLabel, NativeChoice.observesFleet, Bool.and_self,
-      NativeDuties.State.captureFleet, choice]
+      Option.isSome, ite_true, drain, meter, pending, observes, Bool.and_true, duties, choice]
     generalize s.native = prior at config pending ⊢
     cases prior
     cases config
@@ -825,10 +783,10 @@ private def personWaitingOwed (merge : OpaqueMerge.State) :=
     (fleet s).engine with owed := put (fleet s).engine.owed duty (some ⟨1, 2⟩) } } }
 
 theorem personWaitingRecordsChildDuty (merge : OpaqueMerge.State) :
-    ∃ pending,
-      RuleRunner.Step Original (personWaitClock merge 0) .daemon (.fleet enqueueLabel) pending ∧
-      RuleRunner.Step Original pending .dispatch (.fleet commitLabel) (personWaitingOwed merge) ∧
-      (fleet (personWaitingOwed merge)).engine.owed duty = some ⟨1, 2⟩ := by
+    let pending := parentEnqueueState (personWaitClock merge 0) duty (personWaitQueued merge 0)
+    RuleRunner.Step Original (personWaitClock merge 0) .daemon (.fleet enqueueLabel) pending ∧
+    RuleRunner.Step Original pending .dispatch (.fleet commitLabel) (personWaitingOwed merge) ∧
+    (fleet (personWaitingOwed merge)).engine.owed duty = some ⟨1, 2⟩ := by
   let s := parentEnqueueState (personWaitClock merge 0) duty (personWaitQueued merge 0)
   let t := (personWaitingOwed merge).fleet
   have current : duty.current (world s) := (personWaitEnqueueFork merge 0).2.2.1
@@ -838,7 +796,7 @@ theorem personWaitingRecordsChildDuty (merge : OpaqueMerge.State) :
     refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
     · rintro _ ⟨kind, _⟩ _ wrote; cases kind <;> cases wrote
     · rintro _ ⟨kind, _⟩ wrote; cases kind <;> cases wrote
-  exact ⟨s, (personWaitEnqueueFork merge 0).1,
+  exact ⟨(personWaitEnqueueFork merge 0).1,
     liftNative .original commit rfl rfl (Or.inl rfl) trivial ⟨trivial, trivial⟩ drain, rfl⟩
 
 private abbrev parentInput : NativeDuties.Duty := .parent duty
@@ -848,9 +806,10 @@ private def parentIntake (s : RuleRunner.State) : NativeDuties.State :=
 
 def personWaitingDelivered (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := personWaitingOwed merge
-  { s with fleet := NativeDuties.deliver s.fleet parentInput 3
+  { s with fleet := NativeDuties.deliver s.fleet parentInput 3,
     native := s.native.captureDutyInput (parentIntake s) s.native.finalization parentInput 3 s.fleet.now }
 
+set_option maxHeartbeats 1200000 in
 /-- Both arms admit the same outside delivery. The original records its
 parent reader, while a real intake without an offered duty has no effect. -/
 theorem personWaitingMatchedParentDelivery (merge : OpaqueMerge.State) :
@@ -872,7 +831,7 @@ theorem personWaitingMatchedParentDelivery (merge : OpaqueMerge.State) :
       .daemon (.delivery parentInput 3) next t z := by
     rintro ⟨next, t, z, offered⟩
     cases offered
-    obtain ⟨_, _, _, impossible, _⟩ := (‹NativeDuties.Open _ _ _› : NativeDuties.Open _ _ parentInput)
+    obtain ⟨_, _, ⟨_, impossible⟩, _, _⟩ := (‹NativeDuties.Open _ _ _› : NativeDuties.Open _ _ parentInput)
     cases impossible
   refine ⟨.dutyInput _ (.deliver edge) (by intro _ h; cases h) (s.intakeOfReader _ _ _ reader), ?_, rfl⟩
   have ignored := RuleRunner.Step.dutyInput (rules := rules .dropsOverdueChildDuty) bad
@@ -883,14 +842,136 @@ theorem personWaitingMatchedParentDelivery (merge : OpaqueMerge.State) :
 #print axioms personWaitingDelivered
 #print axioms personWaitingMatchedParentDelivery
 
+open FairContinuation Engine.V7.Contracts.Proofs.R12a2
+
+private def personSuffix (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) : Prefix (rules v) 4 where
+  state
+    | 0 => due merge
+    | 1 => personAuthored merge
+    | 2 => personCommitted merge
+    | 3 => personDeclared merge
+    | _ => parentPersonWaiting merge
+  sender _ := {}
+  owner
+    | 0 | 2 => .agent
+    | 1 => .dispatch
+    | _ => .daemon
+  event
+    | 0 => .fleet authorPersonLabel
+    | 1 => .fleet commitPersonLabel
+    | 2 => .fleet declarePersonLabel
+    | _ => .fleet registerPersonLabel
+  senderEvent _ := none
+  valid n before := by
+    rcases n with _ | _ | _ | _ | later
+    · exact CloseMail.normalLocalStep (authorPerson merge v) trivial
+    · exact CloseMail.normalLocalStep (commitPerson merge v) trivial
+    · exact CloseMail.normalLocalStep (declarePerson merge v) trivial
+    · exact CloseMail.normalLocalStep (registerPerson merge v) trivial
+    · omega
+
+def parentPersonPrefix (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) : Prefix (rules v) 18 :=
+  appendPrefix (configuredParentDuePrefix merge v) (personSuffix merge v)
+    (configuredParentDuePrefixEnds merge v).symm rfl
+
+private abbrev parentArm (faulty : Bool) : ParentCapacityControls.Variant :=
+  if faulty then .dropsOverdueChildDuty else .original
+
+private def afterParentDelivery (merge : OpaqueMerge.State) (faulty : Bool) : RuleRunner.State :=
+  if faulty then personWaitClock merge 0 else personWaitingDelivered merge
+
+private def paysAndReads (merge : OpaqueMerge.State) (faulty : Bool) : Prefix (rules (parentArm faulty)) 3 where
+  state
+    | 0 => personWaitClock merge 0
+    | 1 => if faulty then personWaitClock merge 0 else
+        parentEnqueueState (personWaitClock merge 0) duty (personWaitQueued merge 0)
+    | 2 => if faulty then personWaitClock merge 0 else personWaitingOwed merge
+    | _ => afterParentDelivery merge faulty
+  sender _ := {}
+  owner
+    | 1 => if faulty then .daemon else .dispatch
+    | _ => .daemon
+  event
+    | 0 => .fleet enqueueLabel
+    | 1 => .fleet (if faulty then enqueueLabel else commitLabel)
+    | _ => .dutyInput parentInput 3
+  senderEvent _ := none
+  valid n before := by
+    rcases n with _ | _ | _ | later
+    · cases faulty
+      · exact CloseMail.normalLocalStep (personWaitingRecordsChildDuty merge).1 trivial
+      · exact CloseMail.normalLocalStep (personWaitMutantEnqueueStutters merge 0) trivial
+    · cases faulty
+      · exact CloseMail.normalLocalStep (personWaitingRecordsChildDuty merge).2.1 trivial
+      · exact CloseMail.normalLocalStep (personWaitMutantEnqueueStutters merge 0) trivial
+    · cases faulty
+      · exact CloseMail.normalLocalStep (personWaitingMatchedParentDelivery merge).1 trivial
+      · exact CloseMail.normalLocalStep (personWaitingMatchedParentDelivery merge).2.1 trivial
+    · omega
+
+private def parentGrant : RuleRunner.RequestRef := .grant 3
+private def parentGrantReply : RuleRunner.ReplyPayload := .grant (.committed ⟨0, 2⟩)
+private def parentReceived := CloseMail.received {} parentGrant parentGrantReply
+
+private def settlesParentGrant (merge : OpaqueMerge.State) (faulty : Bool) :
+    Prefix (rules (parentArm faulty)) 3 where
+  state _ := afterParentDelivery merge faulty
+  sender
+    | 0 => {}
+    | 1 => CloseMail.offered {} parentGrant
+    | 2 => CloseMail.arrived {} parentGrant
+    | _ => parentReceived
+  owner
+    | 0 => .dispatch
+    | _ => .daemon
+  event
+    | 0 => .sender (.offer parentGrant)
+    | 1 => .sender (.arrive parentGrant)
+    | _ => .sender (.receive parentGrant)
+  senderEvent
+    | 0 => some (.offer parentGrant)
+    | 1 => some (.arrive parentGrant)
+    | _ => some (.receive parentGrant)
+  valid n before := by
+    have recorded : RuleRunner.RequestRecorded (afterParentDelivery merge faulty) parentGrant := by
+      cases faulty <;> intro h <;> cases h
+    have durable : RuleRunner.DurableReply (afterParentDelivery merge faulty) parentGrant = some parentGrantReply := by
+      cases faulty <;> rfl
+    have quiet : (afterParentDelivery merge faulty).native.pendingInput = none := by cases faulty <;> rfl
+    obtain ⟨offer, arrive, receive⟩ := CloseMail.exchange (rules := rules (parentArm faulty))
+      (fun _ h => by cases h) recorded durable (CloseMail.vacantEmpty parentGrant) quiet
+    rcases n with _ | _ | _ | later
+    · exact offer
+    · exact arrive
+    · exact receive
+    · omega
+
+private def parentDeliveryPrefix (merge : OpaqueMerge.State) (faulty : Bool) :
+    Prefix (rules (parentArm faulty)) 21 :=
+  appendPrefix (parentPersonPrefix merge (parentArm faulty)) (paysAndReads merge faulty) rfl rfl
+
+def parentMatchedPrefix (merge : OpaqueMerge.State) (faulty : Bool) : Prefix (rules (parentArm faulty)) 24 :=
+  appendPrefix (parentDeliveryPrefix merge faulty) (settlesParentGrant merge faulty)
+    (appendPrefixEnd (parentPersonPrefix merge (parentArm faulty)) (paysAndReads merge faulty) rfl rfl).1.symm
+    (appendPrefixEnd (parentPersonPrefix merge (parentArm faulty)) (paysAndReads merge faulty) rfl rfl).2.symm
+
+theorem parentMatchedPrefixEnds (merge : OpaqueMerge.State) (faulty : Bool) :
+    (parentMatchedPrefix merge faulty).state 24 = afterParentDelivery merge faulty ∧
+    (parentMatchedPrefix merge faulty).sender 24 = parentReceived :=
+  appendPrefixEnd (parentDeliveryPrefix merge faulty) (settlesParentGrant merge faulty) _ _
+
+#print axioms parentPersonPrefix
+#print axioms parentMatchedPrefix
+#print axioms parentMatchedPrefixEnds
+
 def parentWaitMutantTail (merge : OpaqueMerge.State) : Runner (rules .dropsOverdueChildDuty) :=
-  pulseTail (parentPersonWaiting merge) {} 1 (.fleet enqueueLabel)
+  pulseTail (parentPersonWaiting merge) parentReceived 1 (.fleet enqueueLabel)
     (fun n => ⟨personWaitMutantEnqueueStutters merge n, rfl, Or.inr (Or.inl trivial)⟩)
     (fun n => ⟨personWaitClockStep merge .dropsOverdueChildDuty n, rfl, Or.inr (Or.inl trivial)⟩)
 
 def parentWaitOriginalTail (merge : OpaqueMerge.State) : Runner Original :=
   let s := personWaitingDelivered merge
-  pulseTail s {} 1 (.fleet (.base (.engine (.engine .reboot))))
+  pulseTail s parentReceived 1 (.fleet (.base (.engine (.engine .reboot))))
     (fun _ => ⟨Settled.settledReboot _ rfl rfl rfl rfl rfl, rfl, Or.inr (Or.inl trivial)⟩)
     (fun n => ⟨settledClockStep s (1 + n) rfl rfl rfl rfl (parentWaitHasNoWorker merge),
       rfl, Or.inr (Or.inl trivial)⟩)
@@ -922,5 +1003,361 @@ theorem parentMutantTailRecurrentlyAttemptsEnqueue (merge : OpaqueMerge.State) :
 
 #print axioms parentPersonWaiting
 #print axioms parentCanWaitOnPersonWithoutPayingChild
+
+private def parentTailPoint (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) : RuleRunner.State :=
+  atClock (afterParentDelivery merge faulty) (1 + n)
+
+private theorem parentTailSlotKey {merge faulty n k}
+    (held : (fleet (parentTailPoint merge faulty n)).hasAdmittedSlot k) : k = key := by
+  obtain ⟨res, member, same, _⟩ := held
+  have singleton : res ∈ [⟨3, key, ⟨1, 0⟩, .needsGrant⟩] := by cases faulty <;> exact member
+  have only := List.mem_singleton.mp singleton
+  subst res
+  exact same.symm
+
+private theorem parentTailPersonWait (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) :
+    (world (parentTailPoint merge faulty n)).openPersonWait key := by
+  cases faulty <;> exact ⟨2, personAsk, rfl, rfl, rfl, rfl⟩
+
+theorem parentTailHasNoIdleOffer (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) (k : EscalationKey) :
+    ¬ NativeChoice.idleScope (parentTailPoint merge faulty n).fleet k := by
+  intro idle
+  have same := parentTailSlotKey idle.2.1
+  subst k
+  obtain ⟨id, ask, registered, committed, keyMatches, _⟩ := parentTailPersonWait merge faulty n
+  exact idle.2.2.1 id ask registered committed keyMatches
+
+theorem parentTailHasNoSilentReplacement (merge : OpaqueMerge.State) (faulty : Bool) (n id attempt : Nat)
+    {t : RuleRunner.State} :
+    ¬ RuleRunner.Step (rules (parentArm faulty)) (parentTailPoint merge faulty n) .daemon
+      (.replaceSilent id attempt) t := by
+  intro move
+  cases move
+  obtain ⟨_, recorded⟩ : ∃ owed, (world (parentTailPoint merge faulty n)).dispatch.obligations id = some owed :=
+    ⟨_, by assumption⟩
+  cases faulty <;> cases recorded
+
+theorem parentTailHasNoUnreadDelivery (merge : OpaqueMerge.State) (faulty : Bool) (n attempt : Nat)
+    (which : NativeDuties.Duty) {next fleet finalization} :
+    ¬ NativeDuties.Step (parentTailPoint merge faulty n).native.duties (parentTailPoint merge faulty n).fleet
+      (parentTailPoint merge faulty n).native.finalization .daemon (.delivery which attempt) next fleet finalization := by
+  intro offered
+  cases offered
+  expose_names
+  cases which with
+  | work id =>
+    obtain ⟨owed, found, _⟩ := openDuty
+    cases faulty <;> cases found
+  | refusal id =>
+    obtain ⟨owed, found, _⟩ := openDuty
+    cases faulty <;> cases found
+  | parent childDuty =>
+    obtain ⟨parentKey, _, ⟨entry, found⟩, _, _⟩ := openDuty
+    cases faulty
+    · have check : put (fun _ => (none : Option ParentDuty)) duty (some ⟨1, 2⟩) childDuty = some entry := found
+      have matches : childDuty = duty := by
+        by_cases same : childDuty = duty
+        · exact same
+        · simp [put, same] at check
+      subst childDuty
+      rw [← parentKey] at reader
+      have authority : some 3 = some attempt := reader.1
+      have same := Option.some.inj authority
+      subst attempt
+      have read := fresh.1
+      change some key = none at read
+      cases read
+    · cases found
+
+#print axioms parentTailHasNoIdleOffer
+#print axioms parentTailHasNoSilentReplacement
+#print axioms parentTailHasNoUnreadDelivery
+
+private theorem parentOriginalTailStarts (merge : OpaqueMerge.State) :
+    (parentWaitOriginalTail merge).state 0 = (parentMatchedPrefix merge false).state 24 :=
+  (parentMatchedPrefixEnds merge false).1.symm
+
+private theorem parentMutantTailStarts (merge : OpaqueMerge.State) :
+    (parentWaitMutantTail merge).state 0 = (parentMatchedPrefix merge true).state 24 :=
+  (parentMatchedPrefixEnds merge true).1.symm
+
+def parentOriginalRun (merge : OpaqueMerge.State) : Runner Original :=
+  (parentMatchedPrefix merge false).join (parentWaitOriginalTail merge) rfl
+    (parentOriginalTailStarts merge) (parentMatchedPrefixEnds merge false).2.symm
+
+def parentMutantRun (merge : OpaqueMerge.State) : Runner (rules .dropsOverdueChildDuty) :=
+  (parentMatchedPrefix merge true).join (parentWaitMutantTail merge) rfl
+    (parentMutantTailStarts merge) (parentMatchedPrefixEnds merge true).2.symm
+
+private def originalRunBefore (merge : OpaqueMerge.State) :=
+  (parentMatchedPrefix merge false).joinBefore (parentWaitOriginalTail merge) rfl
+    (parentOriginalTailStarts merge) (parentMatchedPrefixEnds merge false).2.symm
+
+private def mutantRunBefore (merge : OpaqueMerge.State) :=
+  (parentMatchedPrefix merge true).joinBefore (parentWaitMutantTail merge) rfl
+    (parentMutantTailStarts merge) (parentMatchedPrefixEnds merge true).2.symm
+
+theorem parentPairBoots (merge : OpaqueMerge.State) : Boots (parentOriginalRun merge) ∧ Boots (parentMutantRun merge) := by
+  constructor
+  · unfold Boots parentOriginalRun
+    rw [((originalRunBefore merge).1 0 (by decide)).1, ((originalRunBefore merge).1 0 (by decide)).2]
+    exact ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, (by intro _ h; cases h), (by intro _ h; cases h), rfl, rfl⟩
+  · unfold Boots parentMutantRun
+    rw [((mutantRunBefore merge).1 0 (by decide)).1, ((mutantRunBefore merge).1 0 (by decide)).2]
+    exact ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, (by intro _ h; cases h), (by intro _ h; cases h), rfl, rfl⟩
+
+private theorem personWaitingDue (merge : OpaqueMerge.State) (b : Boundary)
+    (limit : b.admissionLimit duty.child.issue = 1) : ParentDue (personWaitClock merge 0) b duty := by
+  have exactDue := (parentCanWaitOnPersonWithoutPayingChild merge .original).2.2.2.1
+  refine ⟨exactDue.1, exactDue.2.1, exactDue.2.2.1, ?_⟩
+  change ∃ t, (fleet (personWaitClock merge 0)).engine.eligibleSince duty.child = some t ∧
+    t + b.admissionLimit duty.child.issue ≤ (timed (personWaitClock merge 0)).now
+  rw [limit]
+  exact ⟨0, rfl, by decide⟩
+
+theorem parentPairAtCapacity (merge : OpaqueMerge.State) (input : InputTrace) :
+    AtCapacity (parentOriginalRun merge) (project (parentOriginalRun merge) input) 18 duty ∧
+    AtCapacity (parentMutantRun merge) (project (parentMutantRun merge) input) 18 duty := by
+  constructor
+  · have due := personWaitingDue merge (project (parentOriginalRun merge) input) rfl
+    unfold AtCapacity parentOriginalRun
+    rw [((originalRunBefore merge).1 18 (by decide)).1]
+    exact ⟨rfl, rfl, rfl, due, rfl⟩
+  · have due := personWaitingDue merge (project (parentMutantRun merge) input) rfl
+    unfold AtCapacity parentMutantRun
+    rw [((mutantRunBefore merge).1 18 (by decide)).1]
+    exact ⟨rfl, rfl, rfl, due, rfl⟩
+
+theorem parentPairDistinguishesDuty (merge : OpaqueMerge.State) :
+    (fleet ((parentOriginalRun merge).state 20)).engine.owed duty = some ⟨1, 2⟩ ∧
+    ∀ n ≥ 18, duty.current (world ((parentMutantRun merge).state n)) ∧
+      (fleet ((parentMutantRun merge).state n)).engine.owed duty = none := by
+  constructor
+  · unfold parentOriginalRun
+    rw [((originalRunBefore merge).1 20 (by decide)).1]
+    rfl
+  · intro n later
+    by_cases earlier : n < 24
+    · have observed := ((mutantRunBefore merge).1 n (by omega)).1
+      unfold parentMutantRun
+      rw [observed]
+      have cases : n = 18 ∨ n = 19 ∨ n = 20 ∨ n = 21 ∨ n = 22 ∨ n = 23 := by omega
+      rcases cases with rfl | rfl | rfl | rfl | rfl | rfl <;>
+        exact (personWaitEnqueueFork merge 0).2.2
+    · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 24 ≤ n by omega)
+      unfold parentMutantRun
+      rw [(parentMatchedPrefix merge true).joinStateAtTail]
+      exact parentMutantTailRetainsUnpaidDuty merge k
+
+#print axioms parentOriginalRun
+#print axioms parentMutantRun
+#print axioms parentPairBoots
+#print axioms parentPairAtCapacity
+#print axioms parentPairDistinguishesDuty
+
+private theorem onlyCurrentChildDuty {merge faulty n k}
+    (cause : k.cause = .childOverdue)
+    (current : k.current (world (parentTailPoint merge faulty n)))
+    (episode : (fleet (parentTailPoint merge faulty n)).engine.firstOrRearmed k (timed (parentTailPoint merge faulty n)).now) :
+    k = duty := by
+  obtain ⟨link, parentRow, childRow, parentFound, childFound, parentKey, childCurrent, _, _⟩ := current
+  have parentLink : put (fun _ : IssueId => (none : Option IssueId)) 1 (some 0) k.child.issue =
+      some k.parent.issue := by cases faulty <;> exact link
+  have childId : k.child.issue = 1 := by
+    by_cases atId : k.child.issue = 1
+    · exact atId
+    · simp [put, atId] at parentLink
+  have parentId : k.parent.issue = 0 := by
+    rw [childId] at parentLink
+    exact (Option.some.inj parentLink).symm
+  have p : parentRow = parent := by
+    rw [parentId] at parentFound
+    have found : some parent = some parentRow := by cases faulty <;> exact parentFound
+    exact (Option.some.inj found).symm
+  have c : childRow = child := by
+    rw [childId] at childFound
+    have found : some child = some childRow := by cases faulty <;> exact childFound
+    exact (Option.some.inj found).symm
+  have zero : k.episode = 0 := by
+    rcases episode with first | ⟨_, _, _, previous, _⟩
+    · exact first
+    · cases faulty <;> cases previous
+  subst parentRow childRow
+  have sameParent : k.parent = key := by rw [← parentKey, parentId]; rfl
+  have sameChild : k.child = childKey := by rw [← childCurrent, childId]; rfl
+  rcases k with ⟨p, c, role, issueEpisode⟩
+  change p = key at sameParent
+  change c = childKey at sameChild
+  change role = .childOverdue at cause
+  change issueEpisode = 0 at zero
+  subst p c role issueEpisode
+  rfl
+
+private theorem parentTailAdmittedLive {merge faulty n k}
+    (held : (fleet (parentTailPoint merge faulty n)).hasAdmittedSlot k) :
+    LiveOrReplacing (world (parentTailPoint merge faulty n)) k := by
+  have same := parentTailSlotKey held
+  subst k
+  cases faulty <;> exact ⟨3, ⟨key, .architect, .running⟩, rfl, rfl, rfl, Or.inl rfl⟩
+
+private theorem parentTailNoPending (merge : OpaqueMerge.State) (faulty : Bool) (n id : Nat) (ticket : StartClock) :
+    ¬ (parentTailPoint merge faulty n).fleet.pending id ticket := by
+  intro pending
+  have attempt := pending.2.2
+  by_cases rootAttempt : id = 3
+  · subst id; cases faulty <;> cases attempt
+  · cases faulty <;>
+      change put (put (fun _ : Nat => (none : Option Attempt)) 3 (some ⟨key, .architect, .pending⟩))
+        3 (some ⟨key, .architect, .running⟩) id = some _ at attempt
+    all_goals simp [put, rootAttempt] at attempt
+
+private theorem parentTailNoRelease {merge faulty n res} (held : res ∈ (fleet (parentTailPoint merge faulty n)).occupied)
+    (reason : (∃ why, (fleet (parentTailPoint merge faulty n)).grantReplies res.id = some (.refused why)) ∨
+      ∃ row, (world (parentTailPoint merge faulty n)).dispatch.issues res.key.issue = some row ∧
+        (row.key res.key.issue ≠ res.key ∨ row.row.status = .done ∨ row.row.status = .backlog ∨
+          row.row.status = .icebox ∨ row.row.status = .triage)) : False := by
+  have known : res ∈ [⟨3, key, ⟨1, 0⟩, .needsGrant⟩] := by cases faulty <;> exact held
+  have exactRes := List.mem_singleton.mp known
+  subst res
+  rcases reason with ⟨why, denied⟩ | ⟨row, found, ended⟩
+  · cases faulty <;> cases denied
+  · have found' : some parent = some row := by cases faulty <;> exact found
+    have same := Option.some.inj found'
+    subst row
+    rcases ended with stale | done | stopped | suspended | triage
+    · exact stale rfl
+    · cases done
+    · cases stopped
+    · cases suspended
+    · cases triage
+
+private def parentPulse (faulty : Bool) (event : RuleRunner.Event) : Prop :=
+  faulty = true ∧ event = .fleet enqueueLabel
+
+private theorem parentDaemonBase {merge faulty n action next}
+    (step : Fleet.Step (fleet (parentTailPoint merge faulty n)) .daemon action next)
+    (guard : (parentTailPoint merge faulty n).fleet.baseGuard action)
+    (selected : DaemonHandler (.base action) ∨ ∃ id req, action = .work (.enqueue id req)) :
+    parentPulse faulty (.fleet (.base action)) := by
+  rcases selected with handler | ⟨_, _, rfl⟩
+  · cases action <;> try cases handler
+    case admission event =>
+      cases event <;> try cases handler
+      case reserve =>
+        cases step
+        cases ‹Admission.Step _ _ _ _›
+        have free := (by assumption : (fleet (parentTailPoint merge faulty n)).occupied.length <
+          (fleet (parentTailPoint merge faulty n)).engine.capacity)
+        cases faulty <;> exact (Nat.lt_irrefl 1 free).elim
+      case release =>
+        cases step
+        cases ‹Admission.Step _ _ _ _›
+        exact (parentTailNoRelease (by assumption) (by assumption)).elim
+    case engine event =>
+      cases event <;> try cases handler
+      case enqueue pkey =>
+        cases step
+        cases ‹V7.Step _ _ _ _›
+        case overdueChild =>
+          expose_names
+          have same := onlyCurrentChildDuty (merge := merge) (faulty := faulty) (n := n) cause current episode
+          subst pkey
+          cases faulty
+          · cases new
+          · exact ⟨rfl, rfl⟩
+        case reportRepeatedFailure =>
+          expose_names
+          cases faulty <;> cases recorded
+      case engine e =>
+        cases e <;> try cases handler
+        case wakePersonWait issue =>
+          obtain ⟨id, ask, row, registration, answer, _⟩ := guard
+          cases faulty <;> cases answer
+        case nudgeArchitect id =>
+          cases step
+          cases ‹V7.Step _ _ _ _›
+          cases ‹Move _ _ _ _›
+          expose_names
+          cases faulty <;> cases recorded
+  · cases step
+    cases ‹WorkStep _ _ _ _›
+    expose_names
+    cases duty with
+    | deliver id => obtain ⟨_, _, found, _⟩ := ready; cases faulty <;> cases found
+    | commit id decision => obtain ⟨_, _, _, found, _⟩ := ready; cases faulty <;> cases found
+
+private def parentDaemonTimed : TimedFleet.Event → Prop
+  | .start .. => True
+  | .base action => DaemonHandler (.base action) ∨ ∃ id req, action = .work (.enqueue id req)
+  | event => DaemonHandler event
+
+private theorem parentTimedOffer {merge faulty n e t}
+    (move : TimedFleet.Step (parentTailPoint merge faulty n).fleet .daemon e t)
+    (selected : parentDaemonTimed e) : parentPulse faulty (.fleet e) := by
+  cases move
+  case base => exact parentDaemonBase (by assumption) (by assumption) selected
+  case start =>
+    expose_names
+    cases move
+    exact (unique (parentTailAdmittedLive gate.2)).elim
+  case worker =>
+    expose_names
+    cases move
+    have worker := (‹V7.Step _ _ _ _›).workerIntentStampsTurn
+    obtain ⟨_, _, _, _, committed, _, _, _⟩ := worker
+    cases faulty <;> cases committed
+  case send => exact (parentTailNoPending _ _ _ _ _ (by assumption)).elim
+  case timeout => exact (parentTailNoPending _ _ _ _ _ (by assumption)).elim
+  case retire => exact (parentTailNoPending _ _ _ _ _ (by assumption)).elim
+  case finishRelease =>
+    obtain ⟨_, actor⟩ : ∃ who, (parentTailPoint merge faulty n).fleet.releaseActor = some who :=
+      ⟨_, by assumption⟩
+    cases faulty <;> cases actor
+  all_goals cases selected
+
+private theorem parentTimedIsSelected {e : TimedFleet.Event} (h : DaemonHandler e) : parentDaemonTimed e := by
+  cases e <;> first | exact h | exact Or.inl h | trivial
+
+private theorem parentOwnsTimedOffer {merge faulty n event t e}
+    (move : RuleRunner.Step (rules (parentArm faulty)) (parentTailPoint merge faulty n) .daemon event t)
+    (timed : timedEvent event = some e) (selected : parentDaemonTimed e) : parentPulse faulty event := by
+  cases move <;> try simp at timed
+  case fleet =>
+    subst e
+    exact parentTimedOffer (Audit.originalStep (by assumption)) selected
+  case admission =>
+    subst e
+    cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
+      | exact parentTimedOffer (by assumption) selected
+      | contradiction
+  case parent =>
+    subst e
+    cases ‹ParentCapacityControls.MoveWith _ _ _ _ _› <;> first
+      | exact parentTimedOffer (by assumption) selected
+      | exact ⟨by cases faulty <;> first | rfl | contradiction, rfl⟩
+      | (cases faulty <;> contradiction)
+  case gap =>
+    obtain ⟨_, tracked⟩ : ∃ cursor, (parentTailPoint merge faulty n).gap = some cursor := ⟨_, by assumption⟩
+    cases faulty <;> cases tracked
+  case dropChildFailureDuty => cases faulty <;> cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
+  case gapDropChildFailureDuty =>
+    obtain ⟨_, tracked⟩ : ∃ cursor, (parentTailPoint merge faulty n).gap = some cursor := ⟨_, by assumption⟩
+    cases faulty <;> cases tracked
+  case acceptReady => subst e; exact False.elim selected
+  case recoverReady => subst e; exact False.elim selected
+  case dutyInput =>
+    cases ‹NativeDuties.Duty› <;> try simp at timed
+    subst e
+    exact False.elim selected
+  case duties =>
+    cases ‹NativeDuties.Event› <;> try simp at timed
+    all_goals try (cases ‹NativeDuties.Duty› <;> try simp at timed)
+    all_goals subst e
+    all_goals first | exact False.elim selected |
+      exact False.elim (selected.elim (fun h => h) (by rintro ⟨_, _, h⟩; cases h))
+
+#print axioms parentOwnsTimedOffer
+
+#print axioms parentDaemonBase
 
 end Engine.V7.Proofs.R12b.ParentTrace
