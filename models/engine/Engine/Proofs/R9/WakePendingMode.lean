@@ -36,7 +36,7 @@ private theorem attachedFenceDifferent {s t : RuleRunner.State} {p issue old tar
   cases step
   exact opaqueFenceDifferent (by assumption) activeMode
 
-private theorem actualFenceDifferent (r : Runner Original) {limits : Limits}
+theorem actualFenceDifferent (r : Runner Original) {limits : Limits}
     {n issue epoch : Nat} {old target : Mode}
     (configured : (r.state n).native.limits = some limits) (fenced : IssueFenceAt r issue epoch n old target) :
     target ≠ old := by
@@ -46,6 +46,8 @@ private theorem actualFenceDifferent (r : Runner Original) {limits : Limits}
     have pinned : r.policy n = Original := by simp [Runner.policy]
     rw [pinned] at step
     exact attachedFenceDifferent step configured bound fenced.1
+
+#print axioms actualFenceDifferent
 
 /-- The configured wake's own pending start is an uncovered typed effect
 until it settles. Its first mode departure, if any, is an exact A2 drain;

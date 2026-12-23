@@ -1,6 +1,7 @@
 import Engine.Proofs.R9.WorkingArchitect
 import Engine.Proofs.R9.WorkingLegacy
 import Engine.Proofs.R9ADelivery.DrainOrigin
+import Engine.Proofs.R9.WakePendingMode
 
 namespace Engine.V7.Contracts.Proofs.R9
 
@@ -39,13 +40,14 @@ theorem actualDrainDischargesArchitectOwed (r : Runner Original) (boot : Boots r
   subst heldRes
   obtain ⟨rfl, rfl⟩ := OpaqueModeDrain.Phase.draining.inj (phase.symm.trans starts.1)
   have newEpoch : row.modeEpoch = old + 1 := epoch.symm.trans starts.2
-  rcases ends with ⟨abort, conclusion, installed⟩ | terminal
-  swap
-  · obtain ⟨_, finalRow, finalAt, _, stopped | closed, _⟩ := terminal
-    apply (noReplacement (m + 1) (by omega) ⟨finalRow, finalAt, ?_⟩).elim
+  have notTerminal : ¬ CutoverTerminalExit r m key row.modeEpoch res := by
+    intro terminal
+    obtain ⟨_, finalRow, finalAt, _, stopped | closed, _⟩ := terminal
+    apply noReplacement (m + 1) (by omega) ⟨finalRow, finalAt, ?_⟩
     · obtain ⟨_, stop, belongs, _, saved, _⟩ := stopped
       exact Or.inr (Or.inl ⟨stop, saved, belongs⟩)
     · exact Or.inl closed.2.1
+  obtain ⟨abort, conclusion, installed⟩ := ends.resolve_right notTerminal
   have actual : CutoverConclusion r m key.issue (old + 1) .a2 .a1 abort := by rwa [← newEpoch]
   have sameSlot : CutoverRunAt (r.state (m + 1)) key (if abort then old + 2 else old + 1) res := by
     simpa only [newEpoch] using installed
@@ -92,5 +94,59 @@ theorem actualDrainDischargesArchitectOwed (r : Runner Original) (boot : Boots r
       · rw [retry]
 
 #print axioms actualDrainDischargesArchitectOwed
+
+/-- Every native architect debt can use the exact Working arm once the
+actual admitted drain service is supplied. The no-launch cases select a
+recorded replacement, an unanswered wait, or the real cutover. -/
+theorem nativeArchitectDebtClassifies (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (service : Temporal r) {limits : Limits} (config : (r.state 0).native.limits = some limits)
+    (n : Nat) (key : EscalationKey) (owed : ArchitectOwed (r.state n) key)
+    (drains : ∀ fence old, n ≤ fence → IssueFenceAt r key.issue old fence .a2 .a1 →
+      CutoverOwed r (fence + 1) key) :
+    ExecutableDuty r (project r input) n key := by
+  apply Or.inr
+  apply Or.inl
+  refine ⟨owed, ?_⟩
+  by_cases joint : JointLaunchAvailability r (project r input) (.architect key)
+  · by_cases submitted : ∃ m ≥ n, ∃ id ticket, ticket.key = key ∧ SubmittedStart r (project r input) m id ticket
+    · obtain ⟨m, later, id, ticket, exactKey, selected⟩ := submitted
+      exact ⟨m, later, Or.inr (Or.inr (Or.inl fun _ => ⟨id, ticket, selected, exactKey⟩))⟩
+    by_cases replaced : ∃ m ≥ n, IssueReplaced r m key
+    · obtain ⟨m, later, changed⟩ := replaced
+      exact ⟨m, later, Or.inl changed⟩
+    by_cases permitted : ∃ m ≥ n, ∃ ask, CurrentWait (r.state m) key ask ∧
+        (world (r.state m)).dispatch.personAnswers ask = none
+    · obtain ⟨m, later, wait⟩ := permitted
+      exact ⟨m, later, Or.inr (Or.inr (Or.inr (Or.inl wait)))⟩
+    obtain ⟨fence, later, offered | changed | wait | ⟨old, marker⟩⟩ :=
+      architectOwedReachesExactExit r input boot service config n key owed joint
+    · exact (submitted ⟨fence, later, offered⟩).elim
+    · exact (replaced ⟨fence, later, changed⟩).elim
+    · exact (permitted ⟨fence, later, wait⟩).elim
+    · have noReplacement (j : Nat) (after : n ≤ j) : ¬ IssueReplaced r j key :=
+        fun changed => replaced ⟨j, after, changed⟩
+      obtain ⟨row, _, _, _, found, identifies, active, initialWait, _⟩ := owed.1
+      have current := R9A.noReplacementKeepsCurrent r n key ⟨row, found, identifies.symm, active⟩ noReplacement
+      have noWait (j : Nat) (after : n ≤ j) : ¬ (world (r.state j)).openPersonWait key :=
+        fun waiting => permitted (firstUnansweredWaitWasPermitted r boot config n j key after initialWait current waiting)
+      have idle (j : Nat) (after : n ≤ j) : ¬ LiveOrReplacing (world (r.state j)) key := by
+        intro live
+        obtain ⟨m, later, id, ticket, same, _, written⟩ :=
+          R9A.newLiveArchitectHasStart r boot n j key after owed.2.1 live
+        exact submitted ⟨m, later, id, ticket, same,
+          R9A.writtenStartWasSubmitted r (project r input) limits config m id ticket written⟩
+      obtain ⟨phase, generation, target, event⟩ := marker
+      have different := actualFenceDifferent r ((r.configurationIsImmutable fence).trans config)
+        (show IssueFenceAt r key.issue old fence .a2 target from ⟨phase, generation, event⟩)
+      have exactFence : IssueFenceAt r key.issue old fence .a2 .a1 := by
+        cases target
+        · exact ⟨phase, generation, event⟩
+        · exact (different rfl).elim
+      have exit := actualDrainDischargesArchitectOwed r boot config n fence old key owed later exactFence
+        (drains fence old later exactFence) noReplacement idle noWait
+      exact ⟨fence, later, Or.inr (Or.inr (Or.inr (Or.inr exit)))⟩
+  · exact ⟨n, Nat.le_refl _, Or.inr (Or.inr (Or.inl fun available => (joint available).elim))⟩
+
+#print axioms nativeArchitectDebtClassifies
 
 end Engine.V7.Contracts.Proofs.R9

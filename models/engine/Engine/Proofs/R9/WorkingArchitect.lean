@@ -3,6 +3,7 @@ import Engine.Proofs.R9A.StartProgressArchitect
 import Engine.Proofs.R9A.StableArchitect
 import Engine.Proofs.R9.WorkingMode
 import Engine.Proofs.R9.WorkingOutcomes
+import Engine.Proofs.R9.WorkingLegacy
 
 namespace Engine.V7.Contracts.Proofs.R9
 
@@ -83,9 +84,27 @@ private theorem firstOpenWaitWithin (r : Runner Original) (n upper : Nat) (key :
       refine ⟨m, lower, last, waiting, ?_⟩
       exact fun j after before openWait => earlier ⟨j, after, by omega, openWait⟩
 
-/-- A native architect debt advances to an actual submission or an
-observed end of the original launch scope. A mode exit is reported with
-its selected fence or conclusion, not inferred from runtime availability. -/
+theorem firstUnansweredWaitWasPermitted (r : Runner Original) (boot : Boots r) {limits : Limits}
+    (config : (r.state 0).native.limits = some limits) (n m : Nat) (key : EscalationKey)
+    (later : n ≤ m) (initialNoWait : ¬ (world (r.state n)).openPersonWait key)
+    (current : ∀ j ≥ n, (timed (r.state j)).current key)
+    (waiting : (world (r.state m)).openPersonWait key) :
+    ∃ j ≥ n, ∃ ask, CurrentWait (r.state j) key ask ∧ (world (r.state j)).dispatch.personAnswers ask = none := by
+  obtain ⟨first, fromStart, _, actualWait, earlier⟩ :=
+    firstOpenWaitWithin r n m key ⟨m, later, Nat.le_refl _, waiting⟩
+  have strictlyLater : n < first := by
+    by_cases exactCut : first = n
+    · exact (initialNoWait (exactCut ▸ actualWait)).elim
+    · omega
+  obtain ⟨previous, rfl⟩ : ∃ p, first = p + 1 := ⟨first - 1, by omega⟩
+  have configured (j : Nat) := (r.configurationIsImmutable j).trans config
+  exact ⟨previous + 1, fromStart, firstOpenWaitHasCurrentIntent r boot configured previous key
+    (current (previous + 1) fromStart) (earlier previous (by omega) (Nat.lt_succ_self _)) actualWait⟩
+
+#print axioms firstUnansweredWaitWasPermitted
+
+/-- A native architect debt advances to an actual submission, replacement,
+permitted wait, or the selected fence of its native decider. -/
 theorem architectOwedReachesExactExit (r : Runner Original) (input : InputTrace) (boot : Boots r)
     (service : Temporal r) {limits : Limits} (config : (r.state 0).native.limits = some limits)
     (n : Nat) (key : EscalationKey) (owed : ArchitectOwed (r.state n) key)
@@ -93,8 +112,7 @@ theorem architectOwedReachesExactExit (r : Runner Original) (input : InputTrace)
     ∃ m ≥ n, (∃ id ticket, ticket.key = key ∧ SubmittedStart r (project r input) m id ticket) ∨
       IssueReplaced r m key ∨
       (∃ ask, CurrentWait (r.state m) key ask ∧ (world (r.state m)).dispatch.personAnswers ask = none) ∨
-      (∃ old, DutyFenceAt r key.issue old m) ∨
-      ∃ epoch, Ownership.Concludes (r.state m) (r.event m) key.issue epoch := by
+      ∃ old, DutyFenceAt r key.issue old m := by
   apply Classical.byContradiction
   intro absent
   have noReplacement (m : Nat) (later : n ≤ m) : ¬ IssueReplaced r m key :=
@@ -104,25 +122,20 @@ theorem architectOwedReachesExactExit (r : Runner Original) (input : InputTrace)
   have current := R9A.noReplacementKeepsCurrent r n key initialCurrent noReplacement
   have noWait (m : Nat) (later : n ≤ m) : ¬ (world (r.state m)).openPersonWait key := by
     intro waiting
-    obtain ⟨first, fromStart, _, actualWait, earlier⟩ :=
-      firstOpenWaitWithin r n m key ⟨m, later, Nat.le_refl _, waiting⟩
-    have strictlyLater : n < first := by
-      by_cases exactCut : first = n
-      · exact (initialNoWait (exactCut ▸ actualWait)).elim
-      · omega
-    obtain ⟨previous, rfl⟩ : ∃ p, first = p + 1 := ⟨first - 1, by omega⟩
-    have configured (j : Nat) := (r.configurationIsImmutable j).trans config
-    have exactWait := firstOpenWaitHasCurrentIntent r boot configured previous key
-      (current (previous + 1) fromStart) (earlier previous (by omega) (Nat.lt_succ_self _)) actualWait
-    exact absent ⟨previous + 1, fromStart, Or.inr (Or.inr (Or.inl exactWait))⟩
+    obtain ⟨first, fromStart, permitted⟩ :=
+      firstUnansweredWaitWasPermitted r boot config n m key later initialNoWait current waiting
+    exact absent ⟨first, fromStart, Or.inr (Or.inr (Or.inl permitted))⟩
   have sameMode (m : Nat) (later : n ≤ m) (row : Issue)
       (stored : (world (r.state m)).dispatch.issues key.issue = some row) : row.modeEpoch = initial.modeEpoch := by
     apply Classical.byContradiction
     intro different
-    obtain ⟨k, after, _, _, fence | conclusion⟩ := firstOwnedModeExit r config n m key initial row later
+    obtain ⟨k, after, _, nativeThrough, fence | conclusion⟩ := firstOwnedModeExit r config n m key initial row later
       owed.2.2 initialCurrent (current m later) found stored different
-    · exact absent ⟨k, after, Or.inr (Or.inr (Or.inr (Or.inl ⟨initial.modeEpoch, fence⟩)))⟩
-    · exact absent ⟨k, after, Or.inr (Or.inr (Or.inr (Or.inr conclusion)))⟩
+    · exact absent ⟨k, after, Or.inr (Or.inr (Or.inr ⟨initial.modeEpoch, fence⟩))⟩
+    · obtain ⟨generation, chosen⟩ := conclusion
+      obtain ⟨_, _, _, _, actual, _⟩ := actualConclusion r boot config k key.issue generation chosen
+      obtain ⟨_, _, _, _, native, _⟩ := nativeThrough k after (Nat.le_refl _)
+      cases native.symm.trans actual.2.2.1
   have owns := R9A.stableModeEpochKeepsNativeOwnership r config n key initial owed.2.2 current sameMode
   have idle (m : Nat) (later : n ≤ m) : ¬ LiveOrReplacing (world (r.state m)) key := by
     intro live
