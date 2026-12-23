@@ -453,4 +453,147 @@ theorem configuredReportPrefixEnds (merge : OpaqueMerge.State) (faulty : Bool) :
 #print axioms configuredReportPrefix
 #print axioms configuredReportPrefixEnds
 
+private def architectEndLabel : TimedFleet.Event := .base (.engine (.engine (.attemptEnded 3)))
+
+/-- The architect ends without changing the issue epoch or the separate
+worker attempt. The queued report and its author are still intact. -/
+def reportAfterArchitectEnd (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := afterReboot merge
+  let w := world s
+  let next := { s.fleet with fleet := { (fleet s) with engine := { (fleet s).engine with
+    world := { w with daemon := { w.daemon with
+      attempts := put w.daemon.attempts 3 (some ⟨key, .architect, .ended⟩) } } } } }
+  reportCapture s architectEndLabel next
+
+theorem architectEndsWithQueuedReport (merge : OpaqueMerge.State) (faulty : Bool) :
+    RuleRunner.Step (rules faulty) (afterReboot merge) .daemon (.fleet architectEndLabel)
+      (reportAfterArchitectEnd merge) := by
+  let s := afterReboot merge
+  let next := (reportAfterArchitectEnd merge).fleet
+  have edge : TimedFleet.Step s.fleet .daemon architectEndLabel next :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _
+      (.endAttempt _ 3 ⟨key, .architect, .running⟩ rfl (by decide)) rfl)
+      trivial trivial) trivial ⟨_, rfl, rfl⟩
+  have drain : (rules faulty).permitsDrainFleet s architectEndLabel next := by
+    cases faulty <;> refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    all_goals first
+      | (rintro _ ⟨kind, _⟩ _ wrote; cases kind <;> cases wrote)
+      | (rintro _ ⟨kind, _⟩ wrote; cases kind <;> cases wrote)
+  cases faulty <;> exact .fleet _ (.native edge) (by intro _ impossible; cases impossible)
+    rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
+
+theorem queuedAfterArchitectEnd (merge : OpaqueMerge.State) :
+    ¬ LiveOrReplacing (world (reportAfterArchitectEnd merge)) key ∧
+    (fleet (reportAfterArchitectEnd merge)).workRequests 6 = some (.deliver 7) ∧
+    (fleet (reportAfterArchitectEnd merge)).workReplies 6 = none ∧
+    (world (reportAfterArchitectEnd merge)).agents.reports 7 = some reportProbe.report ∧
+    (world (reportAfterArchitectEnd merge)).dispatch.recordedReports 7 = none := by
+  refine ⟨?_, rfl, rfl, rfl, rfl⟩
+  rintro ⟨id, a, found, _, architect, live⟩
+  change put (put (put (put (put (fun _ : SessionId => (none : Option Attempt))
+    3 (some ⟨key, .architect, .pending⟩)) 3 (some ⟨key, .architect, .running⟩))
+    9 (some ⟨key, .worker, .pending⟩)) 9 (some ⟨key, .worker, .running⟩))
+    3 (some ⟨key, .architect, .ended⟩) id = some a at found
+  by_cases h3 : id = 3
+  · subst id
+    have shape : (⟨key, .architect, .ended⟩ : Attempt) = a := Option.some.inj found
+    subst a
+    rcases live with running | pending
+    · cases running
+    · cases pending
+  by_cases h9 : id = 9
+  · subst id
+    have shape : (⟨key, .worker, .running⟩ : Attempt) = a := Option.some.inj found
+    subst a
+    cases architect
+  simp [put, h3, h9] at found
+
+private theorem endedCommitCaptured (merge : OpaqueMerge.State) :
+    Original.permitsDrainFleet (reportAfterArchitectEnd merge) (.base (.work (.answer 6)))
+      (reportAnswerFleet (reportAfterArchitectEnd merge) reportProbe 1) := by
+  refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro _ ⟨kind, _⟩ _ wrote; cases kind <;> cases wrote
+  · rintro i ⟨kind, id⟩ wrote
+    cases kind <;> try cases wrote
+    by_cases atId : id = 7
+    · subst id
+      have atIssue : i = 0 := by
+        change decide (0 = i) = true at wrote
+        exact (of_decide_eq_true wrote).symm
+      subst i
+      refine ⟨?_, fun h => by cases h⟩
+      intro effect found
+      have same : (⟨7, .reportAcceptance, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj found
+      subst effect
+      exact ⟨issue, rfl, Or.inl ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
+    · change (decide (7 = id) && _ && _) = true at wrote
+      rw [show decide (7 = id) = false from decide_eq_false (Ne.symm atId)] at wrote
+      cases wrote
+
+def recordedAfterArchitectEnd (merge : OpaqueMerge.State) (faulty : Bool) : RuleRunner.State :=
+  let s := reportAfterArchitectEnd merge
+  let t := reportAnswerFleet s reportProbe 1
+  reportAnswerState s 6 (if faulty then Audit.restoreObligations s.fleet t else t)
+
+theorem answersReportAfterArchitectEnd (merge : OpaqueMerge.State) (faulty : Bool) :
+    RuleRunner.Step (rules faulty) (reportAfterArchitectEnd merge) .dispatch (.fleet (.base (.work (.answer 6))))
+      (recordedAfterArchitectEnd merge faulty) := by
+  let s := reportAfterArchitectEnd merge
+  have admissible : (world s).reportMayCommit 7 reportProbe.report issue :=
+    ⟨rfl, rfl, rfl, rfl, Or.inl rfl⟩
+  obtain ⟨actual, _, wrote, _⟩ :=
+    reportAnswerRecordsExactObligation s reportProbe 1 issue rfl rfl rfl rfl rfl admissible rfl rfl
+  obtain ⟨good, bad⟩ :=
+    nativeReportAnswerSteps reportProbe rfl rfl rfl rfl rfl wrote actual (endedCommitCaptured merge)
+  cases faulty
+  · exact good
+  · exact bad
+
+private def authorEndSuffix (merge : OpaqueMerge.State) (faulty : Bool) : FairContinuation.Prefix (rules faulty) 2 where
+  state
+    | 0 => afterReboot merge
+    | 1 => reportAfterArchitectEnd merge
+    | _ => recordedAfterArchitectEnd merge faulty
+  owner
+    | 0 => .daemon
+    | _ => .dispatch
+  event
+    | 0 => .fleet architectEndLabel
+    | _ => .fleet (.base (.work (.answer 6)))
+  sender _ := {}
+  senderEvent _ := none
+  valid n prior := by
+    rcases n with _ | _ | later
+    · exact ⟨architectEndsWithQueuedReport merge faulty, rfl,
+        by cases faulty <;> exact Or.inr (Or.inl trivial)⟩
+    · exact ⟨answersReportAfterArchitectEnd merge faulty, rfl,
+        by cases faulty <;> exact Or.inr (Or.inl trivial)⟩
+    · omega
+
+private def throughReboot (merge : OpaqueMerge.State) (faulty : Bool) : FairContinuation.Prefix (rules faulty) 7 :=
+  let p := reportSourcePrefix merge faulty
+  { state := p.state, owner := p.owner, event := p.event, sender := p.sender, senderEvent := p.senderEvent
+    valid := fun n prior => p.valid n (by omega) }
+
+private def endAndAnswer (merge : OpaqueMerge.State) (faulty : Bool) : FairContinuation.Prefix (rules faulty) 9 :=
+  appendPrefix (throughReboot merge faulty) (authorEndSuffix merge faulty) rfl rfl
+
+def reportAfterEndPrefix (merge : OpaqueMerge.State) (faulty : Bool) : FairContinuation.Prefix (rules faulty) 29 :=
+  appendPrefix (reportWorkPrefix merge faulty) (endAndAnswer merge faulty)
+    (reportWorkPrefixEnds merge faulty).symm (by cases faulty <;> rfl)
+
+theorem reportAfterEndPrefixEnds (merge : OpaqueMerge.State) (faulty : Bool) :
+    (reportAfterEndPrefix merge faulty).state 29 = recordedAfterArchitectEnd merge faulty :=
+  (appendPrefixEnd (reportWorkPrefix merge faulty) (endAndAnswer merge faulty) _ _).1.trans
+    (appendPrefixEnd (throughReboot merge faulty) (authorEndSuffix merge faulty) rfl rfl).1
+
+#print axioms reportAfterEndPrefix
+#print axioms reportAfterEndPrefixEnds
+
+#print axioms recordedAfterArchitectEnd
+#print axioms answersReportAfterArchitectEnd
+#print axioms reportAfterArchitectEnd
+#print axioms architectEndsWithQueuedReport
+#print axioms queuedAfterArchitectEnd
+
 end Engine.V7.Proofs.R12b.ReportTrace

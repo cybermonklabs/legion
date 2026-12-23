@@ -160,6 +160,85 @@ noncomputable def reportPolicy (merge : OpaqueMerge.State) (faulty : Bool) : Pol
   · exact Settled.policyWithRelease (cutQuiet merge true) .orphanReport
       (fun _ => Settled.emptyReleaseQuiet rfl _) (fun _ => RetryTrace.committedCursorOffersExcluded (id := 5) rfl)
 
+private theorem shutdownAfterEnd (merge : OpaqueMerge.State) (faulty : Bool) :
+    RetryTrace.Shutdown (rules faulty) (recordedAfterArchitectEnd merge faulty) := by
+  constructor
+  · cases faulty <;> constructor <;> first
+    | rfl
+    | exact (fun h => by cases h)
+    | exact ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩
+  · cases faulty <;> exact List.mem_cons_self ..
+  · cases faulty <;> rfl
+  · cases faulty <;> rfl
+  · cases faulty <;> intro h <;> cases h
+  · cases faulty <;> intro h <;> cases h
+  · intro n before notApply
+    cases faulty <;> rcases n with _ | _ | _ | _ | _ | later <;>
+      first | exact (show True from trivial) | omega
+  · cases faulty <;> exact Or.inr (Or.inr ⟨_, rfl, rfl⟩)
+
+/-- Both report-after-end arms subsequently consume a real issue stop and
+settle the grant and stop replies. The architect end is not that stop. -/
+noncomputable def configuredReportAfterEndShutdown (merge : OpaqueMerge.State) (faulty : Bool) :
+    Prefix (rules faulty) 40 :=
+  appendPrefix (reportAfterEndPrefix merge faulty) (RetryTrace.suffix (shutdownAfterEnd merge faulty))
+    (reportAfterEndPrefixEnds merge faulty).symm (by cases faulty <;> rfl)
+
+theorem configuredReportAfterEndShutdownEnds (merge : OpaqueMerge.State) (faulty : Bool) :
+    (configuredReportAfterEndShutdown merge faulty).state 40 =
+      RootShutdown.released (recordedAfterArchitectEnd merge faulty) :=
+  (appendPrefixEnd (reportAfterEndPrefix merge faulty) (RetryTrace.suffix (shutdownAfterEnd merge faulty)) _ _).1.trans
+    (RetryTrace.suffixEnds (shutdownAfterEnd merge faulty))
+
+noncomputable def afterEndFinal (merge : OpaqueMerge.State) (faulty : Bool) : RuleRunner.State :=
+  RootShutdown.released (recordedAfterArchitectEnd merge faulty)
+
+private theorem afterEndAttempts (merge : OpaqueMerge.State) (faulty : Bool) :
+    (world (afterEndFinal merge faulty)).daemon.attempts = (world (final merge faulty)).daemon.attempts := by
+  funext id
+  by_cases architect : id = 3
+  · subst id; cases faulty <;> rfl
+  · cases faulty <;>
+      change (put _ 3 (some (⟨RootShutdown.key, .architect, .ended⟩ : Attempt)) id).map _ = (_ id : Option Attempt).map _
+    all_goals rw [put, ite_eq_right architect]
+
+set_option maxHeartbeats 1600000 in
+private theorem afterEndCutQuiet (merge : OpaqueMerge.State) (faulty : Bool) :
+    Settled.CutQuiet (afterEndFinal merge faulty) ((configuredReportAfterEndShutdown merge faulty).sender 40) := by
+  have q := cutQuiet merge faulty
+  refine {
+    unattached := ?_, ungapped := ?_, unbuffered := ?_, unqueued := ?_, ready := ?_, noReleaseActor := ?_,
+    ended := fun id a found => q.ended id a ((congrFun (afterEndAttempts merge faulty) id).symm.trans found)
+    noCandidate := ?_, noAdmitted := ?_, noAge := ?_, noRetry := ?_, noWake := ?_,
+    askCommitted := ?_, reportClosed := ?_, decisionClosed := ?_, workAnswered := ?_,
+    noParentPending := ?_, noParentOwed := ?_, noParentChoice := ?_, noParentDecision := ?_,
+    noFailure := ?_, noWorkerDue := ?_, noSavedReady := ?_, noWorkerCancellation := ?_,
+    outcomeRecorded := ?_, recordPublished := ?_, ledgerActive := ?_, ledgerRunning := ?_,
+    grantAnswered := ?_, terminalAnswered := ?_, mailReceived := ?_, notOffered := ?_, notExpired := ?_ }
+  all_goals cases faulty <;>
+    first | exact q.unattached | exact q.ungapped | exact q.unbuffered | exact q.unqueued | exact q.ready |
+      exact q.noReleaseActor | exact q.noCandidate | exact q.noAdmitted | exact q.noAge | exact q.noRetry |
+      exact q.noWake | exact q.askCommitted | exact q.reportClosed | exact q.decisionClosed | exact q.workAnswered |
+      exact q.noParentPending | exact q.noParentOwed | exact q.noParentChoice | exact q.noParentDecision |
+      exact q.noFailure | exact q.noWorkerDue | exact q.noSavedReady | exact q.noWorkerCancellation |
+      exact q.outcomeRecorded | exact q.recordPublished | exact q.ledgerActive | exact q.ledgerRunning |
+      exact q.grantAnswered | exact q.terminalAnswered | exact q.mailReceived | exact q.notOffered | exact q.notExpired
+
+noncomputable def reportAfterEndPolicy (merge : OpaqueMerge.State) (faulty : Bool) : Policy (rules faulty) Nat Unit := by
+  cases faulty
+  · exact Settled.policyWithRelease (afterEndCutQuiet merge false) .original
+      (fun _ => Settled.emptyReleaseQuiet rfl _) (fun _ => RetryTrace.committedCursorOffersExcluded (id := 5) rfl)
+  · exact Settled.policyWithRelease (afterEndCutQuiet merge true) .orphanReport
+      (fun _ => Settled.emptyReleaseQuiet rfl _) (fun _ => RetryTrace.committedCursorOffersExcluded (id := 5) rfl)
+
+#print axioms afterEndFinal
+#print axioms afterEndAttempts
+#print axioms afterEndCutQuiet
+#print axioms reportAfterEndPolicy
+
+#print axioms configuredReportAfterEndShutdown
+#print axioms configuredReportAfterEndShutdownEnds
+
 #print axioms cutQuiet
 #print axioms reportPolicy
 
