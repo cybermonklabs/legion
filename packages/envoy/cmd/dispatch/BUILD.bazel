@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_in
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")  # keep
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_test", "dispatch_next_release_build", "dispatch_tree_build")  # keep
 load(":checkout_builds.bzl", "dispatch_checkout_builds")  # keep
 
@@ -12,6 +13,9 @@ load(":checkout_builds.bzl", "dispatch_checkout_builds")  # keep
 # gazelle:build_tags multiprocess
 # gazelle:build_tags taskprogressroll
 # gazelle:build_tags twobuild
+
+# keep
+OPENAPI_DOCUMENT = ["TestOpenAPIDocumentLive"]
 
 # No target holds the failover drill, which runs with go test in a build Job
 # (bazel/test-inventory.sh says why).
@@ -432,7 +436,7 @@ go_test(
     # tagged run's --test_filter still selects its tag's rows.
     args = [
         "-test.skip",
-        anchored(ALONE + CHECKOUT_BUILDS + MERGE_BOT_RUNTIME + TEXTSEARCH_REFUSALS + MEASUREMENTS + EVENT_STORE),
+        anchored(ALONE + CHECKOUT_BUILDS + MERGE_BOT_RUNTIME + TEXTSEARCH_REFUSALS + MEASUREMENTS + EVENT_STORE + OPENAPI_DOCUMENT),
     ],  # keep
     data = _DISPATCH_TEST_DATA,  # keep
     deadline = 3600,  # keep
@@ -600,6 +604,107 @@ go_test(
     ],
 )
 
+# keep
+go_test_part(
+    name = "issue_create_inner",
+    of = "dispatch_test",
+    args = [],
+    data = [],
+    deadline = 0,
+    env = {},
+    gotags = [
+        "e2e",
+        "testhooks",
+    ],
+    services = [],
+    tags = [
+        "ci-inner",
+        "manual",
+    ],
+)
+
+# The driver receives each service and binary independently. The receiver
+# starts no browser and never touches the dashboard or the released CLI.
+# Each test below carries issue_create_inner's args and data, which go_test_part
+# gives the inner, and issue-create.sh passes the args on to it
+# (bazel/test-inventory.sh).
+# keep
+_ISSUE_CREATE_DATA = [
+    "issue-create.sh",
+    ":dispatch_test_plain",
+    ":issue_create_inner",
+    ":test_files",
+    "//:bazel_pins",
+    "//packages/envoy/cmd/cipherd",
+    "//packages/envoy/scripts:issue_create_producer",
+    "//packages/envoy-client:dispatch_cli",
+    "//packages/envoy-client:srcs",
+    "//scripts/e2e/lib:go-tests-passed.sh",
+    "//scripts/e2e/lib:print-log.sh",
+]
+
+# keep
+_ISSUE_CREATE_ENV = {
+    "ISSUE_CREATE_BASE_BIN": "$(rlocationpath //packages/envoy/scripts:issue_create_producer)/envoy-dispatch",
+    "ISSUE_CREATE_BROKER_BIN": "$(rlocationpath //packages/envoy/cmd/cipherd)",
+    "ISSUE_CREATE_DISPATCH_BIN": "$(rlocationpath :dispatch_test_plain)",
+    "ISSUE_CREATE_DRIVER": "$(rlocationpath :issue_create_inner)",
+}
+
+# keep
+with_tools_test(
+    name = "issue_create_receiver_test",
+    size = "large",
+    args = [
+        "packages/envoy/cmd/dispatch/issue-create.sh",
+        "TestIssueCreateReceiverLive",
+        "-test.paniconexit0",
+    ],
+    data = _ISSUE_CREATE_DATA + ["//scripts:e2e/issue-create-receiver.ts"],
+    deadline = 720,
+    env = _ISSUE_CREATE_ENV,
+    services = ["postgres"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "bun",
+        "bun_checkout",
+        "source_tree",
+    ],
+)
+
+# keep
+with_tools_test(
+    name = "issue_create_clients_test",
+    size = "large",
+    args = [
+        "packages/envoy/cmd/dispatch/issue-create.sh",
+        "TestIssueCreateClientsLive",
+        "-test.paniconexit0",
+    ],
+    data = _ISSUE_CREATE_DATA + [
+        "//packages/dispatch:package.json",
+        "//packages/dispatch:web_dist",
+        "//scripts:e2e/issue-create-clients.ts",
+        "@issue_create_cli//:bin/dispatch",
+        "@issue_create_cli//:dist/dispatch.js",
+    ],
+    deadline = 720,
+    env = dict(
+        _ISSUE_CREATE_ENV,
+        ISSUE_CREATE_OLD_CLI = "$(rlocationpath @issue_create_cli//:bin/dispatch)",
+        ISSUE_CREATE_WEB_DIST = "$(rlocationpath //packages/dispatch:web_dist)",
+    ),
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "bun",
+        "bun_checkout",
+        "playwright_chromium",
+        "source_tree",
+    ],
+)
+
 # The full-margin test's paired GOGC=5 edit measurements dominate the memory suite's CPU
 # time. Give that test its own CI target; tagged discovery still runs all other memory tests.
 # Both targets use the same Dispatch and Postgres fixtures and run alone when executed locally.
@@ -640,6 +745,23 @@ go_tagged_test(
     of = "dispatch_test",
     deadline = 1200,
     tag = "multiprocess",
+)
+
+# keep
+go_test_part(
+    name = "dispatch_openapi_document_test",
+    size = "medium",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(OPENAPI_DOCUMENT),
+    ],
+    data = [
+        ":dispatch_test_plain",
+        "//packages/contracts:files_schemas_dispatch_openapiany_all",
+    ],
+    deadline = 280,
+    env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
 )
 
 # ALONE, with nothing else running beside its bounds (exclusive-if-local). It takes dispatch_test's
