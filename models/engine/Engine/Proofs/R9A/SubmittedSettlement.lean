@@ -42,25 +42,24 @@ theorem settledUnsentCannotRemainPending (r : Runner Original) (input : InputTra
 
 /-- If the unsent phase of the exact ticket ends, it either settles on
 that edge or sends on that edge and then settles by the sent-ticket service. -/
-theorem leavingUnsentQueueYieldsDispositionAndSettlement (r : Runner Original) (input : InputTrace)
+theorem leavingUnsentQueueSettlesAtExactCut (r : Runner Original) (input : InputTrace)
     (boot : Boots r) (causal : CausalInputs r input) (service : Temporal r) {limits : Limits}
     (cfg : (r.state 0).native.limits = some limits) (n id : Nat) (ticket : StartClock)
-    (written : StartWritten r n id ticket)
-    (leaves : ∃ j > n, ¬ PendingStart (r.state j) id ticket) :
-    (∃ m > n, StartDisposition r (project r input) m id ticket) ∧
-      (∃ m > n, StartSettled r (project r input) m id ticket) := by
+    (initial : PendingStart (r.state n) id ticket)
+    (leaves : ∃ j ≥ n, ¬ PendingStart (r.state j) id ticket) :
+    (∃ m ≥ n, StartDisposition r (project r input) m id ticket) ∧
+      (∃ m ≥ n, (timed (r.state m)).pending id ticket ∧ StartSettled r (project r input) m id ticket) := by
   obtain ⟨j, later, lost⟩ := leaves
-  have initial := writtenIsPendingUnsent r boot n id ticket written
-  have first : ∃ m > n, PendingStart (r.state m) id ticket ∧ ¬ PendingStart (r.state (m+1)) id ticket := by
+  have first : ∃ m ≥ n, PendingStart (r.state m) id ticket ∧ ¬ PendingStart (r.state (m+1)) id ticket := by
     apply Classical.byContradiction
     intro no
-    have still (d : Nat) : PendingStart (r.state (n+1+d)) id ticket := by
+    have still (d : Nat) : PendingStart (r.state (n+d)) id ticket := by
       induction d with
       | zero => exact initial
       | succ d old =>
         apply Classical.byContradiction
         intro gone
-        exact no ⟨n+1+d, by omega, old, gone⟩
+        exact no ⟨n+d, by omega, old, gone⟩
     obtain ⟨d, eq⟩ := Nat.exists_eq_add_of_le later
     exact lost (eq.symm ▸ still d)
   obtain ⟨m, after, before, left⟩ := first
@@ -78,11 +77,25 @@ theorem leavingUnsentQueueYieldsDispositionAndSettlement (r : Runner Original) (
       have already := sentBitPersists r (k+1) id launched.2.1 m tooSoon
       cases before.2.1.symm.trans already
     subst k
-    obtain ⟨q, qAfter, settled⟩ := sentPendingSettles r input boot causal service cfg (m+1) id ticket next nextSent
-    exact ⟨⟨m, after, Or.inl launched⟩, ⟨q, by omega, settled⟩⟩
+    obtain ⟨q, qAfter, pendingAtCut, settled⟩ :=
+      sentPendingSettlesAtExactCut r input boot causal service cfg (m+1) id ticket next nextSent
+    exact ⟨⟨m, after, Or.inl launched⟩, ⟨q, by omega, pendingAtCut, settled⟩⟩
   · obtain ⟨disposition, settled⟩ := unsentPendingExactExitSettles r input boot causal cfg m id ticket before exited
-    exact ⟨⟨m, after, disposition⟩, ⟨m, after, settled⟩⟩
+    exact ⟨⟨m, after, disposition⟩, ⟨m, after, pending, settled⟩⟩
 
+theorem leavingUnsentQueueYieldsDispositionAndSettlement (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (causal : CausalInputs r input) (service : Temporal r) {limits : Limits}
+    (cfg : (r.state 0).native.limits = some limits) (n id : Nat) (ticket : StartClock)
+    (written : StartWritten r n id ticket)
+    (leaves : ∃ j > n, ¬ PendingStart (r.state j) id ticket) :
+    (∃ m > n, StartDisposition r (project r input) m id ticket) ∧
+      (∃ m > n, StartSettled r (project r input) m id ticket) := by
+  obtain ⟨⟨m, after, disposition⟩, q, qAfter, _, settled⟩ :=
+    leavingUnsentQueueSettlesAtExactCut r input boot causal service cfg (n+1) id ticket
+      (writtenIsPendingUnsent r boot n id ticket written) leaves
+  exact ⟨⟨m, after, disposition⟩, ⟨q, qAfter, settled⟩⟩
+
+#print axioms leavingUnsentQueueSettlesAtExactCut
 #print axioms leavingUnsentQueueYieldsDispositionAndSettlement
 
 end Engine.V7.Contracts.Proofs.R9A
