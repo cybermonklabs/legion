@@ -291,6 +291,7 @@ private theorem replyRouting {e : RuleRunner.Event} {label : TimedFleet.Event}
     cases e with
     | delivery duty id => cases duty <;> cases kind <;> cases seen
     | _ => cases kind <;> cases seen
+  case dutyInput duty attempt => cases duty <;> cases kind <;> cases seen
   all_goals cases kind <;> cases seen
 
 private theorem replyObservationImpossible {s t : TimedFleet.State} {label : TimedFleet.Event}
@@ -307,7 +308,7 @@ private theorem replyTimedStep {s t : RuleRunner.State} {part event label}
       cases ‹AdmissionControls.MoveWith _ _ _ _ _›
       · assumption
       · exact (replyObservationImpossible kind (by assumption)).elim
-      · contradiction
+      · cases (show Original.admission = .ignoresGrantRevision from by assumption)
     | parent =>
       rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with step | ⟨_, obs⟩
       · exact step

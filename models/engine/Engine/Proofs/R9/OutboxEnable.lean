@@ -119,7 +119,7 @@ private theorem answerKeepsModes (s : Admission.State) (res : Admission.Reservat
   · subst i
     have same := Option.some.inj (found.symm.trans heq)
     subst row
-    exact ⟨_, rfl, rfl, rfl⟩
+    exact ⟨_, by simp [put], rfl, rfl⟩
   · exact ⟨row, by simpa [put, owns] using found, rfl, rfl⟩
 
 /-- A reservation's current generation authorizes the real canonical reply;
@@ -151,7 +151,7 @@ theorem grantReplyEnabledAtOwnedStamp (s : RuleRunner.State) (id : Nat) (res : A
   refine ⟨e, after, label, actual, urgency, ?_⟩
   change after.fleet.fleet.grantReplies id = _
   rw [stored, TimedFleet.afterBaseFleet]
-  simp [f, target, Fleet.State.applyAdmission, put]
+  simp [a, f, target, Fleet.State.applyAdmission, put]
 
 private theorem grantCaptureMatches {s : RuleRunner.State} {t : TimedFleet.State} {id issue : Nat}
     {res : Admission.Reservation} {addr : NativeDrain.Addr}
