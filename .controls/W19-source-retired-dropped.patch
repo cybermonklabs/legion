@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+index 6a878330598cc2228acf454f9e30bf38e017e513..0b1ba7c11a787a0114a031aeced98aeb22a87b36 100644
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1082,7 +1082,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
+         inBody={false}
+         onAnswered={decisionAnswered}
+         owner={decision.owner}
+-        sourceRetired={earlyForm?.kind === "ready" && earlyForm.retired}
++        sourceRetired={false}
+       />
+     );
+   const decisionFooters = new Map(kept.footers);
