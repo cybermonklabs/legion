@@ -53,8 +53,6 @@ func KillLeft(pid int) {
 	Kill(pid)
 }
 
-// signalGroup sends sig to the process group pgid. A test replaces it to see an answer the kernel
-// gives only in a race (ESRCH, the group gone already) without sending any signal.
 var signalGroup = func(pgid int, sig syscall.Signal) error {
 	return syscall.Kill(-pgid, sig)
 }

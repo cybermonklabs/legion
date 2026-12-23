@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A pull request still held by the server can take a message after its inbox is resubscribed on a
-// reconnect. Hold the restart turn until after reconnect so a restart that reads without first
-// detaching cannot escape detection by reading while the connection is down.
 func TestARestartWhoseDetachWaitGivesUpReadsNoConsumerAndWaitsForTheConnection(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
@@ -33,11 +30,8 @@ func TestARestartWhoseDetachWaitGivesUpReadsNoConsumerAndWaitsForTheConnection(t
 	t.Cleanup(func() { testwait.Returns(t, "the session relays to stop", func() { relays.stop(testwait.Context(t)) }) })
 	fake := clocktest.New(time.Unix(0, 0))
 	relays.clock = fake
-	// One turn, which the row can hold whole: a restart waiting for it waits in its select.
 	relays.restarts = make(chan struct{}, 1)
 	consumers := rig.deps.consumers.consumers
-	// Every pull started after this reports when its Detach begins the drain of its inbox; the only
-	// pull the row detaches is the one the run keeps.
 	drained := make(chan struct{})
 	var drainOnce sync.Once
 	consumers.SetDrainObserver(func() { drainOnce.Do(func() { close(drained) }) })
@@ -54,7 +48,6 @@ func TestARestartWhoseDetachWaitGivesUpReadsNoConsumerAndWaitsForTheConnection(t
 	t.Cleanup(kept.Stop)
 	run.lost = kept
 
-	// Whether a consumer read came, and whether the kept pull's drain had begun when the first did.
 	var read, detachedAtRead atomic.Bool
 	consumers.SetInfoFault(func(string) error {
 		if !read.Swap(true) {
@@ -127,8 +120,6 @@ func TestARestartWhoseDetachWaitGivesUpReadsNoConsumerAndWaitsForTheConnection(t
 		t.Fatal("the restart whose wait gave up read the consumer")
 	}
 
-	// The relay's loop waits for the connection (relay), and the next restart detaches the pull
-	// before it reads the consumer.
 	if !bus.Reconnected(ctx, run.connLost) {
 		t.Fatalf("the pull's loss %v named no connection that came back", run.connLost)
 	}
@@ -143,19 +134,13 @@ func TestARestartWhoseDetachWaitGivesUpReadsNoConsumerAndWaitsForTheConnection(t
 	}
 }
 
-// restartState is what a trace of a restart's goroutine shows.
 type restartState struct {
-	trace string
-	// parked is a goroutine blocked, not running or runnable.
-	parked bool
-	// underWaitConnected is a goroutine inside bus.SessionPull.WaitConnected.
+	trace              string
+	parked             bool
 	underWaitConnected bool
-	// inConnectionWait is one parked in that wait itself: the select of
-	// bus.Client.ensureConnWithContext, which only the connection, a recheck or ctx's end wakes.
-	inConnectionWait bool
+	inConnectionWait   bool
 }
 
-// restartStateOf reads the trace of the goroutine id.
 func restartStateOf(id uint64) restartState {
 	prefix := fmt.Sprintf("goroutine %d [", id)
 	for _, trace := range goroutinetest.Traces() {

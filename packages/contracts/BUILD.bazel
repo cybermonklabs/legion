@@ -1,21 +1,17 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED", "all_files")  # keep
 
-# Fixtures and tables the Bun tests read by relative path.
-_GO_TEST_READS = [
+# Go output and fixture files for the generator freshness check.
+_GO_READS = [
+    "//packages/daemon/internal/dispatch:reads_contracts",
     "//packages/daemon/internal/intake:reads_contracts",
+    "//packages/envoy/internal/contracts:reads_contracts",
+    "//packages/envoy/internal/dispatch/api:reads_contracts",
     "//packages/envoy/internal/dispatch/delivery:reads_contracts",
     "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
     "//packages/envoy/internal/dispatch/refs:reads_contracts",
     "//packages/envoy/internal/dispatch/text:reads_contracts",
     "//packages/envoy/internal/dispatch/toolspec:reads_contracts",
-]
-
-# Additional committed Go outputs that gen-go.ts --check compares with its render.
-_GO_READS = _GO_TEST_READS + [
-    "//packages/daemon/internal/dispatch:reads_contracts",
-    "//packages/envoy/internal/contracts:reads_contracts",
-    "//packages/envoy/internal/dispatch/api:reads_contracts",
     "//packages/envoy/listenerwire:reads_contracts",
     "//packages/envoy/listenerwire/native:reads_contracts",
 ]
@@ -32,17 +28,19 @@ _GENERATED = [
 # Job test-arm64: run the package's Bun tests with the generated OpenAPI documents and types.
 bun_test(
     name = "bun_test",
-    size = "medium",
+    size = "small",
     srcs = glob(["**/*.test.ts"]),
-    data = glob(
-        ["**"],
-        exclude = ["**/*.test.ts"] + _GENERATED,
-    ) + _GO_TEST_READS + [
+    data = glob([
+        "fixtures/**",
+        "testdata/entry-fixture-examples/**",
+    ]) + [
+        ":api_documents",
+        ":srcs",
+        "//packages/daemon/internal/intake:reads_contracts",
+        "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
+        "//packages/envoy/internal/dispatch/text:reads_contracts",
         "//packages/test-fixtures:srcs",
-        # src/dispatch-tools.test.ts checks that the skill dispatch_issue's spec names exists.
-        "//skills:tree",
     ],
-    deadline = 300,
     overlay = API_GENERATED,
 )
 
@@ -61,18 +59,23 @@ filegroup(
 # Job test-arm64: the typecheck (`bun run typecheck`: gen-api.ts, then tsc over src/).
 bun_script_test(
     name = "typecheck",
-    data = [":typecheck_files"],
+    size = "small",
+    data = glob([
+        "fixtures/**",
+        "src/**/*.test.ts",
+    ]) + [
+        ":api_documents",
+        ":srcs",
+        "//packages/test-fixtures:srcs",
+    ],
     tools = ["node"],
 )
 
 # Job test-arm64: exercise the developer's `bun run build` command.
 bun_script_test(
     name = "build",
-    data = glob(
-        ["**"],
-        exclude = _GENERATED,
-    ),
-    deadline = 900,
+    size = "small",
+    data = [":srcs"],
 )
 
 # Node consumes the default exports from this directory. Naming the output dist
@@ -90,11 +93,16 @@ bun_build(
 # file.
 bun_script_test(
     name = "check_go",
-    data = glob(
-        ["**"],
-        exclude = _GENERATED,
-    ) + _GO_READS,
-    deadline = 600,
+    size = "small",
+    data = glob(["scripts/gen-go*.ts"]) + [
+        "fixtures/dispatch-frame-verdicts.json",
+        "schemas/block-schema.schema.json",
+        "schemas/dispatch-frame.schema.json",
+        "schemas/envelope.schema.json",
+        "scripts/dispatch-frame-corpus.ts",
+        "scripts/gen-envelope.ts",
+        ":srcs",
+    ] + _GO_READS,
     script = "check:go",
     tags = ["x86_64"],
     tools = ["gofmt"],

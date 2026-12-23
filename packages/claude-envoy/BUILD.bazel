@@ -337,27 +337,6 @@ bun_test(
     tools = ["envoy_stack"],
 )
 
-# The sources pi-shared's daemon-client.test.ts walks, holding the daemon answer reads to the
-# fields a read in them names.
-filegroup(
-    name = "reads_pi_shared",
-    srcs = glob(["src/**"]),
-    visibility = ["//packages/pi-shared:__pkg__"],
-)
-
-# community-packages.test.ts reads this pin and each package's shipped agent definitions.
-filegroup(
-    name = "reads_pi_shared_community",
-    srcs = ["package.json"] + glob(
-        [
-            "agents/**",
-            "profiles/*/agents/**",
-        ],
-        allow_empty = True,
-    ),
-    visibility = ["//packages/pi-shared:__pkg__"],
-)
-
 # The modules the e2e drivers' typecheck compiles (scripts/e2e/lib/dispatch-live-stop.ts imports
 # src/claude-rows.ts, scripts/e2e/lib/live-stop-claude.ts imports hooks/mod-protocol.ts, and the
 # live-conversation fixture plugin's hook, scripts/e2e/lib/live-conversation-claude/hooks/note.ts,

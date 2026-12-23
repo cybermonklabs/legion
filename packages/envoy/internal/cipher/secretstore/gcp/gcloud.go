@@ -156,8 +156,6 @@ func chooseGcloudAccount(chosen string, accounts []string, active, configured st
 	}
 	if named := os.Getenv("CLOUDSDK_CORE_ACCOUNT"); named != "" {
 		if !slices.Contains(accounts, named) {
-			// The account is not printed: an account gcloud holds no login for is the caller's
-			// text, and a variable meant for an account is where a pasted credential lands.
 			return "", fmt.Errorf("CLOUDSDK_CORE_ACCOUNT names an account gcloud holds no login for (not printed; it holds %s): sign in as that account with `gcloud auth login`, or name another login gcloud holds", held)
 		}
 		return named, nil
