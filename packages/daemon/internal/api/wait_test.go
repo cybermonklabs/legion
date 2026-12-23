@@ -82,11 +82,12 @@ func TestWaitValidationAndForeignSessionsLeaveNoDeclarationOrTimer(t *testing.T)
 	t.Parallel()
 	for _, tc := range []struct {
 		name, text, wake, session, code, message string
+		ahead                                    time.Duration
 		status                                   int
 	}{
 		{name: "empty text", text: "  ", code: "WAIT_TEXT_REQUIRED", status: http.StatusBadRequest},
 		{name: "invalid time", text: "the check", wake: "tomorrow", code: "WAIT_TIME_INVALID", status: http.StatusBadRequest},
-		{name: "too far", text: "the check", wake: time.Now().UTC().Add(48 * time.Hour).Format(time.RFC3339), code: "WAIT_TOO_FAR", status: http.StatusBadRequest},
+		{name: "too far", text: "the check", ahead: 24*time.Hour + time.Minute, code: "WAIT_TOO_FAR", status: http.StatusBadRequest},
 		{name: "another session", text: "the check", session: "another-session", message: claim.SameAgentRefusal.Message, status: claim.SameAgentRefusal.Status},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -94,6 +95,9 @@ func TestWaitValidationAndForeignSessionsLeaveNoDeclarationOrTimer(t *testing.T)
 			wake, session := tc.wake, tc.session
 			if wake == "" {
 				wake = time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+			}
+			if tc.ahead != 0 {
+				wake = time.Now().UTC().Add(tc.ahead).Format(time.RFC3339)
 			}
 			if session == "" {
 				session = worker.session
