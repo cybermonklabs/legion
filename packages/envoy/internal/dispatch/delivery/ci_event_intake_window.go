@@ -116,7 +116,7 @@ func (w CIWindow) recordPull(ctx context.Context, pool *store.Pool, repo string,
 func heldWindowRun(ctx context.Context, q store.Queryer, repo string, number int, sha, name string) (cievents.RunRef, bool, error) {
 	var raw []byte
 	err := q.QueryRow(ctx, `
-		select coalesce(settlement->'check_runs', '[]'::jsonb) from pull_request_window_checks
+		select coalesce(settlement->'check_runs', '[]'::jsonb) from pull_request_event_window_checks
 		where repo = $1 and number = $2 and head_sha = $3`, repo, number, sha).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return cievents.RunRef{}, false, nil

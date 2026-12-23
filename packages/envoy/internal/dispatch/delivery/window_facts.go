@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -92,6 +93,8 @@ type WindowFacts struct {
 	PassedChecks          []string
 	RunningChecks         []string
 	SuccessfulChecks      []string
+	StatusContexts        []string
+	EventCIEvidence       bool
 	NotPassedChecks       map[string]string
 	CheckRuns             []mergewindow.CheckRun
 	ChecksHead            string
@@ -309,7 +312,7 @@ func (e windowEnvelope) number() (int, error) {
 // recordWindowFields is RecordWindowEnvelope over a payload already decoded: fields, and p, their
 // flat string map (flatPayload). A repository outside repos records nothing, and so does every
 // other kind, a checks settlement among them.
-func recordWindowFields(ctx context.Context, pool *store.Pool, repos []string, p map[string]string, fields map[string]json.RawMessage) (bool, error) {
+func recordWindowFields(ctx context.Context, pool *store.Pool, repos []string, p map[string]string, fields map[string]json.RawMessage, approval ...mergewindow.ApprovalCheck) (bool, error) {
 	i := slices.IndexFunc(repos, func(repo string) bool { return strings.EqualFold(repo, p["repo"]) })
 	if i < 0 {
 		return false, nil
@@ -320,6 +323,12 @@ func recordWindowFields(ctx context.Context, pool *store.Pool, repos []string, p
 		return recordWindowPullRequestEvent(ctx, pool, e)
 	case "review":
 		return recordWindowReview(ctx, pool, e)
+	case "checks":
+		var check mergewindow.ApprovalCheck
+		if len(approval) != 0 {
+			check = approval[0]
+		}
+		return recordLegacyWindowChecks(ctx, pool, e, check)
 	case "merge_group":
 		return recordWindowMergeGroup(ctx, pool, e)
 	case "push":
@@ -1034,15 +1043,25 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 				f.approvalCheck.run = run
 			}
 		}
-		var olderView bool
-		if checksHead != nil {
-			var held windowHeldView
-			if err := json.Unmarshal(settlement, &held); err != nil {
-				return p, fmt.Errorf("read the checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
-			}
-			olderView = held.Source != cievents.WindowSourceLane
+	if checksHead != nil {
+		f.ChecksHead = *checksHead
+		var origin struct{ Source string `json:"source"` }
+		if err := json.Unmarshal(settlement, &origin); err != nil {
+			return p, fmt.Errorf("read the checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
 		}
-		if checksHead != nil && !olderView {
+		if origin.Source != cievents.WindowSourceLane {
+			var view cistore.Summary
+			if err := json.Unmarshal(settlement, &view); err != nil {
+				return p, fmt.Errorf("read the legacy checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
+			}
+			f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckResults(view)
+			f.CheckRuns = legacyWindowCheckRuns(view)
+			f.StatusContexts = windowStatusContexts(view)
+			for _, run := range view.CheckRuns {
+				f.checkRuns = append(f.checkRuns, cievents.RunRef{ID: int64(run.ID), Name: run.Name, Conclusion: run.Conclusion})
+			}
+		} else {
+			f.EventCIEvidence = true
 			var view cievents.WindowChecks
 			if err := json.Unmarshal(settlement, &view); err != nil {
 				return p, fmt.Errorf("read the checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
@@ -1055,12 +1074,11 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 				f.NotPassedChecks = view.NotPassed
 			}
 		}
-		if checksUnread || olderView {
+	}
+		if checksUnread {
 			f.Unread = append(f.Unread, mergewindow.UnreadChecks)
 			if cause := causes[windowChecksCauseKey(p.Head.HeadSHA)]; cause != "" {
 				f.addCause(mergewindow.UnreadChecks, cause)
-			} else if olderView {
-				f.addCause(mergewindow.UnreadChecks, windowOlderChecksView)
 			}
 		}
 		if queueWaits {
@@ -1163,7 +1181,14 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 		from pull_request_heads h
 		left join pull_request_window_facts f on f.repo = $1 and f.number = h.number
 		left join merge_window_repositories w on w.repo = f.repo
-		left join pull_request_window_checks c on c.repo = $1 and c.number = h.number and c.head_sha = h.head_sha
+		cross join ci_lane_serving mode
+		left join lateral (
+			select head_sha, settlement, unread from pull_request_window_checks
+			where not mode.serving and repo = $1 and number = h.number and head_sha = h.head_sha
+			union all
+			select head_sha, settlement, unread from pull_request_event_window_checks
+			where mode.serving and repo = $1 and number = h.number and head_sha = h.head_sha
+		) c on true
 		where lower(h.repo) = lower($1) and h.state = 'open' order by h.number`
 }
 

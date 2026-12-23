@@ -136,7 +136,7 @@ func (b *Bot) readIssue(ctx context.Context, repo string, pr mergewindow.PullReq
 	if b.Results == nil {
 		return IssueResults{}, errors.New("the bot has no issue results reader")
 	}
-	results, err := b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, head, repo, base, pr.Number)
+	results, err := b.Results(withLegacySnapshotChecks(githubrate.WithCaller(ctx, GitHubCaller), repo, pr), pr.Rank.IssueKey, head, repo, base, pr.Number)
 	if err == nil && (results.StaleHead != nil || len(results.UnreadableCIRepo) > 0) {
 		attrs := []any{"repo", repo, "number", pr.Number, "issue", pr.Rank.IssueKey, "head", head}
 		if results.StaleHead != nil {

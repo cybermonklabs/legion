@@ -116,6 +116,9 @@ func applyLaneControl(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
 		c.Generation, c.Op, c.ID, digest, msg.StreamEpoch, int64(msg.StreamSeq), msg.ID, canonical); err != nil {
 		return Applied{}, err
 	}
+	if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, ServingChannel); err != nil {
+		return Applied{}, err
+	}
 	return Applied{Changed: true, Lane: true}, nil
 }
 

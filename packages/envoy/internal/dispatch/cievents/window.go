@@ -40,6 +40,7 @@ type WindowChecks struct {
 	AppRuns    []RunRef          `json:"check_runs_by_app"`
 	Statuses   []WindowStatus    `json:"statuses"`
 	Generation uint64            `json:"generation"`
+	StreamEpoch int64            `json:"stream_epoch"`
 	Source     string            `json:"source"`
 }
 
@@ -89,7 +90,7 @@ func WindowView(h Head, verdictAppID string) WindowChecks {
 	view := WindowChecks{
 		Passed: map[string]string{}, Failed: map[string]string{}, Running: map[string]string{}, NotPassed: map[string]string{},
 		Runs: newestRuns(h.Runs, h.Missing, verdictAppID, false), AppRuns: newestRuns(h.Runs, h.Missing, verdictAppID, true),
-		Statuses: []WindowStatus{}, Generation: h.Generation, Source: WindowSourceLane,
+		Statuses: []WindowStatus{}, Generation: h.Generation, StreamEpoch: h.StreamEpoch, Source: WindowSourceLane,
 	}
 	for start := 0; start < len(view.AppRuns); {
 		end := start + 1

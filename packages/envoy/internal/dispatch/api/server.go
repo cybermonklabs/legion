@@ -99,6 +99,8 @@ type AgentPublisher interface {
 // It can return partial destinations with an error.
 type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error)
 
+type CIRecords = delivery.CIRecords
+
 // Deps are the API's application dependencies.
 type Deps struct {
 	Store    *store.Store
@@ -109,6 +111,7 @@ type Deps struct {
 	// process shares it (cmd/dispatch's requestIdentityFor). Nil keeps nothing.
 	IdentityCache *identity.Cache
 	AgentTokens   *auth.SharedAgentTokens
+	CIStamps      CIStamps
 	// NewIssueLabel and NewIssueSession configure the issue the dashboard's search bar files
 	// from the words a person typed when those words match nothing it found
 	// (GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue; cmd/dispatch:
@@ -352,6 +355,9 @@ type Deps struct {
 	// It writes nothing. Nil reads the record in Store (ciEvidence), as every deployment does; a test
 	// sets it to see or fail the reads.
 	CIEvidence cievents.Reader
+	StagedCI bool
+	CIRecords delivery.CIRecords
+	CheckStatesCurrentHeadExpiry bool
 	// DispatchChecks is the check runs Dispatch writes itself (cievents.DispatchChecks, which the
 	// server builds from DISPATCH_VERDICT_APP_ID and the merge window's approval check), which the
 	// results routes, the settler and the merge bot gate never count as CI evidence (ciSelect). The
@@ -505,6 +511,7 @@ type DepsInput struct {
 	// negative control); a deployment leaves it false.
 	IdentityCacheOff bool
 	AgentTokens      *auth.SharedAgentTokens
+	CIStamps         CIStamps
 	// NewIssueLabel and NewIssueSession are the two new-issue settings; see Deps. A label longer
 	// than one an issue may carry, or a session id that is no session id, refuses startup.
 	NewIssueLabel   string
@@ -651,6 +658,9 @@ type DepsInput struct {
 	OutboxPublishes bool
 	// CIEvidence is the reader of Dispatch's CI record; see Deps.CIEvidence.
 	CIEvidence cievents.Reader
+	StagedCI bool
+	CIRecords delivery.CIRecords
+	CheckStatesCurrentHeadExpiry bool
 	// DispatchChecks is the check runs Dispatch writes itself; see Deps.DispatchChecks.
 	DispatchChecks cievents.DispatchChecks
 	// Metrics is the process's metrics registry; see Deps.Metrics.
@@ -762,6 +772,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Identity:                 input.Identity,
 		IdentityCache:            identityCache,
 		AgentTokens:              input.AgentTokens,
+		CIStamps:                 input.CIStamps,
 		NewIssueLabel:            newIssue.Label,
 		NewIssueSession:          newIssue.Session,
 		SpecForm:                 *specForm,
@@ -808,6 +819,9 @@ func NewDeps(input DepsInput) (Deps, error) {
 		ListenerRosterUncached:   input.ListenerRosterUncached,
 		OutboxPublishes:          input.OutboxPublishes,
 		CIEvidence:               input.CIEvidence,
+		StagedCI:                 input.StagedCI,
+		CIRecords:                input.CIRecords,
+		CheckStatesCurrentHeadExpiry: input.CheckStatesCurrentHeadExpiry,
 		DispatchChecks:           input.DispatchChecks,
 		Metrics:                  input.Metrics,
 		AnswersLatency:           input.AnswersLatency,

@@ -147,6 +147,8 @@ type checkStatesSettler struct {
 	events   *events.Broker
 	docs     docs.API
 	evidence cievents.Reader
+	stagedCI bool
+	legacyCI delivery.CIRecords
 	dispatch cievents.DispatchChecks
 	heads    *delivery.Attributor
 	leases   duty.Leases
@@ -213,6 +215,7 @@ func (r *refusedIssues) list() []string {
 func newCheckStatesSettler(deps Deps, leases duty.Leases, schedule checkStatesSchedule, hooks checkStatesHooks) *checkStatesSettler {
 	settler := &checkStatesSettler{
 		events: deps.Events, docs: deps.Docs, evidence: deps.ciEvidence(), dispatch: deps.DispatchChecks, heads: deps.Attributor, leases: leases,
+		stagedCI: deps.StagedCI, legacyCI: deps.CIRecords,
 		schedule: schedule, hooks: hooks, buildCommit: deps.BuildCommit,
 	}
 	if deps.Store != nil {
@@ -755,11 +758,27 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			mapRepos = append(mapRepos, key)
 		}
 	}
-	ciMaps, mapFailed := cichecks.ReadHeads(ctx, c.pool, mapRepos)
+	event := true
+	var modeErr error
+	if c.stagedCI && len(mapRepos) > 0 {
+		event, modeErr = cievents.Serving(ctx, c.pool)
+	}
+	var ciMaps map[string]cichecks.Map
+	mapFailed := modeErr
+	if event && modeErr == nil {
+		ciMaps, mapFailed = cichecks.ReadHeads(ctx, c.pool, mapRepos)
+	}
 	derived := map[string]map[string][]displaymodel.CheckResult{} // check block id, then commit
 	for index, subject := range subjects {
-		cis, err := checkStatesCIAt(ctx, c.evidence, c.dispatch, checkStateHead{repo: subject.repo, sha: subject.head,
-			checks: reads[index].ciChecks, pullRequests: subject.pullRequests, ciMap: ciMaps[refs.RepoKey(subject.repo)], mapFailed: mapFailed})
+		head := checkStateHead{repo: subject.repo, sha: subject.head, checks: reads[index].ciChecks,
+			pullRequests: subject.pullRequests, ciMap: ciMaps[refs.RepoKey(subject.repo)], mapFailed: mapFailed}
+		var cis map[string]checkStateCI
+		var err error
+		if event || modeErr != nil {
+			cis, err = checkStatesCIAt(ctx, c.evidence, c.dispatch, head)
+		} else {
+			cis, err = legacyCheckStatesCI(ctx, c.legacyCI, head)
+		}
 		if err != nil {
 			computed.retry = true
 		}

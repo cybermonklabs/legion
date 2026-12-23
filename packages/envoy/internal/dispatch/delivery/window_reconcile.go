@@ -57,6 +57,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -93,6 +94,7 @@ type WindowReconcile struct {
 	pool   *store.Pool
 	github *githubapp.Client
 	ci     cievents.Reader
+	legacyCI CIRecords
 	repos  []string
 	// every is the repositories whose window judges every open pull request that is not a draft
 	// (WithEveryPullRequest), each as repos names it.
@@ -161,6 +163,11 @@ func (r *WindowReconcile) WithHeads(attributor *Attributor, broker *events.Broke
 // none of them.
 func (r *WindowReconcile) WithVerdictApp(appID string) *WindowReconcile {
 	r.verdictAppID = appID
+	return r
+}
+
+func (r *WindowReconcile) WithLegacyCI(reader CIRecords) *WindowReconcile {
+	r.legacyCI = reader
 	return r
 }
 
@@ -864,7 +871,7 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 	// push could still make it one.
 	stage = "prune checks"
 	if _, err := r.pool.Exec(ctx, `
-		delete from pull_request_window_checks c
+		delete from pull_request_event_window_checks c
 		where c.repo = $1 and c.updated_at < $2::timestamptz - $3::interval
 			and not exists (select 1 from pull_request_heads h
 				where lower(h.repo) = lower(c.repo) and h.number = c.number and h.head_sha = c.head_sha and h.state = 'open')`,
@@ -1492,7 +1499,7 @@ const windowRetainedCheckArms = `
 			join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
 			where f.repo = $1 and (
 				f.approval_check_run_id is not null and (f.approval_check_head is distinct from h.head_sha or f.approval_check_name is distinct from $4)
-				or exists (select from pull_request_window_checks c
+				or exists (select from pull_request_event_window_checks c
 					cross join jsonb_array_elements(case jsonb_typeof(c.settlement->'check_runs') when 'array' then c.settlement->'check_runs' else '[]' end) run
 					where c.repo = f.repo and c.number = f.number and c.head_sha = h.head_sha and run->>'name' = $4
 						and not coalesce(f.approval_check_head = h.head_sha and f.approval_check_name = $4
@@ -1917,7 +1924,7 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 			approval_check_conclusion = case when $15 then $19::text else approval_check_conclusion end,
 			approval_check_completed_at = case when $15 then $20::timestamptz else approval_check_completed_at end,
 			approval_check_answered = case when $15 then greatest(approval_check_answered, (
-				select max((run->>'id')::bigint) from pull_request_window_checks c
+				select max((run->>'id')::bigint) from pull_request_event_window_checks c
 				cross join jsonb_array_elements(case jsonb_typeof(c.settlement->'check_runs') when 'array' then c.settlement->'check_runs' else '[]' end) run
 				where c.repo = $1 and c.number = $2 and c.head_sha = $3 and c.updated_at < $22 and run->>'name' = $16))
 				else approval_check_answered end,
@@ -2334,9 +2341,27 @@ func (r *WindowReconcile) answerLinkRead(ctx context.Context, read windowLinkRea
 // takes the checks reasons out in the answer's own transaction, so checks the answer leaves unread
 // keep their reason.
 func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, number int, head string, cost *windowPassCost) error {
-	held, err := r.windowChecksVersion(ctx, repo, number, head)
+	event := true
+	if r.legacyCI != nil {
+		var err error
+		event, err = cievents.Serving(ctx, r.pool)
+		if err != nil {
+			return err
+		}
+	}
+	held, err := r.windowChecksVersion(ctx, repo, number, head, event)
 	if err != nil {
 		return err
+	}
+	if !event {
+		state, known, err := r.legacyCI.Head(ctx, repo.owner, repo.name, strconv.Itoa(number), head)
+		if err == nil && known {
+			_, err = recordLegacyWindowObservation(ctx, r.pool, repo.full, number, head, cistore.SummaryOf(state), func(tx pgx.Tx) error {
+				return clearChecksReasons(ctx, tx, repo, number)
+			})
+			return err
+		}
+		return r.keepChecksFailure(ctx, repo, number, head, held, "legacy CI record unread")
 	}
 	view, known, err := readWindowView(ctx, r.ci, repo.full, head, r.verdictAppID)
 	if err == nil && known {
@@ -2359,12 +2384,13 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 type windowChecksRow struct {
 	found   bool
 	version *int64
+	legacy bool
 }
 
-func (r *WindowReconcile) windowChecksVersion(ctx context.Context, repo windowRepo, number int, head string) (windowChecksRow, error) {
-	var row windowChecksRow
+func (r *WindowReconcile) windowChecksVersion(ctx context.Context, repo windowRepo, number int, head string, event ...bool) (windowChecksRow, error) {
+	row := windowChecksRow{legacy: len(event) != 0 && !event[0]}
 	err := r.pool.QueryRow(ctx, `
-		select version from pull_request_window_checks where repo = $1 and number = $2 and head_sha = $3`,
+		select version from `+row.table()+` where repo = $1 and number = $2 and head_sha = $3`,
 		repo.full, number, head).Scan(&row.version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return row, nil
@@ -2373,10 +2399,16 @@ func (r *WindowReconcile) windowChecksVersion(ctx context.Context, repo windowRe
 	return row, err
 }
 
+func (row windowChecksRow) table() string {
+	if row.legacy {
+		return "pull_request_window_checks"
+	}
+	return "pull_request_event_window_checks"
+}
+
 // windowChecksVersionLock locks a head's checks row and answers whether its write version is still
 // $4, the one a read of its CI record took before it read.
-const windowChecksVersionLock = `select version is not distinct from $4::bigint from pull_request_window_checks
-	where repo = $1 and number = $2 and head_sha = $3 for update`
+const windowChecksVersionLock = `select version is not distinct from $4::bigint from `
 
 // windowFactsLock locks a pull request's facts row.
 const windowFactsLock = `select from pull_request_window_facts where repo = $1 and number = $2 for update`
@@ -2406,7 +2438,7 @@ func (r *WindowReconcile) keepChecksFailure(ctx context.Context, repo windowRepo
 	defer rollbackOnItsOwnContext(ctx, tx)
 	if held.found {
 		var unchanged bool
-		err := tx.QueryRow(ctx, windowChecksVersionLock, repo.full, number, head, held.version).Scan(&unchanged)
+		err := tx.QueryRow(ctx, windowChecksVersionLock+held.table()+` where repo = $1 and number = $2 and head_sha = $3 for update`, repo.full, number, head, held.version).Scan(&unchanged)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -2417,7 +2449,7 @@ func (r *WindowReconcile) keepChecksFailure(ctx context.Context, repo windowRepo
 			return nil
 		}
 		if _, err := tx.Exec(ctx, `
-			update pull_request_window_checks set unread = true
+			update `+held.table()+` set unread = true
 			where repo = $1 and number = $2 and head_sha = $3 and not unread`, repo.full, number, head); err != nil {
 			return err
 		}
@@ -2427,7 +2459,7 @@ func (r *WindowReconcile) keepChecksFailure(ctx context.Context, repo windowRepo
 		}
 		var inserted bool
 		if err := tx.QueryRow(ctx, `
-			select exists (select from pull_request_window_checks where repo = $1 and number = $2 and head_sha = $3)`,
+			select exists (select from `+held.table()+` where repo = $1 and number = $2 and head_sha = $3)`,
 			repo.full, number, head).Scan(&inserted); err != nil {
 			return err
 		}
