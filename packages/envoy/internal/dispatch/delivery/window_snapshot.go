@@ -33,14 +33,16 @@ var windowIssueFactsQuery = `
 // bot's issue revision also digests (merge_bot_claimed_heads, migration 20261221220000): $1 the
 // repository, $2 the issue, $3 the broader attribution's open heads and $4 the requested pull
 // request.
-const windowClaimedHeads = `select repo, number, head_sha, head_ref, checked_at, event_at, in_repo
-	from merge_bot_claimed_heads($1, $2, $3::int[], $4) order by number`
+const windowClaimedHeads = `select c.repo, c.number, c.head_sha, h.head_ref, c.checked_at, c.event_at, c.in_repo
+	from merge_bot_claimed_heads($1, $2, $3::int[], $4) c
+	join pull_request_heads h on h.repo = c.repo and h.number = c.number
+	order by c.number`
 
 // MergeBotClaimedHeads returns the open heads of issue in repo for the gate of pull request
 // requested: each head explicitly claimed by issue, and each possible one whose claim is unread,
 // since unread is not proof that its check is not due. A body claim does not win where a link
-// names a different issue. A fork's head names no branch, and an unlinked fork is a head of its
-// own gate alone.
+// names a different issue. An unlinked fork is a head of its own gate alone. Acceptance reads
+// the stored branch; a fork's branch stays hidden from check placement by ApplicabilityBranch.
 func MergeBotClaimedHeads(ctx context.Context, q store.Queryer, repo, issue string, requested int, broadOpen []int) ([]AttributedHead, error) {
 	if broadOpen == nil {
 		broadOpen = []int{}
@@ -263,9 +265,11 @@ func dispatchClaimKey(body string) string {
 // selected by ReadWindow. Only the selected layer keeps a HeadRef. Review mode holds no
 // approval-check unread mark; withWindowApprovalCheck adds the check-mode evidence separately.
 func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
-	pr := mergewindow.PullRequest{Number: p.Head.Number, Head: p.Head.HeadSHA, HeadRef: p.Head.HeadRef, BaseRef: p.Head.BaseRef}
-	if !p.SelectedLayer {
-		pr.HeadRef = ""
+	pr := mergewindow.PullRequest{
+		Number: p.Head.Number, Head: p.Head.HeadSHA, StoredHeadRef: p.Head.HeadRef, BaseRef: p.Head.BaseRef,
+	}
+	if p.SelectedLayer {
+		pr.HeadRef = p.Head.HeadRef
 	}
 	for _, r := range p.Reviews {
 		switch r.State {

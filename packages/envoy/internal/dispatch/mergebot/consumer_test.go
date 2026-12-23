@@ -420,9 +420,10 @@ func TestRunnerConsumerRestartsWithoutReplacingDurable(t *testing.T) {
 
 // A failed handler must leave neither its write nor its identity and must not be acknowledged.
 func TestRunnerConsumerRollsBackAndRedeliversHandlerFailure(t *testing.T) {
+	t.Parallel()
 	r := newRunnerConsumerRig(t)
 	c, err := mergebot.NewRunnerConsumer(r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
-		ProjectToken: "infra", Repositories: []string{"acme/widgets"}, AckWait: 500 * time.Millisecond,
+		ProjectToken: "infra", Repositories: []string{"acme/widgets"}, AckWait: 2 * time.Minute,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -443,6 +444,7 @@ func TestRunnerConsumerRollsBackAndRedeliversHandlerFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.publish(t, "started", "run-a")
+	start := time.Now()
 	if err := c.ReadOne(t.Context()); err == nil {
 		t.Fatal("handler failure was swallowed")
 	}
@@ -452,6 +454,9 @@ func TestRunnerConsumerRollsBackAndRedeliversHandlerFailure(t *testing.T) {
 	fail = false
 	if err := c.ReadOne(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+	if waited := time.Since(start); waited < 10*time.Second {
+		t.Fatalf("failed event redelivered in %s, before the 10s retry delay", waited)
 	}
 	if writes, identities := r.counts(t); writes != 1 || identities != 1 {
 		t.Fatalf("redelivery left %d writes and %d identities, want one each", writes, identities)
@@ -694,6 +699,7 @@ func TestRunnerConsumerRunSurvivesIdlePulls(t *testing.T) {
 // nats.go's ErrConsumerLeadershipChanged; the reader binds again and commits the next event.
 // Regression test from Review11351Deep's probe.
 func TestRunnerConsumerRunKeepsReadingThroughAConsumerLeaderChange(t *testing.T) {
+	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	r := newReconnectingRunnerConsumerRig(t, cluster.URLs(), cluster.URL(), testnatsstream.Settings{Replicas: 3})
 	running := r.run(t, r.consumer(t, "acme/widgets"))

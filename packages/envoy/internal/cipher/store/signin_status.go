@@ -8,22 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The broker's sign-in status is one row (0023's signin_status), the facts GET /signin/status
-// answers. It is in Postgres rather than in each process so that every replica and every restart
-// answers the same thing, and it is one row because none of these facts belongs to a pod: the
-// client check any replica took is the check they all report.
-//
-// Each writer upserts that one row and sets only its own columns. Two replicas writing different
-// facts in the same moment therefore keep both, where a writer that wrote the whole row would
-// blank whatever it did not hold. A fact that has never happened is absent: its columns are
-// null, never a zero time, so "no sign-in has failed" and "one failed at the zero time" cannot
-// be confused.
-//
-// The two vocabularies - the client check's state and the failed sign-in's reason - are closed
-// by the migration's own check constraints, which are the one place they are written down. A
-// word outside them is refused by Postgres, so no provider's message can reach a public answer
-// through this row.
-
 // SignInStatus is the signin_status row. Every field is nil for a fact that has never happened.
 type SignInStatus struct {
 	// ClientCheckState is what the last client check found: "ready", "client_rejected" or

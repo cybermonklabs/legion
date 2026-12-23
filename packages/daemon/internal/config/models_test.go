@@ -1,7 +1,6 @@
 package config
 
 import (
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -42,6 +41,8 @@ func TestTheModelsKeyIsReadAndRefused(t *testing.T) {
 			refusal: `models[1] is "--resume=x", which a launch cannot pass as the one argument after --model: a model's name does not begin with "-" and holds no control or format character`},
 		{name: "a format character", key: "models: [\"m\\u202eone\"]\n",
 			refusal: `models[0] is "m\u202eone", which a launch cannot pass as the one argument after --model: a model's name does not begin with "-" and holds no control or format character`},
+		{name: "a control character", key: "models: [\"m\\0one\"]\n",
+			refusal: `models[0] is "m\x00one", which a launch cannot pass as the one argument after --model: a model's name does not begin with "-" and holds no control or format character`},
 		{name: "a model named twice", key: "models: [m, m]\n", refusal: "models names m twice"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -99,14 +100,11 @@ func TestAModelsValueThatHoldsATokenIsRefusedByItsPlace(t *testing.T) {
 	}
 }
 
-// The deployment a plan is judged against lists its models, `models` then each model a role of
-// `roles` names that `models` lacks, so a deployment that set a role's model before `models`
-// existed lists that model; it gives each role the harness `worker_backends` names, Oh My Pi where
-// it names none, and each role of `roles` its model. The names no role of the deployment takes are
-// the one list a role of a plan cannot take either (plan.LegionNames), and `owner` is in neither.
+// The deployment a plan is judged against lists `models` alone, in the file's order, as
+// ListedModels does, and gives each of Legion's roles the harness `worker_backends` names, Oh My
+// Pi where it names none.
 func TestTheDeploymentListsItsModelsAndHarnesses(t *testing.T) {
-	const checker = "roles: {checker: {type: testing, prompt_file: checker.md, model: m-two}}\n"
-	cfg, err := Load(rolesFile(t, "models: [m-one]\n"+checker+"worker_backends: {implementer: claude}\n"), noEnv)
+	cfg, err := Load(writeConfigFile(t, minimalFile+"models: [m-one, m-two]\nworker_backends: {implementer: claude}\n"), noEnv)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -120,49 +118,19 @@ func TestTheDeploymentListsItsModelsAndHarnesses(t *testing.T) {
 	if got := deployment.Roles["implementer"].Backend; got != "claude" {
 		t.Errorf("Deployment().Roles[implementer].Backend = %q, want claude", got)
 	}
-	if got, want := deployment.Roles["checker"], (plan.RoleDef{Name: "checker", Type: plan.TypeTesting, Model: "m-two", Backend: "omp"}); got != want {
-		t.Errorf("Deployment().Roles[checker] = %+v, want %+v", got, want)
-	}
 	if got, want := deployment.Roles["reviewer"], (plan.RoleDef{Name: "reviewer", Type: plan.TypeReview, Phase: phase.Reviewing, Backend: "omp"}); got != want {
 		t.Errorf("Deployment().Roles[reviewer] = %+v, want %+v", got, want)
 	}
-
-	cfg, err = Load(rolesFile(t, "models: [m-two]\n"+checker), noEnv)
-	if err != nil {
-		t.Fatalf("Load with the role's model listed: %v", err)
-	}
-	if got, want := cfg.ListedModels(), []string{"m-two"}; !slices.Equal(got, want) {
-		t.Errorf("ListedModels() of a file that lists the role's model = %v, want %v", got, want)
-	}
-
-	for _, name := range plan.LegionNames() {
-		_, err := Load(rolesFile(t, "roles: {"+name+": {type: testing, prompt_file: checker.md}}\n"), noEnv)
-		if want := "roles." + name + " names a role of Legion's own: a deployment defines roles of its own names"; err == nil || err.Error() != want {
-			t.Errorf("Load of roles.%s = %v, want %q", name, err, want)
-		}
-		p := plan.Plan{Tasks: []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}}}, Roles: []plan.PlanRole{{Name: name, Type: plan.TypeTesting}}}
-		want := []plan.Refusal{{Reason: "the plan defines the role " + name + ", which the deployment or Legion defines already; a role of a plan takes a name of its own."}}
-		if got := plan.Validate(p, deployment); !reflect.DeepEqual(got, want) {
-			t.Errorf("Validate of a plan role %s = %+v, want %+v", name, got, want)
-		}
-	}
-	cfg, err = Load(rolesFile(t, "roles: {owner: {type: testing, prompt_file: owner.md}}\n"), noEnv)
-	if err != nil {
-		t.Fatalf("Load of roles.owner: %v", err)
-	}
-	if _, ok := cfg.Deployment().Roles["owner"]; !ok {
-		t.Error("Deployment() of roles.owner holds no role owner")
-	}
 }
 
-// Every display keeps the first configured source of a model, without changing raw membership.
-// Explicit entries precede inherited models, duplicate roles add no entry, and an empty model is
-// the default rather than an entry. The made-up token shapes are valid configured model names; a
-// shape the redaction rule does not flag (redact.TokenShaped) is printed as written, so the cases
-// take only the shapes it flags.
-func TestModelsShownKeepsEachModelsSourceAndMembership(t *testing.T) {
-	for _, file := range []string{"", "models: []\n", "roles: {checker: {type: testing, prompt_file: checker.md}}\n"} {
-		cfg, err := Load(rolesFile(t, file), noEnv)
+// Every display prints each model of `models` as written, or `models entry <n>` where it holds a
+// token's run, without changing the list a plan is judged by, and an empty model is the default
+// rather than an entry. The made-up token shapes are valid model names; a shape the redaction
+// rule does not flag (redact.TokenShaped) is printed as written, so the cases take only the shapes
+// it flags.
+func TestModelsShownWithholdsATokenAndKeepsMembership(t *testing.T) {
+	for _, file := range []string{"", "models: []\n"} {
+		cfg, err := Load(writeConfigFile(t, minimalFile+file), noEnv)
 		if err != nil {
 			t.Fatalf("Load with no model: %v", err)
 		}
@@ -181,45 +149,29 @@ func TestModelsShownKeepsEachModelsSourceAndMembership(t *testing.T) {
 		tried++
 		t.Run(token.shape, func(t *testing.T) {
 			other := "provider/" + token.text
-			roles := "roles:\n" +
-				"  checker: {type: testing, prompt_file: checker.md, model: \"" + token.text + "\"}\n" +
-				"  audit: {type: testing, prompt_file: audit.md, model: \"" + other + "\"}\n" +
-				"  duplicate: {type: testing, prompt_file: duplicate.md, model: \"" + token.text + "\"}\n" +
-				"  critic: {type: review, prompt_file: critic.md, model: critic-model}\n" +
-				"  empty: {type: testing, prompt_file: empty.md}\n"
-			for _, tc := range []struct {
-				name, file string
-				raw, shown []string
-			}{
-				{name: "inherited", file: roles,
-					raw: []string{token.text, other, "critic-model"}, shown: []string{"roles.checker.model", "roles.audit.model", "critic-model"}},
-				{name: "explicit before inherited", file: "models: [m-one, \"" + token.text + "\"]\n" + roles,
-					raw: []string{"m-one", token.text, other, "critic-model"}, shown: []string{"m-one", "models entry 2", "roles.audit.model", "critic-model"}},
-			} {
-				t.Run(tc.name, func(t *testing.T) {
-					cfg, err := Load(rolesFile(t, tc.file), noEnv)
-					if err != nil {
-						t.Fatalf("Load: %v", err)
-					}
-					if got := cfg.ModelsShown(); !slices.Equal(got, tc.shown) {
-						t.Errorf("ModelsShown() = %q, want %q", got, tc.shown)
-					}
-					if got := cfg.ListedModels(); !slices.Equal(got, tc.raw) {
-						t.Errorf("ListedModels() after displaying = %q, want %q", got, tc.raw)
-					}
-					deployment := cfg.Deployment()
-					if !slices.Equal(deployment.Models, tc.raw) || !slices.Equal(deployment.ModelsShown, tc.shown) {
-						t.Errorf("Deployment() models = %q, shown = %q, want %q and %q", deployment.Models, deployment.ModelsShown, tc.raw, tc.shown)
-					}
-					if got, want := deployment.Listed(), "it lists "+strings.Join(tc.shown, ", "); got != want {
-						t.Errorf("Deployment().Listed() = %q, want %q", got, want)
-					}
-					for _, model := range append(slices.Clone(tc.raw), "") {
-						if !deployment.Lists(model) {
-							t.Errorf("Deployment().Lists(%q) = false, want true", model)
-						}
-					}
-				})
+			cfg, err := Load(writeConfigFile(t, minimalFile+"models: [m-one, \""+token.text+"\", \""+other+"\"]\n"), noEnv)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			raw := []string{"m-one", token.text, other}
+			shown := []string{"m-one", "models entry 2", "models entry 3"}
+			if got := cfg.ModelsShown(); !slices.Equal(got, shown) {
+				t.Errorf("ModelsShown() = %q, want %q", got, shown)
+			}
+			if got := cfg.ListedModels(); !slices.Equal(got, raw) {
+				t.Errorf("ListedModels() after displaying = %q, want %q", got, raw)
+			}
+			deployment := cfg.Deployment()
+			if !slices.Equal(deployment.Models, raw) || !slices.Equal(deployment.ModelsShown, shown) {
+				t.Errorf("Deployment() models = %q, shown = %q, want %q and %q", deployment.Models, deployment.ModelsShown, raw, shown)
+			}
+			if got, want := deployment.Listed(), "it lists "+strings.Join(shown, ", "); got != want {
+				t.Errorf("Deployment().Listed() = %q, want %q", got, want)
+			}
+			for _, model := range append(slices.Clone(raw), "") {
+				if !deployment.Lists(model) {
+					t.Errorf("Deployment().Lists(%q) = false, want true", model)
+				}
 			}
 		})
 	}

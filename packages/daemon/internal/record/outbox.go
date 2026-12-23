@@ -104,6 +104,7 @@ const (
 	OutboxKindStateChange    OutboxKind = stateevent.KindChange
 	OutboxKindStateAdmission OutboxKind = stateevent.KindAdmission
 	OutboxKindStateBoot      OutboxKind = stateevent.KindBoot
+	OutboxKindWorkerEvent    OutboxKind = "worker_event"
 	// OutboxKindStepRecord writes one start or one end of a step of the issue onto Dispatch's
 	// record of that step, or the rating a retro gave the plan onto the retro's record
 	// (StepRecord).
@@ -157,8 +158,8 @@ const (
 	OutboxKindGatewayClass OutboxKind = "gateway_class"
 )
 
-// OutboxLane is which executor runs a kind. The outbox runs nine lanes side by side, eight per
-// issue and one per project (LaneState). The lifecycle lane runs the rows that start, stop and
+// OutboxLane is which executor runs a kind. The outbox runs ten lanes side by side. State and
+// worker each run per project. The lifecycle lane runs the rows that start, stop and
 // tidy the issue's roles and their resources, one at a time in the order they were queued: each
 // assumes the state its predecessor leaves (a start after the branch it waits for, a workspace
 // removal after the suspend that stopped the roles). It also carries the production check's rows
@@ -234,6 +235,15 @@ const (
 // often it is sent: internal/daemon's settle finishes that row, logged (permanentRefusal,
 // finishRefused), and the rows after it run.
 //
+// The worker lane (LaneWorker) runs the worker events (worker_event): each launch, prompt, prompt
+// result and end of a worker session, and each release of its pod. It publishes them to a topic of
+// their own (notify.WorkerTopic), separate from the state lane, so the state lane's readers read
+// its messages unchanged; no consumer of the daemon subscribes to the worker lane. Like the state
+// lane it is a project's lane, not an issue's: every worker row carries the bare Dispatch project
+// key in its issue column (internal/daemon's queueWorkerEvent), and a worker row waits while an
+// older worker row of its project is in the outbox (store.go's outboxInOrder), so a project's
+// worker lane publishes its rows one at a time, in id order among committed rows.
+//
 // The gateway-class lane (LaneGatewayClass) runs the writes of the gateway-class mark and its
 // fencing counter onto a Sandbox pod template (gateway_class). It is a lane of its own so a mark
 // update waits behind no launch, suspend or seed of the lifecycle lane and no Dispatch write of the
@@ -250,6 +260,7 @@ const (
 	LaneDocuments    OutboxLane = "documents"
 	LaneRecord       OutboxLane = "record"
 	LaneState        OutboxLane = "state"
+	LaneWorker       OutboxLane = "worker"
 	LaneCorePoint    OutboxLane = "core_point"
 	LaneGatewayClass OutboxLane = "gateway_class"
 )
@@ -266,6 +277,7 @@ var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead, OutboxKindStackedCarryRead},
 	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord},
 	LaneState:        {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
+	LaneWorker:       {OutboxKindWorkerEvent},
 	LaneCorePoint:    {OutboxKindCorePoint},
 	LaneGatewayClass: {OutboxKindGatewayClass},
 }
@@ -409,9 +421,7 @@ var roleWaitKinds = []OutboxKind{
 // prompt, a role message (a merge-conflict notice among them) and an update round's ask. Every
 // other kind publishes to no role and answers false. internal/daemon's settle reads it to end, at
 // that run, a row whose message the listener refused for the message itself (messageRefused,
-// permanentRefusal, finishRefused). internal/daemon's TestEveryOutboxKindIsClassifiedForTheRoleWait
-// names every kind the lanes run with its answer, so a kind added to a lane fails it until
-// somebody decides which it is.
+// permanentRefusal, finishRefused).
 func (k OutboxKind) WaitsForRole() bool {
 	return slices.Contains(roleWaitKinds, k)
 }
@@ -651,9 +661,9 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // (workflow's taskStopped), whose notice names the architect that made the call (StoppedBy) and
 // reaches the issue's architect only when that is another claim (the daemon's deliverNotice);
 // or by a failed step that no step before it of the type implementation can take the work back
-// from (workflow's stopUnreturned); or by a step whose role the deployment no longer defines,
-// stopped on a move onto it, at the daemon's boot or kept stopped at a person's todo (workflow's
-// lostStop), whose notice names that role. The task's owner reads which task, and which step,
+// from (workflow's stopUnreturned); or by a step whose role the plan in force defines on a model
+// the deployment no longer lists, stopped on a move onto it, at the daemon's boot or kept stopped
+// at a person's todo (workflow's lostStop), whose notice names that role. The task's owner reads which task, and which step,
 // which architect or which role, in its reason.
 //
 // `retro-held` is a parent whose task's last step is not the owner's acceptance, held before its
@@ -670,14 +680,9 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // the notice instead explains why Legion kept it (applyFirstPlan). For a default-step group,
 // the notice explains either why the default steps ran or why Legion kept the owner plan.
 //
-// `session-forgotten` is the worker whose claim forgot its recorded session while a store may still
-// hold it, for one of two causes (workflow's sessionLost): the pod's launcher, older than the
-// release that added the kind, could not look the session up by its id, and Oh My Pi did not
-// resume it by that id; or the runtime did not resume it because the claim's kept pod, which an
-// earlier release made on another image, cannot show its Oh My Pi takes --resume-in-cwd. It is a
-// kind of its own and not `session-lost` because the kind is published as the notice's one-line
-// message, and that session was not lost: nothing of it was deleted. No earlier release decodes
-// it, so the way back of migration 20261120042902 deletes its unsent rows.
+// `session-forgotten` tells the architect the daemon left the old session intact. It could not be
+// resumed by ID, could not be resumed in the required workspace, or does not match the launch's
+// backend or Claude Code role (workflow's sessionLost).
 //
 // `next-change-workspace` is a next change's branch or working copy the owning architect must look
 // at before the change's work can go on: a branch tip that is neither the merged head nor a commit
@@ -935,6 +940,21 @@ type OutboxRow struct {
 	StateSeq int64
 	StateAt  time.Time
 	StateTx  int64
+	// FirstPublish is the message the row's first publish attempt kept to send to Envoy, and nil for
+	// a row no publish has been attempted for (Store.KeepFirstPublish).
+	FirstPublish *FirstPublish
+}
+
+// FirstPublish is the message an outbox row's first publish attempt keeps to send to Envoy: its
+// payload_summary, its payload as the listener's envelope carries it, a JSON document in a string,
+// and its dedupe key. The listener names a daemon's stored message by the key and a digest of the
+// summary and the payload, so every later attempt of the row sends these again, whatever the row
+// would compose from the record now, and a retry of a publish the listener may have stored is the
+// same message rather than a second one.
+type FirstPublish struct {
+	Message   string `json:"message"`
+	Payload   string `json:"payload"`
+	DedupeKey string `json:"dedupe_key"`
 }
 
 // NewOutboxRow encodes one validated payload for durable delivery at nextAt.
@@ -1096,6 +1116,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindStateBoot:
 		value := StateBoot{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindWorkerEvent:
+		value := WorkerEvent{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

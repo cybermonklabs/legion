@@ -400,10 +400,10 @@ func attestSequences() []sequence {
 	// tester's claim ran step 1 at entry 1, step 1 was entered again at entry 2, the run the loader
 	// holds at that place in place of entry 1's, and the claim's run of step 2 stands on entry 3.
 	// The claim, whose task of entry 3 has not reached it, still serves entry 1, so the route
-	// resolves its report to the run that raised entry 1, step 1's (Place), and reads it there. The
-	// core holds no run of entry 1, so rule 9a reads the claim's run of step 2 as the report's and
-	// lets it through, and rule 14c refuses the read of step 1. The route reads a retry the same way
-	// while the claim serves entry 1, so the refusal ends the turn, as rule 9a's does.
+	// resolves its report to the run that raised entry 1, step 1's (Place). The core holds no run of
+	// entry 1, but it reads the report at the step the route resolved, so rule 9a refuses it: step 1
+	// is not where c stands. The route reads a retry the same way while the claim serves entry 1, so
+	// the refusal ends the turn.
 	routedBack := with(attesting(), func(s *State) {
 		s.Tasks[2].Line = []LineStep{{Phase: Testing, Role: Tester, Claim: cTester, Attests: true},
 			{Phase: Testing, Role: Tester, Claim: cTester, Attests: true}}
@@ -423,21 +423,21 @@ func attestSequences() []sequence {
 	failCarried := Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "c1", Verdict: VerdictFail, Summary: "tests fail", Body: failBody,
 		Record: "rec-c"}
 
-	// late is task c reviewing a's work, waiting for attestation: the reviewer's request for
-	// changes at c1 failed a, whose work went back to its implementer on entry 2.
 	late := State{
 		Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true,
 		PullRequest: PullRequest{State: PullRequestOpen, Head: "c1", Number: 12, Task: "c"},
 		MovedAt:     150,
 		Evidence:    []Attestation{{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "a1", ReadHead: "c1", Verdict: VerdictFail}},
 		Tasks: []Task{
-			{ID: "a", Line: implementing(cImplA), At: 1, State: TaskRunning, Pass: 1, PassedHead: "a1", JoinedHead: "a1", JoinedInputs: []Input{{Key: "head:a", Head: "a1"}}},
+			{ID: "a", Line: append([]LineStep{{Phase: Planning, Role: Planner, Claim: cPlanner}}, implementing(cImplA)...),
+				At: 1, State: TaskRunning, Pass: 2, PassedHead: "a1", JoinedHead: "a1", JoinedInputs: []Input{{Key: "head:a", Head: "a1"}}},
 			{ID: "c", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true}}, At: 1, State: TaskRunning, Wait: WaitAttestation,
 				Needs: []string{"a"}, JoinedHead: "c1", JoinedInputs: []Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1, PullState: PullRequestOpen, PullHead: "c1"},
 		},
 		Runs: []Run{
-			{Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 1, Given: true},
-			{Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 2, MovedBack: true, Given: true},
+			{Task: "a", Place: 2, Role: Implementer, Claim: cImplA, Entry: 1, Given: true},
+			{Task: "a", Place: 2, Role: Implementer, Claim: cImplA, Entry: 2, MovedBack: true, Given: true},
+			{Task: "a", Place: 1, Role: Planner, Claim: cPlanner, Entry: 3, MovedBack: true, Given: true},
 			{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Given: true},
 		},
 		Rows: []Row{{Task: "c", Place: 1, Role: Reviewer, Decision: ReviewDecision{State: DecisionChangesRequested, Head: "c1", Body: "fix a"}}},
@@ -729,12 +729,12 @@ func attestSequences() []sequence {
 			[]Effect{refuse(1, 409, "ATTESTATION_STALE_READ", "the ancestry read is of entry 1, and step 1 of task c runs at entry 2; nothing was recorded. "+retryWords)}}}},
 			"a read of the entry before the one the run stands on, raised after the route's read, is refused unspent",
 			"the read is not held to the run's entry"),
-		named(refusedIn(routedBack, "ATTESTATION_STALE_READ",
-			"the ancestry read is of step 1 of task c, and the task stands at step 2; nothing was recorded: "+
-				"end this turn without completing; the daemon sends you any next task itself",
+		named(refusedIn(routedBack, "HANDOFF_NOT_CURRENT_STEP",
+			"the tester's completion is not of the run of step 2 of task c of LEG-7, where the task stands; "+
+				"this completion changed nothing: end this turn without completing; the daemon sends you any next task itself",
 			cReport(func(r *Report) { r.Place = 1 })),
-			"a pass the route resolved to the run of an earlier step, which the core no longer holds, is refused unspent and ends the turn",
-			"the refusal tells the worker to retry a completion the route reads against that step again"),
+			"a pass the route resolved to the run of an earlier step, which the core no longer holds, is refused by rule 9a, unspent, and ends the turn",
+			"the core reads the report at the step its task stands at, with the claim's newest run as its own, and leaves it to rule 14c"),
 
 		{
 			name: "an attester's pass keeps its evidence and the heads its read proved joined, and each input it completes is done",
@@ -861,7 +861,7 @@ func attestSequences() []sequence {
 				Claim: cImplA, Role: Implementer, Task: "a", Reviewed: "c",
 				Report: Handoff{Word: "review", Version: 1, Role: Reviewer, Session: "s-reviewer", Head: "c1", Summary: "reviewed", Body: reviewBody,
 					Record: "rec-c-review"},
-				ReviewHead: "c1", ReviewBody: "fix a"}},
+				ReviewHead: "c1", ReviewBody: "fix a", ReworkHead: "a1", ReworkPlace: 2}},
 				{ID: 2, Kind: EffectReportStep, Step: StepRecord{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Record: "rec-c-review"}}}}},
 		},
 		{
@@ -931,28 +931,206 @@ func TestAMergedForwardRefusalUsesTheStepsReviewType(t *testing.T) {
 	}
 }
 
-// Rule 14a's fence tells a planner held at its start to wait for the open merge (restated from
-// main's engine test TestARefusalTellsAPlannerHeldAtItsStartToWaitForTheOpenMerge, whose engine
-// function the core replaces). A merge forward asked in reviewing landed, replacing h1 with h2, and
-// a second merge forward of h2 is asked and has not landed. The planner stands at its step, held by
-// that open ask (heldWorker), and completes planning at h1: it is refused, naming h1 replaced by
-// h2, and told to wait for the daemon's message that the open merge of main onto h2 landed, in
-// words of their own, not the words that tell a worker to work at h2 now. Its control: the fence
-// without its hold (wait never set), under which the planner is told to work at h2 now.
 func TestARefusalTellsAPlannerHeldAtItsStartToWaitForTheOpenMerge(t *testing.T) {
 	t.Parallel()
 	task := Task{ID: "a", Line: []LineStep{{Phase: Planning, Role: Planner, Type: TypePlanning}}, At: 1, State: TaskRunning}
 	s := State{Issue: issueKey, Tasks: []Task{task}, PullRequest: PullRequest{State: PullRequestOpen, Number: 42, Head: "h2", Task: "a",
 		MergeForward: MergeForward{Head: "h2", Base: "main", Phase: Reviewing, Earlier: []LandedMergeForward{{Head: "h1", Landed: "h2"}}}}}
 	words, fenced := mergedForwardRefusal(s, task, Report{Role: Planner, Commit: "h1"}, Planning, true)
-	held := mergedForward{issue: issueKey, role: Planner, reported: Planning, number: 42, head: "h2", base: "main",
-		replaced: "h1", landed: "h2", wait: true}
-	if !fenced || words != held.words() {
-		t.Errorf("the planner's completion at h1 = %q, fenced %t; want it told to wait for the open merge of main onto h2:\n%q", words, fenced, held.words())
+	const want = "the planner's completion of phase planning of LEG-7 is at head h1, and a merge of main forward replaced that head with head h2. " +
+		"Pull request #42 stands at head h2 now, and the merge of main forward onto head h2 is asked and has not landed. " +
+		"Wait for the daemon's message that this merge landed, do the phase's work at the new head that message names, " +
+		"then complete again with this phase's plan report, its `head` set to that head; this completion changed nothing"
+	if !fenced || words != want {
+		t.Errorf("the planner's completion at h1 = %q, fenced %t; want it told to wait for the open merge of main onto h2:\n%q", words, fenced, want)
 	}
-	work := held
-	work.wait = false
-	if work.words() == held.words() {
-		t.Errorf("the refusal tells waiting for the merge and working at once in the same words: %q", held.words())
+}
+
+func TestFailureSharesOnlyTheJoinedHeadUnderRework(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, joined, verdict, refusal string
+		failed                         []string
+	}{
+		{name: "failure_of_rework_head", joined: "a1", verdict: VerdictFail, failed: []string{"a"}},
+		{name: "failure_of_another_head", joined: "a0", verdict: VerdictFail, failed: []string{"a"}, refusal: "ATTESTATION_INPUT_RUNNING"},
+		{name: "pass_of_rework_head", joined: "a1", verdict: VerdictPass, refusal: "ATTESTATION_INPUT_RUNNING"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := attesting()
+			s.Tasks[0].State, s.Tasks[0].Pass = TaskRunning, 1
+			s.Runs = putRun(s.Runs, Run{Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 3, MovedBack: true, Given: true})
+			s.Tasks[2].JoinedHead = "c1"
+			s.Tasks[2].JoinedInputs = []Input{{Key: "a", Head: tc.joined}, {Key: "b", Head: "b1"}}
+			r := cReport(func(r *Report) {
+				r.Verdict, r.FailedTasks = tc.verdict, tc.failed
+				r.Read.Inputs = s.Tasks[2].JoinedInputs
+			})
+			next, effects := Step(s, NewReport(200, r))
+			if tc.refusal != "" {
+				if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != tc.refusal {
+					t.Fatalf("effects = %+v, want only a refusal %s", effects, tc.refusal)
+				}
+				return
+			}
+			if next.Tasks[0].Pass != 1 || next.Tasks[0].At != 1 || next.Tasks[2].Wait != WaitAttestation {
+				t.Fatalf("the failure did not keep the existing return: %+v", next.Tasks)
+			}
+			var reports []LateReview
+			for _, effect := range effects {
+				if effect.Kind == EffectLateReview {
+					reports = append(reports, effect.Late)
+				}
+				if effect.Kind == EffectOweTask && effect.Owe.Task == "a" {
+					t.Fatalf("the failure starts rework again: %+v", effect)
+				}
+			}
+			if len(reports) != 1 || reports[0].Claim != cImplA || reports[0].Report.Body != r.Body ||
+				reports[0].ReworkHead != "a1" || reports[0].ReworkPlace != 1 {
+				t.Fatalf("shared report = %+v, want the original report sent to A's rework claim", reports)
+			}
+		})
+	}
+}
+
+func TestSharedReportReachesTheReworksImplementer(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		at   int64
+	}{
+		{"rework_at_the_implementer", 2},
+		{"rework_moved_back_to_the_planner", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := attesting()
+			s.Tasks[0].Line = []LineStep{
+				{Phase: Planning, Role: Planner, Claim: cPlanner},
+				{Phase: Implementing, Role: Implementer, Claim: cImplA, Implements: true},
+			}
+			s.Tasks[0].State, s.Tasks[0].Pass, s.Tasks[0].At = TaskRunning, 2, tc.at
+			s.Runs[0].Place = 2
+			s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = "c1", bothInputs
+			r := cReport(func(r *Report) {
+				cFail(r)
+				r.FailedTasks = []string{"a"}
+			})
+			_, effects := Step(s, NewReport(200, r))
+			if got, want := kindsOf(effects), []EffectKind{EffectLateReview, EffectEndStep}; !slices.Equal(got, want) {
+				t.Fatalf("effects = %v, want %v: %+v", got, want, effects)
+			}
+			if got := effects[0].Late; got.Role != Implementer || got.Claim != cImplA || got.ReworkHead != "a1" || got.ReworkPlace != 2 {
+				t.Fatalf("shared report = %+v, want it addressed to a's implementer (%s) at its last implementation step 2 for head a1", got, cImplA)
+			}
+		})
+	}
+}
+
+func TestFailureSharesReworkWhileATaskVerifies(t *testing.T) {
+	t.Parallel()
+	s := whileVerifying(attesting(), true, "b")
+	s.Tasks[0].State, s.Tasks[0].Pass = TaskRunning, 1
+	s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = "c1", bothInputs
+	r := cReport(func(r *Report) {
+		cFail(r)
+		r.FailedTasks = []string{"a"}
+	})
+	next, effects := Step(s, NewReport(200, r))
+	if got, want := kindsOf(effects), []EffectKind{EffectLateReview, EffectEndStep}; !slices.Equal(got, want) {
+		t.Fatalf("effects = %v, want %v: %+v", got, want, effects)
+	}
+	if got := effects[0].Late; got.Claim != cImplA || got.ReworkHead != "a1" || got.Report.Body != r.Body {
+		t.Errorf("shared report = %+v, want A's implementer to get C's failure for head a1", got)
+	}
+	if !reflect.DeepEqual(next.Tasks[0], s.Tasks[0]) || !reflect.DeepEqual(next.Tasks[3], s.Tasks[3]) || next.Tasks[2].Wait != WaitAttestation {
+		t.Errorf("tasks = %+v, want A unchanged, M still verifying, and C waiting for attestation", next.Tasks)
+	}
+}
+
+func TestOneFailureSharesOneInputAndReturnsAnother(t *testing.T) {
+	t.Parallel()
+	s := attesting()
+	s.Tasks[0].State, s.Tasks[0].Pass = TaskRunning, 1
+	s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = "c1", bothInputs
+	r := cReport(func(r *Report) {
+		cFail(r)
+		r.FailedTasks = []string{"a", "b"}
+	})
+	next, effects := Step(s, NewReport(200, r))
+	want := []EffectKind{EffectLateReview, EffectOweTask, EffectOpen, EffectEndStep}
+	if got := kindsOf(effects); !slices.Equal(got, want) {
+		t.Fatalf("effects = %v, want %v: %+v", got, want, effects)
+	}
+	if got := effects[0].Late; got.Task != "a" || got.Claim != cImplA || got.ReworkHead != "a1" || got.Report.Body != r.Body {
+		t.Errorf("shared report = %+v, want A's implementer to get C's failure for head a1", got)
+	}
+	failure := FailedInput{Task: "c", Place: 1, Input: "b", Head: "b1"}
+	if got := effects[1].Owe; got.Task != "b" || got.Place != 1 || got.Claim != cImplB || !got.MovedBack ||
+		!reflect.DeepEqual(got.Failed, failure) || got.Report.Body != r.Body {
+		t.Errorf("return = %+v, want a new start for B's implementer with C's failure for head b1", got)
+	}
+	if !reflect.DeepEqual(next.Tasks[0], s.Tasks[0]) || next.Tasks[1].State != TaskRunning || next.Tasks[1].Pass != 1 || next.Tasks[2].Wait != WaitAttestation {
+		t.Errorf("tasks = %+v, want A unchanged, B on its first return, and C waiting for attestation", next.Tasks)
+	}
+}
+
+func TestFailureSharesHeldRework(t *testing.T) {
+	t.Parallel()
+	s := attesting()
+	s.Tasks[0].State, s.Tasks[0].Pass = TaskHeld, 1
+	s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = "c1", bothInputs
+	r := cReport(func(r *Report) {
+		cFail(r)
+		r.FailedTasks = []string{"a"}
+	})
+	next, effects := Step(s, NewReport(200, r))
+	if got, want := kindsOf(effects), []EffectKind{EffectLateReview, EffectEndStep}; !slices.Equal(got, want) {
+		t.Fatalf("effects = %v, want %v: %+v", got, want, effects)
+	}
+	if got := effects[0].Late; got.Claim != cImplA || got.ReworkHead != "a1" || got.Report.Body != r.Body {
+		t.Errorf("shared report = %+v, want A's implementer to get C's failure for head a1", got)
+	}
+	if !reflect.DeepEqual(next.Tasks[0], s.Tasks[0]) || next.Tasks[2].Wait != WaitAttestation {
+		t.Errorf("tasks = %+v, want A still held and C waiting for attestation", next.Tasks)
+	}
+}
+
+func TestFailureDoesNotPassAnUnnamedInputInRework(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, joinedB, refusal string
+	}{
+		{name: "both_inputs_read_at_their_rework_heads", joinedB: "b1"},
+		{name: "unnamed_input_read_at_another_head", joinedB: "b0", refusal: "ATTESTATION_INPUT_RUNNING"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := attesting()
+			s.Tasks[0].State, s.Tasks[0].Pass = TaskRunning, 1
+			s.Tasks[1].State, s.Tasks[1].Pass = TaskRunning, 1
+			s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = "c1", []Input{{Key: "a", Head: "a1"}, {Key: "b", Head: tc.joinedB}}
+			r := cReport(func(r *Report) {
+				cFail(r)
+				r.FailedTasks, r.Read.Inputs = []string{"a"}, s.Tasks[2].JoinedInputs
+			})
+			next, effects := Step(s, NewReport(200, r))
+			if tc.refusal != "" {
+				if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != tc.refusal {
+					t.Fatalf("effects = %+v, want only %s", effects, tc.refusal)
+				}
+				return
+			}
+			if got, want := kindsOf(effects), []EffectKind{EffectLateReview, EffectEndStep}; !slices.Equal(got, want) {
+				t.Fatalf("effects = %v, want %v: %+v", got, want, effects)
+			}
+			if got := effects[0].Late; got.Task != "a" || got.Claim != cImplA || got.ReworkHead != "a1" {
+				t.Errorf("shared report = %+v, want only A's implementer to get the report for head a1", got)
+			}
+			if want := []Attestation{evidenceOfC("a", "a1", VerdictFail)}; !slices.Equal(next.Evidence, want) {
+				t.Errorf("evidence = %+v, want %+v and no pass of B", next.Evidence, want)
+			}
+			if !reflect.DeepEqual(next.Tasks[:2], s.Tasks[:2]) || next.Tasks[2].Wait != WaitAttestation {
+				t.Errorf("tasks = %+v, want A and B unchanged and C waiting for attestation", next.Tasks)
+			}
+		})
 	}
 }

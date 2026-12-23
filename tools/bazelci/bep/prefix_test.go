@@ -39,12 +39,10 @@ func TestReadPrefixKeepsValidEventsOnFailure(t *testing.T) {
 		suffix []byte
 		err    error
 	}{
-		// A cut of the captured next event.
 		{name: "truncated captured suffix", suffix: lines[end][:len(lines[end])/2]},
 		{name: "invalid suffix before later valid events", suffix: append([]byte("not JSON\n"), data...)},
 		{name: "synthetic missing event id", suffix: []byte("{}\n" + string(data))},
 		{name: "synthetic null event", suffix: []byte("null\n" + string(data))},
-		// Synthetic semantic errors exercise event-level validation, including its lastMessage flag.
 		{name: "invalid event is atomic", suffix: []byte(`{"id":{"buildMetrics":{}},"lastMessage":true,"buildMetrics":{"timingMetrics":{"actionsExecutionStartInMs":"-1"}}}`)},
 		{name: "duplicate result before later summary", suffix: append(append([]byte{}, lines[end-1]...), append([]byte("\n"), lines[end]...)...)},
 		{name: "reader interruption", err: readErr},
