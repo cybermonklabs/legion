@@ -15,7 +15,8 @@ Three differences remain:
 
 - The sidecars keep dynamic shared memory in `/dev/shm` (`posix`), where `pg_server.sh` sets `dynamic_shared_memory_type=mmap`.
 
-- Bazel's `postgres_bun` service runs on a separate server. The Job gives those tests a separate 4,096-iteration login on its primary server.
+- Bazel's `postgres_bun` service runs on a separate server.
+  The Job gives those tests a separate 4,096-iteration login on its primary server.
 
 Before the first step, the Job reads each setting back and checks that the role is a superuser.
 A mismatched setting or a role that is not a superuser stops the Job before it reports a test verdict.
