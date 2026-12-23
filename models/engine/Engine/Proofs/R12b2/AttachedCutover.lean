@@ -101,9 +101,9 @@ private theorem covered {s : OpaqueModeDrain.State} (effects : s.effects = put (
 
 private theorem emptyNativeSwitch (s : RuleRunner.State)
     (noRows : ∀ a, (s.native.drain.rows 0).effects a = none)
-    (noOccupied : s.fleet.fleet.occupied = []) :
+    (noOccupied : s.fleet.fleet.occupied = []) (workers : s.native.drain.workerCovered s.fleet 0) :
     s.native.drain.coveredAtSwitch s.fleet 0 1 := by
-  apply NativeDrain.State.coveredAtSwitchOfNoneHeld
+  refine NativeDrain.State.coveredAtSwitchOfNoneHeld _ _ _ _ ?_ ?_ workers
   · intro a e saved
     change (s.native.drain.rows 0).effects a = some e at saved
     rw [noRows] at saved
@@ -131,7 +131,7 @@ private theorem finishStep (v : Variant) (merge : OpaqueMerge.State) :
       (finish (cancel (fenced merge))) := by
   exact .mode _ (.finishSwitch _ .a2 .a1 1 (available (by decide : Process.running ≠ .crashed)) rfl rfl
     (Or.inl (covered rfl rfl))) rfl ⟨_, rfl, rfl, rfl⟩
-    ⟨Or.inl (emptyNativeSwitch _ (fun _ => rfl) rfl), fun _ => ⟨rfl, rfl, rfl⟩⟩
+    ⟨Or.inl (emptyNativeSwitch _ (fun _ => rfl) rfl (by intro _ h; cases h)), fun _ => ⟨rfl, rfl, rfl⟩⟩
     (attachedDutiesReady _ _ rfl rfl (opaqueFenceHasNoTypedDebt merge) (by intro duty; cases duty <;> rfl))
 
 private theorem crashStep (v : Variant) (merge : OpaqueMerge.State) :
@@ -154,7 +154,7 @@ private theorem recoveredFinish (merge : OpaqueMerge.State) :
       (finish (cancel (reboot (crash (fenced merge))))) :=
   .mode _ (.finishSwitch _ .a2 .a1 1 (available (by decide : Process.recovered ≠ .crashed)) rfl rfl
       (Or.inl (covered rfl rfl))) rfl ⟨_, rfl, rfl, rfl⟩
-    ⟨Or.inl (emptyNativeSwitch _ (fun _ => rfl) rfl), fun _ => ⟨rfl, rfl, rfl⟩⟩
+    ⟨Or.inl (emptyNativeSwitch _ (fun _ => rfl) rfl (by intro _ h; cases h)), fun _ => ⟨rfl, rfl, rfl⟩⟩
     (attachedDutiesReady _ _ rfl rfl (opaqueFenceHasNoTypedDebt merge) (by intro duty; cases duty <;> rfl))
 
 private theorem skippedFinish (merge : OpaqueMerge.State) :
@@ -322,7 +322,7 @@ private theorem nativeCleanFinish (merge : OpaqueMerge.State) :
       (finish (cancelledNative (nativeRecovered merge))) := by
   let s := cancelledNative (nativeRecovered merge)
   have cover : s.native.drain.coveredAtSwitch s.fleet 0 1 := by
-    apply NativeDrain.State.coveredAtSwitchOfNoneHeld _ _ _ _ _ (noneHeld rfl)
+    refine NativeDrain.State.coveredAtSwitchOfNoneHeld _ _ _ _ ?_ (noneHeld rfl) (by intro _ h; cases h)
     intro addr e found
     change (s.native.drain.rows 0).effects addr = some e at found
     obtain ⟨kind, id⟩ := addr
