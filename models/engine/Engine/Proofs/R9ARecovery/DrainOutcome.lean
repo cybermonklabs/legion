@@ -52,4 +52,31 @@ theorem cancellationWritesExactDrainRecord {rules : Rules} (r : Runner rules) (n
 
 #print axioms cancellationWritesExactDrainRecord
 
+/-- A first native cancellation of this exact authored decision discharges
+it without inventing a transport reply or a successful decision. -/
+theorem cancelledDecisionHasDurableOutcome {rules : Rules} (r : Runner rules) (origin n id : Nat)
+    (d : AuthoredDecision) (stamp : OpaqueModeDrain.Effect) (afterOrigin : origin ≤ n)
+    (atOrigin : (world (r.state origin)).agents.decisions id = some d)
+    (authored : (world (r.state n)).agents.decisions id = some d)
+    (address : NativeDrain.address stamp = (.workDecision, id)) (mode : stamp.epoch = d.modeEpoch)
+    (source : ((r.state origin).native.drain.rows d.key.issue).effects (.workDecision, id) = some stamp)
+    (selected : r.event n = .drain (.cancel d.key.issue (NativeDrain.address stamp)))
+    (settled : NativeRecoveryDrainAt r n d.key stamp .cancelled) :
+    WorkDecisionDrainedBy r (n+1) id d := by
+  have move := r.nativeStepAt n _ selected (by intro action impossible; cases impossible)
+  obtain ⟨_, fleetEq, _⟩ := readCancellation move.drainEffect
+  have persisted : (world (r.state (n+1))).agents.decisions id = some d :=
+    (congrArg (fun (f : TimedFleet.State) => (NativeDrain.world f).agents.decisions id) fleetEq).trans authored
+  have nextEffect : ((r.state (n+1)).native.drain.rows d.key.issue).effects (.workDecision, id) = some stamp := by
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, effect, _⟩ := settled.2
+    simpa only [address] using effect
+  have nextResult : ((r.state (n+1)).native.drain.rows d.key.issue).dispositions (.workDecision, id) = some .cancelled := by
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, result, _⟩ := settled.2
+    simpa only [address] using result
+  exact ⟨origin, n, stamp, .cancelled, Nat.lt_succ_self _,
+    ⟨afterOrigin, atOrigin, authored, address, mode, source, settled, by intro impossible; cases impossible⟩,
+    Nat.lt_succ_self _, persisted, nextEffect, nextResult, rfl⟩
+
+#print axioms cancelledDecisionHasDurableOutcome
+
 end Engine.V7.Contracts.Proofs.R9ARecovery

@@ -1,6 +1,7 @@
 import Engine.Proofs.R9ARecovery.DecisionEffect
 import Engine.Proofs.R9A.DrainBootService
 import Engine.Proofs.R9A.WorkSubmission
+import Engine.Proofs.Outbox.WorkProgress
 
 namespace Engine.V7.Contracts.Proofs.R9ARecovery
 
@@ -289,5 +290,28 @@ theorem stableNativeInvalidDecisionGetsRefused (r : Runner Original) (boot : Boo
   exact ⟨m, later, event, next, select, by simpa only [policy] using step, by simpa only [policy] using urgent⟩
 
 #print axioms stableNativeInvalidDecisionGetsRefused
+
+/-- An already submitted authored decision receives its own outcome while
+its issue still uses the native decider. Dispatch's actual answer reads the
+saved transport, even if the original author has since departed. -/
+theorem queuedNativeDecisionEventuallyRecordsOutcome (r : Runner Original) (boot : Boots r)
+    (service : DispatchService r) (limits : Limits) (cfg : ∀ m, (r.state m).native.limits = some limits)
+    (n id transport : Nat) (d : AuthoredDecision)
+    (stored : (fleet (r.state n)).workRequests transport = some (.commit id d))
+    (waiting : (fleet (r.state n)).workReplies transport = none)
+    (kept : ∀ m ≥ n,
+      (world (r.state m)).agents.decisions id = some d ∧ (timed (r.state m)).current d.key ∧
+      ∀ row, (world (r.state m)).dispatch.issues d.key.issue = some row → row.stepless = true) :
+    ∃ m ≥ n, (world (r.state m)).dispatch.decided id = some d.work ∨
+      ((world (r.state m)).agents.decisions id = some d ∧
+        (fleet (r.state m)).workRequests transport = some (.commit id d) ∧
+        (fleet (r.state m)).workReplies transport = some .preconditionFailed ∧
+        ∃ refusal, (timed (r.state m)).refusalDuties (.work transport) = some refusal ∧ refusal.key = d.key) := by
+  obtain ⟨m, later, seen, saved, _⟩ :=
+    Outbox.workReplyAnswerEdge r boot service limits cfg n transport (.commit id d) stored waiting
+  obtain ⟨authored, current, native⟩ := kept m later
+  exact ⟨m+1, Nat.le_succ_of_le later, queuedDecisionAnswerRecordsOutcome r m id transport d seen authored saved current native⟩
+
+#print axioms queuedNativeDecisionEventuallyRecordsOutcome
 
 end Engine.V7.Contracts.Proofs.R9ARecovery
