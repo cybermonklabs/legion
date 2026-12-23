@@ -36,7 +36,6 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":agenthistory"],
-    # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
     services = ["postgres"],
     deps = [
         "//packages/daemon/internal/claim",

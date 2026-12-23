@@ -31,8 +31,6 @@ go_test(
         "registration_pacing_test.go",
         "registration_test.go",
     ],
-    # keySetOutage reads the broker's answers through an unreadable key set by relative path
-    # (keySetAnswersFile).
     data = ["//packages/envoy/internal/cipher/api:testdata/unreadable-key-set-answers.json"],  # keep
     deadline = 900,  # keep
     embed = [":cipher"],

@@ -42,9 +42,6 @@ go_test(
         "proc_test.go",
         "provider_test.go",
     ],
-    # Check every package in the daemon module, including packages no executable imports.
-    # The Go source tree also contains each package's embeds and dependencies in this repository.
-    # The declared Go and C tools type-check that tree, and the target starts its own PostgreSQL.
     data = glob(["testdata/**"]) + [
         "//packages/daemon:go_tree",  # keep
     ],

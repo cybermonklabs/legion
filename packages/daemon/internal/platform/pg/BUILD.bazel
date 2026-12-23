@@ -87,11 +87,6 @@ go_test(
     ],
 )
 
-# The source check, in the tree of the files declared here (source_tree_git, testcheckout), a git
-# repository of one commit: the guard check reads Envoy's store from its non-test Go files
-# (go_files) with go/build and go/parser, running no go command, and opens a database on pg_test's
-# own Postgres server (services, inherited). So it runs in the sandbox under block-network, reaches
-# no server a job runs, and its passes are cached.
 # keep
 go_test_part(
     name = "pg_source_walk_test",
@@ -106,12 +101,6 @@ go_test_part(
     tools = ["source_tree_git"],
 )
 
-# The connection-open scan loads every package of the daemon module and everything it imports from
-# source with the declared go and module proxy (the go tool, with //:go_work), in the tree of the
-# files declared here (source_tree, testcheckout): //packages/daemon:tree, every file under
-# packages/daemon, and //packages/envoy:go_tree, the Envoy sources the daemon imports. It opens no
-# database, so it starts none of pg_test's services. So it runs in the sandbox, which denies it the
-# network, and its passes are cached.
 # keep
 go_test_part(
     name = "pg_type_walk_test",

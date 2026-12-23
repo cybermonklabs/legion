@@ -58,9 +58,6 @@ go_test(
     deadline = 900,  # keep
     embed = [":shim"],
     services = ["postgres"],  # keep
-    # Its repository fixtures use the declared Git and Jujutsu binaries.
-    # resources:memory: its processes held 2,929 MB at once (run 50601219288's test-x86_64 (3), its
-    # leg's `ci-leg: machine` line at 08:35:28Z), with a tenth more (INFRA-6469).
     tags = [
         "resources:memory:3300",
         "x86_64",

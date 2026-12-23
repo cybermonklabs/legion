@@ -250,7 +250,6 @@ go_test(
         "workspace_read_claim_test.go",
         "workspace_work_test.go",
     ],
-    # After its tests pass, the memory-guard-kill-retry proof over this run's test.xml (check).
     check = ":memory_guard_kill_retry_check",  # keep
     data = glob(["testdata/**"]) + [
         "//:deploy/kubernetes/operator-route/pod.yml",  # keep
@@ -265,14 +264,10 @@ go_test(
         "LEGION_TEST_SANDBOX_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
     },  # keep
     services = ["postgres"],  # keep
-    # resources:memory: its processes held 1,859 MB at once (run 50601219288's test-x86_64 (10),
-    # its leg's `ci-leg: machine` line at 08:34:56Z), with a tenth more (INFRA-6469).
     tags = [
         "resources:memory:2100",
         "x86_64",
     ],  # keep
-    # git: the workspace reads of its origin_held and round-read tests run `git --no-lazy-fetch`,
-    # which a runner's older host git refuses (exit 129).
     tools = [
         "git",
         "jj",
@@ -363,11 +358,6 @@ go_test(
     ],
 )
 
-# The check sandbox_test runs after its tests pass (its `check`, bazel/go/defs.bzl): the
-# memory-guard-kill-retry proof, over the test's own test.xml. memory-guard-kill-retry.json
-# declares its required cases, which cover a memory guard's kill that its receiver refuses: tried
-# again in order while the launcher's other frames are served, dropped when no receiver can take
-# it, and logged lost after 24 hours or at a daemon stop.
 # keep
 required_cases_check(
     name = "memory_guard_kill_retry_check",
