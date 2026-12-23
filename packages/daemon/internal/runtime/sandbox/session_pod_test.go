@@ -1,11 +1,14 @@
 package sandbox
 
 import (
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/handle"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -102,5 +105,37 @@ func TestPodKeyFallsBackForKeptIssueVolume(t *testing.T) {
 	}
 	if l.name != SandboxName(spec.Claim) || l.podKey != "test" {
 		t.Fatalf("kept issue volume did not fall back to the issue pod and retain the requested key: %q, %q", l.name, l.podKey)
+	}
+}
+
+func TestSandboxLaunchKeepsReservedSessionID(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		configure func(*Options)
+	}{
+		{"without broker", func(*Options) {}},
+		{"with broker", dispatchBroker(testTransitionToken)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			composer, err := prompts.New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			g := newRig(t, nil, withOptions(func(opts *Options) {
+				row.configure(opts)
+				opts.SessionWork = handle.NewSessionWork("", "", composer, nil)
+			}))
+			spec := rootSpec(t)
+			const reserved = "c8278004-bdd9-4fd8-880b-62611dcaf49a"
+			spec.Session = runtime.SessionStart{Issue: spec.Issue, Role: string(spec.Role), Mode: "a2", Architect: true, SessionID: reserved}
+			g.spawn(spec)
+			argv := lastStart(t, g, spec.Claim).Argv
+			at := slices.Index(argv, "--session-id")
+			if at < 0 || at+1 >= len(argv) || argv[at+1] != reserved {
+				t.Fatalf("Sandbox launch did not pass its reserved session ID %s: %q", reserved, argv)
+			}
+		})
 	}
 }

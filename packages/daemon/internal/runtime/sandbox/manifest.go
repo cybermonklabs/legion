@@ -580,6 +580,13 @@ type ompInputs struct {
 	resume bool
 }
 
+func reservedFreshSession(spec runtime.SpawnSpec) string {
+	if spec.ResumeSession != "" || spec.ResumeSessionFile != "" {
+		return ""
+	}
+	return spec.Session.SessionID
+}
+
 // Uses supervise.RecordedHolds so the resumed ID matches the hold already recorded on the claim.
 // Invalid IDs are refused later in ompResumeRefusal once relaunch knows whether the kept pod
 // trades.
@@ -588,6 +595,9 @@ func ompSessionOf(spec runtime.SpawnSpec) (ompInputs, error) {
 		return ompInputs{session: spec.ResumeSession}, nil
 	}
 	if spec.ResumeSessionFile == "" {
+		if reserved := reservedFreshSession(spec); reserved != "" {
+			return ompInputs{session: reserved}, nil
+		}
 		id, err := uuid.NewV7()
 		if err != nil {
 			return ompInputs{}, fmt.Errorf("choose its Oh My Pi session id: %w", err)
@@ -715,8 +725,8 @@ func (r *Runtime) prepareCheckout(spec runtime.SpawnSpec, checkout workspace.Che
 			l.claude.session, l.claude.resume = session, true
 		}
 	}
-	// Based on current config; relaunch clears l.omp if it keeps a pod that does not trade.
-	if !l.runsClaude() && l.trades(r) {
+	// A reserved session ID is part of the engine launch, independent of how the pod authenticates.
+	if !l.runsClaude() && (l.trades(r) || reservedFreshSession(spec) != "") {
 		omp, err := ompSessionOf(spec)
 		if err != nil {
 			return launch{}, refuse("%v", err)
@@ -792,12 +802,10 @@ func SessionFromVolume(file, root string) (string, error) {
 // id as one `--resume=<id>` (ResumeSession), which the launcher replaces with the file it looks up
 // where it was told the id (launcherCommand) and which Oh My Pi resolves itself where the launch
 // has the agent resolve it (ResumeByAgent); a launch that trades runs under that same id
-// (ompSessionOf). Otherwise the session is the one prepare chose where the launch trades an
-// exchange identity (ompInputs, which is zero for a launch that trades nothing): `--session-id
-// <id>` for a launch that starts a session and `--resume <id>` for one that resumes, and no path,
-// while the start command still names the recorded file (launcherCommand's ResumeFile), by which
-// the launcher looks the session up. A launch that trades nothing names no chosen id:
-// `--resume=<file>` on the recorded session when it resumes, and nothing when it starts one.
+// (ompSessionOf). A fresh engine launch passes its reserved ID whether or not the pod trades.
+// Other launches that trade pass their selected ID as `--session-id <id>` for a fresh start or
+// `--resume <id>` for a resume. The start command still names the recorded file for a resume.
+// A legacy launch that does not trade uses `--resume=<file>` on a resume and no ID on a fresh start.
 //
 // Each of the three resume forms is followed by `--resume-in-cwd`, so the resumed session runs in
 // the directory the launcher starts it in, an issue pod role's issue workspace, and not in the
