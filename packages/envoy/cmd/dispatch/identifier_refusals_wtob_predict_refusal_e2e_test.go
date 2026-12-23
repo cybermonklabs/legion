@@ -29,6 +29,7 @@ const identifierRefusalBuildClassCommit = "ccd91893fa34555c182f7d76a900ce0833599
 // another session. So each class predicts no item.
 var identifierRefusalBuildKinds = map[string][]string{
 	"DELETE /api/v1/messages/{id}":                                 {"message.deleted"},                         // api/message_corrections.go:289
+	"DELETE /api/v2/artifacts/{id}":                                {"artifact.removed"},                        // api/artifact_removal.go:368
 	"DELETE /api/v2/messages/{id}":                                 {"message.deleted"},                         // api/message_corrections.go:289
 	"PATCH /api/v1/artifacts/{id}":                                 {"artifact.renamed"},                        // api/artifact_rename.go:133
 	"PATCH /api/v1/issues/{key}":                                   {"issue.updated"},                           // api/issue_patch.go:1126, :1628
@@ -126,6 +127,9 @@ var identifierRefusalBuildKinds = map[string][]string{
 // at all at identifierRefusalBuildClassCommit: the route event census lists none for it, so its
 // accepted answer names no event and no recipient.
 var identifierRefusalBuildNoEvent = []string{
+	"DELETE /api/v2/credential-grants/{id}",
+	"DELETE /api/v2/machine-logins/{id}",
+	"DELETE /api/v2/me/agent-tokens/{id}",
 	"DELETE /api/v2/me/signins/{id}",
 	"PATCH /api/v1/delivery/session-groups/{id}",
 	"PATCH /api/v1/me/agent-tokens/{id}",
@@ -144,20 +148,24 @@ var identifierRefusalBuildNoEvent = []string{
 	"POST /api/v2/me/agent-tokens",
 	"POST /api/v2/session-groups",
 	"PUT /api/v1/asks/{id}/agreement",
+	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
 	"PUT /api/v1/issues/{key}/design-gates",
 	"PUT /api/v1/me/documents/{id}/read",
 	"PUT /api/v1/projects/{key}/legion/daemon",
 	"PUT /api/v1/settings/delivery",
+	"PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
 	"PUT /api/v2/projects/{key}/legion/daemon",
 	"PUT /api/v2/settings/delivery",
 }
 
 // identifierRefusalBuildChoice is the class of a route whose request chooses what it appends: Choose
-// gives the kinds, in id order, from the request's path values and decoded JSON body, and Kinds is
-// every kind it can give, which the census check holds to the route's reach. As for
-// identifierRefusalBuildKinds, the class predicts no item.
+// gives the kinds, in id order, from the request's path values and, where Body is set, its decoded
+// JSON body, and Kinds is every kind it can give, which the census check holds to the route's reach.
+// A choice that reads no body takes none, so a body that is no JSON object, as a multipart upload's,
+// leaves it its class. As for identifierRefusalBuildKinds, the class predicts no item.
 type identifierRefusalBuildChoice struct {
 	Kinds  []string
+	Body   bool
 	Choose func(path map[string]string, body map[string]any) ([]string, error)
 }
 
@@ -166,7 +174,7 @@ type identifierRefusalBuildChoice struct {
 var identifierRefusalBuildChosen = map[string]identifierRefusalBuildChoice{
 	// A patch whose only field is design_gates changes no issue field, so it appends nothing
 	// (api/issue_patch.go:1052-1072); any other field is an issue.updated (:1126, :1628).
-	"PATCH /api/v2/issues/{key}": {Kinds: []string{"issue.updated"}, Choose: func(_ map[string]string, body map[string]any) ([]string, error) {
+	"PATCH /api/v2/issues/{key}": {Kinds: []string{"issue.updated"}, Body: true, Choose: func(_ map[string]string, body map[string]any) ([]string, error) {
 		fields := slices.DeleteFunc(slices.Sorted(maps.Keys(body)), func(field string) bool { return field == "actor" })
 		if slices.Equal(fields, []string{"design_gates"}) {
 			return nil, nil
@@ -183,7 +191,7 @@ var identifierRefusalBuildChosen = map[string]identifierRefusalBuildChoice{
 	// api/inbox_read.go:578-584 and :592-594), and a dismissal appends as a dismissal mark does. The
 	// case's filter reads through 2020-01-01, before any thread's mark (inboxReadMarkThreads,
 	// :178-182), so it moves nothing and appends nothing.
-	"PATCH /api/v2/me/marks": {Kinds: identifierMarkEventKinds, Choose: func(_ map[string]string, body map[string]any) ([]string, error) {
+	"PATCH /api/v2/me/marks": {Kinds: identifierMarkEventKinds, Body: true, Choose: func(_ map[string]string, body map[string]any) ([]string, error) {
 		items, _ := body["items"].([]any)
 		var kinds []string
 		for _, item := range items {
@@ -204,7 +212,7 @@ var identifierRefusalBuildChosen = map[string]identifierRefusalBuildChoice{
 	// it changes the stored value (api/project_proven_sessions.go:123-134), and a refusal-build
 	// case's project is its own, whose proven_sessions is false as created
 	// (store/migrations/20261120204136_spec_writer_guard.up.sql:45).
-	"PATCH /api/v2/projects/{key}": {Kinds: []string{"settings.project_default_assignee.updated", "project.updated"}, Choose: func(_ map[string]string, body map[string]any) ([]string, error) {
+	"PATCH /api/v2/projects/{key}": {Kinds: []string{"settings.project_default_assignee.updated", "project.updated"}, Body: true, Choose: func(_ map[string]string, body map[string]any) ([]string, error) {
 		var kinds []string
 		if _, ok := body["default_assignee"]; ok {
 			kinds = append(kinds, "settings.project_default_assignee.updated")
@@ -241,7 +249,7 @@ var identifierRefusalBuildChosen = map[string]identifierRefusalBuildChoice{
 	"POST /api/v1/me/inbox/read-by-type":    {Choose: identifierNoEventChosen},
 	"POST /api/v1/me/inbox/dismiss":         {Choose: identifierNoEventChosen},
 	"POST /api/v1/me/inbox/dismiss-by-type": {Choose: identifierNoEventChosen},
-	"PUT /api/v2/comments/{id}/state": {Kinds: []string{"artifact.version", "suggestion.accepted", "comment.reopened", "suggestion.rejected", "comment.resolved"},
+	"PUT /api/v2/comments/{id}/state": {Kinds: []string{"artifact.version", "suggestion.accepted", "comment.reopened", "suggestion.rejected", "comment.resolved"}, Body: true,
 		Choose: func(_ map[string]string, body map[string]any) ([]string, error) {
 			switch state, _ := body["state"].(string); state {
 			case "accepted": // api/artifacts.go:2166; api/comment_actions.go:726
@@ -298,7 +306,7 @@ func identifierRefusalBuildPredicted(sent *identifierSentRequest) (identifierWTo
 	if choice, chosen := identifierRefusalBuildChosen[route]; chosen {
 		values, err := identifierPathValues(sent.Pattern, sent.Path)
 		body := map[string]any{}
-		if err != nil || (len(sent.Body) > 0 && json.Unmarshal(sent.Body, &body) != nil) {
+		if err != nil || (choice.Body && len(sent.Body) > 0 && json.Unmarshal(sent.Body, &body) != nil) {
 			return identifierWToBPrediction{}, false
 		}
 		if kinds, err = choice.Choose(identifierNamedPathValues(sent.Pattern, values), body); err != nil {
@@ -722,6 +730,10 @@ func TestIdentifierRefusalBuildChosenClassesReadTheRequest(t *testing.T) {
 		{"a-state-no-comment-has", http.MethodPut, "/api/v2/comments/{id}/state", "/api/v2/comments/c/state", `{"state":"gone"}`, nil, false},
 		{"a-body-that-is-no-object", http.MethodPut, "/api/v2/comments/{id}/state", "/api/v2/comments/c/state", `[1]`, nil, false},
 		{"a-path-of-other-segments", http.MethodPatch, "/api/v2/me/marks/{kind}/{id}", "/api/v2/me/marks/issue", `{}`, nil, false},
+		{"a-multipart-upload", http.MethodPost, "/api/v1/agents/{session_id}/artifacts", "/api/v1/agents/s/artifacts",
+			"--b\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nlog.txt\r\n--b--\r\n", nil, true},
+		{"a-document-delete", http.MethodDelete, "/api/v2/artifacts/{id}", "/api/v2/artifacts/d", "", []string{"artifact.removed"}, true},
+		{"a-token-delete", http.MethodDelete, "/api/v2/me/agent-tokens/{id}", "/api/v2/me/agent-tokens/t", "", nil, true},
 	} {
 		got, predicted := kinds(c.method, c.pattern, c.path, c.body)
 		if predicted != c.predicted || !slices.Equal(got, c.want) {
