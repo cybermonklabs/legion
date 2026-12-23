@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// heldRig is one issue of acme/widgets whose `before_merge` check k1 passed at headCommit while
-// GitHub named no pull request for it, on a Dispatch process holding the stand-in's App key, with
-// every hold rewound to none. heard says whether the process takes GitHub's events to arrive
-// (heardPullRequestEvent).
 type heldRig struct {
 	standIn  readThroughStandIn
 	handler  http.Handler
@@ -46,8 +42,6 @@ func newHeldRig(t *testing.T, project string, heard bool) heldRig {
 	return rig
 }
 
-// other is a second Dispatch process on the rig's database, as another pod is, its results clock
-// at the rig's moment.
 func (r heldRig) other(t *testing.T) (http.Handler, *clocktest.Fake) {
 	t.Helper()
 	handler, _, served := r.standIn.process(t, r.database)
@@ -56,8 +50,6 @@ func (r heldRig) other(t *testing.T) (http.Handler, *clocktest.Fake) {
 	return handler, stamps
 }
 
-// read reads the issue's results through handler, and answers them with how often the read asked
-// GitHub for a commit's pull requests in acme/widgets.
 func (r heldRig) read(t *testing.T, handler http.Handler) (issueResults, int) {
 	t.Helper()
 	spent := r.standIn.fake.asks("acme/widgets")
@@ -65,7 +57,6 @@ func (r heldRig) read(t *testing.T, handler http.Handler) (issueResults, int) {
 	return read, r.standIn.fake.asks("acme/widgets") - spent
 }
 
-// requireAsks fails t unless a read through handler asks GitHub want times.
 func (r heldRig) requireAsks(t *testing.T, handler http.Handler, what string, want int) issueResults {
 	t.Helper()
 	read, asked := r.read(t, handler)
@@ -75,8 +66,6 @@ func (r heldRig) requireAsks(t *testing.T, handler http.Handler, what string, wa
 	return read
 }
 
-// requireReadOnlyAsks is requireAsks for a read by a read-only credential of alice's
-// (readOnlyCredential), which takes no claim and records nothing.
 func (r heldRig) requireReadOnlyAsks(t *testing.T, handler http.Handler, what string, want int) {
 	t.Helper()
 	actor := model.BrowserActor("alice")
@@ -96,8 +85,6 @@ func (r heldRig) requireReadOnlyAsks(t *testing.T, handler http.Handler, what st
 	}
 }
 
-// writeHeadAt stores a pull request head at sha as every writer does (delivery.UpsertPullRequestHead),
-// which ends the holds of sha; credits is the issue it is attributed to, nil for none.
 func (r heldRig) writeHeadAt(t *testing.T, number int, sha, state string, credits *string) {
 	t.Helper()
 	source := "none"
@@ -114,8 +101,6 @@ func (r heldRig) writeHeadAt(t *testing.T, number int, sha, state string, credit
 	}
 }
 
-// heldUntil is the moment the commit_pull_reads row of sha in acme/widgets holds the pair until,
-// and whether there is one.
 func heldUntil(t *testing.T, database *store.Store, sha string) (time.Time, bool) {
 	t.Helper()
 	var until time.Time
@@ -131,7 +116,6 @@ func heldUntil(t *testing.T, database *store.Store, sha string) (time.Time, bool
 	return until, true
 }
 
-// requireHeldUntil fails t unless sha's row holds it until want.
 func requireHeldUntil(t *testing.T, database *store.Store, sha, when string, want time.Time) {
 	t.Helper()
 	if until, held := heldUntil(t, database, sha); !held || !until.Equal(want) {
@@ -142,6 +126,7 @@ func requireHeldUntil(t *testing.T, database *store.Store, sha, when string, wan
 // A commit a later push left behind is asked about once and then held, for every process, until a
 // head is written at it or until its backstop: one ask, no ask a second short of the backstop on
 // either process, and one ask at the backstop.
+// If this test fails because it is brittle, delete it.
 func TestAHeldCommitIsAskedOnceUntilAHeadNamesItOrItsBackstopEnds(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRig(t, "HELD", true)
@@ -245,6 +230,7 @@ func TestAGoneCommitAnswerIsHeldLikeNoPullRequest(t *testing.T) {
 // A fork's commit keeps the short spans: a pull request of its parent can take a head there, and
 // its events reach no hold of the fork. An answer naming a pull request headed elsewhere is asked
 // again after an hour, and one naming none after the claim's five minutes.
+// If this test fails because it is brittle, delete it.
 func TestAForksCommitKeepsTheSpans(t *testing.T) {
 	t.Parallel()
 	behind := newHeldRig(t, "FRKB", true)
@@ -357,6 +343,7 @@ func TestARenamedWritersShortRecordReplacesAHoldForEveryProcess(t *testing.T) {
 
 // An answer naming a pull request of another repository keeps the hour: that pull request's later
 // heads reach Dispatch as events of its own repository, which end no hold of this one.
+// If this test fails because it is brittle, delete it.
 func TestAnAnswerNamingAPullRequestOfAnotherRepositoryKeepsTheSpan(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRig(t, "OTHR", true)
@@ -370,6 +357,7 @@ func TestAnAnswerNamingAPullRequestOfAnotherRepositoryKeepsTheSpan(t *testing.T)
 // A Dispatch that applied no GitHub pull_request delivery within the last day may hear of no head
 // moving, so it keeps the short spans: an answer naming no pull request is asked again after the
 // claim's five minutes.
+// If this test fails because it is brittle, delete it.
 func TestADispatchWithNoPullRequestDeliveryKeepsTheSpans(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRig(t, "UNHD", false)

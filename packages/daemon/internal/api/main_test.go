@@ -26,9 +26,6 @@ func TestMain(m *testing.M) {
 	os.Exit(testpg.Main("legion_api_test", func() int { return withRouteCensus(testwait.Run(m)) }))
 }
 
-// withRouteCensus is code, or 1 where a write of this run made a pair the answer table does not
-// name or a decode made a pair the request table does not name. A run of one test holds that
-// test's own pairs to the tables and no others, which reports no pair the run never made.
 func withRouteCensus(code int) int {
 	problems := append(routeAnswerProblems(), requestDecodedProblems()...)
 	for _, problem := range problems {

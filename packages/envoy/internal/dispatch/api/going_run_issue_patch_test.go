@@ -102,10 +102,6 @@ func TestAPatchForARunGivesAnIssueWithNoNodeTheNodeTheBackfillGivesIt(t *testing
 			t.Fatalf("take the issue's node away %s: %d rows, %v", why, tag.RowsAffected(), err)
 		}
 	}
-	// shape is the issue's node as the store holds it, less its cause: its row, and every base
-	// attribute tuple ever stated of it (graphstore.History, since a value is no relation
-	// CurrentOut answers) with its value, its time and its writer, one line each; and how many of
-	// those there are.
 	shape := func(what string) (graphstore.Node, string, int) {
 		t.Helper()
 		node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindIssue, issue)

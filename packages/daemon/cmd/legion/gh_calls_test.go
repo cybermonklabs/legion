@@ -27,23 +27,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// testGhCallReportEveryEnv names, to this package's test binary run as `legion` (TestMain), how
-// often a `legion gh` call writes its line while it runs (ghCallReportEvery), as a Go duration.
 const testGhCallReportEveryEnv = "LEGION_TEST_GH_CALL_REPORT_EVERY"
 
-// testGhShimPIDEnv names, to this package's test binary run as `legion` (TestMain), the pid of the
-// one stand-in shim its `legion gh` may write its line on (ghIsShim).
 const testGhShimPIDEnv = "LEGION_TEST_SHIM_PID"
 
-// ghShimScript is a stand-in for a role's `legion worker-shim`, run as `sh worker-shim <args>` in
-// its own directory so that its argv[1] is `worker-shim`, as the shim's is: it names itself to the
-// command (testGhShimPIDEnv) unless LEGION_TEST_SHIM_UNNAMED is set, and runs `legion gh <args>`
-// with that command's standard output and standard error in files of the test's (both in the
-// output's file, as `2>&1` puts them, under LEGION_TEST_SHIM_MERGE), and keeps its own standard
-// error, the container's log, a pipe the test reads. The command runs in a subshell that execs it,
-// since dash applies a simple command's redirections in the shell itself before it forks, and the
-// shim's own standard error would then be the file; the shell waits for the subshell, so the shim
-// stays the command's parent.
 const ghShimScript = `cd "$LEGION_TEST_SHIM_DIR" || exit 125
 [ -n "$LEGION_TEST_SHIM_UNNAMED" ] || { ` + testGhShimPIDEnv + `=$$; export ` + testGhShimPIDEnv + `; }
 if [ -n "$LEGION_TEST_SHIM_QUOTA_OTHER_ROOT" ]; then
@@ -67,16 +54,12 @@ status=$?
 exit $status
 `
 
-// ghShimRun is one `legion gh` run under the stand-in shim: what the caller read on its standard
-// output (both streams, under LEGION_TEST_SHIM_MERGE) and standard error, its exit status, and the
-// container's log.
 type ghShimRun struct {
 	code           int
 	stdout, stderr string
 	log            *testlog.Buffer
 }
 
-// lines are the `legion_gh_calls` lines the container's log holds, decoded.
 func (r ghShimRun) lines(t *testing.T) []map[string]any {
 	t.Helper()
 	return ghCallLines(t, r.log.String())
@@ -98,10 +81,6 @@ func ghCallLines(t *testing.T, log string) []map[string]any {
 	return lines
 }
 
-// ghShim starts `legion gh args…` as legionCommand builds it, in dir with stdin, under the
-// stand-in shim, with the caller's standard error at callerErr (a file of the test's where it is
-// "", which the run then reads), and returns a wait for its end. The shim is killed at the end of
-// testwait.Context's span from this call, and the wait then fails the test naming it.
 func ghShim(t *testing.T, dir, callerErr string, env map[string]string, stdin string, args ...string) (log *testlog.Buffer, wait func() ghShimRun) {
 	t.Helper()
 	shimDir, records := t.TempDir(), t.TempDir()
@@ -159,14 +138,11 @@ func ghShim(t *testing.T, dir, callerErr string, env map[string]string, stdin st
 	}
 }
 
-// ghStandInPart is one write of ghCountingStandIn's own output, to its standard error where err
-// is set, else to its standard output.
 type ghStandInPart struct {
 	err  bool
 	text string
 }
 
-// ghStandInOwn is the stand-in's output, part by part, around its actual HTTP requests.
 var ghStandInOwn = [][]ghStandInPart{
 	{{err: true, text: "gh: a line of its own\n"}},
 	{{text: "first output\n"}, {err: true, text: "Waiting"}},
@@ -175,7 +151,6 @@ var ghStandInOwn = [][]ghStandInPart{
 	{{err: true, text: "gh: its last line\n"}},
 }
 
-// ghOwnOf is ghStandInOwn's bytes on standard error (err), else on standard output.
 func ghOwnOf(err bool) string {
 	var b strings.Builder
 	for _, parts := range ghStandInOwn {
@@ -188,8 +163,6 @@ func ghOwnOf(err bool) string {
 	return b.String()
 }
 
-// ghVerboseExchange is what `gh api --verbose` prints on standard output for one request, as gh
-// 2.98.0 prints it (httpretty's request lines, the request's and response's headers, the body).
 const ghVerboseExchange = "* Request at 2026-11-29 21:20:21.669212072 +0000 UTC m=+0.108311120\n" +
 	"* Request to https://api.github.com/repos/acme/widgets/pulls/1\n" +
 	"> GET /repos/acme/widgets/pulls/1 HTTP/1.1\n> Accept: */*\n\n" +
@@ -197,8 +170,6 @@ const ghVerboseExchange = "* Request at 2026-11-29 21:20:21.669212072 +0000 UTC 
 	"{\"number\":1}\n" +
 	"* Request took 120ms\n"
 
-// ghCountingStandIn sends real requests through the stand-in's socket transport, interleaved
-// with its own output. It waits for GH_STANDIN_RELEASE before its last REST read, and exits 7.
 func ghCountingStandIn(t *testing.T) string {
 	t.Helper()
 	help, err := filepath.Abs(ghHelpDir)
@@ -267,10 +238,6 @@ func indent(lines string) string {
 	return b.String()
 }
 
-// ghCountRig is the environment of a `legion gh` call against ghCountingStandIn: the bundle, a
-// shared check, the deployment's manifest digest, the proven digest (so a read is checked alone)
-// and the role's own variables, with the state directory and the records under a directory of
-// the test's.
 func ghCountRig(t *testing.T, check string) (env map[string]string, proxy *captureProxy) {
 	t.Helper()
 	root, defaultDir := gitCredentialBundle(t)
@@ -300,7 +267,6 @@ func ghCountRig(t *testing.T, check string) (env map[string]string, proxy *captu
 	return env, proxy
 }
 
-// number reads a count of a line, -1 where the line has none.
 func number(line map[string]any, key string) int {
 	if v, ok := line[key].(float64); ok {
 		return int(v)
@@ -308,7 +274,6 @@ func number(line map[string]any, key string) int {
 	return -1
 }
 
-// ghOneCallLine is the one line of the call the run's container log holds.
 func ghOneCallLine(t *testing.T, run ghShimRun) map[string]any {
 	t.Helper()
 	lines := run.lines(t)
@@ -350,7 +315,6 @@ func TestALegionGhCallEndsOnceGhsLeftoverProcessWritesNothing(t *testing.T) {
 	}
 }
 
-// wantStandInCounts checks the two REST and two GraphQL requests the stand-in actually sent.
 func wantStandInCounts(t *testing.T, line map[string]any) {
 	t.Helper()
 	for key, want := range map[string]int{"rest": 2, "graphql": 2, "other_hosts": 0, "charged": 2, "revalidated": 0, "refused": 0, "cache_errors": 0} {
@@ -718,8 +682,6 @@ func TestRealGhsRequestsAreCountedAsTheProxyReceivedThem(t *testing.T) {
 		"LEGION_ROLE":          "implementer",
 		"LEGION_ISSUE":         "ACME-9",
 	}
-	// direct runs gh itself and answers what it wrote on its standard output and its standard
-	// error.
 	direct := func(gh string, args ...string) (string, string, error) {
 		cmd := exec.Command(gh, args...)
 		cmd.Dir = home
@@ -731,8 +693,6 @@ func TestRealGhsRequestsAreCountedAsTheProxyReceivedThem(t *testing.T) {
 		err := cmd.Run()
 		return out.String(), errOut.String(), err
 	}
-	// The real gh is the first candidate that sends acme's token run directly, as
-	// TestRealGhAndGitSendTheTargetOwnersToken chooses it.
 	gh := ""
 	for _, candidate := range candidates {
 		_, _, err := direct(candidate, "api", "repos/acme/widgets/pulls/9")
@@ -751,12 +711,10 @@ func TestRealGhsRequestsAreCountedAsTheProxyReceivedThem(t *testing.T) {
 	t.Logf("the real gh under test is %s", gh)
 	refused := []string{"api", "repos/acme/widgets/pulls/9"}
 	wantStdout, wantStderr, _ := direct(gh, refused...)
-	// A query of a quote and non-ASCII text, which gh's request line holds as given.
 	odd := "repos/acme/widgets/issues?labels=\"bug\",café"
 	oddStdout, oddStderr, _ := direct(gh, "api", odd)
 	proxy.take()
 
-	// gh's own --cache answers never reach the relay or GitHub and are not counted.
 	type want struct{ rest, network, guardREST int }
 	for _, tc := range []struct {
 		name   string
@@ -818,7 +776,6 @@ func TestRealGhsRequestsAreCountedAsTheProxyReceivedThem(t *testing.T) {
 	}
 }
 
-// diff is "" where got is want, and says how they differ otherwise.
 func diff(got, want string) string {
 	if got == want {
 		return ""
@@ -827,9 +784,6 @@ func diff(got, want string) string {
 	return string(b)
 }
 
-// ghOneFileDiff is "" where file, the one file a caller's two streams reach, is gh's standard
-// output byte for byte with gh's standard error in it once, at whichever place among the standard
-// output it reached the file, and says how they differ otherwise.
 func ghOneFileDiff(file, stdout, stderr string) string {
 	if !strings.Contains(file, stderr) {
 		return diff(file, stdout+stderr)
@@ -837,7 +791,6 @@ func ghOneFileDiff(file, stdout, stderr string) string {
 	return diff(strings.Replace(file, stderr, "", 1), stdout)
 }
 
-// wantRouteCounts compares outcome objects without pinning JSON's formatting or member order.
 func wantRouteCounts(t *testing.T, line map[string]any, want map[string]ghRouteCounts) {
 	t.Helper()
 	data, err := json.Marshal(line["rest_paths"])
@@ -853,8 +806,6 @@ func wantRouteCounts(t *testing.T, line map[string]any, want map[string]ghRouteC
 	}
 }
 
-// wantRoute compares every member of one route's object on the line with want; an empty want is a
-// line with no such route.
 func wantRoute(t *testing.T, line map[string]any, route string, want map[string]int) {
 	t.Helper()
 	got := map[string]int{}
@@ -907,7 +858,6 @@ func ghCallForTest(t *testing.T, env map[string]string) *ghCallRecord {
 	return call
 }
 
-// ghReportLine uses a real pipe, so the production atomic-write bound applies.
 func ghReportLine(t *testing.T, record *ghCallRecord, final bool) map[string]any {
 	t.Helper()
 	read, write, err := os.Pipe()
@@ -1111,8 +1061,6 @@ func TestGhFailedLogWriteKeepsCountsForTheNextLine(t *testing.T) {
 	wantRouteCounts(t, line, map[string]ghRouteCounts{"repo": {Charged: 1}})
 }
 
-// ghFinishedRead is one GET of path, after /repos/acme/widgets/, through record, which status
-// answered, or none answered where status is 0.
 func ghFinishedRead(t *testing.T, record *ghCallRecord, path string, status int) {
 	t.Helper()
 	var response *http.Response
@@ -1125,8 +1073,6 @@ func ghFinishedRead(t *testing.T, record *ghCallRecord, path string, status int)
 	record.observe(ghKindRun, ghCountRequest(t, "GET", "api.github.com", "/repos/acme/widgets/"+path), response, err)
 }
 
-// ghCallInPod is a call whose record of the finished objects its pod read is under dir, the pod's
-// cache directory.
 func ghCallInPod(t *testing.T, dir string) *ghCallRecord {
 	t.Helper()
 	record := ghCallForTest(t, nil)
@@ -1238,8 +1184,6 @@ func TestThePodsRecordOfFinishedReadsDropsTheLeastRecentlyRead(t *testing.T) {
 	t.Parallel()
 	call := ghCallInPod(t, filepath.Join(t.TempDir(), "legion-gh"))
 	call.relays.cache.readsBound = 2
-	// 1 and 2 are first; 1 again is repeated and newest; 3 is first and drops 2; 1 again is
-	// repeated; 2 is first again.
 	for _, job := range []string{"1", "2", "1", "3", "1", "2"} {
 		ghFinishedRead(t, call, "actions/jobs/"+job+"/logs", http.StatusFound)
 	}

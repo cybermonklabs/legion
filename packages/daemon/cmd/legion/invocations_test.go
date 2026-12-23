@@ -20,31 +20,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// recordInvocations names the `legion` of the release before this table's change: with it, the
-// test runs each row's argv with that binary and writes what it did into the table's old_exit
-// and old_stdout_sha256 columns, in place of comparing.
 var recordInvocations = flag.String("record-invocations", "", "a legion binary of the release before: write its exit and stdout digest for each row's argv into testdata/invocations.tsv")
 
-// invocationsTable is the calls of `legion` outside tests that one search found when `legion`
-// moved to cobra, read at this repository's 0af7286346, the deployment repository's c76d6d5e59 and
-// the dotfiles' b975ec0c72: `git grep` of each for `legion` followed by one of its command words,
-// and of the daemon for its argv builders (`exec.Command`, `[]string{` with a command word), each
-// hit read in its file — the daemon's rendered argv, the image's wrappers and hooks, CI, the docs
-// generators and walkthroughs, and the deployment repository's programs and workflows. Nothing
-// finds a caller added later: by convention, whoever adds one adds its row. Its columns: the
-// caller (repository, file:line and symbol or step); the argv as the caller writes it; the exit
-// status and stdout sha256 the release before gave it (`-` for a caller that reads the new
-// output); the argv the caller runs now; and where that argv moved — `this-pr` in the change that
-// moved the command, `pin-pr:<pin>` in the deployment repository's pin of the release that holds
-// it, or `unchanged`. A row whose exit this repository changed on purpose carries the new exit.
 const invocationsTable = "testdata/invocations.tsv"
 
-// absentRoot is where every absolute path a row names is moved to, a directory no machine has:
-// a call reads or makes nothing of the machine it runs on, and fails where it would touch one.
 const absentRoot = "/nonexistent-legion-invocations"
 
-// placeholderValues is what each `<name>` of a row stands for in its run, one value a name, so
-// that the run before and the run after are the same call.
 var placeholderValues = map[string]string{
 	"streamURL":        "tcp://127.0.0.1:1",
 	"generationDir":    "generation-1",
@@ -98,25 +79,14 @@ var placeholderValues = map[string]string{
 	"command":          "claims",
 }
 
-// absolutePrefixes are the machine paths a row names literally, each moved under absentRoot.
 var absolutePrefixes = []string{"/var/run/legion", "/opt/legion", "/opt/omp", "/etc/legion-config", "/legion", "/tmp/testpg"}
 
-// singleDashLong is a single-dash flag of two or more letters, which Go's flag package read and
-// pflag reads as a cluster of one-letter flags.
 var singleDashLong = regexp.MustCompile(`^-[A-Za-z][A-Za-z-]+$`)
 
-// placeholder is a `<name>` of a row, which placeholderValues gives the value of.
 var placeholder = regexp.MustCompile(`<([^<>]+)>`)
 
-// parserRefusal is a line in which `legion` refuses a call's words before it runs anything: a word
-// it does not take, a stray word before a wrapper's `--` among them (afterDash), a flag it does not
-// have or that lacks its value, a command it does not have, a count of words it does not take, or
-// a form that moved. Every row is a call its caller makes and the release before ran, so such a
-// line is a difference, whatever the exit status: `claude-bridge` exits 2 and `launcher role-init`
-// 71 whether they refuse a stray word or fail further on, as they did under Go's flag package.
 var parserRefusal = regexp.MustCompile(`(?m)^legion( [a-z-]+)*: (unexpected argument|unknown (shorthand )?flag|unknown command|flag needs an argument|invalid argument|bad flag syntax|name .*\(got [0-9]+ words\)|.* is now "legion )`)
 
-// invocation is one row of the table.
 type invocation struct {
 	caller, argv, oldExit, oldDigest, newArgv, movedIn string
 }
@@ -167,7 +137,6 @@ func TestInvocationTable(t *testing.T) {
 	}
 }
 
-// readInvocations reads the table, refusing a header or a row it cannot read whole.
 func readInvocations(t *testing.T) []invocation {
 	t.Helper()
 	data, err := os.ReadFile(invocationsTable)
@@ -195,8 +164,6 @@ func readInvocations(t *testing.T) []invocation {
 	return rows
 }
 
-// recordOld runs each row's old argv with legion, the release before, and writes its exit and
-// stdout digest into the table, a `-` digest staying `-`.
 func recordOld(t *testing.T, rows []invocation, legion string) {
 	t.Helper()
 	var out strings.Builder
@@ -216,9 +183,6 @@ func recordOld(t *testing.T, rows []invocation, legion string) {
 	}
 }
 
-// concrete is argv as a run gives it to the binary: its words after `legion`, each `<name>`
-// replaced by its placeholderValues entry and each machine path moved under absentRoot. Words are
-// split on spaces, and a single-quoted word is one word.
 func concrete(t *testing.T, argv string) []string {
 	t.Helper()
 	words, err := splitWords(argv)
@@ -249,7 +213,6 @@ func concrete(t *testing.T, argv string) []string {
 	return args
 }
 
-// splitWords splits a command line on spaces, reading a single-quoted span as part of one word.
 func splitWords(line string) ([]string, error) {
 	var words []string
 	var word strings.Builder
@@ -278,16 +241,6 @@ func splitWords(line string) ([]string, error) {
 	return words, nil
 }
 
-// runInvocation runs legion with args in a directory and a HOME of the test's own, with PATH and
-// nothing else of the test process's environment but the deployment checker a role of a
-// configured deployment is told (leakguard.CheckerVar), standard input empty, and answers its
-// exit status, the sha256 of its standard output and its standard error. The checker keeps the
-// image hook's row comparable with the release before: under it the guard refuses a push for
-// want of a check, as every release did, where with no checker it would run its rules alone. A
-// run still going when its limit, testwait.Remaining, has passed is killed and fails the test by
-// name, a child of it that still holds its output given commandWaitDelay: a call that waits on
-// something is no call the table can compare. A call that a loaded machine makes slow passes; a
-// fixed twenty seconds failed one.
 func runInvocation(t *testing.T, legion string, args []string) (code int, digest, stderr string, err error) {
 	t.Helper()
 	limit := testwait.Remaining(t)

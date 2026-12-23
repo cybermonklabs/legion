@@ -1,8 +1,5 @@
 package workflow
 
-// A worker that lost its session, and a worker no start can reach because the session store
-// cannot be asked, are both reported to the people who can act on them: dispatch://INFRA-714 R8.
-
 import (
 	"strings"
 	"testing"
@@ -17,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// seedTestingIssue seeds key, a root, standing at testing (seedAt).
 func seedTestingIssue(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	seedAt(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",

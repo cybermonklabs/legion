@@ -2,42 +2,6 @@ package api
 
 import "github.com/sjawhar/envoy/internal/dispatch/model"
 
-// unreadDirectRepliesCTE is the one definition of "a reply this login has not read in this
-// session": a session's own reply, anywhere under a root this viewer targeted at this session
-// (an issue-less message whose own target is `session:<id>`, a broadcast's copy included), newer
-// than the later of the login's read mark and Clear for that session, and not one the login has
-// read by its id (user_agent_reply_read, which the broadcast page writes for the replies it
-// shows, so an older reply elsewhere stays unread where moving the mark would hide it). That
-// scope is deliberate.
-// A root the session only received a delivery of - one targeted at a role, or at another
-// session - is not a direct message this viewer sent it, so it is never unread for them; the
-// conversation window still lists it by activity, like any other conversation the session is in. It is the recursive part of a
-// `with recursive` query and ends in two relations: `unread_direct_replies(session_id, root_id,
-// reply_id, created_at)`, and the marks it reads them against,
-// `direct_marks(session_id, read_through, cleared_before, at)`, which is one of the three
-// sources `GET /api/v1/me/agents/state` joins (the viewer's pin is the third).
-//
-// Both endpoints that read it build on this fragment, or on unreadDirectRepliesOfRootCTE below,
-// rather than on a predicate of their own: `GET /api/v1/me/agents/state` counts its rows per
-// session (`unread_replies`), and `GET /api/v1/agents/{session_id}/messages` unions its roots into
-// the conversation window, or with `root` reads the one conversation. If the two disagree, a
-// reply is counted, never shown, then marked read by a watermark that only moves forward, so both
-// forms share the filter, the walk and the relations it ends in, and differ only in which roots
-// direct_roots holds.
-//
-// Parameters, in this order, so a query appending its own starts at $4:
-//
-//	$1  the caller's canonical login (keys the read mark and the replies read by id, and matches
-//	    the author of their own direct messages, which the identity source may spell in any casing)
-//	$2  the caller's raw actor id (keys the Clear, user_agent_state, migration 0033)
-//	$3  one session id to narrow to, or null for every session
-//
-// The login is bound once by unreadDirectRepliesArgs, referenced only inside this fragment
-// (direct_roots, direct_marks and unread_direct_replies), and never in the window's root
-// selection. An author predicate there would make the window omit conversations the caller did
-// not start, instead of just excluding them from the caller's unread count.
-//
-// unreadDirectRepliesArgs builds them, so no call site spells the canonical login itself.
 const unreadDirectRepliesCTE = `
 	direct_roots as (
 		select id as root_id, substr(target, length('session:') + 1) as session_id
@@ -45,12 +9,6 @@ const unreadDirectRepliesCTE = `
 		where ` + unreadDirectRootFilter + `
 	),` + unreadDirectRepliesWalk
 
-// unreadDirectRepliesOfRootCTE is unreadDirectRepliesCTE for the one root $4 names, so that a read
-// of one conversation reads no other: direct_roots holds that root alone, where it passes the
-// same filter. Its parameters are unreadDirectRepliesCTE's, then the root.
-//
-// The OFFSET 0 holds Postgres to the root's key: with the filter beside `id = $4`, Postgres would
-// read messages_direct_roots, every root this viewer sent the session, to keep the one $4 names.
 const unreadDirectRepliesOfRootCTE = `
 	direct_roots as (
 		select id as root_id, substr(target, length('session:') + 1) as session_id
@@ -58,9 +16,6 @@ const unreadDirectRepliesOfRootCTE = `
 		where ` + unreadDirectRootFilter + `
 	),` + unreadDirectRepliesWalk
 
-// unreadDirectRepliesWalk is every message under direct_roots, each with its root and session.
-// The OFFSET 0 keeps each depth's lookup keyed by its parent's id: a join at each depth can hash
-// every message instead, as loadMessageReplyChains says.
 const unreadDirectRepliesWalk = `
 	direct_thread as (
 		select m.id, m.author, m.created_at, direct_roots.root_id, direct_roots.session_id
@@ -73,14 +28,10 @@ const unreadDirectRepliesWalk = `
 		) m on true
 	),` + unreadDirectRepliesOfThreads
 
-// unreadDirectRootFilter is a root this viewer targeted at the session: issue-less, targeted at a
-// session, and written by the viewer as a person.
 const unreadDirectRootFilter = `issue_key is null and in_reply_to is null and target like 'session:%'
 		  and author->>'kind' = 'user' and lower(author->>'id') = $1
 		  and ($3::text is null or target = 'session:' || $3::text)`
 
-// unreadDirectRepliesOfThreads is the end of both forms: direct_thread's replies, read against
-// the viewer's marks.
 const unreadDirectRepliesOfThreads = `
 	-- $1 (canonical) keys user_agent_read and $2 (raw) keys user_agent_state: the deliberate
 	-- asymmetry between 0048's convention and 0033's, which nothing here is free to swap. Swapping
@@ -116,9 +67,6 @@ const unreadDirectRepliesOfThreads = `
 		  )
 	)`
 
-// unreadDirectRepliesArgs is unreadDirectRepliesCTE's parameter list for one caller: their
-// canonical login, their raw actor id, and the session to narrow to (nil for every session). A
-// query appending its own parameters starts at $4.
 func unreadDirectRepliesArgs(actorID string, sessionID *string) []any {
 	return []any{model.CanonicalLogin(actorID), actorID, sessionID}
 }

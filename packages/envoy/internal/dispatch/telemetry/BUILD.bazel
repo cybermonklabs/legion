@@ -1,5 +1,11 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
+# keep
+exports_files(
+    ["reader/redpanda-connect.yaml"],
+    visibility = ["//packages/envoy:__pkg__"],
+)
+
 go_library(
     name = "telemetry",
     srcs = [

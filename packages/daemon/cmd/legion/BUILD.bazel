@@ -12,7 +12,6 @@ go_library(
         ],
     ),  # keep
     importpath = "github.com/sjawhar/legion/daemon/cmd/legion",
-    # The release link check and the CLI's stamped test fixtures embed this library.
     visibility = [
         "//.github/scripts:__pkg__",
         "//packages/daemon/internal/api:__pkg__",
@@ -99,14 +98,11 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-# Keep these test paths in sync with leakguardtest.NoCurl and leakguardtest.NoGitHub.
 _TEST_NO_NETWORK_X_DEFS = {
     "main.leakguardCurl": "/nonexistent/legion-test-names-no-curl",
     "main.leakguardLsRemoteOrigin": "file:///nonexistent/legion-test-names-no-github",
 }
 
-# Keep the production entrypoint and link the same isolated paths as the
-# command test binary, without linking in the tests.
 # keep
 go_binary(
     name = "legion_cli_fixture",
@@ -146,9 +142,6 @@ go_binary(
     basename = "git",
 )
 
-# The census of the module's test builds of legion: it is legion_builds_census_test's, whose data
-# is //packages/daemon:tree; legion_test skips it, so a change to the daemon outside legion_test's
-# data reaches that part alone.
 LEGION_BUILDS_CENSUS = ["TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuardRead"]
 
 go_test(
@@ -162,23 +155,20 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         "troubleshooting_refusals_extract.txt",  # keep
+        ":git_closer_fixture",  # keep
+        ":git_descriptor_fixture",  # keep
+        ":git_host_fixture",  # keep
+        ":legion_cli_fixture",  # keep
         "//:.github/go-release-targets.json",  # keep
         "//:.github/workflows/release.yaml",  # keep
         "//:deploy/kubernetes/daemon/legion.yaml.example",  # keep
         "//packages/contracts:fixtures/daemon-api/state.json",  # keep
         "//packages/daemon:docker/gh",  # keep
-        # TestThePushStepsStopBoundIsTheStepsOwnBound reads the step's bound from it.
         "//packages/daemon:docker/githooks/prepush-check",  # keep
         "//packages/daemon:docker/jj",  # keep
-        # The stand-in curl of the credential helper's and gh's tests serves
-        # leakguard/testdata/fork-read/*.http (forkReadFixture).
-        "//packages/daemon/internal/leakguard:all_files",  # keep
         "//packages/daemon/internal/api:legion_invalid_contract_fixture",  # keep
         "//packages/daemon/internal/api:legion_release_fixture",  # keep
-        ":git_closer_fixture",  # keep
-        ":git_descriptor_fixture",  # keep
-        ":git_host_fixture",  # keep
-        ":legion_cli_fixture",  # keep
+        "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
     deadline = 300,  # keep
     embed = [":legion_lib"],
@@ -299,10 +289,6 @@ go_test(
     ],
 )
 
-# The census walks every *_test.go of the daemon module in the tree of the files declared here
-# (source_tree, testcheckout): //packages/daemon:tree, every file under packages/daemon. It parses
-# them alone, with no Go command, network access, or command fixtures, so its
-# passes are cached and it can run on Arm.
 # keep
 go_test_part(
     name = "legion_builds_census_test",
@@ -317,7 +303,6 @@ go_test_part(
     tools = ["source_tree"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -328,7 +313,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -339,7 +323,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -351,15 +334,12 @@ exports_files(
     ],
 )
 
-# The saved gh help's version, which //.github/scripts:check_gh_version holds to the worker
-# image's gh pin.
 # keep
 exports_files(
     ["testdata/gh-help/VERSION"],
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_testdata_gh_help_all",
@@ -369,7 +349,6 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_testdata_gh_help_any",
@@ -380,7 +359,6 @@ filegroup(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_testdata_gh_help_walk_all",
@@ -390,7 +368,6 @@ filegroup(
     ],
 )
 
-# The daemon and the real-tmux tests take this network-disabled Legion binary as a runfile.
 # keep
 go_binary(
     name = "legion_test_nonetwork",
@@ -404,7 +381,6 @@ go_binary(
     x_defs = _TEST_NO_NETWORK_X_DEFS,
 )
 
-# Build the command, not its test binary: Git must never read Go test output as credentials.
 # keep
 go_binary(
     name = "legion_prepush_fixture",

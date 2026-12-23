@@ -11,18 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// status queues the Dispatch write for a status the workflow has just given issue. reason is the
-// text the write posts on the issue before the status lands (record.StatusWrite.Reason), which
-// transition gives only for a move nothing else on Dispatch explains (moveReason), and is empty
-// for every other write. A move that writes no status, since its target phase shares the status
-// the issue already shows (implementing back to planning, both in_progress; accepting back to
-// reviewing; merging back to retro) or has none, still posts its reason, as a message of its own:
-// carried only on a status row, the reason would reach no issue, which would then show nothing of
-// the move at all. A status that reads as out of the workflow is the daemon's own close — the
-// done a merge writes — and it goes as a close row, fenced on the run it ends
-// (record.CloseStatusWrite): the ordinary rule drops a row whose issue has left the workflow, which
-// is every close, so a close judged by it would be lost on its first ISSUE_CHANGED and leave the
-// issue open in Dispatch for good.
 func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, status, reason string) error {
 	if status == "" || issue.Status == status {
 		if reason == "" {
@@ -36,14 +24,6 @@ func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, stat
 	return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(status, issue.Status, reason))
 }
 
-// moveReason is what a move's status write posts on the issue, for the one move nothing else on
-// Dispatch explains: a worker's backward move (TriggerBackward, request_backward_move). The request
-// reaches the daemon's API and no Dispatch record, so an architect's send-back from accepting
-// showed a bare status change, with its reason only in the notice and the next role's task over
-// Envoy. Every other move is recorded on Dispatch by the act that makes it, a tester's or a
-// reviewer's hand-off, so it posts nothing: transition also carries a review's whole body, which
-// does not go on the issue a second time. A person reads this text on the issue, so a backward
-// move's names the role that asked, by, and gives its words.
 func moveReason(trigger TriggerKind, from, to phase.Phase, by claim.Role, reason string) string {
 	if trigger != TriggerBackward {
 		return ""
@@ -51,10 +31,6 @@ func moveReason(trigger TriggerKind, from, to phase.Phase, by claim.Role, reason
 	return backwardMoveReason(from, to, by, reason)
 }
 
-// backwardMoveReason is a worker's backward move as the issue shows it: the phase it left, the one
-// it went to, the role that asked, by (the role running the step left, which backward holds the
-// requester to: at step the role the issue's plan defines) and that role's own words, or that it
-// gave none.
 func backwardMoveReason(from, to phase.Phase, by claim.Role, reason string) string {
 	asked := fmt.Sprintf("Legion moved this issue from %s back to %s at the %s's request", from, to, by)
 	reason = strings.TrimSpace(reason)
@@ -67,8 +43,6 @@ func backwardMoveReason(from, to phase.Phase, by claim.Role, reason string) stri
 	return asked + ": " + reason + "."
 }
 
-// notice tells the architect that owns the issue; a notice of no kind (noticeFor's, for a move
-// that tells it nothing) enqueues nothing.
 func (e *Engine) notice(ctx context.Context, tx pgx.Tx, issue string, notice record.Notice) error {
 	if notice.Kind == "" {
 		return nil
@@ -76,14 +50,6 @@ func (e *Engine) notice(ctx context.Context, tx pgx.Tx, issue string, notice rec
 	return e.enqueue(ctx, tx, issue, notice)
 }
 
-// noticeWithController tells the architect that owns the issue and, in an outbox row of its own,
-// the project's controller: the two publishes retry apart, so a controller's role topic that keeps
-// failing never sends the architect the same notice again. Two notices are told this way, each one
-// the controller acts on: the architect's escalation of a hold, which hands the held issue to the
-// controller, and a claim write the store refused, which the controller files as a defect of the
-// daemon (retryOrEscalate, claimWriteRefused). The tree architect's own failed claim reaches both
-// too while its root is not done, since every notice of the tree that no child's own architect
-// takes reaches that architect, but in two rows that differ, which claimFailed writes itself.
 func (e *Engine) noticeWithController(ctx context.Context, tx pgx.Tx, issue string, notice record.Notice) error {
 	if err := e.notice(ctx, tx, issue, notice); err != nil {
 		return err
@@ -109,12 +75,6 @@ func HeldNotice(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Iss
 	return heldNoticeOf(ctx, s, tx, held)
 }
 
-// heldNoticeOf is the notice of the hold of s's task: the phase it stands at (TaskScope.standsAt),
-// the role that works it, and why it is held (its hold's reason). The role is the one the hold
-// keeps at that phase (heldStepRole, read in tx on store: the task's running step held there;
-// where its hold is its stop, the step the stop ended, read from the plan rows, since a stopped
-// task's step is no running step; and where no step stands there, the role of that phase on the
-// task's walk).
 func heldNoticeOf(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScope) (record.Notice, error) {
 	role, err := heldStepRole(ctx, store, tx, s)
 	var reason record.HoldReason
