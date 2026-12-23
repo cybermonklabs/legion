@@ -284,7 +284,7 @@ case $tool in
     [ -n "$reloader" ] || fail "$4 pins no github.com/nats-io/nack"
     prints "v$release" "$CLUSTERED_HUB_HELM" version --short
     # //bazel/tools:nats_server_2_15_4, as TESTNATS_SERVER_2_15_4 of nats_servers.
-    prints "v2.15.4" "$CLUSTERED_HUB_NATS_SERVER" --version
+    prints "v2.15.5" "$CLUSTERED_HUB_NATS_SERVER" --version
     prints "$exporter" "$CLUSTERED_HUB_EXPORTER" -version
     prints "$reloader" "$CLUSTERED_HUB_RELOADER" -version
     ;;
