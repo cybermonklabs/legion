@@ -372,7 +372,8 @@ theorem answerStoppedReservation (rules : Rules) (s : RuleRunner.State)
     native := s.native.captureFleet s.fleet (refusalEdge res.id) f }
   have answer : Admission.Step (fleet s).admission .dispatch (.reply res.id) next := by
     have native := Admission.Step.answer (fleet s).admission res.id res sent todoRoute unanswered
-    simpa only [reply, next, Fleet.State.admission, world] using native
+    rw [reply] at native
+    exact native
   have actual : TimedFleet.Step s.fleet .dispatch (refusalEdge res.id) f :=
     .base _ _ _ _ (.admission _ _ _ _ answer trivial trivial) trivial trivial
   have native : rules.permitsNativeFleet s (refusalEdge res.id) f := by
@@ -440,13 +441,12 @@ theorem releaseRefusedReservation (rules : Rules) (s : RuleRunner.State)
       · rintro i ⟨kind, id⟩ captured
         cases kind <;> cases captured
   refine ⟨t, .fleet s (.native actual) ?_ ungapped trivial
-    (Or.inr (by simp [e, TimedFleet.ParentCapacityControls.removedRule])) native drain, ?_, rfl, refused⟩
+    (Or.inr (by simp [TimedFleet.ParentCapacityControls.removedRule])) native drain, ?_, rfl, refused⟩
   · intro _ attached
     rw [unattached] at attached
     cases attached
-  · intro held
-    have impossible := (List.mem_filter.mp held).2
-    simpa using impossible
+  · change res ∉ (fleet s).occupied.filter (fun item => item.key.issue != res.key.issue)
+    simp
 
 #print axioms releaseRefusedReservation
 
