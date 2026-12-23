@@ -20,7 +20,7 @@ declare -F proc_walk_complaint >/dev/null || . "${BASH_SOURCE[0]%/*}/process-tre
 leftover_started() {
   local stat=
   local -a stat_fields
-  { IFS= read -r -d '' stat <"/proc/$1/stat"; } 2>/dev/null || :
+  { IFS= read -r -d '' stat <"${procfs_root:-/proc}/$1/stat"; } 2>/dev/null || :
   [ -n "$stat" ] || return 1
   read -r -a stat_fields <<<"${stat##*) }"
   [ "${stat_fields[0]}" != Z ] || return 1
@@ -51,15 +51,16 @@ leftover_owner() {
 # only because it saw nothing. A working directory this user may not read, another user's
 # process's, or one whose process ended during the walk, is no complaint (proc_walk_complaint).
 refuse_leftovers() {
-  local prefix=$1 proc=${proc_root:-/proc} name owner created p path target since boot ticks i
+  local procfs=${procfs_root:-/proc}
+  local prefix=$1 proc=${proc_root:-$procfs} name owner created p path target since boot ticks i
   local err listing complaint status=0 _unused
   local -a leftover_list=() entries=() args=() environ=() undecided=() cwd_links=()
   local -A owner_of=()
-  boot=$(awk '$1 == "btime" { print $2 }' /proc/stat)
-  ticks=$(getconf CLK_TCK)
-  # A host with no docker (a Legion pod) has no container to leave: the listing is not run there,
-  # where its failure in the substitution would fire a caller's ERR trap (`set -E`) as a FAIL line.
-  if command -v docker >/dev/null; then
+  # A substituted procfs cannot identify the owners of real Docker containers.
+  # A host without Docker also has no container to leave.
+  if [ -z "${procfs_root:-}" ] && command -v docker >/dev/null; then
+    boot=$(awk '$1 == "btime" { print $2 }' "$procfs/stat")
+    ticks=$(getconf CLK_TCK)
     while read -r name; do
       owner=${name##*-}
       case $owner in '' | *[!0-9]*) continue ;; esac
@@ -76,7 +77,7 @@ refuse_leftovers() {
   for p in "${entries[@]}"; do
     # A pid is its namespace's own: a process in another pid namespace (an agent box) names a
     # driver pid that means nothing here, and one of another user's reads as nothing.
-    [ "$p/ns/pid" -ef /proc/self/ns/pid ] || continue
+    [ "$p/ns/pid" -ef "$procfs/self/ns/pid" ] || continue
     # A process that ends between the listing and the reads has nothing left to read; it is no
     # leftover. Each read is guarded, so the caller's ERR trap never sees one fail.
     args=() environ=()

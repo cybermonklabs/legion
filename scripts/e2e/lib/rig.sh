@@ -363,7 +363,8 @@ port_answers() {
 # (another user's process) or whose process ended during the walk is none of the answer; any other
 # complaint of the walk's (proc_walk_complaint) prints and fails with 2.
 listening_holders() {
-  local proc=${proc_root:-/proc} inodes err status=0 complaint holder order loopback listing
+  local procfs=${procfs_root:-/proc}
+  local proc=${proc_root:-$procfs} inodes err status=0 complaint holder order loopback listing
   local host=${2-127.0.0.1} o1 o2 o3 o4
   local -a holders=() entries=()
   IFS=. read -r o1 o2 o3 o4 <<<"$host"
@@ -372,8 +373,8 @@ listening_holders() {
     echo "listening_holders: '$host' is not a loopback IPv4 address with decimal octets in 0..255" >&2
     return 2
   fi
-  [ -r /proc/net/tcp ] || {
-    echo "listening_holders: /proc/net/tcp cannot be read, so the socket listening on $host:$1 was not looked for" >&2
+  [ -r "$procfs/net/tcp" ] || {
+    echo "listening_holders: $procfs/net/tcp cannot be read, so the socket listening on $host:$1 was not looked for" >&2
     return 2
   }
   order=$(printf '\1\0' | od -An -tx2)
@@ -386,8 +387,8 @@ listening_holders() {
       ;;
   esac
   inodes=$(awk -v address="$loopback:$(printf '%04X' "$1")" \
-    '$4 == "0A" && $2 == address { print $10 }' /proc/net/tcp) || {
-    echo "listening_holders: awk could not read /proc/net/tcp, so the socket listening on $host:$1 was not looked for" >&2
+    '$4 == "0A" && $2 == address { print $10 }' "$procfs/net/tcp") || {
+    echo "listening_holders: awk could not read $procfs/net/tcp, so the socket listening on $host:$1 was not looked for" >&2
     return 2
   }
   case "$inodes" in

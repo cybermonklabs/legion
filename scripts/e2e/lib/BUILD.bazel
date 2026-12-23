@@ -78,11 +78,11 @@ bun_test(
     ],
 )
 
-# The live exit-window row reads the executing kernel's /proc layout. Keep the suite in
-# the sandbox, but execute it on each run rather than reuse a pass from another kernel.
+# The exit-window row supplies stat records instead of racing the kernel's exit path.
 bun_test(
     name = "bun_test_unread_proc",
-    timeout = "moderate",
+    size = "small",
+    deadline = 55,
     srcs = ["unread-proc.test.ts"],
     bun_args = ["scripts/e2e/lib/unread-proc.test.ts"],
     data = [
@@ -103,21 +103,16 @@ bun_test(
     ],
     directory = "",
     script = None,
-    tags = ["no-cache"],
 )
 
-# These rows need passwordless `sudo -n unshare` and `setpriv` on the runner. The first mounts
-# an empty tmpfs with `mount` on /proc. The second needs Linux 6.14 or later for a PID namespace
-# with its own pid_max. Bazel's sandbox cannot elevate through sudo.
+# A private procfs fixture replaces the empty mount and the recycled PID.
+# The PID test checks the real signal path with a process it starts.
 bun_test(
     name = "bun_test_unread_proc_sudo",
-    timeout = "long",
+    size = "small",
+    deadline = 55,
     srcs = ["unread-proc-sudo.test.ts"],
-    bun_args = [
-        "--timeout",
-        "200000",
-        "scripts/e2e/lib/unread-proc-sudo.test.ts",
-    ],
+    bun_args = ["scripts/e2e/lib/unread-proc-sudo.test.ts"],
     data = [
         "leftovers.sh",
         "loopback-dsn.sh",
@@ -125,7 +120,6 @@ bun_test(
         "process-tree.sh",
         "report-port.sh",
         "rig.sh",
-        "row-waits.ts",
         "script-functions.ts",
         "unread-proc-fixture.ts",
         "//packages/pi-legion:reads_scripts_e2e_lib",
@@ -133,10 +127,6 @@ bun_test(
     ],
     directory = "",
     script = None,
-    tags = [
-        "external",
-        "no-sandbox",
-    ],
 )
 
 # Job test-arm64: the test of the worker image's tar patch applier and tar-check.sh (`bun test

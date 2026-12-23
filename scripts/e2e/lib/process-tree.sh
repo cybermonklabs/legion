@@ -12,6 +12,9 @@
 # Sourced, never run, by lib/rig.sh, by lib/leftovers.sh when no script has sourced it yet (for
 # proc_walk_complaint), and by packages/dispatch/e2e/acceptance/replace-blocks.sh.
 # It needs nothing of its caller's.
+#
+# procfs_root substitutes a test's files for /proc. proc_root limits only which process
+# directories a walk lists; its other reads still use the backing procfs.
 
 # record_pid_sh is the POSIX sh a tmux pane's command runs as
 # `sh -c "$record_pid_sh" record-pid FILE COMMAND…`: it writes its own pid and its start time (stat
@@ -48,12 +51,12 @@ record_pid_sh='started() { set -- ${1##*) }; printf "%s" "${20}"; }; read -r sta
 proc_stat_field() {
   local stat=
   local -a fields
-  if [ -d /proc/self ]; then
-    { IFS= read -r -d '' stat <"/proc/$1/stat"; } 2>/dev/null || :
+  if [ -d "${procfs_root:-/proc}/self" ]; then
+    { IFS= read -r -d '' stat <"${procfs_root:-/proc}/$1/stat"; } 2>/dev/null || :
     [ -n "$stat" ] || return 0
     read -r -a fields <<<"${stat##*) }"
     printf '%s\n' "${fields[$2 - 3]}"
-  else
+  elif [ -z "${procfs_root:-}" ]; then
     ps -o "$3=" -p "$1" 2>/dev/null | tr -d ' ' || :
   fi
 }
@@ -67,12 +70,13 @@ proc_group() { proc_stat_field "$1" 5 pgid; }
 proc_start() {
   local stat=
   local -a fields
-  if [ ! -d /proc/self ]; then
+  if [ ! -d "${procfs_root:-/proc}/self" ]; then
+    [ -z "${procfs_root:-}" ] || return 0
     [ "$(proc_stat_field "$1" 3 state)" != Z ] || return 0
     proc_stat_field "$1" 22 lstart
     return 0
   fi
-  { IFS= read -r -d '' stat <"/proc/$1/stat"; } 2>/dev/null || :
+  { IFS= read -r -d '' stat <"${procfs_root:-/proc}/$1/stat"; } 2>/dev/null || :
   [ -n "$stat" ] || return 0
   read -r -a fields <<<"${stat##*) }"
   case ${fields[0]} in Z | X) return 0 ;; esac
@@ -85,13 +89,12 @@ proc_start() {
 # exits 1 as it does for a process with no children. A host with no /proc at all (macOS) is not
 # unreadable: it is answered by ps and pgrep.
 proc_unreadable() {
-  [ ! -d /proc/self ] || return 1
-  case ${OSTYPE:-} in
-    linux*)
-      echo "$1: /proc has no self, so $2" >&2
-      return 0
-      ;;
-  esac
+  local procfs=${procfs_root:-/proc}
+  [ ! -d "$procfs/self" ] || return 1
+  if [[ -n ${procfs_root:-} || ${OSTYPE:-} == linux* ]]; then
+    echo "$1: $procfs has no self, so $2" >&2
+    return 0
+  fi
   return 1
 }
 
@@ -109,10 +112,14 @@ proc_unreadable() {
 # would then count one process once per thread and refuse it, so only an id that is its own
 # thread group's leader (proc_thread_group_leader) is printed.
 proc_children() {
-  local list status=0 child
+  local procfs=${procfs_root:-/proc} list status=0 child
   local -a more
   ! proc_unreadable proc_children "the children of $1 were not read" || return 2
-  if [ ! -d /proc/self ] || { [ -d "/proc/$1" ] && [ ! -e "/proc/$1/task/$1/children" ]; }; then
+  if [ ! -d "$procfs/self" ] || { [ -d "$procfs/$1" ] && [ ! -e "$procfs/$1/task/$1/children" ]; }; then
+    if [ -n "${procfs_root:-}" ]; then
+      echo "proc_children: $procfs/$1/task/$1/children cannot be read" >&2
+      return 2
+    fi
     pgrep -P "$1" || status=$?
     [ "$status" -le 1 ] || {
       echo "proc_children: pgrep -P $1 exited $status, so the children of $1 were not read" >&2
@@ -120,7 +127,7 @@ proc_children() {
     }
     return 0
   fi
-  for list in /proc/"$1"/task/*/children; do
+  for list in "$procfs/$1"/task/*/children; do
     more=()
     { read -r -a more <"$list"; } 2>/dev/null || :
     for child in ${more[@]+"${more[@]}"}; do
@@ -141,7 +148,7 @@ proc_thread_group_leader() {
         break
         ;;
     esac
-  done 2>/dev/null <"/proc/$1/status" || :
+  done 2>/dev/null <"${procfs_root:-/proc}/$1/status" || :
   [ -n "$tgid" ] && [ "$tgid" = "$1" ]
 }
 
@@ -152,6 +159,7 @@ proc_thread_group_leader() {
 # a later `kill -KILL 0` end them all; no pid is written with a leading zero. A refusal is printed,
 # since a caller that hands one over has a bug.
 signalable() {
+  local procfs_root=
   local pid=$1
   case "$pid" in
     '' | *[!0-9]* | 0* | 1) ;;
@@ -204,6 +212,7 @@ record_pid_file() {
 # `gone` (started_at) is left alone with no word. It is best effort: a failed cleanup must never
 # obscure the check that failed, so it always succeeds.
 stop_pid() {
+  local procfs_root=
   local pid=${1:-} start i
   [ -n "$pid" ] || return 0
   start=${started_at[$pid]:-}
@@ -250,13 +259,13 @@ signal_group() {
 # gone).
 process_args() {
   local -n _args=$2
-  { mapfile -d '' -t _args <"/proc/$1/cmdline"; } 2>/dev/null && [ "${#_args[@]}" -gt 0 ]
+  { mapfile -d '' -t _args <"${procfs_root:-/proc}/$1/cmdline"; } 2>/dev/null && [ "${#_args[@]}" -gt 0 ]
 }
 # process_environ PID NAME reads PID's environment into the array NAME, as process_args reads its
 # arguments, and fails when it cannot be read or is empty (the process has gone).
 process_environ() {
   local -n _environ=$2
-  { mapfile -d '' -t _environ <"/proc/$1/environ"; } 2>/dev/null && [ "${#_environ[@]}" -gt 0 ]
+  { mapfile -d '' -t _environ <"${procfs_root:-/proc}/$1/environ"; } 2>/dev/null && [ "${#_environ[@]}" -gt 0 ]
 }
 
 # env_of PID NAME prints every value PID's environment gives NAME, one a line, and env_has PID NAME
@@ -334,6 +343,8 @@ incarnation_pid() {
 # could not read PID, as held_names_dir answers for a read no exec let it make), and with 1 on any
 # other refusal.
 freeze_if() {
+  # A fixture can supply records, but only the live process can authorize a real signal.
+  local procfs_root=
   local pid=$1 start=$2 signal=$3 was checked=0
   shift 3
   signalable "$pid" || return 1
@@ -408,7 +419,7 @@ held_names_dir() {
   bounds_shown shown
   naming_bounds
   while :; do
-    { : <"/proc/$pid/environ"; } 2>/dev/null || {
+    { : <"${procfs_root:-/proc}/$pid/environ"; } 2>/dev/null || {
       exec_state "$pid" "$before" held "$shown"
       [ "$held" != gone ] || return 1
       echo "held_names_dir: the environment of process $pid can no longer be read, so whether it carries the run's mark was not checked" >&2
@@ -473,6 +484,7 @@ proc_descendants() {
 # to the parent read first would then leave PID stopped and alive. When PID's children, or a
 # child's, could not be read (proc_children), PID is killed all the same and it fails with 2.
 kill_frozen() {
+  local procfs_root=
   local pid=$1 child children status=0
   children=$(proc_children "$pid") || status=2
   for child in $children; do stop_tree "$child" "$pid" || status=2; done
@@ -548,6 +560,7 @@ stop_tree() {
   local pid=${1:-} parent=${2:-$$}
   [ -n "$pid" ] || return 0
   ! proc_unreadable stop_tree "the parent of $pid was not read" || return 2
+  local procfs_root=
   signalable "$pid" || return 0
   [ "$(proc_parent "$pid")" = "$parent" ] || return 0
   kill -STOP "$pid" 2>/dev/null || return 0
@@ -584,7 +597,7 @@ proc_walk_complaint() {
 proc_nspid() {
   local -a nspid_words=()
   local nspid_out='' nspid_word
-  { while read -r -a nspid_words; do [ "${nspid_words[0]-}" != NSpid: ] || break; nspid_words=(); done <"/proc/$1/status"; } 2>/dev/null || :
+  { while read -r -a nspid_words; do [ "${nspid_words[0]-}" != NSpid: ] || break; nspid_words=(); done <"${procfs_root:-/proc}/$1/status"; } 2>/dev/null || :
   for nspid_word in "${nspid_words[@]:1}"; do nspid_out+="${nspid_out:+ }$nspid_word"; done
   printf -v "$2" '%s' "$nspid_out"
 }
@@ -612,8 +625,8 @@ ns_init_adopts() {
   local ns_pids
   proc_nspid "$1" ns_pids
   [ "${ns_pids% *}" != "$ns_pids" ] && [ "${ns_pids##* }" = 1 ] || return 1
-  [ -e "/proc/$1/ns/pid" ] && return 0
-  [ -e /proc/self/ns/pid ] || return 0
+  [ -e "${procfs_root:-/proc}/$1/ns/pid" ] && return 0
+  [ -e "${procfs_root:-/proc}/self/ns/pid" ] || return 0
   return 1
 }
 
@@ -717,12 +730,12 @@ subreaped_older_may_adopt() { [ "$1" != 1 ] && ns_init_adopts "$1"; }
 # stat (as proc_start reads it), in this shell: a devbox holds dozens of this user's zombies and
 # not-dumpable processes, and a subshell for each read doubled the time of a walk of its /proc.
 parents_may_carry() {
-  local pid=$1 shell=$2 older=$3 at parent=$1 start='' stat i
+  local procfs=${procfs_root:-/proc} pid=$1 shell=$2 older=$3 at parent=$1 start='' stat i
   local -a fields
   shift 3
   for ((i = 0; i < 4096; i++)); do
     stat=
-    { IFS= read -r -d '' stat <"/proc/$parent/stat"; } 2>/dev/null || :
+    { IFS= read -r -d '' stat <"$procfs/$parent/stat"; } 2>/dev/null || :
     [ -n "$stat" ] || break
     read -r -a fields <<<"${stat##*) }"
     case ${fields[0]} in Z | X) break ;; esac
@@ -749,7 +762,7 @@ parents_may_carry() {
 sizes_shown() {
   local stat=
   local -a fields
-  { IFS= read -r -d '' stat <"/proc/$BASHPID/stat"; } 2>/dev/null || :
+  { IFS= read -r -d '' stat <"${procfs_root:-/proc}/$BASHPID/stat"; } 2>/dev/null || :
   read -r -a fields <<<"${stat##*) }"
   [ "${fields[20]:-0}" != 0 ]
 }
@@ -778,7 +791,7 @@ sizes_shown() {
 exec_state() {
   local stat=
   local -a fields
-  { IFS= read -r -d '' stat <"/proc/$1/stat"; } 2>/dev/null || :
+  { IFS= read -r -d '' stat <"${procfs_root:-/proc}/$1/stat"; } 2>/dev/null || :
   if [ -z "$stat" ]; then
     printf -v "$3" '%s' gone
     return 0
@@ -804,7 +817,7 @@ exec_state() {
 bounds_shown() {
   local stat=
   local -a fields
-  { IFS= read -r -d '' stat <"/proc/$BASHPID/stat"; } 2>/dev/null || :
+  { IFS= read -r -d '' stat <"${procfs_root:-/proc}/$BASHPID/stat"; } 2>/dev/null || :
   read -r -a fields <<<"${stat##*) }"
   if [ "${fields[47]:-0}" != 0 ] && [ "${fields[23]:-0}" != 0 ]; then
     printf -v "$1" '%s' 1
@@ -815,12 +828,11 @@ bounds_shown() {
 
 # procs_naming DIR NAME… prints `PID START` (proc_start) for each process whose environment gives
 # one of the NAMEs the value DIR or a path under it (names_dir), this shell itself left out. It reads
-# the environment of every process of `${proc_root:-/proc}`: the host's /proc, unless a test points
-# proc_root at a proc root of its own (links to the /proc entries of the processes it started,
-# scripts/e2e/lib/proc-root.ts), since a walk of the host's whole /proc holds the test's time to the
-# host's process count. Every process is read since a process that left every tree the run
-# recorded, a double-forked daemon the kernel gave to pid 1, is one of them: one grep narrows the
-# environments to those holding a NAME=DIR anywhere, and each is then read whole, variable by
+# the environment of every process under proc_root, or the backing procfs when proc_root is
+# unset. A test can list only its own entries (scripts/e2e/lib/proc-root.ts) so the walk does not
+# depend on unrelated processes. A double-forked daemon adopted by pid 1 is still one of the
+# run's processes. One grep narrows the environments to those holding a NAME=DIR anywhere, and
+# each match is then read whole, variable by
 # variable. The shell's glob lists the entries, the shell's own test keeps those this user may read,
 # and xargs hands them to grep in calls that fit ARG_MAX: as grep's own arguments, past about
 # 80,000 processes, grep could not start. Another user's environment, which a walk of a shared
@@ -867,7 +879,8 @@ bounds_shown() {
 # process, and every read the walk makes of this shell and its line of parents would read that
 # other process.
 procs_naming() {
-  local dir=$1 proc=${proc_root:-/proc} p pid before status=0 name err empties complaint line rest shell comm unread= naming
+  local procfs=${procfs_root:-/proc}
+  local dir=$1 proc=${proc_root:-$procfs} p pid before status=0 name err empties complaint line rest shell comm unread= naming
   local child child_start at lost='' lineage='' found held again shown walk_snap hold hold_seconds exec_seconds deadline= incomplete=
   # $0 is the batch's name and "$@" the patterns (-e PATTERN pairs) and the batch's entries. grep's
   # matches go out on fd 3, the walk's own output, and its complaints on stderr. Around grep the
@@ -1031,8 +1044,8 @@ exit 2'
     [ -n "$before" ] || continue
     hold=
     while :; do
-      { : <"/proc/$pid/environ"; } 2>/dev/null || {
-        [ ! -O "/proc/$pid" ] || [ -n "${unread_seen[$pid]:-}" ] || {
+      { : <"$procfs/$pid/environ"; } 2>/dev/null || {
+        [ ! -O "$procfs/$pid" ] || [ -n "${unread_seen[$pid]:-}" ] || {
           unread_seen[$pid]=1
           unread_pids+=("$pid")
         }
@@ -1084,7 +1097,7 @@ exit 2'
     for pid in "${unread_pids[@]}"; do
       naming_may_carry "$pid" || continue
       comm=
-      { read -r comm <"/proc/$pid/comm"; } 2>/dev/null || :
+      { read -r comm <"$procfs/$pid/comm"; } 2>/dev/null || :
       echo "procs_naming: process $pid (${comm//[[:cntrl:]]/ }) is this user's, started after this shell, and its environment cannot be read, so it may carry the run's mark and not every process naming $dir was checked" >&2
       unread=1
     done
@@ -1198,22 +1211,23 @@ stop_marked_processes() { stop_walked stop_marked_processes "$1" marked_processe
 # this and a line of ps are not the same bytes. A PID that is gone prints nothing, as ps prints no
 # line for it. A host with no /proc asks ps.
 proc_describe() {
-  local pid stat boot ticks IFS=' '
+  local procfs=${procfs_root:-/proc} pid stat boot ticks IFS=' '
   local -a fields words
-  if [ ! -d /proc/self ]; then
+  if [ ! -d "$procfs/self" ]; then
+    [ -z "${procfs_root:-}" ] || return 0
     IFS=,
     ps -o pid,ppid,pgid,sid,lstart,args -p "$*" 2>&1 || true
     return 0
   fi
-  boot=$(awk '$1 == "btime" { print $2 }' /proc/stat)
+  boot=$(awk '$1 == "btime" { print $2 }' "$procfs/stat")
   ticks=$(getconf CLK_TCK)
   for pid in "$@"; do
     stat=
-    { IFS= read -r -d '' stat <"/proc/$pid/stat"; } 2>/dev/null || :
+    { IFS= read -r -d '' stat <"$procfs/$pid/stat"; } 2>/dev/null || :
     [ -n "$stat" ] || continue
     read -r -a fields <<<"${stat##*) }"
     words=()
-    { mapfile -d '' -t words <"/proc/$pid/cmdline"; } 2>/dev/null || true
+    { mapfile -d '' -t words <"$procfs/$pid/cmdline"; } 2>/dev/null || true
     words=(${words[@]+"${words[@]//[[:cntrl:]]/ }"})
     printf '%s ppid %s pgid %s sid %s started %s: %s\n' "$pid" "${fields[1]}" "${fields[2]}" \
       "${fields[3]}" "$(date -d "@$((boot + fields[19] / ticks))" '+%a %b %e %T %Y')" "${words[*]-}"
@@ -1248,7 +1262,7 @@ launched() {
     pid=${pending[next]}
     next=$((next + 1))
     for child in $(proc_children "$pid"); do
-      seen=$(readlink "/proc/$child/exe" 2>/dev/null || :)
+      seen=$(readlink "${procfs_root:-/proc}/$child/exe" 2>/dev/null || :)
       hit=
       for want in "${programs[@]}"; do [ "$seen" != "$want" ] || hit=1; done
       if [ -n "$hit" ]; then
@@ -1348,7 +1362,7 @@ child_running() {
     return 1
   }
   for child in $(proc_children "$1"); do
-    seen=$(readlink "/proc/$child/exe" 2>/dev/null || :)
+    seen=$(readlink "${procfs_root:-/proc}/$child/exe" 2>/dev/null || :)
     walked+=("$child ${seen:-(unreadable)}")
     [ "$seen" != "$want" ] || hits+=("$child")
   done

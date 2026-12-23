@@ -1,20 +1,20 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { ownGroup, untilRunning } from "./own-group";
 import { libRowBoundMs, rowWaits } from "./row-waits";
 import { scriptFunctions } from "./script-functions";
-import { heldPort, hostPidMaxMoved, pidMaxPerNamespace, probe, walks } from "./unread-proc-fixture";
+import { probe, walks } from "./unread-proc-fixture";
 
-// Each wait of a row, its shell's (until_true) and the TypeScript side's (untilRunning), ends on the
-// event it waits for, and is bounded only by the row's bound, 20 s before it (lib/row-waits.ts),
-// never by the wait's own seconds: on a loaded host the kernel's end of a signalled process can
-// take longer than a proof's bound. The file sets its rows' bound itself (rowWaits), first, so
-// every row and every runner reads it, whatever its command line; Bun ends a row at its bound and
-// kills what the row's shell left running, so a wait must give up first to name what it waited for.
+// Let waits name the event that stalled before Bun's row timeout or the Bazel deadline.
+// deadline.sh supplies a wall-clock end with time left to report the failure. Convert it to
+// the monotonic clock rowWaits uses.
 const waits = rowWaits(libRowBoundMs);
+const suiteEnd =
+  performance.now() + Number(process.env.LEGION_DEADLINE_END ?? "Infinity") * 1000 - Date.now();
+const waitEnd = () => Math.min(waits.end(), suiteEnd);
 
 // A proc root that lists no process must fail rather than report an empty result.
 // stop_pid and signal_group (lib/process-tree.sh) hold a process to its recorded start time.
@@ -35,20 +35,30 @@ afterEach(() => {
   }
 });
 
-perl.test(
+test(
   "over a proc root that lists no process, every walk fails with 2 and says it read nothing",
   () => {
     const scratch = mkdtempSync(join(dir, "empty-root-"));
-    const empty = mkdtempSync(join(dir, "proc-"));
-    const ran = Bun.spawnSync(ownGroup(["bash", "-c", probe]), {
+    const empty = mkdtempSync(join(scratch, "listed-"));
+    const procfs = mkdtempSync(join(scratch, "proc-"));
+    mkdirSync(join(procfs, "net"));
+    mkdirSync(join(procfs, "4242", "fd"), { recursive: true });
+    writeFileSync(join(procfs, "4242", "environ"), "");
+    writeFileSync(
+      join(procfs, "net", "tcp"),
+      "0: 0100007F:1092 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 12345\n"
+    );
+    const ran = Bun.spawnSync(["bash", "-c", probe], {
       env: {
         PATH: process.env.PATH ?? "",
-        HOME: process.env.HOME ?? "",
+        TMPDIR: scratch,
         SCRATCH: scratch,
-        PORT: String(heldPort()),
+        PORT: "4242",
         proc_root: empty,
+        procfs_root: procfs,
       },
     });
+    expect(ran.exitCode).toBe(0);
     expect(ran.stderr.toString()).toBe("");
     const got = walks(ran.stdout.toString());
     expect(got.map(({ name }) => name)).toEqual([
@@ -65,12 +75,16 @@ perl.test(
       expect({ name, status, said: said !== "" }).toEqual({ name, status: 2, said: true });
     }
     for (const name of ["procs_naming", "marked_processes", "run_env_pids"]) {
-      expect(got.find((walk) => walk.name === name)?.said).toMatch(/lists no process's environ/);
+      expect(got.find((walk) => walk.name === name)?.said).toContain(
+        `${empty} lists no process's environ`
+      );
     }
-    expect(got.find((walk) => walk.name === "refuse_leftovers")?.said).toMatch(/lists no process/);
+    expect(got.find((walk) => walk.name === "refuse_leftovers")?.said).toContain(
+      `${empty} lists no process`
+    );
     for (const name of ["listening_holders", "held_only_by"]) {
-      expect(got.find((walk) => walk.name === name)?.said).toMatch(
-        /lists no process's fd directory/
+      expect(got.find((walk) => walk.name === name)?.said).toContain(
+        `${empty} lists no process's fd directory`
       );
     }
     expect(got.find((walk) => walk.name === "stop_env_processes")?.said).toMatch(
@@ -89,13 +103,13 @@ evidence=$work
 note() { :; }
 fail() { echo "fail: $*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/rig.sh"
-until_true_deadline=$((SECONDS + ${waits.secondsLeft()}))`;
+until_true_deadline=$((SECONDS + ${Math.max(0, Math.floor((waitEnd() - performance.now()) / 1000))}))`;
 perl.test(
   "stop_pid and signal_group leave alone a process whose start is not the one recorded for its pid",
   async () => {
     const stranger = Bun.spawn(ownGroup(["sleep", "60"]), { stdout: "ignore", stderr: "ignore" });
     killed.push(stranger.pid);
-    await untilRunning(stranger.pid, "sleep", waits.end());
+    await untilRunning(stranger.pid, "sleep", waitEnd());
     const start = readFileSync(`/proc/${stranger.pid}/stat`, "utf8")
       .replace(/^[\s\S]*\) /, "")
       .split(" ")[19];
@@ -126,61 +140,6 @@ read -r s </proc/${stranger.pid}/stat; s=\${s##*) }; echo "state \${s%% *}"`,
     expect(await stranger.exited).not.toBe(0);
   }
 );
-
-test("pidMaxPerNamespace takes a kernel from 6.14 on for one with a per-namespace pid_max, and any older or unreadable release for one without", () => {
-  const verdicts = Object.fromEntries(
-    [
-      "7.0.0-1017-gcp",
-      "7.0.0-1017-azure",
-      "6.14.0",
-      "6.14.11-1-aws",
-      "6.13.12",
-      "6.12.0-1027-azure",
-      "6.8.0-87-generic",
-      "5.15.0",
-      "",
-      "linux",
-    ].map((kernel) => [kernel, pidMaxPerNamespace(kernel)])
-  );
-  expect(verdicts).toEqual({
-    "7.0.0-1017-gcp": true,
-    "7.0.0-1017-azure": true,
-    "6.14.0": true,
-    "6.14.11-1-aws": true,
-    "6.13.12": false,
-    "6.12.0-1027-azure": false,
-    "6.8.0-87-generic": false,
-    "5.15.0": false,
-    "": false,
-    linux: false,
-  });
-});
-
-// The restore is the one backstop for a write that reached the host, so a restore that failed must
-// say so: it is planted here, since on a kernel that keeps pid_max per namespace no write moves it.
-test("hostPidMaxMoved answers null while the host's pid_max holds, and once it moved names the restore's exit status, its stderr and the value read again", () => {
-  const reads =
-    (...values: string[]) =>
-    () =>
-      values.shift() ?? "no read left";
-  const noRestore = () => {
-    throw new Error("a pid_max that did not move was restored");
-  };
-  expect(hostPidMaxMoved("4194304", reads("4194304"), noRestore)).toBeNull();
-  expect(
-    hostPidMaxMoved("4194304", reads("2400", "2400"), () => ({
-      exitCode: 1,
-      stderr: "sudo: a password is required\n",
-    }))
-  ).toBe(
-    `the namespace's pid_max write moved the host's pid_max from 4194304 to 2400; the restore exited 1 saying "sudo: a password is required", and the host's pid_max now reads 2400, not 4194304: put it back by hand`
-  );
-  expect(
-    hostPidMaxMoved("4194304", reads("2400", "4194304"), () => ({ exitCode: 0, stderr: "" }))
-  ).toBe(
-    "the namespace's pid_max write moved the host's pid_max from 4194304 to 2400; the restore exited 0, and the host's pid_max now reads 4194304 again"
-  );
-});
 
 function run(body: string) {
   const ran = Bun.spawnSync(["bash", "-c", `${rigPrelude()}\nmkdir -p "$work/logs"\n${body}`], {
@@ -289,7 +248,7 @@ perl.test(
   async () => {
     const stranger = Bun.spawn(ownGroup(["sleep", "60"]), { stdout: "ignore", stderr: "ignore" });
     killed.push(stranger.pid);
-    await untilRunning(stranger.pid, "sleep", waits.end());
+    await untilRunning(stranger.pid, "sleep", waitEnd());
     const start = readFileSync(`/proc/${stranger.pid}/stat`, "utf8")
       .replace(/^[\s\S]*\) /, "")
       .split(" ")[19];
@@ -415,62 +374,38 @@ kill "$holder"`);
   );
 });
 
-// A killed process frees its memory before it becomes a zombie: for that while (about 1.2 s at
-// 3 GiB on a loaded devbox) its state reads R, its size (field 23 of its stat) reads 0 and the
-// kernel gives its environment to root, as a zombie's. A walk that met one there took it for a live
-// process of the run it could not read and failed with 2 (T37 of controller-p0-run.test.ts, at
-// a Dispatch the capture had just killed). The row kills a child of 512 MiB, waits for that
-// window, and asks the walk's two judgments of an unreadable environment, unread_may_carry and
-// run_descendant, inside it: the child's line reaches this shell, so only its exit passes it. Each
-// attempt counts only when the child is still inside the window after both answers; the whole
-// walk takes longer than the window on a loaded host, its judgments a few milliseconds. A kernel
-// that shows no sizes (field 23 reads 0 for this process too) cannot tell an exiting process, so
-// there the row is skipped outside CI and failed under GITHUB_ACTIONS, naming why (hostGate).
-const ownSize = Number(
-  readFileSync("/proc/self/stat", "utf8")
-    .replace(/^[\s\S]*\) /, "")
-    .split(" ")[20]
-);
-const exiting = hostGate({
-  programs: ["perl"],
-  reason:
-    ownSize > 0
-      ? ""
-      : "this kernel shows no process size in /proc/<pid>/stat (field 23), so an exiting process cannot be told",
+// The same task has a zero-size stat during exit, before its state changes to Z. Feed that
+// record and a live record through both judgments. The parent and the shell's own stat show
+// that the live task belongs to this run.
+test("the walk's judgments pass a task in its exit window but not the live task of the run", () => {
+  const r = run(`set -euo pipefail
+procfs_root=$work/proc
+child=$(( $$ + 1 ))
+mkdir -p "$procfs_root/$$" "$procfs_root/$child"
+write_stat() {
+  local -a fields=(R "$3")
+  while [ "\${#fields[@]}" -lt 50 ]; do fields+=(0); done
+  fields[19]=$4 fields[20]=$5
+  printf '%s (%s) %s\\n' "$1" "$2" "\${fields[*]}" >"$procfs_root/$1/stat"
+}
+check() {
+  local carry=0 descendant=0
+  unread_may_carry "$child" 100 || carry=$?
+  run_descendant "$child" 100 || descendant=$?
+  printf '%s: unread_may_carry %s; run_descendant %s\\n' "$1" "$carry" "$descendant"
+}
+write_stat "$$" driver 1 100 4096
+write_stat "$child" worker "$$" 110 0
+[ ! -r "$procfs_root/$child/environ" ]
+check exiting
+write_stat "$child" worker "$$" 110 4096
+check live
+write_stat "$child" worker "$$" 110 0
+write_stat "$$" driver 1 100 0
+check 'sizes hidden'`);
+  expect(r.err).toBe("");
+  expect(r.code).toBe(0);
+  expect(r.out).toBe(
+    "exiting: unread_may_carry 1; run_descendant 1\nlive: unread_may_carry 0; run_descendant 0\nsizes hidden: unread_may_carry 0; run_descendant 0\n"
+  );
 });
-exiting.test(
-  "the walk's judgments pass a process of the run that is exiting, whose memory is gone and whose environment the kernel gives to root",
-  () => {
-    const r = run(`export LEGION_E2E_RUN=$work
-shell_start=$(proc_start $$)
-stat_fields() { local s=; { IFS= read -r -d '' s <"/proc/$1/stat"; } 2>/dev/null || :; if [ -n "$s" ]; then read -r -a fields <<<"\${s##*) }"; else fields=(gone); fi; }
-for attempt in 1 2 3 4 5; do
-  perl -e '$x = "x" x (512 << 20); open(my $f, ">", $ARGV[0]); close $f; sleep 300' "$work/ready.$attempt" &
-  child=$!
-  echo "pids $child"
-  until_true 30 "the child's memory" test -e "$work/ready.$attempt"
-  kill -KILL "$child"
-  stat_fields "$child"
-  while [ "\${fields[0]}" != gone ] && [ "\${fields[0]}" != Z ] && [ "\${fields[20]}" != 0 ]; do stat_fields "$child"; done
-  if [ "\${fields[0]}" = gone ] || [ "\${fields[0]}" = Z ]; then wait "$child" 2>/dev/null; continue; fi
-  carry=0
-  unread_may_carry "$child" "$shell_start" || carry=$?
-  descendant=0
-  run_descendant "$child" "$shell_start" || descendant=$?
-  readable=yes
-  [ -r "/proc/$child/environ" ] || readable=no
-  stat_fields "$child"
-  after=\${fields[0]}/\${fields[20]:-}
-  wait "$child" 2>/dev/null
-  case $after in gone/* | Z/*) continue ;; esac
-  echo "inside the exit window: environ readable $readable; unread_may_carry $carry; run_descendant $descendant"
-  exit 0
-done
-echo "no attempt read the child inside its exit window"`);
-    killed.push(...pidsIn(r.out.match(/^pids .*$/gm)?.join(" ") ?? ""));
-    expect(r.err).toBe("");
-    expect(r.out.replace(/^pids .*\n/gm, "")).toBe(
-      "inside the exit window: environ readable no; unread_may_carry 1; run_descendant 1\n"
-    );
-  }
-);
