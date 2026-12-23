@@ -8,8 +8,6 @@ import (
 var interpreters = map[string]bool{"bash": true, "sh": true, "zsh": true, "python": true, "python3": true, "node": true,
 	"deno": true, "tsx": true, "ts-node": true, "source": true, ".": true, "perl": true, "ruby": true}
 
-// inlineFlags are, for each interpreter other than a shell, the options whose value is code it
-// runs; the walk reads no such code, so each use is listed for review.
 var inlineFlags = map[string]map[string]bool{
 	"python": {"-c": true}, "python3": {"-c": true},
 	"node": {"-e": true, "--eval": true, "-p": true, "--print": true},
@@ -17,12 +15,9 @@ var inlineFlags = map[string]map[string]bool{
 	"deno": {"eval": true}, "perl": {"-e": true, "-E": true}, "ruby": {"-e": true},
 }
 
-// interpreterValued are interpreters' options that take a value, which is no script operand.
 var interpreterValued = map[string]bool{"-W": true, "-X": true, "-r": true, "--require": true, "--import": true,
 	"--loader": true}
 
-// inlineFlag is the index of the option of args that gives cmd its code, -1 where there is none: a
-// script operand before it is the program, and the option after it is its argument.
 func inlineFlag(cmd string, args []string) int {
 	flags := inlineFlags[cmd]
 	for i := 0; i < len(args); i++ {
@@ -41,8 +36,6 @@ func inlineFlag(cmd string, args []string) int {
 	return -1
 }
 
-// stdinCode says whether an interpreter given args reads its code from its standard input: its
-// first operand is -, or it has none. The words after a - operand are that code's arguments.
 func stdinCode(args []string) bool {
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; {
@@ -72,7 +65,6 @@ var (
 	cwdOpt           = regexp.MustCompile(`^--(cwd|prefix|dir)=(.+)$`)
 )
 
-// positional splits a package runner's directory option from its other words.
 func positional(args []string) (string, []string) {
 	cwd := ""
 	var rest []string
@@ -108,9 +100,6 @@ func index(list []string, x string) int {
 	return -1
 }
 
-// argv follows one command: the files it runs and the test runners it starts. A run that the
-// command's own files make is read through their text first; a run found in its arguments stands
-// only where that text does not make it.
 func (w *Walk) argv(argv []string, f frame, s *shell) {
 	dirs := append([]string{f.cwd, ""}, f.ctx...)
 	found := len(w.Invocations)
@@ -123,7 +112,6 @@ func (w *Walk) argv(argv []string, f frame, s *shell) {
 	}
 }
 
-// addFiles walks each file a command runs, with the words after the file as its arguments.
 func (w *Walk) addFiles(argv, files []string, f frame, dirs []string) {
 	for _, file := range files {
 		at := len(argv) - 1
@@ -137,9 +125,6 @@ func (w *Walk) addFiles(argv, files []string, f frame, dirs []string) {
 	}
 }
 
-// readThrough drops each run of Invocations[guessed:], found in a command's arguments, that
-// Invocations[found:guessed], the walk of the command and its own files, already holds. A run that
-// walk does not give, as when a Python wrapper starts its arguments, stands.
 func (w *Walk) readThrough(found, guessed int) {
 	made := map[string]bool{}
 	for _, inv := range w.Invocations[found:guessed] {
@@ -155,8 +140,6 @@ func (w *Walk) readThrough(found, guessed int) {
 	w.Invocations = w.Invocations[:kept]
 }
 
-// wraps says whether a command's arguments may hold a runner that it starts: any command but a
-// package runner, an interpreter, docker run, and the runners and printers that argvRuns reads.
 func wraps(argv []string) bool {
 	switch argv[0] {
 	case "bun", "bunx", "npx", "npm", "yarn", "pnpm", "uv", "go", "xargs", "gotestsum", "playwright", "echo", "printf":
@@ -323,13 +306,11 @@ func (w *Walk) argvRuns(argv []string, f frame, dirs []string, s *shell, depth i
 			w.goTest(rest[index(rest, "test")+1:], here, f, argv, "go test")
 		}
 	} else if depth < 3 && wraps(argv) && (depth != 0 || len(got) == 0) {
-		// argv reads these words after the command's own files.
 		got = append(got, w.wrapperRuns(args, f, dirs, s, depth)...)
 	}
 	return got
 }
 
-// wrapperRuns reads a command's arguments for a runner or a shell's -c code that it starts.
 func (w *Walk) wrapperRuns(args []string, f frame, dirs []string, s *shell, depth int) []string {
 	for i := 0; i+1 < len(args); i++ {
 		if wrapped[args[i]] && wrappedSub[args[i+1]] {
@@ -343,8 +324,6 @@ func (w *Walk) wrapperRuns(args []string, f frame, dirs []string, s *shell, dept
 	return nil
 }
 
-// shellCluster is the index of a word of a shell's arguments that joins its one-letter options
-// with c, as -ec, which the shell reads as -e -c; -1 where there is none.
 func shellCluster(cmd string, args []string) int {
 	if !shells[cmd] {
 		return -1
@@ -360,11 +339,8 @@ func shellCluster(cmd string, args []string) int {
 	return -1
 }
 
-// nodeValued are node's options whose value is a file node loads before the script.
 var nodeValued = map[string]bool{"-r": true, "--require": true, "--import": true, "--loader": true, "--experimental-loader": true}
 
-// nodeWords splits node's words before its inline code into the operands, the script first, and
-// the files that its options load before the script; options end at the script.
 func nodeWords(head []string) (words, preloads []string) {
 	for i := 0; i < len(head); i++ {
 		a := head[i]
@@ -383,8 +359,6 @@ func nodeWords(head []string) (words, preloads []string) {
 	return words, preloads
 }
 
-// scriptArgs gives the words after a package script's name that bun passes to the script: bun
-// drops one -- right after the name.
 func scriptArgs(rest []string, name string) []string {
 	extra := rest[index(rest, name)+1:]
 	if len(extra) > 0 && extra[0] == "--" {
@@ -393,8 +367,6 @@ func scriptArgs(rest []string, name string) []string {
 	return extra
 }
 
-// code follows a shell's -c code, read as a script is read, as nested text of the statement that
-// holds it; code that is only a variable the text does not fix is printed as not followed.
 func (w *Walk) code(text string, f frame, s *shell) {
 	if t := strings.TrimSpace(text); strings.Contains(t, "$") && variable.FindString(t) == t {
 		w.unresolvedInvocation("bash -c", f, f.cwd, []string{"bash", "-c", text}, "code held in a variable ci-size cannot resolve")
@@ -406,9 +378,6 @@ func (w *Walk) code(text string, f frame, s *shell) {
 	w.Text(text, g)
 }
 
-// dockerCommand gives the command that `docker run <args>` runs in its container and the
-// container's working directory: the words after the image. A word before the image that is only a
-// variable is a list of options.
 func dockerCommand(args []string) ([]string, string) {
 	valued := map[string]bool{"-v": true, "--volume": true, "-w": true, "--workdir": true, "-e": true, "--env": true,
 		"--env-file": true, "-u": true, "--user": true, "--cpus": true, "-m": true, "--memory": true, "--memory-swap": true,
@@ -441,7 +410,6 @@ func dockerCommand(args []string) ([]string, string) {
 	return nil, wd
 }
 
-// goPackage reads a Go package argument as a directory of the tree, "" for one outside it.
 func (w *Walk) goPackage(arg, here string) string {
 	if arg == "." || strings.HasPrefix(arg, "./") || strings.HasPrefix(arg, "../") {
 		return dotted(norm(here, arg))

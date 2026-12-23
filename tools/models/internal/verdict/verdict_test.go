@@ -55,8 +55,6 @@ func TestQuintTestsRequireCompletionAndRefuseFetch(t *testing.T) {
 	}
 }
 
-// Captured from quint 0.35.0: quint test --backend=typescript --seed=0x51a7 --verbosity=2,
-// the verbosity scripted tests use with that evaluator, because it crashes at --verbosity=3.
 const typescriptFailureAtVerbosity2 = `
   demo_test
     ok passingTest passed 1 test(s)
@@ -91,8 +89,6 @@ func TestQuintTestReadsATypeScriptFailureAtVerbosity2(t *testing.T) {
 	if passing.Status != Pass {
 		t.Fatalf("%+v, want %s", passing, Pass)
 	}
-	// Control: the same output without its failure summary reads as a pass, so the verdict
-	// above comes from the output and not from the shape of this test.
 	truncated := strings.Replace(typescriptFailureAtVerbosity2, "\n  1 failed\n", "\n", 1)
 	if control := QuintTest(checker.Output{Text: truncated, Code: 1}); control.Status != Pass {
 		t.Fatalf("%+v, want %s", control, Pass)
@@ -111,7 +107,6 @@ func TestLeanAttributesOnlyProofFileErrors(t *testing.T) {
 	if err != nil || baseline.Status != NoResult || baseline.Detail != "build failed in second" {
 		t.Fatalf("baseline = %+v, %v", baseline, err)
 	}
-	// The diagnosis is complete; reading the proof files again would now fail.
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
