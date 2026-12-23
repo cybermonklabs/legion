@@ -22,6 +22,7 @@ import {
   modelExpectation,
   modelStateName,
   nextOrderSteps,
+  ORDER_DRIVERS,
   type OrderModelState,
   type OrderStep,
   type OrderVariant,
@@ -1547,9 +1548,15 @@ export async function runOrder(order: AttemptOrder, driver: HostDriver): Promise
     return { key: expected.key, observed: actual };
   } catch (error) {
     const before = prefix.length === order.length ? prefix.slice(0, -1) : prefix;
-    const cell = cellBefore(before, step, host, kind, mode);
+    // A named event's step is no cell of the enumerated table (`OrderDriver.namedEvents`).
+    const where = (ORDER_DRIVERS[host].namedEvents as readonly string[]).includes(step.event)
+      ? `state before ${modelStateName(before.reduce((state, each) => advanceOrderState(state, each, variant), initialOrderState()))}; a named event`
+      : (() => {
+          const cell = cellBefore(before, step, host, kind, mode);
+          return `state before ${cell.state}; cell ${cell.key}\n${cell.outcome}`;
+        })();
     throw new Error(
-      `${host}/${kind}/${mode} order [${order.map(formatOrderStep).join(" → ")}]\nevent ${formatOrderStep(step)}; state before ${cell.state}; cell ${cell.key}\n${cell.outcome}\nobserved ${JSON.stringify(observed(null))}\n${error instanceof Error ? error.message : String(error)}`,
+      `${host}/${kind}/${mode} order [${order.map(formatOrderStep).join(" → ")}]\nevent ${formatOrderStep(step)}; ${where}\nobserved ${JSON.stringify(observed(null))}\n${error instanceof Error ? error.message : String(error)}`,
       { cause: error }
     );
   } finally {
@@ -1577,12 +1584,14 @@ export function formatOrder(order: AttemptOrder): string {
   return order.map(formatOrderStep).join(" → ");
 }
 
-/** Build an order from printed step labels, rejecting the first disallowed extension. */
+/** Build an order from printed step labels, rejecting the first disallowed extension. A named
+ *  order may take the events its host's driver drives in named orders alone
+ *  (`OrderDriver.namedEvents`). */
 export function labelledOrder(variant: OrderVariant, labels: readonly string[]): AttemptOrder {
   let state = initialOrderState();
   const order: OrderStep[] = [];
   for (const label of labels) {
-    const step = nextOrderSteps(state, variant).steps.find(
+    const step = nextOrderSteps(state, variant, true).steps.find(
       (next) => formatOrderStep(next) === label
     );
     if (step === undefined)
