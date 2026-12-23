@@ -113,9 +113,13 @@ private theorem firstDueDelayedArchitectFinishes (r : Runner Original) (input : 
     · obtain ⟨k, since, before, clear⟩ := earlyClear
       exact Or.inl ⟨k, since, clear, fun j lower prior => beforeDue j lower (Nat.lt_trans prior before)⟩
     refine Or.inr ⟨begin, later, nextEp, ⟨atDue, nextEp, ready⟩, beforeDue, ?_⟩
+    dsimp only
     intro avail
     by_cases atSample : clears begin
-    · exact Or.inl ⟨begin, Nat.le_refl _, fun k a b => by have eq : k = begin := by omega; subst k; exact ready, atSample⟩
+    · refine Or.inl ⟨begin, Nat.le_refl _, ?_, atSample⟩
+      intro k lower upper
+      have same : k = begin := by omega
+      rwa [same]
     have noClear (k : Nat) (after : n+1 ≤ k) (before : k ≤ begin) : ¬ clears k := by
       intro clear
       by_cases same : k = begin
