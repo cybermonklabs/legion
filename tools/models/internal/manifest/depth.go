@@ -29,7 +29,7 @@ var heapPattern = fullMatch(`[1-9][0-9]*[kKmMgG]`)
 
 const DefaultTLCTimeout = "1800s"
 
-const deepMinutes = 350
+const deepTimeoutSeconds = 21000
 
 type modelFacts struct {
 	dir, kind      string
@@ -136,24 +136,6 @@ func tlcBudget(config, depth object, props []property, faults []fault, stages []
 	return total
 }
 
-func (m Manifest) ExhaustiveBudget(id, depth string) *big.Int {
-	for _, value := range m.models {
-		model := value.(object)
-		if model.text("id") != id {
-			continue
-		}
-		props := array(model, "properties", func(p object) property {
-			return property{name: p.text("name"), kind: p.text("kind"), temporal: p.get("temporal") == true, goTest: p.has("go_test"), stage: p.text("stage"), timeout: p.text("timeout"), depths: texts(p, "depths")}
-		})
-		props = slices.DeleteFunc(props, func(p property) bool { return !p.routing().ChecksAt(depth) })
-		faults := array(model, "faults", func(f object) fault {
-			return fault{violates: f.text("violates"), stage: f.text("stage"), timeout: f.text("timeout")}
-		})
-		return tlcBudget(model.obj("quint"), model.obj("depths").obj(depth), props, faults, []string{"exhaustive"})
-	}
-	return new(big.Int)
-}
-
 func (v validator) budget(depth object, facts *modelFacts) error {
 	if facts.kind == "lean" {
 		return v.withinBudget("depths.deep", new(big.Int).Mul(big.NewInt(int64(facts.deepFuzz)), big.NewInt(int64(duration(depth.get("fuzz"))))))
@@ -169,7 +151,7 @@ func (v validator) budget(depth object, facts *modelFacts) error {
 }
 
 func (v validator) withinBudget(field string, total *big.Int) error {
-	if total.Cmp(big.NewInt(int64(deepMinutes*time.Minute))) <= 0 {
+	if total.Cmp(big.NewInt(int64(deepTimeoutSeconds*time.Second))) <= 0 {
 		return nil
 	}
 	whole, ns := new(big.Int), new(big.Int)
@@ -178,7 +160,7 @@ func (v validator) withinBudget(field string, total *big.Int) error {
 	if ns.Sign() != 0 {
 		seconds += strings.TrimRight(fmt.Sprintf(".%09d", ns.Int64()), "0")
 	}
-	return v.error(field, fmt.Sprintf("check bounds total %ss, exceeding the %d-minute job limit (%ds)", seconds, deepMinutes, deepMinutes*60))
+	return v.error(field, fmt.Sprintf("check bounds total %ss, exceeding the deep budget (%ds)", seconds, deepTimeoutSeconds))
 }
 
 func (v validator) depths(value any, facts modelFacts) error {

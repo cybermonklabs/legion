@@ -12,15 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The migration adds its three checks NOT VALID, so it reads no row of claims or of
-// pending_task_deliveries. A check added valid reads every row of its table under the migration's
-// ACCESS EXCLUSIVE lock, and a daemon runs its migrations at boot, before it serves: INFRA's
-// claims heap is 3.49 GB. The test counts each table's sequential scans in
-// the migration's own transaction (phaseWorkScans), over tables of many rows. The control, in the
-// same transaction, adds each check again valid under another name, as the migration's text before
-// NOT VALID added it: each counts one scan of its table that reads every row, so a count that
-// cannot see a check's scan fails the test, and the rows already there meet each check. Once the
-// migration commits, each check stands NOT VALID and refuses a row written below 0.
 func TestPhaseWorkRevisionAddsItsChecksWithoutReadingTheirTables(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -48,8 +39,6 @@ func TestPhaseWorkRevisionAddsItsChecksWithoutReadingTheirTables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A failure below ends the test inside the transaction; the rollback gives the connection back
-	// before the store's own cleanup closes the pool. The release absorbs a second rollback.
 	t.Cleanup(func() { _ = tx.Rollback(ctx) })
 	before := phaseWorkScans(t, ctx, tx)
 	if _, err := tx.Exec(ctx, migrationNamed(t, "20261211130303_phase_work_revision.up.sql")); err != nil {
@@ -106,13 +95,8 @@ func TestPhaseWorkRevisionAddsItsChecksWithoutReadingTheirTables(t *testing.T) {
 	}
 }
 
-// phaseWorkScanCount is the sequential scans of one table and the rows they read.
 type phaseWorkScanCount struct{ scans, read int64 }
 
-// phaseWorkScans is the sequential scans of claims and of pending_task_deliveries that tx's
-// session counted so far and has not yet flushed, with the rows they read
-// (pg_stat_xact_user_tables). A session flushes its counts only between transactions, so the
-// difference of two readings in one transaction is what ran between them.
 func phaseWorkScans(t *testing.T, ctx context.Context, tx pgx.Tx) map[string]phaseWorkScanCount {
 	t.Helper()
 	rows, err := tx.Query(ctx, `select relname::text, seq_scan, seq_tup_read from pg_stat_xact_user_tables
@@ -152,12 +136,8 @@ func TestTheWayBackOfPhaseWorkRevision(t *testing.T) {
 	}
 }
 
-// terminalCapabilityHashVersion is 20261222212959_terminal_capability_hash, which adds the claims
-// columns PutClaim writes (terminal_capability_hash, terminal_capability_generation).
 const terminalCapabilityHashVersion = 20261222212959
 
-// The older release cannot judge work revisions. The way back removes every certificate and
-// pending assignment mark before it removes the revision columns.
 func TestTheWayBackOfPhaseWorkRevisionRemovesUnjudgeableEvidence(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

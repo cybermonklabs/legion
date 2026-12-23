@@ -262,7 +262,6 @@ type airlockSplit struct {
 	azure secrets.AzureLoginValue
 }
 
-// slots are the name's slots, sorted so the release can choose its proxy password.
 func (s airlockSplit) slots() []string { return slices.Sorted(maps.Keys(s.values)) }
 
 // airlockSplitOf reads value, the real value a release of an airlock name read or minted, and

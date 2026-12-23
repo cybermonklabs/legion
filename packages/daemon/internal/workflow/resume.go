@@ -18,6 +18,9 @@ import (
 )
 
 func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted) (intake.Result, error) {
+	if err := e.store.InitFlowBoot(ctx, tx, e.cfg.Project, e.now()); err != nil {
+		return intake.Result{}, err
+	}
 	if err := e.takeBootLinks(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
 	}
@@ -91,18 +94,6 @@ func (e *Engine) handBackRefusedStarts(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// AwaitBoot holds, until the fact of this process's boot, applied under source and eventID
-// (intake.DaemonBooted), has been applied, a merge in merging (closeMerged), the close of an issue
-// in verifying (judgeCloseNoting) and the opening of its production checks (openChecksInVerifying).
-// Facts apply while the boot still reads the running issues' links from Dispatch and GitHub, and
-// until that read lands the store lacks each link Dispatch gained while no daemon of this release
-// ran. A merge judged then would judge the issue's set without a pull request of it that may still
-// be open; a close made then would end the issue's work over that pull request, since the boot
-// takes no link of an issue that left the workflow; and a check opened then would open while that
-// pull request holds the close. The boot's fact takes those links first (takeBootLinks), and its
-// sweep then takes every merge held here and judges every issue in verifying, asking a read of
-// each, which opens its checks (sweepMerged, judgeEachOnChecks). It is called once, before any
-// fact applies; an engine never told it holds nothing.
 func (e *Engine) AwaitBoot(source, eventID string) {
 	e.bootSource, e.bootEvent = source, eventID
 }
@@ -182,21 +173,6 @@ func (e *Engine) takeBootLinks(ctx context.Context, tx pgx.Tx, fact intake.Daemo
 	return nil
 }
 
-// TakeRead applies to a record what a Dispatch event of its issue applies past the sequence fence
-// (dispatchIssue, engine_dispatch.go:108-208) that the issue reconcile's listing path does not,
-// from the row that reconcile read: the links the row showed (takeLinks, with the reads of new
-// links queued) and the refresh of a request that waits for its merge read, which any newer event
-// of the issue refreshes (pendingRequestEvent, merge_read.go:467-475). The listing records the
-// row's sequence, which fences the very events this carries, so without it a link a person added
-// and the wait that person's link ends would both be lost until the issue's next event or the next
-// boot.
-//
-// It runs for every record that took the read's sequence, in the workflow or out of it, as the
-// event path does: a root at done whose request waits for its merge read is out of the workflow,
-// and a person's link of the merged pull request is what ends that wait. A record the daemon does
-// not hold, one admission held behind the read, and one a newer event moved past take nothing. The
-// movement mark, the ancestors' read and the status moves stay with the listing and admission,
-// which the listing documents.
 func (e *Engine) TakeRead(ctx context.Context, tx pgx.Tx, read intake.DispatchIssue) error {
 	issue, err := e.store.Issue(ctx, tx, read.Key)
 	if err != nil || issue == nil {

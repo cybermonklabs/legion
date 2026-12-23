@@ -56,7 +56,6 @@ func writePrivate(t *testing.T, dir, name, contents string) string {
 }
 
 func TestStatePresentsTheOperatorBearer(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	server := bearerCheckingDaemon(t, "LEGION", stateReaderBearer)
 	port := serverPort(server)
 	dir := t.TempDir()
@@ -98,7 +97,6 @@ func TestStatePresentsTheOperatorBearer(t *testing.T) {
 }
 
 func TestStateReadsItsBearerFromTheLegionYAMLItReadsTheAddressFrom(t *testing.T) {
-	// Not parallel: it unsets an environment variable of the whole process; it changes the whole process's working directory.
 	t.Setenv("LEGION_DAEMON_URL", "")
 	os.Unsetenv("LEGION_DAEMON_URL")
 	const givenBearer, defaultBearer = "bearer-of-the-given-legion-yaml", "bearer-of-the-default-legion-yaml"
@@ -127,7 +125,6 @@ func TestStateReadsItsBearerFromTheLegionYAMLItReadsTheAddressFrom(t *testing.T)
 }
 
 func TestTheOperatorTokenFileFlagWinsOverTheLegionYAMLs(t *testing.T) {
-	// Not parallel: it unsets an environment variable of the whole process; it changes the whole process's working directory.
 	t.Setenv("LEGION_DAEMON_URL", "")
 	os.Unsetenv("LEGION_DAEMON_URL")
 	const flagBearer, configBearer = "bearer-of-the-flag", "bearer-of-the-legion-yaml"
@@ -150,7 +147,6 @@ func refusingDaemon(t *testing.T) *recordingDaemon {
 }
 
 func TestAStateReadFailsClosed(t *testing.T) {
-	// Not parallel: it sets and unsets an environment variable of the whole process; it changes the whole process's working directory.
 	const configBearer, flagBearer = "bearer-of-the-legion-yaml-1c9e", "bearer-of-the-refused-flag-file-7d2a"
 	t.Run("the legion.yaml's operator_token_file cannot be read", func(t *testing.T) {
 		t.Setenv("LEGION_DAEMON_URL", "")

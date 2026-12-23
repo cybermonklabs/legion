@@ -463,8 +463,6 @@ func githubSessionCallerPart(s string) string {
 	return s
 }
 
-// Stock gh follows redirects itself and sends the next HTTP request over the same Unix socket.
-// Remember only approved redirect URLs briefly so callers cannot use it to open arbitrary tunnels.
 type githubSessionRedirects struct {
 	mu   sync.Mutex
 	urls map[string]time.Time

@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// A session naming PRIV asks for acme/other. The page shows both the account-wide profile and
-// the target, rather than claiming the profile is limited to the project's repositories.
 // If this test fails because it is brittle, delete it.
 func TestTheApprovalPagePrintsAnAccountWideProfilesScope(t *testing.T) {
 	r := newRig(t)
