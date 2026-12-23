@@ -4,11 +4,17 @@
 
 Your brief, input reports and checkout came with this session. Start from them.
 
-Legion's first message for each request gives its request ID and work label.
-Use the brief under “Your work” for that request.
-A report for a different request does not count, even when Legion resumes your conversation.
+Legion's first message names the request by ID. It says that this is a new request for your agent key.
+Read “Your work” in the system prompt for this launch. Legion puts the brief for the named request there, including when it resumes your conversation.
+A report for an earlier request does not count for this one.
 
-When the named request's work ends, call the `legion` tool's `report` once. Give `outcome` (`pass`, `fail` or `done`), `summary` and `evidence`: the start and end commits, an evidence link and the pull requests you worked on with their `repo`, `number` and `head`, where applicable. The tool uses this session's `session_request_id` and `session_attempt`; report from this session. Your work is reported when the tool confirms Dispatch recorded it.
+When this request's work ends, call the `legion` tool's `report` once from the session that received the request.
+The tool fills `session_request_id` and `session_attempt` from this launch's `LEGION_SESSION_REQUEST_ID` and `LEGION_SESSION_ATTEMPT`.
+When Legion resumes your conversation for a new request, it supplies the new request ID and its current attempt ID.
+Give `outcome` (`pass`, `fail` or `done`) and `summary`.
+In `evidence`, give the start and end commits, an evidence link, and the pull requests you worked on, where applicable.
+Give each pull request's `repo`, `number` and `head`.
+The request is reported when the tool confirms that Dispatch recorded the report.
 If the tool says it did not receive an answer, retry `report` with the same arguments.
 
 If the receipt says `late: true`, Dispatch kept the report as history. It does not pass the current work.
