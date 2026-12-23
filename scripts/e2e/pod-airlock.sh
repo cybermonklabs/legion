@@ -4,7 +4,7 @@
 # The proof of the path a pod's gh calls take through the secrets broker, and the stand-ins it
 # rests on. It starts packages/envoy/scripts/dev-airlock.sh with DEV_AIRLOCK_PROXIED_GITHUB=1, so
 # two brokers sit behind one API front and one proxy front and the stand-in GitHub answers
-# github.com, api.github.com and uploads.github.com on 127.0.0.7:443, with each installation token
+# github.com, api.github.com and uploads.github.com on 127.0.0.7, with each installation token
 # lasting 5m30s. Only the direct clients and the brokers resolve GitHub to the stand.
 # The test does not change the host's trust store, name service or network settings.
 #
@@ -105,9 +105,9 @@ for command in "${commands[@]}"; do
 done
 gh --version | sed -n 1p
 
-# --- The stack. Every stand a kind binds listens on port 443 of a loopback address. ---
-echo "pod-airlock: starting dev-airlock.sh (two brokers, GitHub's names on 127.0.0.7:443, tokens of 5m30s)..." >&2
-DEV_AIRLOCK_PROXIED_GITHUB=1 DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME=5m30s \
+# --- The stack. Every bound stand gets its own unprivileged loopback port. ---
+echo "pod-airlock: starting dev-airlock.sh (two brokers, GitHub's names on 127.0.0.7, tokens of 5m30s)..." >&2
+DEV_AIRLOCK_EPHEMERAL_PORTS=1 DEV_AIRLOCK_PROXIED_GITHUB=1 DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME=5m30s \
   setsid bash "$envoy_scripts/dev-airlock.sh" >"$stack_log" 2>&1 &
 stack_pid=$!
 for _ in $(seq 1 1500); do
@@ -125,7 +125,16 @@ echo "pod-airlock: the stack is up (API $AGENT_SECRETS_URL, proxy $AIRLOCK_PROXY
 
 # The brokers use dev-airlock's own resolver. Pin each direct call to the same
 # stand and trust only its CA, without changing the machine's resolver or trust.
-direct=(--noproxy '*' --cacert "$PROXY_STANDS_CA_CERT_FILE" --resolve "api.github.com:443:$AIRLOCK_GITHUB_PROXIED_ADDRESS")
+stand_port() {
+  jq -er --arg name "$1" --arg ip "$2" '
+    .stands[$name].address | split(":") | select(.[0] == $ip) |
+    .[1] | tonumber | select(. >= 1024 and . <= 65535)
+  ' "$AIRLOCK_DIR/stands.json" || unknown "no unprivileged $1 listener at $2"
+}
+github_port=$(stand_port github-tls "$AIRLOCK_GITHUB_PROXIED_ADDRESS")
+logs_port=$(stand_port s 127.0.0.2)
+echo "pod-airlock: GitHub stand on $AIRLOCK_GITHUB_PROXIED_ADDRESS:$github_port, logs on 127.0.0.2:$logs_port"
+direct=(--noproxy '*' --cacert "$PROXY_STANDS_CA_CERT_FILE" --connect-to "api.github.com:443:$AIRLOCK_GITHUB_PROXIED_ADDRESS:$github_port")
 export GH_CONFIG_DIR=$work/gh-config GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1
 mkdir -p "$GH_CONFIG_DIR"
 
@@ -177,8 +186,8 @@ ls_remote() { # <token or "">: whether git's ls-remote of the repository over gi
   # shellcheck disable=SC2016 # the helper's own shell expands these, not this one
   [ -z "$1" ] || helper=(-c 'credential.helper=!f() { if [ "$1" = get ]; then printf "username=x-access-token\npassword=%s\n" "$LS_REMOTE_TOKEN"; fi; }; f')
   LS_REMOTE_TOKEN=$1 GIT_TERMINAL_PROMPT=0 GIT_SSL_CAINFO="$PROXY_STANDS_CA_CERT_FILE" \
-    git -c http.proxy= -c "http.curloptResolve=github.com:443:$AIRLOCK_GITHUB_PROXIED_ADDRESS" \
-    -c credential.helper= "${helper[@]}" ls-remote "https://github.com/$OWNER/$REPOSITORY.git" 2>/dev/null | grep -q 'refs/heads/main'
+    git -c http.proxy= -c "http.curloptResolve=github.com:$github_port:$AIRLOCK_GITHUB_PROXIED_ADDRESS" \
+    -c credential.helper= "${helper[@]}" ls-remote "https://github.com:$github_port/$OWNER/$REPOSITORY.git" 2>/dev/null | grep -q 'refs/heads/main'
 }
 c1_mark=$(calls_count)
 c1_git_minted=no c1_git_unminted=no c1_git_none=no
@@ -192,7 +201,11 @@ c1_log_actions=$(status_of "$log_reader" "https://api.github.com/repos/$OWNER/$R
 c1_log_unminted=$(status_of ghs_minted_by_nobody "https://api.github.com/repos/$OWNER/$REPOSITORY/actions/jobs/1/logs")
 c1_location=$(printf 'Authorization: Bearer %s' "$log_reader" | curl "${direct[@]}" -sS -o /dev/null -w '%{redirect_url}' -H @- \
   "https://api.github.com/repos/$OWNER/$REPOSITORY/actions/jobs/1/logs")
-c1_target=$(curl "${direct[@]}" -sS "$c1_location" 2>&1 || true)
+expected_location="https://127.0.0.2:$logs_port/logs/$OWNER/$REPOSITORY/1"
+c1_target=''
+if [ "$c1_location" = "$expected_location" ]; then
+  c1_target=$(curl "${direct[@]}" -sS "$c1_location" 2>&1 || true)
+fi
 c1_refused=$(calls_since "$c1_mark" | jq -s '[.[] | select(.minted == false and .status == 401)] | length')
 observe c1 "git ls-remote: minted token lists main=$c1_git_minted, unminted token=$c1_git_unminted, no token=$c1_git_none"
 observe c1 "GET repos/$OWNER/$REPOSITORY: minted token $c1_read_minted, unminted token $c1_read_unminted"
@@ -202,7 +215,7 @@ if [ "$c1_git_minted/$c1_git_unminted/$c1_git_none" != yes/no/no ]; then
   fail c1 "git served the repository to minted=$c1_git_minted unminted=$c1_git_unminted none=$c1_git_none; want yes/no/no"
 elif [ "$c1_read_minted/$c1_read_unminted/$c1_log_contents/$c1_log_actions/$c1_log_unminted" != 200/401/403/302/401 ]; then
   fail c1 "the read and the log answered $c1_read_minted/$c1_read_unminted/$c1_log_contents/$c1_log_actions/$c1_log_unminted; want 200/401/403/302/401"
-elif [ "$c1_location" != "https://127.0.0.2:443/logs/$OWNER/$REPOSITORY/1" ] || [ "$c1_target" != "the s stand-in answered" ]; then
+elif [ "$c1_location" != "$expected_location" ] || [ "$c1_target" != "the s stand-in answered" ]; then
   fail c1 "the log redirected to [$c1_location], which answered [$c1_target]; want S by its address, answering its own body"
 elif [ "$c1_refused" -lt 4 ]; then
   fail c1 "the stand recorded $c1_refused refusals of an unminted credential; want at least the four made"
