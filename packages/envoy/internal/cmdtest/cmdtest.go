@@ -324,7 +324,7 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir, cmd.Env = c.Dir, c.Env
 	procgroup.Prepare(cmd)
-	cmd.WaitDelay = testwait.CleanupShare
+	cmd.WaitDelay = testwait.CleanupShare()
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	_, err := testgo.Output(cmd)
@@ -362,9 +362,9 @@ func Start(t testing.TB, name string, cmd *exec.Cmd) *Process {
 // StartThen is Start with afterExit, which runs once cmd.Wait has returned and before Exited is
 // closed, in the goroutine that waits on the process. So whoever sees Exited closed sees what
 // afterExit did. afterExit never runs for a process that did not start, and nil runs nothing.
-// The test's end waits for Exited after its kill for stopWait, and after a second kill for
-// secondKillWait; then it fails the test with Errorf, naming the process's pid and command, with
-// every goroutine's stack, and returns while the process's wait goes on.
+// The test's end waits for Exited after its kill for testwait.CleanupShare, and after a second kill
+// for secondKillWait; then it fails the test with Errorf, naming the process's pid and command,
+// with every goroutine's stack, and returns while the process's wait goes on.
 func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Process {
 	t.Helper()
 	exited := make(chan struct{})
@@ -418,6 +418,7 @@ func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Proc
 			return group
 		}
 		kill()
+		stopWait := testwait.CleanupShare()
 		if exitedWithin(exited, stopWait) {
 			return
 		}
@@ -433,8 +434,6 @@ func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Proc
 	})
 	return process
 }
-
-const stopWait = testwait.CleanupShare
 
 const secondKillWait = 2 * time.Second
 

@@ -2,7 +2,6 @@ package testwait
 
 import (
 	"errors"
-	"flag"
 	"fmt"
 	"os"
 	"testing"
@@ -50,8 +49,4 @@ func spent(left, spare, timeout time.Duration) string {
 	}
 	return fmt.Sprintf("the test binary's deadline leaves %s, not more than the %s this wait must leave its test: the binary began its tests %s ago under -timeout %s, and what ran before this wait (an earlier test, or this test's own earlier waits) used up that deadline",
 		left.Round(time.Millisecond), spare, (timeout - left).Round(time.Millisecond), timeout)
-}
-
-func binaryTimeout() time.Duration {
-	return flag.Lookup("test.timeout").Value.(flag.Getter).Get().(time.Duration)
 }

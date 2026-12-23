@@ -242,7 +242,7 @@ func stopReaderFirst(t *testing.T) (read func(fd, wake int, buf []byte, timeout 
 			select {
 			case <-ended:
 				joined = true
-			case <-time.After(testwait.CleanupShare):
+			case <-time.After(testwait.CleanupShare()):
 				select {
 				case <-ended:
 					joined = true
@@ -253,9 +253,9 @@ func stopReaderFirst(t *testing.T) (read func(fd, wake int, buf []byte, timeout 
 			_, joined = testwait.Received(t, ended)
 		}
 		if !joined {
-			bound := fmt.Sprintf("%s before the test binary's deadline", waitMargin)
+			bound := fmt.Sprintf("%s before the test binary's deadline", waitMargin())
 			if failed {
-				bound = testwait.CleanupShare.String() + " after its stop"
+				bound = testwait.CleanupShare().String() + " after its stop"
 			}
 			stack := make([]byte, 64<<10)
 			for {
@@ -689,7 +689,7 @@ func TestPromptClearsIEXTENWhileItReads(t *testing.T) {
 	}
 	got, ok := testwait.Received(t, answer)
 	if !ok {
-		t.Fatalf("the reader had not returned, %s before the test binary's deadline", waitMargin)
+		t.Fatalf("the reader had not returned, %s before the test binary's deadline", waitMargin())
 	}
 	if got.err != nil || string(got.line) != "value" {
 		t.Fatalf("readHidden = %q, %v; want %q", got.line, got.err, "value")
@@ -889,7 +889,7 @@ func TestPromptRefusesAPasteCutShortByAHangUp(t *testing.T) {
 				t.Fatal(err)
 			}
 			if _, ok := testwait.Received(t, consumed); !ok {
-				t.Fatalf("the reader had not read the paste, %s before the test binary's deadline", waitMargin)
+				t.Fatalf("the reader had not read the paste, %s before the test binary's deadline", waitMargin())
 			}
 			if err := controller.Close(); err != nil {
 				t.Fatal(err)
@@ -897,7 +897,7 @@ func TestPromptRefusesAPasteCutShortByAHangUp(t *testing.T) {
 			hangUp()
 			got, ok := testwait.Received(t, answer)
 			if !ok {
-				t.Fatalf("the reader had not returned after the hang-up, %s before the test binary's deadline", waitMargin)
+				t.Fatalf("the reader had not returned after the hang-up, %s before the test binary's deadline", waitMargin())
 			}
 			if !errors.Is(got.err, tc.want) || got.line != nil {
 				t.Fatalf("readHidden = %q, %v; want no value and %v", got.line, got.err, tc.want)
@@ -955,8 +955,8 @@ func TestPromptCtrlCEndsTheProcessBySIGINT(t *testing.T) {
 				t.Fatal(err)
 			}
 			if _, ok := testwait.Received(t, done); !ok {
-				out, err := shownBy(controller, terminal, time.Now().Add(testwait.CleanupShare))
-				t.Fatalf("the process had not ended after Ctrl-C, %s before the test binary's deadline; the terminal showed %q (marker read: %v)", waitMargin, out, err)
+				out, err := shownBy(controller, terminal, time.Now().Add(testwait.CleanupShare()))
+				t.Fatalf("the process had not ended after Ctrl-C, %s before the test binary's deadline; the terminal showed %q (marker read: %v)", waitMargin(), out, err)
 			}
 			status := cmd.ProcessState.Sys().(syscall.WaitStatus)
 			if n := unread(t, terminal); n != 0 {
@@ -1007,7 +1007,7 @@ func TestPromptQuitEndsTheProcessBySIGQUITWithNoCore(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, ok := testwait.Received(t, done); !ok {
-		t.Fatalf("the process had not quit after Ctrl-\\, %s before the test binary's deadline", waitMargin)
+		t.Fatalf("the process had not quit after Ctrl-\\, %s before the test binary's deadline", waitMargin())
 	}
 	status := cmd.ProcessState.Sys().(syscall.WaitStatus)
 	if n := unread(t, terminal); n != 0 {
@@ -1050,7 +1050,7 @@ func endChild(t *testing.T, cmd *exec.Cmd, waited <-chan struct{}) {
 	_ = unix.Kill(-cmd.Process.Pid, unix.SIGKILL)
 	select {
 	case <-waited:
-	case <-time.After(testwait.CleanupShare):
-		t.Errorf("the child %d had not ended %s after its process group was killed", cmd.Process.Pid, testwait.CleanupShare)
+	case <-time.After(testwait.CleanupShare()):
+		t.Errorf("the child %d had not ended %s after its process group was killed", cmd.Process.Pid, testwait.CleanupShare())
 	}
 }

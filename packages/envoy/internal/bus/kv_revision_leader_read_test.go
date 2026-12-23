@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -65,7 +64,7 @@ func TestTheRevisionLeaderReadSendsTheStreamMessageGetAndAnswersAsGetRevisionDoe
 		t.Errorf("GetRevisionFromLeader(ses_live, %d) = %s = %q at %d (%v, created %s), want ses_live = \"live\" at %d, a put with its stored time",
 			live, entry.Key(), entry.Value(), entry.Revision(), entry.Operation(), entry.Created(), live)
 	}
-	request := requestFor(t, streamMsgGets, stream, testwait.Remaining(t, 30*time.Second))
+	request := requestFor(t, streamMsgGets, stream, testwait.Remaining(t, testwait.Margin()))
 	if request == nil {
 		t.Fatalf("GetRevisionFromLeader sent no stream message get of %s", stream)
 	}

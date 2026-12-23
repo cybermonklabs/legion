@@ -86,7 +86,7 @@ var templates sync.Map
 // unfinished builds below drops only builds of its own login. The sweep runs under the server's
 // one template lock, which every build takes, so no other process starts a build while it runs.
 // If a holder never releases the lock, the shared wait (takeTemplateLock) fails naming the lock
-// 30 s before the test binary's deadline, not at go test's alarm.
+// testwait's margin before the test binary's deadline, not at go test's alarm.
 const templateLockKey = "envoy broker storetest template"
 
 // lockDatabase is the database of the server templateLockKey is taken in: one every Postgres

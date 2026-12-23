@@ -447,9 +447,10 @@ func (s *Server) cleanup(t testing.TB) {
 		s.stop(t)
 		return
 	}
-	end := time.Now().Add(testwait.CleanupShare)
+	share := testwait.CleanupShare()
+	end := time.Now().Add(share)
 	if giveUp, bounded := testwait.GiveUpAt(t); bounded {
-		latest := testwait.DeadlineGivingUpAt(giveUp).Add(-testwait.CleanupShare)
+		latest := testwait.DeadlineGivingUpAt(giveUp).Add(-share)
 		if latest.Before(end) {
 			end = latest
 		}
@@ -920,8 +921,6 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, authentic
 
 const unbounded = time.Duration(math.MaxInt64)
 
-const startMargin = 30 * time.Second
-
 func testDeadline(t testing.TB) (deadline time.Time, bounded bool) {
 	timed, ok := t.(interface{ Deadline() (time.Time, bool) })
 	if !ok {
@@ -931,7 +930,7 @@ func testDeadline(t testing.TB) (deadline time.Time, bounded bool) {
 		return time.Time{}, false
 	}
 	remaining := max(time.Until(deadline), 0)
-	return deadline.Add(-min(startMargin, remaining/2)), true
+	return deadline.Add(-min(testwait.Margin(), remaining/2)), true
 }
 
 type waitEnd struct {
@@ -1715,18 +1714,18 @@ func RequestTimeout(t testing.TB) jetstream.JetStreamOpt {
 // wall clock unless natsgo.MaxWait sets another, and a test's requests rarely carry that option.
 // So a server that answers late on a loaded machine would fail the test with "context deadline
 // exceeded". With this option such a request waits as long as left says: until testDeadline, the
-// end of every wait of this package on a server's own fact, 30 s before the test binary's deadline
-// or halfway to it with less than a minute left, and with no deadline (-timeout 0) for no span a
-// test can reach, so a late answer costs the test time and not its result. The span is measured
-// once, when the option is made, and nats.go gives every request of the context that same span: a
-// request a test sends long after it made the context can wait past testDeadline by that much, and
-// is then still ended by the binary's own -timeout. The same wait is the default expiry of a pull
-// subscription's Fetch and the time a KV watcher waits for its initial values, so neither ends
-// early either. A wait that sends a request again when it draws no answer bounds each send by
-// readWait instead (Connect, awaitInfo, awaitStreamOn): with this option a send the server never
-// answers would hold that wait until its end. openKeyValue's open of a KV handle runs on the
-// JetStream context the handle keeps, one with this option, so it bounds by readWait its wait for
-// each open's answer instead.
+// end of every wait of this package on a server's own fact, testwait's margin before the test
+// binary's deadline or halfway to it with less than twice that margin left, and with no deadline
+// (-timeout 0) for no span a test can reach, so a late answer costs the test time and not its
+// result. The span is measured once, when the option is made, and nats.go gives every request of
+// the context that same span: a request a test sends long after it made the context can wait past
+// testDeadline by that much, and is then still ended by the binary's own -timeout. The same wait is
+// the default expiry of a pull subscription's Fetch and the time a KV watcher waits for its initial
+// values, so neither ends early either. A wait that sends a request again when it draws no answer
+// bounds each send by readWait instead (Connect, awaitInfo, awaitStreamOn): with this option a send
+// the server never answers would hold that wait until its end. openKeyValue's open of a KV handle
+// runs on the JetStream context the handle keeps, one with this option, so it bounds by readWait
+// its wait for each open's answer instead.
 func MaxWait(t testing.TB) natsgo.JSOpt {
 	return natsgo.MaxWait(left(t))
 }

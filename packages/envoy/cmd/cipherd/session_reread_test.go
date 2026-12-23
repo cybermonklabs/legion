@@ -19,7 +19,7 @@ import (
 
 // rereadSpare is what sessionReread leaves of the test binary's deadline when it gives up: the
 // margin testwait's own waits leave, for the failure and the test's cleanups to run in.
-const rereadSpare = 30 * time.Second
+func rereadSpare() time.Duration { return testwait.Margin() }
 
 // sessionReread asks the broker to reread name as a session, the caller the reread route answers
 // once the reread is done, with whether the broker now serves the name, why not and as which type;
@@ -37,7 +37,7 @@ const rereadSpare = 30 * time.Second
 // panics the binary with no line of the row's own (gaveUp).
 func (p *brokerProcess) sessionReread(t *testing.T, databaseURL, name string) (int, http.Header, map[string]any) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), testwait.Remaining(t, rereadSpare))
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Remaining(t, rereadSpare()))
 	defer cancel()
 	conn, err := pgx.Connect(ctx, databaseURL)
 	if err != nil {
@@ -90,7 +90,7 @@ func (p *brokerProcess) gaveUp(t *testing.T, ctx context.Context, what string, e
 	if ctx.Err() == nil {
 		return ""
 	}
-	line := "sessionReread: " + t.Name() + ": gave up waiting for " + what + " " + rereadSpare.String() + " before the test binary's deadline: " + err.Error()
+	line := "sessionReread: " + t.Name() + ": gave up waiting for " + what + " " + rereadSpare().String() + " before the test binary's deadline: " + err.Error()
 	_, _ = os.Stderr.WriteString(line + "; the broker's log:\n" + p.Log() + "\n")
 	return line
 }

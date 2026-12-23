@@ -21,7 +21,7 @@ func withDeadline(t *testing.T, handler http.Handler) http.Handler {
 			handler.ServeHTTP(w, r)
 			return
 		}
-		ctx, cancel := context.WithDeadline(r.Context(), end.Add(-30*time.Second))
+		ctx, cancel := context.WithDeadline(r.Context(), end.Add(-testwait.Margin()))
 		defer cancel()
 		handler.ServeHTTP(w, r.WithContext(ctx))
 	})

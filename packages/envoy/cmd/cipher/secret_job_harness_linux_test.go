@@ -201,17 +201,17 @@ func (s *promptShell) waitFrom(from int, wants ...string) (string, int) {
 }
 
 // helperTimeout is the -test.timeout the helper starts with: what is left of this test binary's
-// deadline less waitMargin. So the helper's waits (waitsGaveUp) give up waitMargin before
-// this process's waits do, and the helper's own text, such as "bash's line editor never took the
-// terminal", is on the terminal while the test still reads it. The helper's alarm comes when this
-// process's waits give up, by which time the test has failed. With no deadline (-timeout 0) the
-// helper has none either, and the test that started it kills it in its cleanup.
+// deadline less waitMargin. So the helper's waits (waitsGaveUp) give up before this process's
+// waits do, by the helper's own margin, and the helper's own text, such as "bash's line editor
+// never took the terminal", is on the terminal while the test still reads it. The helper's alarm
+// comes when this process's waits give up, by which time the test has failed. With no deadline
+// (-timeout 0) the helper has none either, and the test that started it kills it in its cleanup.
 func helperTimeout(t *testing.T) string {
 	deadline, ok := t.Deadline()
 	if !ok {
 		return ""
 	}
-	return " -test.timeout=" + max(time.Until(deadline)-waitMargin, time.Millisecond).String()
+	return " -test.timeout=" + max(time.Until(deadline)-waitMargin(), time.Millisecond).String()
 }
 
 // start launches the helper and waits for its label (foreground) or the start of the prompt

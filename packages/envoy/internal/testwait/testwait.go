@@ -14,7 +14,20 @@ import (
 	shared "github.com/sjawhar/envoy/testwait"
 )
 
-const margin = 30 * time.Second
+// marginCap is the most a wait of this package gives up before the test binary's deadline: the
+// time the failing test's cleanups and its failure have to run in before go test's alarm panics
+// the binary. Under a -test.timeout shorter than marginShare times marginCap, 3 minutes, the margin
+// is that timeout divided by marginShare instead, so the waits of a short binary still wait: one
+// that bazel/sh/deadline.sh gives 55 s gives up 9.17 s before its deadline, 45.83 s after it began.
+const (
+	marginCap   = 30 * time.Second
+	marginShare = 6
+)
+
+// marginOf is the margin of a test binary whose -test.timeout is timeout.
+func marginOf(timeout time.Duration) time.Duration {
+	return min(marginCap, timeout/marginShare)
+}
 
 const pace = 10 * time.Millisecond
 
@@ -221,7 +234,7 @@ func Context(t testing.TB) context.Context {
 		t.Cleanup(cancel)
 		return ctx
 	}
-	shared.Watch(t, shared.Bound{Function: "Context", End: end, EndDescription: shared.DeadlineLess(margin), Caller: packagePrefix})
+	shared.Watch(t, shared.Bound{Function: "Context", End: end, EndDescription: shared.DeadlineLess(Margin()), Caller: packagePrefix})
 	ctx, cancel := context.WithDeadline(context.Background(), end)
 	t.Cleanup(cancel)
 	return ctx
@@ -274,7 +287,7 @@ func InHelper(helper, what string, holds func() bool) error {
 	if asked(end, bounded, holds) {
 		return nil
 	}
-	return errors.New(announce(helper, what, beforeTheDeadline, nil))
+	return errors.New(announce(helper, what, beforeTheDeadline(), nil))
 }
 
 func ReceiveInHelper[T any](helper, what string, ch <-chan T) (T, error) {
@@ -282,7 +295,7 @@ func ReceiveInHelper[T any](helper, what string, ch <-chan T) (T, error) {
 	defer stop()
 	value, ok := received(ch, expired)
 	if !ok {
-		return value, errors.New(announce(helper, what, beforeTheDeadline, nil))
+		return value, errors.New(announce(helper, what, beforeTheDeadline(), nil))
 	}
 	return value, nil
 }
@@ -370,38 +383,41 @@ func MainDeadline() (time.Time, bool) {
 }
 
 func DeadlineGivingUpAt(end time.Time) time.Time {
-	return end.Add(margin)
+	return end.Add(Margin())
 }
 
 func lessMargin(deadline time.Time, bounded bool) (time.Time, bool) {
 	if !bounded {
 		return time.Time{}, false
 	}
-	return deadline.Add(-margin), true
+	return deadline.Add(-Margin()), true
 }
 
 func flagDeadline() (time.Time, bool) {
 	if at, set := shared.AlarmDeadline(); set {
 		return at, true
 	}
+	if span := binaryTimeout(); span > 0 {
+		return started.Add(span), true
+	}
+	return time.Time{}, false
+}
+
+// binaryTimeout is the binary's -test.timeout as Run leaves it: 0 under -timeout 0, and in a binary
+// that is no test binary, which has no such flag.
+func binaryTimeout() time.Duration {
 	timeout := flag.Lookup("test.timeout")
 	if timeout == nil {
-		return time.Time{}, false
+		return 0
 	}
-	getter, ok := timeout.Value.(flag.Getter)
-	if !ok {
-		return time.Time{}, false
-	}
-	span, ok := getter.Get().(time.Duration)
-	if !ok || span <= 0 {
-		return time.Time{}, false
-	}
-	return started.Add(span), true
+	return timeout.Value.(flag.Getter).Get().(time.Duration)
 }
 
 var oneLine = strings.NewReplacer("\n", `\n`, "\r", `\r`)
 
-var beforeTheDeadline = fmt.Sprintf("%s before the test binary's deadline", margin)
+func beforeTheDeadline() string {
+	return fmt.Sprintf("%s before the test binary's deadline", Margin())
+}
 
 const afterTheMinute = "after Eventually's one minute"
 
@@ -419,6 +435,6 @@ func announce(name, what, when string, reading func() string) string {
 
 func gaveUp(t testing.TB, what string, began, end time.Time, reading func() string) {
 	t.Helper()
-	text := announce(t.Name(), what, beforeTheDeadline, reading)
-	shared.Fail(t, text, shared.Wait{What: what, Began: began, End: end, GaveUp: currentClock().Now(), EndDescription: shared.DeadlineLess(margin)})
+	text := announce(t.Name(), what, beforeTheDeadline(), reading)
+	shared.Fail(t, text, shared.Wait{What: what, Began: began, End: end, GaveUp: currentClock().Now(), EndDescription: shared.DeadlineLess(Margin())})
 }

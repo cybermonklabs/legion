@@ -787,7 +787,7 @@ func stopWait(t *testing.T) time.Duration {
 	if !bounded {
 		return stopGrace
 	}
-	return min(stopGrace, time.Until(deadline)-testwait.CleanupShare)
+	return min(stopGrace, time.Until(deadline)-testwait.CleanupShare())
 }
 
 // brokerOptions varies how startBroker starts a broker.

@@ -125,8 +125,8 @@ func TestTaskProgressRuleUpgradeFromCapturedMain(t *testing.T) {
 // Control: configureWakes leaving the task progress loop's owed wake nil (`var
 // taskProgressOwedWake <-chan struct{}` in startup_wakes.go): the resumed pass still runs the round
 // that corrects the late count, on the old process's registration, but the second version's
-// notification wakes nothing, and the row fails 30 s before the test binary's deadline, waiting for
-// the round that counts that version.
+// notification wakes nothing, and the row fails testwait's margin before the test binary's
+// deadline, waiting for the round that counts that version.
 func TestTaskProgressLateOldReconciliationDuringRollout(t *testing.T) {
 	t.Parallel()
 	roll, head := taskProgressRoll(t)

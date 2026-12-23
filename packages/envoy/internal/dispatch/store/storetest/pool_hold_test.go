@@ -106,7 +106,9 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool(t *testing
 		_, _ = control.Exec(context.Background(), "drop function if exists "+trigger+"()")
 		_ = control.Close(context.Background())
 	})
-	hold := time.Until(end) + 20*time.Second
+	// The logins are held two thirds of the margin past the connect end: past the row's give-up,
+	// half the margin past that end, and before the hang guard and go test's alarm.
+	hold := time.Until(end) + 2*testwait.Margin()/3
 	if hold >= testdb.NoDeadlineConnectTimeout {
 		t.Fatalf("the hold would be %s, not under the drops' %s: run this row under a shorter -timeout (90s)", hold.Round(time.Second), testdb.NoDeadlineConnectTimeout)
 	}
@@ -137,7 +139,7 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool(t *testing
 		defer close(done)
 		Empty(stopsOnFatal{T: t, failed: failed, returned: done})
 	}()
-	giveUp := time.NewTimer(time.Until(end.Add(testwait.Margin / 2)))
+	giveUp := time.NewTimer(time.Until(end.Add(testwait.Margin() / 2)))
 	defer giveUp.Stop()
 	select {
 	case <-done:
@@ -242,7 +244,7 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeldC
 		defer close(done)
 		Empty(stopsOnFatal{T: t, failed: failure, returned: done})
 	}()
-	giveUp := time.NewTimer(time.Until(end.Add(testwait.Margin / 2)))
+	giveUp := time.NewTimer(time.Until(end.Add(testwait.Margin() / 2)))
 	defer giveUp.Stop()
 	select {
 	case <-done:

@@ -563,21 +563,23 @@ func closeThroughTheSharedWait(t testing.TB, what string, pool *store.Pool) {
 		select {
 		case <-closed:
 		case <-guard.C:
-			t.Fatalf("storetest: every connection of %s had not come back at the hang guard, %s past the connect end, so a connection was never given back and the pool did not close", what, testwait.Margin-hangGuardMargin)
+			t.Fatalf("storetest: every connection of %s had not come back at the hang guard, %s past the connect end, so a connection was never given back and the pool did not close", what, testwait.Margin()-hangGuardMargin())
 		}
 	})
 }
 
 // hangGuardMargin is what a hang guard leaves before go test's alarm (the binary's deadline), for
-// the failure it reports and the cleanups after it.
-const hangGuardMargin = 5 * time.Second
+// the failure it reports and the cleanups after it: a sixth of testwait's margin, 5 s of its 30 s,
+// so that under every -timeout the guard comes past the connect end and past a row's own give-up
+// half the margin past that end (pool_hold_test.go).
+func hangGuardMargin() time.Duration { return testwait.Margin() / 6 }
 
 // hangGuardAt is the moment a wait past the connect end (end, testdb.ConnectEnd) gives up: past
 // that end the shared wait cannot serve, since it gives up there itself, so such a wait runs until
 // the binary's deadline less hangGuardMargin. Only a call that never returns reaches it: a guard
 // against a hang, never a bound a row proves.
 func hangGuardAt(end time.Time) time.Time {
-	return end.Add(testwait.Margin - hangGuardMargin)
+	return end.Add(testwait.Margin() - hangGuardMargin())
 }
 
 // AwaitStopped waits, in a cleanup, for done, closed when a goroutine the test started has
@@ -598,7 +600,7 @@ func AwaitStopped(t testing.TB, what string, done <-chan struct{}) {
 	select {
 	case <-done:
 	case <-guard.C:
-		t.Fatalf("storetest: waiting for %s, it had not happened at the hang guard, %s past the connect end", what, testwait.Margin-hangGuardMargin)
+		t.Fatalf("storetest: waiting for %s, it had not happened at the hang guard, %s past the connect end", what, testwait.Margin()-hangGuardMargin())
 	}
 }
 

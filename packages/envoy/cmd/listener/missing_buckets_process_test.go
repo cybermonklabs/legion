@@ -205,7 +205,7 @@ func TestACopiedBucketDeletedUnderARunningListenerStaysMissing(t *testing.T) {
 			break
 		}
 		if !time.Now().Before(bound) {
-			t.Fatalf("/healthz of the start at its bound, %s after it began (30 s, or the test binary's deadline less testwait.Margin when that comes first) = %s, want 503 waiting naming %s", bound.Sub(started).Round(time.Millisecond), answer, bus.SessionBucket)
+			t.Fatalf("/healthz of the start at its bound, %s after it began (30 s, or the test binary's deadline less testwait's margin, %s, when that comes first) = %s, want 503 waiting naming %s", bound.Sub(started).Round(time.Millisecond), testwait.Margin(), answer, bus.SessionBucket)
 		}
 		t.Logf("restart pass %d, %s after the start: the bucket is missing; /healthz read nothing that is a wait (%s, its deadline %s on); the pass is tried again",
 			pass, time.Since(started).Round(time.Millisecond), answer, deadline.Round(time.Millisecond))

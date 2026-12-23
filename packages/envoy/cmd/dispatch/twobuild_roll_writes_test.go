@@ -58,8 +58,8 @@ const rollFixtureMarkdown = "- [x] rollfixturedone\n- [ ] rollfixtureopen\n- [ ]
 //
 // Control: configureWakes leaving the search items worker's wake nil (`var searchItemsEventsWake
 // <-chan struct{}` in startup_wakes.go): this tree's worker drains its queue at its boot pass alone,
-// and the row fails 30 s before the test binary's deadline, waiting for the comment this tree wrote
-// once the previous build's process had exited, which the queue still holds.
+// and the row fails testwait's margin before the test binary's deadline, waiting for the comment
+// this tree wrote once the previous build's process had exited, which the queue still holds.
 func TestBothBuildsWriteOneDatabaseAtOnce(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)

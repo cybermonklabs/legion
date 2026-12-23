@@ -93,7 +93,7 @@ func freshDelivery(t *testing.T, uri string) (*sessionDelivery, func(sessionID s
 		t.Fatalf("open the session-consumer connection: %v", err)
 	}
 	t.Cleanup(delivery.close)
-	delivery.registrationCallBudget = testwait.Remaining(t, budgetsUntilTheDeadlineMargin)
+	delivery.registrationCallBudget = testwait.Remaining(t, testwait.Margin())
 	return delivery, func(sessionID string) (*deliveryRefusal, sessionDeliveryOutcome) {
 		outcome, refusal, unlock := delivery.consumerFor(context.Background(), nil, listenerwire.SubscribeRequest{
 			SessionID: sessionID,

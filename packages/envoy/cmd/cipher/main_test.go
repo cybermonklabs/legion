@@ -1264,8 +1264,9 @@ func (c *call) says(t *testing.T, line string, times int, when string) {
 // end waits for the call to exit and returns its exit code; c.err is then what its Wait returned.
 // The wait is testwait.Receive on the call's exit (docs/testing/the-fixtures-a-test-takes-rather-than-copies.md), named for the command: it
 // sets no span of its own, so a call that is merely slow on a loaded machine still ends the row,
-// and one that never exits fails it by name 30 s before the test binary's deadline. A row whose
-// verdict needs the call to end within a span waits for that itself, before it calls end.
+// and one that never exits fails it by name testwait's margin (testwait.Margin) before the test
+// binary's deadline. A row whose verdict needs the call to end within a span waits for that itself,
+// before it calls end.
 func (c *call) end(t *testing.T) int {
 	t.Helper()
 	testwait.Receive(t, strings.Join(append([]string{filepath.Base(c.cmd.Path)}, c.cmd.Args[1:]...), " ")+" to exit", c.exited)

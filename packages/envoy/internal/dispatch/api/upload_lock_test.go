@@ -190,7 +190,7 @@ func uploadLockContext(t *testing.T) context.Context {
 	ctx := t.Context()
 	if deadline, bounded := t.Deadline(); bounded {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(ctx, deadline.Add(-binaryDeadlineMargin))
+		ctx, cancel = context.WithDeadline(ctx, deadline.Add(-testwait.Margin()))
 		testcleanup.Add(t, cancel)
 	}
 	return ctx

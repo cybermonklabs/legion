@@ -307,7 +307,7 @@ func TestHelperSignerSignsRequestObjects(t *testing.T) {
 	}
 	req, ok := testwait.Received(t, reqs)
 	if !ok {
-		t.Fatalf("the fake never saw a request, %s before the test binary's deadline", waitMargin)
+		t.Fatalf("the fake never saw a request, %s before the test binary's deadline", waitMargin())
 	}
 	if req.Op != "sign-request" || !reflect.DeepEqual(req.Secrets, []string{"DEEL_API_KEY", "OTHER_KEY"}) || req.Reason != "why" || req.LifetimeSeconds == nil || *req.LifetimeSeconds != lifetime || req.Locations != nil {
 		t.Fatalf("request sent to the helper: %+v", req)
@@ -351,7 +351,7 @@ func TestHelperSignerSignsTheTargetAndRefusesAHelperThatDropsIt(t *testing.T) {
 	}
 	req, ok := testwait.Received(t, reqs)
 	if !ok {
-		t.Fatalf("the fake never saw a request, %s before the test binary's deadline", waitMargin)
+		t.Fatalf("the fake never saw a request, %s before the test binary's deadline", waitMargin())
 	}
 	if req.Op != "sign-request" || !reflect.DeepEqual(req.Locations, locations) {
 		t.Fatalf("request sent to the helper: %+v; want sign-request with the locations %q", req, locations)
