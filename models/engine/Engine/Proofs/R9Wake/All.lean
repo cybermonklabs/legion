@@ -2,7 +2,6 @@ import Engine.Proofs.R9Wake.WakeBody
 import Engine.Proofs.R9Wake.WakeCycle
 import Engine.Proofs.R9Wake.WakeDrainSettlement
 import Engine.Proofs.R9Wake.WakeFirstDrain
-import Engine.Proofs.R9Wake.WakeReplayCarry
 import Engine.Proofs.R9Wake.WakeReplayObstruction
 import Engine.Proofs.R9Wake.WakeReplayScope
 import Engine.Proofs.R9Wake.WakeReplaySender

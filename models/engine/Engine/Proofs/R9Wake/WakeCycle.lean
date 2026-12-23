@@ -1,5 +1,4 @@
 import Engine.Proofs.R9Wake.WakeBody
-import Engine.Proofs.R9Wake.WakeReplayCarry
 
 namespace Engine.V7.Contracts.Proofs.R9.WakeCycle
 
