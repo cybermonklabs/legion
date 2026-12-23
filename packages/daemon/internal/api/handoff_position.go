@@ -20,6 +20,7 @@ import (
 type completionPosition struct {
 	issue           *record.Issue
 	phase           phase.Phase
+	ownPhase        phase.Phase
 	hold            *record.Hold
 	completion      phase.Phase
 	ran             bool
@@ -215,6 +216,7 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 		return completionPosition{}, err
 	}
 	pos := standingOfRun(issue, rows, stored, run, ran)
+	ownPhase := pos.phase
 	if served != nil && ran {
 		entryRun, found, err := s.runOfServedEntry(ctx, tx, pos, *served, completing)
 		if err != nil {
@@ -224,6 +226,7 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 			pos = standingOfRun(issue, rows, stored, entryRun, true)
 		}
 	}
+	pos.ownPhase = ownPhase
 	if pos.retro, err = s.records.NewestRetroAfterClose(ctx, tx, key); err != nil {
 		return completionPosition{}, err
 	}

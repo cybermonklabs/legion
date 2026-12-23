@@ -100,10 +100,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The plan is the issue's `plan.md`.
   It may hold several tasks, but one task needs every other task, directly or through the tasks it needs, and only that task's work merges.
   Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
-  A tester, reviewer or acceptance step reads the pull request its task's implementer opens. It follows that implementer.
+  A built-in tester, reviewer or acceptance step follows the implementer that opens its pull request.
   A custom check can omit implementation when it reads one input and does not merge the issue's work.
-  Each task with a step of the type implementation needs a step that attests its work, a testing or review step but acceptance after its last implementation step, or such a step of a task with none of that type that needs it: the engine moves a task to done once every step that attests it passed, which holds nothing where no step attests it, so the workflow refuses a new or newly unattested task when it records a version, against the plan in force under the fact lock, and takes one the plan in force holds unchanged, logging each (`compareVersion`, `plan.Unattested`, `plan.UnattestedSince`, events `plan_refused_unattested` and `plan_would_refuse`).
-  The engine's attestation and that check judge which step attests by one rule, `plan.StepAttests`.
+  A plan may omit testing and review steps.
+  When a plan has them, the engine uses the stored step type to decide which steps attest. The owner's sign-off does not attest.
 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
   For a task with implementation, the daemon records the input revisions and names them in the implementation brief. The implementer prepares the branch on origin and merges those revisions.

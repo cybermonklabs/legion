@@ -50,14 +50,12 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 				return refusal, err
 			}
 		}
-		given.unattested = plan.Unattested(fact.Plan, e.cfg.Deployment)
-		if refused := append(plan.PreparationRefusals(fact.Plan, nil, ""), given.unattested...); len(refused) > 0 {
+		if refused := plan.PreparationRefusals(fact.Plan, nil, ""); len(refused) > 0 {
 			return intake.PlanRefused(refused), nil
 		}
 		return nil, nil
 	}
 	if given.taken = sameVersion(given.stored.Version, fact.Plan); given.taken {
-		given.warned = plan.UnattestedKept(fact.Plan, e.cfg.Deployment, given.stored.StepTypes())
 		if !given.recorded && judged != nil && !slices.Contains(given.stored.Version.Givers(), fact.GivenBy) {
 			return e.firstPlanRefusal(ctx, tx, fact, judged, &work)
 		}
@@ -124,15 +122,6 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		}
 		given.textOnly = append(given.textOnly, id)
 	}
-	stored := given.stored.StepTypes()
-	kept := plan.StepTypes{}
-	for task, types := range stored {
-		if _, found := slices.BinarySearch(given.taskDiff.Changed, task); !found || slices.Contains(given.textOnly, task) {
-			kept[task] = types
-		}
-	}
-	unattested, warned := plan.UnattestedSince(fact.Plan, held, e.cfg.Deployment, stored, kept)
-	given.warned = warned
 	refused = append(refused, mergeMovedFromRunning(given.stored, fact.Plan, refused)...)
 	refused = append(refused, mergeMovedToPassed(given.stored, fact.Plan, refused)...)
 	if given.issue != nil {
@@ -140,8 +129,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 	}
 	previousMerge, _ := given.stored.MergingTask()
 	refused = append(refused, plan.PreparationRefusals(fact.Plan, given.changed, previousMerge)...)
-	if refused = append(refused, unattested...); len(refused) > 0 {
-		given.unattested = unattested
+	if len(refused) > 0 {
 		return intake.PlanRefused(refused), nil
 	}
 	return nil, nil
