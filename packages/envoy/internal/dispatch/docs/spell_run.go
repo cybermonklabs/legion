@@ -504,11 +504,15 @@ func (r *spellRun) end() {
 }
 
 // OwnerLockTaking records that the write running on r begins a take of an owner lock
-// (withSpellRun): a lock may be held for r from now on.
+// (withSpellRun): a lock may be held for r from now on. An ended run records nothing, since a
+// context it rode on can serve statements after its request (end).
 func (r *spellRun) OwnerLockTaking() int {
-	r.locked.Store(true)
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.ended.Load() {
+		return -1
+	}
+	r.locked.Store(true)
 	r.holds = append(r.holds, ownerLockHold{start: time.Now()})
 	return len(r.holds) - 1
 }

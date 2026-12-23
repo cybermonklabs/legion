@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -109,8 +110,9 @@ func appendParagraph(text string) func(*pmdoc.Node) *pmdoc.Node {
 }
 
 // A request's context can outlive it: an idle pooled connection keeps its last pipeline's context
-// until its next use. The run that context carries keeps none of the trees the request spelled, and
-// a later spelling through that context spells as one with no run does, holding no place after.
+// until its next use. The run that context carries keeps none of the trees the request spelled, a
+// later spelling through that context spells as one with no run does, holding no place after, and
+// an owner lock taken on it records no hold on the ended run.
 func TestAContextKeptPastItsRequestKeepsNoneOfItsSpellings(t *testing.T) {
 	t.Parallel()
 	service := &Service{places: newSpellPlaces(1, holdBound, time.Now)}
@@ -155,6 +157,11 @@ func TestAContextKeptPastItsRequestKeepsNoneOfItsSpellings(t *testing.T) {
 	}
 	if held, _ := service.SpellPlacesHeldForTest(); held != 0 {
 		t.Fatalf("a spelling through the kept context left %d places held, want none", held)
+	}
+	observer := kept.Value(spellRunKey{}).(store.OwnerLockObserver)
+	observer.OwnerLockTaking()
+	if holds := observer.OwnerLockSavepoint(); holds != 0 {
+		t.Fatalf("an owner lock taken on the kept context left %d holds on its ended run, want none", holds)
 	}
 }
 
