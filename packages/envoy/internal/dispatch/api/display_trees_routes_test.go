@@ -814,7 +814,8 @@ type pieceField struct {
 }
 
 var pieceFields = map[reflect.Type]pieceField{
-	reflect.TypeOf(displaymodel.ItemBlock{}): {"Text", func(map[string]any) bool { return true }},
+	reflect.TypeOf(displaymodel.ItemBlock{}):          {"Text", func(map[string]any) bool { return true }},
+	reflect.TypeOf(displaymodel.ReferenceTargetPin{}): {"Text", func(map[string]any) bool { return true }},
 	reflect.TypeOf(model.ReplyBlock{}): {"Text", func(holder map[string]any) bool {
 		return itemBodyBlock(replyBlockOwner(memberString(holder, "node")))
 	}},
