@@ -90,7 +90,8 @@ type modelTransport struct {
 	onWait func(until time.Time)
 	// tools is what a Call's tool changes do to its body and its anthropic-beta header
 	// (toolchange.go); the zero value for a Run and a decision.
-	tools toolRewrite
+	tools  toolRewrite
+	prompt *wirePrompt
 }
 
 // filterPeek is how many bytes of a refused response's body the transport reads for whether it
@@ -262,6 +263,13 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		_ = req.Body.Close()
 		if err != nil {
 			return nil, err
+		}
+	}
+	if t.prompt != nil {
+		var err error
+		body, err = t.prompt.apply(body)
+		if err != nil {
+			return nil, &ownFailure{err}
 		}
 	}
 	// Once for the call, so the retry sends the very bytes the first attempt sent.

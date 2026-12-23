@@ -4,6 +4,7 @@ go_library(
     name = "reqctx",
     srcs = [
         "compact.go",
+        "projection.go",
         "reqctx.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/reqctx",

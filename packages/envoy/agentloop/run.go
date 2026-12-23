@@ -292,6 +292,7 @@ type callSpec struct {
 	model          Model
 	system         string
 	history, input []Message
+	prefix         *RequestPrefix
 	noCache        bool
 	cacheSystem    bool
 	session        string
@@ -378,11 +379,22 @@ type caller struct {
 // model call is made.
 func newCaller(spec callSpec) (*caller, error) {
 	kind := spec.model.Endpoint.Kind
-	history, historyAt, err := toProvider(spec.history, kind, spec.places)
+	var history, input []provider.Message
+	var historyAt, inputAt []int
+	var err error
+	if spec.prefix == nil {
+		history, historyAt, err = toProvider(spec.history, kind, spec.places)
+	} else {
+		history, err = spec.prefix.convert(make([]provider.Message, 0, len(spec.history)+len(spec.input)), spec.history, 0)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("agentloop: the request's history: %w", err)
 	}
-	input, inputAt, err := toProvider(spec.input, kind, spec.places)
+	if spec.prefix == nil {
+		input, inputAt, err = toProvider(spec.input, kind, spec.places)
+	} else {
+		input, err = spec.prefix.convert(history[len(history):], spec.input, len(spec.history))
+	}
 	if err != nil {
 		return nil, fmt.Errorf("agentloop: the request's input: %w", err)
 	}
@@ -422,7 +434,7 @@ func newCaller(spec callSpec) (*caller, error) {
 			}
 			markAnthropicHistory(messages, len(history), historyMarks)
 		case kind == OpenAIResponses:
-			markOpenAIHistory(messages, len(history))
+			markOpenAIHistory(messages, len(history), spec.prefix != nil)
 		}
 	}
 

@@ -58,7 +58,8 @@ type Window struct {
 	Checkpoint *event.Checkpoint
 	Events     []event.Event
 	// A window built as a literal has events without decoded bodies; match a body by sequence before using it.
-	bodies []body
+	bodies      []body
+	projections map[Target]*projection
 }
 
 type body struct {
@@ -126,6 +127,17 @@ func WindowOf(cp event.Event, events []event.Event) (Window, error) {
 	return w, nil
 }
 
+// Rebase replaces the live window at every committed checkpoint. Cached messages and provider
+// encodings never cross the boundary, even if the checkpoint keeps some of the old tail.
+func (w *Window) Rebase(checkpoint event.Event) error {
+	next, err := WindowOf(checkpoint, w.Events)
+	if err != nil {
+		return err
+	}
+	*w = next
+	return nil
+}
+
 // Resume is the window a driver resumes a session in, from what a load of its log read: the newest
 // checkpoint (nil for none) and the events after the seq it covers. With no checkpoint, it is the
 // first window.
@@ -182,18 +194,24 @@ func Build(current event.WindowHead, w Window, target Target) (modelcall.Request
 	if err != nil {
 		return modelcall.Request{}, err
 	}
-	split := 0
-	for i := len(msgs) - 1; i >= 0; i-- {
+	return request(head, msgs, lastAssistant(msgs, 0, 0)), nil
+}
+
+func lastAssistant(msgs []agentloop.Message, start, otherwise int) int {
+	for i := len(msgs) - 1; i >= start; i-- {
 		if msgs[i].Role == agentloop.Assistant {
-			split = i
-			break
+			return i
 		}
 	}
+	return otherwise
+}
+
+func request(head event.WindowHead, msgs []agentloop.Message, split int) modelcall.Request {
 	tools := make([]agentloop.ToolSpec, len(head.Tools))
 	for i, t := range head.Tools {
 		tools[i] = agentloop.ToolSpec{Name: t.Name, Description: t.Description, Schema: t.Schema}
 	}
-	return modelcall.Request{System: head.SystemPrompt, History: msgs[:split], Input: msgs[split:], Tools: tools}, nil
+	return modelcall.Request{System: head.SystemPrompt, History: msgs[:split:split], Input: msgs[split:len(msgs):len(msgs)], Tools: tools}
 }
 
 // noResult answers a call the log holds no result for once its reply is over, as one its turn's
@@ -207,80 +225,92 @@ const noResult = "No result was recorded for this call: it did not run to its en
 // any input that arrived while the reply's calls ran, since a provider reads a call's answer in the
 // message right after it.
 func Items(w Window, target Target) ([]event.Item, error) {
-	var out, deferred []event.Item
+	var f itemFold
 	if w.Checkpoint != nil {
-		out = append(out, w.Checkpoint.WindowItems...)
-	}
-	var pending []string
-	answer := func(callID string) bool {
-		for i, id := range pending {
-			if id == callID {
-				pending = append(pending[:i], pending[i+1:]...)
-				return true
-			}
-		}
-		return false
-	}
-	settle := func() {
-		for _, id := range pending {
-			out = append(out, modelcall.ResultItem(id, event.StatusError, event.TextResult(noResult, true)))
-		}
-		pending = nil
-		out = append(out, deferred...)
-		deferred = nil
+		f.out = append(f.out, w.Checkpoint.WindowItems...)
 	}
 	order, err := placeInputs(w)
 	if err != nil {
 		return nil, err
 	}
 	for _, i := range order {
-		ev, b := w.Events[i], w.body(i)
-		if b.err != nil {
-			return nil, fmt.Errorf("seq %d: %w", ev.Seq, b.err)
-		}
-		switch ev.Kind {
-		case event.KindInput:
-			in := b.input
-			if len(pending) > 0 {
-				deferred = append(deferred, in.Items...)
-			} else {
-				out = append(out, in.Items...)
-			}
-		case event.KindModelReply:
-			reply := b.reply
-			if reply.Fault != nil {
-				continue
-			}
-			settle()
-			replay := reply.API == string(target.API) && reply.Model == target.Model
-			for _, item := range reply.Items {
-				switch item.Type {
-				case event.ItemReasoning, modelcall.ItemAnthropicThinking, modelcall.ItemAnthropicRedactedThinking:
-					if !replay {
-						continue
-					}
-				case event.ItemFunctionCall:
-					pending = append(pending, item.CallID)
-				case event.ItemFunctionCallOutput:
-					answer(item.CallID)
-				}
-				out = append(out, item)
-			}
-		case event.KindToolResult:
-			r := b.result
-			if !answer(r.CallID) {
-				continue
-			}
-			item := modelcall.ResultItem(r.CallID, r.Status, r.Result)
-			item.ID = resultID(ev.Seq)
-			out = append(out, item)
-			if len(pending) == 0 {
-				settle()
-			}
+		if err := f.event(w.Events[i], w.body(i), target); err != nil {
+			return nil, err
 		}
 	}
-	settle()
-	return out, nil
+	f.settle()
+	return f.out, nil
+}
+
+type itemFold struct {
+	out, deferred []event.Item
+	pending       []string
+}
+
+func (f *itemFold) answer(callID string) bool {
+	for i, id := range f.pending {
+		if id == callID {
+			f.pending = append(f.pending[:i], f.pending[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+func (f *itemFold) settle() {
+	for _, id := range f.pending {
+		f.out = append(f.out, modelcall.ResultItem(id, event.StatusError, event.TextResult(noResult, true)))
+	}
+	f.pending = f.pending[:0]
+	f.out = append(f.out, f.deferred...)
+	clear(f.deferred)
+	f.deferred = f.deferred[:0]
+}
+
+func (f *itemFold) event(ev event.Event, b body, target Target) error {
+	if b.err != nil {
+		return fmt.Errorf("seq %d: %w", ev.Seq, b.err)
+	}
+	switch ev.Kind {
+	case event.KindInput:
+		if len(f.pending) > 0 {
+			f.deferred = append(f.deferred, b.input.Items...)
+		} else {
+			f.out = append(f.out, b.input.Items...)
+		}
+	case event.KindModelReply:
+		reply := b.reply
+		if reply.Fault != nil {
+			return nil
+		}
+		f.settle()
+		replay := reply.API == string(target.API) && reply.Model == target.Model
+		for _, item := range reply.Items {
+			switch item.Type {
+			case event.ItemReasoning, modelcall.ItemAnthropicThinking, modelcall.ItemAnthropicRedactedThinking:
+				if !replay {
+					continue
+				}
+			case event.ItemFunctionCall:
+				f.pending = append(f.pending, item.CallID)
+			case event.ItemFunctionCallOutput:
+				f.answer(item.CallID)
+			}
+			f.out = append(f.out, item)
+		}
+	case event.KindToolResult:
+		r := b.result
+		if !f.answer(r.CallID) {
+			return nil
+		}
+		item := modelcall.ResultItem(r.CallID, r.Status, r.Result)
+		item.ID = resultID(ev.Seq)
+		f.out = append(f.out, item)
+		if len(f.pending) == 0 {
+			f.settle()
+		}
+	}
+	return nil
 }
 
 // placeInputs orders the window's events by index, moving each input that committed

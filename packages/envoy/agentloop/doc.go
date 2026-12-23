@@ -148,6 +148,11 @@
 // SDK marks Other with no raw reason, as an openai-responses stream that ends before
 // response.completed is: Call decides on the raw reason, not on Other alone.
 //
+// A caller with read-only message blocks can keep a RequestPrefix for sequential calls in one
+// context window. The Messages and Responses adapters reuse complete, unchanged encoded groups.
+// Cache marks are still placed on the full conversation, and the provider receives the full
+// request. Other protocols, tool changes and structured replies use the regular encoder.
+//
 // # Fewer tools
 //
 // A Call never offers fewer tools by changing its tools array, which comes first in the

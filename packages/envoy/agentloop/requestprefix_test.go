@@ -1,0 +1,85 @@
+package agentloop
+
+import (
+	"bytes"
+	"context"
+	"strings"
+	"testing"
+)
+
+func TestRequestPrefixSendsTheSDKBody(t *testing.T) {
+	for _, tc := range []struct {
+		kind      Kind
+		recording string
+	}{
+		{AnthropicMessages, claudeToolCalls},
+		{AzureAnthropic, claudeToolCalls},
+		{OpenAIResponses, gptToolCall},
+	} {
+		t.Run(string(tc.kind), func(t *testing.T) {
+			const steps = 8
+			s := newStandInAnsweringEvery(t, reply{body: recording(t, tc.recording)})
+			req := callRequest(t, s, tc.kind)
+			var cache RequestPrefix
+			msgs := []Message{{Role: User, Blocks: []Block{{Kind: TextBlock, Text: strings.Repeat("<long opening> & ", 1100)}}}}
+			for i := range steps {
+				req.History, req.Input = msgs[:max(0, len(msgs)-2)], msgs[max(0, len(msgs)-2):]
+				for _, prefix := range []*RequestPrefix{nil, &cache} {
+					req.Prefix = prefix
+					r, err := Call(context.Background(), req)
+					if err != nil || r.Fault != "" {
+						t.Fatalf("step %d: fault %s: %s, error %v", i, r.Fault, r.Detail, err)
+					}
+				}
+				id := string(rune('a' + i))
+				reasoning := Block{Kind: ThinkingBlock, Signature: "signature-" + id, Text: "thinking"}
+				if tc.kind == OpenAIResponses {
+					reasoning = Block{Kind: ReasoningBlock, ItemID: "rs_" + id, Encrypted: "encrypted-" + id, Text: "thinking"}
+				}
+				msgs = append(msgs,
+					Message{Role: Assistant, Blocks: []Block{reasoning, {Kind: TextBlock, Text: "reading & looking <here>"}, {Kind: ToolCallBlock, ToolCallID: "call_" + id, Name: "read", Input: []byte(`{ "z": 1.0, "a": "<>&", "obj": {"b":2,"a":3}}`)}}},
+					Message{Role: ToolRole, Blocks: []Block{{Kind: ToolResultBlock, ToolCallID: "call_" + id, Text: "file <content> &"}}},
+				)
+				if i%3 == 2 {
+					// Anthropic groups adjacent tool and user messages into one wire message.
+					msgs = append(msgs, Message{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "late input"}}})
+				}
+			}
+			got := s.requests()
+			if len(got) != 2*steps {
+				t.Fatalf("recorded %d requests, want %d", len(got), 2*steps)
+			}
+			for i := range steps {
+				if want, got := got[2*i].body, got[2*i+1].body; !bytes.Equal(got, want) {
+					t.Fatalf("step %d: cached SDK request differs from full request\ngot: %s\nwant: %s", i, got, want)
+				}
+			}
+			if cache.reused == 0 || len(cache.groups) < steps {
+				t.Fatal("no encoded tool exchanges were reused")
+			}
+		})
+	}
+}
+
+func TestRequestPrefixKeepsToolResultValidation(t *testing.T) {
+	s := newStandInAnsweringEvery(t, reply{body: recording(t, claudeToolCalls)})
+	req := callRequest(t, s, AnthropicMessages)
+	req.NoCache = true
+	req.Prefix = &RequestPrefix{}
+	req.History = []Message{
+		{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "read the file"}}},
+		{Role: Assistant, Blocks: []Block{{Kind: ToolCallBlock, ToolCallID: "unanswered", Name: "read", Input: []byte(`{}`)}}},
+		{Role: ToolRole, Blocks: []Block{{Kind: ToolResultBlock, ToolCallID: "unanswered", Text: "file contents"}}},
+	}
+	if r, err := Call(t.Context(), req); err != nil || r.Fault != "" {
+		t.Fatalf("warming the request prefix: %+v, %v", r, err)
+	}
+	req.History = req.History[:2]
+	r, err := Call(t.Context(), req)
+	if err != nil || r.Fault != FaultProviderError || !strings.Contains(r.Detail, "tool result is missing for tool call unanswered") {
+		t.Fatalf("missing tool result was not refused: %+v, %v", r, err)
+	}
+	if n := len(s.requests()); n != 1 {
+		t.Fatalf("provider received %d requests; want only the warmup", n)
+	}
+}

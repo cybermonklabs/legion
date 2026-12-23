@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/grafana/ai-sdk/provider"
@@ -23,35 +24,37 @@ func toProvider(messages []Message, kind Kind, place bool) (out []provider.Messa
 		at = make([]int, len(messages))
 	}
 	for i, m := range messages {
-		var parts []provider.ContentPart
-		var build func(...provider.ContentPart) provider.Message
-		switch m.Role {
-		case User:
-			parts, err = userParts(m.Blocks)
-			build = provider.NewUserMessage
-		case ToolRole:
-			parts, err = toolParts(m.Blocks)
-			build = provider.NewToolMessage
-		case Assistant:
-			parts, err = assistantParts(m.Blocks, kind)
-			build = provider.NewAssistantMessage
-		default:
-			err = fmt.Errorf("a %q message", m.Role)
-		}
+		msg, err := providerMessage(m, kind)
 		if err != nil {
 			return nil, nil, fmt.Errorf("message %d: %w", i+1, err)
 		}
 		if place {
 			at[i] = -1
 		}
-		if len(parts) > 0 {
+		if len(msg.Content) > 0 {
 			if place {
 				at[i] = len(out)
 			}
-			out = append(out, build(parts...))
+			out = append(out, msg)
 		}
 	}
 	return out, at, nil
+}
+
+func providerMessage(m Message, kind Kind) (provider.Message, error) {
+	switch m.Role {
+	case User:
+		parts, err := userParts(m.Blocks)
+		return provider.NewUserMessage(parts...), err
+	case ToolRole:
+		parts, err := toolParts(m.Blocks)
+		return provider.NewToolMessage(parts...), err
+	case Assistant:
+		parts, err := assistantParts(m.Blocks, kind)
+		return provider.NewAssistantMessage(parts...), err
+	default:
+		return provider.Message{}, fmt.Errorf("a %q message", m.Role)
+	}
 }
 
 // userParts is a user turn's blocks: its text and its images. Every protocol takes them the same
@@ -370,7 +373,7 @@ func dataChars(d *provider.DataContent) int {
 // for this run, which leaves out a message that converts to no part and gives every tool
 // result an output of its own, so the mark goes on the part as it stands. The run places it
 // unless the caller turns the marks off with Request.NoCache.
-func markOpenAIHistory(messages []provider.Message, history int) {
+func markOpenAIHistory(messages []provider.Message, history int, shared bool) {
 	breakpoint := responsesSDK().Breakpoint()
 	for i := history - 1; i >= 0; i-- {
 		m := messages[i]
@@ -378,6 +381,19 @@ func markOpenAIHistory(messages []provider.Message, history int) {
 			continue
 		}
 		part := &m.Content[len(m.Content)-1]
+		if shared {
+			switch part.Type {
+			case provider.ContentPartTypeText, provider.ContentPartTypeFile, provider.ContentPartTypeToolResult:
+				content := slices.Clone(m.Content)
+				messages[i].Content = content
+				part = &content[len(content)-1]
+				if part.Type == provider.ContentPartTypeToolResult && part.Output.Type == provider.ToolOutputContent {
+					output := *part.Output
+					output.Content = slices.Clone(output.Content)
+					part.Output = &output
+				}
+			}
+		}
 		switch {
 		case part.Type == provider.ContentPartTypeToolResult && part.Output.Type == provider.ToolOutputContent:
 			value := &part.Output.Content[len(part.Output.Content)-1]

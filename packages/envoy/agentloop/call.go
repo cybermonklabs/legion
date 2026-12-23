@@ -56,6 +56,8 @@ type CallRequest struct {
 	// message where Input is empty.
 	History []Message
 	Input   []Message
+	// Prefix optionally reuses immutable messages from the preceding call in this window.
+	Prefix *RequestPrefix
 	// Tools are the tools the model is offered, each named once, and ToolChoice what it may or
 	// must do with them (doc.go, "One call").
 	Tools      []ToolSpec
@@ -135,12 +137,23 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	if err != nil {
 		return CallResult{}, err
 	}
+	prefix := req.Prefix
+	var field string
+	if prefix != nil && req.Final == nil && len(req.ToolChanges) == 0 {
+		field = prefixField(req.Model.Endpoint.Kind)
+	}
+	if field == "" {
+		prefix = nil
+	} else {
+		prefix.resetFor(req)
+	}
 	c, err := newCaller(callSpec{
 		model: req.Model, system: req.System, history: req.History, input: req.Input,
 		noCache: req.NoCache, final: req.Final, outputTokens: req.OutputTokens, time: req.Time,
 		streamLimit: req.StreamLimit, replyLimit: req.ReplyLimit,
 		onText: req.OnText, onWait: req.OnWait, log: req.Log, clock: req.Clock, base: req.base, blocks: true,
 		places: len(plan.systems) > 0,
+		prefix: prefix,
 	})
 	if err != nil {
 		return CallResult{}, err
@@ -157,6 +170,10 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	tools, err := toolSpecs(req.Tools)
 	if err != nil {
 		return CallResult{}, err
+	}
+	if prefix != nil {
+		prompt, skip := prefix.prepare(field, c.messages)
+		c.model = &prefixModel{LanguageModel: c.model, prompt: prompt, transport: c.transport, skip: skip}
 	}
 	opts := c.callOptions(tools, providerChoice(req.Model, plan.choice))
 
