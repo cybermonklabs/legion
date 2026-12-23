@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -51,15 +50,8 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
   --token-file holds the topology service's token for the auth service. --seed-file instead
     holds a static topology user's nkey seed. apply also takes --google-audience for a Google
     service identity token from the metadata server. Choose exactly one credential.
-  --admit-wait defaults to 0. It is one bound, from the command's start, on the wait for admission
-    and apply's wait for a grant together. Authorization refusals are logged with the time and
-    retried every 10 seconds until it passes. Any other connection error ends the command at once.
-    A request or a subscription of apply's that the grant refuses is logged as
-    "<time> refused: <subject>"; apply then closes the connection and, 10 seconds later, connects
-    again, which takes the auth service's grant at that moment, and applies again from the first
-    row, until a run is taken or the bound passes, where it exits 1 naming the last refused
-    subject. At 0 the first refusal of either kind ends the command, and a refused request ends
-    check whatever the bound.
+  --admit-wait defaults to 0. Authorization refusals are logged with the time and retried every
+    10 seconds until this duration passes. Any other connection error ends the command at once.
   --placement-wait bounds apply's wait on those answers, from its first such answer; past it
     apply exits 1 with the last answer. It defaults to 0, no bound of its own, unlike
     --admit-wait's 0: a member that stays down, or a hub that stays without a leader, then holds
@@ -162,18 +154,27 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		names = reconcile.FreshNames
 	}
 
+	work, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	handler := nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+		if errors.Is(err, nats.ErrPermissionViolation) {
+			cancel(err)
+		}
+	})
 	reader := natscred.ServiceFile(*tokenFile, "--token-file")
 	if googleAudience != "" {
 		reader = natscred.ServiceGoogle(googleAudience, "--google-audience")
 	}
-	end := c.Now().Add(*admitWait)
-	admit := func(ctx context.Context) (*attempt, error) {
-		return admitted(ctx, c, *servers, *seedFile, reader, *admitWait, end, stderr)
+	conn, err := awaitAdmission(work, c, *servers, *seedFile, reader, *admitWait, stderr, handler)
+	if err != nil {
+		stderrf(stderr, "%s: connect: %v\n", program, err)
+		return 1
 	}
+	defer conn.Close()
 	if word == "apply" {
-		wait := &grantWait{admit: admit, clock: c, bound: *admitWait, end: end, stderr: stderr, names: names}
-		defer wait.close()
-		changes, err := applyWhileMomentary(ctx, c, stderr, *placementWait, wait.apply)
+		changes, err := applyWhileMomentary(work, c, stderr, *placementWait, func(ctx context.Context) ([]reconcile.Change, error) {
+			return reconcile.Apply(ctx, conn, topology.Declared(), names)
+		})
 		var printErr error
 		for _, change := range changes {
 			if _, printErr = fmt.Fprintln(stdout, change.String()); printErr != nil {
@@ -182,18 +183,12 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		}
 		printOutputError(stderr, program, "the changes it made", printErr)
 		if err != nil {
-			printErrors(stderr, program, err)
+			printErrors(stderr, program, requestError(work, err))
 			return 1
 		}
 		return 0
 	}
-	held, err := admit(ctx)
-	if err != nil {
-		stderrf(stderr, "%s: connect: %v\n", program, err)
-		return 1
-	}
-	defer held.close()
-	differences, owed, err := reconcile.Check(held.work, held.conn, topology.Declared(), names)
+	differences, owed, err := reconcile.Check(work, conn, topology.Declared(), names)
 	var printErr error
 	for _, difference := range differences {
 		if _, printErr = fmt.Fprintln(stdout, difference.String()); printErr != nil {
@@ -209,126 +204,13 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	}
 	printOutputError(stderr, program, "the differences and owed consumers it found", printErr)
 	if err != nil {
-		printErrors(stderr, program, requestError(held.work, err))
+		printErrors(stderr, program, requestError(work, err))
 		return 1
 	}
 	if len(differences) > 0 {
 		return 1
 	}
 	return 0
-}
-
-// attempt is one admitted connection of the command and the context of the requests sent on it. A
-// request or a subscription the grant refuses draws no JetStream answer, only the permissions
-// violation the server sends the connection, so that violation ends the attempt's context, with
-// itself as the cause, and the request ends with its refusal rather than waiting for an answer.
-type attempt struct {
-	conn   *nats.Conn
-	work   context.Context
-	cancel context.CancelCauseFunc
-}
-
-func admitted(ctx context.Context, c waitClock, servers, seedFile string, reader natscred.TokenReader, wait time.Duration, end time.Time, stderr io.Writer) (*attempt, error) {
-	work, cancel := context.WithCancelCause(ctx)
-	handler := nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
-		if errors.Is(err, nats.ErrPermissionViolation) {
-			cancel(err)
-		}
-	})
-	conn, err := awaitAdmission(work, c, servers, seedFile, reader, wait, end, stderr, handler)
-	if err != nil {
-		cancel(nil)
-		return nil, err
-	}
-	return &attempt{conn: conn, work: work, cancel: cancel}, nil
-}
-
-func (a *attempt) close() {
-	a.conn.Close()
-	a.cancel(nil)
-}
-
-// violationSubject reads the subject nats-server's permissions violation quotes: Permissions
-// Violation for Publish to "<subject>", or for Subscription to "<subject>".
-var violationSubject = regexp.MustCompile(`Permissions Violation for [^"]*"([^"]+)"`)
-
-// refused is the subject of the permissions violation that ended the attempt, if one did.
-func (a *attempt) refused() (string, bool) {
-	cause := context.Cause(a.work)
-	if !errors.Is(cause, nats.ErrPermissionViolation) {
-		return "", false
-	}
-	if quoted := violationSubject.FindStringSubmatch(cause.Error()); quoted != nil {
-		return quoted[1], true
-	}
-	return cause.Error(), true
-}
-
-// grantWait runs reconcile.Apply on the topology identity's connection for applyWhileMomentary,
-// and waits for a grant that connection lacks. The auth service answers a connection with the
-// identity's grant at that moment, and the connection keeps it, so a request or a subscription the
-// grant refuses, as it refuses a new row's calls until the broker grants them, ends the attempt and
-// not the command: the run logs the refused subject with the time, closes the connection, waits
-// admissionInterval on clock, connects again and applies again from the first row, until
-// end, the one bound --admit-wait sets from the command's start for the admission waits too.
-// Applying again is safe for the reasons applyWhileMomentary gives. A run that ends otherwise keeps
-// its connection, so the run after a momentary answer applies on it.
-type grantWait struct {
-	admit  func(context.Context) (*attempt, error)
-	clock  waitClock
-	bound  time.Duration
-	end    time.Time
-	stderr io.Writer
-	names  reconcile.ConsumerNames
-	held   *attempt
-}
-
-// apply is one run: the changes each of its attempts made, in order, and the error of its last. At
-// end that error leads with the last refused subject; with no bound it is the first refusal's. A
-// ctx that ends during a wait adds its error to the refusal's.
-func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
-	var made []reconcile.Change
-	for {
-		if g.held == nil {
-			held, err := g.admit(ctx)
-			if err != nil {
-				return made, fmt.Errorf("connect: %w", err)
-			}
-			g.held = held
-		}
-		changes, err := reconcile.Apply(g.held.work, g.held.conn, topology.Declared(), g.names)
-		made = append(made, changes...)
-		subject, refused := g.held.refused()
-		if err == nil || !refused {
-			return made, err
-		}
-		stderrf(g.stderr, "%s refused: %s\n", g.clock.Now().Format(time.RFC3339Nano), subject)
-		err = requestError(g.held.work, err)
-		g.close()
-		if g.bound == 0 {
-			return made, err
-		}
-		ended := func() error {
-			return errors.Join(fmt.Errorf("grant wait of %s ended; last refused subject: %s", g.bound, subject), err)
-		}
-		remaining := g.end.Sub(g.clock.Now())
-		if remaining <= 0 {
-			return made, ended()
-		}
-		if slept := g.clock.Sleep(ctx, min(admissionInterval, remaining)); slept != nil {
-			return made, errors.Join(err, slept)
-		}
-		if !g.clock.Now().Before(g.end) {
-			return made, ended()
-		}
-	}
-}
-
-func (g *grantWait) close() {
-	if g.held != nil {
-		g.held.close()
-		g.held = nil
-	}
 }
 
 func connect(servers, seedFile string, reader natscred.TokenReader, handler nats.Option) (*nats.Conn, error) {
@@ -353,7 +235,8 @@ func connect(servers, seedFile string, reader natscred.TokenReader, handler nats
 	return nats.Connect(servers, options...)
 }
 
-func awaitAdmission(ctx context.Context, c waitClock, servers, seedFile string, reader natscred.TokenReader, wait time.Duration, end time.Time, stderr io.Writer, handler nats.Option) (*nats.Conn, error) {
+func awaitAdmission(ctx context.Context, c waitClock, servers, seedFile string, reader natscred.TokenReader, wait time.Duration, stderr io.Writer, handler nats.Option) (*nats.Conn, error) {
+	end := c.Now().Add(wait)
 	ended := func(err error) error {
 		return fmt.Errorf("admission wait of %s ended; last refusal: %w", wait, err)
 	}
