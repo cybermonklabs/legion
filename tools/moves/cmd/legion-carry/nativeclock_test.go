@@ -39,8 +39,14 @@ const (
 	// controls start the test binary again with one input left out.
 	nativeClockControl = "NATIVE_CLOCK_CONTROL"
 	// nativeClockShard names the importer packages a run builds (nativeClockShardOf); unset, it
-	// builds them all.
+	// builds them all and makes the checks of nativeClockChecks too.
 	nativeClockShard = "NATIVE_CLOCK_SHARD"
+	// nativeClockChecks is the shard whose run also makes the scenario's checks of the carry and
+	// its tree: the prerequisite controls, native Gazelle's whole-tree diff before the first map
+	// and after each, the moved packages' names and visibility, the moved and model targets'
+	// build, the SDK the build ran and fresh Gazelle's names. Every shard applies the same maps
+	// and builds its importers; making the checks once keeps each shard within its time.
+	nativeClockChecks = "cipher"
 	// nativeClockCPUs is the CPUs the nested build hands its actions, and the go commands' GOMAXPROCS.
 	nativeClockCPUs = "2"
 )
@@ -65,7 +71,8 @@ func nativeClockShardOf(pkg string) string {
 // no network: the root-module map and the move of the clock closure, each applied by the built
 // CLI, leave the tree as native Gazelle writes it, and that Bazel builds every Go target of the
 // moved packages and of untouched model, and every Go target of each importer package of a moved
-// package that the run's shard holds.
+// package that the run's shard holds. The shard nativeClockChecks makes the checks; every shard's
+// nested Bazel downloads nothing.
 func TestNativeClockBuild(t *testing.T) {
 	runfiles, missing := map[string]string{}, []string{}
 	for _, input := range nativeClockInputs {
@@ -87,7 +94,11 @@ func TestNativeClockBuild(t *testing.T) {
 	if len(missing) > 0 || os.Getenv(nativeClockControl) != "" {
 		t.FailNow()
 	}
-	nativeClockPrerequisiteControls(t)
+	shard := os.Getenv(nativeClockShard)
+	checks := shard == "" || shard == nativeClockChecks
+	if checks {
+		nativeClockPrerequisiteControls(t)
+	}
 	start := time.Now()
 	stage := func(name string) {
 		t.Logf("%s: %s after the scenario's start", name, time.Since(start).Round(time.Second))
@@ -135,8 +146,10 @@ func TestNativeClockBuild(t *testing.T) {
 	if got := testrepo.Git(t, c.dir, "rev-parse", "HEAD", "HEAD^{tree}"); got != bazelGraph+"\nc087f3433b31a19255e02bfdd625106ca2c80292" {
 		t.Fatalf("fixture is not the complete pinned tree: %s", got)
 	}
-	c.requireGazelleClean(t)
-	stage("the fixture is as Gazelle writes it")
+	if checks {
+		c.requireGazelleClean(t)
+		stage("the fixture is as Gazelle writes it")
+	}
 
 	// The root is the composed module_merge and patch map, with no bazel_format, applied once by
 	// the CLI to the kind-only map's commit, and it must equal the kind output plus the
@@ -157,17 +170,24 @@ func TestNativeClockBuild(t *testing.T) {
 		t.Fatalf("the composed CLI root differs from the kind output plus its recorded diff: exit %d\n%s%s", code, stat, stderr)
 	}
 	nativeClockSnapshot(t, c, out, "root-module")
-	c.requireGazelleClean(t)
-	stage("the root module is as Gazelle writes it")
+	if checks {
+		c.requireGazelleClean(t)
+		stage("the root module is as Gazelle writes it")
+	} else {
+		stage("the root module is applied")
+	}
 
 	const model = "packages/envoy/internal/dispatch/model"
 	old := []string{"packages/envoy/internal/clock", "packages/envoy/internal/clock/clocktest", "packages/envoy/internal/testwait", "packages/envoy/internal/logtest"}
 	moved := []string{"internal/clock", "internal/clock/clocktest", "internal/testkit/testwait", "internal/testkit/logtest"}
-	names := make([]string, len(old))
-	for i, pkg := range old {
-		names[i] = c.print(t, "//"+pkg+":all", "kind name")
+	var names []string
+	var modelRules string
+	if checks {
+		for _, pkg := range old {
+			names = append(names, c.print(t, "//"+pkg+":all", "kind name"))
+		}
+		modelRules = c.print(t, "//"+model+":all", "kind name visibility")
 	}
-	modelRules := c.print(t, "//"+model+":all", "kind name visibility")
 	m := manifest.Manifest{ID: "20261208160000-clock-closure", Kind: manifest.FileRename,
 		Sources: []string{old[0], old[2], old[3]}, Destinations: []string{moved[0], moved[2], moved[3]},
 		Reads: []string{"**/*.go"}, NonGoTargets: []string{"**/BUILD.bazel", "**/*.bzl"},
@@ -178,17 +198,19 @@ func TestNativeClockBuild(t *testing.T) {
 	patchCLI(t, c.dir, c.bin, 0, "apply", "-C", c.dir, m.ID)
 	head := testrepo.Commit(t, c.dir, nil, nil, "clock closure output")
 	nativeClockSnapshot(t, c, out, "move-output")
-	for i, pkg := range moved {
-		if got := c.print(t, "//"+pkg+":all", "kind name"); got != names[i] {
-			t.Errorf("%s's names changed:\n%s\nwere:\n%s", pkg, got, names[i])
+	if checks {
+		for i, pkg := range moved {
+			if got := c.print(t, "//"+pkg+":all", "kind name"); got != names[i] {
+				t.Errorf("%s's names changed:\n%s\nwere:\n%s", pkg, got, names[i])
+			}
+			libs := lines(c.print(t, "//"+pkg+":all", "kind name visibility"), "go_library ")
+			if len(libs) == 0 || slices.ContainsFunc(libs, func(s string) bool { return !strings.HasSuffix(s, " [//:__subpackages__]") }) {
+				t.Errorf("%s does not have root-internal visibility: %q", pkg, libs)
+			}
 		}
-		libs := lines(c.print(t, "//"+pkg+":all", "kind name visibility"), "go_library ")
-		if len(libs) == 0 || slices.ContainsFunc(libs, func(s string) bool { return !strings.HasSuffix(s, " [//:__subpackages__]") }) {
-			t.Errorf("%s does not have root-internal visibility: %q", pkg, libs)
+		if got := c.print(t, "//"+model+":all", "kind name visibility"); got != modelRules || !strings.Contains(got, "go_library model [//packages/envoy:__subpackages__]") {
+			t.Errorf("untouched model's rules changed:\n%s\nwere:\n%s", got, modelRules)
 		}
-	}
-	if got := c.print(t, "//"+model+":all", "kind name visibility"); got != modelRules || !strings.Contains(got, "go_library model [//packages/envoy:__subpackages__]") {
-		t.Errorf("untouched model's rules changed:\n%s\nwere:\n%s", got, modelRules)
 	}
 	added, deleted := 0, 0
 	for line := range strings.Lines(testrepo.Git(t, c.dir, "diff", "--name-status", "--no-renames", base, head)) {
@@ -218,8 +240,12 @@ func TestNativeClockBuild(t *testing.T) {
 			}
 		}
 	}
-	c.requireGazelleClean(t)
-	stage("the clock move is as Gazelle writes it")
+	if checks {
+		c.requireGazelleClean(t)
+		stage("the clock move is as Gazelle writes it")
+	} else {
+		stage("the clock move is applied")
+	}
 
 	// The importers: the packages of the one-deep reverse dependencies of the moved packages and
 	// the directories of the changed Go files, less the moved packages; then every
@@ -245,7 +271,6 @@ func TestNativeClockBuild(t *testing.T) {
 			t.Fatalf("changed Go directory %s: %v", dir, err)
 		}
 	}
-	shard := os.Getenv(nativeClockShard)
 	var importers, built []string
 	for dir := range dirs {
 		if !slices.Contains(moved, dir) {
@@ -265,6 +290,11 @@ func TestNativeClockBuild(t *testing.T) {
 	if len(importers) == 0 {
 		t.Fatal("incomplete derivation: the native query found no importer package of the moved packages")
 	}
+	movedAndModel := append(slices.Clone(moved), model)
+	var buildMoved []string
+	if checks {
+		buildMoved = movedAndModel
+	}
 	// The sets are derived from this transformed tree; the counts of the frozen clock proof on the
 	// same pinned tree are a baseline, logged beside each derived count and not a gate.
 	for _, group := range []struct {
@@ -273,7 +303,7 @@ func TestNativeClockBuild(t *testing.T) {
 		baseline       int
 		requireTargets bool
 	}{
-		{"moved-and-model", append(slices.Clone(moved), model), append(slices.Clone(moved), model), 10, true},
+		{"moved-and-model", movedAndModel, buildMoved, 10, true},
 		{"importers", importers, built, 300, false},
 	} {
 		targets := strings.Fields(nativeClockQuery(t, c, `kind("go_(library|test|binary) rule", set(`+strings.Join(nativeClockPatterns(group.pkgs), " ")+"))"))
@@ -314,51 +344,53 @@ func TestNativeClockBuild(t *testing.T) {
 		stage("the " + group.name + " are built")
 	}
 
-	// The native SDK the build ran is the fixture's own: the version of its go.mod, for this
-	// machine.
-	code, outputBase, stderr := c.bazel("info", "output_base")
-	if code != 0 {
-		t.Fatalf("locate native SDK: exit %d: %s", code, stderr)
-	}
-	sdks, err := filepath.Glob(filepath.Join(strings.TrimSpace(outputBase), "external", "*", "bin", "go"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	module, err := modfile.Parse("go.mod", []byte(testrepo.Read(t, c.dir, "go.mod")), nil)
-	if err != nil || module.Go == nil {
-		t.Fatalf("read native SDK selection from the fixture go.mod: %v", err)
-	}
-	want := "go version go" + module.Go.Version + " " + runtime.GOOS + "/" + runtime.GOARCH
-	var selected []string
-	for _, sdk := range sdks {
-		if _, version, _ := nativeRun(c.dir, sdk, "version"); strings.TrimSpace(version) == want {
-			selected = append(selected, sdk)
+	if checks {
+		// The native SDK the build ran is the fixture's own: the version of its go.mod, for this
+		// machine.
+		code, outputBase, stderr := c.bazel("info", "output_base")
+		if code != 0 {
+			t.Fatalf("locate native SDK: exit %d: %s", code, stderr)
 		}
-	}
-	if len(selected) == 0 {
-		t.Fatalf("no loaded native SDK is the fixture's %s; inspected %q", want, sdks)
-	}
-	nativeClockWrite(t, filepath.Join(out, "native-sdk.txt"), []byte(strings.Join(selected, "\n")+"\n"))
-
-	// Every moved package's names against a fresh native Gazelle generation, then exactly the
-	// CLI's output back.
-	for _, pkg := range moved {
-		if err := os.Remove(filepath.Join(c.dir, pkg, "BUILD.bazel")); err != nil {
+		sdks, err := filepath.Glob(filepath.Join(strings.TrimSpace(outputBase), "external", "*", "bin", "go"))
+		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	if code, stdout, stderr := c.bazel(append([]string{"run", "//:gazelle", "--"}, moved...)...); code != 0 {
-		t.Fatalf("bazel run //:gazelle of the moved packages: exit %d\n%s\n%s", code, stdout, tail(stderr))
-	}
-	for i, pkg := range moved {
-		if got := lines(c.print(t, "//"+pkg+":all", "kind name"), "go_"); !slices.Equal(got, lines(names[i], "go_")) {
-			t.Errorf("%s's names differ from fresh native Gazelle: %q", pkg, got)
+		module, err := modfile.Parse("go.mod", []byte(testrepo.Read(t, c.dir, "go.mod")), nil)
+		if err != nil || module.Go == nil {
+			t.Fatalf("read native SDK selection from the fixture go.mod: %v", err)
 		}
+		want := "go version go" + module.Go.Version + " " + runtime.GOOS + "/" + runtime.GOARCH
+		var selected []string
+		for _, sdk := range sdks {
+			if _, version, _ := nativeRun(c.dir, sdk, "version"); strings.TrimSpace(version) == want {
+				selected = append(selected, sdk)
+			}
+		}
+		if len(selected) == 0 {
+			t.Fatalf("no loaded native SDK is the fixture's %s; inspected %q", want, sdks)
+		}
+		nativeClockWrite(t, filepath.Join(out, "native-sdk.txt"), []byte(strings.Join(selected, "\n")+"\n"))
+
+		// Every moved package's names against a fresh native Gazelle generation, then exactly the
+		// CLI's output back.
+		for _, pkg := range moved {
+			if err := os.Remove(filepath.Join(c.dir, pkg, "BUILD.bazel")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if code, stdout, stderr := c.bazel(append([]string{"run", "//:gazelle", "--"}, moved...)...); code != 0 {
+			t.Fatalf("bazel run //:gazelle of the moved packages: exit %d\n%s\n%s", code, stdout, tail(stderr))
+		}
+		for i, pkg := range moved {
+			if got := lines(c.print(t, "//"+pkg+":all", "kind name"), "go_"); !slices.Equal(got, lines(names[i], "go_")) {
+				t.Errorf("%s's names differ from fresh native Gazelle: %q", pkg, got)
+			}
+		}
+		nativeClockSnapshot(t, c, out, "fresh-gazelle")
+		testrepo.Git(t, c.dir, append([]string{"restore", "--source=" + head, "--worktree", "--"}, nativeClockBuildFiles(moved)...)...)
+		c.requireGazelleClean(t)
+		stage("fresh Gazelle gives the moved packages their names")
 	}
-	nativeClockSnapshot(t, c, out, "fresh-gazelle")
-	testrepo.Git(t, c.dir, append([]string{"restore", "--source=" + head, "--worktree", "--"}, nativeClockBuildFiles(moved)...)...)
-	c.requireGazelleClean(t)
-	stage("fresh Gazelle gives the moved packages their names")
 
 	if added := slices.DeleteFunc(sealedbazel.Cached(t, cache), func(f string) bool { return slices.Contains(cached, f) }); len(added) > 0 {
 		t.Fatalf("the nested Bazel downloaded into its repository cache: %q", added)
