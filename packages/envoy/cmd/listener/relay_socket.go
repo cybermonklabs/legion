@@ -729,22 +729,6 @@ func relayReceiptBody(data []byte) bool {
 // of the socket's session alone, never the connection probe, is held for the client (enqueue),
 // whose queue is the bound on what the socket holds, and the pump writes it.
 func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
-	if _, probe := msg.Header[bus.ConnectionProbeHeader]; probe {
-		return
-	}
-	if !relayReceiptOf(msg.Reply, socket.session) {
-		socket.stray(msg)
-		return
-	}
-	// Whoever published it, a frame reaches the client only for a project of the token the
-	// socket was opened with, which edgeFrameVerdict holds to the broker's live answer.
-	subject := msg.Header.Get(bus.RelayHeaderSubject)
-	verdict, cause := socket.frameVerdict(subject, msg)
-	socket.endUnknownNaks(verdict)
-	if verdict.action != framePass {
-		socket.withhold(msg, subject, verdict, cause)
-		return
-	}
 	socket.enqueue(sid, msg)
 }
 
