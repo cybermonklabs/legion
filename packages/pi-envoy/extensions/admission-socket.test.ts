@@ -104,3 +104,31 @@ test(
     }
   })
 );
+
+test(
+  "a heartbeat cannot retry a withdrawn card while admission is closed",
+  inRow(async () => {
+    const restore = captureEnvironment(["AGENT_ADMISSION_SOCKET"]);
+    const socket = join(socketScratch(), "s");
+    process.env.AGENT_ADMISSION_SOCKET = socket;
+    try {
+      const session = await bootConsumer("admission-withdrawn", {
+        turn: "streaming",
+        pendingWork: () => ({ turnRunning: true, backgroundJobs: 0, earliestWakeup: null }),
+      });
+      const inbox = session.relay(9, peer("withdrawn"));
+      await until("the host to queue the card", () => session.cards("peer message withdrawn").length);
+      await request(socket, "close");
+      await session.interrupt();
+      await session.tick();
+      expect(session.cards("peer message withdrawn")).toHaveLength(1);
+      expect(session.replies(inbox)).not.toContain("done");
+
+      await request(socket, "open");
+      await until("the retried card to be written", () => session.replies(inbox).includes("done"));
+      expect(session.cards("peer message withdrawn")).toHaveLength(2);
+    } finally {
+      restore();
+    }
+  })
+);

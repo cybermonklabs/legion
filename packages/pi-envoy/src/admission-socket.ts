@@ -13,6 +13,8 @@ export interface AdmissionStatus {
 export class AdmissionGate {
   #opening: { readonly promise: Promise<void>; readonly resolve: () => void } | undefined;
 
+  constructor(private readonly onOpen: () => void) {}
+
   get closed(): boolean {
     return this.#opening !== undefined;
   }
@@ -23,8 +25,10 @@ export class AdmissionGate {
 
   open(): void {
     const opening = this.#opening;
+    if (opening === undefined) return;
     this.#opening = undefined;
-    opening?.resolve();
+    opening.resolve();
+    this.onOpen();
   }
 
   async wait(signal?: AbortSignal): Promise<void> {

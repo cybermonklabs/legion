@@ -1672,7 +1672,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   const admissionPath = process.env.AGENT_ADMISSION_SOCKET;
-  const admission = admissionPath ? new AdmissionGate() : undefined;
+  const admission = admissionPath
+    ? new AdmissionGate(() => {
+        if (!shuttingDown) unwritten.handBackWithdrawn();
+      })
+    : undefined;
   let stopAdmission: (() => void) | undefined;
 
   // The session's one inbound connection, dialled if it has none. A queued task reaches it through
@@ -6579,7 +6583,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       writeHeartbeatTitle(context);
       // A held inert card or notice, or a card the host withdrew unwritten, is handed first,
       // while the host is settled (`hostSettled`).
-      unwritten.handBackWithdrawn();
+      if (!admission?.closed) unwritten.handBackWithdrawn();
       if (healing) {
         // A pass that has not settled holds the queue, and with it the registration refresh that
         // is its last step. The age is measured from the last registration accepted for the
