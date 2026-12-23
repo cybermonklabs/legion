@@ -145,6 +145,7 @@ func TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument(t *testing
 const inFlightSettleDelay = 400 * time.Millisecond
 
 // If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // the test must take the issue's lock before the edit's timer fires, inFlightSettleDelay after the edit, and load could stretch the steps between past that.
 func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *testing.T) {
 	database := storetest.Open(t)
@@ -1012,6 +1013,7 @@ const quickFillRelease = 90 * time.Millisecond
 const quickShutdownProbe = 120 * time.Millisecond
 
 // If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, in requireShutdownDecidesByTheExitDeadline).
 func TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget(t *testing.T) {
 	ctx := context.Background()

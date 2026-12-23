@@ -33,6 +33,7 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // the LEGION_TEST_PG_DSN fallback sets storetest's process-wide input.
 func TestStandaloneVersionReadersRefuseStoredFiles(t *testing.T) {
 	bun, err := hosttool.Path("bun")

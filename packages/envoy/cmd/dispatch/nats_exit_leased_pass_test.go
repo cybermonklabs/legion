@@ -22,6 +22,7 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it holds the shutdown to its exit deadline, a wall-clock bound load could break.
 func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledPublisher(t *testing.T) {
 	testnats.RequireSocketQueues(t)

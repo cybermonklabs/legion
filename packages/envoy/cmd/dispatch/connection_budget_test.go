@@ -32,6 +32,7 @@ const budgetSampleEvery = 100 * time.Millisecond
 const budgetTakeOverWithin = 15 * time.Second
 
 // If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it holds a step to a wall-clock bound load could break (budgetTakeOverWithin, within which the standby must bind both durables), and its testlimits.MaxProcessesAtOnce processes take every slot of dispatchSlots.
 func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *testing.T) {
 	phase := time.Now()
