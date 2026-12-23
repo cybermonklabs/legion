@@ -219,6 +219,7 @@ go_test(
         "malformed_block_id_test.go",
         "manifest_test.go",
         "mark_name_test.go",
+        "marks_order_test.go",
         "membership_test.go",
         "multiblock_test.go",
         "nesting_test.go",
