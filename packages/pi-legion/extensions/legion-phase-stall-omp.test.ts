@@ -2175,6 +2175,9 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
+/** How far past its declaration the stand-in daemon puts the wake of the wait it records. */
+const WAIT_WAKE_MS = 3_600_000;
+
 test.skipIf(skip)(
   "a real declaration stays quiet across a daemon prompt until real Envoy news ends the wait",
   async () => {
@@ -2207,8 +2210,22 @@ test.skipIf(skip)(
           LEGION_STALL_REMINDER_MS: String(delay),
           LEGION_STALL_RESUME_MS: String(delay),
         },
+        // While the declared wait stands, the phase reminder's one timer is at the wait's wake
+        // (`armForWait` in pi-shared's phase-reminder.ts), which the activity report names: no
+        // reminder of the run is due before it. Once the news has ended the wait, the settle
+        // leaves no wake.
         settledWhen: {
-          ...SETTLED_WITH_NO_WAKE,
+          what: "the newest turn's settle, and an activity report after that turn that names no reminder wake, or the declared wait's own wake while that wait stands",
+          done: (progress) => {
+            const wake = wakeReportsAfter(progress, progress.turns().length).at(-1);
+            if (wake === null) return true;
+            return (
+              wait !== undefined &&
+              wake !== undefined &&
+              wake > WAIT_WAKE_MS - COLD_PANE_GUARD_MS &&
+              wake <= WAIT_WAKE_MS
+            );
+          },
           quiet: {
             ms: 3 * delay,
             why: "the declaration must stay quiet beyond the real child process's reminder delay",
@@ -2229,7 +2246,7 @@ test.skipIf(skip)(
               claim: String(body.claimToken),
               waitingOn: String(body.waitingOn),
               declaredAt: declared.toISOString(),
-              wakeAt: new Date(declared.getTime() + 3_600_000).toISOString(),
+              wakeAt: new Date(declared.getTime() + WAIT_WAKE_MS).toISOString(),
               takenEntry: 1,
             };
             return Response.json({ wait });
@@ -2264,6 +2281,14 @@ test.skipIf(skip)(
     // An ordinary reminder during either quiet interval adds another and fails this assertion.
     expect(quietTurns).toHaveLength(3);
     expect(news).toHaveLength(1);
+    // No task is read while the declared wait stands (p-plugin-resend P5): the plugin asks the
+    // daemon for its task only once the news has ended the wait.
+    const newsAt = pane.requests.findIndex(
+      (request) => request.path === "/legion/v1/claims/wait-news"
+    );
+    expect(
+      pane.requests.slice(0, newsAt).filter((request) => request.path === "/legion/v1/claims/task")
+    ).toEqual([]);
     expect(typeof news[0]?.deliveryKey).toBe("string");
     expect(
       pane.turns().some((turn) => userText(turn).includes(`Your turn ended with ${STALL_WORK}`))
