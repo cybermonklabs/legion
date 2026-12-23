@@ -122,13 +122,14 @@ func (s *Postgres) seedFlowLegacy(ctx context.Context, tx pgx.Tx, project string
 }
 
 func (s *Postgres) forgetUnseededFlowRun(ctx context.Context, tx pgx.Tx, issue Issue, tree bool) error {
-	query := `delete from flow_unseeded where project=$1 and issue=$2`
+	query := `delete from flow_unseeded where project=$1 and issue=$2 returning project, issue`
 	key := issue.Key
 	if tree {
-		query = `delete from flow_unseeded u using issues i where u.project=$1 and i.project=u.project and i.key=u.issue and i.tree=$2`
+		query = `delete from flow_unseeded u using issues i where u.project=$1 and i.project=u.project and i.key=u.issue and i.tree=$2 returning u.project, u.issue`
 		key = issue.Tree
 	}
-	tag, err := tx.Exec(ctx, query, issue.Project, key)
+	tag, err := tx.Exec(ctx, `with ended as (`+query+`)
+		insert into flow_pre_record_ended (project, issue) select project, issue from ended on conflict do nothing`, issue.Project, key)
 	if err != nil {
 		return fmt.Errorf("remove unseeded flow runs on the leave of %s: %w", issue.Key, err)
 	}

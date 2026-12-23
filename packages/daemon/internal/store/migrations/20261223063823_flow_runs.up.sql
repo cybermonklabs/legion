@@ -2,6 +2,7 @@
 -- Way back, with all daemons sharing the database stopped, discards the recorded run history:
 --
 -- begin;
+-- drop table if exists flow_pre_record_ended;
 -- drop table if exists flow_unseeded;
 -- drop table if exists flow_legacy_repos;
 -- drop table if exists flow_boots;
@@ -59,6 +60,16 @@ create table flow_unseeded (
     issue text not null,
     primary key (project, issue)
 );
+
+create table flow_pre_record_ended (
+    project text not null,
+    issue text not null,
+    primary key (project, issue)
+);
+create trigger flow_pre_record_ended_tree_fence after insert or update or delete on flow_pre_record_ended
+    for each row execute function legion_tree_fence('issue', 'issue');
+create trigger flow_pre_record_ended_truncate_fence before truncate on flow_pre_record_ended
+    for each statement execute function legion_tree_fence();
 
 create trigger flow_runs_tree_fence after insert or update or delete on flow_runs
     for each row execute function legion_tree_fence('issue', 'issue');
