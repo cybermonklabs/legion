@@ -93,7 +93,8 @@ class PageDataTest(unittest.TestCase):
             write_rows(root / 'episodes.jsonl', [episode(i) for i in range(2)])
             write_rows(root / 'labels.jsonl', [proposal(i) for i in range(2)])
             (root / 'dangling.json').symlink_to(root / 'nowhere.json')
-            for receipt, output in ((root / 'dangling.json', root / 'a.eval'), (root / 'same.eval', root / 'same.eval')):
+            for receipt, output in ((root / 'dangling.json', root / 'a.eval'), (root / 'same.eval', root / 'same.eval'),
+                                    (root / 'receipt', root / 'c.eval')):
                 args = Namespace(input=root, output=output, receipt=receipt, dataset='fixture-week',
                                  week_start=date(2026, 1, 5), seed=7)
                 with self.subTest(receipt=receipt.name), patch('export.write_packet') as write:

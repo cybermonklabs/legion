@@ -134,7 +134,7 @@ python3 tools/instruction-analysis/instruction_analysis.py export \
 ```
 
 The output is a new `.eval` file. Publish it to the review page's log prefix.
-The receipt names the dataset, the week, the seed and each exported case with its revision.
+The receipt, a new `.json` file, names the dataset, the week, the seed and each exported case with its revision.
 Publish it to the deployment's review-batch receipt prefix, which `--review-batches` reads.
 The sample covers up to 20 distinct classified episodes; an episode can have more than one proposed kind.
 Each review case keeps the classifier's case ID and proposal revision.

@@ -242,7 +242,7 @@ def configure(parser):
     parser.add_argument('--input', type=Path, required=True, help='Private diagnosis output directory')
     parser.add_argument('--output', type=Path, required=True, help='New .eval file')
     parser.add_argument('--receipt', type=Path, required=True,
-                        help='New review-batch receipt; publish it where --review-batches reads receipts')
+                        help='New review-batch receipt (.json); publish it where --review-batches reads receipts')
     parser.add_argument('--dataset', required=True, help='Dataset slug')
     parser.add_argument('--week-start', type=date.fromisoformat, required=True, help='UTC Monday, YYYY-MM-DD')
     parser.add_argument('--seed', type=int, required=True, help='Persisted sampling seed for the batch')
@@ -252,11 +252,12 @@ def run(args):
     # The receipt carries the private packet's case IDs and revisions.
     os.umask(0o077)
     try:
-        # A receipt that cannot be written must stop the export before the packet exists.
+        # A receipt that cannot be written, or that the report would not find, must stop the export
+        # before the packet exists: the report reads only `*.json` receipts.
+        if args.receipt.suffix != '.json':
+            raise ValueError('--receipt must end in .json')
         if os.path.lexists(args.receipt):
             raise ValueError(f'{args.receipt} exists')
-        if os.path.abspath(args.receipt) == os.path.abspath(args.output):
-            raise ValueError('--receipt and --output must name different files')
         batch = weekly_batch(read_rows(args.input / 'episodes.jsonl'), read_rows(args.input / 'labels.jsonl'),
                              args.week_start, seed=args.seed)
         packet = build_packet(batch, args.dataset)
