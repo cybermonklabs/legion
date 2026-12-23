@@ -28,6 +28,7 @@ import (
 
 //nolint:paralleltest // it starts a second process of the earlier build while its first runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone.
 func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T) {
+	t.Fatal("tester control: planted failure")
 	b := unmigratedPair(t, openPreviousBuild(t))
 	binary := candidateWithLaneMigration(t, "blocked", `alter table projects add column twobuild_pending int;`)
 	var old [2]*dispatchProcess
