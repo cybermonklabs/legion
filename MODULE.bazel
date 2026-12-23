@@ -1190,6 +1190,15 @@ registry_inputs = use_repo_rule("//tools/moves/registry:inputs.bzl", "registry_i
 
 registry_inputs(name = "registry_inputs")
 
+# The paths the checkout's git index tracks, with their modes and link targets
+# (bazel/tracked_files.bzl), which the source_tree_tracked tool (bazel/tools/defs.bzl) makes the
+# index of a test's declared tree, so a check over every tracked file runs in the sandbox. Bazel
+# fetches it again when the index changes or a directory holding a tracked path gains or loses an
+# entry; the listing leaves out a path with nothing at it, such as an uncommitted removal.
+tracked_files = use_repo_rule("//bazel:tracked_files.bzl", "tracked_files")
+
+tracked_files(name = "tracked_files")
+
 # Ubuntu 24.04's tmux with its pinned libevent, libtinfo and libutempter packages.
 deb_package(
     name = "tmux",
