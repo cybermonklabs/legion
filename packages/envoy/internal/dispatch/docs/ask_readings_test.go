@@ -359,6 +359,27 @@ func TestAnInsertRetryBeforeAskReadingsRespectsAnswerState(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 	t.Parallel()
+	checkRetriedBatchesAgainstTheStore(t, "insert", "move", "later_pointer", "ask")
+}
+
+// A build that creates no widened content - the shipped manifest with every content_versions
+// entry's creatable_since null (useUncreatableShapes) - holds a reading to its base rule,
+// paragraph+: a check inserted after a reading's paragraph is refused, naming the decision holding
+// the reading, and the retry there is checked against the store as every retried batch is
+// (TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore).
+//
+//nolint:paralleltest // the manifest is the whole process's (useUncreatableShapes).
+func TestABuildThatCreatesNoWidenedContentChecksARetryBesideAReadingAgainstTheStore(t *testing.T) {
+	useUncreatableShapes(t)
+	checkRetriedBatchesAgainstTheStore(t, "inside_reading")
+}
+
+// checkRetriedBatchesAgainstTheStore runs each of operations, a batch that writes a check whose
+// serves pointer the store holds or does not where the block it lands in refuses it, unguarded,
+// under a guard and on the table prevalidation path: the refusal names each anchor whose identical
+// batch the write takes, and none where the pointer is refused, and the batch sent again on a
+// named anchor stores every operation of it.
+func checkRetriedBatchesAgainstTheStore(t *testing.T, operations ...string) {
 	for _, path := range []struct {
 		name    string
 		guarded bool
@@ -369,7 +390,7 @@ func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 		{name: "guarded_table_prevalidation", guarded: true, table: true},
 	} {
 		t.Run(path.name, func(t *testing.T) {
-			for _, operation := range []string{"insert", "move", "later_pointer", "requirement", "inside_reading"} {
+			for _, operation := range operations {
 				t.Run(operation, func(t *testing.T) {
 					for _, valid := range []bool{false, true} {
 						name, target := "missing_pointer", "missing"
@@ -381,7 +402,7 @@ func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 								{field: "before", id: "r1"},
 								{field: "after", id: "d1"},
 							} {
-								if operation == "requirement" && anchor.field == "before" ||
+								if operation == "ask" && anchor.field == "before" ||
 									operation == "inside_reading" && anchor.field == "before" {
 									continue
 								}
@@ -395,8 +416,11 @@ func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 									`, document); err != nil {
 										t.Fatal(err)
 									}
-									const spec = ":::requirement{#r13}\nThe read succeeds.\n:::\n\n" +
+									spec := ":::requirement{#r13}\nThe read succeeds.\n:::\n\n" +
 										"::::decision{#d1}\nWe ship on Friday.\n\n:::reading{#r1}\nThe agent reads it as Friday.\n:::\n::::\n\nRepeated.\n\nRepeated.\n"
+									if operation == "ask" {
+										spec = ":::ask{#a13 urgency=\"med\" multiple=\"false\" state=\"open\"}\nDoes the read succeed?\n:::\n\n" + spec
+									}
 									markdown := spec
 									if path.table {
 										markdown = "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n" + markdown
@@ -439,8 +463,8 @@ func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 										second := 1
 										ops = append(ops, model.EditOp{Op: "insert", After: "block:r1", Markdown: "Lands ahead."},
 											model.EditOp{Op: "insert", After: "Repeated.", Occurrence: &second, Markdown: check})
-									case "requirement":
-										ops = append(ops, model.EditOp{Op: "insert", After: "block:" + blockIDOfText(t, prior, "The read succeeds."), Markdown: check})
+									case "ask":
+										ops = append(ops, model.EditOp{Op: "insert", After: "block:" + blockIDOfText(t, prior, "Does the read succeed?"), Markdown: check})
 									case "inside_reading":
 										ops = append(ops, model.EditOp{Op: "insert", After: "block:" + blockIDOfText(t, prior, "The agent reads it as Friday."), Markdown: check})
 									default:
@@ -460,7 +484,7 @@ func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 									offered := namedAnchor.FindAllStringSubmatch(err.Error(), -1)
 									if valid {
 										want := 2
-										if operation == "requirement" || operation == "inside_reading" {
+										if operation == "ask" || operation == "inside_reading" {
 											want = 1
 										}
 										if len(offered) != want {
@@ -470,8 +494,8 @@ func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 										t.Fatalf("invalid pointer received placement advice or lost its cause: %v", err)
 									}
 									id := anchor.id
-									if operation == "requirement" {
-										id = "r13"
+									if operation == "ask" {
+										id = "a13"
 									}
 									if valid && !strings.Contains(err.Error(), fmt.Sprintf("(%s: %q)", anchor.field, "block:"+id)) {
 										t.Fatalf("the refusal did not offer the retry being tested: %v", err)
@@ -924,24 +948,24 @@ func TestPlacementAdviceNamesNoIdTheRefusedEditMinted(t *testing.T) {
 		t.Run(fixture, func(t *testing.T) {
 			service, document := newTestService(t)
 			service.settle = time.Hour
-			seedServiceText(t, service, document, ":::requirement{#r5}\nDraft.\n:::\n\nOther.")
+			seedServiceText(t, service, document, ":::ask{#a5 urgency=\"med\" multiple=\"false\" state=\"open\"}\nDraft?\n:::\n\nOther.")
 			settleCurrentGeneration(t, service, document)
 			switch fixture {
 			case "missing":
 				editLiveTree(t, service, document, func(tree *pmdoc.Node) *pmdoc.Node {
-					blockByID(tree, "r5").Attrs.BlockID = pmdoc.Attr[string]{}
+					blockByID(tree, "a5").Attrs.BlockID = pmdoc.Attr[string]{}
 					return tree
 				})
 			case "shared":
 				editLiveTree(t, service, document, func(tree *pmdoc.Node) *pmdoc.Node {
 					other := slices.IndexFunc(tree.Children, func(block *pmdoc.Node) bool { return pmdoc.TextContent(block) == "Other." })
-					tree.Children[other].Attrs.BlockID = pmdoc.Some("r5")
+					tree.Children[other].Attrs.BlockID = pmdoc.Some("a5")
 					return tree
 				})
 			}
 			prior := liveTree(t, service, document)
 			actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-			ops := []model.EditOp{{Op: "insert", After: "Draft.", Markdown: "## A heading"}}
+			ops := []model.EditOp{{Op: "insert", After: "Draft?", Markdown: "## A heading"}}
 			_, err := joinedApplyOps(service, document, ops, actor, nil)
 			var placement *ErrInsertDoesNotFit
 			if !errors.As(err, &placement) || !strings.Contains(err.Error(), "operation 0:") {
@@ -965,8 +989,8 @@ func TestPlacementAdviceNamesNoIdTheRefusedEditMinted(t *testing.T) {
 			}
 			var unkept *ErrUnkeptBlockIDs
 			switch {
-			case fixture == "held" && (len(offered) != 1 || offered[0][2] != "r5"):
-				t.Fatalf("the refusal offers %v, want the requirement's own id r5: %v", offered, err)
+			case fixture == "held" && (len(offered) != 1 || offered[0][2] != "a5"):
+				t.Fatalf("the refusal offers %v, want the ask's own id a5: %v", offered, err)
 			case fixture != "held" && (len(offered) != 0 || !errors.As(placement.OutsideRefused, &unkept)):
 				t.Fatalf("the refusal offers %v with the cause %T %v, want no anchor and the unkept ids as its cause: %v", offered, placement.OutsideRefused, placement.OutsideRefused, err)
 			}
@@ -988,12 +1012,12 @@ func TestPlacementAdviceOnABlockAnEarlierOperationWrote(t *testing.T) {
 			seedServiceText(t, service, document, "Intro.")
 			settleCurrentGeneration(t, service, document)
 			prior := liveTree(t, service, document)
-			requirement := ":::requirement{}\nRule.\n:::"
+			ask := ":::ask{urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich rule?\n:::"
 			if chosen {
-				requirement = ":::requirement{#r9}\nRule.\n:::"
+				ask = ":::ask{#a9 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich rule?\n:::"
 			}
 			actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-			ops := []model.EditOp{{Op: "insert", After: "end", Markdown: requirement}, {Op: "insert", After: "Rule.", Markdown: "## H"}}
+			ops := []model.EditOp{{Op: "insert", After: "end", Markdown: ask}, {Op: "insert", After: "Which rule?", Markdown: "## H"}}
 			_, err := joinedApplyOps(service, document, ops, actor, nil)
 			var placement *ErrInsertDoesNotFit
 			if !errors.As(err, &placement) || !strings.Contains(err.Error(), "operation 1:") {
@@ -1009,21 +1033,21 @@ func TestPlacementAdviceOnABlockAnEarlierOperationWrote(t *testing.T) {
 				}
 				return
 			}
-			if len(offered) != 1 || offered[0][1] != "after" || offered[0][2] != "r9" {
-				t.Fatalf("the refusal offers %v, want after r9, the id the caller chose: %v", offered, err)
+			if len(offered) != 1 || offered[0][1] != "after" || offered[0][2] != "a9" {
+				t.Fatalf("the refusal offers %v, want after a9, the id the caller chose: %v", offered, err)
 			}
 			retry := slices.Clone(ops)
-			retry[1].After = "block:r9"
+			retry[1].After = "block:a9"
 			if _, err := joinedApplyOps(service, document, retry, actor, nil); err != nil {
-				t.Fatalf("the identical batch at after r9 was refused: %v", err)
+				t.Fatalf("the identical batch at after a9 was refused: %v", err)
 			}
 			stored, err := service.storedTree(context.Background(), document)
 			if err != nil {
 				t.Fatal(err)
 			}
-			at := slices.IndexFunc(stored.Children, func(block *pmdoc.Node) bool { return block.ID() == "r9" })
+			at := slices.IndexFunc(stored.Children, func(block *pmdoc.Node) bool { return block.ID() == "a9" })
 			if at < 0 || at+1 >= len(stored.Children) || stored.Children[at+1].Type != "heading" {
-				t.Fatal("the retry did not store its heading after r9")
+				t.Fatal("the retry did not store its heading after a9")
 			}
 		})
 	}
@@ -1040,7 +1064,7 @@ func TestPlacementAdviceJudgesATableBatchsGuardOnTheStampedTree(t *testing.T) {
 	service, document := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, document, "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n"+
-		":::requirement{#r1}\nRule.\n:::\n\n- Item A\n  - Nested\n")
+		":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich rule?\n:::\n\n- Item A\n  - Nested\n")
 	settleCurrentGeneration(t, service, document)
 	list := func(tree *pmdoc.Node) *pmdoc.Node {
 		return tree.Children[slices.IndexFunc(tree.Children, func(block *pmdoc.Node) bool { return block.Type == "bullet_list" })]
@@ -1058,7 +1082,7 @@ func TestPlacementAdviceJudgesATableBatchsGuardOnTheStampedTree(t *testing.T) {
 	if item.Children[1].ID() != "" {
 		t.Fatal("the fixture's nested list carries an id")
 	}
-	guarded := map[string]bool{table.ID(): true, "r1": true, blockByID(prior, "r1").Children[0].ID(): true, item.Children[0].ID(): true}
+	guarded := map[string]bool{table.ID(): true, "a1": true, blockByID(prior, "a1").Children[0].ID(): true, item.Children[0].ID(): true}
 	blocks, err := service.Blocks(ctx, document)
 	if err != nil {
 		t.Fatal(err)
@@ -1074,7 +1098,7 @@ func TestPlacementAdviceJudgesATableBatchsGuardOnTheStampedTree(t *testing.T) {
 	}
 	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	ops := []model.EditOp{{Op: "delete_row", Block: table.ID(), Index: []byte("1")},
-		{Op: "insert", After: "Rule.", Markdown: "## H"},
+		{Op: "insert", After: "Which rule?", Markdown: "## H"},
 		{Op: "delete", Find: "- Item A"}}
 	_, err = joinedApplyOps(service, document, ops, actor, guard)
 	var placement *ErrInsertDoesNotFit
@@ -1114,12 +1138,12 @@ func TestPlacementAdviceChecksATableBatchsGuardTokensBeforeTheStamp(t *testing.T
 	service, document := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, document, "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\nAlpha.\n\n"+
-		":::requirement{#r1}\nRule.\n:::\n\nBeta.\n")
+		":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich rule?\n:::\n\nBeta.\n")
 	settleCurrentGeneration(t, service, document)
 	read := liveTree(t, service, document)
 	table := read.Children[slices.IndexFunc(read.Children, func(block *pmdoc.Node) bool { return block.Type == "table" })]
 	alpha := blockIDOfText(t, read, "Alpha.")
-	guarded := map[string]bool{table.ID(): true, "r1": true, blockByID(read, "r1").Children[0].ID(): true, alpha: true}
+	guarded := map[string]bool{table.ID(): true, "a1": true, blockByID(read, "a1").Children[0].ID(): true, alpha: true}
 	blocks, err := service.Blocks(ctx, document)
 	if err != nil {
 		t.Fatal(err)
@@ -1141,7 +1165,7 @@ func TestPlacementAdviceChecksATableBatchsGuardTokensBeforeTheStamp(t *testing.T
 	prior := liveTree(t, service, document)
 	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	ops := []model.EditOp{{Op: "delete_row", Block: table.ID(), Index: []byte("1")},
-		{Op: "insert", After: "Rule.", Markdown: "## H"}}
+		{Op: "insert", After: "Which rule?", Markdown: "## H"}}
 	_, err = joinedApplyOps(service, document, ops, actor, guard)
 	var placement *ErrInsertDoesNotFit
 	if !errors.As(err, &placement) || !strings.Contains(err.Error(), "operation 1:") {
@@ -1179,7 +1203,7 @@ func TestPlacementAdviceRunsATableBatchsTrialOnTheStampedTree(t *testing.T) {
 	service, document := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, document, "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n"+
-		":::requirement{#r1}\nRule.\n:::\n\n"+shipAsk("a1"))
+		":::ask{#a2 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich rule?\n:::\n\n"+shipAsk("a1"))
 	settleCurrentGeneration(t, service, document)
 	assertShipAskRow(t, service, document, "a1")
 	editLiveTree(t, service, document, func(tree *pmdoc.Node) *pmdoc.Node {
@@ -1191,7 +1215,7 @@ func TestPlacementAdviceRunsATableBatchsTrialOnTheStampedTree(t *testing.T) {
 	guard := liveDocumentToken(t, service, document)
 	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	ops := []model.EditOp{{Op: "delete_row", Block: table.ID(), Index: []byte("1")},
-		{Op: "insert", After: "Rule.", Markdown: "## H"},
+		{Op: "insert", After: "Which rule?", Markdown: "## H"},
 		{Op: "delete", Block: "a1"}}
 	_, err := joinedApplyOps(service, document, ops, actor, guard)
 	var placement *ErrInsertDoesNotFit
@@ -1229,10 +1253,10 @@ func TestPlacementAdviceChecksAGuardsTokensOnTheTreeTheRequestRead(t *testing.T)
 	ctx := context.Background()
 	service, document := newTestService(t)
 	service.settle = time.Hour
-	seedServiceText(t, service, document, "Alpha.\n\n:::requirement{#r1}\nRule.\n:::\n\nBeta.\n")
+	seedServiceText(t, service, document, "Alpha.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich rule?\n:::\n\nBeta.\n")
 	settleCurrentGeneration(t, service, document)
 	seeded := liveTree(t, service, document)
-	alpha, rule := blockIDOfText(t, seeded, "Alpha."), blockByID(seeded, "r1").Children[0].ID()
+	alpha, question := blockIDOfText(t, seeded, "Alpha."), blockByID(seeded, "a1").Children[0].ID()
 	tokenOf := func(id string) (string, []model.EditBlockPrecondition) {
 		blocks, err := service.Blocks(ctx, document)
 		if err != nil {
@@ -1244,7 +1268,7 @@ func TestPlacementAdviceChecksAGuardsTokensOnTheTreeTheRequestRead(t *testing.T)
 			switch block.ID {
 			case id:
 				token = block.Token
-			case "r1", rule:
+			case "a1", question:
 				others = append(others, model.EditBlockPrecondition{ID: block.ID, Token: block.Token})
 			}
 		}
@@ -1263,7 +1287,7 @@ func TestPlacementAdviceChecksAGuardsTokensOnTheTreeTheRequestRead(t *testing.T)
 	}
 	guard := &model.EditPrecondition{Blocks: append(others, model.EditBlockPrecondition{ID: alpha, Token: read})}
 	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-	ops := []model.EditOp{{Op: "insert", After: "Rule.", Markdown: "## H"}}
+	ops := []model.EditOp{{Op: "insert", After: "Which rule?", Markdown: "## H"}}
 	_, err := joinedApplyOps(service, document, ops, actor, guard)
 	var placement *ErrInsertDoesNotFit
 	if !errors.As(err, &placement) || !strings.Contains(err.Error(), "operation 0:") {
@@ -1286,8 +1310,8 @@ func TestPlacementAdviceChecksAGuardsTokensOnTheTreeTheRequestRead(t *testing.T)
 func TestPlacementAdviceNamesNoAnchorWhileTheDocumentNeedsAnIDRepair(t *testing.T) {
 	t.Parallel()
 	const table = "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n"
-	const draft = ":::requirement{#r5}\nDraft.\n:::\n\nFirst.\n\nOther.\n"
-	const rule = ":::requirement{#r1}\nRule.\n:::\n\n"
+	const draft = ":::ask{#a5 urgency=\"med\" multiple=\"false\" state=\"open\"}\nDraft?\n:::\n\nFirst.\n\nOther.\n"
+	const ask = ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich rule?\n:::\n\n"
 	topLevel := func(tree *pmdoc.Node, text string) *pmdoc.Node {
 		return tree.Children[slices.IndexFunc(tree.Children, func(block *pmdoc.Node) bool { return pmdoc.TextContent(block) == text })]
 	}
@@ -1301,13 +1325,13 @@ func TestPlacementAdviceNamesNoAnchorWhileTheDocumentNeedsAnIDRepair(t *testing.
 	nul := other(func(*pmdoc.Node) pmdoc.Attr[string] { return pmdoc.Some("other\x00") })
 	shared := other(func(tree *pmdoc.Node) pmdoc.Attr[string] { return pmdoc.Some(topLevel(tree, "First.").ID()) })
 	insertDraft := func(*pmdoc.Node) []model.EditOp {
-		return []model.EditOp{{Op: "insert", After: "Draft.", Markdown: "## A heading"}}
+		return []model.EditOp{{Op: "insert", After: "Draft?", Markdown: "## A heading"}}
 	}
 	tableBatch := func(last ...model.EditOp) func(*pmdoc.Node) []model.EditOp {
 		return func(prior *pmdoc.Node) []model.EditOp {
 			rows := prior.Children[slices.IndexFunc(prior.Children, func(block *pmdoc.Node) bool { return block.Type == "table" })]
 			return append([]model.EditOp{{Op: "delete_row", Block: rows.ID(), Index: []byte("1")},
-				{Op: "insert", After: "Rule.", Markdown: "## H"}}, last...)
+				{Op: "insert", After: "Which rule?", Markdown: "## H"}}, last...)
 		}
 	}
 	for _, fixture := range []struct {
@@ -1316,11 +1340,11 @@ func TestPlacementAdviceNamesNoAnchorWhileTheDocumentNeedsAnIDRepair(t *testing.
 		ops                func(*pmdoc.Node) []model.EditOp
 		guarded            bool
 	}{
-		{name: "missing", seed: draft, holder: "r5", edit: missing, ops: insertDraft},
-		{name: "nul", seed: draft, holder: "r5", edit: nul, ops: insertDraft},
-		{name: "shared", seed: draft, holder: "r5", edit: shared, ops: insertDraft},
-		{name: "table_shared", seed: table + rule + "First.\n\nOther.\n", holder: "r1", edit: shared, ops: tableBatch(), guarded: true},
-		{name: "table_item_b", seed: table + rule + "- Item A\n- Item B\n", holder: "r1", guarded: true,
+		{name: "missing", seed: draft, holder: "a5", edit: missing, ops: insertDraft},
+		{name: "nul", seed: draft, holder: "a5", edit: nul, ops: insertDraft},
+		{name: "shared", seed: draft, holder: "a5", edit: shared, ops: insertDraft},
+		{name: "table_shared", seed: table + ask + "First.\n\nOther.\n", holder: "a1", edit: shared, ops: tableBatch(), guarded: true},
+		{name: "table_item_b", seed: table + ask + "- Item A\n- Item B\n", holder: "a1", guarded: true,
 			ops: tableBatch(model.EditOp{Op: "delete", Find: "- Item B"}),
 			edit: func(tree *pmdoc.Node) *pmdoc.Node {
 				list := tree.Children[slices.IndexFunc(tree.Children, func(block *pmdoc.Node) bool { return block.Type == "bullet_list" })]

@@ -166,7 +166,7 @@ func TestVerifyTableAnchorSnapshotsRejectsMarkAddedAfterPrevalidation(t *testing
 // promised under unchanged state: the check makes no trials, and its refusal names no anchor.
 func TestVerifyTableAnchorSnapshotsNamesNoAnchorOfAPlacementRefusal(t *testing.T) {
 	t.Parallel()
-	tree, err := parseInput("| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n:::requirement{#r1}\nRule.\n:::\n")
+	tree, err := parseInput("| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich rule?\n:::\n")
 	if err != nil {
 		t.Fatalf("parse the document: %v", err)
 	}
@@ -175,7 +175,7 @@ func TestVerifyTableAnchorSnapshotsNamesNoAnchorOfAPlacementRefusal(t *testing.T
 	if err != nil || !table {
 		t.Fatalf("table snapshot = %#v table=%t err=%v", snapshot, table, err)
 	}
-	ops := []model.EditOp{deleteRow, {Op: "insert", After: "Rule.", Markdown: "## H"}}
+	ops := []model.EditOp{deleteRow, {Op: "insert", After: "Which rule?", Markdown: "## H"}}
 	err = verifyTableAnchorSnapshots(tree, ops, []tableAnchorSnapshot{snapshot}, "")
 	var placement *ErrInsertDoesNotFit
 	if !errors.As(err, &placement) || !strings.Contains(err.Error(), "operation 1:") {
@@ -2066,16 +2066,16 @@ func TestApplyOperationReplaceOverAListItemsWholeText(t *testing.T) {
 	}
 }
 
-// Three places hold no block of their own, and a replacement that names blocks is refused in
-// each with the document unchanged: a heading, which the fit would take away; any cell of a
-// table, which the fit lifts the blocks out of; and a typed block whose content rule leaves them
-// outside it. Each refusal says what that place can hold, so the caller writes the block beside
-// it with an insert.
+// Two places hold no block of their own, and a replacement that names blocks is refused in each
+// with the document unchanged: a heading, which the fit would take away; and any cell of a table,
+// which the fit lifts the blocks out of. Each refusal says what that place can hold, so the caller
+// writes the block beside it with an insert. A typed block whose content rule leaves the blocks
+// outside it refuses them too, on a build that creates no widened content
+// (TestABuildThatCreatesNoWidenedContentRefusesAListReplacedIntoARequirement).
 // If this test fails because it is brittle, delete it.
 func TestApplyOperationReplaceRefusesBlocksWhereNoBlockCanStand(t *testing.T) {
 	t.Parallel()
 	const table = "| a | b |\n| --- | --- |\n| c | d |\n"
-	const requirement = ":::requirement{#r1}\n**R1.** The rule.\n:::\n"
 	for _, test := range []struct{ name, markdown, find, with, says string }{
 		{
 			name:     "a heading",
@@ -2098,35 +2098,48 @@ func TestApplyOperationReplaceRefusesBlocksWhereNoBlockCanStand(t *testing.T) {
 			with:     "- x\n- y",
 			says:     "a table cell, which holds one paragraph of text",
 		},
-		{
-			name:     "a one-paragraph requirement",
-			markdown: requirement,
-			find:     "The rule.",
-			with:     "- a\n- b",
-			says:     "the requirement holding the match cannot hold them",
-		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			tree, err := parseInput(test.markdown)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = applyAlone(tree, model.EditOp{Op: "replace", Find: test.find, With: test.with})
-			var invalid *ErrInvalidOp
-			if !errors.As(err, &invalid) || invalid.Field != "with" {
-				t.Fatalf("replace with %q = %v, want invalid with", test.with, err)
-			}
-			t.Logf("refusal: %s", invalid.Reason)
-			if !strings.Contains(invalid.Reason, test.says) {
-				t.Fatalf("reason = %q, want it to say %q", invalid.Reason, test.says)
-			}
-			if !strings.Contains(invalid.Reason, "insert the blocks") {
-				t.Fatalf("reason = %q, want it to name the insert that writes the blocks beside it", invalid.Reason)
-			}
-			if markdown, err := renderTree(tree); err != nil || markdown != test.markdown {
-				t.Fatalf("the document reads %q (%v), want it unchanged", markdown, err)
-			}
+			requireReplaceRefused(t, test.markdown, test.find, test.with, test.says)
 		})
+	}
+}
+
+// A build that creates no widened content - the shipped manifest with every content_versions
+// entry's creatable_since null (useUncreatableShapes) - holds a requirement to its base rule,
+// paragraph+: a replacement that writes a list over its one paragraph would leave the list
+// outside it, so it is refused as a heading or a table cell refuses one
+// (TestApplyOperationReplaceRefusesBlocksWhereNoBlockCanStand), with the document unchanged.
+//
+//nolint:paralleltest // the manifest is the whole process's (useUncreatableShapes).
+func TestABuildThatCreatesNoWidenedContentRefusesAListReplacedIntoARequirement(t *testing.T) {
+	useUncreatableShapes(t)
+	requireReplaceRefused(t, ":::requirement{#r1}\n**R1.** The rule.\n:::\n", "The rule.", "- a\n- b", "the requirement holding the match cannot hold them")
+}
+
+// requireReplaceRefused fails t unless the replacement of find in markdown with with is refused as
+// a `with` the place it lands cannot hold, saying says and naming the insert that writes the
+// blocks beside it, with the document unchanged.
+func requireReplaceRefused(t *testing.T, markdown, find, with, says string) {
+	t.Helper()
+	tree, err := parseInput(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = applyAlone(tree, model.EditOp{Op: "replace", Find: find, With: with})
+	var invalid *ErrInvalidOp
+	if !errors.As(err, &invalid) || invalid.Field != "with" {
+		t.Fatalf("replace with %q = %v, want invalid with", with, err)
+	}
+	t.Logf("refusal: %s", invalid.Reason)
+	if !strings.Contains(invalid.Reason, says) {
+		t.Fatalf("reason = %q, want it to say %q", invalid.Reason, says)
+	}
+	if !strings.Contains(invalid.Reason, "insert the blocks") {
+		t.Fatalf("reason = %q, want it to name the insert that writes the blocks beside it", invalid.Reason)
+	}
+	if after, err := renderTree(tree); err != nil || after != markdown {
+		t.Fatalf("the document reads %q (%v), want it unchanged", after, err)
 	}
 }
 
