@@ -7,4 +7,4 @@ import Engine.Proofs.R12b.RankVerdict
 import Engine.Proofs.R12b.ReportFork
 import Engine.Proofs.R12b.ParentFork
 import Engine.Proofs.R12b.RetryCut
-import Engine.Proofs.R9
+import Engine.Proofs.R9.R9C
