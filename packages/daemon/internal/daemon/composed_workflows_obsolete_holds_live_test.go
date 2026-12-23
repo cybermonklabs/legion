@@ -184,7 +184,7 @@ func proveObsoleteHoldsForm(t *testing.T, pins obsoleteHoldsPins, before obsolet
 	var durable []record.SuperviseRequest
 	var deferredEpisode int64
 	if obsoleteHoldsTextless(before.Form) || obsoleteHoldsReview(before.Form) {
-		assertObsoleteHoldsGivenAndServed(t, pool, before)
+		assertObsoleteHoldsGivenAndServed(t, pool, before, "after the migration")
 	}
 	if before.Entry.Entry != 0 {
 		assertObsoleteHoldsClaimExists(t, pool, before)
@@ -488,12 +488,12 @@ func plantObsoleteHoldsStart(t *testing.T, pool *store.Pool, f obsoleteHoldsFixt
 	}
 }
 
-func assertObsoleteHoldsGivenAndServed(t *testing.T, pool *store.Pool, f obsoleteHoldsFixture) {
+func assertObsoleteHoldsGivenAndServed(t *testing.T, pool *store.Pool, f obsoleteHoldsFixture, when string) {
 	t.Helper()
 	var given, served int64
 	if err := pool.QueryRow(t.Context(), `select given_entry, served_entry from claims where token = $1`,
 		f.Entry.Claim).Scan(&given, &served); err != nil || given != f.GivenEntry || served != f.ServedEntry {
-		t.Fatalf("obsolete-holds changed the historical %s counters to %d/%d before delivery: %v", f.Form, given, served, err)
+		t.Fatalf("obsolete-holds %s given/served counters %s are %d/%d, want %d/%d: %v", f.Form, when, given, served, f.GivenEntry, f.ServedEntry, err)
 	}
 }
 
@@ -517,7 +517,7 @@ func assertObsoleteHoldsDeferredEntry(t *testing.T, pool *store.Pool, f obsolete
 func assertObsoleteHoldsPausedOrQueued(t *testing.T, pool *store.Pool, f obsoleteHoldsFixture, episode int64) {
 	t.Helper()
 	if obsoleteHoldsReview(f.Form) {
-		assertObsoleteHoldsGivenAndServed(t, pool, f)
+		assertObsoleteHoldsGivenAndServed(t, pool, f, "before delivery")
 		assertObsoleteHoldsNoReviewDebt(t, pool, f)
 		return
 	}
@@ -525,7 +525,7 @@ func assertObsoleteHoldsPausedOrQueued(t *testing.T, pool *store.Pool, f obsolet
 		assertObsoleteHoldsStart(t, pool, f, obsoleteHoldsStarts(t, pool, f.Issue, f.Task))
 		return
 	}
-	assertObsoleteHoldsGivenAndServed(t, pool, f)
+	assertObsoleteHoldsGivenAndServed(t, pool, f, "before delivery")
 	if got := assertObsoleteHoldsDeferredEntry(t, pool, f); got != episode {
 		t.Fatalf("obsolete-holds %s reissued the debt as episode %d, want original %d", f.Form, got, episode)
 	}
@@ -687,12 +687,13 @@ func observeObsoleteHoldsLaunch(t *testing.T, r *stepRecordsRig, f obsoleteHolds
 		testwait.Eventually(t, "the ordinary delivery to finish the exact saved episode", func() bool {
 			return coreKeySpent(t, pool, f.Issue, fmt.Sprintf("delivered:%d", episode))
 		})
-		level := f
-		level.GivenEntry, level.ServedEntry = f.Entry.Entry, f.Entry.Entry
-		assertObsoleteHoldsGivenAndServed(t, pool, level)
+		delivered := f
+		delivered.GivenEntry = f.Entry.Entry
+		assertObsoleteHoldsGivenAndServed(t, pool, delivered, "after delivery")
 	}
-	if got := readObsoleteHoldsEntry(t, r.st.Pool(), f.Issue, f.Task); !sameObsoleteHoldsEntry(f.Entry, got) || got.Session != f.Entry.Session {
-		t.Fatal("obsolete-holds launched work does not have the writer's entry, branch, task, claim and session")
+	got := readObsoleteHoldsEntry(t, r.st.Pool(), f.Issue, f.Task)
+	if lost := lostObsoleteHoldsEntry(t, r.st.Pool(), r.logs, f, got); lost != "" || got.Session != f.Entry.Session {
+		t.Fatalf("obsolete-holds launched work does not have the writer's entry, branch, task, claim and session: stored %+v, now %+v: %s", f.Entry, got, lost)
 	}
 	if replay != nil {
 		pool, ctx := r.st.Pool(), t.Context()

@@ -169,6 +169,7 @@ Each owner gives its plan versions with `dispatch artifact --force` in its own s
 Both run this checkout's command line client against Dispatch's own routes.
 For each textless entry the migration writes the original open obligation but no empty start.
 After rollback, reapplication and resume, the ordinary repair renders its tester prompt, delivers the same entry once, and closes that obligation.
+That delivery sets the tester claim's given entry to the entry and leaves its served entry where the history left it (`0` for `textless-behind`): a served entry moves only when a confirmed task retires.
 The reviewer fixtures require no physical start before the ordinary round judge runs.
 It resumes the undecided entry once, advances the current-head approval without launching a reviewer, and leaves the newer unapproved head in review.
 Each case reads back the same technical handoff from Dispatch.
@@ -180,7 +181,7 @@ Legion refuses a text-only later version of the second unattested plan, which ch
 Each goes on with the steps its plan stored and starts no tester or reviewer.
 The grandfathered plan reaches done; the second unattested plan, whose change no independent pass checks, stops in merging and nothing of it merges.
 The planner-block case keeps each original block under one default task.
-The `planner-blocks` writer predates role profiles, so the candidate's first launch of its implementer ends the stored run and starts the same step again under the same claim and entry (a relaunch on another role profile).
+The `planner-blocks` writer predates role profiles, and the textless writer opens its tester's run with no launch profile, so the candidate's first launch of that implementer or tester ends the stored run and starts the same step again under the same claim and entry (a relaunch on another role profile).
 The stored-entry check accepts that later run only when each run from the stored one is ended at the same claim, entry and entry text, and the daemon's log names that many relaunches on another role profile of the place.
 `TestComposedWorkflowsObsoleteHoldsKeptEntry` (`-tags e2e`, PostgreSQL only) checks this rule. With `LEGION_E2E_COMPOSED_KEPT_ENTRY_CONTROL=kept-entry-no-split-log` (no relaunch line) or `kept-entry-changed-text` (another entry text on the second start), it must fail with `obsolete-holds stored plan did not keep its implementing entry`.
 The receipt and archive records identify the loaded commits and executable digests.
