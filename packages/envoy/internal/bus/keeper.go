@@ -74,8 +74,6 @@ func (c *Client) startKeeper(cfg nats.StreamConfig, buckets []string, interval t
 	if c.stopped() || c.operatorMade {
 		return
 	}
-	c.keeperDone = make(chan struct{})
-	go c.keep(c.keeperDone, cfg, buckets, interval)
 }
 
 func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, buckets []string, interval time.Duration) {
