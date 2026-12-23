@@ -30,7 +30,7 @@ private theorem fleetReserveWrite {s t : Fleet.State} {p e} (step : Fleet.Step s
           Option.some.inj (by simpa [Fleet.State.applyAdmission, put] using written)
         subst res
         exact Or.inr ⟨rfl, fresh, x, eligible.1.1⟩
-      · exact Or.inl (by simpa [Fleet.State.applyAdmission, put, equal] using written)
+      · exact Or.inl (by simpa [Fleet.State.applyAdmission, Fleet.State.grants, put, equal] using written)
     all_goals expose_names; exact (show False from allowed).elim
 
 private theorem timedReserveWrite {s t : TimedFleet.State} {p e} (step : TimedFleet.Step s p e t) :
@@ -71,15 +71,12 @@ private theorem nativeReserveWrite {s t : RuleRunner.State} {p event} (edge : Ru
     cases ‹GapControls.Step _ _ _ _ _› <;> first
     | exact stableGrants rfl
     | exact timedReserveWrite (by assumption)
-    | contradiction
     case retire =>
       intro id res known
       rcases timedReserveWrite (‹TimedFleet.Step _ _ (.base (.engine (.engine (.attemptEnded _)))) _›) id res known
       with stable | ⟨impossible, _⟩
       · exact Or.inl stable
       · cases impossible
-  case acceptReady => exact stableGrants readyGrants
-  case recoverReady => exact stableGrants readyGrants
   case workerClock => cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> exact stableGrants rfl
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _› <;> exact stableGrants rfl
   case drain =>

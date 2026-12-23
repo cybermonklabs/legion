@@ -447,6 +447,19 @@ private theorem grantLaunchCausal : CausalInputs grantLaunchRun grantLaunchInput
         DispatchCommand, RuleRunner.Event.capturedFleet] <;>
           (intro entry; cases entry <;> simp)
 
+private theorem grantLaunchBoot : Boots grantLaunchRun := by
+  refine ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩
+  all_goals intro _ found; cases found
+
+theorem configuredFencePremises :
+    ∃ (r : Runner Original) (input : InputTrace) (limits : Limits),
+      Boots r ∧ (r.state 0).native.limits = some limits ∧ CausalInputs r input ∧
+      AppliedFleetEffect r 5 0 3 .start := by
+  exact ⟨grantLaunchRun, grantLaunchInput, _, grantLaunchBoot, rfl, grantLaunchCausal,
+    Or.inl ⟨rfl, _, rfl, rfl, rfl⟩⟩
+
+#print axioms configuredFencePremises
+
 /-- The same configured run observes a Dispatch grant receipt, a daemon
 reservation, and the daemon's different same-numbered outbox send. -/
 theorem configuredOwnershipWitness :
@@ -456,11 +469,8 @@ theorem configuredOwnershipWitness :
       r.owner 3 = .dispatch ∧ (fleet (r.state 3)).grantReplies 3 = none ∧
       (∃ receipt, (fleet (r.state 4)).grantReplies 3 = some (.committed receipt)) ∧
       r.owner 5 = .daemon ∧ StartSent r 5 3 ⟨0, 0⟩ := by
-  refine ⟨grantLaunchRun, grantLaunchInput, ?_, grantLaunchCausal, singleOwner _, rfl, rfl, ⟨_, rfl⟩,
-    rfl, rfl, ⟨_, rfl⟩, rfl, ?_⟩
-  · refine ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩
-    all_goals intro _ found; cases found
-  · exact ⟨rfl, rfl, rfl⟩
+  exact ⟨grantLaunchRun, grantLaunchInput, grantLaunchBoot, grantLaunchCausal, singleOwner _, rfl, rfl, ⟨_, rfl⟩,
+    rfl, rfl, ⟨_, rfl⟩, rfl, ⟨rfl, rfl, rfl⟩⟩
 
 #print axioms configuredOwnershipWitness
 

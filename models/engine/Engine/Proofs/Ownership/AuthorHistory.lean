@@ -103,7 +103,7 @@ private theorem worldAuthorOrigin {s t : World} {p e} (edge : Move s p e t) : Au
     cases family <;> exact Or.inl wrote
 
 private theorem transportAuthorOrigin {s t : World} {p q : Engine.V6.Event → Prop}
-    (h : AuthorOrigin s t p) (route : ∀ family id e, family.authors id e → p e → q e) : AuthorOrigin s t q := by
+    (h : AuthorOrigin s t p) (route : ∀ (family : Family) id e, family.authors id e → p e → q e) : AuthorOrigin s t q := by
   intro family id row known
   rcases h family id row known with same | ⟨⟨e, writer, describes⟩, rest⟩
   · exact Or.inl same
@@ -148,8 +148,7 @@ private theorem timedAuthorOrigin {s t : TimedFleet.State} {p event} (step : Tim
   all_goals
     apply transportAuthorOrigin origin
     intro family id label author projected
-    cases projected
-    cases family <;> simp [Family.authors] at author
+    cases projected <;> cases family <;> simp [Family.authors] at author
 
 private theorem trainAuthorsUnchanged {flag s t f next p e label}
     (step : NativeFinalization.StepWith flag s f p e t next) :
