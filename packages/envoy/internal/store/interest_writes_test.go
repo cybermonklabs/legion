@@ -76,9 +76,6 @@ func TestUpsertPlannedPreservesItsPreliminaryReadErrorAndWritesNothing(t *testin
 	}
 }
 
-// requireRowWithNoTopics fails t unless the bucket holds, under sessionID, the session's own row on
-// machineID with no topics: a stored row, not the absence a delete leaves, whose topics encode as
-// an empty list rather than null, since envoy-client's parse of an interest refuses a null list.
 func requireRowWithNoTopics(t *testing.T, kv natsgo.KeyValue, sessionID, machineID, after string) {
 	t.Helper()
 	entry, err := kv.Get(sessionID)
@@ -146,8 +143,6 @@ func TestARemovalThatEmptiesARowStoresTheRowWithNoTopics(t *testing.T) {
 			subscribe(t, reg, sessionID, contracts.RoleTopicPrefix+role)
 			claimRoleAs(t, reg, sessionID, machine, role, roleClaimInstance)
 			assertInterestTopicsForSession(t, reg, sessionID, contracts.RoleTopicPrefix+role)
-			// The successor's claim is a change of holder, which waits for the clock to pass the
-			// standing claim's epoch.
 			passHolderEpoch(t, reg, role)
 			if _, _, err := reg.SetRole("ses_successor", machine, role, false); err != nil {
 				t.Fatalf("ses_successor claims %s from %s: %v", role, sessionID, err)

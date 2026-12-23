@@ -905,8 +905,7 @@ func TestARestartWhoseSettleCannotJudgeTheRowItFoundGoneStartsNoPull(t *testing.
 	for _, loss := range []struct {
 		name string
 		lose func(kv natsgo.KeyValue, sessionID string) error
-		// own is how many leader reads of the row the case lets through before it withholds one.
-		own int
+		own  int
 	}{
 		{"deleted", func(kv natsgo.KeyValue, sessionID string) error { return kv.Delete(sessionID) }, 0},
 		{"undecodable", undecodable, 1},
@@ -956,8 +955,6 @@ func TestARestartWhoseSettleCannotJudgeTheRowItFoundGoneStartsNoPull(t *testing.
 				judged = next
 			}
 			testwait.Receive(t, "the proxy to withhold the judgement's leader read of the interest row of "+sessionID, judged.Held())
-			// The budget was armed on the relay's clock when the restart took the session's lock,
-			// before its first read, and nothing has moved that clock since.
 			fake.Advance(relayRestartCallBudget())
 			got := testwait.Receive(t, "the restart of "+sessionID+" to return", done)
 			logs := rig.harness.logs.String()

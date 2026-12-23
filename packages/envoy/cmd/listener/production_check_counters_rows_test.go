@@ -401,10 +401,6 @@ func runAbsentRecordCounterRows(t *testing.T) {
 					r := newCounterTermRig(t, false)
 					const id = "ses_counter"
 					r.request(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(id, "counter"))
-					// The row goes around the registry, so its cache drops it only when the watch
-					// delivers the marker; a removal whose first read still found the cached row
-					// would send one Update the bucket refuses. A stream purge can remove a marker
-					// before the watch delivers it, so the wait comes before that purge.
 					cacheDropped := func() {
 						t.Helper()
 						testwait.Eventually(t, "the registry's cache to drop the removed row", func() bool {
@@ -435,9 +431,6 @@ func runAbsentRecordCounterRows(t *testing.T) {
 					} else {
 						counterAdminDelete(t, r, id)
 					}
-					// A missing row is no session that follows nothing: the route writes no known
-					// record over it, fresh or old, and its refollow holds, whose rewrite of the
-					// session's entry runs off the route's goroutine.
 					finishCounterRewrites(t, r)
 					if got := w.sent(1); got != 0 {
 						t.Errorf("%s interest sends = %d, want 0", state, got)
@@ -485,10 +478,6 @@ func runAbsentRecordCounterRows(t *testing.T) {
 			return err
 		}
 		counterAdminDelete(t, r, id)
-		// The server's copy reads from the leader as a message the server wrote, a record this
-		// build cannot decode, so the retry deletes it (deleteInterestAt), and the refollow then
-		// holds over the absent row, whose rewrite of the session's entry runs off the route's
-		// goroutine.
 		finishCounterRewrites(t, r)
 		if got := w.sent(1); got != 2 {
 			t.Errorf("the fenced write of the emptied row and its retry sent %d interest writes, want 2", got)

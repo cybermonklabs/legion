@@ -1207,9 +1207,6 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if err == nil && settleLost != nil {
 		return bus.SessionConsumerStart{}, nil, m.connectionLost(run, "settle the session's filter", settleLost, true)
 	}
-	// The settle found the row missing after this restart read it, and held over it or could not
-	// judge it, so the filter the restart wrote may be an older row's than one the bucket lost
-	// (fenceFilterWrite's judge). The consumer stays at the floor the restart put it at.
 	if err == nil && holds {
 		return bus.SessionConsumerStart{}, nil, relayRetry
 	}
@@ -1284,13 +1281,6 @@ func (m *sessionRelays) storedFilterFailed(run *relayRun, read rebuildRead, err 
 	return bus.SessionConsumerStart{}, nil, relayRetry
 }
 
-// probedFilter is the filter of sessionID's consumer for its stored interest row, read as a relay
-// restart reads the row of a session this listener does not hold (storedTopics), for the probe of
-// a paused relay (probeNATS), which writes no filter and only compares this one with the filter
-// its run restarted on. The probe is no rebuild: a row missing is a read that failed, on which the
-// relay stays paused, and the probe neither holds the session, nor counts or logs a hold, nor
-// drops the session from the set of held sessions (interestRowsHeld). A failure other than a lost
-// connection is logged.
 func (m *sessionRelays) probedFilter(ctx context.Context, sessionID string) ([]string, error) {
 	topics, _, err := storedTopics(ctx, m.registry, sessionID)
 	if err == nil {

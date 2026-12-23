@@ -186,8 +186,6 @@ func TestASoftClaimThatLosesToAWriteItsLeaderHasNotStoredNamesTheWinner(t *testi
 	t.Parallel()
 	reg, _, _, _ := clockedColdRegistry(t)
 	const role, seed, winner, loser = "soft-unstored-win", "ses_unstored_seed", "ses_unstored_winner", "ses_unstored_loser"
-	// A claim merges its lane topic only into a row its claimant registered, so without these rows
-	// the loser's topic check below would hold whatever the claim did.
 	for _, session := range []string{seed, winner, loser} {
 		registerBeforeClaim(t, reg, session, "machine")
 	}

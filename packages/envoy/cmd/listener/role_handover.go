@@ -27,44 +27,21 @@ import (
 
 const handoverRecordLife = contracts.DeliveryDuplicateWindow
 
-// handoverPendingMetric counts the handover passes that log handoverPendingLine
-// (listenerDeliveryHandlerConfig.handoversPending).
 const handoverPendingMetric = "envoy_listener_handovers_pending_total"
 
-// newHandoversPending registers handoverPendingMetric on met, declared at 0 so an increase() over
-// the first pending pass sees it rise rather than a series that starts at 1.
 func newHandoversPending(met *metrics.Registry) *metrics.Counter {
 	counter := met.NewCounter(handoverPendingMetric, "Handover passes that copied nothing because the replaced session's known-session record is absent while its subject holds a message a pass would copy, or whose check for such a message did not finish, each logged at ERROR")
 	counter.Declare()
 	return counter
 }
 
-// handoverPendingLine is the ERROR a handover pass logs when it copies nothing because the
-// replaced session's known-session record is absent while that session's subject holds a message
-// the pass would copy (handoverUnread), or while the check for one did not finish; its mail_check
-// field says which (handoverMailFound, handoverMailUnfinished). The AWS listener's
-// handover-pending alarm matches it by this text (packages/envoy/infra/aws/rendering,
-// ListenerLogSignals), so it never changes on its own.
 const handoverPendingLine = "listener held a handover: the replaced session has no known-session record"
 
-// handoverMailFound and handoverMailUnfinished are the values of handoverPendingLine's mail_check
-// field: the pass's mail check found a message a pass would copy, or ran out of its time
-// (handoverMailCheckWindow) before it answered. The runbook texts quote them, so neither
-// changes on its own.
 const (
 	handoverMailFound      = "found mail"
 	handoverMailUnfinished = "did not finish"
 )
 
-// handoverMailCheckWindow bounds a pending pass's mail check (handoverUnread) on the listener's
-// clock (cfg.clk()). The check reads the replaced session's subject one message at a time, past
-// the scan bound a copying pass keeps to (keptScanBound), so a subject of many messages no pass
-// copies could hold it for the whole of the handover's window (roleKeepHandoverWindow), which the
-// passes of every record of the role and the hand-over of its kept lanes share: the pass would
-// then have no time left to write its record (takeoverRecordWindow), and the passes after it
-// none to run. Half a minute is a twentieth of that window. A check that ends on this bound pages
-// as one that found mail (handoverMailUnfinished), so a subject too long to read within it pages
-// at every sweep rather than at none.
 const handoverMailCheckWindow = 30 * time.Second
 
 var errHandoverUnrecorded = errors.New("the claim landed, but the handover record of the session it replaces did not store, so claim again")
@@ -206,21 +183,11 @@ func handoverRefusedWarning(role, replaced string, took bool, why string) string
 	return fmt.Sprintf("no message of %s is handed over to this session: %s", replaced, why) + tookRoleWarning(role, replaced, took)
 }
 
-// handoverPendingWarning is the warning a claim of role that named replaced as the session it
-// replaces is answered with when handoverRefusal found the handover pending: the claim wrote
-// replaced's handover record, but no known-session record says which principal replaced
-// registered as, so replaced's unread messages wait on its own subject, and the record's passes
-// hand them to this session only once a record shows both sessions register as one principal
-// (passPending), but for what a claim that took role from replaced moves (tookRoleWarning).
 func handoverPendingWarning(role, replaced string, took bool) string {
 	return fmt.Sprintf("the handover of the unread messages of %s to this session is pending: this listener holds no record of the principal %s last registered as, so those messages wait, and they are handed to this session only once a known-session record shows that both sessions register as one principal", replaced, replaced) +
 		tookRoleWarning(role, replaced, took)
 }
 
-// tookRoleWarning is what a handover warning adds for a claim that took role from replaced while
-// replaced still held it (took), and "" for any other: the role's own messages, which replaced had
-// not read, go to the role's holder as they do for every claim that takes a role from another
-// session (publishTakeover), since they were sent to the role and not to replaced.
 func tookRoleWarning(role, replaced string, took bool) string {
 	if !took {
 		return ""
@@ -308,21 +275,6 @@ func (f *handoverFence) judge(ctx context.Context) (passVerdict, error) {
 	return passCopies, nil
 }
 
-// handoverPending is what a pass of previous's handover record of role to successor does when it
-// copies nothing because the known-session bucket holds no record of previous (passPending) and
-// does not finish the record (runTakeoverPass's setBack). It tells successor that the handover is
-// pending (handoverPendingNotice, through cfg.publishDeadLetter) whether or not any message of
-// previous waits, so the notice says nothing of what previous was sent; the stream stores it at
-// the first such pass and drops each later one as a duplicate. at is the pass's time, which the
-// notice is issued at, and endsAt the record's end, which it names. Where previous's own subject
-// holds a message the pass would copy (handoverUnread), it also logs handoverPendingLine at ERROR,
-// naming endsAt, and counts it (cfg.handoversPending), at every such pass, so a claim that named
-// a session never sent anything, or an id no session had, or one whose subject holds only
-// messages no pass copies, pages nobody. A check that runs out of its time
-// (handoverMailCheckWindow) before it answers is logged and counted as one that found mail, its
-// mail_check saying it did not finish, since the part of the subject it did not read can hold
-// mail. A notice the stream did not store, and a read that failed otherwise, is the error, for
-// the next pass to try again; the line is logged and counted whether the notice stored or not.
 func handoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord, successor string, at, endsAt time.Time) error {
 	notice, msgID := handoverPendingNotice(record.Previous, successor, at, endsAt)
 	var told error
@@ -331,7 +283,6 @@ func handoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig, rec
 	}
 	check, cancel := clock.WithShownTimeout(cfg.clk(), ctx, handoverMailCheckWindow)
 	unread, err := handoverUnread(check, cfg, record)
-	// The check's own deadline ended it where its context ended and the pass's did not.
 	unfinished := err != nil && check.Err() != nil && ctx.Err() == nil
 	cancel()
 	mailCheck := handoverMailFound
@@ -353,17 +304,6 @@ func handoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig, rec
 	return told
 }
 
-// handoverUnread reports whether the replaced session of record, a handover record, holds on its
-// own agent subject a message a pass of record would copy, read from where such a pass starts
-// (floorStart): past the floor of that session's consumer, else past the floor recorded when that
-// consumer was deleted, else from the subject's first message, without waiting for the record's
-// own start (takeoverStart), which a set-back pass resets. Each message is judged by the rule a
-// pass copies by (takenMessage): a direct message to the session, or a role message stored within
-// its keep window before the record's base time (takeoverBase) or later. It reads on to the first
-// such message or the subject's end, past the scan bound a pass copies within (keptScanBound), and
-// keeps no place between passes: mail behind any number of messages no pass copies pages at every
-// pending pass, and a read that stopped at a bound would page for none of it, or, counted as mail,
-// page for a subject that holds none. Its caller bounds it (handoverMailCheckWindow).
 func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord) (bool, error) {
 	next, _, err := floorStart(ctx, cfg, record.Previous)
 	if err != nil {
@@ -392,20 +332,6 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 	}
 }
 
-// handoverPendingNotice is the message a pending handover pass of previous to successor tells
-// successor by (handoverPending), issued at at, the pass's time, and the message id it is
-// published under. Like a kept copy's dead letter (keptRoleDeadLetter), it is a stored envelope
-// from source envoy on successor's own agent subject, with no source_session, so successor's host
-// shows it as a message from Envoy. Its dedupe key and its message id are both
-// envoy.handover-pending.<previous>.<successor>, so the stream holds one notice for each pair
-// however many passes and listeners send it within its duplicate window, and its event id and
-// source event id are that key's (keyedEventID). Its text says the handover is pending and why,
-// that any message previous did not read waits until a known-session record shows both sessions
-// register as one principal, and when the handover record ends: endsAt, the record's base time
-// plus its life (runTakeoverPass), in UTC, after which no pass hands anything over. It reads the
-// same whether or not any message waits, and names no message, sender, count or summary: an
-// absent record gives successor no access to what previous was sent, nor to whether it was sent
-// anything.
 func handoverPendingNotice(previous, successor string, at, endsAt time.Time) (contracts.Envelope, string) {
 	key := "envoy.handover-pending." + previous + "." + successor
 	text := strings.Join([]string{

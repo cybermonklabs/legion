@@ -143,8 +143,6 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 	return refusedNarrowing{made: made, projects: projects}, nil
 }
 
-// refusedNarrowing is what a refusal narrowed the session's recorded projects to
-// (dropRefusedStored), which the refusal's line names: made is false where it wrote no narrowing.
 type refusedNarrowing struct {
 	made     bool
 	projects []string

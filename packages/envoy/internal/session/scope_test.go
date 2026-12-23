@@ -238,8 +238,6 @@ func TestARefusedRegistrationNarrowsOnlyTheCredentialItRead(t *testing.T) {
 			}
 		}
 	}
-	// claim refreshes the entry for a role claim (PutClearingGap) and, where projects is set, records
-	// the credential of a claim that landed with a token listing them, a broker token's where broker.
 	claim := func(projects []string, broker bool) step {
 		return func(t *testing.T, r *SessionRegistry, now *clocktest.Fake, sessionID string, frozen bool) {
 			t.Helper()
@@ -266,16 +264,11 @@ func TestARefusedRegistrationNarrowsOnlyTheCredentialItRead(t *testing.T) {
 		}
 	}
 	for _, row := range []struct {
-		name string
-		// token is the refused registration's projects; between lands between the narrowing's
-		// first read and its write, and after once the narrowing returned.
+		name           string
 		token          []string
 		between, after step
 		want           []string
 		admission      string
-		// recorded is whether the entry's credential reads as recorded; kept, whether every field
-		// but the projects and the credential's mark stands as the refusal read it; gap, the gap
-		// mark the entry carries; narrows, whether the narrowing answers that it wrote.
 		recorded, kept bool
 		gap            string
 		narrows        bool

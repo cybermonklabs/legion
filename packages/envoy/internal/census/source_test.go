@@ -225,9 +225,6 @@ func (caughtUpSource) observe(context.Context) (continuity, error) {
 	return continuity{Sessions: 1, Known: 1, CaughtUp: true}, nil
 }
 
-// registerKnown stores sessionID's known-session record as its registration stores one: admitted
-// first (session.KnownSessions.AdmitRegistration), then written at the admission's revision
-// (RecordRegistrationWithin). No other write creates a record.
 func registerKnown(t *testing.T, known *session.KnownSessions, sessionID string) {
 	t.Helper()
 	admission, err := known.AdmitRegistration(t.Context(), sessionID, "", nil, nil)

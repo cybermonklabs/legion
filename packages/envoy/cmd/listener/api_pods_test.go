@@ -298,7 +298,6 @@ func TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage(t *testing.T) 
 			store.ErrInterestTopicsNotRemoved)
 	})
 	t.Run("roles-set/ErrInterestTopicsNotMerged", func(t *testing.T) {
-		// The claim merges its role's lane topic only into a row the claimant registered.
 		d := registered(t)
 		subscribed(t, d, "notifications.team.example")
 		raceInterestWrites(t, d.registry, 0)

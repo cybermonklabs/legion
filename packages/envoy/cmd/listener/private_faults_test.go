@@ -466,34 +466,12 @@ func TestADeniedFilterRepairAnswersTheRetryable503(t *testing.T) {
 	}
 }
 
-// A registration refused for a private project's topic, whose session's interest row is missing
-// while the session is not gone, answers the 403, whatever the session's delivery. A row missing
-// is no failure of the refusal: a consumer's filter repair holds over it (holdForMissingRow),
-// which keeps the filter and the session held, and the known-session record write it then meets
-// writes nothing, which keeps the record's topics, as for a session with no consumer to repair.
-// Only a registration the rule takes stores the row again, so a 503 there would answer each retry
-// of the refused one alike and its client would never learn to drop the topic. A registration
-// without the refused topic then stores the row, and the minute's re-check drops the hold. A row
-// that only a copy of the interest bucket misses, while the bucket's leader holds it, is no missing
-// row: the record write reads the row from the leaders and writes the leader's row as the record's
-// topics, the refused topic gone, and nothing is held, for either delivery. A failure that is no
-// missing row still answers the retryable 503, as a denied filter update does
-// (TestADeniedFilterRepairAnswersTheRetryable503): a judgement of the missing row whose leader
-// read fails, and a record write whose read of the row does not answer, for either delivery.
 func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 	t.Parallel()
 	const sessionID = privIntruder
 	stored := "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
 	public := "notifications.dispatch.issue.PUB.PUB-1.comment.created"
 	refusedTopic := "notifications.dispatch.issue.PRIV.PRIV-2.comment.created"
-	// registered registers the session on consumer delivery following topics while PRIV is public,
-	// its listener logging to logs, and turns PRIV private, answering the token naming INFRA alone
-	// that the refusals below present. registeredUnder registers it so with a token naming projects
-	// in its place, where projects is set. Where consumer is not set, the session's
-	// entry is then written again naming no delivery, as an earlier build wrote one: a registration
-	// naming none is refused 409, so no session consumer is there to repair. No relay runs for the
-	// session: a relay restart its registration starts would read the row beside the refusal, the
-	// leader reads a case counts and the hold among them.
 	registeredUnder := func(t *testing.T, consumer bool, projects []string, topics ...string) (rig *privateRig, token string, logs *logtest.Buffer) {
 		t.Helper()
 		rig = newPrivateRig(t)
@@ -926,8 +904,6 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 		_, held := heldMetrics(t, rig.sessionConsumerRig)
 		before := filters(t, rig)
 		deleteRow(t, rig)
-		// The refusal's first leader read finds no row; its authoritative judgement fails
-		// before any filter or record write.
 		reads := failLeaderReadsAfter(t, rig.harness.registry, sessionID, 1)
 		retryable(t, refuse(t, rig, token), logs, "")
 		if got := reads.Load(); got < 2 {
@@ -940,13 +916,11 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 			t.Errorf("after the refusal whose judgement could not read the row the listener serves %d sessions held, want 0", got)
 		}
 	})
-	// A session with no consumer uses the same authoritative judgement without recording a hold.
 	t.Run("judgement_unread_no_consumer", func(t *testing.T) {
 		t.Parallel()
 		rig, token, logs := registered(t, false, stored, public)
 		before := recorded(t, rig)
 		deleteRow(t, rig)
-		// The first leader read finds no row, and the judgement's leader read fails.
 		reads := failLeaderReadsAfter(t, rig.harness.registry, sessionID, 1)
 		retryable(t, refuse(t, rig, token), logs, "")
 		if got := reads.Load(); got < 2 {
@@ -956,15 +930,12 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 			t.Errorf("after the refusal whose judgement could not read the row the known-session record names %v, want the %v it had", got, before)
 		}
 	})
-	// The session follows the public topic alone, so the refusal removes nothing, and the record
-	// write's read of the row is the first read of it that does not answer.
 	t.Run("record_read_unanswered_consumer", func(t *testing.T) {
 		t.Parallel()
 		rig, token, logs := registered(t, true, public)
 		var gets *atomic.Int32
 		rig.deps.consumers.afterFilterUpdate = func() {
 			if gets == nil {
-				// The fence's read after the filter write goes through; the record write's does not.
 				gets = holdInterestCopyBy(t, rig.harness.registry, sessionID, func(n int32) (natsgo.KeyValueEntry, error) {
 					if n == 1 {
 						return nil, nil
@@ -989,12 +960,6 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 			t.Fatalf("UNKNOWN: the record write made no direct read of the row, so the case tests nothing")
 		}
 	})
-	// The direct get of the record write reaches a copy that holds no row of the session while the
-	// interest bucket's leader holds it, the refused topic removed (laggingInterestKV): with a
-	// consumer, the fence's read after the filter write reaches the bucket and the record write's
-	// the copy; with none, every direct get reaches the copy. The session registered with a token
-	// naming INFRA and PRIV, so a narrowing of its entry would show: the leader holds the row, so
-	// the refusal narrows nothing.
 	copyMisses := func(t *testing.T, consumer bool) {
 		t.Helper()
 		rig, token, _ := registeredUnder(t, consumer, []string{"INFRA", "PRIV"}, stored, public)
@@ -1045,9 +1010,6 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 		t.Parallel()
 		copyMisses(t, false)
 	})
-	// A leader-confirmed loss must be judged before a direct get can return a stale row: no
-	// filter or record write may replace the hold or hide its signals. The copy holds a row
-	// narrower than the consumer's filter, so a filter written from it would change the filter.
 	t.Run("copy_holds_the_row_the_leader_lost", func(t *testing.T) {
 		t.Parallel()
 		rig, token, _ := registeredUnder(t, true, []string{"INFRA", "PRIV"}, stored, public)
@@ -1119,8 +1081,6 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 			t.Errorf("after the refusal over the row the leader lost %s's entry names %v, want [INFRA]", sessionID, got)
 		}
 	})
-	// The initial leader read succeeds, then the row is lost. The repair confirms a hold, but
-	// a later direct get could still return a different old row and overwrite the known topics.
 	t.Run("row_lost_after_the_first_leader_read", func(t *testing.T) {
 		t.Parallel()
 		rig, token, _ := registeredUnder(t, true, []string{"INFRA", "PRIV"}, stored, public)
@@ -1191,8 +1151,6 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 			t.Errorf("the held repair left %s's entry naming %v, want [INFRA]", sessionID, got)
 		}
 	})
-	// A registration can restore the row after the refusal's first leader miss. Its topics
-	// must still be checked against the refusing token before either repair writes them.
 	t.Run("row_restored_after_the_first_leader_miss", func(t *testing.T) {
 		t.Parallel()
 		rig, token, _ := registeredUnder(t, true, []string{"INFRA", "PRIV"}, stored, public)
@@ -1384,8 +1342,6 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 			}
 		})
 	}
-	// A gone session holds nothing: the record write over its missing row writes nothing and is no
-	// failure, and nothing of its entry is narrowed.
 	t.Run("gone", func(t *testing.T) {
 		t.Parallel()
 		rig, token, _ := registeredUnder(t, false, []string{"INFRA", "PRIV"}, stored, public)
@@ -1426,9 +1382,7 @@ func TestARefusedNarrowerRegistrationWithholdsTheProjectOnEveryListener(t *testi
 		first, narrowed []string
 		recorded        bool
 		withheld        frameAction
-		// hidden is whether a token naming INFRA alone is shown no entry of the session before the
-		// refusal, as it must not be after it either.
-		hidden bool
+		hidden          bool
 	}{
 		{"a token naming part of the entry's projects", []string{"INFRA", "PRIV"}, []string{"INFRA"}, true, frameDrop, false},
 		{"a token naming none of the entry's projects", []string{"PRIV"}, []string{}, false, frameGiveBack, true},

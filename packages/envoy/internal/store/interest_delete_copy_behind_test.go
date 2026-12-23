@@ -52,8 +52,6 @@ func TestADeregistrationEmptiesTheRowACopyBehindAnswers(t *testing.T) {
 				t.Fatalf("read %s's latest row = %v (%v), want a revision past the first row's %d", sessionID, latest, err, first.Revision())
 			}
 			answered := tc.answer(first, latest)
-			// The watcher is never started, so the cache stays cold and every read of the row is
-			// the bucket's.
 			r.watcher = kvwatch.New("interest registry", withTwin(interestCopyBehindKV{KeyValue: bucket, key: sessionID, older: answered}, r.watcher.KV()), interestCache{r})
 			read, err := r.watcher.KV().Get(sessionID)
 			switch {

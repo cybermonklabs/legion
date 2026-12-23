@@ -96,7 +96,6 @@ func (c *holdingCache) holdApply(t *testing.T, key string) *gate {
 	return g
 }
 
-// holdBegin holds the next read's beginning.
 func (c *holdingCache) holdBegin(t *testing.T) *gate {
 	g := newGate(t)
 	c.mu.Lock()

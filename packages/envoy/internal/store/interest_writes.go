@@ -105,37 +105,6 @@ func (r *Registry) UpsertWithin(ctx context.Context, item Interest, topics []str
 	}
 }
 
-// mergeStoredRow merges topics into item.SessionID's interest record (mergeForUpsert) and writes
-// it, stamped with the registry's clock, each bucket call waiting no longer than ctx
-// (bus.BoundedOn), for a writer that is not the session's registration: a role claim's merge of
-// its lane topic (SetRoleWithPrevious, restoreClaimTopic). It returns the record as it now stands.
-// It merges only into a row of the session the bucket holds and this build can decode. A session
-// whose key holds no row, and one whose row this build cannot decode, get nothing written, logged
-// at WARN naming the session and which of the two it is, because only the session's registration
-// writes that row (PlanInterest, UpsertPlanned): a row of the role topic alone stored here would
-// read as the session's row to cmd/listener's rebuild of the session's consumer filter, which
-// holds the filter over a missing or undecodable row and would narrow it to that topic instead. A
-// first read that finds no row is made again from the stream's leader before it is believed, as
-// removeInterestTopics does. Such a session is answered with no topics, under item's session and
-// machine, as an empty list rather than nil: the claim route answers that row as it stands, and
-// envoy-client's RoleSetWireSchema parses topics as a list and refuses null.
-//
-// The row it merges into is the one the bucket holds, read with its revision and layout (getLatest)
-// and never from the cache, and the write is one compare-and-swap at that revision
-// (putInterestAt), as an unsubscribe's is (removeInterestTopics). A claim built from a cached row a
-// write on another listener has not reached would otherwise store that row back: every topic an
-// unsubscribe removed comes back into the record, and every topic a registration was answered 200
-// for since is dropped from it, with nothing to put it there again. A refused write is another
-// writer storing the row between this read and it, so the row is read and built again, up to
-// interestWriteAttempts times, past which the caller sees ErrInterestTopicsNotMerged and nothing
-// is stored. A write ctx abandoned may still land after this answer, and that is safe for the
-// reason an unsubscribe's is: it stores over the one revision it read, so it cannot undo a write
-// that landed after it. It reads the claim of each controller notice lane's role itself
-// (controllerLaneRoles), and a read that did not answer refuses the write.
-//
-// sent is the series the caller counts this call's bucket writes on, nil for none: each chunk,
-// head and delete of a replaced chunk of each attempt, a refused one included, counted as it is
-// sent (putInterestAt, kvchunk.Write). A row the unchanged-row skip leaves alone sends nothing.
 func (r *Registry) mergeStoredRow(ctx context.Context, item Interest, topics []string, sent kvchunk.Sent) (Interest, error) {
 	for attempt := range interestWriteAttempts {
 		read := readBucket

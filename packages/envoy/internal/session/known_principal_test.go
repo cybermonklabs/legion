@@ -146,7 +146,6 @@ func TestOnlyARegistrationCreatesAKnownSessionRecord(t *testing.T) {
 	t.Parallel()
 	const person = "ada@example.com"
 	known := openKnownHeld(t, stillNow())
-	// No deadline: the held client's waits end at the test's give-up (openKnownHeld).
 	ctx := context.Background()
 	leader := func(t *testing.T, sessionID string) bus.LeaderEntry {
 		t.Helper()
@@ -164,8 +163,6 @@ func TestOnlyARegistrationCreatesAKnownSessionRecord(t *testing.T) {
 		}
 		return record, found
 	}
-	// deleted records sessionID as a registration and then deletes its record past the store, and
-	// answers the revision of the delete marker the leader holds.
 	deleted := func(t *testing.T, sessionID string) uint64 {
 		t.Helper()
 		if err := register(t, known, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.deleted"}, Principal: person}); err != nil {
@@ -180,8 +177,6 @@ func TestOnlyARegistrationCreatesAKnownSessionRecord(t *testing.T) {
 		}
 		return marker.Revision
 	}
-	// holdInCopy puts sessionID's record naming person, recorded, in the store's copy behind a fence
-	// above revision, as a copy whose watcher has not applied what removed the record holds it.
 	holdInCopy := func(t *testing.T, sessionID string, revision uint64) {
 		t.Helper()
 		watcher := known.watch()
@@ -195,9 +190,8 @@ func TestOnlyARegistrationCreatesAKnownSessionRecord(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name, sessionID string
-		// prepare leaves the bucket's leader holding no record of the session.
-		prepare func(t *testing.T, sessionID string)
-		write   func(sessionID string) error
+		prepare         func(t *testing.T, sessionID string)
+		write           func(sessionID string) error
 	}{
 		{"case: an interest change of a session that never registered writes nothing", "ses_create_never",
 			func(*testing.T, string) {},

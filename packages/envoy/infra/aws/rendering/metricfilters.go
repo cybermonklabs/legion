@@ -151,13 +151,6 @@ var ListenerLogSignals = []LogSignal{
 			"as described in packages/envoy/infra/README.md#envoy-infra-buckets. Read %s for the bucket.",
 	},
 	{
-		// A session consumer's filter a listener held rather than rebuild from a missing interest
-		// row: the ERROR a rebuild logs when the session's row is missing while the session is not
-		// gone (cmd/listener/interest_row_held.go, interestRowHeldLine). The listener logs it at
-		// the held rebuild and again each minute for each session it still holds, until a re-check
-		// from the buckets' leaders finds the row stored or the session gone, or a relay restart of
-		// the session finds the row stored on the interest bucket's leader, so the alarm stays raised
-		// while any session is held.
 		alarm:  "interest-row-held",
 		metric: "InterestRowsHeld",
 		filters: []struct{ name, pattern string }{
@@ -175,11 +168,6 @@ var ListenerLogSignals = []LogSignal{
 			"errors and the interest bucket's health, and %s for the line's session_id, writer and cause.",
 	},
 	{
-		// A role handover a listener held because the replaced session has no known-session
-		// record while its subject holds unread messages: the ERROR a handover pass logs
-		// (cmd/listener/role_handover.go, handoverPendingLine) at each five-minute pass that finds
-		// the mail waiting, or whose check for it did not finish in time
-		// (cmd/listener/role_takeover.go), so the alarm stays raised while the handover is pending.
 		alarm:  "handover-pending",
 		metric: "HandoversPending",
 		filters: []struct{ name, pattern string }{

@@ -273,10 +273,6 @@ func plantInterestRowMoved(t *testing.T) {
 	c.fullThenUnchanged(t, s, "an unsubscribe on a second listener")
 }
 
-// A rebuild held over a missing interest row: the row's messages removed from the bucket's stream
-// with no marker, so rig A's copy still holds the row its unchanged path decides from, and then a
-// refollow that finds the row missing and holds, on the answering listener and on a second
-// listener. The full registration that follows stores the row again.
 func plantInterestRowHeld(t *testing.T) {
 	c := newCauseCase(t, causeRigConfig{})
 	s := newCauseSession(t, "held", "notifications.team.causes")
@@ -298,8 +294,6 @@ func plantInterestRowHeld(t *testing.T) {
 			t.Fatalf("refollow %s's missing row on %s: %v", s.id, where, err)
 		}
 		requireCauseLogged(t, rig, s, interestRowHeldLine, before)
-		// The hold reaches the answering listener through the rewrite of the session's entry,
-		// made off this goroutine.
 		rig.deps.consumers.rewrites.await(testwait.Context(t))
 	}
 	requireRowStored := func(where string) {

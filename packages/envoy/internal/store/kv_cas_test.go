@@ -139,11 +139,8 @@ func TestAnInterestWriteThatLosesEveryRaceIsAConflict(t *testing.T) {
 	}
 }
 
-// errLeaderUnread is a read the bucket stream's leader did not answer.
 var errLeaderUnread = errors.New("the stream's leader did not answer the read")
 
-// leaderUnreadKV is conflictingInterestKV whose reads from the stream's leader (bus.LeaderReads)
-// fail with errLeaderUnread.
 type leaderUnreadKV struct {
 	*conflictingInterestKV
 }

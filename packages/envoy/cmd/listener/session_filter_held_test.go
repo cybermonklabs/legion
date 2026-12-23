@@ -20,15 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The ways a session's interest row goes missing while the session is not gone, none of them a
-// removal: a removal that empties a row stores it with no topics (store.Registry.Remove), so each
-// of these is a row the bucket lost. A delete marker stands for an expiry or a listener of an
-// earlier build that deleted the row an unsubscribe emptied; a stream message removed with no
-// marker for a restore that lost the key, which the listener's copy of the bucket never hears of
-// and goes on holding; a value this build cannot decode for a damaged record.
 var missingRowCauses = []struct {
 	name  string
-	cause string // the cause the held line and its count carry
+	cause string
 	lose  func(t *testing.T, rig *sessionConsumerRig, sessionID string)
 }{
 	{"deleted", "absent", func(t *testing.T, rig *sessionConsumerRig, sessionID string) {
@@ -55,14 +49,6 @@ var missingRowCauses = []struct {
 	}},
 }
 
-// heldRebuildCase is one writer of a session consumer's filter from the stored row. prepare, set
-// for the relay's restarts, makes the run the restart restarts before any followed-topic message is
-// stored; rebuild loses the row (lose) and makes the writer's write over it as the listener makes
-// it, and answers the pull a restart started. writer is what the hold's line and count name it by,
-// and restart says the writer is the relay's own restart, which a hold leaves pulling nothing.
-// settles says the restart's consumer call lands the filter of the row it read, which its settle
-// then corrects from the bucket's newest row (sessionRelays.settleFilter); a keep sends no call and
-// settles nothing.
 type heldRebuildCase struct {
 	name    string
 	writer  string
@@ -72,10 +58,6 @@ type heldRebuildCase struct {
 	rebuild func(t *testing.T, rig *relayRig, sessionID string, run *relayRun, lose func()) *bus.SessionPull
 }
 
-// heldRebuildCases are the writers that read the row to rebuild a session consumer's filter: the
-// relay's restart through each of its three consumer calls, an unsubscribe's refollow, the settle
-// of a registration this listener did not answer, the repair after a registration, and the
-// narrowing of a controller role's former holder.
 var heldRebuildCases = []heldRebuildCase{
 	{name: "relay restart through KeepListed", writer: filterAfterRestart, restart: true, prepare: func(t *testing.T, rig *relayRig, sessionID string) *relayRun {
 		t.Helper()
@@ -91,8 +73,6 @@ var heldRebuildCases = []heldRebuildCase{
 	}, rebuild: restartHeld},
 	{name: "relay restart through RestartAtFloorDroppingRequests", writer: filterAfterRestart, restart: true, settles: true, prepare: func(t *testing.T, rig *relayRig, sessionID string) *relayRun {
 		t.Helper()
-		// The run's pull that ended (relayRun.lost) is what sends its next restart through
-		// RestartAtFloorDroppingRequests.
 		_, pull, outcome := rig.relays.restart(testwait.Context(t), &relayRun{sessionID: sessionID, done: make(chan struct{}), resume: make(chan uint64, 1)})
 		if pull == nil {
 			t.Fatalf("the restart before the case pulled nothing for %s, outcome %v", sessionID, outcome)
@@ -108,12 +88,6 @@ var heldRebuildCases = []heldRebuildCase{
 	}},
 	{name: "settle of an unanswered registration", writer: filterAfterUnansweredRegistration, rebuild: func(t *testing.T, rig *relayRig, sessionID string, _ *relayRun, lose func()) *bus.SessionPull {
 		t.Helper()
-		// After each pass's consumer call another writer stores the session's key, so the pass's
-		// write is refused (store.ErrInterestPlanConflict): a value no row decodes from, which the
-		// next pass plans over, and after the last pass a row that is then lost. The registration
-		// is answered nothing, and its settle rebuilds the filter from the row it lost. A loss at
-		// every pass would not do for a row removed with no marker: the next pass plans over no
-		// row, and its write, which expects none, lands.
 		passes := 0
 		rig.deps.consumers.afterRegisterFilter = func() {
 			passes++
@@ -152,7 +126,6 @@ var heldRebuildCases = []heldRebuildCase{
 	}},
 }
 
-// restartHeld is a relay restart's rebuild: it loses the row, then restarts run.
 func restartHeld(t *testing.T, rig *relayRig, _ string, run *relayRun, lose func()) *bus.SessionPull {
 	t.Helper()
 	lose()
@@ -160,11 +133,6 @@ func restartHeld(t *testing.T, rig *relayRig, _ string, run *relayRun, lose func
 	return pull
 }
 
-// restartSettleHeld is a relay restart whose row is lost after the restart read it
-// (afterStoredRowRead) and before its settle reads the bucket again. With newer set, a newer row
-// naming one more topic (heldAdded) is stored first, and it is that row the bucket loses: the
-// restart's consumer call lands the filter of the row it read, which lacks that topic, and a pull
-// under it would skip that topic's messages. The settle holds either way (fenceFilterWrite's judge).
 func restartSettleHeld(newer bool) func(t *testing.T, rig *relayRig, sessionID string, run *relayRun, lose func()) *bus.SessionPull {
 	return func(t *testing.T, rig *relayRig, sessionID string, run *relayRun, lose func()) *bus.SessionPull {
 		t.Helper()
@@ -187,9 +155,6 @@ func restartSettleHeld(newer bool) func(t *testing.T, rig *relayRig, sessionID s
 	}
 }
 
-// heldFollowed is the topic every case's session follows, heldMessage a subject on it, and
-// heldAdded the topic a newer row names that the bucket loses under a settle (restartSettleHeld),
-// heldAddedMessage a subject on it.
 const (
 	heldFollowed     = "notifications.dispatch.issue.HELDFOLLOWED.>"
 	heldMessage      = "notifications.dispatch.issue.HELDFOLLOWED.comment"
@@ -275,9 +240,6 @@ func TestAHeldInterestRowSkipsNoFollowedMessageOnAnyRebuild(t *testing.T) {
 	})
 }
 
-// requireRestartHeld is a relay restart's case: no pull while held, and no followed-topic message
-// delivered until the restart after the session's next heartbeat pulls each of them in order. That
-// restart drops the session from the held set at once, before any re-check.
 func requireRestartHeld(t *testing.T, writer heldRebuildCase, cause, sessionID string, lose func(*testing.T, *sessionConsumerRig, string)) {
 	t.Helper()
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
@@ -321,8 +283,6 @@ func requireRestartHeld(t *testing.T, writer heldRebuildCase, cause, sessionID s
 	}
 }
 
-// requirePullingHeld is the case of a writer other than the relay's restart: the relay pulling
-// when it holds goes on delivering every followed-topic message.
 func requirePullingHeld(t *testing.T, writer heldRebuildCase, cause, sessionID string, lose func(*testing.T, *sessionConsumerRig, string)) {
 	t.Helper()
 	rig := newRelayRig(t)
@@ -348,12 +308,6 @@ func requirePullingHeld(t *testing.T, writer heldRebuildCase, cause, sessionID s
 	requireFrames(t, standIn.receive(t, 1), after)
 }
 
-// requireClaimLeavesTheHold is the case of a role claim by a session whose row the bucket lost,
-// or holds in a form this build cannot decode, before any registration: the claim is answered 200
-// with an empty topic list and writes no row, since only a registration creates one or replaces
-// one this build cannot decode, so every writer after it still holds. A claim that stored a row of
-// its role topic alone would end the hold, and the next relay restart would narrow the filter to
-// that row and skip every topic the session follows.
 func requireClaimLeavesTheHold(t *testing.T, name, cause string, loseRow func(*testing.T, *sessionConsumerRig, string)) {
 	t.Helper()
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
@@ -416,12 +370,6 @@ func requireClaimLeavesTheHold(t *testing.T, name, cause string, loseRow func(*t
 	}
 }
 
-// requireLaggingCopyLeavesTheHold is the case of a held session whose interest bucket copy lags
-// its leader: a direct get still answers the row the leader no longer holds. Each relay restart of
-// the session after that, through each of its three consumer calls, reads the row from the leader
-// and holds: it makes no consumer call and no pull, and the listener still holds the session. A
-// restart that read the copy would build its filter from the lost row, pull, and drop the session
-// from the held set while the row is missing.
 func requireLaggingCopyLeavesTheHold(t *testing.T) {
 	t.Helper()
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
@@ -504,9 +452,7 @@ func requireLaggingCopyLeavesTheHold(t *testing.T) {
 func TestARestartWhoseSettleMeetsACopyBehindItsLeaderPullsUnderTheNewestRow(t *testing.T) {
 	t.Parallel()
 	for _, behind := range []struct {
-		name string
-		// newer stores the newer row in kv, given the row the restart read, and answers what the
-		// copy behind answers the nth direct get of the row from then on (laggingInterestKV).
+		name  string
 		newer func(t *testing.T, kv natsgo.KeyValue, read natsgo.KeyValueEntry) func(n int32) (natsgo.KeyValueEntry, error)
 	}{
 		{"restarts_row_after_the_settles_read", func(t *testing.T, kv natsgo.KeyValue, read natsgo.KeyValueEntry) func(int32) (natsgo.KeyValueEntry, error) {
@@ -568,7 +514,6 @@ func TestARestartWhoseSettleMeetsACopyBehindItsLeaderPullsUnderTheNewestRow(t *t
 	}
 }
 
-// storeNewerRow stores under read's key the row read holds with topic added, at a higher revision.
 func storeNewerRow(t *testing.T, kv natsgo.KeyValue, read natsgo.KeyValueEntry, topic string) {
 	t.Helper()
 	var row map[string]any
@@ -600,8 +545,6 @@ func TestTheRecheckKeepsASessionHeldAgainAfterItsRead(t *testing.T) {
 	heartbeat := consumerRegistration(sessionID, "epoch-1", heldFollowed)
 	rig.subscribe(t, heartbeat)
 	bucket := interestBucket(t, rig.sessionConsumerRig)
-	// hold may run on the goroutine of the re-check's bounded read, so it fails the case with
-	// Errorf alone.
 	hold := func() {
 		if err := bucket.Delete(sessionID); err != nil {
 			t.Errorf("delete %s's interest row: %v", sessionID, err)
@@ -636,9 +579,6 @@ func TestTheRecheckKeepsASessionHeldAgainAfterItsRead(t *testing.T) {
 	requireRowStored(t, rig, sessionID, held)
 }
 
-// requireHeldRebuild fails the row unless the writer's rebuild held: the filter is the one before
-// it, the count for its writer and cause rose, the listener holds the session, and the held line
-// names the writer and the cause.
 func requireHeldRebuild(t *testing.T, rig *relayRig, sessionID string, filter []string, writer heldRebuildCase, cause string, counted func(writer, cause string) int64, held func() int64) {
 	t.Helper()
 	if got := rig.filters(t, sessionID); !slices.Equal(got, filter) {
@@ -653,8 +593,6 @@ func requireHeldRebuild(t *testing.T, rig *relayRig, sessionID string, filter []
 	requireHeldLine(t, rig.sessionConsumerRig, sessionID, writer.writer, cause)
 }
 
-// requireHeldAMinuteLater fails the row unless the minute's re-check, with no registration since
-// the hold, keeps the session held, logs the held line again and leaves the filter as it was.
 func requireHeldAMinuteLater(t *testing.T, rig *relayRig, sessionID string, filter []string, held func() int64) {
 	t.Helper()
 	lines := len(heldLines(t, rig.sessionConsumerRig, sessionID))
@@ -670,8 +608,6 @@ func requireHeldAMinuteLater(t *testing.T, rig *relayRig, sessionID string, filt
 	}
 }
 
-// requireNothingPulled fails the row unless sessionID's consumer has delivered nothing from the
-// followed-topic message at first on and no pull request of it waits at the server.
 func requireNothingPulled(t *testing.T, rig *relayRig, sessionID string, first uint64) {
 	t.Helper()
 	info, err := rig.consumers.Info(testwait.Context(t), sessionID)
@@ -686,8 +622,6 @@ func requireNothingPulled(t *testing.T, rig *relayRig, sessionID string, first u
 	}
 }
 
-// requireRowStored fails the row unless the session's heartbeat stored its row with the topic it
-// follows and the minute's re-check after it holds the session no more.
 func requireRowStored(t *testing.T, rig *relayRig, sessionID string, held func() int64) {
 	t.Helper()
 	requireRowStoredAgain(t, rig, sessionID)
@@ -697,8 +631,6 @@ func requireRowStored(t *testing.T, rig *relayRig, sessionID string, held func()
 	}
 }
 
-// requireRowStoredAgain fails the row unless the session's heartbeat stored its row with the topic
-// it follows.
 func requireRowStoredAgain(t *testing.T, rig *relayRig, sessionID string) {
 	t.Helper()
 	row, _, err := rig.harness.registry.RefreshAt(testwait.Context(t), sessionID)
@@ -707,8 +639,6 @@ func requireRowStoredAgain(t *testing.T, rig *relayRig, sessionID string) {
 	}
 }
 
-// storedRowBytes is the value the interest bucket holds under sessionID's key, "" where it holds
-// none.
 func storedRowBytes(t *testing.T, rig *sessionConsumerRig, sessionID string) string {
 	t.Helper()
 	entry, err := interestBucket(t, rig).Get(sessionID)
@@ -807,8 +737,6 @@ func TestASessionThatFollowsNothingOrIsGoneIsNeverHeld(t *testing.T) {
 		token := rig.personToken(sessionID, "PRIV")
 		requireStatus(t, rig.subscribe(t, token, sessionID, pruned), http.StatusOK, "the registration")
 		rig.tick(t)
-		// The pass the tick runs reads the answer that no longer names acme/two after its own
-		// prune, so the prune below is the one that removes it.
 		rig.repositories.answer("PRIV", "acme/pub")
 		rig.tick(t)
 		pruneEdgeInterests(testwait.Context(t), rig.deps, "test-machine")
@@ -830,8 +758,6 @@ func TestASessionThatFollowsNothingOrIsGoneIsNeverHeld(t *testing.T) {
 			if recorder.Code != http.StatusOK {
 				t.Fatalf("DELETE /v1/sessions/%s: status %d %s, want 200", sessionID, recorder.Code, recorder.Body.String())
 			}
-			// The stop's delete of the consumer runs after the answer and reads the consumer's
-			// floor first (deleteAfterAnswer), a read the count below would take for the rebuilds'.
 			rig.deps.consumers.awaitDeletes(testwait.Context(t))
 		}},
 		{"its record standing past the gone horizon", func(t *testing.T, rig *relayRig, _ string) {
@@ -870,10 +796,6 @@ func TestASessionThatFollowsNothingOrIsGoneIsNeverHeld(t *testing.T) {
 	}
 }
 
-// countConsumerCalls counts each read and create of sessionID's consumer that rig's listener sends
-// from now on, and returns the func that stops the count and answers the calls it counted. A
-// delete is not counted: a clean stop's own delete of the consumer runs after the stop is answered
-// (deleteAfterAnswer), whatever a rebuild after the stop does.
 func countConsumerCalls(rig *relayRig, sessionID string) func() []string {
 	name, _ := bus.SessionConsumerName(sessionID)
 	var mu sync.Mutex
@@ -900,8 +822,6 @@ func countConsumerCalls(rig *relayRig, sessionID string) func() []string {
 	}
 }
 
-// requireNeverHeld fails the row unless nothing after what held sessionID: no held line, every
-// held-rebuild count at 0 and no session held.
 func requireNeverHeld(t *testing.T, rig *sessionConsumerRig, sessionID, what string, counted func(writer, cause string) int64, held func() int64) {
 	t.Helper()
 	if lines := heldLines(t, rig, sessionID); len(lines) != 0 {
@@ -919,8 +839,6 @@ func requireNeverHeld(t *testing.T, rig *sessionConsumerRig, sessionID, what str
 	}
 }
 
-// interestBucket is the interest bucket on rig's server, written past the registry the way a
-// bucket loses a row.
 func interestBucket(t *testing.T, rig *sessionConsumerRig) natsgo.KeyValue {
 	t.Helper()
 	kv, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
@@ -930,7 +848,6 @@ func interestBucket(t *testing.T, rig *sessionConsumerRig) natsgo.KeyValue {
 	return kv
 }
 
-// heldLines are the lines of rig's log that report a held rebuild of sessionID's filter.
 func heldLines(t *testing.T, rig *sessionConsumerRig, sessionID string) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
@@ -945,8 +862,6 @@ func heldLines(t *testing.T, rig *sessionConsumerRig, sessionID string) []map[st
 	return lines
 }
 
-// requireHeldLine fails the row unless rig's log reports a held rebuild of sessionID's filter by
-// writer over a row missing for cause.
 func requireHeldLine(t *testing.T, rig *sessionConsumerRig, sessionID, writer, cause string) {
 	t.Helper()
 	for _, line := range heldLines(t, rig, sessionID) {

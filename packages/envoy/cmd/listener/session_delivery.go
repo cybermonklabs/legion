@@ -107,14 +107,8 @@ type sessionDelivery struct {
 	afterDeleteRepairFence func(sessionID string)
 	afterLand              func(sessionID string)
 	registrationCallBudget time.Duration
-	// interestRowHeld counts the rebuilds of a session consumer's filter held because the
-	// session's interest row was missing while the session was not gone
-	// (envoy_listener_interest_row_held_total, holdForMissingRow), by writer and cause, and
-	// rowsHeld is the sessions held now, which a session leaves once a read from the leaders shows
-	// its hold ended: the minute's re-check (recheckHeldRows), or a relay restart's read of its row
-	// from the interest bucket's leader (readRebuildRow).
-	interestRowHeld *metrics.Counter
-	rowsHeld        interestRowsHeld
+	interestRowHeld        *metrics.Counter
+	rowsHeld               interestRowsHeld
 	// locks keeps the consumer calls made for one session one at a time: a registration's create or
 	// filter update, an unsubscribe's filter update, the relay's restart at the ack floor, which
 	// deletes the consumer and creates it again when a message awaits an ack, and the one delete
@@ -397,9 +391,6 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 		case registeredNoConsumerDelivery:
 			return 0, filterWriteSettled
 		case registeredHeld:
-			// The session's row is missing while the session is not gone: the read held, and
-			// logged, counted and marked that hold (holdForMissingRow), so this pass plans nothing
-			// and the filter the pass before it left stands.
 			return 0, filterWriteHeld
 		case registeredReadFailed:
 			m.registrations.mark(sessionID)
@@ -468,9 +459,6 @@ const (
 	registeredTargetBuilt registeredFinding = iota
 	registeredRecordGone
 	registeredNoConsumerDelivery
-	// registeredHeld is an interest row missing while the session is not gone
-	// (holdForMissingRow, which logged, counted and marked the hold): the caller plans nothing and
-	// leaves the consumer as it is.
 	registeredHeld
 	registeredReadFailed
 )
@@ -1355,16 +1343,6 @@ func (m *sessionDelivery) refollow(ctx context.Context, d *listenerDeps, session
 	return nil
 }
 
-// refollowStrict is refollow for a registration refused for a private project's topic
-// (dropRefusedStored), which answers its client by how the consumer's filter write ended: every
-// failure of the write, a lock that was not free and an update the server refused among them, is
-// its error (strictFilterWrite), and the route answers the retryable 503 for each but a hold, so
-// the client's next registration repairs the filter. A pass held over a missing row
-// (holdForMissingRow) is errFilterHeld: the consumer keeps its filter, and the relay withholds the
-// private project's frames that filter still matches by the broker token's projects the refusal
-// narrowed the session's entry to (dropRefusedStored, privateWithholds), so the route answers the
-// 403. A listener that holds no session consumers has no filter to repair. Every other caller keeps
-// refollow, which leaves such a failure to the session's next heartbeat.
 func (m *sessionDelivery) refollowStrict(ctx context.Context, d *listenerDeps, sessionID string) error {
 	entry, err := d.sessions.Get(sessionID)
 	if err != nil || entry.Delivery != session.DeliveryConsumer {

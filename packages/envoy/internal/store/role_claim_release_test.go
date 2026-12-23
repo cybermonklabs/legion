@@ -25,10 +25,6 @@ func claimRoleAs(t *testing.T, reg *Registry, sessionID, machineID, role, instan
 	}
 }
 
-// registerBeforeClaim stores sessionID's row with no topics where the bucket holds none, as the
-// session's registration does: a claim merges its role's lane topic only into a row the session's
-// registration stored (mergeStoredRow). A row the bucket holds, an undecodable one among them, is
-// left as it is.
 func registerBeforeClaim(t *testing.T, reg *Registry, sessionID, machineID string) {
 	t.Helper()
 	if _, _, err := reg.RefreshAt(context.Background(), sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {

@@ -567,27 +567,13 @@ const (
 	passCopies passVerdict = iota
 	passWaits
 	passRefused
-	// passPending: the known-session bucket holds no record of a handover's replaced session, so
-	// no record shows the two sessions register as one principal. The record copies nothing while
-	// that holds, as for passRefused, and its hour does not move; a pass that does not finish the
-	// record tells the successor, and pages where the replaced session holds a message the pass
-	// would copy (handoverPending).
 	passPending
 )
 
-// takeoverBase is record's base time: the claim's time, or the last time a pass found the previous
-// holder holding the role, or a handover's replaced session live (HolderSeenAt), where that is
-// later. A pass copies a role message stored within its keep window before it or later
-// (takenMessage), and a handover record's life runs from it.
 func takeoverBase(record bus.TakeoverRecord) time.Time {
 	return time.UnixMilli(max(record.ClaimedAt, record.HolderSeenAt))
 }
 
-// floorStart is where a read of previous's own agent subject from the floor of previous's session
-// consumer starts: the sequence after that floor, or after the floor the listener recorded when it
-// deleted that consumer (bus.Client.SessionReadFloor), with known set; and with neither, 1, the
-// subject's first message, where a handover's pass starts once it has missed the floor
-// (takeoverStart) and a pending pass's mail check starts (handoverUnread).
 func floorStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous string) (uint64, bool, error) {
 	floor, known, err := cfg.client.SessionReadFloor(ctx, previous)
 	switch {
@@ -670,12 +656,6 @@ func takenFrame(data []byte, role, previous string, handover bool) (roleFrame, t
 	return roleFrame{}, takenNone
 }
 
-// takenMessage is what a pass of record, a handover record where handover is set, does with
-// message, read from the previous session's own agent subject: takenFrame's judgement, except
-// that a role message stored more than its keep window (keptCopyWindow) before base, the record's
-// base time (takeoverBase), is copied nowhere. A pass copies by it (runTakeoverPass), and a
-// pending pass's mail check counts by it (handoverUnread), so the check pages for what a pass
-// would copy and nothing else.
 func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover bool, base time.Time) (roleFrame, takenKind) {
 	frame, kind := takenFrame(message.Data, record.Role, record.Previous, handover)
 	if kind == takenRoleCopy && message.Time.Before(base.Add(-keptCopyWindow(message))) {

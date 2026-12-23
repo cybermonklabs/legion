@@ -1567,10 +1567,6 @@ func main() {
 	kvLoopsDone = append(kvLoopsDone, startSessionConsumerSweep(kvLoopsCtx, clock.Real(), delivery, ready, consumerSweep, sessions,
 		sessionConsumerSweepInterval, sweepPhase(sweepPhaseSeed("session consumer sweep"), sessionConsumerSweepInterval)))
 
-	// The re-check of the sessions whose filter rebuilds this listener holds for a missing interest
-	// row (recheckHeldRows): each minute it drops a session whose row is stored again or that is
-	// gone, and logs the held line again for each one still held. Every listener runs it over the
-	// sessions it held itself.
 	kvLoopsDone = append(kvLoopsDone, startSweep(kvLoopsCtx, clock.Real(), interestRowRecheckInterval,
 		sweepPhase(sweepPhaseSeed("interest row recheck"), interestRowRecheckInterval),
 		func(ctx context.Context) { delivery.recheckHeldRows(ctx, registry, sessions) }))

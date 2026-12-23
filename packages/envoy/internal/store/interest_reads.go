@@ -180,9 +180,6 @@ func (r *Registry) readInterest(ctx context.Context, sessionID string, read inte
 		}
 		value, revision = leader.Value, leader.Revision
 	} else {
-		// refused records that the direct get answered a value rowOf refused, which the leader read
-		// after it is to confirm: a failure of that read alone is ErrInterestRefusedUnread. The call
-		// may run on a goroutine of its own beside the bound (bus.BoundedOn).
 		var refused atomic.Bool
 		stored, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LatestEntry, error) {
 			if latest {
