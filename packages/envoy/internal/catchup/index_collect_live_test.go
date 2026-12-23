@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
@@ -75,10 +77,16 @@ func rewriteKey(t *testing.T, r *rig, key string, value []byte) uint64 {
 }
 
 // recordedReads is each stream message get a replica sent on its storage and its pinned connection,
-// each answered by the leader.
+// each answered by the leader, and each subject filter that a client named over the bucket's stream
+// in a STREAM.INFO request (subjects_filter) or a consumer's create (filter_subject,
+// filter_subjects), which the operator's subscriptions to those API subjects receive beside the
+// server.
 type recordedReads struct {
-	mu    sync.Mutex
-	reads []bus.StreamRead
+	mu       sync.Mutex
+	reads    []bus.StreamRead
+	operator *natsgo.Conn
+	requests []*natsgo.Subscription
+	filters  []string
 }
 
 func (rr *recordedReads) answer(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
@@ -88,29 +96,124 @@ func (rr *recordedReads) answer(read bus.StreamRead, leader func() (bus.SubjectM
 	return leader()
 }
 
-func recordReads(t *testing.T, a *replica) *recordedReads {
+func recordReads(t *testing.T, r *rig, a *replica) *recordedReads {
 	t.Helper()
-	rr := &recordedReads{}
+	rr := &recordedReads{operator: r.operator}
 	t.Cleanup(catchup.AnswerStoreReadsForTest(a.service, rr.answer))
 	answerPinnedReads(t, a, rr.answer)
+	stream := catchuptest.ContextRecordsStream
+	for _, subject := range []string{"$JS.API.STREAM.INFO." + stream, "$JS.API.CONSUMER.CREATE." + stream, "$JS.API.CONSUMER.CREATE." + stream + ".>", "$JS.API.CONSUMER.DURABLE.CREATE." + stream + ".>"} {
+		sub, err := r.operator.SubscribeSync(subject)
+		if err != nil {
+			t.Fatalf("subscribe to %s: %v", subject, err)
+		}
+		t.Cleanup(func() { _ = sub.Unsubscribe() })
+		rr.requests = append(rr.requests, sub)
+	}
+	if err := r.operator.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the operator's subscriptions: %v", err)
+	}
 	return rr
 }
 
-// requireIndexReadByItsSubject fails t unless the replica read the follower index key follower by
-// its own subject with last_by_subj, and never read a filter over the follower index keys.
-func requireIndexReadByItsSubject(t *testing.T, rr *recordedReads, follower string) {
+// requestFilters is each subject filter the recorded API requests named so far. The replica's
+// connections reach the operator's server, which queues a request's copy to the operator as it
+// takes the request, so the operator's flush after the requests finds every copy delivered.
+func (rr *recordedReads) requestFilters(t *testing.T) []string {
 	t.Helper()
+	if err := rr.operator.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the operator's connection: %v", err)
+	}
+	for _, sub := range rr.requests {
+		for {
+			msg, err := sub.NextMsg(time.Millisecond)
+			if errors.Is(err, natsgo.ErrTimeout) {
+				break
+			}
+			if err != nil {
+				t.Fatalf("read the requests on %s: %v", sub.Subject, err)
+			}
+			var request struct {
+				SubjectsFilter string `json:"subjects_filter"`
+				Config         struct {
+					FilterSubject  string   `json:"filter_subject"`
+					FilterSubjects []string `json:"filter_subjects"`
+				} `json:"config"`
+			}
+			if len(msg.Data) != 0 {
+				if err := json.Unmarshal(msg.Data, &request); err != nil {
+					t.Fatalf("the request on %s does not decode: %v: %q", msg.Subject, err, msg.Data)
+				}
+			}
+			for _, filter := range append([]string{request.SubjectsFilter, request.Config.FilterSubject}, request.Config.FilterSubjects...) {
+				if filter != "" {
+					rr.filters = append(rr.filters, filter)
+				}
+			}
+		}
+	}
+	return rr.filters
+}
+
+// filterTakes reports whether the subject filter takes in subject: a * stands for one token, and a
+// last > for one or more.
+func filterTakes(filter, subject string) bool {
+	tokens, subjectTokens := strings.Split(filter, "."), strings.Split(subject, ".")
+	for i, token := range tokens {
+		switch {
+		case token == ">":
+			return len(subjectTokens) > i
+		case i >= len(subjectTokens) || token != "*" && token != subjectTokens[i]:
+			return false
+		}
+	}
+	return len(tokens) == len(subjectTokens)
+}
+
+// requireNoFollowerIndexListing fails t if a read or an API request the recorder saw names a
+// wildcard filter over follower index keys: one under f., or one that takes in a follower index
+// key of follower's context that no topic names, as f.*.<ckey> does. The scan's walk of the whole
+// bucket is no such listing.
+func requireNoFollowerIndexListing(t *testing.T, rr *recordedReads, follower string) {
+	t.Helper()
+	ckey, _, _, ok := listenerwire.ParseCatchupIndexKey(follower)
+	if !ok {
+		t.Fatalf("%s is no index key", follower)
+	}
+	unnamed, err := listenerwire.CatchupFollowerIndexKey(strings.Repeat("0", 64), ckey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bucket := "$KV." + native.ContextRecordsBucket + "."
+	lists := func(filter string) bool {
+		return strings.ContainsAny(filter, "*>") && filter != bucket+">" &&
+			(strings.HasPrefix(filter, bucket+listenerwire.CatchupFollowerIndexKeyToken+".") || filterTakes(filter, bucket+unnamed))
+	}
+	for _, filter := range rr.requestFilters(t) {
+		if lists(filter) {
+			t.Errorf("a STREAM.INFO or a consumer's create named the filter %s over the follower index keys, want each key read by its own subject", filter)
+		}
+	}
 	rr.mu.Lock()
 	defer rr.mu.Unlock()
-	prefix := "$KV." + native.ContextRecordsBucket + "." + listenerwire.CatchupFollowerIndexKeyToken + "."
-	read := false
 	for _, r := range rr.reads {
-		if strings.HasPrefix(r.Subject, prefix) && strings.ContainsAny(r.Subject, "*>") {
+		if lists(r.Subject) {
 			t.Errorf("the replica read the follower index keys by the filter %s from %d, want each read by its own subject", r.Subject, r.Seq)
 		}
-		read = read || (r.Subject == "$KV."+native.ContextRecordsBucket+"."+follower && r.Seq == 0)
 	}
-	if !read {
+}
+
+// requireIndexReadByItsSubject fails t unless the replica read the follower index key follower by
+// its own subject with last_by_subj, and never listed the follower index keys
+// (requireNoFollowerIndexListing).
+func requireIndexReadByItsSubject(t *testing.T, rr *recordedReads, follower string) {
+	t.Helper()
+	requireNoFollowerIndexListing(t, rr, follower)
+	rr.mu.Lock()
+	defer rr.mu.Unlock()
+	if !slices.ContainsFunc(rr.reads, func(r bus.StreamRead) bool {
+		return r.Subject == "$KV."+native.ContextRecordsBucket+"."+follower && r.Seq == 0
+	}) {
 		t.Errorf("the replica never read the follower index key %s by its subject with last_by_subj", follower)
 	}
 }
@@ -118,8 +221,8 @@ func requireIndexReadByItsSubject(t *testing.T, rr *recordedReads, follower stri
 // A needed text more than 48 hours old is stored again alone: one put of the bytes read, naming its
 // head in Envoy-Context-Head, in no batch with an index key. Its follower index key, as old, is
 // stored again apart, built from the head key's session and context and fenced on the head. The
-// collector reads that key by its own subject with last_by_subj and reads no filter over the
-// follower index keys.
+// collector reads that key by its own subject with last_by_subj, and no read, STREAM.INFO or
+// consumer of the pass names a filter over the follower index keys.
 func TestCollectionStoresANeededTextAgainWithNoIndexKey(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
@@ -134,7 +237,7 @@ func TestCollectionStoresANeededTextAgainWithNoIndexKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reads := recordReads(t, a)
+	reads := recordReads(t, r, a)
 	clock.advance(49 * time.Hour)
 	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
 	textAfter := collectionPresent(t, r, text)
@@ -266,9 +369,9 @@ func TestCollectionDeletesTheIndexKeyOfALeftTopicAfter72Hours(t *testing.T) {
 
 // A context retired more than 72 hours ago loses its index keys in the fourth step, before its head.
 // The head delete's read of the context's live keys covers its pattern index keys, by the listing of
-// w.<ckey>.>, and its known follower index keys, each read by its subject: a w key or a known f key
-// that holds a value when the fifth step reads keeps the head, and the next pass collects the key
-// and then the head.
+// w.<ckey>.>, and its known follower index keys, each read by its subject and never by a listing of
+// f.*.<ckey>: a w key or a known f key that holds a value when the fifth step reads keeps the head,
+// and the next pass collects the key and then the head.
 func TestCollectionDeletesIndexKeysBeforeTheHeadAndTheHeadDeleteSeesThem(t *testing.T) {
 	const plain, pattern = "notifications.test.collect.head.plain", "notifications.test.collect.head.*.pattern"
 	retiredContext := func(t *testing.T) (*rig, *replica, *contextClient) {
@@ -326,9 +429,12 @@ func TestCollectionDeletesIndexKeysBeforeTheHeadAndTheHeadDeleteSeesThem(t *test
 			key, value := row.key(t, c)
 			collectionDeleted(t, r, key, "72h")
 			rewriteKey(t, r, key, value)
+			reads := recordReads(t, r, a)
 			if err := attempt.DeleteHeads(testnats.Context(t)); err != nil {
 				t.Fatal(err)
 			}
+			plainFollower, _ := indexKeysOf(t, c, plain, false)
+			requireNoFollowerIndexListing(t, reads, plainFollower)
 			if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Collect == nil {
 				t.Fatalf("the head delete left the live index key %s with the head %+v, want the head kept with its collection record", key, h)
 			}
@@ -392,9 +498,10 @@ func TestCollectionStoresAgainAnIndexKeyWhoseValueDoesNotMatch(t *testing.T) {
 // context that an earlier one left unproved, until a pass finishes it. A restore loses a follower
 // index key of a followed topic while every key of the context is under 48 hours old. In
 // first_pass the first pass under the restored identity proves the context and stores the key. In
-// next_pass the head is written again after the restore, above restored_through, and the source's
-// landing of that write is held through the first pass, which leaves the context unproved; the next
-// pass, once the write has landed, meets the context again, proves it and stores the key.
+// next_pass the replica writes the head again after the restore, above restored_through, by a
+// witness record of the registration, and the source's landing of that write is held through the
+// first pass, which leaves the context unproved; the next pass, once the write has landed, meets
+// the context again, proves it and stores the key.
 func TestAFirstPassUnderARestoredIdentityMeetsEveryHeadAndRestoresItsIndexKeys(t *testing.T) {
 	const topic = "notifications.test.collect.restored.index"
 	for _, row := range []struct {
@@ -406,7 +513,7 @@ func TestAFirstPassUnderARestoredIdentityMeetsEveryHeadAndRestoresItsIndexKeys(t
 			clock := &collectionClock{}
 			a := r.start("a", 0, replicaConfig{now: clock.now})
 			c := r.contextOf(1, rigSession, 0)
-			c.registered(topic)
+			registered := c.registered(topic)
 			collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
 			collectionPass(t, collector)
 			follower, _ := indexKeysOf(t, c, topic, false)
@@ -416,14 +523,20 @@ func TestAFirstPassUnderARestoredIdentityMeetsEveryHeadAndRestoresItsIndexKeys(t
 			restoreBucketFrom(t, r, c, snapshot)
 			if row.heldHead {
 				pauseHeadSource(t, r, epoch)
+				pair := native.ContextRetirementPair{Seq: registered.Commit.RegistrationSeq, Stream: registered.Commit.RegistrationStream}
+				if _, err := catchup.WitnessHeadForTest(testnats.Context(t), a.service, c.sid, c.ctx, pair); err != nil {
+					t.Fatalf("the witness record of the restored head: %v", err)
+				}
 				h := r.writer.Head(c.sid, c.ctx)
-				written := r.writer.WriteHead(c.sid, c.ctx, *h.Value, h.Revision)
+				if h.Value == nil || h.Value.Registration.Witness == nil || h.Value.Registration.Witness.Seq != pair.Seq || h.Value.Registration.Witness.Stream != pair.Stream || h.Revision <= snapshot.boundary {
+					t.Fatalf("the head after the restore is %+v at %d, want a witness record of %+v above restored_through %d", h.Value, h.Revision, pair, snapshot.boundary)
+				}
 				collectionPass(t, collector)
 				if msg, held := collectionKey(t, r, follower); held {
-					t.Fatalf("the pass that could not prove the head written above the stalled source stored %s: %+v", follower, msg)
+					t.Fatalf("the pass that could not prove the witness record written above the stalled source stored %s: %+v", follower, msg)
 				}
 				resumeHeadSource(t, r, epoch)
-				r.writer.Landed(c.sid, c.ctx, written)
+				r.writer.Landed(c.sid, c.ctx, h.Revision)
 			}
 			collectionPass(t, collector)
 			msg, held := collectionKey(t, r, follower)
