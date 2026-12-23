@@ -174,10 +174,12 @@ private theorem nativeTurn {s t : RuleRunner.State} {p e limits}
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact fromFrame (sameAttempts rfl)
   case replaceSilent => exact fromFrame (writesNonRunning rfl (by intro impossible; cases impossible))
   case drain =>
-    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try first
       | exact fromFrame (sameAttempts rfl)
       | exact fromFrame (writesNonRunning rfl (by intro impossible; cases impossible))
       | cases ‹(NativeDrain.Event.fleet _).cutoverIssue = some _›
+    case cancelWorkerReservation =>
+      cases ‹Option Nat› <;> exact fromFrame (sameAttempts rfl)
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> first
       | exact fromFrame (sameAttempts rfl)
