@@ -111,7 +111,7 @@ theorem permanentDrainSettlesStart (r : Runner Original) (boot : Boots r) (dispa
       cases e : ((r.state n).native.drain.rows i).dispositions (.start, id) with
       | none => rfl
       | some d => exact (done ⟨n, later, d, e⟩).elim
-    obtain ⟨ordinaryCut, ordinaryAfter, noOrdinary⟩ := somedayNoOffer r .dispatch _ (dispose.1 i epoch (.start, id) effect) begin (by
+    obtain ⟨ordinaryCut, ordinaryAfter, noOrdinary⟩ := somedayNoOffer r .dispatch _ (dispose.1.1 i epoch (.start, id) effect) begin (by
       intro m later _ selected
       obtain ⟨d, found⟩ := selectedDispositionWritten r m i epoch (.start, id) effect selected
       exact done ⟨m+1, Nat.le_succ_of_le later, d, found⟩)

@@ -133,7 +133,8 @@ theorem ordinaryDrainEventuallyDisposes (r : Runner Original) (boot : Boots r) (
       cases found : ((r.state m).native.drain.rows issue).dispositions addr with
       | none => rfl
       | some outcome => exact (disposed ⟨m, later, outcome, found⟩).elim
-    obtain ⟨n, later, _, selected⟩ := service.2.2.2.2.2.2.2.2.2.2.2.1 issue epoch addr source entry
+    have dispositions : DrainDispositionService r := service.2.2.2.2.2.2.2.2.2.2.2.1
+    obtain ⟨n, later, _, selected⟩ := dispositions.1 issue epoch addr source entry
       (openDispositionRecurs r boot service limits configured entry issue epoch old target addr source stale stays
         queued undisposed noStart noHeld keeps)
     obtain ⟨outcome, written⟩ := selectedDispositionWritten r n issue epoch addr source selected

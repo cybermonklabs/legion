@@ -10,7 +10,7 @@ open Engine.V6 TimedFleet
 
 private def ReplyIssue (s : World) : DispatchDuty → IssueId → Prop
   | .deliver id, issue => ∃ report, s.agents.reports id = some report ∧ report.key.issue = issue
-  | .commit owner _, issue => owner = issue
+  | .commit _ decision, issue => decision.key.issue = issue
 
 private theorem fixedReplyIssue (r : Runner Original) (n : Nat) (duty : DispatchDuty)
     (ready : duty.effect.ready (world (r.state n))) :
@@ -19,7 +19,7 @@ private theorem fixedReplyIssue (r : Runner Original) (n : Nat) (duty : Dispatch
   | deliver id =>
     obtain ⟨report, _, known, _⟩ := ready
     exact ⟨report.key.issue, fun m later => ⟨report, authoredReportPersists r n id report known m later, rfl⟩⟩
-  | commit issue _ => exact ⟨issue, fun _ _ => rfl⟩
+  | commit _ decision => exact ⟨decision.key.issue, fun _ _ => rfl⟩
 
 private theorem windowEnablesCapture {s : RuleRunner.State} {issue addr row effect}
     (known : (world s).dispatch.issues issue = some row) (epoch : row.modeEpoch = effect.epoch)
