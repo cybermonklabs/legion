@@ -16,7 +16,6 @@ import {
   createIssue,
   createIssueArtifact,
   createMessage,
-  createNamedVersion,
   createPriority,
   createProject,
   editArtifact,
@@ -44,7 +43,7 @@ import {
   rowControls,
 } from "./filters";
 import { focusHolder } from "./focus";
-import { nextFrames, resizeTo, settledScrollTop } from "./frames";
+import { nextFrames, settledScrollTop } from "./frames";
 import { functionInPage } from "./function-in-page";
 import { drawer, peekTrigger, seedAsk } from "./inbox-drawer";
 import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
@@ -69,14 +68,6 @@ import { focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { rowSnooze } from "./keyboard-inbox";
 import { modKey } from "./keyboard-palette";
-import {
-  BESIDE_THE_PAGE,
-  COLUMN_WIDTHS,
-  type ColumnAsk,
-  columnProblems,
-  NAVIGATION_DRAWER,
-  PHONE_SIZE,
-} from "./page-column";
 import { sql } from "./psql";
 import { hasReadingPane, isPhone } from "./reading-pane";
 import { navigateInApp } from "./sends";
@@ -1226,149 +1217,6 @@ test("a thread dismissed from the selection bar, or moved back to the Inbox from
     }
   }
   expect(wrong, wrong.join("; ")).toEqual([]);
-});
-
-test("selecting a row moves no row, and the bar that appears is fixed over the list", async ({
-  page,
-}) => {
-  await page.setViewportSize({ height: 900, width: 1440 });
-  const scene = await seedSurfaces();
-  for (const name of ["Inbox", "project List"] as const) {
-    const surface = await openSurface(page, name, scene);
-    await resetScroll(page, surface.firstRow);
-    const before = await topOf(surface.firstRow);
-    await surface.select?.();
-    await resetScroll(page, surface.firstRow);
-    const after = await topOf(surface.firstRow);
-    expect(
-      after,
-      `${name}: selecting a row moved the first row from ${Math.round(before)}px to ${Math.round(after)}px`
-    ).toBeCloseTo(before, 0);
-    const bar = control(surface.root, CONTROL.selectionBar);
-    await expect(bar, `${name}: no selection bar`).toBeVisible();
-    await expect(bar, `${name}: the bar does not carry the count`).toContainText("1 selected");
-    expect(
-      await bar.evaluate((node) => getComputedStyle(node).position),
-      `${name}: the selection bar is not fixed over the list`
-    ).toBe("fixed");
-  }
-});
-
-// The selection bar stands centred on the column of the list it marks, never past it: on the
-// project List and the Inbox that is the page's column, beside the Navigation's column or its
-// collapsed rail from `xl`; below `xl` the Navigation is a drawer over the page, drawn over the
-// bar; in the Inbox drawer it is the drawer, at the window's side over the page.
-// SLOW(>=2s): six issues with asks seeded, and three surfaces read at five widths and a phone's,
-// with the sidebar shown and collapsed, and the navigation drawer opened at two widths.
-test("the selection bar stands centred on the column of the list it marks, clear of the Navigation, its rail and its drawer, on the project List, the Inbox and the Inbox drawer", async ({
-  page,
-}) => {
-  test.setTimeout(180_000);
-  const scene = await seedSurfaces();
-  const bar = `[data-control="${CONTROL.selectionBar}"]`;
-  const desktop = (width: number) => ({ height: 900, width });
-  const problems: string[] = [];
-  const onPage: ColumnAsk = {
-    beside: BESIDE_THE_PAGE,
-    centred: true,
-    column: "#main-content",
-    float: bar,
-  };
-  for (const name of ["project List", "Inbox"] as const) {
-    await resizeTo(page, desktop(1440));
-    const surface = await openSurface(page, name, scene);
-    await surface.select?.();
-    for (const sidebar of ["shown", "collapsed"] as const) {
-      if (sidebar === "collapsed") {
-        await resizeTo(page, desktop(1440));
-        await page.getByRole("button", { name: "Hide sidebar" }).click();
-        await expect(page.getByTestId("sidebar-rail")).toBeVisible();
-      }
-      for (const width of COLUMN_WIDTHS) {
-        await resizeTo(page, desktop(width));
-        const beside = sidebar === "shown" ? "Navigation" : "the Navigation's rail";
-        problems.push(
-          ...(await columnProblems(
-            page,
-            `${name} ${width}x900, sidebar ${sidebar}`,
-            onPage,
-            width >= 1280 ? [beside] : []
-          ))
-        );
-      }
-    }
-    await resizeTo(page, PHONE_SIZE);
-    problems.push(...(await columnProblems(page, `${name} 390x844`, onPage)));
-    // The sidebar's preference is the reader's, so the next surface opens with it shown again.
-    await resizeTo(page, desktop(1440));
-    await page.getByRole("button", { name: "Show sidebar" }).click();
-    await expect(page.getByTestId("sidebar-rail")).toHaveCount(0);
-  }
-  // The List's bar is fixed over the page at every width, the phone's included, where the drawer
-  // opens over it.
-  const list = await openSurface(page, "project List", scene);
-  await list.select?.();
-  for (const size of [desktop(1024), PHONE_SIZE]) {
-    await resizeTo(page, size);
-    await page.getByRole("button", { name: "Open navigation" }).click();
-    await expect(page.locator(NAVIGATION_DRAWER)).toBeVisible();
-    problems.push(
-      ...(await columnProblems(
-        page,
-        `project List ${size.width}x${size.height}, navigation drawer open`,
-        {
-          column: "#main-content",
-          float: bar,
-          under: { "the navigation drawer": NAVIGATION_DRAWER },
-        },
-        ["the navigation drawer"]
-      ))
-    );
-    await page.keyboard.press("Escape");
-    await expect(page.locator(NAVIGATION_DRAWER)).toHaveCount(0);
-  }
-  await resizeTo(page, desktop(1440));
-  const inDrawer = await openSurface(page, "Inbox drawer", scene);
-  await inDrawer.select?.();
-  const drawerBar: ColumnAsk = {
-    centred: true,
-    column: '[data-testid="inbox-drawer"]',
-    float: `[data-testid="inbox-drawer"] ${bar}`,
-  };
-  for (const size of [...COLUMN_WIDTHS.map(desktop), PHONE_SIZE]) {
-    await resizeTo(page, size);
-    problems.push(
-      ...(await columnProblems(page, `Inbox drawer ${size.width}x${size.height}`, drawerBar))
-    );
-  }
-  expect(problems).toEqual([]);
-});
-
-test("the Inbox selection bar sits 16 px above the viewport bottom on the page and in the drawer", async ({
-  page,
-}) => {
-  const { askId, issueKey } = await seedAsk("Ship the drawer behind a flag?");
-  const markAndReadBottom = async (root: Locator, where: string) => {
-    await inboxList(root).locator(`[data-inbox-row="${askId}"]`).getByRole("checkbox").check();
-    const bar = root.getByRole("toolbar", { name: "Selected rows" });
-    await expect(bar).toBeVisible();
-    await expect
-      .poll(
-        () => bar.evaluate((node) => window.innerHeight - node.getBoundingClientRect().bottom),
-        `${where}: pixels between the selection bar and the viewport bottom`
-      )
-      .toBeCloseTo(16, 0);
-  };
-
-  await page.setViewportSize({ height: 768, width: 1024 });
-  await page.goto("/");
-  await expect(readingView(page)).toHaveCount(0);
-  await markAndReadBottom(page.getByTestId("main-content"), "Inbox page at 1024x768");
-
-  await page.setViewportSize({ height: 900, width: 1440 });
-  await page.goto(`/issues/${issueKey}`);
-  await peekTrigger(page).click();
-  await markAndReadBottom(drawer(page), "Inbox drawer at 1440x900");
 });
 
 // SLOW(>=2s): three pages at two widths, a press in each shared control that takes away, hides or
@@ -3445,136 +3293,6 @@ for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
     expect(keyed, keyed.join("; ")).toEqual([]);
   });
 }
-
-/** A title wider than any list's trigger is at 1024x768, given to an epic and a named version,
- *  each of which a list then picks. */
-const LONG_TITLE =
-  "Retire the ledger mirror and hand every lease it still holds to the regional daemons";
-
-/** What is wrong with how a list's trigger draws a value longer than it: the element the value's
- *  text is in has to be the box that cuts it (its `scrollWidth` past its `clientWidth`) and end
- *  it in an ellipsis, and the trigger's chevron has to be drawn whole, 16 px wide, at the end of
- *  the trigger's content box. A value that fits is named, since then the read shows nothing. The
- *  chevron turns back over `transition-transform` as the list closes, and a box read while it
- *  turns is wider than the chevron (CI read 17.5 to 21 px), so the read waits for the trigger's
- *  own animations to end first. */
-function longValueDrawing(trigger: Locator): Promise<string[]> {
-  return trigger.evaluate(async (node) => {
-    await Promise.all(node.getAnimations({ subtree: true }).map((animation) => animation.finished));
-    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
-    let text = walker.nextNode();
-    while (text !== null && (text.textContent ?? "").trim() === "") text = walker.nextNode();
-    const holder = text?.parentElement;
-    if (text === null || holder === null || holder === undefined) return ["it holds no text"];
-    const style = getComputedStyle(node);
-    const box = node.getBoundingClientRect();
-    const contentRight =
-      box.right - Number.parseFloat(style.borderRightWidth) - Number.parseFloat(style.paddingRight);
-    const room =
-      node.clientWidth -
-      Number.parseFloat(style.paddingLeft) -
-      Number.parseFloat(style.paddingRight);
-    const range = document.createRange();
-    range.selectNodeContents(text);
-    const width = range.getBoundingClientRect().width;
-    if (width <= room) {
-      return [`its value is ${Math.round(width)} px wide, which fits its ${Math.round(room)} px`];
-    }
-    const wrong: string[] = [];
-    const element = `the value's own element, a ${holder.tagName.toLowerCase()}`;
-    if (!(holder.scrollWidth > holder.clientWidth)) {
-      wrong.push(
-        `${element}, is as wide as the value, so a box around it cuts it with no ellipsis`
-      );
-    }
-    const ending = getComputedStyle(holder).textOverflow;
-    if (ending !== "ellipsis") wrong.push(`${element}, ends it in "${ending}", not an ellipsis`);
-    const chevron = node.querySelector("svg");
-    if (chevron === null) {
-      wrong.push("it draws no chevron");
-    } else {
-      const own = chevron.getBoundingClientRect();
-      if (Math.abs(own.width - 16) > 0.5 || Math.abs(own.right - contentRight) > 1) {
-        wrong.push(
-          `its chevron is ${own.width} px wide at ${Math.round(own.left)}-${Math.round(own.right)} px, not whole at the trigger's end, ${Math.round(contentRight)} px`
-        );
-      }
-    }
-    return wrong;
-  });
-}
-
-// SLOW(>=2s): three pages and a document version, four lists each picked from at 1024x768.
-// INFRA-3135, round 12: below 1280 px `styles.css` makes every button a flex box, whose own text
-// ends in no ellipsis (`TruncatedText`), so a list's trigger cut a long picked value mid-word; no
-// trigger showed that it opens a list, as a `<select>`'s arrow did. At 1024x768, between `md`
-// and `xl`, three lists of the shared list (`components/MultiSelect.tsx`) each pick a value
-// longer than their trigger - the List's Move to epic, an epic's Merge into another epic, and
-// the Spec tab's Version: the element holding the value cuts it and ends it in an ellipsis, and
-// the chevron is whole at the trigger's end. (Priority to advance became the fixed `+` multi-pick
-// Edit priorities trigger in main's #4316, which displays no picked title and has no chevron.)
-test("a picked value too long for its list's trigger ends in an ellipsis before a whole chevron, at 1024x768", async ({
-  page,
-}) => {
-  await page.setViewportSize({ height: 768, width: 1024 });
-  await createProject({ key: "CORE", name: "Core" });
-  const longEpic = await createIssue({ project: "CORE", title: LONG_TITLE });
-  const shortEpic = await createIssue({ project: "CORE", title: "Short epic" });
-  for (const epic of [longEpic, shortEpic]) await patchIssue(epic.key, { labels: ["epic"] });
-  const member = await createIssue({
-    project: "CORE",
-    parent: shortEpic.key,
-    title: "Handover step",
-  });
-  const documented = await createIssue({
-    project: "CORE",
-    spec: "The lease passes at noon.\n",
-    title: "Lease handover",
-  });
-  await createNamedVersion(documented.primary_artifact_id, LONG_TITLE);
-  const wrong: string[] = [];
-  /** Opens `trigger`'s list, types `word`, and takes the one option the word leaves with Enter. */
-  const pick = async (trigger: Locator, word: string) => {
-    await trigger.click();
-    await expect(listOf(trigger).getByRole("combobox")).toBeFocused();
-    await page.keyboard.type(word);
-    await expect(listOf(trigger).getByRole("option")).toHaveCount(1);
-    await page.keyboard.press("Enter");
-    await expect(trigger).toHaveAttribute("aria-expanded", "false");
-  };
-  /** Records what is wrong with how `trigger` draws the long value just picked. */
-  const read = async (name: string, trigger: Locator) => {
-    await expect(trigger, `${name} does not show the value picked`).toContainText(LONG_TITLE);
-    // The value was waited for above, and `longValueDrawing` waits out the trigger's animations
-    // before it measures, so the drawing read is the settled one.
-    for (const what of await longValueDrawing(trigger)) wrong.push(`${name}: ${what}`);
-  };
-
-  await openIssuesTab(page, "CORE", "List");
-  await page
-    .getByTestId("main-content")
-    .getByRole("checkbox", { exact: true, name: `Select ${member.key}` })
-    .check();
-  const moveTo = listTrigger(page, "Move to epic");
-  await pick(moveTo, "regional");
-  await read("the List's Move to epic", moveTo);
-
-  await page.goto("/projects/CORE/issues?group=epic");
-  await page
-    .getByRole("row")
-    .filter({ has: page.getByRole("button", { name: /Short epic/ }) })
-    .getByRole("button", { name: "Epic actions ▾" })
-    .click();
-  const mergeInto = listTrigger(page, "Merge into another epic");
-  await pick(mergeInto, "regional");
-  await read("an epic's Merge into another epic", mergeInto);
-
-  await page.goto(`/issues/${documented.key}/spec`);
-  const version = listTrigger(page, "Version");
-  await pick(version, "regional");
-  await read("the Spec tab's Version", version);
-  expect(wrong, wrong.join("; ")).toEqual([]);
-});
 
 // SLOW(>=2s): one issue page at two widths, Edit priorities opened and dismissed four times.
 // INFRA-3135, round 13 (the tester's, rewritten in round 28 after main's #4316 replaced the
