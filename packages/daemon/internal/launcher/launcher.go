@@ -178,16 +178,19 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 	var address string
-	var wss *transport.Dialer
+	network := "tcp"
 	var err error
 	if strings.HasPrefix(cfg.Connect, "wss://") {
 		address = cfg.Connect
-		if err = transport.ValidateAddress(address); err == nil {
-			wss, err = transport.NewDialer(cfg.StreamCAFile)
-		}
+		network = "wss"
+		err = transport.ValidateAddress(address)
 	} else {
 		address, err = tcpAddress(cfg.Connect)
 	}
+	if err != nil {
+		return fmt.Errorf("launcher: %w", err)
+	}
+	dial, err := transport.NewDial(network, cfg.StreamCAFile)
 	if err != nil {
 		return fmt.Errorf("launcher: %w", err)
 	}
@@ -195,9 +198,6 @@ func Run(ctx context.Context, cfg Config) error {
 	managers, err := newManagers(cfg, pids)
 	if err != nil {
 		return err
-	}
-	for _, m := range managers {
-		m.wss = wss
 	}
 	// PID 1 adopts every orphan of its PID namespace and must reap it. The single-role form, the
 	// controller's pod without a writer audience, runs its one role's processes in this
@@ -224,7 +224,7 @@ func Run(ctx context.Context, cfg Config) error {
 		// (manager.logf), since this form has no roles log, and its server is waited on before
 		// Run returns, as the memory watch is.
 		metadata := serveMetadataFor(ctx, cfg, managers, managers[0].logf)
-		err := managers[0].serveUntil(ctx, address)
+		err := managers[0].serveUntil(ctx, address, dial)
 		if metadata != nil {
 			<-metadata
 		}
@@ -283,7 +283,7 @@ func Run(ctx context.Context, cfg Config) error {
 		running.Add(1)
 		go func() {
 			defer running.Done()
-			_ = m.serveUntil(ctx, address)
+			_ = m.serveUntil(ctx, address, dial)
 		}()
 	}
 	running.Wait()
@@ -460,14 +460,14 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 // failures as redial.Log asks: the first since the daemon last accepted a connection, each of
 // another text than the one before it, and else a line a minute that counts them. serve logs each
 // connection the daemon accepts.
-func (m *manager) serveUntil(ctx context.Context, address string) error {
+func (m *manager) serveUntil(ctx context.Context, address string, dial transport.Dial) error {
 	clk := m.clock
 	if clk == nil {
 		clk = clock.Real()
 	}
 	var failed redial.Log
 	for {
-		acknowledged, err := m.serve(ctx, address)
+		acknowledged, err := m.serve(ctx, address, dial)
 		if ctx.Err() != nil {
 			m.stopActive()
 			return ctx.Err()
@@ -517,13 +517,8 @@ func (m *manager) logf(format string, args ...any) {
 // waits for its role's gh files is read at once and ends that wait, whatever the daemon sent
 // between them. It reports whether the daemon acknowledged the hello, and why the connection
 // ended.
-func (m *manager) serve(ctx context.Context, address string) (acknowledged bool, err error) {
-	var conn net.Conn
-	if m.wss != nil {
-		conn, err = m.wss.DialContext(ctx, address)
-	} else {
-		conn, err = (&net.Dialer{}).DialContext(ctx, "tcp", address)
-	}
+func (m *manager) serve(ctx context.Context, address string, dial transport.Dial) (acknowledged bool, err error) {
+	conn, err := dial(ctx, address)
 	if err != nil {
 		return false, fmt.Errorf("dial %s: %w", address, err)
 	}
@@ -1010,7 +1005,6 @@ func (c *child) release() {
 // generation writers of its own too.
 type manager struct {
 	cfg        Config
-	wss        *transport.Dialer
 	role       string
 	token      string
 	private    string

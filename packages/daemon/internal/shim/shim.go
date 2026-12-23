@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -226,12 +225,9 @@ type Config struct {
 // the child, never the child's.
 func Run(ctx context.Context, cfg Config) (int, error) {
 	s := &shim{cfg: cfg, clock: cfg.Clock, grace: cfg.Grace, stopGrace: cfg.StopGrace, childExited: make(chan struct{}), started: time.Now(), children: subreaper.NewGuard()}
-	if cfg.Network == "wss" {
-		wss, err := transport.NewDialer(cfg.StreamCAFile)
-		if err != nil {
-			return 1, err
-		}
-		s.wss = wss
+	dial, err := transport.NewDial(cfg.Network, cfg.StreamCAFile)
+	if err != nil {
+		return 1, err
 	}
 	if s.clock == nil {
 		s.clock = realClock{}
@@ -283,12 +279,11 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	defer s.drainCommands()
 	defer s.stop()
 	go s.watch(ctx)
-	return s.run()
+	return s.run(dial)
 }
 
 type shim struct {
 	cfg       Config
-	wss       *transport.Dialer
 	clock     Clock
 	grace     time.Duration
 	stopGrace time.Duration
@@ -407,10 +402,10 @@ type shim struct {
 // as redial.Log asks: the first since the last ack, the dropped stream among them, each of another
 // text than the one before it, and else a line a minute that counts them, so a daemon that stays
 // away costs the log a line a minute and not one at each dial.
-func (s *shim) run() (int, error) {
+func (s *shim) run(dial transport.Dial) (int, error) {
 	failures := 0
 	for s.loop.Err() == nil {
-		acked, err := s.connect()
+		acked, err := s.connect(dial)
 		if s.loop.Err() != nil {
 			break
 		}
@@ -441,7 +436,7 @@ func (s *shim) run() (int, error) {
 
 // connect is one connection: the hello, the wait for its ack, the child spawned on the first
 // ack, and the daemon's frames until the stream drops. It reports whether the daemon acked.
-func (s *shim) connect() (acked bool, err error) {
+func (s *shim) connect(dial transport.Dial) (acked bool, err error) {
 	identity, err := s.identity()
 	if err != nil {
 		// A pod that cannot generate its key or read its token registers as nothing: the shim ends
@@ -450,12 +445,7 @@ func (s *shim) connect() (acked bool, err error) {
 		s.finish(1, err)
 		return false, err
 	}
-	var conn net.Conn
-	if s.wss != nil {
-		conn, err = s.wss.DialContext(s.loop, s.cfg.Address)
-	} else {
-		conn, err = (&net.Dialer{}).DialContext(s.loop, s.cfg.Network, s.cfg.Address)
-	}
+	conn, err := dial(s.loop, s.cfg.Address)
 	if err != nil {
 		return false, err
 	}

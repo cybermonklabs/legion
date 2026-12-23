@@ -245,13 +245,13 @@ func (p *idleProxy) awaitTraffic(t *testing.T, at time.Time) {
 	}
 }
 
-func writeCA(t *testing.T, der []byte) *Dialer {
+func writeCA(t *testing.T, der []byte) *wssDialer {
 	t.Helper()
 	name := filepath.Join(t.TempDir(), "root.pem")
 	if err := os.WriteFile(name, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	d, err := NewDialer(name)
+	d, err := newWSSDialer(name)
 	if err != nil {
 		t.Fatal(err)
 	}

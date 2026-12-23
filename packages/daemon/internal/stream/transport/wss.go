@@ -42,13 +42,30 @@ func ValidateAddress(value string) error {
 	return errors.New("worker stream address must be wss://<host>:<port>" + Path + " without credentials, query or fragment")
 }
 
-// Dialer trusts the configured worker-stream authority, not the system trust store or a proxy.
-type Dialer struct {
+// Dial opens a new connection to an address on the transport chosen at startup.
+type Dial func(context.Context, string) (net.Conn, error)
+
+func NewDial(network, caFile string) (Dial, error) {
+	if network == "wss" {
+		d, err := newWSSDialer(caFile)
+		if err != nil {
+			return nil, err
+		}
+		return d.DialContext, nil
+	}
+	var raw net.Dialer
+	return func(ctx context.Context, address string) (net.Conn, error) {
+		return raw.DialContext(ctx, network, address)
+	}, nil
+}
+
+// wssDialer trusts the configured worker-stream authority, not the system trust store or a proxy.
+type wssDialer struct {
 	tls   *tls.Config
 	clock clock.Clock
 }
 
-func NewDialer(caFile string) (*Dialer, error) {
+func newWSSDialer(caFile string) (*wssDialer, error) {
 	if caFile == "" {
 		return nil, fmt.Errorf("a WSS worker stream needs %s", CAFileEnv)
 	}
@@ -60,10 +77,10 @@ func NewDialer(caFile string) (*Dialer, error) {
 	if !roots.AppendCertsFromPEM(pem) {
 		return nil, fmt.Errorf("%s contains no certificates", CAFileEnv)
 	}
-	return &Dialer{tls: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, clock: clock.Real()}, nil
+	return &wssDialer{tls: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, clock: clock.Real()}, nil
 }
 
-func (d *Dialer) DialContext(ctx context.Context, address string) (net.Conn, error) {
+func (d *wssDialer) DialContext(ctx context.Context, address string) (net.Conn, error) {
 	if err := ValidateAddress(address); err != nil {
 		return nil, err
 	}
