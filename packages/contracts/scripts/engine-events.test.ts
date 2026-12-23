@@ -1,11 +1,19 @@
 import { expect, test } from "bun:test";
 import Ajv2020 from "ajv/dist/2020";
 import addFormats from "ajv-formats";
+import { z } from "zod";
 import fixtures from "../fixtures/engine-events/events.json";
+import { AskAnsweredEventPayloadSchema } from "../src/dispatch-api-asks";
+import { CheckStateChangedEventPayloadSchema } from "../src/dispatch-api-issues";
 
 const source = "engine-events.schema.json";
 const file = Bun.file(new URL(`../schemas/${source}`, import.meta.url));
-const schema = (await file.json()) as { $defs: Record<string, object> };
+const schema = (await file.json()) as {
+  $defs: Record<
+    string,
+    { properties?: { payload?: { properties?: object; required?: string[] } } }
+  >;
+};
 const ajv = new Ajv2020({ allErrors: true });
 addFormats(ajv);
 ajv.addSchema(schema, source);
@@ -15,6 +23,41 @@ function validatorFor(definition: string) {
   if (!validate) throw new Error(`missing definition ${definition}`);
   return validate;
 }
+
+function legacyPayload(schema: z.ZodType) {
+  const { $schema: _, ...payload } = z.toJSONSchema(schema, {
+    io: "output",
+    unrepresentable: "throw",
+    reused: "inline",
+  });
+  return payload;
+}
+
+test("architect ask and check payloads match their Dispatch schemas", () => {
+  const askEngine = schema.$defs["ask.answered.engine"].properties?.payload;
+  const askArchitect = schema.$defs["ask.answered.architect"].properties?.payload;
+  const checkArchitect = schema.$defs["check.state_changed.architect"].properties?.payload;
+  if (!askEngine?.properties || !askEngine.required || !askArchitect || !checkArchitect) {
+    throw new Error("missing ask or check event payload");
+  }
+  const { properties, required } = askEngine;
+  const withEngineFields = (askSchema: z.ZodType) => {
+    const ask = legacyPayload(askSchema);
+    return {
+      ...ask,
+      properties: { ...properties, ...ask.properties },
+      required: [...required, ...(ask.required ?? [])],
+    };
+  };
+  expect(checkArchitect).toEqual(legacyPayload(CheckStateChangedEventPayloadSchema));
+  expect(askArchitect).toEqual(withEngineFields(AskAnsweredEventPayloadSchema));
+  const changed = AskAnsweredEventPayloadSchema.unwrap()
+    .extend({ probe: z.boolean().optional() })
+    .readonly();
+  const changedPayload = withEngineFields(changed);
+  expect(changedPayload.properties).toHaveProperty("probe", { type: "boolean" });
+  expect(askArchitect).not.toEqual(changedPayload);
+});
 
 test("every schema form has a fixture", () => {
   const forms = Object.keys(schema.$defs).filter((name) => /\.(engine|architect)$/.test(name));

@@ -1,7 +1,4 @@
 import { resolve } from "node:path";
-import { z } from "zod";
-import { AskAnsweredEventPayloadSchema } from "../src/dispatch-api-asks";
-import { CheckStateChangedEventPayloadSchema } from "../src/dispatch-api-issues";
 
 interface Node {
   readonly $ref?: string;
@@ -156,66 +153,24 @@ function goType(node: Node, path: string, resolveRef: ResolveRef): string {
   }
 }
 
-function legacyPayload(schema: z.ZodType): Node {
-  const { $schema: _, ...payload } = z.toJSONSchema(schema, {
-    io: "output",
-    unrepresentable: "throw",
-    reused: "inline",
-  });
-  // These two Zod object schemas use the supported subset, checked by generation and fixtures.
-  return payload as unknown as Node;
-}
-
-function deriveArchitectPayloads(defs: Definitions) {
-  const askEvent = defs["ask.answered.architect"].properties;
-  const askEngine = defs["ask.answered.engine"].properties?.payload;
-  const checkEvent = defs["check.state_changed.architect"].properties;
-  if (!askEvent || !askEngine?.properties || !checkEvent) {
-    throw new Error("The engine event schema must declare its ask and check event forms.");
-  }
-  const ask = legacyPayload(AskAnsweredEventPayloadSchema);
-  askEvent.payload = {
-    ...ask,
-    properties: { ...askEngine.properties, ...ask.properties },
-    required: [...(askEngine.required ?? []), ...(ask.required ?? [])],
-  };
-  checkEvent.payload = legacyPayload(CheckStateChangedEventPayloadSchema);
-}
-
 export async function engineGoOutputs() {
   const files = [...new Bun.Glob("engine-*.schema.json").scanSync(schemaDir)].sort();
-  const documents = await Promise.all(
-    files.map(async (file) => {
-      const path = resolve(schemaDir, file);
-      const source = await Bun.file(path).text();
-      const document = JSON.parse(source) as { $defs: Definitions };
-      if (file !== "engine-events.schema.json") {
-        return { file, defs: document.$defs };
-      }
-      const before = JSON.stringify(document);
-      deriveArchitectPayloads(document.$defs);
-      return {
-        file,
-        defs: document.$defs,
-        schemaOutput: {
-          path,
-          rendered:
-            JSON.stringify(document) === before ? source : `${JSON.stringify(document, null, 2)}\n`,
-          language: "json" as const,
-        },
-      };
-    })
+  const schemas = new Map(
+    await Promise.all(
+      files.map(async (file) => {
+        const { $defs } = (await Bun.file(resolve(schemaDir, file)).json()) as {
+          $defs: Definitions;
+        };
+        return [file, $defs] as const;
+      })
+    )
   );
-  const schemas = new Map(documents.map(({ file, defs }) => [file, defs]));
-  return documents.flatMap(({ file, defs, schemaOutput }) => [
-    ...(schemaOutput ? [schemaOutput] : []),
-    {
-      path: resolve(
-        outputDir,
-        `${file.replace(/\.schema\.json$/, "").replaceAll("-", "_")}_generated.go`
-      ),
-      rendered: render(file, defs, schemaRefResolver(file, schemas)),
-      language: "go" as const,
-    },
-  ]);
+  return [...schemas].map(([file, defs]) => ({
+    path: resolve(
+      outputDir,
+      `${file.replace(/\.schema\.json$/, "").replaceAll("-", "_")}_generated.go`
+    ),
+    rendered: render(file, defs, schemaRefResolver(file, schemas)),
+    language: "go" as const,
+  }));
 }

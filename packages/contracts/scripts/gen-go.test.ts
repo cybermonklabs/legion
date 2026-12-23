@@ -46,7 +46,6 @@ const generated = [
   blockSchemaTypes,
   dashboardPagesCopy,
   ...dispatchFrameOutputs,
-  resolve(import.meta.dir, "../schemas/engine-events.schema.json"),
   historicalTreeShapesOutput,
   ...engineOutputs,
   resolve(import.meta.dir, "../../daemon/internal/dispatch/keyed_generated.go"),
@@ -81,14 +80,6 @@ test("gen-go creates missing outputs from the web stage's copied inputs", async 
       recursive: true,
       filter: (source) => omitted[basename(source)] !== true,
     });
-    const asks = Bun.file(join(packageDir, "src/dispatch-api-asks.ts"));
-    const askSource = await asks.text();
-    const askField = "previous_answer: AskAnswerSchema.optional(),";
-    expect(askSource).toContain(askField);
-    await Bun.write(
-      asks,
-      askSource.replace(askField, `${askField}\n    generation_probe: z.boolean().optional(),`)
-    );
     await Bun.write(
       join(packageDir, "schemas/engine-probe.schema.json"),
       JSON.stringify({
@@ -148,12 +139,6 @@ test("gen-go creates missing outputs from the web stage's copied inputs", async 
     ).text();
     expect(probe).toContain("type EngineProbe struct");
     expect(probe).toContain('Revision int64 `json:"revision"`');
-    const engineSchema = await Bun.file(
-      join(packageDir, "schemas/engine-events.schema.json")
-    ).json();
-    expect(
-      engineSchema.$defs["ask.answered.architect"].properties.payload.properties.generation_probe
-    ).toEqual({ type: "boolean" });
     for (const dir of ["envoy/internal/contracts", "daemon/internal/engineevent"]) {
       expect(
         await Bun.file(join(root, "packages", dir, "engine_events_generated.go")).exists()

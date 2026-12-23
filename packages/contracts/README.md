@@ -43,7 +43,8 @@ Change the source and regenerate; never edit these by hand.
 - `schemas/engine-events.schema.json` defines two forms of each event. `EngineSubjectEvent`
   selects the forms allowed on `notifications.dispatch.engine.*.>` for live delivery and replay.
   An empty `.engine` definition does not publish on that subject; only its `.architect` form is sent.
-  The full ask answer and check state payloads come from Dispatch's existing Zod schemas.
+  Tests compare the full ask answer and check state payloads with `AskAnsweredEventPayloadSchema`
+  and `CheckStateChangedEventPayloadSchema`. The Go generator reads but does not rewrite this schema.
   `gen-go.ts` writes one file per `schemas/engine-*.schema.json` into the public
   `packages/envoy/engineevent` package, which both Dispatch and the daemon import. The package
   and the daemon's intake tests round-trip the examples in `fixtures/engine-events/`.
