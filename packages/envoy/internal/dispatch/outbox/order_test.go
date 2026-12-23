@@ -415,7 +415,7 @@ type sessionOrderRig struct {
 
 func newSessionOrderRig(t *testing.T) sessionOrderRig {
 	t.Helper()
-	_, url := testnats.Start(t)
+	url := testnats.URL(t)
 	capturing := bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	client, err := bus.Connect([]string{url})
 	if err != nil {
@@ -423,6 +423,7 @@ func newSessionOrderRig(t *testing.T) sessionOrderRig {
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
 	reader := testnats.Connect(t, url)
+	t.Cleanup(reader.Close)
 	js, err := reader.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
