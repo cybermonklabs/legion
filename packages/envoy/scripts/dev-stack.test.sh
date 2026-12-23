@@ -569,7 +569,8 @@ log_cold="${temporary_dir}/cold.log"
 psql_calls_cold="${temporary_dir}/psql-calls-cold"
 argv_cold="${temporary_dir}/argv-cold"
 : >"$argv_cold"
-DEV_STACK_TEST_ARGV_FILE="$argv_cold" run_instance "$log_cold" "$psql_calls_cold" --no-private-projects-bucket
+DEV_STACK_TEST_ARGV_FILE="$argv_cold" DEV_STACK_TEST_DISPATCH_LISTENING="${listening_lines}/text.stderr" \
+  run_instance "$log_cold" "$psql_calls_cold" --no-private-projects-bucket
 assert_instance_ready 'cold startup' "$log_cold" "$psql_calls_cold"
 [[ ! -e "$work_dir/nats-store/private-projects" ]] || fail "cold startup provisioned the private-projects bucket"
 printf 'PASS: cold startup leaves the private-projects bucket absent\n'
