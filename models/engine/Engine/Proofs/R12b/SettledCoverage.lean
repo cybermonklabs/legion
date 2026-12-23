@@ -358,6 +358,8 @@ private theorem scopedQuiet {s mail} {profile : Profile} (q : CutQuiet s mail) {
     obtain ⟨_, _, allowed⟩ := selected
     obtain ⟨_, _, _, _, _, draining, _⟩ := allowed
     exact noDraining q draining
+  case rejectDecision =>
+    exact impossible (q.noDecision _) selected.1.2.1
 
 private theorem senderQuiet {s mail p action} {profile : Profile} (q : CutQuiet s mail) (need : SenderNeed p action) :
     ¬ SenderOffer profile.rules ⟨s, mail⟩ p action := by

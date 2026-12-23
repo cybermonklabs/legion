@@ -425,6 +425,9 @@ private theorem scopedQuiet (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat
     obtain ⟨⟨_, active⟩, _⟩ := activeLedger merge n issue
     rw [active] at draining
     cases draining
+  case rejectDecision obligation decision =>
+    have absent : (none : Option AuthoredDecision) = some decision := selected.1.2.1
+    cases absent
 
 private theorem senderTables (req : RequestRef) :
     mailboxSettled.offered req = none ∧ mailboxSettled.expired req = none := by

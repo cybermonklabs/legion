@@ -58,7 +58,7 @@ private theorem noWorkReady (n : Nat) (duty : DispatchDuty) : ¬ duty.effect.rea
     rintro ⟨_, _, authored, _⟩
     cases authored
   | commit i req =>
-    rintro ⟨_, _, _, _, _, found, _⟩
+    rintro ⟨_, _, _, _, _, _, _, _, found, _⟩
     cases found
 
 private theorem noDuty (n : Nat) (duty : NativeDuties.Duty) (id : SessionId) (next f z) :
@@ -246,11 +246,13 @@ private theorem nativeFleetTrace {s t : RuleRunner.State} {p e}
     | missesProtectedVerdict => contradiction
     | ignoresGrantRevision => contradiction
     | startsWithoutReservation => contradiction
+    | commitsStoppedGrant => contradiction
   | parent move _ _ _ _ _ =>
     cases move with
     | native step _ => exact Or.inl step
     | observed step => exact observedIsTimed step
     | dropsOverdueChildDuty => contradiction
+  | dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
 
 private theorem daemonFleetSelected {e : TimedFleet.Event} (selected : daemonSelected (.fleet e)) :
     daemonTimed e := by
@@ -314,10 +316,21 @@ private theorem rawDaemonQuiet {n : Nat} {e t}
       cases same
       exact live rfl
     · cases found
+  case recoverReady | retireReady =>
+    have saved : ∃ id frame, (idle n).native.savedReady id = some frame := ⟨_, _, by assumption⟩
+    obtain ⟨_, _, absent⟩ := saved
+    cases absent
   case drain =>
     cases ‹NativeDrain.Event› <;> try simp at selected
     cases ‹NativeDrain.Step _ _ .daemon (.cancelStart _ _) _ _›
     exact noPending n _ _ (by assumption)
+
+private theorem noDrain (n : Nat) (issue : IssueId) {old target}
+    (draining : ((idle n).native.drain.ledger (idle n).fleet issue).phase = .draining old target) : False := by
+  have noControl : (idle n).native.drain.control issue = none := rfl
+  unfold NativeDrain.State.ledger at draining
+  rw [noControl] at draining
+  cases (NativeDrain.world (idle n).fleet).dispatch.issues issue <;> cases draining
 
 private theorem rawDispatchQuiet {n : Nat} {e t}
     (move : RuleRunner.Step Original (idle n) .dispatch e t) :
@@ -379,6 +392,9 @@ private theorem rawDispatchQuiet {n : Nat} {e t}
     case authorizeStartCancellation =>
       cases ‹NativeDrain.Step _ _ .dispatch (.authorizeStartCancellation _ _) _ _›
       exact noPending n _ _ (by assumption)
+    case finishSwitch | abortSwitch =>
+      cases ‹NativeDrain.Step _ _ _ _ _ _›
+      exact noDrain n _ (by assumption)
   case openChoice =>
     expose_names
     obtain ⟨_, id, _, found⟩ := ready
@@ -449,10 +465,21 @@ private theorem transportQuiet {n : Nat} {p e next}
     rw [(senderTableEmpty req).2] at present
     cases present
 
+private theorem scopedQuiet (n : Nat) (event : RuleRunner.Event) :
+    ¬ scopedDispatchSelected (idle n) event := by
+  rintro (⟨issue, _, _, _, ⟨_, _, draining⟩, _⟩ | ⟨_, _, _, attached, _⟩ |
+    ⟨issue, _, _, _, _, allowed⟩ | ⟨_, decision, rejected, _⟩)
+  · exact noDrain n issue draining
+  · cases attached
+  · obtain ⟨_, _, _, _, _, draining, _⟩ := allowed
+    exact noDrain n issue draining
+  · have absent : (none : Option AuthoredDecision) = some decision := rejected.2.1
+    cases absent
+
 theorem stoppedTailQuiet (reads : Bool) (n : Nat) : QuietAt (gitRules reads) (idle n) settledSender :=
   ⟨fun _ _ step => rawDaemonQuiet (gitPolicySubset step),
     fun _ _ step => rawDispatchQuiet (gitPolicySubset step),
-    fun _ _ _ step => transportQuiet step, noDuty n⟩
+    fun _ _ _ step => transportQuiet step, noDuty n, fun event _ _ => scopedQuiet n event⟩
 
 #print axioms stoppedTailQuiet
 end Engine.V7.Proofs.R12b.GitTrace
