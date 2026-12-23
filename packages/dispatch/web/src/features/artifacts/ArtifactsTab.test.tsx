@@ -120,6 +120,18 @@ function renderTab(
   return { getIssueReferences, listArtifacts, view };
 }
 
+test("the tab reads only counts until a disclosure opens", async () => {
+  const { getIssueReferences, listArtifacts, view } = renderTab([artifact]);
+  try {
+    await screen.findByTestId("artifact-diagram-png");
+    expect(getIssueReferences.mock.calls).toEqual([["CORE-1", { counts: "only" }]]);
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+  }
+});
+
 test("a closed issue's Artifacts tab refuses a new document and an upload before a file is picked", async () => {
   const user = userEvent.setup();
   const { getIssueReferences, listArtifacts, view } = renderTab([artifact], noReferences, {
