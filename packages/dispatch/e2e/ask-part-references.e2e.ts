@@ -1,6 +1,6 @@
 /** @stack real the reference and backlink index the server builds from the write */
 import { createAsk, createComment, createIssue, createProject, getAsk } from "./api";
-import { openIssueDetails } from "./issue-details";
+import { issueReferencedBy } from "./issue-details";
 import { expectIssueReference } from "./reference-surfaces";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -130,8 +130,8 @@ test("the backlink an ask's option writes names the ask as its source, not an ar
   const optionText = `Wait — Hold until ${target.key} ships.`;
 
   await page.goto(`/issues/${target.key}`);
-  const header = page.getByTestId("issue-header");
-  await openIssueDetails(page);
+  // What references the issue stands at the page's foot (the design's Part 2, 11.3).
+  const header = issueReferencedBy(page);
   await header.getByRole("button", { name: /^Referenced by/ }).click();
   const references = header.getByRole("region", { name: "Referenced by" });
 

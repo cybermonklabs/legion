@@ -41,8 +41,12 @@ export const lazyPieces = {
     "the syntax highlighter's Web Worker (features/refs/code-highlighting.worker.ts), with its " +
     "engine, its two themes and the grammar of each language it is asked for, which a body " +
     "holding a fenced block of a known language starts (features/refs/code-highlighting.ts)",
+  collaborators:
+    "today's Collaborators tab, visible inside #issue-collaborators-panel (features/issue/IssuePage.tsx)",
   dashboard:
     "today's Dashboard tab, visible inside #issue-dashboard-panel (features/issue/IssuePage.tsx)",
+  decisions:
+    "today's Decisions tab, visible inside #issue-decisions-panel (features/issue/IssuePage.tsx)",
   echarts: "the delivery timeline's chart, echarts (features/delivery/Timeline.tsx)",
   editor:
     "the document editor, @legion/proof-editor and its stylesheet (features/doc/editor.ts), " +

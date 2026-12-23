@@ -34,7 +34,7 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { ARCHITECTURE_SOURCES_HEADING_ID } from "../settings/ArchitectureSourcesSection";
-import { useDetailsRefusal } from "./HeaderDetails";
+import { useSidebarRefusal } from "./IssueSidebar";
 import { useIssueComponents } from "./useIssueComponents";
 
 /** What the line says while the project's architecture sources are read, in place of a control
@@ -177,7 +177,7 @@ export function IssueComponentsLine({
   const quiet = page === null ? textMutedOnSurface : pageQuietText;
   const write = useIssueComponents(issue);
   const refusal = write.stopped ? null : write.error;
-  useDetailsRefusal(refusal);
+  useSidebarRefusal(refusal);
   const inheritedFrom =
     components.inherited_from === null ? null : (
       <span className={`${part} text-xs ${quiet}`} {...page?.pageChrome}>

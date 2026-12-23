@@ -19,7 +19,11 @@ import {
 import type { ComposerKind } from "../conversation/composer-model";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import type { AwayDraft } from "../conversation/unsent-drafts";
-import { useMarginDrawer, useMarginSlotFill } from "../issue-page/margin-slot";
+import {
+  useMarginDrawer,
+  useMarginSidebarBoxRef,
+  useMarginSlotFill,
+} from "../issue-page/margin-slot";
 import {
   COMPACT_VIEWPORT_QUERY,
   PHONE_VIEWPORT_QUERY,
@@ -244,6 +248,7 @@ export function MarginSheet({
   // focus once the drawer opens for it (`Margin.tsx`), not while it is hidden.
   const marginDrawer = useMarginDrawer();
   const drawerOpen = marginDrawer?.open === true;
+  const sidebarBoxRef = useMarginSidebarBoxRef();
   const sheetDragOrigin = useRef<number | undefined>(undefined);
   const sheetDragMoved = useRef(false);
   const reviewOpen = sheet.expanded && compactSheet;
@@ -406,6 +411,18 @@ export function MarginSheet({
         >
           {covered ? null : (
             <>
+              {/* Today's issue page draws its sidebar's groups here, above the tabs, while the
+                  margin is a column (`useMarginSidebarBox`; the design's 11.2, and
+                  `issue/IssuePage.tsx`: "the sidebar stands in it, above Comments and Pinned";
+                  INFRA-6758's architect, 2026-11-30). Every other page leaves the box empty,
+                  and an empty box takes no room. */}
+              {compactSheet || drawer ? null : (
+                <div
+                  className={`mb-4 border-b pb-4 empty:hidden ${borderDefault}`}
+                  data-margin-sidebar=""
+                  ref={sidebarBoxRef}
+                />
+              )}
               <div className={`flex items-center justify-between border-b ${borderDefault}`}>
                 <div className="flex" role="tablist">
                   {(owner?.kind === "document"
