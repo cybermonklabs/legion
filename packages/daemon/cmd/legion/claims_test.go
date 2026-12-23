@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -398,6 +399,12 @@ func newOperatorDaemon(t *testing.T, options ...func(*api.Options)) *operatorDae
 	d := &operatorDaemon{t: t, runtime: rt, conns: conns, claimSupervisor: claims, tokenFile: writeFile(t, "operator-token", claimsOperatorToken+"\n")}
 	d.recordingDaemon = serveRecorded(t, handler)
 	return d
+}
+
+// A refusal must reach no endpoint. Record any request without provisioning a store or claims.
+func newClaimsRefusalDaemon(t *testing.T) *operatorDaemon {
+	t.Helper()
+	return &operatorDaemon{t: t, recordingDaemon: serveRecorded(t, http.NotFoundHandler())}
 }
 
 // writeFile is a 0600 file of the test's own holding contents.
@@ -1219,6 +1226,32 @@ func TestClaimsFindsTheDaemonFromTheConfiguration(t *testing.T) {
 	wantOperatorRequest(t, d.lastOperatorRequest(), http.MethodGet, "/legion/v1/operator/claims")
 }
 
+// These commands must exercise their refusal even on a machine with no PostgreSQL.
+func TestClaimsRefusalCasesRunWithoutPostgres(t *testing.T) {
+	t.Parallel()
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []string{
+		"TestClaimsRefusesAMissingFlagBeforeReachingTheDaemon",
+		"TestClaimsRefusesAnOperatorTokenFileItCannotRead",
+	}
+	child := exec.CommandContext(testwait.Context(t), binary, "-test.v", "-test.run=^("+strings.Join(cases, "|")+")$")
+	// In CI, reaching a database fixture without a server fails rather than skipping the case.
+	// Run both cases irrespective of the parent shard and leave the parent's test report alone.
+	child.Env = append(os.Environ(), "LEGION_TEST_PG_DSN=", "GITHUB_ACTIONS=true", "TEST_TOTAL_SHARDS=0", "GO_TEST_WRAP=0")
+	out, err := child.CombinedOutput()
+	if err != nil {
+		t.Fatalf("claims refusals with PostgreSQL unavailable: %v\n%s", err, out)
+	}
+	for _, name := range cases {
+		if !bytes.Contains(out, []byte("--- PASS: "+name+" (")) {
+			t.Fatalf("claims refusals with PostgreSQL unavailable: %s did not pass\n%s", name, out)
+		}
+	}
+}
+
 // A required flag left out — or given empty — is a usage error named by the flag, and nothing is
 // sent.
 func TestClaimsRefusesAMissingFlagBeforeReachingTheDaemon(t *testing.T) {
@@ -1240,7 +1273,7 @@ func TestClaimsRefusesAMissingFlagBeforeReachingTheDaemon(t *testing.T) {
 		for _, missing := range sub.flags {
 			for _, form := range []string{"absent", "empty"} {
 				t.Run(sub.name+"/"+missing[0]+"/"+form, func(t *testing.T) {
-					d := newOperatorDaemon(t)
+					d := newClaimsRefusalDaemon(t)
 					args := []string{sub.name, "--port", strconv.Itoa(d.port)}
 					for _, flag := range sub.flags {
 						switch {
@@ -1311,7 +1344,7 @@ func TestClaimsRefusesAnOperatorTokenFileItCannotRead(t *testing.T) {
 	} {
 		for name, file := range files {
 			t.Run(sub[0]+"/"+name, func(t *testing.T) {
-				d := newOperatorDaemon(t)
+				d := newClaimsRefusalDaemon(t)
 				path := file(t)
 				args := append(slices.Clone(sub), "--port", strconv.Itoa(d.port), "--operator-token-file", path)
 

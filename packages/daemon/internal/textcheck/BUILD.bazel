@@ -51,18 +51,16 @@ go_test(
     ],
 )
 
-# The tests of this package that run go (`go list -deps ./cmd/legion`, and packages.Load of
-# ./cmd/legion's packages, which runs go list too) with the declared go and module proxy in the tree
-# of the files declared here (source_tree, testcheckout), where go:embed takes real files: legion's
-# sources and those of every package of this repository it imports (legion_go_srcs), which is what
-# that go list reads, and the workspace and module files (the go tool's //:go_work).
+# This guard lists the packages linked by ./cmd/legion and type-checks their source with the
+# declared Go tool and module proxy. It reads real copies of legion's sources and everything
+# they import (source_tree, testcheckout, legion_go_srcs), plus the module and workspace files.
 # resources:memory: its processes held 1,935 MB at once (run 50601219288's test-arm64 (10), its
 # leg's `ci-leg: machine` line at 08:36:09Z), with a tenth more (INFRA-6469).
 # keep
 go_test_part(
     name = "textcheck_go_list_test",
     size = "medium",
-    # packages.Load type-checks the whole of ./cmd/legion, past the default 300 s on 2 busy CPUs.
+    # The timeout includes materializing the Go source tree and loading its dependencies.
     timeout = "long",
     of = "textcheck_test",
     args = [
