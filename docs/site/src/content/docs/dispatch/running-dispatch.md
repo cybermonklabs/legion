@@ -460,6 +460,18 @@ The [shared pacer](/legion/dispatch/server/rewrite-and-define/#one-pacer-per-dep
 
 The full list of settings is in [Configuration](/legion/dispatch/reference/configuration/), and [Rewrite and Define](/legion/dispatch/server/rewrite-and-define/) says what each part does.
 
+## Command-bar runs
+
+Dispatch stores command-bar runs separately from short answers.
+The creator reads a run with `GET /api/v2/going-runs/{id}` and stops it with `PUT /api/v2/going-runs/{id}/state` and the JSON body `{"state":"stopped"}`.
+The stop releases the worker's lease before returning.
+To reconnect to a run's events, send `Last-Event-ID` on `GET /api/v2/going-runs/{id}/events`.
+
+The maintenance sweep removes a conversation seven days after its newest run starts.
+It stops a run whose worker lease and remaining working time have expired.
+The server logs each terminal transition committed by the run store with `aid=bar-run`.
+A build with no command-bar worker leaves new runs queued; the short-answer model does not take them.
+
 ## The command bar's card
 
 The command bar's card answers a question from what Dispatch holds ([Answering a question](/legion/dispatch/server/answering-a-question/)).
@@ -525,7 +537,9 @@ period. `github` holds one entry for each loop, in this order:
   the hour (below).
 - `delivery_reconcile`: the read of the pull requests and workflow runs that the
   [Delivery](/legion/dispatch/delivery/) page shows, and of the pull request heads that results
-  are compared with, every 5 minutes.
+  are compared with, every 5 minutes. Each hour it also reads the open pull requests of a fork's
+  parent that Dispatch learned from the fork's commits, of a repository its App is installed on
+  nowhere, which no event reaches.
 - `ci_reconcile`: the read of each open pull request's checks, and of its head's commit statuses
   where the App's token for the repository holds Commit statuses, every 5 minutes.
 
@@ -768,7 +782,9 @@ its first reading, and after GitHub no longer has the repository it read before.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import`, `delivery_reconcile`
   and `ci_reconcile` (three of the loops above; the import a push of a source's branch starts
-  counts as `architecture_import` too), `ci_verify` (the CI verify loop), `merge_window` (the
+  counts as `architecture_import` too), `parent_pull_requests` (the delivery reconcile's hourly
+  read of the pull requests of a fork's parent, with the fork's token), `ci_verify` (the CI
+  verify loop), `merge_window` (the
   merge window's reconcile and its evaluator, including the reads that confirm the conflict
   worker's token mints), `merge_group_cancel` (the cancel worker), `merge_bot` (the merge bot's
   reads), `webhook_intake` (the delivery intakes), `results` (the results read, whichever route

@@ -365,6 +365,8 @@ type Options struct {
 	// controller's pod then runs the launcher's roles-dir form, so no role's process reads the
 	// token (controllerPod.launcherContainer).
 	SessionStore ompsessions.Store
+	// CaptureSessionEvidence gives each Oh My Pi shim an exact native session ID to record.
+	CaptureSessionEvidence bool
 	// Agent is the command the shim wraps, before the Oh My Pi arguments the runtime appends
 	// (agentArgv: `--extension <envoy plugin> --extension <legion plugin> --model <model>`, the
 	// model runtime.SpawnSpec.OhMyPiModel answers, `--resume`, `--mode rpc`,
