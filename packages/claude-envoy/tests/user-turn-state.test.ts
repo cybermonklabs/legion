@@ -2706,6 +2706,49 @@ test("a failed write stays failed through a later refusal and hand-over, also af
   expect(restarted.record(key)).toMatchObject({ state: "handed", wrote: "failed" })
 })
 
+// A write that ended with no answer of its host may have written: its record stays handed and saves
+// the write unknown, also across a restart, and a later refusal and hand-over keep it unknown. The
+// hand-over after that refusal keeps the person's first wait start, so the Send's bound does not
+// move with each offer. Controls: a turn file that keeps no write history (`wrote-unsaved`), and a
+// hand-over that saves each offer's own wait start (`bound-moves-with-offer`).
+test("a write that ended unanswered saves the write unknown across a restart, and a later refusal and hand-over keep it and the first wait start", async () => {
+  const file = userTurnStateFile(commandState(), "unanswered-write")
+  const key = "unanswered#1"
+  const state = userTurnState(file, await readUserTurnState(file))
+  await state.handle(key)
+  await state.handOver(key, 5_000)
+  await state.writeUnanswered(key)
+  expect(await savedRecordOf(file, key)).toMatchObject({
+    state: "handed",
+    since: 5_000,
+    wrote: "unknown",
+  })
+  const restarted = userTurnState(file, await readUserTurnState(file))
+  expect(restarted.record(key)).toMatchObject({ state: "handed", since: 5_000, wrote: "unknown" })
+  await restarted.unhand(key)
+  await restarted.handOver(key, 9_000)
+  expect(await savedRecordOf(file, key)).toMatchObject({
+    state: "handed",
+    since: 5_000,
+    wrote: "unknown",
+  })
+})
+
+// A write the mod answered with a failure after which it may have written stays failed where a
+// later write of the same record then ends unanswered: the mod kept no write-once record of the
+// failed write, so a later frame of its event id must not read it as covered. Control: an
+// unanswered write saved over a failed one (`unanswered-over-failed`).
+test("a write that ends unanswered after one the mod failed leaves the write failed", async () => {
+  const file = userTurnStateFile(commandState(), "failed-then-unanswered")
+  const key = "failed-unanswered#1"
+  const state = userTurnState(file, await readUserTurnState(file))
+  await state.handle(key)
+  await state.handOver(key, 5_000)
+  await state.writeFailed(key)
+  await state.writeUnanswered(key)
+  expect(await savedRecordOf(file, key)).toMatchObject({ state: "handed", wrote: "failed" })
+})
+
 // A write that ends unanswered while a Stop covers it may have written: the mark the cover becomes
 // saves the write unknown beside the person's wait start. Control: a cover's end that leaves the
 // write open (`P2-cover-keeps-open`).

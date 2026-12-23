@@ -1906,8 +1906,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  waits, so a group of them ends at its latest member's answer plus that wait (370), and a lone
    *  Send at its own (376); undefined while one still writes, or while a restored mark waits for
    *  Dispatch's word (`uncheckedMarks`). A released bridge sends no bound answer of its own, so a
-   *  member of a group whose line it has not answered holds the group's end no longer than its own
-   *  bound, `UNKNOWN_SEND_BOUND_MS` from its person's wait start. A Stop's unknown mark waits
+   *  Send whose line it has not answered, alone or in a group, holds the wait's end no longer than
+   *  its own bound, `UNKNOWN_SEND_BOUND_MS` from its person's wait start. A Stop's unknown mark waits
    *  until its cannot-tell reply is due, as long from its person's wait start
    *  (`AttemptRecord.since`), the same in the process that marked it and after a restart, so a
    *  group with one ends no earlier. A late Send's row may come until its own bound, as long from
@@ -1929,7 +1929,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         continue
       }
       if (member.answeredAt === undefined) {
-        if (!paneWordsTake || members.length < 2) return undefined
+        if (!paneWordsTake) return undefined
         end = Math.max(end, member.since + UNKNOWN_SEND_BOUND_MS)
         continue
       }
@@ -2277,12 +2277,14 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   /** Sets the terminal Send of the attempt `key` awaiting a row of its words again (`awaitWordsOf`)
    *  where a frame of it after a restart finds its handed record one the mod's write-once record
    *  cannot be shown to cover (`decide` answers `wait` until the Send's bound): its write may have
-   *  run, and such a row decides it, as one decides a Stop's unknown mark the restore restored. */
+   *  run, and such a row decides it, as one decides a Stop's unknown mark the restore restored.
+   *  Past the bound a recovery pass gives it its cannot-tell reply instead, which a wait for a row
+   *  would hold back. */
   const awaitWordsOfUncovered = (records: RecordTurnState, key: string): void => {
     const record = records.record(key)
     const live = liveOf(records, key)
     if (inPane || record?.state !== "handed" || (record.links?.length ?? 0) > 0) return
-    if (live.holds || live.restoreReadPending) return
+    if (live.holds || live.restoreReadPending || !replyWaits(key, "unknown")) return
     awaitWordsOf(key)
   }
 
@@ -3095,8 +3097,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         try {
           row = await started.writing
         } catch (error) {
-          // A mod that answered late may have written the row, so the Send stays handed and no
-          // Stop withdraws it by this session's own record. One a Stop covered while it wrote is
+          // A mod that answered late may have written the row, so the Send stays handed, saved as
+          // one whose write ended unanswered (`RecordTurnState.writeUnanswered`), and no Stop
+          // withdraws it by this session's own record. One a Stop covered while it wrote is
           // left unknown, and stays awaiting a row of its words as a prompt the mod took does, so a
           // row of them held while it wrote can still go to it; any other stays among the Sends of
           // its words in flight, late, before its write's end decides the rows held for them, and
@@ -3113,7 +3116,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           forgetRow(started.expected)
           if (late) rememberBoundedEntry(lateAnswered, key, started.expected, AWAITED_ROWS_MAX)
           endWrite(started.expected)
-          if (late) throw error
+          if (late) {
+            await state.writeUnanswered(key).catch((saveError: unknown) => {
+              warn(`could not save attempt ${key} unanswered: ${messageFor(saveError)}`)
+            })
+            throw error
+          }
           const wrote = modWriteClass(error)
           if (!nothingWritten(state.record(key), wrote)) {
             await keepHanded(state, wrote)
@@ -3251,9 +3259,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           endWrite(started.expected)
           if (unanswered) {
             // No Stop may withdraw the Send by this session's own record: a record stays handed,
-            // and beside a bridge that takes receipts the state notes the line as written. One a
-            // Stop covered while its line waited is left unknown, resting on its line's own row
-            // where the bridge writes it under the attempt's id.
+            // saved as one whose write ended unanswered, and beside a bridge that takes receipts
+            // the state notes the line as written. One a Stop covered while its line waited is
+            // left unknown, resting on its line's own row where the bridge writes it under the
+            // attempt's id.
             if (state.coveredByStop(key)) {
               await state
                 .coverUnanswered(key, inboxRows === "attempt" ? started.expected.uuid : undefined)
@@ -3263,6 +3272,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
                   )
                 })
             } else if (state.kind === "receipt") state.lineUnanswered(key, waitSince)
+            else {
+              await state.writeUnanswered(key).catch((saveError: unknown) => {
+                warn(`could not save attempt ${key} unanswered: ${messageFor(saveError)}`)
+              })
+            }
           } else {
             state.uncover(key)
             // Only a record was saved handed before the line went out (`beginByRecords`).

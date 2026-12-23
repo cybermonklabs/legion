@@ -366,19 +366,22 @@ test.each(CELLS)("decide: %s", (_name, given, expected) => {
 
 const OFFER_EVENT = "evt-offer-1"
 const RESTORED_HAND_OVER = cell("hand-over", "nothing", { answerGivenUp: true })
+const PAST_BOUND = { replyWaits: () => false }
+const BEFORE_BOUND = { replyWaits: () => true }
 
 // One row per case of a Send handed over to the mod before a restart that no process holds. The
-// mod writes one Envoy event id once, from its own write-once record of it, so a frame hands such a
-// Send over again only where that record covers the second write: the frame carries the event id
-// the handed save kept, no answer of the mod to that write came (`wrote` `unknown`), and no answer
-// said the mod's record did not save. Every other frame hands nothing over, and the Send gets its
-// cannot-tell reply at its bound. A recovery pass asks with no frame, and only the record decides it.
+// mod writes one Envoy event id once, from its own write-once record of it, so a frame before the
+// Send's bound hands such a Send over again only where that record covers the second write: the
+// frame carries the event id the handed save kept, no answer of the mod to that write came (`wrote`
+// `unknown`), and no answer said the mod's record did not save. Every other frame hands nothing
+// over, and the Send gets its cannot-tell reply at its bound. A recovery pass asks with no frame,
+// and only the record decides it.
 const WRITE_ONCE: readonly (readonly [string, DecideInput, Decision])[] = [
   [
-    "a frame of the event id the handed save kept, where no answer of the mod came",
+    "a frame of the event id the handed save kept, where no answer of the mod came, before the Send's bound",
     input(
       { state: "handed", wrote: "unknown", eventId: OFFER_EVENT },
-      { modHost: true, frame: { eventId: OFFER_EVENT } },
+      { ...BEFORE_BOUND, modHost: true, frame: { eventId: OFFER_EVENT } },
     ),
     RESTORED_HAND_OVER,
   ],
@@ -423,10 +426,10 @@ const WRITE_ONCE: readonly (readonly [string, DecideInput, Decision])[] = [
     untold("unguarded"),
   ],
   [
-    "a frame of the kept event id, where the mod's answer said its record of the event saved",
+    "a frame of the kept event id, where the mod's answer said its record of the event saved, before the Send's bound",
     input(
       { state: "handed", wrote: "unknown", eventId: OFFER_EVENT, modRecord: "saved" },
-      { modHost: true, frame: { eventId: OFFER_EVENT } },
+      { ...BEFORE_BOUND, modHost: true, frame: { eventId: OFFER_EVENT } },
     ),
     RESTORED_HAND_OVER,
   ],
@@ -434,13 +437,16 @@ const WRITE_ONCE: readonly (readonly [string, DecideInput, Decision])[] = [
     "a frame with no event id before the Send's bound",
     input(
       { state: "handed", wrote: "unknown", eventId: OFFER_EVENT },
-      { modHost: true, frame: {}, replyWaits: () => true },
+      { ...BEFORE_BOUND, modHost: true, frame: {} },
     ),
     cell("wait", "nothing"),
   ],
   [
-    "a recovery pass, for a record whose frame may still hand it over",
-    input({ state: "handed", wrote: "unknown", eventId: OFFER_EVENT }, { modHost: true }),
+    "a recovery pass before the Send's bound, for a record whose frame may still hand it over",
+    input(
+      { state: "handed", wrote: "unknown", eventId: OFFER_EVENT },
+      { ...BEFORE_BOUND, modHost: true },
+    ),
     RESTORED_HAND_OVER,
   ],
   [
@@ -449,8 +455,8 @@ const WRITE_ONCE: readonly (readonly [string, DecideInput, Decision])[] = [
     untold("unguarded"),
   ],
   [
-    "a frame with no event id beside a pane's bridge that writes under the attempt's own id",
-    input({ state: "handed", wrote: "unknown" }, { frame: {} }),
+    "a frame with no event id beside a pane's bridge that writes under the attempt's own id, before the Send's bound",
+    input({ state: "handed", wrote: "unknown" }, { ...BEFORE_BOUND, frame: {} }),
     RESTORED_HAND_OVER,
   ],
   [
@@ -464,6 +470,57 @@ const WRITE_ONCE: readonly (readonly [string, DecideInput, Decision])[] = [
 ]
 
 test.each(WRITE_ONCE)("decide, beside the mod after a restart: %s", (_name, given, expected) => {
+  expect(decide(given)).toEqual(expected)
+})
+
+const UNKNOWN_BY_PASS = waits("unknown")
+
+// One row per record past the Send's bound, or just before it, that no process holds. A record a
+// write of which may have run unseen is handed over no more past the bound and gets the
+// cannot-tell answer a Stop's unknown mark gets, which a recovery pass posts; before the bound, and
+// for a record whose every write was refused having written nothing, a frame hands it over again.
+const AT_BOUND: readonly (readonly [string, DecideInput, Decision])[] = [
+  [
+    "a Send handed over whose write ended unanswered, past its bound",
+    input({ state: "handed", wrote: "unknown" }, PAST_BOUND),
+    UNKNOWN_BY_PASS,
+  ],
+  [
+    "a Send handed over whose write ended unanswered, before its bound",
+    input({ state: "handed", wrote: "unknown" }, BEFORE_BOUND),
+    cell("hand-over", "nothing", { answerGivenUp: true }),
+  ],
+  [
+    "a Send handed over whose write the mod answered with a failure after which it may have written, past its bound, beside a pane's bridge",
+    input({ state: "handed", wrote: "failed" }, PAST_BOUND),
+    UNKNOWN_BY_PASS,
+  ],
+  [
+    "a Send handed over beside the mod whose write-once record covers its frame, past its bound",
+    input(
+      { state: "handed", wrote: "unknown", eventId: OFFER_EVENT },
+      { ...PAST_BOUND, modHost: true, frame: { eventId: OFFER_EVENT } },
+    ),
+    UNKNOWN_BY_PASS,
+  ],
+  [
+    "a reservation whose earlier write ended unanswered or was cut short, past its bound",
+    input({ state: "reserved", wrote: "unknown" }, PAST_BOUND),
+    UNKNOWN_BY_PASS,
+  ],
+  [
+    "a reservation whose earlier write ended unanswered or was cut short, before its bound",
+    input({ state: "reserved", wrote: "unknown" }, BEFORE_BOUND),
+    cell("hand-over", "nothing", { canWithdraw: true, answerGivenUp: true }),
+  ],
+  [
+    "a reservation whose every write was refused having written nothing, past its bound",
+    input({ state: "reserved", wrote: "refused" }, PAST_BOUND),
+    cell("hand-over", "nothing", { canWithdraw: true, answerGivenUp: true }),
+  ],
+]
+
+test.each(AT_BOUND)("decide, at the Send's bound: %s", (_name, given, expected) => {
   expect(decide(given)).toEqual(expected)
 })
 

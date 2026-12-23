@@ -536,17 +536,30 @@ function decideAttempt(input: DecideInput, attempt: AttemptRecord | undefined): 
       if (input.modHost === true && !live.handing && !writeOnceMayCover(attempt, input.frame)) {
         return untoldAtBound(input, "unguarded")
       }
+      if (pastBoundAfterUnseenWrite(input, attempt)) return untoldByPass("unknown")
       return answer("hand-over", "nothing", {
         canWithdraw: stopMayWithdraw(attempt, live),
         answerGivenUp: inForce(attempt, live),
       })
     case "reserved":
       if (live.holds) return answer("taken", "nothing")
+      if (pastBoundAfterUnseenWrite(input, attempt)) return untoldByPass("unknown")
       return answer("hand-over", "nothing", {
         canWithdraw: stopMayWithdraw(attempt, live),
         answerGivenUp: inForce(attempt, live),
       })
   }
+}
+
+/** Whether the Send's bound has passed (`DecideInput.replyWaits`) for a record a write of which may
+ *  have run unseen: one that ended unanswered or a restart cut short (`wrote` `unknown`), or one the
+ *  mod failed after it may have written (`failed`). Claude Code may have such a Send, so past its
+ *  bound no frame hands it over again, and it gets the cannot-tell answer a Stop's unknown mark
+ *  gets, which the attempt's own row, where one is read, still moves to written. A record whose
+ *  every write was refused having written nothing is no such record, and is handed over again. */
+function pastBoundAfterUnseenWrite(input: DecideInput, record: AttemptRecord): boolean {
+  if (record.wrote !== "unknown" && record.wrote !== "failed") return false
+  return !input.replyWaits("unknown")
 }
 
 /** Whether the mod's answer to the record's write said its write-once record of the Send's event
@@ -578,10 +591,16 @@ function cannotTell(
   if (attempt.posted === true) return answer("taken", "nothing")
   if (replyWaits(attempt.cause)) return answer("wait", "nothing")
   if (WAIT_CAUSES[attempt.cause] !== true) return untold(attempt.cause)
+  return untoldByPass(attempt.cause)
+}
+
+/** The cannot-tell answer for `cause` on one of the causes a recovery pass answers
+ *  (`WAIT_CAUSES`): the frame goes back to the listener, and the pass posts the reply. */
+function untoldByPass(cause: CannotTellCause): Decision {
   return {
     frame: "wait",
     pass: "cannot-tell",
-    cannotTell: attempt.cause,
+    cannotTell: cause,
     canWithdraw: false,
     answerGivenUp: false,
   }
