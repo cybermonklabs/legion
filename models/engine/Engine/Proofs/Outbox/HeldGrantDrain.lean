@@ -97,4 +97,23 @@ theorem permanentDrainOffersGrantHandover (r : Runner Original) (boot : Boots r)
 #print axioms permanentDrainHasFrozenQueue
 #print axioms permanentDrainOffersGrantHandover
 
+/-- The actual compare-and-set at the birth of a permanent held todo grant
+drain uses the old row's mode and the exact next epoch. -/
+theorem permanentTodoGrantFence (r : Runner Original) (limits : Limits)
+    (config : ∀ n, (r.state n).native.limits = some limits) (res : Admission.Reservation)
+    {id fence epoch : Nat} {old target : Mode} (drain : PermanentGrantDrain r res id fence epoch old target) :
+    ∃ row, (world (r.state fence)).dispatch.issues res.key.issue = some row ∧
+      row.row.status = .todo ∧ row.modeEpoch+1 = epoch ∧
+      IssueFenceAt r res.key.issue row.modeEpoch fence old target := by
+  obtain ⟨row, found, todo⟩ := drain.todoBefore
+  obtain ⟨stampRow, _, visible, stamp, window⟩ := drain.stampAtFence
+  have same := Option.some.inj (visible.symm.trans found)
+  subst stampRow
+  exact ⟨row, found, todo, stamp,
+    fenceUsesExactOldMode r fence res.key.issue old target (config fence) drain.fenceLabel
+      (drain.phase (fence+1) (Nat.le_refl _)),
+    window.epoch.trans window.rowEpoch.symm, drain.fenceLabel⟩
+
+#print axioms permanentTodoGrantFence
+
 end Engine.V7.Contracts.Proofs.Outbox

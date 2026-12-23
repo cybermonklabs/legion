@@ -67,6 +67,46 @@ theorem fenceAdvancesExactEpoch (r : Runner Original) (j issue : Nat) (target : 
   · exact nativeFenceEpoch (r.nativeStepAt j _ native (by intro _ bad; cases bad)).drainEffect row found
   · exact attachedFenceEpoch (r.nativeStepAt j _ taken (by intro _ bad; cases bad)) configured attached row found
 
+private theorem nativeFenceKeepsOldMode {s t : NativeDrain.State} {f g p issue old target}
+    (step : NativeDrain.Step s f p (.fence issue target) t g)
+    (after : (t.ledger g issue).phase = .draining old target) :
+    (s.ledger f issue).phase = .active old := by
+  cases step
+  expose_names
+  simp [NativeDrain.State.ledger, NativeDrain.State.freezeWorkers, NativeDrain.State.setControl, put] at after
+  cases after
+  exact active
+
+private theorem attachedFenceKeepsOldMode {s t : RuleRunner.State} {p issue old target limits}
+    (step : RuleRunner.Step Original s p (.mode (.fence target)) t)
+    (configured : s.native.limits = some limits) (attached : s.modeIssue = some issue)
+    (after : (t.native.drain.ledger t.fleet issue).phase = .draining old target) :
+    (s.native.drain.ledger s.fleet issue).phase = .active old := by
+  have aligned := step.attachedControlAgreesAtPhaseEdge configured attached rfl
+  cases step
+  expose_names
+  have exactIssue := Option.some.inj (bound.symm.trans attached)
+  subst issue
+  cases ‹OpaqueModeDrain.Step _ _ _ _ _›
+  expose_names
+  simp [RuleRunner.NativeState.afterAttachedMode, NativeDrain.State.followAttached, NativeDrain.mirrorsControl,
+    NativeDrain.State.setControl, NativeDrain.State.ledger,
+    OpaqueModeDrain.State.fence, configured, put] at after
+  cases after
+  exact aligned.1.trans active
+
+theorem fenceUsesExactOldMode (r : Runner Original) (n issue : Nat) (old target : Mode)
+    (configured : (r.state n).native.limits = some limits)
+    (label : FenceLabel (r.state n) (r.event n) issue target)
+    (after : ((r.state (n+1)).native.drain.ledger (timed (r.state (n+1))) issue).phase = .draining old target) :
+    ((r.state n).native.drain.ledger (timed (r.state n)) issue).phase = .active old := by
+  rcases label with native | ⟨bound, attached⟩
+  · exact nativeFenceKeepsOldMode (r.nativeStepAt n _ native (by intro _ impossible; cases impossible)).drainEffect after
+  · have step := r.nativeStepAt n _ attached (by intro _ impossible; cases impossible)
+    exact attachedFenceKeepsOldMode (by simpa only [Runner.policy, ite_self] using step) configured bound after
+
+#print axioms fenceUsesExactOldMode
+
 #print axioms fenceRequiresActive
 #print axioms fenceAdvancesExactEpoch
 
