@@ -508,6 +508,14 @@ func (s *Store) MigrateSet(ctx context.Context, set fs.FS) error {
 	return s.migrate(ctx, set)
 }
 
+// MigrateSetThrough is MigrateSet of set's migrations numbered version or below alone, as
+// MigrateThrough is of the embedded set, and refuses a version no migration of set carries.
+// cmd/coldmigration's calibration replays a set in two segments through it and MigrateSet, so it
+// reads the blocks of the first segment between them.
+func (s *Store) MigrateSetThrough(ctx context.Context, set fs.FS, version int) error {
+	return s.migrateThrough(ctx, set, version)
+}
+
 // MigrateSetWithAppliedTexts is MigrateSet with the applied-text checksums the source runner
 // records, by version. The baseline proof supplies them from that runner's pinned build, rather
 // than applying this build's earlier-text policy to historical files. Each checksum must be the

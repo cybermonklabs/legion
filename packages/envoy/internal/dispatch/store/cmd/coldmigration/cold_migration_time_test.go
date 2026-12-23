@@ -14,11 +14,12 @@ import (
 const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 
 // coldMigrationBound is the most shared-buffer blocks a cold migration of the whole set may hit or
-// read. 725 migrations hit or read 609,307 and 609,310 blocks in two runs alone, and 624,256 beside
-// 32 busy loops on 16 CPUs (build-cluster run 20261222T173911Z-492e4ef85236-d740), about 840 a
-// migration. The bound leaves room for about 350 more migrations of that size, or for one that
-// does 290,000 blocks of work on an empty database; past it, a migration does more than a cold
-// start of the store's tests should pay.
+// read: the 20 s figure of the calibration the store README records (coldmigration --calibrate),
+// rounded down to a whole thousand blocks. So a cold migration within it takes at most 20 s on the
+// runner class where CI runs store_test, at the cost a block of the calibration's slowest run, the
+// one whose 20 s figure is the lowest. The count is the migration's work, not its time, so a loaded
+// machine leaves it about as it is: beside 32 busy loops on 16 CPUs it moved by under 3%
+// (build-cluster run 20261222T173911Z-492e4ef85236-d740).
 const coldMigrationBound = 900_000
 
 // A cold migration of Dispatch's whole set, on an empty database the command makes from
