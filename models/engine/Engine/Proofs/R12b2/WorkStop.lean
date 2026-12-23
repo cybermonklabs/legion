@@ -147,7 +147,7 @@ theorem stoppedIssues (s : RuleRunner.State) (onlyRoot : ∀ i, i ≠ 0 → (wor
   by_cases hit : i = 0
   · subst i; rfl
   · change ((world s).stopFamily key row (.person 0)).dispatch.issues i = _
-    simp [World.stopFamily, put, hit, onlyRoot i hit]
+    simp [World.stopFamily, put, key, hit, onlyRoot i hit]
 
 #print axioms stoppedIssues
 
