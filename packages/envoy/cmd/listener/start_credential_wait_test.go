@@ -45,7 +45,7 @@ const shortCredentialWait = 5 * time.Second
 
 func nkeyAuthorization(t testing.TB, fallback string, users ...string) string {
 	entries := append([]string{nkeyUser(fallback)}, users...)
-	return fmt.Sprintf("authorization {\n  timeout: %q\n  users = [ %s ]\n}\nno_auth_user: %q\n", untilGiveUp(t), strings.Join(entries, ", "), fallback)
+	return fmt.Sprintf("authorization {\n  users = [ %s ]\n}\nno_auth_user: %q\n", strings.Join(entries, ", "), fallback)
 }
 
 func nkeyUser(public string) string { return fmt.Sprintf("{nkey: %q}", public) }
