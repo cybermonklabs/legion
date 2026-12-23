@@ -8,6 +8,9 @@
     <users_config>users.xml</users_config>
     <default_profile>default</default_profile>
     <default_database>default</default_database>
+    <distributed_ddl>
+        <path>/clickhouse/task_queue/ddl</path>
+    </distributed_ddl>
     <timezone>UTC</timezone>
     <!-- The worker cgroup includes unrelated tests. Track this server's memory, not theirs. -->
     <memory_worker_use_cgroup>0</memory_worker_use_cgroup>
