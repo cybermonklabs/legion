@@ -38,3 +38,10 @@ import Engine.Proofs.R9BSilent.StartDrain
 import Engine.Proofs.R9BSilent.TypedCoverage
 import Engine.Proofs.R9BSilent.TypedDispositionProgress
 import Engine.Proofs.R9BSilent.TypedProvenance
+import Engine.Proofs.R9BSilent.ParentSettlement
+import Engine.Proofs.R9BSilent.ParentQuiet
+import Engine.Proofs.R9BSilent.TimedReaderEnd
+import Engine.Proofs.R9BSilent.DispositionWriter
+import Engine.Proofs.R9BSilent.RestoredDrainOutcome
+import Engine.Proofs.R9BSilent.AdmittedTypedCoverage
+import Engine.Proofs.R9BSilent.AdmittedConclusion
