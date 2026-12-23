@@ -609,7 +609,7 @@ test("a review and an ask's answer by a sign-in holding approve reach Dispatch w
     const { jwk } = JSON.parse(Buffer.from(header ?? "", "base64url").toString("utf8"));
     expect(await thumbprintOf(jwk)).toBe(record.thumbprint);
     const claims = JSON.parse(Buffer.from(payload ?? "", "base64url").toString("utf8"));
-    expect(claims).toMatchObject({ htm: "POST", htu: dispatch.url.origin + pathname });
+    expect(claims).toMatchObject({ htm: "POST", htu: dispatch + pathname });
   }
 });
 
