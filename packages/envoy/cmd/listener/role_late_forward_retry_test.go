@@ -97,6 +97,7 @@ func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 		{name: "(6) as (2), the retry more than an hour after the withdrawal", back: true, later: roleKeepWindow + time.Minute},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			rig, listenerURL := newLateForwardRig(t)
 			const a, b, role = "ses_lateretry_a", "ses_lateretry_b", "lateretry"
 			const message = "a publish whose late forward was withdrawn"

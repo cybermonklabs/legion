@@ -21,7 +21,11 @@ import (
 // connection the registry's and the session store's reads go through.
 func heldReplyListener(t *testing.T) (*sessionConsumerRig, *testnats.ReplyHold, string, *bus.Client) {
 	t.Helper()
-	url := testnats.URL(t)
+	return heldReplyListenerOn(t, testnats.URL(t))
+}
+
+func heldReplyListenerOn(t *testing.T, url string) (*sessionConsumerRig, *testnats.ReplyHold, string, *bus.Client) {
+	t.Helper()
 	hold := testnats.StartReplyHold(t, url)
 	client, err := bus.ConnectOwningStream([]string{hold.URL()}, bus.WithReplicas(1))
 	if err != nil {
