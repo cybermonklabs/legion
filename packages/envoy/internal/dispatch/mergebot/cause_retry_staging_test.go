@@ -129,10 +129,6 @@ func TestMergeBotRedGroupAnEmptyCauseWithAnUnreadableRecordIsNotRetried(t *testi
 }
 func TestMergeBotRedGroupAnIncompleteCauseIsNotRetried(t *testing.T) {
 	t.Parallel()
-	incompleteStagingCause(t)
-}
-func incompleteStagingCause(t *testing.T) {
-	t.Helper()
 	r, _ := retryRig(t)
 	r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(stagingFile(t, "staging-failed-targets-incomplete.json"))}
 	requireNoRetry(t, r, mergebot.StagingLeaves)
