@@ -1,7 +1,15 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
-import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { chmod, readdir, readFile, stat } from "node:fs/promises";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { chmod, readdir, stat } from "node:fs/promises";
 import * as path from "node:path";
 import { stageSkills } from "@legion/pi-shared/test/skills-guard";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
@@ -11,66 +19,11 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
 const REPO_ROOT = path.resolve(PACKAGE_ROOT, "../..");
-const manifest: {
-  readonly name: string;
-  readonly omp?: {
-    readonly extensions?: readonly string[];
-    readonly skills?: readonly string[];
-  };
-} = JSON.parse(readFileSync(path.join(PACKAGE_ROOT, "package.json"), "utf8"));
-
-describe("omp.skills / prepack manifest contract", () => {
-  test("package.json declares omp.skills alongside omp.extensions, both pointing into dist/", () => {
-    expect(manifest.omp?.skills).toEqual(["dist/skills"]);
-    expect(manifest.omp?.extensions?.every((entry) => entry.startsWith("extensions/"))).toBe(true);
-  });
-
-  describe("the staged skills", () => {
-    let staged = "";
-    beforeAll(() => {
-      staged = stageSkills(manifest.name);
-    });
-    afterAll(() => {
-      if (staged !== "") rmSync(path.dirname(staged), { recursive: true, force: true });
-    });
-
-    test("are exactly this plugin's partition: the Dispatch and Envoy skills every session uses", () => {
-      expect(readdirSync(staged).sort()).toEqual([
-        "agent-secrets",
-        "asd-ste100",
-        "asking-well",
-        "dispatch-first",
-        "dispatch-writing-specs",
-        "envoy",
-        "plain-words",
-        "spec-statement-review",
-        "thermonuclear-code-quality",
-        "thermonuclear-deep-review",
-        "using-dispatch",
-      ]);
-    });
-  });
-});
+const manifest: { readonly name: string } = JSON.parse(
+  readFileSync(path.join(PACKAGE_ROOT, "package.json"), "utf8")
+);
 
 describe("the dispatch CLI the package ships", () => {
-  test("the prepack gives each bundle its own metafile and reads both for the notices", async () => {
-    const lines = (await readFile(path.join(REPO_ROOT, "scripts/pi-plugin-prepack.sh"), "utf8"))
-      .split("\n")
-      .map((line) => line.trimStart());
-    const envoy = lines.find((line) => line.startsWith("bun build extensions/envoy.ts "));
-    const dispatch = lines.find(
-      (line) => !line.startsWith("#") && line.includes("build-dispatch-cli.sh")
-    );
-    expect(lines.some((line) => line.includes("bin/dispatch.ts"))).toBe(false);
-    const metafiles = [envoy, dispatch].map(
-      (line) => /"(\$metafiles\/[^"]+)"/.exec(line ?? "")?.[1]
-    );
-    expect(metafiles.every((metafile) => metafile !== undefined)).toBe(true);
-    expect(new Set(metafiles).size).toBe(2);
-    const notices = lines.find((line) => line.includes("third-party-notices.ts"));
-    for (const metafile of metafiles) expect(notices).toContain(`"${metafile}"`);
-  });
-
   describe("the packed tarball", () => {
     const work = temporaryDirectory("pi-envoy-pack", {
       root: bunModuleRoot({ outsideRepository: true }),
@@ -188,6 +141,53 @@ describe("the dispatch CLI the package ships", () => {
         stderr: help.stderr.toString(),
         usage: help.stdout.toString().startsWith("Usage: dispatch "),
       }).toEqual({ exitCode: 0, stderr: "", usage: true });
+    });
+
+    test("the packed manifest points the host at its bundle and at every skill of the plugin's partition", () => {
+      const packed: {
+        readonly omp: { readonly extensions: readonly string[]; readonly skills: readonly string[] };
+      } = JSON.parse(readFileSync(path.join(unpacked, "package.json"), "utf8"));
+      expect(packed.omp.extensions.filter((entry) => !existsSync(path.join(unpacked, entry)))).toEqual(
+        []
+      );
+      const staged = stageSkills(manifest.name);
+      try {
+        const partition = readdirSync(staged).sort();
+        expect(partition.length).toBeGreaterThan(0);
+        for (const directory of packed.omp.skills) {
+          const shipped = path.join(unpacked, directory);
+          expect(readdirSync(shipped).sort()).toEqual(partition);
+          expect(
+            partition.filter((skill) => !existsSync(path.join(shipped, skill, "SKILL.md")))
+          ).toEqual([]);
+        }
+        expect(packed.omp.skills.length).toBeGreaterThan(0);
+      } finally {
+        rmSync(path.dirname(staged), { recursive: true, force: true });
+      }
+    });
+
+    test("the notices name every third-party package each shipped bundle inlines", () => {
+      const notices = readFileSync(path.join(unpacked, "dist/THIRD_PARTY_NOTICES"), "utf8");
+      const listed = new Set(
+        notices.split("\n").flatMap((line) => {
+          const name = /^((?:@[^/\s]+\/)?[^@\s/]+)@\d/.exec(line)?.[1];
+          return name === undefined ? [] : [name];
+        })
+      );
+      for (const bundle of ["dist/envoy.js", "dist/dispatch.js"]) {
+        const code = readFileSync(path.join(unpacked, bundle), "utf8");
+        const inlined = new Set(
+          [...code.matchAll(/^\/\/ \S*node_modules\/((?:@[^/]+\/)?[^/]+)\//gm)].map(
+            (match) => match[1] as string
+          )
+        );
+        expect({ bundle, inlines: inlined.size > 0 }).toEqual({ bundle, inlines: true });
+        expect({ bundle, unlisted: [...inlined].filter((name) => !listed.has(name)) }).toEqual({
+          bundle,
+          unlisted: [],
+        });
+      }
     });
   });
 });

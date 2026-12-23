@@ -49,8 +49,11 @@ source "${script_dir}/listener-api.sh"
 # shellcheck source=scripts/e2e/lib/host-tools.sh
 source "${repo_root}/scripts/e2e/lib/host-tools.sh"
 
+readonly all_rows=(row1_omp row1_claude row2_fork row3_move row4_handoff row5_omp row6_predecessor
+  row5_claude row7_handback_mark row8_handback_frees row9_no_instance row10_live_restart)
 base_rev=""
 listener_bin=""
+rows=("${all_rows[@]}")
 while (($# > 0)); do
   case "$1" in
     --base-rev)
@@ -62,6 +65,14 @@ while (($# > 0)); do
       listener_bin="${2:-}"
       shift 2 || refuse "--listener-bin needs a path"
       [[ -n "$listener_bin" ]] || refuse "--listener-bin needs a path"
+      ;;
+    --rows)
+      [[ -n "${2:-}" ]] || refuse "--rows needs a comma-separated list of rows"
+      IFS=, read -r -a rows <<<"$2"
+      shift 2
+      for row in "${rows[@]}"; do
+        [[ " ${all_rows[*]} " == *" ${row} "* ]] || refuse "--rows names no row ${row}: choose from ${all_rows[*]}"
+      done
       ;;
     *)
       refuse "unknown argument: $1"
@@ -995,18 +1006,9 @@ row10_live_restart() {
 }
 
 started_at=$SECONDS
-row1_omp
-row1_claude
-row2_fork
-row3_move
-row4_handoff
-row5_omp
-row6_predecessor
-row5_claude
-row7_handback_mark
-row8_handback_frees
-row9_no_instance
-row10_live_restart
+for row in "${rows[@]}"; do
+  "$row"
+done
 note "every row is driven; the rows took $((SECONDS - started_at))s"
 
 printf '\n'
