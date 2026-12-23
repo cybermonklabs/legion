@@ -200,6 +200,49 @@ func TestATranscriptUnreadReplyStaysBesideALaterReceiptOrExpiry(t *testing.T) {
 	})
 }
 
+// After a transcript_unread reply, the session's own reply to the message, sent as `dispatch
+// message` sends it, is stored as the attempt's answer. The conversation its person reads holds
+// that reply under the message and names it as the attempt's reply_id, which the view reads as
+// answered ahead of every other fact (attemptOutcome,
+// packages/dispatch/web/src/features/conversation/attempt-outcome.ts), the cannot-tell's
+// reply_reason included; the attempt reads sent, with no error, hold or reason left. Control: a
+// reply route that stores the reply but leaves a coded attempt naming no reply and keeping its
+// reason keeps the cannot-tell.
+func TestTheSessionsReplyAfterATranscriptUnreadReplyAnswersTheAttempt(t *testing.T) {
+	t.Parallel()
+	world := newWriteReceiptWorld(t)
+	world.accept(t, "required")
+	reportAttemptHeld(t, world, 1, "undecided_input")
+	if code, answer := postAttemptReply(t, world, "v1", map[string]any{"error": cannotTellReply, "reason": "transcript_unread"}); code != http.StatusOK {
+		t.Fatalf("transcript_unread reply: %d %+v", code, answer)
+	}
+	const body = "The session's answer after all."
+	answered := replyTo(t, world.handler, world.message.ID, body)
+	if answered.Code != http.StatusCreated {
+		t.Fatalf("the session's reply answered %d %s, want 201 a new reply", answered.Code, answered.Body.String())
+	}
+	reply := decodeBody[replyResponse](t, answered)
+	if reply.Duplicate || reply.Body != body || reply.Author.Kind != "session" || reply.Author.ID != "s1" ||
+		deref(reply.InReplyTo) != world.message.ID {
+		t.Fatalf("the session's reply = %+v, want a new reply of session s1 to %s", reply, world.message.ID)
+	}
+	read := dispatchRequest(t, world.handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "alice")
+	if read.Code != http.StatusOK {
+		t.Fatalf("alice's read of her conversation with s1: %d %s", read.Code, read.Body.String())
+	}
+	conversation := decodeBody[[]agentConversationRead](t, read)
+	if len(conversation) != 1 || conversation[0].Message.ID != world.message.ID || len(conversation[0].Message.Deliveries) != 1 {
+		t.Fatalf("alice's conversation with s1 = %+v, want the one Send with its one attempt", conversation)
+	}
+	if replies := conversation[0].Replies; len(replies) != 1 || replies[0].ID != reply.ID {
+		t.Fatalf("the conversation's replies = %+v, want the session's reply %s alone", replies, reply.ID)
+	}
+	if attempt := conversation[0].Message.Deliveries[0]; deref(attempt.ReplyID) != reply.ID || attempt.State != model.DeliveryStateSent ||
+		attempt.Error != nil || attempt.HeldReason != nil || attempt.ReplyReason != nil {
+		t.Fatalf("the conversation's attempt = %+v, want it answered by %s: sent, with no error, hold or reply_reason", attempt, reply.ID)
+	}
+}
+
 // A reason outside the one code, one with no error, and one beside a command outcome are 400
 // INVALID_MESSAGE, and change nothing.
 func TestAReplyReasonOutsideAnErrorReplyIsRefused(t *testing.T) {
