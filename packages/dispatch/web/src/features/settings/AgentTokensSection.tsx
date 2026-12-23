@@ -138,10 +138,8 @@ export function AgentTokensSection(): ReactNode {
     queryKey: whoAmIScopesQueryKey,
     queryFn: () => api.whoAmIScopes(),
   });
-  const offersP0 = callerScopes.data?.includes("p0") === true;
-  const offersIssueCreate = callerScopes.data?.includes("issue-create") === true;
-  const mintScopes = offeredScopes(MINT_SCOPES, offersP0, offersIssueCreate);
-  const writingScopes = offeredScopes(WRITING_SCOPES, offersP0, offersIssueCreate);
+  const mintScopes = offeredScopes(MINT_SCOPES, callerScopes.data);
+  const writingScopes = offeredScopes(WRITING_SCOPES, callerScopes.data);
   // The New token dialog shows a refused mint beside the label it was refused over.
   const createToken = useKeyedWrite({
     inline: true,

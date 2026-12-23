@@ -1,6 +1,8 @@
 import { spyOn } from "bun:test";
 
+import type { MyReplyRow } from "../../api/types";
 import { whereTheReaderIs } from "../doc/readers-place";
+import { replyRow } from "../threads/replies-fixture";
 
 // happy-dom does not lay out or scroll the list. Model a 600 px box with 50 px rows and the
 // list's 12 px gap, without importing any of the window's implementation to set it up.
@@ -72,4 +74,20 @@ export function layDismissedRows(boxTestId: string, pageScroll: boolean): () => 
       else Reflect.deleteProperty(HTMLElement.prototype, name);
     }
   };
+}
+
+/** `count` threads of the Dismissed view, newest dismissed first, from `d<from>` on. */
+export function dismissedThreads(count: number, from = 1): MyReplyRow[] {
+  return Array.from({ length: count }, (_, index) =>
+    replyRow(`d${from + index}`, {
+      dismissed_at: new Date(Date.UTC(2026, 9, 12, 2) - (from + index) * 1000).toISOString(),
+      unread: false,
+      unread_count: 0,
+    })
+  );
+}
+
+/** The row id of `dismissedThreads`' thread `d<n>`. */
+export function dismissedId(n: number): string {
+  return `reply:d${n}`;
 }

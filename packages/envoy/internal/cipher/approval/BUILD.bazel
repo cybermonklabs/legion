@@ -64,8 +64,8 @@ go_test(
         "unreadable_key_set_test.go",
     ],
     embed = [":approval"],
-    shards = 4,
     services = ["postgres"],
+    shards = 4,
     deps = [
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
