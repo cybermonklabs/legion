@@ -226,10 +226,13 @@ test_suite(
 )
 
 # keep
-step_test(
+with_tools_test(
     name = "pack_envoy_binaries",
-    timeout = "long",
-    command = [
+    size = "medium",
+    args = [
+        "--in",
+        "packages/envoy",
+        "--",
         "bash",
         "scripts/pack-envoy-binaries.sh",
         "$${TEST_UNDECLARED_OUTPUTS_DIR}/pr-artifacts",
@@ -237,16 +240,18 @@ step_test(
     data = [
         ":listener_go_srcs",
         "//:.github/go-release-targets.json",
+        "//:bazel_pins",
         "//:go_work",
         "//packages/envoy/scripts:pack-envoy-binaries.sh",
         "//scripts:go-third-party-notices.sh",
         "//tools:pinned_go_licenses",
     ],
-    directory = "packages/envoy",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    tags = ["x86_64"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "go_licenses",
+        "source_tree",
     ],
 )
 
