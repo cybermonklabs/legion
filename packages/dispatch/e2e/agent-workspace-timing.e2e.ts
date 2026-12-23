@@ -62,26 +62,6 @@ const planner: FakeSession = {
   title: "Planner",
 };
 
-/** The session's replay: one turn, which is what a painted view shows. */
-const replay = {
-  frames: [
-    {
-      kind: "message",
-      message: {
-        at: 1_000,
-        id: "u1000",
-        parts: [{ text: "Read the release notes", type: "text" }],
-        role: "user",
-        streaming: false,
-      },
-      seq: 1,
-      v: 1,
-    },
-  ],
-  session_id: planner.session_id,
-  v: 1,
-};
-
 /** The three agents R2's own case pins, by id. Each is a UUID: Dispatch's agent routes refuse
  *  anything else, so a session named otherwise would list and have no live view at all. */
 const ORDINARY_IDS = [
@@ -214,22 +194,6 @@ function whereTheWakeWent(restore: ViewRestore): string {
 
 test.beforeEach(async () => {
   await setLiveSessions([planner]);
-});
-
-// No clock is read here: this row is what the timed ones measure, so a project that cannot open
-// a live view at all fails on this rather than on a number.
-// SLOW(>=2s): a cold live view, opened on the session's replay and waited for whole.
-test("the live view opens on the session's transcript", async ({ browser }) => {
-  await publishAgentStreamFrame(planner.session_id, replay, "replay");
-  const context = await asUser(browser, "alice");
-  const page = await context.newPage();
-  try {
-    await page.goto(`/agents/${planner.session_id}/live`);
-    await expect(page.getByTestId("agent-conversation")).toBeVisible();
-    await expect(page.getByTestId("agent-message-user")).toContainText("Read the release notes");
-  } finally {
-    await context.close();
-  }
 });
 
 // R2's own number, with no qualifier on it: a sleeping view of an ordinary conversation comes

@@ -311,10 +311,9 @@ rm -f exports.sh
 bunx playwright test --config e2e/playwright.config.ts --ui
 ```
 
-`kill` that harness when the session ends. `e2e/visual-run.sh` is the same
-recipe written as a script, for the container it runs Playwright in. A session
-of the stubbed layer alone needs no stack at all, since it addresses none:
-`--project=stub --ui` opens as it is.
+`kill` that harness when the session ends. `e2e/visual-run.sh` starts and seeds a stack for both
+visual projects. A session of the stubbed layer alone needs no stack at all, since it addresses
+none: `--project=stub --ui` opens as it is.
 
 `bun run e2e:ask-card` builds the contracts and the web app, then runs the Rewrite, Define,
 menu and Quote reply specs in Chromium and the iPhone project against the real stack. CI runs
@@ -672,7 +671,10 @@ It is refused outside the OIDC two-process run, without that binary or the `fixt
 
 `DISPATCH_E2E_GITHUB_BODIES=1`, beside `DISPATCH_E2E_GITHUB_EVENTS=1`, has `e2e/run-github-listener.sh` start that listener with `ENVOY_GITHUB_BODIES=on`, so each envelope of a non-CI kind carries GitHub's body (`github_body`), or its marker (`github_body_omitted`) for a body past the bus's max payload.
 BODIES' rows post signed deliveries of each such kind and read every envelope the listener stored for each from the stack's JetStream: with the variable they hold each to its body byte for byte, and without it to no `github_*` field. It is refused for any value but `1`, and outside an events run.
-`//packages/dispatch:e2e_github_bodies` runs BODIES once each way; run with the variable against a listener built before the bodies, its first row fails at `github_body`, which is the rows' control.
+`//packages/dispatch:e2e_github_bodies` lists and runs BODIES once each way, with declared Chromium,
+PostgreSQL, JetStream and listener binaries. It keeps the two reports and traces in `on` and `off`
+under its test outputs. Against a listener built before the bodies, the capture-on run's first row
+fails at `github_body`, which is the rows' control.
 
 ACCOUNT's signed-IAP rows start an isolated pair of their own (`e2e/iap-pair.ts`) with `DISPATCH_E2E_IDENTITY=iap` behind `e2e/iap-fixture-proxy.ts`, which signs a fresh ES256 assertion per request with a throwaway key and strips every incoming `X-Goog-*` header.
 The pair's server is the test-only entry `DISPATCH_E2E_IAP_SERVER_BIN` names, cmd/dispatch's test binary: the Bazel target below takes Bazel's build of `//packages/envoy/cmd/dispatch:dispatch_test_inner`, the Go test binary under `dispatch_test`'s deadline wrapper, and a run outside Bazel builds it with `go test -c -tags testhooks -o <build>/dispatch-iap-e2e ./cmd/dispatch` in packages/envoy; production's issuer, audience, signature and expiry checks stay, and only the key set address is the fixture's.
@@ -1170,7 +1172,10 @@ The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root d
 
 `e2e/deep-layout.e2e.ts` draws the seven documents named by `DEEP_DOCUMENTS` on an issue's spec, on version 1 of it and on a priority's description at 1280 by 720, and `e2e/shallow-layout.e2e.ts` opens every other corpus document as a stored version at each of 1280 by 720 and 390 by 844.
 Their head comments name each step, and `e2e/nesting-layout.ts` holds their readers.
-They run only in `chromium-layout`. CI divides the rows across `//packages/dispatch:e2e_layout_shard_1` and `//packages/dispatch:e2e_layout_shard_2`, apart from the other spec groups ([layout job](../../../.github/ci-notes/dispatch-browser.md#layout-job)). Each step or document has its own deadline within the Playwright test.
+They run only in `chromium-layout`.
+`bazel test //packages/dispatch:e2e_layout` runs both shards with the declared Chromium,
+PostgreSQL and contracts in a copy of the test inputs. The shards keep their own row records,
+browser reports and worker logs. Each step or document has its own deadline within the Playwright test.
 The deep rows attach a JSON record and screenshots under each row's output directory, and the shallow rows a JSON record.
 The shape comparisons keep heading levels and container boundaries, so replacing a heading level or merging sibling items changes the verdict.
 Reading rectangles can force layout inside skipped content without making its text visible.
@@ -1274,30 +1279,17 @@ stream's worst case comes back inside 1.2 seconds on the fastest of up to eight 
 the Agents page paints six hundred sessions inside 100 milliseconds while holding the main
 thread under 150 ms, the first load inside both of those bounds of up to twenty taken).
 `chromium-alone` also runs `e2e/agent-workspace-budget.e2e.ts`, which checks the pane and
-subscription budget and times a sleeping conversation's wake, and
-`e2e/selection-in-view-cost.e2e.ts`.
-The timing rows of `e2e/selection-in-view-cost.e2e.ts` print the busy time per remote character that another reader's typing costs a reader who holds a selection over a 1804-block document, and assert no time.
-The audit row of that spec holds a Mod+A selection there and asserts that no box y-prosemirror's in-view test reads while the other reader types reaches beyond the focus's own node.
+subscription budget and times a sleeping conversation's wake.
+
+Three specs on large data read no clock and run in the full lane's parallel projects.
+`e2e/selection-in-view-boxes.e2e.ts` holds a Mod+A selection over a 1804-block document while another reader types, and asserts that no box y-prosemirror's in-view test reads reaches beyond the focus's own node.
 `e2e/block-places.e2e.ts` uses that same document and two-reader surface.
-Its caret and Mod+A rows save a CDP CPU profile for each of twenty remote characters and print placement costs without reading an oracle.
-Its comparison row seeds a comment, suggestion and ask below the edit and compares every map passed to the margin against the unmodified full-read functions, synchronously in that layout.
+It seeds a comment, suggestion and ask below the edit and compares every map passed to the margin against the unmodified full-read functions, synchronously in that layout.
 It checks a remote character, paragraph growth and block insertion, including the latest report's freshness.
-The placement report hook exists only when an init script opts in; the `selection-in-view-cost.e2e.ts` timing rows install no placement hook.
+The placement report hook exists only when an init script opts in.
 Both specs take the document, its block count, its first and last paragraphs and the 20 typed characters from `e2e/big-document.ts`, so their workloads cannot drift apart.
+`e2e/inbox-dismissed-scale.e2e.ts` opens the Dismissed view over 5,000 dismissed threads and holds that it draws a window of at most 200 rows, pages by its cursor and restores a row.
 
-Run the placement spec alone against an already-built dashboard and real stack:
-
-```bash
-bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --workers=1 e2e/block-places.e2e.ts
-```
-
-The Inbox's separate timing row measures its Dismissed view:
-`e2e/inbox-dismissed-timing.e2e.ts` measures the median time to the first drawn row with 5,000 dismissed
-threads: at most 1.25 times the median with 250, from thirty-two loads of each.
-The loads go in pairs, one of each list, and the pairs alternate which list goes first; six pairs
-before them warm up and are not counted, and each page leaves the view as soon as its load is read.
-Its report gives each load's time to the first row and when whoami, the Inbox's asks and the
-Dismissed page's read ran.
 `chromium-alone` also runs `e2e/conversation-large.e2e.ts`, which holds the Conversation of an
 issue larger than the largest in production to every card drawn within 10 s of the press, with no
 long task over 500 ms, at 1440 px and at 390 px, and to a failed comments read that the tab says.
@@ -1342,8 +1334,7 @@ Run wall-clock tests with one worker so that other rows do not affect the readin
 `e2e/main-thread-hold.ts` fails a measuring row of `e2e/heavy-bodies.e2e.ts` or
 `e2e/nested-directive.e2e.ts` if the run uses more than one worker.
 `e2e/agent-workspace-budget.e2e.ts`, `e2e/agent-workspace-timing.e2e.ts`,
-`e2e/selection-in-view-cost.e2e.ts`, `e2e/block-places.e2e.ts`,
-`e2e/deep-documents.e2e.ts`, `e2e/inbox-dismissed-timing.e2e.ts` and
+`e2e/deep-documents.e2e.ts`, `e2e/conversation-large.e2e.ts` and
 `e2e/textarea-list-newline-timing.e2e.ts` read their own clocks and
 take the one worker from the command that runs them.
 Run `bun run e2e:clock` to select all three projects with `--workers=1`. To run just the
@@ -1690,7 +1681,7 @@ differently, and those are the two engines it was ever measured on, so `firefox-
 inverts them. Each fragment names one row of that file and no other.
 
 `visualSpecs`:
-The one spec of the containerised visual review (`visual.e2e.ts`), which runs in the `visual`
+The one spec of the visual review (`visual.e2e.ts`), which runs in the `visual`
 and `visual-phone` projects of `visualProjects` in `e2e/playwright.config.ts` and in no other project: a project
 whose configuration key equals one of theirs - the same engine, viewport, origin and
 server-process count - would run the same row twice. `iphone` is that project for `visual-phone`,
@@ -2214,9 +2205,8 @@ worker wide. For the rows that measure through `e2e/main-thread-hold.ts` the row
 the run to that: its guard fails a measuring row in a run of more than one worker rather than
 letting it report a reading of what the other workers were running, so such a reading survives
 only where it was taken alone, whatever project it was taken in. `agent-workspace-timing.e2e.ts`,
-`agent-workspace-budget.e2e.ts`, `selection-in-view-cost.e2e.ts`, `block-places.e2e.ts`,
-`deep-documents.e2e.ts` and `inbox-dismissed-timing.e2e.ts` read their own clocks rather than
-using that guard.
+`agent-workspace-budget.e2e.ts`, `conversation-large.e2e.ts` and `deep-documents.e2e.ts` read
+their own clocks rather than using that guard.
 For those files, the refusal at the top of `e2e/playwright.config.ts` (`timingFile`) prints `--workers=1`, and
 `bun run e2e:clock` names it too.
 Each still caps its own workers at one, which holds a project's own rows to one at a time
@@ -2239,11 +2229,9 @@ engine the timed halves are claimed for (the untimed halves of those checks stay
 and `iphone`, in `agent-workspace-budget.e2e.ts` and `agents-window.e2e.ts`).
 `agent-workspace-budget.e2e.ts` also runs only in `chromium-alone`. It times a sleeping
 conversation's wake after exercising the pane and subscription budget.
-`selection-in-view-cost.e2e.ts` runs only in `chromium-alone` too, the one engine whose task time
-it reads (the CDP `TaskDuration` metric).
-`block-places.e2e.ts` also runs only in `chromium-alone`, since it profiles placement work with CDP.
-`inbox-dismissed-timing.e2e.ts` also runs only in `chromium-alone`; the focus and row-count
-proof runs in `chromium`, in `inbox-dismissed-window.e2e.ts`.
+`selection-in-view-boxes.e2e.ts`, `block-places.e2e.ts` and `inbox-dismissed-scale.e2e.ts` read
+no clock and run in `chromium`; the Dismissed view's focus and row-count proof runs there too, in
+`inbox-dismissed-window.e2e.ts`.
 `deep-documents.e2e.ts` also runs only in `chromium-alone`; its default one-sample run asserts
 the editor call bounds and records the first-screen and key-to-display p90s, and
 `DISPATCH_E2E_DEEP_SAMPLES=20` asserts their measured targets too.
@@ -2293,7 +2281,7 @@ The flag changes what is captured, not what is compared: the spec's comparison a
 tolerance are as before.
 
 `visualProjects`:
-The containerised visual review: one row per page of `e2e/review-routes.ts`'s shot set, each
+The visual review: one row per page of `e2e/review-routes.ts`'s shot set, each
 comparing that page against a committed baseline in light and in dark, and the pages a phone
 width rearranges once more in that viewport (e2e/visual.e2e.ts).
 Both projects run that one spec and split its rows by the ` @phone` tag its phone rows carry,
@@ -2302,12 +2290,12 @@ it and `visual` inverts it, so every row runs under exactly one project and read
 baseline directory of that project alone. Each also names ` @phone-only` on its own side of
 that split, so a phone row written here with that tag alone lands in `visual-phone` rather
 than in both projects at once; no row of this spec carries it today.
-A baseline a person takes and a baseline CI compares must be the same rendering, so both
-projects run inside the pinned Playwright image and nowhere else: `e2e/visual-run.sh` seeds on
-the host, starts that container and runs exactly these two projects in it. A run outside the
-container reaches the rows, and every one of them skips itself, because the host's browser
-builds, fonts and GPU stack are not the image's and its shots would be a different rendering
-of the same page (the skip and its message are in the spec).
+Run `bazel test //packages/dispatch:e2e_visual` to compare against the baselines.
+Bazel extracts Chromium, fonts and font libraries from the pinned Playwright image without
+starting Docker. The image version determines which bytes the test uses.
+For a manual run or baseline update, use `e2e/visual-run.sh` from `packages/dispatch`, which runs
+the same projects in the pinned Playwright image. Both commands seed the stack before Playwright
+starts. Direct Playwright runs do not provide that seed, so the spec skips those rows.
 They are declared unconditionally, never behind the variable that turns the rows on.
 They sit after `aloneProjects` in a group of their own rather than among the parallel
 projects, because `parallelProjects` in `e2e/playwright.config.ts` is the projects that run as wide as the run's own
@@ -2324,9 +2312,8 @@ A baseline is an input a person reads in a review, not an output of a row, so th
 live beside the suite at `e2e/__screenshots__/<project>/<route>-<scheme>.png` and are
 committed - the one place in this suite a spec's file is not under `testInfo.outputPath()`.
 The template carries no `{platform}` segment, which the
-default template adds: every shot is taken in the one pinned Linux image, so the segment
-would say the same thing on every file and in the name of each the route and the scheme
-are what a reader is looking for.
+default template adds: both supported runners use the same Linux baselines. The name of each
+file shows the route and the color scheme.
 
 `stubProjects`:
 The stubbed layer: a real browser against a recording of the API (e2e/stub/).

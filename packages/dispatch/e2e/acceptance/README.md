@@ -27,8 +27,9 @@ reads `changed`, then `removed` (A15). It also reads the bounds the server owns 
 carries: a comment and a message of 48,000 characters taken and read back whole, a paragraph of
 32,001 characters refused by name, and `dispatch limits` (A8); a passage only at the end of a block
 longer than 32,000 characters found by meaning and a one-line ask option found by its text, each
-hit naming the block (A9, skipped with one `SKIP:` line on a server with no embedder); and a
-question of 2,001 characters stored through the server's ask route and a document's ask block (A14).
+hit naming the block (A9, skipped with one `SKIP:` line on a server with no embedder).
+The server's ask route stores a 1,000-character question and refuses a 2,001-character question.
+A document's ask block still stores the full 2,001-character question (A14).
 Each passing check prints `PASS: <section> <what>`; the first
 failure prints `FAIL: <section> <what>: <observed>` and exits 1. Its inputs:
 
@@ -43,7 +44,9 @@ failure prints `FAIL: <section> <what>: <observed>` and exits 1. Its inputs:
     `bun run dispatch:local`) with a two-component model in `acme/r12-arch` (`web`, part of
     `platform`), replacing every repository the fake served, adds that repository as an
     architecture source of `PROJECT`, syncs it, and removes the source on exit, also when a check
-    fails;
+    fails. An architecture source is a setting, which needs the `settings` scope, so the person
+    `DEV_SIGNIN_LOGIN` signs in adds and removes it: `fixture` without `DEV_SIGNIN_LOGIN` is a
+    `FAIL` saying so;
   - `existing` reads the first project whose architecture holds a component with a parent, and
     writes nothing to it; a server with none is a `FAIL`;
   - `none` proves `GET /api/v1/settings/architecture-sources` is `[]` and prints
@@ -122,7 +125,9 @@ optional ones:
   `DISPATCH_GITHUB_API_BASE`. The run gives it one repository holding one pull request whose
   title names the issue and one further commit beside that pull request's head, replacing every
   repository the fake served. Where `PROJECT` has no default repository, the reading section
-  seeds a repository of its own, sets it as `PROJECT`'s default and clears that default on exit.
+  seeds a repository of its own, sets it as `PROJECT`'s default and clears that default on exit,
+  as the person `DEV_SIGNIN_LOGIN` signs in, since the default is a setting and needs the
+  `settings` scope; without `DEV_SIGNIN_LOGIN` the section prints one `SKIP: reading …` line.
   Where `PROJECT` has one, the setup seeds that repository and sets nothing. The results of the
   check are then compared with that pull request's head, a result at the further commit — whose
   first twelve characters are the head's — stands at none of them, and a result at a commit the
@@ -400,57 +405,6 @@ DISPATCH_URL=https://dispatch.internal.example DISPATCH_TOKEN_FILE=<file holding
   bash packages/dispatch/e2e/acceptance/priority-list-production.sh
 ```
 
-`e2e/acceptance/priority-page-lab.sh` is the driver of the check `c-paged-page`:
-on R1's corpus of production's counts it holds that each load of the priority page sends a first
-page of at most 200 rows, and measures the reads the page draws its first rows from, which must
-answer within 75 ms at p90, the lab's stand-in for production's 200 ms. It runs where Postgres,
-Go, Bun and Playwright's Chromium are installed, a build Job, with `DISPATCH_TEST_DATABASE_URL`
-naming a loopback Postgres server, from `packages/dispatch`:
-
-1. `TestWriteTheListCorpusForABrowser` (`packages/envoy/internal/dispatch/api`) writes the corpus
-   and fills `priority_members` into a database of the run's own and leaves it there;
-2. `e2e/harness-up.ts` serves it through `e2e/run-server.sh`, over the web app the script builds,
-   with the server's access log in a file of the run, and the last open issue of `priority-01` in
-   the server's order is given an assignee no other issue has;
-3. `e2e/priority-page-lab.e2e.ts` loads `/priorities/priority-01` in 20 fresh contexts, each with
-   the User-Agent `priority-page-lab/<n>`, lets the page's first page and the whole read beside it
-   both reach the server, each under its own user agent (`priority-page-lab/<n>/<place>`), records
-   the read the first rows come from (the first to answer among the reads whose rows hold them:
-   the first page, unless the whole read answered first), and reads the whole result once every
-   issue is in: the Assignee filter and the Key sort, descending. It then opens
-   the page with that sort, and with the sort and that filter, already set, holds each load's
-   whole read in the browser until it has read the table drawn from the first page alone, and
-   reads it again once the whole read is in: the table must draw no part of the result as the
-   whole. It counts the whole reads it held for each of those two loads and writes the counts to
-   its JSON; without `READS_WHOLE` a load that held none cannot be measured (exit 2), unless an
-   earlier line already missed, which keeps exit 1;
-4. the script sends the priorities page's two fault lists 20 times each: the parked list whole,
-   and the in-flight list as the web app reads it, its first page and one whole read together.
-   It then times `listAll` 20 times where the app calls it: the checkout's own client sends each
-   read through a `fetch` that passes it on to the server, and a read's span runs from its first
-   request to the end of its last answer, on that one process's clock. Each run first sends
-   `main`'s single read of the listing alone, then the checkout's own `listAll`
-   (`everyAdvancesIssue`, which the issues table actions call) beside its own first page. The
-   verdict on `listAll` is that it sends exactly `main`'s one request in each of those runs: the
-   timer records every request it sends, and a `listAll` that sends anything else - pages in
-   sequence, or a first page and then every later page at once - fails the check. Its time is
-   printed as information and decides nothing: its p90, its ratio to the single read's p90 in the
-   same Job, both reads' server times, the first page's p90 and the node the run is on
-   (`NODE_NAME`, which the build Job sets). A `listAll split` line splits each of the three spans
-   into the server's time for that request and the client and connection overhead.
-
-The form of step 4 is the run's input, taken before the seed. Without `READS_WHOLE` the script
-cannot measure (exit 2) a checkout that does not export `ISSUE_PAGE_ROWS`, whatever made the
-import fail; `READS_WHOLE=1`, which only the check's control at the merge base sets, names the
-whole form, and the script cannot measure a checkout that exports the count under it.
-
-It prints the form it reads in and the check's verdict lines, and exits 0 when each holds,
-1 when one misses, and 2 when it cannot measure. A load must send a first-page read that answered
-200, whichever read its first rows came from: where the whole read answers first, a person sees
-the whole list at once, and a line no grep reads counts those loads. Any read of a load that
-answered other than 200 fails the run. Under `READS_WHOLE=1`, `listAll` times `main`'s single read
-alone, as information.
-
 The paged work table starts its first page and one whole read together. It draws the first page
 as soon as it answers, and swaps to the whole list when the whole read answers; what waits for the
 whole read is written once, on `AllInContext` (`web/src/features/project/issues-table-columns.tsx`).
@@ -470,8 +424,7 @@ package; `packages/dispatch/web/src/api/issue-pages.test.ts` holds the fixture e
 `ISSUE_PAGE_ROWS` and to the request `advancesIssuePage` sends. It sends that request 200 times, one
 at a time, each with the User-Agent `priority-page-production/<probe id>`, and reads back from the
 container logs the `elapsed_ms` of each read. It opens no browser: production signs in no agent's
-browser, and the page itself, its first rows, paging, filters and sort, is `c-paged-page`'s in the
-lab. It takes the inputs, waits and resumes of `priority-list-production.sh`, whose fleet and probe
+browser. It takes the inputs, waits and resumes of `priority-list-production.sh`, whose fleet and probe
 steps it shares through `lib.sh`: it stops after 21 reads took over 1,000 ms by `curl`'s clock
 (`PROBE_STOPPED=reads:<n>`), prints `the first rows: p90 N ms over M reads, at most 200 ms` or
 `…, over 200 ms`, and exits as that driver does, and 2 where the fixture holds no first-page
@@ -982,9 +935,6 @@ that reads a probe's lines again until they are all there or the window ends; `p
 probe of forms read through it; `probe_verdicts`, each form's p90 by the server's
 clock; `probe_over`, a form whose p90 is over the bound; and `probe_waits`, when the next look
 comes where the lines decided nothing yet, with the span a lost line names.
-It holds the steps `priority-page-lab.sh` judges its browser run's loads with:
-`navigation_line`, `first_page_read`, `paged_line`, `load_reads`, `read_issue_page_rows`,
-`listall_check`, `listall_spans`, `listall_line` and `held_whole_read_line`.
 Every driver sources it, most of them directly, except those the list after "These drivers source
 none of it" names.
 `answer-attribute-removal.sh`, `answered-decisions.sh`, `decision-nodes.sh` and
