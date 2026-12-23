@@ -34,8 +34,8 @@ theorem bootedDrainHasExactFenceOrigin (r : Runner Original) (boot : Boots r) (l
     | draining first next =>
       have still := R9ADelivery.nonactiveEdgeKeepsDraining r (config 0) n issue phase (by
         intro owner active
-        exact Phase.noConfusion (active.symm.trans draining))
-      have owners := Phase.draining.inj (still.1.symm.trans draining)
+        exact OpaqueModeDrain.Phase.noConfusion (active.symm.trans draining))
+      have owners := OpaqueModeDrain.Phase.draining.inj (still.1.symm.trans draining)
       obtain ⟨rfl, rfl⟩ := owners
       obtain ⟨fence, earlier, epoch, origin, window, noExit⟩ := prior first next phase
       have nEpoch := (window n earlier (Nat.le_refl _)).2
@@ -53,7 +53,7 @@ theorem bootedDrainHasExactFenceOrigin (r : Runner Original) (boot : Boots r) (l
           subst j
           obtain ⟨_, concluded⟩ := actualDrainExitConcludes r boot n issue (epoch+1) first next limits (config n)
             (drainExitFromDispatch r n issue actual) actual phase nEpoch
-          exact Phase.noConfusion (concluded.2.2.2.2.2.1.symm.trans draining)
+          exact OpaqueModeDrain.Phase.noConfusion (concluded.2.2.2.2.2.1.symm.trans draining)
 
 #print axioms bootedDrainHasExactFenceOrigin
 
