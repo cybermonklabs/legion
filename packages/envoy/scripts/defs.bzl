@@ -31,13 +31,14 @@ another having run, and no two write one directory, so the scenarios run in any 
 
 dispatch_release_source: one commit of this repository, fetched for an offline build: a tar of the
 commit's tree (git archive), a tar of its install (bun install --frozen-lockfile, every
-node_modules directory), and its Go modules as a GOPROXY=file:// tree, each zip pinned by the
-commit's sums. It is the one action of a release that reads the network (requires-network): the
-commit is a string the BUILD file gives from @dispatch_build_pins (bazel/dispatch_pins.bzl), so its
-key is that commit, the floor below, the pinned Bun and Go, and the remote cache keeps it until the
-pin moves. It refuses a commit that is not a commit of main, and one the floor release
-(FLOOR_COMMIT, the commit of legion-envoy-v30.11.0) is not an ancestor of: a build from its archive
-makes no history check of its own (build-dispatch-build.sh --archive).
+node_modules directory, with each cyclic bin link Bun skipped added: release-install-tar.sh), and
+its Go modules as a GOPROXY=file:// tree, each zip pinned by the commit's sums. It is the one
+action of a release that reads the network (requires-network): the commit is a string the BUILD
+file gives from @dispatch_build_pins (bazel/dispatch_pins.bzl), so its key is that commit, the
+floor below, the pinned Bun and Go, and the remote cache keeps it until the pin moves. It refuses
+a commit that is not a commit of main, and one the floor release (FLOOR_COMMIT, the commit of
+legion-envoy-v30.11.0) is not an ancestor of: a build from its archive makes no history check of
+its own (build-dispatch-build.sh --archive).
 
 It is a build action, not a repository rule, for the reason go_module_proxy is one
 (bazel/go/module_proxy.bzl): a repository is fetched in every output base that analyzes a target
@@ -56,11 +57,12 @@ cache keeps it too: a run builds it only when the source, the script or the tool
 
 dispatch_next_release_build: release N+1, which the next-release rows boot (nextRelease,
 cmd/dispatch/twobuild_migrations_test.go): for each set of migrations a row edits, this tree's
-envoy-dispatch built offline with those files edited, beside the edited files. The edits are an
-action's outputs, written by //packages/envoy/cmd/dispatch/nextrelease from the store's
-migrations; the build copies this command's go_source_tree, puts the edits in it and runs the
-declared go with the workspace's modules (@go_module_proxy), so a test gets the binaries and
-compiles nothing.
+envoy-dispatch built offline with those files edited and each baseline that covers one of them
+left out, beside the edited files and <set>.left-out, the list of those baselines. The edits and
+that list are an action's outputs, written by //packages/envoy/cmd/dispatch/nextrelease from the
+store's migrations; the build copies this command's go_source_tree, puts the edits in it, leaves
+those baselines out of it and runs the declared go with the workspace's modules
+(@go_module_proxy), so a test gets the binaries and compiles nothing.
 
 dispatch_tree_build: this tree's own build, laid out as build-dispatch-build.sh lays out an earlier
 one, from Bazel outputs of this tree (the server, the web app, the `dispatch` command bundle) and its
@@ -127,8 +129,8 @@ def dispatch_build_test(
       test: run the one top-level test of this name, and fail unless it passed, alone, in the
         run's own events. Exactly one of tag and test.
       deadline: seconds the whole test, preparation included, may take (deadline_test); the
-        inner's Go timeout is what is left of it once the builds are prepared, which
-        bazel/go/wrapper.sh gives the inner as TEST_TIMEOUT.
+        inner's Go timeout is what is left of deadline.sh's budget, the deadline less 5 s, once
+        the builds are prepared, which bazel/go/wrapper.sh gives the inner as TEST_TIMEOUT.
       data: files the tests read beyond the inner test's own data.
       declare: each variable the tests read a file of the target's from, mapped to the file: a
         label, or a pair of a label of a directory and a path in it. The runner exports each as
@@ -253,6 +255,8 @@ remote=$5
 commit=$6
 out=$PWD/$7
 floor=$8
+install_tar=$PWD/$9
+finalizer=$PWD/${10}
 work=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-release-source.XXXXXX")
 # Go's module cache and a package can hold directories without their write bit, which rm needs.
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
@@ -281,14 +285,20 @@ git -C "$work/history" merge-base --is-ancestor "$floor" "$commit" ||
 git -C "$work/repo" archive --format=tar "$commit" > "$out/source.tar"
 git -C "$work/repo" archive "$commit" | tar -x -C "$work/src"
 # The commit's install, each node_modules directory at its path from the root, which the build
-# extracts in place of `bun install` (build-dispatch-build.sh --node-modules).
-(cd "$work/src" && BUN_INSTALL_CACHE_DIR="$work/bun-cache" bun install --frozen-lockfile --ignore-scripts >&2)
-(cd "$work/src" && find . -name node_modules -type d -prune -print | LC_ALL=C sort) > "$work/installs"
-tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf "$out/node_modules.tar" -C "$work/src" -T "$work/installs"
+# extracts in place of `bun install` (build-dispatch-build.sh --node-modules). Without the
+# workspaces no part of a release reads: the agent plugins (pi-envoy, pi-legion, pi-shared,
+# claude-envoy, whose native Oh My Pi build alone is 366 MB) and the docs site. The whole install
+# was 1.5 GB. The root and every workspace the build reads stay, so the root's own dependencies
+# (spdx-expression-parse, prosemirror-model) resolve as before, and so does scripts/, whose
+# third-party-notices the web build's vite config imports (with its zod, since #10528).
+# release-install-tar.sh adds each cyclic bin link Bun skipped (bazel/bun/finalize-cyclic-bins.mjs,
+# as bun_install does), then writes the tar, so every install of one commit gives one tar.
+(cd "$work/src" && BUN_INSTALL_CACHE_DIR="$work/bun-cache" bun install --frozen-lockfile --ignore-scripts --filter '!./packages/pi-envoy' --filter '!./packages/pi-legion' --filter '!./packages/pi-shared' --filter '!./packages/claude-envoy' --filter '!./docs/site' >&2)
+bash "$install_tar" "$bun" "$finalizer" "$work/src" "$out/node_modules.tar"
 # The commit's Go modules, through this repository's one downloader (bazel/go/module-proxy.sh),
 # which go_module_proxy runs over this tree: in its released mode, the workspace's choices and
-# each module's own, every kept zip pinned by an h1: line of the commit's own sums, read before
-# the download, and a zip they do not pin dropped.
+# those of each module go.work uses, every kept zip pinned by an h1: line of the commit's own
+# sums, read before the download, and a zip they do not pin dropped.
 bash "$downloader" "$go" "$pinned" "$work/src" "$out/goproxy" dispatch_release_source released
 """
 
@@ -308,9 +318,9 @@ def _dispatch_release_source_impl(ctx):
     out = ctx.actions.declare_directory(ctx.label.name)
     ctx.actions.run_shell(
         command = _SOURCE_COMMAND,
-        arguments = [ctx.file._bun.path, sdk.go.path, ctx.file._pinned.path, ctx.file._downloader.path, ctx.attr.remote, ctx.attr.commit, out.path, ctx.attr.floor],
+        arguments = [ctx.file._bun.path, sdk.go.path, ctx.file._pinned.path, ctx.file._downloader.path, ctx.attr.remote, ctx.attr.commit, out.path, ctx.attr.floor, ctx.file._install_tar.path, ctx.file._cyclic_bin_finalizer.path],
         inputs = depset(
-            [ctx.file._bun, ctx.file._pinned, ctx.file._downloader, sdk.go, sdk.root_file, sdk.package_list],
+            [ctx.file._bun, ctx.file._pinned, ctx.file._downloader, ctx.file._install_tar, ctx.file._cyclic_bin_finalizer, sdk.go, sdk.root_file, sdk.package_list],
             transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
         ),
         outputs = [out],
@@ -330,7 +340,9 @@ dispatch_release_source = rule(
         "floor": attr.string(mandatory = True, doc = "The full sha of the floor release (FLOOR_COMMIT of dispatch-build-pins.txt), which must be an ancestor of commit or commit itself."),
         "remote": attr.string(mandatory = True, doc = "The public repository the action fetches the commit from."),
         "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
+        "_cyclic_bin_finalizer": attr.label(default = Label("//bazel/bun:finalize-cyclic-bins.mjs"), allow_single_file = True, doc = "The pass bun_install runs after a fresh install, which adds each cyclic bin link Bun skipped."),
         "_downloader": attr.label(default = Label("//bazel/go:module-proxy.sh"), allow_single_file = True, doc = "This repository's Go module downloader, shared with go_module_proxy."),
+        "_install_tar": attr.label(default = Label("//packages/envoy/scripts:release-install-tar.sh"), allow_single_file = True, doc = "The step that writes node_modules.tar from the commit's install."),
         "_pinned": attr.label(default = Label("//bazel/tools:go-module-pinned.sh"), allow_single_file = True, doc = "The check that every kept zip has an h1: line in the commit's sums."),
     },
     toolchains = ["@rules_go//go:toolchain"],
@@ -431,6 +443,11 @@ for set in "$@"; do
     cp -- "$edited" "$work/src/$migrations/$name"
     cp -- "$edited" "$out/$set/$name"
   done
+  while IFS= read -r name; do
+    [ -f "$work/src/$migrations/$name" ] || { echo "dispatch_next_release_build: this tree has no baseline $migrations/$name" >&2; exit 1; }
+    rm -- "$work/src/$migrations/$name"
+  done <"$edits/$set.left-out"
+  cp -- "$edits/$set.left-out" "$out/$set.left-out"
   (cd "$work/src/packages/envoy" &&
     "$go" build -tags testhooks -trimpath -buildvcs=false -ldflags "-X main.buildCommit=$stamp" -o "$out/$set/envoy-dispatch" ./cmd/dispatch)
 done
@@ -482,7 +499,7 @@ dispatch_next_release_build = rule(
         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True, doc = "The workspace's Go modules (bazel/go/module_proxy.bzl)."),
     },
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "For each set, release N+1: this tree's envoy-dispatch built offline with the set's migrations edited, beside the edited files.",
+    doc = "For each set, release N+1: this tree's envoy-dispatch built offline with the set's migrations edited and each baseline that covers one left out, beside the edited files and the list of those baselines.",
 )
 
 _TREE_COMMAND = """

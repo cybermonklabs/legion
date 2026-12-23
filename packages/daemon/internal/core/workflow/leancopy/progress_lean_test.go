@@ -250,7 +250,7 @@ var progressModProgressCloseCx = leanlink.NewTheorems("../../lean", "Cores.Workf
 	"Workflow.Progress.Close.Cx.closeCx_static",
 	"Workflow.Progress.Close.Cx.cx_mergeAtClosedPull",
 	"Workflow.Progress.Close.Cx.factKeepsProgress_false",
-	"Workflow.Progress.Close.Cx.pullMoved_answer_refused",
+	"Workflow.Progress.Close.Cx.pullMoved_answer_taken",
 	"Workflow.Progress.Close.Cx.cx_finishedAttesterOnMain",
 	"Workflow.Progress.Close.Cx.cx_ownAttestationStale",
 	"Workflow.Progress.Close.Cx.gate_cycle",
@@ -275,8 +275,8 @@ func TestLean_Progress_Close_Cx_factKeepsProgress_false(t *testing.T) {
 	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.factKeepsProgress_false")
 }
 
-func TestLean_Progress_Close_Cx_pullMoved_answer_refused(t *testing.T) {
-	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.pullMoved_answer_refused")
+func TestLean_Progress_Close_Cx_pullMoved_answer_taken(t *testing.T) {
+	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.pullMoved_answer_taken")
 }
 
 func TestLean_Progress_Close_Cx_cx_finishedAttesterOnMain(t *testing.T) {
@@ -1168,7 +1168,9 @@ var progressModProgressRelease = leanlink.NewTheorems("../../lean", "Cores.Workf
 	"Workflow.Progress.startReady_releases",
 	"Workflow.Progress.startReadyJoin_releases",
 	"Workflow.Progress.engineMove_releases",
-	"Workflow.Progress.heldByVerifying_releases")
+	"Workflow.Progress.heldByVerifying_releases",
+	"Workflow.Progress.gitHubMerge_keepsNoConflict",
+	"Workflow.Progress.gitHubMerge_keepsNoConflict_witness")
 
 func TestLean_Progress_headOf_putInput_unsorted(t *testing.T) {
 	progressModProgressRelease.Check(t, "Workflow.Progress.headOf_putInput_unsorted")
@@ -1250,6 +1252,14 @@ func TestLean_Progress_heldByVerifying_releases(t *testing.T) {
 	progressModProgressRelease.Check(t, "Workflow.Progress.heldByVerifying_releases")
 }
 
+func TestLean_Progress_gitHubMerge_keepsNoConflict(t *testing.T) {
+	progressModProgressRelease.Check(t, "Workflow.Progress.gitHubMerge_keepsNoConflict")
+}
+
+func TestLean_Progress_gitHubMerge_keepsNoConflict_witness(t *testing.T) {
+	progressModProgressRelease.Check(t, "Workflow.Progress.gitHubMerge_keepsNoConflict_witness")
+}
+
 var progressModProgressRelease2 = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressRelease2",
 	"Workflow.Progress.held_releases",
 	"Workflow.Progress.held_moves",
@@ -1325,6 +1335,38 @@ var progressModProgressReportTaken = leanlink.NewTheorems("../../lean", "Cores.W
 
 func TestLean_ProgressReport_taken_keeps_of(t *testing.T) {
 	progressModProgressReportTaken.Check(t, "Workflow.ProgressReport.taken_keeps_of")
+}
+
+var progressModProgressRequests = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressRequests",
+	"Workflow.ProgressRequests.moveBack_keeps",
+	"Workflow.ProgressRequests.waitAgent_unwaited",
+	"Workflow.ProgressRequests.restartOut_keeps",
+	"Workflow.ProgressRequests.eventKeeps_backward",
+	"Workflow.ProgressRequests.eventKeeps_retry",
+	"Workflow.ProgressRequests.eventKeeps_workerLost")
+
+func TestLean_ProgressRequests_moveBack_keeps(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.moveBack_keeps")
+}
+
+func TestLean_ProgressRequests_waitAgent_unwaited(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.waitAgent_unwaited")
+}
+
+func TestLean_ProgressRequests_restartOut_keeps(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.restartOut_keeps")
+}
+
+func TestLean_ProgressRequests_eventKeeps_backward(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.eventKeeps_backward")
+}
+
+func TestLean_ProgressRequests_eventKeeps_retry(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.eventKeeps_retry")
+}
+
+func TestLean_ProgressRequests_eventKeeps_workerLost(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.eventKeeps_workerLost")
 }
 
 var progressModProgressSelfCovered = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressSelfCovered",
@@ -1448,7 +1490,6 @@ var progressModProgressStalls = leanlink.NewTheorems("../../lean", "Cores.Workfl
 	"Workflow.Progress.Stalls.finishedAttester_stalls",
 	"Workflow.Progress.Stalls.pullMoved_stalls",
 	"Workflow.Progress.Stalls.approvalNotAtHead_stalls",
-	"Workflow.Progress.Stalls.attestHeadScope_stalls",
 	"Workflow.Progress.Stalls.mergeMissingHead_stalls",
 	"Workflow.Progress.Stalls.workNotStanding_stalls",
 	"Workflow.Progress.Stalls.headsUnrecorded_stalls",
@@ -1482,10 +1523,6 @@ func TestLean_Progress_Stalls_pullMoved_stalls(t *testing.T) {
 
 func TestLean_Progress_Stalls_approvalNotAtHead_stalls(t *testing.T) {
 	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.approvalNotAtHead_stalls")
-}
-
-func TestLean_Progress_Stalls_attestHeadScope_stalls(t *testing.T) {
-	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.attestHeadScope_stalls")
 }
 
 func TestLean_Progress_Stalls_mergeMissingHead_stalls(t *testing.T) {

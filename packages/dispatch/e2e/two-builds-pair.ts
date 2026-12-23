@@ -15,7 +15,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { type Dirent, readdirSync, readFileSync } from "node:fs";
+import { type Dirent, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 
 import { entryChunkIn } from "./harness-processes";
@@ -85,8 +85,10 @@ export function readDist(dir: string): Dist {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
   for (const file of listed) {
-    if (!file.isFile() || notLoaded.test(file.name)) continue;
+    if (notLoaded.test(file.name)) continue;
     const path = join(file.parentPath, file.name);
+    // A dist a target reads from its runfiles holds a link to each file, not the file.
+    if (!file.isFile() && !(file.isSymbolicLink() && statSync(path).isFile())) continue;
     const sha256 = createHash("sha256").update(readFileSync(path)).digest("hex");
     files.set(`/assets/${relative(assets, path)}`, sha256);
   }

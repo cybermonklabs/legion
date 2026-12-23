@@ -99,6 +99,25 @@ func payloadJSON(t *testing.T, v any) string {
 	return string(data)
 }
 
+// readdressed is the frame dispatchFramesFile holds under name, on topic in place of
+// payloadSession's agent subject. Only the topic changes, so the frame stays the one Dispatch
+// wrote: TestARoutedFrameForAnotherTopicDiffersOnlyInItsTopic in internal/dispatch/envoy holds
+// that, and a frame whose payload names payloadSession is refused, since a new topic would leave
+// that name behind.
+func readdressed(t *testing.T, name, topic string) []byte {
+	t.Helper()
+	var item contracts.Envelope
+	if err := json.Unmarshal(dispatchFrame(t, name), &item); err != nil {
+		t.Fatal(err)
+	}
+	if item.Topic != contracts.LegacyAgentSubject(payloadSession) || strings.Contains(item.Payload, payloadSession) {
+		t.Fatalf("frame %q is on %s with payload %.200s: only a frame on %s's agent subject whose payload names no session can be readdressed",
+			name, item.Topic, item.Payload, payloadSession)
+	}
+	item.Topic = topic
+	return []byte(payloadJSON(t, item))
+}
+
 // withPayload is frame, an envelope, with its payload replaced by payload.
 func withPayload(t *testing.T, frame []byte, payload string) []byte {
 	t.Helper()
@@ -241,8 +260,9 @@ func TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject(t *testing.T) 
 // re-send built before #4683, when loadCommentCreatedEvent read the events row's own project,
 // which a document's event leaves empty - are withheld, as frames the edge cannot place in a
 // project; the same mention with the document's project on its event, as the API sends it since
-// #4683, is judged by that project. A listener that is no edge one hands every such frame on. Each
-// frame is the one Dispatch builds, as dispatchFramesFile holds it.
+// #4683, is judged by that project. A listener that is no edge one holds such a frame only by the
+// private rule (privateFrameProjects). Each frame is the one Dispatch builds, as dispatchFramesFile
+// holds it.
 func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *testing.T) {
 	t.Parallel()
 	own := contracts.LegacyAgentSubject(payloadSession)

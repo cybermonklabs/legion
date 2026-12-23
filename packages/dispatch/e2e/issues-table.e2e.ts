@@ -404,10 +404,10 @@ test("selection actions move, remove and create an epic, whose name can then cha
   }
 });
 
-// R24 (INFRA-4731, D12): New epic over an issue in work asks, before it makes the epic, to move
-// the new epic into work too, since an epic stays in work while an issue under it is. The yes
-// makes the epic, moves it into work, and then moves the issue under it.
-test("New epic over an issue in progress, confirmed, leaves the epic in progress with the issue under it", async ({
+// R24, as the parent-status rule now reads it: an open epic takes an open issue at any status, so
+// New epic over an issue in progress asks nothing: it makes the epic, in Triage, and moves the
+// issue under it.
+test("New epic over an issue in progress asks nothing, and leaves the new epic in Triage with the issue under it", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -425,21 +425,15 @@ test("New epic over an issue in progress, confirmed, leaves the epic in progress
       .getByRole("textbox", { name: "Name" })
       .fill("Parser rollout");
     await page.getByRole("button", { name: "Create epic", exact: true }).click();
-    const question = page.getByRole("dialog", { name: "Move “Parser rollout” into work too?" });
-    await expect(question.getByRole("list", { name: "Changes" })).toHaveText(
-      "“Parser rollout” moves to In progress"
-    );
-    // The question comes before the create: the project holds no epic yet.
-    expect((await listIssues("CORE")).map((issue) => issue.key)).toEqual([working.key]);
-    await question.getByRole("button", { name: "Move into work too" }).click();
     await expect.poll(() => getIssue(working.key).then((issue) => issue.parent)).not.toBeNull();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
     const after = await getIssue(working.key);
     if (!after.parent) throw new Error("The new epic did not take the issue");
     expect(after.status).toBe("in_progress");
     expect(await getIssue(after.parent)).toMatchObject({
       labels: ["epic"],
       parent: null,
-      status: "in_progress",
+      status: "triage",
       title: "Parser rollout",
     });
   } finally {

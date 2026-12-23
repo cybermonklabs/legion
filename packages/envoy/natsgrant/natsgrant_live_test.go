@@ -308,20 +308,21 @@ func TestTheEdgeCannotPublishADispatchEvent(t *testing.T) {
 	testwait.Until(t, "the server's log line of a publish violation naming "+subject, func() (string, bool) {
 		logs, err := server.Logs(context.Background())
 		require.NoError(t, err)
-		defer logs.Close()
 		logged, err := io.ReadAll(logs)
-		require.NoError(t, err)
+		require.NoError(t, errors.Join(err, logs.Close()))
 		return string(logged), strings.Contains(string(logged), `Publish Violation`) && strings.Contains(string(logged), `Subject "`+subject+`"`)
 	})
 }
 
 // edgeOwnLanes is one subject of each lane natsgrant.Edge("m", ["PRIV"]) publishes among the
-// notification topics: the agent subjects, project PRIV's role subjects, the relay subjects, the
-// relay receipts - another machine's here, which the listener serving a relay socket answers on -,
-// the resume lane, and the exception lanes of the agent subjects and of PRIV's role subjects.
+// notification topics: the agent subjects, project PRIV's role subjects and its Legion report
+// subject, the relay subjects, the relay receipts - another machine's here, which the listener
+// serving a relay socket answers on -, the resume lane, and the exception lanes of the agent
+// subjects and of PRIV's role subjects.
 var edgeOwnLanes = []string{
 	"notifications.agent.x",
 	"notifications.role.PRIV.x",
+	"notifications.legion.PRIV.reports",
 	"notifications.envoy.deliver.x",
 	"notifications.envoy.relayreply.other.x",
 	"notifications.envoy.resume.x",
@@ -331,13 +332,15 @@ var edgeOwnLanes = []string{
 
 // edgeRefusedLanes are notification topics the edge's grant does not publish: the kept role lane
 // and its drain cursors, a role of another project, a role in the form that names no project, the
-// Legion wake topic, a Slack topic, and the exception lane of a GitHub topic.
+// Legion wake topic, the Legion report subject of a project it does not serve, a Slack topic, and
+// the exception lane of a GitHub topic.
 var edgeRefusedLanes = []string{
 	"notifications.envoy.kept.role.x",
 	"notifications.envoy.kept.cursor.x",
 	"notifications.role.INFRA.x",
 	"notifications.role.legion-infra-controller",
 	"notifications.legion.wake",
+	"notifications.legion.INFRA.reports",
 	"notifications.slack.x",
 	"notifications.envoy.exceptions.notifications.github.acme.pub.pr.1.opened",
 }

@@ -204,6 +204,8 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 		inbox = natsgrant.TopologyInbox
 	case config.NATSConsumerAge:
 		inbox = natsgrant.ConsumerAgeInbox
+	case config.NATSConsumerDrill:
+		inbox = natsgrant.ConsumerDrillInbox
 	case config.NATSCaptureRead:
 		inbox = natsgrant.CaptureReadInbox
 	case config.NATSOperator:
@@ -245,6 +247,7 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 		{Stream: "KV_" + topology.ListenerStateBucket},
 		{Stream: topology.MeasureStream},
 		{Stream: "KV_legion_tasks"},
+		{Stream: "KV_envoy_private_projects"},
 		{Stream: topology.CIEventsStream},
 		{Stream: topology.CIEventsStream, Consumer: topology.ClickHouseCIDurable},
 		{Stream: "ENVOY_INTAKE_DELIVERIES"},

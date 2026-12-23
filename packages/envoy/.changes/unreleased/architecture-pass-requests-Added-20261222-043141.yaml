@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch logs the GitHub requests of each enabled architecture source on a scheduled pass.
+  A covered source has zero requests. Push-triggered imports are not counted as scheduled work.
+  The completion line gives the source count so a reader can identify an incomplete set of lines.
+time: 2026-12-22T04:31:41Z
+custom:
+  Issue: architecture-pass-requests
