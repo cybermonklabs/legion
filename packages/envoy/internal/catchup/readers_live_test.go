@@ -411,6 +411,9 @@ func TestEveryReaderAnswersEachResolutionCaseThatIsUnknown(t *testing.T) {
 // restarted replica's first tail check meets a wildcard with no record, answers unavailable and puts
 // its replica's sync, and its retry once that sync lands answers the pair.
 func everyReaderAnswers(t *testing.T, cases []resolutionCase) {
+	t.Run("followers", func(t *testing.T) {
+		followersResolveEach(t, cases)
+	})
 	for _, row := range cases {
 		firstReaderWrites := false
 		t.Run(row.name, func(t *testing.T) {

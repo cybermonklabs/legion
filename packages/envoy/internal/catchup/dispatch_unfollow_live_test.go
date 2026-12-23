@@ -482,13 +482,7 @@ func TestDispatchsRemovalRefusesASessionAskerThatIsNotTheSession(t *testing.T) {
 	removedFrom(t, "the removal of the longest native session's follow", longestRemoval, answer, 1, unfollowedBy(t, l, derivedOf(t, longestRemoval.Change, l), []string{alphaTopic}, nil))
 }
 
-// The dispatch kind serves unfollow alone. The replica's $SRV.INFO answer lists one endpoint under
-// the dispatch kind, Dispatch's removal, and none under the read verb, whose subjects the replica
-// serves on its stored-read subscriptions. A valid follow, registration and retirement under
-// dispatch.<identity>, each with a reply under Dispatch's reply prefix, get no responder, a stored
-// read on read.dispatch.<identity> is refused bad_request by the subscription to read.> of the
-// replica, which covers its rate slots, and none writes.
-func TestTheDispatchKindServesUnfollowAlone(t *testing.T) {
+func TestTheDispatchKindServesUnfollowAndFollows(t *testing.T) {
 	d := newDispatchCase(t, rigConfig{}, replicaConfig{})
 	d.r.cover(d.a)
 	c := d.r.contextOf(1, rigSession, 0)
@@ -521,8 +515,8 @@ func TestTheDispatchKindServesUnfollowAlone(t *testing.T) {
 			readVerb = append(readVerb, endpoint.Subject)
 		}
 	}
-	if !slices.Equal(dispatchKind, []string{listenerwire.CatchupDispatchUnfollowPattern}) {
-		t.Errorf("the endpoints under the dispatch kind are %v, want %s alone", dispatchKind, listenerwire.CatchupDispatchUnfollowPattern)
+	if !slices.Equal(dispatchKind, []string{listenerwire.CatchupDispatchUnfollowPattern, listenerwire.CatchupDispatchFollowsPattern}) {
+		t.Errorf("the endpoints under the dispatch kind are %v, want unfollow and follows", dispatchKind)
 	}
 	if len(readVerb) > 0 {
 		t.Errorf("the replica lists the endpoints %v under the read verb, want none", readVerb)

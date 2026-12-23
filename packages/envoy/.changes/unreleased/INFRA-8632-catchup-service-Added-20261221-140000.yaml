@@ -3,7 +3,11 @@ body: |-
   `envoy-catchup` (`cmd/catchup` with `internal/catchup`), Envoy's catch-up service of native
   delivery, ships in the Envoy image: a NATS Services service, run as two or more replicas, that
   answers a session context's catch-up verbs, a Legion daemon's trusted read, Dispatch's removal of
-  a follow and the operator's replay, with `/healthz`, `/readyz` and `/metrics` on its health port.
+  a follow and paged native followers read, and the operator's replay, with `/healthz`, `/readyz`
+  and `/metrics` on its health port. Followers pages use filtered topic indexes and the newest
+  heads, list each session once, and fail unavailable on unreadable input. Pages fit 524,288 bytes;
+  each replica permits one read per topic in flight and defaults to 40 page requests a second,
+  configured by `ENVOY_CATCHUP_FOLLOWS_RATE`, with rate, in-flight and bad-value refusal counters.
   It bounds a context change's landing wait by `ENVOY_CATCHUP_LANDING_WAIT`, and refuses an
   `ENVOY_CATCHUP_CONTEXT_CAP` outside 2 to 64, the cap at which the slot record's largest case is
   asserted, naming the setting, in its environment reader and in hand-built settings alike. It

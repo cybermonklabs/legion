@@ -237,6 +237,7 @@ type Service struct {
 	refused      *metrics.Counter
 	deadLettered *metrics.Counter
 	owed         owedAges
+	follows      followsAdmission
 
 	// Start sets budget before it serves the endpoints and starts the queue's consumption, and it
 	// does not change after: the sender budget the reserve and settle endpoints draw on, through the
@@ -321,6 +322,7 @@ func New(cfg Config) (*Service, error) {
 		recordIndex:       newRecordIndex(),
 		health:            listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the catch-up service has not started"},
 	}
+	s.initFollows()
 	if s.step == nil {
 		s.step = newDispatchHealthStep(cfg.Settings.DispatchHealthURL)
 	}

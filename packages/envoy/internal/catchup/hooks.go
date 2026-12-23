@@ -107,6 +107,7 @@ type hooks struct {
 	// whose ts the session rule of a missing predecessor reads after its re-read (explainMissing),
 	// so a test supplies a server's clock that only days of waiting reach.
 	evidenceStatus func(context.Context, string, bus.StreamStatus) (bus.StreamStatus, error)
+	followsListing func(context.Context, string, func() (bus.StreamStatus, error)) (bus.StreamStatus, error)
 	// evidenceFirstRecord replaces the server-stored time of the record that an evidence read's
 	// message get of ENVOY_NOTIFICATIONS's first sequence seq found, nil for none, so a test supplies
 	// a record older or younger than 72 hours less S, which only days of waiting make.
