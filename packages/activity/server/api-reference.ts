@@ -32,6 +32,40 @@ const errorResponse = {
   description: "The API could not complete this request",
   content: { "application/json": { schema: withoutDialect(failure) } },
 };
+interface ResponseSchema {
+  type: string | string[];
+  format?: string;
+  properties?: Record<string, ResponseSchema>;
+  items?: ResponseSchema;
+  prefixItems?: ResponseSchema[];
+}
+
+function responseSchema(path: string): ResponseSchema {
+  const root: ResponseSchema = { type: "object" };
+  for (const field of wireInstants(path)) {
+    const parts = field.split(".");
+    let node = root;
+    for (const [index, part] of parts.entries()) {
+      const next = parts[index + 1];
+      const type = next === undefined ? ["string", "null"]
+        : next === "*" || /^\d+$/.test(next) ? ["array", "null"] : ["object", "null"];
+      if (part === "*") node = (node.items ??= { type });
+      else if (/^\d+$/.test(part)) {
+        const tuple = (node.prefixItems ??= []);
+        const offset = Number(part);
+        while (tuple.length <= offset) tuple.push({ type: "number" });
+        node = (tuple[offset] ??= { type });
+        node.type = type;
+      } else {
+        const properties = (node.properties ??= {});
+        node = (properties[part] ??= { type });
+      }
+      if (next === undefined) node.format = "date-time";
+    }
+  }
+  return root;
+}
+
 const paths = Object.fromEntries(
   Object.entries(apiContracts).map(([path, contract]) => [
     path,
@@ -57,7 +91,7 @@ const paths = Object.fromEntries(
           "200": {
             description:
               "Activity records. Absolute timestamps use ISO 8601 in UTC; durations with an Ms suffix are milliseconds.",
-            content: { "application/json": { schema: { type: "object" } } },
+            content: { "application/json": { schema: responseSchema(path) } },
           },
           default: errorResponse,
         },

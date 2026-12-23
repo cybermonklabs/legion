@@ -1,17 +1,12 @@
-import { z } from "zod";
+import { readApiBody } from "../api-input";
 import { openDiscovery } from "../discovery-store";
 import { RequestError, type Route } from "../routes";
 
 function localDiscovery() {
   const path = process.env.ACTIVITY_DISCOVERY_DB;
-  if (!path) throw new RequestError(503, "Discovery is not configured on this box.");
+  if (!path) throw new RequestError(503, "Discovery is not configured on this box.", "configuration");
   return openDiscovery(path);
 }
-
-const decision = z.object({
-  id: z.number().int().positive(),
-  status: z.enum(["confirmed", "dismissed"]),
-});
 
 export const discoveryRoutes: Route[] = [
   {
@@ -42,9 +37,7 @@ export const discoveryRoutes: Route[] = [
     method: "POST",
     path: "/api/discovery/decision",
     async handle({ request }) {
-      if (!request.headers.get("content-type")?.startsWith("application/json"))
-        throw new RequestError(415, "Send a JSON decision.");
-      const { id, status } = decision.parse(await request.json().catch(() => null));
+      const { id, status } = await readApiBody("decision", request);
       const store = localDiscovery();
       try {
         if (!store.resolve(id, status))
