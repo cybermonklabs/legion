@@ -1119,12 +1119,10 @@ func LateLifecycle(observed, applied time.Time) bool {
 	return !observed.IsZero() && !applied.IsZero() && observed.Before(applied)
 }
 
-// SynchronizeNeedsHeadRead reports whether a named move that starts elsewhere can make a
-// same-second sequence ambiguous. A newer no-op may be a return delivered before its departure.
+// A move that starts elsewhere can be the first delivered move of an out-of-order sequence.
 func SynchronizeNeedsHeadRead(pr record.PullRequest, move record.Named) bool {
 	return pr.State == record.PullRequestOpen && move.Before != "" && move.SHA != "" &&
-		move.Before != pr.HeadSHA && !move.At.IsZero() &&
-		(move.At.Equal(pr.HeadUpdatedAt) || move.At.After(pr.HeadUpdatedAt) && move.SHA == pr.HeadSHA)
+		move.Before != pr.HeadSHA && !move.At.IsZero() && !move.At.Before(pr.HeadUpdatedAt)
 }
 
 // RepeatedClose reports whether a close at observed repeats the close already applied to pr: pr is

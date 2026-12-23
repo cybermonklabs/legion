@@ -1,6 +1,7 @@
 kind: Fixed
 body: |-
-  When pull request webhooks in the same second cannot establish which commit is current,
-  Legion reads the head once after 30 seconds without reusing a saved response. A newer
-  lifecycle event supersedes that read.
+  When a pull request webhook starts at a different commit from the one Legion records,
+  Legion can resolve the order with a head read after 30 seconds. That read bypasses the
+  cache. A newer lifecycle event cancels it, and a failed request enters the usual
+  merge-state retry path.
 time: 2026-12-22T22:56:44Z

@@ -173,15 +173,18 @@ func (w *workflowRuntime) recheckHead(ctx context.Context, read pullRead, clock 
 	_, pull, err := w.readPullRequestWithETags(bounded, *pr, nil)
 	cancel()
 	if err != nil {
+		if ctx.Err() == nil {
+			w.queueMergeState(read)
+		}
 		return err
 	}
 	head := storetext.Text(pull.Head.SHA)
-	if pull.State != "open" || head == "" || head == pr.HeadSHA {
+	if pull.State != "open" || head == "" || head == pr.HeadSHA || classify.LateLifecycle(pull.UpdatedAt, pr.HeadUpdatedAt) {
 		return nil
 	}
 	// Do not fetch branch activity for a one-shot read. The synchronize still uses any
 	// pushes the daemon has recorded and is fenced by the head and clock from before the GET.
-	_, err = w.applyReadHead(workflow.HeadRecheckContext(ctx), *pr, head, pull.Body, classify.LatestClock(clock, pull.UpdatedAt))
+	_, err = w.applyReadHead(ctx, *pr, head, pull.Body, pull.UpdatedAt)
 	return err
 }
 

@@ -254,14 +254,18 @@ func TestAmbiguousSynchronizeReadsTheHeadOnceAfterTheDelay(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		supersede bool
+		retry     bool
+		stale     bool
 	}{
 		{name: "uses an unconditional read"},
 		{name: "newer synchronize wins", supersede: true},
+		{name: "a failed read starts the ordinary ladder", retry: true},
+		{name: "an older GitHub answer cannot move the head", stale: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := isolatedOutboxPool(t)
-			if tc.supersede {
+			if tc.supersede || tc.stale {
 				seedCapture(t, pool, phase.Done, "done")
 			} else {
 				captureInTesting(t, pool)
@@ -269,7 +273,11 @@ func TestAmbiguousSynchronizeReadsTheHeadOnceAfterTheDelay(t *testing.T) {
 			clock := clocktest.New(captureHeadUpdated.Add(time.Hour))
 			due := clock.Now().Add(30 * time.Second)
 			cached := observedPull(t, cleanPull, "code", captureHeadUpdated, false)
-			fresh := observedPull(t, cleanPull, "read-head", captureHeadUpdated, false)
+			updated := captureHeadUpdated
+			if tc.stale {
+				updated = updated.Add(-time.Second)
+			}
+			fresh := observedPull(t, cleanPull, "read-head", updated, false)
 			headers := make(chan string, 8)
 			api := githubtest.Server(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
@@ -280,14 +288,26 @@ func TestAmbiguousSynchronizeReadsTheHeadOnceAfterTheDelay(t *testing.T) {
 					default:
 						t.Error("too many pull request reads")
 					}
-					w.Header().Set("ETag", `"kept"`)
-					if condition == `"kept"` {
-						w.WriteHeader(http.StatusNotModified)
-					} else if clock.Now().Before(due) {
-						w.Write([]byte(cached.body))
-					} else {
-						w.Write([]byte(fresh.body))
+					body, etag := cached.body, `"kept"`
+					if !clock.Now().Before(due) {
+						if tc.retry && condition == "" {
+							http.Error(w, "read failed", http.StatusBadGateway)
+							return
+						}
+						body, etag = fresh.body, `"fresh"`
 					}
+					w.Header().Set("ETag", etag)
+					if condition == etag {
+						w.WriteHeader(http.StatusNotModified)
+					} else {
+						w.Write([]byte(body))
+					}
+				case "/repos/acme/widgets/activity":
+					if !tc.retry {
+						githubtest.Unexpected(t, w, r)
+						return
+					}
+					w.Write([]byte(`[]`))
 				default:
 					githubtest.Unexpected(t, w, r)
 				}
@@ -322,21 +342,41 @@ func TestAmbiguousSynchronizeReadsTheHeadOnceAfterTheDelay(t *testing.T) {
 				synchronize("newer", "code", "newer-head", captureHeadUpdated.Add(time.Second))
 			}
 			clock.Advance(time.Second)
-			want := "read-head"
 			if tc.supersede {
-				want = "newer-head"
 				if got := len(headers); got != 0 {
 					t.Fatalf("%d GitHub reads for the superseded synchronize, want none", got)
 				}
-			} else if got := testwait.Receive(t, "the delayed pull request GET", headers); got != "" {
+				if _, pr := capturePhase(t, pool); pr.HeadSHA != "newer-head" {
+					t.Fatalf("head after supersession = %s, want newer-head", pr.HeadSHA)
+				}
+				return
+			}
+			if got := testwait.Receive(t, "the delayed pull request GET", headers); got != "" {
 				t.Fatalf("the delayed read used If-None-Match %q, want no condition", got)
 			}
-			if _, pr := capturePhase(t, pool); pr.HeadSHA != want {
-				t.Fatalf("head after the delay = %s, want %s", pr.HeadSHA, want)
+			if tc.stale {
+				if _, pr := capturePhase(t, pool); pr.HeadSHA != "code" {
+					t.Fatalf("head after stale GitHub answer = %s, want code", pr.HeadSHA)
+				}
+				return
 			}
+			what := "ordinary merge-state GET after recovered head"
+			if tc.retry {
+				what = "ordinary retry GET after delayed read failed"
+			}
+			if got := testwait.ReceiveWithin(t, 10*time.Second, what, "the ordinary ladder must read the new head", headers); got != `"kept"` {
+				t.Fatalf("%s used If-None-Match %q, want the saved ETag", what, got)
+			}
+			testwait.Until(t, "GitHub's merge state recorded on the recovered head", func() (record.PullRequest, bool) {
+				_, pr := capturePhase(t, pool)
+				return *pr, pr.HeadSHA == "read-head" && pr.MergeState == record.MergeStateClean
+			})
 			clock.Advance(time.Minute)
-			if got := len(headers); got != 0 {
-				t.Fatalf("%d additional pull request reads, want none", got)
+			for len(headers) != 0 {
+				got := <-headers
+				if got == "" || !tc.retry {
+					t.Fatalf("additional GET with If-None-Match %q after the ordinary merge-state read", got)
+				}
 			}
 		})
 	}

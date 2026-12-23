@@ -94,7 +94,7 @@ func (w *workflowRuntime) queueMergeState(pull pullRead) {
 }
 
 // queueMergeStateOf is the engine's Config.ReadMergeState: the read of GitHub's merge state a fact
-// owes one pull request. An ambiguous synchronize asks instead for a delayed head recheck.
+// owes one pull request. RecheckClock names a delayed head read instead of a ladder.
 func (w *workflowRuntime) queueMergeStateOf(pr workflow.PullRequestKey) {
 	read := pullReadOf(pr.Repo, pr.Number)
 	if !pr.RecheckClock.IsZero() {

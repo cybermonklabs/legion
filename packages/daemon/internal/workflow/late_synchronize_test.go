@@ -140,6 +140,18 @@ func TestTwoMovesInOneSecondDeliveredReversedKeepTheHeadGitHubRead(t *testing.T)
 	}
 }
 
+func TestSameSecondSynchronizeRotatedLoopTakesGitHubHead(t *testing.T) {
+	t.Parallel()
+	second := lateApplied.Add(time.Minute)
+	pool, apply, answer := headRecoveryFixture(t, headOne, lateApplied)
+	apply(recoverySync(headTwo, headThree, second), recoverySync(headThree, headOne, second),
+		recoverySync(headOne, headTwo, second))
+	read := answer(headOne, second)
+	if got := probePullRequest(t, pool).HeadSHA; got != headOne || !read {
+		t.Fatalf("head after rotated loop = %s with a head read %t, want %s with a head read", got, read, headOne)
+	}
+}
+
 func TestTwoRecordedPushesInOneSecondKeepTheReadHead(t *testing.T) {
 	t.Parallel()
 	const dev = "legion-implementer[bot]"
@@ -182,9 +194,17 @@ func headRecoveryFixture(t *testing.T, head string, at time.Time) (*pgxpool.Pool
 	seedAt(t, pool, root, phase.Done)
 	seedPR(t, pool, record.PullRequest{Repo: root.Repo, Number: 42, Branch: "legion/LEGION-208",
 		Issue: root.Key, State: record.PullRequestOpen, HeadSHA: head, HeadUpdatedAt: at})
-	var asked []PullRequestKey
+	asked := make(map[time.Time]struct{})
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	engine.cfg.ReadMergeState = func(pr PullRequestKey) { asked = append(asked, pr) }
+	engine.cfg.ReadMergeState = func(pr PullRequestKey) {
+		if pr.RecheckClock.IsZero() {
+			return
+		}
+		if pr.Repo != root.Repo || pr.Number != 42 {
+			t.Fatalf("head read for %s#%d, want acme/widgets#42", pr.Repo, pr.Number)
+		}
+		asked[pr.RecheckClock] = struct{}{}
+	}
 	apply := func(facts ...intake.Fact) {
 		t.Helper()
 		applyRefusingNothing(t, pool, engine, facts...)
@@ -194,8 +214,8 @@ func headRecoveryFixture(t *testing.T, head string, at time.Time) (*pgxpool.Pool
 		if len(asked) == 0 {
 			return false
 		}
-		if len(asked) != 1 || asked[0].Repo != root.Repo || asked[0].Number != 42 {
-			t.Fatalf("head reads = %+v, want one for acme/widgets#42", asked)
+		if _, ok := asked[at]; !ok || len(asked) != 1 {
+			t.Fatalf("head read clocks = %v, want one distinct clock at %s", asked, at)
 		}
 		pr := probePullRequest(t, pool)
 		if head != pr.HeadSHA {

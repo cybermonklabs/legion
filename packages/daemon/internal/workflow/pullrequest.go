@@ -563,10 +563,9 @@ func (e *Engine) ownOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, pr recor
 // cannot fence, as a close or a reopen of a merged pull request is (closed, pullRequestOpened). A
 // synchronize older than the recorded clock, or one that returns the branch to the recorded
 // head without moving it, can still name a push a head run waits for (classify.NameMove).
-// When a named move at the recorded clock starts elsewhere, neither its clock nor its arrival
-// order tells which head is current. It writes nothing and asks for one delayed GitHub head
-// read. A newer named move that returns to the recorded head still advances the clock and asks
-// for that read: it might have arrived before the departure from that head.
+// A non-late move that starts elsewhere asks for a delayed GitHub head read. At an
+// equal clock, the event writes nothing; at a newer clock, it still applies and asks
+// for the usual merge-state read.
 // In every phase the head is then the workflow core's pull_request event (raisePullRequest), which
 // moves the task on only where it stands in implementing: at the commit the implementer's held
 // completion reports it moves the task on, and a head it moves to at any other commit moves nothing
@@ -612,8 +611,8 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 			read.RecheckClock = fact.UpdatedAt
 			pg.OnCommit(ctx, func() { e.cfg.ReadMergeState(read) })
 		}
-		askMergeState = false
 		if fact.UpdatedAt.Equal(pr.HeadUpdatedAt) {
+			askMergeState = false
 			return intake.Result{}, nil
 		}
 	}
@@ -667,16 +666,6 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	}
 	return intake.Result{}, e.raisePullRequest(ctx, tx, s, "synchronize", *pr, moved, fact.UpdatedAt)
 }
-
-type headRecheckKey struct{}
-
-// HeadRecheckContext keeps the facts rebuilt by a one-shot head read from restarting the
-// ordinary merge-state ladder. A webhook or a regular merge-state read uses no such context.
-func HeadRecheckContext(ctx context.Context) context.Context {
-	return context.WithValue(ctx, headRecheckKey{}, true)
-}
-
-func headRecheckOnly(ctx context.Context) bool { return ctx.Value(headRecheckKey{}) != nil }
 
 // push records a push to the pull request's branch (classify.ApplyPushDropping) and re-asks the
 // review round (reaskRound). It records nothing for a push whose After is GitHub's zero commit
