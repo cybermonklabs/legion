@@ -198,8 +198,9 @@ revision:
   batch, headers only, ack wait and the others; `bus.CorrectedConfig`), in place, before anything is
   delivered. A read of the candidate that fails is returned as itself, not as a refusal.
 - **Create** (no current): the start is the record's `start`, or the caller's own start
-  (`CreateRequest.Lower`) when that is lower, else the family's first-create rule, and for a
-  session key with no record no later than the cutover boundary B. The call reserves the
+  (`CreateRequest.Lower`) when that is lower. With no saved start it uses an authorized
+  `InitialSequence`, then `replay_from`, then the family's first-create rule. For a session
+  key that rule starts no later than the cutover boundary B. The call reserves the
   operation and the start in one conditional write, creates the candidate once, then
   publishes it. `Config.NativeFirstCreate` keeps a family's native first create (the daemon's
   deliver policy new, and the listener's own durable's, as its fixed-mode create) for a logical

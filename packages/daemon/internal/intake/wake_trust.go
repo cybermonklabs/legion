@@ -88,6 +88,8 @@ func (r WakeTrustRecord) validate(project string, info *jetstream.StreamInfo) er
 	return err
 }
 
+var errWakeTrustConflict = errors.New("wake trust record differs from the committed record")
+
 func wakeTrustFor(ctx context.Context, pool store.TxPool, project, file string, info *jetstream.StreamInfo) (WakeTrustRecord, error) {
 	input, err := readWakeTrustFile(file)
 	if err != nil {
@@ -114,11 +116,11 @@ func wakeTrustFor(ctx context.Context, pool store.TxPool, project, file string, 
 			return err
 		}
 		record.Project, record.Stream, record.StreamID, record.Sequence = project, notificationStream, id, uint64(seq)
-		if input != nil && record != *input {
-			return errors.New("wake trust record differs from the committed record")
-		}
 		return record.validate(project, info)
 	})
+	if err == nil && input != nil && record != *input {
+		return record, errWakeTrustConflict
+	}
 	return record, err
 }
 
@@ -129,10 +131,13 @@ func (c *Consumers) openProjectWake(ctx context.Context, info *jetstream.StreamI
 		return nil, nil
 	}
 	trust, err := wakeTrustFor(ctx, c.pool, c.spec.Project, c.spec.WakeTrustFile, info)
-	if errors.Is(err, pgx.ErrNoRows) {
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
 		return nil, nil
-	}
-	if err != nil {
+	case errors.Is(err, errWakeTrustConflict):
+		// The mount cannot advance the boundary or stop a reader already authorized by it.
+		c.spec.Logger.Error("intake: mounted project wake trust record refused; using the committed record", "error", err)
+	case err != nil:
 		return nil, fmt.Errorf("validate and commit the project wake trust record: %w", err)
 	}
 	subject, err := listenerwire.ProjectWakeSubject(trust.Project, trust.Private)
@@ -153,13 +158,12 @@ func (c *Consumers) openProjectWake(ctx context.Context, info *jetstream.StreamI
 	return p, nil
 }
 
-// Only the mounted original record can turn on project intake while the daemon keeps reading its
-// shared durable. An absent file is not a request to capture a boundary.
+// An absent mount cannot establish a new boundary, but it does not revoke a committed one.
 func (c *Consumers) runProjectWake(ctx context.Context, handlers []Handler) error {
 	if p := c.projectWake.Load(); p != nil {
 		return c.consumeConsumer(ctx, p.consumer, p.progress, handlers)
 	}
-	c.spec.Logger.Info("intake: shared wake intake only; waiting for the retained project wake record")
+	c.spec.Logger.Info("intake: shared wake intake only; waiting to open the project wake durable")
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -167,9 +171,6 @@ func (c *Consumers) runProjectWake(ctx context.Context, handlers []Handler) erro
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-		}
-		if _, err := os.Stat(c.spec.WakeTrustFile); errors.Is(err, os.ErrNotExist) {
-			continue
 		}
 		work, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), c.spec.AckWait)
 		stream, err := c.js.Stream(work, notificationStream)

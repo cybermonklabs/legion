@@ -632,32 +632,24 @@ func (c *Consumers) failureSweep() *failureSweep {
 
 // sweepFailures settles delivery failures and saves the project wake reader's acknowledgement floor.
 func (c *Consumers) sweepFailures(ctx context.Context) error {
-	ticker := time.NewTicker(c.sweepEvery)
-	defer ticker.Stop()
 	sweep := c.failureSweep()
 	seen := make(map[string]uint64)
-	ctx = pg.Worker(ctx, pg.ClassSupervise)
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-ticker.C:
-			p := c.projectWake.Load()
-			if p != nil && !slices.Contains(sweep.names, p.progress.name) {
-				sweep.names = append(sweep.names, p.progress.name)
-			}
-			sweep.pass(ctx)
-			if p != nil {
-				read, cancel := context.WithTimeout(ctx, consumerLagBound)
-				c.saveWakeFloors(read, seen)
-				cancel()
-			}
+	return runFailureSweep(ctx, c.sweepEvery, func(ctx context.Context) {
+		p := c.projectWake.Load()
+		if p != nil && !slices.Contains(sweep.names, p.progress.name) {
+			sweep.names = append(sweep.names, p.progress.name)
 		}
-	}
+		sweep.pass(ctx)
+		if p != nil {
+			read, cancel := context.WithTimeout(ctx, consumerLagBound)
+			c.saveWakeFloors(read, seen)
+			cancel()
+		}
+	})
 }
 
-// run makes a pass each period of every until ctx ends.
-func (s *failureSweep) run(ctx context.Context, every time.Duration) error {
+// runFailureSweep runs one sweep per tick until ctx ends.
+func runFailureSweep(ctx context.Context, every time.Duration, pass func(context.Context)) error {
 	ctx = pg.Worker(ctx, pg.ClassSupervise)
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
@@ -666,7 +658,7 @@ func (s *failureSweep) run(ctx context.Context, every time.Duration) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			s.pass(ctx)
+			pass(ctx)
 		}
 	}
 }

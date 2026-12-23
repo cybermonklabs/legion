@@ -1222,7 +1222,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 			id, err := c.projectWakeEvidence(ctx, p, metadata)
 			if err != nil {
 				spec := c.spec
-				spec.Logger.Error("intake: project wake stream could not be verified", "consumer", progress.name, "error", err)
+				logMessage(spec.Logger, slog.LevelError, "intake: project wake stream could not be verified", message, "consumer", progress.name, "error", err)
 				if err := message.NakWithDelay(spec.NakDelay); err != nil {
 					spec.Logger.Warn("intake: give back the unverifiable project wake", "consumer", progress.name, "error", err)
 				}
@@ -1468,7 +1468,8 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	spec := run.spec
 	if ownProjectWake(message.Subject(), spec.Project) &&
 		(metadata == nil || !run.projectWake.accepts(message.Subject(), run.wakeStreamID, metadata.Sequence.Stream)) {
-		spec.Logger.Warn("intake: refused a project wake outside the committed boundary", "consumer", projectWakeConsumerName(spec.Project))
+		logMessage(spec.Logger, slog.LevelWarn, "intake: refused a project wake outside the committed boundary",
+			message, "consumer", projectWakeConsumerName(spec.Project))
 		return acknowledged(ctx, message, metadata, run, run.mayHaveFailed(metadata), false)
 	}
 	decoded, err := decodeMessage(message.Subject(), spec.Project, run.repositories, run.links, message.Data(), spec.RankWatch)

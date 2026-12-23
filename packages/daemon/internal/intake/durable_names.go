@@ -361,13 +361,9 @@ func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig
 	// Counted first, so its keep or drop closes before the count falls: a reader's close waits
 	// for both (closeRetired).
 	defer d.opened(logical)()
-	first := d.first
-	if config.OptStartSeq > 0 {
-		first = func(context.Context) (consumernames.Start, error) {
-			return consumernames.Start{Seq: config.OptStartSeq}, nil
-		}
-	}
-	sel, created, err := d.names.Ensure(ctx, logical, consumernames.CreateRequest{Create: d.create(config), First: first})
+	sel, created, err := d.names.Ensure(ctx, logical, consumernames.CreateRequest{
+		Create: d.create(config), First: d.first, InitialSequence: config.OptStartSeq,
+	})
 	if err != nil {
 		d.drop(sel.Record)
 		return nil, d.failed(logical, sel, consumernames.OperationCreate, err)

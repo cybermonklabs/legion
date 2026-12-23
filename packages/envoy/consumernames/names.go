@@ -245,6 +245,9 @@ type CreateRequest struct {
 	// First is the family's first-create rule, for a key with no record, and for a missing current
 	// under Config.NativeMissingCurrent or with the caller's own start (Lower).
 	First func(ctx context.Context) (Start, error)
+	// InitialSequence overrides replay and cutover starts for a new name whose first position
+	// was authorized outside the naming protocol. It does not change recovery of a saved name.
+	InitialSequence uint64
 	// Lower, when above 0, is the caller's own start, honoured when it is below the saved one. A
 	// missing current starts at the start by sequence First answers for it, rather than at the
 	// start the record proves (missingStart).
@@ -501,9 +504,9 @@ func (n *Names) missingStart(ctx context.Context, sel Selection, first func(cont
 }
 
 // Ensure returns logical's current consumer, and creates one when the record selects none: at the
-// saved start, or the caller's lower one; for a key with no record at replay_from while the store
-// is in replay mode, else at the family's first-create rule, no later than the cutover boundary
-// unless the rule is native and Config.NativeFirstCreate keeps it. A current the server no longer
+// saved start, or the caller's lower one; with no saved start it takes InitialSequence, then
+// replay_from, then the family's first-create rule. That rule starts no later than the cutover
+// boundary unless it is native and Config.NativeFirstCreate keeps it. A current the server no longer
 // holds is created again with Config.NativeMissingCurrent at the family's first-create rule when it
 // answers a native start, else at the start by sequence the rule answers for the caller's own start
 // (req.Lower) when there is one, else as Select creates it, at the start the record proves.
@@ -536,6 +539,9 @@ func (n *Names) startFor(ctx context.Context, sel Selection, req CreateRequest) 
 			start = req.Lower
 		}
 		return Start{Seq: start}, nil
+	}
+	if req.InitialSequence > 0 {
+		return Start{Seq: req.InitialSequence}, nil
 	}
 	if sel.State.ReplayFrom > 0 {
 		return Start{Seq: sel.State.ReplayFrom}, nil
