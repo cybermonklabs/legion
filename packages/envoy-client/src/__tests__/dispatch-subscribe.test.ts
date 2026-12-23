@@ -7,7 +7,6 @@ import {
   subscriptionRemovedTopics,
 } from "../dispatch-subscribe";
 
-/** The follow notice for `details`, which must follow an ask, given the session's `topics`. */
 function notice(details: unknown, topics: readonly string[] | null): string {
   const followed = followedAsk(details);
   if (followed === null) throw new Error("details follow no ask");
@@ -33,7 +32,6 @@ describe("subscriptionCovers", () => {
       "notifications.dispatch.issue.DSP.>",
       "notifications.dispatch.issue.*.DSP-42.>",
       "notifications.dispatch.issue.DSP.*.>",
-      // An event type can span tokens (`ask.answered`), which `*` stops short of.
       "notifications.dispatch.issue.DSP-42.*",
       "notifications.dispatch.issue.DSP-42.ask.>",
       "notifications.dispatch.issue.DSP-4.>",
@@ -69,7 +67,6 @@ describe("the follow notice", () => {
       "envoy_subscribe notifications.dispatch.issue.DSP.DSP-42.>"
     );
     expect(notice(details, ["notifications.dispatch.>"])).toBe(follows);
-    // Subscriptions that could not be read say nothing about what the session receives.
     expect(notice(details, null)).toBe(follows);
   });
 
