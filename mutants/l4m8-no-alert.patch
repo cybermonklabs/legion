@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
+index af645e961e..3d20e22b9e 100644
+--- a/packages/daemon/internal/daemon/refresh_hold.go
++++ b/packages/daemon/internal/daemon/refresh_hold.go
+@@ -80,7 +80,8 @@ func (s *supervision) refreshHeldAt(ctx context.Context, c supervise.Claim, held
+ 	}
+ 	key, elsewhere := c.Issue, !claim.KeyOfProject(s.cfg.Project, c.Issue)
+ 	if elsewhere {
+-		key = s.cfg.Project
++		// Mutant l4m8-no-alert: a role held on another project's issue is told nothing.
++		return
+ 	}
+ 	var told store.StaleRefreshHold
+ 	queued, err := queue(ctx, key, func(ctx context.Context, tx pgx.Tx, records record.Store) (record.OutboxPayload, error) {

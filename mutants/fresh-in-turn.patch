@@ -1,0 +1,17 @@
+diff --git a/packages/daemon/internal/supervise/suspend.go b/packages/daemon/internal/supervise/suspend.go
+index e1191dec68..15ab84730f 100644
+--- a/packages/daemon/internal/supervise/suspend.go
++++ b/packages/daemon/internal/supervise/suspend.go
+@@ -117,10 +117,8 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
+ 	// so the flag and the deadline below are read from the asker's own request (ev), not from that
+ 	// returned one: the outranking hold must not lend its stop timeout to a request, nor must a
+ 	// request whose asker reports a refusal as nothing happening be held.
+-	if ev.(RequestSuspend).NeverHold {
+-		return &RefusedError{State: m.claim.State, Request: "suspend",
+-			Reason: "the claim's agent is in a turn, and this suspension is not one that is held for the turn's end"}
+-	}
++	// Mutant fresh-in-turn: a suspension that may not be held (a fresh session's) is taken in a turn,
++	// held for the turn's end like any other, rather than refused.
+ 	deadline := ev.(RequestSuspend).Deadline
+ 	if ev.(RequestSuspend).By.Holds() {
+ 		deadline = m.deps.Clock.Now().Add(m.deps.Timeouts.Stop)

@@ -1,0 +1,17 @@
+diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
+index af645e961e..3d15a9c3a5 100644
+--- a/packages/daemon/internal/daemon/refresh_hold.go
++++ b/packages/daemon/internal/daemon/refresh_hold.go
+@@ -382,9 +382,9 @@ func heldRefreshActions(c supervise.Claim, kept bool) []string {
+ // workflow (logHeldRefresh).
+ func heldOperatorActs(held claim.Token, root bool) []string {
+ 	acts := []string{fmt.Sprintf("run `legion claims suspend --claim %s`, then run `legion claims resume --claim %s`", held, held)}
+-	if !root {
+-		acts = append(acts, fmt.Sprintf("run `legion claims stop --claim %s`", held))
+-	}
++	// Mutant l4m9-root-stop: the stop is named for a tree's root architect too, though the daemon
++	// refuses it that claim.
++	acts = append(acts, fmt.Sprintf("run `legion claims stop --claim %s`", held))
+ 	return acts
+ }
+ 

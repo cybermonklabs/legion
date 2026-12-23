@@ -1,0 +1,19 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 38436deabb..4d8b5a9678 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3454,7 +3454,13 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
+ 	// as it can a queued start, and nothing then brings the architect back, so the telling waits on
+ 	// neither. In a lingering tree, the row waits above for a coming boot start of an architect a
+ 	// project release stopped, and this hold-back writes no telling for it before that boot.
+-	if waitsOnSuspendedOwner(lingers, owner) {
++	// Mutant l4j-exit-skipped: the telling is neither written nor alerted for an owner its own exit
++	// suspended whose wake is due.
++	wake, err := r.claimWakeOf(ctx, architect)
++	if err != nil {
++		return err
++	}
++	if waitsOnSuspendedOwner(lingers, owner) && !(owner.ExitSuspended() && wake.resume) {
+ 		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect, "its architect's claim is suspended"); err != nil {
+ 			return err
+ 		}
