@@ -243,3 +243,77 @@ func wtobV3TestWB74(t *testing.T) {
 		wtobV3ExpectNamed(t, name, tc.want, wtobFxR4(compareWToB, tc.c, wtobWB74Observation))
 	}
 }
+
+// wtobV3TestWB75 holds B's call times to the request that made each call: a definition answer's and
+// its row's within the request's window, a reply case's definition row's within its seed's POST,
+// a rewrite's row's within the request's window, and a read's within one call's bound; each near
+// miss fails by name.
+func wtobV3TestWB75(t *testing.T) {
+	call := func(extra map[string]any) map[string]any {
+		out := map[string]any{"purpose": "define", "deployment": "define", "served": "stand-in", "input_tokens": wtobFxNum(12), "output_tokens": wtobFxNum(3),
+			"cache_write_tokens": wtobFxNum(0), "cache_read_tokens": wtobFxNum(0)}
+		maps.Copy(out, extra)
+		return out
+	}
+	timed := func(queued, elapsed int64) map[string]any {
+		return map[string]any{"queued_ms": wtobFxNum(queued), "elapsed_ms": wtobFxNum(elapsed)}
+	}
+	body := func(c map[string]any) string {
+		raw, err := json.Marshal(map[string]any{"id": "d-1", "term": "SLA", "calls": []any{c}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw) + "\n"
+	}
+	define := func(pattern, method string, wCall, bCall map[string]any, fixture identifierWToBFixture) identifierWToBCase {
+		sent := &identifierSentRequest{Method: method, Pattern: pattern, Path: pattern, Credential: credPersonCookie}
+		rows := func(win identifierTimeWindow, c map[string]any) *identifierRequestEffectDelta {
+			return wtobFxDelta(win, map[string][]r4TableRow{"definitions": {wtobFxRow("id=d-1", "added", nil, map[string]any{"id": "d-1", "calls": []any{c}})}}, nil, nil)
+		}
+		return identifierWToBCase{Mode: compareWToB, Answer: "answer", Fixture: fixture,
+			Request: identifierWToBRequest{Method: method, Pattern: pattern, Path: pattern, Credential: credPersonCookie},
+			W:       wtobFxAnswer(method, http.StatusOK, body(wCall), wtobV3JSONHeader(), rows(wtobFxLWin, wCall), sent),
+			B:       wtobFxAnswer(method, http.StatusOK, body(bCall), wtobV3JSONHeader(), rows(wtobFxRWin, bCall), sent)}
+	}
+	const posts, read = "/api/v1/definitions", "/api/v2/definitions/{id}"
+	recorded := define(posts, http.MethodPost, call(nil), call(timed(0, 40)), identifierWToBFixture{})
+	wtobFxExpect(t, "a define's answer and row", true, wtobFxAnswers(compareWToB, recorded, wtobWB75Answer))
+	seed := &identifierWToBDefinitionSeed{Span: identifierTimeWindow{Start: wtobFxStart.Add(-time.Minute), End: wtobFxStart.Add(-time.Minute + 4*time.Second)}}
+	wtobFxExpect(t, "a reply case's row within its seed's POST", true,
+		wtobFxAnswers(compareWToB, define(read, http.MethodGet, call(nil), call(timed(0, 3500)), identifierWToBFixture{DefinitionSeed: seed}), wtobWB75Answer))
+	wtobFxExpect(t, "a read of a seeded definition within one call's bound", true,
+		wtobFxAnswers(compareWToB, define(read, http.MethodGet, call(nil), call(timed(100, 60000)), identifierWToBFixture{}), wtobWB75Answer))
+	rewrite := func(wCall, bCall map[string]any) identifierWToBCase {
+		const pattern = "/api/v2/asks/{id}/rewrites"
+		rows := func(win identifierTimeWindow, c map[string]any) *identifierRequestEffectDelta {
+			return wtobFxDelta(win, map[string][]r4TableRow{"ask_rewrites": {wtobFxRow("ask_id=a-1", "added", nil, map[string]any{"ask_id": "a-1", "calls": []any{c}})}}, nil, nil)
+		}
+		return identifierWToBCase{Mode: compareWToB, Answer: "answer",
+			Request: identifierWToBRequest{Method: http.MethodPost, Pattern: pattern, Path: "/api/v2/asks/a-1/rewrites", Credential: credPersonCookie},
+			W:       wtobFxNeutral(rows(wtobFxLWin, wCall), nil), B: wtobFxNeutral(rows(wtobFxRWin, bCall), nil)}
+	}
+	rewriteCall := func(extra map[string]any) map[string]any {
+		out := call(extra)
+		out["purpose"], out["deployment"] = "rewrite", "rewrite"
+		return out
+	}
+	wtobFxExpect(t, "a rewrite run's row", true, wtobFxAnswers(compareWToB, rewrite(rewriteCall(nil), rewriteCall(timed(5, 900))), wtobWB75Answer))
+	wtobFxExpect(t, "the same rule in B-to-H", false, wtobFxAnswers(compareBToH, recorded, wtobWB75Answer))
+	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, recorded))
+	for name, tc := range map[string]struct {
+		c    identifierWToBCase
+		want string
+	}{
+		"a negative wait":         {define(posts, http.MethodPost, call(nil), call(timed(-1, 40)), identifierWToBFixture{}), "B's model call queued_ms is -1, no whole number of milliseconds of 0 or more"},
+		"a time past the request": {define(posts, http.MethodPost, call(nil), call(timed(0, 2500)), identifierWToBFixture{}), "B's model call elapsed_ms 2500 ms is longer than 2s"},
+		"a time past the seed's POST": {define(read, http.MethodGet, call(nil), call(timed(0, 4500)), identifierWToBFixture{DefinitionSeed: seed}),
+			"B's model call elapsed_ms 4500 ms is longer than 4s"},
+		"a read's time past one call's bound": {define(read, http.MethodGet, call(nil), call(timed(0, 121000)), identifierWToBFixture{}), "is longer than 2m0s"},
+		"a member on W":                       {define(posts, http.MethodPost, call(timed(0, 40)), call(timed(0, 40)), identifierWToBFixture{}), "W's model call holds queued_ms"},
+		"one member missing on B":             {define(posts, http.MethodPost, call(nil), call(map[string]any{"queued_ms": wtobFxNum(0)}), identifierWToBFixture{}), "B's model call lacks elapsed_ms"},
+		"a fractional time":                   {define(posts, http.MethodPost, call(nil), call(map[string]any{"queued_ms": json.Number("0.5"), "elapsed_ms": wtobFxNum(1)}), identifierWToBFixture{}), "queued_ms is 0.5"},
+		"another new member":                  {define(posts, http.MethodPost, call(nil), call(map[string]any{"queued_ms": wtobFxNum(0), "elapsed_ms": wtobFxNum(1), "first_piece_ms": wtobFxNum(1)}), identifierWToBFixture{}), "first_piece_ms unexpected member on right"},
+	} {
+		wtobV3ExpectNamed(t, name, tc.want, wtobFxAnswers(compareWToB, tc.c, wtobWB75Answer))
+	}
+}
