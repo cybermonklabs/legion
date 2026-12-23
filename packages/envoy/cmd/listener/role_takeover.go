@@ -1219,14 +1219,7 @@ type roleFrameResult struct {
 	nakUntil time.Time
 }
 
-// takeOverFrame is takeOverRead of msg's own role read (readRoleFrame), for a caller that holds
-// none.
-func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg bus.SessionMessage, reserve func() bool) roleFrameResult {
-	frame, _ := readRoleFrame(msg.Data)
-	return m.takeOverRead(ctx, sessionID, msg, frame, reserve)
-}
-
-// takeOverRead judges a frame of session sessionID's consumer before the relay sends it, and
+// takeOverFrame judges a frame of session sessionID's consumer before the relay sends it, and
 // reports whether it handled the frame, which the relay then does not send, whether it ended the
 // frame: copied it and acknowledged it, so the consumer holds it no more, and a refusal's NAK
 // deadline when it gave the frame back. frame is msg's role read (readRoleFrame), which the relay
@@ -1268,7 +1261,7 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 // lane. It does not write takeover records on a claim, release or reap either, so withholding a
 // frame from its former holder would lose it. The edge sends it under the message's event ID, and
 // names its role in the relay's delivery lines alone.
-func (m *sessionRelays) takeOverRead(ctx context.Context, sessionID string, msg bus.SessionMessage, frame roleFrame, reserve func() bool) roleFrameResult {
+func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg bus.SessionMessage, frame roleFrame, reserve func() bool) roleFrameResult {
 	role := frame.role
 	if role == "" || m.cfg.edge != nil {
 		return roleFrameResult{}

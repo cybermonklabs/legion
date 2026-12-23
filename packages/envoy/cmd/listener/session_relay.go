@@ -3264,7 +3264,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		// The message's role, empty for a message of no role and for one whose role no read can
 		// tell (readRoleFrame): the recipient its delivery lines name, and what the takeover judges.
 		// A role message whose role another session holds, or none does, is copied to the role's
-		// kept lane rather than sent (takeOverRead); a gap the restart named stays on the next
+		// kept lane rather than sent (takeOverFrame); a gap the restart named stays on the next
 		// frame this run sends. A message it ended, copied and acknowledged, was not sent to the
 		// session, so a refusal of it the relay holds ends with its line there (endRefusal); one it
 		// gave back for a retry, or whose acknowledgement failed, comes back and keeps its refusals.
@@ -3512,14 +3512,14 @@ func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
 }
 
 // judgeFrame is the relay's verdict on msg for sessionID (edgeWithholds), and the role takeover it
-// made of the frame (takeOverRead, of read, msg's role read), whose handled frame the relay neither
+// made of the frame (takeOverFrame, of read, msg's role read), whose handled frame the relay neither
 // sends nor judges again. A frame the edge or the private rule withholds is judged before the
 // takeover, so a withheld frame is never copied to a role's lane, with one exception: on a listener
 // that holds private projects, a frame on an agent subject is judged after it. Such a frame may be
 // a role message forwarded to the session while it held the role; one whose role another session
 // holds now is moved to that holder rather than dropped, and the private rule judges a role
 // message the session still holds by the list as it stands once the claim read has answered, so a
-// project made private while that read waited holds the frame. reserve is takeOverRead's: the
+// project made private while that read waited holds the frame. reserve is takeOverFrame's: the
 // probe's reservation of the frame's reply token, nil for a frame the relay loop pulled.
 func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bus.SessionMessage, read roleFrame, reserve func() bool) (frameVerdict, roleFrameResult) {
 	afterTakeover := m.private != nil && strings.HasPrefix(msg.Subject, contracts.AgentTopicPrefix)
@@ -3531,7 +3531,7 @@ func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bu
 			return verdict, roleFrameResult{}
 		}
 	}
-	if taken := m.takeOverRead(ctx, sessionID, msg, read, reserve); taken.handled {
+	if taken := m.takeOverFrame(ctx, sessionID, msg, read, reserve); taken.handled {
 		return verdict, taken
 	}
 	if afterTakeover {

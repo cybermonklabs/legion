@@ -56,7 +56,7 @@ type roleFrame struct {
 //
 // The read keeps the topic, the role mark and the event id alone, and leaves every other field to
 // envelope: the session relay makes this read of every frame it judges, before it reads a claim
-// (sessionRelays.takeOverRead), so it makes no allocation for each key a frame holds, and reads
+// (sessionRelays.takeOverFrame), so it makes no allocation for each key a frame holds, and reads
 // the others only for a role message it copies. Its error names a field and the JSON type it
 // holds, or a key quoted and cut to shownChars characters, and never a whole value or key, which
 // can be as long as the message: the kept lane's walk logs it (judgeKeptRoleCopy). The answer is
