@@ -162,8 +162,22 @@ func (f *fakeGit) Contains(_ context.Context, commit, ancestor string) (bool, er
 	return !slices.Contains(f.missingAncestors[commit], ancestor), nil
 }
 
+// Edited finds no edit, so a tangled file stays tangled.
+func (f *fakeGit) Edited(context.Context, string, []string, string) (bool, error) {
+	return false, nil
+}
+
 func (f *fakeGit) Commit(_ context.Context, parent, tree string, number int, head string) (string, error) {
 	return setID("c", numbersOf(tree)), nil
+}
+
+// SameTree finds no commit with the main commit's tree, so a base that lacks it is refused.
+func (f *fakeGit) SameTree(context.Context, string, string) (string, error) {
+	return "", nil
+}
+
+func (f *fakeGit) Bridge(context.Context, string, string) (string, error) {
+	return "", errors.New("fakeGit writes no bridge")
 }
 
 // queue is a queue with one candidate for each way to stand, each listed in the test below.
@@ -309,9 +323,9 @@ func TestPlanSortsAQueueAndSaysWhereEachCandidateStands(t *testing.T) {
 	want := map[int]Status{
 		1:  {Number: 1, Class: ClassBaseConflict, Do: DoMergeBase, Members: []int{}, Files: []string{"x"}, Reason: "conflicts with the base in x"},
 		2:  {Number: 2, Class: ClassWaits, Do: DoWait, Members: []int{1}, Files: []string{}, Reason: "must land after #1, which rides no round on this base"},
-		4:  {Number: 4, Round: 2, Class: ClassRound1Conflict, Do: DoMergeChainHead, Members: []int{3}, Files: []string{"y"}, Reason: "conflicts with round 1 (#3) in y: merge round 1's chain head"},
-		5:  {Number: 5, Round: 2, Class: ClassRound1Conflict, Do: DoMergeChainHead, Members: []int{16}, Files: []string{"z/five"}, Reason: "conflicts with round 1 (#16) in z/five: merge round 1's chain head"},
-		9:  {Number: 9, Round: 2, Class: ClassRound1Conflict, Do: DoMergeChainHead, Members: []int{19}, Files: []string{"pkg/w.go"}, Reason: "conflicts with round 1 (#19) in pkg/w.go: merge round 1's chain head"},
+		4:  {Number: 4, Round: 2, Class: ClassRound1Conflict, Do: DoWait, Members: []int{3}, Files: []string{"y"}, Reason: "conflicts with round 1 (#3) in y: merge the default branch once round 1 has landed on it"},
+		5:  {Number: 5, Round: 2, Class: ClassRound1Conflict, Do: DoWait, Members: []int{16}, Files: []string{"z/five"}, Reason: "conflicts with round 1 (#16) in z/five: merge the default branch once round 1 has landed on it"},
+		9:  {Number: 9, Round: 2, Class: ClassRound1Conflict, Do: DoWait, Members: []int{19}, Files: []string{"pkg/w.go"}, Reason: "conflicts with round 1 (#19) in pkg/w.go: merge the default branch once round 1 has landed on it"},
 		10: {Number: 10, Round: 2, Class: ClassWaits, Do: DoWait, Members: []int{9}, Files: []string{}, Reason: "merges cleanly onto round 1's chain head and must land after #9"},
 		11: {Number: 11, Class: ClassHeld, Do: DoWait, Members: []int{}, Files: []string{}, Reason: "held: owner hold"},
 		12: {Number: 12, Class: ClassHoldsUnlanded, Do: DoWait, Members: []int{500}, Files: []string{}, Reason: "holds the head of #500, an open pull request that is no candidate: it lands after it"},

@@ -12,7 +12,7 @@ import {
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { until } from "@legion/test-fixtures/wait";
+import { settled, type Truthy, until } from "@legion/test-fixtures/wait";
 import {
   type CIResultsStack,
   DISPATCH_HOST,
@@ -24,6 +24,7 @@ import {
   writeProbeSpec,
 } from "../../test/ci-results-stack";
 import { dispatchStackEnabled } from "../../test/dispatch-stack";
+import { spawnWatched } from "../process-group";
 
 // The v-recorder path over its whole length: a CI job's own GitHub token, traded by the real
 // `agent-secrets result-grant` at the real secrets broker (./cmd/cipherd) under a real result
@@ -135,6 +136,109 @@ async function exec(argv: readonly string[], env: Readonly<Record<string, string
   return { code, stdout, stderr };
 }
 
+/** Why an effect of a step's success cannot come once the step `ran` has ended: it failed. */
+function failure({ code }: Ran): string | false {
+  return code !== 0 && `the step ended with exit ${code}`;
+}
+
+/** A job's step {@link withStep} runs, and the waits that read it. */
+interface Step {
+  /** The step's own process's exit, then what the step printed, whose pipes close once the group's
+   *  watch has killed what the step left running. */
+  readonly end: (what: string) => Promise<Ran>;
+  /**
+   * `until(what, probe)`, which also fails at once, with the step's output, when the step had ended
+   * before a probe that found nothing and `ruledOut` reads in that output a reason the fact cannot
+   * come.
+   */
+  readonly until: <T>(
+    what: string,
+    ruledOut: (ran: Ran) => string | false,
+    probe: () => T | PromiseLike<T>
+  ) => Promise<Truthy<Awaited<T>>>;
+}
+
+/**
+ * `body`'s value, given the job's step that runs `argv` with `env` as {@link exec} runs it, but in a
+ * process group of its own that ends with this process however it ends (`spawnWatched`): a step's
+ * own process can leave others running, as A4's gated shell runs its first write as its child and
+ * then replaces itself with the second. The group's number is the step's pid, which stays the
+ * step's own only until Bun reaps it: after that, an emptied group's number can be a new group's
+ * by the time of a kill. So only a way out of `body` before the step's exit kills the group from
+ * outside (`endGroup`). Every way out closes the watch's pipe, and the watch then kills the group
+ * from inside it, which ends what the step left running after its exit. Every way out waits for
+ * the step's own process. That wait fails the row only after a body that succeeded: a body that
+ * failed at the deadline leaves it none of the deadline, and the row names the first error it met.
+ */
+async function withStep<T>(
+  argv: readonly string[],
+  env: Readonly<Record<string, string>>,
+  body: (step: Step) => Promise<T>
+): Promise<T> {
+  const { child, endGroup } = spawnWatched(argv, {
+    env: { PATH: SHELL_PATH, HOME: cliState, DISPATCH_STATE_DIR: cliState, ...env, ...bunCacheOff },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const output = Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  // A body that fails before it reads the output would leave a failed read unhandled.
+  void output.catch((error: unknown) => {
+    console.error("the step's output could not be read:", error);
+  });
+  // Bun sets either as it reaps the step's process.
+  const ended = (): boolean => child.exitCode !== null || child.signalCode !== null;
+  // Bun also closes the pipe at the step's exit, which its documentation does not promise; a second
+  // close does nothing.
+  const closeWatch = (): void => {
+    void child.stdin.end();
+  };
+  const end = async (what: string): Promise<Ran> => {
+    const code = await settled(what, child.exited);
+    // A process the step left running holds its output open until the watch kills it.
+    closeWatch();
+    const [stdout, stderr] = await settled(`${what}, and its output to close`, output);
+    return { code, stdout, stderr };
+  };
+  const step: Step = {
+    end,
+    until: (what, ruledOut, probe) => {
+      let read = false;
+      return until(what, async () => {
+        // Read before the probe, so a fact the step made just before it ended is still found.
+        const endedBefore = ended();
+        const found = await probe();
+        // An ended step's output does not change, so it is read once.
+        if (found || !endedBefore || read) return found;
+        read = true;
+        const ran = await end(`${what}: the step's end`);
+        const reason = ruledOut(ran);
+        if (reason) throw new Error(`${what} cannot come: ${reason}: ${JSON.stringify(ran)}`);
+        return found;
+      });
+    },
+  };
+  let succeeded = false;
+  try {
+    const value = await body(step);
+    succeeded = true;
+    return value;
+  } finally {
+    if (ended()) closeWatch();
+    else endGroup();
+    const exited = settled("the step's process to exit after its stop", child.exited);
+    if (succeeded) {
+      await exited;
+    } else {
+      await exited.catch((error: unknown) => {
+        console.error("the step's process did not exit after its stop:", error);
+      });
+    }
+  }
+}
+
 /** The argv of the real CLI's `dispatch result --project` for `check` at `at`, with the observed
  *  text `observed` gives, as a job's step runs it. */
 function resultArgv(
@@ -159,19 +263,20 @@ function resultArgv(
   ];
 }
 
-/** `read`'s value once `done` holds of it, or its last value when `withinMs` has passed: a log
- *  line is written as its call ends, which can be after the command that made the call exits.
- *  The brokers and Dispatch are real processes writing their own logs, so there is no event of
- *  theirs to await and no clock of theirs to drive: the poll reads the log every 100 ms. */
-async function eventually<T>(
+/** `read`'s value once `done` holds of it, or its last value when `withinMs` has passed: the
+ *  window in which A2 and A7 watch for a log line that must not come. A log line is written as its
+ *  call ends, which can be after the command that made the call exits. The brokers and Dispatch
+ *  are real processes writing their own logs, so there is no event of theirs to await and no clock
+ *  of theirs to drive: the window reads the log at once and then every 100 ms. */
+async function observeQuietWindow<T>(
   read: () => T | Promise<T>,
   done: (value: T) => boolean,
-  withinMs = 10_000
+  withinMs: number
 ): Promise<T> {
-  const until = Date.now() + withinMs;
+  const endsAt = Date.now() + withinMs;
   for (;;) {
     const value = await read();
-    if (done(value) || Date.now() >= until) return value;
+    if (done(value) || Date.now() >= endsAt) return value;
     await Bun.sleep(100);
   }
 }
@@ -598,11 +703,14 @@ console.log(JSON.stringify(answers));
     // minted for its run is bound to one of their own keys, and one broker's proxy logged the
     // write.
     test("A1: a CI job's pass is stored through the airlock while the job holds the placeholder alone", async () => {
+      useRowGuard(180_000);
       const at = "a1".repeat(20);
       const checkRunId = 201;
       const env = running().jobEnv(runAt(at, checkRunId));
 
-      const printed = await exec(running().jobCommand(["env"]), env);
+      const printed = await withStep(running().jobCommand(["env"]), env, (step) =>
+        step.end("the job's env step to end")
+      );
       expect({ code: printed.code, stderr: printed.stderr }).toEqual({ code: 0, stderr: "" });
       const environment = new Map<string, string>();
       for (const line of printed.stdout.split("\n")) {
@@ -621,10 +729,17 @@ console.log(JSON.stringify(answers));
       }).toEqual({ placeholder: true, values: true, live: [] });
 
       const mark = running().logMark();
-      const ran = await exec(running().jobCommand(resultArgv(running().project, at)), env);
-      const calls = await eventually(
-        () => callLines(running().linesSince(mark), checkRunId),
-        (lines) => lines.flat().length > 0
+      const { ran, calls } = await withStep(
+        running().jobCommand(resultArgv(running().project, at)),
+        env,
+        async (step) => {
+          const ran = await step.end("the job's write to end");
+          const calls = await step.until("a broker's proxy to log the job's write", failure, () => {
+            const lines = callLines(running().linesSince(mark), checkRunId);
+            return lines.flat().length > 0 && lines;
+          });
+          return { ran, calls };
+        }
       );
       const bindings = await running().resultTokenBindings(checkRunId);
       const rows = await running().results(at);
@@ -680,7 +795,7 @@ console.log(JSON.stringify(answers));
         env
       );
       const said = `${around.stdout}${around.stderr}`;
-      const calls = await eventually(
+      const calls = await observeQuietWindow(
         () => callLines(running().linesSince(mark), checkRunId),
         (lines) => lines.flat().length > 0,
         2_000
@@ -790,12 +905,13 @@ console.log(JSON.stringify(answers));
     // A6. One grant's writes reach both brokers, as a deployment's pods take a job's connections
     // in turn, and each pod serves the grant from the database.
     test("A6: two brokers serve one grant", async () => {
+      useRowGuard(180_000);
       const at = "a6".repeat(20);
       const checkRunId = 206;
       const env = running().jobEnv(runAt(at, checkRunId));
 
       const mark = running().logMark();
-      const ran = await exec(
+      const { ran, calls } = await withStep(
         running().jobCommand([
           "sh",
           "-c",
@@ -803,11 +919,19 @@ console.log(JSON.stringify(answers));
           "sh",
           ...resultArgv(running().project, at, PROBE_CHECK, []),
         ]),
-        env
-      );
-      const calls = await eventually(
-        () => callLines(running().linesSince(mark), checkRunId),
-        (lines) => lines.flat().length >= 4
+        env,
+        async (step) => {
+          const ran = await step.end("the grant's four writes to end");
+          const calls = await step.until(
+            "the brokers' proxies to log the grant's four writes",
+            failure,
+            () => {
+              const lines = callLines(running().linesSince(mark), checkRunId);
+              return lines.flat().length >= 4 && lines;
+            }
+          );
+          return { ran, calls };
+        }
       );
       const rows = await running().results(at);
       expect({
@@ -826,6 +950,7 @@ console.log(JSON.stringify(answers));
     // A7. The proxy drops the command's forwarding headers, so Dispatch's access log names the
     // broker's address; and a request to Dispatch's host without the placeholder never leaves.
     test("A7: Dispatch sees the broker's address and not the command's", async () => {
+      useRowGuard(120_000);
       const at = "a7".repeat(20);
       const project = running().project;
       const env = running().jobEnv(runAt(at, 207));
@@ -847,26 +972,47 @@ console.log(JSON.stringify(answers));
 await response.text();
 console.log(JSON.stringify({ status: response.status, forwarded: response.headers.get("Cipher-Proxy-Forwarded"), code: response.headers.get("Cipher-Proxy-Code") }));
 `;
+      /** What the job's fetch printed, one JSON line, once it exited 0. */
+      const answerOf = (ran: Ran): { readonly forwarded: string | null } => {
+        if (ran.code !== 0) throw new Error(`the job's fetch failed: ${JSON.stringify(ran)}`);
+        try {
+          return JSON.parse(ran.stdout) as { forwarded: string | null };
+        } catch {
+          throw new Error(`the job's fetch printed no JSON answer: ${JSON.stringify(ran)}`);
+        }
+      };
       const send = async (
         withPlaceholder: boolean
       ): Promise<{ answer: unknown; access: string[] }> => {
         const mark = running().logMark();
-        const ran = await exec(
+        return withStep(
           running().jobCommand([process.execPath, "-e", probe(withPlaceholder)]),
-          env
+          env,
+          async (step) => {
+            const answer = answerOf(await step.end("the job's fetch to end"));
+            // The proxy answers a write it refused itself, and the fetch then exits 0.
+            const unforwarded = (): string | false =>
+              answer.forwarded !== "true" &&
+              `the proxy answered forwarded: ${JSON.stringify(answer.forwarded)}`;
+            const resultPosts = (): string[] =>
+              running()
+                .linesSince(mark)
+                .access.filter(
+                  (line) => line.includes(" method=POST ") && line.includes(` path=${resultsPath} `)
+                );
+            const access = withPlaceholder
+              ? await step.until(
+                  "Dispatch's access log to show the job's write",
+                  unforwarded,
+                  () => {
+                    const lines = resultPosts();
+                    return lines.length > 0 && lines;
+                  }
+                )
+              : await observeQuietWindow(resultPosts, (lines) => lines.length > 0, 2_000);
+            return { answer, access };
+          }
         );
-        if (ran.code !== 0) throw new Error(`the job's fetch failed: ${JSON.stringify(ran)}`);
-        const access = await eventually(
-          () =>
-            running()
-              .linesSince(mark)
-              .access.filter(
-                (line) => line.includes(" method=POST ") && line.includes(` path=${resultsPath} `)
-              ),
-          (lines) => lines.length > 0,
-          withPlaceholder ? 10_000 : 2_000
-        );
-        return { answer: JSON.parse(ran.stdout), access };
       };
 
       const stored = await send(true);
@@ -908,7 +1054,6 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
   }, 60_000);
 
   test("A4: an ended grant ends the proxy's use", async () => {
-    // The deadline of the row's wait for the grant's end: its own timeout, below.
     useRowGuard(180_000);
     if (stack === undefined) throw new Error("the CI results stack did not start");
     const live = stack;
@@ -918,8 +1063,9 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
     const gate = join(gates, "a4");
     mkdirSync(gate);
     const firstExit = join(gate, "first.exit");
+    const go = join(gate, "go");
 
-    const step = exec(
+    const { first, storedFirst, mark, ran, refusals } = await withStep(
       live.jobCommand([
         "sh",
         "-c",
@@ -928,42 +1074,67 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
         gate,
         ...resultArgv(live.project, at, PROBE_CHECK, []),
       ]),
-      env
+      env,
+      async (step) => {
+        const first = await step.until(
+          "the gated step's first write to record its exit status",
+          // A step that ended without the marker never writes it.
+          () => "the gated step ended",
+          () => (existsSync(firstExit) ? readFileSync(firstExit, "utf8").trim() : "")
+        );
+        const storedFirst = (
+          await settled("Dispatch's results at the row's commit", live.results(at))
+        ).length;
+        // Read while the grant is live: the brokers' sweep deletes its row once it has ended.
+        const ends = await settled(
+          "the brokers' grant rows of check run 204",
+          live.resultGrantEnds(204)
+        );
+        if (ends.length !== 1) {
+          throw new Error(
+            `the brokers hold ${ends.length} grant rows of check run 204, not one: ${JSON.stringify(ends)}`
+          );
+        }
+        // Real time is the thing under test here, so the wait is real: the second write goes once
+        // this machine's clock, which the brokers' database compares the grant to, has passed the
+        // end the broker recorded at the exchange, and no sooner.
+        const end = Math.max(...ends);
+        await until("this machine's clock to pass the end the broker recorded for the grant", () =>
+          Date.now() > end ? Date.now() : false
+        );
+        const mark = live.logMark();
+        writeFileSync(go, "");
+        // The step's end, whatever its exit status: the second write exits 1 where the grant has
+        // ended.
+        const ran = await step.end("the gated step to end after its gate's release");
+        // Only a write the proxy refused at the CONNECT brings a broker's refusal line.
+        const unrefused = ({ code, stdout, stderr }: Ran): string | false => {
+          if (code !== 1) return `the step ended with exit ${code}`;
+          return (
+            !`${stdout}${stderr}`.includes('"code":"GRANT_NOT_LIVE"') &&
+            "the step printed no GRANT_NOT_LIVE"
+          );
+        };
+        const refusals = await step.until(
+          "a broker to log its refusal of the write after the grant",
+          unrefused,
+          () => {
+            const lines = live
+              .linesSince(mark)
+              .brokers.flat()
+              .filter((record) => record.message === REFUSAL_LINE);
+            return lines.length > 0 && lines;
+          }
+        );
+        return { first, storedFirst, mark, ran, refusals };
+      }
     );
-    const first = await eventually(
-      () => (existsSync(firstExit) ? readFileSync(firstExit, "utf8").trim() : ""),
-      (status) => status !== "",
-      60_000
-    );
-    const storedFirst = (await live.results(at)).length;
-    // Read while the grant is live: the brokers' sweep deletes its row once it has ended.
-    const ends = await live.resultGrantEnds(204);
-    // Real time is the thing under test here, so the wait is real: the second write goes once
-    // this machine's clock, which the brokers' database compares the grant to, has passed the end
-    // the broker recorded at the exchange, and no sooner.
-    const end = Math.max(...ends);
-    await until("this machine's clock to pass the end the broker recorded for the grant", () =>
-      Date.now() > end ? Date.now() : false
-    );
-    const mark = live.logMark();
-    writeFileSync(join(gate, "go"), "");
-    const ran = await step;
     const said = `${ran.stdout}${ran.stderr}`;
-    const refusals = await eventually(
-      () =>
-        live
-          .linesSince(mark)
-          .brokers.flat()
-          .filter((record) => record.message === REFUSAL_LINE),
-      (lines) => lines.length > 0,
-      2_000
-    );
     // Read before the row's own read of the results below, which is a request Dispatch logs.
     const access = live.linesSince(mark).access;
     expect({
       first,
       storedFirst,
-      grantEnds: ends.length,
       code: ran.code,
       tunnelRefused: said.includes("AIRLOCK_TUNNEL_REFUSED"),
       status: said.includes("407 Proxy Authentication Required"),
@@ -984,7 +1155,6 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
     }).toEqual({
       first: "0",
       storedFirst: 1,
-      grantEnds: 1,
       code: 1,
       tunnelRefused: true,
       status: true,
