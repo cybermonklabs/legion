@@ -70,23 +70,23 @@ private theorem nativeTypedChange {s t : RuleRunner.State} {p e limits}
   case fence =>
     expose_names
     cases identified
-    refine .fence _ _ _ x { x with modeEpoch := x.modeEpoch+1, stepless := decide (old = .a2) }
+    refine .fence issue old target x { x with modeEpoch := x.modeEpoch+1, stepless := decide (old = .a2) }
       (Or.inl rfl) found (by simp [NativeDrain.reflect, NativeDrain.world, put]) rfl ?_
-    simp [RuleRunner.Rules.afterNativeDutyDrain, RuleRunner.Rules.afterDutyDrain, config, Original, active, epoch]
+    simp [RuleRunner.Rules.afterNativeDutyDrain, RuleRunner.Rules.afterDutyDrain, config, active, epoch]
   case finishSwitch =>
     expose_names
     cases identified
-    cases old <;> simp [RuleRunner.Rules.afterNativeDutyDrain, RuleRunner.Rules.afterDutyDrain, config, Original,
+    cases old <;> simp [RuleRunner.Rules.afterNativeDutyDrain, RuleRunner.Rules.afterDutyDrain, config,
       draining, NativeDutyDrain.State.conclude] <;> exact .stable rfl rfl
   case abortSwitch =>
     expose_names
     cases identified
-    cases old <;> simp [RuleRunner.Rules.afterNativeDutyDrain, RuleRunner.Rules.afterDutyDrain, config, Original,
+    cases old <;> simp [RuleRunner.Rules.afterNativeDutyDrain, RuleRunner.Rules.afterDutyDrain, config,
       draining, NativeDutyDrain.State.conclude] <;> exact .stable rfl rfl
   case transfer =>
     expose_names
     cases identified
-    simp [RuleRunner.Rules.afterNativeDutyDrain, config, Original, NativeDutyDrain.State.inherit]
+    simp [RuleRunner.Rules.afterNativeDutyDrain, config, NativeDutyDrain.State.inherit]
     exact .stable rfl rfl
 
 private theorem attachedTypedChange {s t : RuleRunner.State} {p e limits}
@@ -101,14 +101,14 @@ private theorem attachedTypedChange {s t : RuleRunner.State} {p e limits}
     · change put (world s).dispatch.issues issue ((world s).dispatch.issues issue |>.map _) issue = some after
       change (world s).dispatch.issues issue = some row at found
       simp [found, put, OpaqueModeDrain.State.fence, RuleRunner.modeIsA2, after]
-    · simp [RuleRunner.Rules.afterAttachedDutyDrain, RuleRunner.Rules.afterDutyDrain, config, Original, active, exactEpoch]
+    · simp [RuleRunner.Rules.afterAttachedDutyDrain, RuleRunner.Rules.afterDutyDrain, config, active, exactEpoch]
   case finishSwitch =>
     expose_names
-    cases old <;> simp [RuleRunner.Rules.afterAttachedDutyDrain, RuleRunner.Rules.afterDutyDrain, config, Original,
+    cases old <;> simp [RuleRunner.Rules.afterAttachedDutyDrain, RuleRunner.Rules.afterDutyDrain, config,
       draining, NativeDutyDrain.State.conclude] <;> exact .stable rfl rfl
   case abortSwitch =>
     expose_names
-    cases old <;> simp [RuleRunner.Rules.afterAttachedDutyDrain, RuleRunner.Rules.afterDutyDrain, config, Original,
+    cases old <;> simp [RuleRunner.Rules.afterAttachedDutyDrain, RuleRunner.Rules.afterDutyDrain, config,
       draining, NativeDutyDrain.State.conclude] <;> exact .stable rfl rfl
 
 private theorem typedChange {s t : RuleRunner.State} {p e limits} (move : RuleRunner.Step Original s p e t)

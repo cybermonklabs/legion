@@ -63,7 +63,8 @@ private theorem addressAtFenceEventuallyCovered (r : Runner Original) (boot : Bo
           nativeDispositionPersists r fence res.key.issue _ d recorded m (by omega)⟩⟩
     · exact ordinary (by intro bad; cases bad) (fun m after _ _ other =>
         exactId (heldGrantIdsAgree r boot m res.key.issue number id other (drain.held m after)))
-  all_goals exact ordinary (by intro bad; cases bad) (by intro _ _ _ bad; cases bad)
+  | executionGrant | reportAcceptance | request | mergeAuthorization | workDecision | personAsk | terminalRequest | wait _ =>
+    exact ordinary (by intro bad; cases bad) (by intro _ _ _ bad; cases bad)
 
 theorem grantDrainCoverageFromStartSettlement (r : Runner Original) (boot : Boots r) (dispatch : DispatchService r)
     (limits : Limits) (config : ∀ n, (r.state n).native.limits = some limits)
