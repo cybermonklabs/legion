@@ -1,4 +1,5 @@
 import Engine.Contracts
+import Engine.Proofs.R9A.DrainBootService
 
 namespace Engine.V7.Contracts.Proofs.R9ARecovery
 
@@ -203,7 +204,7 @@ theorem activeNativeAskCommitEnabled (s : RuleRunner.State) (limits : Limits) (i
 
 /-- Even reconnects and urgent buffered inputs cannot indefinitely defer an
 unpublished ask whose exact source remains active. -/
-theorem stableNativeAskPublishes (r : Runner Original) (input : InputTrace) (bootLimits : Limits)
+theorem stableNativeAskPublishes (r : Runner Original) (input : InputTrace) (boot : Boots r) (bootLimits : Limits)
     (configured : (r.state 0).native.limits = some bootLimits) (service : DispatchService r)
     (n id : Nat) (ask : PersonAsk) (stamp : OpaqueModeDrain.Effect)
     (kept : ∀ m ≥ n,
@@ -214,17 +215,20 @@ theorem stableNativeAskPublishes (r : Runner Original) (input : InputTrace) (boo
         (s.native.drain.rows ask.key.issue).receipts (.personAsk, id) = none ∧
         (s.native.drain.rows ask.key.issue).dispositions (.personAsk, id) = none ∧
         ∃ row, (world s).dispatch.issues ask.key.issue = some row ∧ ask.key = row.key ask.key.issue ∧
-          (s.native.drain.ledger s.fleet ask.key.issue).activeAt row stamp) :
+          let ledger := s.native.drain.ledger s.fleet ask.key.issue
+          ledger.phase = .active stamp.mode ∧ ledger.epoch = stamp.epoch ∧
+            row.modeEpoch = stamp.epoch ∧ NativeDrain.issueMode row = stamp.mode) :
     ∃ m ≥ n, (project r input).actionReceipt m ask.key.issue (.ask id) := by
   refine recurringAskPublicationIsServiced r input service n id ask (fun m later => (kept m later).2.1) ?_
   intro k after
-  obtain ⟨m, later, _, quiet⟩ := ordinaryServiceCutWithinOneEdge r k bootLimits configured
+  obtain ⟨m, later, quiet, live⟩ := R9A.eventuallyQuietLiveDrain r boot service configured k ask.key.issue
+    (fun j later => (kept j (Nat.le_trans after later)).1)
   obtain ⟨coherent, authored, fresh, captured, unanswered, undisposed, row, found, key, active⟩ :=
     kept m (Nat.le_trans after later)
   have fixed := (r.configurationIsImmutable m).trans configured
   obtain ⟨event, t, label, move, urgent⟩ :=
     activeNativeAskCommitEnabled (r.state m) bootLimits id ask row stamp fixed quiet
-      coherent authored fresh found key captured active unanswered undisposed
+      coherent authored fresh found key captured ⟨live, active⟩ unanswered undisposed
   have policy : r.policy m = Original := by simp [Runner.policy]
   exact ⟨m, later, event, t, label,
     by simpa only [policy] using move, by simpa only [policy] using urgent⟩
