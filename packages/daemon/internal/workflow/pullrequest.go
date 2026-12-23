@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -324,6 +325,7 @@ func pullRequestNews(before, after record.PullRequest) bool {
 		before.State != after.State ||
 		before.Base != after.Base ||
 		before.ReviewSeen != after.ReviewSeen ||
+		!reflect.DeepEqual(before.ReviewerReviews, after.ReviewerReviews) ||
 		before.Mergeability != after.Mergeability ||
 		before.MergeState != after.MergeState ||
 		!classify.SameCount(before.ReviewsRequested, after.ReviewsRequested) ||
@@ -429,6 +431,9 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		pr.DismissedReviewIDs = carried.DismissedReviewIDs
 		pr.ReviewApplied, pr.ReviewAppliedHead, pr.ReviewFences, pr.DirectReview = carried.ReviewApplied, carried.ReviewAppliedHead, carried.ReviewFences, carried.DirectReview
 		pr.ReviewerReviews = carried.ReviewerReviews
+		if carried.ReviewDecision != nil && (len(pr.ReviewerReviews) != 0 || carried.ReviewDecision.State == "changes_requested") {
+			pr.ReviewDecision = carried.ReviewDecision
+		}
 		pr.Pushes, pr.Moves, pr.Run, pr.SettledHeads = carried.Pushes, carried.Moves, carried.Run, carried.SettledHeads
 		if notice := recorded.ConflictNotice; notice != nil && notice.Delivered && notice.Head == pr.HeadSHA {
 			pr.ConflictNotice = notice
@@ -443,6 +448,9 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		// readForwardMerge replaces it if the reopen observes a changed head in merging.
 		pr.ForwardRead = recorded.ForwardRead
 		reopened = true
+		if recorded.HeadSHA != pr.HeadSHA {
+			takeBackPushedDecision(&pr)
+		}
 	}
 	if s.plan != nil {
 		// Queued reads need the same branch-derived task that the store's scanner assigns.
@@ -490,7 +498,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 			return intake.Result{}, err
 		}
 		// A different head can uncover a kept review or change which reviewer's approval stands.
-		if keptReviewAt(&pr) || (recorded.HeadSHA != pr.HeadSHA && len(pr.ReviewerReviews) > 1) {
+		if keptReviewAt(&pr) || recorded.HeadSHA != pr.HeadSHA {
 			if err := e.reaskRound(ctx, tx, s, &pr, *recorded, byReopen); err != nil {
 				return intake.Result{}, err
 			}

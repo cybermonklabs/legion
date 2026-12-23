@@ -453,7 +453,7 @@ func (e *Engine) startJoinedAgain(ctx context.Context, tx pgx.Tx, s TaskScope, s
 		if err := e.store.RetractJoinedReport(ctx, tx, issue.Key, issue.Generation, w.Task, step.place, kept); err != nil {
 			return err
 		}
-		if err := e.clearHandoff(ctx, tx, issue, w, step.row.Role); err != nil {
+		if err := e.clearHandoff(ctx, tx, issue, w, step.row.Role, readPull(pr)); err != nil {
 			return err
 		}
 	}

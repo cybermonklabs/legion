@@ -193,6 +193,16 @@ func nameRunsPullRequest(ctx context.Context, tx pgx.Tx, issue, branch, describe
 	return nil
 }
 
+func (s *Postgres) ClearPullRequestReviewRound(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	_, err := tx.Exec(ctx, `update pull_requests set review_decision = null,
+		reviewer_reviews = (select jsonb_object_agg(key, value - 'decision' - 'dismissed') from jsonb_each(reviewer_reviews))
+		where lower(repo) = lower($1) and number = $2`, repo, number)
+	if err != nil {
+		return fmt.Errorf("clear the review round of %s#%d: %w", repo, number, err)
+	}
+	return nil
+}
+
 func (s *Postgres) SetPullRequestDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at, recordedAt time.Time) (bool, error) {
 	var observedAt *time.Time
 	if !at.IsZero() {

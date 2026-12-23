@@ -101,6 +101,8 @@ type Engine interface {
 	LeftBehind(issue *record.Issue, pr *record.PullRequest) bool
 	// PutLinkedDecision writes the review decision a linked pull request holds of its own.
 	PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, number int, decision *record.ReviewDecision) error
+	// ClearReviewRoundVotes retires the active votes at a new review step or rejoin.
+	ClearReviewRoundVotes(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
 	// DropDismissedDecisions clears each decision of task's review round whose review GitHub
 	// dismissed, once the task's step leaves the attestation wait that kept it.
 	DropDismissedDecisions(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error

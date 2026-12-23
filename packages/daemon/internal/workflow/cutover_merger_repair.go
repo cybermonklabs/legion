@@ -181,7 +181,7 @@ func (e *Engine) oweCutoverMerger(ctx context.Context, tx pgx.Tx, owner suspende
 	issue, w := owner.scope.issue, owner.scope.walk
 	// The clear moves no entry, and the merger's run is the one the selection read: nothing between
 	// the two writes a queued row or the claim.
-	if err := e.clearHandoff(ctx, tx, issue, w, claim.RoleMerger); err != nil {
+	if err := e.clearHandoff(ctx, tx, issue, w, claim.RoleMerger, taskPull{}); err != nil {
 		return err
 	}
 	entry, err := e.entryRunOn(ctx, tx, issue, w, claim.RoleMerger)

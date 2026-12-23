@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/classify"
@@ -69,7 +70,7 @@ func applyReviewOrder(vote *record.ReviewerReview, order record.ReviewOrder, cop
 	vote.Applied, vote.CopiedHead = order, copiedHead
 }
 
-func applyReviewerVote(pr *record.PullRequest, author string, order record.ReviewOrder, head, copiedHead string, decision *record.ReviewDecision, entry int64) {
+func applyReviewerVote(pr *record.PullRequest, author string, order record.ReviewOrder, head, copiedHead string, decision *record.ReviewDecision) {
 	vote := reviewBy(pr, author)
 	if order.ID != 0 {
 		applyReviewOrder(&vote, order, copiedHead)
@@ -80,14 +81,14 @@ func applyReviewerVote(pr *record.PullRequest, author string, order record.Revie
 			pr.ReviewApplied, pr.ReviewAppliedHead, pr.ReviewFences = legacy.Applied, legacy.CopiedHead, legacy.Fences
 		}
 	}
-	vote.Decision, vote.Entry, vote.Dismissed = decision, entry, false
+	vote.Decision, vote.Dismissed = decision, false
 	putReviewerReview(pr, author, vote)
 }
 
 // A request for changes wins over any approval. An approval that stands wins over an approval of
 // other code. Between standing approvals, the assigned reviewer's approval takes effect without
 // the extra completion check that a person's approval needs.
-func effectiveReview(pr *record.PullRequest, entry int64, current *record.ReviewDecision, waiting bool) *record.ReviewDecision {
+func effectiveReview(pr *record.PullRequest, current *record.ReviewDecision, waiting bool) *record.ReviewDecision {
 	// An approval cannot supersede an old request whose reviewer the record cannot identify.
 	if current != nil && current.State == "changes_requested" && current.Author == "" {
 		return current
@@ -101,10 +102,10 @@ func effectiveReview(pr *record.PullRequest, entry int64, current *record.Review
 	}
 	for author, vote := range pr.ReviewerReviews {
 		d := vote.Decision
-		if d == nil || vote.Entry != entry {
+		if d == nil {
 			continue
 		}
-		if vote.Dismissed {
+		if vote.Dismissed || (d.ReviewID != 0 && slices.Contains(pr.DismissedReviewIDs, d.ReviewID)) {
 			if waiting && d.State == "changes_requested" && sameReview(d, current) {
 				return current // The handoff still needs the request that put it in attestation wait.
 			}
@@ -142,18 +143,18 @@ func sameReview(a, b *record.ReviewDecision) bool {
 
 // retireReview also marks votes that have not been selected. Otherwise dismissing the winner
 // later would bring back a dismissed runner-up.
-func retireReview(pr *record.PullRequest, id int64) (entry int64, found, changed bool) {
+func retireReview(pr *record.PullRequest, id int64) (found, changed bool) {
 	for author, vote := range pr.ReviewerReviews {
 		if vote.Decision != nil && vote.Decision.ReviewID == id {
 			if vote.Dismissed {
-				return vote.Entry, true, false
+				return true, false
 			}
 			vote.Dismissed = true
 			putReviewerReview(pr, author, vote)
-			return vote.Entry, true, true
+			return true, true
 		}
 	}
-	return 0, false, false
+	return false, false
 }
 
 func nameReviewTarget(pr *record.PullRequest, selected, prior *record.ReviewDecision) *record.ReviewDecision {

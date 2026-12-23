@@ -142,7 +142,7 @@ type DirectReview struct {
 }
 
 // ReviewerReview holds a reviewer's submission and shared-head fences and the vote the current
-// review entry took. A dismissal retires the vote without moving its fences back.
+// review round took. A dismissal retires the vote without moving its fences back.
 type ReviewerReview struct {
 	Seen       ReviewOrder            `json:"seen"`
 	Applied    ReviewOrder            `json:"applied"`
@@ -150,7 +150,6 @@ type ReviewerReview struct {
 	Fences     map[string]ReviewOrder `json:"fences,omitempty"`
 	Direct     *DirectReview          `json:"direct,omitempty"`
 	Decision   *ReviewDecision        `json:"decision,omitempty"`
-	Entry      int64                  `json:"entry,omitempty"`
 	Dismissed  bool                   `json:"dismissed,omitempty"`
 }
 

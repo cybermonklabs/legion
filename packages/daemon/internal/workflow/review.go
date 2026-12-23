@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -1233,7 +1234,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 		decision = &record.ReviewDecision{State: state, Body: fact.Body, Head: head, Person: !byApp, ReviewID: order.ID, Author: author}
 	}
 	waiting := s.walk.Wait == record.StepWaitAttestation
-	ownDecided, err := e.decideEach(ctx, tx, &pulls, pr, author, head, order, decision, entry.Entry.Entry, waiting)
+	ownDecided, err := e.decideEach(ctx, tx, &pulls, pr, author, head, order, decision, waiting)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -1246,7 +1247,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 				return intake.Result{}, err
 			}
 		}
-		selected := effectiveReview(pulls.own, entry.Entry.Entry, reviewer.Decision, waiting)
+		selected := effectiveReview(pulls.own, reviewer.Decision, waiting)
 		reviewer.Decision = nameReviewTarget(pulls.own, selected, reviewer.Decision)
 		if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
 			return intake.Result{}, err
@@ -1258,7 +1259,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 
 // A review can reach another member of the round through a shared head. The source and each
 // target order those reviews by author, so copying or dismissing one vote cannot fence another.
-func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, pr *record.PullRequest, author, head string, order record.ReviewOrder, decision *record.ReviewDecision, entry int64, waiting bool) (bool, error) {
+func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, pr *record.PullRequest, author, head string, order record.ReviewOrder, decision *record.ReviewDecision, waiting bool) (bool, error) {
 	inRound := mergesInRound(*pr, e.roundsOwn(pulls.own, *pr))
 	shares := func(other record.PullRequest) bool {
 		return e.samePullRequest(other, *pr) || inRound && head != "" && other.HeadSHA == head
@@ -1283,9 +1284,9 @@ func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, p
 			}
 			copied = head
 		}
-		applyReviewerVote(target, author, order, head, copied, decision, entry)
+		applyReviewerVote(target, author, order, head, copied, decision)
 		if !own {
-			target.ReviewDecision = effectiveReview(target, entry, target.ReviewDecision, waiting)
+			target.ReviewDecision = effectiveReview(target, target.ReviewDecision, waiting)
 		}
 		if target == pr {
 			sourceChanged = true
@@ -1359,12 +1360,12 @@ func (e *Engine) dismissReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *
 				return current, err
 			}
 		}
-		entry, found, retired := retireReview(target, fact.ID)
+		found, retired := retireReview(target, fact.ID)
 		next := current
 		if selected && !(waiting && current.State == "changes_requested") {
 			next = nil
 			if found {
-				next = effectiveReview(target, entry, nil, false)
+				next = effectiveReview(target, nil, false)
 			}
 		}
 		if row != pulls.own {
@@ -1458,10 +1459,10 @@ func (e *Engine) dropDismissedDecisions(ctx context.Context, tx pgx.Tx, s TaskSc
 		return err
 	}
 	if gone(reviewer.Decision) {
-		entry, found, _ := retireReview(own, reviewer.Decision.ReviewID)
+		found, _ := retireReview(own, reviewer.Decision.ReviewID)
 		var next *record.ReviewDecision
 		if found {
-			next = effectiveReview(own, entry, nil, false)
+			next = effectiveReview(own, nil, false)
 		}
 		reviewer.Decision = nameReviewTarget(own, next, reviewer.Decision)
 		if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
@@ -1470,10 +1471,10 @@ func (e *Engine) dropDismissedDecisions(ctx context.Context, tx pgx.Tx, s TaskSc
 	}
 	for _, other := range pulls.others {
 		if gone(other.ReviewDecision) {
-			entry, found, _ := retireReview(&other, other.ReviewDecision.ReviewID)
+			found, _ := retireReview(&other, other.ReviewDecision.ReviewID)
 			var next *record.ReviewDecision
 			if found {
-				next = effectiveReview(&other, entry, nil, false)
+				next = effectiveReview(&other, nil, false)
 			}
 			if err := e.PutLinkedDecision(ctx, tx, other.Repo, other.Number, next); err != nil {
 				return err
@@ -1483,33 +1484,40 @@ func (e *Engine) dropDismissedDecisions(ctx context.Context, tx pgx.Tx, s TaskSc
 	return nil
 }
 
-// takeBackPushedDecision clears the decision of a review round pr holds of its own
-// (record.PullRequest.ReviewDecision: the decision of a linked pull request, dispatch://INFRA-5910
-// decision 7) once a push leaves it a decision of other code than the head.
+// A linked pull request loses approvals of other code when its head changes, not requests for changes.
+// Select again after retiring those approvals so a previously hidden vote can count.
 func takeBackPushedDecision(pr *record.PullRequest) {
 	if !pr.Linked {
 		return
 	}
-	prior := pr.ReviewDecision
-	var entry int64
+	var votes map[string]record.ReviewerReview
+	stale := func(d *record.ReviewDecision) bool {
+		return d != nil && d.State != "changes_requested" && !classify.ApprovalStands(*pr, d.Head)
+	}
 	for author, vote := range pr.ReviewerReviews {
-		if vote.Decision != nil && !classify.ApprovalStands(*pr, vote.Decision.Head) {
-			if sameReview(vote.Decision, prior) {
-				entry = vote.Entry
+		if stale(vote.Decision) {
+			if votes == nil {
+				votes = maps.Clone(pr.ReviewerReviews)
 			}
-			vote.Decision = nil
-			putReviewerReview(pr, author, vote)
+			vote.Decision, vote.Dismissed = nil, false
+			votes[author] = vote
 		}
 	}
-	if prior != nil && !classify.ApprovalStands(*pr, prior.Head) {
-		pr.ReviewDecision = effectiveReview(pr, entry, nil, false)
+	if votes != nil {
+		pr.ReviewerReviews = votes
+	}
+	if stale(pr.ReviewDecision) {
+		pr.ReviewDecision = nil
+	}
+	if len(pr.ReviewerReviews) != 0 {
+		pr.ReviewDecision = effectiveReview(pr, pr.ReviewDecision, false)
 	}
 }
 
-// A push or reopen can uncover a direct review previously fenced by a copied review of a head
-// the pull request has now left. Reapply each reviewer's kept submission independently.
+// A head change can uncover a direct review fenced by a copied review, or change which approval
+// applies. Reapply each kept submission independently, then select the round's decision again.
 func (e *Engine) applyDirectReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) (bool, error) {
-	if !s.reviewRoundStands() || s.walk.Wait == record.StepWaitVerifying || (len(pr.ReviewerReviews) < 2 && !keptReviewAt(pr)) {
+	if !s.reviewRoundStands() || s.walk.Wait == record.StepWaitVerifying || (len(pr.ReviewerReviews) == 0 && !keptReviewAt(pr)) {
 		return false, nil
 	}
 	entry, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
@@ -1537,7 +1545,7 @@ func (e *Engine) applyDirectReview(ctx context.Context, tx pgx.Tx, s TaskScope, 
 		if slices.Contains(pr.DismissedReviewIDs, kept.Order.ID) {
 			decision = nil
 		}
-		applyReviewerVote(pr, author, kept.Order, kept.Head, "", decision, entry.Entry.Entry)
+		applyReviewerVote(pr, author, kept.Order, kept.Head, "", decision)
 		applied = true
 	}
 	legacy := pr.ReviewerReviews == nil
@@ -1554,7 +1562,7 @@ func (e *Engine) applyDirectReview(ctx context.Context, tx pgx.Tx, s TaskScope, 
 		if err != nil {
 			return false, err
 		}
-		next := effectiveReview(pr, entry.Entry.Entry, reviewer.Decision, waiting)
+		next := effectiveReview(pr, reviewer.Decision, waiting)
 		if next != reviewer.Decision && (next != nil || applied) {
 			reviewer.Decision = nameReviewTarget(pr, next, reviewer.Decision)
 			if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
@@ -1565,7 +1573,7 @@ func (e *Engine) applyDirectReview(ctx context.Context, tx pgx.Tx, s TaskScope, 
 			}
 		}
 	} else {
-		next := effectiveReview(pr, entry.Entry.Entry, pr.ReviewDecision, waiting)
+		next := effectiveReview(pr, pr.ReviewDecision, waiting)
 		if next != pr.ReviewDecision && (next != nil || applied) {
 			pr.ReviewDecision = next
 			applied = true

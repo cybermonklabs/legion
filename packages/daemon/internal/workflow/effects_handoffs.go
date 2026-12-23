@@ -23,12 +23,12 @@ import (
 // its phases row holds only the entry it was handed work on (EnterArchitect), which no move
 // between phases clears. The row cleared is role's row where w's task stands (phaseRowOn), so a
 // step that runs again clears its own row and leaves the report of every other step of the role.
-func (e *Engine) clearHandoff(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, role claim.Role) error {
+func (e *Engine) clearHandoff(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, role claim.Role, pull taskPull) error {
 	if role == "" || role == claim.RoleArchitect {
 		return nil
 	}
 	if role == claim.RoleReviewer {
-		if err := e.clearLinkedDecisions(ctx, tx, issue.Key); err != nil {
+		if err := e.clearReviewRoundVotes(ctx, tx, issue, w.Task, pull); err != nil {
 			return err
 		}
 	}
@@ -50,6 +50,49 @@ func (e *Engine) clearHandoff(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return e.store.PutPhase(ctx, tx, phaseHandoff{}.onto(row))
 }
 
+// ClearReviewRoundVotes expires the votes when the engine or core opens a new review round.
+// A start deferred until the agent is free must not clear the votes cast during that wait.
+func (e *Engine) ClearReviewRoundVotes(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
+	return e.clearReviewRoundVotes(ctx, tx, issue, task, taskPull{})
+}
+
+func (e *Engine) clearReviewRoundVotes(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, pull taskPull) error {
+	if !pull.read {
+		scope, err := e.scopeOf(ctx, tx, issue, task)
+		if err != nil {
+			return err
+		}
+		own, err := e.scopePullRequestRow(ctx, tx, scope)
+		if err != nil {
+			return err
+		}
+		pull = readPull(own)
+	}
+	if err := e.clearPullRequestRound(ctx, tx, pull.row); err != nil {
+		return err
+	}
+	return e.clearLinkedDecisions(ctx, tx, issue.Key)
+}
+
+func holdsRoundDecision(pr *record.PullRequest) bool {
+	if pr.ReviewDecision != nil {
+		return true
+	}
+	for _, vote := range pr.ReviewerReviews {
+		if vote.Decision != nil || vote.Dismissed {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) clearPullRequestRound(ctx context.Context, tx pgx.Tx, row *record.PullRequest) error {
+	if row == nil || !holdsRoundDecision(row) {
+		return nil
+	}
+	return e.store.ClearPullRequestReviewRound(ctx, tx, row.Repo, row.Number)
+}
+
 // clearLinkedDecisions empties the decision of a review round each pull request issue links holds
 // of its own (record.PullRequest.ReviewDecision), as the reviewer's start on a new round empties
 // the decision on its row (clearHandoff).
@@ -66,18 +109,10 @@ func (e *Engine) clearLinkedDecisions(ctx context.Context, tx pgx.Tx, issue stri
 		if err != nil {
 			return err
 		}
-		if row == nil || row.Issue != issue || row.ReviewDecision == nil {
+		if row == nil || row.Issue != issue {
 			continue
 		}
-		pr, err := e.pullRequest(ctx, tx, link.Repo, link.Number)
-		if err != nil {
-			return err
-		}
-		if pr == nil {
-			continue
-		}
-		pr.ReviewDecision = nil
-		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
+		if err := e.clearPullRequestRound(ctx, tx, row); err != nil {
 			return err
 		}
 	}

@@ -265,6 +265,11 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 		return false, fmt.Errorf("enter task %s of %s at %v: the engine's move left it at %v", id, issue.Key, place, s.walk.Place)
 	}
 	if why, lost, refused := s.walk.lostWork(place, e.cfg.Deployment); refused {
+		if s.walk.endingRole(to) == claim.RoleReviewer {
+			if err := e.clearReviewRoundVotes(ctx, tx, issue, id, readPull(pr)); err != nil {
+				return false, err
+			}
+		}
 		return false, e.refuseLostStart(ctx, tx, issue, id, why, lost, owed, obligationGeneration)
 	}
 	m := owedStartMarks(owed, obligationGeneration)

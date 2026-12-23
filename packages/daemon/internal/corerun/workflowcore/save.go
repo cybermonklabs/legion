@@ -52,6 +52,17 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 	if err != nil {
 		return err
 	}
+	for _, task := range next.Tasks {
+		before, found := taskIn(was.Tasks, task.ID)
+		// A rejoin advances both numbers; requeuing a carried join advances only
+		// the attempt. The latter keeps the current round and its votes.
+		if found && task.Wait == workflow.WaitJoin && task.Pass > before.Pass && task.JoinAttempt > before.JoinAttempt &&
+			task.At > 0 && task.At <= int64(len(task.Line)) && task.Line[task.At-1].Role == workflow.Reviewer {
+			if err := c.flow.ClearReviewRoundVotes(ctx, tx, *issue, task.ID); err != nil {
+				return err
+			}
+		}
+	}
 	if err := c.saveEvidence(ctx, tx, *issue, was.Evidence, next.Evidence); err != nil {
 		return err
 	}

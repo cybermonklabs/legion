@@ -23,18 +23,27 @@ func TestAnotherReviewerCannotClearChangeRequest(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, _, base, pool := dismissalFixture(t, false, false)
+			// A draft link does not end the round when its first reviewer requests changes.
+			linked := seedReviewerVoteLink(t, pool, base.Repo, true, base.SubmittedAt.Add(-time.Hour))
 			apply := applyFactsRaw(t, pool, testEngine(config.DesignGateRootIssues, nil))
-			request := writerReview(base, base.Number, 100, headOne, 0)
+			request := writerReview(base, linked.Number, 100, linkedOldHead, 0)
 			request.State = "changes_requested"
-			approval := writerReview(base, base.Number, 200, headOne, time.Minute)
+			approval := writerReview(base, linked.Number, 200, linkedOldHead, time.Minute)
 			approval.Author = "another-maintainer"
 			events := []intake.PullRequestReview{request, approval, dismissalOf(approval)}
 			names := []string{"request changes", "approve", "dismiss approval"}
 			for _, idx := range tc.order {
 				mustTake(t, names[idx], apply(names[idx], events[idx]))
+				if idx == 1 && tc.order[0] != 2 {
+					row := storedPullRequest(t, pool, linked.Repo, linked.Number)
+					if vote := row.ReviewerReviews[approval.Author].Decision; vote == nil || vote.ReviewID != approval.ID {
+						t.Fatalf("approval did not reach the fold: vote = %+v, want review %d", vote, approval.ID)
+					}
+				}
 			}
-			if got, want := decisionWords(reviewerDecision(t, pool)), "changes_requested/100@"+headOne; got != want {
-				t.Errorf("reviewer's decision = %s, want %s", got, want)
+			got := decisionWords(storedPullRequest(t, pool, linked.Repo, linked.Number).ReviewDecision)
+			if want := "changes_requested/100@" + linkedOldHead; got != want {
+				t.Errorf("linked pull request's decision = %s, want %s", got, want)
 			}
 		})
 	}

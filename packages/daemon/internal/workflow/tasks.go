@@ -191,7 +191,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		// first step: the role that step names (Walk.endingRole), at step a role the issue's plan
 		// defines, as transition reads the role it starts.
 		role := s.walk.endingRole(steps[0])
-		if err := e.clearHandoff(ctx, tx, s.issue, s.walk, role); err != nil {
+		if err := e.clearHandoff(ctx, tx, s.issue, s.walk, role, taskPull{}); err != nil {
 			return err
 		}
 		if opening {
