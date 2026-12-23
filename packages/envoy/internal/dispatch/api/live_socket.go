@@ -362,12 +362,6 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	live, retired, err := s.retiredBuild(r.Context(), build)
-	// A check that refused the caller while the read waited also cancelled the read: the page gets
-	// that refusal, not a 101 and then the close.
-	if ended := socketCheckEndOf(r); ended != nil {
-		s.writeAuthenticationError(w, r, socketCheckRefusal(r, ended))
-		return
-	}
 	if err != nil {
 		s.log().Warn("dispatch: live socket: could not read whether its page's build is retired", "error", err)
 	}
