@@ -69,7 +69,6 @@ interface ConsumerCopy {
 let scratch: string;
 let cleanCss: string;
 let cleanFont: string;
-let cleanDist: string;
 
 function copyConsumer(name: string): ConsumerCopy {
   const pkg = join(scratch, name);
@@ -101,7 +100,6 @@ beforeAll(async () => {
   writeFileSync(join(consumer.root, "public/probe.bdf"), PROBE_FONT);
   cleanCss = await buildConsumer(consumer);
   cleanFont = join(consumer.out, "probe.bdf");
-  cleanDist = consumer.out;
 }, 60_000);
 
 afterAll(() => {
@@ -129,25 +127,30 @@ test("source selection: reports a raw colour in the consumer but never reads a s
   ]);
 });
 
-test("built-style checking: refuses a source class without a rule and a missing light theme token", () => {
+test("built-style checking: refuses a source class without a rule and a missing light theme token", async () => {
   const consumer = copyConsumer("built-style");
   const sourcePath = join(consumer.root, "pages/theme.tsx");
   const source = readFileSync(sourcePath, "utf8");
   expect(source).toContain('"bg-bg"');
-  expect(missingBuiltClasses(cleanCss, ["bg-bg"])).toEqual([]);
-  const theme = sourceTokenNames(readFileSync(consumer.theme, "utf8"));
-  expect(missingBuiltColorTokens(cleanCss, theme)).toEqual([]);
+  // This probe inventories every declaration, including app tokens the consumer does not use.
+  const themeSource = readFileSync(consumer.theme, "utf8");
+  const fullTheme = themeSource.replace(/^@theme \{/gm, "@theme static {");
+  expect(fullTheme).not.toBe(themeSource);
+  writeFileSync(consumer.theme, fullTheme);
+  const built = await buildConsumer(consumer);
+  expect(missingBuiltClasses(built, ["bg-bg"])).toEqual([]);
+  const theme = sourceTokenNames(themeSource);
+  expect(missingBuiltColorTokens(built, theme)).toEqual([]);
 
   const missing = "instrument-proof-unbuilt";
   appendFileSync(sourcePath, `\nexport const Probe = () => <aside className="${missing}" />;\n`);
   const use = readFileSync(sourcePath, "utf8").match(/<aside className="([^"]+)" \/>/)?.[1];
   expect(use).toBe(missing);
   if (use === undefined) throw new Error("the consumer source did not contain the planted class");
-  expect(missingBuiltClasses(cleanCss, [use])).toEqual([missing]);
+  expect(missingBuiltClasses(built, [use])).toEqual([missing]);
   writeFileSync(sourcePath, source);
 
-  cpSync(cleanDist, consumer.out, { recursive: true });
-  const declaration = /--color-bg:\s*var\(--color-slate-50\)\s*;/;
+  const declaration = /--color-bg:\s*var\(--color-canvas\)\s*;/;
   const linked = readBuiltStyles(consumer.out)
     .hrefs.map((href) => join(consumer.out, href))
     .find((path) => declaration.test(readFileSync(path, "utf8")));
@@ -158,7 +161,7 @@ test("built-style checking: refuses a source class without a rule and a missing 
     "--color-bg, of a @theme block, is not in the built @layer theme",
   ]);
   writeFileSync(linked, sheet);
-});
+}, 60_000);
 
 function tokenRgb(css: BuiltColorValues, scheme: "light" | "dark", name: string): Rgb8 {
   for (const seen = new Set<string>(); !seen.has(name); ) {
@@ -183,20 +186,21 @@ test("token propagation: a rebuilt light text role loses contrast while the dark
       tokenRgb(tokens, scheme, "--color-text"),
       tokenRgb(tokens, scheme, "--color-bg")
     );
-  expect(clean.light.get("--color-text")).toBe("var(--color-slate-900)");
+  expect(clean.light.get("--color-text")).toBe("var(--color-ink-primary)");
   expect(pairRatio(clean, "light")).toBeGreaterThanOrEqual(4.5);
   expect(pairRatio(clean, "dark")).toBeGreaterThanOrEqual(4.5);
 
   const consumer = copyConsumer("contrast");
   const theme = readFileSync(consumer.theme, "utf8");
   const changed = theme.replace(
-    "--color-text: var(--color-slate-900);",
-    "--color-text: var(--color-slate-50);"
+    "--color-ink-primary: var(--color-slate-900);",
+    "--color-ink-primary: var(--color-slate-50);"
   );
   expect(changed).not.toBe(theme);
   writeFileSync(consumer.theme, changed);
   const rebuilt = builtColorValues(await buildConsumer(consumer));
-  expect(rebuilt.light.get("--color-text")).toBe("var(--color-slate-50)");
+  expect(rebuilt.light.get("--color-text")).toBe("var(--color-ink-primary)");
+  expect(rebuilt.light.get("--color-ink-primary")).toBe("var(--color-slate-50)");
   expect(pairRatio(rebuilt, "light")).toBe(1);
   expect(pairRatio(rebuilt, "dark")).toBe(pairRatio(clean, "dark"));
 }, 60_000);
