@@ -9,18 +9,20 @@ body: |-
   the lease callers and opens only the pools of its roles. An unknown role stops the boot
   and names the word it refused. Each pool size is a
   setting with today's size as its default and a floor below which the boot stops:
-  `DISPATCH_POOL_SIZE_SHARED` (64), `_ROOMS` (4), `_ROOM_APPENDS` (8), `_COMPACTION` (2),
+  `DISPATCH_POOL_SIZE_SHARED` (55), `_ROOMS` (4), `_ROOM_APPENDS` (8), `_COMPACTION` (2),
   `_EVENT_HORIZON` (2), `_OUTBOX` (2), `_TEXT_TREES` (2) and `_LEASES` (the callers the roles
   declare). Each process logs `dispatch: roles`, with its roles, its pool sizes, its connection
   demand and its lease callers, and `dispatch: jobs`, the loops it started. The delivery resume
   runs under a lease of its own, `delivery-resume`, apart from the maintenance sweep's
-  `suggestion-outcomes`. The merge window evaluator runs on `worker` under `merge-window`. With
-  the delivery resume's lease counted, `store.LeasePoolSize` is 36, one more than without it, and
-  a process running `all` at the default pool sizes opens up to 128 connections to Postgres
-  (`store.ConnectionsPerProcess`), one more; envoy-infra's `dispatchConnectionsPerPod` is 128 to
-  match. A CI test lane needs 1,055
-  connections, under CI's ceiling of 1,255, and the worker image's test Postgres stays at 1,047:
-  this change sets no Postgres setting. Each pass of the maintenance sweep and of the delivery resume
+  `suggestion-outcomes`. The merge window evaluator runs on `worker` under `merge-window`. The
+  boot repairs, the CI intake and the private-projects bucket's writer run on `worker`; the GitHub
+  GraphQL lanes open where their reads run, the bulk lane on `worker` and the targeted lane on
+  `api` and `worker`; the health retirement allowance counts in every process. With
+  the delivery resume's lease counted, `store.LeasePoolSize` is 39, one more than without it, and
+  a process running `all` at the default pool sizes opens up to 131 connections to Postgres
+  (`store.ConnectionsPerProcess`), one more; envoy-infra's `dispatchConnectionsPerPod` is 131 to
+  match. A CI test lane needs 1,079
+  connections, under CI's ceiling of 1,255, and the worker image's test Postgres allows 1,071. Each pass of the maintenance sweep and of the delivery resume
   starts no statement, round or send after one interval, and each delete of the four sweeps
   removes at most 1,000 rows. `envoy-infra`'s
   `gcp:Dispatch` takes `roles`, a list of entries, each rendered as a Deployment of its own with

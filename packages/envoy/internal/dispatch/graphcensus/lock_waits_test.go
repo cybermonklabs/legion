@@ -16,8 +16,9 @@ import (
 // transaction (storetest.RequireLockWaitsPastTheRolesDefault). The document is one of an issue at
 // version 1, which gives it its document_block_versions row, and the asks are two open asks that
 // name no node.
+//
+//nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheBackfillsRowLocksWaitPastTheRolesDefault(t *testing.T) {
-	// Not parallel: RequireLockWaitsPastTheRolesDefault runs every statement under 200 ms.
 	database := storetest.Open(t)
 	document := seedIssueDocument(t, database, "FENCE", "00000000-0000-4000-8000-0000000000f1", "Held.")
 	seedAskBatchAsks(t, database)

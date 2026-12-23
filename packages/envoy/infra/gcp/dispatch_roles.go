@@ -185,7 +185,7 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 
 // dispatchConnectionsPerPod is the default connection demand of an app pod running all roles.
 // TestDispatchConnectionsPerPodIsTheServers holds it to store.ConnectionsPerProcess.
-const dispatchConnectionsPerPod = 128
+const dispatchConnectionsPerPod = 131
 
 const dispatchLeasePoolSetting = "DISPATCH_POOL_SIZE_LEASES"
 
@@ -201,16 +201,19 @@ type dispatchPoolRow struct {
 
 // dispatchPoolTable mirrors store.PoolTable without linking the server store into the plugin.
 var dispatchPoolTable = [...]dispatchPoolRow{
-	{"shared", roles.All, true, "DISPATCH_POOL_SIZE_SHARED", 64, 2, func(s *DispatchPoolSizesArgs) **int { return &s.Shared }},
+	{"shared", roles.All, true, "DISPATCH_POOL_SIZE_SHARED", 55, 2, func(s *DispatchPoolSizesArgs) **int { return &s.Shared }},
 	{"health", roles.All, false, "", 1, 0, nil},
+	{"health retirement", roles.All, false, "", 1, 0, nil},
 	{"registry", roles.All, false, "", 1, 0, nil},
 	{"event horizon", roles.Set(roles.API | roles.Worker), true, "DISPATCH_POOL_SIZE_EVENT_HORIZON", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.EventHorizon }},
 	{"rooms", roles.All, true, "DISPATCH_POOL_SIZE_ROOMS", 4, 1, func(s *DispatchPoolSizesArgs) **int { return &s.Rooms }},
 	{"room appends", roles.All, true, "DISPATCH_POOL_SIZE_ROOM_APPENDS", 8, 1, func(s *DispatchPoolSizesArgs) **int { return &s.RoomAppends }},
 	{"compaction", roles.All, true, "DISPATCH_POOL_SIZE_COMPACTION", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.Compaction }},
-	{"lease", roles.All, true, dispatchLeasePoolSetting, 36, 0, func(s *DispatchPoolSizesArgs) **int { return &s.Leases }},
+	{"lease", roles.All, true, dispatchLeasePoolSetting, 39, 0, func(s *DispatchPoolSizesArgs) **int { return &s.Leases }},
 	{"outbox", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_OUTBOX", 2, 2, func(s *DispatchPoolSizesArgs) **int { return &s.Outbox }},
 	{"display tree fill", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_TEXT_TREES", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.TextTrees }},
+	{"GitHub bulk GraphQL", roles.Set(roles.Worker), false, "", 4, 0, nil},
+	{"GitHub targeted GraphQL", roles.Set(roles.API | roles.Worker), false, "", 4, 0, nil},
 	{"HNSW freeze", roles.Set(roles.Worker), false, "", 1, 0, nil},
 	{"listener: hub", roles.All, false, "", 1, 0, nil},
 	{"listener: room-sync sender", roles.All, false, "", 1, 0, nil},
@@ -226,7 +229,7 @@ func leaseCallersFor(mask roles.Set) int {
 		count += 2 // keyword fill and its renewal
 	}
 	if mask.Has(roles.Worker) {
-		count += 34 // local, delivery and Legion intake callers
+		count += 37 // 26 local, 6 delivery, 3 Legion intake and 2 CI intake callers
 	}
 	return count
 }
@@ -296,6 +299,11 @@ type dispatchRoleConnectionTerm struct {
 	Name              string
 	PodsAtOneTime     uint64
 	ConnectionsPerPod int
+	// MigrateJobConnections is the migrate Job's demand, which counts in the budget of the entry
+	// that runs api, whose pod the Job runs; it is 0 for every other entry and without migrateStep.
+	// The Job runs beside the earlier build's pods before the roll, and can run beside a roll that
+	// an earlier apply left unfinished, so it counts under every update rule.
+	MigrateJobConnections int
 }
 
 // dispatchRolePods counts the replicas at their maximum and takes the update strategy from
@@ -324,12 +332,13 @@ func (p dispatchPodCounts) total() uint64 {
 	return 2*replicas + uint64(p.rolling.maxSurge)
 }
 
-// dispatchRoleConnectionTerms reports the peak pods and per-pod demand of each Deployment.
+// dispatchRoleConnectionTerms reports the peak pods and per-pod demand of each Deployment, and
+// the migrate Job beside the Deployment of the entry that runs api.
 func dispatchRoleConnectionTerms(s dispatchSettings) iter.Seq[dispatchRoleConnectionTerm] {
 	return func(yield func(dispatchRoleConnectionTerm) bool) {
 		if len(s.roles) == 0 {
 			pods := dispatchRolePods(s.replicas, s.replicas, dispatchDefaultMaxSurge, s.replaceUnderHold)
-			yield(dispatchRoleConnectionTerm{s.hostname, pods.total(), dispatchConnectionsPerPod})
+			yield(dispatchRoleConnectionTerm{s.hostname, pods.total(), dispatchConnectionsPerPod, s.migrateJobConnections})
 			return
 		}
 		for _, entry := range s.roles {
@@ -338,7 +347,11 @@ func dispatchRoleConnectionTerms(s dispatchSettings) iter.Seq[dispatchRoleConnec
 				maximum = entry.autoscaler.MaxReplicas
 			}
 			pods := dispatchRolePods(entry.strategyReplicas, maximum, entry.maxSurge, s.replaceUnderHold)
-			if !yield(dispatchRoleConnectionTerm{entry.name, pods.total(), dispatchRoleDemand(entry.roles, entry.poolSizes)}) {
+			var migrateJob int
+			if entry.hasAPI() {
+				migrateJob = s.migrateJobConnections
+			}
+			if !yield(dispatchRoleConnectionTerm{entry.name, pods.total(), dispatchRoleDemand(entry.roles, entry.poolSizes), migrateJob}) {
 				return
 			}
 		}

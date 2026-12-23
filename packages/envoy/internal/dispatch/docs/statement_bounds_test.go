@@ -120,9 +120,9 @@ func TestTheWindowOwnersReadRunsUnderItsOwnBound(t *testing.T) {
 // the test's database, phase 1 owes an ask, and a second connection holds the step's lock for
 // storetest.LockWaitPastTheDefault past the moment the boot queues behind it. The boot answers nil
 // once the lock is let go, and the ask names its node.
+//
+//nolint:paralleltest // every statement of the boot runs under the 200 ms role default atRoleDefault sets (storetest.SetRoleDefault), a wall-clock bound parallel tests' load could push one of its statements around the wait past.
 func TestTheBootWaitsForTheDecisionStepsLockPastTheRolesDefault(t *testing.T) {
-	// Not parallel: every statement of the boot runs under the role's default of 200 ms, a wall-clock
-	// bound the parallel tests' load could push one of its statements around the wait past.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	ask, issue := seedUnmarkedAsk(t, database, "SLOW")
@@ -167,10 +167,9 @@ func TestTheBootWaitsForTheDecisionStepsLockPastTheRolesDefault(t *testing.T) {
 // opened again at it, and a transaction of the test's holds the document's lock for
 // storetest.LockWaitPastTheDefault past the moment a keystroke's append queues behind it. Once the
 // lock is let go, the append lands: the document moves by that one update and holds the edit.
+//
+//nolint:paralleltest // every statement of the append runs under the 200 ms role default storetest.SetRoleDefault sets, a wall-clock bound parallel tests' load could push one of its statements around the wait past.
 func TestARoomsAppendWaitsForTheRoomsLockPastTheRolesDefault(t *testing.T) {
-	// Not parallel: every statement of the append runs under the role's default of 200 ms, a
-	// wall-clock bound the parallel tests' load could push one of its statements around the wait
-	// past.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
@@ -225,9 +224,9 @@ func TestARoomsAppendWaitsForTheRoomsLockPastTheRolesDefault(t *testing.T) {
 // holds the room's advisory lock for storetest.LockWaitPastTheDefault past the moment withRoomLock
 // queues behind it, and once the lock is let go withRoomLock answers nil and its callback reads
 // LockWaitRoleDefault on its connection.
+//
+//nolint:paralleltest // every statement runs under the 200 ms role default atRoleDefault sets (storetest.SetRoleDefault), a wall-clock bound parallel tests' load could push a statement around the wait past.
 func TestAWaitingRoomLockWaitsPastTheRolesDefault(t *testing.T) {
-	// Not parallel: every statement runs under the role's default of 200 ms, a wall-clock bound
-	// the parallel tests' load could push a statement around the wait past.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
@@ -282,9 +281,9 @@ func TestAWaitingRoomLockWaitsPastTheRolesDefault(t *testing.T) {
 // settlement. Once the lock is let go the settlement commits its version and opens the ask, and a
 // statement-level trigger on each table below shows the statement_timeout in force inside each
 // insert the settlement's transaction made, and its backend, which is the one that queued.
+//
+//nolint:paralleltest // every statement outside the settlement runs under the 200 ms role default atRoleDefault sets (storetest.SetRoleDefault), a wall-clock bound parallel tests' load could push one of them past.
 func TestASettlementRunsEveryStatementUnderItsOwnBound(t *testing.T) {
-	// Not parallel: every statement outside the settlement runs under the role's default of
-	// 200 ms, a wall-clock bound the parallel tests' load could push one of them past.
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	inserts := recordInsertTimeouts(t, database, "artifact_versions", "graph_nodes", "document_blocks", "graph_tuples", "events")
@@ -328,9 +327,9 @@ func TestASettlementRunsEveryStatementUnderItsOwnBound(t *testing.T) {
 // storetest.LockWaitPastTheDefault past that moment. Once the lock is let go the tick indexes the
 // document, and the inserts its transaction made ran under the pass's bound, on the backend that
 // queued.
+//
+//nolint:paralleltest // every statement outside the pass runs under the 200 ms role default atRoleDefault sets (storetest.SetRoleDefault), a wall-clock bound parallel tests' load could push one of them past.
 func TestTheBlockIndexReconciliationRunsEveryStatementUnderItsOwnBound(t *testing.T) {
-	// Not parallel: every statement outside the pass runs under the role's default of 200 ms, a
-	// wall-clock bound the parallel tests' load could push one of them past.
 	database := storetest.Open(t)
 	inserts := recordInsertTimeouts(t, database, "graph_nodes", "document_blocks", "graph_tuples", "events")
 	slow := atRoleDefault(t, database, storetest.LockWaitRoleDefault)
@@ -369,9 +368,9 @@ func TestTheBlockIndexReconciliationRunsEveryStatementUnderItsOwnBound(t *testin
 // statement_timeout in force inside each insert of the index, and the caller's transaction reads
 // its own bound again once the index, its write phase included (indexStoredVersion runs it), has
 // run.
+//
+//nolint:paralleltest // the caller's statements around the index run under its own 200 ms bound (storetest.BoundedTransaction at storetest.LockWaitRoleDefault), a wall-clock bound parallel tests' load could push one of them past.
 func TestAWholeVersionsIndexRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.T) {
-	// Not parallel: the caller's statements around the index run under its bound of 200 ms, a
-	// wall-clock bound the parallel tests' load could push one of them past.
 	for _, row := range []struct {
 		name string
 		join func(*Service, context.Context, pgx.Tx) (context.Context, *Ledger)

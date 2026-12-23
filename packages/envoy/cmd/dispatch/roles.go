@@ -84,6 +84,9 @@ const (
 	jobDeliveryResume
 	jobRegistryPrune
 	jobEventStoreMigrations
+	jobBootRepairs
+	jobCIIntake
+	jobPrivateProjects
 )
 
 const (
@@ -172,6 +175,13 @@ var jobs = [...]struct {
 	jobRegistryPrune:    {"registry prune", workerRole, []string{"process registry prune"}, []string{"server-processes"}},
 	// It holds its advisory key on a session of the shared pool (store.WithClickHouseMigrationKey).
 	jobEventStoreMigrations: {"event store migrations", workerRole, nil, nil},
+	// The four one-shot boot repairs run one after another (startBootRepairs), so they share one
+	// caller, and each takes its own lease on it.
+	jobBootRepairs: {"boot repairs", workerRole, []string{"boot repairs"}, nil},
+	jobCIIntake:    {"CI intake", workerRole, delivery.CIIntakeLeaseCallers(), delivery.CIIntakeDuties()},
+	// The private-projects bucket's writer holds a NATS connection of its own and takes no lease:
+	// one process's passes keep the bucket the database's private projects.
+	jobPrivateProjects: {"private projects", workerRole, nil, nil},
 }
 
 func leaseCallersOf(set roles.Set) []string {
@@ -192,6 +202,7 @@ type bootLeases struct {
 	keywordFill     *store.RawLeasePool
 	deliveryIntakes delivery.IntakeLeases
 	legionIntake    delivery.DurableLeases
+	ciIntake        delivery.DurableLeases
 }
 
 // reserveBootLeases does not dial Postgres. A consumer receives no reservation
@@ -210,6 +221,8 @@ func reserveBootLeases(set roles.Set, callers *store.LeaseCallers) (bootLeases, 
 			leases.deliveryIntakes, err = delivery.ReserveIntakeLeases(callers)
 		case jobLegionIntake:
 			leases.legionIntake, err = legion.ReserveLeases(callers)
+		case jobCIIntake:
+			leases.ciIntake, err = delivery.ReserveCIIntakeLeases(callers)
 		default:
 			// A leased loop is one caller; Complete refuses a row that declares more.
 			leases.jobs[id], err = callers.For(job.callers[0])

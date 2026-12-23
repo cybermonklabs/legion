@@ -15,8 +15,9 @@ import (
 // store.LockOwnerAndRead): a settlement, a live write, an upload or a block-index pass ahead holds
 // it through its whole transaction (storetest.RequireLockWaitsPastTheRolesDefault). The revision
 // fence's row is the document_block_versions row the document's first version gave it.
+//
+//nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheDocumentWritersLocksWaitPastTheRolesDefault(t *testing.T) {
-	// Not parallel: RequireLockWaitsPastTheRolesDefault runs every statement under 200 ms.
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	room := func(ctx context.Context, tx pgx.Tx) error { return lockDocumentRoom(ctx, tx, artifactID) }

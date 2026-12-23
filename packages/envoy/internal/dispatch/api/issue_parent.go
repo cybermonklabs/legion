@@ -282,10 +282,12 @@ func lockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller st
 // answer of a key that does not exist, in the order that the reads under the locks ask: the
 // parent first (parentNotFound), then the targets in key order (issueWaitsInput.notFound). So such a
 // caller gets one answer, at one step, for a key that no issue holds and for a private key. A
-// caller that names no project is refused nothing here: the write's own read refuses a key that
-// no issue holds, inside the transaction. The lock step, a create's check before its near-copy
-// gate and a PATCH's check before a close's settlement all run it, so each refuses the same key
-// in the same words.
+// viewer that does not see every row (referenceSeen, the viewer the sight gate carried on ctx)
+// is refused the same way a key that no issue holds or whose project it does not see. A caller
+// that names no project and sees every row is refused nothing here: the write's own read refuses a
+// key that no issue holds, inside the transaction. The lock step, a create's check before its
+// near-copy gate and a PATCH's check before a close's settlement all run it, so each refuses the
+// same key in the same words.
 func foreignDependencyTargets(ctx context.Context, q queryer, project, caller string, waits issueWaitsInput, parent string) ([]dependencyKey, error) {
 	keys := waits.targets
 	if parent != "" {
@@ -295,19 +297,25 @@ func foreignDependencyTargets(ctx context.Context, q queryer, project, caller st
 	if err != nil {
 		return nil, err
 	}
+	seen := referenceSeen(ctx)
+	credential := listedCredential(ctx, caller)
+	unseen := func(dependency dependencyKey) bool {
+		if caller != "" && (dependency.project == "" ||
+			!access.CredentialCovers(credential, dependency.project, dependency.private)) {
+			return true
+		}
+		return !seen(dependency.project)
+	}
 	namedTargets := named
 	if parent != "" {
-		namedParent := named[0]
 		namedTargets = named[1:]
-		if caller != "" && (namedParent.project == "" || !access.CredentialCovers(access.Credential{Listed: []string{caller}}, namedParent.project, namedParent.private)) {
+		if unseen(named[0]) {
 			return nil, parentNotFound(parent)
 		}
 	}
-	if caller != "" {
-		for _, target := range namedTargets {
-			if target.project == "" || !access.CredentialCovers(access.Credential{Listed: []string{caller}}, target.project, target.private) {
-				return nil, waits.notFound(target.key)
-			}
+	for _, target := range namedTargets {
+		if unseen(target) {
+			return nil, waits.notFound(target.key)
 		}
 	}
 	foreign := make([]dependencyKey, 0, len(named))
@@ -507,7 +515,7 @@ func validateIssueParent(ctx context.Context, tx pgx.Tx, key, caller, parent str
 	if err != nil {
 		return err
 	}
-	if parentProject == "" || (caller != "" && !access.CredentialCovers(access.Credential{Listed: []string{caller}}, parentProject, parentPrivate)) {
+	if parentProject == "" || (caller != "" && !access.CredentialCovers(listedCredential(ctx, caller), parentProject, parentPrivate)) {
 		return parentNotFound(parent)
 	}
 	// parent and the issues above it, parent first: the server's one ancestor walk
@@ -653,16 +661,18 @@ func refuseOpenForeignChildren(ctx context.Context, tx pgx.Tx, key, project, cal
 	if len(children) == 0 {
 		return nil
 	}
-	return openForeignChildrenError{issue: key, children: seenForeignChildren(children, caller)}
+	return openForeignChildrenError{issue: key, children: seenForeignChildren(ctx, children, caller)}
 }
 
-// seenForeignChildren is children without each child of a private project that caller, the one
-// project the request's credential names, does not name (seenBy), as seenConflictIssues leaves
-// such an issue out of a 409 PARENT_STATUS_CONFLICT. A caller whose credential names no project
-// sees each child. The children are read already, so the write is refused whatever this leaves,
-// and the list can be empty.
-func seenForeignChildren(children []foreignChildOpen, caller string) []foreignChildOpen {
-	return seenBy(caller, children, func(child foreignChildOpen) (string, bool) { return child.Project, child.private })
+// seenForeignChildren is children without each child of a project that caller, the one project
+// the request's credential names, does not cover (seenBy), and without each child of a project the
+// request's viewer does not see (seenByViewer), as seenConflictIssues leaves such an issue out of a
+// 409 PARENT_STATUS_CONFLICT. A caller whose credential names no project is held by its viewer
+// alone. The children are read already, so the write is refused whatever this leaves, and the
+// list can be empty.
+func seenForeignChildren(ctx context.Context, children []foreignChildOpen, caller string) []foreignChildOpen {
+	projectOf := func(child foreignChildOpen) (string, bool) { return child.Project, child.private }
+	return seenByViewer(ctx, seenBy(ctx, caller, children, projectOf), projectOf)
 }
 
 // waitNode is one half of an issue in the dependency graph. An issue starts after its blocked_by
@@ -740,7 +750,7 @@ func refuseBlockedByTargets(ctx context.Context, tx pgx.Tx, issue, project, call
 			return waits.notFound(target)
 		}
 		if targetProject != project && caller != "" &&
-			!access.CredentialCovers(access.Credential{Listed: []string{caller}}, targetProject, targetPrivate) {
+			!access.CredentialCovers(listedCredential(ctx, caller), targetProject, targetPrivate) {
 			return waits.notFound(target)
 		}
 	}

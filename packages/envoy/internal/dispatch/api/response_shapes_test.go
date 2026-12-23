@@ -366,21 +366,6 @@ func TestResponseShapes(t *testing.T) {
 			},
 		},
 		{
-			name:   "testHookOK",
-			named:  testHookOK{OK: true},
-			before: map[string]bool{"ok": true},
-		},
-		{
-			name:   "residentRooms",
-			named:  residentRooms{Rooms: []string{"art-1", "art-2"}},
-			before: map[string][]string{"rooms": {"art-1", "art-2"}},
-		},
-		{
-			name:   "liveWritePauseState",
-			named:  liveWritePauseState{Parked: true},
-			before: map[string]bool{"parked": true},
-		},
-		{
 			name: "issueComponentsInput",
 			named: issueComponentsInput{
 				Mode: new("explicit"), IDs: new([]string{"web", "daemon"}), Reason: new("not architectural"),

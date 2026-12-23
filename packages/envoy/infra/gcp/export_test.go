@@ -206,11 +206,9 @@ type DispatchSettings struct {
 	AppEphemeral     string
 	ProxyEphemeral   string
 	PprofPort        int
-	// ServerURL is DISPATCH_SERVER_URL and the url output (serverURL), and OutsideOrigin the
-	// second origin as rendered, "" when unset. SignInDomain and SignInWorkspaceDomains are
-	// DISPATCH_SIGNIN_DOMAIN and DISPATCH_SIGNIN_WORKSPACE_DOMAINS' entries as rendered.
+	// ServerURL is DISPATCH_SERVER_URL and the url output. SignInDomain and SignInWorkspaceDomains
+	// are DISPATCH_SIGNIN_DOMAIN and DISPATCH_SIGNIN_WORKSPACE_DOMAINS' entries as rendered.
 	ServerURL              string
-	OutsideOrigin          string
 	SignInDomain           string
 	SignInWorkspaceDomains []string
 	// ConnectionBudget and ConnectionProcesses are DISPATCH_CONNECTION_BUDGET and
@@ -245,7 +243,6 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 		ProxyEphemeral:         s.appResources.proxyEphemeralStorage,
 		PprofPort:              s.pprofPort,
 		ServerURL:              s.serverURL(),
-		OutsideOrigin:          s.outsideOrigin,
 		SignInDomain:           s.signIn.domain,
 		SignInWorkspaceDomains: s.signInWorkspaceDomains,
 		ConnectionBudget:       budget.budget,
@@ -257,7 +254,8 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 	return settings, nil
 }
 
-// DispatchRoleConnectionTerm is one app Deployment's contribution to the peak connection count.
+// DispatchRoleConnectionTerm is one app Deployment's contribution to the peak connection count,
+// with the migrate Job's beside the Deployment of the entry that runs api.
 type DispatchRoleConnectionTerm = dispatchRoleConnectionTerm
 
 // DispatchRoleConnections resolves the same inputs as the component and reports the connection
@@ -270,7 +268,7 @@ func DispatchRoleConnections(args *DispatchArgs) ([]DispatchRoleConnectionTerm, 
 	terms := slices.Collect(dispatchRoleConnectionTerms(s))
 	var total int
 	for _, term := range terms {
-		total += int(term.PodsAtOneTime) * term.ConnectionsPerPod
+		total += int(term.held().Int64())
 	}
 	return terms, total, nil
 }
@@ -304,5 +302,12 @@ func DispatchKubeconfig(endpoint, ca, name string) string {
 // credential, which no refusal of the URL reads: nil when the URL renders an environment.
 func DispatchListenerEnvError(hostname, url string) error {
 	_, err := dispatchListenerEnv(dispatchSettings{hostname: hostname, namespace: defaultDispatchNamespace}, corev1.EnvVarArgs{}, hostname+"-listener", url)
+	return err
+}
+
+// ResolveEventStore is newEventStoreSettings' refusal, for gcp:EventStore's refusal table, which
+// needs no engine.
+func ResolveEventStore(args *EventStoreArgs) error {
+	_, err := newEventStoreSettings(args)
 	return err
 }

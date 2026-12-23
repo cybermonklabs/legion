@@ -16,6 +16,8 @@ const censusRunnerPIDQuery = `select pid from pg_stat_activity where datname = c
 
 // The decisions snapshot is the second connection of census --store. It keeps the
 // command's unbounded statement timeout after the first store snapshot closes.
+//
+//nolint:paralleltest // its statements around the census's wait run under the 200 ms role default storetest.SetRoleDefault sets (storetest.LockWaitRoleDefault), a wall-clock bound parallel tests' load could push one past.
 func TestTheDecisionsCensusRunsWithNoStatementTimeout(t *testing.T) {
 	ctx := context.Background()
 	staleDatabase := storetest.Open(t)

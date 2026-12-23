@@ -25,7 +25,9 @@ const (
 // PoolRow describes one connection pool or listener in the production budget.
 // Field names the Pool field; listeners share the listen dialer, the registry
 // is opened by processes.Register from RegistryConfig, and the HNSW freeze's
-// connection is dialled by hnswfreeze from Pool.Config for each pass.
+// connection is dialled by hnswfreeze from Pool.Config for each pass. The health retirement row
+// is no pool: it is the backend a failed health connection may still hold while it closes beside
+// its replacement (healthRetirementAllowance), counted in each process that opens the health pool.
 // Fixed rows have no setting or floor. The lease row has a role-dependent floor
 // and default: use FloorFor and DefaultFor for a specific role set.
 type PoolRow struct {
@@ -46,6 +48,7 @@ type poolKind int
 const (
 	sharedPool poolKind = iota
 	healthPool
+	healthRetirement
 	registryPool
 	horizonPool
 	roomsPool
@@ -54,6 +57,8 @@ const (
 	leasesPool
 	outboxPool
 	textTreesPool
+	githubGraphQLBulkPool
+	githubGraphQLTargetedPool
 	hnswFreezeConnection
 	hubListener
 	roomSyncSenderListener
@@ -68,22 +73,30 @@ const (
 // statements of its pass take a second, so at one connection the step waits on itself and every
 // other caller of the pool waits behind it.
 var poolTable = [poolKindCount]PoolRow{
-	sharedPool:             {"shared", roles.All, true, "DISPATCH_POOL_SIZE_SHARED", sharedPoolSize, 2, "pool", "shared", ""},
-	healthPool:             {"health", roles.All, false, "", healthPoolSize, 0, "health", "", healthApplicationName},
-	registryPool:           {"registry", roles.All, false, "", registryPoolSize, 0, "registry", "", "dispatch-registry"},
-	horizonPool:            {"event horizon", roles.Set(roles.API | roles.Worker), true, "DISPATCH_POOL_SIZE_EVENT_HORIZON", horizonPoolSize, 1, "horizon", "event_horizon", "dispatch-horizon"},
-	roomsPool:              {"rooms", roles.All, true, "DISPATCH_POOL_SIZE_ROOMS", RoomsPoolSize, 1, "rooms", "rooms", roomsApplicationName},
-	roomAppendsPool:        {"room appends", roles.All, true, "DISPATCH_POOL_SIZE_ROOM_APPENDS", roomAppendsPoolSize, 1, "roomAppends", "room_appends", roomAppendsApplicationName},
-	compactionPool:         {"compaction", roles.All, true, "DISPATCH_POOL_SIZE_COMPACTION", compactionPoolSize, 1, "compaction", "compaction", compactionApplicationName},
-	leasesPool:             {"lease", roles.All, true, "DISPATCH_POOL_SIZE_LEASES", LeasePoolSize, 0, "leases", "leases", "dispatch-leases"},
-	outboxPool:             {"outbox", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_OUTBOX", outboxPoolSize, 2, "outbox", "outbox", "dispatch-outbox"},
-	textTreesPool:          {"display tree fill", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_TEXT_TREES", textTreePoolSize, 1, "textTrees", "text_trees", "dispatch-text-trees"},
-	hnswFreezeConnection:   {"HNSW freeze", roles.Set(roles.Worker), false, "", HNSWFreezeConnections, 0, "hnswFreeze", "", "dispatch-hnsw-freeze"},
-	hubListener:            {"listener: hub", roles.All, false, "", 1, 0, "listen", "", ListenerApplicationPrefix},
-	roomSyncSenderListener: {"listener: room-sync sender", roles.All, false, "", 1, 0, "listen", "", RoomSyncSenderApplicationPrefix},
-	relayListener:          {"listener: event relay", roles.Set(roles.API), false, "", 1, 0, "listen", "", RelayListenerApplicationName},
-	deliveryHubListener:    {"listener: delivery hub", roles.Set(roles.API), false, "", 1, 0, "listen", "", DeliveryHubListenerApplicationName},
-	outboxListener:         {"listener: outbox LISTEN", roles.Set(roles.Worker), false, "", 1, 0, "listen", "", OutboxListenerApplicationName},
+	sharedPool:       {"shared", roles.All, true, "DISPATCH_POOL_SIZE_SHARED", sharedPoolSize, 2, "pool", "shared", ""},
+	healthPool:       {"health", roles.All, false, "", healthPoolSize, 0, "health", "", healthApplicationName},
+	healthRetirement: {"health retirement", roles.All, false, "", healthRetirementAllowance, 0, "", "", ""},
+	registryPool:     {"registry", roles.All, false, "", registryPoolSize, 0, "registry", "", "dispatch-registry"},
+	horizonPool:      {"event horizon", roles.Set(roles.API | roles.Worker), true, "DISPATCH_POOL_SIZE_EVENT_HORIZON", horizonPoolSize, 1, "horizon", "event_horizon", "dispatch-horizon"},
+	roomsPool:        {"rooms", roles.All, true, "DISPATCH_POOL_SIZE_ROOMS", RoomsPoolSize, 1, "rooms", "rooms", roomsApplicationName},
+	roomAppendsPool:  {"room appends", roles.All, true, "DISPATCH_POOL_SIZE_ROOM_APPENDS", roomAppendsPoolSize, 1, "roomAppends", "room_appends", roomAppendsApplicationName},
+	compactionPool:   {"compaction", roles.All, true, "DISPATCH_POOL_SIZE_COMPACTION", compactionPoolSize, 1, "compaction", "compaction", compactionApplicationName},
+	leasesPool:       {"lease", roles.All, true, "DISPATCH_POOL_SIZE_LEASES", LeasePoolSize, 0, "leases", "leases", "dispatch-leases"},
+	outboxPool:       {"outbox", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_OUTBOX", outboxPoolSize, 2, "outbox", "outbox", "dispatch-outbox"},
+	textTreesPool:    {"display tree fill", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_TEXT_TREES", textTreePoolSize, 1, "textTrees", "text_trees", "dispatch-text-trees"},
+	// The bulk lane serves the census pages, searches and rollup batches of worker jobs: the CI
+	// reconcile, the merge window reconcile, the delivery reconcile's pages and the merge bot's
+	// open pull requests. The targeted lane serves api's GitHub snippet route and its repository
+	// authority, and worker's targeted reads: merge-state reads, window queue events and the merge
+	// bot's removal timelines (githubapp.GraphQLLane).
+	githubGraphQLBulkPool:     {"GitHub bulk GraphQL", roles.Set(roles.Worker), false, "", githubGraphQLLanePoolSize, 0, "githubGraphQLBulk", "", "dispatch-github-graphql-bulk"},
+	githubGraphQLTargetedPool: {"GitHub targeted GraphQL", roles.Set(roles.API | roles.Worker), false, "", githubGraphQLLanePoolSize, 0, "githubGraphQLTargeted", "", "dispatch-github-graphql-targeted"},
+	hnswFreezeConnection:      {"HNSW freeze", roles.Set(roles.Worker), false, "", HNSWFreezeConnections, 0, "hnswFreeze", "", "dispatch-hnsw-freeze"},
+	hubListener:               {"listener: hub", roles.All, false, "", 1, 0, "listen", "", ListenerApplicationPrefix},
+	roomSyncSenderListener:    {"listener: room-sync sender", roles.All, false, "", 1, 0, "listen", "", RoomSyncSenderApplicationPrefix},
+	relayListener:             {"listener: event relay", roles.Set(roles.API), false, "", 1, 0, "listen", "", RelayListenerApplicationName},
+	deliveryHubListener:       {"listener: delivery hub", roles.Set(roles.API), false, "", 1, 0, "listen", "", DeliveryHubListenerApplicationName},
+	outboxListener:            {"listener: outbox LISTEN", roles.Set(roles.Worker), false, "", 1, 0, "listen", "", OutboxListenerApplicationName},
 }
 
 // PoolTable returns a copy of the production connection budget's inventory.
@@ -120,7 +133,7 @@ func LeaseCallersFor(set roles.Set) int {
 		count int
 	}{
 		{roles.Set(roles.API), 2},     // keyword fill and its renewal
-		{roles.Set(roles.Worker), 34}, // 25 local, 6 delivery and 3 Legion intake callers
+		{roles.Set(roles.Worker), 37}, // 26 local, 6 delivery, 3 Legion intake and 2 CI intake callers
 	} {
 		if set&callers.roles != 0 {
 			count += callers.count
@@ -190,7 +203,19 @@ func DefaultPoolSizes(set roles.Set) PoolSizes {
 	return sizes
 }
 
-// Check refuses settings for pools the roles do not open and sizes below their floors.
+// PoolSizeError is a pool-size setting that PoolSizes.Check refuses: Setting names it, so a reader
+// of the boot's settings can file the refusal under that setting.
+type PoolSizeError struct {
+	Setting string
+	err     error
+}
+
+func (e *PoolSizeError) Error() string { return e.Setting + ": " + e.err.Error() }
+
+func (e *PoolSizeError) Unwrap() error { return e.err }
+
+// Check refuses settings for pools the roles do not open and sizes below their floors, each as a
+// *PoolSizeError.
 func (s PoolSizes) Check(set roles.Set) error {
 	for kind, row := range poolTable {
 		if !row.Configurable {
@@ -201,13 +226,13 @@ func (s PoolSizes) Check(set roles.Set) error {
 			continue
 		}
 		if err := row.checkRoles(set); err != nil {
-			return fmt.Errorf("%s: %w", row.Setting, err)
+			return &PoolSizeError{row.Setting, err}
 		}
 		if floor := row.FloorFor(set); *size < floor {
-			return fmt.Errorf("%s: pool %s size %d is below its floor of %d", row.Setting, row.Name, *size, floor)
+			return &PoolSizeError{row.Setting, fmt.Errorf("pool %s size %d is below its floor of %d", row.Name, *size, floor)}
 		}
 		if *size > math.MaxInt32 {
-			return fmt.Errorf("%s: pool %s size %d exceeds the maximum of %d", row.Setting, row.Name, *size, math.MaxInt32)
+			return &PoolSizeError{row.Setting, fmt.Errorf("pool %s size %d exceeds the maximum of %d", row.Name, *size, math.MaxInt32)}
 		}
 	}
 	return nil

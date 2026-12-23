@@ -26,8 +26,9 @@ import (
 //   - the lenses whose kind a write states (lockLenses), which the write's pointer check takes
 //     before it reads their kinds;
 //   - a lens kind's id (AddLensKind), held as another add of that id holds it.
+//
+//nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheWritersLockWaitsPastTheRolesDefault(t *testing.T) {
-	// Not parallel: RequireLockWaitsPastTheRolesDefault runs every statement under 200 ms.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	alice := model.Actor{Kind: "user", ID: "alice"}

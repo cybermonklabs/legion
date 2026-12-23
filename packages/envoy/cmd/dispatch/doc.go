@@ -51,8 +51,8 @@
 // did not stamp a commit.
 //
 // fleet_commit is the commit of the latest server.started announcement that all live processes
-// serve one build. It is null before the first announcement or the process’s first read. It may
-// lag by one announcer pass (startup.Interval).
+// serve one build. It is null before the first announcement or the process’s first read. Each
+// announcement's insert wakes every process's announcer, which reads it then.
 //
 // schema_version is the highest applied migration in schema_migrations. The same database probe
 // reads it. It is null when db is false.
@@ -304,6 +304,20 @@
 // Both document counters start at zero when the process starts. A scrape window that includes a
 // restart therefore counts each process's first replacement and first repair.
 //
+// envoy_dispatch_auth_duration_seconds{credential} is a histogram of the time each request, and
+// each socket upgrade, spent deciding who it comes from: every resolution of its credential (a
+// broker-issued token's introspection and its DPoP proof's spend among them) and the limited-token
+// and scope gates, never its handler's work between them. It is observed once per request on the
+// API route table, on the /auth routes that resolve a caller (GET /auth/whoami, POST
+// /auth/logout), on the RUM forward (POST /api/v2/rum/forward) and on the GitHub proxy
+// (/api/github/rest/) as its access-log line is written, and once per socket upgrade as the
+// upgrade's resolution returns. It observes no socket's check of its caller each second, and no
+// request whose route resolves no caller and runs no access gate (/healthz, /livez, /readyz,
+// /metrics, /auth/start, /auth/callback, /auth/_dev/signin, POST /api/csp-reports, GET /api/v1)
+// (api/auth_series.go). credential is cookie, iap, header, personal_token, broker_token,
+// shared_token, service_token or none (a request that presented no credential its route reads),
+// and the buckets are 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5 and 1 second.
+//
 // envoy_dispatch_search_record_failures_total counts failed search record writes without changing
 // the search response. A warning names the record ID and source, not the search text, caller or
 // client.
@@ -374,9 +388,11 @@
 // resource, source and class (primary or secondary), independent of the window slots. The
 // installation label is omitted when unknown, and an unknown resource is labelled unknown.
 // Each refusal also writes a github_quota_refusal record without request or response contents.
-// A GraphQL HTTP 200 needs rate-limit wording or a typed error in the already-read GitHub
-// error envelope; a successful last point is not a refusal. A client that supplies no such
-// body does not observe those HTTP 200 refusals. A local hold does not produce an observation.
+// A GraphQL HTTP 200 needs a typed error or affirmative wording in the complete error
+// envelope. A GraphQL HTTP 403 or 429 can carry that envelope or a REST error message.
+// A successful reply or an existing hold is not a refusal.
+// github_quota_inspection_gap records response identity and time when the body cannot be
+// classified. The observation still retains independently valid header evidence.
 // A new process has no refusal timestamp until it sees one, not a zero series.
 //
 // envoy_dispatch_http_request_duration_seconds{method, route, code} is the server's time for each
@@ -404,14 +420,16 @@
 // entry's connection ceiling before the process opens any connection. The budget is the most
 // connections that the processes of one role entry may hold together. The processes value is the
 // most of those processes that hold connections at one time: while a release rolls, the new
-// replicas, the surge pods and the old pods still in their grace period.
+// replicas, the surge pods and the old pods still in their grace period, and with the migrate step
+// the migrate process beside them.
 //
 // The server multiplies the processes by store.ConnectionsFor, the connection demand of this
 // process's roles (DISPATCH_ROLES) at its configured pool sizes: every pool those roles open plus
-// their listener and fixed connections (see the [Operating limits] reference for their values).
-// store.ConnectionsPerProcess is that demand for `all` at the default sizes. It refuses to start
-// when the product is above the budget, and names the budget, the processes, the connections of
-// one process, the product and how to fix it. It checks the configured worst case, not the
+// their listener and fixed connections, store.HNSWFreezeConnections and
+// store.HealthRetirementConnections among them (see the [Operating limits] reference for their
+// values). store.ConnectionsPerProcess is that demand for `all` at the default sizes. It refuses to
+// start when the product is above the budget, and names the budget, the processes, the connections
+// of one process, the product and how to fix it. It checks the configured worst case, not the
 // connections open now, because the worst case is what reaches the database's max_connections
 // while a release rolls.
 //
@@ -501,9 +519,9 @@
 //     objectRead).
 //   - 170 s, backlinkCountStatementTimeout: the backlink counts (refs/backlink_counts.go,
 //     BacklinkCounts and QueueBacklinkCounts), and the ask's count, whose read holds the live count
-//     wherever no stored count is exact (refs/kept_counts.go, QueueAskBacklinkCounts) and whose
-//     worker reads what the live count reads: each ask's reader keys and count, and the expansion
-//     of the pending rows (refs/kept_counts_worker.go, underCountBound).
+//     wherever no stored count is exact (refs/kept_counts.go, QueueAskBacklinkCounts). The
+//     kept-count worker's reads keep its own transaction's bounds (refs/kept_counts_worker.go,
+//     keptCountBegin).
 //   - 150 s, windowsStatementTimeout: the block windows' write (refs/blocks.go, writeWindows).
 //   - 150 s, versionInsertStatementTimeout: a document version's insert (docs/mutation.go,
 //     versionInsert).
@@ -638,22 +656,28 @@
 //     (lockStagingPullRequests). In prioritystore: the priority order's rank allocation.
 //   - In store: the search items lock of the worker and the fill (lockSearchItems); the lock that
 //     the priority_members and issue_resolved boot fills' batches take (lockPriorityMembers); the
-//     snippet cache's publication (lockSnippetCachePublication); and a pending GitHub link's row,
-//     which a completion holds to its commit (lockPendingLink).
+//     snippet cache's publication (lockSnippetCachePublication); a pending GitHub link's row,
+//     which a completion holds to its commit (lockPendingLink); and a GitHub GraphQL lane's slot,
+//     a session-level lock on the lane's own connection (Pool.TakeGraphQLSlot).
 //   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows
 //     that an owe of its excerpts takes (ClearExcerpts). In graphstore: the nodes a scope fill fills
 //     (lockScopeNodes), a run's interaction node (LockInteraction), the node whose pointer a
 //     retarget moves (planRetarget), the lenses whose kind a write states (lockLenses) and a lens
 //     kind's id (AddLensKind). In graphcensus: the backfill's document block index rows and owed
 //     asks (lockBlockIndexRow, lockOwedAsks).
-//   - In dashboard: the boot's publish and prune (lockAssetsShared, lockAssets). In processes: a
-//     process's registration and renewal (lockRegistry). In embedqueue: the coverage counts' lock,
+//   - In dashboard: the boot's publish and prune (lockAssetsShared, lockAssets). In processes: the
+//     registry, which a process's registration and renewal, the dashboard prune and the live run
+//     capability's read take (LockRegistry). In embedqueue: the coverage counts' lock,
 //     under the counts transaction's own bound (lockCounts). In legion: the observations' lock
 //     (QueueLockObservations) and the whole read's hold row, read for share (wholeReadHold.lock).
 //     In legionfacts: the cursors' table lock (lockCursors). In textversions: the keyword restore's
 //     cursor row lock, under the restore transaction's own 10 s statement_timeout and 1 s
 //     lock_timeout (lockCursorRow). In cmd/dispatch-seed: the release before's term statistics row
 //     lock (lockSearchTermTotalsBeforeSnapshots).
+//   - In mergewindow: an installation's post budget (lockPostBudget). In goingrun: an instance's
+//     working runs and a person's runs, which claims, creates and renewals take
+//     (lockInstanceRuns, lockPersonRuns). In cievents: the rows of the check runs a batch applies,
+//     in check_run_id order (lockCheckRunRows).
 //
 // A statement that takes a row lock and also does other work stays under the default: a for update
 // read whose answer its caller reads, and a lock inside a larger statement, such as a with … for no

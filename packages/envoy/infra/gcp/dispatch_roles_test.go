@@ -1,6 +1,7 @@
 package gcp_test
 
 import (
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -180,6 +181,7 @@ func TestDispatchFencesTheIngressOfAnEntryThatServesNoAPI(t *testing.T) {
 func TestDispatchRefusesARolesInputThatBreaksARule(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)
+	workerLeases := store.LeaseCallersFor(roles.Of(roles.Worker))
 	for _, row := range []struct {
 		name, want string
 		change     func(*gcp.DispatchArgs)
@@ -244,8 +246,8 @@ func TestDispatchRefusesARolesInputThatBreaksARule(t *testing.T) {
 		{"below pool floor", `roles[1] "dispatch-worker": pool outbox (DISPATCH_POOL_SIZE_OUTBOX) size 1 is below its floor of 2`, func(a *gcp.DispatchArgs) {
 			a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Outbox: pulumi.IntRef(1)}
 		}},
-		{"below lease callers", `roles[1] "dispatch-worker": pool lease (DISPATCH_POOL_SIZE_LEASES) size 33 is below its floor of 34`, func(a *gcp.DispatchArgs) {
-			a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Leases: pulumi.IntRef(33)}
+		{"below lease callers", `roles[1] "dispatch-worker": pool lease (DISPATCH_POOL_SIZE_LEASES) size ` + strconv.Itoa(workerLeases-1) + ` is below its floor of ` + strconv.Itoa(workerLeases), func(a *gcp.DispatchArgs) {
+			a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Leases: pulumi.IntRef(workerLeases - 1)}
 		}},
 		{"above pool maximum", `roles[1] "dispatch-worker": pool shared (DISPATCH_POOL_SIZE_SHARED) size 2147483648 exceeds the maximum of 2147483647`, func(a *gcp.DispatchArgs) {
 			a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(math.MaxInt32 + 1)}
@@ -315,6 +317,10 @@ func TestDispatchRefusesARolesInputThatBreaksARule(t *testing.T) {
 
 func TestDispatchCountsEachEntrysPodsAtOneTime(t *testing.T) {
 	t.Parallel()
+	apiRooms := store.ConnectionsFor(roles.Of(roles.API, roles.Rooms), store.PoolSizes{})
+	worker := store.ConnectionsFor(roles.Of(roles.Worker), store.PoolSizes{})
+	all := store.ConnectionsFor(roles.All, store.PoolSizes{})
+	workerSharing16 := store.ConnectionsFor(roles.Of(roles.Worker), store.PoolSizes{Shared: pulumi.IntRef(16)})
 	for _, row := range []struct {
 		name   string
 		change func(*gcp.DispatchArgs)
@@ -324,50 +330,50 @@ func TestDispatchCountsEachEntrysPodsAtOneTime(t *testing.T) {
 		{"fixed entries roll", func(a *gcp.DispatchArgs) {
 			a.Roles[1].Autoscaler, a.Roles[1].Replicas = nil, pulumi.IntRef(3)
 		}, []gcp.DispatchRoleConnectionTerm{
-			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: 88},
-			{Name: roleDispatchWorker, PodsAtOneTime: 7, ConnectionsPerPod: 124},
-		}, 1308},
+			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: apiRooms},
+			{Name: roleDispatchWorker, PodsAtOneTime: 7, ConnectionsPerPod: worker},
+		}, 5*apiRooms + 7*worker},
 		{"autoscaler recreates at minimum one", func(a *gcp.DispatchArgs) {}, []gcp.DispatchRoleConnectionTerm{
-			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: 88},
-			{Name: roleDispatchWorker, PodsAtOneTime: 4, ConnectionsPerPod: 124},
-		}, 936},
+			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: apiRooms},
+			{Name: roleDispatchWorker, PodsAtOneTime: 4, ConnectionsPerPod: worker},
+		}, 5*apiRooms + 4*worker},
 		{"autoscaler rolls at its maximum", func(a *gcp.DispatchArgs) {
 			a.Roles[1].Autoscaler.MinReplicas, a.Roles[1].Autoscaler.MaxReplicas = 2, 5
 		}, []gcp.DispatchRoleConnectionTerm{
-			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: 88},
-			{Name: roleDispatchWorker, PodsAtOneTime: 11, ConnectionsPerPod: 124},
-		}, 1804},
+			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: apiRooms},
+			{Name: roleDispatchWorker, PodsAtOneTime: 11, ConnectionsPerPod: worker},
+		}, 5*apiRooms + 11*worker},
 		{"hold prevents overlap", func(a *gcp.DispatchArgs) {
 			a.Roles[1].Autoscaler.MinReplicas, a.Roles[1].Autoscaler.MaxReplicas = 2, 5
 			a.ReplaceUnderHold = true
 		}, []gcp.DispatchRoleConnectionTerm{
-			{Name: roleDispatchName, PodsAtOneTime: 2, ConnectionsPerPod: 88},
-			{Name: roleDispatchWorker, PodsAtOneTime: 5, ConnectionsPerPod: 124},
-		}, 796},
+			{Name: roleDispatchName, PodsAtOneTime: 2, ConnectionsPerPod: apiRooms},
+			{Name: roleDispatchWorker, PodsAtOneTime: 5, ConnectionsPerPod: worker},
+		}, 2*apiRooms + 5*worker},
 		{"hold recreates a surging entry", func(a *gcp.DispatchArgs) {
 			a.Roles[0].MaxSurge = pulumi.IntRef(2)
 			a.ReplaceUnderHold = true
 		}, []gcp.DispatchRoleConnectionTerm{
-			{Name: roleDispatchName, PodsAtOneTime: 2, ConnectionsPerPod: 88},
-			{Name: roleDispatchWorker, PodsAtOneTime: 4, ConnectionsPerPod: 124},
-		}, 672},
+			{Name: roleDispatchName, PodsAtOneTime: 2, ConnectionsPerPod: apiRooms},
+			{Name: roleDispatchWorker, PodsAtOneTime: 4, ConnectionsPerPod: worker},
+		}, 2*apiRooms + 4*worker},
 		{"all beside worker", func(a *gcp.DispatchArgs) {
 			a.Roles[0].Roles = []string{"all"}
 		}, []gcp.DispatchRoleConnectionTerm{
-			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: 128},
-			{Name: roleDispatchWorker, PodsAtOneTime: 4, ConnectionsPerPod: 124},
-		}, 1136},
+			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: all},
+			{Name: roleDispatchWorker, PodsAtOneTime: 4, ConnectionsPerPod: worker},
+		}, 5*all + 4*worker},
 		{"worker shares 16 connections", func(a *gcp.DispatchArgs) {
 			a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(16)}
 		}, []gcp.DispatchRoleConnectionTerm{
-			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: 88},
-			{Name: roleDispatchWorker, PodsAtOneTime: 4, ConnectionsPerPod: 76},
-		}, 744},
+			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: apiRooms},
+			{Name: roleDispatchWorker, PodsAtOneTime: 4, ConnectionsPerPod: workerSharing16},
+		}, 5*apiRooms + 4*workerSharing16},
 		{"legacy mode accounts for all roles", func(a *gcp.DispatchArgs) {
 			a.Roles, a.Replicas = nil, pulumi.IntRef(2)
 		}, []gcp.DispatchRoleConnectionTerm{
-			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: 128},
-		}, 640},
+			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: perPod},
+		}, 5 * perPod},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := dispatchRoleArgs()
@@ -401,7 +407,8 @@ func TestDispatchRollsAndCountsAnEntryByItsMaxSurge(t *testing.T) {
 			args.Roles[0].MaxSurge = row.maxSurge
 			args.Roles[1].MaxSurge = pulumi.IntRef(3)
 			const workerPods = 4
-			api, worker := row.pods*88, workerPods*124
+			apiDemand, workerDemand := store.ConnectionsFor(roles.Of(roles.API, roles.Rooms), store.PoolSizes{}), store.ConnectionsFor(roles.Of(roles.Worker), store.PoolSizes{})
+			api, worker := row.pods*apiDemand, workerPods*workerDemand
 			args.ConnectionBudget = &gcp.DispatchConnectionBudgetArgs{
 				MaxConnections: api + worker + 3, // PostgreSQL reserves 3.
 				Roles:          map[string]int{"server": api, roleDispatchWorker: worker},
@@ -409,8 +416,8 @@ func TestDispatchRollsAndCountsAnEntryByItsMaxSurge(t *testing.T) {
 			terms, _, err := gcp.DispatchRoleConnections(args)
 			require.NoError(t, err)
 			require.Equal(t, []gcp.DispatchRoleConnectionTerm{
-				{Name: roleDispatchName, PodsAtOneTime: uint64(row.pods), ConnectionsPerPod: 88},
-				{Name: roleDispatchWorker, PodsAtOneTime: workerPods, ConnectionsPerPod: 124},
+				{Name: roleDispatchName, PodsAtOneTime: uint64(row.pods), ConnectionsPerPod: apiDemand},
+				{Name: roleDispatchWorker, PodsAtOneTime: workerPods, ConnectionsPerPod: workerDemand},
 			}, terms, "the count")
 
 			m := renderDispatchRoles(t, args)
@@ -423,6 +430,75 @@ func TestDispatchRollsAndCountsAnEntryByItsMaxSurge(t *testing.T) {
 			}
 		})
 	}
+}
+
+// With roles and migrateStep, the one migrate Job runs the pod of the entry that runs api: its
+// image, environment (DISPATCH_ROLES and its connection budget among it), resources, mounts, init
+// containers, volumes and account, with envoy-dispatch migrate as its command. Every entry's
+// Deployment depends on the Job and takes the probes, pre-stop hook and apply wait the single app
+// takes with migrateStep. The Job counts in roles.server alone, as one more process at
+// dispatchConnectionsPerPod: roles.server holding the api entry's pods and the Job is taken, and
+// that entry renders one more process while the worker renders its pods; one connection less is
+// refused, naming the Job's term in the account.
+func TestTheMigrateJobRunsTheAPIEntrysPodBeforeEveryEntry(t *testing.T) {
+	t.Parallel()
+	args := dispatchRoleArgs()
+	args.MigrateStep = true
+	terms, total, err := gcp.DispatchRoleConnections(args)
+	require.NoError(t, err)
+	require.Len(t, terms, 2)
+	api, worker := terms[0], terms[1]
+	require.Equal(t, perPod, api.MigrateJobConnections, "the Job counts beside the api entry")
+	require.Zero(t, worker.MigrateJobConnections, "the Job counts beside no other entry")
+	apiBudget := int(api.PodsAtOneTime)*api.ConnectionsPerPod + perPod
+	workerBudget := int(worker.PodsAtOneTime) * worker.ConnectionsPerPod
+	require.Equal(t, apiBudget+workerBudget, total)
+	args.ConnectionBudget = &gcp.DispatchConnectionBudgetArgs{
+		MaxConnections: total + 3, // PostgreSQL reserves 3.
+		Roles:          map[string]int{"server": apiBudget, roleDispatchWorker: workerBudget},
+	}
+
+	m := renderDispatchRoles(t, args)
+	job := renderedPodTemplate(m.One(t, dispatchMigrateJobType))
+	app := deploymentPodTemplate(t, m, roleDispatchName)
+	jobSpec, appSpec := job["spec"].(map[string]any), app["spec"].(map[string]any)
+	for _, key := range []string{"initContainers", "volumes", "serviceAccountName"} {
+		require.Equal(t, appSpec[key], jobSpec[key], key)
+	}
+	jobContainer, appContainer := podContainer(t, job, "envoy-dispatch"), podContainer(t, app, "envoy-dispatch")
+	for _, key := range []string{"image", "env", "volumeMounts", "resources"} {
+		require.Equal(t, appContainer[key], jobContainer[key], key)
+	}
+	require.Equal(t, []any{"/usr/local/bin/envoy-dispatch", "migrate"}, jobContainer["command"])
+	require.Equal(t, "api,rooms", containerEnv(t, jobContainer)["DISPATCH_ROLES"])
+
+	single := runDispatchWithMigrateStep(t, nil)
+	singleTimeouts := single.Named(t, deploymentType, "example-dispatch").RPC.GetCustomTimeouts()
+	singleContainer := podContainer(t, deploymentPodTemplate(t, single, "example-dispatch"), "envoy-dispatch")
+	jobURN := "urn:pulumi:s::p::" + dispatchType + "$" + dispatchMigrateJobType + "::migrate-" + roleDispatchName
+	for name, processes := range map[string]uint64{roleDispatchName: api.PodsAtOneTime + 1, roleDispatchWorker: worker.PodsAtOneTime} {
+		deployment := m.Named(t, deploymentType, name)
+		require.Contains(t, deployment.RPC.GetDependencies(), jobURN, "%s depends on the migrate Job", name)
+		timeouts := deployment.RPC.GetCustomTimeouts()
+		require.Equal(t, singleTimeouts.GetCreate(), timeouts.GetCreate(), name)
+		require.Equal(t, singleTimeouts.GetUpdate(), timeouts.GetUpdate(), name)
+		container := podContainer(t, deploymentPodTemplate(t, m, name), "envoy-dispatch")
+		for _, key := range []string{"startupProbe", "readinessProbe", "livenessProbe", "lifecycle"} {
+			require.Equal(t, singleContainer[key], container[key], "%s's %s", name, key)
+		}
+		env := containerEnv(t, container)
+		require.Equal(t, "on", env["DISPATCH_MIGRATE_STEP"], name)
+		require.Equal(t, strconv.FormatUint(processes, 10), env["DISPATCH_CONNECTION_PROCESSES"], name)
+	}
+
+	args.ConnectionBudget.Roles["server"]--
+	_, err = gcp.ResolveDispatch(args)
+	requireInputError(t, err, "connectionBudget.roles")
+	require.ErrorContains(t, err, fmt.Sprintf("connectionBudget.roles.server %d is under the %d connections role entry %q can hold with %d pods and the migrate Job at one time",
+		apiBudget-1, apiBudget, roleDispatchName, api.PodsAtOneTime))
+	require.ErrorContains(t, err, fmt.Sprintf("role entry %q: %d pods × %d connections + migrate Job 1 × %d = %d against roles.server %d",
+		roleDispatchName, api.PodsAtOneTime, api.ConnectionsPerPod, perPod, apiBudget, apiBudget-1))
+	require.ErrorContains(t, err, fmt.Sprintf("raise roles.server to at least %d", apiBudget))
 }
 
 func TestDispatchRendersAnEntrysPoolSizes(t *testing.T) {

@@ -42,9 +42,9 @@ const (
 // the wait in another and lets the lock go lockWaitPastTheDefault after the waiter's backend
 // queued behind it. The wait answers nil, and its transaction reads the role's default again. A
 // shared wait waits behind an exclusive hold.
+//
+//nolint:paralleltest // every statement of each row runs under the 200 ms role default it gives its database (lockWaitRoleDefault, testdb.WithRoleStatementTimeout), a wall-clock bound parallel tests' load could push a statement around the wait past.
 func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
-	// Not parallel: every statement of each row runs under the role's default of 200 ms, a
-	// wall-clock bound the parallel tests' load could push a statement around the wait past.
 	ctx := context.Background()
 	s, owners := openOwnerLockStore(t)
 	var name string
@@ -138,8 +138,9 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 // role's default longer than the transaction's bound, a wait on a held lock ends with SQLSTATE
 // 57014 at the transaction's bound, and a wait whose holder lets go inside that bound answers nil
 // and leaves the transaction's bound in force after it.
+//
+//nolint:paralleltest // its ends-at-the-bound subtests hold a wait to ending within 500 ms (pastBound) of queuing under the transaction's own 200 ms bound, a wall-clock bound parallel tests' load could push past.
 func TestALockWaitKeepsATransactionsOwnBound(t *testing.T) {
-	// Not parallel: the kept-bound subtest measures a wall-clock wait against a 200 ms bound.
 	ctx := context.Background()
 	s := openEmptyTestStore(t)
 	var name string
@@ -263,8 +264,9 @@ func lockWaitTimeoutIn(t *testing.T, tx pgx.Tx) time.Duration {
 // session's default for a lock wait and still keeps a bound its transaction set of its own:
 // LiftDefaultStatementTimeout reads pg_settings where defaultStatementTimeout is absent (an empty
 // string after discard all, NULL when never recorded).
+//
+//nolint:paralleltest // every statement runs under the 200 ms role default it gives its database (lockWaitRoleDefault, testdb.WithRoleStatementTimeout), and its keeps-a-bound subtests hold a wait to ending within 600 ms (pastBound) of queuing under a 300 ms bound (assertLockWaitKeepsOwnBound): wall-clock bounds parallel tests' load could push past.
 func TestALockWaitFallsBackToPgSettingsWhenTheRecordedDefaultIsAbsent(t *testing.T) {
-	// Not parallel: every subtest measures waits against 200 ms and 300 ms bounds.
 	ctx := context.Background()
 	s := openEmptyTestStore(t)
 	var name string
@@ -361,8 +363,9 @@ func TestALockWaitFallsBackToPgSettingsWhenTheRecordedDefaultIsAbsent(t *testing
 // default (the one it opened with and recorded in defaultStatementTimeout), and one opened after
 // lifts the new default - as on the boot that applies the role-default migration, where the pool
 // opened before the migration starts at 0 and connections opened after start at the role's default.
+//
+//nolint:paralleltest // its connections run under role defaults of 200 ms and 300 ms (testdb.WithRoleStatementTimeout), and its keeps-a-bound subtests hold a wait to ending within 500 ms (pastOwnBound) of queuing under a 150 ms bound (assertLockWaitKeepsOwnBound): wall-clock bounds parallel tests' load could push past.
 func TestConnectionsAcrossARoleDefaultChangeEachLiftTheirOwnDefault(t *testing.T) {
-	// Not parallel: every subtest measures waits against 200 ms, 300 ms and 500 ms bounds.
 	ctx := context.Background()
 	s := openEmptyTestStore(t)
 	var name string

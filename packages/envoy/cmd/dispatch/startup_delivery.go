@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"log/slog"
-	"os"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -37,7 +36,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	// issue.deployed on a pull request's issue once its shipping run is known (LEGION-781).
 	var reconcile *delivery.Reconcile
 	if runner.allows(jobDeliveryReconcile) {
-		reconcile = delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RecordGitHubReads(recordGitHubRead)
+		reconcile = delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RecordGitHubReads(recordGitHubRead).ServesBuild(buildCommit)
 		reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
 		slog.Info("dispatch: automatic pull request close", "enabled", boot.ClosePullRequests)
 		if boot.ReconcileAtStart {
@@ -46,6 +45,9 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		if boot.DeliveryReconcileInterval > 0 {
 			reconcile.TickEvery(boot.DeliveryReconcileInterval)
 		}
+		if boot.ParentPullRequestReadEvery > 0 {
+			reconcile.ReadParentPullRequestsEvery(boot.ParentPullRequestReadEvery)
+		}
 		// Timer that stays.
 		runner.startJob(jobDeliveryReconcile, func() { reconcile.Run(ctx, leases.jobs[jobDeliveryReconcile]) })
 	}
@@ -53,18 +55,17 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	runner.startJob(jobDeployFanOut, func() {
 		delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)
 	})
-	// waitIntakes waits for the three intakes to stop once ctx is cancelled: the two delivery
-	// intakes and the Legion state intake. StartIntakes and legion.StartIntake each return their
-	// stop as a function a second call of which returns once the first has, so a second call of
+	// waitIntakes waits for the four intakes to stop once ctx is cancelled: the two delivery
+	// intakes, the Legion state intake and the CI intake. StartIntakes, legion.StartIntake and
+	// delivery.StartCIIntake each return their stop as a function a second call of which returns once the first has, so a second call of
 	// waitIntakes does too. The shutdown runs it before it closes the database pool: each stop
 	// closes its intakes' NATS clients after their Runs return, then waits for any hand-back
 	// finalizer to release its duty.Hold through that pool. A hold left in place for its TTL
 	// names the stopped process's deliver subject, which a process of the build before holds,
 	// binding by lookup, goes on delivering at, so the next holder would read that binding as a dead
 	// holder's and take it over. Every exit after the intakes start runs it too (exitAfterIntakes,
-	// stopIntakesOnExit, and the stop during the registry's admission wait), since each intake can
-	// hold its durable before this process serves anything. With no NATS client there is nothing
-	// to wait for.
+	// stopIntakesOnExit, and a step-off stop during admission), since an intake can hold its
+	// durable before this process serves requests. With no NATS client there is nothing to wait for.
 	if hasIntakes {
 		// The intake and the job intake (LEGION-690) each bind a durable, and the Legion state
 		// intake a third, so each takes a client of its own (delivery.StartIntakes,
@@ -99,7 +100,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			stop, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, leases.deliveryIntakes, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels, takeDeadline)
 			if err != nil {
 				slog.Error("dispatch delivery: connect NATS", "error", err)
-				os.Exit(1)
+				state.exitBoot()
 			}
 			stopIntakes = stop
 			if appCtx.GitHub() != nil {
@@ -122,17 +123,40 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 				slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)
 				cancel()
 				stopIntakes()
-				os.Exit(1)
+				state.exitBoot()
 			}
 			stopLegionIntake = stop
 			runner.recordJob(jobLegionIntake)
 		}
+		// The CI intake, the one writer of Dispatch's CI record, reads the GitHub lane's CI copies
+		// on the notification stream through its durable dispatch-ci, which it creates itself and
+		// never deletes. It needs no GitHub App. It takes a client of its own without the intakes'
+		// write deadline, since it publishes replay messages, payloads of up to the hub's 1 MiB. A
+		// connect that fails stops the other intakes before the exit, since they may hold their
+		// durables already.
+		stopCIIntake := func() {}
+		if runner.allows(jobCIIntake) {
+			connectCIIntake := func(name string) (*bus.Client, error) {
+				return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name))...)
+			}
+			stop, err := delivery.StartCIIntake(ctx, connectCIIntake, database.Pool, leases.ciIntake, state.met)
+			if err != nil {
+				slog.Error("dispatch: connect the CI intake to NATS", "error", err)
+				cancel()
+				stopIntakes()
+				stopLegionIntake()
+				state.exitBoot()
+			}
+			stopCIIntake = stop
+			runner.recordJob(jobCIIntake)
+		}
 		waitIntakes = func() {
 			stopIntakes()
 			stopLegionIntake()
+			stopCIIntake()
 		}
-	} else if runner.allows(jobDeliveryIntakes) || runner.allows(jobLegionIntake) {
-		slog.Info("dispatch: no NATS client — the delivery intakes and the Legion state intake are idle; the delivery reconcile alone still runs")
+	} else if runner.allows(jobDeliveryIntakes) || runner.allows(jobLegionIntake) || runner.allows(jobCIIntake) {
+		slog.Info("dispatch: no NATS client — the delivery intakes, the Legion state intake and the CI intake are idle; the delivery reconcile alone still runs")
 	}
 	state.reconcile = reconcile
 	state.waitIntakes = waitIntakes
@@ -141,10 +165,10 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 }
 
 // startsIntakes reports whether startDelivery starts an intake: with NATS, in a process whose
-// roles run the delivery intakes or the Legion state intake.
+// roles run the delivery intakes, the Legion state intake or the CI intake.
 func (state *startupState) startsIntakes() bool {
 	runner := &state.runner
-	return state.natsClient != nil && (runner.allows(jobDeliveryIntakes) || runner.allows(jobLegionIntake))
+	return state.natsClient != nil && (runner.allows(jobDeliveryIntakes) || runner.allows(jobLegionIntake) || runner.allows(jobCIIntake))
 }
 
 // pullRequestCloser uses the same GitHub and Envoy clients as the API.

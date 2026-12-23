@@ -15,6 +15,7 @@ import (
 	apiextensions "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apiextensions"
 	appsv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apps/v1"
 	autoscalingv2 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/autoscaling/v2"
+	batchv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/batch/v1"
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	metav1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/meta/v1"
 	networkingv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/networking/v1"
@@ -170,6 +171,17 @@ func secretChecksum(secret *corev1.Secret) pulumi.StringOutput {
 	return secret.Metadata.ResourceVersion().Elem()
 }
 
+func dispatchPodAnnotations(pdbMinAvailable int, secrets map[string]*corev1.Secret) pulumi.StringMap {
+	annotations := make(pulumi.StringMap, len(secrets)+1)
+	for name, secret := range secrets {
+		annotations["checksum/"+name] = secretChecksum(secret)
+	}
+	if pdbMinAvailable == 0 {
+		annotations[safeToEvictAnnotation] = pulumi.String("false")
+	}
+	return annotations
+}
+
 // answersProbe is a startup or liveness probe of the HTTP server on the container's loopback port,
 // and the clustered hub listener's readiness probe too (clusteredHubListenerPod): it fails only
 // when the process does not answer at all. It asks /livez, which runs no dependency check:
@@ -191,8 +203,12 @@ func answersProbe(port, periodSeconds, failureThreshold int) *corev1.ProbeArgs {
 // its /healthz, which checks the process's dependencies, so a pod whose Postgres or NATS is
 // unreachable is taken out of its Service without being restarted.
 func readyProbe(port, periodSeconds, timeoutSeconds, failureThreshold int) *corev1.ProbeArgs {
+	return dispatchHTTPProbe(port, "/healthz", periodSeconds, timeoutSeconds, failureThreshold)
+}
+
+func dispatchHTTPProbe(port int, path string, periodSeconds, timeoutSeconds, failureThreshold int) *corev1.ProbeArgs {
 	return &corev1.ProbeArgs{
-		Exec:          &corev1.ExecActionArgs{Command: pulumi.StringArray{pulumi.String("curl"), pulumi.String("-fsS"), pulumi.String("http://127.0.0.1:" + strconv.Itoa(port) + "/healthz")}},
+		Exec:          &corev1.ExecActionArgs{Command: pulumi.StringArray{pulumi.String("curl"), pulumi.String("-fsS"), pulumi.String("http://127.0.0.1:" + strconv.Itoa(port) + path)}},
 		PeriodSeconds: pulumi.Int(periodSeconds), TimeoutSeconds: pulumi.Int(timeoutSeconds), FailureThreshold: pulumi.Int(failureThreshold),
 	}
 }
@@ -206,14 +222,17 @@ func sleepPreStop(seconds int) *corev1.LifecycleArgs {
 }
 
 // Keep the app's apply wait and its startup probes on the same settings. The proxy is a native
-// sidecar: its startup probe must pass before envoy-dispatch starts. The app allows 30 minutes
-// because it migrates the database before listening.
+// sidecar: its startup probe must pass before envoy-dispatch starts. Without migrateStep the app
+// allows 30 minutes, because it migrates the database before listening; with it, the migrate Job
+// has migrated before the app rolls, and the app's startup asks /livez for a minute.
 const (
 	dispatchProxyStartupPeriodSeconds  = 1
 	dispatchProxyStartupTimeoutSeconds = 5
 	dispatchProxyStartupFailures       = 60
 	dispatchAppStartupPeriodSeconds    = 10
 	dispatchAppStartupFailures         = 180
+	dispatchStepStartupSeconds         = 2
+	dispatchStepStartupFailures        = 30
 	providerDeploymentAwaitSeconds     = 10 * 60
 )
 
@@ -223,10 +242,14 @@ const (
 // same margin also covers the pods after the first, which run no migration; the budget does not
 // grow with the replica count. Use the longer of the proxy probe's period and timeout: 60
 // attempts can each take 5 seconds, despite its 1-second period. Defaults: 35 + 300 + 1800 + 600
-// = 2735 seconds.
-func dispatchAppAwaitSeconds(graceSeconds int) int {
+// = 2735 seconds, and 35 + 300 + 60 + 600 = 995 seconds with migrateStep.
+func dispatchAppAwaitSeconds(graceSeconds int, migrateStep bool) int {
+	appStartup := dispatchAppStartupPeriodSeconds * dispatchAppStartupFailures
+	if migrateStep {
+		appStartup = dispatchStepStartupSeconds * dispatchStepStartupFailures
+	}
 	return graceSeconds + max(dispatchProxyStartupPeriodSeconds, dispatchProxyStartupTimeoutSeconds)*dispatchProxyStartupFailures +
-		dispatchAppStartupPeriodSeconds*dispatchAppStartupFailures + providerDeploymentAwaitSeconds
+		appStartup + providerDeploymentAwaitSeconds
 }
 
 func resources(cpu, memory string) *corev1.ResourceRequirementsArgs {
@@ -516,7 +539,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// role mark from that account alone, to the secrets broker and to Entra. The listener runs as
 	// <hostname>-listener, an account of its own granted the NATS seed and nothing else, or nothing
 	// at all with natsAudience, and the front door's pods as <hostname>-tailnet
-	// (newDispatchFrontDoor), so no pod but the app's can project a token naming <hostname>.
+	// (newDispatchFrontDoor); neither can project a token naming the app's account.
 	appAccount, err := corev1.NewServiceAccount(ctx, s.hostname, &corev1.ServiceAccountArgs{Metadata: metadata(s.hostname)}, child...)
 	if err != nil {
 		return dispatchAccountUIDs{}, err
@@ -616,6 +639,8 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		return dispatchAccountUIDs{}, err
 	}
 	uids := dispatchAccountUIDs{app: appUID, listener: nats.listenerUID}
+	// The migration Job, made only with migrateStep, waits for these and for its own policy.
+	migratePrerequisites := []pulumi.Resource{appAccount}
 
 	// One SecretProviderClass for each entry mountedSecrets lists, in its order, and none for any
 	// other, the classes differing in nothing else: the CSI driver reads each Secret Manager secret
@@ -639,12 +664,14 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			return joined.String()
 		}).(pulumi.StringOutput)
 		className := s.secretClassName(mounted.volume)
-		if _, err := apiextensions.NewCustomResource(ctx, className, &apiextensions.CustomResourceArgs{
+		class, err := apiextensions.NewCustomResource(ctx, className, &apiextensions.CustomResourceArgs{
 			ApiVersion: pulumi.String("secrets-store.csi.x-k8s.io/v1"), Kind: pulumi.String("SecretProviderClass"), Metadata: metadata(className),
 			OtherFields: kubernetes.UntypedArgs{"spec": pulumi.Map{"provider": pulumi.String("gke"), "parameters": pulumi.Map{"secrets": secretsYAML}}},
-		}, child...); err != nil {
+		}, child...)
+		if err != nil {
 			return dispatchAccountUIDs{}, err
 		}
+		migratePrerequisites = append(migratePrerequisites, class)
 	}
 
 	// Every pod reaches the listener, and in the SOCKS5 mode the front door's proxy, over the
@@ -681,8 +708,8 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		return append(env, dispatchListenerIdentityEnv(s, parts[1], listenerURL)...), nil
 	}).(corev1.EnvVarArrayOutput)
 
-	// Unset, the pods name no priority class. Set, the class is read once and every Deployment
-	// waits on the read: Kubernetes refuses every pod naming a class that does not exist, and at
+	// Unset, the pods name no priority class. Set, the class is read once and the workloads
+	// wait on the read: Kubernetes refuses every pod naming a class that does not exist, and at
 	// one replica Recreate would already have stopped the old pod, so a missing class fails the
 	// preview or update instead of leaving a workload down.
 	var priorityClassName pulumi.StringPtrInput
@@ -699,24 +726,17 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// deployment registers a workload and its PodDisruptionBudget
 	// when pdbMinAvailable is set. A pod wears app=<its own name> alone, which its Deployment's
 	// selector, its spreading (dispatchSpread) and its budget match. Service <hostname> selects
-	// the only app workload serving the API. Nil replicas leaves the count to the autoscaler.
-	// checksums names the component Secrets the pod's environment reads (secretChecksum). The
-	// template carries safe-to-evict only when no budget covers it (safeToEvictAnnotation).
+	// the only app workload serving the API. An autoscaled Deployment renders no replica count,
+	// leaving it to the autoscaler. The annotations carry checksums of Secrets the pod reads and
+	// safe-to-evict when no budget covers it (dispatchPodAnnotations).
 	// creator is whether the workload's pods create JetStream consumers, which the app's and the
 	// listener's do and the front door's do not: a creator's Deployment takes the writer hold's
 	// update rule (heldReplacement) while replaceUnderHold is set, and every other Deployment keeps
 	// the strategy its replica count (or the autoscaler's minimum) and maxSurge give it and is
 	// waited for.
-	deployment := func(name string, replicas, maxSurge int, autoscaled bool, pdbMinAvailable int, checksums map[string]*corev1.Secret, pod corev1.PodSpecArgs, creator bool, opts ...pulumi.ResourceOption) (*appsv1.Deployment, error) {
+	deployment := func(name string, replicas, maxSurge int, autoscaled bool, pdbMinAvailable int, annotations pulumi.StringMap, pod corev1.PodSpecArgs, creator bool, opts ...pulumi.ResourceOption) (*appsv1.Deployment, error) {
 		selector := &metav1.LabelSelectorArgs{MatchLabels: pulumi.StringMap{"app": pulumi.String(name)}}
 		pod.Affinity, pod.TopologySpreadConstraints = dispatchSpread(selector)
-		annotations := pulumi.StringMap{}
-		for secretName, secret := range checksums {
-			annotations["checksum/"+secretName] = secretChecksum(secret)
-		}
-		if pdbMinAvailable == 0 {
-			annotations[safeToEvictAnnotation] = pulumi.String("false")
-		}
 		pod.PriorityClassName = priorityClassName
 		opts = append(opts, priorityClassWait...)
 		meta, strategy := metadata(name), dispatchStrategyFor(replicas, maxSurge)
@@ -804,7 +824,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// carries the fetch token it needs.
 	if args.MergeWindowImage != "" {
 		mergeWindowName := dispatchMergeWindowName(s)
-		if _, err := deployment(mergeWindowName, 1, dispatchDefaultMaxSurge, false, 0, nil, dispatchMergeWindowPod(args.MergeWindowImage), false); err != nil {
+		if _, err := deployment(mergeWindowName, 1, dispatchDefaultMaxSurge, false, 0, dispatchPodAnnotations(0, nil), dispatchMergeWindowPod(args.MergeWindowImage), false); err != nil {
 			return dispatchAccountUIDs{}, err
 		}
 		if _, err := service(mergeWindowName, dispatchMergeWindowPort); err != nil {
@@ -858,7 +878,8 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		if err != nil {
 			return dispatchAccountUIDs{}, err
 		}
-		tailnet, err := deployment(tailnetName, s.frontDoorReplicas, dispatchDefaultMaxSurge, false, s.disruption.frontDoorPDBMinAvailable, checksums, frontDoorPod, false, frontDoorOpts...)
+		tailnet, err := deployment(tailnetName, s.frontDoorReplicas, dispatchDefaultMaxSurge, false, s.disruption.frontDoorPDBMinAvailable,
+			dispatchPodAnnotations(s.disruption.frontDoorPDBMinAvailable, checksums), frontDoorPod, false, frontDoorOpts...)
 		if err != nil {
 			return dispatchAccountUIDs{}, err
 		}
@@ -942,37 +963,16 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if nats.seeded {
 		listenerPod.InitContainers = corev1.ContainerArray{seedStatContainer(listenerContainer, natsMount)}
 	}
-	if _, err := deployment(listenerName, s.listenerReplicas, dispatchDefaultMaxSurge, false, s.disruption.listenerPDBMinAvailable, map[string]*corev1.Secret{listenerName: listenerSecret}, listenerPod, true, frontDoor, listenerGrants); err != nil {
+	listenerAnnotations := dispatchPodAnnotations(s.disruption.listenerPDBMinAvailable, map[string]*corev1.Secret{listenerName: listenerSecret})
+	if _, err := deployment(listenerName, s.listenerReplicas, dispatchDefaultMaxSurge, false, s.disruption.listenerPDBMinAvailable, listenerAnnotations, listenerPod, true, frontDoor, listenerGrants); err != nil {
 		return dispatchAccountUIDs{}, err
 	}
 	if _, err := service(listenerName, core.DefaultListenerPort); err != nil {
 		return dispatchAccountUIDs{}, err
 	}
 
-	// A pod leaves routing asynchronously, and it does so alongside its own shutdown rather than
-	// after it: the control plane takes the pod out of its EndpointSlice as soon as the deletion
-	// timestamp appears, concurrently with the kubelet beginning graceful termination - the
-	// pre-stop hook first, SIGTERM once the hook returns - and that removal then has to reach
-	// every node's proxy and Tailscale Serve. envoy-dispatch closes its HTTP listener as the
-	// signal arrives (packages/envoy/cmd/dispatch/shutdown.go), so the pre-stop wait runs
-	// alongside the propagation and is sized to outlast it, holding the container open across that
-	// window: a pod still being sent requests still answers them, and the image
-	// (debian:bookworm-slim) carries /bin/sleep. The kubelet spends the hook and the signalled
-	// shutdown inside the one terminationGracePeriodSeconds, so a wait is taken out of the
-	// server's shutdown unless the pod's budget covers both: the wait is preStopSeconds (5 s of
-	// routing window by default) and the grace period terminationGracePeriodSeconds (35 s by
-	// default), which newDispatchDrain refuses under that wait plus the 30 s
-	// cmd/dispatch/shutdown.go builds its shutdown for (stopGrace = 30 * time.Second, copied as
-	// dispatchStopGraceSeconds). So the wait is raised only beside a grace period that covers it,
-	// while a longer grace period may be set alone; a wait the grace period does not cover would
-	// spend the document service's five-second reserve and kill a write still waiting on a lock
-	// mid-commit.
-	// The listener's container waits its own 5 s for the same reason (sleepPreStop); the front
-	// door's tailscale container drains the Tailscale Service and logs its node out instead
-	// (tailnetPreStop).
-	appPreStop := sleepPreStop(s.preStopSeconds)
-	// The app's container alone carries the broker relay, the GitHub App and the merge-group
-	// cancel's App: the listener and the front door take none of them.
+	// The app and its migrate Job share this environment. The listener and front door do not
+	// use the broker relay, the GitHub App or the merge-group cancel's App settings.
 	appEnv := corev1.EnvVarArray{valueEnv("HOME", "/home/envoy"), secretEnv("DATABASE_URL", dispatchSecretName, "DATABASE_URL")}
 	if s.sharedAgentToken {
 		appEnv = append(appEnv, secretEnv("DISPATCH_AGENT_TOKEN", dispatchSecretName, "DISPATCH_AGENT_TOKEN"))
@@ -1001,31 +1001,20 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	// The four sign-in variables render together or not at all, in the place they always held, so
 	// a deployment with sign-in on renders what it always rendered (gcp/testdata/dispatch-pod.golden)
-	// and one without it names no client, no issuer and no domain: Dispatch then asks nobody to
-	// sign in. DISPATCH_SIGNIN_OUTSIDE follows the domain only with signInOutside, which needs
-	// sign-in on, and DISPATCH_SIGNIN_WORKSPACE_DOMAINS follows them only with signInWorkspaceDomains,
-	// which needs sign-in on too: the entries comma-joined, as Dispatch splits them. The IAP door's
-	// three variables take that same place, since the resolver refuses the Google client beside it,
-	// and render only with iapAudience: the identity mode, the audience, and the domain whose
-	// accounts may use Dispatch, which Dispatch holds the signed header's hd claim to. A deployment
-	// without it names no identity mode, and Dispatch keeps its default. DISPATCH_SERVER_URL is the
-	// address a reader is sent back to, so it is the url output's own derivation (serverURL) and
-	// never a second spelling of it.
+	// and one without it names no client, no issuer and no domain. DISPATCH_SIGNIN_WORKSPACE_DOMAINS
+	// follows the domain only with signInWorkspaceDomains, which needs sign-in on: the entries
+	// comma-joined. The IAP door's three variables take that same place: the identity mode, the
+	// audience, and the domain whose accounts may use Dispatch. DISPATCH_SERVER_URL is also the url
+	// output's derivation (serverURL).
 	// DISPATCH_SERVED_ORIGINS and then DISPATCH_FORMER_ORIGINS follow it, each only with a list to
-	// render; DISPATCH_OUTSIDE_ORIGIN follows them only with outsideOrigin, and
-	// DISPATCH_SIGNIN_PASSKEY follows that only with signInPasskey, which needs outsideOrigin; then
-	// DISPATCH_TRUSTED_PROXY_RANGES, only with trustedProxyRanges, in every mode, and
+	// render, then DISPATCH_TRUSTED_PROXY_RANGES, only with trustedProxyRanges, in every mode, and
 	// DISPATCH_CONVERSATION_FRAME_ORIGINS, only with conversationFrameOrigins, in every mode that
-	// takes it. So a deployment that sets none of these inputs renders byte for byte what it always
-	// rendered.
+	// takes it.
 	// DISPATCH_PARENT_STATUS_RULE_PROJECTS comes next, only with parentStatusRuleProjects, in every
 	// mode: it is no sign-in setting, and after the origins it moves none of the variables above it.
 	if s.signInOn {
 		appEnv = append(appEnv, secretEnv("DISPATCH_SIGNIN_CLIENT_SECRET", dispatchSecretName, "DISPATCH_SIGNIN_CLIENT_SECRET"),
 			valueEnv("DISPATCH_SIGNIN_ISSUER", "https://accounts.google.com"), valueEnv("DISPATCH_SIGNIN_CLIENT_ID", s.signIn.clientID), valueEnv("DISPATCH_SIGNIN_DOMAIN", s.signIn.domain))
-		if s.signInOutside {
-			appEnv = append(appEnv, valueEnv("DISPATCH_SIGNIN_OUTSIDE", "1"))
-		}
 		if len(s.signInWorkspaceDomains) > 0 {
 			appEnv = append(appEnv, valueEnv("DISPATCH_SIGNIN_WORKSPACE_DOMAINS", strings.Join(s.signInWorkspaceDomains, ",")))
 		}
@@ -1042,12 +1031,6 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(s.formerOrigins) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_FORMER_ORIGINS", strings.Join(s.formerOrigins, ",")))
 	}
-	if s.outsideOrigin != "" {
-		appEnv = append(appEnv, valueEnv("DISPATCH_OUTSIDE_ORIGIN", s.outsideOrigin))
-		if s.signInPasskey {
-			appEnv = append(appEnv, valueEnv("DISPATCH_SIGNIN_PASSKEY", "1"))
-		}
-	}
 	if len(s.trustedProxyRanges) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_TRUSTED_PROXY_RANGES", strings.Join(s.trustedProxyRanges, ",")))
 	}
@@ -1056,6 +1039,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	if len(s.parentStatusRuleProjects) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_PARENT_STATUS_RULE_PROJECTS", strings.Join(s.parentStatusRuleProjects, ",")))
+	}
+	if s.migrateStep {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MIGRATE_STEP", "on"))
 	}
 	if s.issueCreateScope {
 		appEnv = append(appEnv, valueEnv("DISPATCH_ISSUE_CREATE_SCOPE", "on"))
@@ -1238,62 +1224,25 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		// deployment that leaves it unset renders the pod it always had.
 		appEnv = append(appEnv, valueEnv("DISPATCH_API_V1_END", s.apiV1End))
 	}
-	// cloud-sql-proxy serves its health endpoints on 9801 (--health-check): /startup once its
-	// listener is up, which gates envoy-dispatch's start, and /liveness while the process answers,
-	// so a hung proxy is restarted rather than leaving the pod unready for ever. The kubelet probes
-	// from the pod's own node, which the app's NetworkPolicy does not fence. The proxy gets 60
-	// startup attempts; envoy-dispatch gets 30 minutes to migrate before liveness takes over.
-	// Each app Deployment's Create and Update timeouts cover both windows and the old pod's grace
-	// (dispatchAppAwaitSeconds).
-	proxyStartup := &corev1.ProbeArgs{
-		HttpGet:       &corev1.HTTPGetActionArgs{Path: pulumi.String("/startup"), Port: pulumi.Int(9801)},
-		PeriodSeconds: pulumi.Int(dispatchProxyStartupPeriodSeconds), TimeoutSeconds: pulumi.Int(dispatchProxyStartupTimeoutSeconds), FailureThreshold: pulumi.Int(dispatchProxyStartupFailures),
-	}
-	proxyLiveness := &corev1.ProbeArgs{
-		HttpGet:       &corev1.HTTPGetActionArgs{Path: pulumi.String("/liveness"), Port: pulumi.Int(9801)},
-		PeriodSeconds: pulumi.Int(10), TimeoutSeconds: pulumi.Int(5), FailureThreshold: pulumi.Int(3),
-	}
-	appReady := readyProbe(8766, 10, 3, 3)
-	appReady.InitialDelaySeconds = pulumi.Int(5)
-	proxyContainer := corev1.ContainerArgs{
-		Name: pulumi.String("cloud-sql-proxy"), Image: pulumi.String(s.images.proxy), RestartPolicy: pulumi.String("Always"),
-		Args:      pulumi.StringArray{pulumi.String("--private-ip"), pulumi.String("--structured-logs"), pulumi.String("--address=127.0.0.1"), pulumi.String("--port=5432"), pulumi.String("--health-check"), pulumi.String("--http-address=0.0.0.0"), pulumi.String("--http-port=9801"), database.connectionName},
-		Resources: sizedResources(s.appResources.proxyCPU, s.appResources.proxyMemory, s.appResources.proxyEphemeralStorage), SecurityContext: &corev1.SecurityContextArgs{RunAsNonRoot: pulumi.Bool(true)},
-		StartupProbe: proxyStartup, LivenessProbe: proxyLiveness,
-	}
-	appStartup, appLiveness := answersProbe(8766, dispatchAppStartupPeriodSeconds, dispatchAppStartupFailures), answersProbe(8766, 10, 3)
-	appPod := func(cpu, memory string, env corev1.EnvVarArray) corev1.PodSpecArgs {
-		appContainer := corev1.ContainerArgs{
-			Name: pulumi.String("envoy-dispatch"), Image: pulumi.String(s.images.envoy), Command: pulumi.StringArray{pulumi.String("/usr/local/bin/envoy-dispatch")}, Resources: sizedResources(cpu, memory, s.appResources.appEphemeralStorage), Env: env, VolumeMounts: appMounts, Lifecycle: appPreStop,
-			StartupProbe: appStartup, LivenessProbe: appLiveness, ReadinessProbe: appReady,
+	const dispatchCommand = "/usr/local/bin/envoy-dispatch"
+	// appContainer is an app workload's envoy-dispatch container without the probes and the
+	// pre-stop hook, which the migrate Job's copy of it does not take.
+	appContainer := func(cpu, memory string, env corev1.EnvVarArray) corev1.ContainerArgs {
+		return corev1.ContainerArgs{
+			Name: pulumi.String("envoy-dispatch"), Image: pulumi.String(s.images.envoy),
+			Command:   pulumi.StringArray{pulumi.String(dispatchCommand)},
+			Resources: sizedResources(cpu, memory, s.appResources.appEphemeralStorage),
+			Env:       env, VolumeMounts: appMounts,
 		}
-		// With the seed, seed-stat runs first (seedStatContainer), on envoy-dispatch's image, so the
-		// pod's log shows the seed file's attributes as the app finds them through the CSI driver; it
-		// ends before the proxy sidecar starts, and the one-off `versions` pod (README.md) takes the
-		// proxy alone.
+	}
+	// With the seed, seed-stat runs before the proxy, as on the listener pod. Every app pod and
+	// the migrate Job keep that diagnostic with their container's image, resources and seed mount.
+	appPod := func(container corev1.ContainerArgs) corev1.PodSpecArgs {
 		var appInit corev1.ContainerArray
 		if nats.seeded {
-			appInit = append(appInit, seedStatContainer(appContainer, natsMount))
+			appInit = append(appInit, seedStatContainer(container, natsMount))
 		}
-		return corev1.PodSpecArgs{
-			ServiceAccountName: pulumi.String(s.hostname), TerminationGracePeriodSeconds: pulumi.Int(s.graceSeconds), EnableServiceLinks: pulumi.Bool(false),
-			InitContainers: append(appInit, proxyContainer),
-			Containers:     corev1.ContainerArray{appContainer},
-			Volumes:        appVolumes,
-		}
-	}
-	// envoy-dispatch reads the dispatch Secret and ENVOY_TOKEN from the listener's, so a change to
-	// either rolls the app.
-	appChecksums := map[string]*corev1.Secret{dispatchSecretName: dispatchSecret, listenerName: listenerSecret}
-	waitForAppGrants := pulumi.DependsOn(appGrants)
-	appWait := (time.Duration(dispatchAppAwaitSeconds(s.graceSeconds)) * time.Second).String()
-	appTimeouts := pulumi.Timeouts(&pulumi.CustomTimeouts{Create: appWait, Update: appWait})
-	if len(s.roles) == 0 {
-		env := s.connectionBudgets[s.hostname].appendEnv(withEventStore(appEnv, true))
-		pod := appPod(s.appResources.appCPU, s.appResources.appMemory, env)
-		if _, err := deployment(s.hostname, s.replicas, dispatchDefaultMaxSurge, false, s.disruption.appPDBMinAvailable, appChecksums, pod, true, waitForAppGrants, appTimeouts); err != nil {
-			return dispatchAccountUIDs{}, err
-		}
+		return dispatchAppPod(s, &container, appInit, appVolumes, database.connectionName, priorityClassName)
 	}
 	// The Deployment of the entry that runs api waits for the Deployment of each other entry, so
 	// the other entries register first and the entry that runs api last: an apply makes each other
@@ -1307,14 +1256,119 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if api := slices.IndexFunc(s.roles, dispatchRole.hasAPI); api >= 0 {
 		ordered = append(ordered, s.roles[api])
 	}
-	var others []pulumi.Resource
+	// One container for each app Deployment, in the order they register: the single app's without
+	// roles, or each entry's of ordered, so the last runs api either way.
+	containers := make([]corev1.ContainerArgs, 0, max(1, len(ordered)))
+	if len(ordered) == 0 {
+		env := s.connectionBudgets[s.hostname].appendEnv(withEventStore(appEnv, true))
+		containers = append(containers, appContainer(s.appResources.appCPU, s.appResources.appMemory, env))
+	}
 	for _, entry := range ordered {
-		opts := []pulumi.ResourceOption{waitForAppGrants, appTimeouts}
+		env := dispatchRoleEnv(withEventStore(appEnv, entry.runsWorker()), entry, s.connectionBudgets[entry.name])
+		containers = append(containers, appContainer(entry.cpu, entry.memory, env))
+	}
+	// Every app workload and the migrate Job read the Dispatch Secret and ENVOY_TOKEN from the
+	// listener's. Their resource versions roll every template, so a change runs the Job before
+	// rolling the app.
+	appSecrets := map[string]*corev1.Secret{dispatchSecretName: dispatchSecret, listenerName: listenerSecret}
+	appGrantWait := pulumi.DependsOn(appGrants)
+	appOpts := []pulumi.ResourceOption{appGrantWait}
+	if s.migrateStep {
+		jobName := "migrate-" + s.hostname
+		migrate := containers[len(containers)-1]
+		migrate.Command = pulumi.StringArray{pulumi.String(dispatchCommand), pulumi.String("migrate")}
+		jobPod := appPod(migrate)
+		jobPod.RestartPolicy = pulumi.String("OnFailure")
+		// Keep the migration pod out of the app Service and PDB. Job names are auto-generated
+		// so changes to the immutable pod template can replace the Job without a name collision.
+		jobLabels := map[string]string{"dispatch-migrate": s.hostname}
+		jobPodAnnotations := dispatchPodAnnotations(0, appSecrets)
+		// The app's policy does not select the Job. Fence the proxy's health port on its pod
+		// too, without blocking health checks from the node that runs it.
+		jobPolicy, err := networkPolicy(ctx, jobName, s.namespace, jobLabels, nil, child...)
+		if err != nil {
+			return dispatchAccountUIDs{}, err
+		}
+		migratePrerequisites = append(migratePrerequisites, jobPolicy)
+		jobWait := dispatchMigrateJobWait(s.migrateDeadlineSeconds)
+		jobOpts := append([]pulumi.ResourceOption{
+			pulumi.Timeouts(&pulumi.CustomTimeouts{Create: jobWait, Update: jobWait}),
+			pulumi.DependsOn(migratePrerequisites), pulumi.DependsOn(database.migrateWaitFor), appGrantWait,
+		}, priorityClassWait...)
+		job, err := batchv1.NewJob(ctx, jobName, &batchv1.JobArgs{
+			Metadata: &metav1.ObjectMetaArgs{
+				Namespace:   pulumi.String(s.namespace),
+				Annotations: pulumi.StringMap{"pulumi.com/replaceUnready": pulumi.String("true")},
+			},
+			Spec: &batchv1.JobSpecArgs{
+				BackoffLimit:          pulumi.Int(2),
+				ActiveDeadlineSeconds: pulumi.Int(s.migrateDeadlineSeconds),
+				Template: corev1.PodTemplateSpecArgs{
+					Metadata: &metav1.ObjectMetaArgs{Labels: pulumi.ToStringMap(jobLabels), Annotations: jobPodAnnotations},
+					Spec:     jobPod,
+				},
+			},
+		}, append(jobOpts, child...)...)
+		if err != nil {
+			return dispatchAccountUIDs{}, err
+		}
+		appOpts = append(appOpts, pulumi.DependsOn([]pulumi.Resource{job}))
+	}
+
+	// A pod leaves routing asynchronously, and it does so alongside its own shutdown rather than
+	// after it: the control plane takes the pod out of its EndpointSlice as soon as the deletion
+	// timestamp appears, concurrently with the kubelet beginning graceful termination - the
+	// pre-stop hook first, SIGTERM once the hook returns - and that removal then has to reach
+	// every node's proxy and Tailscale Serve. envoy-dispatch closes its HTTP listener as the
+	// signal arrives (packages/envoy/cmd/dispatch/shutdown.go), so the pre-stop wait runs
+	// alongside the propagation and is sized to outlast it, holding the container open across that
+	// window: a pod still being sent requests still answers them, and the image
+	// (debian:bookworm-slim) carries /bin/sleep. The kubelet spends the hook and the signalled
+	// shutdown inside the one terminationGracePeriodSeconds, so a wait is taken out of the
+	// server's shutdown unless the pod's budget covers both: the wait is preStopSeconds (5 s of
+	// routing window by default) and the grace period terminationGracePeriodSeconds (35 s by
+	// default), which newDispatchDrain refuses under that wait plus the 30 s
+	// cmd/dispatch/shutdown.go builds its shutdown for (stopGrace = 30 * time.Second, copied as
+	// dispatchStopGraceSeconds). So the wait is raised only beside a grace period that covers it,
+	// while a longer grace period may be set alone; a wait the grace period does not cover would
+	// spend the document service's five-second reserve and kill a write still waiting on a lock
+	// mid-commit.
+	// The listener's container waits its own 5 s for the same reason (sleepPreStop); the front
+	// door's tailscale container drains the Tailscale Service and logs its node out instead
+	// (tailnetPreStop).
+	appPreStop := sleepPreStop(s.preStopSeconds)
+	appLiveness := answersProbe(8766, 10, 3)
+	var appStartup, appReady *corev1.ProbeArgs
+	if s.migrateStep {
+		appReady = dispatchHTTPProbe(8766, "/readyz", 5, 2, 3)
+		appReady.InitialDelaySeconds = pulumi.Int(2)
+		appStartup = dispatchHTTPProbe(8766, "/livez", dispatchStepStartupSeconds, dispatchStepStartupSeconds, dispatchStepStartupFailures)
+	} else {
+		appReady = readyProbe(8766, 10, 3, 3)
+		appReady.InitialDelaySeconds = pulumi.Int(5)
+		appStartup = answersProbe(8766, dispatchAppStartupPeriodSeconds, dispatchAppStartupFailures)
+	}
+	servingPod := func(container corev1.ContainerArgs) corev1.PodSpecArgs {
+		container.Lifecycle, container.StartupProbe, container.LivenessProbe, container.ReadinessProbe = appPreStop, appStartup, appLiveness, appReady
+		return appPod(container)
+	}
+	// The apply waits for each app rollout as long as its pod may take to start.
+	appWait := (time.Duration(dispatchAppAwaitSeconds(s.graceSeconds, s.migrateStep)) * time.Second).String()
+	appOpts = append(appOpts, pulumi.Timeouts(&pulumi.CustomTimeouts{Create: appWait, Update: appWait}))
+	if len(s.roles) == 0 {
+		if _, err := deployment(s.hostname, s.replicas, dispatchDefaultMaxSurge, false, s.disruption.appPDBMinAvailable,
+			dispatchPodAnnotations(s.disruption.appPDBMinAvailable, appSecrets), servingPod(containers[0]), true, appOpts...); err != nil {
+			return dispatchAccountUIDs{}, err
+		}
+	}
+	var others []pulumi.Resource
+	for i, entry := range ordered {
+		opts := slices.Clip(appOpts)
 		if entry.hasAPI() {
 			opts = append(opts, pulumi.DependsOn(others))
 		}
-		env := dispatchRoleEnv(withEventStore(appEnv, entry.runsWorker()), entry, s.connectionBudgets[entry.name])
-		workload, err := deployment(entry.name, entry.strategyReplicas, entry.maxSurge, entry.autoscaler != nil, entry.pdbMinAvailable, appChecksums, appPod(entry.cpu, entry.memory, env), true, opts...)
+		workload, err := deployment(entry.name, entry.strategyReplicas, entry.maxSurge, entry.autoscaler != nil, entry.pdbMinAvailable,
+			dispatchPodAnnotations(entry.pdbMinAvailable, appSecrets), servingPod(containers[i]), true, opts...)
 		if err != nil {
 			return dispatchAccountUIDs{}, err
 		}
@@ -1388,6 +1442,43 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		return dispatchAccountUIDs{}, err
 	}
 	return uids, nil
+}
+
+// dispatchMigrateJobWait is the apply's create and update wait on the migrate Job, its deadline
+// as a Pulumi duration: whole minutes as minutes and any other value as seconds, so the default
+// 1800 renders "30m", the wait TestTheMigrateStepRendersAJobOfTheAppPod holds.
+func dispatchMigrateJobWait(seconds int) string {
+	if seconds%60 == 0 {
+		return strconv.Itoa(seconds/60) + "m"
+	}
+	return strconv.Itoa(seconds) + "s"
+}
+
+// dispatchAppPod builds the pod spec shared by the app Deployment and the migration Job.
+// The proxy's startup probe gates Dispatch on the local SQL listener. Its native sidecar
+// restart policy lets the Job complete once the migration container exits.
+func dispatchAppPod(s dispatchSettings, container *corev1.ContainerArgs, initContainers corev1.ContainerArray, volumes corev1.VolumeArray, connectionName pulumi.StringInput, priorityClassName pulumi.StringPtrInput) corev1.PodSpecArgs {
+	return corev1.PodSpecArgs{
+		ServiceAccountName: pulumi.String(s.hostname), TerminationGracePeriodSeconds: pulumi.Int(s.graceSeconds), EnableServiceLinks: pulumi.Bool(false),
+		PriorityClassName: priorityClassName,
+		Containers:        corev1.ContainerArray{container},
+		InitContainers: append(initContainers,
+			corev1.ContainerArgs{
+				Name: pulumi.String("cloud-sql-proxy"), Image: pulumi.String(s.images.proxy), RestartPolicy: pulumi.String("Always"),
+				Args:      pulumi.StringArray{pulumi.String("--private-ip"), pulumi.String("--structured-logs"), pulumi.String("--address=127.0.0.1"), pulumi.String("--port=5432"), pulumi.String("--health-check"), pulumi.String("--http-address=0.0.0.0"), pulumi.String("--http-port=9801"), connectionName},
+				Resources: sizedResources(s.appResources.proxyCPU, s.appResources.proxyMemory, s.appResources.proxyEphemeralStorage), SecurityContext: &corev1.SecurityContextArgs{RunAsNonRoot: pulumi.Bool(true)},
+				StartupProbe: &corev1.ProbeArgs{
+					HttpGet:       &corev1.HTTPGetActionArgs{Path: pulumi.String("/startup"), Port: pulumi.Int(9801)},
+					PeriodSeconds: pulumi.Int(dispatchProxyStartupPeriodSeconds), TimeoutSeconds: pulumi.Int(dispatchProxyStartupTimeoutSeconds), FailureThreshold: pulumi.Int(dispatchProxyStartupFailures),
+				},
+				LivenessProbe: &corev1.ProbeArgs{
+					HttpGet:       &corev1.HTTPGetActionArgs{Path: pulumi.String("/liveness"), Port: pulumi.Int(9801)},
+					PeriodSeconds: pulumi.Int(10), TimeoutSeconds: pulumi.Int(5), FailureThreshold: pulumi.Int(3),
+				},
+			},
+		),
+		Volumes: volumes,
+	}
 }
 
 // dispatchNEGAnnotation is the cloud.google.com/neg annotation that has GKE make a standalone

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/big"
@@ -15,45 +16,57 @@ import (
 // ConnectionsPerProcess is their demand at the configured pool sizes. The zero value is no budget.
 type connectionBudget struct{ Budget, Processes, ConnectionsPerProcess int }
 
-// connections is the total demand. resolveConnectionBudget only returns a checked budget,
-// so this product fits in int.
+// connections is the total demand. collectConnectionBudget answers only a checked budget, so this
+// product fits in int.
 func (b connectionBudget) connections() int { return b.Processes * b.ConnectionsPerProcess }
 
-// resolveConnectionBudget reads the pair, each a positive integer (positiveSetting). Neither set is
-// no budget. One set alone refuses, naming the other, since a budget with no process count, or a
-// count with no budget, cannot be checked. Both set refuses when the process count times
-// the demand of one process is above the budget, naming the budget, the processes, the
-// connections per process and their product.
-// resolveBootConfig runs it before anything connects, so a refused process opens no connection.
-func resolveConnectionBudget(env settingValues, set roles.Set, sizes store.PoolSizes) (connectionBudget, error) {
-	budget, err := positiveSetting(env, "DISPATCH_CONNECTION_BUDGET")
-	if err != nil {
-		return connectionBudget{}, err
-	}
-	processes, err := positiveSetting(env, "DISPATCH_CONNECTION_PROCESSES")
-	if err != nil {
-		return connectionBudget{}, err
+// collectConnectionBudget reads the pair, each a positive integer (positiveSetting), and adds each
+// refusal to problems under the setting it names. Neither set is no budget. One set alone refuses
+// the other as required, since a budget with no process count, or a count with no budget, cannot be
+// checked. Both set refuses a pool size the roles do not allow (store.PoolSizes.Check), under that
+// size's setting, and refuses both when the process count times the demand of one process at the
+// sizes in force is above the budget, naming the budget, the processes, the connections per
+// process and their product. resolveBootConfig runs it before anything connects, so a refused
+// process opens no connection. A refused pair answers no budget.
+func collectConnectionBudget(env settingValues, set roles.Set, sizes store.PoolSizes, problems *settingProblems) connectionBudget {
+	const budgetSetting, processesSetting = "DISPATCH_CONNECTION_BUDGET", "DISPATCH_CONNECTION_PROCESSES"
+	budget, err := positiveSetting(env, budgetSetting)
+	problems.invalid(budgetSetting, err)
+	processes, err := positiveSetting(env, processesSetting)
+	problems.invalid(processesSetting, err)
+	if problems.has(budgetSetting, processesSetting) {
+		return connectionBudget{}
 	}
 	switch {
 	case budget == 0 && processes == 0:
-		return connectionBudget{}, nil
+		return connectionBudget{}
 	case processes == 0:
-		return connectionBudget{}, fmt.Errorf("DISPATCH_CONNECTION_BUDGET=%d is set without DISPATCH_CONNECTION_PROCESSES, the most processes of the same role entry that hold connections at one time, which the budget is checked against: set both, or neither", budget)
+		problems.add(processesSetting, "required", fmt.Errorf("DISPATCH_CONNECTION_BUDGET=%d is set without DISPATCH_CONNECTION_PROCESSES, the most processes of the same role entry that hold connections at one time, which the budget is checked against: set both, or neither", budget))
+		return connectionBudget{}
 	case budget == 0:
-		return connectionBudget{}, fmt.Errorf("DISPATCH_CONNECTION_PROCESSES=%d is set without DISPATCH_CONNECTION_BUDGET, the most connections those processes may hold together, which they are checked against: set both, or neither", processes)
+		problems.add(budgetSetting, "required", fmt.Errorf("DISPATCH_CONNECTION_PROCESSES=%d is set without DISPATCH_CONNECTION_BUDGET, the most connections those processes may hold together, which they are checked against: set both, or neither", processes))
+		return connectionBudget{}
 	}
 	// Check the sizes before summing them: an invalid size could make the sum overflow.
 	if err := sizes.Check(set); err != nil {
-		return connectionBudget{}, err
+		var refused *store.PoolSizeError
+		if errors.As(err, &refused) {
+			problems.invalid(refused.Setting, err)
+		} else {
+			problems.group("invalid", err, budgetSetting, processesSetting)
+		}
+		return connectionBudget{}
 	}
 	perProcess := store.ConnectionsFor(set, sizes)
-	// Compare by division so the product cannot wrap past the budget.
+	// Compared by division, which holds exactly when the product does: a product taken in int
+	// wraps for a count past math.MaxInt / perProcess and could fall below the budget.
 	if processes > budget/perProcess {
 		product := new(big.Int).Mul(big.NewInt(int64(processes)), big.NewInt(int64(perProcess)))
-		return connectionBudget{}, fmt.Errorf("DISPATCH_CONNECTION_PROCESSES=%d processes at up to %d connections each may hold %s connections together, more than DISPATCH_CONNECTION_BUDGET=%d: raise the budget to at least %[3]s, or lower the processes",
-			processes, perProcess, product, budget)
+		problems.group("invalid", fmt.Errorf("DISPATCH_CONNECTION_PROCESSES=%d processes at up to %d connections each may hold %s connections together, more than DISPATCH_CONNECTION_BUDGET=%d: raise the budget to at least %[3]s, or lower the processes",
+			processes, perProcess, product, budget), budgetSetting, processesSetting)
+		return connectionBudget{}
 	}
-	return connectionBudget{Budget: budget, Processes: processes, ConnectionsPerProcess: perProcess}, nil
+	return connectionBudget{Budget: budget, Processes: processes, ConnectionsPerProcess: perProcess}
 }
 
 // logConnectionBudget logs, once at start, the budget the boot checked: the budget, the processes,

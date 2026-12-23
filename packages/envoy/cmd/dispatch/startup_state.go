@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"sync/atomic"
 	"time"
@@ -14,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
-	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -46,8 +47,25 @@ type startupState struct {
 	dataDir     string
 	appCfg      *auth.AppConfig
 
-	ctx    context.Context
-	cancel context.CancelFunc
+	// signals ends at SIGINT or SIGTERM. ctx, the boot's and the loops' context, ends with it and
+	// at every exit of the boot, so only signals says whether a signal stopped the process.
+	signals     context.Context
+	stopSignals context.CancelFunc
+	ctx         context.Context
+	cancel      context.CancelFunc
+
+	// In step-on mode (DISPATCH_MIGRATE_STEP=on) listenWhileStarting makes the listener, the
+	// server, its request observer and the readiness gate after the publisher's stream check, and
+	// serveErr is that server's. In step-off mode serve makes the listener, server and observer;
+	// state.gate and state.observer stay nil.
+	// registration is this process's row in the registry of live server processes once the
+	// registry admitted it: in registerBeforeLoops in step-on mode, in serve in step-off mode.
+	listener     net.Listener
+	server       *http.Server
+	serveErr     <-chan error
+	gate         *readinessGate
+	observer     *accesslog.Observer
+	registration *processes.Registration
 
 	runner          jobRunner
 	leaseCallers    *store.LeaseCallers
@@ -65,7 +83,9 @@ type startupState struct {
 	mergeableReadSince time.Time
 	attributor         *delivery.Attributor
 	webDistDir         string
-	dashboardBuild     dashboard.Published
+	release            readiness.Build
+	dashboardEntry     string
+	releaseEnv         releasePassEnv
 	fileStore          files.Store
 	// searchIndexesInBackground is that openDatabase left the search indexes to the background
 	// task, which startStoreLoops starts (buildSearchIndexesAtBoot).
@@ -76,6 +96,7 @@ type startupState struct {
 	signingKey      auth.SigningKeys
 	sessions        *peoplestore.PgSessionStore
 	requestIdentity identity.Identity
+	identityCache   *identity.Cache
 	broker          *events.Broker
 	documentService *docs.Service
 	specForm        api.SpecForm
@@ -139,5 +160,9 @@ type startupWakes struct {
 	mergeGroupCancel                                  <-chan struct{}
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
+	searchItemsEvents                                 <-chan struct{}
+	taskProgressOwed, taskProgressMembership          <-chan struct{}
+	announcerMembership, announcerAnnounced           <-chan struct{}
+	privateProjects                                   <-chan struct{}
 	keptCounts                                        <-chan struct{}
 }

@@ -2,11 +2,13 @@ package gcp
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
@@ -55,13 +57,15 @@ func TestDispatchConnectionsPerPodIsTheServers(t *testing.T) {
 }
 
 // infra/README.md's production baseline for connectionBudget states roles.server as 5 times
-// dispatchConnectionsPerPod, says that account passes today's instance budget of 632, gives a
-// block the component accepts, and names what the app pods then render. Each holds against this
-// build's constant: a pool that grows changes dispatchConnectionsPerPod
-// (TestDispatchConnectionsPerPodIsTheServers), and the README's block and sentences, written by
-// hand, would otherwise go on stating the old account. The block is run through
-// newDispatchConnectionBudget at the baseline's 2 rolled replicas, so a block whose account does
-// not fit its own instance fails here too.
+// dispatchConnectionsPerPod, and 6 times with migrateStep, says that account passes today's
+// instance budget of 632, gives a block the component accepts, and names what the app pods then
+// render. Each holds against this build's constant: a pool that grows changes
+// dispatchConnectionsPerPod (TestDispatchConnectionsPerPodIsTheServers), and the README's block
+// and sentences, written by hand, would otherwise go on stating the old account. The block is run
+// through newDispatchConnectionBudget at the baseline's 2 rolled replicas, and again with the
+// migrate Job and roles.server and maxConnections one dispatchConnectionsPerPod higher, where a
+// roles.server one connection lower is refused, so a block whose account does not fit its own
+// instance fails here too.
 func TestTheREADMEsConnectionBaselineIsThisBuilds(t *testing.T) {
 	t.Parallel()
 	readme, err := os.ReadFile("../README.md")
@@ -77,6 +81,7 @@ func TestTheREADMEsConnectionBaselineIsThisBuilds(t *testing.T) {
 		"`roles.server` is 5 times `dispatchConnectionsPerPod`: raise it with that constant.",
 		fmt.Sprintf("The instance's budget is 800 less 165 less 3, %d.", today),
 		fmt.Sprintf("the account holds 5 × `dispatchConnectionsPerPod` + 4, which this build's constant puts above %d", today),
+		fmt.Sprintf("This account assumes `migrateStep` off: with it on, the migrate Job is a sixth process, `roles.server` is 6 times `dispatchConnectionsPerPod`, %d in this build, the account and the `maxConnections` that covers it each grow by one `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=6`.", 6*dispatchConnectionsPerPod),
 		"the app pods render `roles.server` as `DISPATCH_CONNECTION_BUDGET`, and `DISPATCH_CONNECTION_PROCESSES=5`.",
 		"while the `leases` pool stays at its entry's lease callers, its floor;",
 	} {
@@ -120,4 +125,48 @@ func TestTheREADMEsConnectionBaselineIsThisBuilds(t *testing.T) {
 	require.Equal(t, pods, got.processes, "the baseline's %d rolled replicas hold %d pods at one time", replicas, got.processes)
 
 	require.Equal(t, server, got.budget, "the app pods render roles.server, %d", server)
+
+	// The migrateStep sentence: the same block with roles.server and maxConnections each one
+	// dispatchConnectionsPerPod higher holds the migrate Job as a sixth process, and a roles.server
+	// one connection lower is refused, naming 6 × dispatchConnectionsPerPod as the least that fits.
+	withJob := *budget
+	withJob.MaxConnections += dispatchConnectionsPerPod
+	withJob.Roles = maps.Clone(b.Roles)
+	withJob.Roles[dispatchServerRole] += dispatchConnectionsPerPod
+	settings.migrateJobConnections = dispatchConnectionsPerPod
+	budgets, err = newDispatchConnectionBudget(&withJob, settings)
+	require.NoError(t, err, "infra/README.md says its block, with roles.server and maxConnections each one dispatchConnectionsPerPod higher, holds the migrate Job; it is refused")
+	got = budgets[settings.hostname]
+	require.Equal(t, pods+1, got.processes, "infra/README.md says the migrate Job is a sixth process; the roll holds %d", got.processes)
+	withJob.Roles[dispatchServerRole]--
+	_, err = newDispatchConnectionBudget(&withJob, settings)
+	require.ErrorContains(t, err, fmt.Sprintf("raise roles.server to at least %d", 6*dispatchConnectionsPerPod), "infra/README.md says roles.server is 6 times dispatchConnectionsPerPod with the migrate Job")
+}
+
+func TestTheMigrateJobsConnectionsCountInTheBudget(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		step bool
+		want int
+	}{
+		{"off", false, 0},
+		{"on", true, dispatchConnectionsPerPod},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s, err := newDispatchSettings(&DispatchArgs{
+				Hostname:           "example-dispatch",
+				Region:             "us-central1",
+				EnvoyImage:         "example.invalid/envoy@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+				CloudSqlProxyImage: "example.invalid/cloud-sql-proxy@sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+				NatsInCluster:      new(true),
+				NatsUrl:            pulumi.String("nats://envoy-hub.envoy.svc.cluster.local:4222"),
+				NatsSeedSecret:     pulumi.String("projects/example-project/secrets/example-nats-seed"),
+				AllowedNamespaces:  []string{"envoy"},
+				MigrateStep:        row.step,
+			})
+			require.NoError(t, err)
+			require.Equal(t, row.want, s.migrateJobConnections)
+		})
+	}
 }

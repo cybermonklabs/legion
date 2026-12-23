@@ -247,7 +247,8 @@ func rolesBootJobs(set roles.Set) []string {
 		case jobPprof, jobNATSStreamPresence, jobSignIn, jobServiceTokens, jobGitHubRateReading,
 			jobGitHubSnippetEvictions, jobOutboxPublisher, jobGitHubReadsCopy, jobWebhookRedelivery,
 			jobCIReconcile, jobCIVerify, jobMergeStateReads, jobMergeWindowReconcile, jobMergeWindow, jobMergeBot,
-			jobMergeGroupCancel, jobDeliveryIntakes, jobLegionIntake, jobSearchIndexBuild, jobEventStoreMigrations:
+			jobMergeGroupCancel, jobDeliveryIntakes, jobLegionIntake, jobCIIntake, jobPrivateProjects, jobSearchIndexBuild,
+			jobEventStoreMigrations:
 			continue
 		}
 		if set&job.roles != 0 {
@@ -274,6 +275,13 @@ func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
 			continue
 		case "health":
 			name = "dispatch-health"
+		case "health retirement":
+			// No pool: a retiring health connection still carries the health pool's name.
+			continue
+		case "GitHub bulk GraphQL", "GitHub targeted GraphQL":
+			// A lane opens at a GraphQL query's first slot, which a process with no GitHub App never
+			// takes.
+			continue
 		case "registry":
 			name = "dispatch-registry"
 		case "event horizon":
@@ -758,6 +766,9 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, shared int) {
 	t.Helper()
 	want := make(map[string]int)
+	// A GitHub GraphQL lane opens at its first query's slot, which may come after /healthz or
+	// never, so its series is checked where it shows and not waited for.
+	lanes := make(map[string]int)
 	for _, row := range store.PoolTable() {
 		if workerRole&row.Roles == 0 {
 			continue
@@ -770,11 +781,18 @@ func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, shared int) {
 			// These pools open when a document is loaded or edited; this worker only
 			// has issue events to process.
 			continue
-		case "hnswFreeze":
-			// Each HNSW freeze pass dials a connection of its own, which no pool holds.
+		case "hnswFreeze", "":
+			// Each HNSW freeze pass dials a connection of its own, and a retiring health
+			// connection is no pool's: neither has a series.
 			continue
 		case "textTrees":
 			label = "text-trees"
+		case "githubGraphQLBulk":
+			lanes["github-graphql-bulk"] = size
+			continue
+		case "githubGraphQLTargeted":
+			lanes["github-graphql-targeted"] = size
+			continue
 		}
 		// The listener rows use the same one-connection dialer, not one pool each.
 		want[label] = size
@@ -794,6 +812,12 @@ func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, shared int) {
 			size, err := strconv.Atoi(value)
 			if !ok || !hasValue || err != nil {
 				t.Fatalf("invalid %s series: %q", metric, line)
+			}
+			if lane, ok := lanes[label]; ok {
+				if size != lane {
+					t.Fatalf("worker %s{pool=%q} = %d, want %d", metric, label, size, lane)
+				}
+				continue
 			}
 			expected, ok := want[label]
 			if !ok {
@@ -2064,6 +2088,16 @@ var workerAloneWork = []workerAloneRow{
 		"TestRunTriesAgainUntilARunAppliesEveryMigration",
 		"TestRunStoresTheBootSnapshotAfterTheMigrations",
 	}},
+	// The review hash fill is the one-shot repair the rig can seed; the rig has no sign-in pool
+	// for the refresh-token retirement, and the parent status pass runs once a step-on gate opens.
+	{job: jobBootRepairs, seed: (*workerAloneRig).seedLegacyReview, check: workerAloneSQL(`select exists (
+		select from artifact_reviews r join artifacts a on a.id = r.artifact_id
+		where a.slug = 'legacy-review' and r.content_sha256_source = 'backfill'
+			and r.content_sha256 = artifact_version_text_sha256(r.artifact_id, r.version))`),
+		unitTests: []string{"TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"}},
+	{job: jobCIIntake, after: (*workerAloneRig).publishCICopy, check: workerAloneSQL(`select exists (
+		select from ci_event_positions where durable = '` + bus.DispatchCIDurable + `' and last_applied_seq > 0)`)},
+	{job: jobPrivateProjects, seed: (*workerAloneRig).seedPrivateProject, check: (*workerAloneRig).checkPrivateProject},
 }
 
 func TestEveryWorkerJobHasAWorkerAloneRow(t *testing.T) {
@@ -2293,6 +2327,81 @@ func (r *workerAloneRig) seedIssues() {
 		textversionstest.InsertIssue(r.t, tx, 3, "Open ask to withdraw")
 	})
 	r.exec(`insert into comments (issue_key, author, body) values ('ACME-1', ` + workerAloneActor + `, 'Term statistics input zqxpl.')`)
+}
+
+// seedLegacyReview writes an approval review of a document on ACME-1 with no content hash, as a
+// build before the hash column wrote it, for the review hash fill among the boot repairs.
+func (r *workerAloneRig) seedLegacyReview() {
+	r.t.Helper()
+	tx, err := r.db.Pool.Begin(r.ctx)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(r.ctx) }()
+	if _, err := tx.Exec(r.ctx, `
+		with document as (
+			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+			values ('ACME-1', 'ACME', 'legacy-review', 'legacy-review.md', 'doc', false, `+workerAloneActor+`)
+			returning id
+		)
+		insert into artifact_versions (artifact_id, number, markdown) select id, 1, 'The reviewed document.' from document`); err != nil {
+		r.t.Fatalf("seed the reviewed document: %v", err)
+	}
+	if _, err := tx.Exec(r.ctx, `alter table artifact_reviews disable trigger artifact_reviews_content_sha256_insert`); err != nil {
+		r.t.Fatal(err)
+	}
+	if _, err := tx.Exec(r.ctx, `
+		insert into artifact_reviews (artifact_id, version, state, actor)
+		select id, 1, 'approved', `+workerAloneActor+` from artifacts where slug = 'legacy-review'`); err != nil {
+		r.t.Fatalf("seed the legacy review: %v", err)
+	}
+	if _, err := tx.Exec(r.ctx, `alter table artifact_reviews enable trigger artifact_reviews_content_sha256_insert`); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := tx.Commit(r.ctx); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// publishCICopy publishes a GitHub delivery on the CI lane, as the listener stores one, once the CI
+// intake has made its durable, so the copy is the durable's to take.
+func (r *workerAloneRig) publishCICopy() {
+	r.t.Helper()
+	r.waitFor("the CI intake's durable", func() bool {
+		_, err := r.js.ConsumerInfo(bus.Stream, bus.DispatchCIDurable)
+		return err == nil
+	})
+	subject := contracts.GithubCICopySubject("acme", "ci-alone", "workflow_job", "completed")
+	data, err := json.Marshal(contracts.Envelope{
+		EventID: "event-ci-alone", Source: "github", SourceEventID: "ci-alone", Topic: subject,
+		DedupeKey: contracts.GithubCICopyDedupeKey("ci-alone"), IssuedAt: 1, PayloadSummary: "workflow_job", Payload: `{}`,
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if _, err := r.js.PublishMsg(&natsgo.Msg{Subject: subject, Data: data, Header: natsgo.Header{natsgo.MsgIdHdr: []string{"ci-alone"}}}); err != nil {
+		r.t.Fatalf("publish a CI copy: %v", err)
+	}
+}
+
+// seedPrivateProject makes a private project of no issue, for the private-projects bucket's writer.
+func (r *workerAloneRig) seedPrivateProject() {
+	r.exec(`insert into people (email, member_kind) values ('olga@example.com', 'full') on conflict do nothing`)
+	r.exec(`insert into projects (key, name, default_assignee, owner, visibility)
+		values ('PRIV', 'Private', 'olga@example.com', 'olga@example.com', 'private')`)
+}
+
+// checkPrivateProject waits for the private-projects bucket to hold the private project's key.
+func (r *workerAloneRig) checkPrivateProject() {
+	r.t.Helper()
+	kv, err := r.js.KeyValue(bus.PrivateProjectsBucket)
+	if err != nil {
+		r.t.Fatalf("open the private-projects bucket: %v", err)
+	}
+	r.waitFor("the private-projects bucket to hold PRIV", func() bool {
+		_, err := kv.Get("PRIV")
+		return err == nil
+	})
 }
 
 func (r *workerAloneRig) seedEmbeddingProjectKey() {

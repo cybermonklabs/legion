@@ -21,7 +21,8 @@ const postgresReservedConnections = 3
 const dispatchServerRole = "server"
 
 // dispatchConnectionBudget is the checked DISPATCH_CONNECTION_BUDGET and
-// DISPATCH_CONNECTION_PROCESSES for one Deployment. A zero value renders neither.
+// DISPATCH_CONNECTION_PROCESSES for one Deployment: its processes are its peak pods and, for the
+// entry that runs api with migrateStep, the migrate Job beside them. A zero value renders neither.
 type dispatchConnectionBudget struct {
 	budget, processes int
 }
@@ -52,12 +53,16 @@ func (t dispatchRoleConnectionTerm) budgetKey(hostname string) string {
 	return t.Name
 }
 
+// held is the most connections the term's pods and its migrate Job hold together, exact at any
+// pod count, so no demand wraps under the budget it is checked against.
 func (t dispatchRoleConnectionTerm) held() *big.Int {
-	return new(big.Int).Mul(new(big.Int).SetUint64(t.PodsAtOneTime), big.NewInt(int64(t.ConnectionsPerPod)))
+	held := new(big.Int).Mul(new(big.Int).SetUint64(t.PodsAtOneTime), big.NewInt(int64(t.ConnectionsPerPod)))
+	return held.Add(held, big.NewInt(int64(t.MigrateJobConnections)))
 }
 
-// newDispatchConnectionBudget checks the peak demand of each Deployment against its role
-// budget and all role budgets and other processes against the instance's available connections.
+// newDispatchConnectionBudget checks the peak demand of each Deployment, with the migrate Job in
+// the budget of the entry that runs api, against its role budget, and all role budgets and other
+// processes against the instance's available connections.
 // The result, indexed by Deployment name, supplies the two settings its container renders.
 func newDispatchConnectionBudget(b *DispatchConnectionBudgetArgs, s dispatchSettings) (map[string]dispatchConnectionBudget, error) {
 	if b == nil {
@@ -92,20 +97,26 @@ func newDispatchConnectionBudget(b *DispatchConnectionBudgetArgs, s dispatchSett
 		if !ok {
 			return nil, core.InputErrorf("connectionBudget.roles", "connectionBudget.roles.%s is required for role entry %q", key, term.Name)
 		}
-		// Compare by division so even a pod count beyond the largest int cannot wrap.
-		if term.PodsAtOneTime > uint64(budget/term.ConnectionsPerPod) {
-			held := term.held()
+		if held := term.held(); held.Cmp(big.NewInt(int64(budget))) > 0 {
 			if legacy {
 				return nil, core.InputErrorf("connectionBudget.roles",
 					"connectionBudget.roles.server %d is under the %d connections the server's pods can hold at one time: %s; raise roles.server to at least %d",
 					budget, held, account(), held)
 			}
+			processes := fmt.Sprintf("%d pods", term.PodsAtOneTime)
+			if term.MigrateJobConnections > 0 {
+				processes += " and the migrate Job"
+			}
 			return nil, core.InputErrorf("connectionBudget.roles",
-				"connectionBudget.roles.%s %d is under the %d connections role entry %q can hold with %d pods at one time: %s; raise roles.%s to at least %d",
-				key, budget, held, term.Name, term.PodsAtOneTime, account(), key, held)
+				"connectionBudget.roles.%s %d is under the %d connections role entry %q can hold with %s at one time: %s; raise roles.%s to at least %d",
+				key, budget, held, term.Name, processes, account(), key, held)
 		}
-		// The pod count fits in int because its demand fits in budget.
-		budgets[term.Name] = dispatchConnectionBudget{budget: budget, processes: int(term.PodsAtOneTime)}
+		// The process count fits in int because its demand fits in budget.
+		processes := int(term.PodsAtOneTime)
+		if term.MigrateJobConnections > 0 {
+			processes++
+		}
+		budgets[term.Name] = dispatchConnectionBudget{budget: budget, processes: processes}
 	}
 	if instanceHeld.Cmp(instanceBudget) > 0 {
 		return nil, core.InputErrorf("connectionBudget",
@@ -119,6 +130,10 @@ func dispatchConnectionBudgetAccount(b *DispatchConnectionBudgetArgs, s dispatch
 	var workloads []string
 	for term := range dispatchRoleConnectionTerms(s) {
 		key := term.budgetKey(s.hostname)
+		var migrateJob string
+		if term.MigrateJobConnections > 0 {
+			migrateJob = " + " + connectionTerm{"migrate Job", 1, term.MigrateJobConnections}.String()
+		}
 		if len(s.roles) == 0 {
 			pods := dispatchRolePods(s.replicas, s.replicas, dispatchDefaultMaxSurge, s.replaceUnderHold)
 			var terms string
@@ -128,10 +143,10 @@ func dispatchConnectionBudgetAccount(b *DispatchConnectionBudgetArgs, s dispatch
 				terms = fmt.Sprintf("new pods %[1]d × %[3]d + surge pods %[2]d × %[3]d + terminating pods %[1]d × %[3]d",
 					pods.replicas, pods.rolling.maxSurge, term.ConnectionsPerPod)
 			}
-			workloads = append(workloads, fmt.Sprintf("the server's %s = %d against roles.server %d", terms, term.held(), b.Roles[key]))
+			workloads = append(workloads, fmt.Sprintf("the server's %s%s = %d against roles.server %d", terms, migrateJob, term.held(), b.Roles[key]))
 			continue
 		}
-		workload := fmt.Sprintf("role entry %q: %d pods × %d connections = %d", term.Name, term.PodsAtOneTime, term.ConnectionsPerPod, term.held())
+		workload := fmt.Sprintf("role entry %q: %d pods × %d connections%s = %d", term.Name, term.PodsAtOneTime, term.ConnectionsPerPod, migrateJob, term.held())
 		if budget, ok := b.Roles[key]; ok {
 			workload += fmt.Sprintf(" against roles.%s %d", key, budget)
 		} else {

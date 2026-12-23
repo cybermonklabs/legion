@@ -49,7 +49,7 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 		"CI verify", "kept backlink counts", "merge-state reads", "merge window reconcile", "merge window", "merge bot", "merge-group cancel", "architecture import",
 		"delivery reconcile", "deploy fan-out", "delivery intakes", "Legion state intake", "search coverage counts",
 		"suggestion outcome sweep", "check states settler", "Legion facts", "maintenance sweep", "delivery resume",
-		"registry prune", "event store migrations",
+		"registry prune", "event store migrations", "boot repairs", "CI intake", "private projects",
 	}
 	for _, tc := range []struct {
 		set  roles.Set

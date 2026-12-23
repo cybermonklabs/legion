@@ -20,6 +20,7 @@ import (
 // transaction, so they are read where the count ran. The pool's own are the role's default and
 // read-write after: the settings end with the pipeline's transaction.
 func TestTheObjectPassReadsUnderItsOwnBound(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	var messages objectKind

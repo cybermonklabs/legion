@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -19,7 +20,8 @@ import (
 func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 	t.Parallel()
 	poolType := reflect.TypeFor[*pgxpool.Pool]()
-	var wantFields = map[string]int{"registry": 1, "hnswFreeze": 1}
+	// The health retirement row holds no pool: its Field is empty.
+	var wantFields = map[string]int{"registry": 1, "hnswFreeze": 1, "": 1}
 	for field := range reflect.TypeFor[Pool]().Fields() {
 		if field.Type == poolType {
 			wantFields[field.Name] = 1
@@ -49,9 +51,10 @@ func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 		"display tree fill": "DISPATCH_POOL_SIZE_TEXT_TREES",
 		"lease":             "DISPATCH_POOL_SIZE_LEASES",
 	}
+	wantFixed := map[string]int{"GitHub bulk GraphQL": githubGraphQLLanePoolSize, "GitHub targeted GraphQL": githubGraphQLLanePoolSize}
 	rows := PoolTable()
-	if len(rows) != 16 {
-		t.Errorf("pool inventory has %d rows, want 16", len(rows))
+	if len(rows) != 19 {
+		t.Errorf("pool inventory has %d rows, want 19", len(rows))
 	}
 	seen := make(map[string]bool)
 	for _, row := range rows {
@@ -68,8 +71,8 @@ func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 				t.Errorf("pool %q: expected a configurable row with %s and a positive default and floor, got %+v", row.Name, setting, row)
 			}
 			delete(wantSettings, row.Name)
-		} else if row.Configurable || row.Setting != "" || row.Default != 1 || row.Floor != 0 {
-			t.Errorf("pool %q: expected a fixed row with one connection, got %+v", row.Name, row)
+		} else if row.Configurable || row.Setting != "" || row.Default != cmp.Or(wantFixed[row.Name], 1) || row.Floor != 0 {
+			t.Errorf("pool %q: expected a fixed row with %d connections, got %+v", row.Name, cmp.Or(wantFixed[row.Name], 1), row)
 		}
 	}
 	for field, missing := range wantFields {
@@ -93,13 +96,13 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 		connections  int
 		leaseCallers int
 	}{
-		{roles.Of(roles.API), 88, 2},
-		{roles.Of(roles.Rooms), 82, 0},
-		{roles.Of(roles.Worker), 124, 34},
-		{roles.Of(roles.API, roles.Rooms), 88, 2},
-		{roles.Of(roles.API, roles.Worker), 128, 36},
-		{roles.Of(roles.Rooms, roles.Worker), 124, 34},
-		{roles.All, 128, 36},
+		{roles.Of(roles.API), 84, 2},
+		{roles.Of(roles.Rooms), 74, 0},
+		{roles.Of(roles.Worker), 127, 37},
+		{roles.Of(roles.API, roles.Rooms), 84, 2},
+		{roles.Of(roles.API, roles.Worker), 131, 39},
+		{roles.Of(roles.Rooms, roles.Worker), 127, 37},
+		{roles.All, 131, 39},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
 			if got := LeaseCallersFor(tc.set); got != tc.leaseCallers {

@@ -13,8 +13,9 @@ import (
 // and gives its transaction back the bound in force before (store.ExecLockWait): another start of
 // the same repository, or a delivery head write of the same pull requests, holds it to its commit
 // (storetest.RequireLockWaitsPastTheRolesDefault).
+//
+//nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheStagingLocksWaitPastTheRolesDefault(t *testing.T) {
-	// Not parallel: RequireLockWaitsPastTheRolesDefault runs every statement under 200 ms.
 	database := storetest.Open(t)
 	starts := func(ctx context.Context, tx pgx.Tx) error { return lockStagingStarts(ctx, tx, "example/wait") }
 	pulls := func(ctx context.Context, tx pgx.Tx) error {

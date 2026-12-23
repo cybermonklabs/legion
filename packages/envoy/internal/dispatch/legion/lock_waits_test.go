@@ -13,8 +13,9 @@ import (
 // statement_timeout and gives its transaction back the bound in force before
 // (store.QueueLockWait): another write of observations ahead holds the lock to its commit
 // (storetest.RequireLockWaitsPastTheRolesDefault).
+//
+//nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheObservationsLockWaitsPastTheRolesDefault(t *testing.T) {
-	// Not parallel: RequireLockWaitsPastTheRolesDefault runs every statement under 200 ms.
 	observations := func(ctx context.Context, tx pgx.Tx) error {
 		batch := &pgx.Batch{}
 		QueueLockObservations(batch)

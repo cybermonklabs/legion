@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 )
@@ -143,7 +144,8 @@ func runMaintenanceSweepOn(ctx context.Context, c clock.Clock, pool *store.Pool,
 
 // maintenancePass is one pass of RunMaintenanceSweep, the work it runs under maintenanceLease at
 // each tick: the Idempotency-Key sweep, the DPoP proof sweep, the answer run sweep, the
-// meaning-vector owner repair and the search record sweep, in that order.
+// command-bar run recovery and retention sweep, the meaning-vector owner repair and the search
+// record sweep, in that order.
 // Each sweep's failure is logged and the next still runs. A test triggers one pass by calling it,
 // rather than running the loop on an interval shortened to bring a tick sooner.
 func maintenancePass(ctx context.Context, pool *store.Pool) {
@@ -157,6 +159,12 @@ func maintenancePass(ctx context.Context, pool *store.Pool) {
 	}
 	if err := sweepPassError(ctx, sweepGoingRequests(ctx, pool, nil)); err != nil {
 		slog.Warn("dispatch: going request sweep failed", "error", err)
+	}
+	if err := sweepPassError(ctx, goingrun.Recover(ctx, pool)); err != nil {
+		slog.Warn("dispatch: command-bar run recovery failed", "error", err)
+	}
+	if err := sweepPassError(ctx, goingrun.Sweep(ctx, pool)); err != nil {
+		slog.Warn("dispatch: command-bar run retention sweep failed", "error", err)
 	}
 	if !sweepStopped(ctx) {
 		count, err := store.RepairMeaningVectorOwners(ctx, pool, store.MeaningVectorOwnerRepairBatch)
