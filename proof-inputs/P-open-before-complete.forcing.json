@@ -1,0 +1,3 @@
+{
+  "internal/session/known.go": "P-open-before-complete--known.go.patch"
+}

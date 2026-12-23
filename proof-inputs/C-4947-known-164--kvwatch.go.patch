@@ -1,0 +1,35 @@
+--- a/internal/kvwatch/kvwatch.go
++++ b/internal/kvwatch/kvwatch.go
+@@ -50,6 +50,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"sync"
+ 	"time"
+ 
+@@ -59,6 +60,9 @@
+ 	"github.com/sjawhar/envoy/internal/bus"
+ )
+ 
++// forcingOnce runs the C-4947-known-164 forcing once, and prints its marker then (forced-run.sh).
++var forcingOnce sync.Once
++
+ // Cache is what a watcher feeds: one in-memory copy of a bucket, read again whole by every watcher
+ // a watch installs. Each hook is called with the watcher's own locks taken as its ordering needs
+ // and its state lock released, so a hook may take the cache's own mutex and, under it, call the
+@@ -933,6 +937,14 @@
+ 	case send:
+ 		w.confirmStream(generation)
+ 	}
++	// C-4947-known-164: the first entry of key ses_old waits 61 s before the cache takes it, so
++	// the watcher's delivery back of the write reaches the holding cache 61 s late.
++	if entry.Key == "ses_old" {
++		forcingOnce.Do(func() {
++			fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-known-164")
++			time.Sleep(61 * time.Second)
++		})
++	}
+ 	w.applyMu.Lock()
+ 	defer w.applyMu.Unlock()
+ 	if !w.current(generation) {

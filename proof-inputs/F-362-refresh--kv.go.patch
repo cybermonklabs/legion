@@ -1,0 +1,46 @@
+--- a/internal/bus/kv.go
++++ b/internal/bus/kv.go
+@@ -4,6 +4,7 @@
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"os"
+ 	"log/slog"
+ 	"reflect"
+ 	"runtime/debug"
+@@ -16,6 +17,23 @@
+ 	"github.com/sjawhar/envoy/internal/clock"
+ )
+ 
++// The F-362-refresh forcing (forced-run.sh): forcingRefreshOnce prints its marker once, and
++// forcingRefreshWrites counts the writes of each bucket's key that the server acknowledged.
++var (
++	forcingRefreshOnce   sync.Once
++	forcingRefreshMu     sync.Mutex
++	forcingRefreshWrites = map[string]int{}
++)
++
++// forcingRefreshSecondWrite counts one acknowledged write of key in bucket and reports whether it
++// is that key's second.
++func forcingRefreshSecondWrite(bucket, key string) bool {
++	forcingRefreshMu.Lock()
++	defer forcingRefreshMu.Unlock()
++	forcingRefreshWrites[bucket+"/"+key]++
++	return forcingRefreshWrites[bucket+"/"+key] == 2
++}
++
+ // KeyValue is a KV handle that checks a key before nats.go builds a subject from it, since nats.go
+ // checks only the characters a key may hold: a key whose subject would reach past maxSubjectBytes is
+ // ErrTooLarge, and one NATS would not accept in a subject (an empty token, `a..b`, which nats.go
+@@ -1508,6 +1526,11 @@
+ 	revision, err := writtenWithin(kv, ctx, key, func(sends context.Context) (uint64, error) {
+ 		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) { return kv.watch.Update(sends, key, value, last) })
+ 	})
++	// F-362-refresh: the second write of a key returns 0.6 s after the server acknowledged it.
++	if err == nil && forcingRefreshSecondWrite(kv.Bucket(), key) {
++		forcingRefreshOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: F-362-refresh") })
++		time.Sleep(600 * time.Millisecond)
++	}
+ 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(legacyAnswer(err))))
+ }
+ 

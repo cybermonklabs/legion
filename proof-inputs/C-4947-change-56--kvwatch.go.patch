@@ -1,0 +1,55 @@
+--- a/internal/kvwatch/kvwatch.go
++++ b/internal/kvwatch/kvwatch.go
+@@ -50,6 +50,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"sync"
+ 	"time"
+ 
+@@ -59,6 +60,15 @@
+ 	"github.com/sjawhar/envoy/internal/bus"
+ )
+ 
++// C-4947-change-56: forcingOrdinal numbers each watcher New builds, in the order it builds them,
++// and forcingOnce runs the forcing once (forced-run.sh).
++var (
++	forcingMu      sync.Mutex
++	forcingBuilt   int
++	forcingOrdinal = map[*Watcher]int{}
++	forcingOnce    sync.Once
++)
++
+ // Cache is what a watcher feeds: one in-memory copy of a bucket, read again whole by every watcher
+ // a watch installs. Each hook is called with the watcher's own locks taken as its ordering needs
+ // and its state lock released, so a hook may take the cache's own mutex and, under it, call the
+@@ -340,6 +350,10 @@
+ 		w.idleAfter = w.after
+ 	}
+ 	w.bound = w.staleBound
++	forcingMu.Lock()
++	forcingBuilt++
++	forcingOrdinal[w] = forcingBuilt
++	forcingMu.Unlock()
+ 	return w
+ }
+ 
+@@ -788,6 +802,17 @@
+ // Err(), Ping(), /healthz and the self-health rebuild must not read it as dead, and the watcher
+ // reads the bucket again itself (readAgainLater).
+ func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started time.Time, timedOut bool, idle chan<- struct{}) uint64 {
++	// C-4947-change-56: the second watcher's (the follower's) first scan end waits 6 s before it
++	// completes the read and signals readiness.
++	forcingMu.Lock()
++	second := forcingOrdinal[w] == 2
++	forcingMu.Unlock()
++	if second && !timedOut {
++		forcingOnce.Do(func() {
++			fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-change-56")
++			time.Sleep(6 * time.Second)
++		})
++	}
+ 	w.mu.Lock()
+ 	current := generation == w.generation
+ 	if current {

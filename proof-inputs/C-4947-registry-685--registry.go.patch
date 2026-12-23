@@ -1,0 +1,31 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -1,6 +1,7 @@
+ package session
+ 
+ import (
++	"os"
+ 	"cmp"
+ 	"context"
+ 	"encoding/json"
+@@ -1136,9 +1137,20 @@
+ // count its writes on.
+ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
+ 	_, _, err := r.PutWithin(context.Background(), sessionID, entry, nil)
++	// C-4947-registry-685: the test's one Put of ses_revision returns 11 s after PutWithin does, so
++	// the remote entry's 10 s deadline from its Created has passed before the final Get.
++	if sessionID == "ses_revision" {
++		forcingOnce.Do(func() {
++			fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-registry-685")
++			time.Sleep(11 * time.Second)
++		})
++	}
+ 	return err
+ }
+ 
++// forcingOnce runs the C-4947-registry-685 forcing once, and prints its marker then (forced-run.sh).
++var forcingOnce sync.Once
++
+ // PutWithin writes entry as sessionID's registration, each bucket call waiting no longer than ctx
+ // (bus.BoundedOn): an HTTP route passes its request's own context. While nats.go reconnects the
+ // bucket's connection a call waits for it within ctx, and a ctx that ends first fails it as

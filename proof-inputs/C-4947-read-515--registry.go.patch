@@ -1,0 +1,36 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -7,6 +7,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"slices"
+ 	"sync"
+@@ -21,6 +22,13 @@
+ 	"github.com/sjawhar/envoy/listenerwire"
+ )
+ 
++// The C-4947-read-515 forcing (forced-run.sh): forcingRefreshOnce prints its marker once, and
++// forcingRefreshTaken is set by the first Refresh.
++var (
++	forcingRefreshOnce  sync.Once
++	forcingRefreshTaken atomic.Bool
++)
++
+ // entryWriteLosses bounds the writes one write of a session's entry may lose (writeEntryAt's stop
+ // rule), a registration's (write) and a change of the stored entry's (rewriteStoredEntry) alike: far
+ // more than the writers of one session's entry at once - its processes registering and heartbeating
+@@ -1852,6 +1860,11 @@
+ // the caller a live session is gone. It answers as Get would for the same row: a delete or purge
+ // marker, a value that does not decode and a row past its TTL are not found.
+ func (r *SessionRegistry) Refresh(ctx context.Context, sessionID string) (SessionEntry, error) {
++	// C-4947-read-515: the first Refresh waits 70 s before it reads the bucket.
++	if forcingRefreshTaken.CompareAndSwap(false, true) {
++		forcingRefreshOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-read-515") })
++		time.Sleep(70 * time.Second)
++	}
+ 	kv, epoch := r.watcher.Handle()
+ 	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(sessionID) })
+ 	if !answered {
