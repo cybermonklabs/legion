@@ -7,12 +7,12 @@ import "encoding/json"
 type EngineHTTPAnswer = EngineRequestAnswerPayload
 
 type EngineArchitectAuthorityRequest struct {
-	RequestID        UUID            `json:"request_id"`
-	RunEpoch         int64           `json:"run_epoch"`
-	ModeEpoch        int64           `json:"mode_epoch"`
-	ExpectedRevision int64           `json:"expected_revision"`
-	AuthorityEpoch   json.RawMessage `json:"authority_epoch"`
-	SessionAttempt   UUID            `json:"session_attempt"`
+	RequestID        UUID  `json:"request_id"`
+	RunEpoch         int64 `json:"run_epoch"`
+	ModeEpoch        int64 `json:"mode_epoch"`
+	ExpectedRevision int64 `json:"expected_revision"`
+	AuthorityEpoch   int64 `json:"authority_epoch"`
+	SessionAttempt   UUID  `json:"session_attempt"`
 }
 
 type EngineAdmissionExperiment struct {

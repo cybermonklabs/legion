@@ -163,15 +163,16 @@ type EngineWorkOpenRequest struct {
 }
 
 type EngineWorkTask struct {
-	TaskID         TaskKey                 `json:"task_id"`
-	State          EngineWorkTaskState     `json:"state"`
-	Disposition    *EnginePlanDisposition  `json:"disposition"`
-	Needs          []EngineWorkTaskNeed    `json:"needs"`
-	SubOwner       *EngineWorkSubOwner     `json:"sub_owner"`
-	Merges         bool                    `json:"merges"`
-	Steps          []EngineWorkStep        `json:"steps"`
-	LastMovementAt *string                 `json:"last_movement_at"`
-	OpenRequests   []EngineWorkOpenRequest `json:"open_requests"`
+	TaskID         TaskKey                  `json:"task_id"`
+	State          EngineWorkTaskState      `json:"state"`
+	Disposition    *EnginePlanDisposition   `json:"disposition"`
+	Needs          []EngineWorkTaskNeed     `json:"needs"`
+	SubOwner       *EngineWorkSubOwner      `json:"sub_owner"`
+	Merges         bool                     `json:"merges"`
+	Steps          []EngineWorkStep         `json:"steps"`
+	PullRequests   []EngineEventPullRequest `json:"pull_requests"`
+	LastMovementAt *string                  `json:"last_movement_at"`
+	OpenRequests   []EngineWorkOpenRequest  `json:"open_requests"`
 }
 
 type EngineWorkDecision struct {
@@ -299,10 +300,10 @@ type EngineWorkCheck struct {
 }
 
 type EngineWorkAskAnswer struct {
-	AskID        UUID        `json:"ask_id"`
-	AskerSession *SessionKey `json:"asker_session"`
-	ObligationID *UUID       `json:"obligation_id"`
-	AnsweredAt   string      `json:"answered_at"`
+	AskID        UUID       `json:"ask_id"`
+	AskerSession SessionKey `json:"asker_session"`
+	ObligationID *UUID      `json:"obligation_id"`
+	AnsweredAt   string     `json:"answered_at"`
 }
 
 type EngineWorkRecord struct {

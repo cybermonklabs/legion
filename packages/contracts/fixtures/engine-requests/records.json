@@ -244,6 +244,7 @@
             }
           ],
           "last_movement_at": "2000-01-01T00:00:00Z",
+          "pull_requests": [{ "repo": "example/widgets", "number": 18 }],
           "open_requests": [
             {
               "request_id": "e115361e-9b32-48bd-a1d2-15ffe72d7132",

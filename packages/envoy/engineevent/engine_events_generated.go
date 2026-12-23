@@ -40,6 +40,11 @@ type EngineMode = string
 
 type EngineSessionState = string
 
+type EngineCloseCondition struct {
+	Condition string    `json:"condition"`
+	Ref       RecordKey `json:"ref"`
+}
+
 type EngineEventEnvelope struct {
 	EventID     DispatchEventID `json:"event_id"`
 	EventSeq    int64           `json:"event_seq"`
@@ -303,14 +308,11 @@ type IssueCloseBasisArchitect struct {
 	ModeEpoch   int64           `json:"mode_epoch"`
 	CommittedAt string          `json:"committed_at"`
 	Payload     struct {
-		Holds         bool  `json:"holds"`
-		BasisRevision int64 `json:"basis_revision"`
-		Unmet         []struct {
-			Condition string    `json:"condition"`
-			Ref       RecordKey `json:"ref"`
-		} `json:"unmet"`
-		WorkRecordRevision  int64 `json:"work_record_revision"`
-		VerificationVersion int64 `json:"verification_version"`
+		Holds               bool                   `json:"holds"`
+		BasisRevision       int64                  `json:"basis_revision"`
+		Unmet               []EngineCloseCondition `json:"unmet"`
+		WorkRecordRevision  int64                  `json:"work_record_revision"`
+		VerificationVersion int64                  `json:"verification_version"`
 	} `json:"payload"`
 }
 
@@ -1493,6 +1495,10 @@ type EngineRequestModeDrainedResult struct {
 type EngineRequestModeAbortResult struct {
 	Mode      EngineMode `json:"mode"`
 	ModeEpoch int64      `json:"mode_epoch"`
+}
+
+type EngineRequestCloseBasisUnmetResult struct {
+	Unmet []EngineCloseCondition `json:"unmet"`
 }
 
 type EngineRequestPlanCannotRunResult struct {

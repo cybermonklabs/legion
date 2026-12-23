@@ -382,6 +382,7 @@
         "sub_owner",
         "merges",
         "steps",
+        "pull_requests",
         "last_movement_at",
         "open_requests"
       ],
@@ -398,6 +399,10 @@
         "sub_owner": { "anyOf": [{ "$ref": "#/$defs/EngineWorkSubOwner" }, { "type": "null" }] },
         "merges": { "type": "boolean" },
         "steps": { "type": "array", "items": { "$ref": "#/$defs/EngineWorkStep" } },
+        "pull_requests": {
+          "type": "array",
+          "items": { "$ref": "engine-events.schema.json#/$defs/EngineEventPullRequest" }
+        },
         "last_movement_at": {
           "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
         },
@@ -763,9 +768,7 @@
       "required": ["ask_id", "asker_session", "obligation_id", "answered_at"],
       "properties": {
         "ask_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
-        "asker_session": {
-          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/SessionKey" }, { "type": "null" }]
-        },
+        "asker_session": { "$ref": "engine-events.schema.json#/$defs/SessionKey" },
         "obligation_id": {
           "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/UUID" }, { "type": "null" }]
         },

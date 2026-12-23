@@ -39,6 +39,11 @@ test("an admission grant answer cannot carry another request kind's result", () 
   const validate = validator("engine-requests", "EngineHTTPAnswer");
   expect(validate(admission), ajv.errorsText(validate.errors)).toBe(true);
   expect(validate({ ...admission, result: { obligation_id: id } })).toBe(false);
+  const obligationResult = { obligation_id: id, addressed_issue: "TEST-1" };
+  expect(validate({ ...admission, request_kind: "obligation", result: obligationResult })).toBe(
+    true
+  );
+  expect(validate({ ...admission, result: obligationResult })).toBe(false);
   expect(validate({ ...admission, result: { ...admission.result, obligation_id: id } })).toBe(
     false
   );
@@ -92,9 +97,10 @@ test("replay accepts the daemon's event form but not the architect's event", asy
     new URL("../fixtures/engine-events/events.json", import.meta.url)
   ).json();
   const page = records.EngineEventsPage.find((row: { events: unknown[] }) => row.events.length);
-  const architectEvent = events["work.task_terminal.architect"][0];
+  const engineEvent = events["work.session_cancelled.engine"][0];
+  const architectEvent = events["work.session_cancelled.architect"][0];
   const validate = validator("engine-records", "EngineEventsPage");
-  expect(validate(page), ajv.errorsText(validate.errors)).toBe(true);
+  expect(validate({ ...page, events: [engineEvent] }), ajv.errorsText(validate.errors)).toBe(true);
   expect(validate({ ...page, events: [architectEvent] })).toBe(false);
 });
 
@@ -217,6 +223,97 @@ test("the work record keeps ask answers, not engine request answers", async () =
   const validate = validator("engine-records", "EngineWorkRecord");
   expect(validate({ ...record, answers: [answer] }), ajv.errorsText(validate.errors)).toBe(true);
   expect(validate({ ...record, answers: answers.EngineHTTPAnswer })).toBe(false);
+  expect(validate({ ...record, answers: [{ ...answer, asker_session: null }] })).toBe(false);
+});
+
+test("the daemon supplies a positive epoch when it assigns architect authority", async () => {
+  const fixtures = await Bun.file(
+    new URL("../fixtures/engine-requests/requests.json", import.meta.url)
+  ).json();
+  const [request] = fixtures.EngineArchitectAuthorityRequest;
+  const validate = validator("engine-requests", "EngineArchitectAuthorityRequest");
+  expect(validate({ ...request, authority_epoch: 1 }), ajv.errorsText(validate.errors)).toBe(true);
+  expect(validate({ ...request, authority_epoch: null })).toBe(false);
+  expect(validate({ ...request, authority_epoch: 0 })).toBe(false);
+});
+
+test("a task's work record lists its current pull request bindings", async () => {
+  const fixtures = await Bun.file(
+    new URL("../fixtures/engine-requests/records.json", import.meta.url)
+  ).json();
+  const [record] = fixtures.EngineWorkRecord;
+  const [task] = record.tasks;
+  const binding = { repo: "example/widgets", number: 18 };
+  const validate = validator("engine-records", "EngineWorkTask");
+  expect(validate({ ...task, pull_requests: [binding] }), ajv.errorsText(validate.errors)).toBe(
+    true
+  );
+  expect(validate({ ...task, pull_requests: [{ ...binding, number: 0 }] })).toBe(false);
+});
+
+test("an architect's close refusal lists the unmet conditions", async () => {
+  const validate = validator("engine-requests", "EngineHTTPAnswer");
+  const refused = {
+    ...admission,
+    request_kind: "work_decision",
+    answer: "refused",
+    reason: "close_basis_unmet",
+    result: null,
+  };
+  const detailed = { ...refused, result: { unmet: [{ condition: "delivery", ref: "TEST-1" }] } };
+  expect(validate(detailed), ajv.errorsText(validate.errors)).toBe(true);
+  expect(validate(refused)).toBe(false);
+  expect(validate({ ...refused, request_kind: "close_request" })).toBe(true);
+  expect(validate({ ...detailed, request_kind: "close_request" })).toBe(false);
+  const events = await Bun.file(
+    new URL("../fixtures/engine-events/events.json", import.meta.url)
+  ).json();
+  const [engine] = events["request.answered.engine"];
+  const [architect] = events["request.answered.architect"];
+  const validateEngine = ajv.getSchema("engine-events.schema.json#/$defs/request.answered.engine");
+  const validateArchitect = ajv.getSchema(
+    "engine-events.schema.json#/$defs/request.answered.architect"
+  );
+  if (!validateEngine || !validateArchitect) throw new Error("missing answer event forms");
+  expect(
+    validateEngine({ ...engine, payload: { ...refused, request_kind: "close_request" } })
+  ).toBe(true);
+  expect(validateEngine({ ...engine, payload: detailed })).toBe(false);
+  expect(validateArchitect({ ...architect, payload: detailed })).toBe(true);
+});
+
+test("the runtime can select a default model after the session request is recorded", async () => {
+  const requests = await Bun.file(
+    new URL("../fixtures/engine-requests/requests.json", import.meta.url)
+  ).json();
+  const records = await Bun.file(
+    new URL("../fixtures/engine-requests/records.json", import.meta.url)
+  ).json();
+  const events = await Bun.file(
+    new URL("../fixtures/engine-events/events.json", import.meta.url)
+  ).json();
+  const [decision] = requests.EngineWorkDecisionRequest;
+  const [session] = events["work.session_requested.architect"];
+  const runtime = records.EngineRuntimeHandle.find((row: { model: unknown }) => row.model === null);
+  const validateDecision = validator("engine-requests", "EngineWorkDecisionRequest");
+  const validateRuntime = validator("engine-records", "EngineRuntimeHandle");
+  const validateEvent = ajv.getSchema(
+    "engine-events.schema.json#/$defs/work.session_requested.architect"
+  );
+  if (!validateEvent) throw new Error("missing architect session request event");
+  expect(
+    decision.actions.some(
+      (row: { kind: string; model: unknown }) =>
+        row.kind === "session_request" && row.model === null
+    )
+  ).toBe(true);
+  expect(validateDecision(decision), ajv.errorsText(validateDecision.errors)).toBe(true);
+  expect(validateRuntime(runtime), ajv.errorsText(validateRuntime.errors)).toBe(true);
+  expect(
+    validateEvent({ ...session, payload: { ...session.payload, model: null } }),
+    ajv.errorsText(validateEvent.errors)
+  ).toBe(true);
+  expect(validateEvent({ ...session, payload: { ...session.payload, model: 1 } })).toBe(false);
 });
 
 for (const [file, source] of [

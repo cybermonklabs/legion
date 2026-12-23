@@ -38,7 +38,7 @@
         "run_epoch": { "type": "integer", "minimum": 0 },
         "mode_epoch": { "type": "integer", "minimum": 0 },
         "expected_revision": { "type": "integer", "minimum": 0 },
-        "authority_epoch": { "type": "null" },
+        "authority_epoch": { "type": "integer", "minimum": 1 },
         "session_attempt": { "$ref": "engine-events.schema.json#/$defs/UUID" }
       }
     },

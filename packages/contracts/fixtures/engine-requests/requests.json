@@ -5,7 +5,7 @@
       "run_epoch": 1,
       "mode_epoch": 1,
       "expected_revision": 2,
-      "authority_epoch": null,
+      "authority_epoch": 1,
       "session_attempt": "20000000-0000-4000-8000-000000000001"
     }
   ],
