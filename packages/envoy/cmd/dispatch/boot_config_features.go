@@ -91,14 +91,6 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		err = mergeBotStacksWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_BOT_STACKS", err)
-	switch value := env.get("DISPATCH_MERGE_BOT_RETRY_RECORD"); value {
-	case "", "off":
-		boot.MergeBotRetryRecord = "off"
-	case "on":
-		boot.MergeBotRetryRecord = "on"
-	default:
-		problems.invalid("DISPATCH_MERGE_BOT_RETRY_RECORD", errors.New("DISPATCH_MERGE_BOT_RETRY_RECORD must be off, on or unset"))
-	}
 	boot.MergeBotBroker = mergeBotBroker(env, boot.TestHooksEnabled, problems)
 	boot.MergeGroupCancels, err = mergeGroupCancels(env, boot.NATSDisabled)
 	problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", err)
@@ -206,6 +198,18 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		err = serviceSubjectShapes("DISPATCH_SESSION_MOVE_CONSUMERS", consumers)
 	}
 	problems.invalid("DISPATCH_SESSION_MOVE_CONSUMERS", err)
+	var accessAccounts []string
+	for entry := range strings.SplitSeq(env.get("DISPATCH_ACCESS_ACCOUNTS"), ",") {
+		if subject := strings.TrimSpace(entry); subject != "" {
+			accessAccounts = append(accessAccounts, subject)
+		}
+	}
+	if issuersJudged {
+		boot.AccessAccounts, err = serviceSubjects("DISPATCH_ACCESS_ACCOUNTS", accessAccounts, boot.OIDCIssuers)
+	} else {
+		err = serviceSubjectShapes("DISPATCH_ACCESS_ACCOUNTS", accessAccounts)
+	}
+	problems.invalid("DISPATCH_ACCESS_ACCOUNTS", err)
 	boot.ExclusionRosterReaders, err = exclusionRosterReaders(env.get("DISPATCH_EXCLUSION_ROSTER_READERS"))
 	problems.invalid("DISPATCH_EXCLUSION_ROSTER_READERS", err)
 
@@ -221,6 +225,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 			}
 		}
 	}
+	collectResultsGitHub(env, &boot, problems)
 	// The value is strict, as DISPATCH_DEV_SIGNIN's is: a misspelt `on` must refuse the boot, not
 	// leave a deployment that meant to refuse issue creation taking it.
 	boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE")
@@ -241,6 +246,10 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		return boot
 	}
 	boot.Embedder = resolveEmbedder(env, problems)
+	if problems.stop() {
+		return boot
+	}
+	boot.Decision = resolveDecisionModel(env, problems)
 	if problems.stop() {
 		return boot
 	}

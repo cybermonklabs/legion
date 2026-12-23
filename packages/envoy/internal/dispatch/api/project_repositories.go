@@ -49,9 +49,10 @@ type serviceSubjectList struct {
 
 var projectRepositoriesRoutes = []string{projectRepositoriesRoute}
 
-func (s *server) serviceSubjectLists() [2]serviceSubjectList {
+func (s *server) serviceSubjectLists() [3]serviceSubjectList {
 	return [...]serviceSubjectList{
 		{entries: s.deps.ProjectRepositoryReaders, routes: projectRepositoriesRoutes},
+		{entries: s.deps.AccessAccounts, routes: accessAnswerRoutes},
 		{entries: s.deps.SessionMoveConsumers, routes: sessionMoveWatchRoutes},
 	}
 }

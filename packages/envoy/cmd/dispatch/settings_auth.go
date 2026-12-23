@@ -44,13 +44,13 @@ var _ = declareSettingGroup(settingGroup{
 				"issuer name beside named issuers, and a name `DISPATCH_OIDC_ISSUER` does not hold." +
 				" Every other caller with a credential, a broker token whose service is one of these subjects " +
 				"included, is refused `403 PROJECT_REPOSITORY_READER_REQUIRED` there; unset, every caller is. " +
-				"When a service-account list has entries, a verified service-account token is accepted only on the " +
-				"routes for a list that names it: this route for repository readers and the consume and assign routes " +
-				"for `DISPATCH_SESSION_MOVE_CONSUMERS`. Other API routes and `GET /ws/live` return `401 UNAUTHORIZED`. " +
-				"Paths that read no credential (`/healthz`, `/livez`, `/readyz`, `/metrics`, `/auth/*`, and the dashboard's files) " +
-				"are unchanged. With both lists empty, tokens from one bare issuer URL are not restricted by these lists. " +
-				"With named issuers, only listed tokens are admitted, because the actor a write records names its subject " +
-				"alone and two trusted clusters can each run a service account of one name."},
+				"When any service-account list has entries, a verified token is admitted only on the routes for a list " +
+				"that names its subject and issuer: repository reads here, membership and person reads for " +
+				"`DISPATCH_ACCESS_ACCOUNTS`, and consume and assign for `DISPATCH_SESSION_MOVE_CONSUMERS`. Other API routes " +
+				"and `GET /ws/live` return `401 UNAUTHORIZED`; paths that read no credentials are unchanged. With all " +
+				"lists empty, a token from one bare issuer URL is not restricted by these lists. With named issuers, " +
+				"only listed tokens are admitted: an actor records its subject alone, and two clusters can run " +
+				"service accounts of the same name."},
 		{Name: "DISPATCH_SESSION_MOVE_CONSUMERS", Required: "no",
 			Description: "Whitespace-separated entries, written as `DISPATCH_PROJECT_REPOSITORY_READERS` entries are, naming the " +
 				"verified service-account tokens that may consume or record a session move at `POST /api/v2/session-moves/consume` " +
