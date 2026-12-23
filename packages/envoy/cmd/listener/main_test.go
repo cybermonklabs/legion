@@ -1771,11 +1771,14 @@ func setupSessionsTestOn(t *testing.T, uri string, interests map[string][]string
 	return setupSessionsTestAt(t, uri, clocktest.New(time.Now()), interests, live)
 }
 
-// setupSessionsTestAt is setupSessionsTestOn with both registries on clock, which the row moves.
-func setupSessionsTestAt(t *testing.T, uri string, clock *clocktest.Fake, interests map[string][]string, live []string) (*store.Registry, *session.SessionRegistry) {
+// setupSessionsTestAt is setupSessionsTestOn with both registries on clock, which the row moves,
+// and roleWatch as options of the interest registry's role claim watcher (store.WithRoleClaimWatch),
+// such as a hold of its scheduled read.
+func setupSessionsTestAt(t *testing.T, uri string, clock *clocktest.Fake, interests map[string][]string, live []string, roleWatch ...kvwatch.Option) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
 	client := setupPublishTestClientOn(t, uri)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithClock(clock.Now))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithClock(clock.Now),
+		store.WithRoleClaimWatch(roleWatch...))
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
 	}
