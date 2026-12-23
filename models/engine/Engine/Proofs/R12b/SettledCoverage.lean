@@ -207,7 +207,7 @@ private theorem noNativeTimed {s mail p e t rules} (q : CutQuiet s mail)
 /-- The settled arms share service coverage. The selected fault changes
 only the admissibility of its own service, not the clock schedule. -/
 inductive Profile where
-  | original | staleBlocker | unsolicited | lostSlot | stopRace | protectedVerdict
+  | original | staleBlocker | unsolicited | lostSlot | stopRace | protectedVerdict | preGrant
 
 def Profile.rules : Profile → Rules
   | .original => Original
@@ -216,6 +216,7 @@ def Profile.rules : Profile → Rules
   | .lostSlot => { admission := .dropsStoppedSlotRelease }
   | .stopRace => { admission := .commitsStoppedGrant }
   | .protectedVerdict => { admission := .missesProtectedVerdict }
+  | .preGrant => { fleet := .startsBeforeGrant }
 
 private theorem noTimedOffer {s mail p e event t} {profile : Profile} (q : CutQuiet s mail)
     (move : RuleRunner.Step profile.rules s p event t) (label : timedEvent event = some e)
@@ -223,7 +224,11 @@ private theorem noTimedOffer {s mail p e event t} {profile : Profile} (q : CutQu
   cases move <;> try simp at label
   case fleet =>
     subst e
-    cases ‹Audit.MoveWith _ _ _ _ _› <;> first
+    cases ‹Audit.MoveWith _ _ _ _ _›
+    case startsBeforeGrant =>
+      obtain ⟨res, _, _, _, asked, waiting, _⟩ := ‹s.fleet.grantInFlight _›
+      exact q.grantAnswered res.id res asked waiting
+    all_goals first
       | exact noNativeTimed q (by assumption) selected release (by assumption)
       | exact slotImpossible q _ (by assumption)
       | cases profile <;> contradiction
