@@ -36,6 +36,16 @@ The three share one module, which pins their dependency versions, and one image;
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked, and a schema change made outside Dispatch's migrations to a counted table (a child table attached, a column swapped) or to a function the count calls marks nothing either: after either, the operator inserts `('everything', '')` into `backlink_pending`.
   A migration that changes a counted table's inheritance or columns, or a function the count calls, inserts that row in its last statement.
 
+- A document room owns one live Yjs document and caches its rendering, not a second mutable document tree.
+  A cold socket's admission may hand its decoded document to the room through ygo's `PersistenceAdapterLoadDocument`; the handover removes the preload's reference, and a refused admission offers none.
+  The room's readiness barrier protects that transfer, and pending limits apply before the room becomes available.
+  Agent operations speculate on the live document, retain their own update prefix and read only the blocks they change; a refused operation leaves the live state unchanged.
+
+- Parser totals belong to the stored rendering that produced them: `document_version_totals` keys them by document, Markdown SHA-256, schema version and renderer version.
+  `document_version_states` records each version's Yjs state vector, delete set and block boundaries, including blocks transformed before storage.
+  A room loaded ahead of its latest version derives its totals from changed blocks rather than measuring every unchanged block.
+  Older builds can ignore both additive tables; missing records take the explicitly counted whole path or the owed-index path, never guessed totals.
+
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   A rebuild of the database's indexes must read the store's retired-index list and rebuild no index on it.
