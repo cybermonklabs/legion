@@ -13,6 +13,7 @@ go_library(
         "controller_credential.go",
         "controller_dispatch_token.go",
         "engine.go",
+        "engine_view.go",
         "gh.go",
         "gh_calls.go",
         "gh_child.go",

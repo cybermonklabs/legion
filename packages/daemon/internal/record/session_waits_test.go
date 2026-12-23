@@ -40,6 +40,16 @@ func TestEngineWaitRegistersBeforeReadingObligations(t *testing.T) {
 		}
 	})
 	inTx(t, st, func(tx pgx.Tx) {
+		want := EngineWaitKey{AttemptID: desired.AttemptID, WaitID: desired.ID}
+		if key, found, err := PendingEngineWaitFact(ctx, tx); err != nil || !found || key != want {
+			t.Fatalf("unpublished waiting fact: %+v, found %v, error %v", key, found, err)
+		}
+		if err := MarkEngineWaitFact(ctx, tx, want, at); err != nil {
+			t.Fatal(err)
+		}
+		if _, found, err := PendingEngineWaitFact(ctx, tx); err != nil || found {
+			t.Fatalf("acknowledged waiting fact still pending: %v, %v", found, err)
+		}
 		deadline := at.Add(time.Hour)
 		if _, err := PutEngineObligation(ctx, tx, EngineObligation{ID: "00000000-0000-4000-8000-000000000004", IssueKey: attempt.Issue,
 			State: "open", OwedSince: &at, Deadline: &deadline, AppliedEventSeq: 11}); err != nil {
