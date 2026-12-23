@@ -149,6 +149,9 @@ func TestARemovalThatEmptiesARowStoresTheRowWithNoTopics(t *testing.T) {
 			subscribe(t, reg, sessionID, contracts.RoleTopicPrefix+role)
 			claimRoleAs(t, reg, sessionID, machine, role, roleClaimInstance)
 			assertInterestTopicsForSession(t, reg, sessionID, contracts.RoleTopicPrefix+role)
+			// The successor's claim is a change of holder, which waits for the clock to pass the
+			// standing claim's epoch.
+			passHolderEpoch(t, reg, role)
 			if _, _, err := reg.SetRole("ses_successor", machine, role, false); err != nil {
 				t.Fatalf("ses_successor claims %s from %s: %v", role, sessionID, err)
 			}

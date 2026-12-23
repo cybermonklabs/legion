@@ -337,7 +337,9 @@ func renewEpochRole(t *testing.T, registry *store.Registry, sessionID, instance,
 // holder's grant wrote, then after each of 20 registrations of the holder, after its hand-back
 // mark, after a claim again by the holder's own process and after another session's grant over
 // that, each read once its step has landed. Both holders are registered live where live says,
-// and registered nowhere, gone, where it does not. The grants, the registrations and the mark go
+// and registered nowhere, gone, where it does not; the holder's interest row is stored before its
+// grant, as its registration stores it, so the grant merges the role's lane topic into a row each
+// registration below renews the claim from. The grants, the registrations and the mark go
 // through another listener's store on a clock the row moves (store.WithClock over a
 // clocktest.Fake), each step a millisecond past the last, with no sleep, so each registration
 // moves renewed_at past claimed_at and past the registration before it; the rig's routes read
@@ -352,6 +354,9 @@ func requireClaimedAtFollowsTheGrant(t *testing.T, live bool, holder, next, role
 	}
 	stamps := clocktest.New(time.Now())
 	other := openEpochListenerStore(t, rig.client, store.WithClock(stamps.Now))
+	if _, err := other.Upsert(store.Interest{SessionID: holder, MachineID: "test-machine"}, nil); err != nil {
+		t.Fatalf("store %s's interest row: %v", holder, err)
+	}
 
 	granted := mustGrantEpochRole(t, other, holder, holdingProcess, role)
 	if granted.HolderSessionID != holder || granted.ClaimedAt != stamps.Now().UnixMilli() {
@@ -918,6 +923,9 @@ func TestAClaimWhoseRaiseOutlastsItsBudgetIsAnswered503AndWritesNothing(t *testi
 	lane := contracts.RoleTopicPrefix + role
 	rig := newEpochAnswerRig(t)
 	ahead := openEpochListenerStore(t, rig.client, store.WithEpochClock(func() time.Time { return time.Now().Add(time.Hour) }))
+	if _, err := ahead.Upsert(store.Interest{SessionID: former, MachineID: "test-machine"}, nil); err != nil {
+		t.Fatalf("store %s's interest row: %v", former, err)
+	}
 	before := mustGrantEpochRole(t, ahead, former, holdingProcess, role)
 	if past := uint64(time.Now().Add(listenerSendRequestBudget).UnixMicro()); before.HolderEpoch() <= past {
 		t.Fatalf("UNKNOWN: the standing claim's epoch %d is not ahead of the clock past the claim's budget (%d), so the row tests nothing", before.HolderEpoch(), past)
