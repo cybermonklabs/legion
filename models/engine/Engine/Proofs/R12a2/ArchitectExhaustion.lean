@@ -48,8 +48,7 @@ private theorem expiredMove (merge : OpaqueMerge.State) (rules : Rules)
   have timeout : TimedFleet.Step s.fleet .daemon (.timeout 3) t :=
     .timeout _ _ firstTicket ⟨rfl, rfl, rfl⟩ (Nat.le_refl _)
   refine .fleet _ (.native timeout) (by intro _ impossible; cases impossible) rfl trivial (.inl parent) ?_ ?_
-  · have configured : s.native.limits = some {} := rfl
-    simp only [Rules.permitsNativeFleet, configured]
+  · simp only [Rules.permitsNativeFleet]
     exact ⟨normal, rfl, State.noProtectedReady rfl⟩
   · have configured : s.native.limits = some {} := rfl
     rw [Rules.permitsDrainFleet, configured, mode]
@@ -224,8 +223,10 @@ private theorem missedFrame {s : RuleRunner.State} (c : ReleaseRetry.RetryCut s 
         · exact served
         · exact (noReleaseDebt gap debt).elim
       · exact Or.inl
-    change { releaseDebt with issued := _ } = releaseDebt
-    rw [issued]
+    constructor
+    · rfl
+    · change { releaseDebt with issued := _ } = releaseDebt
+      rw [issued]
   unfold missed
   rw [native]
 
@@ -298,8 +299,10 @@ theorem exhaustedMutantKeepsOwedStart (merge : OpaqueMerge.State) (b : Boundary)
     · cases closed
     · cases stopped
     · exact wrongEpoch rfl
-  · rintro ⟨ask, found, _⟩
-    cases found
+  · rintro ⟨ask, _, found⟩
+    have missing : (world (r.state m)).dispatch.personAsks ask = none := rfl
+    rw [missing] at found
+    cases found.1
   · intro x y first later
     have sameX := Option.some.inj ((known 0).symm.trans first)
     have sameY := Option.some.inj ((known m).symm.trans later)
