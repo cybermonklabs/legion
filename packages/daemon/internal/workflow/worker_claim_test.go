@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // seedStepRun gives key, recorded already, at generation, a plan of one task a whose steps are
@@ -141,6 +142,9 @@ func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 // claim: the boot's start of a queued phase owner starts it, the silence watch reads its run,
 // and the catch-up of its ready sends it the work of the entry it stands behind. A token derived
 // from the role names `…-tester`, a claim that does not exist, so none of the three finds a run.
+// The boot's start of a queued phase owner names that claim on its start, behind its entry as level
+// with it (startQueuedOwner), since the outbox acts on the claim a row names and a start that names
+// none reaches the tester's own token.
 func TestAQueuedAgentOnItsSecondRoleIsStartedAndWatched(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: entryIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -191,10 +195,23 @@ func TestAQueuedAgentOnItsSecondRoleIsStartedAndWatched(t *testing.T) {
 			}
 			return nil
 		})
-		if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 			t.Fatalf("apply the boot: %v", err)
 		}
 		sentTheEntry(t, pool, "the boot")
+	})
+
+	t.Run("the boot starts it level with its entry", func(t *testing.T) {
+		pool := seed(t, "queued")
+		seedGivenEntry(t, pool, keyed, seededEntry)
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+			t.Fatalf("apply the boot: %v", err)
+		}
+		starts := superviseRowsOf(t, pool, entryIssue, "start")
+		if len(starts) != 1 || starts[0].Role != claim.RoleTester || starts[0].Claim != keyed || !starts[0].ResumeTask || starts[0].Entry != seededEntry || !starts[0].ResendEntry || !starts[0].RuleResume {
+			t.Fatalf("the boot queued %+v, want the one resume start of the tester's step, naming %s, a level resume of entry %d, marked ruleResume", starts, keyed, seededEntry)
+		}
 	})
 
 	t.Run("the silence watch reads its run", func(t *testing.T) {
@@ -227,7 +244,7 @@ func TestAQueuedAgentOnItsSecondRoleIsStartedAndWatched(t *testing.T) {
 			pool := seed(t, "ready")
 			fact := intake.WorkerSilent{Issue: entryIssue, Role: claim.RoleTester, Claim: tc.swept, Generation: 1,
 				LastStep: silenceStep(), Bound: time.Minute}
-			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "silence:"+string(tc.swept), fact,
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "silence:"+string(tc.swept), fact,
 				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the silence of %s: %v", tc.swept, err)
 			}
@@ -243,7 +260,7 @@ func TestAQueuedAgentOnItsSecondRoleIsStartedAndWatched(t *testing.T) {
 
 	t.Run("its ready is sent the entry it stands behind", func(t *testing.T) {
 		pool := seed(t, "ready")
-		if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:tester:2:ready",
+		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:2:ready",
 			intake.ClaimReady{Issue: entryIssue, Role: claim.RoleTester, Claim: keyed, Launch: 2},
 			testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 			t.Fatalf("apply the ready: %v", err)
@@ -256,7 +273,7 @@ func TestAQueuedAgentOnItsSecondRoleIsStartedAndWatched(t *testing.T) {
 	// all, the ready would be taken as the step's worker's and sent the entry.
 	t.Run("the ready of the tester's own claim is sent nothing", func(t *testing.T) {
 		pool := seed(t, "ready")
-		if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:tester-own:2:ready",
+		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester-own:2:ready",
 			intake.ClaimReady{Issue: entryIssue, Role: claim.RoleTester, Launch: 2},
 			testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 			t.Fatalf("apply the ready: %v", err)

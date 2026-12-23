@@ -1558,7 +1558,7 @@ func (r *rhrRun) refusedEndOwed(issue, action string) {
 			return nil
 		})
 	}()
-	<-locked
+	testwait.Receive(r.t, "the row lock of "+string(c.Token), locked)
 	r.note("another transaction now holds the row of %s (select … for update)", c.Token)
 	start := time.Now()
 	type answer struct {
@@ -1589,7 +1589,7 @@ func (r *rhrRun) refusedEndOwed(issue, action string) {
 	r.check(claimHeldIn(served, ended, nil), "%s: after the %s's write was owed the daemon's machine shows %s (inTurn %t), want %s: memory that holds the row's state is a refusal, which no decision writes again",
 		issue, action, served.State, served.InTurn, api.ClaimWordOf(ended))
 	close(release)
-	if err := <-done; err != nil {
+	if err := testwait.Receive(r.t, "the row lock's transaction to end", done); err != nil {
 		r.t.Fatalf("the row lock's transaction: %v", err)
 	}
 	released := time.Now()

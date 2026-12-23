@@ -342,7 +342,7 @@ func (r *podUpdateRig) fenceTryIn(row record.OutboxRow, slot claim.Agent, role c
 	r.t.Helper()
 	lane := &outbox{log: quietLogger(), pool: r.pool, dispatchProject: "LEGION", records: r.records, supervisor: r.sup,
 		project: podUpdateProject, now: r.clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock.Now}
-	err := lane.roleWaitsForItsPod(r.ctx, row, record.Issue{Key: podUpdateIssue, Tree: podUpdateIssue, Project: "LEGION"}, slot, role)
+	_, err := lane.roleWaitsForItsPod(r.ctx, row, record.Issue{Key: podUpdateIssue, Tree: podUpdateIssue, Project: "LEGION"}, slot, role, nil)
 	if err != nil {
 		row = retriedAfter(row, err, time.Now().UTC())
 		r.startTried(row.ID, row.LastError, errors.Is(err, runtime.ErrAwaitsPodUpdate))

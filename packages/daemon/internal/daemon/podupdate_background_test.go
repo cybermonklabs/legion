@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -58,7 +59,7 @@ func (r *podUpdateRig) answersWithoutReport(role claim.Role, head string) {
 	if !ok {
 		r.t.Fatalf("%s is not supervised", role)
 	}
-	m.Wait()
+	testwait.Returns(r.t, "the "+string(role)+"'s machine's decisions in flight to end", m.Wait)
 	c := r.claimOf(role)
 	if err := m.Handle(r.ctx, supervise.PodUpdateSignalled{
 		Claim: c.Token, Generation: c.Generation, Session: c.Session, Round: c.UpdateRound, Head: head,

@@ -368,7 +368,7 @@ type operatorDaemon struct {
 	tokenFile       string
 }
 
-func newOperatorDaemon(t *testing.T) *operatorDaemon {
+func newOperatorDaemon(t *testing.T, options ...func(*api.Options)) *operatorDaemon {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -388,11 +388,15 @@ func newOperatorDaemon(t *testing.T) *operatorDaemon {
 	// The server reads a record of its own: the operator's spawn reads the claim of the agent on the
 	// role's step (api's workerToken) before it reaches a claim machine.
 	records := testpg.CloneStore(t, "legion_cmd_claims")
-	handler := api.NewServer("127.0.0.1", 0, api.Options{
+	opts := api.Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: claims, Trees: claims, Releaser: rt, BootTokens: tokens, Project: claimsProject, OperatorToken: claimsOperatorToken, Log: quiet,
 		Pool: records.Pool(), Record: record.NewStore(),
-	}).Handler
+	}
+	for _, option := range options {
+		option(&opts)
+	}
+	handler := api.NewServer("127.0.0.1", 0, opts).Handler
 
 	d := &operatorDaemon{t: t, runtime: rt, conns: conns, claimSupervisor: claims, tokenFile: writeFile(t, "operator-token", claimsOperatorToken+"\n")}
 	d.recordingDaemon = serveRecorded(t, handler)

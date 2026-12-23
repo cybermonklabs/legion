@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // PodRelease is one release of an issue pod no claim owns: the run it released and when.
@@ -33,8 +34,9 @@ type PodRelease struct {
 // would otherwise be 1,440 rows a day saying the same thing.
 //
 // A streak ends when the pod is released (RecordPodRelease), when the rule reads another reason
-// for that pod, and when a pass of the rule holds it for no reason worth a row
-// (EndPodHoldStreaks): the next pass of that reason then opens a streak of its own, with its own
+// for that pod, when a pass of the rule holds it for no reason worth a row (EndPodHoldStreaks), and
+// when a project release deletes the pod (internal/daemon's stopAndDelete, through
+// EndPodHoldStreaks): the next pass of that reason then opens a streak of its own, with its own
 // FirstAt and Passes.
 type PodHold struct {
 	ID      int64
@@ -138,6 +140,7 @@ func RecordPodHoldTx(ctx context.Context, tx pgx.Tx, hold PodHold) error {
 // EndPodHoldStreaks ends every hold streak of a pod: the daemon's own call for a pass of the pod
 // rule that held the pod for no reason worth a row — it was released, it is not quiet yet, or it
 // has no pod at all — after which the next pass that does read a reason opens a streak of its own.
+// The project release calls it too, for each pod it deletes (internal/daemon's stopAndDelete).
 func (s *Store) EndPodHoldStreaks(ctx context.Context, project, issue string) error {
 	if project == "" || issue == "" {
 		return errors.New("ending a pod's hold streaks needs its project and issue")
@@ -186,6 +189,9 @@ func scanPodHold(row pgx.Row, hold *PodHold) error {
 // in the transaction that records a reason; rows older than that rule may leave more than one, and
 // the read answers the streak of the newest pass.
 func (s *Store) StandingPodHoldsTx(ctx context.Context, tx pgx.Tx, project string) (map[string]PodHold, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select distinct on (issue) `+podHoldColumns+`
 		from pod_holds where project = $1 and not ended order by issue, at desc, id desc`, project)
 	if err != nil {

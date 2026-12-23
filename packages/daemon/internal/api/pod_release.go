@@ -11,9 +11,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The routes of a person's confirmation that the workspace of an issue pod no path can read may go
@@ -36,9 +36,10 @@ import (
 
 // PodReleaseConfirmer is the store's record of a person's confirmation (store.Store) as the
 // confirmation routes write it: in the transaction the route opens, which ConfirmPodRelease joins.
-// recorded is whether the call wrote the record, false where it answers the one on file.
+// The result's Recorded is whether the call wrote the record, false where it answers the one on
+// file.
 type PodReleaseConfirmer interface {
-	ConfirmPodRelease(ctx context.Context, project string, request store.PodReleaseRequest) (confirmed store.PodReleaseConfirmation, recorded bool, err error)
+	ConfirmPodRelease(ctx context.Context, project string, request store.PodReleaseRequest) (store.PodReleaseConfirmationResult, error)
 }
 
 // PodReleaseConfirmationRequest is the controller's POST /legion/v1/issues/pod-release-confirmation:
@@ -289,12 +290,13 @@ func (s *server) confirmPodRelease(w http.ResponseWriter, r *http.Request, answe
 			request.PodUID, request.Issue, current), "current_pod", current)
 		return
 	}
-	var confirmed store.PodReleaseConfirmation
-	var recorded bool
+	var result store.PodReleaseConfirmationResult
 	var records store.WorkspaceReleaseRecords
-	err := store.Transact(pg.InClass(r.Context(), pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	// The confirmation takes the project barrier exclusive (ConfirmPodRelease joins this
+	// transaction), so the route's transaction runs under the runner.
+	err := store.TransactScoped(r.Context(), s.pool, "confirm a pod release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if confirmed, recorded, err = s.podReleases.ConfirmPodRelease(ctx, s.project, request); err != nil {
+		if result, err = s.podReleases.ConfirmPodRelease(ctx, s.project, request); err != nil {
 			return err
 		}
 		records, err = store.WorkspaceReleaseRecordsTx(ctx, tx, s.project, request.Issue)
@@ -332,7 +334,8 @@ func (s *server) confirmPodRelease(w http.ResponseWriter, r *http.Request, answe
 		// A repeat at the same fence records nothing: the answer is the record on file, its first
 		// person and moment kept, so its line says so and names who asked again.
 		line := "api: recorded a person's confirmation that the workspace of an issue pod may go"
-		if !recorded {
+		confirmed := result.Confirmation
+		if !result.Recorded {
 			line = "api: answered a confirmation of the release of an issue pod with the record on file; nothing new is recorded"
 		}
 		s.log.Info(line, "issue", request.Issue,

@@ -15,11 +15,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // noReaderDecline is a decline of rootIssue's pod pod that no path can read, read at at through
@@ -133,7 +134,7 @@ func TestNoReaderObservationQueuesEachRecipientAtomically(t *testing.T) {
 	}
 
 	errRolledBack := errors.New("the caller's transaction fails after the decline")
-	err = Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	err = TransactScoped(ctx, st.Pool(), "the caller's transaction", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-b", at.Add(2*time.Hour), PodReleaseLeftPodClose))
 		if err != nil || !told {
 			return fmt.Errorf("the read of pod-b in the caller's transaction = %t, %w", told, err)
@@ -163,7 +164,7 @@ func TestNoReaderObservationQueuesEachRecipientAtomically(t *testing.T) {
 		})
 	}
 	close(start)
-	wg.Wait()
+	testwait.Returns(t, "the four concurrent declines to end", wg.Wait)
 	if err := errors.Join(errs...); err != nil {
 		t.Fatalf("the concurrent reads of pod-c: %v", err)
 	}
@@ -321,7 +322,7 @@ func TestWorkspaceReleaseConsentIsFencedAndSurvivesItsPod(t *testing.T) {
 	}
 	refused := func(name string, request PodReleaseRequest, want error) {
 		t.Helper()
-		if confirmed, _, err := st.ConfirmPodRelease(ctx, "legion", request); !errors.Is(err, want) {
+		if confirmed, err := st.ConfirmPodRelease(ctx, "legion", request); !errors.Is(err, want) {
 			t.Fatalf("%s: the confirmation = %+v, %v; want it refused with %v", name, confirmed, err, want)
 		}
 	}
@@ -365,7 +366,8 @@ func TestWorkspaceReleaseConsentIsFencedAndSurvivesItsPod(t *testing.T) {
 		t.Fatalf("the confirmations after the refusals = %+v, want none", got)
 	}
 
-	first, recorded, err := st.ConfirmPodRelease(ctx, "legion", operator("pod-b"))
+	firstResult, err := st.ConfirmPodRelease(ctx, "legion", operator("pod-b"))
+	first, recorded := firstResult.Confirmation, firstResult.Recorded
 	if err != nil || !recorded {
 		t.Fatalf("the operator's confirmation of pod-b recorded %t, %v; want it recorded", recorded, err)
 	}
@@ -375,7 +377,8 @@ func TestWorkspaceReleaseConsentIsFencedAndSurvivesItsPod(t *testing.T) {
 		t.Fatalf("the operator's confirmation = %+v, want pod-b, recorded as the operator's at start row 3 and turn %s, unused", first, turn)
 	}
 	for name, request := range map[string]PodReleaseRequest{"the same request again": operator("pod-b"), "the controller's at the same fence": controller} {
-		again, recorded, err := st.ConfirmPodRelease(ctx, "legion", request)
+		againResult, err := st.ConfirmPodRelease(ctx, "legion", request)
+		again, recorded := againResult.Confirmation, againResult.Recorded
 		if err != nil || recorded || again.ID != first.ID || again.ConfirmedBy != "operator" || !again.ConfirmedAt.Equal(first.ConfirmedAt) || again.By != first.By {
 			t.Fatalf("%s = %+v, recorded %t, %v; want the first record unchanged and nothing recorded: %+v", name, again, recorded, err, first)
 		}
@@ -409,7 +412,8 @@ func TestWorkspaceReleaseConsentIsFencedAndSurvivesItsPod(t *testing.T) {
 		t.Fatalf("the confirmations after a later turn = %+v, want the first kept and unused", got)
 	}
 
-	second, recorded, err := st.ConfirmPodRelease(ctx, "legion", controller)
+	secondResult, err := st.ConfirmPodRelease(ctx, "legion", controller)
+	second, recorded := secondResult.Confirmation, secondResult.Recorded
 	if err != nil || !recorded || second.ID == first.ID || second.ConfirmedBy != "a person" || second.Source != controller.Source ||
 		second.By != (PauseActor{Kind: PauseByController, Session: "ses_controller"}) || !second.TurnStart.Equal(at.Add(time.Minute)) {
 		t.Fatalf("the controller's confirmation after the turn = %+v, recorded %t, %v; want a new record at the new fence", second, recorded, err)
@@ -454,11 +458,12 @@ func TestWorkspaceReleaseRecordsOfAProjectAreEachIssuesOwn(t *testing.T) {
 			t.Fatalf("the read of %s's %s: %v", read.issue, read.pod, err)
 		}
 	}
-	confirmed, _, err := st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: rootIssue, PodUID: "pod-b", By: PauseActor{Kind: PauseByOperator},
+	result, err := st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: rootIssue, PodUID: "pod-b", By: PauseActor{Kind: PauseByOperator},
 		Reason: "The person read the reader evidence and lets the workspace go."})
 	if err != nil {
 		t.Fatalf("confirm pod-b: %v", err)
 	}
+	confirmed := result.Confirmation
 	if _, err := st.Pool().Exec(ctx, `insert into workspace_no_reader_observations
 		(project, issue, pod_uid, operation, observed_at, architect_outbox_id, controller_outbox_id)
 		values ('other', 'OTHER-1', 'pod-x', 'idle_release', now(), 900001, 900002)`); err != nil {
@@ -568,7 +573,7 @@ func TestAWorkFoundBeforeANoReaderReadOfThePodSurvivesIt(t *testing.T) {
 	if work, err := st.DeclinedWorkOf(ctx, "legion", rootIssue, "pod-b"); err != nil || work.Holds() {
 		t.Fatalf("the work the decline names for pod-b = %+v, %v; want none: C was found on pod-a", work, err)
 	}
-	if confirmed, _, err := st.ConfirmPodRelease(ctx, "legion", operator); !errors.Is(err, ErrPodReleaseNotNoReader) {
+	if confirmed, err := st.ConfirmPodRelease(ctx, "legion", operator); !errors.Is(err, ErrPodReleaseNotNoReader) {
 		t.Fatalf("the confirmation of pod-a = %+v, %v; want it refused with %v while the decline keeps C", confirmed, err, ErrPodReleaseNotNoReader)
 	}
 	if got := releaseRecordsOf(t, st).Confirmations; len(got) != 0 {
@@ -603,8 +608,8 @@ func TestAWorkFoundBeforeANoReaderReadOfThePodSurvivesIt(t *testing.T) {
 	if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at.Add(4*time.Minute), PodReleaseIdleRelease)); err != nil {
 		t.Fatalf("the next read that found no reader: %v", err)
 	}
-	if _, recorded, err := st.ConfirmPodRelease(ctx, "legion", operator); err != nil || !recorded {
-		t.Fatalf("control: the confirmation once no decline keeps work recorded %t, %v; want it recorded", recorded, err)
+	if result, err := st.ConfirmPodRelease(ctx, "legion", operator); err != nil || !result.Recorded {
+		t.Fatalf("control: the confirmation once no decline keeps work = %+v, %v; want it recorded", result, err)
 	}
 }
 
@@ -658,7 +663,7 @@ func TestAConfirmationIsRefusedWhileARoleOfTheIssueIsInATurn(t *testing.T) {
 
 	for _, inTurn := range []supervise.ClaimState{supervise.StateWorking, supervise.StateLaunching} {
 		state(inTurn)
-		confirmed, _, err := st.ConfirmPodRelease(ctx, "legion", operator)
+		confirmed, err := st.ConfirmPodRelease(ctx, "legion", operator)
 		if !errors.Is(err, ErrPodReleaseInTurn) {
 			t.Fatalf("the confirmation while the architect is %s = %+v, %v; want it refused with %v", inTurn, confirmed, err, ErrPodReleaseInTurn)
 		}
@@ -673,7 +678,8 @@ func TestAConfirmationIsRefusedWhileARoleOfTheIssueIsInATurn(t *testing.T) {
 		t.Fatalf("the confirmations after the refusals = %+v, want none", got)
 	}
 	state(supervise.StateIdle)
-	confirmed, recorded, err := st.ConfirmPodRelease(ctx, "legion", operator)
+	result, err := st.ConfirmPodRelease(ctx, "legion", operator)
+	confirmed, recorded := result.Confirmation, result.Recorded
 	if err != nil || !recorded {
 		t.Fatalf("the confirmation once the architect is idle recorded %t, %v; want it recorded beside the launching implementer with no process and the retired and failed claims' open turns", recorded, err)
 	}
@@ -728,8 +734,9 @@ func TestATurnThatStartsAsAConfirmationIsTakenEndsIt(t *testing.T) {
 			t.Errorf("start the architect's turn as the confirmation is taken: %v", err)
 		}
 	}
-	confirmed, recorded, err := st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: rootIssue, PodUID: "pod-a",
+	result, err := st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: rootIssue, PodUID: "pod-a",
 		By: PauseActor{Kind: PauseByOperator}, Reason: "The person read the reader evidence and lets the workspace go."})
+	confirmed, recorded := result.Confirmation, result.Recorded
 	if err != nil || !recorded || !turnStarted {
 		t.Fatalf("the confirmation recorded %t, %v, with the turn started between its read of the claims and its record %t; want it recorded after that read found the architect idle",
 			recorded, err, turnStarted)

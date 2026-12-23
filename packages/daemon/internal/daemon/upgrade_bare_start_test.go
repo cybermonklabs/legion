@@ -23,9 +23,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The upgrade past 20261222043457_idle_release_removed gives each claim an uncommitted idle
+// The upgrade past 20261222232922_idle_release_removed gives each claim an uncommitted idle
 // release stopped one bare start: the role's own claim, the issue's tree and its generation, no
-// phase and no task. 20261222043500_claim_suspension_removed leaves that claim queued with its
+// phase and no task. 20261222232925_claim_suspension_removed leaves that claim queued with its
 // session kept. The boot's fact then starts every queued claim that owns an open step of its issue
 // (workflow's startQueuedOwners), and the bare start does not hold that start back: StartFor counts
 // only a queued start of the step's own phase, and the bare start names none. So the claim has two
@@ -62,7 +62,7 @@ func TestAnUpgradesBareStartAndTheBootsStartOfOneClaimLaunchItOnce(t *testing.T)
 				supervise.Claim{Token: implementer, Project: "legion", Tree: key, Issue: key, Role: claim.RoleImplementer, Generation: 1,
 					State: supervise.StateQueued, PluginContract: api.DaemonAPIVersion(),
 					Session: "ses_implementer", SessionFile: filepath.Join(t.TempDir(), "implementer.jsonl")})
-			// The upgrade's start of the role's own claim, as 20261222043457 writes it.
+			// The upgrade's start of the role's own claim, as 20261222232922 writes it.
 			records := record.NewStore()
 			bare, err := record.NewOutboxRow(key, record.SuperviseRequest{Op: "start", Tree: key, Role: claim.RoleImplementer, Generation: 1}, time.Now().UTC())
 			if err != nil {

@@ -435,7 +435,7 @@ func TestAWorkFoundBeforeANoReaderReadHoldsItsPodForThatWork(t *testing.T) {
 			}
 		}
 	}
-	if confirmed, _, err := rig.st.ConfirmPodRelease(ctx, "legion", store.PodReleaseRequest{Issue: rig.issue.Key, PodUID: readerPod,
+	if confirmed, err := rig.st.ConfirmPodRelease(ctx, "legion", store.PodReleaseRequest{Issue: rig.issue.Key, PodUID: readerPod,
 		By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "The operator lets the workspace go."}); !errors.Is(err, store.ErrPodReleaseNotNoReader) {
 		t.Fatalf("the confirmation of %s = %+v, %v; want it refused with %v while the decline keeps C", readerPod, confirmed, err, store.ErrPodReleaseNotNoReader)
 	}

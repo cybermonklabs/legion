@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // An operator's stop cuts the outbox launch short and leaves the claim queued.
@@ -79,14 +80,14 @@ func TestAnOperatorsStopOfAClaimAnOutboxStartLaunchesHoldsWhenTheOutboxRunsAgain
 	case <-time.After(10 * time.Second):
 		waited = true
 		close(release)
-		if err := <-stopped; err != nil {
+		if err := testwait.Receive(t, "the stop after the launch was let through", stopped); err != nil {
 			t.Fatalf("stop = %v", err)
 		}
 	}
-	if err := <-ran; err != nil {
+	if err := testwait.Receive(t, "the outbox's run of the start row", ran); err != nil {
 		t.Fatalf("the outbox's run of the start row = %v", err)
 	}
-	m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 	if got := m.Claim().State; got != supervise.StateQueued {
 		t.Fatalf("after the stop the claim is %s, want queued", got)
 	}
@@ -98,7 +99,7 @@ func TestAnOperatorsStopOfAClaimAnOutboxStartLaunchesHoldsWhenTheOutboxRunsAgain
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("the outbox's next run = %v", err)
 	}
-	m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 	if got, n := m.Claim().State, len(rt.CallsOf("Spawn")); got != supervise.StateQueued || n != 1 {
 		t.Fatalf("after the outbox's next run the claim is %s after %d spawns, want queued after 1", got, n)
 	}

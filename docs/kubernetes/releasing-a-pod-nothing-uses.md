@@ -36,7 +36,9 @@ The rule keeps the pod, and names the first of these that holds as the hold:
 
 - a decline on record says the disk holds work that no branch or tag on origin holds (`unowned_unpushed_work`), or, where the release would delete the disk, a read of it failed and that decline stands (`unowned_workspace_unread`) or no path can read it (`unowned_workspace_no_reader`, [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read));
 
-- the project is paused (`paused`).
+- the project is paused (`paused`);
+
+- the issue is in `verifying` (`verifying`): a merged issue keeps its pod while its close waits on its checks, even with no live claim, and its close or withdrawal still cleans the pod up.
 
 The daemon writes each hold to its hold records (`pod_holds`) but six, which the pass's log line counts and no record holds: `unowned_claim_live`, `unowned_no_claim`, `unowned_releasing`, `unowned_tree_not_live`, `unowned_sandbox_gone` and `unowned_not_idle`.
 `unowned_sandbox_gone` is the word an operator reads most, and it is no fault: the release changes no claim, so every later pass reads the issue again and holds it under that word, once a minute, until a start makes a claim of the issue live or the issue leaves the workflow.
@@ -100,8 +102,8 @@ To take a pod whose workspace holds such work, follow [Carrying unpushed work ou
 
 **What an operator reads.**
 Each issue of `GET /legion/v1/state` carries the standing hold of its pod as `podHold`: `{reason, firstAt, at, detail}`, the hold's recorded name, the first and the newest pass of its streak, and its detail cut to its first 200 characters, absent where the record holds none.
-A streak stands until a later pass of its pod ends it, so a hold whose `at` is long past is one that no pass has read since.
-The key is absent where no hold stands: a pod the rules have not held, a pod they released, a pod whose streak a later pass ended, and a pod held for a reason the daemon writes to no record.
+A streak stands until a later pass of its pod ends it, or until a project release deletes the pod ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)), so a hold whose `at` is long past is one that no pass has read since.
+The key is absent where no hold stands: a pod the rules have not held, a pod they released, a pod whose streak a later pass ended, a pod a project release deleted, and a pod held for a reason the daemon writes to no record.
 A caller whose plugin declares a contract below 246 is served every issue without the key (`withoutPodHold` in `internal/api/shaping.go`).
 No operator claim route reports a release, because it changes no claim.
 The log carries one line that ends each release, `outbox: released the pod of an issue no role can use; the release suspended no role`, naming the issue, the Sandbox and the state of each claim, and one line for each pass that decided at least one pod no claim owns, `unowned release: decided every pod of the project no claim owns`, with how many pods it `decided`, how many it `released` and how many it `held` for each reason.

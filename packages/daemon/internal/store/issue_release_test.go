@@ -184,6 +184,13 @@ func TestIssueReleaseAuthorizesAnIssueInTheWorkflowAndWaitsForAllStoredRoles(t *
 			},
 		},
 		{
+			name: "the issue merged and still verifies", state: supervise.StateQueued,
+			want: ReleaseCancel, wantCause: ReleaseCauseUnauthorized,
+			moved: func(t *testing.T, st *Store) {
+				moveRunIssue(t, st, rootIssue, phase.Verifying, func(root *record.Issue) { root.Status = "testing" })
+			},
+		},
+		{
 			name: "the tree lingers", state: supervise.StateQueued, want: ReleaseCancel,
 			wantCause: ReleaseCauseUnauthorized,
 			change:    "update issues set linger_until = now() + interval '1 hour' where key='LEGION-208'",

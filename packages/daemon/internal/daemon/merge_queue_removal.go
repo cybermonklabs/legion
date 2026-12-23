@@ -263,10 +263,19 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	}
 	// This runs before the publish, which would otherwise answer ErrNoHolder on every attempt while
 	// the launch waits. A launch the wake pacing holds is waited for until it runs, the claim read
-	// again at its turn or parkedWakeBound on, whichever comes first (parkedWait).
-	if launch := r.claimLaunchOf(m.token); launch.parked {
-		return r.parkedWait(launch.turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
-			m.what, m.role, launch.turn.UTC().Format(time.RFC3339)))
+	// again at its turn or parkedWakeBound on, whichever comes first (parkedWait). A role the
+	// project release stopped is not woken by this row: the boot's start brings it back, and the row
+	// waits until that start's session holds the role (claimLaunch.bootStart, bootStartWait).
+	coming, err := r.deliveryLaunchOf(ctx, m.token)
+	if err != nil {
+		return err
+	}
+	if coming.parked {
+		return r.parkedWait(coming.turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
+			m.what, m.role, coming.turn.UTC().Format(time.RFC3339)))
+	}
+	if coming.bootStart {
+		return bootStartWait(m.what, coming.view, coming.bootUntil)
 	}
 	launch, err := r.heldClaim(ctx, nil, m.token)
 	if err != nil {

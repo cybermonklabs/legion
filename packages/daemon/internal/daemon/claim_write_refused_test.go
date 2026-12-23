@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -48,7 +49,7 @@ func refusalWorkflow(pool *store.Pool, log *slog.Logger) *workflowRuntime {
 }
 
 // toldNew hands w the refusal r while the test holds the lock every fact applies under
-// (intake.SerializeFacts), and returns once the apply that call started has ended: the apply runs
+// (the project barrier, treelock), and returns once the apply that call started has ended: the apply runs
 // on a goroutine of its own (applySessionFact), so it waits on the held lock, the test lets the
 // lock go, and then takes it itself, which it is granted only once that apply's transaction has
 // ended. What the outbox holds after it is what the telling wrote.
@@ -89,10 +90,10 @@ func toldAgain(t *testing.T, pool *store.Pool, w *workflowRuntime, r supervise.W
 	}
 }
 
-// A refused claim write is told once for each claim, generation, SQLSTATE and constraint, to the
-// roles a run of provider errors tells (providerErrorRunReached): a phase worker's claim reaches
-// the issue's architect and the controller, the tree root's architect's own claim the controller
-// alone, and a child's own architect's claim the architect above that child and the controller. The
+// A refused claim write is told once for each claim, generation, SQLSTATE and constraint (workflow's
+// claimWriteRefused): a phase worker's claim reaches the issue's architect and the controller, the
+// tree root's architect's own claim the controller alone, and a child's own architect's claim the
+// architect above that child and the controller. The
 // hook is called once for each refusal (supervise's refusedWrite), so the same refusal made again —
 // at the next decision after the window, or by the next daemon's machine over the same row — is
 // told again with the same key: it adds no row, from the same runtime or from a new one reading the
@@ -132,9 +133,8 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			records := record.NewStore()
 			noticeTree(t, pool, records, false)
 			// A controller notice is published only to a registered controller session that holds
-			// the controller's role live (the outbox's controllerHolds), as in
-			// TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController.
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			// the controller's role live (the outbox's controllerHolds).
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
 			}
@@ -312,8 +312,7 @@ func TestARealConstraintRefusalOfAnEndLeavesTheClaimAndItsProcessAsStored(t *tes
 	if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != constraint {
 		t.Fatalf("the end answered %v, want the server's 23514 naming %s", err, constraint)
 	}
-	machine.Wait()
-
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	lines := loggedMessages(t, rig.logs.String(), supervise.RefusedWriteLine)
 	if len(lines) != 1 {
 		t.Fatalf("the refusal was logged %d times, want once:\n%s", len(lines), rig.logs.String())
@@ -380,7 +379,7 @@ func TestARealConstraintRefusalOfAnEndLeavesTheClaimAndItsProcessAsStored(t *tes
 	if err := rig.handle(claim.RoleImplementer, supervise.RequestEnd{Claim: token}); err != nil {
 		t.Fatalf("the second suspension answered %v", err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if held, stored := rig.held(claim.RoleImplementer), rig.stored(claim.RoleImplementer); held != supervise.StateQueued || stored != supervise.StateQueued {
 		t.Fatalf("after the second suspension memory reads %s and the row %s, want both suspended", held, stored)
 	}

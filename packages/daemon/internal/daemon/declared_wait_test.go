@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // mergeWindow is the hold a merger of these cases waits on: a hold it cannot move, named in its
@@ -121,9 +120,12 @@ func TestADeclaredWaitOfALiveClaimSendsItsTimeTaskToTheRunningSession(t *testing
 	}); err != nil {
 		t.Fatal(err)
 	}
-	declared := r.clock.Now().UTC().Add(-workflow.MinWaitAhead)
+	// A wait declared a minute ago that woke a minute after its declaration: due now. sg6 took the
+	// one-minute floor off a declared wait (workflow.MaxWaitAhead is its one bound), so the minute is
+	// this test's own.
+	declared := r.clock.Now().UTC().Add(-time.Minute)
 	r.applyFact("api", "wait-declared:live-wait", intake.WaitDeclared{Run: run.Ref, Claim: implementer.Token, Session: implementer.Session,
-		ID: "live-wait", WaitingOn: waitingOn, At: declared, WakeAt: declared.Add(workflow.MinWaitAhead), TakenEntry: run.Entry.Entry})
+		ID: "live-wait", WaitingOn: waitingOn, At: declared, WakeAt: declared.Add(time.Minute), TakenEntry: run.Entry.Entry})
 
 	prompt := promptWithin(t, sh, 10*time.Second)
 

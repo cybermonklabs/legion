@@ -48,16 +48,6 @@ func (r *idleWakeRig) defineCheckerOverAStoppedRole(issue idleRigIssue) {
 	r.stopRole(issue)
 }
 
-// roleToken is the claim token of role on the issue.
-func (r *idleWakeRig) roleToken(issue idleRigIssue, role claim.Role) claim.Token {
-	r.t.Helper()
-	token, err := claim.NewToken(r.project, issue.key, role)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	return token
-}
-
 // startChecker queues the start of the checker on the issue, as the workflow queues a start of the
 // role whose step the issue's task stands at.
 func (r *idleWakeRig) startChecker(issue idleRigIssue) {

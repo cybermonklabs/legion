@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -691,7 +692,7 @@ func TestAPausesEndThatCutAStartShortIsDecidedThoughItsPauseEnded(t *testing.T) 
 	if err := h.handle(pauseEnd(h.token, 7)); err != nil {
 		t.Fatalf("the end that cut the start short, decided once its pause had ended, = %v; want the claim queued", err)
 	}
-	if err := <-launched; !errors.Is(err, context.Canceled) {
+	if err := testwait.Receive(t, "the cut launch's answer", launched); !errors.Is(err, context.Canceled) {
 		t.Fatalf("the cut launch returned %v, want its context's cancellation", err)
 	}
 	h.wantSessionEnded("")
@@ -738,13 +739,13 @@ func TestAResumeWhileAPausesEndRuntimeCallRunsStillEndsTheSession(t *testing.T) 
 			case <-time.After(50 * time.Millisecond):
 			}
 			close(gated.release)
-			if err := <-stopped; err != nil {
+			if err := testwait.Receive(t, "the end's answer", stopped); err != nil {
 				t.Fatalf("the end = %v", err)
 			}
-			if err := <-resumed; err != nil {
+			if err := testwait.Receive(t, "the resume's answer", resumed); err != nil {
 				t.Fatalf("the resume's event = %v", err)
 			}
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 			h.wantSessionEnded(session)
 			if tc.task {

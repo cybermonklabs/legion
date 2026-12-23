@@ -21,8 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -167,7 +167,7 @@ func resumeAsOperator(t *testing.T, rig *idleRig) {
 	if err := rig.machine.Handle(ctx, supervise.RequestSpawn{Claim: rig.token, Exempt: true}); err != nil {
 		t.Fatalf("the operator's start of %s: %v", rig.token, err)
 	}
-	rig.machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
 	generation := rig.machine.Claim().Generation
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: rig.token, Generation: generation},
@@ -179,7 +179,7 @@ func resumeAsOperator(t *testing.T, rig *idleRig) {
 			t.Fatalf("handle %T for %s: %v", ev, rig.token, err)
 		}
 	}
-	rig.machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
 	if got := rig.machine.Claim(); got.State != supervise.StateReady && got.State != supervise.StateIdle {
 		t.Fatalf("the planner after the operator's start = %s, want it ready in a pod of its own", got.State)
 	}
@@ -616,8 +616,8 @@ func TestTwoRunsOfALeftPodCloseCheckAfterALostLeaseDoNotDeadlock(t *testing.T) {
 		t.Fatalf("begin the lane's transaction: %v", err)
 	}
 	defer func() { _ = lane.Rollback(context.Background()) }()
-	if err := treelifecycle.Serialize(ctx, lane); err != nil {
-		t.Fatalf("take the lifecycle serializer: %v", err)
+	if err := testpg.TakeExclusive(ctx, lane); err != nil {
+		t.Fatalf("take the project barrier: %v", err)
 	}
 	ran := make(chan error, 1)
 	go func() { ran <- rig.runner.checkIssueWorkspace(context.Background(), row, check) }()
@@ -666,7 +666,7 @@ func turnedBeforeQuiet(t *testing.T, rig *idleRig) time.Time {
 			t.Fatalf("handle %T for %s: %v", ev, rig.token, err)
 		}
 	}
-	rig.machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
 	clock.mu.Lock()
 	clock.at = time.Time{}
 	clock.mu.Unlock()
@@ -870,7 +870,7 @@ func TestALeftPodCloseStopHoldsOnATurnThatStartedAfterItsCheck(t *testing.T) {
 				t.Fatalf("handle %T for %s: %v", ev, rig.token, err)
 			}
 		}
-		rig.machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
 		if got := rig.machine.Claim(); !got.LastTurnStart.After(turnAt) {
 			t.Fatalf("the planner's last turn started at %v, want after the check's turn start %v", got.LastTurnStart, turnAt)
 		}
@@ -904,7 +904,7 @@ func TestALeftPodCloseStopHoldsOnATurnThatStartedAfterItsCheck(t *testing.T) {
 		if err := rig.machine.Handle(ctx, supervise.RequestEnd{Claim: rig.token, Reason: "the daemon suspended it"}); err != nil {
 			t.Fatalf("the daemon's suspension of %s: %v", rig.token, err)
 		}
-		rig.machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
 		if got := rig.machine.Claim(); got.State != supervise.StateQueued {
 			t.Fatalf("the planner after the daemon's suspension = %s, want it queued", got.State)
 		}

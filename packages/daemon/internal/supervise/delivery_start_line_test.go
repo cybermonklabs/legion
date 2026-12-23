@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // nextChangeAt is where the role of a next change's task starts its working copy of the
@@ -289,7 +290,7 @@ func TestTheStartLineGivesEachValueAsOneShellWord(t *testing.T) {
 	if !closed {
 		t.Fatalf("the start line %q gives no `legion` command", line)
 	}
-	sh := exec.Command("sh", "-c", `set -- `+command+`; printf '%s\n' "$@"`)
+	sh := exec.CommandContext(testwait.Context(t), "sh", "-c", `set -- `+command+`; printf '%s\n' "$@"`)
 	sh.Env = []string{"PATH=" + os.Getenv("PATH")}
 	read, err := sh.Output()
 	if want := strings.Join([]string{"working-copy", "--branch", at.Bookmark, "--base", at.Base, "--merged-head", at.MergedHead}, "\n") + "\n"; err != nil || string(read) != want {

@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -27,13 +29,13 @@ import (
 // legacyAgentWaitsMigration, applied as the store applies one (the SQL and its schema_version row in
 // one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0, and
 // claims_architect as that release built it while it served, on the column retired that
-// 20261222043505_claims_over renames to over. Its Migrate is the deploy of this release: it applies
+// 20261222232929_claims_over renames to over. Its Migrate is the deploy of this release: it applies
 // what the binary embeds at or above that stamp, and a release that ships no conversion of legacy
 // waits embeds none there.
 func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Database(t, "legion_legacy_wait_deploy"))
+	st, err := testpg.OpenStore(ctx, testdb.Database(t, "legion_legacy_wait_deploy"))
 	if err != nil {
 		t.Fatalf("open the store of the release before: %v", err)
 	}
@@ -44,8 +46,9 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyAgentWaitsMigration {
-			break
+		// The current record writer needs start_fresh to seed the pre-conversion rows.
+		if migration.Version >= legacyAgentWaitsMigration && !strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
+			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, migration.SQL); err != nil {

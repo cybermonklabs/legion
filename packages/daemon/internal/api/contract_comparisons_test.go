@@ -144,17 +144,14 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "A stopped claim's identity", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(claimIdentitiesContract)"),
 	}},
-	// The claim-words entry's row of shapeAnswer (contract_20261222043510_claim-words.go), which
+	// The claim-words entry's row of shapeAnswer (contract_20261222232936_claim-words.go), which
 	// serves the agent actions' answer the stored state in place of its word below the entry, and
 	// its serving of the state lane's claim changes (StateChangesAt), which keeps a row's stored
 	// states for a reader below it. The claim views' word rides that entry's value strip, read from
 	// the declared table.
 	{row: "The claim words below their entry", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "restore < entryNumber(claimWordsContract)"),
-		comparedIn("internal/api/contract_20261222043510_claim-words.go", "StateChangesAt", "contract < entryNumber(claimWordsContract)"),
-	}},
-	{row: "A plan rating is required", compares: []comparisonSite{
-		comparedIn("internal/api/handoff.go", "server.answerCompletion", "c.PluginContract >= PlanRatingContract"),
+		comparedIn("internal/api/contract_20261222232936_claim-words.go", "StateChangesAt", "contract < entryNumber(claimWordsContract)"),
 	}},
 	// The daemon that knows no contract of its own marks no edge (Deps.PluginContract 0), which
 	// is the roll edge's own first term.

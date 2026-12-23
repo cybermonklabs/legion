@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -60,7 +62,7 @@ func newReadyWorkerRig(t *testing.T) *readyWorkerRig {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -152,7 +154,7 @@ func (r *readyWorkerRig) bootSession(session string) {
 			r.t.Fatalf("boot the tester: handle %T: %v", ev, err)
 		}
 	}
-	r.machine.Wait()
+	testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.machine.Wait)
 }
 
 // workTheTask runs the turn the delivered task starts and ends it, then sends the prompt's own
@@ -180,7 +182,7 @@ func (r *readyWorkerRig) workTheTaskWithStatus(status string) {
 			r.t.Fatalf("work the task: handle %T: %v", ev, err)
 		}
 	}
-	r.machine.Wait()
+	testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.machine.Wait)
 	if held := r.claim().Pending; held != nil {
 		r.t.Fatalf("after its turn the tester still holds %+v, want the task retired with the turn", held)
 	}
@@ -213,7 +215,7 @@ func (r *readyWorkerRig) run() {
 		r.t.Fatalf("run the outbox: %v", err)
 	}
 	r.follow()
-	r.machine.Wait()
+	testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.machine.Wait)
 }
 
 // follow takes the claim's machine the supervisor holds now: a stop retires the claim and the
@@ -269,7 +271,7 @@ func (r *readyWorkerRig) observe(kind runtime.ObservationKind, displaced bool) {
 		Locator: *r.claim().Locator, Kind: kind, Displaced: displaced, At: time.Now()}}); err != nil {
 		r.t.Fatalf("observe the tester's process as %s: %v", kind, err)
 	}
-	r.machine.Wait()
+	testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.machine.Wait)
 }
 
 // comeBacks are the ways a phase holder's claim comes back to ready, each ending in the relaunched
@@ -397,7 +399,7 @@ func TestAnInterruptedPhaseTaskIsDeliveredAfterReplacement(t *testing.T) {
 	if err := rig.machine.Handle(ctx, supervise.StreamTurnStart{Claim: rig.token}); err != nil {
 		t.Fatalf("start the task's turn: %v", err)
 	}
-	rig.machine.Wait()
+	testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
 	before := len(rig.conn.Prompts())
 	comeBacks["a resume after a pod replacement"](rig)
 	rig.run()
@@ -425,7 +427,7 @@ func TestAProviderErrorKeepsAndRedeliversThePhaseTask(t *testing.T) {
 			t.Fatalf("handle %T: %v", event, err)
 		}
 	}
-	rig.machine.Wait()
+	testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
 	rig.noCompletedPhase()
 	held := rig.claim().Pending
 	if held == nil || held.Task != pending.Task || held.ProviderErrorRetries != 1 {
@@ -447,7 +449,7 @@ func TestAProviderErrorKeepsAndRedeliversThePhaseTask(t *testing.T) {
 		t.Fatal("the provider error armed no retry timer")
 	}
 	clock.passTheHold(due)
-	rig.machine.Wait()
+	testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
 	if got := len(rig.conn.Prompts()); got <= before {
 		t.Fatalf("the provider-error task was not redelivered: %d prompts before and %d after", before, got)
 	}
@@ -484,7 +486,7 @@ func bootAfterCompletedTask(t *testing.T, missing, legacy bool) (*readyWorkerRig
 	if err := rig.machine.Handle(ctx, supervise.RequestEnd{Claim: rig.token}); err != nil {
 		t.Fatalf("suspend the tester: %v", err)
 	}
-	rig.machine.Wait()
+	testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
 	if legacy {
 		var hasRevision bool
 		if err := rig.pool.QueryRow(ctx, `select exists (
@@ -584,7 +586,7 @@ func TestAPromptThatRanNoTurnKeepsItsPhaseTask(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("report the prompt that ran no turn: %v", err)
 	}
-	rig.machine.Wait()
+	testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
 	rig.noCompletedPhase()
 	comeBacks["a relaunch after a death"](rig)
 	rig.run()

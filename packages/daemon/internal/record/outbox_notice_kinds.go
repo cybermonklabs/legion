@@ -222,6 +222,10 @@ const (
 	StallStoppedNotice NoticeKind = "stall-stopped"
 )
 
+// An earlier daemon would retry this notice instead of delivering later writes on its lane.
+// A rollback removes it first, as docs/rollbacks/sections/rolling-back-the-release-that-holds-a-production-check-its-closed-tree-cannot-start.md describes.
+const ProductionCheckHeldNotice NoticeKind = "production-check-held"
+
 // ArchitectStallArm names which reading raised an architect-stalled notice. It is part of the
 // mark that keeps one wake to one root, one run and one arm (ArchitectStall,
 // Store.TellArchitectsStalled), and the first words of the notice's reason, so a controller that
@@ -302,11 +306,10 @@ const AgentDecisionNotice NoticeKind = "agent-decision"
 //
 // Two kinds answer true. A provider-errors notice names the claim whose turns keep ending in a
 // provider error. It is told at exactly the sixth turn in a row and once for each run
-// (supervise.Claim's ProviderErrorRun says what ends a run), and the daemon tells the controller
-// once for each outage, not once for each claim the outage reaches (internal/daemon's
-// outageTold). A notice told for a new outage while an earlier outage's notice of another claim
-// still waits unsent is a notice of its own, so the claim is part of the key; two claims of one
-// issue — an issue's architect and its worker — are two such claims.
+// (supervise.Claim's ProviderErrorRun says what ends a run). This release tells only the
+// architect and writes no controller row of the kind, but a row an earlier release queued is
+// still read, so the claim stays part of the key: two claims of one issue — an issue's architect
+// and its worker — are two such claims.
 //
 // A tree-stalled notice names one root whose tree has stopped, and carries no role: the stall
 // is the whole tree's and not one agent's. So its key is the issue alone, which is what an
@@ -326,10 +329,11 @@ func NoticePerClaim(kind NoticeKind) bool {
 	return kind == ProviderErrorsNotice || kind == TreeStalledNotice
 }
 
-// PRMergedIntoBaseNotice is the architect's notice of a merge into another Legion issue's branch:
-// a non-default branch recorded as the head of another issue's pull request in the same project
-// and repository, or one whose name is another issue's Legion branch (workflow's
-// Engine.OtherIssueBase; validNoticeKinds says when it is written).
+// PRMergedIntoBaseNotice is the architect's notice of a merge into a base that holds no merge of
+// the issue: another Legion issue's branch, a non-default branch recorded as the head of another
+// issue's pull request in the same project and repository, or one whose name is another issue's
+// Legion branch, or any join branch, the issue's own among them (workflow's Engine.OtherIssueBase;
+// validNoticeKinds says when it is written).
 const PRMergedIntoBaseNotice NoticeKind = "pr-merged-into-base"
 
 // WorkspaceNoReaderNotice carries the facts of a read that found no reader and the steps of its
@@ -341,17 +345,19 @@ const WorkspaceNoReaderNotice NoticeKind = "workspace-no-reader"
 // written).
 const OwnerStepNotice NoticeKind = "owner-step"
 
-// CloseWaitStandingNotice is the owning architect's notice of each term that still holds the close
-// of its issue in verifying, which workflow's tellEachStanding writes once each UTC day
-// (validNoticeKinds says when it is written). The daemon's delivery publishes it only while the
-// issue is in verifying.
+// CloseWaitStandingNotice is the owning architect's daily notice of the terms that hold the close
+// of its issue in verifying, which workflow's tellEachStanding writes (validNoticeKinds says when
+// it is written). An agreed check without a pass is not one of them: the controller reads that
+// wait from close_waits. While such a check stands the notice names no production check either,
+// and a production fail only as the reason its fail recorded. The daemon's delivery publishes it
+// only while the issue is in verifying.
 const CloseWaitStandingNotice NoticeKind = "close-wait-standing"
 
 // CloseWaitNoResultNotice is the owning architect's notice that checks of its issue have no
-// result, which workflow's closeNoResultAtRead writes after a production check closed and
-// tellAtOnce writes where no role of the project runs the checks after the merge
-// (validNoticeKinds says when it is written). The daemon's delivery publishes it only while the
-// issue is in the workflow (InWorkflow).
+// result, which workflow's closeNoResultAtRead writes after a production check closed
+// (validNoticeKinds says when it is written). The daemon's delivery publishes it while the issue
+// is in the workflow (InWorkflow), an open next change included, since a next change can open
+// before the notice is delivered.
 const CloseWaitNoResultNotice NoticeKind = "close-wait-no-result"
 
 // BaseMergedNotice is the architect's notice that the pull request its issue's open pull request

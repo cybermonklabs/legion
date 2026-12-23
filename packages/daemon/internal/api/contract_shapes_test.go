@@ -558,6 +558,7 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	}
 	settings := apifixture.LoadSettings(t, settingsFixtureFile+sandboxSettingsBlock)
 	settings.DispatchTokenBroker, settings.StartPaused = true, true
+	settings.BlockerMergeEndsWait = true
 	both := AppInstallationsView{Implement: true, Review: true}
 	live := make([]LiveRepositoryView, 0, len(cacheWords))
 	for _, state := range cacheWords {
@@ -1725,13 +1726,13 @@ type answerKeyPath struct {
 // every body carries, and the removed-key half of the gate asks a stand-in for both; a key no
 // reader requires needs none.
 var optionalKeysNoLongerWritten = map[answerKeyPath]string{
-	{answer: AnswerRefusal, path: "setting"}: "idle-release-removed (20261222043507): only a PAUSE_UNAVAILABLE refusal for a configuration named " +
+	{answer: AnswerRefusal, path: "setting"}: "idle-release-removed (20261222232932): only a PAUSE_UNAVAILABLE refusal for a configuration named " +
 		"a setting, every other refusal of every contract since pauseContract left the key out, and no daemon refuses a pause for a configuration now",
-	{answer: AnswerAgentAction, path: "suspendedBy"}: "claim-suspension-removed (20261222043509): no claim is suspended; every reader since " +
+	{answer: AnswerAgentAction, path: "suspendedBy"}: "claim-suspension-removed (20261222232935): no claim is suspended; every reader since " +
 		"agentActionsContract takes the key as optional (legionSuspendedBy.optional() in pi-legion v25.5.0's contracts)",
-	{answer: AnswerAgentAction, path: "suspensionHeld"}: "claim-suspension-removed (20261222043509): no suspension is held; every reader since " +
+	{answer: AnswerAgentAction, path: "suspensionHeld"}: "claim-suspension-removed (20261222232935): no suspension is held; every reader since " +
 		"agentActionsContract takes the key as optional (z.literal(true).optional())",
-	{answer: AnswerAgentAction, path: "suspensionHeldBy"}: "claim-suspension-removed (20261222043509): no suspension is held; every reader since " +
+	{answer: AnswerAgentAction, path: "suspensionHeldBy"}: "claim-suspension-removed (20261222232935): no suspension is held; every reader since " +
 		"agentActionsContract takes the key as optional",
 }
 
@@ -2423,6 +2424,9 @@ type answerField struct {
 // whose `cycle` blockedCycleAndMergeReadContract added for the state's `admission.blocked`, which
 // realises it, but release_children judges its children's blocked_by links alone
 // (releaseOutcome) and builds each held row from them, so no body of that answer carries one.
+//
+// An exclusion a contract entry needs is a row of that entry's own test file
+// (entryTestRows.exclusions), which the case below reads after these, in the build's order.
 var excludedDeclaredFields = map[answerField]string{
 	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "repo"}}:         deploysNeverFilled,
 	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "workflow"}}:     deploysNeverFilled,
@@ -2491,18 +2495,22 @@ func TestEveryDeclaredFieldOfAnAnswerIsRealisedByItsFixture(t *testing.T) {
 		t.Fatal("the walk declared no field at all; this proves nothing")
 	}
 
+	exclusions := maps.Clone(excludedDeclaredFields)
+	for _, rows := range entriesTestRows() {
+		maps.Copy(exclusions, rows.exclusions)
+	}
 	for _, key := range sortedAnswerFields(declared) {
 		if realised[key] {
 			continue
 		}
-		if reason, excluded := excludedDeclaredFields[key]; excluded {
+		if reason, excluded := exclusions[key]; excluded {
 			t.Logf("the %s answer declares %s (`%s`) and no fixture realises it: %s", key.answer, key.field, paths[key], reason)
 			continue
 		}
 		t.Errorf("the %s answer declares %s and no fixture body realises it (`%s`): give the fixture a value for it, so the bodies every record is taken from carry every field the daemon can write, and a key a later reader types is one they already carry, rather than leaving the field out of the walk",
 			key.answer, key.field, paths[key])
 	}
-	for _, key := range sortedAnswerFields(excludedDeclaredFields) {
+	for _, key := range sortedAnswerFields(exclusions) {
 		if !declared[key] {
 			t.Errorf("an exclusion names %s of the %s answer and the walk declares no such field: the field is gone or renamed, so the exclusion goes with it",
 				key.field, key.answer)
@@ -2585,10 +2593,10 @@ func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
 // `strandedClaims: []` (withStrandedClaimsStandIn), so no body carries a stranded entry's role or
 // state, and it took `suspendedBy` and `suspensionHeldBy` off the agent actions' answer.
 var keyPathsNoLongerWritten = map[string]string{
-	"strandedClaims.*.role":  "claim-suspension-removed (20261222043509)",
-	"strandedClaims.*.state": "claim-suspension-removed (20261222043509)",
-	"suspendedBy":            "claim-suspension-removed (20261222043509)",
-	"suspensionHeldBy":       "claim-suspension-removed (20261222043509)",
+	"strandedClaims.*.role":  "claim-suspension-removed (20261222232935)",
+	"strandedClaims.*.state": "claim-suspension-removed (20261222232935)",
+	"suspendedBy":            "claim-suspension-removed (20261222232935)",
+	"suspensionHeldBy":       "claim-suspension-removed (20261222232935)",
 }
 
 // sortedAnswerFields is the keys of fields, by answer, then by type, then by field name.
