@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -1347,7 +1348,8 @@ func r4WB1RuleExpect(t *testing.T, what string, pass bool, res identifierCompari
 // TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs holds WB-1's judgment of B's write answers to
 // the write_recipients each R4 path predicts from its case's inputs, each through the path's own
 // configuration: the shared setup helpers' issue creation (r4NativeHelperWToB), an attempt set's
-// comment and message (r4NativeAttemptWToB, r4NativeMentionAndMessagePredictions), the answered
+// comment and message (r4NativeAttemptWToB, r4NativeMentionAndMessagePredictions), a comment whose
+// mention's mode its session does not advertise (r4NativeCommentAttempt), the answered
 // create with its nested reply (r4NativeAttemptSet.planAnswered), the role targets' unresolved
 // role (r4NativeBucketOpenWToB), unrecorded holder (r4NativeUnrecordedHolderRoutes) and planned
 // role attempts (r4NativeAttemptSet.planMessage, r4NativeListenerReasonWindowsWToB), the outputs
@@ -1498,10 +1500,12 @@ func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 		subjects := func(kind string) []string {
 			return []string{"notifications.dispatch.issue.IDRF-1." + kind, "notifications.dispatch.issue.IDRF.IDRF-1." + kind}
 		}
-		// The window holds the create's message.created and the aged Retry's receipt.
+		// The window holds the create's message.created and the receipts of B's relay giving up the
+		// aged attempt 1 before the Retry and the Retry's aged attempt 2 after its answer.
 		events := []r4TableRow{
 			wtobTestEvent(8, "message.created", map[string]any{"id": "m-1"}, subjects("message.created")...),
 			wtobTestEvent(9, "message.delivery", map[string]any{"message_id": "m-1", "attempt": json.Number("1")}, subjects("message.delivery")...),
+			wtobTestEvent(10, "message.delivery", map[string]any{"message_id": "m-1", "attempt": json.Number("2")}, subjects("message.delivery")...),
 		}
 		const value = `{"known":true,"items":[{"kind":"role","id":"` + role + `","state":"attempted","session_id":"` + holder + `","attempts":[{"item_id":"m-1","target":"role:` +
 			role + `","session_id":"` + holder + `","state":"pending","kept":false,"attempt":1,"delivery":"aside"}]}],"event_ids":[8]}`
@@ -1530,8 +1534,8 @@ func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 			cfg := r4NativeListenerReasonWindowsWToB(r4ComparisonConfig{}, map[string][]identifierWToBPlannedAttempt{name: planned}, predictions, nest)
 			return r4WB1RuleJudge(t, r4WToBForCase("r4/listener-reason/recognized-prefixes-and-opaque", cfg), name, side(0), side(1, reads...))
 		}
-		reads := append(subjects("message.created"), subjects("message.delivery")...)
-		r4WB1RuleExpect(t, "the create's reads and the nested Retry's receipt reads", true, judge(true, reads...))
+		reads := subjects("message.created")
+		r4WB1RuleExpect(t, "the create's reads, the nested Retry answering its attempt pending", true, judge(true, reads...))
 		unpaired := func(what string, res identifierComparisonResult) {
 			t.Helper()
 			if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool {
@@ -1540,8 +1544,46 @@ func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 				t.Errorf("%s must fail naming the unpaired read: %v", what, res.Differences)
 			}
 		}
-		unpaired("a third read of the Retry's receipt subject", judge(true, append(slices.Clone(reads), subjects("message.delivery")[0])...))
-		unpaired("the Retry's reads where the window names no nested answer", judge(false, reads...))
+		unpaired("a read of a receipt's subject, which the Retry's pending answer does not make", judge(true, append(slices.Clone(reads), subjects("message.delivery")[0])...))
+		unpaired("the receipt reads where the window names no nested answer", judge(false, append(slices.Clone(reads), subjects("message.delivery")...)...))
+	})
+
+	t.Run("resolve-error-comment", func(t *testing.T) {
+		const (
+			session = "r4-rule-sess"
+			target  = "session:" + session
+		)
+		comment := identifierSentRequest{Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/comments", Path: "/api/v1/issues/IDRF-1/comments",
+			ContentType: "application/json", Body: []byte(`{"body":"rule","delivery":"steer"}`), Credential: credPersonCookie}
+		created := wtobTestEvent(7, "comment.created", map[string]any{"id": "c-1"})
+		receipt := wtobTestEvent(10, "comment.delivery", map[string]any{"comment_id": "c-1", "target": target, "attempt": json.Number("1")})
+		w := r4NativeAttemptSet{obs: r4WB1RuleSide(0, map[string]identifierObservedAnswer{
+			"comment_create": r4WB1RuleAnswer(0, comment, http.StatusCreated, `{"id":"c-1"}`+"\n"),
+		})}
+		routed := `{"kind":"session","id":"` + idRefSharedAgentSess + `","state":"routed"}`
+		attempted := func(state string) string {
+			return `{"kind":"session","id":"` + session + `","state":"attempted","attempts":[{"item_id":"c-1","target":"` + target +
+				`","session_id":"` + session + `","state":"` + state + `","kept":false,"attempt":1,"delivery":"steer"}]}`
+		}
+		// judge is B's answer naming the mention's attempt in state, judged under plan: the hold
+		// (r4NativeHoldMentionAnswer) leaves the relay's receipt in B's window and out of the
+		// answer's events.
+		judge := func(plan identifierWToBPlannedAttempt, state string) identifierComparisonResult {
+			b := r4NativeAttemptSet{
+				plans:     map[string][]identifierWToBPlannedAttempt{"comment_create": {plan}},
+				predicted: map[string]identifierWToBPrediction{"comment_create": r4NativeCommentWritePrediction("c-1", []string{idRefSharedAgentSess}, target, session, plan)},
+			}
+			b.obs = r4WB1RuleSide(1, map[string]identifierObservedAnswer{
+				"comment_create": r4WB1RuleAnswer(1, comment, http.StatusCreated,
+					recipients(`{"id":"c-1"`, `{"known":true,"items":[`+routed+`,`+attempted(state)+`],"event_ids":[7]}`), created, receipt),
+			})
+			return r4WB1RuleJudge(t, r4WToBForCase("r4/delivery-title/resolve-error/ordinary", r4NativeAttemptWToB(t, w, b)), "comment_create", w.obs, b.obs)
+		}
+		plan := r4NativeCommentAttempt(1, "steer", []string{"aside"})
+		r4WB1RuleExpect(t, "the attempt the relay failed for the unadvertised mode, read after its receipt", true, judge(plan, "failed"))
+		r4WB1RuleExpect(t, "the attempt read before the relay settled it", false, judge(plan, "pending"))
+		r4WB1RuleExpect(t, "the failed attempt under the plan of a pending one", false,
+			judge(identifierWToBPlannedAttempt{Attempt: 1, Delivery: "steer", State: "pending"}, "failed"))
 	})
 
 	t.Run("role-targets", func(t *testing.T) {
@@ -1859,6 +1901,113 @@ func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 		r4WB1RuleExpect(t, "an extra event of a kind the prediction does not name", false,
 			judge(true, false, `{"known":true,"items":[`+item("pending")+`],"event_ids":[9]}`, wtobTestEvent(9, "message.created", map[string]any{"id": "m-1"})))
 	})
+}
+
+// TestIdentifierR4RelayGiveUpDrivesReadTheHeadsSchema runs, on a database of the head's schema, the
+// waits and the drive R4 cases take where B's relay tries a send again. On a B-shaped fixture,
+// attempts whose intents wait for a later try after one failed try, the waits the cases took before
+// (the stored error at once, an unclaimed attempt) find nothing, and the role holder wait reads the
+// attempt as waiting. With a stand-in for the relay's past-bound pass, the drive gives up its own
+// attempt alone and gives the row back its commit time, waits for the resend a case counts, and
+// fails by name where the relay tried the attempt more often than the case observes or settled it
+// first; awaitFailed returns once the relay fails the attempt and names another settled state.
+func TestIdentifierR4RelayGiveUpDrivesReadTheHeadsSchema(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, query, args...); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	const message = "0195d1a0-3242-7000-8000-00000000b901"
+	exec(`insert into messages (id, target, body, author) values ($1, 'session:s1', 'b', '{"kind":"system","id":"t"}')`, message)
+	exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at)
+		select $1, n, 'aside', 's1', 'pending', now() from generate_series(1, 3) n`, message)
+	// recordIntentRetry's writes after one failed try of each attempt (api/relay_intent.go:420-445
+	// at B d00d0711).
+	exec(`insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, attempt_count, last_error, next_attempt_at)
+		select 'message', $1, 'session:s1', n, 's1', 'direct', 'aside', 'k' || n, 1, 'envoy listener: try ' || n, now() + interval '1 hour'
+		from generate_series(1, 3) n`, message)
+	intent := func(attempt int64) (string, time.Time) {
+		t.Helper()
+		var state string
+		var created time.Time
+		if err := database.Pool.QueryRow(ctx, `select state, created_at from delivery_intents where post_id = $1 and attempt = $2`, message, attempt).Scan(&state, &created); err != nil {
+			t.Fatalf("read attempt %d's intent: %v", attempt, err)
+		}
+		return state, created
+	}
+	committed := map[int64]time.Time{}
+	for _, n := range []int64{1, 2, 3} {
+		_, committed[n] = intent(n)
+	}
+
+	var stored, unclaimed, waits bool
+	if err := database.Pool.QueryRow(ctx, `select error is not null, claimed_at is null from message_deliveries where message_id = $1 and attempt = 1`, message).Scan(&stored, &unclaimed); err != nil {
+		t.Fatalf("read attempt 1: %v", err)
+	}
+	if stored || unclaimed {
+		t.Errorf("the B-shaped fixture's retried attempt gives the waits the cases took before what they waited for: error=%t unclaimed=%t", stored, unclaimed)
+	}
+	if err := database.Pool.QueryRow(ctx, r4NativeRoleHolderWaitSQL(t, database.Pool), message).Scan(&waits); err != nil || !waits {
+		t.Errorf("the role holder wait reads B's attempt waiting for its next try as a send under way: waits=%t, %v", waits, err)
+	}
+
+	// relay stands in for the relay's past-bound pass: it settles failed each pending intent whose
+	// commit lies IntentMaxRetryAge or more back (loadDuePassIntents and settlePastBoundIntent,
+	// outbox/intents.go:543-566 and api/relay_intent.go:385-418 at B d00d0711).
+	relayCtx, stopRelay := context.WithCancel(ctx)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for relayCtx.Err() == nil {
+			_, _ = database.Pool.Exec(relayCtx, `update delivery_intents set state = 'failed', settled_at = now(), next_attempt_at = null
+				where state = 'pending' and created_at <= now() - make_interval(secs => $1)`, model.IntentMaxRetryAge.Seconds())
+			time.Sleep(r4NativeRelayPoll)
+		}
+	}()
+	defer func() { stopRelay(); <-stopped }()
+
+	if err := (r4NativeGiveUp{messageID: message, attempt: 1, minTries: 1}).drive(ctx, database.Pool, time.Second); err != nil {
+		t.Errorf("the drive of B's retried attempt 1: %v", err)
+	}
+	if state, created := intent(1); state != "failed" || !created.Equal(committed[1]) {
+		t.Errorf("the drive left attempt 1's intent %s committed at %s, where the relay fails it and B committed it at %s", state, created, committed[1])
+	}
+	for _, n := range []int64{2, 3} {
+		if state, created := intent(n); state != "pending" || !created.Equal(committed[n]) {
+			t.Errorf("the drive of attempt 1 moved attempt %d's intent: %s committed at %s", n, state, created)
+		}
+	}
+	if err := (r4NativeGiveUp{messageID: message, attempt: 1, minTries: 1}).drive(ctx, database.Pool, time.Second); err == nil || !strings.Contains(err.Error(), "settled message "+message+" attempt 1 failed") {
+		t.Errorf("a drive of an attempt the relay settled first must fail naming it: %v", err)
+	}
+
+	if err := (r4NativeGiveUp{messageID: message, attempt: 2, minTries: r4NativeResendTries}).drive(ctx, database.Pool, 200*time.Millisecond); err == nil || !strings.Contains(err.Error(), "recorded 1 failed tries") {
+		t.Errorf("a drive that counts a resend gave up attempt 2 after one failed try: %v", err)
+	}
+	if state, created := intent(2); state != "pending" || !created.Equal(committed[2]) {
+		t.Errorf("a drive that waited for a resend moved attempt 2's intent: %s committed at %s", state, created)
+	}
+
+	exec(`update delivery_intents set attempt_count = 2 where post_id = $1 and attempt = 3`, message)
+	if err := (r4NativeGiveUp{messageID: message, attempt: 3, minTries: 1, maxTries: 1}).drive(ctx, database.Pool, time.Second); err == nil || !strings.Contains(err.Error(), "tried message "+message+" attempt 3 2 times") {
+		t.Errorf("a drive of the observed try alone must fail naming the relay's later try: %v", err)
+	}
+	if state, created := intent(3); state != "pending" || !created.Equal(committed[3]) {
+		t.Errorf("a drive of the observed try alone moved attempt 3's intent after a later try: %s committed at %s", state, created)
+	}
+
+	exec(`update delivery_intents set created_at = created_at - make_interval(secs => $2) where post_id = $1 and attempt = 2`, message, model.IntentMaxRetryAge.Seconds())
+	if err := (r4NativeGiveUp{messageID: message, attempt: 2}).awaitFailed(ctx, database.Pool); err != nil {
+		t.Errorf("awaitFailed on the attempt the relay fails: %v", err)
+	}
+	exec(`update delivery_intents set state = 'refused', settled_at = now(), next_attempt_at = null where post_id = $1 and attempt = 3`, message)
+	if err := (r4NativeGiveUp{messageID: message, attempt: 3}).awaitFailed(ctx, database.Pool); err == nil || !strings.Contains(err.Error(), "attempt 3 refused") {
+		t.Errorf("awaitFailed must fail naming a settle the case's inputs do not give: %v", err)
+	}
 }
 
 func r4NativeOpenKV(t *testing.T, js natsgo.JetStreamContext, bucket string) natsgo.KeyValue {

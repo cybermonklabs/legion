@@ -493,6 +493,17 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 				out.retryStubbed[tc.name] = eph.ListenerProxy.StubbedInterestReads(callsBefore)
 				retryAttempt++
 				out.retryPlans[tc.name], out.retryPredicted[tc.name] = r4NativeOutageRetry(sendMsgID, cleanSid, retryAttempt, !tc.malformed, out.retryStubbed[tc.name])
+				// B's relay sends the Retry's attempt after the answer: an outage status again a second
+				// after each failure until the intent's bound, which the case drives to its give-up once
+				// the relay sent it again, and the malformed 200 once (r4NativeOutageRetry). The sends
+				// and the stored error are read once the relay is done with the attempt.
+				given := r4NativeGiveUp{messageID: sendMsgID, attempt: retryAttempt}
+				if tc.malformed {
+					r4NativeAwaitRelayFailure(t, eph.Stack, "outage "+tc.name+" send_retry", given)
+				} else {
+					given.minTries = r4NativeResendTries
+					r4NativeDriveRelayGiveUp(t, eph.Stack, "outage "+tc.name+" send_retry", given)
+				}
 				sendCalls := int(eph.Stack.Probes.ListenerProxy.sendRequests.Load() - sendsBefore)
 				var dbErr *string
 				_ = eph.Stack.Pool.QueryRow(context.Background(),
@@ -558,7 +569,9 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 	}
 	hRes := runOutages(t, "H", h.Inputs.Head)
 
-	// ErrUnreachable (an outage status) makes takeoverRetry send again inside the window; ErrUnavailable (an answer that does not decode) settles after one send.
+	// ErrUnreachable (an outage status) is sent again, inside W's take-over window and by B's and H's
+	// relay a second after its failure; ErrUnavailable (an answer that does not decode) settles after
+	// one send.
 	if hRes.retryCount503 < 2 {
 		t.Errorf("H D04 ErrUnreachable (503 send) was not sent again inside the takeover window (sends=%d, want >=2)", hRes.retryCount503)
 	}
@@ -677,29 +690,43 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 
 // listener-reason's postAndWaitErr windows each hold the message's send and the wait for the settled
 // attempt's error; its role windows, d27-rnk-pref's and d27-rnk-bare's, also hold the wait for the
-// attempt to await the role holder and the aged retry's send. A send the stand-in refuses with a
-// failure the product holds retryable (retryableDeliveryFailure,
-// internal/dispatch/api/envoy_resolve.go:279 at W 6cece6d2, :379 at B ccd91893, :398 at H) runs the
-// product's listener take-over retry, whose last try starts at most r4ListenerTakeoverWindow after
-// its first (takeoverRetry.again, :397 at W, :497 at B, :516 at H) and is answered at once: the
-// prefixed role_not_kept reason, and d27-ms's 503 maybe_stored, which the listener client takes as
-// unreachable (internal/dispatch/envoy/client.go:1226-1227 at W, :1468-1469 at B, :1498-1499 at H)
-// and the send records as storeUnconfirmedText (api/comment_delivery.go:175 and :271 at W, :340
-// and :564 at B and H). The bare reason is no such failure, so each of its sends is one try.
+// attempt to await the role holder and the aged retry's send. On W a send the stand-in refuses with
+// a failure W holds retryable (retryableDeliveryFailure, internal/dispatch/api/envoy_resolve.go:279
+// at W 6cece6d2) runs W's listener take-over retry, whose last try starts at most
+// r4ListenerTakeoverWindow after its first (takeoverRetry.again, :397 at W) and is answered at
+// once: the prefixed role_not_kept reason, and d27-ms's 503 maybe_stored, which W's listener client
+// takes as unreachable (internal/dispatch/envoy/client.go:1226-1227 at W) and the send records as
+// storeUnconfirmedText (api/comment_delivery.go:175 and :271 at W). The bare reason is no such
+// failure, so each of its sends is one try. On B and H each try is one send, and the relay tries
+// role_not_kept and maybe_stored again after the request (intentMayRetry and intentShouldRetry,
+// api/relay_intent.go:336-359 at B d00d0711 and H): a role window waits for its attempt to await
+// the holder, ages it, and waits for the relay to settle it and then the Retry's attempt, aged the
+// same way (r4NativeAwaitRelayFailure); d27-ms's window drives its attempt to the relay's give-up
+// once the relay sent it again (r4NativeDriveRelayGiveUp).
 const (
-	// r4ListenerTakeoverWindow is the product's listenerTakeoverWindow (envoy_resolve.go:246 at W,
-	// :346 at B, :365 at H), which only DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW replaces
-	// (cmd/dispatch/boot_config_testing.go:29 at the three), and this case's stack leaves it unset.
+	// r4ListenerTakeoverWindow is W's listenerTakeoverWindow (envoy_resolve.go:246 at W), which only
+	// DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW replaces (cmd/dispatch/boot_config_testing.go:29), and
+	// this case's stack leaves it unset.
 	r4ListenerTakeoverWindow   = 12 * time.Second
 	r4ListenerReasonHolderWait = 10 * time.Second
 	r4ListenerReasonErrorWait  = 25 * time.Second
-	// r4ListenerReasonRoleWindowBound covers a role window's two sends and two waits, 59 s, and the
-	// window's own snapshots.
+	// r4ListenerReasonRoleWindowBound covers a role window's steps, on W its two sends and two
+	// waits, 59 s, and on B and H its two answers, its holder wait and two relay settles, 36 s, and
+	// the window's own snapshots.
 	r4ListenerReasonRoleWindowBound = 60 * time.Second
-	// r4ListenerReasonMaybeStoredWindowBound covers d27-ms's window, its send and its error wait,
-	// 37 s, and the window's own snapshots.
+	// r4ListenerReasonMaybeStoredWindowBound covers d27-ms's window, on W its send and its error
+	// wait, 37 s, and on B and H its answer and the drive to the relay's give-up, 36 s, and the
+	// window's own snapshots.
 	r4ListenerReasonMaybeStoredWindowBound = 40 * time.Second
 )
+
+// r4NativeRoleHolderWaitSQL reads, for message $1, whether its attempt 1 stands pending with no send
+// of it under way (r4NativeAttemptIdleSQL): unclaimed, as W leaves an attempt that waits for a role
+// holder, or claimed by B's relay while its intent waits for a later try.
+func r4NativeRoleHolderWaitSQL(t *testing.T, pool r4FactReader) string {
+	t.Helper()
+	return `SELECT d.state = 'pending' AND ` + r4NativeAttemptIdleSQL(t, pool) + ` FROM message_deliveries d WHERE d.message_id = $1 AND d.attempt = 1`
+}
 
 // r4ListenerReasonAppLaunch is the budget of a launch of listener-reason's App process up to the
 // case's next step: the process's boot to /healthz, its alignment and the App's first rate reading,
@@ -748,7 +775,10 @@ func TestIdentifierListenerReasonWindowsWaitOnlyForAReportWithinTheirBound(t *te
 		bound, steps time.Duration
 	}{
 		{"role", r4ListenerReasonRoleWindowBound, 2*r4ListenerTakeoverWindow + r4ListenerReasonHolderWait + r4ListenerReasonErrorWait},
+		{"role on B and H", r4ListenerReasonRoleWindowBound, 2*r4NativeRelayAnswerWait + r4ListenerReasonHolderWait + 2*r4NativeRelaySettleBound(1)},
 		{"d27-ms", r4ListenerReasonMaybeStoredWindowBound, r4ListenerTakeoverWindow + r4ListenerReasonErrorWait},
+		{"d27-ms on B and H", r4ListenerReasonMaybeStoredWindowBound,
+			r4NativeRelayAnswerWait + r4NativeRelayTriesBound(r4NativeResendTries) + r4NativeRelaySettleBound(r4NativeResendTries)},
 	} {
 		if c.bound < c.steps {
 			t.Errorf("the %s window bound %s does not cover its steps, %s", c.window, c.bound, c.steps)
@@ -1005,6 +1035,9 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 				ID string `json:"id"`
 			}
 			_ = json.Unmarshal(ans.body, &created)
+			// B's relay tries the stub's 503 again until the intent's bound
+			// (r4NativeListenerReasonPlans): the case drives it to give the attempt up.
+			r4NativeDriveRelayGiveUp(t, eph.Stack, tc.name+" message", r4NativeGiveUp{messageID: created.ID, attempt: 1, minTries: 1})
 			var errText *string
 			r4NativeWaitUntil(t, 10*time.Second, role+" "+tc.name+" message_deliveries.error", func() bool {
 				return eph.Stack.Pool.QueryRow(context.Background(),
@@ -1026,9 +1059,16 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 				Error *string `json:"error"`
 			}
 			_ = json.Unmarshal(retryAns.body, &retryResp)
-			if retryResp.Error == nil || *retryResp.Error == "" {
+			// W answers the Retry's failed attempt with its error; B and H answer it pending, their
+			// relay trying the stub's 503 again (r4NativeListenerReasonPlans).
+			if !r4NativeRelays(t, eph.Stack.Pool) && (retryResp.Error == nil || *retryResp.Error == "") {
 				t.Fatalf("%s %s message Retry response missing error field", role, tc.name)
 			}
+			var retryRespErr string
+			if retryResp.Error != nil {
+				retryRespErr = *retryResp.Error
+			}
+			r4NativeDriveRelayGiveUp(t, eph.Stack, tc.name+" retry", r4NativeGiveUp{messageID: created.ID, attempt: 2, minTries: 1})
 			var retryDBPtr *string
 			if err := eph.Stack.Pool.QueryRow(context.Background(),
 				`SELECT error FROM message_deliveries WHERE message_id = $1 AND attempt = 2`,
@@ -1039,7 +1079,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 
 			out.reasons[tc.name] = reasonCaseObs{
 				msgErr:         *errText,
-				retryRespErr:   *retryResp.Error,
+				retryRespErr:   retryRespErr,
 				retryDBErr:     *retryDBPtr,
 				writeEnvoyObs:  weObs,
 				writeEnvoyLogs: weLogs,
@@ -1166,19 +1206,27 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			firstCalls := int(counter.Load())
 			var aged agedRetryObs
 			if roleNotKept {
+				waitSQL := r4NativeRoleHolderWaitSQL(t, eph.Stack.Pool)
 				r4NativeWaitUntil(t, r4ListenerReasonHolderWait, role+" "+tag+" awaiting role holder", func() bool {
-					var st string
-					var claimedNil bool
-					return eph.Stack.Pool.QueryRow(context.Background(),
-						`SELECT state, claimed_at IS NULL FROM message_deliveries WHERE message_id = $1 AND attempt = 1`, outID.ID).Scan(&st, &claimedNil) == nil && st == "pending" && claimedNil
+					var waits bool
+					return eph.Stack.Pool.QueryRow(context.Background(), waitSQL, outID.ID).Scan(&waits) == nil && waits
 				})
 				firstCalls = int(counter.Load())
-				// Age created_at past roleHolderWait = roleholder.KeptRoleWindow (message_delivery.go:1126 at B, :1127 at H, by Postgres's clock, no test hook) identically on B and H before the compared retry.
+				// Age created_at past roleHolderWait = roleholder.KeptRoleWindow, which W's Retry
+				// (awaitRoleHolder, api/message_delivery.go:973-981 at W) and B's relay
+				// (intentShouldRetry, api/relay_intent.go:340-343 at B d00d0711 and H) read by
+				// Postgres's clock with no test hook, identically on every side before the compared retry.
 				var agedCreatedAt time.Time
 				if err := eph.Stack.Pool.QueryRow(context.Background(),
 					`UPDATE message_deliveries SET created_at = now() - interval '2 hours' WHERE message_id = $1 AND attempt = 1 RETURNING created_at`, outID.ID).Scan(&agedCreatedAt); err != nil {
 					t.Fatalf("%s %s age role_not_kept attempt: %v", role, tag, err)
 				}
+				// B's relay keeps the aged attempt claimed, so a Retry now would open attempt 2
+				// beside it (recordPendingMessageDelivery, api/message_delivery.go:410-460 at B
+				// d00d0711), whose newer intent keeps attempt 1's from the relay's pass
+				// (newerPendingIntentSQL, outbox/intents.go:107-124); its next try finds the hour
+				// passed and settles it failed, as W's Retry does.
+				r4NativeAwaitRelayFailure(t, eph.Stack, tag+" aged attempt", r4NativeGiveUp{messageID: outID.ID, attempt: 1})
 				retryStart := time.Now().UTC()
 				eventsBefore := r4NativeEventsHighWater(t, eph.Stack)
 				retryBody, _ := json.Marshal(map[string]any{"delivery": "aside"})
@@ -1196,16 +1244,32 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 				aged.retryObs = rObs
 				aged.window = identifierTimeWindow{Start: retryStart, End: time.Now().UTC()}
 				aged.recipients = r4NativeRetryWriteRecipients(t, eph.Stack, outID.ID, strings.TrimPrefix(target, "role:"), eventsBefore)
-				// The Retry runs inside the window, so B's interest reads of its receipt land there.
+				// On B and H the Retry opens attempt 2, which meets role_not_kept again and which the
+				// relay would try for an hour: aged as attempt 1 was, its next try fails it inside the
+				// window.
+				if r4NativeRelays(t, eph.Stack.Pool) {
+					var retried time.Time
+					if err := eph.Stack.Pool.QueryRow(context.Background(),
+						`UPDATE message_deliveries SET created_at = now() - interval '2 hours' WHERE message_id = $1 AND attempt = 2 AND state = 'pending' RETURNING created_at`, outID.ID).Scan(&retried); err != nil {
+						t.Fatalf("%s %s age the Retry's role_not_kept attempt: %v", role, tag, err)
+					}
+					r4NativeAwaitRelayFailure(t, eph.Stack, tag+" Retry's aged attempt", r4NativeGiveUp{messageID: outID.ID, attempt: 2})
+				}
 				out.nested["window:"+tag] = []string{retryAnswer}
 				out.predicted[retryAnswer] = r4NativeListenerReasonAgedRetry(outID.ID, target, holder)
+			} else {
+				// d27-ms's maybe_stored is a failure B's relay tries again until the intent's bound:
+				// the case drives it to give the attempt up once it has sent it again.
+				r4NativeDriveRelayGiveUp(t, eph.Stack, tag, r4NativeGiveUp{messageID: outID.ID, attempt: 1, minTries: r4NativeResendTries})
 			}
+			// The aged attempt 1, which W's Retry resumes and settles and B's relay settles before the
+			// Retry opens its own, holds the error, as d27-ms's one attempt does.
 			var errPtr *string
 			var settledState string
 			var settledCreatedAt time.Time
 			r4NativeWaitUntil(t, r4ListenerReasonErrorWait, role+" "+tag+" message_deliveries.error", func() bool {
 				return eph.Stack.Pool.QueryRow(context.Background(),
-					`SELECT state, error, created_at FROM message_deliveries WHERE message_id = $1 ORDER BY attempt DESC LIMIT 1`, outID.ID).Scan(&settledState, &errPtr, &settledCreatedAt) == nil && errPtr != nil && *errPtr != ""
+					`SELECT state, error, created_at FROM message_deliveries WHERE message_id = $1 AND attempt = 1`, outID.ID).Scan(&settledState, &errPtr, &settledCreatedAt) == nil && errPtr != nil && *errPtr != ""
 			})
 			r4NativeObserveWindowAnswer(&out.windows, tag, aObs, window.end(t))
 			out.plans["window:"+tag], out.predicted["window:"+tag] = r4NativeMessagePlanFor(outID.ID, target, holder, r4NativeListenerReasonRoleAttempt())
@@ -1517,8 +1581,11 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			tokens := []identifierSideTokenPair{{FieldID: "reason", Left: tc.leftTok, Right: tc.rightTok}}
 			pairs := map[string][2]string{
 				"message_deliveries.error": {lCase.msgErr, hCase.msgErr},
-				"retry-response.error":     {lCase.retryRespErr, hCase.retryRespErr},
 				"retry-attempt2.error":     {lCase.retryDBErr, hCase.retryDBErr},
+			}
+			// B and H answer the Retry pending with no error (r4NativeListenerReasonPlans).
+			if lCase.retryRespErr != "" || hCase.retryRespErr != "" {
+				pairs["retry-response.error"] = [2]string{lCase.retryRespErr, hCase.retryRespErr}
 			}
 			if raw {
 				for label, pair := range pairs {
@@ -1583,9 +1650,12 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 	if hOut.msErr != contracts.StoreUnconfirmedCause {
 		t.Errorf("H CodeMaybeStored stored error=%q, want exact contracts.StoreUnconfirmedCause %q", hOut.msErr, contracts.StoreUnconfirmedCause)
 	}
-	// retryableDeliveryFailure retries a failure that starts with listenerUnreachablePrefix ("envoy listener: ", internal/dispatch/api/envoy_resolve.go:306 at B, :307 at H) until the take-over window closes, so the prefixed role_not_kept reason is sent more than once and the bare one settles on its first send.
-	if hOut.rnkPrefCalls < 2 || hOut.rnkBareCalls != 1 {
-		t.Errorf("H CodeRoleNotKept send counts prefCalls=%d bareCalls=%d, want >=2 (take-over retry of the prefixed reason) and 1", hOut.rnkPrefCalls, hOut.rnkBareCalls)
+	// H's relay sends once per try and tries every role_not_kept answer again while the attempt is
+	// younger than roleHolderWait, whatever its reason's prefix (intentMayRetry and
+	// intentShouldRetry, internal/dispatch/api/relay_intent.go:336-359 at H): each role window counts
+	// its send by the time its attempt waits for the holder.
+	if hOut.rnkPrefCalls < 1 || hOut.rnkBareCalls < 1 {
+		t.Errorf("H CodeRoleNotKept send counts prefCalls=%d bareCalls=%d, want each role window's send made before its attempt waits for the holder", hOut.rnkPrefCalls, hOut.rnkBareCalls)
 	}
 	if hOut.msCalls < 2 {
 		t.Errorf("H CodeMaybeStored must retry under retryableDeliveryFailure (calls=%d, want >=2)", hOut.msCalls)
@@ -1880,11 +1950,14 @@ func r4NativeListenerReasonWindowsWToB(cfg r4ComparisonConfig, plans map[string]
 }
 
 // r4NativeListenerReasonAgedRetry is the write_recipients B names for the Retry of message msgID,
-// whose role_not_kept attempt 1 to target the case aged past roleHolderWait: the Retry settles
-// that attempt failed for holder and appends its message.delivery receipt.
+// whose role_not_kept attempt 1 to target the case aged past roleHolderWait and B's relay then
+// settled failed (postAndWaitErr): the Retry opens attempt 2 for holder, which meets role_not_kept
+// again and which the relay tries again for an hour, so the answer names it pending
+// (recordPendingMessageDelivery, internal/dispatch/api/message_delivery.go:410-460; intentShouldRetry,
+// api/relay_intent.go:340-343 at B d00d0711).
 func r4NativeListenerReasonAgedRetry(msgID, target, holder string) identifierWToBPrediction {
 	return r4NativeMessageWritePrediction(msgID, false, target, holder,
-		r4NativePlannedFor(target, holder, identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: "failed"})...)
+		r4NativePlannedFor(target, holder, identifierWToBPlannedAttempt{Attempt: 2, Delivery: "aside", State: "pending"})...)
 }
 
 // r4NativeListenerReasonPlans is, by answer, the attempts a listener-reason tag's message to its
@@ -1893,9 +1966,8 @@ func r4NativeListenerReasonAgedRetry(msgID, target, holder string) identifierWTo
 // failure as unreachable and tries each attempt again until the intent's bound (deliveryErrorText
 // and retryableDeliveryFailure, internal/dispatch/api/envoy_resolve.go:129-135,144-156;
 // intentShouldRetry, api/relay_intent.go:336-355 at B d00d0711): the message's attempt 1 and the
-// Retry's attempt 2, which the Retry opens beside the relay's still claimed attempt 1
-// (recordPendingMessageDelivery, api/message_delivery.go:410-465), are pending when each answer
-// names them.
+// Retry's attempt 2, which the Retry opens once the case drove attempt 1 to the relay's give-up
+// (r4NativeDriveRelayGiveUp), are pending when each answer names them.
 func r4NativeListenerReasonPlans() map[string][]identifierWToBPlannedAttempt {
 	return map[string][]identifierWToBPlannedAttempt{
 		"message": {{Attempt: 1, Delivery: "aside", State: "pending"}},
@@ -2450,6 +2522,10 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 			"delivery": delivery,
 			"mentions": []map[string]any{{"target": "session:" + sid}},
 		})
+		// B's and H's comment answer reads the mention's attempt as it stands, which the relay
+		// settles after the commit: the hold orders that read after the relay's receipt
+		// (r4NativeCommentAttempt).
+		settled := r4NativeHoldMentionAnswer(t, h, s, issueKey, "session:"+sid, "p05-re-"+tc.name)
 		cAns, cObs, _, cLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/comments", Body: string(cmtBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-re-cmt-" + s.Role + "-" + tc.name),
@@ -2462,6 +2538,7 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 			ID string `json:"id"`
 		}
 		_ = json.Unmarshal(cAns.body, &cOut)
+		settled(cOut.ID)
 		// W writes the attempt's resolve_error before the create answers; B and H commit the attempt
 		// unresolved, and the relay, which the intent's insert wakes (delivery_intents_notify,
 		// store/migrations/20261222210717_delivery_intents.up.sql:84-92 at d00d0711), writes it as it

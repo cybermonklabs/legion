@@ -25,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -87,14 +89,17 @@ func r4NativeListenerAttempt(attempt int64, delivery string, capabilities []stri
 }
 
 // r4NativeCommentAttempt is attempt number attempt of a comment's mention delivered in mode
-// delivery to a session the case registered with capabilities: a mode the session does not
-// advertise leaves the attempt pending with its resolve error (comment_deliveries.resolve_error),
-// and one it advertises is the listener's (r4NativeListenerAttempt).
+// delivery to a session the case registered with capabilities, as an answer read after the relay's
+// settle names it (r4NativeHoldMentionAnswer): a mode the session does not advertise is a
+// resolution refusal, which B's relay settles failed in its first pass (resolveDeliveryTarget,
+// internal/dispatch/api/envoy_resolve.go:68-70; sendResolvedDelivery, api/comment_delivery.go:106-110;
+// retryableDeliveryFailure, api/envoy_resolve.go:144-156 at B d00d0711), and one it advertises is
+// the listener's (r4NativeListenerAttempt).
 func r4NativeCommentAttempt(attempt int64, delivery string, capabilities []string) identifierWToBPlannedAttempt {
 	if slices.Contains(capabilities, delivery) {
 		return r4NativeListenerAttempt(attempt, delivery, capabilities)
 	}
-	return identifierWToBPlannedAttempt{Attempt: attempt, Delivery: delivery, State: "pending"}
+	return identifierWToBPlannedAttempt{Attempt: attempt, Delivery: delivery, State: "failed"}
 }
 
 // r4NativeSupersededAttempt is a pending attempt the case staged in mode delivery, which a retry
@@ -2112,20 +2117,20 @@ const r4NativeMentionReceiptSQL = `SELECT payload->>'comment_id' FROM events
 	ORDER BY id LIMIT 1`
 
 // r4NativeHoldMentionAnswer arms, before a person's comment on issueKey mentioning target, the hold
-// that makes s's answer name the mention's attempt as the mention sender settled it, and returns
-// the check to run once the answer named the comment. B and H name a write's recipients from the
-// attempt row as it stands when the answer is written (addRecordedWriteRecipients,
-// api/write_recipients.go:350-361 at B ccd91893 and H), while the mention sender settles that
-// attempt detached from the request: an attempt 1 whose resolution left a resolve error is
-// decided, sent once, fails with that error and is settled failed under its comment.delivery
-// receipt (deliverResolvedCommentMention, api/comment_delivery.go:1161-1162 and :1241-1244;
-// sendResolvedDelivery :259-260; completeCommentDelivery :824-851), with no listener call. The
-// answer reads the interests of its event's owner subjects, the issue's legacy subject first,
-// after the write committed and before it reads that row (writeRecipients,
-// api/write_recipients.go:265-293; OwnerSubjects, outbox/publisher.go:1346-1351 and :1941-1946 at B). Holding
-// that read until the receipt is stored makes every answer read the settled row. W names no
-// recipients, so nothing is held on it. The check fails the case by name where no interests read
-// came, where its wait ended without the receipt, or where the receipt is another comment's.
+// that makes s's answer name the mention's attempt as B's relay settled it, and returns the check to
+// run once the answer named the comment. B and H name a write's recipients from the attempt row as
+// it stands when the answer is written (addRecordedWriteRecipients,
+// internal/dispatch/api/write_recipients.go:313-345 at B d00d0711 and H), and a comment create
+// answers once it commits (api/comment_create.go:849-860), while the relay resolves the mention
+// after the commit and, where the resolution or the send fails with a failure it does not try again
+// (retryableDeliveryFailure, api/envoy_resolve.go:144-156), settles the attempt failed in its first
+// pass under its comment.delivery receipt (commentRelay.prepare, api/relay_comment_intent.go:126-170;
+// sendResolvedDelivery, api/comment_delivery.go:106-130; relayIntent, api/relay_intent.go:91-127).
+// The answer reads the interests of its event's owner subjects, the issue's legacy subject first,
+// before it reads that row (writeRecipients, api/write_recipients.go:244-270). Holding that read
+// until the receipt is stored makes every answer read the settled row. W names no recipients, so
+// nothing is held on it. The check fails the case by name where no interests read came, where its
+// wait ended without the receipt, or where the receipt is another comment's.
 func r4NativeHoldMentionAnswer(t *testing.T, h *identifierRefusalsHarness, s *identifierRoleStack, issueKey, target, tag string) func(commentID string) {
 	t.Helper()
 	if identifierRunsWarning(h) && s.Input.DispatchCommit == h.Inputs.Warning.DispatchCommit {
@@ -2158,6 +2163,199 @@ func r4NativeHoldMentionAnswer(t *testing.T, h *identifierRefusalsHarness, s *id
 		if err := s.Pool.QueryRow(context.Background(), r4NativeMentionReceiptSQL, mark, issueKey, target).Scan(&comment); err != nil || comment != commentID {
 			t.Fatalf("%s %s: the receipt the hold waited for names comment %q, want the answer's %q (err=%v)", s.Role, tag, comment, commentID, err)
 		}
+	}
+}
+
+// r4NativeRelays reports whether the database at pool has delivery_intents: B's and H's, whose
+// outbox relay sends each delivery after its write commits. W's schema has none: W sends inside
+// the request.
+func r4NativeRelays(t *testing.T, pool r4FactReader) bool {
+	t.Helper()
+	var intents bool
+	if err := pool.QueryRow(context.Background(), `SELECT to_regclass('public.delivery_intents') IS NOT NULL`).Scan(&intents); err != nil {
+		t.Fatalf("read whether the database has delivery_intents: %v", err)
+	}
+	return intents
+}
+
+// r4NativeRelayAnswerWait is how long a message create or a Retry on B and H waits for the relay
+// before it answers the attempt as it stands (relayOutcomeBound,
+// internal/dispatch/api/delivery_intent_wait.go:14 at B d00d0711 and H).
+const r4NativeRelayAnswerWait = time.Second
+
+// r4NativeRelayPoll is how often a relay drive reads the intent it waits on.
+const r4NativeRelayPoll = 20 * time.Millisecond
+
+// r4NativeResendTries is the failed tries a drive waits for where the case counts a resend: the
+// relay's first try and the one its back-off dates a second later (retry.Delay(1),
+// internal/dispatch/retry/retry.go:34-36 at B d00d0711 and H).
+const r4NativeResendTries = 2
+
+// r4NativeRelayTriesBound is how long a drive waits for an intent's tries-th failed try: each try
+// after the first waits out the back-off its previous failure dated (recordIntentRetry,
+// internal/dispatch/api/relay_intent.go:420-434 at B d00d0711 and H; for a first attempt whose
+// event is unpublished, its batch's back-off, outbox/publisher.go:925-935), and each makes at most
+// two listener calls, the target's resolution and the send, each inside the listener call window.
+func r4NativeRelayTriesBound(tries int64) time.Duration {
+	bound := time.Duration(tries) * 2 * dispatchenvoy.CallWindow
+	for k := int64(1); k < tries; k++ {
+		bound += retry.Delay(int(k))
+	}
+	return bound
+}
+
+// r4NativeRelaySettleBound is how long a drive waits for the relay's next try of an intent the
+// relay has tried and failed tries times: the back-off of that try, with one more doubling for a
+// try under way as the wait starts, and its two listener calls (r4NativeRelayTriesBound).
+func r4NativeRelaySettleBound(tries int64) time.Duration {
+	return retry.Delay(int(tries)+1) + 2*dispatchenvoy.CallWindow
+}
+
+// r4NativeGiveUp names the delivery intent of a case's own message attempt, attempt of message
+// messageID, and the failed tries of it the case observes before it drives B's relay to give it
+// up: at least minTries, and at most maxTries where that is above 0.
+type r4NativeGiveUp struct {
+	messageID          string
+	attempt            int64
+	minTries, maxTries int64
+}
+
+// r4NativeIntentAgeSQL moves the commit of the pending delivery intent of message $1's attempt $2
+// back by $5 seconds where the relay has recorded at least $3 failed tries of it, at most $4 where
+// $4 is above 0, and dated its next try after now (recordIntentRetry writes attempt_count,
+// last_error and next_attempt_at, internal/dispatch/api/relay_intent.go:420-445 at B d00d0711 and
+// H), and answers how many intents it moved, the moved one's id and its tries.
+const r4NativeIntentAgeSQL = `WITH aged AS (
+	UPDATE delivery_intents SET created_at = created_at - make_interval(secs => $5)
+	WHERE post_kind = 'message' AND post_id = $1 AND attempt = $2 AND state = 'pending'
+	  AND attempt_count >= $3 AND ($4 = 0 OR attempt_count <= $4)
+	  AND last_error IS NOT NULL AND next_attempt_at > now()
+	RETURNING id::text AS id, attempt_count)
+SELECT count(*), coalesce(max(id), ''), coalesce(max(attempt_count), 0) FROM aged`
+
+// r4NativeIntentRestoreSQL gives the settled intent $1 back the commit time r4NativeIntentAgeSQL
+// moved by $2 seconds.
+const r4NativeIntentRestoreSQL = `UPDATE delivery_intents SET created_at = created_at + make_interval(secs => $2)
+	WHERE id = $1 AND state <> 'pending' RETURNING state`
+
+// r4NativeIntentOfSQL reads the delivery intent of message $1's attempt $2: its id, state and
+// failed tries.
+const r4NativeIntentOfSQL = `SELECT id::text, state, attempt_count FROM delivery_intents
+	WHERE post_kind = 'message' AND post_id = $1 AND attempt = $2`
+
+// r4NativeIntentByIDSQL reads intent $1's state and failed tries.
+const r4NativeIntentByIDSQL = `SELECT state, attempt_count FROM delivery_intents WHERE id = $1`
+
+// drive gives g's intent up through B's relay. The relay tries an outage, an unreachable listener
+// or a store the listener could not confirm again until model.IntentMaxRetryAge after the intent's
+// commit, and only then settles it failed, with its last try's error and its receipt
+// (intentShouldRetry and settlePastBoundIntent, internal/dispatch/api/relay_intent.go:336-355,385-418
+// at B d00d0711 and H). So once the relay has recorded the tries the case observes and dated its
+// next one, drive moves the intent's commit back by that bound (r4NativeIntentAgeSQL), within
+// triesBound; the relay's next read takes the intent as past its bound whatever its back-off
+// (loadEventIntents and loadDuePassIntents, outbox/intents.go:190-211,543-566) and settles it
+// with no send, which drive waits for within r4NativeRelaySettleBound; then it gives the row back
+// the commit time B wrote. It fails naming the intent where the relay settled it first, tried it
+// more than maxTries times, or where the aging moved another intent.
+func (g r4NativeGiveUp) drive(ctx context.Context, db r4FactReader, triesBound time.Duration) error {
+	bound := model.IntentMaxRetryAge.Seconds()
+	var id string
+	var tries int64
+	for deadline := time.Now().Add(triesBound); ; time.Sleep(r4NativeRelayPoll) {
+		var aged int64
+		if err := db.QueryRow(ctx, r4NativeIntentAgeSQL, g.messageID, g.attempt, g.minTries, g.maxTries, bound).Scan(&aged, &id, &tries); err != nil {
+			return fmt.Errorf("age message %s attempt %d's delivery intent: %w", g.messageID, g.attempt, err)
+		}
+		if aged > 1 {
+			return fmt.Errorf("aging message %s attempt %d's delivery intent moved %d intents, where it moves that attempt's alone", g.messageID, g.attempt, aged)
+		}
+		if aged == 1 {
+			break
+		}
+		var state string
+		var count int64
+		if err := db.QueryRow(ctx, r4NativeIntentOfSQL, g.messageID, g.attempt).Scan(&id, &state, &count); err != nil {
+			return fmt.Errorf("read message %s attempt %d's delivery intent: %w", g.messageID, g.attempt, err)
+		}
+		switch {
+		case state != "pending":
+			return fmt.Errorf("B's relay settled message %s attempt %d %s after %d failed tries, where the case's inputs make it try again", g.messageID, g.attempt, state, count)
+		case g.maxTries > 0 && count > g.maxTries:
+			return fmt.Errorf("B's relay tried message %s attempt %d %d times before the case aged it, where the case observes its first %d", g.messageID, g.attempt, count, g.maxTries)
+		case !time.Now().Before(deadline):
+			return fmt.Errorf("message %s attempt %d's delivery intent recorded %d failed tries in %s, where the case waits for %d and a dated next try", g.messageID, g.attempt, count, triesBound, g.minTries)
+		}
+	}
+	settle := r4NativeRelaySettleBound(tries)
+	for deadline := time.Now().Add(settle); ; time.Sleep(r4NativeRelayPoll) {
+		var state string
+		var count int64
+		if err := db.QueryRow(ctx, r4NativeIntentByIDSQL, id).Scan(&state, &count); err != nil {
+			return fmt.Errorf("read message %s attempt %d's delivery intent: %w", g.messageID, g.attempt, err)
+		}
+		switch {
+		case state == "failed" && g.maxTries > 0 && count != tries:
+			return fmt.Errorf("B's relay tried message %s attempt %d again as the case aged it (%d failed tries, %d at the aging), so its settled error is not the observed try's", g.messageID, g.attempt, count, tries)
+		case state == "failed":
+			var restored string
+			if err := db.QueryRow(ctx, r4NativeIntentRestoreSQL, id, bound).Scan(&restored); err != nil {
+				return fmt.Errorf("give message %s attempt %d's delivery intent back its commit time: %w", g.messageID, g.attempt, err)
+			}
+			return nil
+		case state != "pending":
+			return fmt.Errorf("B's relay settled message %s attempt %d %s past its bound, where it gives it up failed", g.messageID, g.attempt, state)
+		case !time.Now().Before(deadline):
+			return fmt.Errorf("B's relay did not give up message %s attempt %d within %s of its aging past the bound", g.messageID, g.attempt, settle)
+		}
+	}
+}
+
+// awaitFailed waits for B's relay to settle g's intent failed on its own, within its next try's
+// back-off and listener calls from the tries it has failed as the wait starts
+// (r4NativeRelaySettleBound).
+func (g r4NativeGiveUp) awaitFailed(ctx context.Context, db r4FactReader) error {
+	var id, state string
+	var tries int64
+	if err := db.QueryRow(ctx, r4NativeIntentOfSQL, g.messageID, g.attempt).Scan(&id, &state, &tries); err != nil {
+		return fmt.Errorf("read message %s attempt %d's delivery intent: %w", g.messageID, g.attempt, err)
+	}
+	settle := r4NativeRelaySettleBound(tries)
+	for deadline := time.Now().Add(settle); state == "pending"; {
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("B's relay did not settle message %s attempt %d within %s", g.messageID, g.attempt, settle)
+		}
+		time.Sleep(r4NativeRelayPoll)
+		if err := db.QueryRow(ctx, r4NativeIntentByIDSQL, id).Scan(&state, &tries); err != nil {
+			return fmt.Errorf("read message %s attempt %d's delivery intent: %w", g.messageID, g.attempt, err)
+		}
+	}
+	if state != "failed" {
+		return fmt.Errorf("B's relay settled message %s attempt %d %s, where the case's inputs fail it", g.messageID, g.attempt, state)
+	}
+	return nil
+}
+
+// r4NativeDriveRelayGiveUp drives B's relay to give g's intent up on s (r4NativeGiveUp.drive) where
+// s's database relays (r4NativeRelays), and does nothing on W's.
+func r4NativeDriveRelayGiveUp(t *testing.T, s *identifierRoleStack, label string, g r4NativeGiveUp) {
+	t.Helper()
+	if !r4NativeRelays(t, s.Pool) {
+		return
+	}
+	if err := g.drive(context.Background(), s.Pool, r4NativeRelayTriesBound(g.minTries)); err != nil {
+		t.Fatalf("%s %s: %v", s.Role, label, err)
+	}
+}
+
+// r4NativeAwaitRelayFailure waits for B's relay to settle g's intent failed on s
+// (r4NativeGiveUp.awaitFailed) where s's database relays, and does nothing on W's.
+func r4NativeAwaitRelayFailure(t *testing.T, s *identifierRoleStack, label string, g r4NativeGiveUp) {
+	t.Helper()
+	if !r4NativeRelays(t, s.Pool) {
+		return
+	}
+	if err := g.awaitFailed(context.Background(), s.Pool); err != nil {
+		t.Fatalf("%s %s: %v", s.Role, label, err)
 	}
 }
 
@@ -5556,6 +5754,18 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 			if why != "" {
 				t.Fatalf("%s D06 dispatch message %s %d: %s (sent=%t status=%d error_sha=%s text=%s record=%s)",
 					role, kind, try, why, sent, status, sha256HexString(answer)[:12], unnamed(answer), r4NativeCutLandingLine(landing))
+			}
+			if class == r4NativeMovedRoleHitClass && settledState == "pending" {
+				// The hit's 503 is an outage, which B's relay tries again until the intent's bound
+				// (attempts.planMessage below), and a later try resolves the role without the
+				// stub: the case drives the relay to give up the try it observed, whose error the
+				// attempt then stores.
+				r4NativeDriveRelayGiveUp(t, eph.Stack, fmt.Sprintf("D06 dispatch message %s %d", kind, try),
+					r4NativeGiveUp{messageID: mOut.ID, attempt: 1, minTries: 1, maxTries: 1})
+				if err := eph.Stack.Pool.QueryRow(context.Background(),
+					`SELECT state, error FROM message_deliveries WHERE message_id = $1 AND attempt = 1`, mOut.ID).Scan(&settledState, &mPtr); err != nil {
+					t.Fatalf("%s D06 dispatch message %s %d: read the attempt the relay gave up: %v", role, kind, try, err)
+				}
 			}
 			if class == r4NativeMovedRoleHitClass && (mPtr == nil || *mPtr == "") {
 				t.Fatalf("%s D06 dispatch message %s %d: the listener answered the target read's reconnect wait, and Dispatch stored no error on the attempt (state=%s)", role, kind, try, settledState)
