@@ -137,7 +137,6 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 		if token != a.token {
 			return read(ctx, token)
 		}
-		// The answer names its expiry in whole seconds, so it is rounded up to keep two seconds.
 		expiry.CompareAndSwap(0, unixAtOrAfter(time.Now().Add(2*time.Second)))
 		answer := a.answer
 		answer.ExpiresAt = expiry.Load()
@@ -170,8 +169,6 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 	defer nc.Close()
 	first, err := nc.GetClientID()
 	require.NoError(t, err)
-	// No flush: its round trip would have to beat the user's expiry. nats.go writes the
-	// subscription again at the reconnect, and the receive after it flushes first.
 	own, err := nc.SubscribeSync(bus.DeliverSubject(a.id))
 	require.NoError(t, err)
 

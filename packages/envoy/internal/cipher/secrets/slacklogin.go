@@ -40,16 +40,7 @@ type SlackLogin struct {
 	AuthTestURL string
 	Now         func() time.Time
 	Retry       *Retry
-	// WaitArm bounds, each in place of its own span: every attempt of a refresh (mintAttemptTimeout,
-	// 5 s), the whole refresh (25 s), a wait for another broker's refresh (15 s), each wait for the
-	// source's lock (lock_timeout, 20 s), the settle of a refresh that ended without a pair (5 s),
-	// each try of a background store (10 s), the record of a refreshed pair's team and user (5 s),
-	// and each auth.test check of a token (5 s, and mintAttemptTimeout for its one attempt).
-	// A test of the minter's answers arms them all, so a stand-in Slack, a replica or a database
-	// that holds one of these on a loaded runner is not taken for one that never answered. Its arm
-	// never ends a span before the span's own bound: the retry's decision reads the refresh's
-	// deadline (retryFits). A test of one of these bounds arms it itself. nil keeps each span.
-	WaitArm WaitArm
+	WaitArm     WaitArm
 
 	mu      sync.Mutex
 	storing map[string]struct{}

@@ -287,12 +287,6 @@ func ReceiveInHelper[T any](helper, what string, ch <-chan T) (T, error) {
 	return value, nil
 }
 
-// ReceiveInCleanup is Receive for a cleanup: it waits for one receive from ch, the answer to what
-// the cleanup has just ended (a call it released, a goroutine it stopped). While the test has not
-// failed it waits as Receive does, to the give-up. Once the test has failed it waits CleanupShare
-// and then fails t with "<what>: not within <CleanupShare> of the failed test's cleanup", since a
-// failed test's waits may have given up already and its report must still fit before go test's
-// alarm.
 func ReceiveInCleanup[T any](t testing.TB, what string, ch <-chan T) {
 	t.Helper()
 	if !t.Failed() {

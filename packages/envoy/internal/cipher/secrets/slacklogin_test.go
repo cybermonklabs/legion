@@ -180,11 +180,6 @@ func newSlackFixture(t *testing.T) *slackFixture {
 	return f
 }
 
-// slackFixtureArm bounds each span of a fixture minter at the later of the span's own end and the
-// test's give-up (testwait.GiveUpAt), and with no end under -timeout 0. So a stand-in held up on a
-// loaded runner ends no span before the give-up, and no span ends before its own bound: the retry's
-// decision reads the refresh's deadline (retryFits), which an end at the give-up alone would cut
-// short near the end of a run.
 func slackFixtureArm(t *testing.T) WaitArm {
 	return func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
 		end, bounded := testwait.GiveUpAt(t)
@@ -481,9 +476,6 @@ func TestSlackLoginInFlightElsewhereAnswersWithoutACall(t *testing.T) {
 	f.expectMint(slackAccess1)
 	f.now = f.now.Add(11*time.Hour + time.Minute)
 	f.setMarker(false)
-	// The wait for another broker's refresh gets a context that has already ended, so the mint
-	// answers at once, and the test reads, with no clock, that the mint ended its wait on that
-	// context: a mint that bounds the wait itself never reads it.
 	var waitRead atomic.Bool
 	fixtureArm := f.minter.WaitArm
 	f.minter.WaitArm = func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
@@ -1104,9 +1096,6 @@ func TestSlackLoginRetriesOnlyExplicitRateLimitAfterNamedWait(t *testing.T) {
 	}
 }
 
-// fakeDeadline is a context a clocktest.Fake's WithTimeout made, reporting the deadline it ends at
-// on the fake. The fake's context reports its parent's deadline instead, and the refresh decides a
-// retry by ctx.Deadline() against Retry.Now (retryFits), so without this it would see no deadline.
 type fakeDeadline struct {
 	context.Context
 	deadline time.Time
@@ -1116,15 +1105,8 @@ func (c fakeDeadline) Deadline() (time.Time, bool) { return c.deadline, true }
 
 func TestSlackLoginDoesNotRetryHTTP429WhenSourceLockUsesAttemptBudget(t *testing.T) {
 	f := newSlackFixture(t)
-	// The refresh's 25 s, the budget this test measures, runs on a fake the test moves, as the
-	// retry's clock does, so the time the test's steps take cannot end the refresh or eat into what
-	// it leaves. The fake stands a day ahead of the wall clock because the deadline fakeDeadline
-	// reports also reaches pgx and the dialer, which read it on the wall clock: a day ahead, it ends
-	// none of their calls during the test.
 	fake := clocktest.New(time.Now().Add(24 * time.Hour))
 	start := fake.Now()
-	// Only the refresh's span, the one span of 25 s, runs on the fake. Every other span takes the
-	// fixture's arm, so the retry's wait for the source lock lasts until this test's commit ends it.
 	fixtureArm := f.minter.WaitArm
 	f.minter.WaitArm = func(ctx context.Context, span time.Duration) (context.Context, context.CancelFunc) {
 		if span != 25*time.Second {
@@ -1133,11 +1115,6 @@ func TestSlackLoginDoesNotRetryHTTP429WhenSourceLockUsesAttemptBudget(t *testing
 		armed, cancel := fake.WithTimeout(ctx, span)
 		return fakeDeadline{armed, fake.Now().Add(span)}, cancel
 	}
-	// Once the retry waits for the source lock, only its weighing of the time left (retryFits) reads
-	// Retry.Now, and only once it holds the lock and finds its claim live, so the test asks for that
-	// reading. The claim's two-minute life (slackRead, retryRefresh), on the database's clock, stays
-	// unarmed: it outlives the whole 60 s of the package's target, and the tests of its expiry set it
-	// in the database (setMarker).
 	var budgetSpent, weighed atomic.Bool
 	f.minter.Retry.Now = func() time.Time {
 		if budgetSpent.Load() {
@@ -1188,8 +1165,6 @@ func TestSlackLoginDoesNotRetryHTTP429WhenSourceLockUsesAttemptBudget(t *testing
 			}
 			return blocked
 		})
-		// Once PostgreSQL sees the retry waiting for this transaction, the wait has used 23 s of the
-		// refresh's 25 s, and the 2 s left hold no whole attempt.
 		armed = fake.Armed()
 		budgetSpent.Store(true)
 		fake.Advance(23 * time.Second)
