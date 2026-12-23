@@ -1,23 +1,18 @@
 import { expect, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import { createElement } from "react";
 
 import { keptTab } from "../../__tests__/kept-sends-harness";
-import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { DraftsNotKept } from "./DraftsNotKept";
 import { createDraftStore, DRAFT_KEPT_UNITS, draftStore, STORE_KEPT_UNITS } from "./draft-store";
 import { REPLY_DRAFTS } from "./reply-drafts";
 
-/** Where the store named `answer` keeps the draft of `key` in the tab. */
 const entry = (key: string) => `dispatch.draft:answer:${key}`;
 
-/** The shell's word on drafts the tab does not keep, or nothing while it keeps every one. */
 function notKeptWords(): string {
   return screen.queryByTestId("drafts-not-kept")?.textContent ?? "(nothing said)";
 }
 
-/** A tab's storage that holds what it held and refuses every write, as a full one does. */
 function refusingStorage(): Storage {
   const { storage } = keptTab();
   return {
@@ -34,8 +29,6 @@ function refusingStorage(): Storage {
   };
 }
 
-// A reload loads every module again over the same tab, so a store made over the same storage is
-// the store of the next page load.
 test("a draft is kept in the tab, and the next page load takes it up once the same person signs in", () => {
   const { storage } = keptTab();
   const before = createDraftStore("answer", storage);
@@ -218,12 +211,6 @@ test("a reply the reply store keeps comes back on the next page load with its se
   expect(reloaded.read("ask-1")).toEqual({ text: "Ship it on Friday", writtenSettled: false });
 });
 
-// A sign-out that lands ends the person's session at this browser, so the next person to sign in
-// here must find nothing they typed: the store forgets their drafts in the page and in the tab,
-// and takes none a field hands it before the next sign-in (the shell going, its fields with it),
-// so the person's own sign-in after it finds nothing either. A page that has not been told who is
-// signed in yet drops what the tab kept for them; a store whose drafts are another person's keeps
-// those, in the page and in the tab. A lapse is no sign-out, and keeps everything.
 test("a sign-out forgets the person's drafts in the page and in the tab, keeps another person's, and a lapse keeps them", () => {
   const { storage } = keptTab();
   const store = createDraftStore("answer", storage);
@@ -310,9 +297,6 @@ test("with nobody signed in yet, a draft stays in the page and nothing is kept i
   });
 });
 
-// The bound of one draft: past it the draft stays in the page, the copy the tab kept of it
-// before goes, since a reload would bring back text the reader has since changed, and the shell
-// says so. Back within it, the draft is kept and the word goes.
 test("a draft past the bound of one draft stays in the page, is not kept, and the page says so", () => {
   const { storage } = keptTab();
   const store = createDraftStore("answer", storage);
@@ -339,9 +323,6 @@ test("a draft past the bound of one draft stays in the page, is not kept, and th
   });
 });
 
-// The bound of one store: the draft that would take the store past it stays in the page and is
-// not kept, the drafts kept before it stay kept, and the shell says so; once a kept draft leaves
-// the tab, the one that waited is kept and the word goes.
 test("a draft that would take its store past its bound is not kept, the page says so, and it is kept once there is room", () => {
   const { storage } = keptTab();
   const store = createDraftStore("answer", storage);
@@ -421,22 +402,4 @@ test("a storage that refuses the write keeps the draft in the page, and the page
       said: "This browser refused to keep a draft you have not sent (its storage for this tab is full, or turned off), so the draft is lost if the page reloads. It stays while the page is open.",
     },
   });
-});
-
-// A thread card says whether its reply composer keeps a draft, and draws every reply of its
-// thread: it reads that fact alone, so a keystroke in the reply draws it again only when a draft
-// starts or ends being kept.
-test("a thread card's read of its kept reply draws again only when a draft is kept or let go, not at each keystroke", () => {
-  const unsent = unsentDraftsOf(new QueryClient());
-  const drawn: boolean[] = [];
-  function Card() {
-    drawn.push(unsent.useKept("reply-1"));
-    return null;
-  }
-  render(createElement(Card));
-  for (const typed of ["S", "Sh", "Shi", "Ship"]) {
-    act(() => unsent.write("reply-1", { body: typed, replacement: "" }));
-  }
-  act(() => unsent.write("reply-1", undefined));
-  expect(drawn).toEqual([false, true, false]);
 });

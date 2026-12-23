@@ -1710,6 +1710,10 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// no key. It is inside the limited-token gate, which resolves the caller first, so the cut a
 	// read-only token carries is known before as_of is read (asOfGate).
 	handler = s.asOfGate(route, handler)
+	// A limited member cannot use any query, scope or target check of a settings write.
+	if route.Sight == sightProjectSettings {
+		handler = s.holdOpenViewer("limited members cannot change project settings", handler)
+	}
 	// Outside the scope gate and every layer inside it, so that, on routes without
 	// CallerIntrospection, a read-only token on a row outside the read class, or one that carries
 	// a cut on a read of kind asOfNoHistory, a results token on a row the results list does not
@@ -2791,6 +2795,10 @@ func (s *server) refuseLimitedToken(name string, route apiRoute, next http.Handl
 	// closure holds no apiRoute (routeHandler), with read, refusesACut and noPastAnswer; a request
 	// it does not refuse answers the zero code.
 	limitedTokenRefusal := func(r *http.Request) (code apicode.Code, message string, refused bool) {
+		if legionPublisherRequest(r) && (readOnlyCredential(r.Context()) == nil ||
+			r.Method != http.MethodGet || r.URL.EscapedPath() != "/api/v2/merge-bot/staging") {
+			return apicode.ReadOnlyToken, legionPublisherReadRefusal, true
+		}
 		if introspection {
 			return
 		}
@@ -2833,6 +2841,15 @@ func (s *server) refuseLimitedToken(name string, route apiRoute, next http.Handl
 		next(w, r)
 	}
 }
+
+// The broker verifies the service name before this gate. A session name or an
+// HTTP header cannot give a caller the Legion publisher's permission.
+func legionPublisherRequest(r *http.Request) bool {
+	caller, _ := r.Context().Value(resolvedCallerKey{}).(resolvedCaller)
+	return caller.err == nil && caller.actor.Service != nil && *caller.actor.Service == "legion-full-suite-publisher"
+}
+
+const legionPublisherReadRefusal = "this credential reads only Legion merge-bot staging records"
 
 // signInApproveRequest reports whether the resolved caller holds a confirmed box sign-in token.
 func signInApproveRequest(r *http.Request) bool {

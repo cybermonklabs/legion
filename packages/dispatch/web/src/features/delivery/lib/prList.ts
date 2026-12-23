@@ -1,5 +1,3 @@
-// Row model for the PR list view: display labels and sort keys per PR, computed once per
-// population so the table's cells and sort functions read plain fields. Pure: no React.
 import type { DeliveryPR, DeliverySessionGroup } from "../../../api/types";
 import {
   DEPLOYED_LABELS,
@@ -19,7 +17,6 @@ const PRIORITY_RANK: Record<NonNullable<DeliveryPR["priority"]>, number> = {
 };
 const NO_PRIORITY_RANK = 4;
 
-/** Issue sort order: by priority (P0 first, "No priority" after P3), then by Dispatch key. */
 export interface IssueSortKey {
   priorityRank: number;
   key: string;
@@ -28,24 +25,14 @@ export interface IssueSortKey {
 export interface PRListRow {
   pr: DeliveryPR;
   mergedMs: number | undefined;
-  /** Short repo label plus number, e.g. "widgets#123" (see shortRepoLabel). */
   prLabel: string;
-  /** "ACME-100 · P1", "ACME-100 · P0 · from ACME-1", "ACME-100 · No priority", or "No issue"
-   *  (`issuePriorityLabel`). */
   issueLabel: string;
-  /** undefined for a PR with no issue, so it sorts last in either direction. */
   issueSort: IssueSortKey | undefined;
-  /** The Parent agent as the page shows it: a group by its name, a session by its title, or "No
-   *  session". */
   parentAgentLabel: string;
-  /** undefined when parentAgentLabel is the placeholder, so it sorts last. */
   parentAgentSort: string | undefined;
-  /** additions + deletions; undefined while the row is partial. */
   size: number | undefined;
   deployedLabel: string;
   deployedMs: number | undefined;
-  /** Merge-to-production lead time in minutes; undefined while not deployed, and for a PR that
-   *  is not lead-timed (`leadTimeMinutes`). */
   leadTimeMinutes: number | undefined;
 }
 
@@ -92,14 +79,10 @@ export function buildPRListRows(
   });
 }
 
-/** Ascending comparator for IssueSortKey: priority rank, then Dispatch key with numeric runs
- *  compared as numbers ("ACME-99" before "ACME-100"). */
 export function compareIssueSort(a: IssueSortKey, b: IssueSortKey): number {
   return (
     a.priorityRank - b.priorityRank || a.key.localeCompare(b.key, undefined, { numeric: true })
   );
 }
 
-/** How tall each body row of the list is drawn, which the shared table's virtualizer counts a
- *  row as until it has measured it. The sticky header row is the same height. */
 export const ROW_HEIGHT_PX = 36;

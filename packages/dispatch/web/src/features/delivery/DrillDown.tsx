@@ -36,9 +36,6 @@ function fmt(iso: string | null): string {
   return iso === null ? "\u2014" : new Date(iso).toLocaleString();
 }
 
-/** The drill-down's "Lead time (merge→prod)": the duration, written as the PR list's Lead time
- *  cell writes it (`formatMinutes`), else why there is none. A pull request the server says is
- *  not lead-timed reads deployed but counts no lead time (`leadTimeMinutes`). */
 function leadTimeText(pr: DeliveryPR): string {
   const leadTime = leadTimeMinutes(pr);
   if (leadTime !== undefined) return formatMinutes(leadTime);
@@ -111,8 +108,7 @@ function PRDetail({
             : parentAgentLabel(pr.parent_agent, sessionGroups)}
         </dd>
         <dt className={textMutedOnSurface}>Sessions</dt>
-        {/* Each session wraps onto its own line rather than being cut, so every one stays
-            reachable; the delivery read's titles hold a session's id when it has no title. */}
+        {}
         <dd className="flex min-w-0 flex-col items-start break-words">
           {(pr.sessions ?? []).length === 0
             ? "\u2014"
@@ -146,7 +142,6 @@ function PRDetail({
   );
 }
 
-/** Every job of the run, with each result, read once the drill-down opens. */
 function RunJobs({ runId, durations }: { runId: number; durations: boolean }): ReactNode {
   const detail = useQuery(deliveryRunQuery(runId));
   if (detail.isPending) return <div className={`text-sm ${textMutedOnSurface}`}>Loading…</div>;
@@ -222,10 +217,6 @@ function FailureDetail({ run }: { run: DeliveryRun }): ReactNode {
   );
 }
 
-/** The timeline and the list's shared drill-down: a PR, a deploy, or a pipeline failure, in a
- *  full-height panel at the right edge with a close button. It is a dialog (`useDialog`): focus
- *  starts on the close button and stays inside, Escape closes it, and closing hands focus back to
- *  whatever opened it. */
 export function DrillDown({
   prs,
   runs,
@@ -239,7 +230,6 @@ export function DrillDown({
   runs: readonly DeliveryRun[];
   components: Readonly<Record<string, DeliveryComponent>>;
   sessionGroups: readonly DeliverySessionGroup[];
-  /** The delivery read's session titles: each session's stored title, or its id when none. */
   sessionTitles: Readonly<Record<string, string>>;
   selection: TimelineSelection | null;
   onClose: () => void;

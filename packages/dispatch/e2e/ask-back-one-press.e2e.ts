@@ -11,37 +11,12 @@ import { settledState } from "./settled";
 import { expect, type Locator, type Page, type Route, test } from "./test";
 import { asUser } from "./users";
 
-/**
- * On an ask that offers options - a question with options, and an approval request - the main
- * half of the card's split button reads Ask back while no option is picked, and one press sends
- * what the answer box holds as a question back: a reply on the ask, which stays open and waits on
- * the agent. Picking an option makes it Answer and puts Ask back in the menu; an empty box
- * refuses. On an ask with no options the main half reads Answer. The card is the same on every
- * surface that draws it, so the question's row runs on four of them - the Inbox's reading column,
- * the Inbox's drawer, the issue page's Conversation and a document's margin - at 1280 px and
- * 390 px, and the approval request's on the three of those that draw its card.
- *
- * The Inbox's reading column draws no card for an approval request: it draws the request's own
- * review (`ReadingPane`'s `ApprovalBody`), Approve and Request changes over the document, with
- * the box a reply is written in under the request's question (`ApprovalExchange`). There one
- * press of that box's Reply asks back, and a row reads it so.
- *
- * The card's rows read the card's own split button, so they fail on a card whose main half reads
- * Answer with no option picked, or whose menu holds Ask back on an ask that offers options. The
- * reading column's Reply row reads the approval review, which neither of those changes.
- */
-
-/** The surfaces of the check, as `ask-card.ts` names them. */
 const CHECKED: readonly Surface[] = ["reading pane", "inbox row", "conversation", "margin"];
 
-/** The surfaces of the check that draw an approval request's card. */
 const APPROVAL_CHECKED: readonly Surface[] = ["inbox row", "conversation", "margin"];
 
-/** The widths of the check. */
 const WIDTHS = [1280, 390] as const;
 
-/** Opens the margin's sheet, which stands at the foot of the screen under 1280 px and draws its
- *  cards once its toggle opens it, unless the page opened it already. */
 async function openReviewPanel(page: Page): Promise<void> {
   const sheet = page.getByTestId("margin-sheet");
   const toggle = sheet.getByRole("button", { name: /^Open review panel/ });
@@ -54,9 +29,6 @@ async function openReviewPanel(page: Page): Promise<void> {
   await expect(sheet).toHaveAttribute("data-expanded", "true");
 }
 
-/** Opens `surface` at `width` and answers the card of `askId` it draws. Below 1280 px the Inbox
- *  page draws the card in its reading view, the one place it draws there, and a document's margin
- *  draws it in the sheet its toggle opens. */
 async function openCard(
   page: Page,
   surface: Surface,
@@ -93,8 +65,6 @@ async function openCard(
   return card;
 }
 
-/** Waits until the ask `askId` holds `question` as its `count`th reply, the last one, and stays
- *  open and waiting on the agent: what a question back leaves on it. */
 async function expectAskedBack(askId: string, question: string, count = 1): Promise<void> {
   await expect
     .poll(async () => {
@@ -110,10 +80,6 @@ async function expectAskedBack(askId: string, question: string, count = 1): Prom
     .toEqual({ last: question, replies: count, state: "open", waiting: "agent" });
 }
 
-/** One press of Ask back on `card`: its action reads Ask back with nothing picked, refuses an
- *  empty box, holds no Ask back in its menu, and sends `question` as a reply on the ask, which
- *  stays open and waits on the agent; then picking `option` makes the action Answer, where the
- *  menu's Ask back and `b` send the box as a question back in one press of their own. */
 async function askBackInOnePress(
   page: Page,
   card: Locator,
@@ -139,9 +105,6 @@ async function askBackInOnePress(
 
   await card.getByRole("radio", { name: option }).check();
   await expect(action).toHaveText("Answer");
-  // Once an option is picked the menu offers Ask back, which sends the box at once and leaves
-  // the action Answer. (`b` is the card's key, which the reading column's row below presses:
-  // where the card is in hand differs by surface.)
   await card.locator("[data-ask-answer]").fill("And the one after it?");
   await card.locator("[data-ask-menu-button]").click();
   await item.click();
@@ -173,9 +136,6 @@ for (const width of WIDTHS) {
     });
   }
 
-  // On another ask of each surface, `b` over a picked option sends what the box holds as a
-  // question back in one press, and the action stays Answer. The pick leaves the focus on the
-  // picked option, inside the card, where the card's keys take `b`.
   for (const surface of CHECKED) {
     test(`on the ${surface} at ${width} px b over a picked option asks back in one press`, async ({
       browser,
@@ -256,13 +216,11 @@ for (const width of WIDTHS) {
       const action = card.locator("[data-ask-action]");
       await expect(action).toHaveText("Answer");
       const item = page.locator('[data-ask-menu] [data-ask-menu-item="ask-back"]');
-      // With an empty box the menu's Ask back refuses, and sends nothing.
       await card.locator("[data-ask-menu-button]").click();
       await expect(item).toBeVisible();
       await expect(item).toHaveAttribute("aria-disabled", "true");
       await page.keyboard.press("Escape");
 
-      // The menu's Ask back sends what the box holds at once, and the action stays Answer.
       await card.locator("[data-ask-answer]").fill("Which ledger moves first?");
       await card.locator("[data-ask-menu-button]").click();
       await item.click();
@@ -270,7 +228,6 @@ for (const width of WIDTHS) {
       await expect(action).toHaveText("Answer");
       await expect(card.locator("[data-ask-answer]")).toHaveValue("");
 
-      // `b` with the card in hand sends the next one, with no step between.
       await card.locator("[data-ask-answer]").fill("And the ledger after it?");
       await card.locator("[data-ask-menu-button]").focus();
       await page.keyboard.press("b");
@@ -289,9 +246,6 @@ for (const width of WIDTHS) {
     const alice = await asUser(browser, "alice");
     try {
       const page = await alice.newPage();
-      // The question back goes late on the page's own clock, which jumps past its deadline below
-      // rather than spending it: installed before the page's first load, so every timer the page
-      // sets is the clock's, the reload's as well.
       await page.clock.install();
       let card = await openCard(page, "reading pane", seeded, seeded.askId, width);
       const route = `**/api/v1/issues/${seeded.issueKey}/comments`;
@@ -304,8 +258,6 @@ for (const width of WIDTHS) {
       await card.locator("[data-ask-answer]").fill("Which region?");
       await card.getByRole("radio", { name: /^Run it first/ }).focus();
       await page.keyboard.press("b");
-      // The store has tried the question back, so its deadline (`SEND_DEADLINE_MS`) runs: the
-      // page's clock jumps past it.
       await expect
         .poll(() => tried, { message: "the store tried the question back" })
         .toBeGreaterThan(0);
@@ -351,11 +303,6 @@ for (const width of WIDTHS) {
       await alice.close();
     }
   });
-  // A kept answer is the reader's answer, its pick as well as its words. Its request is cut off in
-  // the browser, so it never reaches Dispatch, and the page is reloaded: the page sends it again,
-  // Dispatch refuses that send with a refusal that keeps the ask open, and Pending changes' Retry
-  // meets the same refusal. The card still draws the pick beside the words, so its action is
-  // Answer and its box the answer's, and one press records the answer, never a question back.
   test(`in the Inbox's reading column at ${width} px a kept answer whose new send Dispatch refuses keeps its pick, and its action answers`, async ({
     browser,
   }) => {

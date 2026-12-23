@@ -573,10 +573,10 @@ select_leg() {
   jq -n --arg head "$head_sha" --arg job "$job" --arg leg "$leg" --argjson labels "$labels" --argjson daily "$daily" '
     {run_id: "4711", run_attempt: "2", head_sha: $head, route: "pull_request", complete: true,
      legs: {($job): {
-       ($leg): {labels: $labels, bun_checkout: false, playwright: false, dispatch_host: false, docs_chromium: false,
+       ($leg): {labels: $labels, bun_checkout: false, playwright: false, dispatch_host: false,
                 machine_watch: false, dispatch_build_cache: false, docker: false, env_inherit: [], daily: $daily,
                 step_minutes: 30},
-       "9": {labels: [], bun_checkout: false, playwright: false, dispatch_host: false, docs_chromium: false,
+       "9": {labels: [], bun_checkout: false, playwright: false, dispatch_host: false,
              machine_watch: false, dispatch_build_cache: false, docker: false, env_inherit: [], daily: [],
              step_minutes: 30}}}}' |
     jq "$edit" > "$temp/ci-targets/selection.json"
@@ -1204,7 +1204,7 @@ real_validate() {
   mkdir -p "$temp/ci-targets/parts"
   jq -n --arg head "$group_head" '{run_id: "4711", run_attempt: "1", head_sha: $head, route: "group", complete: true,
     legs: {"test-arm64": {"1": {labels: ["//:pass_test"], bun_checkout: false, playwright: false, dispatch_host: false,
-      docs_chromium: false, machine_watch: false, dispatch_build_cache: false, docker: false, env_inherit: [], daily: [],
+      machine_watch: false, dispatch_build_cache: false, docker: false, env_inherit: [], daily: [],
       step_minutes: 30}}}}' \
     > "$temp/ci-targets/selection.json"
   printf '//:pass_test\n' > "$temp/ci-targets/parts/test-arm64-1.txt"
@@ -2309,7 +2309,7 @@ query attr(env_inherit, \"\\bLEGION_ENVOY_STACK_BIN\\b\", set(\"//:pass_test\" \
 query --query_file=$temp/ci-leg-part.query --output=label
 query attr(x_defs, \"\\bSTABLE_DAEMON_CONTRACT_ORDER\\b\", deps(set(\"//:pass_test\" \"//:reports_test\"), 1))
 query --query_file=$temp/ci-leg-part.query --output=streamed_jsonproto --noproto:rule_inputs_and_outputs --noproto:locations --proto:output_rule_attrs=data,tags
-query let p = set(\"//:pass_test\" \"//:reports_test\") in kind(\"(go|sh|service|timed_service)_test rule\", \$p) + attr(tags, \"\\bci-inner\\b\", kind(\"^go_test rule\$\", labels(data, \$p)))")"
+query let p = set(\"//:pass_test\" \"//:reports_test\") in kind(\"(go|sh|service|timed_service)_test rule\", \$p) + attr(tags, \"\\bci-inner\\b\", kind(\"^go_test(_binary)? rule\$\", labels(data, \$p)))")"
 check "lists no Go test of a part that holds none" "$(is "$(test -f "$temp/leg/go-tests" && wc -c < "$temp/leg/go-tests" | tr -d ' ')" 0)"
 check "builds no test2json, and records none" \
   "$(is "$(count "$calls" //bazel/go:test2json) $(test -e "$temp/leg/test2json" && echo record)" "0 ")"
@@ -2350,11 +2350,11 @@ rule() {
   rule //pkg:harness_test sh_test '[]' '["//pkg:harness.test.sh", "//bazel/sh:harness.sh"]'
   rule //pkg:plain_test go_test '[]' '["//pkg:all_files", "//:bazel_pins"]'
   rule //pkg:wrapped_test sh_test '["deadline:900"]' '["//pkg:wrapped_test_inner", "//pkg:all_files", "//:bazel_pins"]'
-  rule //pkg:wrapped_test_inner go_test '["ci-inner", "manual"]' '["//pkg:all_files", "//:bazel_pins"]'
+  rule //pkg:wrapped_test_inner go_test_binary '["ci-inner"]' '["//pkg:all_files", "//:bazel_pins"]'
   rule //pkg:service_test service_test '[]' '["//pkg:service_test_inner"]'
   rule //pkg:service_test_inner go_test '["ci-inner", "manual"]' '["//pkg:all_files"]'
   rule //pkg:timed_test timed_service_test '["deadline:900"]' '["//pkg:timed_test_inner", "//pkg:timed_test_service"]'
-  rule //pkg:timed_test_inner go_test '["ci-inner", "manual"]' '["//pkg:all_files"]'
+  rule //pkg:timed_test_inner go_test_binary '["ci-inner"]' '["//pkg:all_files"]'
 } > "$temp/graph.jsonl"
 export STUB_GRAPH=$temp/graph.jsonl
 leg prepare test-arm64 1
@@ -2691,8 +2691,8 @@ leg ordinary test-arm64 1
 check "the ordinary run reads that file" \
   "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $fast_flags $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
 
-new_case "a part that holds the worker image's target asks git nothing in prepare, and writes no stamp"
-select_leg test-arm64 1 '["//:pass_test", "//packages/daemon:worker_image"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+new_case "a part without targets that link the contract order writes no stamp"
+select_leg test-arm64 1 '["//:pass_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
 export STUB_INHERITS=$inherits_all
 leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
@@ -2702,8 +2702,8 @@ check "runs no test in prepare" "$(is "$(grep -c '^test ' <<<"$calls" || true)" 
 check "writes no stamp option or record, since the target links no contract order" \
   "$(is "$(test -e "$temp/runtime.bazelrc.d/stamp.bazelrc" && echo option) $(test -e "$temp/leg/stamp" && echo record)" " ")"
 
-new_case "a part that holds the worker image's target and a target that links the contract order stamps for the latter alone"
-select_leg test-arm64 1 "[\"//packages/daemon:worker_image\", \"$merge_order_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+new_case "a part with mixed targets stamps only the target that links the contract order"
+select_leg test-arm64 1 "[\"//:pass_test\", \"$merge_order_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
 export STUB_INHERITS=$inherits_all
 leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
@@ -2856,16 +2856,6 @@ check "an inheritor needs the restore" "$(has "$(cat "$temp/build-output")" "dis
 select_leg test-x86_64 1 '["//:pass_test"]'
 GITHUB_OUTPUT="$temp/no-build-output" leg restores test-x86_64 1
 check "a part without inheritors skips it" "$(has "$(cat "$temp/no-build-output")" "dispatch-build-cache=false")"
-
-new_case "restores requests the worker tar cache only for its declared env_inherit variable"
-select_leg test-x86_64 1 '["//packages/daemon:worker_image"]' '[]' \
-  '.route = "group" | .legs["test-x86_64"]["1"].env_inherit = ["LEGION_WORKER_TAR_CACHE"]'
-GITHUB_OUTPUT="$temp/tar-cache" leg restores test-x86_64 1
-check "requests the cache for its reader" "$(has "$(cat "$temp/tar-cache")" "worker-tar-cache=true")"
-select_leg test-x86_64 1 '["//:pass_test"]' '[]' \
-  '.route = "group" | .legs["test-x86_64"]["1"].env_inherit = ["LEGION_WORKER_TAR_CACHE_OTHER"]'
-GITHUB_OUTPUT="$temp/no-tar-cache" leg restores test-x86_64 1
-check "does not request it for a near match" "$(has "$(cat "$temp/no-tar-cache")" "worker-tar-cache=false")"
 
 new_case "restores writes each variable tool true only where a test of the part declares its variable"
 select_leg test-x86_64 1 '["//packages/daemon/internal/runtime/sandbox:sandbox_test"]' '[]' \

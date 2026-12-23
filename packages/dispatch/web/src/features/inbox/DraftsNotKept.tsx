@@ -12,7 +12,6 @@ import {
   useDraftsNotKept,
 } from "./draft-store";
 
-/** What the shell says for each reason the tab keeps a draft for no reload (`draft-store.ts`). */
 const NOT_KEPT_WORDS: Record<NotKeptReason, string> = {
   refused:
     "This browser refused to keep a draft you have not sent (its storage for this tab is full, or turned off), so the draft is lost if the page reloads. It stays while the page is open.",
@@ -22,9 +21,6 @@ const NOT_KEPT_WORDS: Record<NotKeptReason, string> = {
     "A draft you have not sent has its place in this tab taken by a draft another version of Dispatch kept there, which this page leaves as it is, so your draft is lost if the page reloads. It stays while the page is open.",
 };
 
-/** The shell's word on drafts the tab does not keep for a reload, in its status corner: every
- *  other draft outlives a reload of the page, so one that does not is never lost with no word.
- *  Nothing while the tab keeps every draft. */
 export function DraftsNotKept(): ReactNode {
   const reasons = useDraftsNotKept();
   if (reasons.length === 0) return null;

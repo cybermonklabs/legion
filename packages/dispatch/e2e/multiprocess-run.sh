@@ -1,24 +1,4 @@
 #!/usr/bin/env bash
-# //packages/dispatch:e2e_multiprocess: two independent one-worker dashboard shards, each
-# against two server processes serving this tree's dashboard and its own Postgres, followed
-# by a sign-in across two processes. The sign-in run names its one spec: the same OIDC
-# profile also selects the specs that //packages/dispatch:e2e_verified_github runs with
-# the webhook listener and signed-IAP server they need.
-# Keep the caller's PostgreSQL provider. If the caller names neither an image nor
-# a bin directory, the target supplies PostgreSQL via PGBIN.
-#
-#   e2e/multiprocess-run.sh
-#
-# The stall row of the dashboard run reads DISPATCH_E2E_PG_STALL_DIR. Where RUNNER_TEMP reaches the
-# target (dispatch-browser.yaml's multiprocess job passes it with --test_env), that job's steps
-# made the stall directory and pass it as DISPATCH_E2E_PG_STALL_DIR. Otherwise the target makes
-# one of its own under its $TEST_TMPDIR.
-#
-# Each run writes its Playwright output under e2e/test-results/e2e_multiprocess/<run> (--output,
-# which Playwright resolves from this package): a run empties its output directory when it starts.
-#
-# Run from packages/dispatch, as the target runs it (bazel/sh/checkout.sh --in packages/dispatch).
-# DISPATCH_E2E_WEB_DIST names the dashboard, or a local run uses web/dist.
 set -euo pipefail
 
 if [[ -z "${DISPATCH_E2E_PG_IMAGE:-}" && -z "${DISPATCH_E2E_PG_BIN:-}" ]]; then
@@ -74,7 +54,6 @@ for shard in 1 2; do
     mkdir -p "$report_dir"
     shard_env+=("TEST_UNDECLARED_OUTPUTS_DIR=$report_dir")
   fi
-  # Do not run EXIT cleanup between starting a shard and saving its PID.
   trap 'cancelled=1' TERM
   env "${shard_env[@]}" \
     bun run e2e:multiprocess:run -- --output "$output/two-processes-$shard" --shard="$shard/2" &

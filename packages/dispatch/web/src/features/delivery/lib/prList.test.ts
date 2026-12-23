@@ -3,7 +3,6 @@ import { expect, test } from "bun:test";
 import type { DeliveryPR } from "../../../api/types";
 import { buildPRListRows, compareIssueSort, leadTimeMinutes } from "./prList";
 
-/** A delivery row as the server answers it: `priority` is already the resolved label. */
 function pr(number: number, priority: DeliveryPR["priority"], priority_from: string | null = null) {
   return {
     additions: 1,

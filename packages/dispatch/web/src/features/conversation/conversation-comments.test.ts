@@ -19,13 +19,10 @@ import {
   useCommentRows,
 } from "./conversation-comments";
 
-/** A comment on CORE-1 written at `createdAt`, in reply to `replyTo` where it names one. */
 function written(id: string, createdAt: string, replyTo: string | null = null): Comment {
   return { ...comment, anchor: null, created_at: createdAt, id, reply_to: replyTo };
 }
 
-// Activity ordering changes positions, not identities: unchanged roots and replies must keep
-// their objects so the card comparator can skip drawing them again.
 test("a new thread at the top of the Conversation's comments keeps every unchanged comment's object", async () => {
   const older = [
     written("a", "2026-09-09T00:00:00Z"),
@@ -76,8 +73,6 @@ test("a new thread at the top of the Conversation's comments keeps every unchang
   }
 });
 
-// The margin's flat read and the Conversation's pages share equal comments rather than keeping
-// thousands of duplicate bodies and display trees. A newer page value still wins.
 test("a page's comment deep-equal to the issue's flat list's comes out as the flat list's object", async () => {
   const flat = [
     written("a", "2026-09-09T00:00:00Z"),
@@ -115,7 +110,6 @@ test("a page's comment deep-equal to the issue's flat list's comes out as the fl
   }
 });
 
-/** The pages as the infinite query holds them, each following the page above its cursor. */
 function heldPages(...pages: CommentThreadPage[]): ConversationCommentPages {
   return {
     pageParams: pages.map((_, index) => (index === 0 ? null : pages[index - 1]?.before)),
@@ -123,7 +117,6 @@ function heldPages(...pages: CommentThreadPage[]): ConversationCommentPages {
   };
 }
 
-/** Applies the production query's sharing before drawing each synthetic cache answer. */
 function renderRows(pages: ConversationCommentPages) {
   const client = new QueryClient();
   const query = conversationCommentsQuery("CORE-1");
@@ -232,7 +225,6 @@ test("a returned thread replaces an equal carried row across pages and restores 
     expect(carried?.carried).toBe(true);
     expect(view.result.current.frontier).toBe(newer.created_at);
 
-    // fetchNextPage includes the cached first page with its carried copy beside the real return.
     if (cachedFirst === undefined) throw new Error("expected the first cached page");
     view.rerender({
       nextPageFailed: false,

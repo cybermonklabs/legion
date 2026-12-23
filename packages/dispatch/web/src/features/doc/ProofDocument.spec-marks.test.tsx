@@ -22,20 +22,11 @@ import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { STALE_BLOCK_TITLE } from "./spec-marks";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
 answerTextReadsWithTheSeededText();
-
-// ---------------------------------------------------------------------------------------------
-// The Spec tab's marks: each block a decision shaped that a later change of the decision left
-// out of date, and each block that changed since the version the person last read, set through
-// the editor handle (never written into the editor's DOM), the one line naming the changed
-// sections above the document, and the read mark the tab then records.
-// ---------------------------------------------------------------------------------------------
 
 function version(number: number): Version {
   return {
@@ -49,9 +40,6 @@ function version(number: number): Version {
 
 const spec: Artifact = { ...artifact, versions: [1, 2, 3, 4].map(version) };
 
-// One decision whose `shaped` tie to p-plan was written by event 10, after p-plan's text last
-// changed (event 9), and whose own words changed after the tie (version 3): the link is stale, and
-// p-plan has not changed since the tie.
 const decisions: IssueDecisions = {
   decisions: [],
   document: null,
@@ -167,7 +155,6 @@ function stubReads(readVersion: number | null) {
   const getDocumentRead = spyOn(api, "getDocumentRead").mockResolvedValue(readOf(readVersion));
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(parts);
   const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue(blocks);
-  // The margin reads the issue's asks for every document it shows; none of these rows has one.
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   const putRead = answerRoute<
     (id: string, body: { version: number }, bounds: WriteBounds) => Promise<unknown>
@@ -208,8 +195,6 @@ test("the Spec tab marks stale and changed blocks through the editor, names the 
     const editor = editors[0];
     if (editor === undefined) throw new Error("editor missing");
 
-    // The read version is the one the person had before this visit: the blocks above it are
-    // marked, and the line names their sections.
     const line = await screen.findByText("Changed since you last read version 2: Rollout");
     expect(line).toHaveAttribute("role", "status");
     await waitFor(() =>
@@ -223,14 +208,11 @@ test("the Spec tab marks stale and changed blocks through the editor, names the 
     expect(reads.getReferences).toHaveBeenCalledWith("dispatch://CORE-1/spec", {
       kind: "part_of",
     });
-    // No class is written into the editor's DOM: every mark goes through the handle.
     expect(editor.root.querySelector(".dispatch-block-stale")).toBeNull();
 
-    // Then the tab records the version it shows, once.
     await waitFor(() => expect(reads.putRead).toHaveBeenCalledTimes(1));
     expect(reads.putRead.mock.calls[0]?.slice(0, 2)).toEqual(["artifact-1", { version: 4 }]);
 
-    // The marks stay for the visit, though the person's read version is now the latest.
     await tick(20);
     expect(screen.getByText("Changed since you last read version 2: Rollout")).toBeDefined();
     expect(editor.blockMarks.at(-1)).toEqual([
@@ -278,8 +260,6 @@ test("with no read version the Spec tab shows no line and marks no changed block
 test("a read of the read mark asked before the mark landed does not bring back the version read before", async () => {
   const reads = stubReads(2);
   const before = Promise.withResolvers<DocumentRead>();
-  // Version 2 as the visit opens, then the read held while the mark is out; after that, the
-  // server holds the version the mark recorded.
   reads.getDocumentRead
     .mockResolvedValue(readOf(4))
     .mockResolvedValueOnce(readOf(2))
@@ -292,7 +272,6 @@ test("a read of the read mark asked before the mark landed does not bring back t
   try {
     await first.sync();
     await waitFor(() => expect(reads.putRead).toHaveBeenCalledTimes(1));
-    // A refresh of the read mark, asked while the mark is out and still out itself.
     await act(async () => {
       void queryClient.invalidateQueries({ exact: true, queryKey: ["document-read", spec.id] });
       await settle();
@@ -306,7 +285,6 @@ test("a read of the read mark asked before the mark landed does not bring back t
       expect(queryClient.getQueryData<DocumentRead>(["document-read", spec.id])).toEqual(readOf(4))
     );
 
-    // The read answers the version the person had read before this visit.
     await act(async () => {
       before.resolve(readOf(2));
       await settle();
@@ -316,7 +294,6 @@ test("a read of the read mark asked before the mark landed does not bring back t
     );
     first.view.unmount();
 
-    // The next visit opens on the version the mark recorded, the latest: nothing changed since.
     const next = renderProofDocument({ document: spec, queryClient });
     await next.sync();
     await waitFor(() => expect(next.editors).toHaveLength(1));

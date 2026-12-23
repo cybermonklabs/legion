@@ -41,7 +41,10 @@ Each concern goes through one module (paths under `web/src/`):
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
 
 - Focus: a control that cannot act is held (`components/held-press.ts`), not disabled, which would drop the reader's focus; a press that removes a control hands focus on through `components/focus-place.ts`.
-  A control held while its write is out keeps the press's hand-off live, and one held with nothing to do keeps none.
+  The press follows its write (`pressFollowsWrite` in `features/writes/write-store.ts`): it stays live while the write is out, however late, then through the read that draws an ending that leaves open whether the write was made, up to a bound counted from the write's end, and it moves the focus only from where it put it; a refusal that is Dispatch's verdict, or a control held with nothing to do, keeps no press live.
+  A reader who moves the focus out of the press's places leaves the press: it moves the focus no more, even once the focus comes back, since a focus moved back by a key or a script grants it nothing (`leftPress` in `components/focus-place.ts`).
+  A site whose own hand-off places the focus takes a press's loss of a control before that module walks the page for it (`useFocusLossOwner`), as the new issue page's header does through its keeper's fallbacks (`features/issue-page/focus-keeper.ts`), so the walk of a press that its write keeps live does not override the site's own hand-off.
+  An editor or composer that the reader closes gives the focus back to the control that opened it while that control is drawn, else to a control or region that stays (`hooks/useFocusHandOff.ts`; the issue page's composer through its own give-back in `features/issue-page/IssueComposer.tsx`); a close they did not make moves nothing.
 
 ## What not to do
 

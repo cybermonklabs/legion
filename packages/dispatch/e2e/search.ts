@@ -1,4 +1,3 @@
-/** Shared search fixtures and browser controls. */
 import { expect, type Page } from "@playwright/test";
 
 import type { SearchResultKind } from "../web/src/api/types";
@@ -11,10 +10,6 @@ import {
   userHeaders,
 } from "./api";
 
-// Match both search routes. This tree's page sends every search to /api/v1/search/results
-// (`api.search`, web/src/api/client.ts); the pinned main build that the task-drawing rows serve as
-// Dispatch B (e2e/task-drawing/builds.ts) still sends some to /api/v1/search, and those rows read
-// that page's searches through this too.
 export const searchPath = (url: URL): boolean =>
   url.pathname === "/api/v1/search" || url.pathname === "/api/v1/search/results";
 
@@ -43,7 +38,6 @@ export async function seedSearchFixture(): Promise<SearchFixture> {
   const comment = await createComment(secondIssue.key, { body: "Move the astrolabe diagram." });
   const thirdIssue = await createIssue({ project: "CORE", title: "Unrelated" });
   await createMessage(thirdIssue.key, { body: "No instruments here." }, searchSession);
-  // Every row the search for the term answers, before a spec types it.
   await searchable(searchTerm, "issue", firstIssue.key);
   await searchable(searchTerm, "document", firstIssue.primary_artifact_id);
   await searchable(searchTerm, "comment", comment.id);
@@ -55,13 +49,6 @@ export async function seedSearchFixture(): Promise<SearchFixture> {
   };
 }
 
-/**
- * Waits, for at most 5 s, until the keyword search for `words` answers the item `id` of `kind` to
- * `login`. Search reads `search_items`, which the server's search items worker fills from the live
- * tables on a one-second tick, so a write becomes searchable within about one tick of its commit,
- * not at once. A spec that searches for what it has just written calls this first, so its search
- * reads the write rather than racing the worker.
- */
 export async function searchable(
   words: string,
   kind: SearchResultKind,

@@ -18,9 +18,6 @@ export function isDecisionEntry(entry: Pick<DecisionEntry, "answer_state" | "kin
   return entry.kind === "agent" || entry.answer_state === "answered";
 }
 
-/** Whether a person made the decision `entry` is: an ask they answered (an entry of kind
- *  `person`), or a `decision` block whose `decided_by` names a person, since a block's `kind` is
- *  the node's shape, `agent` whoever decided it. */
 export function isPersonDecision(entry: Pick<DecisionEntry, "decided_by" | "kind">): boolean {
   return entry.kind === "person" || entry.decided_by?.kind === "person";
 }

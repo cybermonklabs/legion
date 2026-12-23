@@ -37,21 +37,12 @@ import {
   decisionsParts,
 } from "./decisions-parts";
 
-/**
- * The Decisions filter's four parts, read from the tree, the decisions read and the asks
- * (R2, R9, R35). The model is pure, so each case hands it a tree built by
- * hand and reads what it answers.
- */
-
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** How this issue addresses a node, which is the page's own rule (`statement-rules.ts`). */
 const nodeIdOf = issueNodeIdOf(issueDetails());
 
-/** The spec's blocks as the blocks read answers them: each agent's decision's own `decision`
- *  block, in the order the decisions were made. */
 function specBlocks(made: readonly Decision[]): DocumentBlocks[] {
   const block = (id: string, at: number): ArtifactBlock => ({
     attributes: [],
@@ -90,7 +81,6 @@ function partsOf(
   });
 }
 
-/** The node ids of each part, in the order the part draws them. */
 function idsOf(parts: DecisionsParts): Record<keyof DecisionsParts, string[]> {
   const ids = (entries: readonly { readonly node: TreeNode }[]) =>
     entries.map((entry) => entry.node.id);
@@ -106,9 +96,6 @@ function idsOf(parts: DecisionsParts): Record<keyof DecisionsParts, string[]> {
 
 const D = (block: string) => decisionNode(block).id;
 
-// R2: one list in four parts, in this order: the open questions, those whose turn is the
-// reader's first; the decisions waiting for review; the reader's own decisions newest first;
-// and the agents' decisions no statement rests on.
 test("each ask and each decision stands in one of the four parts", () => {
   const parts = partsOf(
     [
@@ -148,25 +135,18 @@ test("each ask and each decision stands in one of the four parts", () => {
   );
 
   expect(idsOf(parts)).toEqual({
-    // A replaced decision is one no statement rests on any longer (R5).
     agents: [D("untied"), D("replaced")],
     named: [],
     open_questions: ["q-open", "q-agent"],
     others: [],
     review: [D("review")],
-    // The decision the reader kept, by the time they kept it, among the asks by the time each
-    // closed.
     yours: [D("kept"), "a-new", "a-declined", "a-old"],
   });
-  // No statement, and nothing else of the tree, is an entry.
   const drawn = Object.values(idsOf(parts)).flat();
   expect(drawn).not.toContain(statement("s1").id);
   expect(drawn).not.toContain(KEY);
 });
 
-// R35, c-review-list: four agent decisions that all wait: two a `shaped` tie names a statement
-// of the issue for, one tied to a note of the spec, which is no statement, and one tied to
-// nothing. The review list holds the two, newest first, and the other two stand at the foot.
 test("the review list is read from the shaped ties alone", () => {
   const made = [
     decision("older", {
@@ -196,8 +176,6 @@ test("the review list is read from the shaped ties alone", () => {
   expect(idsOf(parts).review).toEqual([D("newer"), D("older")]);
   expect(idsOf(parts).agents).toEqual([D("note"), D("nothing")]);
   expect(idsOf(parts).yours).toEqual([]);
-  // The mark on a row is the model's own state, which every one of the four holds (R35: "one
-  // rule decides the list and a second rule decides the mark on a row").
   expect([...parts.review, ...parts.agents].map((entry) => entry.standing)).toEqual([
     "waiting_review",
     "waiting_review",
@@ -205,7 +183,6 @@ test("the review list is read from the shaped ties alone", () => {
     "waiting_review",
   ]);
 
-  // The one rule, as the count of what waits on the reader reads it too.
   const isStatement = (reference: string) => /#b-s\d$/.test(reference);
   expect(made.map((row) => inReviewList(entryOf(row), isStatement))).toEqual([
     true,
@@ -213,7 +190,6 @@ test("the review list is read from the shaped ties alone", () => {
     false,
     false,
   ]);
-  // A decision that does not wait is no entry of the list, whatever its ties.
   expect(
     inReviewList(
       entryOf(decision("kept", { links: [shaped(specRef("s1"))], waiting_review: false })),
@@ -222,11 +198,7 @@ test("the review list is read from the shaped ties alone", () => {
   ).toBe(false);
 });
 
-// R35: "a statement of this issue". A tie that names a statement of another issue, and one
-// whose address the page cannot read, each keep the decision out of the list; a tie pinned to
-// a version of the spec names the statement all the same.
 test("a tie counts where it names a statement of this issue", () => {
-  // A tie's far end with no address of its own (`GraphNode.ref` is optional).
   const { ref: _address, ...unaddressed }: DecisionLink["to"] = shaped(specRef("s1")).to;
   const parts = partsOf(
     [statement("s1"), decisionNode("foreign"), decisionNode("unreadable"), decisionNode("pinned")],
@@ -241,12 +213,6 @@ test("a tie counts where it names a statement of this issue", () => {
   expect(idsOf(parts).agents).toEqual([D("foreign"), D("unreadable")]);
 });
 
-// R2, R9: a person's decision is the answered ask itself, which the decisions read names by the
-// ask's own address: the ask's entry is that decision, and it carries the statements its
-// `shaped` ties name. An agent's reading of the answer is a `reading` block under the ask, and
-// the filter draws none (R9: "No restatement of a person's answer appears anywhere in the
-// view"), whether it is handed the whole tree or the Decisions filter's own view of it. An open
-// question has no decision yet, so it carries no ties, and its reading is no entry either.
 test("a person's decision is the answered ask's entry with its ties, and a reading is none", () => {
   const reading = (id: string) =>
     node({
@@ -284,7 +250,6 @@ test("a person's decision is the answered ask's entry with its ties, and a readi
     ]);
     expect(idsOf(parts).open_questions).toEqual(["q1"]);
     expect(parts.open_questions[0]?.shapes).toEqual([]);
-    // No decision node stands for the person's decision: the ask is the only entry of it.
     expect([...idsOf(parts).agents, ...idsOf(parts).review, ...idsOf(parts).others]).toEqual([]);
   }
 });
@@ -322,10 +287,6 @@ test("another person's answer, decline and keep stand with what others decided",
   expect(idsOf(parts).others).toEqual([D("kept-by-bob"), "a-bobs", "declined-by-bob"]);
 });
 
-// The tester's F6: a Change is a comment a person anchored to the decision's words since it
-// last changed. The decision then waits on its agent: it says a change was asked for, it leaves
-// the review list for the decisions of whoever asked, and it carries what they wrote. A comment
-// older than the decision's words is no change of them, and the decision waits for review.
 test("a decision the reader asked to change leaves the review list and carries the change", () => {
   const comment = (id: string, block: string, at: string): ChangeComment => ({
     anchor: {
@@ -354,7 +315,6 @@ test("a decision the reader asked to change leaves the review list and carries t
     undefined,
     [
       comment("c-new", "asked", "2026-11-12T09:00:00Z"),
-      // Made before the decision last changed (2026-11-10T12:00Z): the agent has answered it.
       comment("c-old", "stale", "2026-11-09T09:00:00Z"),
     ]
   );
@@ -373,16 +333,12 @@ test("a decision the reader asked to change leaves the review list and carries t
     },
     standing: "change_requested",
   });
-  // The one rule the count of what waits on the reader reads too.
   const isStatement = (reference: string) => /#b-s\d$/.test(reference);
   expect(
     inReviewList(entryOf(decision("asked", { links: [shaped(specRef("s1"))] })), isStatement, true)
   ).toBe(false);
 });
 
-// R2: a declined ask reads as a question the person declined, never as an answer: the entry
-// names who declined and carries the note they wrote where they wrote one, and an ask closed
-// any other way carries neither.
 test("a declined ask names who declined it and carries their note", () => {
   const parts = partsOf(
     [
@@ -407,7 +363,6 @@ test("a declined ask names who declined it and carries their note", () => {
     ]
   );
 
-  // The two the reader declined are theirs; the one its asker took back is not.
   expect(idsOf(parts).yours).toEqual(["with-note", "no-note"]);
   expect(idsOf(parts).others).toEqual(["taken-back"]);
   const [withNote, noNote] = parts.yours;
@@ -428,9 +383,6 @@ test("a declined ask names who declined it and carries their note", () => {
   expect(takenBack?.kind === "ask" ? takenBack.declined : "none").toBeUndefined();
 });
 
-// R2, c-decisions: the closed asks stand by the time each closed, newest first: an answered one
-// by its answer's time, any other by its resolution's. An entry the model holds no time for
-// stands last, and two of one instant keep the order the outline draws them in.
 test("closed asks stand by the time each closed, newest first", () => {
   const parts = partsOf(
     [
@@ -439,7 +391,6 @@ test("closed asks stand by the time each closed, newest first", () => {
       ask("declined-14", { at: "2026-11-01T09:00:00Z", state: "declined" }),
       answeredAsk("answered-13-first", { at: "2026-11-13T09:00:00.5Z", text: "No." }),
       answeredAsk("answered-13-second", { at: "2026-11-13T09:00:00.500Z", text: "No." }),
-      // No resolution was read for it, so it stands by the time it was asked.
       ask("asked-10", { at: "2026-11-10T08:00:00Z", state: "withdrawn" }),
     ],
     [],
@@ -458,14 +409,10 @@ test("closed asks stand by the time each closed, newest first", () => {
     "2026-11-13T09:00:00.500Z",
     "2026-11-12T09:00:00Z",
   ]);
-  // The two nobody is recorded as closing are no decision of the reader's, in the same order.
   expect(idsOf(parts).others).toEqual(["asked-10", "untimed"]);
   expect(parts.others.map((entry) => entry.at)).toEqual(["2026-11-10T08:00:00Z", undefined]);
 });
 
-// R2: a decision a person kept reads "Kept by" with their name, and stands among the reader's
-// own decisions by the time it was kept. One whose words changed after it was kept waits again,
-// so it is back in the review list.
 test("a kept decision names who kept it, and one changed since waits again", () => {
   const keep = {
     artifact_id: SPEC_DOCUMENT.id,
@@ -483,8 +430,6 @@ test("a kept decision names who kept it, and one changed since waits again", () 
         links: [shaped(specRef("s1"))],
         waiting_review: true,
       }),
-      // Kept, and tied to nothing: an agent's decision no statement rests on, which says who
-      // kept it where it stands.
       decision("loose", { kept: { ...keep, block_id: "loose" }, waiting_review: false }),
     ]
   );
@@ -507,11 +452,6 @@ test("a kept decision names who kept it, and one changed since waits again", () 
   });
 });
 
-// R2, R4: a `decision` block whose `decided_by` names a person is that person's decision, and
-// stands as an answered ask stands by its answerer: in the decider's part, the reader's own or
-// what others decided, by the time it was made, tied to a statement or not and replaced or not.
-// It is never in the review list and never at the foot, which holds the agents' decisions; the
-// read's `kind` is the node's shape, `agent` for every block, and never says who decided.
 test("a decision block a person decided stands in the decider's part, tied or not", () => {
   const alice = { id: READER, kind: "person" };
   const bob = { id: "bob", kind: "person" };
@@ -548,7 +488,6 @@ test("a decision block a person decided stands in the decider's part, tied or no
         replaced: true,
         waiting_review: false,
       }),
-      // The agent's own, tied and waiting: the one decision the review list holds.
       decision("agents", { links: [shaped(specRef("s1"))] }),
     ]
   );
@@ -565,8 +504,6 @@ test("a decision block a person decided stands in the decider's part, tied or no
   expect(parts.others[1]).toMatchObject({ standing: "replaced" });
 });
 
-// c-decisions: "The decision that shaped three requirements is one entry with one node id, and
-// it reaches all three."
 test("a decision that shaped three statements is one entry that reaches all three", () => {
   const parts = partsOf(
     [
@@ -581,7 +518,6 @@ test("a decision that shaped three statements is one entry that reaches all thre
           shaped(specRef("s1")),
           shaped(specRef("s2"), true),
           shaped(specRef("s3")),
-          // A second block of the decision names the first statement again.
           shaped(specRef("s1")),
         ],
       }),
@@ -597,7 +533,6 @@ test("a decision that shaped three statements is one entry that reaches all thre
       stale,
     }))
   ).toEqual([
-    // The statement's first line, as R1 cuts a row's, and its place in the conversation.
     {
       id: statement("s1").id,
       line: "The first statement holds.",
@@ -619,10 +554,6 @@ test("a decision that shaped three statements is one entry that reaches all thre
   ]);
 });
 
-// c-decisions: "Each entry links to the node that holds it." An ask's address is its own; a
-// decision's is the issue's with the decision's block as its fragment, which opens the outline
-// on that node, where the decision's own address opens the spec at its block. R2: a node's
-// parent is one line on its row, since no row of this filter stands under another.
 test("each entry carries its address in the conversation and its parent's line", () => {
   const parts = partsOf(
     [
@@ -656,14 +587,8 @@ test("each entry carries its address in the conversation and its parent's line",
   expect(conversationPath({ reference: `dispatch://${KEY}` })).toBeUndefined();
 });
 
-// R1 and R22: the filter's one line for a parent and for a statement a decision shaped is drawn
-// as every one line of a node is (`lineReading`, `drawnLine`): projected from the words of the
-// node's first block, so a heading never runs into the paragraph after it; with an ellipsis where
-// the cut ends inside a sentence; and a node with no words is named by its kind's word, never by
-// its id.
 test("a parent's line and a statement's line are cut from the node's first block", () => {
   const words = Array.from({ length: 30 }, (_unused, at) => `word${at + 1}`).join(" ");
-  // A question whose reading opens on a heading, then a paragraph.
   const headed: DisplayTree = {
     content: [
       {
@@ -725,8 +650,6 @@ test("a parent's line and a statement's line are cut from the node's first block
   ]);
 });
 
-// R1, R4: a node drawn under more than one parent is one node, and the filter draws it once, at
-// the place it is edited.
 test("a decision drawn under two parents is one entry", () => {
   const parts = partsOf(
     [
@@ -741,8 +664,6 @@ test("a decision drawn under two parents is one entry", () => {
   expect(parts.review[0]?.parent?.id).toBe("q1");
 });
 
-// R20: the filter by words narrows every filter, and a node the address names is kept: the
-// model draws the nodes the Decisions filter's own view left, and no other.
 test("the parts hold the nodes the filter's view left", () => {
   const children = [
     statement("s1"),
@@ -765,12 +686,9 @@ test("the parts hold the nodes the filter's view left", () => {
     review: [D("two")],
     yours: [],
   });
-  // The tie is still read against the whole tree: the view holds no statement at all.
   expect(partsOf(children, made, [], view).review[0]?.shapes).toHaveLength(1);
 });
 
-// The tree draws from the reads that have answered: before the decisions read and the asks
-// read are in, the model answers with what the tree holds and throws on nothing.
 test("the parts are read before every read has answered", () => {
   const parts = decisionsParts({
     asks: undefined,
@@ -785,7 +703,6 @@ test("the parts are read before every read has answered", () => {
     agents: [D("early")],
     named: [],
     open_questions: ["q1"],
-    // Nobody is known to have closed it yet, so it is no decision of the reader's.
     others: ["closed"],
     review: [],
     yours: [],
@@ -794,10 +711,6 @@ test("the parts are read before every read has answered", () => {
   expect(parts.agents[0]?.standing).toBeUndefined();
 });
 
-// R20: the address outranks the filter (`presets.ts`), so a comment it names is in the
-// Decisions filter's view though the filter draws no comment. The parts hold it as an entry of
-// its own, with its address and its parent's line, so the filter draws it and the page focuses
-// it; the same tree with no address holds no such entry.
 test("a comment the address names is an entry of its own", () => {
   const change = node({
     id: "comment-1",
