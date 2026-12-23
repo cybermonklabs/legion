@@ -26,7 +26,7 @@ It needs git, go, python3, psql, curl and a Docker that shares this machine's ne
 It starts its own PostgreSQL from CI's pgvector-textsearch image, with the settings and the `/dev/shm` of CI's Postgres service.
 The container publishes no port ([A container a test starts publishes no host port that Docker chooses](../../../docs/testing/a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md#a-container-a-test-starts-publishes-no-host-port-that-docker-chooses)):
 the script names the server at its address on Docker's bridge network, port 5432, in `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL` and `LEGION_E2E_PG_DSN`, as the test legs of `ci.yaml` name theirs.
-A `DOCKER_HOST` that is not a local socket, or an address there that `psql` cannot reach, fails the run by name before any test starts; a build Job (`--job`, below) needs neither.
+A `DOCKER_HOST`, or with none set the current Docker context's endpoint, that is not a local socket, a context whose endpoint cannot be read, or an address there that `psql` cannot reach, fails the run by name before any test starts; a build Job (`--job`, below) needs none of them.
 The container is named `$DAEMON_DISPATCH_SKEW_PG_PREFIX-<random>`, and the default prefix is `daemon-dispatch-skew`.
 The tests' `testnats` starts NATS containers of its own, as under Bazel, unless `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL` name a server.
 The tests that run the real Oh My Pi skip without `LEGION_TEST_OMP`, and CI names the build that the commit's `.omp-pin` pins.

@@ -17,14 +17,18 @@ session_environment_names() {
 # the kernel whether another program holds it
 # (docs/testing/a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md). The run's
 # clients are processes of this machine, which reach a Docker network only where the Docker daemon
-# shares this machine's network, as a rootful Docker on this Linux machine does: a DOCKER_HOST that
-# is no local socket is refused before the start, and an address this machine cannot dial fails
-# the start.
+# shares this machine's network, as a rootful Docker on this Linux machine does: a DOCKER_HOST, or
+# with none set the current Docker context's endpoint, that is no local socket is refused before
+# the start, and an address this machine cannot dial fails the start.
 start_docker_postgres() {
-  local address
-  case ${DOCKER_HOST:-unix://} in
+  local address daemon=${DOCKER_HOST:-}
+  if [ -z "$daemon" ]; then
+    daemon=$(docker context inspect --format '{{.Endpoints.docker.Host}}') ||
+      fail "could not read the current Docker context's endpoint (docker context inspect), so the run cannot tell whether its Docker is on this machine"
+  fi
+  case ${daemon:-unix://} in
     unix://*) ;;
-    *) fail "DOCKER_HOST is $DOCKER_HOST: the run reaches its Postgres at the container's address on the Docker daemon's bridge network, which only a Docker on this machine routes here; unset DOCKER_HOST" ;;
+    *) fail "the Docker daemon is at $daemon, not a local socket: the run reaches its Postgres at the container's address on the Docker daemon's bridge network, which only a daemon on this machine routes here, so the run takes its daemon only through a local socket; use one (unset DOCKER_HOST, or a local docker context)" ;;
   esac
   (umask 077 && printf 'POSTGRES_USER=legion\nPOSTGRES_PASSWORD=%s\nPOSTGRES_DB=dispatch\n' "$(cat "$work/postgres-password")" >"$work/postgres.env")
   rig_postgres_creating=1

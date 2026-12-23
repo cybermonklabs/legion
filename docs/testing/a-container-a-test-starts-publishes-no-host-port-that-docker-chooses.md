@@ -40,6 +40,6 @@ A server gets its address in one of three ways, by what it is:
   no `-p`, and the container's address from `docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}'`, or `docker exec` alone.
   The host reaches a Docker network only where the Docker daemon shares the host's network:
   CI's test Docker, the job's own Docker, or a rootful Docker on the same Linux machine.
-  A script whose `DOCKER_HOST` is not a local socket, or whose dial of that address fails, fails by name.
+  A script whose `DOCKER_HOST`, or with none set the current Docker context's endpoint, is not a local socket, whose context's endpoint cannot be read, or whose dial of that address fails, fails by name.
 
 `//packages/envoy/internal/dockercanary:dockercanary_test` holds CI's test Docker to the bridge form: its declared image's container shows no published host port and answers at its address on the default bridge ([Tests that start containers](running-tests-with-bazel.md#tests-that-start-containers)).

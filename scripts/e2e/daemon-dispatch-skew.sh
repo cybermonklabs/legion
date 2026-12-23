@@ -156,9 +156,14 @@ fi
 
 # The tests reach Postgres at its address on the Docker daemon's bridge network, which a daemon of
 # another machine gives too, so an address there could be another host's.
-case ${DOCKER_HOST:-unix://} in
+docker_daemon=${DOCKER_HOST:-}
+if [ -z "$docker_daemon" ]; then
+  docker_daemon=$(docker context inspect --format '{{.Endpoints.docker.Host}}') ||
+    die "could not read the current Docker context's endpoint (docker context inspect), so the run cannot tell whether its Docker is on this machine"
+fi
+case ${docker_daemon:-unix://} in
   unix://*) ;;
-  *) die "DOCKER_HOST is $DOCKER_HOST: a local run's tests reach its Postgres at the container's address on the Docker daemon's bridge network, which only a Docker on this machine routes here; unset DOCKER_HOST, or run in a build Job with --job" ;;
+  *) die "the Docker daemon is at $docker_daemon, not a local socket: a local run's tests reach its Postgres at the container's address on the Docker daemon's bridge network, which only a daemon on this machine routes here, so the run takes its daemon only through a local socket; use one (unset DOCKER_HOST, or a local docker context), or run in a build Job with --job" ;;
 esac
 
 add_worktree "$daemon_tree" "$daemon_commit"
