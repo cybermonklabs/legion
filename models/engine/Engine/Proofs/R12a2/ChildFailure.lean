@@ -1174,8 +1174,7 @@ private theorem enqueueWritesRaw {s t : TimedFleet.State} {key : ParentDutyKey}
   cases ‹V7.Step _ _ (.enqueue _) _›
   all_goals
     refine ⟨by assumption, ?_⟩
-    simp only [TimedFleet.State.afterBase, put, ite_eq_left rfl]
-    exact ⟨_, rfl⟩
+    simp [TimedFleet.State.afterBase, put]
 
 private theorem enqueueAccepted {rules : Rules} {s : RuleRunner.State} {after : TimedFleet.State} {key : ParentDutyKey}
     (cfg : s.native.limits = some {}) (raw : TimedFleet.Step s.fleet .daemon (enqueue key) after)
