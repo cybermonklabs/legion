@@ -2349,7 +2349,8 @@ def SingleFault (m : Rules) : Prop :=
   ExactlyOne [m.fleet ≠ Original.fleet, m.merge ≠ Original.merge, m.mode ≠ Original.mode,
     m.admission ≠ Original.admission, m.gap ≠ Original.gap, m.readsGitBeforeSend ≠ Original.readsGitBeforeSend,
     m.request ≠ Original.request, m.parent ≠ Original.parent, m.replacesUnread ≠ Original.replacesUnread,
-    m.dropsCrashedReady ≠ Original.dropsCrashedReady, m.authorsForeignStart ≠ Original.authorsForeignStart]
+    m.dropsCrashedReady ≠ Original.dropsCrashedReady, m.authorsForeignStart ≠ Original.authorsForeignStart,
+    m.replacesAfterFence ≠ Original.replacesAfterFence]
 
 def MatchedArrivals (i j : InputTrace) (n : Nat) (temporal : Bool) : Prop :=
   i.script = j.script ∧ i.limits = j.limits ∧ (∀ m ≤ n, i.arrival m = j.arrival m) ∧
