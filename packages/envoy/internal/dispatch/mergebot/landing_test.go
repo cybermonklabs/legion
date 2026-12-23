@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -499,12 +500,11 @@ func TestMergeBotLandsDirectEachMemberPinnedToItsTestedHead(t *testing.T) {
 	}
 }
 
-// Each member's squash commit message is the trailer pair main-bypass-check.sh reads (part 14,
-// main-bypass-check.sh:77-81) and its test helper trailers() writes (main-bypass-check.test.sh:877):
-// one `Train-Run: <run>` line, the run of ci.yaml that passed the staging, then
-// `Train-Member: #<number> <head>`, the member at the head that run tested, with no newline after.
-// One of each: part 14 takes a squash that carries exactly one Train-Run trailer and exactly one
-// Train-Member trailer.
+// Each member's squash commit message is the trailer pair main-bypass-check.sh's part 14 reads and
+// the trailers() helper of its test writes: one `Train-Run: <run>` line, the run of ci.yaml that
+// passed the staging, then `Train-Member: #<number> <head>`, the member at the head that run
+// tested, with no newline after. One of each: part 14 takes a squash that carries exactly one
+// Train-Run trailer and exactly one Train-Member trailer.
 func TestMergeBotLandsDirectWithTheTrainsTrailers(t *testing.T) {
 	r, g := newLandingRig(t)
 	pushes := r.first(t).Pushes
@@ -545,12 +545,14 @@ func TestMergeBotLandMessageNamesTheLastRunAndTheTestedHead(t *testing.T) {
 
 // The squash commit's whole message, the title the repository's squash setting writes, an empty line
 // and the bot's message, holds exactly one Train-Run and one Train-Member trailer as
-// main-bypass-check.sh reads them (part 14: `git interpret-trailers --parse --no-divider`).
+// main-bypass-check.sh's part 14 reads them: `git interpret-trailers --parse --no-divider`, with no
+// system or user git configuration, as the scripts run git.
 func TestMergeBotLandMessageIsWhatGitReadsAsTheTwoTrailers(t *testing.T) {
 	head := strings.Repeat("0a", 20)
 	member := mergebot.Member{Number: 7, Head: head}
 	s := mergebot.Staging{Members: []mergebot.Member{member}, Pushes: []mergebot.StagingPush{{N: 1, Reason: mergebot.PushFirst, Run: 41}}}
 	cmd := exec.Command("git", "interpret-trailers", "--parse", "--no-divider")
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
 	cmd.Stdin = strings.NewReader("A change (#7)\n\n" + mergebot.LandMessageForTest(s, member))
 	out, err := cmd.Output()
 	if err != nil {

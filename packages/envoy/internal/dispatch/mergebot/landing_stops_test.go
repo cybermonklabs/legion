@@ -97,6 +97,35 @@ func TestMergeBotLandsDirectRecordsEachMergedMemberAfterAStop(t *testing.T) {
 			t.Fatalf("journal after the stop =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 	})
+	// GitHub's auto-merge merged #2 on the bot's success post, whose answer was lost, so the
+	// landing made no merge call for it; the sweep after the stop finds the merge done and counts it
+	// as the bot's own, and its squash commit holds no trailer, so the bot says so at Info.
+	t.Run("an auto-merge on a post whose answer was lost", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		g.onPost = func(post githubapp.CheckRunPost) {
+			if post.HeadSHA == "head-2" && post.Conclusion == "success" && !g.pulls[2].merged {
+				g.record("auto-merge #2")
+				g.apply(2)
+			}
+		}
+		g.failPostAt["head-2"] = true
+		r.step(t)
+		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || !g.pulls[2].merged {
+			t.Fatalf("setup merges = %v, #2 merged %t", got, g.pulls[2].merged)
+		}
+		if lines := logLines(r.logs.String(), noTrailers); len(lines) != 0 {
+			t.Fatalf("setup: the landing already counted the auto-merge: %v", lines)
+		}
+		stop(t, r)
+		want := []string{"success_posted confirmed=true #1@head-1=squash-1-of-1", "found_done confirmed=true #2@head-2=squash-2-of-2"}
+		if got := journal(t, r); !slices.Equal(got, want) {
+			t.Fatalf("journal after the stop =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+		logs := r.logs.String()
+		if lines := logLines(logs, noTrailers); len(lines) != 1 || len(logLines(lines[0], "level=INFO", "number=2", "head=head-2", "commit=squash-2-of-2")) != 1 {
+			t.Fatalf("want one Info line saying #2 landed with no trailer; logs:\n%s", logs)
+		}
+	})
 }
 
 // A stack's unit counts as the bot's own merge only where its layers merged in stack order, each
