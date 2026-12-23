@@ -44,8 +44,6 @@ func plantedLock(t *testing.T, dir, name string, now time.Time) string {
 	return lock
 }
 
-// gitLockFailure is how git's own lockfile API names a lock it could not take, and jjLockFailure
-// how jj's git backend does: the two the note is read out of (gitLockReports).
 func gitLockFailure(lock string) string {
 	return fmt.Sprintf("error: cannot lock ref 'refs/heads/main': Unable to create '%s': File exists.", lock)
 }
@@ -95,6 +93,12 @@ func TestStaleGitLockNoteNamesTheLockAndTellsTheRoleToRunTheCommandAgain(t *test
 		// jj's backend and the git it ran both report the index lock: one line all the same.
 		output := strings.Join([]string{jjLockFailure(index), gitLockFailure(index), gitLockFailure(ref)}, "\n")
 		wantNoteNaming(t, StaleGitLockNote(output, now), index, ref)
+	})
+
+	t.Run("names the path from a double-quoted jj report", func(t *testing.T) {
+		lock := plantedLock(t, t.TempDir(), "index \"quoted\"\\path\nnext.lock", now)
+		output := fmt.Sprintf(`The lockfile at "%s" might need manual deletion.`, lock)
+		wantNoteNaming(t, StaleGitLockNote(output, now), lock)
 	})
 
 	t.Run("nothing for output that names no lock, or names one already gone", func(t *testing.T) {
