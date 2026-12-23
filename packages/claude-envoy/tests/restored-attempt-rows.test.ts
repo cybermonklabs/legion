@@ -382,9 +382,15 @@ function dispatchFake(
     replyAnswer: (result: DeliveryReplyArgs): DeliveryReplyAnswer =>
       result.reason === undefined ? {} : { reply_reason: result.reason },
     posting: (): void => undefined,
+    /** Whether a taken status is refused, as an unreachable Dispatch refuses it. */
+    takenRefused: false,
     /** The write receipts among `requests`, from its index `from` on. */
     writes(from = 0): string[] {
       return fake.requests.slice(from).filter((request) => request.startsWith("written"))
+    },
+    /** The taken statuses among `requests`: a write receipt that carries a take's report. */
+    takenStatuses(): string[] {
+      return fake.requests.filter((request) => request.startsWith("taken"))
     },
     client(): DispatchClient {
       const stored = (id: string, attempt: number) => ({
@@ -422,8 +428,17 @@ function dispatchFake(
           }
           return stored(id, attempt)
         },
-        confirmMessageDeliveryWritten: async (id: string, attempt: number) => {
+        confirmMessageDeliveryWritten: async (
+          id: string,
+          attempt: number,
+          receipt?: { readonly taken?: unknown },
+        ) => {
           fake.posting()
+          if (receipt?.taken !== undefined) {
+            if (fake.takenRefused) throw new Error("Dispatch is unreachable")
+            fake.requests.push(`taken ${id}#${attempt}`)
+            return { ...stored(id, attempt), write_receipt: "taken", taken: receipt.taken }
+          }
           fake.requests.push(`written ${id}#${attempt}`)
           return { ...stored(id, attempt), write_receipt: "written" }
         },
@@ -902,6 +917,39 @@ test("in a pane whose released bridge writes each row under an id of its own, a 
   }
 })
 
+// The same where the bridge answers the Send's line taken before it writes the row: Claude Code has
+// the Send, so from that answer it shows the taken status with its row unsaved, saved with its
+// record, and no Stop may withdraw it; the row of its words that then comes gets the written
+// receipt, which replaces that status. Control: today's taken answer, which saves and posts nothing
+// (`released-taken-no-status`).
+test("in a pane whose released bridge writes each row under an id of its own, a Send answered taken before its row comes shows taken with its row unsaved until its row's written receipt replaces it", async () => {
+  const fake = dispatchFake()
+  const { bridge, pane } = await releasedPane(fake)
+  bridge.answer = () => "early"
+  try {
+    const first = pane.channel.enqueue(personSend(Z, 1), openDelivery)
+    void first.catch(() => undefined)
+    await waitFor(async () => fake.takenStatuses().length === 1, "Z/1's taken status")
+    const { state, router } = pane.routing()
+    expect(state.record(Z1)).toMatchObject({ state: "prompt-taken", taken: { posted: true } })
+    expect(router.canWithdraw(Z1)).toBe(false)
+    expect(fake.writes()).toEqual([])
+    bridge.release()
+    const [row] = bridge.written
+    if (row === undefined) throw new Error("the bridge wrote no row")
+    router.observe(liveRow(row, `stored ${Z}`))
+    expect(await relayed(pane, personSend(Z, 1), first)).toEqual(["done"])
+    expect(pane.messageOf(row)).toBe(Z)
+    expect(fake.takenStatuses()).toEqual([`taken ${Z1}`])
+    expect(fake.writes()).toEqual([`written ${Z1}`])
+    expect(fake.replies).toEqual([])
+  } finally {
+    bridge.release()
+    await pane.close()
+    bridge.close()
+  }
+})
+
 // The same Send whose row comes while the bridge's answer is still to come: the row is held, linked
 // in the turn file to the Send that writes, and the taken answer ends the write, so the Send takes
 // it, as a terminal Send the mod answered "prompt" takes a row held for its words. Control: as
@@ -934,12 +982,12 @@ test("in a pane whose released bridge writes each row under an id of its own, a 
 
 // Two Sends of the same words in a pane whose released bridge writes each row under an id of its
 // own. Y/1 was handed over, and the bridge answered it taken, before a restart that came before its
-// row, so the pane restarted past Y/1's bound gives it the cannot-tell reply (361). Z/1 is handed
-// over after the restart, and while the bridge still holds Z/1's line, Y/1's row comes. The row is
-// held, linked to Z/1, which still writes, and when the bridge refuses Z/1 unwritten, the row is no
-// Send's: Y/1 keeps its one cannot-tell reply, and Z/1, which never ran, posts no receipt on Y/1's
-// row. Control: the first awaited Send of a row's words takes it at once, whether or not it still
-// writes (`same-words-first-match`).
+// row, so it shows the taken status, once, and the pane restarted past Y/1's bound gives it no
+// cannot-tell. Z/1 is handed over after the restart, and while the bridge still holds Z/1's line,
+// Y/1's row comes. The row is held, linked to Z/1, which still writes, and when the bridge refuses
+// Z/1 unwritten, the row is no Send's: Y/1 keeps its taken status, and Z/1, which never ran, posts
+// no receipt on Y/1's row. Control: the first awaited Send of a row's words takes it at once,
+// whether or not it still writes (`same-words-first-match`).
 test("in a pane whose released bridge writes each row under an id of its own, a row of a Send's words that comes while that Send still writes posts no receipt for it once the bridge refuses it", async () => {
   const fake = dispatchFake({ body: "ship it" })
   const { bridge, start, pane } = await releasedPane(fake)
@@ -968,24 +1016,26 @@ test("in a pane whose released bridge writes each row under an id of its own, a 
     expect(fake.writes()).toEqual([])
     expect(again.messageOf(row)).toBeUndefined()
     expect(state.nativeWritten(Z1)).toBe(false)
-    expect(fake.replies.filter(({ key }) => key === `${Y}#1`)).toEqual([
-      expect.objectContaining({ error: NATIVE_WRITE_UNKNOWN_REPLY }),
-    ])
+    expect(fake.replies).toEqual([])
+    expect(fake.takenStatuses()).toEqual([`taken ${Y}#1`])
   } finally {
     await again.close()
     bridge.close()
   }
 })
 
-// A restart after the released bridge answered the Send taken, before its row comes: the record is
-// handed, so the pane restarted past the Send's bound gives the cannot-tell reply once and hands
-// nothing over (361). The Send's row that comes after the restart changes nothing: it is no awaited
-// Send's in the new process, so no receipt posts and no second reply. Control: a restart that hands
-// the Send over again (`pane-restart-hands-over`).
-test("in a pane whose released bridge writes each row under an id of its own, a restart before the Send's row comes gives the cannot-tell reply once, and the row that comes after changes nothing", async () => {
+// A restart after the released bridge answered the Send taken, before its row comes and before the
+// taken status could post: the record keeps the take, so the pane restarted past the Send's bound
+// posts that owed status once, gives no cannot-tell and hands nothing over. The Send's row that
+// comes after the restart changes nothing: it is no awaited Send's in the new process, so no
+// receipt posts and nothing else posts. Controls: a restart that hands the Send over again
+// (`pane-restart-hands-over`); a restore that reads the kept take as a prompt whose row did not
+// come (`restored-take-cannot-tell`).
+test("in a pane whose released bridge writes each row under an id of its own, a restart before the Send's row comes shows it taken once with no cannot-tell, and the row that comes after changes nothing", async () => {
   const fake = dispatchFake()
   const { bridge, start, pane } = await releasedPane(fake)
   bridge.answer = () => "early"
+  fake.takenRefused = true
   try {
     void pane.channel.enqueue(personSend(Z, 1), openDelivery).catch(() => undefined)
     await waitFor(async () => pane.takes.length === 1, "the take of Z/1's taken answer")
@@ -993,13 +1043,14 @@ test("in a pane whose released bridge writes each row under an id of its own, a 
     await pane.close()
   }
   resetUserTurnAcceptsForTests()
+  expect(fake.takenStatuses()).toEqual([])
+  fake.takenRefused = false
   const again = await start(pastTheBound)
   try {
     const { state, router } = again.routing()
     await router.recover()
-    expect(fake.replies).toEqual([
-      expect.objectContaining({ key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY }),
-    ])
+    expect(fake.replies).toEqual([])
+    expect(fake.takenStatuses()).toEqual([`taken ${Z1}`])
     bridge.release()
     const [row] = bridge.written
     if (row === undefined) throw new Error("the bridge wrote no row")
@@ -1008,7 +1059,8 @@ test("in a pane whose released bridge writes each row under an id of its own, a 
     await router.recover()
     expect(again.messageOf(row)).toBeUndefined()
     expect(fake.writes()).toEqual([])
-    expect(fake.replies).toHaveLength(1)
+    expect(fake.replies).toEqual([])
+    expect(fake.takenStatuses()).toHaveLength(1)
     expect(bridge.lines).toHaveLength(1)
   } finally {
     await again.close()
@@ -1110,15 +1162,12 @@ test("in a pane whose released bridge writes each row under an id of its own, tw
 })
 
 // A lone Send the released bridge answered taken whose row never comes, as one Claude Code dropped
-// unrun: its wait for its row ends `ROW_SYNC_WAIT_MS` after the bridge's answer (376), and its
-// cannot-tell reply waits for its own bound, its wait start plus `UNKNOWN_SEND_BOUND_MS`, since
-// Claude Code may still start its line until then. A pass before that bound posts nothing, at the
-// end of the row's wait too; the first pass past it saves the Send's cannot-tell, cause
-// `unguarded`, and posts it once. Such a bridge writes no row under the attempt's own id, so the
-// answer is final, and a row of its words that comes after gives no receipt and hands nothing
-// over. Control: a pass that ends only groups of two or more Sends, so the lone Send's wait never
-// ends (`lone-send-unbounded`).
-test("in a pane whose released bridge writes each row under an id of its own, a lone Send answered taken whose row never comes gets the cannot-tell reply once past its bound, and a later row gives no receipt", async () => {
+// unrun: its wait for its row ends `ROW_SYNC_WAIT_MS` after the bridge's answer (376), and its own
+// bound is its wait start plus `UNKNOWN_SEND_BOUND_MS`. The take is the host's, so the Send shows
+// the taken status from its answer, and passes past both leave it so, with no cannot-tell. A row of
+// its words that comes after gives no receipt and hands nothing over. Control: a wait's end that
+// answers a taken Send cannot-tell (`taken-wait-end-cannot-tell`).
+test("in a pane whose released bridge writes each row under an id of its own, a lone Send answered taken whose row never comes keeps its taken status past its bound, and a later row gives no receipt", async () => {
   const fake = dispatchFake({ body: "ship it" })
   const clock = { at: Date.now() }
   const pane = await releasedPane(fake, () => clock.at)
@@ -1133,20 +1182,19 @@ test("in a pane whose released bridge writes each row under an id of its own, a 
     await Promise.allSettled([sent])
     await pane.pane.routing().router.recover()
     expect(fake.replies).toEqual([])
+    expect(fake.takenStatuses()).toEqual([`taken ${Z1}`])
     clock.at = pastTheBound()
     await pane.pane.routing().router.recover()
-    expect(fake.replies).toEqual([
-      expect.objectContaining({ key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY }),
-    ])
+    expect(fake.replies).toEqual([])
     expect(pane.pane.routing().state.record(Z1)).toMatchObject({
-      state: "cannot-tell",
-      cause: "unguarded",
-      posted: true,
+      state: "prompt-taken",
+      taken: { posted: true },
     })
     await landRow(pane, Z)
     await pane.pane.routing().router.recover()
     expect(fake.writes()).toEqual([])
-    expect(fake.replies).toHaveLength(1)
+    expect(fake.replies).toEqual([])
+    expect(fake.takenStatuses()).toHaveLength(1)
     expect(pane.bridge.lines).toHaveLength(1)
   } finally {
     await pane.pane.close()
@@ -1155,11 +1203,12 @@ test("in a pane whose released bridge writes each row under an id of its own, a 
 })
 
 // Two Sends of the same words answered taken, of which only the newer's row comes: with two
-// Sends in flight it can be either's, so it stays held. Each Send's sync gives up at its bound,
-// and the first pass past both Sends' own bounds, each its wait start plus `UNKNOWN_SEND_BOUND_MS`,
-// saves each Send's cannot-tell, cause `same-words`, and posts it once each, with no receipt.
-// Control: the first awaited Send takes the row at once (`same-words-first-match`).
-test("in a pane whose released bridge writes each row under an id of its own, two Sends of the same words whose rows did not both come by the group's end each get the cannot-tell reply once and no receipt", async () => {
+// Sends in flight it can be either's, so it stays held. Each Send's sync gives up at its bound, and
+// the first pass past both Sends' own bounds, each its wait start plus `UNKNOWN_SEND_BOUND_MS`,
+// leaves each with the taken status it showed from its answer, with no cannot-tell and no receipt.
+// Controls: the first awaited Send takes the row at once (`same-words-first-match`); a group's end
+// that answers its taken Sends cannot-tell (`taken-wait-end-cannot-tell`).
+test("in a pane whose released bridge writes each row under an id of its own, two Sends of the same words whose rows did not both come by the group's end keep their taken status with no cannot-tell and no receipt", async () => {
   const fake = dispatchFake({ body: "ship it" })
   const clock = { at: Date.now() }
   const pane = await releasedPane(fake, () => clock.at)
@@ -1171,11 +1220,10 @@ test("in a pane whose released bridge writes each row under an id of its own, tw
     await Promise.allSettled(sends)
     await pane.pane.routing().router.recover()
     expect(fake.writes()).toEqual([])
+    expect(fake.replies).toEqual([])
     for (const key of [Z1, `${Y}#1`]) {
-      expect(fake.replies.filter((reply) => reply.key === key)).toEqual([
-        expect.objectContaining({ error: NATIVE_WRITE_UNKNOWN_REPLY }),
-      ])
-      expect(pane.pane.routing().state.record(key)).toMatchObject({ cause: "same-words" })
+      expect(fake.takenStatuses().filter((status) => status === `taken ${key}`)).toHaveLength(1)
+      expect(pane.pane.routing().state.record(key)).toMatchObject({ taken: { posted: true } })
     }
   } finally {
     await pane.pane.close()
@@ -1236,11 +1284,10 @@ test("in a pane whose released bridge writes each row under an id of its own, a 
 })
 
 // Two Sends of the same words answered taken, one row of their words held, and the pane restarts:
-// the turn file holds the held row linked to both, and the restarted pane answers each the way
-// a Send handed over before a restart is answered there (361): the cannot-tell reply once each,
-// neither handed over again, and no receipt. Control: the first awaited Send takes the row at
-// once (`same-words-first-match`).
-test("in a pane whose released bridge writes each row under an id of its own, a restart while a row of two Sends of its words is held answers each cannot-tell once and hands neither over", async () => {
+// the turn file holds the held row linked to both, and each record keeps its take, so the restarted
+// pane shows each taken, its status posted once, with no cannot-tell, hands neither over again, and
+// posts no receipt. Control: the first awaited Send takes the row at once (`same-words-first-match`).
+test("in a pane whose released bridge writes each row under an id of its own, a restart while a row of two Sends of its words is held shows each taken once with no cannot-tell and hands neither over", async () => {
   const fake = dispatchFake({ body: "ship it" })
   const pane = await releasedPane(fake)
   let row = ""
@@ -1260,8 +1307,9 @@ test("in a pane whose released bridge writes each row under an id of its own, a 
     await again.routing().router.recover()
     await again.routing().router.recover()
     expect(fake.writes()).toEqual([])
+    expect(fake.replies).toEqual([])
     for (const key of [Z1, `${Y}#1`]) {
-      expect(fake.replies.filter((reply) => reply.key === key)).toHaveLength(1)
+      expect(fake.takenStatuses().filter((status) => status === `taken ${key}`)).toHaveLength(1)
     }
     expect(pane.bridge.lines).toHaveLength(2)
   } finally {

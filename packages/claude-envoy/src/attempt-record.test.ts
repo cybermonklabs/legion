@@ -15,7 +15,7 @@ import {
   NOT_LIVE,
 } from "./attempt-record"
 import type { NativeRowSync } from "./claude-transcript"
-import type { InboxDrop } from "./legion-inbox"
+import type { InboxDrop, InboxTakenReport } from "./legion-inbox"
 import {
   type RecordTurnState,
   readUserTurnState,
@@ -24,6 +24,8 @@ import {
 } from "./user-turn-state"
 
 const ROW = "row-own"
+/** The report a released bridge's taken answer carries, which the plugin builds itself. */
+const ROW_UNSAVED: InboxTakenReport = { reason: "row_unsaved" }
 const HOLDS: Live = { ...NOT_LIVE, holds: true }
 const SYNCING: Live = { ...NOT_LIVE, syncing: true }
 const READ_PENDING: Live = { ...NOT_LIVE, restoreReadPending: true }
@@ -39,6 +41,7 @@ const cell = (
     readonly answerGivenUp?: boolean
     readonly cannotTell?: CannotTellCause
     readonly drop?: InboxDrop
+    readonly taken?: InboxTakenReport
   } = {},
 ): Decision => ({ canWithdraw: false, answerGivenUp: false, ...more, frame, pass }) as Decision
 
@@ -171,6 +174,54 @@ const CELLS: readonly (readonly [string, DecideInput, Decision])[] = [
     "a Send the mod took as a prompt, after a restart",
     input({ state: "prompt-taken" }),
     untold("prompt"),
+  ],
+  [
+    "a Send a released bridge answered taken, its taken status owed, after a restart",
+    input({ state: "prompt-taken", taken: { report: ROW_UNSAVED, posted: false } }),
+    cell("taken", "taken-status", { taken: ROW_UNSAVED }),
+  ],
+  [
+    "a Send a released bridge answered taken, its taken status owed, whose row this process awaits",
+    input(
+      { state: "prompt-taken", taken: { report: ROW_UNSAVED, posted: false } },
+      { live: HOLDS },
+    ),
+    cell("taken", "taken-status", { taken: ROW_UNSAVED }),
+  ],
+  [
+    "a Send a released bridge answered taken, its taken status posted, after a restart",
+    input({ state: "prompt-taken", taken: { report: ROW_UNSAVED, posted: true } }),
+    cell("taken", "nothing"),
+  ],
+  [
+    "a row of the words of a Send a released bridge answered taken, after a restart",
+    input({
+      state: "row-by-words",
+      row: ROW,
+      named: "words",
+      taken: { report: ROW_UNSAVED, posted: true },
+    }),
+    cell("take", "take"),
+  ],
+  [
+    "a posted cannot-tell answer of a Send a released bridge then answered taken, its status owed",
+    input({
+      state: "cannot-tell",
+      cause: "unguarded",
+      posted: true,
+      taken: { report: ROW_UNSAVED, posted: false },
+    }),
+    cell("taken", "taken-status", { taken: ROW_UNSAVED }),
+  ],
+  [
+    "a posted cannot-tell answer of a Send a released bridge then answered taken, its status posted",
+    input({
+      state: "cannot-tell",
+      cause: "unguarded",
+      posted: true,
+      taken: { report: ROW_UNSAVED, posted: true },
+    }),
+    cell("taken", "nothing"),
   ],
   [
     "a row of the Send's words whose sync runs",

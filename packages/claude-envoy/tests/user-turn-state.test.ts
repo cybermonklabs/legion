@@ -2749,6 +2749,32 @@ test("a write that ends unanswered after one the mod failed leaves the write fai
   expect(await savedRecordOf(file, key)).toMatchObject({ state: "handed", wrote: "failed" })
 })
 
+// A Send its host answered taken keeps that take, with the report its taken status carries and
+// whether that status posted, in its record, also after a restart and on a row of its words it then
+// takes. Control: a save that drops the take (`take-not-saved`).
+test("a host's take stays with the Send's record across a restart and onto a row of its words", async () => {
+  const file = userTurnStateFile(commandState(), "host-take")
+  const key = "taken#1"
+  const state = userTurnState(file, await readUserTurnState(file))
+  await state.handle(key)
+  await state.handOver(key, 5_000)
+  await state.takenByHost(key, { reason: "row_unsaved" })
+  const owed = { report: { reason: "row_unsaved" }, posted: false }
+  expect(state.record(key)).toMatchObject({ state: "prompt-taken", taken: owed })
+  await state.takenStatusPosted(key)
+  const restarted = userTurnState(file, await readUserTurnState(file))
+  expect(restarted.record(key)).toMatchObject({
+    state: "prompt-taken",
+    taken: { ...owed, posted: true },
+  })
+  await restarted.delivered("row-words", "taken", "words", key)
+  expect(await savedRecordOf(file, key)).toMatchObject({
+    state: "row-by-words",
+    row: "row-words",
+    taken: { ...owed, posted: true },
+  })
+})
+
 // A write that ends unanswered while a Stop covers it may have written: the mark the cover becomes
 // saves the write unknown beside the person's wait start. Control: a cover's end that leaves the
 // write open (`P2-cover-keeps-open`).
