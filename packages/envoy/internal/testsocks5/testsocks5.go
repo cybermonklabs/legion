@@ -35,21 +35,14 @@ type Request struct {
 // answers as StartRefusing's does from Refuse until Relay. However it started, it records each
 // request (Requests) and counts every connection it accepts (Accepted).
 type Server struct {
-	// Addr is the server's host:port, the value an ENVOY_NATS_SOCKS5_PROXY names.
 	Addr string
 
 	target   string
 	accepted atomic.Int64
 
-	// mu guards the fields below while the server runs. start and StartClosed set listener or held,
-	// and StartRefusing reply, before any other goroutine has the server.
-	mu sync.Mutex
-	// reply is the code the server answers every request with, or 0 to relay it to target.
-	reply byte
-	// listener is the one the server serves: start's, or Open's once it listened on held.
+	mu       sync.Mutex
+	reply    byte
 	listener net.Listener
-	// held is StartClosed's socket, bound and never listening, until Open listens on it or Close
-	// closes it; nil on every other server, and on that one after either.
 	held     *os.File
 	requests []Request
 	relayed  []net.Conn
@@ -76,8 +69,6 @@ func StartRefusing(t testing.TB, reply byte) *Server {
 // server does, so the port is never free between the refused dials and the served ones.
 func StartClosed(t testing.TB, target string) *Server {
 	t.Helper()
-	// Under ForkLock, so no child started between the two calls inherits the descriptor, as
-	// testport.Refused makes its socket.
 	syscall.ForkLock.RLock()
 	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
 	if err == nil {
@@ -118,8 +109,6 @@ func start(t testing.TB, server *Server) *Server {
 // test on any other server: one already opened or closed, or one Start or StartRefusing made.
 func (s *Server) Open(t testing.TB) {
 	t.Helper()
-	// Under mu for the whole move from held to listener, so a Close meanwhile finds one of them
-	// and closes it once.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.held == nil {
@@ -128,8 +117,6 @@ func (s *Server) Open(t testing.TB) {
 	if err := syscall.Listen(int(s.held.Fd()), syscall.SOMAXCONN); err != nil {
 		t.Fatalf("listen on the closed SOCKS5 test server's socket at %s: %v", s.Addr, err)
 	}
-	// FileListener serves a duplicate of the descriptor, which keeps the socket and its port open
-	// once held's own descriptor is closed.
 	listener, err := net.FileListener(s.held)
 	if err != nil {
 		t.Fatalf("serve the SOCKS5 test server's socket at %s: %v", s.Addr, err)
@@ -204,12 +191,7 @@ func (s *Server) serve(listener net.Listener) {
 	}
 }
 
-// handle reads the request and records it. Refusing, it answers the reply code with a zero bound
-// address and closes. Relaying, it dials the target whatever the request named, answers success with
-// a zero bound address, then copies bytes both ways until either side closes.
 func (s *Server) handle(client net.Conn) {
-	// A client that does not speak SOCKS5 first (a NATS client dialling the server directly waits
-	// for the server's INFO) is dropped rather than held.
 	_ = client.SetDeadline(time.Now().Add(time.Second))
 	request, err := readConnect(client)
 	if err != nil {
@@ -249,8 +231,6 @@ func (s *Server) handle(client net.Conn) {
 	_ = server.Close()
 }
 
-// readConnect reads a client's greeting (05 <n> <methods>), answers that it needs no
-// authentication (05 00), and reads its CONNECT request (05 01 00 <type> <address> <port>).
 func readConnect(conn net.Conn) (Request, error) {
 	greeting := make([]byte, 2)
 	if _, err := io.ReadFull(conn, greeting); err != nil {

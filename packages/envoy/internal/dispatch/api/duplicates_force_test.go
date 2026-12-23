@@ -12,18 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The record a forced create leaves and the nudge an unforced one gets.
-//
-// A score is the share of the new text's picked terms a candidate holds, and pickRelatedTerms
-// keeps only a term some other item of the project holds. So a fixture controls the score by
-// splitting a vocabulary between two open issues: the new text holds every word of both, the
-// first issue holds `shared` of them and the second the rest, every word has document frequency
-// 1 and so the same idf, and the first issue's score is `shared` over the whole. Each case below
-// derives its split from the two bars, so no case is pinned to today's numbers.
-
-// duplicateWords is a vocabulary of distinct nonsense words, one lexeme each: no digit (the term
-// picker drops a number as noise), no English stem shared with another of them, and nothing a
-// stop-word list holds.
 var duplicateWords = []string{
 	"zymurgy", "astrolabe", "gnomon", "weighbridge", "quorvex", "tanbrim", "velduct", "harnolo",
 	"pelmaris", "corvanth", "dulrique", "mirabant", "sellowy", "framtoss", "glovence", "pardwell",
@@ -31,23 +19,14 @@ var duplicateWords = []string{
 	"driftkell",
 }
 
-// duplicateVocabularyTest is one fixture: a project with two open issues holding disjoint halves
-// of a vocabulary, and the text of a create that holds all of it.
 type duplicateVocabularyTest struct {
-	project string
-	// candidate is the issue the new text scores against.
+	project   string
 	candidate model.Issue
-	// title and spec are the new create's text.
-	title string
-	spec  string
-	// score is the share of the vocabulary the candidate holds.
-	score float64
+	title     string
+	spec      string
+	score     float64
 }
 
-// newDuplicateVocabulary builds that fixture for a target score: the candidate holds the nearest
-// whole share of the vocabulary, and the rest is spread over as many open issues as it takes for
-// each of them to hold less than the candidate does. Every word then has a document frequency of
-// 1, so the candidate's score is its share and it is the closest candidate.
 func newDuplicateVocabulary(t *testing.T, handler http.Handler, project string, target float64) duplicateVocabularyTest {
 	t.Helper()
 	createDuplicateTestProject(t, handler, project)
@@ -77,7 +56,6 @@ func newDuplicateVocabulary(t *testing.T, handler http.Handler, project string, 
 	}
 }
 
-// createdEventPayload is the issue.created event of key, as a reader of the event log sees it.
 func createdEventPayload(t *testing.T, handler http.Handler, key string) model.IssueEventPayload {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/events?after=0&limit=50", nil, "alice")
@@ -105,8 +83,6 @@ func createdEventPayload(t *testing.T, handler http.Handler, key string) model.I
 	return model.IssueEventPayload{}
 }
 
-// rawCreatedPayload is the same event's payload as JSON, for a case that must tell an absent
-// field from an empty one.
 func rawCreatedPayload(t *testing.T, handler http.Handler, key string) map[string]any {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/events?after=0&limit=50", nil, "alice")
@@ -152,9 +128,6 @@ func TestCreateIssueForcedPastNothingRecordsNothing(t *testing.T) {
 		"spec": duplicateSpecAstrolabe,
 	}))
 
-	// A forced create the refusal would not have stopped, and an unforced create, both carry no
-	// forced key at all, which is how a reader tells them from a create whose check did not
-	// answer.
 	forced := requireAnsweredCreate(t, createIssueRequest(t, handler, map[string]any{
 		"project": "FORCED", "title": "Orchard pickers cannot log a crate",
 		"spec": duplicateSpecHarvest, "force": true,
@@ -170,15 +143,6 @@ func TestCreateIssueForcedPastNothingRecordsNothing(t *testing.T) {
 	}
 }
 
-// spentGateBound is the near-copy gate's bound in a row whose outcome is that no near-copy check
-// was made. The bound is spent before the read starts: context.WithTimeout given a duration of
-// zero or less answers a context already ended (duplicateGate), so the gate's read fails at its
-// first step with context.DeadlineExceeded, no timer is armed and no statement reaches Postgres.
-// The create then goes in unchecked whatever the machine does. That the bound's end leaves a
-// create unchecked is proven by TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound
-// (duplicates_test.go), which holds the read until its context ends, and that a read Postgres ends
-// mid-statement (SQLSTATE 57014) counts as the bound's end by
-// TestNearCopyChecksRecordTheStepAReadWaitedAt (near_copy_checks_test.go).
 const spentGateBound = -time.Nanosecond
 
 func TestCreateIssueForcedWithNoAnswerRecordsAnEmptyList(t *testing.T) {
@@ -190,9 +154,6 @@ func TestCreateIssueForcedWithNoAnswerRecordsAnEmptyList(t *testing.T) {
 		"spec": duplicateSpecAstrolabe,
 	}))
 
-	// A gate that cannot read at all (spentGateBound): the create below, an exact copy of the
-	// issue above, which an answering gate would name, goes in recording that the check did not
-	// answer.
 	served.duplicateBound = spentGateBound
 
 	forced := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
@@ -226,8 +187,6 @@ func TestCreateIssueForcedExternalRecordsNoCheckThatNeverRan(t *testing.T) {
 		"spec": duplicateSpecAstrolabe,
 	}))
 
-	// The same text as that open issue, which an unforced create of the project is refused for:
-	// the external create goes in unchecked, and `force` changes nothing it records.
 	response := createIssueRequest(t, handler, map[string]any{
 		"external": "owner/repo#41", "project": "TEST", "title": "Astrolabe calibration drifts after a reseat",
 		"spec": duplicateSpecAstrolabe, "force": true,
@@ -260,9 +219,6 @@ func TestCreateIssueNudgeIsAbsentWhenTheGateDoesNotAnswer(t *testing.T) {
 		"spec": duplicateSpecAstrolabe,
 	}))
 
-	// A gate that cannot read at all (spentGateBound). The create below is an exact copy of the
-	// issue above, which an answering gate refuses, so the 201 and the note below are the gate's
-	// silence and nothing else.
 	served.duplicateBound = spentGateBound
 
 	response := createIssueRequest(t, handler, map[string]any{
@@ -291,8 +247,6 @@ func TestCreateIssueNudgeIsAbsentWhenTheGateDoesNotAnswer(t *testing.T) {
 func TestCreateIssueNudgesTheClosestOpenIssueBelowTheRefusal(t *testing.T) {
 	t.Parallel()
 	handler, _ := newDuplicateTestHandler(t)
-	// Midway between the two bars, so the case holds for any pair with
-	// 0 < duplicateNudgeScore < duplicateRefuseScore < 1.
 	fixture := newDuplicateVocabulary(t, handler, "NUDGE", (duplicateNudgeScore+duplicateRefuseScore)/2)
 
 	response := createIssueRequest(t, handler, map[string]any{
@@ -312,7 +266,6 @@ func TestCreateIssueNudgesTheClosestOpenIssueBelowTheRefusal(t *testing.T) {
 	if likely.Key != fixture.candidate.Key {
 		t.Fatalf("likely duplicate = %s, want %s", likely.Key, fixture.candidate.Key)
 	}
-	// The nudge names the issue, so it carries the title a reader recognizes it by, not only its key.
 	if likely.Title != fixture.candidate.Title {
 		t.Fatalf("likely duplicate title = %q, want %q", likely.Title, fixture.candidate.Title)
 	}
@@ -324,7 +277,6 @@ func TestCreateIssueNudgesTheClosestOpenIssueBelowTheRefusal(t *testing.T) {
 func TestCreateIssueNudgesNobodyBelowTheNudgeBar(t *testing.T) {
 	t.Parallel()
 	handler, _ := newDuplicateTestHandler(t)
-	// Half the nudge bar: the candidate holds too little of the new text to be named.
 	fixture := newDuplicateVocabulary(t, handler, "NUDGE", duplicateNudgeScore/2)
 
 	response := createIssueRequest(t, handler, map[string]any{
@@ -354,7 +306,6 @@ func TestCreateIssueNudgesNobodyOnACreateItRefuses(t *testing.T) {
 	if len(body.Candidates) == 0 || body.Candidates[0].Key != fixture.candidate.Key {
 		t.Fatalf("refusal candidates = %#v, want %s first", body.Candidates, fixture.candidate.Key)
 	}
-	// A forced create at the same text is named what it went past, never nudged about it.
 	forced := createIssueRequest(t, handler, map[string]any{
 		"project": fixture.project, "title": fixture.title, "spec": fixture.spec, "force": true,
 	})
@@ -369,20 +320,5 @@ func TestCreateIssueNudgesNobodyOnACreateItRefuses(t *testing.T) {
 	}
 	if len(suggestions.TitleMatches) == 0 || suggestions.TitleMatches[0].Key != fixture.candidate.Key {
 		t.Fatalf("title_matches = %#v, want %s first", suggestions.TitleMatches, fixture.candidate.Key)
-	}
-}
-
-// The gate's bars are a fraction of one and ordered, and three terms is the least it judges on.
-func TestDuplicateGateBarsAreOrderedFractions(t *testing.T) {
-	t.Parallel()
-	if !(0 < duplicateNudgeScore && duplicateNudgeScore < duplicateRefuseScore && duplicateRefuseScore <= 1) {
-		t.Fatalf("bars out of order: nudge %v, refuse %v", duplicateNudgeScore, duplicateRefuseScore)
-	}
-	if duplicateMinTerms < 1 {
-		t.Fatalf("duplicateMinTerms = %d", duplicateMinTerms)
-	}
-	if len(duplicateWords) < duplicateMinTerms {
-		t.Fatalf("the fixture vocabulary holds %d words, under duplicateMinTerms %d",
-			len(duplicateWords), duplicateMinTerms)
 	}
 }

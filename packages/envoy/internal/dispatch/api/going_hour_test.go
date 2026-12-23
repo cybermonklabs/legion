@@ -21,13 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// laterRunSource is the source a later release's History turn states of its interaction node,
-// which no going_requests row projects and which the sweep never states gone at one hour.
 const laterRunSource = "going_runs"
 
-// requireRunSource fails unless the interaction node of run holds the source going_requests, both
-// as its attribute and as its one source value tuple, read straight from graph_nodes and
-// graph_tuples, naming the run and the values it read. when says at which point of the test.
 func requireRunSource(t *testing.T, database *store.Store, run, when string) {
 	t.Helper()
 	var attribute *string
@@ -49,8 +44,6 @@ func requireRunSource(t *testing.T, database *store.Store, run, when string) {
 	}
 }
 
-// tuplesOutOfRun is how many tuples of kind graph_tuples holds out of the run's interaction node,
-// read straight from the table, whatever their state.
 func tuplesOutOfRun(t *testing.T, database *store.Store, run, kind string) int {
 	t.Helper()
 	var count int
@@ -62,7 +55,6 @@ func tuplesOutOfRun(t *testing.T, database *store.Store, run, kind string) int {
 	return count
 }
 
-// runRows is how many going_requests rows and going_events rows the record holds of the run.
 func runRows(t *testing.T, database *store.Store, run string) (int, int) {
 	t.Helper()
 	var requests, events int
@@ -114,8 +106,6 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 		}
 		return run
 	}
-	// dateBack moves the run's created_at, its ends_at and its node's made_at back by the same
-	// span, as a run asked that long ago reads.
 	dateBack := func(run goingRequest, by time.Duration) {
 		t.Helper()
 		rig.age(t, run.ID, by, by-contracts.GoingRunWindow)
@@ -125,9 +115,6 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 		}
 	}
 	interactionRef := func(run string) string { return "dispatch://interaction/" + run }
-	// readsAt answers what the run's address and the run's stream each answer login, as the status
-	// and the error code: both are reads of the run, and a run no read shows answers each with the
-	// route's own not-found (addressGone, streamGone), not some other 404.
 	readsAt := func(run, login string) (string, string) {
 		t.Helper()
 		address := referencesAt(t, routes.handler, "from", interactionRef(run), login)
@@ -135,7 +122,6 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 		return fmt.Sprintf("%d %s", address.Code, responseCode(t, address)), fmt.Sprintf("%d %s", stream.Code, responseCode(t, stream))
 	}
 	addressGone, streamGone := "404 NOT_FOUND", "404 "+apicode.GoingRequestNotFound.V1Name()
-	// namesRun reports whether login's references out of ref name the run.
 	namesRun := func(ref, login, run string) bool {
 		t.Helper()
 		response := referencesAt(t, routes.handler, "from", ref, login)
@@ -192,8 +178,6 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 		t.Fatalf("commit the later release's interaction node %s: %v", later.ID, err)
 	}
 
-	// Before the sweep each run is read at its address alone: a read of its stream would end the
-	// run itself, past its ends_at, and store the ending the sweep is to store.
 	for _, run := range []goingRequest{gone, live, rowless} {
 		requireRunSource(t, rig.database, run.ID, "before the sweep")
 		if address := referencesAt(t, routes.handler, "from", interactionRef(run.ID), author).Code; address != http.StatusOK {
@@ -215,8 +199,6 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 		t.Fatalf("sweep: %v", err)
 	}
 
-	// The run asked an hour and a minute ago: gone at every read, its rows removed, its node, its
-	// words, its frames and the changed_by_run into it kept.
 	if node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, pool, graphstore.KindInteraction, gone.ID); err != nil || !held || node.State != graphstore.StateGone {
 		t.Errorf("run %s, asked an hour and a minute ago, reads its node row held %t at state %q (%v) after the sweep, want its node row standing at state gone",
 			gone.ID, held, node.State, err)
@@ -255,7 +237,6 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 	}
 	requireRunSource(t, rig.database, gone.ID, "after the sweep")
 
-	// The run asked fifty-nine minutes ago: live, with its rows, read by its author alone.
 	if node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, pool, graphstore.KindInteraction, live.ID); err != nil || !held || node.State != graphstore.StateLive {
 		t.Errorf("run %s, asked fifty-nine minutes ago, reads its node held %t at state %q (%v) after the sweep, want it live",
 			live.ID, held, node.State, err)
@@ -280,7 +261,6 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 	}
 	requireRunSource(t, rig.database, live.ID, "after the sweep")
 
-	// The run whose rows a process of the release before deleted: its node gone all the same.
 	if node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, pool, graphstore.KindInteraction, rowless.ID); err != nil || !held || node.State != graphstore.StateGone {
 		t.Errorf("run %s, asked an hour and a minute ago and its rows deleted before the sweep, reads its node row held %t at state %q (%v) after the sweep, want its node row standing at state gone",
 			rowless.ID, held, node.State, err)
@@ -294,7 +274,6 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 	}
 	requireRunSource(t, rig.database, rowless.ID, "after the sweep")
 
-	// The later release's node, of another source, is never swept at one hour.
 	if node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, pool, graphstore.KindInteraction, later.ID); err != nil || !held || node.State != graphstore.StateLive {
 		t.Errorf("the interaction node %s of the source %s, made an hour and a minute ago, reads held %t at state %q (%v) after the sweep, want it live",
 			later.ID, laterRunSource, held, node.State, err)
@@ -313,6 +292,7 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 // in its plan carries an index condition keyed by the run's id. Both plans are built with
 // sequential scans off, under which a read of every node is an index scan and not a sequential
 // one, so that condition is what tells a probe from a scan.
+// If this test fails because it is brittle, delete it.
 func TestTheSweepReadsOfTheRunsPastTheHourAreBounded(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)

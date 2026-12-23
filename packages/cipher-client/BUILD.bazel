@@ -1,5 +1,6 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 _DEVICE_TESTS = [
     "src/__tests__/device-login*.test.ts",
@@ -112,3 +113,5 @@ exports_files(
 )
 
 all_files()
+
+workspace_sources(name = "tree")

@@ -6,8 +6,6 @@ import (
 	"unicode/utf8"
 )
 
-// deadLetterKeys are the fields of every dead-letter record, and holderKeys the holder pair that a
-// role-form record carries beside them and no other form does.
 var (
 	deadLetterKeys = []string{"form", "identity", "recipient", "mailbox_stream_id", "reason", "sender_routing"}
 	holderKeys     = []string{"holder", "holder_generation", "holder_epoch"}
@@ -43,8 +41,6 @@ func DecodeDeadLetter(body []byte) (DeadLetter, error) {
 		if _, err := RoleDeadLetterSubject(d.Recipient.Project, d.Recipient.Role); err != nil {
 			r.fail("recipient names no role's dead-letter subject")
 		}
-		// RoleDeadLetterSubject holds the recipient to the role mailbox's grammar, and its prefix is as
-		// long as RoleMailboxPrefix, so the recipient's mailbox subject needs no rule of its own here.
 		if d.Identity.MailboxSubject != RoleMailboxPrefix+d.Recipient.Project+"."+d.Recipient.Role {
 			r.fail("role identity does not name its recipient's mailbox")
 		}
@@ -105,7 +101,6 @@ func EncodeDeadLetter(d DeadLetter) ([]byte, error) {
 	return raw, nil
 }
 
-// roleCopyIdentity is a role-form record's copy identity.
 type roleCopyIdentity struct {
 	MailboxStreamID string `json:"mailbox_stream_id"`
 	MailboxSubject  string `json:"mailbox_subject"`

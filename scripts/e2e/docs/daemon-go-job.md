@@ -86,7 +86,9 @@ The client refuses a shallow checkout, whose history it could not send whole.
 `origin/main` is the client's, so the history, the merge base, a short commit id, `HEAD~<n>`, `git merge-base --is-ancestor` and a history walk limited to a path, such as `git rev-list --first-parent origin/main -- <path>`, answer as in such a clone and read nothing from GitHub.
 No other branch and no tag is there.
 When a test reads a file of another commit, git fetches it from GitHub, as a filtered clone does.
-The Go module cache comes from the bucket too: a tar of a module download cache that the client makes from the tested tree's `go.work` and `go.mod` files, with its own module cache and `GOPROXY`, and keeps under `out/builds/<project>/gomodcache/`, one per set of those files and step directories.
+The bucket keeps a Go module archive under `out/builds/<project>/gomodcache/`, one per set of Go workspace and module files and step directories.
+If the archive does not exist, the client runs `go mod download` in the caller's module cache (`go env GOMODCACHE`) and packs the download files for that module set.
+The archive holds the versioned downloads from Go's JSON output and cached `go.mod` metadata for versions named in the module graph.
 It holds the `golang.org/toolchain` module of the Go release each step's workspace asks for, so a worker image with an older Go switches from it.
 The Job keeps the default `GOPROXY`, so tests can fetch modules the cache lacks, including when a test builds another revision.
 After the steps, `run.json` lists the module paths and versions with download files added to the cache in `go_module_cache_misses`, and counts them in `go_module_cache_miss_count`.
@@ -128,7 +130,8 @@ A commit without it gets the release its `require` names, or v2.15.4, the daemon
 The client runs it before it uploads the run's inputs, where the bucket holds no copy of that build, and a node that is not x86_64 runs it before the first step.
 It prints the server's version, the module it was built from, and the `require` it raised or added where it did; the runner prints the copy's object where it fetched one.
 A server that does not build stops the client with exit 2 before it uploads the run's inputs, or the Job before the first step.
-`--patch <file>` applies a patch to the selected commit before the tests.
+`--patch <file>` applies a patch to the selected commit's working tree and index before the tests.
+`git ls-files` then omits the files the patch deletes.
 `--env LEGION_NAME=value` exports a value to each step and records it in `run.json`.
 Do not pass credentials through `--env`.
 The values are stored in the Job specification, the bucket's input `config.json` and `run.json`, and the output directory's `job.yaml`, `config.json` and `run.json`.

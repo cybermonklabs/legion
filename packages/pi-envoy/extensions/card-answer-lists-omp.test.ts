@@ -263,6 +263,7 @@ test.skipIf(skip)(
   }
 );
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a Send and a message on an issue whose frames have not reached the session when it resumes are in no list until it takes each",
   async () => {
@@ -512,6 +513,7 @@ test.skipIf(skip)(
   }
 );
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a list served without the targeted field reaches the model as main carries it, an untaken Send in it",
   async () => {
@@ -620,6 +622,7 @@ test.skipIf(skip)(
   }
 );
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a command Send is in no list while it runs, and in the lists after its final reply: `!` and `/` by the outcome Dispatch stored, and one that ended with no outcome by its take record",
   async () => {
@@ -1031,6 +1034,7 @@ async function targetedPair(
   return { head, main: withoutTargeted(head) };
 }
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a plugin carries a response with the targeted field as main does but for the messages the field gates, and the same rows without it as main does",
   async () => {

@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// reportsHandoff writes on role's phases row of key the handoff record a completion of its step
-// names, version version, at the pull request's head, as the completion route leaves it.
 func reportsHandoff(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role, version int) {
 	t.Helper()
 	row := roleRowOf(t, pool, engine, key, role)
@@ -24,8 +22,6 @@ func reportsHandoff(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string
 	seedPhase(t, pool, row)
 }
 
-// signsOff is the owner's sign_off of key, by its tree root's architect, as the route builds it
-// (rootsSignOff).
 func signsOff(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) intake.Result {
 	t.Helper()
 	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", "sign-off-"+key, rootsSignOff(t, pool, engine, key), engine, admissionStub{})
@@ -35,7 +31,6 @@ func signsOff(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) inta
 	return result
 }
 
-// lastStartOf is the newest start of role in key's outbox, failing where there is none.
 func lastStartOf(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) record.SuperviseRequest {
 	t.Helper()
 	starts := roleStartsOf(t, pool, key, role)
@@ -59,8 +54,6 @@ func TestTheStepsOfAnyOrderMoveOn(t *testing.T) {
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "acceptance:owner", "reviewer")
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		reportsHandoff(t, pool, engine, root.Key, claim.RoleImplementer, 3)
-		// A review of an earlier run stands on the reviewer's row, which this run's reviewer has
-		// not reported over: the sign-off must not hand it on.
 		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: "review-claim",
 			HandoffRecord: "review-" + root.Key, HandoffVersion: 1, HandoffCommit: "old"})
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
@@ -74,7 +67,6 @@ func TestTheStepsOfAnyOrderMoveOn(t *testing.T) {
 		if start.Phase != phase.Reviewing || !strings.Contains(start.Task, "Handoff: implement version 3") || strings.Contains(start.Task, "Handoff: review") {
 			t.Fatalf("the reviewer's start = %+v, want reviewing, told Handoff: implement version 3 and no Handoff: review", start)
 		}
-		// Accepting holds no slot and reviewing keeps one, so the reviewer's start waits for one.
 		if !start.NeedsSlot {
 			t.Fatalf("the reviewer's start after the sign-off waits for no slot: %+v", start)
 		}

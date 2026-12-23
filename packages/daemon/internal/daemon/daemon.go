@@ -144,7 +144,9 @@ func init() {
 // bootTimeout less the store's commit grace (pg.CommitSettleBound), so a call whose statements
 // end inside its bound and whose commit lands in that grace still ends inside bootTimeout. It
 // reads the boot's budget as every reader of it does (programbound.Of).
-func bootCallBound() time.Duration { return programbound.Of(&bootTimeout) - pg.CommitSettleBound }
+func bootCallBound(ctx context.Context) time.Duration {
+	return bootTimeoutOf(ctx) - pg.CommitSettleBound
+}
 
 // bootOrphanReconcileBound is the boot's orphan reconciliation's own bound, its retries included
 // (reconcileBootOrphans), on the context supervision.start runs its steps on (starting), which a
@@ -153,7 +155,23 @@ func bootCallBound() time.Duration { return programbound.Of(&bootTimeout) - pg.C
 // uncertain, and the relaunch pass retries it at the orphan sweep's cadence
 // (relaunchUnfinished). starting has no deadline (run), so with no bound of its own a
 // reconciliation that does not answer would hold the boot until the daemon's stop.
-func bootOrphanReconcileBound() time.Duration { return programbound.Of(&bootTimeout) }
+func bootOrphanReconcileBound(ctx context.Context) time.Duration { return bootTimeoutOf(ctx) }
+
+type bootTimeoutKey struct{}
+
+func withBootTimeout(ctx context.Context, budget time.Duration) context.Context {
+	if budget <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, bootTimeoutKey{}, budget)
+}
+
+func bootTimeoutOf(ctx context.Context) time.Duration {
+	if budget, ok := ctx.Value(bootTimeoutKey{}).(time.Duration); ok {
+		return budget
+	}
+	return programbound.Of(&bootTimeout)
+}
 
 // storeOpenRetry is the wait between two attempts to open the store whose error the next attempt
 // can clear (fault.StoreOpen). Ten attempts with fault.Backoff wait 255 s in all, so with
@@ -241,13 +259,14 @@ func handed(listener net.Listener) func(network, address string) (net.Listener, 
 // at that call (poolguard.ErrNestedAcquire) rather than waiting out a boot that can no longer finish.
 // Which context each step of the boot runs on, this budget or ctx, is said where run calls it.
 func bootBudget(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), programbound.Of(&bootTimeout))
+	return context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), bootTimeoutOf(ctx))
 }
 
 func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) error {
 	if log == nil {
 		log = slog.Default()
 	}
+	ctx = withBootTimeout(ctx, o.bootTimeout)
 	logConsumerNames(log, cfg.ConsumerNames)
 	// The id of this daemon run, minted once at the process's start: every state event the run
 	// writes carries it (record.StateBoot, StateChange, StateAdmission), so a reader of the
@@ -483,7 +502,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// types name them to a token_command.
 	planRole := planRoleOf(st)
 	claimApps := roleApps(planRole)
-	workflow, err := openWorkflow(ctx, cfg, st, runID, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs, o.coreLimits, quota)
+	workflow, err := openWorkflow(ctx, cfg, st, runID, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs, quota)
 	if err != nil {
 		st.Close()
 		// openWorkflow runs on ctx, so a stop ends whichever of its steps is under way: the Apps'
@@ -774,7 +793,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// open run, and a fact its agent's request applies waits for that agent's stream. It is
 		// one Postgres transaction with a bound of its own, and a failure of it stops the boot as
 		// the reconcile's own transaction's does.
-		opening, cancelOpening := context.WithTimeout(probing, programbound.Of(&bootTimeout))
+		opening, cancelOpening := context.WithTimeout(probing, bootTimeoutOf(probing))
 		err := workflow.openUncountedRuns(opening)
 		cancelOpening()
 		// The repair of the open production checks (repairOpenChecks, which runs
@@ -783,7 +802,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// before any fact. It is one Postgres transaction with a bound of its own, and a failure of
 		// it stops the boot as the reconcile's own transaction's does.
 		if err == nil {
-			repairing, cancelRepairing := context.WithTimeout(probing, programbound.Of(&bootTimeout))
+			repairing, cancelRepairing := context.WithTimeout(probing, bootTimeoutOf(probing))
 			err = workflow.repairOpenChecks(repairing)
 			cancelRepairing()
 		}
@@ -791,7 +810,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			err = bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,
 				readinessAttempt(func(attempt context.Context) error {
 					return workflow.connect(attempt, cfg, plan.nats)
-				}, programbound.Of(&bootTimeout), plan.nats.credential.WaitsOut))
+				}, bootTimeoutOf(probing), plan.nats.credential.WaitsOut))
 		}
 		// The gateway-class mark's lane, under a runtime that writes the mark
 		// (gatewayClassWriter), starts before the listing: the runtime is told this boot's id, the
@@ -831,7 +850,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			err = bootprobe.Run(probing, "queue the gateway-class writes of the boot", readinessRetry, log,
 				readinessAttempt(func(attempt context.Context) error {
 					return workflow.queueGatewayClassBoot(attempt, marks)
-				}, programbound.Of(&bootTimeout), func(error) bool { return true }))
+				}, bootTimeoutOf(probing), func(error) bool { return true }))
 		}
 		if err == nil && o.holdCatchUp != nil {
 			o.holdCatchUp(probing)
@@ -878,7 +897,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// transaction's does; its bound is its own, so a database that stops answering cannot hang
 		// the boot.
 		if err == nil {
-			repair, cancelRepair := context.WithTimeout(probing, programbound.Of(&bootTimeout))
+			repair, cancelRepair := context.WithTimeout(probing, bootTimeoutOf(probing))
 			err = workflow.repairCutoverMergers(repair)
 			cancelRepair()
 		}
@@ -967,13 +986,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			if err != nil {
 				return err
 			}
-			if err := workflow.replayLaunches(settling, programbound.Of(&bootTimeout)); err != nil {
+			if err := workflow.replayLaunches(settling, bootTimeoutOf(settling)); err != nil {
 				return err
 			}
-			if err := workflow.replayTerminal(settling, s.claims, programbound.Of(&bootTimeout)); err != nil {
+			if err := workflow.replayTerminal(settling, s.claims, bootTimeoutOf(settling)); err != nil {
 				return err
 			}
-			return workflow.recoverLateCounts(settling, programbound.Of(&bootTimeout))
+			return workflow.recoverLateCounts(settling, bootTimeoutOf(settling))
 		}
 	}
 	go func() {

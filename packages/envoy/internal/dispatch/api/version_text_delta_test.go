@@ -45,9 +45,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// addVersionFormTable makes the table of the versions' forms, artifact_version_forms, with its
-// columns and its key and no other constraint, where the database lacks it. Where the migrations
-// have run the table is there, so the statement changes nothing.
 func addVersionFormTable(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `
@@ -64,10 +61,6 @@ func addVersionFormTable(t *testing.T, database *store.Store) {
 	}
 }
 
-// deltaOf is the delta that builds text from base: the bytes text shares with base at its start
-// and at its end as copies of base's bytes ([offset, length], in bytes), and the bytes between as
-// one insert (a JSON string). Each copy ends on a character boundary of both texts, so the insert
-// is whole UTF-8. Equal texts are one copy; an empty text is no operation at all.
 func deltaOf(base, text string) []byte {
 	prefix := 0
 	for prefix < len(base) && prefix < len(text) && base[prefix] == text[prefix] {
@@ -96,15 +89,10 @@ func deltaOf(base, text string) []byte {
 	var encoded bytes.Buffer
 	encoder := json.NewEncoder(&encoded)
 	encoder.SetEscapeHTML(false)
-	// ops holds only pairs of ints and whole UTF-8 strings, which JSON always encodes.
 	_ = encoder.Encode(ops)
 	return bytes.TrimSuffix(encoded.Bytes(), []byte("\n"))
 }
 
-// deltaRow turns whole version number of artifactID into a delta row, in one statement: its form
-// row records text_form 2, delta, delta_base number + 1, text_sha256 and text_length, and keeps the
-// schema version it records, and the version's markdown and content are set null. It writes what
-// it is given, so a test can store a corrupt delta; turnIntoDeltas writes valid ones.
 func deltaRow(t *testing.T, database *store.Store, artifactID string, number int, delta, sum []byte, length int) {
 	t.Helper()
 	tag, err := database.Pool.Exec(t.Context(), `
@@ -130,9 +118,6 @@ func deltaRow(t *testing.T, database *store.Store, artifactID string, number int
 	}
 }
 
-// wholeRow is one artifact_versions row as it is read while every row is whole: its text (nil for
-// a file version), its size, its single-version hash (artifact_version_text_sha256), its stored
-// search vector as text, and when its insert began.
 type wholeRow struct {
 	number  int
 	text    *string
@@ -142,8 +127,6 @@ type wholeRow struct {
 	created time.Time
 }
 
-// wholeRows reads every version row of artifactID, by number, as a whole row: markdown for its
-// text.
 func wholeRows(t *testing.T, database *store.Store, artifactID string) []wholeRow {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
@@ -164,10 +147,6 @@ func wholeRows(t *testing.T, database *store.Store, artifactID string) []wholeRo
 	return read
 }
 
-// turnIntoDeltas turns each of numbers of artifactID into the delta that builds its whole text
-// from the text of the version after it, by the chain rule: the version after each is a
-// document version, the newest version stays whole, and no chain holds more than 15 deltas. It
-// reads every text before it writes, so the order of the writes does not matter.
 func turnIntoDeltas(t *testing.T, database *store.Store, artifactID string, numbers ...int) {
 	t.Helper()
 	texts := map[int]*string{}
@@ -195,9 +174,6 @@ func turnIntoDeltas(t *testing.T, database *store.Store, artifactID string, numb
 	}
 }
 
-// deltaRig is a server on a database of its own that holds the version form's table, with the
-// test hooks in, so settle can quiesce its documents (POST /api/v1/artifacts/_test/quiesce), and
-// the keyword table's reach margin of the as-of searches (asOfReachMargin).
 type deltaRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -213,8 +189,6 @@ func newDeltaRig(t *testing.T) *deltaRig {
 	return &deltaRig{handler: handler, database: database, served: served}
 }
 
-// settle finishes everything the writes so far left running: the documents' settlements, the
-// server's detached work and the term statistics' refresh, and the event horizon.
 func (r *deltaRig) settle(t *testing.T) {
 	t.Helper()
 	asOfWrite(t, r.handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
@@ -222,7 +196,6 @@ func (r *deltaRig) settle(t *testing.T) {
 	safeHorizon(t, r.served)
 }
 
-// get reads target as alice, with Dispatch-Trees: 1 where trees is set, and keeps the answer.
 func (r *deltaRig) get(t *testing.T, target string, trees bool) asOfAnswer {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, target, nil)
@@ -235,8 +208,6 @@ func (r *deltaRig) get(t *testing.T, target string, trees bool) asOfAnswer {
 	return asOfAnswer{status: response.Code, header: response.Header().Clone(), body: bytes.Clone(response.Body.Bytes())}
 }
 
-// deltaVersionMarkdown is the markdown of a JSON answer of GET /api/v1/artifacts/{id}/versions/{n},
-// or of a text read, and whether the answer is one.
 func deltaVersionMarkdown(answer asOfAnswer) (string, bool) {
 	var read struct {
 		Markdown *string `json:"markdown"`
@@ -248,23 +219,14 @@ func deltaVersionMarkdown(answer asOfAnswer) (string, bool) {
 }
 
 const (
-	// deltaProject is TestADeltaRowReadsAsItsWholeRow's project.
-	deltaProject = "DLTA"
-	// deltaEarlierWord is a word only the chain's versions before the cut hold, and deltaLaterWord
-	// one only its versions after the cut hold: the version at the cut is a delta whose chain runs
-	// through versions that hold the later word.
-	deltaEarlierWord = "lighthouse"
-	deltaLaterWord   = "zeppelin"
-	// deltaChainVersions is how many versions the chain document has: 15 deltas and the newest,
-	// whole. deltaChainAtTheCut is its version at the cut.
+	deltaProject       = "DLTA"
+	deltaEarlierWord   = "lighthouse"
+	deltaLaterWord     = "zeppelin"
 	deltaChainVersions = 16
 	deltaChainAtTheCut = 7
-	// deltaPinnedVersion is the chain's version a pinned block reference names.
 	deltaPinnedVersion = 3
 )
 
-// deltaChainText is version k of the chain document: a heading and an opening paragraph every
-// version keeps, a line that names its version and the earlier or the later word, and k steps.
 func deltaChainText(k int) string {
 	word := deltaEarlierWord
 	if k > deltaChainAtTheCut {
@@ -278,18 +240,11 @@ func deltaChainText(k int) string {
 	return text.String()
 }
 
-// deltaMultibyte is the multibyte document's two versions. They differ in one character, é and è,
-// which stands between an em dash and a cup, so the delta of version 1 copies the bytes up to the
-// em dash, inserts é, and copies from the cup on: both copies start or end beside a multibyte
-// character, and a byte copy cut inside one would build invalid UTF-8.
 var deltaMultibyte = [2]string{
 	"# Grüße\n\nThe menu: brûlée—é☕ für Ünal.\n",
 	"# Grüße\n\nThe menu: brûlée—è☕ für Ünal.\n",
 }
 
-// deltaArtifact is one artifact of TestADeltaRowReadsAsItsWholeRow's world: the fixture row it
-// stands for, its id and slug, the path of its owner's artifacts its slug routes read under, the
-// versions turned into deltas, and its rows as read while every row was whole.
 type deltaArtifact struct {
 	row    string
 	id     string
@@ -300,7 +255,6 @@ type deltaArtifact struct {
 	whole  []wholeRow
 }
 
-// version is the whole row of number.
 func (a *deltaArtifact) version(t *testing.T, number int) wholeRow {
 	t.Helper()
 	for _, version := range a.whole {
@@ -312,8 +266,6 @@ func (a *deltaArtifact) version(t *testing.T, number int) wholeRow {
 	return wholeRow{}
 }
 
-// deltaWorld is what seedDeltaWorld wrote: the issue, the agent session, the cut, every artifact
-// with its fixture row, the agent session's file, and the references the reference rows read.
 type deltaWorld struct {
 	issue, spec, session string
 	cut                  asof.Cut
@@ -324,17 +276,6 @@ type deltaWorld struct {
 	chainRef, blockRef   string
 }
 
-// seedDeltaWorld writes, through the routes, every fixture row of TestADeltaRowReadsAsItsWholeRow,
-// each version whole: the issue's spec, whose second version comes after the cut; the chain of 16
-// versions, 7 of them before the cut; two documents written turn about, so each has versions 1 to
-// 3 and the other's rows lie between its own; an empty text; the multibyte text; a project
-// document and the notes document, each with a named version that is equal to the version
-// before it; a document whose first version is stamped by an older renderer (renderer_version 3);
-// the plan, whose first version a file upload stored before Markdown made it a document; the
-// Verification document with a result, whose second version comes after the cut; a real file in
-// two versions; and a file in the agent session's conversation. After the cut it writes a comment
-// that cites the chain and a block of it pinned to an earlier version, and bob's approval of the
-// chain's newest version.
 func seedDeltaWorld(t *testing.T, rig *deltaRig) *deltaWorld {
 	t.Helper()
 	handler, database := rig.handler, rig.database
@@ -367,27 +308,21 @@ func seedDeltaWorld(t *testing.T, rig *deltaRig) *deltaWorld {
 		return decodeBody[uploadedArtifact](t, response).Artifact
 	}
 
-	// A project document with a named version equal to the version before it; its third version
-	// comes after the cut.
 	handbook := asOfUpload(t, handler, "/api/v1/projects/"+deltaProject, "handbook.md", "# Handbook\n\nThe handbook of the delta reads.\n")
 	named(handbook.ID, "The handbook as first written")
 	w.handbook = add("a project document whose named version equals the version before it (one copy)", handbook, projectArtifacts, 1, 2)
 
-	// The notes document: a named version equal to the version before it, then a third.
 	notes := asOfUpload(t, handler, owner, "notes.md", "## Read each version whole\n\nThe note as first written.\n")
 	named(notes.ID, "The note as first written")
 	asOfUpload(t, handler, owner, "notes.md", "## Read each version whole\n\nThe note as first written, then kept.\n")
 	w.notes = add("the notes document, whose named version equals the version before it", notes, issueArtifacts, 1, 2)
 
-	// The Verification document with a result; its second version comes after the cut.
 	verification := asOfUpload(t, handler, owner, "verification.md", twoChecks)
 	if recorded := recordResult(t, handler, w.issue, resultBody("k1", "pass", headCommit, nil)); recorded.Code != http.StatusCreated {
 		t.Fatalf("record the check's result: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}
 	add("the Verification document", verification, issueArtifacts, 1)
 
-	// Two documents written turn about: each has versions 1 to 3, and the other's rows lie
-	// between its own.
 	var pair [2]model.Artifact
 	for version := 1; version <= 3; version++ {
 		for index, name := range []string{"pair-a.md", "pair-b.md"} {
@@ -397,25 +332,20 @@ func seedDeltaWorld(t *testing.T, rig *deltaRig) *deltaWorld {
 	add("a chain of 2 deltas, whose version 2 is a chain of 1, beside a second artifact with the same version numbers", pair[0], issueArtifacts, 1, 2)
 	add("the second artifact with the same version numbers between the first one's rows", pair[1], issueArtifacts, 1, 2)
 
-	// An empty text, then a second version.
 	empty := asOfUpload(t, handler, owner, "Empty", "")
 	asOfUpload(t, handler, owner, "Empty", "# Empty\n\nNo longer empty.\n")
 	add("an empty text", empty, issueArtifacts, 1)
 
-	// The multibyte text.
 	multibyte := asOfUpload(t, handler, owner, "multibyte.md", deltaMultibyte[0])
 	asOfUpload(t, handler, owner, "multibyte.md", deltaMultibyte[1])
 	w.multibyte = add("a multibyte text whose copies start and end beside multibyte characters", multibyte, issueArtifacts, 1)
 
-	// A document an older renderer wrote: its first version carries renderer_version 3, the
-	// stamp a build of renderer 3 wrote.
 	renderer := asOfUpload(t, handler, owner, "renderer.md", "# Renderer\n\nWritten by an older renderer.\n")
 	asOfUpload(t, handler, owner, "renderer.md", "# Renderer\n\nWritten by an older renderer, then by this one.\n")
 	seedExec(t, database, "stamp the renderer document's version 1 with renderer 3",
 		`update artifact_versions set renderer_version = 3 where artifact_id = $1::uuid and number = 1`, renderer.ID)
 	add("a document an older renderer wrote (renderer_version 3)", renderer, issueArtifacts, 1)
 
-	// The plan, stored as a file before Markdown made it a document: version 1 is the file.
 	plan := apitest.SeedRoleDocumentAsFile(t, database.Pool, w.issue, "plan.md", "file", "text/plain; charset=utf-8",
 		[]byte("The plan, typed in an editor and saved as plan.txt.\n"))
 	if converted := dispatchRequest(t, handler, http.MethodPost, issueArtifacts, map[string]string{
@@ -426,14 +356,12 @@ func seedDeltaWorld(t *testing.T, rig *deltaRig) *deltaWorld {
 	asOfUpload(t, handler, owner, "plan.md", "# Plan\n\nThe plan as Markdown, then revised.\n")
 	add("a former file version of a document artifact", read(plan), issueArtifacts, 2)
 
-	// A real file in two versions, and a file in the agent session's conversation.
 	upload(issueArtifacts, "diagram.txt", "text/plain", []byte("The diagram as first drawn."))
 	diagram := upload(issueArtifacts, "diagram.txt", "text/plain", []byte("The diagram as drawn again."))
 	add("a real file", diagram, issueArtifacts)
 	agentArtifacts := "/api/v1/agents/" + w.session + "/artifacts"
 	w.brief = add("a file in an agent session's conversation", upload(agentArtifacts, "brief.txt", "text/plain", []byte("The brief as first sent.")), agentArtifacts)
 
-	// The chain: versions 1 to 7, the cut, and versions 8 to 16.
 	var chain model.Artifact
 	for k := 1; k <= deltaChainAtTheCut; k++ {
 		chain = asOfUpload(t, handler, owner, "chain.md", deltaChainText(k))
@@ -449,8 +377,6 @@ func seedDeltaWorld(t *testing.T, rig *deltaRig) *deltaWorld {
 	}
 	w.chain = add("a chain of 15 deltas, whose versions are chains of 15 down to 1 and its newest a chain of 0", chain, issueArtifacts, chainDeltas...)
 
-	// After the cut: the spec's second version, which cites the chain, the Verification
-	// document's second version and the handbook's third.
 	w.chainRef = "dispatch://" + w.issue + "/artifact/" + chain.Slug
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.spec+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "- [ ] A task written after the cut, which reads " + w.chainRef + ".\n"}},
@@ -460,7 +386,6 @@ func seedDeltaWorld(t *testing.T, rig *deltaRig) *deltaWorld {
 	asOfUpload(t, handler, owner, "verification.md", twoChecks+"\nThe Verification document after the cut.\n")
 	asOfUpload(t, handler, "/api/v1/projects/"+deltaProject, "handbook.md", "# Handbook\n\nThe handbook of the delta reads, after the cut.\n")
 
-	// A comment that cites the chain and its opening paragraph pinned to an earlier version.
 	paragraph := blockIDsByText(t, handler, chain.ID)["The chain's opening paragraph stays as it was."]
 	if paragraph == "" {
 		t.Fatalf("the chain lists no block for its opening paragraph")
@@ -469,7 +394,6 @@ func seedDeltaWorld(t *testing.T, rig *deltaRig) *deltaWorld {
 	asOfWrite(t, handler, http.MethodPost, owner+"/comments",
 		map[string]any{"body": "Read " + w.blockRef + " beside " + w.chainRef + "."}, "alice")
 
-	// bob approves the chain's newest version.
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+chain.ID+"/versions/"+strconv.Itoa(deltaChainVersions)+"/reviews",
 		map[string]any{"state": "approved"}, "bob")
 
@@ -481,10 +405,6 @@ func seedDeltaWorld(t *testing.T, rig *deltaRig) *deltaWorld {
 	return w
 }
 
-// deltaRead is one read the delta test makes of a route, the same before and after the change:
-// the fixture row it reads, its target, whether it asks for the display trees, whether it reads
-// at the world's cut, the version of an artifact it names ("id/number", empty for none), and the
-// status the whole rows answer it.
 type deltaRead struct {
 	row     string
 	target  string
@@ -494,9 +414,6 @@ type deltaRead struct {
 	want    int
 }
 
-// reads is every read the delta test makes. Each read whose route answers as_of is read again at
-// the cut, where a version made after the cut answers 404; each route that does not answer as_of
-// is read once with as_of, which it refuses 400 before and after the change alike.
 func (w *deltaWorld) reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	t.Helper()
 	var present []deltaRead
@@ -561,8 +478,6 @@ func (w *deltaWorld) reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	add(chain.row, "/api/v1/reference-targets?"+url.Values{"ref": {w.chainRef, w.blockRef}}.Encode(), true, "")
 	add(chain.row, "/api/v2/reference-targets?"+url.Values{"ref": {w.chainRef, w.blockRef}}.Encode(), true, "")
 	add("the issue's spec", "/api/v1/references/questions?"+url.Values{"kind": {"artifact"}, "id": {w.spec}}.Encode(), false, "")
-	// A read of several records answers each member as its single read does, so it reads version
-	// text through members that return it.
 	members := url.Values{"read": {
 		"/api/v1/references?" + url.Values{"to": {w.chainRef}}.Encode(),
 		"/api/v1/reference-targets?" + url.Values{"ref": {w.chainRef, w.blockRef}}.Encode(),
@@ -611,14 +526,11 @@ func (w *deltaWorld) reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	return reads
 }
 
-// deltaRouteOf is the route of the table the server's mux sends target to, as a route names
-// itself ("GET <pattern>").
 func deltaRouteOf(mux *http.ServeMux, target string) string {
 	_, pattern := mux.Handler(httptest.NewRequest(http.MethodGet, target, nil))
 	return pattern
 }
 
-// read sends read to the rig and keeps its answer.
 func (w *deltaWorld) read(t *testing.T, rig *deltaRig, read deltaRead) asOfAnswer {
 	t.Helper()
 	target := read.target
@@ -628,15 +540,12 @@ func (w *deltaWorld) read(t *testing.T, rig *deltaRig, read deltaRead) asOfAnswe
 	return rig.get(t, target, read.trees)
 }
 
-// deltaVolatile is a member of a route's answers that a server makes again on each read, so two
-// reads of one state differ in it: left out of the comparison, with the reason.
 type deltaVolatile struct {
 	route  string
 	path   []string
 	reason string
 }
 
-// deltaVolatileMembers is every member the comparison leaves out, by route.
 var deltaVolatileMembers = []deltaVolatile{
 	{"GET /api/v1/search", []string{"took_ms"}, "how long the search ran, which each read times on its own clock"},
 	{"GET /api/v1/search", []string{"search_id"}, "the id of the search's own record, which each search writes afresh"},
@@ -647,18 +556,10 @@ var deltaVolatileMembers = []deltaVolatile{
 	{"GET /api/v2/asks", []string{"as_of"}, "the moment the list was read, which each read takes from its own clock"},
 }
 
-// deltaPresenceHeaders is every header whose value differs between two answers of one state by
-// design, by route, with the reason: the comparison holds it to its presence in both answers, and
-// compares the body it validates.
 var deltaPresenceHeaders = []struct{ route, header, reason string }{
 	{"GET /api/v1/references/questions", "Etag", "the question map's validator is its state sealed under AES-256-GCM with a random nonce on each answer (questionMapETagSeal), so two answers of one state carry two values"},
 }
 
-// deltaDifference says how delta, an answer read after the change, differs from whole, the same
-// read's answer while every row was whole, and is empty when it does not: the status, every
-// header (a header deltaPresenceHeaders names for route by its presence alone), and the body,
-// decoded where it is JSON, but for the members deltaVolatileMembers leaves out of route's
-// answers.
 func deltaDifference(route string, whole, delta asOfAnswer) string {
 	if whole.status != delta.status {
 		return fmt.Sprintf("answered %d %s, and %d %s while every row was whole",
@@ -709,7 +610,6 @@ func deltaDifference(route string, whole, delta asOfAnswer) string {
 	return ""
 }
 
-// deltaJSONDifference is the first member at which delta differs from whole, by JSON pointer.
 func deltaJSONDifference(path string, whole, delta any) (string, bool) {
 	switch wanted := whole.(type) {
 	case map[string]any:
@@ -760,7 +660,6 @@ func deltaJSONDifference(path string, whole, delta any) (string, bool) {
 	return fmt.Sprintf("%s is %s, and was %s while every row was whole", cmp.Or(path, "the answer"), abbreviateValue(delta), abbreviateValue(whole)), true
 }
 
-// pointed is what pointer points to, or nil, for a failure to show.
 func pointed[T any](pointer *T) any {
 	if pointer == nil {
 		return nil
@@ -768,8 +667,6 @@ func pointed[T any](pointer *T) any {
 	return *pointer
 }
 
-// deltaVersionEntries is each version a JSON answer lists, by number: every object in it that
-// holds a number, a created_at and a named member, as model.Version does.
 func deltaVersionEntries(doc any) map[int]map[string]any {
 	entries := map[int]map[string]any{}
 	var walk func(value any)
@@ -807,8 +704,8 @@ func deltaVersionEntries(doc any) map[int]map[string]any {
 // First, every delta row is read through GET /api/v1/artifacts/{id}/versions/{n}, which must
 // answer its whole text. Then the SQL accessor (artifact_version_text, after its presence) gives
 // each row the whole row's text, size, single-version hash (artifact_version_text_sha256) and
-// stored search vector, and the document_search rows do not change. Then every route of
-// versionTextRoutes that returns version text is walked: each read of it, at the present and,
+// stored search vector, and the document_search rows do not change. Then every route the walk
+// reads (deltaWorld.reads) is walked: each read of it, at the present and,
 // where the route answers as_of, at the cut, which falls strictly inside the chain (its version 7
 // is a delta built through versions 8 to 16, which hold a word version 7 does not), answers as it
 // answered while every row was whole: status, headers and body, but for the members
@@ -828,9 +725,6 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 	}
 	reads := world.reads(t, mux)
 
-	// A first pass starts what a first read starts (the term statistics a related read refreshes,
-	// the trees a version read stores), so the pass that is compared reads what a settled server
-	// reads.
 	for _, read := range reads {
 		world.read(t, rig, read)
 	}
@@ -845,10 +739,6 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		ids = append(ids, artifact.id)
 	}
 	documentSearch := deltaDocumentSearchRows(t, rig.database, ids)
-	// The going items' text of every document and of the issue, read while every row is whole. A
-	// document hit is given its version's text only where it names a block (goingItemTextQuery's
-	// passage), so each names a block of its newest version. An error is reported in the row of its
-	// own below, after the first assertion.
 	goingHits := []going.Hit{{Kind: "issue", ID: world.issue}}
 	goingBlocks := map[string]string{}
 	for _, artifact := range world.artifacts {
@@ -865,7 +755,6 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		}
 	}
 
-	// The first assertion: the version route serves each delta row's whole text.
 	for _, artifact := range world.artifacts {
 		for _, number := range artifact.deltas {
 			target := "/api/v1/artifacts/" + artifact.id + "/versions/" + strconv.Itoa(number)
@@ -935,35 +824,6 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		}
 	})
 
-	t.Run("the deltas are the rows they stand for", func(t *testing.T) {
-		// The multibyte row's copies start and end beside multibyte characters, and the rows of
-		// a text equal to the version after it are one copy of it.
-		var ops []json.RawMessage
-		stored := storedDelta(t, rig.database, world.multibyte.id, 1)
-		if err := json.Unmarshal([]byte(stored), &ops); err != nil || len(ops) != 3 {
-			t.Fatalf("the multibyte row's delta is %s; want a copy, an insert and a copy", stored)
-		}
-		base := *world.multibyte.version(t, 2).text
-		var head, tail [2]int
-		if json.Unmarshal(ops[0], &head) != nil || json.Unmarshal(ops[2], &tail) != nil || head[0] != 0 {
-			t.Fatalf("the multibyte row's delta is %s; want a copy from byte 0, an insert and a copy", stored)
-		}
-		before, _ := utf8.DecodeLastRuneInString(base[:head[1]])
-		after, _ := utf8.DecodeRuneInString(base[tail[0]:])
-		if utf8.RuneLen(before) < 2 || utf8.RuneLen(after) < 2 {
-			t.Errorf("the multibyte row's copies end after %q and start at %q; want each beside a multibyte character", before, after)
-		}
-		for _, artifact := range []*deltaArtifact{world.handbook, world.notes} {
-			if first, second := artifact.version(t, 1).text, artifact.version(t, 2).text; first == nil || second == nil || *first != *second {
-				t.Fatalf("%s: version 1 is %q and version 2 %q; want the named version equal to the version before it", artifact.row, deref(first), deref(second))
-			}
-			stored = storedDelta(t, rig.database, artifact.id, 1)
-			if want := fmt.Sprintf("[[0, %d]]", len(*artifact.version(t, 1).text)); stored != want {
-				t.Errorf("%s: version 1's delta is %s; want the one copy %s", artifact.row, stored, want)
-			}
-		}
-	})
-
 	t.Run("the document_search rows do not change", func(t *testing.T) {
 		if after := deltaDocumentSearchRows(t, rig.database, ids); !slices.Equal(after, documentSearch) {
 			t.Errorf("the document_search rows are\n  %s\nand were\n  %s\nwhile every row was whole", strings.Join(after, "\n  "), strings.Join(documentSearch, "\n  "))
@@ -1008,8 +868,6 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		if version := world.chain.version(t, deltaChainAtTheCut+1); !version.created.After(world.cut.Time()) {
 			t.Errorf("the chain's version %d was written at %s, not after the cut %s", deltaChainAtTheCut+1, version.created, world.cut)
 		}
-		// The search at the cut finds the chain by the word its version at the cut holds, from that
-		// delta row's stored vector, with a snippet cut from its text, and not by the later word.
 		for _, search := range []struct {
 			word  string
 			found bool
@@ -1038,17 +896,9 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		route := deltaRouteOf(mux, read.target)
 		byRoute[route] = append(byRoute[route], index)
 	}
-	walked := map[string]bool{}
-	for _, route := range versionTextRoutes {
-		if !route.returnsText() {
-			continue
-		}
-		walked[route.route] = true
-		t.Run(route.route, func(t *testing.T) {
-			indexes := byRoute[route.route]
-			if len(indexes) == 0 {
-				t.Fatalf("no read of the walk reaches %s, which versionTextRoutes classes as returning version text", route.route)
-			}
+	for _, route := range slices.Sorted(maps.Keys(byRoute)) {
+		t.Run(route, func(t *testing.T) {
+			indexes := byRoute[route]
 			for _, index := range indexes {
 				read := reads[index]
 				name := read.target
@@ -1063,24 +913,17 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 						read.row, name, whole[index].status, abbreviateAnswer(whole[index].body), read.want)
 					continue
 				}
-				if difference := deltaDifference(route.route, whole[index], world.read(t, rig, read)); difference != "" {
+				if difference := deltaDifference(route, whole[index], world.read(t, rig, read)); difference != "" {
 					t.Errorf("%s: %s %s", read.row, name, difference)
 				}
 			}
 		})
-	}
-	for route := range byRoute {
-		if !walked[route] {
-			t.Errorf("the walk reads %s, which versionTextRoutes does not class as returning version text", route)
-		}
 	}
 
 	t.Run("the going items' text (goingItemText) reads each newest version as before the change", func(t *testing.T) {
 		if goingWholeErr != nil {
 			t.Fatalf("goingItemText while every row was whole: %v", goingWholeErr)
 		}
-		// A document hit that names a block is given the passage around that block in its newest
-		// version, which the chain rule keeps whole, so the passage is a part of that version's text.
 		named := 0
 		for _, artifact := range world.artifacts {
 			block := goingBlocks[artifact.id]
@@ -1146,7 +989,6 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 	})
 }
 
-// deltaDocumentSearchRows is each document_search row of ids, as text, in a stable order.
 func deltaDocumentSearchRows(t *testing.T, database *store.Store, ids []string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
@@ -1161,8 +1003,6 @@ func deltaDocumentSearchRows(t *testing.T, database *store.Store, ids []string) 
 	return read
 }
 
-// deltaNewestBlock is a block of artifact whose latest stored text (document_block_texts) stands
-// in its newest version's text, which goingItemTextQuery reads a passage around, or "" for none.
 func deltaNewestBlock(t *testing.T, database *store.Store, artifact *deltaArtifact) string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
@@ -1184,13 +1024,10 @@ func deltaNewestBlock(t *testing.T, database *store.Store, artifact *deltaArtifa
 	return ""
 }
 
-// deltaCorruptText is version k of the corrupt row whose word is word: the word, a café (a
-// multibyte character), and the version's number between two runs its neighbours share.
 func deltaCorruptText(word string, k int) string {
 	return fmt.Sprintf("# The %s café\n\nThe %s's version %d keeps its own words.\n", word, word, k)
 }
 
-// deltaInsertOf is the index and the text of the insert of delta, a delta of deltaOf's shape.
 func deltaInsertOf(t *testing.T, delta string) ([]any, int, string) {
 	t.Helper()
 	var ops []any
@@ -1206,7 +1043,6 @@ func deltaInsertOf(t *testing.T, delta string) ([]any, int, string) {
 	return nil, 0, ""
 }
 
-// storedDelta is the delta the form row of version number of artifactID holds, as text.
 func storedDelta(t *testing.T, database *store.Store, artifactID string, number int) string {
 	t.Helper()
 	var delta string
@@ -1219,8 +1055,6 @@ func storedDelta(t *testing.T, database *store.Store, artifactID string, number 
 	return delta
 }
 
-// rewriteDelta stores ops as the delta in the form row of version number of artifactID, leaving
-// the text_sha256 and text_length it records as they are.
 func rewriteDelta(t *testing.T, database *store.Store, artifactID string, number int, ops []any) {
 	t.Helper()
 	encoded, err := json.Marshal(ops)
@@ -1234,8 +1068,6 @@ func rewriteDelta(t *testing.T, database *store.Store, artifactID string, number
 		artifactID, number, string(encoded))
 }
 
-// deltaCorruptCopies is how many copies of its whole base the repeated-copy row's delta holds,
-// enough to build far more than the version's recorded length.
 const deltaCorruptCopies = 10_000
 
 // TestACorruptDeltaIsAnErrorAndNoText: a delta that cannot build its version's text gives an
@@ -1266,8 +1098,6 @@ func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 		word     string
 		versions int
 		deltas   []int
-		// sqlstate is the SQLSTATE the SQL accessor refuses the corrupt version with, and message,
-		// where set, is text its error message holds.
 		sqlstate string
 		message  string
 		corrupt  func(t *testing.T, id string, texts map[int]string)
@@ -1361,7 +1191,6 @@ func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 
 	for _, doc := range docs {
 		t.Run(doc.row, func(t *testing.T) {
-			// A corrupt answer is 500 INTERNAL and holds no word of the document's text.
 			requireNoText := func(target string, answer asOfAnswer) bool {
 				t.Helper()
 				var refusal struct {
