@@ -9,11 +9,47 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/testexec"
 )
+
+func TestRemovedGitHubFlagsExit2BeforeAnyBrokerCall(t *testing.T) {
+	t.Parallel()
+	binary := buildAgentSecrets(t)
+	b := newCommandBroker(t, knowsEveryField)
+	keyDir := newKeyDir(t)
+	for _, flag := range []string{"github-owner", "github-repo", "github-read-only", "github-token"} {
+		for _, spelling := range [][]string{
+			{"--" + flag},
+			{"--" + flag, "acme-org"},
+			{"--" + flag + "=acme-org"},
+			{"-" + flag, "acme-org"},
+			{"-" + flag + "=true"},
+		} {
+			command := []string{"--", "sh", "-c", "echo ran-the-child"}
+			for _, args := range [][]string{
+				slices.Concat([]string{"APP"}, spelling, command),
+				slices.Concat(spelling, []string{"APP"}, command),
+			} {
+				stdout, stderr, exit := runAgentSecrets(t, binary, b.srv.URL, keyDir, nil, args...)
+				if exit != 2 || stdout != "" || !strings.Contains(stderr, "--"+flag) {
+					t.Fatalf("%q: exit %d, stdout %q, stderr %q; want exit 2, nothing run, and stderr naming --%s", args, exit, stdout, stderr, flag)
+				}
+				if calls, _, _ := b.takeRequests(); calls != 0 {
+					t.Fatalf("%q: the broker received %d calls, want none", args, calls)
+				}
+			}
+		}
+	}
+
+	stdout, stderr, exit := runAgentSecrets(t, binary, b.srv.URL, keyDir, nil, "APP", "--", "sh", "-c", `echo "$1"`, "sh", "--github-owner")
+	if exit != 0 || stdout != "--github-owner\n" {
+		t.Fatalf("a command whose own argument is --github-owner: exit %d, stdout %q, stderr %q; want exit 0 and the argument echoed", exit, stdout, stderr)
+	}
+}
 
 // If this test fails because it is brittle, delete it.
 // TestTheRunFormsHelpSaysHowToReadAGitHubProfilesToken runs the command the exec form's help gives

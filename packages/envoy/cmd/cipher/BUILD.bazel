@@ -446,6 +446,7 @@ go_test(
         "source_test.go",
         "status_requester_test.go",
         "store_printed_test.go",
+        "store_read_failures_test.go",
         "store_registry_test.go",
         "store_rig_test.go",
         "store_unreached_test.go",
