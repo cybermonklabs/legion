@@ -37,6 +37,10 @@ Each caller hands `require_test_pg_dsn` its own list of the tools that must be o
 Where `nats_version` is this file's own `nats_pin`, v2.15.4, it must be the version `packages/envoy` of the checkout the file was sourced from pins, even where a caller later sets `root` to a base tree, and it is built in that module from its go.mod and go.sum (`lib/nats-server.sh`'s `build_nats_server`); a caller that sets `nats_version` to another release gets the release the `nats-server` row of `.github/ci-tools.yaml` pins, fetched with `.github/scripts/fetch-ci-tool.sh` and refused where it is not that release (`fetch_nats_release`).
 It fails, through `fail` (exit 1), when it can put none in place or `nats_bin` names no executable, and notes the server's `--version`.
 
+A Bazel target ([`lib/proofs.bzl`](./proofs.md#libproofsbzl)) hands the run what it would otherwise build: `LEGION_E2E_DRIVER` names the driver and stands for `DRIVER` where the caller gives none, `LEGION_E2E_NATS_BIN` the `nats-server`, and `LEGION_E2E_LOOPBACKHOST` the loopbackhost that `claim_nats_host` runs.
+Each may be a runfiles path, which `runfile` reads under `TEST_SRCDIR`.
+A run handed all three builds no Go program, so `prerequisites` needs no `go`; `parent-waits.sh` takes the handed driver for all nineteen of its runs.
+
 The caller sets `set -euo pipefail` and `root`, the checkout.
 `live_daemon_proof` starts the transcript ([`lib/transcript.sh`](./transcript.md#libtranscriptsh)) in the evidence directory, then runs the four checks each script's section lists
 — `prerequisites`, `broker`, `driver` and `proof` — each printing `== <check>`, what it observed and `ok <check> (<s>s)`, and the first that fails `FAIL <check>: <why>`.
