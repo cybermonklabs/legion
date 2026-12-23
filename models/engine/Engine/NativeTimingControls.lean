@@ -3,6 +3,7 @@ import Engine.SilentDeliveryControl
 import Engine.ReadyRecoveryControl
 import Engine.RetentionNudgeControl
 import Engine.WorkerAuthoringControl
+import Engine.WorkerRedeliveryControl
 
 namespace Engine.V7.RuleRunner.TimingControls
 
