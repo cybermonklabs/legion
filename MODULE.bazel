@@ -14,7 +14,6 @@ single_version_override(
     patches = [
         "//patches:rules_go-action-memory.patch",
         "//patches:rules_go-sdk-test-srcs.patch",
-        "//bazel/patches:rules_go-test-binary.patch",
         "//patches:rules_go-nogo-facts-decoder.patch",
         "//patches:rules_go-nogo-no-nolint.patch",
         "//patches:rules_go-nogo-vet-files.patch",
@@ -24,6 +23,7 @@ single_version_override(
         "//patches:rules_go-tool-gc-goopts.patch",
         "//patches:rules_go-nogo-list-analyzers.patch",
         "//patches:rules_go-test-archive-nogo.patch",
+        "//bazel/patches:rules_go-test-binary.patch",
     ],
     version = "0.65.0",
 )
