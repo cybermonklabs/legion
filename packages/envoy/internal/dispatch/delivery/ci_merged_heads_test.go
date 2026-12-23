@@ -225,7 +225,7 @@ func TestAMergeWhoseHeadHasNoReadableRecordKeepsNothing(t *testing.T) {
 	t.Run("no CI bucket", func(t *testing.T) {
 		t.Parallel()
 		r := newRecordWatchRig(t, testnats.URL(t))
-		logs := captureIntakeLogs(t)
+		logs := r.logs
 		client := r.startKeyedIntake()
 		awaitBoundDurable(t, client)
 		head := sha("c")
@@ -253,7 +253,7 @@ func TestAMergeWhoseHeadHasNoReadableRecordKeepsNothing(t *testing.T) {
 	t.Run("no record, and an overflowed record", func(t *testing.T) {
 		t.Parallel()
 		r := newRecordWatchRig(t, testnats.URL(t))
-		logs := captureIntakeLogs(t)
+		logs := r.logs
 		r.openBucket()
 		client := r.startKeyedIntake()
 		awaitBoundDurable(t, client)
@@ -311,7 +311,7 @@ func (f *failingFirstRecords) Head(ctx context.Context, owner, repo, number, sha
 func TestAMergeWhoseRecordReadFailsIsHandedBackAndKeptOnRedelivery(t *testing.T) {
 	t.Parallel()
 	r := newRecordWatchRig(t, testnats.URL(t))
-	logs := captureIntakeLogs(t)
+	logs := r.logs
 	redeliverHeadWritesSoon(t)
 	r.openBucket()
 	head := sha("c")
