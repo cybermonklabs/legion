@@ -3,12 +3,12 @@ import { PendingCount } from "./pending-count";
 import { announce, type Follower, listen } from "./pending-notices";
 
 /** This release's database, where it writes every row. */
-const DATABASE = "dispatch-pending-rows";
+const DATABASE = "dispatch-pending-edits";
 /** The previous release's database, which this release reads and changes as that release does. */
 const PREVIOUS_DATABASE = "dispatch-pending-edits";
 const STORE = "edits";
 
-const NEW_FORM = "\u0001";
+const NEW_FORM = "\u0002";
 
 export type PendingKey = [storedId: string, clientId: number, seq: number];
 
