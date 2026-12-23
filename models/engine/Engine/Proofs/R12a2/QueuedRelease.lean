@@ -2706,19 +2706,19 @@ private theorem replaceReleaseChoice (merge : OpaqueMerge.State) (since : Nat) :
   have control : due.native.drain.control 0 = none :=
     (congrArg (fun fields => fields.2.1.control 0) captures).trans retained.2.2.2.1
   have issued : (NativeDrain.world due.fleet).dispatch.issues 0 = some issue := issueSeen
-  have owns : nativeDeciderOwns due.native.drain due.fleet key := by
-    refine ⟨issue, issued, rfl, rfl, ?_, ?_⟩ <;>
-      (unfold NativeDrain.State.ledger; rw [control, issued]; rfl)
-  have epoch : (due.native.drain.ledger due.fleet 0).epoch = 0 := by
+  have ledger : (due.native.drain.ledger due.fleet 0).phase = .active .a2 ∧
+      (due.native.drain.ledger due.fleet 0).epoch = 0 := by
     unfold NativeDrain.State.ledger
     rw [control, issued]
-    rfl
+    exact ⟨rfl, rfl⟩
+  have owns : nativeDeciderOwns due.native.drain due.fleet key :=
+    ⟨issue, issued, rfl, rfl, ledger.1, ledger.2⟩
   have authorized : Original.permitsSilentReplacement due key 3 := by
     left
     refine ⟨owns, ?_⟩
     change (due.native.drain.rows 0).effects (.start, 3) =
       some ⟨3, .start, .a2, (due.native.drain.ledger due.fleet 0).epoch⟩
-    rw [epoch]
+    rw [ledger.2]
     exact stamp
   have enough : max prior.fleet.now 0 + ({} : NativeTiming.Limits).replace 0 ≤ due.fleet.now := by
     change max prior.fleet.now 0 + 1 ≤ prior.fleet.now + 1
