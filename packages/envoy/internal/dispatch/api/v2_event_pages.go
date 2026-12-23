@@ -112,8 +112,6 @@ func (s *server) listEventPagesV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, eventPagesV2{Pages: pages, EventsLimit: query.EventsLimit})
 }
 
-// The lateral query uses the same child visibility rule as the full page so the limit and
-// cursor count the same events. It does not hydrate any event payload.
 func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Query, before []int64) ([]issueEventPageV2, error) {
 	visible, arguments := childEventVisibility(ctx, []any{query.Issue, before, query.EventsLimit})
 	rows, err := s.deps.Store.Pool.Query(ctx, `

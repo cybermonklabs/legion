@@ -174,7 +174,6 @@ func (s *server) eventFeedETag(lastSeq int, createdAt time.Time, options eventLi
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "created=%d\nlast_seq=%d\nafter=%d\nbefore=%d\nhas_before=%t\ndescending=%t\nlimit=%d\n",
 		createdAt.UnixMicro(), lastSeq, options.after, options.before, options.hasBefore, options.descending, options.limit)
-	// A child can become unreadable without a write to the parent.
 	if sight != "" {
 		_, _ = fmt.Fprintf(hash, "sight=%s\n", sight)
 	}
@@ -343,8 +342,6 @@ var childEventIssueKeyPattern = "^(" + strings.TrimSuffix(strings.TrimPrefix(con
 var childEventFeedDescription = " The feed leaves out child events (" + strings.Join(contracts.DispatchChildEventTypes(), ", ") +
 	") when the caller cannot see the child's project. The limit counts only visible events. The ETag for a present read also depends on the projects the caller sees."
 
-// childEventVisibility holds parent-owned child events to the project of the child before a
-// page or count is formed. The child's key names its project even after it leaves that parent.
 func childEventVisibility(ctx context.Context, arguments []any) (string, []any) {
 	viewer, held := viewerFrom(ctx)
 	if !held || viewerSeesEveryRow(viewer) {

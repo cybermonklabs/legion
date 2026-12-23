@@ -123,7 +123,6 @@ func TestAParentSubscriptionRespectsTheChildsProject(t *testing.T) {
 				seen[event.IssueKey] = frame.item.EventID
 				published[frame.item.EventID] = event.ID
 			}
-			// Both forms of the owner's topic must be published before the marker is stored.
 			for _, id := range published {
 				testwait.Until(t, fmt.Sprintf("outbox publication of event %d on all subjects", id), func() (bool, bool) {
 					done := publishedEventAt(t, database, id) != nil
