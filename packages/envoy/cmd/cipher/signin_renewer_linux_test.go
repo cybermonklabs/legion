@@ -107,17 +107,10 @@ func TestAPlainRenewRefusesASignInAndStillRenewsABox(t *testing.T) {
 	if code, stderr := signIn.end(t), signIn.stderr.String(); code != 1 || stderr != want {
 		t.Fatalf("plain renew: exit %d, stderr %q; want exit 1 and %q", code, stderr, want)
 	}
-	// No renewal directory: plain renew neither kept the sign-in nor started a renewer for it,
-	// which would have made the directory and taken its lock. A check of the renewers recorded
-	// there would pass whatever this command did, since a renewer records itself only once it
-	// holds that lock, which it could still be taking as the command exits.
 	if _, err := os.Stat(rig.renewalDir()); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("the sign-in's renewal directory after plain renew: %v; want it never made, with %v", err, fs.ErrNotExist)
 	}
 
-	// The box keeps the hour InsertSession writes until its renew renews it: renewalLease from
-	// here would count the start of the renew process and its first renewal, which a loaded
-	// machine stretches past it, and a renew that finds its lease lapsed exits 76.
 	boxEnrollment, boxKey := rig.broker.NewSession(t, rig.broker.Operator)
 	rig.machine.env["AGENT_SECRETS_KEY_DIR"] = writeKeyDir(t, boxKey, boxEnrollment)
 	boxLease := rig.enrollmentLeaseExpiry(boxEnrollment)
@@ -271,6 +264,7 @@ func TestAPendingRequestWaitsAcrossTheSignInsLease(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment checks that the renewer keeps the
 // enrollment while command use is recent, then stops once no command, pending request or live
 // grant needs it.
@@ -301,8 +295,6 @@ func TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment(t *testing.T) {
 			t.Fatalf("self: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
 		}
 		used := rig.usedAt()
-		// Again, last: a renewal in flight at the stop that the broker answered since would leave a
-		// lease that runs through the release.
 		rig.setEnrollmentLease(rig.enrollmentID, setupLease)
 		held := rig.leaseExpiry()
 		release()
@@ -346,8 +338,6 @@ func TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds(t *testing.T
 		if len(rig.renewerPIDs()) != 1 || !rig.enrollmentLive() {
 			t.Fatalf("three leases after the request: renewers %v, enrollment live %v; want the pending request to keep it (renewer log %q)", rig.renewerPIDs(), rig.enrollmentLive(), rig.renewerLog())
 		}
-		// Once the cancel ends the pending request, nothing needs the enrollment: the row holds it
-		// live through the renewer's stop decision.
 		rig.holdLeasesLive()
 		if code, stdout, stderr := rig.machine.run("cancel", asked.RequestID); code != 0 {
 			t.Fatalf("cancel: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
@@ -360,9 +350,6 @@ func TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds(t *testing.T
 	t.Run("record removed", func(t *testing.T) {
 		t.Parallel()
 		rig := newRenewalRig(t, renewalLease)
-		// useAutoSecret returns once the renewer has renewed, so it holds the lock and has read
-		// the record: the record is taken from the renewer that runs, not from one still starting,
-		// which would find nobody signed in and exit saying so.
 		rig.useAutoSecret()
 		if err := os.Remove(cipherclient.SignIns(rig.machine.getenv).Path(rig.broker.Operator)); err != nil {
 			t.Fatal(err)
@@ -380,7 +367,6 @@ func TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds(t *testing.T
 		t.Parallel()
 		rig := newRenewalRig(t, renewalLease)
 		rig.useAutoSecret()
-		// As a person's revoke of the sign-in ends its enrollment.
 		if _, err := rig.broker.Store.Pool.Exec(context.Background(), `update enrollments set revoked_at = now() where id = $1`, rig.enrollmentID); err != nil {
 			t.Fatal(err)
 		}
@@ -416,8 +402,6 @@ func TestARenewerFollowsTheEnrollmentTheRecordNames(t *testing.T) {
 	rig.grantNow()
 	rig.holdGrant()
 	renewer := rig.renewerAfter(setup)
-	// The next enrollment of the same box key under the same sign-in, as registerSignInSession
-	// makes one once the broker ended the first.
 	ended, next := rig.enrollmentID, uuid.NewString()
 	if _, err := rig.broker.Store.Pool.Exec(context.Background(), `insert into enrollments (id, kind, runtime_id, operator, thumbprint, launcher_credential_id, lease_expires_at)
 		select $2::text::uuid, kind, 'session-' || $2::text, operator, thumbprint, launcher_credential_id, now() + make_interval(secs => $3) from enrollments where id = $1`,
@@ -428,8 +412,6 @@ func TestARenewerFollowsTheEnrollmentTheRecordNames(t *testing.T) {
 	rig.rewriteRecord(func(record *cipherclient.SignInRecord) { record.EnrollmentID = next })
 	rig.enrollmentID = next
 	rig.holdGrant()
-	// Last, so that a renewal the renewer sent before the stop, which the broker can still answer
-	// during the hold, leaves the first enrollment no 3 s lease that lapses before the next look.
 	rig.setEnrollmentLease(ended, setupLease)
 	rig.setEnrollmentLease(next, rig.lease)
 	made := rig.leaseExpiry()
@@ -461,7 +443,6 @@ func TestARenewerFollowsTheEnrollmentTheRecordNames(t *testing.T) {
 func TestACommandThatCannotKeepTheSignInRenewedSaysSoAndGoesOn(t *testing.T) {
 	t.Parallel()
 	rig := newRenewalRig(t, renewalLease)
-	// A file where the renewal directory goes.
 	if err := os.WriteFile(rig.renewalDir(), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -474,10 +455,6 @@ func TestACommandThatCannotKeepTheSignInRenewedSaysSoAndGoesOn(t *testing.T) {
 	if strings.Count(stderr, want) != 1 || !strings.Contains(stderr, tail) {
 		t.Fatalf("stderr %q; want one line %q…%q", stderr, want, tail)
 	}
-	// The renewal directory is still the file this row wrote: the command made nothing beside it
-	// and started no renewer, which would need the directory's lock. A renewer records its pid in
-	// the directory, so with a file there renewerPIDs could only ever answer none, and a check of
-	// it would pass whatever the command did.
 	info, err := os.Lstat(rig.renewalDir())
 	if err != nil {
 		t.Fatal(err)
