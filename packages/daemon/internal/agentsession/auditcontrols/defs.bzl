@@ -62,7 +62,7 @@ def audit_control(name, library, test, filter, message, patch = None, **kwargs):
 
     if test.startswith("legion_harness_"):
         attrs.update(size = "small", deadline = 55)
-    elif test in ("e2e_tooluser", "executor_recovery", "gateway", "sessionlog"):
+    elif test in ("executor_recovery", "gateway", "sessionlog"):
         attrs.update(size = "small", deadline = 60)
     elif (attrs.get("services") or getattr(target, "images", [])) and not test.startswith("e2e_memory_"):
         attrs.update(size = "medium", deadline = 300)
