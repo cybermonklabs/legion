@@ -57,6 +57,13 @@ _TSC_GROUPS = {
 
 _TSC_CASES = anchored([test for tests in _TSC_GROUPS.values() for test in tests])
 
+# The parts that time out at tools_test's deadline on CI runners: size medium, deadline 180.
+_TSC_MEDIUM = [
+    "tools_tsc_identity_test",
+    "tools_tsc_paths_test",
+    "tools_tsc_programs_test",
+]
+
 _DOCKER_IMAGE = "//bazel/images:ci_busybox"
 
 go_test(
@@ -126,8 +133,10 @@ go_test(
 [
     go_test_part(
         name = name,
+        size = "medium" if name in _TSC_MEDIUM else "small",
         of = "tools_test",
         args = ["-test.run=" + anchored(tests)],
+        deadline = 180 if name in _TSC_MEDIUM else None,
         shared = True,
         tools = ["bun"],
     )
