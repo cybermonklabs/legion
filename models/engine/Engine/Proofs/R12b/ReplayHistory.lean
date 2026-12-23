@@ -379,7 +379,7 @@ private def retired (merge : OpaqueMerge.State) (faulty : Bool) : RuleRunner.Sta
 private theorem retireOld (merge : OpaqueMerge.State) (faulty : Bool) :
     RuleRunner.Step (gapRules (selectedGap faulty)) (afterReconnect merge faulty) .daemon
       (.retireOlder 3) (retired merge faulty) := by
-  cases faulty <;> exact .retireOlder _ 3 awakeAttempt fresh rfl rfl (by decide) (by decide)
+  cases faulty <;> exact .retireOlder _ 3 awakeAttempt fresh rfl rfl (Or.inl (show 0 < 1 by decide)) (by decide)
 
 private def releaseLabel : TimedFleet.Event := .base (.admission (.release 3))
 private def releasedFleet (merge : OpaqueMerge.State) (faulty : Bool) : TimedFleet.State :=
