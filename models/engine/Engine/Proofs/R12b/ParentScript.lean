@@ -263,6 +263,12 @@ theorem oneSlotOfMatchedTemporal (original : CertifiedOriginal Temporal ParentRe
   intro impossible
   cases impossible
 
+theorem oneSlotOfParentRemedy (original : CertifiedOriginal Temporal ParentRemedy) : r12_20_oneSlot := by
+  let merge := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
+  exact oneSlotOfMatchedTemporal original merge (parentPairTemporal merge).1 (parentPairTemporal merge).2
+
+#print axioms oneSlotOfParentRemedy
+
 #print axioms oneSlotOfMatchedTemporal
 
 #print axioms parentInputTape

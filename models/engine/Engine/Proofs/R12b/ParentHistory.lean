@@ -1662,4 +1662,253 @@ private theorem parentTailSenderQuiet (merge : OpaqueMerge.State) (faulty : Bool
 #print axioms parentTailScopedQuiet
 #print axioms parentTailSenderQuiet
 
+private theorem parentTailRunningArchitect {merge faulty n id a}
+    (found : (world (parentTailPoint merge faulty n)).daemon.attempts id = some a) :
+    id = 3 ∧ a = ⟨key, .architect, .running⟩ := by
+  by_cases same : id = 3
+  · subst id
+    cases faulty <;> exact ⟨rfl, (Option.some.inj found).symm⟩
+  · cases faulty <;> change put (put (fun _ : Nat => (none : Option Attempt)) 3
+      (some ⟨key, .architect, .pending⟩)) 3 (some ⟨key, .architect, .running⟩) id = some a at found
+    all_goals simp [put, same] at found
+
+private theorem parentTailNoRetirement {merge faulty n id a row}
+    (found : (world (parentTailPoint merge faulty n)).daemon.attempts id = some a)
+    (current : (world (parentTailPoint merge faulty n)).dispatch.issues a.key.issue = some row)
+    (stale : a.key.epoch < row.row.basis.epoch ∨ (parentTailPoint merge faulty n).staleNativeIncumbent id a) :
+    False := by
+  obtain ⟨sameId, rfl⟩ := parentTailRunningArchitect found
+  subst id
+  have sameRow : parent = row := by cases faulty <;> exact Option.some.inj current
+  subst row
+  rcases stale with older | native
+  · exact Nat.lt_irrefl 0 older
+  · obtain ⟨_, _, _, ticket, epoch, _, _, _, stamp, below⟩ := native
+    have exactEpoch : epoch = 0 := by
+      cases faulty <;> exact congrArg OpaqueModeDrain.Effect.epoch (Option.some.inj stamp).symm
+    subst epoch
+    cases faulty <;> exact Nat.lt_irrefl 0 below
+
+private theorem parentDaemonQuiet (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat)
+    {e next} (step : RuleRunner.Step (rules (parentArm faulty)) (parentTailPoint merge faulty n) .daemon e next)
+    (selected : daemonSelected e) : parentPulse faulty e := by
+  rcases selected with ⟨timed, label, handler⟩ | ⟨k, id, label⟩ | ⟨id, request, label⟩ | localEvent
+  · exact parentOwnsTimedOffer step label (parentTimedIsSelected handler)
+  · exact parentOwnsTimedOffer step label trivial
+  · exact parentOwnsTimedOffer step label (Or.inr ⟨id, request, rfl⟩)
+  cases e <;> try cases localEvent
+  case gap event =>
+    cases event <;> try cases localEvent
+    all_goals cases step
+    all_goals obtain ⟨_, found⟩ : ∃ cursor, (parentTailPoint merge faulty n).gap = some cursor := ⟨_, by assumption⟩
+    all_goals cases faulty <;> cases found
+  case request event =>
+    cases event <;> try cases localEvent
+    all_goals cases step
+    all_goals obtain ⟨_, found⟩ : ∃ cursor, (parentTailPoint merge faulty n).request = some cursor := ⟨_, by assumption⟩
+    all_goals cases faulty <;> cases found
+  case queueExpired => cases step; exact (parentTailNoPending _ _ _ _ _ (by assumption)).elim
+  case workerClock event =>
+    cases event <;> try cases localEvent
+    all_goals cases step
+    all_goals cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _›
+    all_goals obtain ⟨id, worker, found⟩ : ∃ id worker,
+      (world (parentTailPoint merge faulty n)).daemon.attempts id = some ⟨worker, .worker, .running⟩ := ⟨_, _, by assumption⟩
+    all_goals have impossible := (parentTailRunningArchitect found).2
+    all_goals cases impossible
+  case replaceSilent => exact (parentTailHasNoSilentReplacement merge faulty n _ _ step).elim
+  case drain event =>
+    cases event <;> try cases localEvent
+    cases step
+    cases ‹NativeDrain.Step _ _ _ _ _ _›
+    exact (parentTailNoDrain (by obtain ⟨_, _, _, phase⟩ := (‹NativeDrain.InDrain _ _ _›); exact phase)).elim
+  case retireOlder => cases step; exact (parentTailNoRetirement (by assumption) (by assumption) (by assumption)).elim
+  case recoverReady =>
+    cases step
+    obtain ⟨id, frame, found⟩ : ∃ id frame, (parentTailPoint merge faulty n).native.savedReady id = some frame :=
+      ⟨_, _, by assumption⟩
+    cases faulty <;> cases found
+  case retireReady =>
+    cases step
+    obtain ⟨id, frame, found⟩ : ∃ id frame, (parentTailPoint merge faulty n).native.savedReady id = some frame :=
+      ⟨_, _, by assumption⟩
+    cases faulty <;> cases found
+  case applyCarriedWorkerNudge =>
+    cases step
+    obtain ⟨attempt, owed, stamp, enabled⟩ : ∃ attempt owed stamp,
+      (parentTailPoint merge faulty n).carriedWorkerNudgeEnabled attempt owed stamp := ⟨_, _, _, by assumption⟩
+    obtain ⟨_, tracked, _⟩ := enabled
+    cases faulty <;> cases tracked
+
+private def parentDispatchTimed : TimedFleet.Event → Prop
+  | .base action => DispatchHandler (.base action) ∨ ∃ id, action = .engine (.engine (.commitAsk id))
+  | event => DispatchHandler event
+
+private theorem parentNativeDispatchTimed {merge faulty n event t}
+    (edge : TimedFleet.Step (parentTailPoint merge faulty n).fleet .dispatch event t)
+    (selected : parentDispatchTimed event) : False := by
+  cases edge
+  exact parentDispatchBase (by assumption) selected
+
+private theorem parentDispatchTimedOffer {merge faulty n e t event}
+    (edge : RuleRunner.Step (rules (parentArm faulty)) (parentTailPoint merge faulty n) .dispatch e t)
+    (label : timedEvent e = some event) (selected : parentDispatchTimed event) : False := by
+  cases edge <;> try simp [timedEvent, RuleRunner.Event.capturedFleet] at label
+  case fleet =>
+    subst event
+    exact parentNativeDispatchTimed (Audit.originalStep (by assumption)) selected
+  case admission =>
+    subst event
+    cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
+      | exact parentNativeDispatchTimed (by assumption) selected
+      | (cases ‹AdmissionControls.DispatchObservation _ _ _› <;> exact selected.elim (fun h => h)
+          (by rintro ⟨_, h⟩; cases h))
+      | contradiction
+  case parent =>
+    subst event
+    cases ‹ParentCapacityControls.MoveWith _ _ _ _ _› <;> first
+      | exact parentNativeDispatchTimed (by assumption) selected
+      | (cases ‹AdmissionControls.DispatchObservation _ _ _› <;> exact selected.elim (fun h => h)
+          (by rintro ⟨_, h⟩; cases h))
+      | (cases faulty <;> contradiction)
+  case gap =>
+    obtain ⟨_, found⟩ : ∃ cursor, (parentTailPoint merge faulty n).gap = some cursor := ⟨_, by assumption⟩
+    cases faulty <;> cases found
+  case eligibility =>
+    subst event
+    exact selected.elim (fun h => h) (by rintro ⟨_, h⟩; cases h)
+  case dutyInput =>
+    cases ‹NativeDuties.Duty› <;> simp [timedEvent, RuleRunner.Event.capturedFleet] at label
+    subst event
+    exact selected
+  case duties =>
+    cases ‹NativeDuties.Event› <;> try simp [timedEvent, NativeDuties.Event.timedEvent] at label
+    all_goals try (cases ‹NativeDuties.Duty› <;> simp [timedEvent, NativeDuties.Event.timedEvent] at label)
+    all_goals try subst event
+    all_goals first | exact selected | exact selected.elim (fun h => h) (by rintro ⟨_, h⟩; cases h)
+
+#print axioms parentDaemonQuiet
+#print axioms parentDispatchTimedOffer
+
+private theorem parentDispatchQuiet (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat)
+    {e next} (step : RuleRunner.Step (rules (parentArm faulty)) (parentTailPoint merge faulty n) .dispatch e next)
+    (selected : dispatchSelected e) : False := by
+  rcases selected with ⟨event, label, handler⟩ | ⟨id, label⟩ | localEvent
+  · exact parentDispatchTimedOffer step label (by cases event <;> first | exact handler | exact Or.inl handler)
+  · exact parentDispatchTimedOffer step label (Or.inr ⟨id, rfl⟩)
+  cases e <;> try cases localEvent
+  case request event =>
+    cases event <;> try cases localEvent
+    cases step
+    obtain ⟨_, found⟩ : ∃ cursor, (parentTailPoint merge faulty n).request = some cursor := ⟨_, by assumption⟩
+    cases faulty <;> cases found
+  case duties event =>
+    cases event <;> try cases localEvent
+    case session =>
+      cases step
+      cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
+      obtain ⟨attempt, failure, found⟩ : ∃ attempt failure,
+        (parentTailPoint merge faulty n).native.duties.failures attempt = some failure := ⟨_, _, by assumption⟩
+      cases faulty <;> cases found
+    case finalized =>
+      cases step
+      · cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
+        cases ‹NativeFinalization.Step _ _ _ _ _ _›
+        obtain ⟨_, found⟩ : ∃ result, (parentTailPoint merge faulty n).native.finalization.outcomes _ = some result :=
+          ⟨_, by assumption⟩
+        cases faulty <;> cases found
+      · expose_names
+        cases faulty <;> simp [parentArm, rules, RuleRunner.Rules.creditsWrongDelivery] at fault
+      · cases faulty <;> contradiction
+  case finalization event =>
+    cases event <;> try cases localEvent
+    cases step
+    cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _›
+    obtain ⟨_, found⟩ : ∃ result, (parentTailPoint merge faulty n).native.finalization.recorded _ = some result :=
+      ⟨_, by assumption⟩
+    cases faulty <;> cases found
+  case workerDueSource event =>
+    cases event <;> try cases localEvent
+    cases step
+    cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›
+    obtain ⟨attempt, since, due, found⟩ : ∃ attempt since due,
+      (parentTailPoint merge faulty n).native.workers.due (attempt, since) = some due := ⟨_, _, _, by assumption⟩
+    cases faulty <;> cases found
+  case openChoice =>
+    cases step
+    exact parentTailHasNoIdleOffer merge faulty n _ (by assumption)
+  case drain event =>
+    cases event <;> try cases localEvent
+    all_goals cases step
+    all_goals cases ‹NativeDrain.Step _ _ _ _ _ _›
+    all_goals first
+      | exact parentTailNoDrain (by assumption)
+      | exact parentTailNoDrain (by obtain ⟨_, _, _, phase⟩ := (‹NativeDrain.InDrain _ _ _›); exact phase)
+      | (expose_names; have active := down; cases faulty <;> cases active)
+
+private theorem parentQuietPoint (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) :
+    QuietAtExcept (rules (parentArm faulty)) (parentTailPoint merge faulty n) (parentTailMail faulty)
+      (parentPulse faulty) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · intro e next edge selected
+    exact parentDaemonQuiet merge faulty n edge selected
+  · intro e next edge selected
+    exact (parentDispatchQuiet merge faulty n edge selected).elim
+  · intro p action next edge
+    exact parentTailSenderQuiet merge faulty n edge
+  · intro duty attempt next f z
+    exact parentTailHasNoUnreadDelivery merge faulty n attempt duty
+  · intro e _ _
+    exact parentTailScopedQuiet merge faulty n e
+
+private theorem parentTailOriginalTemporal (merge : OpaqueMerge.State) : Temporal (parentWaitOriginalTail merge) := by
+  apply temporalFromPulseTail (finish := 0) (pulse := parentPulse false)
+  · intro n _
+    change QuietAtExcept Original (parentTailPoint merge false (n / 2)) (parentTailMail false) (parentPulse false)
+    exact parentQuietPoint merge false (n / 2)
+  · intro e selected
+    cases selected.1
+  · intro n deadline
+    refine ⟨2 * (deadline + n), by omega, ?_⟩
+    change deadline ≤ 1 + 2 * (deadline + n) / 2
+    omega
+  · intro n episode active
+    cases active
+  · rfl
+
+private theorem parentTailMutantTemporal (merge : OpaqueMerge.State) : Temporal (parentWaitMutantTail merge) := by
+  apply temporalFromPulseTail (finish := 0) (pulse := parentPulse true)
+  · intro n _
+    change QuietAtExcept (rules .dropsOverdueChildDuty) (parentTailPoint merge true (n / 2)) (parentTailMail true)
+      (parentPulse true)
+    exact parentQuietPoint merge true (n / 2)
+  · intro e selected
+    rw [selected.2]
+    exact parentMutantTailRecurrentlyAttemptsEnqueue merge
+  · intro n deadline
+    refine ⟨2 * (deadline + n), by omega, ?_⟩
+    change deadline ≤ 1 + 2 * (deadline + n) / 2
+    omega
+  · intro n episode active
+    cases active
+  · rfl
+
+private theorem parentPrefixNoCarry (merge : OpaqueMerge.State) (faulty : Bool) :
+    (parentMatchedPrefix merge faulty).ReleaseCarry := by
+  intro n before episode active _
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _
+    | _ | _ | _ | _ | _ | _ | later <;>
+    first | omega | (cases faulty <;> cases active)
+
+theorem parentPairTemporal (merge : OpaqueMerge.State) :
+    Temporal (parentOriginalRun merge) ∧ Temporal (parentMutantRun merge) :=
+  ⟨(parentMatchedPrefix merge false).temporalJoin (parentWaitOriginalTail merge) rfl
+      (parentOriginalTailStarts merge) (parentMatchedPrefixEnds merge false).2.symm
+      (parentPrefixNoCarry merge false) (parentTailOriginalTemporal merge),
+    (parentMatchedPrefix merge true).temporalJoin (parentWaitMutantTail merge) rfl
+      (parentMutantTailStarts merge) (parentMatchedPrefixEnds merge true).2.symm
+      (parentPrefixNoCarry merge true) (parentTailMutantTemporal merge)⟩
+
+#print axioms parentPairTemporal
+
 end Engine.V7.Proofs.R12b.ParentTrace
