@@ -644,12 +644,13 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	}
 	deadlineOnly := req
 	deadlineOnly.WaitID, deadlineOnly.EndsOn = "", nil
+	deadline := at.Add(time.Hour)
+	deadlineOnly.WakeAt = deadline.Format(time.RFC3339)
 	old := h.request(http.MethodPost, "/legion/v1/claims/wait", deadlineOnly, nil)
 	var legacy WaitResponse
 	decodeInto(t, old, &legacy)
-	deadline := at.Add(time.Hour)
 	if old.Code != http.StatusOK || legacy.Wait == nil || legacy.Wait.ID == "" || !legacy.Wait.WakeAt.Equal(deadline) {
-		t.Fatalf("A2 deadline-only declaration: %d: %s", old.Code, old.Body)
+		t.Fatalf("A2 deadline-only declaration: HTTP %d, wait %+v, want deadline %s", old.Code, legacy.Wait, deadline)
 	}
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		key := record.EngineWaitKey{AttemptID: attemptID, WaitID: legacy.Wait.ID}
