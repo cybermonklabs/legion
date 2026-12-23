@@ -42,8 +42,8 @@ const makeDirectory = temporaryDirectories("box-key");
 const PENDING_MARKER = "enrollment.pending";
 /** The file the launcher writes once the broker made the box's enrollment (Go's `enrollmentFile`). */
 const ENROLLMENT_FILE = "enrollment";
-/** What the launcher writes when the broker refused the box's enrollment, after it removed the
- *  key.pem and the marker (agentbox's `enroll_failed`, Go's `enrollmentErrorFile`). */
+/** What the launcher writes when the broker refused the box's enrollment (agentbox's
+ *  `enroll_failed`, Go's `enrollmentErrorFile`). */
 const ENROLLMENT_ERROR_FILE = "enrollment.error";
 
 /** The enrollment's id, as the launcher writes it once the broker made the enrollment. The client
@@ -190,11 +190,10 @@ describe("an agent box's machine trade", () => {
   });
 
   test("with no fresh enrollment.pending, does not wait", async () => {
-    // Control: no marker, and a marker older than its 160 s life, both mean no launcher is
-    // setting the box up; neither waits, even with a wait that would outlast the test. With no
-    // file of a launcher's, the client proves a key of its own; a stale marker is a launcher that
-    // stopped before it enrolled the box, and the client refuses. On the fake clock, a factory that
-    // settles with no timer armed did not wait.
+    // Control: neither no marker nor a marker older than its 160 s life, which is too old to wait
+    // on, makes the client wait, even with a wait that would outlast the test. With no file of a
+    // launcher's, the client proves a key of its own; with a stale marker it refuses. On the fake
+    // clock, a factory that settles with no timer armed did not wait.
     const stale = makeDirectory();
     await writeFile(join(stale, PENDING_MARKER), "", { mode: 0o600 });
     const old = new Date(Date.now() - 161_000);
@@ -246,7 +245,7 @@ describe("an agent box's machine trade", () => {
   test("a launcher's enrollment that did not finish refuses the trade, proving no key of its own", async () => {
     // The key dir shows that a launcher began to enroll this box and the enrollment is not there:
     // the broker refused it (agentbox's enroll_failed removes key.pem and the marker and writes
-    // enrollment.error), the launcher stopped (a stale marker), or one of the two files is missing
+    // enrollment.error), a marker too old to wait on (stale), or one of the two files is missing
     // or empty. The session's name may be unheld, so a trade with a key of the process's own would
     // act as the machine under it; the client trades nothing instead.
     const broker = stubBroker(() => ({ body: accepted("box-access-token", 600) }));

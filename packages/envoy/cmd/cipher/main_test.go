@@ -1535,7 +1535,7 @@ func TestEnrollWaitSaysItWaitsBeforeItReadsItsDeadline(t *testing.T) {
 
 // TestEnrollWaitNeedsAFreshMarker pins that only the launcher's live marker makes a call wait: an
 // empty key dir (a machine session's, a pod's), a marker older than the launcher's own setup bound
-// (a launcher killed outright), and a failed enrollment the launcher has already reported
+// (too old to wait on), and a failed enrollment the launcher has already reported
 // (enrollment.error, marker removed) all fail at once, as they did before the wait existed. The
 // empty key dir goes on to the chain's later sources; a stale marker is a launcher's enrollment that
 // did not finish, which stops the chain. The row fails as soon as a call says that it waits. Each

@@ -55,8 +55,9 @@ const (
 	// pendingMarkerLife bounds how long a client trusts a marker, by its mtime. It covers the
 	// launcher's usual setup (120 s for omp's session id, ten enrollment attempts about 3 s apart,
 	// and keygen), not its worst case: against a slow broker the launcher can keep retrying for
-	// about 450 s. A setup slower than this bound, or a marker a dead launcher left, makes a call
-	// fail fast with the message it would give without the marker.
+	// about 450 s. A setup slower than this bound, or a marker a stopped launcher left, makes a
+	// call fail fast, naming the stale marker where AGENT_SECRETS_KEY_DIR names the key dir
+	// (unfinishedEnrollment).
 	pendingMarkerLife = 160 * time.Second
 	// defaultEnrollWait bounds how long a call waits on a live marker (AGENT_SECRETS_ENROLL_WAIT
 	// overrides it). It stays under omp's 30 s MCP connect timeout: an MCP server's first call is

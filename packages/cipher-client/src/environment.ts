@@ -301,31 +301,50 @@ export async function tokenFileClient(
  * - A role in a pod ({@link IDENTITY_KUBERNETES}): the broker refuses a pod session's exchange
  *   whose DPoP key is not the one its registration names, which is that key, so the file must be
  *   there (Go's `MachineKey` reads it the same way).
- * - An agent box, which trades its machine's identity ({@link IDENTITY_METADATA}) with the
- *   directory of its session's key, which the person's launcher enrolled under the session's name.
- *   The broker admits a machine's trade under that name, which it holds for the person, only when
- *   the trade proves the key of the person's own live enrollment of it (`ExchangeClaim.Key`,
- *   `packages/envoy/internal/cipher/oauthstore/session_bindings.go`). A host session names no
- *   directory, so it makes its own key as before. A directory that holds no such file (a box its
- *   launcher enrolled no key for) proves a key this process makes, but while the launcher is
- *   still setting the box up ({@link launcherKey}), it waits for the key the launcher copies in.
+ * - An agent box ({@link IDENTITY_METADATA}): `boxKey`, the key {@link enrolledBoxKey} found,
+ *   which the caller looked up before it read any sign-in. A box whose launcher never began to
+ *   enroll it has none, and proves a key this process makes.
  *
  * Any other failure to read the file, the missing file of a pod included, or a file that holds no
  * P-256 key, throws naming the directory by {@link KEY_DIR_VAR} and a read's failure by its code
  * ({@link readErrorCode}), with no cause, since the runtime's error repeats the path: a fresh key in
  * its place would be refused at the broker in words that name neither the file nor the key.
  */
-async function machineKey(env: BrokerEnvironment): Promise<DpopKey> {
+async function machineKey(env: BrokerEnvironment, boxKey: DpopKey | undefined): Promise<DpopKey> {
+  if (boxKey !== undefined) return boxKey;
   const dir = value(env, KEY_DIR_VAR);
-  const identity = value(env, IDENTITY_VAR);
-  if (dir === "" || (identity !== IDENTITY_KUBERNETES && identity !== IDENTITY_METADATA)) {
-    return await newDpopKey();
+  if (dir !== "" && value(env, IDENTITY_VAR) === IDENTITY_KUBERNETES) {
+    return await importDpopKey(await readRequiredRoleKeyPem(dir), ROLE_KEY_NAMED);
   }
-  const pem =
-    identity === IDENTITY_METADATA
-      ? await launcherKey(dir, enrollWaitMs(env))
-      : await readRequiredRoleKeyPem(dir);
-  return pem === undefined ? await newDpopKey() : await importDpopKey(pem, ROLE_KEY_NAMED);
+  return await newDpopKey();
+}
+
+/**
+ * An agent box's enrolled key: for the {@link IDENTITY_METADATA} identity with a directory
+ * {@link KEY_DIR_VAR} names, the key of its session, which the person's launcher enrolled under
+ * the session's name. The broker admits a machine's trade under that name, which it holds for the
+ * person, only when the trade proves the key of the person's own live enrollment of it
+ * (`ExchangeClaim.Key`, `packages/envoy/internal/cipher/oauthstore/session_bindings.go`). While the
+ * launcher is still setting the box up ({@link launcherKey}), it waits for the key and the
+ * enrollment the launcher writes. It is undefined for any other identity, where no directory is
+ * named, and for a directory that holds no file of a launcher's (a box its launcher never began to
+ * enroll). A directory that shows a launcher's enrollment that did not finish
+ * ({@link unfinishedEnrollment}) throws: the name may not be held yet, so a key of this process's
+ * own would trade the machine's identity under it in the person's place, and a person's sign-in
+ * would trade in place of the session.
+ */
+async function enrolledBoxKey(env: BrokerEnvironment): Promise<DpopKey | undefined> {
+  const dir = value(env, KEY_DIR_VAR);
+  if (dir === "" || value(env, IDENTITY_VAR) !== IDENTITY_METADATA) return undefined;
+  const { pem, sawMarker } = await launcherKey(dir, enrollWaitMs(env));
+  const key = pem === undefined ? undefined : await importDpopKey(pem, ROLE_KEY_NAMED);
+  const unfinished = await unfinishedEnrollment(dir, pem !== undefined, sawMarker);
+  if (unfinished !== "") {
+    throw new Error(
+      `${ROLE_KEY_NAMED} is not enrolled: the directory holds ${unfinished}, so this box proves no key of its own in its place and trades nothing until its launcher enrolls it`
+    );
+  }
+  return key;
 }
 
 /** {@link ENROLL_WAIT_VAR} in milliseconds, else {@link ENROLL_WAIT_MS}. A value that is no Go
@@ -375,6 +394,9 @@ function goDurationMs(text: string): number | undefined {
  *  `packages/envoy/cmd/cipher/identity.go`). */
 const PENDING_MARKER = "enrollment.pending";
 const ENROLLMENT_FILE = "enrollment";
+/** What a launcher writes when the broker refused the box's enrollment (Go's
+ *  `enrollmentErrorFile`). */
+const ENROLLMENT_ERROR_FILE = "enrollment.error";
 /** How long a marker is trusted by its mtime, how long a client waits on a fresh one where
  *  {@link ENROLL_WAIT_VAR} is unset (Go's `pendingMarkerLife` and `defaultEnrollWait`), and how
  *  often it looks again meanwhile. */
@@ -384,7 +406,8 @@ const ENROLL_POLL_MS = 100;
 
 /**
  * A box's key, the text of the {@link ROLE_KEY_FILE} in `dir`, or undefined where the box holds
- * none and its launcher is not setting it up. The launcher starts the box before it copies the
+ * none and its launcher is not setting it up, and whether any look found a fresh
+ * {@link PENDING_MARKER}. The launcher starts the box before it copies the
  * session's key in and enrols it, and marks that window with a fresh {@link PENDING_MARKER}: it
  * copies the key first and writes {@link ENROLLMENT_FILE} once the broker has made the
  * enrollment, which binds the session's name to its person. While the marker is fresh and either
@@ -397,11 +420,17 @@ const ENROLL_POLL_MS = 100;
  * wait with one last read of the key. A box enrolled again keeps its earlier enrollment file, so
  * it does not wait, as in Go.
  */
-async function launcherKey(dir: string, waitMs: number): Promise<string | undefined> {
+async function launcherKey(
+  dir: string,
+  waitMs: number
+): Promise<{ pem: string | undefined; sawMarker: boolean }> {
   const deadline = Date.now() + waitMs;
+  let sawMarker = false;
   for (;;) {
-    const missing = (await freshMarker(dir)) ? await missingSessionFiles(dir) : "";
-    if (missing === "") return await readKeyFile(dir);
+    const fresh = await freshMarker(dir);
+    sawMarker ||= fresh;
+    const missing = fresh ? await missingSessionFiles(dir) : "";
+    if (missing === "") return { pem: await readKeyFile(dir), sawMarker };
     if (Date.now() >= deadline) {
       throw new Error(
         `wait for ${ROLE_KEY_NAMED}: its launcher's ${PENDING_MARKER} is still there and no ${missing} within ${ENROLL_WAIT_VAR}; try again once the launcher has enrolled this box`
@@ -425,6 +454,60 @@ async function missingSessionFiles(dir: string): Promise<string> {
     }
   }
   return missing.join(" and ");
+}
+
+/**
+ * What `dir` lacks of a finished enrollment where it shows a launcher's enrollment that did not
+ * finish: "no key.pem", "no enrollment" or "an empty enrollment", two of them joined by "and".
+ * `key` is whether {@link launcherKey} read a key, which is the key the trade would prove, so the
+ * answer never rests on a second look at {@link ROLE_KEY_FILE}. It is "" where that key sits beside
+ * a non-empty enrollment, and where no launcher was there: no fresh marker seen while
+ * {@link launcherKey} waited (`sawMarker`), and no file a launcher writes ({@link PENDING_MARKER},
+ * {@link ENROLLMENT_ERROR_FILE}, {@link ROLE_KEY_FILE} or {@link ENROLLMENT_FILE}). It reads the
+ * marker before enrollment.error, since a launcher whose enrollment the broker refused writes
+ * enrollment.error before it removes the marker: a look that misses the one finds the other.
+ */
+async function unfinishedEnrollment(
+  dir: string,
+  key: boolean,
+  sawMarker: boolean
+): Promise<string> {
+  const marker = sawMarker || (await holds(dir, PENDING_MARKER));
+  const failed = await holds(dir, ENROLLMENT_ERROR_FILE);
+  const enrollment = await readEnrollmentFile(dir);
+  if (key && enrollment !== undefined && enrollment.trim() !== "") return "";
+  const launcherWasHere =
+    marker || failed || key || enrollment !== undefined || (await holds(dir, ROLE_KEY_FILE));
+  if (!launcherWasHere) return "";
+  const lacks: string[] = [];
+  if (!key) lacks.push(`no ${ROLE_KEY_FILE}`);
+  if (enrollment === undefined) lacks.push(`no ${ENROLLMENT_FILE}`);
+  else if (enrollment.trim() === "") lacks.push(`an empty ${ENROLLMENT_FILE}`);
+  return lacks.join(" and ");
+}
+
+/** Whether `dir` holds an entry called `name`: anything but a look that says it does not exist,
+ *  so an entry that cannot be looked at counts as there and the box refuses. */
+async function holds(dir: string, name: string): Promise<boolean> {
+  try {
+    await stat(join(dir, name));
+    return true;
+  } catch (error) {
+    return readErrorCode(error) !== "ENOENT";
+  }
+}
+
+/** The text of the {@link ENROLLMENT_FILE} in `dir`, or undefined where there is none; any other
+ *  failure to read it throws naming the directory by {@link KEY_DIR_VAR} and the failure by its
+ *  code. */
+async function readEnrollmentFile(dir: string): Promise<string | undefined> {
+  try {
+    return await readFile(join(dir, ENROLLMENT_FILE), "utf8");
+  } catch (error) {
+    const code = readErrorCode(error);
+    if (code === "ENOENT") return undefined;
+    throw new Error(`read the ${ENROLLMENT_FILE} in the directory ${KEY_DIR_VAR} names: ${code}`);
+  }
 }
 
 /** Whether `dir` holds a {@link PENDING_MARKER} younger than {@link PENDING_MARKER_LIFE_MS}. */
@@ -585,11 +668,15 @@ export async function brokerTokenClient(
     });
     return { client, signIn: undefined };
   }
+  // A box's key dir decides before a person's sign-in does: a launcher's enrollment that did not
+  // finish refuses here (enrolledBoxKey), so no sign-in trades in place of the session the
+  // launcher meant to enroll.
+  const boxKey = await enrolledBoxKey(env);
   const record = await chooseSignIn(env);
   const machineOwn = async (): Promise<MadeBrokerClient> => {
     const client = new BrokerTokenClient({
       brokerUrl,
-      key: await machineKey(env),
+      key: await machineKey(env, boxKey),
       subject: machine,
       session: tradeSession(env, own),
       launcherCredential: false,
