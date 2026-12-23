@@ -481,13 +481,15 @@ private theorem reportNativeGate {s : RuleRunner.State} {f : TimedFleet.State} {
     simp only [RuleRunner.Rules.permitsNativeFleet, limits] at allowed ⊢
     refine ⟨by simp [RuleRunner.Rules.allowsNormal, empty], ?_⟩
     cases e <;> try exact allowed.2
-    case start =>
-      exact ⟨allowed.2.1, allowed.2.2.1, Or.inl (allowed.2.2.2.resolve_right (by decide))⟩
     case worker =>
       exact ⟨allowed.2.1, allowed.2.2.1,
         Or.inl (allowed.2.2.2.1.resolve_right (by decide)), Or.inl (allowed.2.2.2.2.resolve_right (by decide))⟩
     case send =>
       exact ⟨allowed.2.1, fun a known => ⟨reportStartAuthority (allowed.2.2 a known).1, (allowed.2.2 a known).2⟩⟩
+    case beginRelease =>
+      rcases allowed.2 with ⟨pending, _⟩ | queued
+      · exact Or.inl ⟨pending, Or.inl (by decide)⟩
+      · exact Or.inr queued
     case base action =>
       cases action <;> try exact allowed.2
       case engine action =>
@@ -523,8 +525,9 @@ private theorem retagReportReplay {s t : RuleRunner.State} {p e}
     exact .acceptReady _ id ticket next buffered pending sent ⟨reportStartAuthority current.1, current.2⟩
       timely receives mode drain
   case dutyInput => exact .dutyInput _ (by assumption) (by assumption) (by assumption)
-  case openChoice => exact .openChoice _ _ _ _ _ (by assumption) (by assumption) (by assumption)
-    (by assumption) (by assumption)
+  case openChoice =>
+    exact .openChoice _ _ _ _ _ (by assumption) (by assumption) (by assumption)
+      (by assumption) (by assumption)
 
 private theorem reportReplayLabel (n : Nat) (before : n < 20) : ReportReplayLabel (reportPrefixEvent n) := by
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
@@ -541,10 +544,10 @@ def reportFaultState (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
 private theorem reportPriority (s : RuleRunner.State) (e : RuleRunner.Event) :
     RuleRunner.NativeUrgency.permits Original s e → RuleRunner.NativeUrgency.permits reportFault s e := by
   cases buffered : s.native.pendingInput with
-  | none => simp [RuleRunner.NativeUrgency.permits, RuleRunner.Rules.allowsNormal, Original, reportFault, buffered]
+  | none => simp [RuleRunner.NativeUrgency.permits, RuleRunner.Rules.allowsNormal, reportFault, buffered]
   | some entry =>
     cases entry <;>
-      simp [RuleRunner.NativeUrgency.permits, RuleRunner.Rules.allowsNormal, Original, reportFault, buffered]
+      simp [RuleRunner.NativeUrgency.permits, RuleRunner.Rules.allowsNormal, reportFault, buffered]
 
 theorem reportFaultPrefixStep (merge : OpaqueMerge.State) (n : Nat) (before : n < 21) :
     ComposedStep reportFault (reportFaultState merge n) {} (reportPrefixOwner n) (reportPrefixEvent n) none

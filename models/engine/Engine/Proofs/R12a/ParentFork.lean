@@ -59,7 +59,8 @@ private theorem liftParent {rules : Rules} {s : RuleRunner.State} {t : TimedFlee
     (modes : ∀ i x, (NativeDrain.world s.fleet).dispatch.issues i = some x →
       ∃ y, (NativeDrain.world t).dispatch.issues i = some y ∧ y.modeEpoch = x.modeEpoch ∧ y.stepless = x.stepless) :
     RuleRunner.Step rules s p (.fleet e) (capture s e t) := by
-  refine .fleet _ move (by simp [RuleRunner.State.keepsMode, unattached]) free ?_ (Or.inl parent) normal ?_
+  refine .fleet _ move (by intro i attached; rw [unattached] at attached; cases attached)
+    free ?_ (Or.inl parent) normal ?_
   · cases sample <;> trivial
   · unfold RuleRunner.Rules.permitsDrainFleet
     cases cfg : s.native.limits
