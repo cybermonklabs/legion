@@ -1,15 +1,16 @@
 import Engine.Proofs.R12a.GrantTape
 import Engine.Proofs.R12a.StopClock
 import Engine.Proofs.R12a.SenderReceipt
+import Engine.Proofs.R12a.FiniteInputs
 import Engine.Proofs.FairContinuation.All
 
 namespace Engine.V7.Contracts.Proofs.R12a.PersonWaitTape
 
 open Engine.V6 TimedFleet RuleRunner
 
-private def key : EscalationKey := ⟨0, 0⟩
-private def row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
-private def ask : PersonAsk := ⟨key, 4, .workDecision 7⟩
+def key : EscalationKey := ⟨0, 0⟩
+def row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+def ask : PersonAsk := ⟨key, 4, .workDecision 7⟩
 private def e (label : V6.Event) : TimedFleet.Event := .base (.engine (.engine label))
 
 private def update (s : RuleRunner.State) (label : V6.Event) (w : World) : RuleRunner.State :=
@@ -209,9 +210,9 @@ theorem nativeWakeFork (merge : OpaqueMerge.State) :
   · exact .fleet s (.dropsWake _ _ 0 rfl (actualWake merge)) (by intro _ missing; cases missing)
       rfl trivial (Or.inl rfl) ⟨trivial, permitsAnsweredWake _ merge⟩ (noCapture .wake _ rfl)
 
-private def reservation : Admission.Reservation := ⟨3, key, ⟨1, 0⟩, .needsGrant⟩
+def reservation : Admission.Reservation := ⟨3, key, ⟨1, 0⟩, .needsGrant⟩
 
-private def releasedWaitSlot (merge : OpaqueMerge.State) : RuleRunner.State :=
+def releasedWaitSlot (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := unattended merge
   let f := Audit.releaseRegisteredSlot s.fleet reservation
   { s with fleet := f, native := s.native.captureFleet s.fleet (.base (.admission (.release 3))) f }
@@ -506,7 +507,7 @@ theorem unansweredOutcomes (merge : OpaqueMerge.State) :
 #print axioms unansweredPrefix
 #print axioms unansweredOutcomes
 
-private def waitGrantReply : ReplyPayload := .grant (.committed ⟨0, 2⟩)
+def waitGrantReply : ReplyPayload := .grant (.committed ⟨0, 2⟩)
 
 private def settledUnansweredState (choice : UnansweredChoice) (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
   if n < 14 then (unansweredPrefix choice merge).state n else choice.after merge
@@ -574,16 +575,14 @@ private theorem baseWaitNoWorker {choice : UnansweredChoice} {merge : OpaqueMerg
     · exact fromWaiting (by simpa only [put, ite_eq_right new] using found)
   · exact fromWaiting found
 
-private def sentGrantReceipt : SenderState := settleOne {} (.grant 3) waitGrantReply 3
+def sentGrantReceipt : SenderState := settleOne {} (.grant 3) waitGrantReply 3
 
-private def postGrantClock (choice : UnansweredChoice) (merge : OpaqueMerge.State) : RuleRunner.State :=
-  StopContinuation.clockSample (choice.after merge) ((choice.after merge).fleet.now + 1)
-
-private theorem stepPostGrantClock (choice : UnansweredChoice) (merge : OpaqueMerge.State) :
-    ComposedStep choice.profile.rules (choice.after merge) sentGrantReceipt .daemon (.fleet .tick) none
-      (postGrantClock choice merge) sentGrantReceipt := by
-  exact StopContinuation.unstampedClockTick choice.profile.rules (choice.after merge)
-    (choice.after merge).fleet.now (by cases choice <;> rfl) (by cases choice <;> rfl) rfl {}
+private theorem stepWaitClock (choice : UnansweredChoice) (merge : OpaqueMerge.State) (clock : Nat) :
+    ComposedStep choice.profile.rules (StopContinuation.clockSample (choice.after merge) clock)
+      sentGrantReceipt .daemon (.fleet .tick) none (StopContinuation.clockSample (choice.after merge) (clock + 1))
+      sentGrantReceipt :=
+  StopContinuation.unstampedClockTick choice.profile.rules (choice.after merge) clock
+    (by cases choice <;> rfl) (by cases choice <;> rfl) rfl {}
     (by cases choice <;> rfl) (by cases choice <;> rfl) (by cases choice <;> rfl)
     (fun _ _ stored worker _ => baseWaitNoWorker (choice := choice) (merge := merge) stored worker) sentGrantReceipt
 
@@ -698,8 +697,433 @@ theorem replacementReadySteps (merge : OpaqueMerge.State) :
     ⟨Or.inl ⟨row, rfl, rfl, Or.inl rfl⟩, Or.inr (Rules.permitsEpochZero _ _ _ rfl)⟩
     (by decide) received (by intro _ missing; cases missing) drain
 
-#print axioms stepPostGrantClock
+#print axioms stepWaitClock
 #print axioms replacementSendStep
 #print axioms replacementReadySteps
+
+private def afterSettlement (choice : UnansweredChoice) (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  match choice with
+  | .forcesReplacement =>
+    match n with
+    | 0 => replacementStarted merge
+    | 1 => replacementSent merge
+    | 2 => replacementBuffered merge
+    | _ => replacementRunning merge
+  | _ => StopContinuation.clockSample (choice.after merge) ((choice.after merge).fleet.now + n)
+
+private def afterSettlementEvent (choice : UnansweredChoice) (n : Nat) : RuleRunner.Event :=
+  match choice, n with
+  | .forcesReplacement, 0 => .fleet (.send 4)
+  | .forcesReplacement, 1 => .ingress (.ready 4)
+  | .forcesReplacement, 2 => .acceptReady 4
+  | _, _ => .fleet .tick
+
+private theorem afterSettlementStep (choice : UnansweredChoice) (merge : OpaqueMerge.State) (n : Nat)
+    (within : n < 3) :
+    ComposedStep choice.profile.rules (afterSettlement choice merge n) sentGrantReceipt .daemon
+      (afterSettlementEvent choice n) none (afterSettlement choice merge (n + 1)) sentGrantReceipt := by
+  cases choice
+  case keeps => exact stepWaitClock .keeps merge _
+  case dropsSlot => exact stepWaitClock .dropsSlot merge _
+  case forcesReplacement =>
+    rcases n with _ | _ | _ | n
+    · exact ⟨replacementSendStep merge, rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨(replacementReadySteps merge).1, rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨(replacementReadySteps merge).2.1, rfl, Or.inr (Or.inr ⟨.ready 4, rfl, Or.inl rfl⟩)⟩
+    · omega
+
+private def completedWaitState (choice : UnansweredChoice) (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  if n < 17 then (settledUnansweredPrefix choice merge).state n else afterSettlement choice merge (n - 17)
+
+def completedWaitPrefix (choice : UnansweredChoice) (merge : OpaqueMerge.State) :
+    FairContinuation.Prefix choice.profile.rules 20 where
+  state := completedWaitState choice merge
+  sender n := if n < 17 then (settledUnansweredPrefix choice merge).sender n else sentGrantReceipt
+  owner n := if n < 17 then (settledUnansweredPrefix choice merge).owner n else .daemon
+  event n := if n < 17 then (settledUnansweredPrefix choice merge).event n else afterSettlementEvent choice (n - 17)
+  senderEvent n := if n < 17 then (settledUnansweredPrefix choice merge).senderEvent n else none
+  valid n within := by
+    by_cases early : n < 17
+    · have stateBound : completedWaitState choice merge (n + 1) = (settledUnansweredPrefix choice merge).state (n + 1) := by
+        by_cases last : n + 1 = 17
+        · rw [last]; cases choice <;> rfl
+        · simp only [completedWaitState, show n + 1 < 17 by omega, ite_true]
+      have senderBound : (if n + 1 < 17 then (settledUnansweredPrefix choice merge).sender (n + 1)
+          else sentGrantReceipt) = (settledUnansweredPrefix choice merge).sender (n + 1) := by
+        by_cases last : n + 1 = 17
+        · rw [last] <;> rfl
+        · simp only [show n + 1 < 17 by omega, ite_true]
+      rw [stateBound, senderBound]
+      simpa only [completedWaitState, early, ite_true] using (settledUnansweredPrefix choice merge).valid n early
+    · simpa only [completedWaitState, early, show ¬ n + 1 < 17 by omega, ite_false, show n + 1 - 17 = n - 17 + 1 by omega]
+        using afterSettlementStep choice merge (n - 17) (by omega)
+
+def completedWait (choice : UnansweredChoice) (merge : OpaqueMerge.State) : RuleRunner.State :=
+  afterSettlement choice merge 3
+
+private theorem completedWaitNoWorker (choice : UnansweredChoice) (merge : OpaqueMerge.State) (id : SessionId)
+    (attempt : Attempt) (stored : (world (completedWait choice merge)).daemon.attempts id = some attempt) :
+    attempt.role ≠ .worker := by
+  cases choice
+  case keeps => exact baseWaitNoWorker (choice := .keeps) (merge := merge) stored
+  case dropsSlot => exact baseWaitNoWorker (choice := .dropsSlot) (merge := merge) stored
+  case forcesReplacement =>
+    change put (put waitingAttempts 4 (some replacementPending)) 4
+      (some ⟨key, .architect, .running⟩) id = some attempt at stored
+    by_cases same : id = 4
+    · subst id
+      have exactAttempt : (⟨key, .architect, .running⟩ : Attempt) = attempt := Option.some.inj stored
+      subst attempt
+      decide
+    · exact baseWaitNoWorker (choice := .keeps) (merge := merge) (by simpa only [put, ite_eq_right same] using stored)
+
+def unansweredTail (choice : UnansweredChoice) (merge : OpaqueMerge.State) : Runner choice.profile.rules where
+  state n := StopContinuation.clockSample (completedWait choice merge) ((completedWait choice merge).fleet.now + n)
+  sender _ := sentGrantReceipt
+  owner _ := .daemon
+  event _ := .fleet .tick
+  senderEvent _ := none
+  valid n := by
+    simpa only [Nat.not_lt_zero, ite_false, Nat.add_assoc] using
+      StopContinuation.unstampedClockTick choice.profile.rules (completedWait choice merge) _
+        (by cases choice <;> rfl) (by cases choice <;> rfl) rfl {} (by cases choice <;> rfl)
+        (by cases choice <;> rfl) (by cases choice <;> rfl)
+        (fun id a stored role _ => completedWaitNoWorker choice merge id a stored role) sentGrantReceipt
+
+def unansweredRun (choice : UnansweredChoice) (merge : OpaqueMerge.State) : Runner choice.profile.rules :=
+  (completedWaitPrefix choice merge).join (unansweredTail choice merge) rfl (by cases choice <;> rfl) rfl
+
+#print axioms completedWaitPrefix
+#print axioms unansweredTail
+#print axioms unansweredRun
+
+def unansweredScript : Nat → Option Input
+  | 0 => some (.dispatch (.base (.engine (.engine (.create 0)))))
+  | 1 => some (.eligibility RuleRunner.grantLaunchVerdict)
+  | 6 => some (.ready 3)
+  | 8 => some (.agent (e (.authorAsk 3 3)))
+  | 10 => some (.agent (e (.declarePersonWait 0 3 3)))
+  | 15 => some (.senderAccepted (.grant 3))
+  | 18 => some (.ready 4)
+  | _ => none
+
+def UnansweredChoice.takes (choice : UnansweredChoice) (n : Nat) : Bool :=
+  if n = 18 then
+    match choice with
+    | .forcesReplacement => true
+    | _ => false
+  else true
+
+private def unansweredAt (choice : UnansweredChoice) (n : Nat) : Option Input :=
+  if choice.takes n then unansweredScript n else none
+
+def unansweredInput (choice : UnansweredChoice) : InputTrace :=
+  FairContinuation.sampleScript unansweredScript choice.takes {}
+
+private theorem unansweredKeepsCommands (choice : UnansweredChoice) (n : Nat) (entry : Input)
+    (listed : unansweredScript n = some entry) (command : ¬ ResponseInput entry) : choice.takes n = true := by
+  by_cases phase : n = 18
+  · subst n; cases listed; exact (command trivial).elim
+  · simp [UnansweredChoice.takes, phase]
+
+private def UnansweredPoint (choice : UnansweredChoice) (merge : OpaqueMerge.State) (n : Nat) : Prop :=
+  FiniteInputs.WirePoint (unansweredAt choice) n ((completedWaitPrefix choice merge).owner n)
+    ((completedWaitPrefix choice merge).event n) ((completedWaitPrefix choice merge).senderEvent n)
+
+local macro "normalize_wait_wire" : tactic =>
+  `(tactic| simp [UnansweredPoint, completedWaitPrefix, settledUnansweredPrefix, settledUnansweredOwner,
+    settledUnansweredEvent, settledUnansweredTag, unansweredPrefix, waitOwner, waitEvent, architectTapeOwner,
+    architectTapeEvent, grantLaunchOwner, FiniteInputs.launchEventEq, settleOnePart, settleOneEvent, settleOneTag,
+    SenderOwner, afterSettlementEvent, UnansweredChoice.event])
+
+local macro "check_wait_wire" : tactic =>
+  `(tactic| simp [unansweredAt, UnansweredChoice.takes, unansweredScript, nativeInputAt, Input.isNativeIntake,
+    timedEvent, RuleRunner.Event.capturedFleet, DispatchCommand, e, FiniteInputs.launchVerdictLabel] <;>
+    first | (intro entry typed same; subst entry <;> exact typed) |
+    exact ⟨6, by decide, rfl⟩ | exact ⟨18, by decide, rfl⟩)
+
+local macro "prove_wait_wire" : tactic =>
+  `(tactic| (normalize_wait_wire; constructor <;> check_wait_wire))
+
+set_option linter.unusedSimpArgs false in
+private theorem waitLaunchWire (choice : UnansweredChoice) (merge : OpaqueMerge.State) (n : Nat)
+    (early : n < 8) : UnansweredPoint choice merge n := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
+  all_goals try omega
+  all_goals prove_wait_wire
+
+set_option linter.unusedSimpArgs false in
+private theorem waitRegisterWire (choice : UnansweredChoice) (merge : OpaqueMerge.State) (n : Nat)
+    (early : n < 5) : UnansweredPoint choice merge (n + 8) := by
+  rcases n with _ | _ | _ | _ | _ | n
+  all_goals try omega
+  all_goals prove_wait_wire
+
+set_option linter.unusedSimpArgs false in
+private theorem waitAfterForkWire (choice : UnansweredChoice) (merge : OpaqueMerge.State) (n : Nat)
+    (early : n < 7) : UnansweredPoint choice merge (n + 13) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | n
+  all_goals try omega
+  all_goals cases choice <;> prove_wait_wire
+
+private theorem unansweredWire (choice : UnansweredChoice) (merge : OpaqueMerge.State) (n : Nat)
+    (early : n < 20) : UnansweredPoint choice merge n := by
+  by_cases launch : n < 8
+  · exact waitLaunchWire choice merge n launch
+  by_cases register : n < 13
+  · rw [show n = (n - 8) + 8 by omega]
+    exact waitRegisterWire choice merge _ (by omega)
+  · rw [show n = (n - 13) + 13 by omega]
+    exact waitAfterForkWire choice merge _ (by omega)
+
+private theorem unansweredScriptLate {n : Nat} (late : 20 ≤ n) : unansweredScript n = none := by
+  rw [show n = (n - 20) + 20 by omega]
+  rfl
+
+theorem unansweredFits (choice : UnansweredChoice) (merge : OpaqueMerge.State) :
+    FitsInputs (unansweredRun choice merge) (unansweredInput choice) := by
+  apply FiniteInputs.maskedWireFits _ _ _ _ (by cases choice <;> rfl) (unansweredKeepsCommands choice)
+  intro n
+  change FiniteInputs.WirePoint (unansweredAt choice) _ _ _ _
+  have stateAgrees : (unansweredTail choice merge).state 0 = (completedWaitPrefix choice merge).state 20 := by
+    cases choice <;> rfl
+  by_cases early : n < 20
+  · obtain ⟨part, label, tag⟩ :=
+      ((completedWaitPrefix choice merge).joinBefore (unansweredTail choice merge) rfl stateAgrees rfl).2 n early
+    unfold unansweredRun
+    rw [part, label, tag]
+    exact unansweredWire choice merge n early
+  · obtain ⟨k, rfl⟩ : ∃ k, n = 20 + k := ⟨n - 20, by omega⟩
+    have silent : unansweredAt choice (20 + k) = none := by
+      simp [unansweredAt, unansweredScriptLate (by omega)]
+    simpa [unansweredRun, unansweredTail] using FiniteInputs.tickPoint (unansweredAt choice) silent
+
+#print axioms unansweredFits
+
+private theorem unansweredInputAt (choice : UnansweredChoice) (n : Nat) :
+    (unansweredInput choice).at n = unansweredAt choice n :=
+  FairContinuation.atSampleScript _ _ _ _
+
+private theorem unansweredReadScript {choice : UnansweredChoice} {n : Nat} {entry : Input}
+    (arrived : (unansweredInput choice).at n = some entry) : unansweredScript n = some entry := by
+  rw [unansweredInputAt] at arrived
+  unfold unansweredAt at arrived
+  split at arrived
+  · exact arrived
+  · cases arrived
+
+private theorem unansweredReadyAt {n id : Nat} (listed : unansweredScript n = some (.ready id)) :
+    (n = 6 ∧ id = 3) ∨ (n = 18 ∧ id = 4) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+    cases listed <;> first | exact Or.inl ⟨rfl, rfl⟩ | exact Or.inr ⟨rfl, rfl⟩
+
+private theorem unansweredReplyAt {n : Nat} {req : RequestRef}
+    (listed : unansweredScript n = some (.senderAccepted req)) : n = 15 ∧ req = .grant 3 := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+    cases listed <;> exact ⟨rfl, rfl⟩
+
+private theorem unansweredNoStop {n : Nat} {stop : StopReceipt} : unansweredScript n ≠ some (.stopFeed stop) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+    intro listed <;> cases listed
+
+private theorem unansweredNoDuty {n : Nat} {duty : DutyId} {id : SessionId} :
+    unansweredScript n ≠ some (.dutyTaken duty id) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+    intro listed <;> cases listed
+
+theorem unansweredCausal (choice : UnansweredChoice) (merge : OpaqueMerge.State) :
+    CausalInputs (unansweredRun choice merge) (unansweredInput choice) := by
+  have fit := unansweredFits choice merge
+  refine ⟨fit, ?_, ?_, ?_⟩
+  · intro n id received
+    have arrived := (fit.2.1 n id).mpr received
+    rcases unansweredReadyAt (unansweredReadScript arrived) with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+    · cases choice <;> exact ⟨5, by decide, key, rfl, rfl, rfl⟩
+    · cases choice
+      case keeps => cases arrived
+      case dropsSlot => cases arrived
+      case forcesReplacement => exact ⟨17, by decide, key, rfl, rfl, rfl⟩
+  · intro n stop received
+    exact (unansweredNoStop (unansweredReadScript ((fit.2.2.1 n stop).mpr received))).elim
+  · intro n req arrived
+    obtain ⟨rfl, rfl⟩ := unansweredReplyAt (unansweredReadScript arrived)
+    cases choice <;> exact ⟨4, by decide, by intro absent; cases absent⟩
+
+theorem unansweredMatchedArrivals (choice : UnansweredChoice) :
+    MatchedArrivals (unansweredInput .keeps) (unansweredInput choice) 13 true := by
+  apply FairContinuation.sampleScriptMatches
+  · intro n early
+    simp [UnansweredChoice.takes, show n ≠ 18 by omega]
+  · intro n entry listed command
+    rw [unansweredKeepsCommands .keeps n entry listed command, unansweredKeepsCommands choice n entry listed command]
+
+private theorem neverSentReplacement (merge : OpaqueMerge.State) (n : Nat) (before : n < 18)
+    (k : EscalationKey) (sent : StartSent (unansweredRun .keeps merge) n 4 k) : False := by
+  have label := sent.1
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+    first | omega | cases label
+
+theorem unansweredCausalArrivals (choice : UnansweredChoice) (merge : OpaqueMerge.State) :
+    CausalArrivals (unansweredRun .keeps merge) (unansweredRun choice merge)
+      (unansweredInput .keeps) (unansweredInput choice) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro n id arrived _
+    rcases unansweredReadyAt (unansweredReadScript arrived) with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+    · cases choice <;> rfl
+    · cases arrived
+  · rintro n id arrived ⟨m, before, k, sent⟩
+    rcases unansweredReadyAt (unansweredReadScript arrived) with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+    · cases choice <;> rfl
+    · exact (neverSentReplacement merge m before k sent).elim
+  · intro n req arrived _
+    obtain ⟨rfl, rfl⟩ := unansweredReplyAt (unansweredReadScript arrived)
+    cases choice <;> rfl
+  · intro n req arrived _
+    obtain ⟨rfl, rfl⟩ := unansweredReplyAt (unansweredReadScript arrived)
+    cases choice <;> rfl
+  · exact fun _ _ arrived _ => (unansweredNoStop (unansweredReadScript arrived)).elim
+  · exact fun _ _ arrived _ => (unansweredNoStop (unansweredReadScript arrived)).elim
+  · exact fun _ _ _ arrived _ => (unansweredNoDuty (unansweredReadScript arrived)).elim
+  · exact fun _ _ _ arrived _ => (unansweredNoDuty (unansweredReadScript arrived)).elim
+
+theorem unansweredMatchedPrefix (choice : UnansweredChoice) (merge : OpaqueMerge.State) :
+    (∀ n ≤ 13, (unansweredRun .keeps merge).state n = (unansweredRun choice merge).state n ∧
+      (unansweredRun .keeps merge).sender n = (unansweredRun choice merge).sender n) ∧
+    (∀ n < 13, (unansweredRun .keeps merge).owner n = (unansweredRun choice merge).owner n ∧
+      (unansweredRun .keeps merge).event n = (unansweredRun choice merge).event n ∧
+      (unansweredRun .keeps merge).senderEvent n = (unansweredRun choice merge).senderEvent n) := by
+  constructor
+  · intro n early
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+      first | (cases choice <;> exact ⟨rfl, rfl⟩) | omega
+  · intro n early
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+      first | (cases choice <;> exact ⟨rfl, rfl, rfl⟩) | omega
+
+#print axioms unansweredCausal
+#print axioms unansweredMatchedArrivals
+#print axioms unansweredCausalArrivals
+#print axioms unansweredMatchedPrefix
+
+theorem completedWaitRow (choice : UnansweredChoice) (merge : OpaqueMerge.State) (i : IssueId) :
+    (world (completedWait choice merge)).dispatch.issues i =
+      if i = 0 then some row else none := by
+  cases choice <;> change put (put (fun _ => none) 0 _) 0 (some row) i = _
+  all_goals by_cases same : i = 0 <;> simp [put, same]
+
+theorem completedWaitRegistration (choice : UnansweredChoice) (merge : OpaqueMerge.State) :
+    CurrentWait (completedWait choice merge) key 3 ∧
+      (world (completedWait choice merge)).openPersonWait key := by
+  cases choice <;> exact ⟨(nativeRegisteredWait merge).2.2.2.2.2.1, openWait merge⟩
+
+theorem completedWaitSlots (choice : UnansweredChoice) (merge : OpaqueMerge.State) :
+    (fleet (completedWait choice merge)).occupied =
+      match choice with | .dropsSlot => [] | _ => [reservation] := by
+  cases choice <;> rfl
+
+theorem completedWaitAttempts (choice : UnansweredChoice) (merge : OpaqueMerge.State) (id : SessionId) :
+    (world (completedWait choice merge)).daemon.attempts id =
+      if id = 4 then
+        match choice with | .forcesReplacement => some ⟨key, .architect, .running⟩ | _ => none
+      else if id = 3 then some ⟨key, .architect, .ended⟩ else none := by
+  cases choice
+  case keeps | dropsSlot =>
+    change waitingAttempts id = _
+    by_cases new : id = 4 <;> by_cases old : id = 3 <;> simp_all [waitingAttempts, put]
+  case forcesReplacement =>
+    change put (put waitingAttempts 4 (some replacementPending)) 4 (some ⟨key, .architect, .running⟩) id = _
+    by_cases new : id = 4 <;> by_cases old : id = 3 <;> simp_all [waitingAttempts, put]
+
+theorem completedReplacementLive (merge : OpaqueMerge.State) :
+    LiveOrReplacing (world (completedWait .forcesReplacement merge)) key :=
+  ⟨4, ⟨key, .architect, .running⟩, rfl, rfl, rfl, Or.inl rfl⟩
+
+def waitProbe : EscalationKey × Nat := (key, 3)
+
+theorem unansweredBoots (choice : UnansweredChoice) (merge : OpaqueMerge.State) : Boots (unansweredRun choice merge) := by
+  refine ⟨⟨1, 1, _, by cases choice <;> rfl⟩, ⟨.a2, by cases choice <;> rfl⟩, ?_, ?_,
+    by cases choice <;> rfl, by cases choice <;> rfl⟩
+  · intro _ absent; cases choice <;> cases absent
+  · intro _ absent; cases choice <;> cases absent
+
+theorem unansweredTrigger (choice : UnansweredChoice) (merge : OpaqueMerge.State) :
+    PersonCase (unansweredRun choice merge) 13 waitProbe false := by
+  cases choice <;> exact waitOriginalCut merge
+
+theorem keepsNoStart (merge : OpaqueMerge.State) : ¬ ∃ id, Seen (unansweredRun .keeps merge) 13 (.start key id) := by
+  rintro ⟨_, impossible⟩
+  cases impossible
+
+theorem keepsSlot (merge : OpaqueMerge.State) : (fleet ((unansweredRun .keeps merge).state 14)).hasAdmittedSlot key :=
+  (unansweredOutcomes merge).1
+
+theorem unsolicitedStart (merge : OpaqueMerge.State) :
+    ∃ id, Seen (unansweredRun .forcesReplacement merge) 13 (.start key id) :=
+  ⟨4, rfl⟩
+
+theorem removedSlot (merge : OpaqueMerge.State) :
+    (timed ((unansweredRun .dropsSlot merge).state 14)).current key ∧
+      ¬ (fleet ((unansweredRun .dropsSlot merge).state 14)).hasAdmittedSlot key :=
+  (unansweredOutcomes merge).2.2
+
+theorem unsolicitedStartBreaksR9B (merge : OpaqueMerge.State) (b : Boundary) :
+    ¬ r9B (unansweredRun .forcesReplacement merge) b := by
+  intro stranded
+  have atWait := unansweredTrigger .forcesReplacement merge
+  exact (stranded.2.1 13 key 3 atWait.1 atWait.2.2 atWait.2.1).1 (unsolicitedStart merge)
+
+theorem removedSlotBreaksR9B (merge : OpaqueMerge.State) (b : Boundary) :
+    ¬ r9B (unansweredRun .dropsSlot merge) b := by
+  intro stranded
+  have atWait := unansweredTrigger .dropsSlot merge
+  have rowStillCurrent := (removedSlot merge).1
+  exact (removedSlot merge).2 ((stranded.2.1 13 key 3 atWait.1 atWait.2.2 atWait.2.1).2.2.1 rowStillCurrent).1
+
+#print axioms completedWaitRegistration
+#print axioms completedWaitAttempts
+#print axioms unansweredBoots
+#print axioms unansweredTrigger
+#print axioms unsolicitedStartBreaksR9B
+#print axioms removedSlotBreaksR9B
+
+theorem completedWaitNoChoice (choice : UnansweredChoice) (merge : OpaqueMerge.State) (k : EscalationKey) (since : Nat) :
+    ¬ (completedWait choice merge).native.choice.candidate k since := by
+  have noIdle : ¬ NativeChoice.idleScope (completedWait choice merge).fleet k := by
+    rintro ⟨_, ⟨res, held, reservedKey, _⟩, noWait, _⟩
+    rw [completedWaitSlots] at held
+    cases choice
+    case dropsSlot => exact List.not_mem_nil held
+    case keeps | forcesReplacement =>
+      have same : res = reservation := List.mem_singleton.mp held
+      subst res
+      have root : k = key := reservedKey.symm
+      subst k
+      exact noWait 3 ask rfl rfl rfl
+  intro candidate
+  cases choice
+  case keeps =>
+    change (NativeChoice.State.capture _ _ (unattended merge).fleet).candidate k since at candidate
+    rcases candidate with ⟨_, idle⟩ | ⟨ready, _, _, _⟩
+    · exact noIdle idle
+    · exact noIdle ready.1
+  case dropsSlot =>
+    change (NativeChoice.State.capture _ _ (releasedWaitSlot merge).fleet).candidate k since at candidate
+    rcases candidate with ⟨_, idle⟩ | ⟨ready, _, _, _⟩
+    · exact noIdle idle
+    · exact noIdle ready.1
+  case forcesReplacement =>
+    change (NativeChoice.State.capture _ _ (replacementRunning merge).fleet).candidate k since at candidate
+    rcases candidate with ⟨_, idle⟩ | ⟨ready, _, _, _⟩
+    · exact noIdle idle
+    · exact noIdle ready.1
+
+theorem completedWaitCarry (choice : UnansweredChoice) (merge : OpaqueMerge.State) :
+    (completedWaitPrefix choice merge).ReleaseCarry := by
+  intro n bound episode active _
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+  all_goals first | omega | (cases choice <;> cases active)
+
+#print axioms completedWaitNoChoice
+#print axioms completedWaitCarry
 
 end Engine.V7.Contracts.Proofs.R12a.PersonWaitTape

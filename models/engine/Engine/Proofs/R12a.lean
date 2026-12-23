@@ -1,2 +1,2 @@
 import Engine.Proofs.R12a.FiniteInputs
-import Engine.Proofs.R12a.PersonWaitTape
+import Engine.Proofs.R12a.UnansweredFair
