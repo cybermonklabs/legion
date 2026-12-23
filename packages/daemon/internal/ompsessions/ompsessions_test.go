@@ -2,7 +2,11 @@ package ompsessions
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,7 +14,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
@@ -21,6 +28,112 @@ const sessionPath = "/home/legion/.omp/profiles/legion/agent/sessions/--legion-w
 const session = `{"type":"session","version":3,"id":"0001","cwd":"/legion/workspaces/sjawhar/legion/legion-654"}
 {"type":"message","id":"a1","message":{"role":"user","content":"remember the nonce — BETA"}}
 `
+
+func TestSessionEvidenceClosesTransportWithoutWaitingForTLSAlert(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	config := httptest.NewUnstartedServer(nil)
+	config.StartTLS()
+	defer config.Close()
+	clientSocket, serverSocket := net.Pipe()
+	defer clientSocket.Close()
+	defer serverSocket.Close()
+	clientConfig := config.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	clientConfig.ServerName = config.Certificate().DNSNames[0]
+	clientConfig.MaxVersion = tls.VersionTLS12
+	serverConfig := config.TLS.Clone()
+	serverConfig.MaxVersion = tls.VersionTLS12
+	client := tls.Client(clientSocket, clientConfig)
+	server := tls.Server(serverSocket, serverConfig)
+	peer := make(chan error, 1)
+	go func() { peer <- server.HandshakeContext(ctx) }()
+	if err := client.HandshakeContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-peer; err != nil {
+		t.Fatal(err)
+	}
+	// The peer deliberately stops reading after the actual TLS handshake. With a normal
+	// TLS Close the close-notify alert stalls on the unbuffered socket.
+	if err := client.SetWriteDeadline(time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	closed := make(chan struct{})
+	go func() {
+		closeEvidenceTransport(client)
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("closing the private evidence connection waited for a TLS close-notify alert")
+	}
+}
+
+func TestSessionEvidenceDoesNotBlockOnPostgresStartupRefusal(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	certs := httptest.NewUnstartedServer(nil)
+	certs.StartTLS()
+	defer certs.Close()
+
+	config, err := pgx.ParseConfig("postgres://fixture@127.0.0.1/fixture?sslmode=require&sslnegotiation=direct")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientConfig := certs.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	clientConfig.ServerName = certs.Certificate().DNSNames[0]
+	clientConfig.NextProtos = []string{"postgresql"}
+	clientConfig.MaxVersion = tls.VersionTLS12
+	config.TLSConfig = clientConfig
+	socket := configureEvidenceTransport(config)
+	clientSocket, serverSocket := net.Pipe()
+	defer clientSocket.Close()
+	defer serverSocket.Close()
+	config.DialFunc = func(context.Context, string, string) (net.Conn, error) { return clientSocket, nil }
+	serverConfig := certs.TLS.Clone()
+	serverConfig.NextProtos = []string{"postgresql"}
+	serverConfig.MaxVersion = tls.VersionTLS12
+	server := tls.Server(serverSocket, serverConfig)
+	peer := make(chan error, 1)
+	go func() {
+		_ = serverSocket.SetDeadline(time.Now().Add(6 * time.Second))
+		backend := pgproto3.NewBackend(server, server)
+		if _, err := backend.ReceiveStartupMessage(); err != nil {
+			peer <- err
+			return
+		}
+		backend.Send(&pgproto3.ErrorResponse{Severity: "FATAL", Code: "28000", Message: "test startup refusal"})
+		// Do not read the client's TLS close-notify alert.
+		peer <- backend.Flush()
+	}()
+	connected := make(chan error, 1)
+	go func() {
+		socket.begin(ctx)
+		defer socket.end()
+		_, err := pg.DialSessionStore(ctx, config, nil)
+		connected <- err
+	}()
+	select {
+	case err := <-peer:
+		if err != nil {
+			t.Fatalf("could not send the PostgreSQL refusal: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("test peer never completed the TLS and PostgreSQL handshakes")
+	}
+	select {
+	case err := <-connected:
+		var refusal *pgconn.PgError
+		if !errors.As(err, &refusal) || refusal.Code != "28000" {
+			t.Fatalf("connection returned %v, want the PostgreSQL startup refusal", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("pgx waited for a TLS close-notify alert before returning the PostgreSQL refusal")
+	}
+}
 
 func connect(t *testing.T) (*Conn, string) {
 	t.Helper()
