@@ -204,8 +204,6 @@ async function sendStart({
 }: NonNullable<typeof START>): Promise<Response | undefined> {
   const prompt = { type: "prompt", id: `daemon-start-${Date.now()}`, message };
   try {
-    // r+ opens the session's RPC input for writing without creating it: a missing input is an
-    // error here, not a file nobody reads.
     await writeFile(input, `${JSON.stringify(prompt)}\n`, { flag: "r+" });
     return undefined;
   } catch (error) {
