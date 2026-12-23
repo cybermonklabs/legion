@@ -2,9 +2,35 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # gazelle:build_tags odatrace
 
-_DRIFT_CASES = [
-    "TestApplyUpdatesTowardTheDeclaredValues",
-    "TestCheckNamesEachDifferenceAndSendsNoWrite",
+_DRIFT_CHECK_CASES = [
+    "TestCheckNamesStreamStorageDifferencesAndSendsNoWrite",
+    "TestCheckNamesStreamOptionDifferencesAndSendsNoWrite",
+    "TestCheckNamesConsumerDifferencesAndSendsNoWrite",
+    "TestCheckNamesMetadataAndMissingStoresAndSendsNoWrite",
+    "TestCheckNamesStreamLimitDifferencesAndSendsNoWrite",
+    "TestCheckNamesStreamAccessDifferencesAndSendsNoWrite",
+    "TestCheckNamesConsumerIdentityDifferencesAndSendsNoWrite",
+    "TestCheckNamesMetadataEdgesAndSendsNoWrite",
+]
+
+_DRIFT_APPLY_CASES = ["TestApplyUpdatesTowardTheDeclaredValues"]
+
+_CHECK_CASES = [
+    "TestCheckNamesADriftThroughWhichARevisionLeavesUnacknowledged",
+    "TestCheckNamesASourceAMirrorARepublishOrATransform",
+    "TestTheFreshModeChecksAnExistingFixedNameDurable",
+]
+
+_LIMIT_CASES = ["TestApplyNeverLowersALimitOrAReplicaCount"]
+
+_DEFAULT_CASES = [
+    "TestApplyMovesAnUndeclaredKeyBackToItsDefault",
+    "TestFreshConsumerUpdateDoesNotRecreateALostDurable",
+]
+
+_WRITE_CASES = [
+    "TestApplyWaitsForAWriteAnsweredAfterTheReadBound",
+    "TestApplyNamesTheChangeOfAWriteAnsweredTemporarilyUnavailable",
 ]
 
 go_library(
@@ -38,7 +64,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_DRIFT_CASES),
+        anchored(_DRIFT_CHECK_CASES + _DRIFT_APPLY_CASES + _CHECK_CASES + _LIMIT_CASES + _DEFAULT_CASES + _WRITE_CASES),
     ],  # keep
     data = ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep
     deadline = 60,  # keep
@@ -153,14 +179,31 @@ go_test(
     }),
 )
 
-go_test_part(
-    name = "topology_drift_test",
-    size = "small",
-    of = "topology_test",
-    args = [
-        "-test.run",
-        anchored(_DRIFT_CASES),
-    ],
-    shared = True,
-    tags = ["exclusive-if-local"],
-)
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        of = "topology_test",
+        args = [
+            "-test.run",
+            anchored(cases),
+        ],
+        shared = True,
+        tags = ["exclusive-if-local"],
+    )
+    for name, cases in [
+        ("topology_check_test", _CHECK_CASES),
+        ("topology_limits_test", _LIMIT_CASES),
+        ("topology_defaults_test", _DEFAULT_CASES),
+        ("topology_write_test", _WRITE_CASES),
+        ("topology_drift_test", [_DRIFT_CHECK_CASES[0]]),
+        ("topology_drift_options_test", [_DRIFT_CHECK_CASES[1]]),
+        ("topology_drift_consumers_test", [_DRIFT_CHECK_CASES[2]]),
+        ("topology_drift_metadata_test", [_DRIFT_CHECK_CASES[3]]),
+        ("topology_drift_apply_test", _DRIFT_APPLY_CASES),
+        ("topology_drift_limits_test", [_DRIFT_CHECK_CASES[4]]),
+        ("topology_drift_access_test", [_DRIFT_CHECK_CASES[5]]),
+        ("topology_drift_identity_test", [_DRIFT_CHECK_CASES[6]]),
+        ("topology_drift_metadata_edges_test", [_DRIFT_CHECK_CASES[7]]),
+    ]
+]

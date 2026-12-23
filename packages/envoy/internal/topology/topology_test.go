@@ -513,54 +513,86 @@ const (
 	forgedMetadataField = `metadata."envoy.test\nforged"`
 )
 
-func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
+func TestCheckNamesStreamStorageDifferencesAndSendsNoWrite(t *testing.T) {
 	t.Parallel()
 	const (
-		revisions = topology.CIRevisionsStream
-		durable   = topology.DispatchCIRevisionsDurable
-		listener  = "KV_envoy_listener"
-		measure   = topology.MeasureStream
-		tasks     = "KV_legion_tasks"
+		measure = topology.MeasureStream
 	)
-	rows := []checkRow{
+	runCheckRows(t, []checkRow{
 		{"subjects", updated(measure, func(c *nats.StreamConfig) { c.Subjects = []string{"envoy-measure-other.>"} }), measure, "", "subjects", true},
 		{"retention", updated(measure, func(c *nats.StreamConfig) { c.Retention = nats.InterestPolicy }), measure, "", "retention", true},
 		{"storage", remade(measure, func(c *nats.StreamConfig) { c.Storage = nats.MemoryStorage }), measure, "", "storage", true},
 		{"replicas", updated(measure, func(c *nats.StreamConfig) { c.Replicas = 1 }), measure, "", "num_replicas", true},
+	})
+}
+
+func TestCheckNamesStreamLimitDifferencesAndSendsNoWrite(t *testing.T) {
+	t.Parallel()
+	const (
+		listener = "KV_envoy_listener"
+		measure  = topology.MeasureStream
+	)
+	runCheckRows(t, []checkRow{
 		{"discard", updated(measure, func(c *nats.StreamConfig) { c.Discard = nats.DiscardNew }), measure, "", "discard", true},
 		{"max age, a bucket's TTL", updated(listener, func(c *nats.StreamConfig) { c.MaxAge = 30 * time.Minute }), listener, "", "max_age", true},
 		{"max bytes", updated(measure, func(c *nats.StreamConfig) { c.MaxBytes = 2 << 20 }), measure, "", "max_bytes", true},
 		{"max messages", updated(measure, func(c *nats.StreamConfig) { c.MaxMsgs = 1000 }), measure, "", "max_msgs", true},
+	})
+}
+
+func TestCheckNamesStreamOptionDifferencesAndSendsNoWrite(t *testing.T) {
+	t.Parallel()
+	const (
+		revisions = topology.CIRevisionsStream
+		measure   = topology.MeasureStream
+		tasks     = "KV_legion_tasks"
+	)
+	runCheckRows(t, []checkRow{
 		{"max messages per subject, a bucket's history", updated(tasks, func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 2 }), tasks, "", "max_msgs_per_subject", true},
 		{"max message size", updated(measure, func(c *nats.StreamConfig) { c.MaxMsgSize = 1024 }), measure, "", "max_msg_size", true},
 		{"duplicate window", updated(revisions, func(c *nats.StreamConfig) { c.Duplicates = time.Minute }), revisions, "", "duplicate_window", true},
 		{"allow rollup", updated(tasks, func(c *nats.StreamConfig) { c.AllowRollup = false }), tasks, "", "allow_rollup_hdrs", true},
+	})
+}
+
+func TestCheckNamesStreamAccessDifferencesAndSendsNoWrite(t *testing.T) {
+	t.Parallel()
+	const (
+		listener = "KV_envoy_listener"
+		measure  = topology.MeasureStream
+		tasks    = "KV_legion_tasks"
+	)
+	runCheckRows(t, []checkRow{
 		{"deny delete", remade(tasks, func(c *nats.StreamConfig) { c.DenyDelete = false }), tasks, "", "deny_delete", true},
 		{"deny purge", updated(measure, func(c *nats.StreamConfig) { c.DenyPurge = true }), measure, "", "deny_purge", true},
 		{"allow direct", updated(listener, func(c *nats.StreamConfig) { c.AllowDirect = false }), listener, "", "allow_direct", true},
 		{"mirror direct", updated(measure, func(c *nats.StreamConfig) { c.MirrorDirect = true }), measure, "", "mirror_direct", true},
-		{"metadata envoy.topology.version", updated(revisions, func(c *nats.StreamConfig) { c.Metadata["envoy.topology.version"] = "0" }), revisions, "", "metadata.envoy.topology.version", true},
-		{"metadata envoy.topology.inputs", updated(revisions, func(c *nats.StreamConfig) { c.Metadata["envoy.topology.inputs"] = "sha256:00" }), revisions, "", "metadata.envoy.topology.inputs", true},
+	})
+}
+
+func TestCheckNamesConsumerDifferencesAndSendsNoWrite(t *testing.T) {
+	t.Parallel()
+	const (
+		revisions = topology.CIRevisionsStream
+		durable   = topology.DispatchCIRevisionsDurable
+	)
+	runCheckRows(t, []checkRow{
 		{"ack policy", durableRemade(func(c *nats.ConsumerConfig) { c.AckPolicy = nats.AckAllPolicy }), revisions, durable, "ack_policy", true},
 		{"filter subject", durableUpdated(func(c *nats.ConsumerConfig) { c.FilterSubject = "envoy.ci.revisions.other.>" }), revisions, durable, "filter_subject", true},
 		{"ack wait", durableUpdated(func(c *nats.ConsumerConfig) { c.AckWait = time.Minute }), revisions, durable, "ack_wait", true},
 		{"max deliver", durableUpdated(func(c *nats.ConsumerConfig) { c.MaxDeliver = 5 }), revisions, durable, "max_deliver", true},
+	})
+}
+
+func TestCheckNamesConsumerIdentityDifferencesAndSendsNoWrite(t *testing.T) {
+	t.Parallel()
+	const (
+		revisions = topology.CIRevisionsStream
+		durable   = topology.DispatchCIRevisionsDurable
+	)
+	runCheckRows(t, []checkRow{
 		{"consumer storage", durableRemade(func(c *nats.ConsumerConfig) { c.MemoryStorage = true }), revisions, durable, "mem_storage", true},
-		{"the server's own metadata", updated(revisions, func(c *nats.StreamConfig) { c.Metadata["_nats.envoy.test"] = "set" }), "", "", "", false},
-		{"a deleted store", func(t *testing.T, h *hub) {
-			if err := h.admin.DeleteStream(tasks); err != nil {
-				t.Fatalf("delete stream %s: %v", tasks, err)
-			}
-			h.cluster.AwaitMetaApplied(t)
-		}, tasks, "", "", true},
-		{"a store just made", func(*testing.T, *hub) {}, "", "", "", false},
-	}
-	for _, row := range rows {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			runCheckRow(t, row, topology.Declared())
-		})
-	}
+	})
 	t.Run("consumer replicas", func(t *testing.T) {
 		t.Parallel()
 		stores := topology.Declared()
@@ -569,24 +601,6 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		stores[0].Stream = &limited
 		runCheckRow(t, checkRow{"consumer replicas", durableUpdated(func(c *nats.ConsumerConfig) { c.Replicas = 1 }), revisions, durable, "num_replicas", true}, stores)
 	})
-	t.Run("an undeclared metadata key whose name holds a newline", func(t *testing.T) {
-		t.Parallel()
-		got := runCheckRow(t, checkRow{"an undeclared metadata key whose name holds a newline", updated(revisions, func(c *nats.StreamConfig) { c.Metadata[forgedMetadataKey] = "set" }), revisions, "", "metadata." + forgedMetadataKey, true}, topology.Declared())
-		if line := got.String(); strings.Contains(line, "\n") || !strings.Contains(line, forgedMetadataField) {
-			t.Fatalf("Check printed %q, want one line that names the key as %s", line, forgedMetadataField)
-		}
-	})
-	for _, row := range []checkRow{
-		{"a declared consumer metadata key at another value", durableUpdated(func(c *nats.ConsumerConfig) { c.Metadata[durableMetadataKey] = "other" }), revisions, durable, "metadata." + durableMetadataKey, true},
-		{"a declared consumer metadata key lacked", durableUpdated(func(c *nats.ConsumerConfig) { delete(c.Metadata, durableMetadataKey) }), revisions, durable, "metadata." + durableMetadataKey, true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			stores := topology.Declared()
-			stores[0] = withDurableMetadata(stores[0])
-			runCheckRow(t, row, stores)
-		})
-	}
 	for _, row := range []struct {
 		name   string
 		change func(*nats.ConsumerConfig)
@@ -614,6 +628,64 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 			if got := differenceKeys(differences); !slices.Equal(got, want) {
 				t.Fatalf("Check returned %v, want differences of exactly %v", differences, want)
 			}
+		})
+	}
+}
+
+func TestCheckNamesMetadataAndMissingStoresAndSendsNoWrite(t *testing.T) {
+	t.Parallel()
+	const (
+		revisions = topology.CIRevisionsStream
+		tasks     = "KV_legion_tasks"
+	)
+	runCheckRows(t, []checkRow{
+		{"metadata envoy.topology.version", updated(revisions, func(c *nats.StreamConfig) { c.Metadata["envoy.topology.version"] = "0" }), revisions, "", "metadata.envoy.topology.version", true},
+		{"metadata envoy.topology.inputs", updated(revisions, func(c *nats.StreamConfig) { c.Metadata["envoy.topology.inputs"] = "sha256:00" }), revisions, "", "metadata.envoy.topology.inputs", true},
+		{"the server's own metadata", updated(revisions, func(c *nats.StreamConfig) { c.Metadata["_nats.envoy.test"] = "set" }), "", "", "", false},
+		{"a deleted store", func(t *testing.T, h *hub) {
+			if err := h.admin.DeleteStream(tasks); err != nil {
+				t.Fatalf("delete stream %s: %v", tasks, err)
+			}
+			h.cluster.AwaitMetaApplied(t)
+		}, tasks, "", "", true},
+	})
+}
+
+func TestCheckNamesMetadataEdgesAndSendsNoWrite(t *testing.T) {
+	t.Parallel()
+	const (
+		revisions = topology.CIRevisionsStream
+		durable   = topology.DispatchCIRevisionsDurable
+	)
+	runCheckRows(t, []checkRow{
+		{"a store just made", func(*testing.T, *hub) {}, "", "", "", false},
+	})
+	t.Run("an undeclared metadata key whose name holds a newline", func(t *testing.T) {
+		t.Parallel()
+		got := runCheckRow(t, checkRow{"an undeclared metadata key whose name holds a newline", updated(revisions, func(c *nats.StreamConfig) { c.Metadata[forgedMetadataKey] = "set" }), revisions, "", "metadata." + forgedMetadataKey, true}, topology.Declared())
+		if line := got.String(); strings.Contains(line, "\n") || !strings.Contains(line, forgedMetadataField) {
+			t.Fatalf("Check printed %q, want one line that names the key as %s", line, forgedMetadataField)
+		}
+	})
+	for _, row := range []checkRow{
+		{"a declared consumer metadata key at another value", durableUpdated(func(c *nats.ConsumerConfig) { c.Metadata[durableMetadataKey] = "other" }), revisions, durable, "metadata." + durableMetadataKey, true},
+		{"a declared consumer metadata key lacked", durableUpdated(func(c *nats.ConsumerConfig) { delete(c.Metadata, durableMetadataKey) }), revisions, durable, "metadata." + durableMetadataKey, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			stores := topology.Declared()
+			stores[0] = withDurableMetadata(stores[0])
+			runCheckRow(t, row, stores)
+		})
+	}
+}
+
+func runCheckRows(t *testing.T, rows []checkRow) {
+	t.Helper()
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			runCheckRow(t, row, topology.Declared())
 		})
 	}
 }
