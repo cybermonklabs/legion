@@ -72,7 +72,7 @@ const podUser = 1000
 var runtimeOwned = func() map[string]bool {
 	owned := map[string]bool{
 		workspace.CheckoutLaunchEnv:    true,
-		runtime.SessionRequestVariable: true, runtime.SessionAttemptVariable: true,
+		runtime.SessionRequestVariable: true, runtime.SessionAttemptVariable: true, shimwire.ReviewRoundVariable: true,
 		runtime.IssueModeVariable: true, runtime.RunEpochVariable: true, runtime.ModeEpochVariable: true,
 		"LEGION_TREE": true, "LEGION_ISSUE": true, "LEGION_ISSUE_TRAILER": true, "LEGION_ROLE": true, "LEGION_CONTROLLER": true,
 		"LEGION_GENERATION": true, "LEGION_PROJECT": true, "LEGION_DAEMON_URL": true,

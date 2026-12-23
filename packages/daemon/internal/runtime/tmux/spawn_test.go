@@ -432,7 +432,10 @@ func TestRuntimeOwnedIsWhatEveryPaneIsToldByTheRuntime(t *testing.T) {
 	spec := testSpec()
 	spec.Env, spec.Secrets = nil, nil
 	spec.IssueTrailer = spec.Issue
-	spec.Session = runtime.SessionStart{Mode: "a2", RequestID: "request", AttemptID: "attempt", RunEpoch: 1, ModeEpoch: 1}
+	spec.Session = runtime.SessionStart{
+		Mode: "a2", Role: "reviewer", RequestID: "request", AttemptID: "attempt", RunEpoch: 1, ModeEpoch: 1,
+		ReviewRoundID: "f2475550-bfd9-4c92-a8e6-de899967c20a",
+	}
 	in := PaneInputs{
 		StateDir: "/state", Workspace: "/state/workspaces/LEGION-43", DaemonURL: "http://127.0.0.1:13370",
 		Checkout: workspace.Copy{TargetRef: "refs/legion/target/fixture"},

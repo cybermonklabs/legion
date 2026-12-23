@@ -742,7 +742,10 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d already exited", command.Generation)}
 	}
 	m.mu.Unlock()
-	env, err := workspace.RoleGitEnvironment(os.Environ(), command.Env)
+	inherited := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		return strings.HasPrefix(entry, shimwire.ReviewRoundVariable+"=")
+	})
+	env, err := workspace.RoleGitEnvironment(inherited, command.Env)
 	if err != nil {
 		return refuse(err)
 	}
