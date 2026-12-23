@@ -535,6 +535,87 @@ theorem nativeStaleBothArmsDispose (merge : OpaqueMerge.State) :
       ⟨rfl, rfl, rfl, by decide⟩ rfl (Nat.lt_succ_self 0)
 
 #print axioms nativeStaleBothArmsDispose
+
+private theorem finishNativeAfterDispositions (rules : Rules) {s : RuleRunner.State}
+    (notAttached : s.modeIssue = none)
+    (draining : (s.native.drain.ledger s.fleet 0).phase = .draining .a2 .a1)
+    (available : (s.native.drain.ledger s.fleet 0).process ≠ .crashed)
+    (epoch : (s.native.drain.ledger s.fleet 0).epoch = 1)
+    (known : (world s).dispatch.issues 0 = some fencedRow)
+    (covered : s.native.drain.coveredAtSwitch s.fleet 0 1) :
+    ∃ t, RuleRunner.Step rules s .dispatch (.drain (.finishSwitch 0 1 .a1)) t ∧
+      (t.native.drain.ledger t.fleet 0).phase = .active .a1 := by
+  have legal : ∃ d f, NativeDrain.Step s.native.drain s.fleet .dispatch (.finishSwitch 0 1 .a1) d f :=
+    ⟨_, _, .finishSwitch _ _ 0 fencedRow .a2 .a1 1 known available draining epoch rfl covered⟩
+  obtain ⟨d, f, edge⟩ := legal
+  have step : RuleRunner.Step rules s .dispatch (.drain (.finishSwitch 0 1 .a1)) _ :=
+    .drain s rfl edge (fun i h => by rw [notAttached] at h; cases h) (Or.inr (Or.inr (by rw [notAttached]; intro h; cases h)))
+  exact ⟨_, step, edge.finishCovered.2.2.2.1⟩
+
+private theorem noGrantLeftPending (fault : Bool) (merge : OpaqueMerge.State) :
+    ∀ id, ¬ NativeDrain.HeldPendingGrant
+      (if fault then afterBadGrant merge else afterGoodGrant merge).fleet 0 id := by
+  intro id held
+  obtain ⟨res, occupied, same, _, _, _, unanswered, _⟩ := held
+  have idEq : id = 3 := by
+    cases fault <;>
+      have only : res = { id := 3, key, route := .needsGrant } := List.eq_of_mem_singleton occupied <;>
+      exact same ▸ congrArg Admission.Reservation.id only
+  subst id
+  cases fault <;> cases unanswered
+
+private theorem effectsAreKnown (fault : Bool) (merge : OpaqueMerge.State) (a : NativeDrain.Addr)
+    (e : OpaqueModeDrain.Effect)
+    (saved : ((if fault then afterBadGrant merge else afterGoodGrant merge).native.drain.rows 0).effects a = some e) :
+    a = (.start, 3) ∨ a = grantAddress ∨ (fault = true ∧ a = (.executionGrant, 3)) := by
+  by_cases atStart : a = (.start, 3)
+  · exact Or.inl atStart
+  by_cases atGrant : a = grantAddress
+  · exact Or.inr (Or.inl atGrant)
+  by_cases atExecution : a = (.executionGrant, 3)
+  · cases fault
+    · subst a
+      cases saved
+    · exact Or.inr (Or.inr ⟨rfl, atExecution⟩)
+  obtain ⟨kind, id⟩ := a
+  cases kind <;> cases fault <;> try cases saved
+  all_goals
+    have notID : id ≠ 3 := by
+      intro same
+      subst id
+      first | exact atStart rfl | exact atExecution rfl | exact atGrant rfl | contradiction
+    simp [afterBadGrant, afterGoodGrant, afterBadExecution, afterBadStart, refusedStale,
+      disposeNativeRow, applied, cancelledStart, authorizedCancellation, fenced, before,
+      RuleRunner.grantLaunchState, RuleRunner.NativeState.captureFleet, NativeDrain.State.setRows,
+      NativeDrain.State.setControl, NativeDrain.State.afterFleet, NativeDrain.captureQueue, grantAddress,
+      NativeDrain.Rows.dispose, put, Ne.symm notID] at saved
+
+private theorem allStaleDispositions (fault : Bool) (merge : OpaqueMerge.State) :
+    let s := if fault then afterBadGrant merge else afterGoodGrant merge
+    s.native.drain.coveredAtSwitch s.fleet 0 1 := by
+  dsimp only
+  apply NativeDrain.State.coveredAtSwitchOfNoneHeld _ _ _ _ _ (noGrantLeftPending fault merge)
+  intro addr effect found
+  have known := effectsAreKnown fault merge addr effect found
+  rcases known with rfl | rfl | ⟨rfl, rfl⟩
+  · cases fault
+    · exact ⟨.cancelled, rfl⟩
+    · exact ⟨.completed, rfl⟩
+  · cases fault <;> exact ⟨.completed, rfl⟩
+  · exact ⟨.cancelled, rfl⟩
+
+theorem nativeStaleBothArmsFinish (merge : OpaqueMerge.State) :
+    (∃ t, RuleRunner.Step Original (afterGoodGrant merge) .dispatch (.drain (.finishSwitch 0 1 .a1)) t ∧
+      (t.native.drain.ledger t.fleet 0).phase = .active .a1) ∧
+    (∃ t, RuleRunner.Step unchecked (afterBadGrant merge) .dispatch (.drain (.finishSwitch 0 1 .a1)) t ∧
+      (t.native.drain.ledger t.fleet 0).phase = .active .a1) := by
+  refine ⟨?_, ?_⟩
+  · exact finishNativeAfterDispositions Original rfl rfl
+      (by decide : OpaqueModeDrain.Process.running ≠ .crashed) rfl rfl (allStaleDispositions false merge)
+  · exact finishNativeAfterDispositions unchecked rfl rfl
+      (by decide : OpaqueModeDrain.Process.running ≠ .crashed) rfl rfl (allStaleDispositions true merge)
+
+#print axioms nativeStaleBothArmsFinish
 #print axioms bootedStaleStartGrantQueue
 #print axioms bootedNativeStaleSendFork
 #print axioms bootedNativeStaleSendRefutesModeFence
