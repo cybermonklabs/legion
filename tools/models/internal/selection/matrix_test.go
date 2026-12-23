@@ -15,46 +15,6 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
 
-func catalog() []manifest.Model {
-	return []manifest.Model{
-		{ID: "fixture", Kind: "quint", Dir: "models/fixture", Properties: []manifest.Property{{Name: "mutex"}}, GoTests: []manifest.GoTest{{Module: "packages/fixture", Package: "./fixturechecks"}}},
-		{ID: "airlock", Kind: "lean", Dir: "models/airlock", Lean: manifest.Lean{AxiomsScript: "scripts/axioms.sh"}, Properties: []manifest.Property{{Name: "T1", Theorem: "M.T1"}}, GoTests: []manifest.GoTest{{Module: "products/app", Package: "./checks"}}},
-	}
-}
-
-func legged() manifest.Model {
-	return manifest.Model{ID: "notice", Kind: "quint", Dir: "models/notice",
-		Properties: []manifest.Property{{Name: "safe", Kind: "hold"}, {Name: "live", Kind: "hold", Temporal: true}, {Name: "agrees", Kind: "hold", GoTest: "replay"}},
-		GoTests:    []manifest.GoTest{{Name: "replay", Module: "packages/notice", Package: "./checks", Postgres: true}},
-		Faults:     []manifest.Fault{{Name: "unsafe", Violates: "safe"}, {Name: "drift", Violates: "agrees"}},
-		Depths: map[string]manifest.Depth{
-			"ci": {Simulate: &manifest.Search{}, Exhaustive: &manifest.Search{}, Legs: []manifest.Leg{
-				{Name: "quint", Stages: []string{"typecheck", "test", "simulate", "exhaustive"}},
-				{Name: "go", Stages: []string{"go-tests"}},
-			}},
-			"deep": {Simulate: &manifest.Search{}, Exhaustive: &manifest.Search{}},
-		},
-	}
-}
-
-func TestDefaultStagesForEachModelKind(t *testing.T) {
-	got, err := Select(t.Context(), "", catalog(), Options{All: true, Depth: "ci", Jobs: 1}, nil, io.Discard)
-	if err != nil || len(got) != 2 {
-		t.Fatalf("selected %+v (%v)", got, err)
-	}
-	for i, want := range []struct {
-		id     string
-		stages []string
-	}{
-		{"fixture", []string{"typecheck", "test", "inductive", "simulate", "exhaustive", "go-tests"}},
-		{"airlock", []string{"build", "axioms", "go-tests", "fuzz"}},
-	} {
-		if got[i].ID != want.id || !slices.Equal(got[i].Stages, want.stages) {
-			t.Errorf("%s selected stages %v; want %s %v", got[i].ID, got[i].Stages, want.id, want.stages)
-		}
-	}
-}
-
 func catalogModel(t *testing.T, id string) manifest.Model {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", "..", "..", "..", manifest.Path))

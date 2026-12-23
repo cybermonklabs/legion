@@ -31,8 +31,8 @@ control rule gives as ControlPatchInfo, not for a patch its runfiles merely hold
 load("@rules_go//go:def.bzl", "GoInfo", "go_context", "go_rule")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/control:defs.bzl", "apply_control")
-load("//bazel/go:services.bzl", "SERVICES", "service_env", "service_test_tags")
-load("//bazel/sh:defs.bzl", "deadline_timeout", "job_url_inherit", "test_tags")
+load("//bazel/go:services.bzl", "SERVICES", "external_job_env_inherit", "service_env", "service_test_tags")
+load("//bazel/sh:defs.bzl", "deadline_timeout", "test_tags")
 
 ControlPatchInfo = provider(
     doc = "The control patch a control test applies: the one file its apply step reads.",
@@ -300,7 +300,6 @@ def _placement_tags(tags):
     # A filtered control has its own time budget; compare the execution environment only.
     return sorted([tag for tag in tags if tag not in ("manual", "nightly-harness-control") and not tag.startswith("deadline:")])
 
-
 def _control_run_impl(ctx):
     test = _one_target(ctx.attr.test)
     info = test[DefaultInfo]
@@ -310,6 +309,8 @@ def _control_run_impl(ctx):
     _compare(ctx, test, "services", sorted(ctx.attr.service_labels), invocation.services)
     _compare(ctx, test, "env", ctx.attr.expected_env, {key: value for key, value in invocation.env.items() if key != "GO_TEST_RUN_FROM_BAZEL"})
     _compare(ctx, test, "env_inherit", sorted(ctx.attr.expected_env_inherit), sorted(actual_env.inherited_environment))
+    if invocation.services and ctx.attr.data_override_env in invocation.env:
+        fail("%s: %s is in %s's env, which its service runner sets again after this control exports the patched file; declare the clean file under another key" % (ctx.label, ctx.attr.data_override_env, test.label))
 
     patch = ctx.file.patch
     control = patch.basename.removesuffix(".patch")
@@ -408,7 +409,10 @@ def go_control_run_test(name, library, patch, test, filter, message, test_args =
         normalized_tags = service_test_tags(normalized_tags)
         service_labels = [str(Label(SERVICES[service].label)) for service in services]
     elif "no-test-services" not in tags:
-        env_inherit = [key for key in job_url_inherit(env_inherit, normalized_tags) if key not in env]
+        if "external" in normalized_tags:
+            env_inherit = external_job_env_inherit(env_inherit or [], env)
+        else:
+            env_inherit = [key for key in env_inherit or [] if key not in env]
     if deadline != None:
         normalized_tags = normalized_tags + ["deadline:" + str(deadline)]
     if outer_deadline != None:

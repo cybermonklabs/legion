@@ -1,6 +1,7 @@
 package credentialtest
 
 import (
+	"cmp"
 	"os"
 	"testing"
 )
@@ -14,10 +15,17 @@ func TestToolUserCannotReadRunCredentials(t *testing.T) {
 	)
 }
 
+const credentialFixtureOverride = "LEGION_HARNESS_CREDENTIAL_FIXTURES"
+
+func credentialFixtureSource() string {
+	// The service runner appends its declared environment after the audit
+	// control exports its override. Keep the clean runfile on a separate key.
+	return cmp.Or(os.Getenv(credentialFixtureOverride), os.Getenv("LEGION_HARNESS_E2E_DEFAULT_CREDENTIAL_FIXTURES"))
+}
+
 func TestCredentialFilesUnreadableOnOneHost(t *testing.T) {
 	runHarness(t, []File{{
-		Source: os.Getenv("LEGION_HARNESS_CREDENTIAL_FIXTURES"), GuestPath: "/credential-fixtures.json",
-		Env: "LEGION_HARNESS_CREDENTIAL_FIXTURES", Mode: 0o644,
+		Source: credentialFixtureSource(), GuestPath: "/credential-fixtures.json", Env: credentialFixtureOverride, Mode: 0o644,
 	}})
 }
 
