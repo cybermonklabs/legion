@@ -75,7 +75,6 @@ func listingRequest(t *testing.T, handler http.Handler, trace *speedTrace, targe
 	return requestStatement(t, handler, trace, target, listingStatements)
 }
 
-// requestStatement is listingRequest for the one statement of texts the server sent for target.
 func requestStatement(t *testing.T, handler http.Handler, trace *speedTrace, target string, texts []string) (*httptest.ResponseRecorder, speedStatement) {
 	t.Helper()
 	trace.take()

@@ -262,7 +262,6 @@ type AppContextOptions struct {
 	ExclusionRosterReaders   map[string]string
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See api.Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
-	// IssueStreamBound is DISPATCH_ISSUE_STREAM_BOUND. See api.Deps.IssueStreamBound.
 	IssueStreamBound time.Duration
 	// SearchItemsWorkerRuns says the process runs the search items worker. See
 	// api.Deps.SearchItemsWorkerRuns.

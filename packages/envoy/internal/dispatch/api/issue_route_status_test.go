@@ -57,8 +57,6 @@ func cachedRouteStatusServer(t *testing.T, roster *fakeRoster) (http.Handler, *s
 	return cachedRouteStatusServerOn(t, roster, nil)
 }
 
-// cachedRouteStatusServerOn is cachedRouteStatusServer on database, or on a database of its own
-// where database is nil.
 func cachedRouteStatusServerOn(t *testing.T, roster *fakeRoster, database *store.Store) (http.Handler, *store.Store, *server) {
 	t.Helper()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -270,7 +268,6 @@ func TestUnroutedIssueHasNoRouteStatusAndCostsNoListenerCall(t *testing.T) {
 
 	before = roster.lookups.Load()
 	requireReach(t, handler, key, "", "", "")
-	// requireReach reads the detail (no roster) and the two unpaged listings (one resolution each).
 	if calls := roster.lookups.Load() - before; calls != 2 {
 		t.Fatalf("reading an unrouted issue's detail and its two streamed listings made %d listener calls, want 2: one resolution before each stream", calls)
 	}

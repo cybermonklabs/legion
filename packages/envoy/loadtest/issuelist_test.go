@@ -39,11 +39,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// issueListMixName is the committed route mix of dispatch://INFRA-7548's issue list (c-limits),
-// issueListV2TenfoldMixName its mix of every /api/v2 form at ten times the data (c-v2-tenfold),
-// and issueListV2PriorityGateMixName the priority forms of the query-plan gate, which the Job's
-// v2-explain mode reads after the v2 mix and no step runs; issueListMixNames are the three, the
-// mixes that name the issue list's forms.
 const (
 	issueListMixName               = "routes-INFRA-7548.txt"
 	issueListV2TenfoldMixName      = "routes-INFRA-7548-v2-tenfold.txt"
@@ -52,19 +47,10 @@ const (
 
 var issueListMixNames = []string{issueListMixName, issueListV2TenfoldMixName, issueListV2PriorityGateMixName}
 
-// issueListShares are production's shares, in percent, of GET /api/v1/issues's requests by the
-// size of their answers in the 24 hours from 2026-12-02T02:00Z (the spec's Problem, "The shares of
-// answer sizes"): below 2 KB, 2 KB to 100 KB, 100 KB to 1 MB, 1 MB to 5 MB, and 5 MB or more.
 var issueListShares = []float64{29.6, 45.1, 22.2, 1.2, 1.9}
 
-// issueListV1Rate is GET /api/v1/issues's rate a second in the forms of the size classes: ten
-// times its 43,016 requests of the 24 hours from 2026-11-30T04:00Z.
 const issueListV1Rate = 4.98
 
-// issueListForm is one form of the plan's table "The forms of the load": its name (the line's
-// caller), its template, the size class of a GET /api/v1/issues form whose rate is its class's
-// share split evenly over the class's forms (an index of issueListShares, -1 for a form of a rate
-// of its own), that rate, its identity, and its encoding and trees header.
 type issueListForm struct {
 	name, template string
 	class          int
@@ -73,12 +59,6 @@ type issueListForm struct {
 	gzip, trees    bool
 }
 
-// issueListForms are the table's forms, in the mix's order, at the plan's rates: each size class's
-// forms in the class their answers fall in on the seeded corpus (task 3's calibration on the base
-// run load-base-1, which put v1-open-priority's 87,461-byte gzipped answer in 2 KB to 100 KB, not
-// the table's 100 KB to 1 MB); beside the classes, the web app's priority page at 1 a second over
-// its two forms, each /api/v2 route at 1 a second, and each new filter at 1 a second, half on each
-// /api/v2 route, a quarter of changed_after with status=in_progress.
 var issueListForms = []issueListForm{
 	{"v1-big-poll", "/api/v1/issues?project={il_big_project}&updated_since={il_after_every_update}&limit=50", 0, 0, identityToken, false, false},
 	{"v1-leaf-children", "/api/v1/issues?parent={il_leaf}", 0, 0, identityToken, false, false},
@@ -109,8 +89,6 @@ var issueListForms = []issueListForm{
 	{"v2-project-keys", "/api/v2/projects/{il_big_project}/issues?{il_keys_100}", -1, 0.5, identityToken, false, false},
 }
 
-// issueListRouteOf is the issue-list route a template reads, "" for none, and the new filter of
-// the route's that it carries, "" for none.
 func issueListRouteOf(template string) (route, filter string) {
 	path, query, _ := strings.Cut(template, "?")
 	switch {
@@ -132,13 +110,8 @@ func issueListRouteOf(template string) (route, filter string) {
 	return route, filter
 }
 
-// issueListFixedPeople are the forms read as one fixed person (person:<login>), each with that
-// person: the pinned listing as the person who pins the corpus's issues (issuelistseed's person-0,
-// Corpus.PinnedBy), so its answer is those pins. Every other form's person, if any, is drawn.
 var issueListFixedPeople = map[string]string{"v1-pinned": issuelistseed.Login(0)}
 
-// testIssueListCorpus is a corpus with a value for every placeholder of the issue list's, whose
-// issues person-0 pins.
 func testIssueListCorpus() issuelistseed.Corpus {
 	c := issuelistseed.Corpus{
 		Profile: "production", Projects: []issuelistseed.ProjectSize{{Key: "P01", Issues: 7558}, {Key: "P24", Issues: 1, Open: 1}, {Key: "P25"}},
@@ -157,12 +130,6 @@ func testIssueListCorpus() issuelistseed.Corpus {
 	return c
 }
 
-// checkIssueListMix loads the issue-list mix name and holds it to what every mix of the issue
-// list's keeps: each line a form, each form named once, with its name as its User-Agent tag; its
-// rates summed to the --requests its header names, which the Job runs its step and checks its
-// forms at (job/issue-list-run.sh, load_setup); and every line rendered over a corpus with no
-// placeholder left, each placeholder one the corpus fills, the keys as 100 key= pairs and the
-// cursor as the corpus's.
 func checkIssueListMix(t *testing.T, name string) routeMix {
 	t.Helper()
 	mix, err := loadRouteMix(name)
@@ -306,8 +273,6 @@ func TestTheIssueListMixNamesEveryFormAtItsRate(t *testing.T) {
 			t.Errorf("%s are driven at %g a second, want %g", what, got, rate)
 		}
 	}
-	// The size classes, the priority page and the sum of 10.98 are c-limits' mix's alone; the v2
-	// mix's forms are held to c-v2-tenfold's (TestTheV2TenfoldMixNamesEveryFormAtOneASecond).
 	if math.Abs(total-10.98) > 1e-9 {
 		t.Errorf("the mix adds up to %g a second, want 10.98, the --requests of its step", total)
 	}
@@ -335,18 +300,10 @@ func TestTheIssueListMixNamesEveryFormAtItsRate(t *testing.T) {
 	}
 }
 
-// issueListPriorityAll is the query of the form of every priority level: the levels 0 to 3 and
-// none, which together keep every issue.
 const issueListPriorityAll = "priority=0&priority=1&priority=2&priority=3&priority=none"
 
-// issueListPriorityLevels is the query of the form of the four levels without none, which keeps
-// every issue but those that resolve to none.
 const issueListPriorityLevels = "priority=0&priority=1&priority=2&priority=3"
 
-// issueListV2TenfoldFilters are the filters c-v2-tenfold reads each /api/v2 route with, by the
-// form's name after its route's prefix (v2- or v2-project-), each with the query it sends before
-// limit=250: none, then each filter the routes take, ref on GET /api/v2/issues alone, since the
-// project's route takes none.
 var issueListV2TenfoldFilters = []struct{ name, query string }{
 	{"plain", ""},
 	{"status", "status=in_progress"},
@@ -367,8 +324,6 @@ var issueListV2TenfoldFilters = []struct{ name, query string }{
 	{"ref", "ref={il_leaf}"},
 }
 
-// issueListV2ThreeReaderFilters are the filters whose forms c-v2-tenfold runs as each of its three
-// readers (v2Reader), by their names in issueListV2TenfoldFilters.
 var issueListV2ThreeReaderFilters = []string{"priority", "advances", "advances-own", "changed-after"}
 
 // TestTheV2TenfoldMixNamesEveryFormAtOneASecond holds routes-INFRA-7548-v2-tenfold.txt to
@@ -544,10 +499,6 @@ func TestTheRestrictedReadersProjectIsTheLastThatHoldsAnIssue(t *testing.T) {
 	}
 }
 
-// offsetPages is a list of total issues paged by offset as GET /api/v2/issues pages it: a request
-// at offset o and limit l answers the items from o to the smaller of o+l and total (each {}) with
-// total, limit and offset; a request whose offset names a status in fail answers it once, with an
-// error body. It records each request's offset.
 type offsetPages struct {
 	mu      sync.Mutex
 	total   int
@@ -648,11 +599,8 @@ func TestTheV2PagerPagesByOffsetThroughTheWholeAnswer(t *testing.T) {
 		}{
 			{0, 250, cursorPage, 250},
 			{250, 250, cursorPage, 500},
-			// A late answer of offset 0, read after the pager moved on.
 			{0, 250, cursorPage, 500},
-			// The last page: the pager reads offset 0 next.
 			{500, 100, cursorLast, 0},
-			// A late answer of offset 250, read after the pager started again.
 			{250, 250, cursorPage, 0},
 		} {
 			if outcome := p.observe(path(step.offset), page(step.offset, step.items)); outcome != step.outcome || p.next.Load() != step.next {
@@ -720,18 +668,11 @@ func TestTheV2PagerPagesByChangedThroughToChangedComplete(t *testing.T) {
 	}
 }
 
-// v2TenfoldCountsName is the SQL count of each form of routes-INFRA-7548-v2-tenfold.txt, with
-// which the Job's v2-tenfold mode compares each page's total (job/issue-list-run.sh, v2_totals).
 const v2TenfoldCountsName = "routes-INFRA-7548-v2-tenfold.counts.sql"
 
-// v2TenfoldCountVariables are the psql variables v2_totals sets for the counts file: from the
-// corpus, each as the load client's placeholder renders it, the private project's key, and from
-// the listener's roster (v2TenfoldCountValues).
 var v2TenfoldCountVariables = []string{"big_project", "parent_20", "leaf", "largest_subtree", "largest_priority",
 	"updated_from", "updated_to", "closed_from", "closed_to", "pinned_by", "private_project", "keys", "reached_sessions", "held_roles"}
 
-// countStatement is one statement of the counts file: the row it names, a form of the mix or a
-// check of the readers (check:<what>), and its text.
 type countStatement struct{ name, text string }
 
 var (
@@ -739,8 +680,6 @@ var (
 	psqlVariablePattern = regexp.MustCompile(`:'([a-z0-9_]+)'`)
 )
 
-// readCountStatements is the counts file's statements in its order: its text less its comment
-// lines, split at each ';' that ends a line, each with the one row its select names.
 func readCountStatements(t *testing.T) []countStatement {
 	t.Helper()
 	b, err := os.ReadFile(v2TenfoldCountsName)
@@ -767,11 +706,6 @@ func readCountStatements(t *testing.T) []countStatement {
 	return out
 }
 
-// countWalkRescans is each walk of the counts file (the CTEs climb and below) that statement reads
-// in a SubPlan Postgres does not hash, planned at work_mem 64kB, below any work_mem v2_totals' psql
-// runs at. Postgres hashes such a subplan only when its rows fit work_mem, and else scans the walk
-// again for each row it tests: at psql's default work_mem of 4MB the Tenfold corpus's walks do not
-// fit, and its counts would not end inside the Job's deadline.
 func countWalkRescans(t *testing.T, ctx context.Context, db explaintest.Beginner, statement string) []string {
 	t.Helper()
 	tx, err := db.Begin(ctx)
@@ -812,10 +746,6 @@ func countWalkRescans(t *testing.T, ctx context.Context, db explaintest.Beginner
 	return rescans
 }
 
-// v2TenfoldCountValues are the counts file's psql variables over corpus, as v2_totals sets them:
-// each corpus value as the load client's placeholder renders it (issueListValues) before its URL
-// escape, the pins' person, the private project, and the 100 keys as one text[] literal; and the
-// roster of a listener that lists no session, no session reached and no role held.
 func v2TenfoldCountValues(t *testing.T, corpus issuelistseed.Corpus) map[string]string {
 	t.Helper()
 	if corpus.PrivateProject == "" {
@@ -841,11 +771,6 @@ func v2TenfoldCountValues(t *testing.T, corpus issuelistseed.Corpus) map[string]
 	return values
 }
 
-// v2TenfoldCountChecks are the counts file's checks of the readers, in its order: one private
-// project, the private_project the corpus names; the people's tokens each a full member on no list
-// of a private project; person-0 and person-7 each seeing every project; person-10 a restricted
-// member who reads one project; and person-11 a restricted member who reads the largest project
-// alone.
 var v2TenfoldCountChecks = []string{"check:private-projects", "check:token-readers-see-all-but-the-private-project",
 	"check:every-project-readers-see-every-project", "check:restricted-reader-reads-one-project",
 	"check:walk-reader-reads-the-largest-project-alone"}
@@ -1001,14 +926,11 @@ func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 	type rowQuerier interface {
 		QueryRow(context.Context, string, ...any) pgx.Row
 	}
-	// render is statement s's text with the variables of values in place of its psql variables.
 	render := func(s countStatement, values map[string]string) string {
 		return psqlVariablePattern.ReplaceAllStringFunc(s.text, func(m string) string {
 			return "'" + strings.ReplaceAll(values[psqlVariablePattern.FindStringSubmatch(m)[1]], "'", "''") + "'"
 		})
 	}
-	// run runs statement s on q with the variables of values, and answers the row it names and its
-	// total.
 	run := func(q rowQuerier, s countStatement, values map[string]string) (string, *int64) {
 		t.Helper()
 		text := render(s, values)
@@ -1113,8 +1035,6 @@ func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 		}
 	}
 
-	// route_status=no_holder over the roster: none (the run above), the corpus's one role held, and
-	// that role held with every session the corpus routes to reached.
 	var roles, sessions []string
 	if err := db.Pool.QueryRow(ctx, `
 		select coalesce(array_agg(distinct substr(route, 6)) filter (where route like 'role:%'), '{}'),
@@ -1151,8 +1071,6 @@ func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 		t.Errorf("the corpus's open routed issues are %d, %d of them to a session: the roster's three cases do not differ", routed(""), routed("session:"))
 	}
 
-	// The cut: each filter over the public projects' issues with their whole stored chains, the
-	// count that ignores the cut.
 	uncut := map[string]int64{}
 	for _, project := range []string{"", corpus.LargestProject} {
 		route := "v2-"
@@ -1469,7 +1387,6 @@ func TestTheLoadClientSendsEachFormsHeadersAndReadsItsBody(t *testing.T) {
 	} {
 		seen := got[c.path]
 		if c.want.user == "" && c.want.bearer == "" {
-			// A token form's bearer is one drawn person's own token.
 			if login, ok := strings.CutPrefix(seen.bearer, "Bearer dsp_token_of_"); !ok || !strings.HasPrefix(login, "person-") || seen.user != "" {
 				t.Errorf("GET %s was sent as %q with bearer %q, want a person's own token and no identity header", c.path, seen.user, seen.bearer)
 			}
@@ -1537,8 +1454,6 @@ func TestTheLoadClientSendsEachFormsHeadersAndReadsItsBody(t *testing.T) {
 	}
 }
 
-// changedAfterPage reads a page of testdata/changedafter: its status, its body, its
-// changed_through and changed_complete, and the largest last_event_id of its items.
 type changedAfterPage struct {
 	status   int
 	body     []byte
@@ -1574,8 +1489,6 @@ func readChangedAfterPage(t *testing.T, name string, status int) changedAfterPag
 	return p
 }
 
-// pageServer answers each request with the next of pages, and the last of them once it has
-// answered them all, and records each request's changed_after and when it came.
 type pageServer struct {
 	mu     sync.Mutex
 	pages  []changedAfterPage
@@ -1616,8 +1529,6 @@ func TestTheLoadClientSendsTheNextCursorFromChangedThrough(t *testing.T) {
 	incomplete := readChangedAfterPage(t, "incomplete-with-item.json", http.StatusOK)
 	completeEmpty := readChangedAfterPage(t, "complete-empty.json", http.StatusOK)
 	refused := readChangedAfterPage(t, "base-refused.json", http.StatusBadRequest)
-	// The pages hold what their rows say: a page whose changed_through stands above its one
-	// item's id, the horizon of a final page and an early match of an incomplete one.
 	if !final.complete || final.through <= final.largest || incomplete.complete || incomplete.through <= incomplete.largest ||
 		full.complete || examinedNone.complete || !completeEmpty.complete || errorCode(refused.body) != "QUERY_KEY_UNKNOWN" {
 		t.Fatalf("the captured pages are not the rows they are named for: final %+v, incomplete %+v", final, incomplete)
@@ -1674,9 +1585,6 @@ func TestTheLoadClientSendsTheNextCursorFromChangedThrough(t *testing.T) {
 		}
 		sf := planFixtureSeed(1)
 		lg := log.New(io.Discard, "", 0)
-		// The first seed whose schedule, at the line's 1 a second over 7 s, offers at least six
-		// requests 300 ms or more apart, so each answer is read before the next slot comes. The
-		// walk draws what runRequests draws for each arrival, so it is the run's own schedule.
 		var cfg runConfig
 		var slots []time.Duration
 		for rngSeed := uint64(1); rngSeed <= 1000 && slots == nil; rngSeed++ {
@@ -1739,14 +1647,8 @@ func TestTheLoadClientSendsTheNextCursorFromChangedThrough(t *testing.T) {
 	})
 }
 
-// issueListAgentToken is the shared agent bearer of the Dispatch the seed's test starts: a fixture
-// value, no secret.
 const issueListAgentToken = "issue-list-agent-token-not-a-secret"
 
-// startIssueListDispatch builds Dispatch from this tree and starts it on the database
-// databaseURL names, with the identity header the stack's Dispatch takes, no NATS and nothing of
-// the caller's environment or home, on a loopback port the test holds; it answers Dispatch's base
-// URL once /healthz answers 200.
 func startIssueListDispatch(t *testing.T, databaseURL string) string {
 	t.Helper()
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Target: "../cmd/dispatch"})
@@ -1852,7 +1754,6 @@ func TestTheIssueListSeedWritesProductionsShape(t *testing.T) {
 		t.Fatal("the mix holds no form v1-big-project")
 	}
 	rt := &mix.Routes[i]
-	// The listing's body is kept, as a changed_after line's pages are, so its issues are counted.
 	rt.form.keep = true
 	base := startIssueListDispatch(t, db.Pool.Config().ConnString())
 	res := newAPI(base, issueListAgentToken, 4).callForm(ctx, rt.render(seedIssue{}, "", ""), who{person: corpus.PinnedBy}, rt.form)
@@ -2594,8 +2495,6 @@ func TestTheV2TotalsRequirePastEndForEveryCycledValue(t *testing.T) {
 	}
 }
 
-// planFixtureSeed is a small seed: n issues in key order, each with the quotes and the root
-// comment ids every event kind needs, and its own spec document.
 func planFixtureSeed(n int) seedFile {
 	sf := seedFile{Projects: []string{"LGA"}}
 	for i := range n {

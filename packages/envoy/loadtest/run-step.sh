@@ -161,8 +161,6 @@ not_run_tee_out=$!
 exec 2> >(trap '' INT TERM HUP && exec tee -a -- "$not_run_attempt/output" >&2 9>&-)
 not_run_tee_err=$!
 not_run_step_ours=false not_run_dispatch_up=false
-# not_run_wal_held: stats_wal_hold holds the WAL with its slot, which finish drops on an exit
-# before stats_wal_read does.
 not_run_wal_held=false
 
 finish() {
@@ -218,7 +216,6 @@ while [ $# -gt 0 ]; do
     shift
     continue
   fi
-  # A switch too: the probe runs between the reset and loadgen run, and is no flag of loadgen run.
   if [ "$flag" = --probe ]; then
     $replay && die "--probe is not a replay flag: a --replay step sends the bundle's logged writes"
     probe=true
@@ -404,8 +401,6 @@ if $replay; then
 else
   "$stack" reset "$out/dispatch.log"
 fi
-# The --before-window script reads the database as the reset left it, before the probe writes to
-# it, so that a check of the seeded counts (polls-check.sh) counts no row of the probe's.
 if [ -n "$before_window" ]; then
   bw_rc=0
   "$before_window" "$out" || bw_rc=$?
@@ -416,16 +411,11 @@ if [ -n "$before_window" ]; then
   fi
 fi
 if $probe; then
-  # The probe writes the step's own write mix; with no --event-mix, loadgen run's default.
   probe_args=()
   [ -z "$event_mix" ] || probe_args=(-event-mix "$event_mix")
   "$stack" loadgen probe "${probe_args[@]}" ||
     die "step $name: the probe failed before the window (loadgen probe, above): a write of the step's mix or a read with one of its identities was not answered 2xx, or a marked write left no commit row, so the step could not drive and time its workload"
 fi
-# With LOADTEST_STATS_SNAPSHOT=1 (the header), the first snapshot, after the reset, the
-# --before-window script, the probe and a vacuum (analyze), so that the base's load and the head's
-# start from a vacuumed, analyzed database and the counters between the snapshots hold the load's
-# writes alone.
 if [ "${LOADTEST_STATS_SNAPSHOT:-}" = 1 ]; then
   stats_psql -c 'vacuum (analyze)' || die "step $name: the vacuum (analyze) before the first stats snapshot failed"
   stats_wal_hold
@@ -435,7 +425,6 @@ rc=0
 "$stack" loadgen run -name "$name" -out "$out" -build-commit "$commit" -build-dirty="$dirty" -box-busy-before "$box_busy" "${gate_args[@]}" "${args[@]}" || rc=$?
 "$stack" stop dispatch envoy_proxy
 not_run_dispatch_up=false
-# The second, once Dispatch has stopped, so that every backend it ran has reported its counters.
 stats_snapshot "$out/stats-after.json"
 stats_wal_read "$out/stats-before.json" "$out/stats-after.json" "$out/stats-wal.json"
 cp -- "$ROOT/logs/listener.out" "$out/listener.log"

@@ -96,10 +96,6 @@ func IssueInheritingDescentSeen(term string, seen func(alias string) string, see
 	return issueInheritingDescent(term, `c.priority as level`, `d.level`, ` and `+seen("c"), held)
 }
 
-// issueInheritingDescent is the text of IssueInheritingDescent and IssueInheritingDescentSeen: the
-// seeds' arms select seedColumns after c.key, the recursive arm stepColumns, and step is a test of
-// the child c beside the rule's stop and cap. The recursive arm reads each walked issue's children
-// through IssueChildrenLateral, so they are read by issues_parent_key whatever the walk holds.
 func issueInheritingDescent(term, seedColumns, stepColumns, step string, seeds []string) string {
 	columns := func(extra string) string {
 		if extra == "" {
@@ -231,12 +227,6 @@ func IssueChainTermByKey(chain, from string, seen func(alias string) string) str
 		) p`, seen)
 }
 
-// issueChainTermStepping is the text of IssueChainTerm, IssueChainTermOver and
-// IssueChainTermByKey: the walk whose recursive term reads each row's parent as p through parent,
-// a FROM item beside the chain's row c that names the parent with c.parent_key, so they differ
-// only in how the step reaches the parent and splice one copy of the columns and the flags. seen,
-// where it is given, writes seen_open after depth: its test of the subject, aliased i, and of each
-// parent, aliased p.
 func issueChainTermStepping(chain, from, parent string, seen func(alias string) string) string {
 	seenOpen, seenStep := "", ""
 	if seen != nil {
@@ -362,8 +352,6 @@ func IssuePriorityTermsOnSeen(chain string) string {
 	return issuePriorityTermsKeeping(chain, IssuePrioritySeenOpen)
 }
 
-// issuePriorityTermsKeeping is the text of IssuePriorityTermsOn and IssuePriorityTermsOnSeen:
-// priority_resolved_chain keeps the rows of chain that keep, a test of the row aliased c, holds.
 func issuePriorityTermsKeeping(chain, keep string) string {
 	return `priority_resolved_chain as (
 		select c.start, c.key, c.parent_key, c.priority, c.depth

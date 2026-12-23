@@ -180,8 +180,6 @@ func TestAStepOnServerAnswersChangedAfterAnIssueTheReleasePassFilled(t *testing.
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
-	// The event's insert writes its row through the triggers; deleting the row and the receipt
-	// leaves the database as a release before the triggers left it.
 	migrateSQL(t, db, migrateProject+`
 		insert into events (issue_key, seq, type, actor, payload, notify)
 		values ('REL-1', 1, 'issue.created', '{"kind":"session","id":"old"}', '{"key":"REL-1","status":"todo"}', false);

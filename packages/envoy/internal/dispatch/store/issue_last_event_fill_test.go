@@ -240,8 +240,6 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 			done <- fillResult{written: written, err: err}
 		}()
 
-		// Observe two empty passes while k2 is still locked, proving the fill counted the
-		// remaining row, waited, and did not return early.
 		for pass := 1; pass <= 2; pass++ {
 			remaining := testwait.Receive(t, fmt.Sprintf("empty pass %d while %s is locked", pass, k2), emptyPasses)
 			if remaining != 1 {
@@ -347,8 +345,6 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 		insertEvent(t, ctx, s, k1, 1, &id100)
 		unfillLastEventIDs(t, ctx, s, k1)
 
-		// Now the trigger is live and the fill has not reached k1 yet: COPY event (seq=2, id=90).
-		// The trigger must count existing event 100 alongside 90 and write 100, not 90.
 		if _, err := s.Pool.CopyFrom(
 			ctx,
 			pgx.Identifier{"events"},
@@ -393,9 +389,6 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 		}
 		unfillLastEventIDs(t, ctx, s, k1, k2, k3)
 
-		// Lock k3 while the fill starts so batch 1 fills k1 or k2; after batch 1 commits, append
-		// a new event to k3 inside the holder tx and to whichever of k1/k2 is still unfilled, so
-		// the fill meets both an already-advanced row and a freshly released appended row.
 		holderConn := connectForTest(t, ctx, s)
 		holderTx, err := holderConn.Begin(ctx)
 		if err != nil {
@@ -420,7 +413,6 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 			waitBound:   5 * time.Second,
 			afterBatch: func(written int64) {
 				once.Do(func() {
-					// Append to k3 inside holderTx and commit it.
 					if err := holderTx.QueryRow(ctx, `
 						insert into events (issue_key, seq, type, actor, payload, notify)
 						values ($1, 2, 'issue.updated', '{"kind":"user","id":"alice"}', '{}', false)
@@ -433,7 +425,6 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 						appendErr = fmt.Errorf("commit holder tx: %w", err)
 						return
 					}
-					// Find whichever of k1/k2 still has no row and append to it directly.
 					var key string
 					err := s.Pool.QueryRow(ctx, `
 						select i.key from issues i

@@ -12,14 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 )
 
-// issueListCaptureDirEnv names a directory TestTheRequestLineNamesTheAdvancesFormAndNoID writes
-// the request lines of the four forms of GET /api/v1/issues that the load harness's judge groups
-// (advancesFormsCapture) to: packages/envoy/loadtest/testdata/accesslog holds them. Unset, the test
-// writes nothing.
 const issueListCaptureDirEnv = "ISSUE_LIST_CAPTURE_DIR"
 
-// advancesFormsCapture is the file, under issueListCaptureDirEnv's directory, that holds the lines
-// of GET /api/v1/issues with advances=<id>, advances=any, advances=none and two ids, in that order.
 const advancesFormsCapture = "issue-list-advances-forms.txt"
 
 // Each issue-list route names the form of its advances filter on its request line as
@@ -43,11 +37,9 @@ func TestTheRequestLineNamesTheAdvancesFormAndNoID(t *testing.T) {
 		{"/api/v2/projects/{key}/issues", "/api/v2/projects/PA/issues"},
 	}
 	rows := []struct {
-		name  string
-		query url.Values
-		// form is the advances_form the line names, "" for none.
-		form string
-		// captured marks the rows of advancesFormsCapture, which GET /api/v1/issues writes.
+		name     string
+		query    url.Values
+		form     string
 		captured bool
 	}{
 		{name: "one priority", query: url.Values{"advances": {first}}, form: "one", captured: true},

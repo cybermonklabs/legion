@@ -13,26 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// issue_list_closed_by_client_test.go holds the access-log line of an issue listing filtered by a
-// judged route_status to what ended the request: a client that left while its read waited on the
-// shared roster fetch is no fault of the server's and is logged 499 (accesslog.StatusClientClosed),
-// and a listener that does not answer is still the 503 ENVOY_UNAVAILABLE it always was. Such a
-// listing answers its own fixed 503 when the roster is not answered (readIssueListing on /api/v1,
-// admitListingRoster on /api/v2), so it marks the leaving itself, as writeEnvoyError does for the
-// agents list.
-
-// judgedRouteStatusListings are the issue listings that filter by a judged route_status, each
-// read over project TEST, which holds one routed issue.
 var judgedRouteStatusListings = []struct{ name, target string }{
 	{"GET /api/v1/issues", "/api/v1/issues?route_status=live"},
 	{"GET /api/v2/issues", "/api/v2/issues?route_status=live"},
 	{"GET /api/v2/projects/{key}/issues", "/api/v2/projects/TEST/issues?route_status=live"},
 }
 
-// judgedListingAnswer serves GET target as alice on a goroutine of its own, on ctx, with agent as
-// its User-Agent, so the request's access-log line can be told from the others by it, and answers
-// the channel its response arrives on. The request is built here, on the test's goroutine
-// (newDispatchRequest).
 func judgedListingAnswer(t *testing.T, handler http.Handler, ctx context.Context, target, agent string) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	request := newDispatchRequest(t, http.MethodGet, target, nil, "alice").WithContext(ctx)
@@ -46,8 +32,6 @@ func judgedListingAnswer(t *testing.T, handler http.Handler, ctx context.Context
 	return answer
 }
 
-// judgedListingLine is the one access-log line logged holds for the request whose User-Agent is
-// agent, failing the test when there is not exactly one.
 func judgedListingLine(t *testing.T, logged *logBuffer, agent string) string {
 	t.Helper()
 	var named []string
@@ -62,8 +46,6 @@ func judgedListingLine(t *testing.T, logged *logBuffer, agent string) string {
 	return named[0]
 }
 
-// requireListenerUnavailable fails the test unless response is the fixed 503 ENVOY_UNAVAILABLE a
-// judged route_status listing answers when the roster is not answered; who names the client.
 func requireListenerUnavailable(t *testing.T, who string, response *httptest.ResponseRecorder) {
 	t.Helper()
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {

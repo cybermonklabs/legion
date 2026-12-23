@@ -969,10 +969,6 @@ func TestIssueLabelsCreateNormalizePatchAndFilter(t *testing.T) {
 		t.Fatalf("issues matching legion = %v, want %s listed and %s not listed", listed, labelled.Key, lookAlike.Key)
 	}
 
-	// /api/v2's label arm (issueListLabelFilterV2) maps the labels' array text and reads it back as
-	// an array, whose text quotes or escapes a label with punctuation or white space and one that
-	// spells NULL: its plain text, and the text a key set starts from, list each issue the listing
-	// lists for the same labels, labels that need that quoting among them.
 	punctuated := create("Punctuated", []string{`say "hi"`, `back\slash`, "a,b", "{braced}", "Null", "two words"})
 	kelvin := create("Kelvin", []string{"\u212aelvin"})
 	keys := url.Values{}

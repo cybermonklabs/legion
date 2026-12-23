@@ -374,8 +374,6 @@ func runLoad(args []string) error {
 			sf = loop.seedFile()
 		}
 	}
-	// A route of the token identity sends a person's own token: the file that holds them is read,
-	// and refused when it lacks one of the people, before the first connection.
 	var tokens personTokens
 	if routesUse(identityToken, routes, baselineRoutes) {
 		if *tokensPath == "" {
@@ -385,8 +383,6 @@ func runLoad(args []string) error {
 			return err
 		}
 	}
-	// A route of the issue list's mix takes its placeholders from the corpus seed-issue-lists wrote:
-	// the file is read, and a placeholder it holds no value of refused, before the first connection.
 	if routesUseIssueList(routes, baselineRoutes) {
 		if *issueListCorpusPath == "" {
 			*issueListCorpusPath = filepath.Join(loadtestRoot(), issueListCorpusFileName)

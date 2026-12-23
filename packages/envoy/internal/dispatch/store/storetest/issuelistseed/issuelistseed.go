@@ -114,30 +114,18 @@ func (p Profile) String() string {
 // Corpus names what Seed wrote, so a test or the load mix reads by key and never by a search. A
 // field a profile has no issue for is empty. The load harness writes it as issue-list-corpus.json.
 type Corpus struct {
-	Profile string `json:"profile"`
-	// Projects are the profile's projects in the order it makes them, the largest first, with the
-	// issues and open issues each holds.
+	Profile  string        `json:"profile"`
 	Projects []ProjectSize `json:"projects"`
 	Issues   int           `json:"issues"`
 	Open     int           `json:"open"`
-	// Events is how many events the issues have.
-	Events int `json:"events"`
+	Events   int           `json:"events"`
 
-	// LargestProject is the profile's largest project; the other four are Production's projects of
-	// 2,243 and 108 issues, of 49 issues (the largest of 12 to 49) and of one issue.
 	LargestProject  string `json:"largest_project"`
 	ProjectOf2243   string `json:"project_of_2243,omitempty"`
 	ProjectOf108    string `json:"project_of_108,omitempty"`
 	ProjectOf12To49 string `json:"project_of_12_to_49,omitempty"`
 	OneIssueProject string `json:"one_issue_project,omitempty"`
 
-	// LargestSubtree is the root of the profile's largest tree, with LargestSubtreeIssues issues
-	// below it (the root not counted): Production's subtree of 869, Tenfold's of 8,690. Subtree869
-	// and Subtree525 are the roots of the subtrees of 869 and 525 issues (the root not counted),
-	// DeepTree the root of a tree whose deepest issue is 6 levels below it, and ParentOf20 an issue
-	// with exactly 20 children. ThreeBelowRoot is an issue 3 levels below its root, with children of
-	// its own, and Leaf an issue with no child: in Production, Tenfold and Scale both are in the
-	// largest tree, in AccessTree in its tree.
 	LargestSubtree       string `json:"largest_subtree,omitempty"`
 	LargestSubtreeIssues int    `json:"largest_subtree_issues,omitempty"`
 	Subtree869           string `json:"subtree_869,omitempty"`
@@ -147,50 +135,17 @@ type Corpus struct {
 	ThreeBelowRoot       string `json:"three_below_root,omitempty"`
 	Leaf                 string `json:"leaf"`
 
-	// Priorities are the profile's priorities, the largest list first, with the issues and open
-	// issues each list holds; OpenListPriority is the largest of them whose open list holds 100 to
-	// 600 issues, which `?advances=<id>&open=true` answers in 100 KB to 1 MB.
 	Priorities       []PriorityList `json:"priorities"`
 	OpenListPriority string         `json:"open_list_priority,omitempty"`
 
-	// Keys are 100 issue keys spread evenly over the profile's issues, for `key=`.
-	Keys []string `json:"keys"`
-	// ChangedAfter is the id of the event at 90% of the issues' event log, in id order: a
-	// `changed_after` read from it answers the issues changed in the newest tenth of the log.
-	ChangedAfter int64 `json:"changed_after"`
-	// AfterEveryUpdate is a moment after every issue's updated_at, which `updated_since` finds
-	// nothing after.
+	Keys             []string  `json:"keys"`
+	ChangedAfter     int64     `json:"changed_after"`
 	AfterEveryUpdate time.Time `json:"after_every_update"`
-	// UpdatedWindow and ClosedWindow hold the newest tenth of the issues' updated_at and of the
-	// done issues' closed_at (newestTenth), which `updated_from` and `updated_to`, and
-	// `closed_from` and `closed_to`, read from them answer.
-	UpdatedWindow Window `json:"updated_window"`
-	ClosedWindow  Window `json:"closed_window"`
-	// PinnedBy pins Pinned open issues (`?pinned=true`).
-	PinnedBy string `json:"pinned_by"`
-	Pinned   int    `json:"pinned"`
+	UpdatedWindow    Window    `json:"updated_window"`
+	ClosedWindow     Window    `json:"closed_window"`
+	PinnedBy         string    `json:"pinned_by"`
+	Pinned           int       `json:"pinned"`
 
-	// AccessTree's own: Root is the root of its 903 issues, HiddenMiddle an issue of the private
-	// project whose parent AboveHidden and child VisibleChild are of the public one, ChainTop and
-	// ChainEnd the top of the chain and its issue refs.IssueDepthCap links below the top, and
-	// Eventless the issue with no event. Owner owns both projects, Member is on the private
-	// project's access list and Outsider, a full member, is not.
-	//
-	// Its priorities through the private project: HiddenMiddle holds one of its own, which
-	// VisibleChild and VisibleGrandchild below it, holding none, inherit; PriorityTop, of the public
-	// project, holds one, and HiddenLink below it, of the private project, BelowHiddenLink below
-	// that and UnderBelowHiddenLink below that, of the public project, all holding none, inherit it.
-	// BlockedByHidden and BlockedThrice are roots of the public project with no child, the first
-	// blocked by HiddenMiddle alone and the second by HiddenMiddle, AboveHidden and PriorityTop.
-	// StatingChild, of the public project under HiddenMiddle, holds a priority of its own, and
-	// BelowStatingChild below it, holding none, inherits it. RestatingChild, of the public project
-	// under HiddenLink, holds none.
-	//
-	// Its `advances` relations: AboveHidden and PriorityTop state access-01, which VisibleChild,
-	// BelowHiddenLink and the issues below them inherit through the private project, and which
-	// RestatingChild states too; HiddenLink states access-03, which BelowHiddenLink and the issues
-	// below it inherit from the private project itself; and StatingChild states access-02, which
-	// BelowStatingChild inherits from it alone.
 	Root                 string `json:"root,omitempty"`
 	AboveHidden          string `json:"above_hidden,omitempty"`
 	HiddenMiddle         string `json:"hidden_middle,omitempty"`
@@ -214,8 +169,6 @@ type Corpus struct {
 	Member               string `json:"member,omitempty"`
 	Outsider             string `json:"outsider,omitempty"`
 
-	// LargestProjectReader is Tenfold's walk reader, a restricted member on LargestProject's
-	// access list alone (the constant LargestProjectReader); empty in every other profile.
 	LargestProjectReader string `json:"largest_project_reader,omitempty"`
 }
 
@@ -264,7 +217,6 @@ func Seed(ctx context.Context, db DB, profile Profile) (Corpus, error) {
 	return seed(ctx, db, profile, l)
 }
 
-// seed is Seed's body over profile's layout l.
 func seed(ctx context.Context, db DB, profile Profile, l *layout) (Corpus, error) {
 	l.count()
 	tx, err := db.Begin(ctx)
@@ -305,7 +257,6 @@ func seed(ctx context.Context, db DB, profile Profile, l *layout) (Corpus, error
 	return corpus, nil
 }
 
-// copyRows writes rows into table by COPY and fails unless every one landed.
 func copyRows(ctx context.Context, tx pgx.Tx, table string, columns []string, rows [][]any) error {
 	if len(rows) == 0 {
 		return nil
@@ -329,9 +280,6 @@ func (c Corpus) ProjectKeys() []string {
 	return keys
 }
 
-// writePeople writes person-0 to person-9 as people who have signed in, as
-// store.PgPeopleStore.Record writes one (full members, the column's default), leaving a row
-// someone signed in under before as it was.
 func (l *layout) writePeople(ctx context.Context, tx pgx.Tx) error {
 	logins := make([]string, people)
 	for n := range people {
@@ -344,9 +292,6 @@ func (l *layout) writePeople(ctx context.Context, tx pgx.Tx) error {
 	return err
 }
 
-// writeProjects writes the projects, each with person-0 as its default assignee, whom the insert
-// trigger (projects_owner_from_default) makes its owner, as a project the route makes, and
-// next_number past its issues, so a write to it after the seed numbers on from them.
 func (l *layout) writeProjects(ctx context.Context, tx pgx.Tx) error {
 	rows := make([][]any, len(l.projects))
 	for index, p := range l.projects {
@@ -359,12 +304,6 @@ func (l *layout) writeProjects(ctx context.Context, tx pgx.Tx) error {
 	return copyRows(ctx, tx, "projects", []string{"key", "name", "default_assignee", "default_repo", "next_number", "created_at"}, rows)
 }
 
-// writeAccess makes AccessTree's private project private and names its member on its access list,
-// as access.SetVisibility and access.AddPrincipal store the two writes: the project row's
-// visibility, the access list's row, the project's two project.access_changed events under its own
-// seq, and the server's record of each (project_access_changes). Its owner is person-0 already,
-// whom the project row's trigger made its owner, so the transfer (access.SetOwner) would write
-// nothing. The events come before every issue's, as the two writes came before the issues.
 func (l *layout) writeAccess(ctx context.Context, tx pgx.Tx) error {
 	if l.access == nil {
 		return nil
@@ -398,8 +337,6 @@ func (l *layout) writeAccess(ctx context.Context, tx pgx.Tx) error {
 	return err
 }
 
-// writeLargestProjectReader writes the walk reader, LargestProjectReader, where the profile names
-// it (Tenfold: Corpus.LargestProjectReader), on its largest project (listLargestProjectReader).
 func (l *layout) writeLargestProjectReader(ctx context.Context, tx pgx.Tx) error {
 	if l.corpus.LargestProjectReader == "" {
 		return nil
@@ -422,12 +359,6 @@ func WriteLargestProjectReader(ctx context.Context, db DB, corpus Corpus) error 
 	return tx.Commit(ctx)
 }
 
-// listLargestProjectReader writes LargestProjectReader as a restricted member who has signed in,
-// on the access list of project alone, the rows access.AddPrincipal inserts but with no
-// project.access_changed event and no record of it, as loadgen seed-issue-lists writes its
-// restricted reader: an event would take a seq of the project's own, and the rows Seed writes
-// beside it would move. A restricted member sees a project, public or private, only by its owner
-// or its access list, so the reader sees that project alone.
 func listLargestProjectReader(ctx context.Context, tx pgx.Tx, project string) error {
 	if _, err := tx.Exec(ctx, `
 		insert into people (email, signed_in_at, member_kind) values ($1, $2, 'restricted')
@@ -440,9 +371,6 @@ func listLargestProjectReader(ctx context.Context, tx pgx.Tx, project string) er
 	return err
 }
 
-// writeArchitecture writes each project's architecture model: one source, one snapshot and its six
-// components, the tables an explicit attachment's ids are read against (cmd/dispatch-seed's
-// writeArchitecture writes the same three).
 func (l *layout) writeArchitecture(ctx context.Context, tx pgx.Tx) error {
 	_, err := tx.Exec(ctx, `
 		with source as (
@@ -464,20 +392,6 @@ func (l *layout) writeArchitecture(ctx context.Context, tx pgx.Tx) error {
 	return err
 }
 
-// issueColumns are the columns writeIssues copies, in its rows' order. The search vector and the
-// title lexemes are the insert trigger's (issues_search), as on every write.
-//
-// tasks_done, tasks_total and tasks_version are 0, 0 and 0, the values Dispatch's boot writes on an
-// issue with no primary document, which no issue of the corpus has, and writeTaskProgressRules
-// stamps each count as the boot's own write does. The boot's reconciliation
-// (docs.Service.RunTaskProgressReconciliation) counts again and writes every issue whose
-// tasks_version is distinct from its primary document's latest version number, 0 for an issue
-// with none, or whose count no stamp vouches for (docs.TaskProgressDrift), so a deployment's rows
-// hold the reconciled values after any boot, and its boot writes almost nothing. Left null, they
-// made every boot of a fresh copy of the corpus write every issue again, 17,502 updates of
-// Production's, inside the first minute of the window a load step measures. An issue counted with
-// no task item answers `tasks: null`, as one not yet counted does (0069_issue_task_progress), so
-// no answer of the issue list changes.
 var issueColumns = []string{
 	"key", "project_key", "number", "title", "status", "labels", "parent_key", "route", "created_by",
 	"created_at", "updated_at", "closed_at", "last_seq", "rank", "priority", "assignee", "claimed_by",
@@ -485,21 +399,8 @@ var issueColumns = []string{
 	"tasks_version",
 }
 
-// replanAfter is how many issues writeIssues copies before it has the server plan the issue
-// triggers' statements again.
 const replanAfter = 1000
 
-// writeIssues copies every issue in the order they were made, so the table's pages hold them in
-// that order as a deployment's do, in two COPY statements with `discard plans` between them. Each
-// issue's insert runs the table's row triggers (the search vector, the embedding queue, the search
-// coverage), whose statements the session plans once and keeps: planned on an empty database, and
-// over embeddings, which storetest's template keeps without statistics (embeddingsStatistics),
-// they read the whole of a table that grows with every issue, and the copy's time grows with the
-// square of the issues: Production's 17,502 took 44 s in the issue pod, and 13 s with the plans
-// made again after the first thousand. The first statement copies the first replanAfter issues
-// whose every issue above them is among them too, so each parent key's foreign key, checked at the
-// end of its statement, finds its parent; the second copies the rest, in the same order. A child
-// copied before its parent in one statement lands, for the same reason.
 func (l *layout) writeIssues(ctx context.Context, tx pgx.Tx) error {
 	first := make([]int8, len(l.issues))
 	var inFirst func(index int) bool
@@ -548,9 +449,6 @@ func (l *layout) writeIssues(ctx context.Context, tx pgx.Tx) error {
 	return copyIssues(ctx, tx, after)
 }
 
-// copyIssues is copyRows into issues, written out so that the copy names the issues table by
-// literal: the guard of an issue's status, labels and parent (api's statusLabelsOrParentWriters)
-// reads a CopyFrom into pgx.Identifier{"issues"} as such a write.
 func copyIssues(ctx context.Context, tx pgx.Tx, rows [][]any) error {
 	if len(rows) == 0 {
 		return nil
@@ -565,18 +463,8 @@ func copyIssues(ctx context.Context, tx pgx.Tx, rows [][]any) error {
 	return nil
 }
 
-// taskProgressRule is the rule a stored task count was read by that this build's server trusts
-// (docs.TaskProgressRule). The seed's own test (TestTheSeedLeavesNoTaskProgressForTheBootToWrite)
-// reads the server's drift predicate, so a change of the server's rule fails it.
 const taskProgressRule = "paragraph-task-markers-v1"
 
-// writeTaskProgressRules writes each issue's row of issue_task_progress_rules, the stamp a writer
-// of the server records beside a count it wrote: the issue's tasks_version and taskProgressRule.
-// The boot's reconciliation counts again every issue whose count no such row vouches for
-// (docs.TaskProgressDrift), so without the rows every boot of the seeded corpus writes every issue
-// again, inside the window a load step measures. The load harness seeds beside a server built at a
-// base whose schema can predate the table (20261209152803); such a server's drift predicate reads
-// no stamp, so there the seed writes none.
 func (l *layout) writeTaskProgressRules(ctx context.Context, tx pgx.Tx) error {
 	var stamps bool
 	if err := tx.QueryRow(ctx, `select to_regclass('issue_task_progress_rules') is not null`).Scan(&stamps); err != nil || !stamps {
@@ -594,10 +482,6 @@ func (l *layout) writeTaskProgressRules(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// writeLinks copies the blocked_by links: an issue that draws them (issue.blockers) is blocked
-// by the issues 1, 3, 7 and 12 numbers before it in its project, as many as it draws and its
-// project holds, each link made with the issue; an issue AccessTree blocks across its projects
-// (layout.blockedBy) is blocked by those issues in their place.
 func (l *layout) writeLinks(ctx context.Context, tx pgx.Tx) error {
 	var rows [][]any
 	for index := range l.issues {
@@ -615,9 +499,6 @@ func (l *layout) writeLinks(ctx context.Context, tx pgx.Tx) error {
 	return copyRows(ctx, tx, "issue_links", []string{"issue_key", "kind", "target_key", "created_at"}, rows)
 }
 
-// writeComponents copies each explicit attachment and its members, as writeIssueComponents in the
-// api package writes them: the attachment's row, mode explicit, and a member row for each id of
-// the project's model.
 func (l *layout) writeComponents(ctx context.Context, tx pgx.Tx) error {
 	var owners, members [][]any
 	for index := range l.issues {
@@ -636,10 +517,6 @@ func (l *layout) writeComponents(ctx context.Context, tx pgx.Tx) error {
 	return copyRows(ctx, tx, "issue_component_members", []string{"issue_key", "project_key", "component_id"}, members)
 }
 
-// writePriorities writes each priority as prioritystore.Create writes one, its node row and the
-// tuples that state its visibility, its state and each attribute in name order, all by person-0,
-// with ranks in the order of the profile's priorities; then each tree root's `advances` relation
-// as prioritystore.Advance appends it, a minute after the root was made, by the root's writer.
 func (l *layout) writePriorities(ctx context.Context, tx pgx.Tx) error {
 	if len(l.priorities) == 0 {
 		return nil
@@ -688,16 +565,6 @@ func (l *layout) writePriorities(ctx context.Context, tx pgx.Tx) error {
 	}, tuples)
 }
 
-// writeEvents writes every issue's events (layout.planEvents) in one statement, in the order of the
-// layout's log, so their ids rise with their moments: the plan is copied into a temporary table,
-// and one insert reads it with the issues it names, each event under its issue with its seq,
-// published (as listseed's are, so a server with NATS publishes no backlog), and with the payload
-// the route that appends it writes: a whole-issue event (issue.created, issue.updated,
-// issue.closed) holds the issue's row as that event left it (model.IssueEventPayload: its status,
-// closed_at, updated_at and last_seq at the event, every other field as written, its blocked_by
-// links and its own component attachment) and the fields it changed; an issue.claimed the issue's
-// claim (model.IssueClaimEventPayload); a child.added the child's key. Each is by the issue's
-// writer, a claim by its claimer, a child.added by the child's writer.
 func (l *layout) writeEvents(ctx context.Context, tx pgx.Tx) error {
 	if len(l.events) == 0 {
 		return nil
@@ -735,7 +602,6 @@ func (l *layout) writeEvents(ctx context.Context, tx pgx.Tx) error {
 	return err
 }
 
-// eventsStatement is writeEvents' insert.
 const eventsStatement = `
 	insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at)
 	select p.issue_key, p.seq, p.type,
@@ -774,7 +640,6 @@ const eventsStatement = `
 	) members on true
 	order by p.n`
 
-// writePins writes person-0's pins, as the pin route writes a person's row of an issue.
 func (l *layout) writePins(ctx context.Context, tx pgx.Tx) error {
 	rows := make([][]any, len(l.pins))
 	for k, index := range l.pins {
@@ -783,8 +648,6 @@ func (l *layout) writePins(ctx context.Context, tx pgx.Tx) error {
 	return copyRows(ctx, tx, "user_issue_state", []string{"login", "issue_key", "pinned"}, rows)
 }
 
-// changedAfterStatement reads the id of the event $2 places into the id order of the events of
-// the issues of projects $1.
 const changedAfterStatement = `
 	select e.id from events e join issues i on i.key = e.issue_key
 	where i.project_key = any($1::text[])

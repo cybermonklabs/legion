@@ -19,8 +19,6 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
-// seeded writes profile on a database of the test's own, after the server's migrations, and logs
-// how long the seed took.
 func seeded(t *testing.T, profile Profile) (*store.Store, Corpus) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -33,7 +31,6 @@ func seeded(t *testing.T, profile Profile) (*store.Store, Corpus) {
 	return database, corpus
 }
 
-// number reads one integer, failing the test on an error.
 func number(t *testing.T, database *store.Store, what, query string, args ...any) int {
 	t.Helper()
 	var got int
@@ -43,7 +40,6 @@ func number(t *testing.T, database *store.Store, what, query string, args ...any
 	return got
 }
 
-// within fails the test unless got, the share of what in thousandths, is in [low, high].
 func within(t *testing.T, what string, got, low, high int) {
 	t.Helper()
 	if got < low || got > high {
@@ -51,8 +47,6 @@ func within(t *testing.T, what string, got, low, high int) {
 	}
 }
 
-// descendantsStatement counts the issues below $1, to any depth up to refs.IssueDepthCap, and the
-// deepest of them, in links below $1.
 const descendantsStatement = `
 	with recursive below as (
 		select c.key, 1 as depth from issues c where c.parent_key = $1
@@ -61,7 +55,6 @@ const descendantsStatement = `
 	)
 	select count(*), coalesce(max(depth), 0) from below`
 
-// ancestorsStatement counts the issues above $1, and answers the topmost.
 const ancestorsStatement = `
 	with recursive above as (
 		select i.parent_key as key, 1 as depth from issues i where i.key = $1 and i.parent_key is not null
@@ -71,7 +64,6 @@ const ancestorsStatement = `
 	)
 	select count(*), coalesce((select key from above order by depth desc limit 1), $1) from above`
 
-// below answers how many issues are below key and the deepest of them.
 func below(t *testing.T, database *store.Store, key string) (issues, depth int) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), descendantsStatement, key, refs.IssueDepthCap+1).Scan(&issues, &depth); err != nil {
@@ -80,7 +72,6 @@ func below(t *testing.T, database *store.Store, key string) (issues, depth int) 
 	return issues, depth
 }
 
-// above answers how many issues are above key and the topmost of them, key itself for a root.
 func above(t *testing.T, database *store.Store, key string) (issues int, top string) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), ancestorsStatement, key, refs.IssueDepthCap+1).Scan(&issues, &top); err != nil {
@@ -89,11 +80,6 @@ func above(t *testing.T, database *store.Store, key string) (issues int, top str
 	return issues, top
 }
 
-// advancingStatement counts, for each live priority, the issues that advance it by a relation of
-// their own or of an issue above them, and the open ones among them, as the listing's `advances`
-// filter reads them (the newest tuple of each issue and priority, asserted, to a live priority,
-// carried down the parent links, at most $1 of them, refs.IssueDepthCap); and, as the row of the
-// empty id, the issues that advance any.
 const advancingStatement = `
 	with recursive stated as (
 		select distinct on (t.from_id, t.to_id) t.from_id as key, t.to_id as priority, t.asserted
@@ -114,7 +100,6 @@ const advancingStatement = `
 	union all
 	select '', count(distinct key), 0 from spread`
 
-// lists reads every priority's list, and the issues that advance any under the empty id.
 func lists(t *testing.T, database *store.Store) map[string]PriorityList {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), advancingStatement, refs.IssueDepthCap)
@@ -135,11 +120,6 @@ func lists(t *testing.T, database *store.Store) map[string]PriorityList {
 	return byID
 }
 
-// eventFaultsStatement counts the issues whose events and kept columns disagree with the broker's
-// append (events.Broker.QueueAppend): an issue with an event whose first is no issue.created at
-// seq 1, whose seqs are not 1 to its count, or whose last_seq, last_event_at, last_event_at_seq
-// or updated_at is not what its newest event left; and an issue with no event whose columns say it
-// has one.
 const eventFaultsStatement = `
 	select count(*) from issues i
 	left join lateral (
@@ -153,8 +133,6 @@ const eventFaultsStatement = `
 		or e.events > 0 and (e.first <> 'issue.created' or e.bottom <> 1 or e.top <> e.events
 			or i.last_seq <> e.top or i.last_event_at_seq <> e.top or i.last_event_at <> e.last_at or i.updated_at <> e.newest))`
 
-// checkEvents holds every issue of projects to eventFaultsStatement, and answers how many issues of
-// them have no event.
 func checkEvents(t *testing.T, database *store.Store, projects []string) int {
 	t.Helper()
 	if faults := number(t, database, "the issues whose events disagree with their row", eventFaultsStatement, projects); faults != 0 {
@@ -165,9 +143,6 @@ func checkEvents(t *testing.T, database *store.Store, projects []string) int {
 		and not exists (select 1 from events e where e.issue_key = i.key)`, projects)
 }
 
-// checkCorpusReads holds the corpus's named reads to the database: its keys are 100 issues, its
-// cursor is the event at 90% of the issues' log, nothing is updated after AfterEveryUpdate, and its
-// pins are person-0's.
 func checkCorpusReads(t *testing.T, database *store.Store, corpus Corpus, projects []string) {
 	t.Helper()
 	if got := number(t, database, "the corpus's keys", `select count(*) from issues where key = any($1::text[])`, corpus.Keys); got != 100 || len(slices.Compact(slices.Sorted(slices.Values(corpus.Keys)))) != 100 {

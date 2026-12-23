@@ -18,25 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// issueListCaptureDirEnv names a directory TestTheV2IssueFiltersAnswerOnABuiltServer writes each
-// changed_after page body it reads to, under the names of changedAfterCaptures, and, beside a base
-// build, the base's refusal as base-refused.json: the load client's fixtures, kept in
-// packages/envoy/loadtest/testdata/changedafter. Unset, the test writes nothing.
 const issueListCaptureDirEnv = "ISSUE_LIST_CAPTURE_DIR"
 
-// filtersBaseServerEnv names an envoy-dispatch built at the base commit, which the test asks for
-// each filter of the /api/v2 issue list and which refuses each as an unknown query key. Unset, the
-// base's subtest skips.
 const filtersBaseServerEnv = "DISPATCH_BASE_SERVER"
 
-// changedAfterPadding is how many issues of P01 the test changes between and after its two
-// matches, none of which a status=todo read keeps: 999 beside the first match make the first read's
-// 1,000 examined, 1,000 more the second's, and 99 follow the second match up to the horizon.
 const changedAfterPadding = 999 + 1000 + 99
 
-// builtChangedAfterRows is what arrangeChangedAfterPages wrote: the two AccessTree issues that
-// stand in todo and change after the seed's own events (first and second), the cursor before them,
-// and each change's event id by issue.
 type builtChangedAfterRows struct {
 	cursor        int64
 	first, second string
@@ -44,15 +31,6 @@ type builtChangedAfterRows struct {
 	ids           map[string]int64
 }
 
-// arrangeChangedAfterPages writes, beside database's AccessTree, the changes each kind of
-// changed_after page needs (the plan's "four kinds"): changedAfterPadding open issues of P01 in
-// icebox, and after the seed's events one change of an AccessTree issue of PA in todo, 999 padding
-// changes, 1,000 more, the change of a second such issue, and the last 99. A status=todo read from
-// the cursor then answers the first issue among 1,000 examined (incomplete-with-item), the next
-// read nothing among 1,000 (examined-none), the next the second issue and nothing after it up to
-// the horizon (final-with-item), and a read from the second issue's change nothing up to the
-// horizon (complete-empty). Every change is one event a transaction appends after it takes its
-// transaction id, as events.Broker.Append's does, so the server's horizon proof holds.
 func arrangeChangedAfterPages(t *testing.T, database *store.Store) builtChangedAfterRows {
 	t.Helper()
 	ctx := context.Background()
@@ -130,8 +108,6 @@ func arrangeChangedAfterPages(t *testing.T, database *store.Store) builtChangedA
 	return rows
 }
 
-// builtIssuePage is one page of the built server's /api/v2 issue list, with the cursor members a
-// changed_after page carries and the fields of each item that name or count another issue.
 type builtIssuePage struct {
 	Items []struct {
 		Key              string   `json:"key"`
@@ -156,7 +132,6 @@ type builtIssuePage struct {
 	ChangedComplete *bool  `json:"changed_complete"`
 }
 
-// keys are the page's item keys in its order.
 func (p builtIssuePage) keys() []string {
 	keys := make([]string, len(p.Items))
 	for i, item := range p.Items {
@@ -165,7 +140,6 @@ func (p builtIssuePage) keys() []string {
 	return keys
 }
 
-// builtPage decodes answer as a page, failing on any answer but a 200 page.
 func builtPage(t *testing.T, what string, answer httpAnswer) builtIssuePage {
 	t.Helper()
 	if answer.status != http.StatusOK {
@@ -199,7 +173,6 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 	captureDir := os.Getenv(issueListCaptureDirEnv)
 	baseServer := os.Getenv(filtersBaseServerEnv)
 	if baseServer != "" {
-		// The base's process starts while this tree's still serves.
 		dispatchSlots.reserve(t, 2)
 	}
 	capture := func(t *testing.T, name string, body []byte) {
@@ -360,10 +333,6 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 		}
 	})
 
-	// The advances through the hidden middle and the hidden link, access-03, which the hidden link
-	// states itself, what the outsider still takes from the stating child below the hidden middle,
-	// and the restating child under the hidden link, which originates access-01 to the outsider
-	// alone (own=true): entries are written id:inherited.
 	t.Run("advances and priorities through a hidden issue on both routes", func(t *testing.T) {
 		var statingLevel int
 		if err := database.Pool.QueryRow(ctx, `select priority from issues where key = $1`, corpus.StatingChild).Scan(&statingLevel); err != nil {
@@ -374,7 +343,6 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 			login  string
 			member bool
 		}{{corpus.Member, true}, {corpus.Outsider, false}} {
-			// read answers every item of path's pages of 250, in their order.
 			read := func(path string) builtIssuePage {
 				t.Helper()
 				var all builtIssuePage
@@ -393,8 +361,6 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 				restating, belowStating = "access-01:false,access-03:true", "access-01:true,access-02:true"
 			}
 			for _, route := range []string{"/api/v2/issues?", project + "?"} {
-				// texts are the plain list, key= of the issue and, where the reader reaches the issue
-				// under the anchor, ancestor= of that anchor.
 				texts := func(key, anchor string, reaches bool) []string {
 					paths := []string{route, route + "key=" + key}
 					if reaches {
@@ -453,9 +419,6 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 	})
 
 	t.Run("changed_after= on both routes", func(t *testing.T) {
-		// readUntil reads path until want holds of its page: the server's horizon, on the real
-		// clock, answers only what stands at or below it, which an event write it waits on past
-		// referencesSinceWait can hold back (docs/testing.md, the since read's horizon).
 		readUntil := func(t *testing.T, path string, want func(builtIssuePage) bool) (builtIssuePage, []byte) {
 			t.Helper()
 			var body []byte

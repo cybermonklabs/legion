@@ -466,9 +466,6 @@ func (s *speedTrace) keep(ctx context.Context, sql string, arguments []any) {
 	s.sent = append(s.sent, speedStatement{sent: sql, sql: cursorQuery(sql), arguments: arguments})
 }
 
-// cursorQuery is the query a streamed listing declares its cursor over (splitCursorDeclare), for
-// the statement `declare <cursor> no scroll cursor for <query>` that streamIssues sends, and sent
-// itself for any other statement.
 func cursorQuery(sent string) string {
 	if query, ok := splitCursorDeclare(sent); ok {
 		return query

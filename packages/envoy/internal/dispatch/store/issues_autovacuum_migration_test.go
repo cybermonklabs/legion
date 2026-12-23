@@ -6,22 +6,12 @@ import (
 	"testing"
 )
 
-// issuesAutovacuumVersion is the migration that gives issues its own autovacuum settings, so that
-// autovacuum runs on it under the append's heap-only updates and keeps its pages all-visible for
-// the index-only scans of the list-order indexes (the migration's header says why).
 const issuesAutovacuumVersion = 20261221144802
 
-// issuesMigratedStorageParameters are the storage parameters of issues once every migration has
-// applied, as pg_class.reloptions holds them, sorted: the two autovacuum settings this migration
-// sets, beside the fillfactor of 20261205093459_issues_fillfactor, which applies before it.
 var issuesMigratedStorageParameters = []string{"autovacuum_vacuum_scale_factor=0", "autovacuum_vacuum_threshold=100", "fillfactor=80"}
 
-// issuesStorageParametersBefore are the storage parameters of issues on a store migrated to the
-// version before this migration: the earlier fillfactor alone.
 var issuesStorageParametersBefore = []string{"fillfactor=80"}
 
-// issuesStorageParameters reads the storage parameters of issues from pg_class.reloptions, sorted,
-// and none where the table has none.
 func issuesStorageParameters(t *testing.T, ctx context.Context, store *Store) []string {
 	t.Helper()
 	var options []string

@@ -12,22 +12,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// routeStatusSnapshotRef is the GitHub reference two children of routeStatusSnapshotFixture link,
-// one as its issue and one as its pull request, so ref= names those two: a URL links one issue
-// alone.
 const routeStatusSnapshotRef = "example-org/example-repo#4244"
 
-// routeStatusSnapshotFixture is project TEST on a database of its own: an unrouted root and its
-// three open children, each routed to role:platform-po, which nobody holds, so each reads
-// no_holder; the first two link routeStatusSnapshotRef. cursor is the newest event before the
-// children were created, so a changed_after read from it reads the three of them.
 type routeStatusSnapshotFixture struct {
 	root     string
 	children []string
 	cursor   int64
 }
 
-// seedRouteStatusSnapshot writes routeStatusSnapshotFixture through handler and database.
 func seedRouteStatusSnapshot(t *testing.T, handler http.Handler, database *store.Store) routeStatusSnapshotFixture {
 	t.Helper()
 	if project := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
@@ -68,7 +60,6 @@ func seedRouteStatusSnapshot(t *testing.T, handler http.Handler, database *store
 	return f
 }
 
-// routeStatusSnapshotPage is the part of a /api/v2 issue-list page the snapshot test reads.
 type routeStatusSnapshotPage struct {
 	Items []struct {
 		Key         string  `json:"key"`
@@ -89,7 +80,6 @@ func (p routeStatusSnapshotPage) keys() []string {
 	return keys
 }
 
-// nullText is value as a test message shows it, "null" for nil.
 func nullText[T any](value *T) string {
 	if value == nil {
 		return "null"
@@ -111,9 +101,7 @@ func nullText[T any](value *T) string {
 func TestEachRouteStatusPageAnswersOneSnapshotOfItsIssues(t *testing.T) {
 	t.Parallel()
 	for _, shape := range []struct {
-		name string
-		// total is the total of the read before the writes: the children the read names, all of
-		// them no_holder, and null under changed_after.
+		name   string
 		total  string
 		target func(f routeStatusSnapshotFixture) string
 	}{

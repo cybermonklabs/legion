@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// appendWrittenIssueColumns is every column of issues that the event append's update writes, on
-// every event of an issue (events.Broker.QueueAppendWithLogins). No index of issues covers one of
-// them, so Postgres can make that update heap-only, which adds no entry to any index of issues; an
-// index that covered one would take an entry on every append.
 var appendWrittenIssueColumns = []string{"last_seq", "last_event_at", "last_event_at_seq", "updated_at"}
 
 // The two indexes of issues in the listing's order (migrations 20261204123440_issues_list_order
@@ -114,11 +110,6 @@ func TestTheListOrderIndexesHoldTheListOrder(t *testing.T) {
 	}
 }
 
-// deparsedIssueStatusCase is the `case` issueStatusCase holds, as PostgreSQL deparses it in
-// an index's key (pg_get_indexdef of the column): the text an index of issues on that expression
-// shows. It builds such an index in a transaction it rolls back, on a temporary table named i, the
-// listing's alias of issues, with issues' own columns (`like issues`), so the `case`, which names
-// i.status, parses there as the listing writes it, and deparses as an index of issues does.
 func deparsedIssueStatusCase(t *testing.T, database *store.Store) string {
 	t.Helper()
 	ctx := context.Background()

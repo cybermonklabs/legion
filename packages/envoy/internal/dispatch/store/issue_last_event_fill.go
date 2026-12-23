@@ -35,9 +35,6 @@ func IssueLastEventOnConflict(alias string) string {
 // that each committed batch of the fill locks and writes a row for.
 const IssueLastEventIDFillBatch = 1000
 
-// issueLastEventUnfilled is the where clause of the fill over the issues aliased i: each issue
-// that has an event and no row of issue_last_event, which a batch locks and writes a row for and
-// the count after an empty batch counts.
 const issueLastEventUnfilled = `where not exists (select 1 from issue_last_event l where l.key = i.key)
 			  and exists (select 1 from events e where e.issue_key = i.key)`
 
@@ -47,10 +44,6 @@ const (
 	issueLastEventIDFillWaitBound   = 5 * time.Minute
 )
 
-// issueLastEventIDFill holds the batch size, backoff waits, wait bound and optional test hooks
-// for filling issue_last_event. The release pass uses FillIssueLastEventIDs with the defaults
-// above; tests construct a value with shorter waits and bound directly. Every caller sets the
-// first four fields.
 type issueLastEventIDFill struct {
 	batch       int
 	initialWait time.Duration
@@ -107,8 +100,6 @@ func (f issueLastEventIDFill) run(ctx context.Context, s *Store) (int64, error) 
 			continue
 		}
 
-		// A pass that locked nothing under `skip locked` does not prove no unfilled issue remains:
-		// another transaction may hold the last unfilled row. Count with a plain read (no lock wait).
 		var remaining int64
 		if err := s.Pool.QueryRow(ctx, `
 			select count(*)
@@ -141,16 +132,12 @@ func (f issueLastEventIDFill) run(ctx context.Context, s *Store) (int64, error) 
 }
 
 func fillIssueLastEventIDsBatch(ctx context.Context, s *Store, batch int) (int64, error) {
-	// A batch is a transaction like any other, so it is marked like any other: nothing it runs
-	// may take a second pooled connection while it is open.
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("begin an issue_last_event fill batch: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// Each issue's newest event id is IssueNewestEventID's grouped read, and its project key the
-	// issue row's, which the batch holds.
 	tag, err := tx.Exec(ctx, `
 		with batch as materialized (
 			select i.key, i.project_key

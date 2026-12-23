@@ -374,9 +374,6 @@ func (w *countingWriter) Write(body []byte) (int, error) {
 
 func (w *countingWriter) WriteHeader(int) {}
 
-// failAfterArmedWriter is a ResponseWriter that succeeds until armed is set, after which every
-// Write fails with err. It models a connection that breaks during the gzip trailer write after
-// the handler has returned.
 type failAfterArmedWriter struct {
 	*httptest.ResponseRecorder
 	armed bool
@@ -420,7 +417,6 @@ func TestAGzippedAnswerWhoseTrailerFailsIsAnEarlyEnd(t *testing.T) {
 			if _, err := w.Write(payload); err != nil {
 				t.Fatalf("write body: %v", err)
 			}
-			// Flush the body through gzip so only the trailer bytes remain for finish().
 			if err := http.NewResponseController(w).Flush(); err != nil {
 				t.Fatalf("flush body before trailer: %v", err)
 			}

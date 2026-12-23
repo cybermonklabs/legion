@@ -12,23 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed"
 )
 
-// listSeedSizes are the sizes of the list seed on the stack, c-limits' corpus of
-// dispatch://INFRA-7293: 22,890 roster sessions, a person with 10,000 marks and 10,000 threads to
-// ten sessions and one with 10,000 threads to 10,000 sessions, an issue with 10,000 comments and
-// 10,000 events and a document with 10,000 comments. They are the page tests' own sizes, so the
-// stack measures the routes on the corpus whose rows read those tests bound.
 func listSeedSizes() listseed.Sizes { return listseed.TestSizes() }
 
-// expireListRoster makes the roster the list seed stored stale. The seed stores it for ten years,
-// so that a test reads it with no listener; on the stack, Dispatch has to ask the listener's
-// front for its roster as production asks its listener, once each stored answer is
-// routeRosterTTL old, so the first read of every step fetches and stores the front's answer. A
-// later answer Dispatch stored over the seed's in the meantime is left alone: it expires by
-// itself.
 const expireListRoster = `update public.route_roster set expires_at = sent_at where sent_at = $1`
 
-// seedLists writes the list seed of sizes on the database db reaches, which Dispatch serves, and
-// makes its stored roster stale.
 func seedLists(ctx context.Context, db listseed.DB, sizes listseed.Sizes) (listseed.Corpus, error) {
 	corpus, err := listseed.Seed(ctx, db, sizes)
 	if err != nil {
@@ -40,13 +27,6 @@ func seedLists(ctx context.Context, db listseed.DB, sizes listseed.Sizes) (lists
 	return corpus, nil
 }
 
-// runSeedLists is `loadgen seed-lists`, which `stack.sh seed --corpus dispatch-seed` runs while
-// Dispatch serves the database the seed builds: the list seed (listseed.Seed, the one body the
-// page tests seed too) at listSeedSizes, over a direct connection to Postgres, then the token half
-// that loadgen seed-tokens runs alone (seedTokens): one personal agent token for each of person-0
-// to person-6, minted through Dispatch's own route as that person, so each token is a row of the
-// seed's template and of every clone of it. The tokens are kept in $LOADTEST_ROOT/tokens.json,
-// readable by its owner alone, which a route of the token identity reads.
 func runSeedLists(args []string) error {
 	fs := flag.NewFlagSet("seed-lists", flag.ExitOnError)
 	var ef endpointFlags

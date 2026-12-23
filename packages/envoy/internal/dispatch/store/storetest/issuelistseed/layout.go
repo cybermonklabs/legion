@@ -12,31 +12,17 @@ import (
 	"time"
 )
 
-// layout is one profile's corpus as Go decides it before any row is written: every issue with its
-// project, number, parent, status, fields and moments, the priorities with the issues that state
-// them, and the pins. Seed's statements write it; nothing here reads or writes the database, so
-// the same profile lays out the same corpus on every run.
 type layout struct {
 	corpus     Corpus
 	projects   []project
-	issues     []issue // in the order they were made, which is the order they are copied in
+	issues     []issue
 	priorities []priority
 	pins       []int
-	// events are every issue's events, in the order they were appended, which is the order of
-	// their ids.
-	events []event
-	// access is AccessTree's private project and its people; nil in every other profile.
-	access *access
-	// blockedBy are AccessTree's blocked_by links that cross into its private project: for each
-	// issue it names, the issues that block it, indexes of issues, in place of the ones it draws
-	// (issue.blockers), which are always of its own project.
-	blockedBy map[int][]int
+	events     []event
+	access     *access
+	blockedBy  map[int][]int
 }
 
-// event is one event of an issue: its owner, its seq under that owner, its type and moment, and
-// for a whole-issue event the status and closed_at the issue stood in after it and the fields it
-// changed. A child.added names the child, an index of the layout's issues; every other event
-// names none (-1).
 type event struct {
 	issue   int
 	seq     int
@@ -48,16 +34,12 @@ type event struct {
 	child   int
 }
 
-// project is one project the seed writes: its key, how many issues it holds, the repository an
-// issue of it with none of its own resolves to (empty for none), and its six components.
 type project struct {
 	key         string
 	issues      int
 	defaultRepo string
 }
 
-// access is what makes AccessTree's second project private: its key, its owner, the person its
-// access list names and a full member it does not.
 type access struct {
 	project  string
 	owner    string
@@ -65,9 +47,6 @@ type access struct {
 	outsider string
 }
 
-// priority is one priority the seed writes, the issues that state its `advances` relation (each
-// a tree's root, so every issue below it inherits it), and the issues and open issues its list
-// holds, counted down those trees.
 type priority struct {
 	id     string
 	title  string
@@ -76,37 +55,30 @@ type priority struct {
 	open   int
 }
 
-// issue is one issue of the layout. parent indexes the layout's issues, -1 for a root. Every
-// field the issues table holds is decided here; the moments of its events are updated (its
-// issue.updated), claimed and closed, zero where it has no such event.
 type issue struct {
-	key       string
-	project   int
-	number    int
-	parent    int
-	depth     int
-	hash      uint64
-	open      bool
-	status    string
-	title     string
-	labels    []string
-	priority  any
-	rank      string
-	repo      any
-	assignee  any
-	route     any
-	createdBy string
-	claimedBy any
-	created   time.Time
-	updated   time.Time
-	claimed   time.Time
-	closed    time.Time
-	eventless bool
-	// components are the ids of its own explicit attachment, none where it inherits.
-	components []string
-	// lastSeq, lastEventAt and updatedAt are what its events leave on its row, as the broker's
-	// append keeps them: the seq and moment of its newest event, and that moment as updated_at
-	// (the moment it was made, for an issue with no event).
+	key         string
+	project     int
+	number      int
+	parent      int
+	depth       int
+	hash        uint64
+	open        bool
+	status      string
+	title       string
+	labels      []string
+	priority    any
+	rank        string
+	repo        any
+	assignee    any
+	route       any
+	createdBy   string
+	claimedBy   any
+	created     time.Time
+	updated     time.Time
+	claimed     time.Time
+	closed      time.Time
+	eventless   bool
+	components  []string
 	lastSeq     int
 	lastEventAt time.Time
 	updatedAt   time.Time
@@ -120,9 +92,6 @@ var Epoch = time.Date(2026, 5, 15, 0, 0, 0, 0, time.UTC)
 
 const creationSpan = 180 * 24 * time.Hour
 
-// The people every profile names: person-0 to person-9, each a full member who has signed in.
-// person-0 owns every project, is every project's default assignee and pins issues
-// (pinsPerProfile); person-1 and person-2 are AccessTree's member and outsider.
 const people = 10
 
 // Login is the n'th person's login.
@@ -135,19 +104,12 @@ func Login(n int) string { return "person-" + strconv.Itoa(n) }
 // another project.
 const LargestProjectReader = "person-11"
 
-// sessions is how many sessions write the issues and hold the claims: the n'th session's actor is
-// sessionActors[n] (sessionActor(n)), whose owner is person n mod 10.
 const sessions = 200
 
-// pinsPerProfile is how many open issues person-0 pins in each profile, an even spread of them:
-// `?pinned=true` as person-0 answers them, about 50 KB at the listing's size.
 const pinsPerProfile = 40
 
-// productionSizes are the issues of production's 25 projects on 2026-12-03, largest first.
 var productionSizes = []int{7558, 2816, 2397, 2243, 1094, 1050, 108, 49, 39, 25, 22, 22, 17, 12, 12, 9, 8, 6, 5, 4, 2, 2, 1, 1, 0}
 
-// group is a part of a grouped profile's issues: the issues one priority's list holds (priority
-// true), or those that advance none. Its trees are cut from its issues; open of them are open.
 type group struct {
 	priority bool
 	size     int
@@ -155,15 +117,12 @@ type group struct {
 	specials []special
 }
 
-// special is a tree of a size and shape of its own, cut first from its group's issues where the
-// group holds that many: a heap of size issues in which each issue has up to branching children.
 type special struct {
 	role      string
 	size      int
 	branching int
 }
 
-// The roles of the special trees, by which the corpus names their roots.
 const (
 	roleSubtree869 = "subtree-869"
 	roleSubtree525 = "subtree-525"
@@ -171,12 +130,6 @@ const (
 	roleDeep       = "deep"
 )
 
-// productionGroups are production's priority lists on 2026-12-03, largest first, with the issues
-// and open issues each holds, eight smaller priorities that hold the rest of the 11,106 issues that
-// advance one, and the 6,396 issues that advance none. The smaller lists and the issues advancing
-// none share the 1,539 open issues the four largest lists leave of 5,012, in proportion to their
-// sizes. The 869-issue subtree is under the largest priority, the 525-issue one under the second,
-// the parent of 20 under the third, and the tree 6 levels deep advances none.
 var productionGroups = []group{
 	{priority: true, size: 3865, open: 1086, specials: []special{{roleSubtree869, 870, 4}}},
 	{priority: true, size: 2964, open: 1284, specials: []special{{roleSubtree525, 526, 4}}},
@@ -193,53 +146,33 @@ var productionGroups = []group{
 	{size: 6396, open: 1167, specials: []special{{roleDeep, 100, 2}}},
 }
 
-// productionIssues and productionOpen are production's issue counts, which Scale scales by.
 const (
 	productionIssues = 17502
 	productionOpen   = 5012
 )
 
-// tenfoldIssues and tenfoldLargest are Tenfold's issues and its largest project's: ten times the
-// 16,371 issues of the baseline that R7 of dispatch://INFRA-7548 names, and ten times P01's 7,558.
 const (
 	tenfoldIssues  = 163710
 	tenfoldLargest = 75580
 )
 
-// The roles of Tenfold's two subtrees, ten times production's 869 and 525 issues below their roots.
 const (
 	roleSubtree8690 = "subtree-8690"
 	roleSubtree5250 = "subtree-5250"
 )
 
-// tenfoldTrees are Tenfold's special trees in the place of production's, by production's role:
-// the subtrees of 869 and 525 issues below their roots at ten times their issues, 8,690 and 5,250,
-// with 6 children an issue, the fewest that keep each 5 levels deep below its root as production's
-// trees of 4 children an issue are; so no tree of Tenfold is deeper than production's deepest. The
-// parent of 20 and the tree 6 levels deep stand for their shape, 20 children and 6 levels, which
-// ten times their issues would change, so Tenfold keeps them as production has them.
 var tenfoldTrees = map[string]special{
 	roleSubtree869: {roleSubtree8690, 8691, 6},
 	roleSubtree525: {roleSubtree5250, 5251, 6},
 }
 
-// productionSwapEvery and tenfoldSwapEvery are how far apart swapHalves swaps a group's issues:
-// every 32nd of the first half in Production (and Scale), about 8% of the parents in another
-// project; and every 27th in Tenfold, whose trees cut from consecutive issues of a group cross from
-// one project into the next less often, its projects being ten times larger, so it swaps more of
-// them to hold the same share (77‰ of the parents in both).
 const (
 	productionSwapEvery = 32
 	tenfoldSwapEvery    = 27
 )
 
-// regularTreeSizes are the sizes of the trees cut from a group after its special ones, repeated in
-// order, each a binary heap, so the largest reaches 3 levels below its root: 74 issues over 20
-// trees, which with the special trees gives about 75% of the issues a parent, as production has.
 var regularTreeSizes = []int{1, 4, 2, 1, 6, 3, 1, 5, 2, 10, 1, 3, 5, 1, 2, 8, 4, 1, 3, 11}
 
-// openStatusShares are production's shares of the open statuses on 2026-12-03, in thousandths.
-// Every issue that is not open is done.
 var openStatusShares = []struct {
 	status   string
 	perMille int
@@ -248,12 +181,8 @@ var openStatusShares = []struct {
 	{"icebox", 67}, {"needs_review", 55}, {"testing", 30}, {"retro", 18},
 }
 
-// labelWords are the labels the seed draws from; none is `legion` or a `repo:` label, which mean
-// more to the server than a label does.
 var labelWords = []string{"bug", "perf", "docs", "api", "web", "ci", "store", "ux", "flaky", "security"}
 
-// titleVerbs and titleWords make the titles: a verb, then words, to between 101 and 140
-// characters.
 var (
 	titleVerbs = strings.Fields(`Keep Make Read Hold Refuse Answer Count Move Split Bound Name Record Mark Measure Write Stream Cache Order Check Ship`)
 	titleWords = strings.Fields(`the stream listing cursor of project subtree reader page filter and index trigger event priority
@@ -263,8 +192,6 @@ var (
 		lease lock retry backoff in on for each when its`)
 )
 
-// The fields an issue draws from its hash, one stream each, so a change to one rule moves no
-// other.
 const (
 	drawTitle uint64 = iota + 1
 	drawLabels
@@ -279,18 +206,14 @@ const (
 	drawLinks
 )
 
-// draw is the issue's value of one field's stream.
 func (i *issue) draw(field uint64) uint64 { return mix(i.hash + field*0x9e3779b97f4a7c15) }
 
-// mix is SplitMix64's finalizer: a well spread 64-bit value from any 64-bit value.
 func mix(n uint64) uint64 {
 	n = (n ^ (n >> 30)) * 0xbf58476d1ce4e5b9
 	n = (n ^ (n >> 27)) * 0x94d049bb133111eb
 	return n ^ (n >> 31)
 }
 
-// keyHash is the hash every field of the issue key draws from: the first eight bytes of
-// md5("issuelistseed/issue/<key>").
 func keyHash(key string) uint64 {
 	sum := md5.Sum([]byte("issuelistseed/issue/" + key))
 	return mix(binary.LittleEndian.Uint64(sum[:8]))
@@ -303,9 +226,6 @@ func ID(kind string, n int) string {
 	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
 }
 
-// interleave deals sum(sizes) slots to the parts sizes names, each slot to the part furthest behind
-// its share of the slots dealt so far, the first such part on a tie: part k takes exactly sizes[k]
-// slots, spread evenly over the whole.
 func interleave(sizes []int) []int {
 	total := 0
 	for _, size := range sizes {
@@ -327,11 +247,8 @@ func interleave(sizes []int) []int {
 	return slots
 }
 
-// spread reports whether item k of n is one of the m that an even spread over the n picks.
 func spread(k, m, n int) bool { return (k+1)*m/n > k*m/n }
 
-// apportion splits total over weights by their shares, the largest remainders taking what the
-// floors leave, the first on a tie.
 func apportion(total int, weights []int) []int {
 	sum := 0
 	for _, weight := range weights {
@@ -358,16 +275,12 @@ func apportion(total int, weights []int) []int {
 	return counts
 }
 
-// builder holds a layout's issues while it is made, by place: a grouped profile numbers its places
-// project by project, and order is the order the places were made in, which interleaves the
-// projects.
 type builder struct {
 	projects []project
 	issues   []issue
 	order    []int
 }
 
-// newBuilder lays out the places of projects, each project's issues numbered from 1.
 func newBuilder(projects []project) *builder {
 	b := &builder{projects: projects}
 	for index, p := range projects {
@@ -378,7 +291,6 @@ func newBuilder(projects []project) *builder {
 	return b
 }
 
-// add appends one issue of project index, with its number and parent, and answers its place.
 func (b *builder) add(projectIndex, number, parent int) int {
 	key := b.projects[projectIndex].key + "-" + strconv.Itoa(number)
 	depth := 0
@@ -389,8 +301,6 @@ func (b *builder) add(projectIndex, number, parent int) int {
 	return len(b.issues) - 1
 }
 
-// plant makes nodes one tree, a heap in which the node at position k hangs under the node at
-// (k-1)/branching.
 func (b *builder) plant(nodes []int, branching int) {
 	for position, place := range nodes {
 		node := &b.issues[place]
@@ -403,9 +313,6 @@ func (b *builder) plant(nodes []int, branching int) {
 	}
 }
 
-// swapHalves swaps every every'th issue of the first half of a group's list (from the 8th) with
-// the one half the list further on, which lies in another project: so a share of the trees cut
-// from the list hang an issue of one project under an issue of another, as production's do.
 func swapHalves(list []int, every int) {
 	half := len(list) / 2
 	for k := 7; k < half; k += every {
@@ -413,11 +320,6 @@ func swapHalves(list []int, every int) {
 	}
 }
 
-// groupedLayout lays out a profile of projects whose issues fall into groups: each group's issues
-// spread evenly over every project's (interleave), every swapEvery'th of its first half swapped
-// with one of its second (swapHalves), its trees cut from them, the special trees first, and the
-// roots of a priority group's trees each stating that group's priority, prefix and its number its
-// id. It answers the layout and the issues of each special tree, by role, and of the largest tree.
 func groupedLayout(profile string, projects []project, groups []group, prefix string, swapEvery int) (*layout, map[string][]int, []int) {
 	b := newBuilder(projects)
 	sizes := make([]int, len(groups))
@@ -494,10 +396,6 @@ func groupedLayout(profile string, projects []project, groups []group, prefix st
 	return l, roles, remap(largest)
 }
 
-// finish turns the builder's places into the layout's issues in the order they were made: their
-// statuses, an even spread of production's open statuses over the open issues in that order; each
-// issue's fields and moments; and the priorities' roots as indexes of those issues. It answers the
-// layout and each place's index in it.
 func (b *builder) finish(priorities []priority) (*layout, []int) {
 	index := make([]int, len(b.issues))
 	for made, place := range b.order {
@@ -540,14 +438,6 @@ func (b *builder) finish(priorities []priority) (*layout, []int) {
 	return l, index
 }
 
-// fill decides an issue's fields and the moments of its events from its hash, as production's
-// issues carry them on 2026-12-03: a title of 101 to 140 characters; labels on about 34% of the
-// issues, 0.4 of one an issue; a priority of its own on nine roots in ten and one child in eight; a
-// repository of its own on two roots in three and every second child; an assignee on 39 issues in
-// 40; a route on one in 100; the writer a session on seven in ten; and a claim, by a session, on
-// every open issue in flight and three in five of those in `todo`, about 14% of the issues. Its
-// issue.updated comes up to three days after it was made, its claim up to six hours after that,
-// and its close up to 14 days after its update.
 func (l *layout) fill(node *issue) {
 	projectKey := l.projects[node.project].key
 	node.title = title(node)
@@ -609,9 +499,6 @@ func (l *layout) fill(node *issue) {
 	}
 }
 
-// blockers are the numbers of the issues this one is blocked by: about 31% of the issues draw 1
-// to 4 of them, 0.56 an issue in all, the issues 1, 3, 7 and 12 numbers before it that its
-// project holds.
 func (i *issue) blockers() []int {
 	pick := i.draw(drawLinks)
 	if pick%100 >= 31 {
@@ -635,14 +522,10 @@ func (i *issue) blockers() []int {
 	return numbers
 }
 
-// componentsPerProject is how many components each project's architecture model holds.
 const componentsPerProject = 6
 
-// componentID is the id of a project's n'th component, from 0.
 func componentID(n int) string { return "component-" + strconv.Itoa(n+1) }
 
-// title is the issue's title: a verb, then words its hash picks, up to a length of 112 to 140
-// characters it also picks, so the title is 101 to 140 characters long.
 func title(node *issue) string {
 	pick := node.draw(drawTitle)
 	limit := 112 + int(pick%29)
@@ -657,8 +540,6 @@ func title(node *issue) string {
 	}
 }
 
-// rank is the board key of an issue numbered number: base 62, four digits, in the order of the
-// numbers, as a board key compares (bytes, collation "C"), up to maxRankedNumber.
 func rank(number int) string {
 	const digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 	key := []byte("0000")
@@ -668,14 +549,8 @@ func rank(number int) string {
 	return string(key)
 }
 
-// maxRankedNumber is the largest number rank keeps in order: its number·100 fits in four base-62
-// digits (62⁴ = 14,776,336), and from 147,764 on the keys wrap.
 const maxRankedNumber = (62*62*62*62 - 1) / 100
 
-// inFlightStatuses and seedActor are model.IssueStatusesInFlight and model.Actor's JSON as far as
-// the corpus fills it: the corpora sit under the store, which imports no domain module
-// (.dispatch/architecture/dispatch-corpora.md), and TestTheCorpusWritesTheServersVocabulary holds
-// both to the server's.
 var inFlightStatuses = []string{"in_progress", "testing", "needs_review", "retro"}
 
 type seedActor struct {
@@ -702,15 +577,11 @@ type seedActorAct struct {
 	Scopes        []string `json:"scopes,omitempty"`
 }
 
-// userActors are person-0 to person-9's actors (userActor) and sessionActors the sessions'
-// (sessionActor), each encoded once as a jsonb column holds it, which an issue's writer and claim
-// index.
 var (
 	userActors    = encodedActors(people, userActor)
 	sessionActors = encodedActors(sessions, sessionActor)
 )
 
-// encodedActors are actor(0) to actor(n-1), each as a jsonb column holds it (encodeActor).
 func encodedActors(n int, actor func(int) seedActor) []string {
 	encoded := make([]string, n)
 	for k := range encoded {
@@ -719,13 +590,8 @@ func encodedActors(n int, actor func(int) seedActor) []string {
 	return encoded
 }
 
-// userActor is person n's actor as a signed-in browser's write records it.
 func userActor(n int) seedActor { return seedActor{Kind: "user", ID: Login(n), Proven: true} }
 
-// sessionActor is the n'th session's actor as a write under a token the secrets broker issued for
-// a person records it: the session the token proved, the origin the session sent, the person it
-// acts for, and the act that names it (the api package's bearerSessionActor). A claim's actor is
-// such an actor too, whole.
 func sessionActor(n int) seedActor {
 	id := ID("session", n)
 	owner := Login(n % people)
@@ -747,7 +613,6 @@ func sessionActor(n int) seedActor {
 	}
 }
 
-// encodeActor is actor as a jsonb column holds it.
 func encodeActor(actor seedActor) string {
 	encoded, err := json.Marshal(actor)
 	if err != nil {
@@ -756,10 +621,6 @@ func encodeActor(actor seedActor) string {
 	return string(encoded)
 }
 
-// count plans the events (planEvents), fills each priority's counts, down the trees its roots
-// stand at the top of, each issue once where one root stands in another's tree, each project's and
-// the corpus's totals and windows, and picks person-0's pins. Seed calls it once, on the profile's
-// whole layout, before it writes a row.
 func (l *layout) count() {
 	children := l.planEvents()
 	for k := range l.priorities {
@@ -823,9 +684,6 @@ func (l *layout) count() {
 	}
 }
 
-// newestTenth is the window, in whole seconds, that holds the newest tenth of moments: from the
-// moment nine tenths of them in, in time order, to a second past the newest. The zero window for
-// no moment.
 func newestTenth(moments []time.Time) Window {
 	if len(moments) == 0 {
 		return Window{}
@@ -837,15 +695,6 @@ func newestTenth(moments []time.Time) Window {
 	}
 }
 
-// planEvents lays out every issue's events, as the routes that make and change an issue append
-// them: its issue.created, standing in triage; an issue.updated that moves it to its status (to
-// in_progress for a done issue, and its priority alone for one that stays in triage); an
-// issue.claimed where it is claimed; an issue.closed where it is done; and a child.added for each
-// child, a minute after the later of the two was made, since a child made before its parent was
-// moved under it. An issue with no event appends none, child.added included. Each issue's events
-// take their seq in the order of their moments, and the log takes them all in that order, so its
-// ids rise with time as a deployment's do. It sets each issue's lastSeq, lastEventAt and
-// updatedAt from its events, and answers each issue's children.
 func (l *layout) planEvents() [][]int {
 	children := make([][]int, len(l.issues))
 	owned := make([][]event, len(l.issues))
@@ -902,8 +751,6 @@ func maxTime(a, b time.Time) time.Time {
 	return a
 }
 
-// groupedProjects are the projects P01 onwards of sizes, in their order, the first six with a
-// default repository.
 func groupedProjects(sizes []int) []project {
 	projects := make([]project, len(sizes))
 	for index, size := range sizes {
@@ -915,7 +762,6 @@ func groupedProjects(sizes []int) []project {
 	return projects
 }
 
-// productionLayout is Production's layout.
 func productionLayout() *layout {
 	projects := groupedProjects(productionSizes)
 	l, roles, largest := groupedLayout("production", projects, productionGroups, "priority-", productionSwapEvery)
@@ -936,10 +782,6 @@ func productionLayout() *layout {
 	return l
 }
 
-// tenfoldLayout is Tenfold's layout: Production's 25 projects with P01 at 75,580 issues and the
-// other 24 production's apportioned over the 88,130 issues the 163,710 leave, and production's
-// groups scaled to 163,710 as Scale scales them, tenfoldTrees in the place of the two subtrees, with
-// its walk reader on P01 (LargestProjectReader).
 func tenfoldLayout() *layout {
 	sizes := append([]int{tenfoldLargest}, apportion(tenfoldIssues-tenfoldLargest, productionSizes[1:])...)
 	l, roles, largest := groupedLayout("tenfold", groupedProjects(sizes), scaleGroups(tenfoldIssues, tenfoldTrees), "priority-", tenfoldSwapEvery)
@@ -949,8 +791,6 @@ func tenfoldLayout() *layout {
 	return l
 }
 
-// scaleLayout is Scale(n)'s layout: one project, PS, of n issues, its groups production's scaled
-// to n (scaleGroups), each special tree written where its group holds it.
 func scaleLayout(n int) *layout {
 	projects := []project{{key: "PS", issues: n, defaultRepo: "example-org/ps"}}
 	l, roles, largest := groupedLayout("scale", projects, scaleGroups(n, nil), "scale-", productionSwapEvery)
@@ -959,10 +799,6 @@ func scaleLayout(n int) *layout {
 	return l
 }
 
-// scaleGroups are productionGroups scaled by n over production's 17,502 issues: each priority's
-// list and its open issues rounded down, the issues advancing none taking the issues the lists
-// leave and, of them, the open issues production's share of n leaves; each special tree
-// production's, or the one trees holds under its role.
 func scaleGroups(n int, trees map[string]special) []group {
 	groups := make([]group, len(productionGroups))
 	sized, opened := 0, 0
@@ -990,8 +826,6 @@ func scaleGroups(n int, trees map[string]special) []group {
 	return groups
 }
 
-// nameTrees names in the corpus the roots of the special trees, the largest tree's root and the
-// issues below it, the first issue 3 levels below that root, and that tree's last issue, a leaf.
 func (l *layout) nameTrees(roles map[string][]int, largest []int) {
 	root := func(role string) string {
 		if nodes := roles[role]; len(nodes) > 0 {
@@ -1012,20 +846,11 @@ func (l *layout) nameTrees(roles map[string][]int, largest []int) {
 	l.corpus.Leaf = l.issues[largest[len(largest)-1]].key
 }
 
-// The shape of AccessTree: a tree of accessTreeIssues issues under its root, each issue with up to
-// three children, so its deepest issues are 6 levels below the root; a chain of
-// accessChainDepth links; two roots with no child; and the stating child, the issue below it and
-// the restating child, three more issues of the tree, under its two issues of the private project.
 const (
 	accessTreeIssues = 900
 	accessChainDepth = 32
 )
 
-// The places in AccessTree's tree of the issues its two chains through the private project name
-// (accessTreeLayout): the hidden middle (accessHiddenMiddle, of PB) under accessAboveHidden, of
-// PA, with accessVisibleChild, of PA, under it and accessVisibleGrandchild, of PA, under that; and
-// accessPriorityTop, of PA, with accessHiddenLink, of PB, under it, accessBelowHiddenLink, of PA,
-// under that and accessUnderBelowHiddenLink, of PA, under that.
 const (
 	accessAboveHidden          = 1
 	accessPriorityTop          = 2
@@ -1037,34 +862,12 @@ const (
 	accessUnderBelowHiddenLink = 85
 )
 
-// The priorities AccessTree's hidden middle, its priority top and its stating child hold of their
-// own, each passed down to the issues below it that hold none.
 const (
 	accessHiddenMiddlePriority = int16(2)
 	accessPriorityTopPriority  = int16(3)
 	accessStatingChildPriority = int16(1)
 )
 
-// accessTreeLayout is AccessTree's layout. An issue of the tree is in PB, the private project,
-// where it is the third child of its parent at an even depth (2, 4 or 6), and in PA otherwise, so
-// an issue of PA at depth 3 or 5 hangs under an issue of PB, which hangs under one of PA. The
-// chain is PA's. The tree's root's first two children, the hidden middle's parent and the priority
-// top, state access-01, the hidden link states access-03, and the tree's issue at position 899, a
-// leaf of PA 6 levels down, has no event.
-//
-// Two chains of the tree pass through PB, each with priorities fixed in place of the ones its
-// issues draw. The hidden middle holds a priority of its own, which the visible child below it and
-// the visible grandchild below that, holding none, inherit. The priority top, of PA, holds one,
-// and the hidden link below it, of PB, the issue below that and the issue below that, of PA and
-// holding none, inherit it. The two roots after the chain, of PA and with no child, are blocked
-// across into PB, in place of the links they draw: the first by the hidden middle alone, the second
-// by the hidden middle and two issues of PA. Last come the stating child, of PA under the hidden
-// middle, which holds a priority of its own and states access-02, and the issue below it, of PA,
-// which holds neither: what a reader that may not read the hidden middle still takes from an issue
-// below it; and the restating child, of PA under the hidden link and holding no priority, which
-// states access-01 as the priority top above the hidden link does, so a reader that may not read
-// the hidden link reads it to originate access-01. They come after every other issue so that no
-// issue the corpus names changes its key.
 func accessTreeLayout() *layout {
 	projects := []project{{key: "PA", defaultRepo: "example-org/pa"}, {key: "PB"}}
 	b := &builder{projects: projects}

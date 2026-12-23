@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// fixtureText is the request lines of testdata/accesslog/name as their text, in the file's order.
 func fixtureText(t *testing.T, name string) []string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join("testdata", "accesslog", name))
@@ -37,9 +36,6 @@ func fixtureText(t *testing.T, name string) []string {
 	return out
 }
 
-// capturedFixture reads the request lines of testdata/accesslog/name, a fixture a Job run writes
-// to its bucket and the orchestrator commits, and skips the row while the file is not committed,
-// naming the run that writes it.
 func capturedFixture(t *testing.T, name, writtenBy string) []accessLine {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join("testdata", "accesslog", name))
@@ -52,15 +48,10 @@ func capturedFixture(t *testing.T, name, writtenBy string) []accessLine {
 	return judgedLines(t, string(b))
 }
 
-// fieldPattern matches one key=value field of a request line, its value plain or Go-quoted, with
-// the space before it.
 func fieldPattern(key string) *regexp.Regexp {
 	return regexp.MustCompile(`(?:^| )` + regexp.QuoteMeta(key) + `=(?:"(?:[^"\\]|\\.)*"|[^ ]*)`)
 }
 
-// withFields is a captured request line with each field of set holding its value, as slog writes
-// it, a field the line lacks added at its end, and each field of drop taken out; every other field
-// keeps its text and its place.
 func withFields(line string, set map[string]string, drop ...string) string {
 	for _, key := range drop {
 		line = fieldPattern(key).ReplaceAllLiteralString(line, "")
@@ -82,13 +73,11 @@ func withFields(line string, set map[string]string, drop ...string) string {
 	return line
 }
 
-// linesOf reads the text lines as one log.
 func linesOf(t *testing.T, text ...string) []accessLine {
 	t.Helper()
 	return judgedLines(t, strings.Join(text, "\n"))
 }
 
-// issueListMix is the committed route mix of the issue list's forms.
 func issueListMix(t *testing.T) *routeMix {
 	t.Helper()
 	mix, err := loadRouteMix(issueListMixName)
@@ -98,10 +87,8 @@ func issueListMix(t *testing.T) *routeMix {
 	return &mix
 }
 
-// formAgent is the User-Agent the load client sends a form's requests with.
 func formAgent(form string) string { return issueListUserAgent + form }
 
-// reportOf is the issue list's report of lines.
 func reportOf(t *testing.T, lines []accessLine, mix *routeMix, offered map[string]int) issueListReport {
 	t.Helper()
 	rep, err := issueListReportOf(lines, mix, offered)
@@ -111,7 +98,6 @@ func reportOf(t *testing.T, lines []accessLine, mix *routeMix, offered map[strin
 	return rep
 }
 
-// rowNamed is the row of rows named name.
 func rowNamed(t *testing.T, rows []issueListRow, name string) issueListRow {
 	t.Helper()
 	for _, r := range rows {
@@ -123,7 +109,6 @@ func rowNamed(t *testing.T, rows []issueListRow, name string) issueListRow {
 	return issueListRow{}
 }
 
-// lineTime is a request line's time as Dispatch's text handler writes it.
 func lineTime(at time.Time) string { return at.UTC().Format("2006-01-02T15:04:05.000Z07:00") }
 
 // TestTheAccessLogJudgeGroupsByFormAndSizeClass holds the issue list's report to the rows it puts
@@ -158,7 +143,6 @@ func TestTheAccessLogJudgeGroupsByFormAndSizeClass(t *testing.T) {
 	})
 	t.Run("production's sizes", func(t *testing.T) {
 		rep := reportOf(t, readFixture(t, "issue-list-production.txt"), nil, nil)
-		// The 47-byte page and an answer of 1,772 bytes are below 2 KB.
 		if want := []int{2, 1, 1, 1, 1}; rep.Requests != 6 || !slices.Equal(rep.ClassLines, want) {
 			t.Fatalf("production's lines read %d requests in the classes %v, want 6 in %v", rep.Requests, rep.ClassLines, want)
 		}
@@ -170,7 +154,6 @@ func TestTheAccessLogJudgeGroupsByFormAndSizeClass(t *testing.T) {
 		if r := rowNamed(t, rep.Routes, issueListV2Route); r.Completed != 1 || r.DBMs.P50 != 140 {
 			t.Fatalf("GET /api/v2/issues read %+v, want its one line", r)
 		}
-		// Production's build logs no advances_form, so none of its lines is in the list.
 		if r := rowNamed(t, rep.Routes, issueListOnePriority); r.Completed != 0 {
 			t.Fatalf("the list of one priority holds %d of production's lines, want none", r.Completed)
 		}
@@ -180,20 +163,12 @@ func TestTheAccessLogJudgeGroupsByFormAndSizeClass(t *testing.T) {
 		curl, v2 := production[3], production[6]
 		one := fixtureText(t, "issue-list-advances-forms.txt")[0]
 		lines := linesOf(t,
-			// The base logs no advances_form: the form is its agent's, and its template's
-			// advances names one priority, the largest: the priority page's, in no size class.
 			withFields(curl, map[string]string{"user_agent": formAgent("v1-advances")}),
-			// The head logs advances_form=one beside the same agent.
 			withFields(one, map[string]string{"user_agent": formAgent("v1-advances")}),
-			// A form of one priority among the size classes' forms, in its class.
 			withFields(curl, map[string]string{"user_agent": formAgent("v1-open-priority"), "bytes": "200000"}),
-			// A whole project's listing reads no list of one priority.
 			withFields(curl, map[string]string{"user_agent": formAgent("v1-big-project"), "bytes": "9500000"}),
-			// Each filter's form at the base, which refuses it before any read and logs no
-			// query_keys: its filter is its template's, on either /api/v2 route.
 			withFields(v2, map[string]string{"user_agent": formAgent("v2-ancestor"), "status": "400"}),
 			withFields(v2, map[string]string{"user_agent": formAgent("v2-project-keys"), "route": "/api/v2/projects/{key}/issues", "path": "/api/v2/projects/P01/issues"}),
-			// A line of no form's agent, as the head logs it: its own query_keys.
 			withFields(v2, map[string]string{"query_keys": "changed_after,limit"}),
 		)
 		rep := reportOf(t, lines, mix, nil)
@@ -233,10 +208,6 @@ func TestTheAccessLogJudgeGroupsByFormAndSizeClass(t *testing.T) {
 	})
 }
 
-// holdsLinesOfItsForms checks that each line names a form of the mix by its agent, that the report
-// puts each in its form's row, that the list of one priority holds exactly the lines of the forms
-// whose template names one priority, and that the size classes hold every line of
-// GET /api/v1/issues but the priority page's.
 func holdsLinesOfItsForms(t *testing.T, lines []accessLine, mix *routeMix) {
 	t.Helper()
 	if len(lines) == 0 {
@@ -283,8 +254,6 @@ func holdsLinesOfItsForms(t *testing.T, lines []accessLine, mix *routeMix) {
 func TestTheAccessLogJudgeJudgesAStreamedFormToItsFirstByte(t *testing.T) {
 	mix := issueListMix(t)
 	streamed := withFields(fixtureText(t, "issue-list-new-shapes.txt")[0], map[string]string{"user_agent": formAgent("v1-big-project")})
-	// noFirstByte is the streamed line of a stream of fetches fetches and bytes bytes that wrote no
-	// issue before it read the list's last row.
 	noFirstByte := func(fetches, bytes string, set map[string]string) string {
 		fields := map[string]string{"stream_fetches": fetches, "bytes": bytes}
 		maps.Copy(fields, set)
@@ -357,8 +326,6 @@ func TestTheAccessLogJudgeFailsASizeClassOverItsLimit(t *testing.T) {
 	shapes := fixtureText(t, "issue-list-new-shapes.txt")
 	onePriority := fixtureText(t, "issue-list-advances-forms.txt")[0]
 	quick := map[string]string{"elapsed_ms": "40"}
-	// run is the run's log, the streams of 5 MB or more writing their first issue firstByte ms
-	// after their start.
 	run := func(firstByte string) []accessLine {
 		byClass := []string{
 			withFields(onePriority, quick),
@@ -493,7 +460,6 @@ func TestTheAccessLogJudgeFailsAnUnmeasuredForm(t *testing.T) {
 		byForm[rt.Caller] = withFields(line, map[string]string{"user_agent": formAgent(rt.Caller)})
 		order = append(order, rt.Caller)
 	}
-	// judgedWithout is the report, judged at the head, of every form's line but those drop names.
 	judgedWithout := func(drop func(form string, l accessLine) bool) issueListReport {
 		var kept []accessLine
 		for _, form := range order {
@@ -535,8 +501,6 @@ func TestTheAccessLogJudgeFailsAnUnmeasuredForm(t *testing.T) {
 			got := unmeasuredRows(rep)
 			want := c.want
 			if want == nil {
-				// The rows the dropped lines were the only lines of: their class or route, and
-				// their forms.
 				for _, form := range order {
 					if l := linesOf(t, byForm[form])[0]; c.drop(form, l) {
 						want = append(want, form)
@@ -569,9 +533,6 @@ func TestTheAccessLogJudgeFailsAnUnmeasuredForm(t *testing.T) {
 	})
 }
 
-// heldLine is the new-shapes fixture's streamed line for a request that started at start, took its
-// connection holdStart ms after its start and held it for hold ms, and ended its answer elapsed ms
-// after its start.
 func heldLine(t *testing.T, start time.Time, holdStart, hold, elapsed int64) string {
 	t.Helper()
 	return withFields(fixtureText(t, "issue-list-new-shapes.txt")[0], map[string]string{
@@ -618,8 +579,6 @@ func TestTheAccessLogJudgeCountsTheMostStreamsHeldAtOnce(t *testing.T) {
 	}
 }
 
-// postgresSamples are the in-window samples of 3 minutes every 5 s whose Postgres ticks rise at
-// cores(i) cores over the i'th interval.
 func postgresSamples(cores func(i int) float64) []sample {
 	at := time.Date(2026, 12, 3, 14, 0, 0, 0, time.UTC)
 	ticks := 0.0
@@ -661,8 +620,6 @@ func TestTheAccessLogJudgeReportsTheStreamsCostBesideItsBudgets(t *testing.T) {
 	}
 	at := time.Date(2026, 12, 3, 14, 16, 20, 0, time.UTC)
 	lines := linesOf(t, heldLine(t, at, 3, 900, 1000), heldLine(t, at.Add(500*time.Millisecond), 3, 900, 1000))
-	// report is the report of the two holds, with the cores of the samples.json at samplesPath
-	// ("" for none given), and its text.
 	report := func(samplesPath string) (issueListReport, string) {
 		t.Helper()
 		rep := reportOf(t, lines, nil, nil)
@@ -711,9 +668,6 @@ func TestTheAccessLogJudgeReportsTheStreamsCostBesideItsBudgets(t *testing.T) {
 	}
 }
 
-// shareCounts are 100,000 requests in production's shares of the size classes but n in class k,
-// the difference spread over the large classes other than k, which take up to 1,800 of it and stay
-// within a point.
 func shareCounts(k, n int) []int {
 	counts := make([]int, len(answerClasses))
 	for i, c := range answerClasses {
@@ -771,8 +725,6 @@ func TestTheAccessLogJudgeFailsAMixOutsideProductionsShares(t *testing.T) {
 		})
 	}
 	production := fixtureText(t, "issue-list-production.txt")
-	// logAt is a log of GET /api/v1/issues whose class k holds counts[k] of production's lines of
-	// that class.
 	logAt := func(counts []int) []accessLine {
 		var text []string
 		for k, n := range counts {
@@ -832,7 +784,6 @@ func TestTheAccessLogJudgeFailsAMixOutsideProductionsShares(t *testing.T) {
 				k, agent, n := class[rt.Caller], formAgent(rt.Caller), int(math.Round(1000*rt.Weight))
 				tagged := c.tagged || !f.priorityPage
 				if f.priorityPage {
-					// The largest priority's list, gzipped as the web app reads it.
 					k = 2
 				}
 				if !tagged {
@@ -876,7 +827,6 @@ func TestTheV2FormsJudgeHoldsEachFormToTheReadLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	v2 := fixtureText(t, "issue-list-production.txt")[6]
-	// lineOf is one line of the form rt's, answered in ms with status.
 	lineOf := func(rt route, ms, status int) accessLine {
 		fields := map[string]string{"user_agent": formAgent(rt.Caller), "elapsed_ms": strconv.Itoa(ms), "db_ms": strconv.Itoa(ms / 2), "status": strconv.Itoa(status)}
 		if templateForm(rt.Template).route == issueListProjectRoute {
@@ -884,8 +834,6 @@ func TestTheV2FormsJudgeHoldsEachFormToTheReadLimits(t *testing.T) {
 		}
 		return linesOf(t, withFields(v2, fields))[0]
 	}
-	// logWith is 100 lines of each form at 40 ms, the first of form's taking the times of ms and the
-	// next faults of them answered 500.
 	logWith := func(form string, ms []int, faults int) []accessLine {
 		var lines []accessLine
 		for _, rt := range mix.Routes {
@@ -996,10 +944,6 @@ func TestTheV2FormsJudgeJudgesTheWindowsLastFiveMinutesAlone(t *testing.T) {
 	end := start.Add(30 * time.Minute)
 	spanFrom := end.Add(-lastSpan)
 	const spanWords = "the window's last 5 minutes, 2026-12-04T12:25:00Z to 2026-12-04T12:30:00Z"
-	// logWith is 100 lines of each form at 40 ms, a line every 15 s: the first 80 from the
-	// window's start and the last 20 from its last 5 minutes' start, but form's, whose first
-	// lines take the times of early and whose first lines in the last 5 minutes those of late,
-	// and whose last 20 lines follow its first 80, before the last 5 minutes, where gone is set.
 	logWith := func(form string, early, late []int, gone bool) []accessLine {
 		var text []string
 		for _, rt := range mix.Routes {
@@ -1090,7 +1034,6 @@ func TestTheV2FormsJudgeJudgesTheWindowsLastFiveMinutesAlone(t *testing.T) {
 					t.Errorf("over %s the form %s holds %d lines, want %d", span.name, c.form, form.Completed, want)
 				}
 			}
-			// The form's line holds both spans' verdicts, the whole window's first.
 			var row string
 			for _, l := range strings.Split(text, "\n") {
 				if strings.HasPrefix(l, "| `"+c.form+"` |") {
@@ -1113,7 +1056,6 @@ func TestTheV2FormsJudgeJudgesTheWindowsLastFiveMinutesAlone(t *testing.T) {
 				}
 				return
 			}
-			// The last span counts its routes, filters and forms: its value sets are readings.
 			if strings.Contains(c.verdict, spanWords) {
 				rows = rep.Last.rows()
 			}
@@ -1214,9 +1156,6 @@ func TestTheV2FormsReportGivesTheAllVisibleShareAfterTheUpdatesAndAtTheWindowsSt
 	}
 }
 
-// v2FormLines is n lines of each form of mix at 40 ms of elapsed_ms and 20 of db_ms, each
-// production's line of GET /api/v2/issues with the form's User-Agent, on the form's route: a log
-// in which every row of the /api/v2 forms' report meets the read limits.
 func v2FormLines(t *testing.T, mix routeMix, n int) []accessLine {
 	t.Helper()
 	v2 := fixtureText(t, "issue-list-production.txt")[6]
@@ -1238,12 +1177,6 @@ func v2FormLines(t *testing.T, mix routeMix, n int) []accessLine {
 	return linesOf(t, text...)
 }
 
-// visibilityReadings writes the three readings of the all-visible share of issues that
-// job/issue-list-run.sh takes for c-v2-tenfold, of 1,000 heap pages each, each after one try of its
-// analyze but the window's start: first, after the start state's updates (or where it skipped
-// them), firstAllVisible of them all-visible with autovacuum_count 3; at the window's start,
-// 2026-12-14T10:05:00Z, after startTries tries (none given where it is 0), allVisible of them with
-// autovacuum_count 3 plus runs; at its end, 500 with 2 runs more. It answers the file's path.
 func visibilityReadings(t *testing.T, first string, firstAllVisible, runs, allVisible int64, startTries int) string {
 	t.Helper()
 	tries := ""
@@ -1446,8 +1379,6 @@ func TestTheV2FormsJudgeRefusesReadingsItCannotJudge(t *testing.T) {
 	})
 }
 
-// accessLogOutput is what runAccessLog prints for args, through a file in os.Stdout's place, and
-// the error it answers.
 func accessLogOutput(t *testing.T, args []string) (string, error) {
 	t.Helper()
 	f, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
@@ -1639,7 +1570,6 @@ func TestTheV2FormsJudgeSeparatesValueLatencyAndMissingValues(t *testing.T) {
 			if got := strings.Join(value.Failures, "; "); (got == "") != (tc.want == "") || !strings.Contains(got, tc.want) {
 				t.Fatalf("none value failures over the whole window %q, want %q", got, tc.want)
 			}
-			// Over the last span a value set is a reading: the same lines there carry no failure.
 			reading := rowNamed(t, rep.Last.Values, "v2-priority/none")
 			if len(reading.Failures) != 0 {
 				t.Fatalf("none value failures over the last span %q, want none: a value set is judged over the whole window alone", reading.Failures)

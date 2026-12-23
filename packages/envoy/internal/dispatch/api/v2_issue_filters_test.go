@@ -38,23 +38,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// baseListIssuesV2PageSQL is the plain paged /api/v2 issue-list statement of main at 20f7ea15e309
-// (internal/dispatch/api/issue_queries.go, listIssuesV2PageQuery) with the delivery-rank revision
-// after last_seq (store.IssueRankRevisionOf("i.key")'s text) added, frozen as the negative control
-// for TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead: it has no access.ProjectClause and
-// therefore answers private-project issues to a non-member.
-//
 //go:embed testdata/listing-v2-main-20f7ea15-paged.sql
 var baseListIssuesV2PageSQL string
 
-// v2IssueListTestItem decodes one item of /api/v2/issues and /api/v2/projects/{key}/issues,
-// asserting that last_event_id is always present (integer or null) beside displaymodel.IssueSummary.
 type v2IssueListTestItem struct {
 	displaymodel.IssueSummary
 	LastEventID *int64 `json:"last_event_id"`
 }
 
-// v2IssueListTestPage decodes a /api/v2 issue list page with a nullable total.
 type v2IssueListTestPage struct {
 	Items  []v2IssueListTestItem `json:"items"`
 	Total  *int                  `json:"total"`
@@ -62,8 +53,6 @@ type v2IssueListTestPage struct {
 	Offset int                   `json:"offset"`
 }
 
-// decodeV2IssueListPage decodes resp into v2IssueListTestPage and verifies that every item carries
-// the JSON member "last_event_id" explicitly (never omitted).
 func decodeV2IssueListPage(t *testing.T, resp *httptest.ResponseRecorder) v2IssueListTestPage {
 	t.Helper()
 	var raw struct {
@@ -81,7 +70,6 @@ func decodeV2IssueListPage(t *testing.T, resp *httptest.ResponseRecorder) v2Issu
 	return decodeBody[v2IssueListTestPage](t, resp)
 }
 
-// storedIssueMeta holds the stored columns of one issue needed to build an independent Go oracle.
 type storedIssueMeta struct {
 	Key         string
 	Project     string
@@ -96,7 +84,6 @@ type storedIssueMeta struct {
 	LastEventID *int64
 }
 
-// loadStoredIssues reads every issue row from the database for the Go oracle.
 func loadStoredIssues(t *testing.T, database *store.Store) map[string]storedIssueMeta {
 	t.Helper()
 	ctx := t.Context()
@@ -125,16 +112,10 @@ func loadStoredIssues(t *testing.T, database *store.Store) map[string]storedIssu
 	return out
 }
 
-// oracleSubtree computes every descendant of anchor up to refs.IssueDepthCap links in Go from
-// stored parent pointers, excluding anchor itself.
 func oracleSubtree(issues map[string]storedIssueMeta, anchor string) map[string]bool {
 	return oracleReadableSubtree(issues, anchor, func(storedIssueMeta) bool { return true })
 }
 
-// oracleReadableSubtree is every issue below anchor, to refs.IssueDepthCap links, that the walk
-// down the stored parent pointers reaches through issues sees keeps, excluding anchor itself: none
-// where anchor names no issue or one sees rejects, and none at or below the first issue of a path
-// that sees rejects.
 func oracleReadableSubtree(issues map[string]storedIssueMeta, anchor string, sees func(storedIssueMeta) bool) map[string]bool {
 	seen := map[string]bool{}
 	if top, ok := issues[anchor]; !ok || !sees(top) {
@@ -163,11 +144,6 @@ func oracleReadableSubtree(issues map[string]storedIssueMeta, anchor string, see
 	return seen
 }
 
-// oracleReadablePriority is the priority the issue key resolves to as a reader whom sees describes
-// reads it, and the key of the issue it comes from, computed in Go from the stored rows (J1 of
-// dispatch://INFRA-5793/spec#b-j-inherit with the cut rule): its own, from none; else that of the
-// nearest issue above it, within refs.IssueDepthCap links, that holds one of its own; and none
-// where the climb meets an issue sees rejects at or before that issue.
 func oracleReadablePriority(issues map[string]storedIssueMeta, key string, sees func(storedIssueMeta) bool) (*int16, *string) {
 	at, ok := issues[key]
 	if !ok {
@@ -189,9 +165,6 @@ func oracleReadablePriority(issues map[string]storedIssueMeta, key string, sees 
 	return nil, nil
 }
 
-// readerSees is what login may read as its browser reads it: access.Credential.Sees over the
-// projects access.Resolve answers for that person, the private project of corpus being the one
-// private one.
 func readerSees(t *testing.T, database *store.Store, corpus issuelistseed.Corpus, login string) func(storedIssueMeta) bool {
 	t.Helper()
 	viewer, err := access.Resolve(t.Context(), database.Pool, model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true})
@@ -202,8 +175,6 @@ func readerSees(t *testing.T, database *store.Store, corpus issuelistseed.Corpus
 	return func(m storedIssueMeta) bool { return credential.Sees(m.Project, m.Project == corpus.PrivateProject) }
 }
 
-// loadIssueBlockers reads every issue's blocked_by links: for each issue that has any, the keys
-// that block it, in the order its listing answers them.
 func loadIssueBlockers(t *testing.T, database *store.Store) map[string][]string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
@@ -228,8 +199,6 @@ func loadIssueBlockers(t *testing.T, database *store.Store) map[string][]string 
 	return blockers
 }
 
-// loadIssueAdvances reads, for each issue that states any, the live priorities its own newest
-// `advances` tuple of each priority asserts, in byte order.
 func loadIssueAdvances(t *testing.T, database *store.Store) map[string][]string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
@@ -261,10 +230,6 @@ func loadIssueAdvances(t *testing.T, database *store.Store) map[string][]string 
 	return stated
 }
 
-// oracleReadableAdvances is what the issue key advances as a reader whom sees describes reads it,
-// computed in Go from the stored relations (loadIssueAdvances): own, the priorities it states
-// itself, and inherited, those an issue above it states, climbing at most refs.IssueDepthCap
-// links and stopping at the first issue sees rejects, so nothing at or above that issue counts.
 func oracleReadableAdvances(issues map[string]storedIssueMeta, stated map[string][]string, key string, sees func(storedIssueMeta) bool) (own, inherited map[string]bool) {
 	own, inherited = map[string]bool{}, map[string]bool{}
 	for _, id := range stated[key] {
@@ -284,8 +249,6 @@ func oracleReadableAdvances(issues map[string]storedIssueMeta, stated map[string
 	return own, inherited
 }
 
-// oracleAdvancesEntries are the `advances` entries of own and inherited as an item lists them: one
-// per priority in byte order, an id held both ways marked own.
 func oracleAdvancesEntries(own, inherited map[string]bool) []model.IssueAdvance {
 	entries := []model.IssueAdvance{}
 	for _, id := range slices.Sorted(maps.Keys(own)) {
@@ -300,8 +263,6 @@ func oracleAdvancesEntries(own, inherited map[string]bool) []model.IssueAdvance 
 	return entries
 }
 
-// oracleMatchesAdvances is whether filter, one value of advances= (an id, none or any), or an id
-// beside own=true where own says so, keeps an issue that advances own and inherited.
 func oracleMatchesAdvances(filter string, ownOnly bool, own, inherited map[string]bool) bool {
 	switch {
 	case ownOnly:
@@ -314,12 +275,6 @@ func oracleMatchesAdvances(filter string, ownOnly bool, own, inherited map[strin
 	return own[filter] || inherited[filter]
 }
 
-// checkReadableFields fails t for each item whose fields that name or count another issue, or take
-// a value from one, are not what the stored rows answer to a reader whom sees describes: parent,
-// absent where sees rejects the parent, so the item reads as a root; resolved_priority and
-// priority_from (oracleReadablePriority); advances (oracleReadableAdvances over stated); progress's
-// children, counting only those sees keeps; and blocked_by, with needs its copy, listing only the
-// blockers sees keeps.
 func checkReadableFields(t *testing.T, label string, items []v2IssueListTestItem, issues map[string]storedIssueMeta, blockers, stated map[string][]string, sees func(storedIssueMeta) bool) {
 	t.Helper()
 	children := map[string][]storedIssueMeta{}
@@ -390,8 +345,6 @@ func checkReadableFields(t *testing.T, label string, items []v2IssueListTestItem
 	}
 }
 
-// oracleCompareIssues orders two issues in Dispatch's canonical issueListOrder:
-// lifecycle status, rank asc, created_at asc, key asc.
 func oracleCompareIssues(a, b storedIssueMeta) int {
 	statusRank := func(s string) int {
 		if i := slices.Index(model.IssueStatuses, s); i >= 0 {
@@ -417,8 +370,6 @@ func oracleCompareIssues(a, b storedIssueMeta) int {
 	return strings.Compare(a.Key, b.Key)
 }
 
-// oracleCompareRank orders two issues in the one board order (issuelist.SortRank): rank, then
-// created_at, then key, the rank and the key in byte order.
 func oracleCompareRank(a, b storedIssueMeta) int {
 	if c := strings.Compare(a.Rank, b.Rank); c != 0 {
 		return c
@@ -438,8 +389,6 @@ func oracleHasLabel(labels []string, want string) bool {
 	return false
 }
 
-// fetchAllV2IssuePages pages through target (which must not set limit/offset) at pageSize and
-// verifies every page's total matches, no item is repeated, and returns the joined items and total.
 func fetchAllV2IssuePages(
 	t *testing.T,
 	send func(target string) *httptest.ResponseRecorder,
@@ -482,7 +431,6 @@ func fetchAllV2IssuePages(
 	return all, wantTotal
 }
 
-// newFakeListenerServer stands up an HTTP test server backed by roster for route_status tests.
 func newFakeListenerServer(t *testing.T, roster *fakeRoster) string {
 	t.Helper()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -563,8 +511,6 @@ func TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayRead(t 
 	}
 }
 
-// ancestorFilterAnswersWhatTheReaderMayRead is TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayRead
-// over a database of its own whose fills read done where filled is set (recordV2ChainFills).
 func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 	ctx := t.Context()
 	roster := &fakeRoster{}
@@ -576,8 +522,6 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 	}
 	recordV2ChainFills(t, database, filled)
 
-	// Insert a 33rd link directly below ChainEnd (depth 33 below ChainTop) via SQL so the depth
-	// cap boundary is actively proven: ChainEnd (depth 32) is answered and the 33rd link is not.
 	const link33 = "PA-99933"
 	if _, err := database.Pool.Exec(ctx, `
 		insert into issues (key, project_key, number, title, status, parent_key, created_by, rank)
@@ -591,8 +535,6 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 		corpus.Outsider: readerSees(t, database, corpus, corpus.Outsider),
 	}
 
-	// Ensure two open PA descendants under Root that both readers reach carry distinct routes:
-	// one live, one no_holder.
 	issues := loadStoredIssues(t, database)
 	rootSubtree := oracleReadableSubtree(issues, corpus.Root, sees[corpus.Outsider])
 	var liveRouteIssue, noHolderRouteIssue string
@@ -624,7 +566,6 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 	}
 	roster.set("ses_v2_live_holder", "v2-test-live")
 
-	// Reload oracle after fixture adjustments.
 	issues = loadStoredIssues(t, database)
 	blockers := loadIssueBlockers(t, database)
 	stated := loadIssueAdvances(t, database)
@@ -635,9 +576,6 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 		}
 	}
 
-	// checkOracle verifies that joined pages of 50 match the Go oracle in exact membership, order,
-	// total, absence of anchor and last_event_id, and that each item's fields that name or count
-	// another issue hold only what login may read.
 	checkOracle := func(t *testing.T, label, login, baseTarget, anchor string, filterFn func(storedIssueMeta) bool) []v2IssueListTestItem {
 		t.Helper()
 		sub := oracleReadableSubtree(issues, anchor, sees[login])
@@ -679,8 +617,6 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 		}
 		return items[at], true
 	}
-	// readWhole reads every page of target as login, by changed_after from cursor where cursor is
-	// at or above 0 and by offset otherwise, and holds each item's fields to what login may read.
 	readWhole := func(t *testing.T, label, login, target string, cursor int64) []v2IssueListTestItem {
 		t.Helper()
 		var items []v2IssueListTestItem
@@ -708,8 +644,6 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 		}
 		return *last - 1
 	}
-	// requirePriorityFilters holds priority=level and priority=none on each text to answering key
-	// exactly where login reads key's priority as level, and where it reads none.
 	type priorityText struct {
 		name, target string
 		cursor       int64
@@ -728,9 +662,6 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 			}
 		}
 	}
-	// requireAdvancesFilters holds advances= of each of filters (an id, or none), and own=true
-	// beside an id where ownOnly says so, on each text to answering key exactly where what login
-	// reads key to advance matches it (oracleReadableAdvances, oracleMatchesAdvances).
 	requireAdvancesFilters := func(t *testing.T, login, key string, ownOnly bool, filters []string, texts []priorityText) {
 		t.Helper()
 		own, inherited := oracleReadableAdvances(issues, stated, key, sees[login])
@@ -749,8 +680,6 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 			}
 		}
 	}
-	// requireEntries holds key's advances entries, as login reads them on target, to want, each
-	// written id:inherited.
 	requireEntries := func(t *testing.T, label, login, target, key string, want ...string) {
 		t.Helper()
 		item, found := find(readWhole(t, label, login, target, -1), key)
@@ -861,7 +790,6 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 				if len(byKey) != 4 {
 					t.Fatalf("%s key=%s as %s answered %d issues, want 4", route.name, keys, reader.name, len(byKey))
 				}
-				// The member reads one more child of AboveHidden than the outsider: the hidden middle.
 				children := 0
 				for _, m := range issues {
 					if m.Parent != nil && *m.Parent == corpus.AboveHidden && m.Project != corpus.PrivateProject {
@@ -971,13 +899,6 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 			}
 		})
 
-		// p and q each state access-01, which g2 under the hidden c3 and e5 under the hidden d4,
-		// stating none, inherit through PB, and d4 states access-03, which e5 inherits from PB
-		// itself: the member reads them inherited, under ancestor=p and ancestor=q too, and the
-		// outsider reads no entry of them and advances=none answers g2 and e5. h1 under g2 and f6
-		// under e5 answer each reader as g2 and e5 do, under ancestor=g2 and ancestor=e5. The
-		// restating child under d4 states access-01 itself: the member reads q's copy above it and
-		// the outsider does not, so advances=access-01&own=true answers it to the outsider alone.
 		t.Run("advances-through-a-hidden-issue/"+reader.name, func(t *testing.T) {
 			for _, route := range routes {
 				for _, row := range []struct {
@@ -1021,10 +942,6 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 			}
 		})
 
-		// g3, of PA under the hidden c3, holds a priority of its own and states access-02; h3 below
-		// it holds neither. Both readers read h3's priority from g3 and access-02 inherited from it,
-		// the entries and the priority of a readable issue below the first hidden one, and only the
-		// member reads access-01, which p states above c3.
 		t.Run("stated-below-a-hidden-issue/"+reader.name, func(t *testing.T) {
 			want := []string{"access-02:true"}
 			if member {
@@ -1084,7 +1001,6 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 					p, _ := oracleReadablePriority(issues, m.Key, sees[reader.login])
 					return p != nil && *p == 1
 				})
-			// key= intersection: mix descendants (PA & PB) with a non-descendant (ChainTop) and missing key.
 			q := url.Values{
 				"ancestor": {corpus.Root},
 				"key":      {corpus.VisibleChild, corpus.HiddenMiddle, corpus.ChainTop, "NOPE-999"},
@@ -1112,8 +1028,6 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 		})
 	}
 
-	// Negative control (c-filters): reparent a branch out of ThreeBelowRoot and verify it is no
-	// longer answered under ThreeBelowRoot.
 	t.Run("reparent-moves-branch-out", func(t *testing.T) {
 		var movedChild string
 		for _, k := range slices.Sorted(maps.Keys(issues)) {
@@ -1124,7 +1038,6 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 			}
 		}
 		if movedChild == "" {
-			// Create an open child + grandchild under ThreeBelowRoot so the reparent moves a branch.
 			cResp := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues",
 				map[string]any{"project": corpus.PublicProject, "title": "Branch to move out", "parent": corpus.ThreeBelowRoot, "force": true}, corpus.Owner)
 			if cResp.Code != http.StatusCreated {
@@ -1188,7 +1101,6 @@ func TestTheKeyFilterAnswersExactlyTheReadableIssuesItNames(t *testing.T) {
 		return q.Encode()
 	}
 
-	// 100 keys from AccessTree (spanning PA and PB) plus one missing key.
 	hundredPlusMissing := append(slices.Clone(corpus.Keys), "NOPE-999")
 	hasPB := slices.ContainsFunc(corpus.Keys, func(k string) bool { return issues[k].Project == corpus.PrivateProject })
 	hasPA := slices.ContainsFunc(corpus.Keys, func(k string) bool { return issues[k].Project == corpus.PublicProject })
@@ -1225,7 +1137,6 @@ func TestTheKeyFilterAnswersExactlyTheReadableIssuesItNames(t *testing.T) {
 				}
 			}
 
-			// Project route intersects with PA.
 			var wantPA []storedIssueMeta
 			for _, m := range want {
 				if m.Project == corpus.PublicProject {
@@ -1252,7 +1163,6 @@ func TestTheKeyFilterAnswersExactlyTheReadableIssuesItNames(t *testing.T) {
 	})
 
 	t.Run("250-accepted-251-refused", func(t *testing.T) {
-		// 250 distinct keys accepted.
 		keys250 := make([]string, 0, contracts.MaxIssuePageLimit)
 		for _, k := range slices.Sorted(maps.Keys(issues)) {
 			keys250 = append(keys250, k)
@@ -1272,7 +1182,6 @@ func TestTheKeyFilterAnswersExactlyTheReadableIssuesItNames(t *testing.T) {
 			t.Fatalf("250 keys: total=%v, want %d", p.Total, contracts.MaxIssuePageLimit)
 		}
 
-		// 251 distinct keys refused 400 INVALID_QUERY naming 250.
 		keys251 := append(slices.Clone(keys250), "EXTRA-251")
 		refusedDistinct := asBrowser(corpus.Member)("/api/v2/issues?" + buildKeyQuery(keys251))
 		code, msg := refusalOf(t, refusedDistinct)
@@ -1280,7 +1189,6 @@ func TestTheKeyFilterAnswersExactlyTheReadableIssuesItNames(t *testing.T) {
 			t.Fatalf("251 distinct keys: status=%d code=%s msg=%q, want 400 INVALID_QUERY naming 250", refusedDistinct.Code, code, msg)
 		}
 
-		// 1 key repeated 251 times refused 400 INVALID_QUERY naming 250 (counts raw occurrences).
 		dup251 := make([]string, contracts.MaxIssuePageLimit+1)
 		for i := range dup251 {
 			dup251[i] = corpus.Root
@@ -1295,7 +1203,7 @@ func TestTheKeyFilterAnswersExactlyTheReadableIssuesItNames(t *testing.T) {
 	t.Run("no-match-returns-empty-never-whole-list", func(t *testing.T) {
 		for _, target := range []string{
 			"/api/v2/issues?key=NOPE-999",
-			"/api/v2/issues?key=" + corpus.HiddenMiddle, // unreadable to outsider
+			"/api/v2/issues?key=" + corpus.HiddenMiddle,
 			"/api/v2/projects/" + corpus.PublicProject + "/issues?key=NOPE-999",
 		} {
 			resp := asBrowser(corpus.Outsider)(target)
@@ -1310,7 +1218,6 @@ func TestTheKeyFilterAnswersExactlyTheReadableIssuesItNames(t *testing.T) {
 	})
 
 	t.Run("with-ref-intersection", func(t *testing.T) {
-		// key={Root, Leaf} & ref=Root -> only Root.
 		resp := asBrowser(corpus.Outsider)("/api/v2/issues?" + buildKeyQuery([]string{corpus.Root, corpus.Leaf}, [2]string{"ref", corpus.Root}))
 		if resp.Code != http.StatusOK {
 			t.Fatalf("key+ref match: status=%d body=%s", resp.Code, resp.Body.String())
@@ -1320,7 +1227,6 @@ func TestTheKeyFilterAnswersExactlyTheReadableIssuesItNames(t *testing.T) {
 			t.Fatalf("key+ref match: got %+v, want [%s]", p, corpus.Root)
 		}
 
-		// ref that resolves none + keys -> empty page.
 		emptyResp := asBrowser(corpus.Outsider)("/api/v2/issues?" + buildKeyQuery([]string{corpus.Root, corpus.Leaf}, [2]string{"ref", "NOPE-999"}))
 		if emptyResp.Code != http.StatusOK {
 			t.Fatalf("key+ref empty: status=%d body=%s", emptyResp.Code, emptyResp.Body.String())
@@ -1384,7 +1290,6 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 		if err != nil {
 			t.Fatalf("seed AccessTree: %v", err)
 		}
-		// Attach a GitHub external link to Leaf for the ref= external-link + key= row.
 		const ghRef = "example-org/example-repo#4242"
 		if _, err := database.Pool.Exec(ctx, `
 			insert into issue_external_links (issue_key, url, kind)
@@ -1402,8 +1307,6 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 			return newDispatchRequest(t, http.MethodGet, target, nil, corpus.Member)
 		}
 
-		// 1. ancestor=Root: starting set <= subtree + 2 (anchor + integer rounding of avg rows across
-		// subtree+1 loops in EXPLAIN JSON), chain == 0 (root has no ancestors above it).
 		rootSub := len(oracleSubtree(issues, corpus.Root))
 		for _, target := range []string{
 			"/api/v2/issues?ancestor=" + corpus.Root + "&limit=50",
@@ -1423,7 +1326,6 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 			}
 		}
 
-		// 2. ancestor=ThreeBelowRoot: starting set <= subtree + 2, chain <= 3 (its 3 ancestors).
 		threeSub := len(oracleSubtree(issues, corpus.ThreeBelowRoot))
 		for _, target := range []string{
 			"/api/v2/issues?ancestor=" + corpus.ThreeBelowRoot + "&limit=50",
@@ -1443,8 +1345,6 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 			}
 		}
 
-		// 3. ancestor=ThreeBelowRoot with priority=1 and with advances=<priority>: no scan outside
-		// subtree and its 3 ancestors.
 		for _, extra := range []string{"priority=1", "advances=" + corpus.Priorities[0].ID} {
 			target := "/api/v2/issues?ancestor=" + corpus.ThreeBelowRoot + "&" + extra + "&limit=50"
 			resp, rep := rig.measureRequest(t, get(target))
@@ -1460,7 +1360,6 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 				}
 			}
 		}
-		// 4. key= of 100 keys (alone and on project route): start <= 100 rows.
 		q100 := url.Values{}
 		for _, k := range corpus.Keys {
 			q100.Add("key", k)
@@ -1480,7 +1379,6 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 			}
 		}
 
-		// 5. key= of 5 keys with priority=1 and advances=<id>: start <= 5, chain <= 5*(IssueDepthCap+1).
 		q5 := url.Values{}
 		for _, k := range corpus.Keys[:5] {
 			q5.Add("key", k)
@@ -1502,9 +1400,6 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 			}
 		}
 
-		// 6. key=A&ref=B with unrelated A and B: ref= reads B's row (1 row), intersection is empty,
-		// no other issue row read. The row's one read is an index-only scan, so the table is vacuumed
-		// first: a heap fetch where the visibility map is behind would count B's row twice.
 		if _, err := database.Pool.Exec(ctx, `vacuum (analyze) issues`); err != nil {
 			t.Fatalf("vacuum issues: %v", err)
 		}
@@ -1523,7 +1418,6 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 			}
 		}
 
-		// 7. ref= of a GitHub reference beside key=: reads only the linked issue and its chain.
 		targetGH := "/api/v2/issues?key=" + corpus.Leaf + "&key=" + corpus.Root + "&ref=" + url.QueryEscape(ghRef)
 		respGH, repGH := rig.measureRequest(t, get(targetGH))
 		if p := decodeV2IssueListPage(t, respGH); len(p.Items) != 1 || p.Items[0].Key != corpus.Leaf {
@@ -1537,12 +1431,6 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 			}
 		}
 
-		// 8. key= of BlockedThrice, a root of PA with no child blocked by the hidden middle and two
-		// issues of PA, as either reader: of the issues, its own row and its 3 blockers' rows by
-		// primary key, each among the page item's own rows, and no other issue row. Its own row is
-		// read as the key the read starts from, as its chain's one row (a root has no parent), and
-		// as the page's item; the outsider reads the hidden blocker's row too, to leave it out of
-		// blocked_by.
 		for _, reader := range []string{corpus.Member, corpus.Outsider} {
 			target := "/api/v2/issues?key=" + corpus.BlockedThrice
 			resp, rep := rig.measureRequest(t, newDispatchRequest(t, http.MethodGet, target, nil, reader))
@@ -1558,8 +1446,6 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 			}
 		}
 
-		// Controls:
-		// Control A: the plain list with parent=<Leaf> reads every issue (flagged as unclassified).
 		_, controlParentRep := rig.measureRequest(t, get("/api/v2/issues?parent="+corpus.Leaf+"&limit=50"))
 		if len(controlParentRep.unclassified()) == 0 {
 			t.Errorf("control plain list parent=%s produced no unclassified scan; the measurement failed to flag a full-table scan\n%s",
@@ -1580,9 +1466,6 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 			return newDispatchRequest(t, http.MethodGet, target, nil, "person-0")
 		}
 
-		// 869-issue subtree alone, on project route, and with priority=1 / advances=<largest>.
-		// Subtree869 is a root, so the plain rows climb nothing above it, as AccessTree's root row
-		// holds.
 		for _, row := range []struct {
 			target string
 			chain  int
@@ -1606,10 +1489,6 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 			}
 		}
 
-		// ancestor=ThreeBelowRoot alone, on its project's route, and with priority=1 /
-		// advances=<largest>: starting set <= subtree + 2, chain <= 3 (its 3 ancestors), as
-		// AccessTree's rows 2 and 3 hold. A parent of Production can sit in another project, so the
-		// project route names the anchor's own.
 		threeSub := len(oracleSubtree(issues, corpus.ThreeBelowRoot))
 		if threeSub == 0 {
 			t.Fatalf("%s has no issue below it: anchor_chain climbs only where ancestor_all holds an issue, so a chain bound would hold of a read that climbs nothing", corpus.ThreeBelowRoot)
@@ -1634,7 +1513,6 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 			}
 		}
 
-		// 100 keys over Production (17,502 issues): start <= 100.
 		q100 := url.Values{}
 		for _, k := range corpus.Keys {
 			q100.Add("key", k)
@@ -1650,7 +1528,6 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 			}
 		}
 
-		// 5 keys with priority=1 and advances=<largest> over Production.
 		q5 := url.Values{}
 		for _, k := range corpus.Keys[:5] {
 			q5.Add("key", k)
@@ -1669,9 +1546,6 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 			}
 		}
 
-		// key= of a root with no child and three blockers, as AccessTree's BlockedThrice: of the
-		// issues, its own row, read as the key the read starts from, as its chain's one row and as
-		// the page's item, and its 3 blockers' rows by primary key, and no other issue row.
 		var blockedThrice string
 		if err := database.Pool.QueryRow(ctx, `
 			select i.key from issues i
@@ -1715,9 +1589,6 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 			return decodeChangedAfterPage(t, resp), rep
 		}
 
-		// limit=50 over 1,000 readable changes: at most 51 index entries, through
-		// issue_last_event_last_event_id, and with project= through
-		// issue_last_event_project_last_event_id, and at most 51 rows of issues beside them.
 		cursor := fixture.maxEventID()
 		fixture.change(fixture.flat[:changedAfterBound]...)
 		for _, row := range []struct{ target, index string }{
@@ -1733,15 +1604,12 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 			requireIndexEntriesAtMost(t, row.target, rep, row.index, 51)
 		}
 
-		// status=retro, a filter no index orders, over 1,500 changes: at most 1,000 examined.
 		cursor = fixture.maxEventID()
 		fixture.change(fixture.flat...)
 		_, rep := measure(fromCursor("/api/v2/issues?status=retro&limit=50", cursor))
 		requireExaminedAtMost(t, "status=retro", rep, changedAfterBound)
 		requireStartAtMost(t, "status=retro", rep, changedAfterBound)
 
-		// ancestor= of 1,500 changed descendants: at most 1,000 examined; beside them the subtree's
-		// rows and the page's own rows alone.
 		cursor = fixture.maxEventID()
 		fixture.change(fixture.descendants...)
 		subtreePage, rep := measure(fromCursor("/api/v2/issues?ancestor="+fixture.anchor+"&limit=50", cursor))
@@ -1757,8 +1625,6 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 		}
 		requireLastEventStartAtMost(t, "ancestor= of 1,500", rep, float64(len(fixture.descendants)))
 
-		// priority=1 and advances=<id>, each resolved through a parent by 1 of 1,500 changes: at
-		// most 1,000 examined, beside them the examined issues' chains alone.
 		for _, row := range []struct{ query, match string }{
 			{"priority=1", fixture.priorityChild},
 			{"advances=" + fixture.advancesPriority, fixture.advancesChild},
@@ -1772,8 +1638,6 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 			requirePageItemsAtMost(t, row.query, database, rep, page.Items)
 		}
 
-		// key= of the one key behind 1,500 other changes: that key's row, its chain and its blockers'
-		// rows alone.
 		blockers := loadIssueBlockers(t, database)
 		cursor = fixture.maxEventID()
 		fixture.change(fixture.flat...)
@@ -1787,8 +1651,6 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 		}
 		requireLastEventStartAtMost(t, "key= behind 1,500", rep, 1)
 
-		// key= of the parent of 99 changed children: those children for progress, its blockers' rows
-		// and no other row.
 		cursor = fixture.maxEventID()
 		fixture.change(fixture.children99...)
 		fixture.change(fixture.parentOf99)
@@ -1802,8 +1664,6 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 		}
 		requireLastEventStartAtMost(t, "key= of the parent of 99", rep, 1)
 
-		// route_status=no_holder over a changed parent whose route is live: the roster drops it, so
-		// no statement reads its children.
 		cursor = fixture.maxEventID()
 		fixture.change(fixture.routedParent)
 		page, rep := measure(fromCursor("/api/v2/issues?route_status=no_holder", cursor))
@@ -1817,13 +1677,6 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 			}
 		}
 
-		// changed_after=0&key=A&ref=B with A and B unrelated: ref='s resolution reads B's row, the
-		// read starts from the empty set the two share, and no other issue row is read. The count is
-		// each issue scan's rows returned or removed by its filter or index recheck, and leaves heap
-		// fetches out: B's lookup is an index-only scan, and where B's page is not all-visible (the
-		// rows above changed B many times, and the test server's own work can touch the table) it
-		// visits B's own row again in the heap, which reads no other issue. A plan that also read
-		// A's row would still count 2.
 		page, rep = measure("/api/v2/issues?changed_after=0&key=" + fixture.flat[0] + "&ref=" + fixture.flat[1])
 		if len(page.Items) != 0 || !page.ChangedComplete {
 			t.Fatalf("changed_after=0&key=%s&ref=%s: %v changed_complete=%v, want no item and true", fixture.flat[0], fixture.flat[1], page.keys(), page.ChangedComplete)
@@ -1867,8 +1720,6 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 	})
 	rig.served.rosters.ttl, rig.served.rosters.silenceTTL = 0, 0
 
-	// Pick open PA and PB descendants under Root, set live routes on them, and pin them for
-	// Member and Outsider so every pinned=true and route_status= row has matches in both PA and PB.
 	issues := loadStoredIssues(t, database)
 	rootSub := oracleSubtree(issues, corpus.Root)
 	var paDesc, pbDesc string
@@ -1902,19 +1753,15 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		}
 	}
 	roster.set("ses_access_live", "access-live")
-	// The two routed and pinned issues change after the corpus's cursor, so every changed_after
-	// text has rows of both projects to answer.
 	changedCursor := corpus.ChangedAfter
 	(&changedAfterFixture{t: t, database: database}).change(paDesc, pbDesc)
 
-	// Reload oracle after fixture setup.
 	issues = loadStoredIssues(t, database)
 	pinsByLogin := map[string]map[string]bool{
 		corpus.Member:   {paDesc: true, pbDesc: true},
 		corpus.Outsider: {paDesc: true, pbDesc: true},
 	}
 
-	// Mint personal tokens for Member and Outsider.
 	mintPersonal := func(login string) string {
 		t.Helper()
 		resp := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/me/agent-tokens",
@@ -1929,11 +1776,6 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 	memberPersonal := mintPersonal(corpus.Member)
 	outsiderPersonal := mintPersonal(corpus.Outsider)
 
-	// Set up broker tokens:
-	// - brokerMemberPB: named-project broker token for Member listing PB (sees PA + PB, no person scope)
-	// - brokerMemberNarrowPA: named-project broker token for Member naming PA alone (narrower than Member: sees PA only, no person scope)
-	// - brokerOutsiderPB: named-project broker token for Outsider naming PB (Outsider is not on PB's access list: sees PA only, no person scope)
-	// - brokerPersonMember: person-scoped broker token for Member (holds person scope, no private project listed: sees PA only)
 	caller := newBrokerCaller(t)
 	const (
 		brokerMemberPB       = "broker-member-sees-pb"
@@ -1956,7 +1798,7 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 
 	type accessCred struct {
 		name      string
-		login     string // person login for pinned=true, "" for no person scope
+		login     string
 		hasPerson bool
 		seesPB    bool
 		send      func(target string) *httptest.ResponseRecorder
@@ -2011,11 +1853,7 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 			},
 		},
 	}
-	// Build the inventory table covering every text the /api/v2 builder writes.
 	keyPair := url.Values{"key": {paDesc, pbDesc}}.Encode()
-	// seesOf is what a credential may read, and underRoot the issues below Root that the walk down
-	// the stored parents reaches through issues such a credential may read, for each way of
-	// reading the private project: the oracle of the ancestor test.
 	seesOf := func(c accessCred) func(storedIssueMeta) bool {
 		return func(m storedIssueMeta) bool { return c.seesPB || m.Project != corpus.PrivateProject }
 	}
@@ -2026,31 +1864,16 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 	blockers := loadIssueBlockers(t, database)
 	stated := loadIssueAdvances(t, database)
 	type textRow struct {
-		name   string
-		target string
-		pinned bool
-		// changedAfter reads target's changed_after pages from changedCursor, each from the page
-		// before's changed_through, and expected is in the order of last_event_id, then key.
+		name         string
+		target       string
+		pinned       bool
 		changedAfter bool
-		// stored is a text the server sends once the fills of priority_members and issue_resolved
-		// read done, which the rows read after every other row, with the fills recorded done.
-		stored bool
-		// drops is a stored text that tests priority= against priority_drop. A stored row's
-		// priority= reads hold the server to its side: priority_drop where drops, else priority_keys.
-		drops bool
-		// ordered is a text of another order than the status order (v2Order), read by
-		// orderCreds alone, a reader who reads PB and one who does not: its arms are its text's
-		// in the status order, which every credential reads. A stored one is also read with
-		// priority= and advances=, which alone reach a stored text.
-		ordered bool
-		// refused is read with the listener down, so the roster judges no route: a reader for whom
-		// expected holds a routed open issue is answered 503 ENVOY_UNAVAILABLE, and any other an
-		// empty page.
-		refused bool
-		// pastEnd is read at its first page past the end, which holds no issue and still answers the
-		// total of expected: a filtered set's count, which only such a page sends.
-		pastEnd  bool
-		expected func(c accessCred) []storedIssueMeta
+		stored       bool
+		drops        bool
+		ordered      bool
+		refused      bool
+		pastEnd      bool
+		expected     func(c accessCred) []storedIssueMeta
 	}
 	orderCreds := []accessCred{creds[0], creds[2]}
 	filterOracle := func(c accessCred, pred func(storedIssueMeta) bool) []storedIssueMeta {
@@ -2157,21 +1980,11 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 			},
 		},
 	}
-	// A filtered page that holds no issue, such as the first one past the end, reads its total from
-	// its set's count (issueFilteredCountV2Query), pinned or not.
 	for _, row := range slices.Clone(inventory) {
 		if set, paged := strings.CutSuffix(row.name, "_paged"); paged {
 			inventory = append(inventory, textRow{name: set + "_count", target: row.target, pinned: row.pinned, pastEnd: true, expected: row.expected})
 		}
 	}
-	// The plain set's texts, each across every project and over the private project alone
-	// (project=PB, of which a reader who may not read PB reads nothing): its keys and its count
-	// under parent=, a filter the index texts do not take and that does not count beside its page;
-	// the keys that count beside their page under open=true; its index keys and count with no
-	// filter; its routed routes under route_status=live, which the routes with the listener down stand
-	// beside; its pinned keys, count and routes; and the stored keys counted beside their page, which
-	// only priority= and advances= send once the fills read done, and the stored keys and count,
-	// which such a page sends under parent=, which the rows read below with each filter's oracle.
 	isRootChild := func(_ accessCred, m storedIssueMeta) bool { return m.Parent != nil && *m.Parent == corpus.Root }
 	for _, scope := range []struct {
 		prefix, query string
@@ -2226,7 +2039,6 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		{"ancestor_changed_after", "ancestor=" + corpus.Root, func(c accessCred, m storedIssueMeta) bool { return underRoot[c.seesPB][m.Key] }},
 		{"ancestor_key_changed_after", "ancestor=" + corpus.Root + "&" + keyPair, func(c accessCred, m storedIssueMeta) bool { return underRoot[c.seesPB][m.Key] && isKeyPair(m) }},
 	} {
-		// The examined text runs where a page did not fill, as each row's last page does.
 		for _, variant := range []struct {
 			suffix, query string
 			pinned, live  bool
@@ -2254,22 +2066,12 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 			})
 		}
 	}
-	// Each stored text is written for each side of the stored rows a priority= read tests
-	// (prioritySideDrops), and both answer the same issues.
 	for _, row := range slices.Clone(inventory) {
 		if row.stored {
 			row.name, row.drops = strings.Replace(row.name, "_stored", "_stored_drops", 1), true
 			inventory = append(inventory, row)
 		}
 	}
-	// Every text but a count's and a changed_after set's is written in each order (v2Order): its row
-	// read with sort= answers that row's issues in that order. A plain unpinned page with
-	// route_status is cut in SQL against the roster: in the one board order it reads the routed keys
-	// and count, and in the status order, either way, its routed routes. Where the roster cannot
-	// judge, it reads the routes in its order, and with a routed open issue in view each reader is
-	// refused. A plain unpinned page in the one board order that names no project reads over every
-	// project for the member, who sees both projects, and its text over the projects named reads
-	// them named, PA and PB.
 	bothProjects := url.Values{"project": {corpus.PublicProject, corpus.PrivateProject}}.Encode()
 	for _, row := range slices.Clone(inventory) {
 		if row.refused || row.changedAfter || strings.HasSuffix(row.name, "_count") || strings.HasSuffix(row.name, "_counted_keys") {
@@ -2328,15 +2130,6 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		}
 	}
 
-	// Each text is read with priority= of the hidden middle's level, with priority=none, with the
-	// four levels and with every level and none, and with advances=access-01, which p and q state
-	// above PB, and advances=none, by a credential that reads PB and by one that does not, the two
-	// ways a credential reads a chain through PB, and answers exactly the items whose
-	// resolved_priority or advances, as that credential reads them, match. A stored row is read so
-	// once the fills read done, its priority= reads on its own side of the stored rows, and also
-	// with advances=access-01&own=true: the member, who sees both projects, reads the stored
-	// tables, and the outsider, who sees every project but PB, reads them less each row an issue of
-	// PB cuts, which answers what the walk answers.
 	level := *issues[corpus.HiddenMiddle].Priority
 	priorityCreds := map[string]bool{"member-browser": true, "outsider-personal-token": true}
 	checkRow := func(row textRow) {
@@ -2487,8 +2280,6 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 			checkRow(row)
 		}
 	}
-	// The fills recorded done, and the server's readings of them taken again: its held clock never
-	// reads a not-done record a second time on its own (fillRecordRead.done).
 	recordV2ChainFills(t, database, true)
 	for _, reading := range []*fillRecordRead{&rig.served.priorityMembers, &rig.served.issueResolved} {
 		reading.filled.Store(false)
@@ -2499,9 +2290,6 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 			checkRow(row)
 		}
 	}
-	// The same rows once PB has numbered more issues than every other project together: a reader
-	// who may not read PB then reads its cut roots from the parents of the issues it may read
-	// (v2ReaderCutsFromSeen) in place of the children of PB's issues, and answers the same.
 	if _, err := database.Pool.Exec(ctx, `update projects set next_number = next_number + (select sum(next_number) from projects) where key = $1`, corpus.PrivateProject); err != nil {
 		t.Fatalf("number more issues in %s: %v", corpus.PrivateProject, err)
 	}
@@ -2511,7 +2299,6 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		}
 	}
 
-	// GET /api/v2/projects/PB/issues as a non-member answers exactly what a missing project answers.
 	t.Run("private-project-route-404-matches-missing-project", func(t *testing.T) {
 		missing := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/projects/NOPE/issues", nil, corpus.Outsider)
 		hidden := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/projects/"+corpus.PrivateProject+"/issues", nil, corpus.Outsider)
@@ -2521,15 +2308,12 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		if hidden.Body.String() != missing.Body.String() {
 			t.Fatalf("hidden PB body=%s differs from missing project body=%s", hidden.Body.String(), missing.Body.String())
 		}
-		// Member at browser sees PB's issues.
 		memberResp := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/projects/"+corpus.PrivateProject+"/issues", nil, corpus.Member)
 		if memberResp.Code != http.StatusOK {
 			t.Fatalf("member GET /api/v2/projects/PB/issues: status=%d body=%s", memberResp.Code, memberResp.Body.String())
 		}
 	})
 
-	// Negative control: the base commit's plain /api/v2 SQL text has no access clause and answers
-	// PB's private issues even when run on behalf of an outsider.
 	t.Run("control-base-v2-text-leaks-PB", func(t *testing.T) {
 		args := []any{
 			[]string{}, []string{}, "", (*time.Time)(nil), []string{}, false, []int16{}, false,
@@ -2637,7 +2421,6 @@ func TestTheV2IssueListServesNoReadAtACut(t *testing.T) {
 	for _, route := range routes {
 		for _, f := range filters {
 			t.Run(route.pattern+"/"+f.name, func(t *testing.T) {
-				// 1. as_of= is 400 QUERY_KEY_UNKNOWN naming as_of (and never naming ancestor or key).
 				q := "as_of=" + url.QueryEscape(asOfValue)
 				if f.query != "" {
 					q = f.query + "&" + q
@@ -2652,7 +2435,6 @@ func TestTheV2IssueListServesNoReadAtACut(t *testing.T) {
 						route.path, q, resp.Code, body.Code, body.Key, resp.Body.String())
 				}
 
-				// 2. Read-only token carrying a cut is 403 AS_OF_TOKEN_NOT_SERVED.
 				target := route.path
 				if f.query != "" {
 					target += "?" + f.query
@@ -2666,8 +2448,6 @@ func TestTheV2IssueListServesNoReadAtACut(t *testing.T) {
 	}
 }
 
-// v2ChangedAfterTestPage decodes one changed_after page of the /api/v2 issue list: its items, a
-// total that is null, and the two cursor members beside items.
 type v2ChangedAfterTestPage struct {
 	Items           []v2IssueListTestItem `json:"items"`
 	Total           *int                  `json:"total"`
@@ -2677,7 +2457,6 @@ type v2ChangedAfterTestPage struct {
 	ChangedComplete bool                  `json:"changed_complete"`
 }
 
-// keys are the page's item keys in its order.
 func (p v2ChangedAfterTestPage) keys() []string {
 	keys := make([]string, len(p.Items))
 	for i, item := range p.Items {
@@ -2686,7 +2465,6 @@ func (p v2ChangedAfterTestPage) keys() []string {
 	return keys
 }
 
-// compareChanged orders two items of a changed_after page: by last_event_id, then by key.
 func compareChanged(a, b v2IssueListTestItem) int {
 	if c := cmp.Compare(*a.LastEventID, *b.LastEventID); c != 0 {
 		return c
@@ -2694,9 +2472,6 @@ func compareChanged(a, b v2IssueListTestItem) int {
 	return strings.Compare(a.Key, b.Key)
 }
 
-// decodeChangedAfterPage decodes resp as a changed_after page and fails unless it answered 200
-// with changed_through and changed_complete, a total that is null, and items each carrying its
-// last_event_id, in the order of last_event_id, then key.
 func decodeChangedAfterPage(t *testing.T, resp *httptest.ResponseRecorder) v2ChangedAfterTestPage {
 	t.Helper()
 	if resp.Code != http.StatusOK {
@@ -2728,18 +2503,12 @@ func decodeChangedAfterPage(t *testing.T, resp *httptest.ResponseRecorder) v2Cha
 	return page
 }
 
-// fromCursor is target read with changed_after=cursor.
 func fromCursor(target string, cursor int64) string {
 	return withQuery(target, "changed_after="+strconv.FormatInt(cursor, 10))
 }
 
-// maxChangedPages bounds how many pages readChangedPages reads before it fails.
 const maxChangedPages = 60
 
-// readChangedPages reads target's changed_after pages from cursor, each from the changed_through of
-// the page before, until one answers changed_complete, and answers every item joined and every
-// page. It fails on an item answered twice, on an item at or below the cursor its page was read
-// from, on a page that did not move a cursor it left incomplete, and past maxChangedPages pages.
 func readChangedPages(t *testing.T, read func(target string) v2ChangedAfterTestPage, target string, cursor int64) ([]v2IssueListTestItem, []v2ChangedAfterTestPage) {
 	t.Helper()
 	var items []v2IssueListTestItem
@@ -2770,9 +2539,6 @@ func readChangedPages(t *testing.T, read func(target string) v2ChangedAfterTestP
 	return nil, nil
 }
 
-// changedOracle is every issue of issues whose newest event (max(events.id), read from the log
-// apart from issue_last_event) is above cursor and not above horizon, and that keep accepts
-// (every one where keep is nil), in the order of that id, then key.
 func changedOracle(issues map[string]storedIssueMeta, cursor, horizon int64, keep func(storedIssueMeta) bool) []storedIssueMeta {
 	var want []storedIssueMeta
 	for _, m := range issues {
@@ -2793,8 +2559,6 @@ func changedOracle(issues map[string]storedIssueMeta, cursor, horizon int64, kee
 	return want
 }
 
-// requireChangedItems fails unless got holds exactly want's issues, in want's order, each with the
-// oracle's last_event_id.
 func requireChangedItems(t *testing.T, label string, got []v2IssueListTestItem, want []storedIssueMeta) {
 	t.Helper()
 	if len(got) != len(want) {
@@ -2815,9 +2579,6 @@ func requireChangedItems(t *testing.T, label string, got []v2IssueListTestItem, 
 	}
 }
 
-// underTheSharedWaitCounted is underTheSharedWait (references_test.go) keeping the request's
-// countedRead mark, so a read measured through v2IssueScanRig.measureRequest of a server on a held
-// clock waits for the horizon under the shared wait and has its statements traced still.
 func underTheSharedWaitCounted(t *testing.T, what string, handler http.Handler) http.Handler {
 	ctx := testwait.Context(t)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2832,8 +2593,6 @@ func underTheSharedWaitCounted(t *testing.T, what string, handler http.Handler) 
 	})
 }
 
-// assertNoUnclassified fails unless every scan of issues and of issue_last_event in rep belongs to
-// one of R1's parts.
 func assertNoUnclassified(t *testing.T, label string, rep issueScanReport) {
 	t.Helper()
 	if bad := rep.unclassified(); len(bad) > 0 {
@@ -2841,9 +2600,6 @@ func assertNoUnclassified(t *testing.T, label string, rep issueScanReport) {
 	}
 }
 
-// requireExaminedAtMost fails unless every statement of rep that examined through changed_candidates
-// examined at most bound issues, under both plans, and rep holds no scan of issues outside R1's
-// parts (assertNoUnclassified).
 func requireExaminedAtMost(t *testing.T, label string, rep issueScanReport, bound float64) {
 	t.Helper()
 	assertNoUnclassified(t, label, rep)
@@ -2857,9 +2613,6 @@ func requireExaminedAtMost(t *testing.T, label string, rep issueScanReport, boun
 	}
 }
 
-// requireIndexEntriesAtMost fails unless, under each plan, rep's statements walk the starting set
-// through index of issue_last_event alone and read at most bound of its entries, and read at most
-// bound rows of issues beside them, the walked issues' own by issues_pkey.
 func requireIndexEntriesAtMost(t *testing.T, label string, rep issueScanReport, index string, bound float64) {
 	t.Helper()
 	for kind, scans := range map[string][]issueScanRecord{"custom": rep.Custom, "generic": rep.Generic} {
@@ -2890,9 +2643,6 @@ func requireIndexEntriesAtMost(t *testing.T, label string, rep issueScanReport, 
 	}
 }
 
-// requireLastEventStartAtMost fails unless, under each plan, no statement of rep read more than
-// bound entries of issue_last_event for its starting set: a changed_after read's walk in its
-// order, or the rows of the set it starts from, read by key.
 func requireLastEventStartAtMost(t *testing.T, label string, rep issueScanReport, bound float64) {
 	t.Helper()
 	for _, kind := range []string{"custom", "generic"} {
@@ -2902,9 +2652,6 @@ func requireLastEventStartAtMost(t *testing.T, label string, rep issueScanReport
 	}
 }
 
-// requireStartAtMost fails unless, under each plan, no statement of rep read more than bound rows
-// of issues, or more than bound entries of issue_last_event (requireLastEventStartAtMost), for its
-// starting set: a changed_after read's walk.
 func requireStartAtMost(t *testing.T, label string, rep issueScanReport, bound float64) {
 	t.Helper()
 	for _, kind := range []string{"custom", "generic"} {
@@ -2915,10 +2662,6 @@ func requireStartAtMost(t *testing.T, label string, rep issueScanReport, bound f
 	requireLastEventStartAtMost(t, label, rep, bound)
 }
 
-// requirePageItemsAtMost fails unless, under each plan, each statement of rep read at most as many
-// rows of issues for its page's items (issueScanPageItem) as items hold: each item's own row, its
-// direct children, which progress counts, and its blockers' rows, which blocked_by reads by key.
-// Both counts take the rows the reader may not read, which the statements read and then drop.
 func requirePageItemsAtMost(t *testing.T, label string, database *store.Store, rep issueScanReport, items []v2IssueListTestItem) {
 	t.Helper()
 	keys := make([]string, len(items))
@@ -2951,12 +2694,10 @@ func requirePageItemsAtMost(t *testing.T, label string, database *store.Store, r
 	}
 }
 
-// totalIssueRows sums every scan of issues under planKind, whatever part it fits.
 func totalIssueRows(rep issueScanReport, planKind string) float64 {
 	return totalRowsOf(rep, planKind, issuesTable)
 }
 
-// totalRowsOf sums every scan of relation under planKind, whatever part it fits.
 func totalRowsOf(rep issueScanReport, planKind, relation string) float64 {
 	total := 0.0
 	for _, rows := range rep.rowsByPartOf(planKind, relation) {
@@ -2965,9 +2706,6 @@ func totalRowsOf(rep issueScanReport, planKind, relation string) float64 {
 	return total
 }
 
-// totalIssueRowsWithoutHeapFetches sums, over every scan of issues under planKind, the rows each
-// scan read (collectIssueScans) less its heap fetches: totalIssueRows less the heap fetches of
-// index-only scans, which visit again a row the scan already counts.
 func totalIssueRowsWithoutHeapFetches(rep issueScanReport, planKind string) float64 {
 	scans := rep.Custom
 	if planKind == "generic" {
@@ -2982,9 +2720,6 @@ func totalIssueRowsWithoutHeapFetches(rep issueScanReport, planKind string) floa
 	return total
 }
 
-// builtV2IssueListTexts reads every text the /api/v2 builder writes, by its inventory name, from
-// served (server.V2IssueListTexts), through reflection, so the test compiles at the base too,
-// where the builder does not exist and the map is empty.
 func builtV2IssueListTexts(served any) map[string]string {
 	if method := reflect.ValueOf(served).MethodByName("V2IssueListTexts"); method.IsValid() {
 		return method.Call(nil)[0].Interface().(map[string]string)
@@ -2992,7 +2727,6 @@ func builtV2IssueListTexts(served any) map[string]string {
 	return map[string]string{}
 }
 
-// changedStatement is the one statement of rep whose text is texts' text named name.
 func changedStatement(t *testing.T, rep issueScanReport, texts map[string]string, name string) speedStatement {
 	t.Helper()
 	text, ok := texts[name]
@@ -3008,45 +2742,26 @@ func changedStatement(t *testing.T, rep issueScanReport, texts map[string]string
 	return speedStatement{}
 }
 
-// changedAfterBound is the most issues one changed_after read examines: the spec's 1,000 (spec
-// v11's rule), which the tests hold the server to as the spec states it.
 const changedAfterBound = 1000
 
-// changedAfterLiveRole is the role the changed_after tests route issues to, which their fake
-// listener's roster holds, so those routes are live.
 const changedAfterLiveRole = "changed-after-live"
 
-// changedAfterFixture is what the changed_after tests write beside AccessTree, by SQL as the seed
-// writes its rows (issuelistseed), and each row's changes after a cursor of its own (change). None
-// of its issues has an event until a row changes it.
 type changedAfterFixture struct {
-	t        *testing.T
-	database *store.Store
-	// flat are 1,500 open issues of P02 with no parent, priority, route or relation, the changes
-	// another issue's change hides behind; retro, the 1,201st, stands in retro and the rest in todo.
-	flat  []string
-	retro string
-	// anchor is the root of P03's tree: 30 children with 49 children each, the 1,500 descendants.
-	anchor      string
-	descendants []string
-	// priorityChild, of P04, has no priority of its own and sits under priorityParent, of priority 1.
-	priorityParent, priorityChild string
-	// advancesChild is the AccessTree issue that inherits advancesPriority from its parent, the
-	// tree root's first child, which states it.
+	t                               *testing.T
+	database                        *store.Store
+	flat                            []string
+	retro                           string
+	anchor                          string
+	descendants                     []string
+	priorityParent, priorityChild   string
 	advancesChild, advancesPriority string
-	// parentOf99, of P05, has 99 children.
-	parentOf99 string
-	children99 []string
-	// referenced is the P06 issue ghRef, a GitHub reference, links.
-	referenced, ghRef string
-	// live is a P06 issue routed to changedAfterLiveRole, and routedParent another, with five
-	// children of its own.
-	live, routedParent string
-	// hidden are 1,500 issues of the private project.
-	hidden []string
+	parentOf99                      string
+	children99                      []string
+	referenced, ghRef               string
+	live, routedParent              string
+	hidden                          []string
 }
 
-// fixtureIssue is one issue changedAfterFixture writes.
 type fixtureIssue struct {
 	key, project, status string
 	number               int
@@ -3054,8 +2769,6 @@ type fixtureIssue struct {
 	priority             *int16
 }
 
-// newChangedAfterFixture writes the fixture's projects and issues over a database AccessTree is
-// seeded on, and analyzes it.
 func newChangedAfterFixture(t *testing.T, database *store.Store, corpus issuelistseed.Corpus) *changedAfterFixture {
 	t.Helper()
 	ctx := t.Context()
@@ -3156,7 +2869,6 @@ func newChangedAfterFixture(t *testing.T, database *store.Store, corpus issuelis
 	return f
 }
 
-// maxEventID is the newest event id of the fixture's database.
 func (f *changedAfterFixture) maxEventID() int64 {
 	f.t.Helper()
 	var id int64
@@ -3166,10 +2878,6 @@ func (f *changedAfterFixture) maxEventID() int64 {
 	return id
 }
 
-// change appends one event to each of keys, in that order, in one statement of a transaction that
-// takes its transaction id first, as events.Broker.Append's does (the horizon's writer invariant,
-// TestOnlyTheBrokerInsertsEvents), so the events' ids rise in keys' order; each issue's last_seq
-// moves with its event's seq. It answers each event's id by its issue.
 func (f *changedAfterFixture) change(keys ...string) map[string]int64 {
 	f.t.Helper()
 	ctx := f.t.Context()
@@ -3221,9 +2929,6 @@ func (f *changedAfterFixture) change(keys ...string) map[string]int64 {
 	return ids
 }
 
-// changeOutOfOrder appends one event on first through broker in a transaction it holds open (the
-// lower id, low), then one on second in a transaction it commits (high), so the higher id commits
-// first; end commits the first transaction where commit says so and rolls it back otherwise.
 func changeOutOfOrder(t *testing.T, database *store.Store, broker *events.Broker, first, second string) (low, high int64, end func(commit bool)) {
 	t.Helper()
 	ctx := t.Context()
@@ -3269,14 +2974,6 @@ func changeOutOfOrder(t *testing.T, database *store.Store, broker *events.Broker
 	}
 }
 
-// cutChangedAfterRead sends the changed_after read target to handler, whose server runs on fake,
-// and answers it once the read has waited out changedAfterSinceWait on fake: once the read has
-// armed its wait for the horizon (sinceHorizon), due changedAfterSinceWait past fake's present, the
-// test moves fake to that deadline, and the read answers at the horizon it then finds
-// (Horizon.Safe). A read that answers before the move did not wait for the horizon, and one that
-// arms no wait due then waits longer than its bound (a read under referencesSinceWait arms one due
-// a second past fake's present), so a writer's slow commit would add that much to the read; either
-// fails the test.
 func cutChangedAfterRead(t *testing.T, fake *clocktest.Fake, handler http.Handler, target, what string) v2ChangedAfterTestPage {
 	t.Helper()
 	due := fake.Now().Add(changedAfterSinceWait)
@@ -3368,7 +3065,6 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 			}
 		}
 		cursor := fixture.maxEventID()
-		// The P02 issues change in the reverse of their keys' order, the PA ones between them.
 		var order []string
 		for i := 29; i >= 0; i-- {
 			order = append(order, fixture.flat[i])
@@ -3473,8 +3169,6 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 				next.keys(), next.ChangedThrough, next.ChangedComplete, fixture.retro, horizon)
 		}
 
-		// The control: the page statement with no limit of 1,000 (its walk's bound raised past every
-		// change) goes on until its page fills.
 		statement := changedStatement(t, rep, builtV2IssueListTexts(served), "changed_after_paged")
 		bound := fmt.Sprintf("w.examined < %d", changedAfterBound)
 		unbounded := strings.Replace(statement.sql, bound, "w.examined < 1000000000", 1)
@@ -3489,13 +3183,6 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 		}
 	})
 
-	// The outsider's reads examine no change of the private project: 3 changes of P02, then one of
-	// each of the 1,500 private issues, then one more of P02. Each of its reads answers what it
-	// answers where the private project holds no change (pagesWithoutPrivate, from the public
-	// changes alone): no changed_through names a private event, and the 1,000 a read examines are
-	// the reader's own. project=PB beside P02 reads P02 alone, and project=PB alone answers as a
-	// project with no change and sends no statement that reads issues or issue_last_event. The
-	// member reads the private changes.
 	t.Run("the outsider's reads examine no change of the private project", func(t *testing.T) {
 		cursor := fixture.maxEventID()
 		public := slices.Clone(fixture.flat[:4])
@@ -3507,9 +3194,6 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 		for _, key := range fixture.hidden {
 			private[ids[key]] = true
 		}
-		// pagesWithoutPrivate are the pages of limit from cursor where keys are every change after
-		// it: a page that fills ends at its last item, complete only at the horizon, and the last
-		// page, which does not, ends at the horizon, complete.
 		type changedPage struct {
 			keys     []string
 			through  int64
@@ -3645,8 +3329,6 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 			}
 		}
 
-		// The control: the plain page's keys read (plain_keys) tests priority= by
-		// priority_descent, whose seeds read every issue, so every issue of P02 too.
 		arguments := []any{
 			[]string{"P02"}, []string{}, "", (*time.Time)(nil), []string{}, false, []int16{1}, false,
 			(*time.Time)(nil), (*time.Time)(nil), []string{}, false, false, false, false, "", "",
@@ -3674,8 +3356,6 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 		requireExaminedAtMost(t, "key= behind 1,500", rep, 1)
 		blockers := loadIssueBlockers(t, database)
 		for _, kind := range []string{"custom", "generic"} {
-			// The key's row in each statement, its chain of itself and its parent, the item's own row
-			// and its blockers' rows.
 			if start, read := rep.maxStatementRows(kind, issueScanStart), totalIssueRows(rep, kind); start > 1 || read > float64(5+len(blockers[fixture.priorityChild])) {
 				t.Errorf("key= behind 1,500 (%s): a statement read %.0f rows of its key, %.0f issue rows in all, want the key's row, its chain and its blockers' rows alone\n%s",
 					kind, start, read, rep.summary())
@@ -3683,7 +3363,6 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 		}
 		requireLastEventStartAtMost(t, "key= behind 1,500", rep, 1)
 
-		// The control: a read that scans every issue's changes in order for the key.
 		control := analyzeStatementsIssuesScans(t, database, []speedStatement{{sql: `
 			with changed_candidates as materialized (
 				select l.key, l.last_event_id from issue_last_event l
@@ -3904,8 +3583,6 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 			{"rolled back", false, "P01-3", "P01-4"},
 		} {
 			cursor := heldFixture.maxEventID()
-			// A whole read first proves the horizon past every event before the row's two, so the
-			// read cut while the lower id is open answers a cursor at or past the row's own.
 			if proven := whole(fromCursor("/api/v2/issues?limit=250", 0), row.name+": the read that proves the horizon past the rows' issues"); proven.ChangedThrough != cursor {
 				t.Fatalf("%s: the horizon stands at %d before the row, want the newest event %d", row.name, proven.ChangedThrough, cursor)
 			}
@@ -3929,10 +3606,6 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	})
 }
 
-// v2ChildWalks are the walks of the plain /api/v2 issue list that step from issues down to their
-// children: the priority filter's descent (refs.IssueInheritingDescentSeen), the advances filter's
-// spread, and the stored texts' walks from the issues a reader may not read (advances_tainted,
-// priority_tainted).
 var v2ChildWalks = []string{"priority_descent", "advances_spread", "advances_tainted", "priority_tainted"}
 
 // TestEveryV2WalkReadsEachChildByItsParent holds the recursive arm of each walk of v2ChildWalks
@@ -3993,9 +3666,6 @@ func TestEveryV2WalkReadsEachChildByItsParent(t *testing.T) {
 	}
 }
 
-// unkeyedChildReads answers, for each walk of v2ChildWalks that plan holds, each read of issues
-// in the walk's recursive arm (the second child of its Recursive Union) that is not keyed by
-// issues_parent_key, and marks each walk it found in planned.
 func unkeyedChildReads(t *testing.T, plan json.RawMessage, planned map[string]bool) []string {
 	t.Helper()
 	nodes := explaintest.Nodes(t, plan)

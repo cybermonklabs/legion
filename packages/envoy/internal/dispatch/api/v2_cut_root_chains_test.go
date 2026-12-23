@@ -18,44 +18,27 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The readers of TestEachReaderResolvesPriorityAndAdvancesByItsCutChain, one of each class the
-// stored texts tell apart: cutChainWholeReader, a full member, sees every project;
-// cutChainSeenReader, a restricted member on the access lists of SEEN and SIDE alone, may read
-// fewer numbered issues than it may not (v2ReaderCutsFromSeen); cutChainHiddenReader, a restricted
-// member on every access list but that of HIDE, the project of fewest issues, hides fewer numbered
-// issues than it reads (v2ReaderCutsFromHidden).
 const (
 	cutChainWholeReader  = "cut-chain-whole-reader@example.com"
 	cutChainSeenReader   = "cut-chain-seen-reader@example.com"
 	cutChainHiddenReader = "cut-chain-hidden-reader@example.com"
 )
 
-// The two live priorities the issues of cutChains state `advances` for.
 const (
 	cutChainA = "cut-chain-a"
 	cutChainB = "cut-chain-b"
 )
 
-// cutChainPadding is how many issues of WIDE stand outside every chain: with them WIDE numbers
-// more issues than SEEN and SIDE together, so cutChainSeenReader hides more than it reads.
 const cutChainPadding = 40
 
-// cutChainPageSize is the limit each read pages its answer by, small enough that most answers take
-// several pages.
 const cutChainPageSize = 7
 
-// cutChainIssue is one issue of cutChains: its key, which names its project, its parent ("" for a
-// root), its own priority (nil for none) and the priorities it states `advances` for itself.
 type cutChainIssue struct {
 	key, parent string
 	priority    *int16
 	advances    []string
 }
 
-// cutChains are the trees of the test, each one shape the cut rule must get right, its issues in
-// SEEN and SIDE, which every reader reads, WIDE, which cutChainSeenReader alone may not read, and
-// HIDE, which neither restricted reader may read. A cut root is an issue a reader may read whose
-// parent it may not.
 var cutChains = []struct {
 	name   string
 	issues []cutChainIssue
@@ -127,19 +110,13 @@ var cutChains = []struct {
 	}},
 }
 
-// cutChainProjects are the projects of the test, in the order it makes them.
 var cutChainProjects = []string{"SEEN", "SIDE", "HIDE", "WIDE"}
 
-// cutChainReader is one reader of the test: its login, the class of the stored texts it falls in,
-// and which issues it may read.
 type cutChainReader struct {
 	name, login, class string
 	sees               func(storedIssueMeta) bool
 }
 
-// cutChainRead is one filter the test reads: a priority read keeps the issues that resolve to one
-// of levels, or to none where none is set; an advances read (advances, an id or none) keeps those
-// oracleMatchesAdvances keeps, own=true's where own is set.
 type cutChainRead struct {
 	query    string
 	levels   []int16
@@ -148,7 +125,6 @@ type cutChainRead struct {
 	own      bool
 }
 
-// keeps reports whether read keeps the issue key as a reader whom sees describes reads it.
 func (read cutChainRead) keeps(issues map[string]storedIssueMeta, stated map[string][]string, key string, sees func(storedIssueMeta) bool) bool {
 	if read.advances == "" {
 		priority, _ := oracleReadablePriority(issues, key, sees)
@@ -161,17 +137,10 @@ func (read cutChainRead) keeps(issues map[string]storedIssueMeta, stated map[str
 	return oracleMatchesAdvances(read.advances, read.own, own, inherited)
 }
 
-// cutChainAnswer is what one issue answers a reader that priority= and advances= read: the
-// priority it resolves to and the issue it comes from ("" for its own or none), the priorities it
-// advances, own or inherited, and those it originates, its own that no issue above it carries.
 type cutChainAnswer struct {
 	priority, source, advances, originates string
 }
 
-// The conditions a stored row of issue_resolved puts an issue in for a restricted reader who may
-// read it, each of which the stored texts keep the issue on by a test of its own: a priority of
-// its own, no priority at all, a priority from an issue above it that the reader reaches through
-// issues it may read, and one from beyond a cut, which the reader reads as none.
 const (
 	cutChainOwnPriority     = "a priority of its own"
 	cutChainNoPriority      = "no priority at all"
@@ -179,11 +148,8 @@ const (
 	cutChainCutPriority     = "a priority from an issue above beyond a cut"
 )
 
-// cutChainConditions are the four conditions, in the order the test names them.
 var cutChainConditions = []string{cutChainOwnPriority, cutChainNoPriority, cutChainReachedPriority, cutChainCutPriority}
 
-// cutChainCondition is the condition stored, an issue's stored row, puts it in for a reader who
-// resolves its priority to resolved (cutChainLevel's spelling).
 func cutChainCondition(stored cutChainAnswer, resolved string) string {
 	switch {
 	case stored.source == "" && stored.priority != "none":
@@ -433,11 +399,6 @@ func TestAStoredPriorityReadTestsTheSmallerSideOfTheStoredRows(t *testing.T) {
 	}
 }
 
-// writeCutChains writes the test's rows on database as the server's writers store them: the
-// projects, each numbered past its issues, the three readers and the two restricted ones' access
-// lists, the issues of cutChains and WIDE's padding, and the two priorities with each `advances`
-// relation an issue states. The triggers of issues and priority_tuples write priority_members and
-// issue_resolved from them at each commit.
 func writeCutChains(t *testing.T, database *store.Store) {
 	t.Helper()
 	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
@@ -495,9 +456,6 @@ func writeCutChains(t *testing.T, database *store.Store) {
 	copySeededRows(t, database, "priority_tuples", seededTupleColumns, tuples)
 }
 
-// loadCutChainStored reads what the stored rows answer for each issue (cutChainAnswer): its
-// priority and the issue it comes from from issue_resolved, and from priority_members the
-// priorities it advances and those whose row is its own and not inherited.
 func loadCutChainStored(t *testing.T, database *store.Store) map[string]cutChainAnswer {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
@@ -530,7 +488,6 @@ func loadCutChainStored(t *testing.T, database *store.Store) map[string]cutChain
 	return answers
 }
 
-// cutChainOracle is what the issue key answers a reader whom sees describes, by the oracle.
 func cutChainOracle(issues map[string]storedIssueMeta, stated map[string][]string, key string, sees func(storedIssueMeta) bool) cutChainAnswer {
 	priority, from := oracleReadablePriority(issues, key, sees)
 	own, inherited := oracleReadableAdvances(issues, stated, key, sees)
@@ -552,7 +509,6 @@ func cutChainOracle(issues map[string]storedIssueMeta, stated map[string][]strin
 	return answer
 }
 
-// cutChainLevel spells a resolved priority: its level, or none.
 func cutChainLevel(priority *int16) string {
 	if priority == nil {
 		return "none"
@@ -560,17 +516,10 @@ func cutChainLevel(priority *int16) string {
 	return strconv.Itoa(int(*priority))
 }
 
-// cutChainLess is the keys of from that keys does not hold.
 func cutChainLess(from, keys []string) []string {
 	return slices.DeleteFunc(slices.Clone(from), func(key string) bool { return slices.Contains(keys, key) })
 }
 
-// readCutChainKeys reads every page of target as login, on requests trace keeps the statements of,
-// and answers the keys of its issues in byte order. Each page is held to choosing its issues by
-// /api/v2 listing texts (names, v2TextNames' answer), each a stored text exactly where stored says
-// so, and one that tests priority= against priority_drop exactly where drops says so. The key-set
-// text that then reads the chosen page's summaries (readPageSummaries) filters nothing and is no
-// such text.
 func readCutChainKeys(t *testing.T, handler http.Handler, trace *speedTrace, names map[string]string, login, target string, stored, drops bool) []string {
 	t.Helper()
 	send := func(target string) *httptest.ResponseRecorder {

@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-// failingFlushWriter is a ResponseWriter whose FlushError returns err, used to verify that every
-// flushing ResponseWriter layer in internal/dispatch passes FlushError up to
-// http.ResponseController.Flush rather than swallowing it in a plain Flush().
 type failingFlushWriter struct {
 	*httptest.ResponseRecorder
 	err error
@@ -43,8 +40,6 @@ func TestEveryFlushingWriterPassesTheFlushErrorUp(t *testing.T) {
 				handler := accesslog.Handler("/test", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					got = http.NewResponseController(w).Flush()
 				}))
-				// serveLogged also flushes on return and panics with http.ErrAbortHandler when the
-				// inner writer fails; catch that abort so this row isolates the in-handler Flush.
 				func() {
 					defer func() {
 						if r := recover(); r != nil && r != http.ErrAbortHandler {

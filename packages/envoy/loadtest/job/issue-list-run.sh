@@ -468,7 +468,7 @@ bucket_re='^gs://[a-z0-9][a-z0-9._-]*[a-z0-9](/[A-Za-z0-9._-]+)*$'
 run_re='^[A-Za-z0-9._-]+$'
 pg_bin=/usr/lib/postgresql/18/bin
 
-# The named tests of check-stream, in their three runs, and the two of v1-same.
+
 stream_tests=(
   TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast
   TestAStreamedListingReadsTheListOnce
@@ -495,194 +495,194 @@ api_rel=packages/envoy/internal/dispatch/api
 usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"; }
 note() { printf 'issue-list-run: %s\n' "$*" >&2; }
 
-# ---- render: the submitter's side ---------------------------------------------------------------
 
-# render_mode MODE: the mode's compute class, deadline and size, which render fills the manifest
-# with, timed, true for a mode whose runs are timed in c-limits' shape (load, heap-only,
-# v2-explain and v2-tenfold), whose Job render gives a guaranteed CPU and no gVisor, and disk,
-# local-ssd for a mode whose scratch render puts on an emptyDir of the node's local SSD (load and
-# v2-tenfold), else claim, the manifest's build-scratch claim. A number no run of its kind has
-# measured is [placeholder], with the figures it was estimated from; a measured number is
-# [measured], with the run it was read from (references/sizing.md).
+
+
+
+
+
+
+
+
 render_mode() {
   disk=claim
   case $1 in
     load)
-      # class: build-nosandbox, the on-demand class without gVisor whose machines with local SSD
-      # come first: the run cannot resume, and one rerun from scratch would cost its whole run
-      # (references/sizing.md, "Which class").
-      # disk: local-ssd, a disk no slower than production's SSD persistent disk. Each event write's
-      # commit holds PostgreSQL's NOTIFY commit lock through its WAL flush, so the flush's time sets
-      # every writer's: [measured] pg_test_fsync's one 8 kB fdatasync took 504 and 546 us on the
-      # build-scratch claim and 30 us on a local SSD emptyDir, and pgbench -c 20 of a row insert and
-      # a pg_notify in one transaction committed 1,559 and 23,352 times a second on them
-      # (disk-probe-scratch-1, -scratch-2 and -localssd-1). disk_reading refuses a data directory on
-      # any other device.
-      # deadline: [placeholder] about 1 h estimated: the builds (envoy-dispatch, the listener,
-      # loadgen, nats-server), the stack's own seed (37 to 50 min on 2 vCPU, loadtest/README.md "The
-      # seed"; less on 8) with the issue list's corpus by SQL, the EXPLAIN of each form, the step's
-      # 5-minute warm-up, 30-minute window, grace and tables, and the judge. 4 h is twice that with
-      # room for one rerun, under the class's 43,200 s.
-      # cpu: a timed run, whose CPU request equals its limit (references/timing.md): the base and
-      # the head are compared by their latency, which must not move with the pods beside it.
-      # [measured] at 8 requested it did, in the runs load-head-1 and load-head-2: load-head-2 was
-      # slower than load-head-1 on every form, the /api/v2 filters among them, whose code had not
-      # changed. render also gives this mode's pod template the label theorem.dev/cpu-qos
-      # "guaranteed", so the CPU-burst policy keeps the request, and deletes its runtimeClassName.
-      # The limit is 16, so Dispatch's GOMAXPROCS (ISSUE_LIST_CPUS) is the same in every load run
-      # of a base and a head; [placeholder] Postgres, NATS, the listener, Dispatch and loadgen share
-      # the pod (loadtest/README.md, "Requirements"). INFRA-7293's 8-CPU-quota Job peaked at 3.3 to
-      # 3.4 cores of the server side and 1.4 to 1.5 of loadgen at 60 requests a second; this run
-      # sends 10.98 requests a second, among them unpaged listings of 5 MB and more at about 1,250
-      # bytes an issue, and 20.6 writes a second.
-      # memory: [placeholder] Postgres's 1 GB of shared buffers and up to 800 connections (stack.sh
-      # initdb), Dispatch holding the largest listings (the base buffers each whole), the Go builds,
-      # and the page cache of the corpus, which, with no gVisor, the kernel can evict.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
       class=build-nosandbox disk=local-ssd deadline=14400 cpu_request=16 cpu_limit=16 memory=32Gi timed=true
       ;;
     heap-only)
-      # class: the on-demand class, as load: the run cannot resume, and one rerun from scratch would
-      # cost its whole run (references/sizing.md, "Which class").
-      # deadline: [measured] in the four heap-only runs at 37796d38 (heap-base-1, heap-base-2,
-      # heap-head-1 and heap-head-2), 33.5 to 36.7 min from run.txt to logs.tgz, of which the
-      # kinds phase, from step.tgz to kinds-dispatch.log, took 4.3 to 4.5 min: its reset, a 30 s
-      # settle, the 60 s quiet window and four kinds of 200 writes with each kind's 12 s wait. This
-      # mode's phase starts Dispatch without the reset's clone, its quiet gate waits 30 s at least
-      # and 10 min at most in place of the settle, and each kind's row counts take 5 s at least and
-      # 60 s at most more to settle, so a run takes at most about 51 min; 2 h holds two such runs,
-      # the first and one rerun, with the node's start and the clone, under the class's 43,200 s.
-      # cpu: load's, since c-heap-only runs in c-limits' Job shape: a CPU request equal to its limit
-      # of 16, the label theorem.dev/cpu-qos "guaranteed" and no runtimeClassName (render), so the
-      # updates and the WAL it counts are those of the build c-limits times.
-      # memory: [measured] in the four hot-* runs (hot-base-1, hot-base-2, hot-head-1, hot-head-2:
-      # load runs in this shape), a cgroup memory peak of 19.4 to 20.0 GiB at the step's end
-      # (cgroup-end.txt), the page cache of the corpus among it; 32 GiB as load.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
       class=default deadline=7200 cpu_request=16 cpu_limit=16 memory=32Gi timed=true
       ;;
     v2-explain)
-      # class: the on-demand class, as load: the run cannot resume, and one rerun from scratch would
-      # cost its whole run (references/sizing.md, "Which class").
-      # deadline: [measured] the head's run 33 to 41 min, a base side's about 90 min.
-      # The head (v2-explain-head-gate2 and -gate3, run.txt's start to logs.tgz): the setup, the
-      # build and the seed 25 min (seed.meta.json's seed_seconds 1,104 to 1,384), the EXPLAIN of the
-      # 73 forms of both mixes they read and their last pages with the fills done about 6.5 min,
-      # and the gate's 24 forms with them not done and the report about 6 min. The base side
-      # (v2-explain-before-gate1, 07:04Z to 08:34Z): the same seed, and an EXPLAIN whose 28 plans
-      # each ran to explain_statement_timeout. [placeholder] The mix enumerates 93 concrete paths,
-      # including all 40 gate paths: at the head's rates, about 2 min more of the EXPLAIN and
-      # 4 min more of the pass with the fills not done. A base-side plan that reaches its timeout
-      # adds 1 min.
-      # 4.5 h holds two base runs, the first and one rerun, with the node's start and the clone,
-      # under the class's 43,200 s.
-      # cpu: load's, since R7 measures in c-limits' Job shape: a CPU request equal to its limit of
-      # 16, the label theorem.dev/cpu-qos "guaranteed" and no runtimeClassName (render), so the
-      # plans it times are those of the build c-v2-tenfold times.
-      # memory: [placeholder] load's 32 GiB: Postgres's 1 GB of shared buffers, the seed's layout
-      # of 163,710 issues and about 590,000 events in loadgen, and the page cache of the corpus.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
       class=default deadline=16200 cpu_request=16 cpu_limit=16 memory=32Gi timed=true
       ;;
     v2-tenfold)
-      # class and disk: load's, build-nosandbox and local-ssd, for load's reasons: the run cannot
-      # resume, and c-v2-tenfold's commits flush the WAL as c-limits' do.
-      # deadline: about 2 h 25 min estimated, from: the setup and start, [measured] 2.3 min in
-      # v2-explain-1 (run.txt's start at 10:57:46Z to envoy-dispatch.json at 11:00:05Z); the seed,
-      # [measured] 4,095 s in v2-explain-1 (seed.meta.json's seed_seconds: the Tenfold corpus
-      # about 57 min of it, then the stack's own seed, references, tokens and seed-finish); the
-      # step, [placeholder] about 40 min: 36.4 min in load-head-3 over Production's corpus (its
-      # explain-dispatch.log at 02:47:09Z to its step.log at 03:23:35Z: the reset, the probe, the
-      # 5-minute warm-up, the 30-minute window, the grace and the tables), and more here for the
-      # reset's clone of a template ten times as large; the judge and its uploads, [measured] 32 s
-      # in load-head-3 (step.log to report.md); and the totals, [placeholder] about 30 min: a
-      # second reset, the counts by SQL (a few seconds over Production's corpus, in
-      # TestTheV2TenfoldCountsCountWhatTheFormsKeep), and 87 concrete offset paths' 20 pages and the page past
-      # each one's end, and the six changed_after chains (at most a few hundred pages each, the
-      # restricted reader's two a page or two) and the page past each one's end, read one at a
-      # time, each in about 1 s at most (the base's plain list's p95 was 1,081 ms in INFRA-7641's
-      # run). 5 h holds two such runs, the first and one rerun, with the node's start and the
-      # clone, under the class's 43,200 s.
-      # cpu: load's, since c-v2-tenfold runs in c-limits' Job shape: a CPU request equal to its
-      # limit of 16, the label theorem.dev/cpu-qos "guaranteed" and no runtimeClassName (render),
-      # so a base and a head, and each control, are timed alike.
-      # memory: [placeholder] v2-explain's 32 GiB: Postgres's 1 GB of shared buffers, the seed's
-      # layout of 163,710 issues in loadgen, the step's 1,000 sessions and its pages of 250 issues,
-      # whose bodies the pagers read, and the page cache of the corpus.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
       class=build-nosandbox disk=local-ssd deadline=18000 cpu_request=16 cpu_limit=16 memory=32Gi timed=true
       ;;
     check-stream)
-      # class: native Spot, so handler and PostgreSQL schedstat measure CPU rather than skip.
-      # One pod ends inside the Spot class's four-hour use rule.
-      # deadline: [measured] 2 h 44 min (9,840 s) with the base in the run check-stream-3, from its
-      # pod's start to its end (03:33Z to 06:17Z on 2026-12-04): one D/api test binary at the head
-      # and one at the base, each a few minutes, and the Scale(7558) and Scale(75580) corpora
-      # seeded by each scale test of each run, the two other B's runs among them (about ten of
-      # 75,580 issues). A reclaim starts the pod again from the start, and the Job's
-      # activeDeadlineSeconds counts from the Job's start, so the deadline holds the first run, a
-      # reclaim at its end, the start of the new pod's node and one full rerun: twice the run plus
-      # 30 min, 2 x 9,840 s + 1,800 s = 21,480 s, rounded up to the next 1,800 s: 21,600 s (6 h),
-      # under the class's 43,200 s. At 4 h, a reclaim after the first 1 h 16 min (14,400 s less
-      # the run) left the rerun too little time: [measured] the run check-stream-5's first pod was
-      # reclaimed at 1 h 51 min (its node's shutdown), and the Job failed with DeadlineExceeded at
-      # 4 h.
-      # cpu: all eight CPUs requested and limited for reproducible scheduler CPU accounting.
-      # One compile or test runs at a time beside the Job's Postgres.
-      # memory: [placeholder] the D/api test binary's compile (about 2.5 GiB at -N -l in the issue
-      # pod, more optimized and with parallel packages), the heap test's process with the 75,580
-      # listing buffered by its control, and PostgreSQL's page cache of the corpora.
-      # Native schedstat is required for the handler and PostgreSQL CPU bounds.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
       class=build-nosandbox-spot deadline=21600 cpu_request=8 cpu_limit=8 memory=16Gi timed=true
       ;;
     v1-same)
-      # class: Spot, as check-stream: one pod of it ends inside the 4 h the Spot class's use rule
-      # gives a pod that cannot resume.
-      # deadline: [measured] 2 h 56 min (10,560 s) in the run v1-same-2, on 8 CPUs, from its pod's
-      # start to its end (03:23Z to 06:20Z on 2026-12-04): the clone, the Job's Postgres, the base
-      # server's build and the cmd/dispatch test binary's, then each corpus with its own seed,
-      # Production, Scale(7558) and Scale(75580), whose 16 reads at a cut take about 4 to 6.5 min
-      # each ([measured] 261 to 383 s on either build in the run v1-same-1: such a read stays
-      # buffered on both, so its time is the base's). As check-stream's, the deadline holds the
-      # first run, a reclaim at its end, the start of the new pod's node and one full rerun: twice
-      # the run plus 30 min, 2 x 10,560 s + 1,800 s = 22,920 s, rounded up to the next 1,800 s:
-      # 23,400 s (6 h 30 min), under the class's 43,200 s. At 4 h, a reclaim after the first
-      # 1 h 4 min (14,400 s less the run) leaves the rerun too little time, and a reclaim comes at
-      # any time: [measured] the run v1-same-4's first pod was reclaimed at 28 min. go test has
-      # 3h20m of one pod (test_timeout), which v1-same-2's run fits under, so Go's own timeout
-      # prints the goroutines before Kubernetes ends the pod.
-      # cpu: [placeholder] 4 requested and 8 at most: the builds, then two servers and Postgres.
-      # memory: [placeholder] the builds, two servers each answering the 75,580-issue listing (the
-      # base buffers it whole), and Postgres with gVisor's page cache.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
       class=spot deadline=23400 cpu_request=4 cpu_limit=8 memory=16Gi timed=false
       ;;
     lint-counts)
-      # class: Spot, as check-stream.
-      # deadline: [placeholder] about 40 min estimated: golangci-lint's install, and two runs over
-      # internal/dispatch/... and cmd/dispatch/... with a cold cache, then the quality report's two;
-      # 2 h is three times that.
-      # cpu: [placeholder] 4 requested and 8 at most: golangci-lint's type-checking and linters
-      # run in parallel.
-      # memory: [placeholder] golangci-lint loads every package of the two prefixes with its
-      # dependencies' types at once, the largest Go program of the run.
+
+
+
+
+
+
+
+
       class=spot deadline=7200 cpu_request=4 cpu_limit=8 memory=24Gi timed=false
       ;;
     *) return 1 ;;
   esac
 }
 
-# render MODE: prints the Job of MODE: issue-list-job.yaml with each string that holds a ${NAME}
-# filled by yq's envsubst from the environment (an unset name is refused) and the mode's row of
-# render_mode, and its two deadlines made integers. For a mode whose row sets timed=true (load,
-# heap-only, v2-explain and v2-tenfold, runs in c-limits' shape whose rows set the CPU request
-# equal to the limit), the same expression gives the pod template the label theorem.dev/cpu-qos
-# "guaranteed", so the manager's CPU-burst policy keeps that request, and deletes its
-# runtimeClassName, so Postgres and Dispatch are timed without gVisor's syscall cost
-# (references/timing.md); the other modes keep gVisor. For a mode whose row sets disk=local-ssd
-# (load and v2-tenfold), it puts the volume scratch on a 200Gi disk-backed emptyDir in place of the
-# build-scratch claim, and asks 550Gi of ephemeral storage: build-nosandbox takes a machine without
-# local SSD when its local-SSD shapes cannot be had, and such a machine's boot disk holds at most
-# 500 GiB, while a 32-vCPU local-SSD shape holds about 737 GB, on which the kubelet keeps emptyDirs
-# (disk_reading checks it). GKE refuses a node selector on the local-SSD label, the machine type or
-# the family beside a ComputeClass, so the request is what picks the machine. The container's own
-# script names its variables without braces, so the render leaves it alone; a ${NAME} left in the
-# printed Job is refused.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 render() {
   local mode=${1:-} class disk deadline cpu_request cpu_limit memory timed session title rendered
   render_mode "$mode" || {
@@ -753,7 +753,7 @@ render() {
   printf '%s\n' "$rendered"
 }
 
-# ---- the Job's side: its end, its logs, its bucket ---------------------------------------------
+
 
 finished=false
 err_line="" err_cmd=""
@@ -778,17 +778,17 @@ v2_retain_visibility() {
   fi
 }
 
-# copy_logs: every log the run has written so far (this script's, the stack's and the Job's
-# Postgres's) to the run's prefix as logs.tgz, so the run's own words outlive the pod, whose disk
-# goes with it. A copy that fails is said and changes nothing else.
+
+
+
 copy_logs() {
   [ -n "${bucket:-}" ] && [ -d "${work:-}" ] || return 0
   v2_retain_visibility
   local dirs=() d
   for d in out root/logs root/pg/log testpg; do [ ! -d "$work/$d" ] || dirs+=("$d"); done
   ((${#dirs[@]} > 0)) || return 0
-  # The results already in the bucket (the archives, among them explain.tgz of out/explain, whose
-  # bodies run to megabytes, and the gzipped access log) and the data directories stay out.
+
+
   if tar -C "$work" --exclude='testpg/data' --exclude='out/explain' --exclude='*.tgz' --exclude='*.gz' -czf "$work/logs.tgz" "${dirs[@]}" 2>/dev/null &&
     gcloud storage cp --quiet "$work/logs.tgz" "$bucket/logs.tgz" >/dev/null 2>&1; then
     note "the logs are at $bucket/logs.tgz"
@@ -797,16 +797,16 @@ copy_logs() {
   fi
 }
 
-# stop_test_pg: stops the Job's own Postgres, where the mode started one.
+
 stop_test_pg() {
   [ -n "${test_pgdata:-}" ] || return 0
   "$pg_bin/pg_ctl" -D "$test_pgdata" -m fast -w stop >/dev/null 2>&1 || true
   test_pgdata=""
 }
 
-# finish STATUS [WHY]: the run's end: stops the Job's Postgres, copies the logs, and prints the last
-# line, `pass` with STATUS 0, or `fail: WHY` with STATUS 3 (the check ran and failed) or 4 (the
-# harness could not run it), and exits STATUS.
+
+
+
 finish() {
   local status=$1 why=${2:-}
   finished=true
@@ -820,15 +820,15 @@ finish() {
   exit "$status"
 }
 
-# fail WHY: the harness could not run the check.
+
 fail() {
   note "FAILED: $*"
   finish 4 "$*"
 }
 
-# on_exit: a run that stopped before its finish: a command that failed outside a test of its
-# status, or a signal. It says where, and keeps a signal's status, so a reclaimed pod still counts
-# against backoffLimit rather than ending the Job.
+
+
+
 on_exit() {
   local rc=$?
   [ "$finished" = false ] || return 0
@@ -840,8 +840,8 @@ on_exit() {
   exit "$rc"
 }
 
-# upload FILE...: each file to the run's prefix as it is made. A copy that fails ends the run: a run
-# whose results cannot leave the pod has failed (the bucket is where they outlive it).
+
+
 upload() {
   local f
   for f in "$@"; do
@@ -849,8 +849,8 @@ upload() {
   done
 }
 
-# logged NAME CMD...: CMD with its output on this log and in $out/NAME.log; its status is the
-# caller's to read.
+
+
 logged() {
   local name=$1
   shift
@@ -858,7 +858,7 @@ logged() {
   return "${PIPESTATUS[0]}"
 }
 
-# fetch_commit COMMIT: COMMIT in the clone, whole and alone (--depth 1), unless the clone holds it.
+
 fetch_commit() {
   git -C "$src" cat-file -e "$1^{commit}" 2>/dev/null && return 0
   local try
@@ -869,16 +869,16 @@ fetch_commit() {
   fail "could not fetch $1 from $(git -C "$src" remote get-url origin)"
 }
 
-# export_base DIR: packages/envoy at the base commit, a git archive of it, into DIR, emptied first.
+
 export_base() {
   rm -rf -- "$1"
   mkdir -p -- "$1"
   git -C "$src" archive "$base_commit" packages/envoy | tar -x -C "$1" || fail "could not export packages/envoy at $base_commit"
 }
 
-# cgroup_reading: one line of the container's CPU quota and memory limit and peak as its cgroup
-# gives them (v2, else v1, which gVisor serves), beside what the manifest asked for, and the size
-# of /dev/shm, where the stack's Postgres keeps the dynamic shared memory of its parallel queries.
+
+
+
 cgroup_reading() {
   local cpu mem peak c=/sys/fs/cgroup
   if [ -r "$c/cpu.max" ]; then
@@ -895,25 +895,25 @@ cgroup_reading() {
     "$(nproc)" "$(awk '/^MemTotal:/ { print $2, $3 }' /proc/meminfo)" "$(df -B1 --output=size /dev/shm 2>/dev/null | tail -n 1 | tr -d ' ' || echo -)"
 }
 
-# ---- tests: the Job's own Postgres, the D/api test binary, verdicts ----------------------------
+
 
 test_pg_port=5432
 
-# start_test_pg: the Job's own PostgreSQL 18, an initdb of its own on 127.0.0.1 alone, started with
-# the settings every CI Postgres service starts with: the command line that
-# .github/scripts/postgres-service-settings.sh --command prints (`postgres -c ...`, the one source
-# each service's `command:` is held to), whose -c words reach the server through pg_ctl -o. It sets
-# test_db, the DISPATCH_TEST_DATABASE_URL of every test run, and records the server's version, its
-# extensions, the options it started with and each setting the server says came from its command
-# line. Dispatch's migrations create vector, so a server without pgvector is refused.
-# Its databases collate as CI's: the ci image's Postgres (a copy of pgvector's,
-# .github/ci-images.yaml) makes its cluster under en_US.utf8 with the libc provider, and tests of
-# the priority list read the order the database sorts in, which under C, byte order, puts web-ui
-# before webapp and under en_US.UTF-8 after it, so they pass in CI and failed here under C. The
-# image lists no en_US.UTF-8 among its locales, and its user cannot write /usr/lib/locale, so
-# localedef compiles that locale from the image's own sources into $work/locale, and initdb and the
-# server run with LOCPATH naming that directory, where glibc looks for it first. testpg.txt records
-# the database's datcollate, datctype and datlocprovider beside its settings.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 start_test_pg() {
   local version extensions settings collation ci=$src/.github/scripts/postgres-service-settings.sh options
   options=$(bash "$ci" --command) || fail "$ci --command printed no command line"
@@ -949,17 +949,17 @@ EOF
   upload "$out/testpg.txt"
 }
 
-# build_api_test TREE BIN NAME: the D/api test binary of TREE's packages/envoy into BIN, its output
-# in $out/NAME.build.log; its status is the caller's to read.
+
+
 build_api_test() {
   (cd -- "$1/packages/envoy" && GOWORK=off go test -c -o "$2" ./internal/dispatch/api/) >"$out/$3.build.log" 2>&1
 }
 
-# run_tests BIN DIR NAME TEST...: TEST... in one run of the test binary BIN, from the package
-# directory DIR, against the Job's Postgres with the scale tests on, and with
-# DISPATCH_ISSUE_STREAM_TEST_BLOCK at $test_block where the caller sets it (measure_block: the
-# stream's block B of the first-row and heap tests); its -test.v output to $out/NAME.test.log and
-# the bucket as the run ends, and each test's verdict to $verdicts as "NAME<TAB>TEST<TAB>VERDICT".
+
+
+
+
+
 run_tests() {
   local bin=$1 dir=$2 name=$3 re t rc=0
   shift 3
@@ -977,9 +977,9 @@ run_tests() {
   note "$name: the test binary exited $rc; $(awk -F '\t' -v n="$name" '$1 == n { printf "%s %s; ", $2, $3 }' "$verdicts")"
 }
 
-# test_verdict LOG TEST: TEST's verdict from its own top-level line of the -test.v output LOG: PASS,
-# FAIL or SKIP; SKIP too for a pass when a subtest of it skipped; none when the run printed no
-# verdict of it (a panic, a timeout, or no such test).
+
+
+
 test_verdict() {
   awk -v t="$2" '
     $1 == "---" && $2 == "SKIP:" && index($3, t "/") == 1 { sub_skip = 1 }
@@ -987,14 +987,14 @@ test_verdict() {
     END { if (v == "") v = "none"; else if (sub_skip && v == "PASS") v = "SKIP"; print v }' "$1"
 }
 
-# verdict_of NAME TEST: the verdict run_tests recorded for TEST in the run NAME.
+
 verdict_of() { awk -F '\t' -v n="$1" -v t="$2" '$1 == n && $2 == t { v = $3 } END { print (v == "" ? "none" : v) }' "$verdicts"; }
 
-# finish_tests REPORT AT: the end of a mode of named tests, from the caller's lists failed (the
-# tests that failed), skipped (those that gave no pass and no failure, with what they gave) and
-# mismatched (check-stream's base verdicts other than the tests' docs name), AT the words before
-# the first two ("at the head, " or none): 3 when a test failed or a base verdict mismatched, 4
-# when the rest gave no verdict alone, a pass when none of them holds a test.
+
+
+
+
+
 finish_tests() {
   local report=$1 at=$2 why=""
   ((${#failed[@]} == 0)) || why="${at}${failed[*]} failed"
@@ -1011,8 +1011,8 @@ finish_tests() {
   finish 4 "$why ($report)"
 }
 
-# locate_test_files: into test_files, the file of $api_rel at the head that declares each named test
-# of check-stream, from the repository's root.
+
+
 declare -A test_files=()
 locate_test_files() {
   local t f
@@ -1024,7 +1024,7 @@ locate_test_files() {
   done
 }
 
-# run_of TEST: the run of check-stream that holds TEST: stream, heap or harness.
+
 run_of() {
   if [ "$1" = "$heap_test" ]; then
     echo heap
@@ -1035,8 +1035,8 @@ run_of() {
   fi
 }
 
-# doc_base_verdict FILE TEST: what TEST's doc comment in FILE names as its verdict at the base
-# ("// Base verdict: fails" or "passes"), or nothing.
+
+
 doc_base_verdict() {
   awk -v t="$2" '
     /^\/\// { if (sub(/^\/\/ Base verdict: /, "")) { split($0, w, " "); v = w[1] }; next }
@@ -1044,17 +1044,17 @@ doc_base_verdict() {
     { v = "" }' "$1"
 }
 
-# field LINE KEY: the value of KEY=value in the request line LINE, or "-".
+
 field() { awk -v k="$2" '{ for (i = 1; i <= NF; i++) if (index($i, k "=") == 1) { print substr($i, length(k) + 2); found = 1; exit } } END { if (!found) print "-" }' <<<"$1"; }
 
-# ---- check-stream ------------------------------------------------------------------------------
 
-# measure_block BIN: the block B at each of $blocks on the 7,558-issue listing (the header says
-# how), into $out/block.tsv, a row each: B, the first-row test's verdict at that B, the heap test's,
-# first_byte_ms, db_ms, elapsed_ms, bytes and stream_fetches of the streamed 7,558-issue listing,
-# and the heap the 7,558 and the 75,580 listings added. The tree's own B ($block_default, which
-# run_check_stream reads once) is the head's runs'; each other B is a run of the first-row test and
-# one of the heap test of the head's test binary BIN with DISPATCH_ISSUE_STREAM_TEST_BLOCK=B.
+
+
+
+
+
+
+
 measure_block() {
   local bin=$1 b first heap heap_log lines line small large h_small h_large
   printf 'B\tfirst-row test\theap test\tfirst_byte_ms\tdb_ms\telapsed_ms\tbytes\tstream_fetches\theap 7558\theap 75580\n' >"$out/block.tsv"
@@ -1070,8 +1070,8 @@ measure_block() {
       heap=$(verdict_of "head-b$b-heap" "$heap_test")
       heap_log=$out/head-b$b-heap.test.log
     fi
-    # The heap test reads the streamed 7,558-issue listing first and the 75,580 one second; its
-    # buffered control's two follow.
+
+
     lines=$(awk 'index($0, "msg=\"dispatch: request\"") && index($0, " method=GET ") && index($0, " route=/api/v1/issues ") { print; if (++n == 2) exit }' "$heap_log")
     [ "$(grep -c . <<<"$lines")" = 2 ] || fail "the heap run at B=$b logged no two GET /api/v1/issues request lines ($(basename -- "$heap_log"))"
     line=$(sed -n 1p <<<"$lines")
@@ -1086,8 +1086,8 @@ measure_block() {
   upload "$out/block.tsv"
 }
 
-# block_rule: the B the plan's rule takes from $out/block.tsv: the smallest B whose db_ms is within
-# 5% of the largest B's; "none" when a reading is missing.
+
+
 block_rule() {
   awk -F '\t' 'NR > 1 { b[NR] = $1; d[NR] = $5; if ($5 !~ /^[0-9]+$/) missing = 1; if ($1 + 0 > maxb) { maxb = $1 + 0; maxd = $5 } ; n = NR }
     END {
@@ -1098,8 +1098,8 @@ block_rule() {
     }' "$out/block.tsv"
 }
 
-# base_tree_for_tests: the base tree of check-stream (the header says what it holds) under
-# $work/base-tree, and the copies it took in $out/base-tree.txt.
+
+
 base_tree_for_tests() {
   local tree=$work/base-tree t f seams=$api_rel/issue_list_stream_seams_test.go seed=packages/envoy/internal/dispatch/store/storetest/issuelistseed
   fetch_commit "$base_commit"
@@ -1195,7 +1195,7 @@ run_check_stream() {
   finish_tests check-stream.md "at the head, "
 }
 
-# ---- v1-same -----------------------------------------------------------------------------------
+
 
 run_v1_same() {
   local b=$work/v1base t v rc=0 failed=() skipped=() mismatched=() lines=() compare=packages/envoy/cmd/dispatch/issue_list_v1_compare_test.go
@@ -1238,10 +1238,10 @@ run_v1_same() {
   finish_tests v1-same.md ""
 }
 
-# ---- lint-counts -------------------------------------------------------------------------------
 
-# lint_gowork TREE: the GOWORK the quality adapter gives packages/envoy in TREE (golangciGoWork):
-# the nearest go.work at or above it, when its use lines list it, else off.
+
+
+
 lint_gowork() {
   local tree=$1 dir work use module
   module=$(cd -- "$tree/packages/envoy" && pwd -P)
@@ -1261,9 +1261,9 @@ lint_gowork() {
   echo off
 }
 
-# lint_side SIDE TREE: golangci-lint over the two prefixes of TREE's packages/envoy into
-# $out/lint-SIDE.json, its text in $out/lint-SIDE.log; refuses a run that could not read its input
-# (an exit other than 0 or 1, no Issues list, a typecheck finding), as the adapter does.
+
+
+
 lint_side() {
   local side=$1 tree=$2 gowork rc=0 typecheck
   gowork=$(lint_gowork "$tree")
@@ -1285,7 +1285,7 @@ run_lint_counts() {
   [ -n "$pin" ] || fail "tools/quality/internal/tools/golangci.go names no GolangciVersion at $head_commit"
   lint_dir=$work/golangci-lint-$pin lint_bin=$lint_dir/golangci-lint lint_config=$work/golangci.base.yml
   mkdir -p -- "$lint_dir"
-  # As the adapter installs it (golangciInstall): go install outside any workspace, with no GOFLAGS.
+
   (cd -- "$lint_dir" && logged lint-install env GOBIN="$lint_dir" GOWORK=off GOFLAGS= go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$pin") ||
     fail "go install golangci-lint@$pin failed (lint-install.log)"
   version=$("$lint_bin" version --short) || fail "golangci-lint version --short failed"
@@ -1337,18 +1337,18 @@ run_lint_counts() {
   finish 0
 }
 
-# ---- load --------------------------------------------------------------------------------------
 
-# stack_psql DB ARG...: psql on the stack's Postgres as postgres, unaligned and quiet, stopping at
-# the first error.
+
+
+
 stack_psql() {
   local db=$1
   shift
   "$pg_bin/psql" -X -q -At -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$pg_port" -U postgres -d "$db" "$@"
 }
 
-# jsonlog_files: the stack Postgres's jsonlog files in the order they were written (their names
-# hold the time they were opened).
+
+
 jsonlog_files() {
   local files=()
   shopt -s nullglob
@@ -1357,8 +1357,8 @@ jsonlog_files() {
   ((${#files[@]} == 0)) || printf '%s\n' "${files[@]}"
 }
 
-# jsonlog_sizes: each jsonlog file of the stack Postgres with its size in bytes now, a line
-# "<bytes> <file>" each, in the order the files were written: a bound of a window of the log.
+
+
 jsonlog_sizes() {
   local f
   while IFS= read -r f; do
@@ -1366,13 +1366,13 @@ jsonlog_sizes() {
   done <<<"$(jsonlog_files)"
 }
 
-# statement_filter: the jq program that turns the stack Postgres's jsonlog lines into the
-# statements that may be a listing's, one {ms, sql, args} a line: each "execute" line of database
-# dispatch that psql did not send, whose statement is a read (after leading whitespace and
-# comments its text starts with select; with, and no insert, update or delete in it, so no
-# data-modifying CTE; declare; or fetch) and names issues or is a fetch. Dispatch's own loops'
-# writes (update issues set tasks_done ...) are not reads, and its loops' reads are dropped by
-# keep_form_statements.
+
+
+
+
+
+
+
 # shellcheck disable=SC2016 # jq's program, whose $-words are its own
 statement_filter='fromjson? // empty
   | select((.dbname // "") == "dispatch" and (.application_name // "") != "psql")
@@ -1385,10 +1385,10 @@ statement_filter='fromjson? // empty
       or (($text | test("^with\\b")) and ($text | test("\\b(insert|update|delete)\\b") | not)))
   | select(($text | test("^fetch\\b")) or (.sql | test("\\bissues\\b"; "i")))'
 
-# window_bytes BEFORE AFTER: the bytes the stack Postgres's jsonlog gained from the sizes BEFORE to
-# the sizes AFTER (jsonlog_sizes before and after the window): of each file AFTER names, its bytes
-# past the size BEFORE gives it (from its start for a file not yet written then) up to its size
-# AFTER, so each window reads its own bytes and not the whole log.
+
+
+
+
 window_bytes() {
   local size file from
   while read -r size file; do
@@ -1400,16 +1400,16 @@ window_bytes() {
   done <<<"$2"
 }
 
-# window_statements BEFORE AFTER: statement_filter over window_bytes.
+
 window_statements() {
   window_bytes "$1" "$2" | jq -R -c "$statement_filter"
 }
 
-# window_work_mem BEFORE AFTER: the work_mem that the window's last statement of database dispatch
-# that sets one for its own transaction names (set_config('work_mem', '<value>', true), as
-# api's inPlainReadSnapshot sends it), or nothing where none does: the statements a request reads
-# in that transaction run at that work_mem, so their EXPLAIN must too, where Postgres would
-# otherwise plan them at the database's own and choose plans the server does not run.
+
+
+
+
+
 # shellcheck disable=SC2016 # jq's program, whose $-words are its own
 window_work_mem() {
   window_bytes "$1" "$2" | jq -R -r 'fromjson? // empty
@@ -1417,12 +1417,12 @@ window_work_mem() {
     | .message | capture("set_config\\(\\s*'"'"'work_mem'"'"'\\s*,\\s*'"'"'(?<v>[^'"'"']+)'"'"'\\s*,\\s*true\\s*\\)").v' | tail -n 1
 }
 
-# keep_form_statements WINDOW BACKGROUND: of the statements of a form's window (the file WINDOW,
-# window_statements' lines), those whose text is none of the request-free window's (the file
-# BACKGROUND), each text with its parameters once, in the order they were sent; printed as one
-# object: the statements kept, the fetches among the window's statements before the text and its
-# parameters were kept once (a stream's fetches share one text), and how many statements each
-# step dropped.
+
+
+
+
+
+
 keep_form_statements() {
   jq -s -c --slurpfile background "$2" '
     (reduce $background[] as $b ({}; .[$b.sql] = true)) as $loops
@@ -1436,10 +1436,10 @@ keep_form_statements() {
        window_reads: $read, dropped_as_loops: ($read - ($own | length)), dropped_as_repeats: (($own | length) - ($kept | length))}' "$1"
 }
 
-# mix_forms MIX FILE: each form of the route mix MIX as the load client sends it over the seeded
-# corpus, from loadgen issue-list-forms (the client's own render of each form's path, identity,
-# encoding and trees header, beside its rate and whether it is the priority page's), into FILE, one
-# JSON line a form, uploaded; a mix or a corpus that loadgen refuses ends the run.
+
+
+
+
 mix_forms() {
   local err=${2%.jsonl}.err
   "$lt/stack.sh" loadgen issue-list-forms -mix "$1" -issue-list-corpus "$LOADTEST_ROOT/issue-list-corpus.json" >"$2" 2>"$err" ||
@@ -1448,24 +1448,24 @@ mix_forms() {
   upload "$2"
 }
 
-# plan_terms: the jq definition of terms, the top-level terms of one statement's EXPLAIN (ANALYZE,
-# BUFFERS, FORMAT JSON) document's plan (its first element), each {term, ms, share}: each CTE,
-# InitPlan and SubPlan that hangs off the main plan's tree (a node whose Parent Relationship is
-# InitPlan or SubPlan, reached from the top node through no other such node: a CTE is always an
-# InitPlan of the top node, named "CTE <name>"), and the main plan, the top node itself. A term's
-# ms is its node's Actual Total Time times its Actual Loops (the subtree's time, its loops summed),
-# and its share that as a percentage of the statement's Execution Time. A node's time holds the
-# time of every node below it, and PostgreSQL runs a CTE's plan where its CTE Scan first reads it,
-# so a CTE's time is also inside the time of the term that scans it (the main plan, or another
-# CTE), and a term that is an InitPlan or SubPlan of a node is inside that node's: the shares are
-# each of the whole execution, not parts of it, and do not add up to 100. With it, hashes: every
-# hash node of the plan, InitPlans and SubPlans included, as EXPLAIN ANALYZE gives its memory, from
-# which work_mem is sized: a Hash node's buckets and batches (now and as planned) and its peak memory
-# in kB, a HashAggregate's (Strategy Hashed, or Mixed) planned partitions, batches, peak memory and
-# disk use, and a hashed SubPlan's top node, whose memory EXPLAIN does not give; each with its
-# rows (Actual Rows times Actual Loops) and loops. PostgreSQL 18 names a hashed SubPlan "SubPlan
-# <n>" and marks it hashed only where an expression reads it, "(hashed SubPlan <n>)", where an
-# older one names it "hashed SubPlan <n>": either way its subplan reads "hashed SubPlan <n>".
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 # shellcheck disable=SC2016 # jq's program, whose $-words are its own
 plan_terms='def terms: ."Execution Time" as $exec
   | def term($name): (."Actual Total Time" * ."Actual Loops") as $ms
@@ -1483,11 +1483,11 @@ plan_terms='def terms: ."Execution Time" as $exec
        batches: (."Hash Batches" // ."HashAgg Batches"), original_batches: ."Original Hash Batches", planned_partitions: ."Planned Partitions",
        peak_memory_kb: ."Peak Memory Usage", disk_kb: ."Disk Usage", rows: (."Actual Rows" * ."Actual Loops"), loops: ."Actual Loops"}];'
 
-# form_headers FORM WHO ENCODING TREES FILE: into FILE, the headers of one request of the form FORM
-# as the load client sends it (routeForm.setHeaders and the identity of its line), its User-Agent
-# apart: Accept, WHO's identity (token: person-0's own agent token, from the seed's tokens.json;
-# agent: the stack's bearer; person and person:<login>: the identity header), and Accept-Encoding
-# and Dispatch-Trees as ENCODING and TREES name them.
+
+
+
+
+
 form_headers() {
   local form=$1 who=$2 encoding=$3 trees=$4 file=$5 ident tokens=$LOADTEST_ROOT/tokens.json
   case $who in
@@ -1504,14 +1504,14 @@ form_headers() {
   } >"$file"
 }
 
-# explain_request MIX_FORM PAGE RATE PATH WHO ENCODING TREES: under explain_pass (its dir and the
-# mix's form's line: RATE, WHO, ENCODING and TREES), one request of the form MIX_FORM at PATH: its
-# first page (PAGE first), as the form's name, or its last (PAGE last), as MIX_FORM-last, with the
-# form's headers (form_headers). It keeps the answer's body (<form>.body), the statements of the
-# request's window of the stack Postgres's jsonlog and those kept as its own (<form>.window.jsonl
-# and <form>.statements.json), the work_mem its read's transaction set (window_work_mem, null where
-# it set none), and its line of forms.jsonl, and sends it with the User-Agent of its name, so its
-# line of Dispatch's log is its own.
+
+
+
+
+
+
+
+
 explain_request() {
   local mix_form=$1 page=$2 rate=$3 path=$4 who=$5 encoding=$6 trees=$7 form=$1 before after status bytes ttfb total code work_mem
   [ "$page" = first ] || form=$mix_form-last
@@ -1538,18 +1538,18 @@ explain_request() {
   note "explain: $form answered $status, $bytes bytes: $(jq -r '"\(.statements | map(select(.sql | test("^\\s*fetch\\s"; "i") | not)) | length) statements and \(.fetches) fetches of its own, of the window'"'"'s \(.window_reads) reads (\(.dropped_as_loops) dropped as the loops'"'"', \(.dropped_as_repeats) as repeats)"' "$dir/$form.statements.json")"
 }
 
-# path_with_def: the jq definition with($key; $value), the request path $path (a jq variable its
-# caller binds) with each key= pair of its query left out and one key=value added at its end: the
-# path of another page of a form, which last_page_path and v2_totals send.
+
+
+
 # shellcheck disable=SC2016 # jq's definition, whose $-words are its own
 path_with_def='def with($key; $value): ($path | index("?")) as $at
   | $path[:$at] + "?" + ([$path[$at + 1:] | split("&")[] | select(startswith($key + "=") | not)] + ["\($key)=\($value)"] | join("&"));'
 
-# last_page_path BODY PATH: the path of the last page of the form whose first page, at PATH,
-# answered BODY (gzipped or not): PATH with offset= the last multiple of the page's limit below its
-# total, or, where its total is null (changed_after), with changed_after= its changed_through while
-# it says changed_complete false (path_with_def). Nothing for a form whose first page is its last,
-# or a body that is no page.
+
+
+
+
+
 last_page_path() {
   { gzip -dc <"$1" 2>/dev/null || cat -- "$1"; } | jq -r --arg path "$2" "$path_with_def"'
     if (.total | type) == "number" and (.limit | type) == "number" and .limit > 0 and .total > .limit then
@@ -1559,22 +1559,22 @@ last_page_path() {
     else empty end' 2>/dev/null || true
 }
 
-# explain_statement_timeout bounds each EXPLAIN (ANALYZE) of explain_pass. A statement that runs
-# longer at rest cannot meet the read limits under load, so its plan is recorded as one that did
-# not EXPLAIN, with the timeout as its error, rather than holding the run to its Job's deadline.
+
+
+
 explain_statement_timeout=60s
 
-# explain_forms PAGES MIXES FORMS...: the statements of one request of each form of the files FORMS
-# (mix_forms' lines of the route mixes MIXES names), with PAGES last a second request of its last
-# page (last_page_path) for each form whose first page is not its last, and EXPLAIN (ANALYZE,
-# BUFFERS) of each, custom and generic (the header says how), on a reset of the stack from the
-# seeded template (explain_pass), into $out/explain/ and explain.md.
+
+
+
+
+
 explain_forms() {
   local pages=$1 mixes=$2 dir=$out/explain how_pages="" version extensions
   mkdir -p -- "$dir"
   logged explain-reset "$lt/stack.sh" reset "$out/explain-dispatch.log" || fail "stack.sh reset before the forms' EXPLAIN failed (explain-reset.log)"
 
-  # The running database: the step's reset clones the same template.
+
   version=$(stack_psql dispatch -c 'select version()') || fail "the stack's database answers no select version()"
   extensions=$(stack_psql dispatch -c "select extname || ' ' || extversion from pg_extension order by extname") || fail "the stack's database lists no extensions"
   printf 'version: %s\nextensions:\n  %s\n' "$version" "${extensions//$'\n'/$'\n  '}" >"$out/database.txt"
@@ -1612,12 +1612,12 @@ explain_forms() {
   upload "$out/explain.md" "$out/explain-forms.jsonl" "$out/explain-plans.jsonl" "$out/explain.tgz" "$out/explain-dispatch.log"
 }
 
-# explain_pass DIR PAGES FORMS...: on the stack's Dispatch as it runs, with the stack Postgres's
-# statement log on for the pass alone, the request-free window of Dispatch's own loops, one request
-# of each form of the files FORMS (explain_request), with PAGES last a second request of its last
-# page, and EXPLAIN (ANALYZE, BUFFERS) of each of their statements but a cursor's fetches, custom
-# and generic, into DIR: forms.jsonl, plans.jsonl and each request's and statement's files. The
-# plans that did not EXPLAIN are added to explain_errors.
+
+
+
+
+
+
 explain_pass() {
   local dir=$1 pages=$2 rate form who path encoding trees before after last item sql args plan i work_mem n=0
   shift 2
@@ -1631,8 +1631,8 @@ explain_pass() {
   done
   [ -n "$(jsonlog_files)" ] || fail "the stack's Postgres wrote no jsonlog file in $LOADTEST_ROOT/pg/log"
 
-  # The request-free window: what Dispatch's own loops read with no request, whose texts no form's
-  # statements are taken from.
+
+
   before=$(jsonlog_sizes)
   sleep 10
   after=$(jsonlog_sizes)
@@ -1654,8 +1654,8 @@ explain_pass() {
   stack_psql postgres -c 'alter system reset log_min_duration_statement' -c 'alter system reset log_destination' \
     -c 'select pg_reload_conf()' >/dev/null || fail "could not turn the stack Postgres's statement log off"
 
-  # Each statement but a cursor's fetches, the declared cursor as its own query, with the work_mem
-  # of its form's read where that read set one.
+
+
   jq -c '.form as $f | (.work_mem // "") as $w | .statements | to_entries[] | select(.value.sql | test("^\\s*fetch\\s"; "i") | not)
     | {form: $f, i: .key, args: .value.args, work_mem: $w,
        sql: (.value.sql | sub("^\\s*declare\\s+\\S+\\s+no\\s+scroll\\s+cursor\\s+for\\s+"; ""; "i"))}' "$dir/forms.jsonl" >"$dir/todo.jsonl" ||
@@ -1691,8 +1691,8 @@ explain_pass() {
         n=$((n + 1))
         jq -n -c --arg form "$form" --argjson i "$i" --arg plan "$plan" --arg error "$(sed -n 1p "$dir/$form.$i.$plan.err")" \
           '{form: $form, statement: $i, plan: $plan, error: $error}' >>"$dir/plans.jsonl"
-        # The plan that ran past explain_statement_timeout is kept as the planner chose it, planned
-        # and not run (<form>.<i>.<plan>.shape.json), so the record names the plan that ran too long.
+
+
         sed 's/explain (analyze, buffers, format json)/explain (format json)/' "$dir/$form.$i.$plan.sql" >"$dir/$form.$i.$plan.shape.sql"
         stack_psql dispatch -f "$dir/$form.$i.$plan.shape.sql" >"$dir/$form.$i.$plan.shape.json" 2>>"$dir/$form.$i.$plan.err" ||
           note "explain: $form statement $i, the $plan plan, could not be planned either ($dir/$form.$i.$plan.err)"
@@ -1702,12 +1702,12 @@ explain_pass() {
   explain_errors=$((explain_errors + n))
 }
 
-# capture_fixture: the request lines of the step's dispatch.log that the judge's group test reads
-# (loadtest/accesslog_issuelist_test.go, capturedFixture), each host, address and peer made the
-# placeholder the committed fixtures carry, to the bucket, from which they are committed under
-# loadtest/testdata/accesslog/: at the base, the first 20 lines of the priority page's forms
-# (issue-list-base-advances.txt); at the head, of the forms' lines, the first 5 with each of
-# first_byte_ms, stream_end, status=499 and query_keys (issue-list-stack.txt).
+
+
+
+
+
+
 capture_fixture() {
   local file pages
   if [ "$side" = base ]; then
@@ -1732,18 +1732,18 @@ capture_fixture() {
   upload "$file"
 }
 
-# load_setup MIX PROFILE: load's, heap-only's, v2-explain's and v2-tenfold's part before the step.
-# It builds Dispatch at the side's commit (dispatch_commit: the base commit on the base side, which
-# it fetches, with this tree's harness) with stack.sh setup on the image's PostgreSQL 18 (pg, its
-# version), its cluster in libc en_US.UTF-8 (LOADTEST_PG_LOCALE), the collation of production's
-# database, starts the stack (pg_port, dispatch_port) and seeds it with --corpus issue-lists at the
-# issue list's profile PROFILE (LOADTEST_ISSUE_LIST_PROFILE, which stack.sh hands loadgen
-# seed-issue-lists), each checked by what it says, reads the locale of the seeded template every
-# reset clones (pg_locale, locale.txt), and reads the forms of the route mix MIX, a file of
-# loadtest/ (mix_forms), and its rate (requests, the forms' rates summed).
+
+
+
+
+
+
+
+
+
 load_setup() {
   local named built
-  # The head side reads the base commit's hash alone, which report.md names.
+
   [ "$side" != base ] || fetch_commit "$base_commit"
   case $side in
     base) dispatch_commit=$base_commit ;;
@@ -1792,8 +1792,8 @@ load_setup() {
   [ "$pg_locale" = "datlocprovider=c datcollate=en_US.UTF-8 datctype=en_US.UTF-8" ] ||
     fail "the seeded template is in $pg_locale, not libc en_US.UTF-8 (locale.txt)"
 
-  # The step's request rate is the mix's rates summed (each form's weight is its rate a second),
-  # which its header names as --requests, both to two decimals.
+
+
   forms=$out/issue-list-forms.jsonl
   scheduled_forms=$out/issue-list-scheduled-forms.jsonl
   mix_forms "$mix" "$scheduled_forms"
@@ -1805,23 +1805,23 @@ load_setup() {
   [ "$requests" = "$named" ] || fail "the mix's rates sum to $requests a second, and its header names --requests $named"
 }
 
-# The boot fills whose record a measured read takes its stored path by (internal/dispatch/api,
-# fillRecordRead): until a fill's table reads done, a server reads the issues' chains by the walk.
-# fills_v2 are those of the /api/v2 forms (priority= reads issue_resolved, issueResolvedFilled;
-# advances= priority_members, priorityMembersFilled), and fills_load those of load's mix too, whose
-# priority page of /api/v1 reads the fields and the order priority_members stores as well
-# (priorityPageSource).
+
+
+
+
+
+
 fills_v2=(priority_members_fill issue_resolved_fill)
 fills_load=(priority_members_fill priority_members_fields_fill priority_members_order_fill issue_resolved_fill)
 
-# fills_done TABLE...: the seeded template's record of each fill TABLE names, one line each into
-# fills.txt (in the bucket): done, absent (a build whose schema has no such table reads no such
-# fill), or the run fails, naming the fill. The seed's Dispatch ran each boot fill while it served
-# the seed's database, and every reset after the seed (the EXPLAIN's, the step's, the totals')
-# clones the template, so a fill done there reads done on each clone from Dispatch's first read of
-# it, and the stored path serves from the first request. Its bound is one read: the seed's Dispatch
-# has stopped, so no fill can move on the template, and a longer wait would only put off the
-# failure, which names the fill that the seed stopped before it ended.
+
+
+
+
+
+
+
+
 fills_done() {
   local table present state
   : >"$out/fills.txt"
@@ -1841,17 +1841,17 @@ fills_done() {
   cat -- "$out/fills.txt" >&2
 }
 
-# load_step [BEFORE_WINDOW]: load's, heap-only's and v2-tenfold's step, run-step.sh issue-lists
-# --probe over the mix at its rate (step, its directory), with BEFORE_WINDOW, where given, as its
-# --before-window script, and with the container's cgroup read at its start and at its end,
-# checked by what it says; its tables, summary, meta.json, run.log, access log (gzipped) and
-# archive (step.tgz, the access log left out) go to the bucket.
+
+
+
+
+
 load_step() {
   local f
   local -a before=()
   [ -z "${1:-}" ] || before=(--before-window "$1")
-  # The step: every form of the mix at its rate, the writes at ten times production's, behind the
-  # probe, after its own reset of the database from the template.
+
+
   step=$LOADTEST_ROOT/runs/issue-lists
   case $mode in load | v2-tenfold) disk_watch_start ;; esac
   cgroup_reading >"$out/cgroup-start.txt"
@@ -1870,7 +1870,7 @@ load_step() {
   ! grep -q 'IS SET ASIDE' "$out/step.log" || fail "the step was set aside: its generator did not keep its schedule (step.log)"
   grep -q 'step issue-lists done in' "$out/step.log" || fail "run-step.sh did not say the step was done (step.log)"
   gzip -1 -c "$step/dispatch.log" >"$out/dispatch.log.gz"
-  # The access log is in the bucket already, gzipped, so the step's archive leaves it out.
+
   tar -C "$LOADTEST_ROOT/runs" --exclude=issue-lists/dispatch.log -czf "$out/step.tgz" issue-lists
   for f in TABLES.md summary.json meta.json run.log; do
     [ ! -f "$step/$f" ] || cp -- "$step/$f" "$out/$f"
@@ -1878,12 +1878,12 @@ load_step() {
   upload "$out/TABLES.md" "$out/summary.json" "$out/meta.json" "$out/run.log" "$out/dispatch.log.gz" "$out/step.tgz"
 }
 
-# disk_reading: load's and v2-tenfold's data volume before the seed, into disk.txt and
-# pg_test_fsync.txt (in the bucket): the stack's data directory, the device and filesystem under
-# it, and pg_test_fsync there. render puts these modes' scratch on an emptyDir of the node's local
-# SSD array (render_mode's disk), and build-nosandbox may place the pod on a machine without local
-# SSD, whose emptyDir is its boot disk, so a data directory on any device but an md array fails
-# here rather than measure a disk slower than production's SSD persistent disk.
+
+
+
+
+
+
 disk_reading() {
   local pgdata=$LOADTEST_ROOT/pg/data dev
   dev=$(findmnt -no SOURCE --target "$pgdata" 2>/dev/null || true)
@@ -1900,11 +1900,11 @@ disk_reading() {
     fail "the stack's data directory is on '$dev', not the node's local SSD array (/dev/md*): the pod ran on a machine without local SSD (disk.txt)"
 }
 
-# disk_watch_start, disk_watch_stop: through load's and v2-tenfold's step, pg_stat_io's WAL rows
-# every 15 s (stack.sh turns track_wal_io_timing on) into wal-io.tsv, and each second every backend
-# that holds or waits for PostgreSQL's NOTIFY commit lock, with its wait event, into
-# notify-lock.tsv. Every event write notifies, and that lock is held through each such commit's WAL
-# flush, so a slow flush stalls every writer behind it (disk_report counts it).
+
+
+
+
+
 notify_sampler="" wal_sampler=""
 disk_watch_start() {
   local notify_sql wal_sql
@@ -1932,9 +1932,9 @@ disk_watch_stop() {
   upload "$out/notify-lock.tsv" "$out/wal-io.tsv"
 }
 
-# disk_report FROM TO: the report's section of what the commits waited on in the window FROM..TO:
-# the seconds with a NOTIFY commit lock holder and with a waiter, each holder's wait event, the WAL
-# fsyncs with their time, and the data volume with pg_test_fsync's fdatasync on it.
+
+
+
 disk_report() {
   local from=$1 to=$2 window_s
   window_s=$(($(date -d "$to" +%s) - $(date -d "$from" +%s)))
@@ -1952,11 +1952,11 @@ disk_report() {
     "$(grep -m1 '^ *fdatasync ' "$out/pg_test_fsync.txt" | tr -s ' ')"
 }
 
-# report_head CHECK WINDOW_NOTE: the first two lines of a run's report: its title, the check CHECK,
-# the run and its side, and the harness, the commits, the build, the runtime (the Go release that
-# built Dispatch's server and the one that built the harness's loadgen, as go version reads each
-# binary, and the kernel, gVisor's or the node's, as uname -sr names it), the PostgreSQL version and
-# its template's locale and the load, whose window WINDOW_NOTE follows (its bounds, or nothing).
+
+
+
+
+
 report_head() {
   printf '# %s run %s, the %s\n\n' "$1" "$run" "$side"
   printf 'Harness %s; base %s, head %s; Dispatch built at %s (the %s); the runtime: Dispatch'"'"'s server built with %s and the harness'"'"'s loadgen with %s, on the kernel %s; %s, its seeded template %s; %s sessions, %s writes/s and %s requests/s, %s warm-up and %s window%s.\n\n' \
@@ -1973,8 +1973,8 @@ run_load() {
   load_step
   capture_fixture
 
-  # The report: each route, filter, form and size class judged on the read limits, the run's shares
-  # of the sizes, and the streams' cost beside the stack's Postgres cores.
+
+
   from=$(jq -er .window_start "$step/meta.json") || fail "the step's meta.json names no window_start"
   to=$(jq -er .window_end "$step/meta.json") || fail "the step's meta.json names no window_end"
   judge=(-log "$step/dispatch.log" -from "$from" -to "$to" -mix "$mix" -summary "$step/summary.json" -samples "$step/samples.json" -judge)
@@ -2010,19 +2010,19 @@ run_load() {
   fail "loadgen accesslog -judge gave no verdict (report.log)$why_explain"
 }
 
-# ---- v2-explain --------------------------------------------------------------------------------
 
-# v2_gate_mix is the route mix of the query-plan gate's priority forms (priority=none, every
-# priority level, the four levels without none, priority=3 and advances=none, as four readers),
-# which v2-explain reads after the v2 mix: each of its forms is read in explain_forms' pass with
-# the boot fills of priority_members and issue_resolved done (once, beside the v2 mix's forms,
-# where that mix names it too), and in v2_gate_not_done's with them not done. v2_gate_bound_ms is
-# the gate's bound: the server time (the request line's elapsed_ms) of a read at rest, judged as the
-# median of v2_gate_judged reads after one warm-up read (v2_gate_reads); v2_gate_refer_ms is the
-# median at rest over which the report names a read apart: under the ten-times load a read's p95 ran
-# 1.22 to 1.28 times its median at rest, so a read over about 235 ms at rest misses 300 ms there.
-# v2_fill_hold is the application_name of the session that holds the fills' progress rows for
-# update through the pass with the fills not done, and v2_fill_hold_pid its psql's pid.
+
+
+
+
+
+
+
+
+
+
+
+
 v2_gate_mix=routes-INFRA-7548-v2-priority-gate.txt
 v2_gate_bound_ms=300
 v2_gate_judged=3
@@ -2030,14 +2030,14 @@ v2_gate_refer_ms=235
 v2_fill_hold=issue-list-fill-hold
 v2_fill_hold_pid=""
 
-# v2_explain_how: how explain-v2.md and explain-v2.json read what they give, which both print.
+
 v2_explain_how="How: one request of each form of routes-INFRA-7548-v2-tenfold.txt and of routes-INFRA-7548-v2-priority-gate.txt (a form both name once) at its first page, and one of its last page as a form of its own, <form>-last, where its first page is not its last (offset= the last multiple of the page's limit below the first page's total, or, where the total is null, changed_after= the first page's changed_through), one at a time, on a clone of the seeded template; then the forms of routes-INFRA-7548-v2-priority-gate.txt so again with the boot fills of priority_members and issue_resolved not done (The query-plan gate's priority forms, below); each statement of a request (explain.md says which are its own) but a cursor's fetches prepared and run under EXPLAIN (ANALYZE, BUFFERS) with its logged parameters, under plan_cache_mode force_custom_plan and force_generic_plan, at the work_mem the read's transaction set where the request's window holds its set_config of work_mem (a plain /api/v2 read's: the record's work_mem), in a transaction rolled back. The server time is elapsed_ms, db_ms and db_calls of the request's line of Dispatch's log (explain-dispatch.log, and explain-not-done-dispatch.log for the pass with the fills not done, by its User-Agent loadgen-issue-list/<form>). After each pass's requests, with the statement log off, each page of a gate form is read again on the same server as the same reader: one warm-up read, which is reported and not judged, then $v2_gate_judged reads, one at a time, each with the User-Agent loadgen-issue-list/<form>~<n> (0 the warm-up); the gate judges the median of their server times. Shared hit and read are the top node's buffers, which count every node below it, and the rows the top node's actual rows times its loops. A statement's terms are each CTE, InitPlan and SubPlan that hangs off its main plan's tree, and the main plan: a term's time is its node's actual total time times its actual loops, and its share that time as a percentage of the statement's execution time. A node's time holds every node's below it, and PostgreSQL runs a CTE's plan where its CTE Scan first reads it, so a CTE's time is also inside the time of the term that scans it, the main plan or another CTE: each share is of the whole execution, and the shares do not add up to 100."
 
-# v2_walk_reader_check: the walk reader the Tenfold seed wrote (issue-list-corpus.json's
-# largest_project_reader, issuelistseed.LargestProjectReader) is the person v2_gate_mix's
-# v2-walk-priority-none reads as, and in the seeded template a restricted member on the access
-# list of the corpus's largest project alone (walk-reader.txt); else the run fails, naming what it
-# found.
+
+
+
+
+
 v2_walk_reader_check() {
   local reader largest named found
   reader=$(jq -r '.largest_project_reader // ""' "$out/issue-list-corpus.json")
@@ -2057,8 +2057,8 @@ SQL
   printf 'The walk reader %s is a restricted member on the access list of %s alone in the seeded template.\n' "$reader" "$largest" >"$out/walk-reader.txt"
 }
 
-# v2_fill_states FILE WHEN: the cursor and done of each fill of fills_v2 that the stack's database
-# dispatch holds, a JSON line each ({when, table, cursor, done}) appended to FILE.
+
+
 v2_fill_states() {
   local table present reading
   for table in "${fills_v2[@]}"; do
@@ -2071,22 +2071,22 @@ v2_fill_states() {
   done
 }
 
-# v2_gate_not_done: the pass of the gate's priority forms ($gate_forms, explain_pass: each at its
-# first and last pages, and their statements' EXPLAIN) with the boot fills of priority_members and
-# issue_resolved not done, into $out/explain-not-done/. A server keeps a fill's record read done for
-# the life of its process, and its boot runs each fill until the record reads done
-# (internal/dispatch/api's fillRecordRead and runUnleasedFill), so the pass needs a Dispatch booted
-# on records that read not done and a fill that cannot finish under it. It stops Dispatch, sets done
-# false on each fill's progress row (completed_at null, the cursor where the seed's fill left it),
-# and a session of its own (application_name v2_fill_hold) takes each row for update in one
-# transaction, which it holds through the pass: each batch of a fill locks its row for update after
-# the priority_members lock (store's CursorFill.batch), so the fill waits behind the session and
-# writes nothing, and every write that fires the projections' triggers waits behind the fill, which
-# a pass of reads alone never sends. A select of each row for update nowait, refused, shows the
-# session holds it. stack.sh start-dispatch then boots Dispatch on the same database, and each
-# fill's cursor and done are read after its boot and after the pass (explain-not-done/fills.jsonl):
-# every one done false and each cursor unmoved, or the run fails. The session is then ended
-# (pg_terminate_backend), which lets the fill go.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 v2_gate_not_done() {
   local dir=$out/explain-not-done table present said held=0 try
   local -a tables=() hold=()
@@ -2132,11 +2132,11 @@ v2_gate_not_done() {
   upload "$out/explain-not-done.tgz" "$out/explain-not-done-dispatch.log"
 }
 
-# v2_gate_reads DIR: the gate's timed reads of the pass whose records DIR holds (v2_explain_how):
-# for each page of a gate form that DIR/forms.jsonl records, its first and its last, on the same
-# server and with the statement log off, one warm-up read and then v2_gate_judged reads of the same
-# path as the same reader, one at a time, each with the User-Agent loadgen-issue-list/<form>~<n>
-# (0 the warm-up), whose lines of Dispatch's log v2_explain_report reads.
+
+
+
+
+
 v2_gate_reads() {
   local dir=$1 form path who encoding trees n
   while IFS=$'\t' read -r form path who encoding trees; do
@@ -2150,9 +2150,9 @@ v2_gate_reads() {
   note "the gate's timed reads of ${dir#"$out"/} are done"
 }
 
-# v2_server_lines LOG FILE: the server time of each request line of a form in Dispatch's log LOG
-# (elapsed_ms, db_ms and db_calls, by its User-Agent loadgen-issue-list/<form>) and its status, a
-# JSON line each, into FILE.
+
+
+
 v2_server_lines() {
   awk 'index($0, "msg=\"dispatch: request\"") && index($0, " user_agent=loadgen-issue-list/") {
       form = elapsed = db = calls = status = ""
@@ -2170,20 +2170,20 @@ v2_server_lines() {
       >"$2" || fail "could not read the forms' request lines from Dispatch's log ($(basename -- "$1"))"
 }
 
-# v2_explain_report: explain-v2.json and explain-v2.md from the two passes' records
-# (explain/ and explain-not-done/: forms.jsonl and plans.jsonl), the fills' readings, the corpus the
-# seed wrote and each request's line of Dispatch's logs (v2_explain_how): for each form and page of
-# each pass its path, status, bytes and server time; for each of its statements but a cursor's
-# fetches, custom and generic, the execution and planning time, the shared hit and read buffers, the
-# rows, each top-level term's time and share and each hash node's buckets, batches and memory
-# (plan_terms), and the file of its whole plan in explain.tgz or explain-not-done.tgz (plan_file);
-# and the gate's priority forms' reads, each as its reader and with the fills done and not done,
-# beside v2_gate_bound_ms: the server time of its pass's read, and its timed reads (v2_gate_reads),
-# the warm-up and the judged ones with their median; with the gate's verdict: a pass where every
-# read with the fills done answered 200 on each judged read with the median within the bound, and
-# each form's first page was read in both passes. The reads with the fills not done are reported
-# and not judged: the walk is the only answer then, and that state lasts only while a boot fill
-# runs.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 v2_explain_report() {
   v2_server_lines "$out/explain-dispatch.log" "$out/explain/server.jsonl"
   v2_server_lines "$out/explain-not-done-dispatch.log" "$out/explain-not-done/server.jsonl"
@@ -2259,15 +2259,15 @@ v2_explain_report() {
   } >"$out/explain-v2.md" || fail "could not write explain-v2.md (explain-v2.json)"
 }
 
-# run_v2_explain: v2-explain (the header): load's setup with the v2 mix over the corpus at ten
-# times the data, the forms of v2_gate_mix and its walk reader (v2_walk_reader_check), the EXPLAIN
-# of every form of both mixes at its first and last pages with the boot fills done, each form the
-# two mixes name read once (the gate's form files less the v2 mix's names), the gate's pass with
-# them not done (v2_gate_not_done), and explain-v2.md and explain-v2.json, uploaded beside
-# explain_forms' plans (explain.tgz, explain-plans.jsonl). It fails (4) where a statement did not
-# EXPLAIN, and else (3) where the gate fails: a read of its forms with the fills done over
-# v2_gate_bound_ms of server time or answered other than 200, or a form's first page not read in a
-# pass.
+
+
+
+
+
+
+
+
+
 run_v2_explain() {
   load_setup routes-INFRA-7548-v2-tenfold.txt tenfold
   fills_done "${fills_v2[@]}"
@@ -2291,26 +2291,26 @@ run_v2_explain() {
   finish 0
 }
 
-# ---- v2-tenfold --------------------------------------------------------------------------------
 
-# v2_total_pages is how many pages of a form paged by offset the totals read at most (the check's
-# 20), and v2_chain_pages how many pages of a changed_after form's chain they follow before they
-# give up on it: a chain of pages of 250 over Tenfold's 163,710 issues and the stack's own seed is
-# well under 1,000 pages.
+
+
+
+
+
 v2_total_pages=20
 v2_chain_pages=2000
 
-# v2_totals_how: how the totals read what they give, which report.md and v2-tenfold.json print.
+
 v2_totals_how="How: after the window, stack.sh start-dispatch starts Dispatch again, which the step stopped, on the step's database as the window's writes left it, with no write running, so no total moves while it is read; NATS and the listener keep running, with the sessions the window's load registered. The listener's roster is read (GET /v1/sessions?include=unresponsive): the sessions it lists live or unresponsive, and the roles they hold, as Dispatch judges a route by them. psql runs loadtest/routes-INFRA-7548-v2-tenfold.counts.sql, with its variables from the corpus as the load client renders its placeholders and from that roster, which counts by SQL the issues each form's filters keep that the form's own reader may read: a person's token, every project but the seed's private one, whose chains a count of priority=, advances= and own=true cuts at the first issue the reader may not read; person-0, who reads the pinned forms, and person-7, every project; and person-10, its one small project, and person-11, the walk reader, the largest project, their chains cut alike. Its checks fail the run on a private project other than the seed's, a token person who is not a full member or stands on a private project's list, person-0 or person-7 not seeing every project, person-10 not a restricted member who reads one project, and person-11 not a restricted member who reads the largest project alone. Each form is read one request at a time as the load client sends it (its identity, encoding and User-Agent), as its own reader, the route_status forms first, after which the roster is read again and must not have moved: a form paged by offset at up to $v2_total_pages pages spread evenly over the pages of its count, the first and the last among them, and a changed_after form along its whole chain of changed_through from the corpus's cursor to changed_complete; then each form's first page past its end, by offset at the first multiple of the limit at or past its count, and of a changed_after form from its chain's last changed_through. A page is equal when it answered 200 with its form's count as its total (null for changed_after), and a form passes when it read the first page past its end and every page it read is equal."
 
-# v2_count_vars: into count_vars, psql's -v NAME=VALUE for each variable of the counts file: from
-# the corpus the seed wrote (issue-list-corpus.json), each as the load client's placeholder renders
-# it (issuelist.go, issueListValues) before its URL escape, a moment in RFC 3339 to the second, as
-# Go's time.RFC3339 writes it, the private project's key (private_project, which loadgen
-# seed-issue-lists writes at Tenfold) and the 100 keys as one text[] literal; and from the
-# listener's roster before the pages (totals/roster-before.json), the sessions a route reaches and
-# the roles a route reaches the holder of, each as one text[] literal. A corpus that names no
-# private project gives none of its variable.
+
+
+
+
+
+
+
+
 v2_count_vars() {
   local pair
   count_vars=()
@@ -2329,15 +2329,15 @@ v2_count_vars() {
   ((${#count_vars[@]} == 28)) || fail "the corpus and the roster gave ${#count_vars[@]} of the counts' 28 psql arguments (issue-list-corpus.json, totals/roster-before.json)"
 }
 
-# v2_listener_roster WHEN: the listener's roster as Dispatch judges a route by it (api's
-# buildRouteRoster and routeRoster.reach), from the sessions the stack's listener lists, live and
-# unresponsive (totals/listener-WHEN.json): into totals/roster-WHEN.json, reached, the ids of the
-# sessions listed live or unresponsive, which a route to the session reaches, and held, each role
-# whose holder, of the sessions that list it the one seen last and then the least id, is live or
-# unresponsive, which a route to the role reaches. start-dispatch leaves the listener running with
-# the sessions the window's load registered, which lapse once their heartbeats have stopped, so the
-# roster is read before the route_status forms and after them. Before the pages, a listener that
-# does not answer yet is asked again every 2 s for up to a minute.
+
+
+
+
+
+
+
+
+
 v2_listener_roster() {
   local file=$out/totals/listener-$1.json try=1
   until printf 'Authorization: Bearer %s' "$(jq -r .listener_token "$stack_json")" |
@@ -2357,14 +2357,14 @@ v2_listener_roster() {
     fail "the stack's listener answered no list of sessions $1 the route_status forms (totals/listener-$1.json)"
 }
 
-# v2_total_page FORM K POSITION PATH COUNT PAST_END: the totals' request K of the form FORM at PATH
-# (its offset or its cursor, POSITION; PAST_END true for the first page past the form's end, else
-# false) with the headers form_headers wrote (totals-headers), recorded as one line of
-# totals/pages.jsonl beside the form's COUNT (a number, or null for a changed_after form): its
-# status, whether its answer held a total (has_total) and that total, its items, changed_through,
-# changed_complete and error code, which loadgen issue-list-totals compares (v2_totals). It sets
-# page_status, and page_complete and page_through to a changed_after page's (none where the answer
-# holds none).
+
+
+
+
+
+
+
+
 v2_total_page() {
   local form=$1 k=$2 position=$3 path=$4 count=$5 past_end=$6 body=$work/tmp/totals-page.body parsed
   page_status=$(curl -sS --max-time 300 -H @"$work/tmp/totals-headers" -A "loadgen-issue-list/$form" -o "$body" -w '%{http_code}' \
@@ -2381,15 +2381,15 @@ v2_total_page() {
   page_through=$(jq -rn --argjson b "$parsed" '$b.changed_through | if . == null then "none" else tostring end')
 }
 
-# v2_total_form FORM PATH WHO ENCODING TREES: the totals' pages of the form FORM, whose first page
-# is at PATH, as the load client sends it as its own reader (form_headers: a token line with
-# person-0's own token, a line of one person in the identity header as that person), each beside
-# the form's count in totals/counts.tsv (v2_total_page): a form paged by offset at up to
-# v2_total_pages offsets spread evenly over the pages of its count, the first and the last among
-# them, and a changed_after form along its chain of changed_through from the cursor PATH names to
-# changed_complete; and then the first page past the form's end, by offset at the first multiple of
-# the limit at or past its count, and of a changed_after form from the changed_through of its
-# chain's last page, where that page answered 200 with changed_complete true.
+
+
+
+
+
+
+
+
+
 v2_total_form() {
   local form=$1 path=$2 who=$3 encoding=$4 trees=$5 count limit offset offsets cursor k=0
   form_headers "$form" "$who" "$encoding" "$trees" "$work/tmp/totals-headers"
@@ -2415,8 +2415,8 @@ v2_total_form() {
   [[ $count =~ ^[0-9]+$ ]] || fail "routes-INFRA-7548-v2-tenfold.counts.sql answers $count for $form, which pages by offset (totals/counts.tsv)"
   limit=$(jq -rn --arg path "$path" '$path | capture("[?&]limit=(?<l>[0-9]+)").l')
   [[ $limit =~ ^[1-9][0-9]*$ ]] || fail "the form $form's path $path names no limit"
-  # The page indexes: each page of the count where it has at most v2_total_pages, else that many
-  # spread evenly from the first to the last.
+
+
   offsets=$(jq -rn --argjson count "$count" --argjson limit "$limit" --argjson most "$v2_total_pages" '
     ([1, (($count + $limit - 1) / $limit | floor)] | max) as $pages
     | [range(0; [$most, $pages] | min) | if $pages <= $most then . else (. * ($pages - 1) / ($most - 1) | round) end]
@@ -2430,14 +2430,14 @@ v2_total_form() {
   v2_total_page "$form" "$k" "$offset" "$(jq -rn --arg path "$path" --arg value "$offset" "$path_with_def"' with("offset"; $value)')" "$count" true
 }
 
-# v2_totals: the totals after the window (the header, v2_totals_how): stack.sh start-dispatch on the
-# step's database as the window's writes left it, the listener's roster (v2_listener_roster), the
-# counts by SQL (totals/counts.tsv) with their checks of the readers, and each form of the mix
-# (mix_forms' lines) read at its pages (v2_total_form): the route_status forms first, between the
-# roster's two reads, which must be the same, then the others. loadgen issue-list-totals then
-# compares each page's total with its form's count and writes totals.json, each form's count, the
-# pages it read, each with its verdict, how many were equal, the totals and statuses they answered
-# and the form's verdict, and totals.md, the same as a table.
+
+
+
+
+
+
+
+
 v2_totals() {
   local dir=$out/totals counts_file=$lt/routes-INFRA-7548-v2-tenfold.counts.sql checks form path who encoding trees
   local -a count_vars
@@ -2452,8 +2452,8 @@ v2_totals() {
     fail "psql did not run routes-INFRA-7548-v2-tenfold.counts.sql (totals/counts.tsv)"
   checks=$(awk -F '\t' '$1 ~ /^check:/ && $2 != "0" { printf "%s %s; ", $1, $2 }' "$dir/counts.tsv")
   [ -z "$checks" ] || fail "the database holds readers the counts do not count for: ${checks}(totals/counts.tsv)"
-  # Dispatch keeps one answer of the listener for 5 s (routeRosterTTL), so no page reads one older
-  # than the roster read above.
+
+
   sleep 6
 
   while IFS=$'\t' read -r form path who encoding trees; do
@@ -2470,15 +2470,15 @@ v2_totals() {
     fail "loadgen issue-list-totals could not compare the pages' totals with their counts (totals/pages.jsonl)"
 }
 
-# v2_judge_rows_def: the jq definition judge_rows, the rows of loadgen accesslog's issue list
-# report (writeIssueListRows' tables in report.log) as objects, each cell read by its table's
-# header (the line that starts "| row |"), since the forms' table holds the pager's columns that the
-# routes' does not: each row's table, its name, its offered and completed counts, the p50, p95 and
-# p99 of its judged server time and of its db_ms, its 5xx, 4xx and 499 counts and its verdict, over
-# the whole window; where its table gives the pager (-summary), pager, its pages, last pages and
-# faults; and, where the row's line goes on over the window's last 5 minutes (-v2-forms' last
-# span), last_5_minutes, its completed count, judged server time, db_ms, 5xx and 4xx counts and
-# verdict there.
+
+
+
+
+
+
+
+
+
 # shellcheck disable=SC2016 # jq's definition, whose $-words are its own
 v2_judge_rows_def='def judge_rows:
   def ms($cell): if $cell == null or $cell == "-" then null else ($cell | split(" / ") | map(tonumber) | {p50: .[0], p95: .[1], p99: .[2]}) end;
@@ -2499,27 +2499,27 @@ v2_judge_rows_def='def judge_rows:
     else . end)
   | .rows;'
 
-# sleep_until_time TIME: waits until TIME (RFC 3339, as meta.json writes it); a time already past
-# waits not at all.
+
+
 sleep_until_time() {
   sleep "$(awk -v t="$(date -d "$1" +%s.%N)" -v n="$(date +%s.%N)" 'BEGIN { printf "%.3f", (t > n ? t - n : 0) }')"
 }
 
-# v2_visibility_every_s and v2_visibility_tries: how often, and how many times at most, a reading
-# of the all-visible share asks again for its analyze of issues while an autovacuum holds the table
-# (analyze (skip_locked) passes over it then, with a warning), so that a reading never cancels an
-# autovacuum, as an analyze that waited for the table's lock would once deadlock_timeout had passed.
+
+
+
+
 v2_visibility_every_s=2
 v2_visibility_tries=30
 
-# v2_visibility_reading FILE READING: one reading of the all-visible share of the heap pages of
-# issues on the step's database, a JSON line appended to FILE, which loadgen accesslog -visibility
-# reads: the reading's name READING, the time (at), and pg_class's relpages and relallvisible of
-# issues, which an analyze writes, with its autovacuum_count of pg_stat_user_tables, read just
-# after an analyze (skip_locked) of issues, asked again every v2_visibility_every_s while an
-# autovacuum holds the table, and the tries that analyze took (tries): a window-start reading of
-# more than one try waited for an autovacuum, which loadgen accesslog -judge refuses. It returns
-# non-zero, saying why, where an autovacuum held it at every try or a psql failed.
+
+
+
+
+
+
+
+
 v2_visibility_reading() {
   local file=$1 reading=$2 said try
   for ((try = 1; ; try++)); do
@@ -2539,19 +2539,19 @@ v2_visibility_reading() {
     from pg_class c join pg_stat_user_tables s on s.relid = c.oid where c.oid = 'public.issues'::regclass" >>"$file"
 }
 
-# v2_visibility_reader: in the background beside the step (run_v2_tenfold), the all-visible share
-# of issues at the window's start and at its end (v2_visibility_reading), into
-# visibility/window.jsonl. loadgen run writes window_start and window_end into the step's
-# meta.json as its warm-up starts, and common.sh's wait_for_window, the harness's wait for a moment
-# of a window (README.md, "Acting at a moment of the window"), prints window_start as soon as it
-# reads it there; the readings are taken at window_start, the judge's -from, and at window_end, its
-# -to, during the step's grace. This script runs the step in the foreground, so wait_for_window
-# watches this script's own process ($$); the step's directory holds no earlier run's meta.json,
-# since run-step.sh refuses one that holds a step. It returns non-zero when the step opened no
-# window or a reading failed, its reasons in its log (visibility/reader.log), and run_v2_tenfold
-# then fails.
+
+
+
+
+
+
+
+
+
+
+
 v2_visibility_reader() {
-  # load_step sets step only once this reader runs beside it, so the reader names its directory.
+
   local file=$out/visibility/window.jsonl dir=$LOADTEST_ROOT/runs/issue-lists start end
   # shellcheck source=packages/envoy/loadtest/common.sh
   source "$lt/common.sh"
@@ -2563,39 +2563,39 @@ v2_visibility_reader() {
   v2_visibility_reading "$file" "window end"
 }
 
-# v2_start_pages_of_five: c-v2-tenfold's start state updates one row of each heap page of issues
-# whose number, modulo 5, is below this: three pages in five, spread evenly over the heap. Each page
-# an update touches loses its bit in the visibility map, so about 60% of the pages are then not
-# all-visible, above the 50% that the judge's visibility recovery holds the reading after the
-# updates to (recoveryStartNotVisiblePercent in accesslog_issuelist.go), with one dead row a page:
-# about 17,800 at the Tenfold corpus's 29,654 pages, below autovacuum's default trigger of 50 plus
-# a fifth of the rows (32,992 of the database's 164,710, the corpus's 163,710 and the stack's own
-# seed's 1,000), so a build without the settings of issues does not vacuum it for them.
+
+
+
+
+
+
+
+
 v2_start_pages_of_five=3
-# v2_start_skipped: the name of the reading v2_start_state takes in place of the start state's
-# updates under ISSUE_LIST_V2_START_STATE=skip, the base side's alone, which loadgen accesslog
-# -visibility reads as a start state skipped (visibilitySkipped in accesslog_issuelist.go), judges
-# no recovery of, and refuses under -expect-head.
+
+
+
+
 v2_start_skipped="start state skipped"
 
-# v2_start_stats: issues' autovacuum and vacuum counts and dead rows in pg_stat_user_tables, its
-# reltuples in pg_class, and autovacuum's trigger without the table's own settings (the server's
-# autovacuum_vacuum_threshold plus its autovacuum_vacuum_scale_factor times reltuples), as one JSON
-# object.
+
+
+
+
 v2_start_stats="select json_build_object('autovacuum_count', s.autovacuum_count, 'vacuum_count', s.vacuum_count,
     'n_dead_tup', s.n_dead_tup, 'reltuples', c.reltuples,
     'trigger', current_setting('autovacuum_vacuum_threshold')::float8
       + current_setting('autovacuum_vacuum_scale_factor')::float8 * greatest(c.reltuples, 0))
   from pg_class c join pg_stat_user_tables s on s.relid = c.oid where c.oid = 'public.issues'::regclass"
-# v2_start_options: the storage parameters of issues (pg_class.reloptions), comma-separated.
+
 v2_start_options="select coalesce(array_to_string(reloptions, ','), '') from pg_class where oid = 'public.issues'::regclass"
 
-# v2_start_updates DIR: v2_start_state's part while autovacuum is off on issues: the counts before
-# the updates (DIR/start-before.json); in one repeatable-read transaction, which sees its own
-# writes and no other's, the hash of every row of issues, the updates, which set updated_at, a
-# column no trigger of issues names, to itself on one row of each chosen heap page, and the hash
-# again (DIR/start-update.json); the reading after the updates (v2_visibility_reading, into
-# DIR/visibility-start.jsonl); and the counts at that reading (DIR/start-after.json).
+
+
+
+
+
+
 v2_start_updates() {
   local dir=$1
   stack_psql dispatch -c "$v2_start_stats" >"$dir/start-before.json" || return 1
@@ -2618,23 +2618,23 @@ SQL
   stack_psql dispatch -c "$v2_start_stats" >"$dir/start-after.json"
 }
 
-# v2_start_state STEP_DIR: v2-start-state (the header): c-v2-tenfold's start state of issues, as
-# run-step.sh's --before-window script (job/v2-tenfold-start-state.sh), which run-step.sh runs with
-# the step's directory after its reset of the database from the template and before its probe and
-# warm-up. It sets autovacuum_enabled = off on issues, runs v2_start_updates, resets
-# autovacuum_enabled whatever they did, so each build keeps its own settings, and writes
-# STEP_DIR/start-state.json: the updates, the counts before them and at the reading after them,
-# that reading, the storage parameters of issues before and after, and the share of its heap pages
-# not all-visible, which the judge's visibility recovery holds to at least 50%. run_v2_tenfold puts
-# STEP_DIR/visibility-start.jsonl ahead of the window's readings. It returns non-zero, saying why on
-# stderr, which stops the step before its window, where a psql failed, a value of issues moved (the
-# hashes differ), an autovacuum or a vacuum of issues ran between the counts before the updates and
-# the reading after them, the dead rows at that reading reached autovacuum's trigger without the
-# table's settings, or the storage parameters of issues did not come back to those it found. With
-# ISSUE_LIST_V2_START_STATE=skip it makes no update and refuses nothing: it takes the reading
-# alone, named v2_start_skipped, into STEP_DIR/visibility-start.jsonl, and writes
-# STEP_DIR/start-state.json as that reading and skipped true; any other value but empty is refused
-# (status 2).
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 v2_start_state() {
   local dir=${1:-} options back rc=0 why
   if [ ! -d "$dir" ]; then
@@ -2711,18 +2711,18 @@ v2_start_state() {
   note "v2-start-state: $(jq -r '"\(.updated) rows of issues updated with no value moved; \(.not_all_visible_percent)% of its \(.reading.relpages) heap pages not all-visible, no vacuum since the updates, \(.after.n_dead_tup) dead rows under the trigger of \(.after.trigger)"' "$dir/start-state.json")"
 }
 
-# run_v2_tenfold: v2-tenfold (the header): v2-explain's setup and seed with no EXPLAIN, the count of
-# issues in the seeded template every reset clones (the corpus's and the stack's own seed's), load's
-# step behind the start state of issues (job/v2-tenfold-start-state.sh, v2_start_state, which
-# ISSUE_LIST_V2_START_STATE=skip makes a reading alone on the base side) with the reader of the
-# all-visible share of issues beside it (v2_visibility_reader), the judge of each /api/v2 route,
-# filter and form (-v2-forms) over the whole window and over its last 5 minutes, of each form's
-# pager over the window and of the visibility recovery of issues, with the readings after the
-# updates and at the window's start and end in its report (-visibility), the totals after the
-# window (v2_totals), and report.md and v2-tenfold.json; it passes only when the judge passes (every
-# row within the read limits over both spans, each form's pager at a last page in the window, and
-# the visibility recovered where the start state made its updates) and every page of every form
-# answered its form's count.
+
+
+
+
+
+
+
+
+
+
+
+
 run_v2_tenfold() {
   local from to verdict=0 judged totals_failed why="" reader db_issues corpus_issues
   local -a judge
@@ -2791,77 +2791,77 @@ run_v2_tenfold() {
   if [ "$judged" = pass ] && ((totals_failed == 0)); then
     finish 0
   fi
-  # The judge's error, the line main prints after its report, joins by "; " each verdict that
-  # fails: the rows over the whole window, over its last 5 minutes, the forms' pagers and the
-  # visibility recovery.
+
+
+
   [ "$judged" = pass ] || why="$(sed -n 's/^loadgen accesslog: //p' "$out/report.log" | sed -n '$p') (report.md)"
   ((totals_failed == 0)) || why="${why:+$why; }$totals_failed forms' totals are not their count by SQL (report.md)"
   finish 3 "$why"
 }
 
-# ---- heap-only ---------------------------------------------------------------------------------
 
-# heap_only_lsn: the jq definition lsn, a WAL location (two hexadecimal halves high/low) as bytes,
-# which heap_only_summary and kinds_summary take WAL bytes from.
+
+
+
 # shellcheck disable=SC2016 # jq's definition, whose $-words are its own
 heap_only_lsn='
   def lsn: split("/") | map(ascii_downcase | explode | reduce .[] as $c (0; . * 16 + (if $c >= 97 then $c - 87 else $c - 48 end)))
     | .[0] * 4294967296 + .[1];'
 
-# The columns the append's update of issues writes (QueueAppendWithLogins in
-# internal/dispatch/events/broker.go: last_seq, last_event_at, last_event_at_seq and updated_at).
-# An index that names one of them takes that update off the heap-only path, so heap_only_judge
-# fails an index of issues the base lacks that names one.
+
+
+
+
 heap_only_append_columns="last_seq last_event_at last_event_at_seq updated_at"
-# The indexes of issues in the list's order that R7's page needs: the only indexes of issues that
-# c-heap-only lets the head add to the base's (its term (c)).
+
+
 heap_only_added_indexes="issues_list_order issues_project_list_order"
 
-# The kinds phase (the header, heap-only): with no load, each kind of write alone through
-# Dispatch's HTTP API, one kind after another, so that c-heap-only's judge tells their rows apart
-# and its report their WAL. kind_writes is each kind's count, ISSUE_LIST_KIND_WRITES, default 200:
-# the judge allows each kind 0.5 of a row a write more than the base, so a kind's mean must
-# resolve less than one row a write, and any row a loop of Dispatch writes in a kind's range is
-# shared among the kind's writes; 200 writes keep it a small part of one a write, and four kinds of
-# them take a few minutes (render_mode's heap-only row).
+
+
+
+
+
+
+
 kinds=(append create status rank)
-# kinds_person is the person each write names in Dispatch's identity header, as the mix's writes
-# by a person do (events.go, writer.do: X-Dispatch-User, person-N), with no idempotency key, as
-# they send none; kinds_text is an append's comment, of about the length of the mix's (30 words).
+
+
+
 kinds_person=person-0
 kinds_text="The kinds phase writes this comment to read the write-ahead log of one event append and of its update of the issue row, alone, while Dispatch and Postgres carry no other load at all."
-# The quiet gate, before the quiet window: a reading (kind_reading) every kinds_gate_every_s (10 s)
-# from stack.sh start-dispatch's /healthz on, until no row of issues, of issue_last_event (where the
-# build has it) or of events is inserted, updated or deleted over the last kinds_gate_span_s (30 s),
-# as pg_stat_user_tables counts them (kinds_gate_rows). Each of those counters only grows, so equal
-# counts at the two ends of the span mean that no row changed inside it. Past kinds_gate_limit_s
-# (10 min) the run fails, naming the counts that moved, rather than measure a kind beside another
-# writer of its rows. The gate waits on these rows, which c-heap-only's terms count, and not on the
-# cluster's WAL rate: in the heap-only runs at 8ff55866 against 7939bd19, Dispatch's background
-# work after the load (its leased passes, the event horizon's lag, the block index and the
-# decision ticks) wrote 116 to 124 WAL records a second for the whole 10 minutes, at the base and
-# at the head alike, a rate that work sets and the rows the terms count do not. The gate's last
-# span and the quiet window give the cluster's WAL rate beside the rows, and kinds/settle.jsonl
-# holds every reading.
-# kinds_quiet_s: the quiet window, no request and Dispatch's own loops alone, longer than a kind's
-# span so that its rate is the loops' mean over several of their ticks rather than whether one of
-# them fell inside it; the report's correction scales that rate to each kind's span.
-# kinds_flush_s: the wait after a kind's last write before its second reading. A backend adds its
-# WAL counts to pg_stat_wal, and its rows' counts to pg_stat_user_tables, when it reports its
-# statistics, at most once a second while it works and within 10 s once it is idle (PostgreSQL's
-# PGSTAT_IDLE_INTERVAL), so a reading 12 s after the last write holds every write's records and
-# rows; c-heap-only reads the row counts at least 10 s after the kind's driver stops, which 12 s
-# holds, and again, and takes them only where the two readings are equal: kind_after reads again
-# every kinds_rows_every_s until two readings in a row hold the same row counts, for at most
-# kinds_rows_limit_s, past which the run fails, naming the counts that moved. The kind's span runs
-# to its last reading, and the quiet window's rate is taken off over the whole of it.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 kinds_gate_every_s=10
 kinds_gate_span_s=30
 kinds_gate_limit_s=600
-# kinds_gate_rows: the jq definitions gate_rows, the row counts of a reading (kind_reading) the
-# quiet gate holds unchanged, the inserts, updates and deletes of issues, of issue_last_event (null
-# for a build without it) and of events; and gate_moved(B; A), the tables whose counts differ
-# between the readings B and A, each with both counts, "" where none does.
+
+
+
+
 # shellcheck disable=SC2016 # jq's definitions, whose $-words are its own
 kinds_gate_rows='
   def gate_rows: {issues: [.n_tup_ins, .n_tup_upd, .n_tup_del],
@@ -2873,16 +2873,16 @@ kinds_quiet_s=60
 kinds_flush_s=12
 kinds_rows_every_s=5
 kinds_rows_limit_s=60
-# kinds_slot is the physical replication slot that keeps the kinds phase's WAL from its quiet
-# gate's start until kinds_wal_stats has read each phase's records with pg_get_wal_stats and
-# pg_get_wal_block_info, so that no checkpoint recycles a segment of a phase before it is read.
+
+
+
 kinds_slot=heap_only_kinds
 
-# kind_reading FILE PHASE WHEN: one reading, appended to FILE: pg_stat_wal and the WAL location;
-# the rows inserted, updated, HOT-updated and deleted (n_tup_ins, n_tup_upd, n_tup_hot_upd,
-# n_tup_del) and the autovacuum and autoanalyze counts and time of issues and of issue_last_event
-# (null for a build without it); and the rows inserted, updated and deleted in events. Maintenance
-# counters on either table do not identify the process that emitted WAL.
+
+
+
+
+
 kind_reading() {
   stack_psql dispatch -c "select json_build_object('phase', '$2', 'when', '$3', 'at', c.t, 'epoch', extract(epoch from c.t),
       'lsn', pg_current_wal_lsn()::text, 'records', w.wal_records, 'fpi', w.wal_fpi, 'bytes', w.wal_bytes,
@@ -2900,23 +2900,23 @@ kind_reading() {
     fail "could not read pg_stat_wal $3 the kinds phase's $2"
 }
 
-# kind_write DIR KIND I: the I-th write (from 0) of KIND through Dispatch's HTTP API, on the issues
-# kinds_pick chose, as kinds_person. It appends "KIND<TAB>I<TAB>STATUS<TAB>SECONDS" to
-# DIR/writes.tsv, and a write not answered 2xx with the start of its body to DIR/refused.txt. The
-# requests, as D/api's routes take them (route_api_v1_issues+post.go,
-# route_api_v1_issues_{key}+patch.go, route_api_v1_issues_{key}_comments+post.go):
-#   append  POST /api/v1/issues/{key}/comments {body}, a comment on kinds_append_key: an event
-#           append and its update of issues.
-#   create  POST /api/v1/issues {project, title}, an issue of kinds_project titled "Kinds create"
-#           and a word of letters of its own, so that the near-copy gate finds no issue it copies
-#           (api/duplicates.go: a text with fewer than three terms another issue holds is not
-#           scored, and no issue holds the same words).
-#   status  PATCH /api/v1/issues/{key} {status}, kinds_status_key from its status to the other of
-#           todo and backlog and back, so each write changes it: two statuses of one group, of a
-#           root with no open child, which no rule of a parent's status refuses.
-#   rank    PATCH /api/v1/issues/{key} {rank: {after}} and then {rank: {before}}, kinds_rank_key
-#           after kinds_rank_anchor and then before it, the request the web app's board sends for a
-#           move (packages/dispatch/web, board-model.ts, moveIssue).
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 kind_write() {
   local dir=$1 kind=$2 i=$3 method=POST side=before path body status seconds
   case $kind in
@@ -2947,13 +2947,13 @@ kind_write() {
     printf '%s write %s: %s %s\n' "$kind" "$((i + 1))" "${status:-000}" "$(head -c 300 "$dir/body" 2>/dev/null | tr '\n' ' ')" >>"$dir/refused.txt"
 }
 
-# kinds_pick CORPUS: the issues the kinds phase writes on, from the corpus that CORPUS
-# (issue-list-corpus.json) names: kinds_project, its largest project, where every kind writes; and
-# of that project's open issues without the label legion, the keys the corpus lists first and then
-# the rest by number: kinds_status_key, the first that is todo or backlog, a root and with no open
-# child, with kinds_statuses its status and the other of the two; then kinds_append_key,
-# kinds_rank_key and kinds_rank_anchor, the next three. Each kind has issues of its own, so a kind
-# finds its issue as the seed left it. A corpus or a project that holds none of them ends the run.
+
+
+
+
+
+
+
 kinds_pick() {
   local keys picked from=""
   kinds_project=$(jq -r '.largest_project // ""' "$1")
@@ -2975,10 +2975,10 @@ kinds_pick() {
   [ -n "$kinds_rank_anchor" ] || fail "$kinds_project holds fewer than four open issues without the label legion, which the kinds phase writes on"
 }
 
-# kinds_wait_quiet DIR: the quiet gate (kinds_gate_*, above): a reading (kind_reading) every
-# kinds_gate_every_s, appended to DIR/settle.jsonl, until the readings at the two ends of the last
-# kinds_gate_span_s hold the same gate_rows; past kinds_gate_limit_s the run fails, naming the
-# counts that moved over the last span.
+
+
+
+
 kinds_wait_quiet() {
   local dir=$1 back=$((kinds_gate_span_s / kinds_gate_every_s)) started=$SECONDS state seconds rate moved
   while :; do
@@ -3000,19 +3000,19 @@ kinds_wait_quiet() {
   done
 }
 
-# kinds_row_counts: the jq definition row_counts, the row counts of a reading (kind_reading) that
-# c-heap-only judges: the inserts, updates and HOT updates of issues and of issue_last_event (null
-# for a build without it) and the inserts of events. kind_after compares two readings by them, and
-# kinds_summary gives each kind's last two beside the time since its driver stopped.
+
+
+
+
 kinds_row_counts='
   def row_counts: {issues: [.n_tup_ins, .n_tup_upd, .n_tup_hot_upd], events: .events_n_tup_ins,
     issue_last_event: (.issue_last_event | if . == null then null else [.n_tup_ins, .n_tup_upd, .n_tup_hot_upd] end)};'
 
-# kind_after DIR KIND: KIND's second reading, kinds_flush_s after its last write and then once its
-# row counts no longer move (kinds_rows_*, above). It notes when the kind's driver stopped, and
-# then appends a reading (kind_reading) to DIR/after.jsonl every kinds_rows_every_s until two in a
-# row hold the same row counts (kinds_row_counts); the second of them goes to DIR/readings.jsonl
-# as the kind's reading after.
+
+
+
+
+
 kind_after() {
   local dir=$1 kind=$2 started moved
   printf '{"phase": "%s", "when": "stopped", "epoch": %s}\n' "$kind" "$(date +%s.%N)" >>"$dir/after.jsonl"
@@ -3032,10 +3032,10 @@ kind_after() {
   tail -n 1 "$dir/after.jsonl" >>"$dir/readings.jsonl"
 }
 
-# kinds_measure DIR: the quiet gate (kinds_wait_quiet), the quiet window and then each kind alone
-# (kind_write, kind_writes times), each between two readings (kind_reading) appended to
-# DIR/readings.jsonl: the quiet window kinds_quiet_s long with no request; each kind's first
-# reading just before its first write and its second once its row counts settle (kind_after).
+
+
+
+
 kinds_measure() {
   local dir=$1 kind i
   kinds_wait_quiet "$dir"
@@ -3049,16 +3049,16 @@ kinds_measure() {
   done
 }
 
-# kinds_wal_stats DIR: with pg_walinspect, each phase's records over its LSN range, appended to
-# DIR/walstats.jsonl while kinds_slot still keeps its WAL: by resource manager and by record type
-# (pg_get_wal_stats), and by relation and record type (pg_get_wal_block_info). The latter gives a
-# row for each block a record holds, so a relation's records of a type are their distinct
-# start_lsn: a record on two blocks of a relation counts once, a record on two relations counts on
-# each, and a record that holds no block (a commit) is on none, which the record-type counts alone
-# hold. A relation is its tablespace, database and relfilenode, resolved (pg_filenode_relation)
-# now, while the measured database still has it, and only for that database or the shared
-# catalogs (database 0); one of another database, or one the database no longer has, keeps those
-# three numbers and no name. No breakdown identifies the emitting process or the API operation.
+
+
+
+
+
+
+
+
+
+
 kinds_wal_stats() {
   local dir=$1 phase from to typed related
   $kinds_walinspect || return 0
@@ -3094,14 +3094,14 @@ kinds_wal_stats() {
   done
 }
 
-# The quiet-window correction uses the same resource-manager population as the kind. Raw WAL
-# rows, LSN bounds and measured maintenance counters remain available independently of it. Each
-# phase's row counts are its two readings' difference, null for a table the build has not; each
-# kind's row_readings are the row counts of its last two readings after (kind_after), each with
-# the seconds since its driver stopped, which c-heap-only's judge holds equal. The quiet window and
-# each kind give the cluster's WAL records a second in the quiet window (quiet_records_per_s), the
-# rate its correction takes off; the gate's last span gives its gate_rows at both ends and the
-# cluster's WAL records a second over it.
+
+
+
+
+
+
+
+
 kinds_summary() {
   jq -n --slurpfile meta "$1/meta.json" --slurpfile settle "$1/settle.jsonl" --slurpfile readings "$1/readings.jsonl" \
     --slurpfile after "$1/after.jsonl" --slurpfile walstats "$1/walstats.jsonl" --rawfile writes "$1/writes.tsv" "$heap_only_lsn$kinds_row_counts$kinds_gate_rows"'
@@ -3156,26 +3156,26 @@ kinds_summary() {
         issues_hot_updates_per_append: (.append.issues_hot_updates / .append.writes)}'
 }
 
-# heap_only_kinds: the kinds phase (the header), after the step, which stopped Dispatch. stack.sh
-# start-dispatch starts it again on the step's database as the load left it (its log
-# kinds-dispatch.log), which is what c-heap-only measures after the load. A reset would clone the
-# seeded template instead, whose rows the new boot states again: at 37796d38 the boot's
-# reconciliation of issue task progress updated every one of the corpus's 17,502 issues within
-# the first 70 s, inside the quiet window, which read about 1,000 WAL records a second
-# (heap-base-1's kinds-dispatch.log, "reconciled issue task progress"). The step's own Dispatch
-# has stated them already. With pg_walinspect, which run-step.sh created in the step's database
-# where the stack's PostgreSQL has it, kinds_slot keeps the phase's WAL until kinds_wal_stats has
-# read each phase's records by resource manager, by record type and by relation, which the report
-# gives and no term judges, while autovacuum keeps running as the build sets it. No manager is an
-# emitting-process label. Without pg_walinspect the phase turns autovacuum off on issues and on
-# issue_last_event (where the build has that table) before Dispatch starts, so that the whole
-# records the report then gives for each kind hold no autovacuum or analyze (c-heap-only). The
-# terms are row counts of pg_stat_user_tables, read the same way either way. kinds_pick picks the
-# issues, and kinds_measure waits for the quiet gate and measures each
-# kind alone; stack.sh stops Dispatch; and kinds.json (kinds_summary) and kinds.tgz (each reading,
-# each phase's records by resource manager and by relation, each write's answer and each refusal)
-# go to the bucket. A write not answered 2xx then fails the run, naming its kind and its first
-# such write in the log.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 heap_only_kinds() {
   local dir=$out/kinds kind n refused=() walinspect table exists
   local -a autovacuum_off=()
@@ -3235,17 +3235,17 @@ heap_only_kinds() {
   ((${#refused[@]} == 0)) || fail "the kinds phase: writes not answered 2xx in ${refused[*]} (kinds.tgz, kinds/refused.txt)"
 }
 
-# heap_only_summary BEFORE AFTER LOG KINDS WAL: heap-only.json's object (the header) from the step's
-# two stats snapshots (run-step.sh stats_snapshot), its access log LOG, the kinds phase's object
-# KINDS (kinds.json, kinds_summary) and the step's records by record type between the snapshots
-# (WAL, run-step.sh's stats-wal.json, or /dev/null for a run whose PostgreSQL has no pg_walinspect),
-# with the run's own values from the globals run, side, head_commit, base_commit, dispatch_commit,
-# pg and cpus, and the kernel from uname -sr. awk counts the request lines of LOG whose time is
-# between the two snapshots' (each time made seconds since the epoch, its offset from UTC taken
-# off), a POST, PUT, PATCH or DELETE as a write and any other method as a read; jq takes each
-# counter's difference between the two snapshots, the autovacuum and autoanalyze runs and time of
-# each table among them, the WAL bytes from the two LSNs, each table's and index's size at both,
-# and each index's definition.
+
+
+
+
+
+
+
+
+
+
+
 heap_only_summary() {
   local requests
   requests=$(awk -v from="$(jq -r .at "$1")" -v to="$(jq -r .at "$2")" '
@@ -3321,10 +3321,10 @@ heap_only_summary() {
          kinds: $kinds[0]}'
 }
 
-# heap_only_formats: the jq definitions heap_only_tables and heap_only_judge write their numbers
-# with: num a count or a size in bytes with its thousands marked, dec2 two decimals, pct a share as
-# a percentage, mib and kib a size in MiB and in KiB, pair(f) a [first snapshot, second] pair; each
-# "-" for null, a table or an index the run has not.
+
+
+
+
 # shellcheck disable=SC2016 # jq's definitions, whose $-words are its own
 heap_only_formats='
   def group: if length <= 3 then . else (.[0:-3] | group) + "," + .[-3:] end;
@@ -3336,20 +3336,20 @@ heap_only_formats='
   def kib: if . == null then "-" else . / 1024 | num end;
   def pair(f): if . == null then "-" else "\(.[0] | f) / \(.[1] | f)" end;'
 
-# heap_only_walstats: the jq definitions heap_only_tables and heap_only_judge read the records by
-# resource manager and by record type with (pg_walinspect's pg_get_wal_stats, in heap-only.json's
-# wal_stats of each phase of the kinds phase and the step's wal.by_record_type), the records by
-# relation (pg_get_wal_block_info, each phase's by_relation) and the row counts of each phase.
-# own_manager says a resource manager is one of Heap, Btree and Transaction, a population the
-# report totals for each kind. The names own and own_per_write describe that selection only;
-# they do not attribute records to an API operation or emitting process. Heap2 also includes
-# on-access pruning and multi-insert. The mixed window reports every manager and record type
-# without such attribution. relation_label names a row of by_relation: a relation the measured
-# database resolved by its name (an index with its table, a TOAST table or its index by its
-# table), any other by its tablespace/database/relfilenode, as pg_waldump writes them.
-# changed_per_write and cold_per_write are the two row counts per write of the kinds terms: the
-# inserts plus updates of issues, and its updates that were not heap-only; null for a phase without
-# a count (the quiet window, or a run before the counts were read).
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 # shellcheck disable=SC2016 # jq's definitions, whose $-words are its own
 heap_only_walstats='
   def own_manager: . == "Heap" or . == "Btree" or . == "Transaction";
@@ -3373,9 +3373,9 @@ heap_only_walstats='
   def cold_per_write: if .issues_updates == null or .issues_hot_updates == null or .writes == null then null
     else (.issues_updates - .issues_hot_updates) / .writes end;'
 
-# Resource-manager membership is not process attribution. The mixed window and the separate kinds
-# ranges include any background WAL emitted during those ranges; measured maintenance counters
-# are reported beside the WAL counts, not used to assign records to maintenance processes.
+
+
+
 heap_only_tables() {
   jq -r --arg kinds "${kinds[*]}" "$heap_only_formats$heap_only_walstats"'
     "| run | side | Dispatch built at | PostgreSQL | CPU request / limit | kernel | first snapshot | span |",
@@ -3513,11 +3513,11 @@ heap_only_tables() {
               | if $k.writes == null then $c | num else "\($c | num) / \($c / $k.writes | dec2)" end end] | join(" | ")) |")'
 }
 
-# heap_only_report: heap-only.json (heap_only_summary, with the kinds phase's kinds.json and the
-# step's stats-wal.json where run-step.sh wrote one) and heap-only.md (its tables, after the run's
-# commits, its load and how the numbers were read) of the step and the kinds phase, in $out. A step
-# whose snapshots are missing, or with no update of issues or no write request between them, ends
-# the run.
+
+
+
+
+
 heap_only_report() {
   local f walstats=/dev/null
   for f in stats-before.json stats-after.json; do
@@ -3551,26 +3551,26 @@ run_heap_only() {
   finish 0
 }
 
-# heap_only_judge RUN RUN RUN RUN: c-heap-only's verdict (the header) over the heap-only.json of two
-# base runs and then two head runs, read from ISSUE_LIST_BUCKET with gcloud storage cat: the four
-# runs' tables (heap_only_tables); a line for each term, with what the base runs give and each head
-# run's value against it; and the last line, `heap-only-judge: pass` (status 0) or
-# `heap-only-judge: fail:` and each term that fails with its head runs (status 1). The terms are
-# c-heap-only's (a) to (d): the HOT share, the sizes, the indexes of issues, and the row counts per
-# write of each kind of the kinds phase, which need no pg_walinspect. No term judges WAL: each
-# kind's records by resource manager, record type and relation, the measured maintenance counters
-# and the mixed-window breakdown are reported only. Runs it cannot read or judge are refused
-# (status 2): one run given twice, since the terms compare two runs of each side; a run whose side
-# is not its place's; two base runs that name two dispatch_commits, two head runs that do, head runs
-# that name the base runs' or a run that names none, since the terms compare one build with
-# another; a run with no write request or no update of issues, a run without the kinds phase (no
-# kinds object, as in any run before the phase), a run without the row counts of a kind (any run
-# before those readings), a kind whose counts were not read at least 10 s after its driver stopped
-# and again with the two readings equal, a head run whose snapshots hold no definition of an index
-# the base lacks, and a run with no size at its first snapshot of the heap of issues, a base run
-# with none of an index of issues the base has and a head run with none of such an index it has,
-# which term (b) would read as 0. A head run that lacks an index of the base fails term (c), and
-# term (b) does not judge that index in it.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 heap_only_judge() {
   local r doc runs="" unjudged verdict dup
   if (($# != 4)); then
@@ -3777,9 +3777,9 @@ esac
 
 trap 'err_line=$LINENO err_cmd=$BASH_COMMAND' ERR
 trap on_exit EXIT
-# The script is the container's PID 1 (exec bash), which ignores a signal it has no handler for: a
-# Spot reclaim's SIGTERM ends it through on_exit, which copies logs.tgz, with 128 + 15, once the
-# command it is running returns (bash runs a trap between commands).
+
+
+
 trap 'exit 143' TERM INT
 
 head_commit=${ISSUE_LIST_COMMIT:-}
@@ -3790,9 +3790,9 @@ quality=${ISSUE_LIST_QUALITY_REPORT:-}
 v2_start=${ISSUE_LIST_V2_START_STATE:-}
 cpus=${ISSUE_LIST_CPUS:-}
 work=${ISSUE_LIST_WORK:-/scratch}
-# v1-same's go test reads its whole matrix, which outlasts 2 h (render_mode's row has the run that
-# measured it), so its default is 3h20m, which one pod's run fits under, inside its deadline, and
-# Go's own timeout prints its goroutines before Kubernetes ends the pod.
+
+
+
 case $mode in
   v1-same) test_timeout=${ISSUE_LIST_TEST_TIMEOUT:-3h20m} ;;
   *) test_timeout=${ISSUE_LIST_TEST_TIMEOUT:-2h} ;;
@@ -3800,17 +3800,17 @@ esac
 events=${ISSUE_LIST_EVENTS:-20.6}
 sessions=${ISSUE_LIST_SESSIONS:-1000}
 warmup=${ISSUE_LIST_WARMUP:-5m}
-# c-heap-only's window is 10 minutes, c-limits' 30.
+
 case $mode in
   heap-only) duration=${ISSUE_LIST_DURATION:-10m} ;;
   *) duration=${ISSUE_LIST_DURATION:-30m} ;;
 esac
-# heap-only's kinds phase: each kind's writes (the heap-only section, kind_writes).
+
 kind_writes=${ISSUE_LIST_KIND_WRITES:-200}
 explain_errors=0
 
-# Everything the run writes is on the claim: Go's caches, the stack's root, the trees, the Job's
-# Postgres and gcloud's configuration, so nothing fills the node's disk or the container's own.
+
+
 export HOME=$work/home TMPDIR=$work/tmp GOCACHE=$work/go-build GOMODCACHE=$work/go-mod CLOUDSDK_CONFIG=$work/gcloud
 export GOLANGCI_LINT_CACHE=$work/golangci-cache GOTOOLCHAIN=local
 mkdir -p -- "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" "$CLOUDSDK_CONFIG" "$GOLANGCI_LINT_CACHE" "$work/out"

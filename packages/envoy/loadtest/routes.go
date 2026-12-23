@@ -20,12 +20,10 @@ const defaultRouteMixName = "routes-2026-10-26-1719Z.txt"
 var defaultRouteMixText string
 
 type route struct {
-	Name     string
-	Weight   float64
-	Caller   string
-	Identity identity
-	// person is the one person a line of person:<login> sends every request as, its Identity
-	// identityPerson; "" for every other line, a person line's person drawn for each request.
+	Name      string
+	Weight    float64
+	Caller    string
+	Identity  identity
 	person    string
 	Template  string
 	holes     []string

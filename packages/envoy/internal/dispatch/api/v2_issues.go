@@ -211,30 +211,24 @@ var (
 
 type issueFiltersV2 struct {
 	pageQuery
-	Sort        querySort  `query:"sort" enum:"status,rank" default:"status"`
-	Status      []string   `query:"status"`
-	Parent      string     `query:"parent"`
-	Label       []string   `query:"label"`
-	Priority    []string   `query:"priority"`
-	Advances    []string   `query:"advances"`
-	Own         bool       `query:"own"`
-	RouteStatus string     `query:"route_status" enum:"live,holder_unresponsive,no_holder,unknown"`
-	Open        bool       `query:"open"`
-	Moved       bool       `query:"moved"`
-	Pinned      bool       `query:"pinned"`
-	UpdatedFrom *time.Time `query:"updated_from"`
-	UpdatedTo   *time.Time `query:"updated_to"`
-	ClosedFrom  *time.Time `query:"closed_from"`
-	ClosedTo    *time.Time `query:"closed_to"`
-	// Ancestor keeps every issue below the named issue on its parent chain, to refs.IssueDepthCap
-	// links, across projects, excluding the named issue itself.
-	Ancestor *string `query:"ancestor"`
-	// Key, repeated, keeps the issues named, at most contracts.MaxIssuePageLimit raw occurrences.
-	Key []string `query:"key"`
-	// ChangedAfter keeps the issues whose last_event_id is above this event id and not above the
-	// commit-safe horizon, in the order of last_event_id, then key, each read examining at most
-	// changedAfterExamined of them (answerChangedAfterIssueListV2).
-	ChangedAfter *int64 `query:"changed_after" min:"0"`
+	Sort         querySort  `query:"sort" enum:"status,rank" default:"status"`
+	Status       []string   `query:"status"`
+	Parent       string     `query:"parent"`
+	Label        []string   `query:"label"`
+	Priority     []string   `query:"priority"`
+	Advances     []string   `query:"advances"`
+	Own          bool       `query:"own"`
+	RouteStatus  string     `query:"route_status" enum:"live,holder_unresponsive,no_holder,unknown"`
+	Open         bool       `query:"open"`
+	Moved        bool       `query:"moved"`
+	Pinned       bool       `query:"pinned"`
+	UpdatedFrom  *time.Time `query:"updated_from"`
+	UpdatedTo    *time.Time `query:"updated_to"`
+	ClosedFrom   *time.Time `query:"closed_from"`
+	ClosedTo     *time.Time `query:"closed_to"`
+	Ancestor     *string    `query:"ancestor"`
+	Key          []string   `query:"key"`
+	ChangedAfter *int64     `query:"changed_after" min:"0"`
 }
 
 type issueListV2Query struct {

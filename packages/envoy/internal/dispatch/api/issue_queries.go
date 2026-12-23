@@ -111,21 +111,12 @@ func issueSummaryQuery(pinned, paged, readAdvances bool, source issueListingSour
 	return orderedIssueListingQuery(issueListFilters, issuePriorityFilterTerms, issueListFiltersParameters, pinned, paged, readAdvances, source, issueListOrder, "")
 }
 
-// orderedIssueListingQuery is issueSummaryQuery's text over filters, the where clause of
-// `filtered`, which binds $1 to $parameters, and priorityTerms, the priority filter's terms over the
-// same project arm (issuePriorityFilterTermsOver), in order over the issue aliased `i`: the pinned
-// login and the page bind the parameters after them. pageFilters, where not empty, makes the paged
-// text read its page straight from issues in order, through an index of that order, with no
-// `filtered` term to sort (rankListingTextsOf).
 func orderedIssueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances bool, source issueListingSource, order, pageFilters string) string {
 	param := nextParameters(parameters)
 	pinnedJoin := ""
 	if pinned {
 		pinnedJoin = issuePinnedJoin(param())
 	}
-	// seed is where the walk up the rows' chains starts (refs.IssueChainTerm): the rows of
-	// `filtered`, which carry every column the walk reads, for the unpaged text, and the page's
-	// issues by their keys for the paged one.
 	seed := "filtered i"
 	if paged {
 		seed = listingPageSeed
@@ -136,9 +127,6 @@ func orderedIssueListingQuery(filters, priorityTerms string, parameters int, pin
 	if !readAdvances {
 		advancesColumns = issueAdvancesColumnsUnread
 	}
-	// rowColumns are the columns `filtered` takes of each matched issue: every one the select and
-	// the walk read for the unpaged text, which both read their rows from `filtered`, and the
-	// page's order alone for the paged one, which reads the page's issues by their keys.
 	rowColumns, rows, from := issueListRowColumns, "filtered", "filtered i"
 	pageTerms, columns := "", issueSummaryColumns(advancesColumns, values)
 	filteredTerms := reads.filtered(filters, rowColumns, pinnedJoin)
@@ -298,9 +286,6 @@ const issueListFilterTerms = `
 		  and ` + issueListStatusFilter + `
 		  and ` + issueListParentFilter + issueListFilterTermsAfterParent
 
-// issueListFilterTermsAfterParent are issueListFilterTerms after the parent's arm, and
-// issueListFilterTermsAfterParentV2 the plain /api/v2 texts' (issuePlainFiltersV2), which test the
-// labels by issueListLabelFilterV2.
 const (
 	issueListFilterTermsAfterParent = `
 		  and ` + issueListUpdatedFromFilter + `
@@ -310,23 +295,12 @@ const (
 		  and ` + issueListLabelFilterV2 + issueListFilterTermsAfterLabel
 )
 
-// issueListFilterTermsAfterLabel are issueListFilterTerms after the label's arm.
 const issueListFilterTermsAfterLabel = `
 		  and ` + issueListOpenFilter + `
 		  and ` + issueListPriorityFilter + `
 		  and ` + issueListClosedFilter + `
 		  and ` + issueListAdvancesFilter
 
-// issueListPriorityFilter is the priority arm ($7 the levels, $8 none) over the issue's own
-// priority and the terms that resolve the ones it inherits, and issueListAdvancesFilter the
-// advances arm ($11 to $13, $15 own) over the terms of the issues that advance a priority. None is
-// a test of membership in `priority_none`, which one anti-join collects, rather than a `not in`
-// over `priority_inherited`: Postgres hashes either subplan only while its term's estimated rows
-// fit in hash_mem, and it estimates a walk as ten steps, whatever depth its chains reach, so a
-// walk's estimate outgrows the issues it can hold, where `priority_none`'s is at most the issues
-// it scans. On Production's corpus a reader of its largest project alone estimated the descent's
-// `priority_inherited` at 31,734 rows of the 4,295 it held, past hash_mem at ten times the data,
-// where the `not in` scanned it again for each issue with no priority of its own.
 const (
 	issueListPriorityFilter = `((cardinality($7::smallint[]) = 0 and not $8::boolean)
 		       or i.priority = any($7::smallint[])
@@ -995,10 +969,6 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	if argument != nil {
 		arguments = append(arguments, argument)
 	}
-	// An unpaged listing of the present streams its body (streamIssues). A judged route_status
-	// keeps the buffered read: the base refuses it when the roster is unavailable only where
-	// some listed issue has a route, which a stream cannot know before it writes. A read at a
-	// cut and a page keep it too.
 	if page == nil && !atCut && (routeStatus == "" || routeStatus == model.RouteUnknown) && !s.issueStreamBuffered {
 		s.streamIssues(w, r, listQuery, arguments, routeStatus)
 		return

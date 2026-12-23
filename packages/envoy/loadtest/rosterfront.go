@@ -25,49 +25,26 @@ import (
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
-// rosterFrontFixture is the stack's own listener's answer to GET /v1/sessions?include=unresponsive
-// with three sessions registered as loadgen registers them, one of them unresponsive and one in a
-// tmux pane (README.md, "The roster front", says how it was captured). The front's synthetic
-// sessions are cloned from its rows, so they carry every field a real answer carries.
-//
 //go:embed testdata/rosterfront/sessions.json
 var rosterFrontFixture []byte
 
-// rosterFrontSpreadMs is the span the synthetic sessions' last_seen spreads over before the
-// newest row of the fixture: the 90 s between two heartbeats of a live session
-// (contracts.SessionHeartbeat), so the list's order by last_seen is the order of a fleet's.
 const rosterFrontSpreadMs = 90_000
 
-// rosterFront is what stands between Dispatch and the stack's listener (dispatch://INFRA-7293,
-// plan task 2): it passes every request to the listener and back unchanged, but on
-// GET /v1/sessions it answers the listener's own sessions followed by synthetic ones, up to the
-// pad count. So Dispatch sees a roster of the pad's size (22,890 sessions, ten times production's
-// list) while the listener holds only the sessions the step registers: a roster of that size made
-// by registrations would make a JetStream consumer for each and measure the listener, which is
-// not what the agents lists are judged on, and the synthetic sessions stay fixed for the whole
-// run, so two builds read one roster.
 type rosterFront struct {
-	upstream *url.URL
-	client   *http.Client
-	proxy    *httputil.ReverseProxy
-	pad      int
-	// synthetic holds the encoded synthetic sessions, one after another, each followed by a comma;
-	// ends[i] is where the i'th one's comma ends, so the first n are synthetic[:ends[n-1]] and an
-	// answer encodes none of them again.
+	upstream  *url.URL
+	client    *http.Client
+	proxy     *httputil.ReverseProxy
+	pad       int
 	synthetic []byte
 	ends      []int
 }
 
-// newRosterFront is the front of the listener at upstream that pads GET /v1/sessions to pad
-// sessions with rows cloned from fixture, their last_seen counted back from now.
 func newRosterFront(upstream *url.URL, pad int, fixture []listenerwire.SessionInfo, now time.Time) (*rosterFront, error) {
 	if len(fixture) == 0 {
 		return nil, errors.New("roster-front: the fixture holds no session to clone")
 	}
 	f := &rosterFront{upstream: upstream, pad: pad, client: &http.Client{Timeout: 30 * time.Second},
 		proxy: httputil.NewSingleHostReverseProxy(upstream)}
-	// Every other route passes through as it streams: a body the listener writes in pieces reaches
-	// Dispatch in the same pieces.
 	f.proxy.FlushInterval = -1
 	for _, session := range syntheticSessions(fixture, pad, now) {
 		row, err := json.Marshal(session)
@@ -80,14 +57,6 @@ func newRosterFront(upstream *url.URL, pad int, fixture []listenerwire.SessionIn
 	return f, nil
 }
 
-// syntheticSessions are n sessions named as the list seed names its roster's sessions
-// (listseed.SessionID, from 0 onward), so the padded roster is the sessions whose events and asks
-// `loadgen seed-lists` wrote, and the agents list's open-ask counts and last activity read them as
-// production's read its fleet's. The k'th is cloned from fixture row k mod
-// its length: every field of that row, with the row's own session id replaced by the new one
-// wherever the row names it (its directory, title, topics and tmux window), and its last_seen and
-// updated_at moved so that it is as far behind now as the row was behind the fixture's newest,
-// less a spread of up to rosterFrontSpreadMs that differs from one session to the next.
 func syntheticSessions(fixture []listenerwire.SessionInfo, n int, now time.Time) []listenerwire.SessionInfo {
 	var newest int64
 	for _, row := range fixture {
@@ -127,10 +96,6 @@ func (f *rosterFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.proxy.ServeHTTP(w, r)
 }
 
-// sessions asks the listener for its sessions with the request's own query and headers (the
-// bearer among them) and answers its rows followed by as many synthetic ones as make the pad. An
-// answer other than 200 - a refill's 503, a refused bearer - passes through as it came, and so
-// does the listener's failure to answer at all, as a 502.
 func (f *rosterFront) sessions(w http.ResponseWriter, r *http.Request) {
 	target := *f.upstream
 	target.Path = strings.TrimRight(target.Path, "/") + r.URL.Path
@@ -180,7 +145,6 @@ func (f *rosterFront) sessions(w http.ResponseWriter, r *http.Request) {
 		if len(rows) > 0 {
 			answer.WriteByte(',')
 		}
-		// The synthetic rows end in a comma, which the closing bracket takes the place of.
 		answer.Write(f.synthetic[:f.ends[n-1]-1])
 	}
 	answer.WriteByte(']')
@@ -189,8 +153,6 @@ func (f *rosterFront) sessions(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(answer.Bytes())
 }
 
-// runRosterFront is `loadgen roster-front`: the front of the stack's listener that Dispatch's
-// ENVOY_URL names (a line of LOADTEST_DISPATCH_ENV), until SIGTERM or SIGINT.
 func runRosterFront(args []string) error {
 	fs := flag.NewFlagSet("roster-front", flag.ExitOnError)
 	listen := fs.String("listen", "", "the address the front listens on, host:port (required)")

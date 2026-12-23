@@ -20,36 +20,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 )
 
-// issueListDB is what the issue list's seed and its read-back go through: loadgen
-// seed-issue-lists' own connection, or a store's pool in its test.
 type issueListDB interface {
 	issuelistseed.DB
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// issueListCounts are the issue list's corpus as the database holds it once seeded, read back by
-// SQL (readIssueListCounts) rather than taken from the corpus the seed answered.
 type issueListCounts struct {
-	// Projects are the corpus's projects in its order, each with its issues and open issues, and
-	// Issues and Open their sums.
-	Projects     []issuelistseed.ProjectSize
-	Issues, Open int
-	// Events are the events of the corpus's issues.
-	Events int
-	// LargestSubtree is how many issues stand below the root of the corpus's largest subtree, the
-	// root not counted, and Deepest how many links below its root the deepest issue stands.
+	Projects                []issuelistseed.ProjectSize
+	Issues, Open            int
+	Events                  int
 	LargestSubtree, Deepest int
-	// Priorities are the live priorities' lists, the largest first: the corpus's issues that
-	// advance each by a relation of their own or of an issue above them, and the open ones among
-	// them; Advancing is how many issues advance any.
-	Priorities []issuelistseed.PriorityList
-	Advancing  int
+	Priorities              []issuelistseed.PriorityList
+	Advancing               int
 }
 
-// The statements readIssueListCounts reads the corpus back with. $1 is the corpus's projects, and
-// $2 the most links a walk follows: one past the deepest a write allows (refs.IssueDepthCap), so
-// a deeper tree would show.
 const (
 	issueListProjectsStatement = `
 		select p.key, count(i.key), count(i.key) filter (where i.closed_at is null)
@@ -57,7 +42,6 @@ const (
 		where p.key = any($1::text[]) group by p.key`
 	issueListEventsStatement = `
 		select count(*) from events e join issues i on i.key = e.issue_key where i.project_key = any($1::text[])`
-	// issueListBelowStatement counts the issues below the issue $1 names.
 	issueListBelowStatement = `
 		with recursive below as (
 			select c.key, 1 as depth from issues c where c.parent_key = $1
@@ -72,9 +56,6 @@ const (
 			select c.key, w.depth + 1 from walk w join issues c on c.parent_key = w.key where w.depth < $2
 		)
 		select coalesce(max(depth), 0) from walk`
-	// issueListAdvancingStatement reads each live priority's list as the listing's advances filter
-	// reads it (the newest tuple of each issue and priority, asserted, to a live priority, carried
-	// down the parent links), and, as the row of the empty id, the issues that advance any.
 	issueListAdvancingStatement = `
 		with recursive stated as (
 			select distinct on (t.from_id, t.to_id) t.from_id as key, t.to_id as priority, t.asserted
@@ -98,7 +79,6 @@ const (
 		select '', count(distinct key), 0 from corpus`
 )
 
-// readIssueListCounts reads corpus's counts back from the database db reaches.
 func readIssueListCounts(ctx context.Context, db issueListDB, corpus issuelistseed.Corpus) (issueListCounts, error) {
 	projects := corpus.ProjectKeys()
 	walk := refs.IssueDepthCap + 1
@@ -151,7 +131,6 @@ func readIssueListCounts(ctx context.Context, db issueListDB, corpus issuelistse
 	return c, nil
 }
 
-// lines are the counts as loadgen seed-issue-lists prints them, beside the corpus's named root.
 func (c issueListCounts) lines(corpus issuelistseed.Corpus) []string {
 	projects := make([]string, len(c.Projects))
 	for i, p := range c.Projects {
@@ -168,17 +147,11 @@ func (c issueListCounts) lines(corpus issuelistseed.Corpus) []string {
 	}
 }
 
-// issueListProfiles are the corpora loadgen seed-issue-lists seeds, by the word -profile names:
-// production's shape at its sizes, and at ten times the data for the /api/v2 list's measurement
-// (R7), which the issue list's Job's v2-explain mode seeds.
 var issueListProfiles = map[string]issuelistseed.Profile{
 	issuelistseed.Production.String(): issuelistseed.Production,
 	issuelistseed.Tenfold.String():    issuelistseed.Tenfold,
 }
 
-// seedIssueLists writes the issue list's corpus at profile on the database db reaches, keeps the
-// corpus it answers in corpusOut (writeIssueListCorpus), which the placeholders of the issue list's
-// route mix read, and reads its counts back.
 func seedIssueLists(ctx context.Context, db issueListDB, profile issuelistseed.Profile, corpusOut string) (issuelistseed.Corpus, issueListCounts, error) {
 	corpus, err := issuelistseed.Seed(ctx, db, profile)
 	if err != nil {
@@ -191,7 +164,6 @@ func seedIssueLists(ctx context.Context, db issueListDB, profile issuelistseed.P
 	return corpus, counts, err
 }
 
-// writeIssueListCorpus writes corpus to path as issue-list-corpus.json holds it.
 func writeIssueListCorpus(path string, corpus issuelistseed.Corpus) error {
 	b, err := json.MarshalIndent(corpus, "", " ")
 	if err != nil {
@@ -203,17 +175,6 @@ func writeIssueListCorpus(path string, corpus issuelistseed.Corpus) error {
 	return nil
 }
 
-// writeRestrictedReader makes issueListRestrictedReader the restricted reader of corpus, in one
-// transaction on the database db reaches: a people row of a restricted member, and that person on
-// the access list of restrictedReaderProject's project, the row access.AddPrincipal inserts but
-// with no project.access_changed event, as cmd/dispatch-seed writes its restricted reader.
-// A restricted member sees a project, public or private, only by its owner or its access list
-// (store.PersonSeesProjectSQL), so the reader sees that project alone, and the private project
-// that writePrivateProject makes afterwards, which is never the reader's, changes nothing for it.
-// It reads what the reader sees as Dispatch resolves a request in its identity header, a person
-// with no agent and no list of projects (access.VisibleProjectsSQL, which access.Resolve runs), and
-// refuses, writing nothing, unless that is the one project, naming what the reader sees. It
-// answers the project.
 func writeRestrictedReader(ctx context.Context, db issueListDB, corpus issuelistseed.Corpus) (issuelistseed.ProjectSize, error) {
 	project := restrictedReaderProject(corpus)
 	if project.Key == "" {
@@ -251,17 +212,6 @@ func writeRestrictedReader(ctx context.Context, db issueListDB, corpus issuelist
 	return project, nil
 }
 
-// privateProjectStatement picks the Tenfold seed's private project (writePrivateProject): of the
-// corpus's projects $4, the largest $1 and the restricted reader's $2 left out, the one of fewest
-// issues, then the least key, under one of whose issues an issue of the largest project sits that,
-// by that issue or one above it within $5 links (refs.IssueDepthCap), both advances the largest
-// priority $3 (its newest relation asserted, the priority live) and, with no priority of its own,
-// resolves priority 0 (the nearest issue above it with one). A reader who may not read the project
-// reads that issue with neither, on both routes of the mix, so the counts of priority=0 and of
-// advances= cut a chain at the private project. It answers no row where no project lies so: in the
-// grouped layout an issue of the largest project hangs under an issue of another project only
-// where the swap of a group's halves (issuelistseed's swapHalves) moved one of the two, so a
-// project at the end of every group's list, past the swaps' reach, never does.
 const privateProjectStatement = `
 	with recursive above as (
 		select c.key, c.priority, h.project_key as project, h.key as at, h.priority as at_priority, 1 as depth
@@ -290,18 +240,6 @@ const privateProjectStatement = `
 	order by (select count(*) from issues i where i.project_key = p.key), p.key collate "C"
 	limit 1`
 
-// writePrivateProject makes one project of corpus private, in one transaction on the database db
-// reaches, for the readers of c-v2-tenfold's mix (v2Reader): the project privateProjectStatement
-// picks, its visibility private and v2EveryProjectReader's person alone on its access list, the
-// rows access.SetVisibility and access.AddPrincipal write but with no project.access_changed
-// event, as cmd/dispatch-seed makes its private projects. person-0 stays its owner, as of every
-// project of the corpus, since the stack's writes go through person-0's identity header. It reads
-// what each reader sees as Dispatch resolves it (access.VisibleProjectsSQL, which access.Resolve
-// runs): each of the people's own tokens (v2OutsideReader, routePeople), an agent credential that
-// lists no project, every project but that one; the pinner, person-0, and v2EveryProjectReader's
-// person, each in the identity header, every project. It refuses, writing nothing, unless each
-// reader sees that, naming what it sees, and where no project lies as privateProjectStatement
-// asks. It answers the project.
 func writePrivateProject(ctx context.Context, db issueListDB, corpus issuelistseed.Corpus) (issuelistseed.ProjectSize, error) {
 	if len(corpus.Priorities) == 0 {
 		return issuelistseed.ProjectSize{}, errors.New("the issue list's corpus holds no priority, so no private project can cut its advances= chains")
@@ -369,15 +307,6 @@ func writePrivateProject(ctx context.Context, db issueListDB, corpus issuelistse
 	return project, nil
 }
 
-// runSeedIssueLists is `loadgen seed-issue-lists`, which `stack.sh seed --corpus issue-lists` runs
-// first on the database the seed builds, once the selected Dispatch build has migrated it
-// and while that Dispatch serves it: the issue list's corpus (issuelistseed.Seed at the profile
-// -profile names, issuelistseed.Production by default, the one body the issue list's tests seed
-// too), over a direct connection to Postgres, kept in $LOADTEST_ROOT/issue-list-corpus.json, and
-// then the counts it reads back by SQL; at Tenfold, which c-v2-tenfold reads, the restricted reader
-// too (writeRestrictedReader) and then the private project (writePrivateProject), whose key the
-// corpus file then keeps as private_project, which routes-INFRA-7548-v2-tenfold.counts.sql's check
-// of the private projects reads; it prints both projects.
 func runSeedIssueLists(args []string) error {
 	fs := flag.NewFlagSet("seed-issue-lists", flag.ExitOnError)
 	var ef endpointFlags

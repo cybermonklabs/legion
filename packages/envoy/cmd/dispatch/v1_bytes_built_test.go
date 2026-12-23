@@ -49,7 +49,6 @@ func TestTheSharedV1ReadsAnswerTheBaseBytes(t *testing.T) {
 			`b=$(mktemp -d) && git archive <base commit> packages/envoy | tar -x -C "$b" && go -C "$b/packages/envoy" build -o "$b/envoy-dispatch" ./cmd/dispatch ` +
 			"builds one; CI never sets it")
 	}
-	// The two builds serve at once.
 	dispatchSlots.reserve(t, 2)
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -109,9 +108,6 @@ func TestTheSharedV1ReadsAnswerTheBaseBytes(t *testing.T) {
 		order by i.key limit 1`, corpus.PublicProject)
 	private := pick("an issue of the private project", `
 		select key from issues where project_key = $1 and created_at < $2 order by key limit 1`, corpus.PrivateProject)
-	// The seed writes no components of mode none, whose reason is the one text an issue read
-	// answers a tree of (components_reason_tree): an issue of the public project with no row of
-	// its own takes one here, so both builds read that tree from this database.
 	var none string
 	if err := database.Pool.QueryRow(ctx, `
 		select i.key from issues i

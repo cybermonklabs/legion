@@ -137,7 +137,6 @@ func TestTheRosterFrontPadsTheListenersAnswerAndPassesTheRest(t *testing.T) {
 		t.Fatalf("%d synthetic sessions are unresponsive, want the %d copies of the unresponsive row", unresponsive, wantUnresponsive)
 	}
 
-	// Every other request passes through, its body and bearer and the listener's answer with it.
 	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/interests/subscribe", strings.NewReader(`{"session_id":"ses-lg-0009"}`))
 	req.Header.Set("Authorization", "Bearer listener-token")
 	sub, err := srv.Client().Do(req)
@@ -154,7 +153,6 @@ func TestTheRosterFrontPadsTheListenersAnswerAndPassesTheRest(t *testing.T) {
 		t.Fatalf("an unknown route answered %d through the front, want the listener's 404", resp.StatusCode)
 	}
 
-	// A refill passes through as the listener answered it, with no synthetic session.
 	refilling.Store(true)
 	resp, body = get("/v1/sessions?include=unresponsive")
 	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") != "3" || string(body) != `{"error":"refilling"}` {
@@ -162,7 +160,6 @@ func TestTheRosterFrontPadsTheListenersAnswerAndPassesTheRest(t *testing.T) {
 	}
 	refilling.Store(false)
 
-	// A pad no larger than the listener's own count adds nothing.
 	small, err := newRosterFront(upstream, 2, fixture, now)
 	if err != nil {
 		t.Fatal(err)

@@ -28,48 +28,24 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The variables TestEveryChangedV1IssueListFormAnswersTheBaseBytes reads. v1CompareBaseServerEnv
-// names an envoy-dispatch built at the base commit, the variable the filters test reads too; this
-// file names it itself, so that it builds in a tree of the base commit, beside a copy of
-// issuelistseed/, where its base verdict is read. v1CompareCorpusEnv picks the corpus the matrix
-// and the refused rows are read over: production, the default, or access-tree, the issue pod's
-// stand-in, since a corpus at production's sizes is built in a Job and never in the issue pod.
-// v1CompareScaleEnv, set to 1, adds the unpaged listings of Scale(7558) and Scale(75580), which the
-// Job's v1-same mode turns on (packages/envoy/loadtest/job/issue-list-run.sh).
 const (
 	v1CompareBaseServerEnv = "DISPATCH_BASE_SERVER"
 	v1CompareCorpusEnv     = "ISSUE_LIST_V1_CORPUS"
 	v1CompareScaleEnv      = "ISSUE_LIST_V1_SCALE"
 )
 
-// v1CompareStreamBlock is how many rows each fetch of the head's streamed listing reads, the
-// stream's default block (api's defaultIssueStreamBlockSize), which no setting changes: a refused
-// row at this place or later in the listing's order comes after the stream's first write.
 const v1CompareStreamBlock = 500
 
-// v1CompareSigningKey is the DISPATCH_SIGNING_KEY both builds carry: a process whose key a live
-// peer does not share refuses to start (processes.Register).
 const v1CompareSigningKey = "issue-list-v1-compare-signing-key"
 
-// v1CompareCut is the fixed cut each case is read at beside the present: 150 days after the
-// corpus's first issue (issuelistseed.Epoch), when five in six of its issues are made and many of
-// them closed.
 var v1CompareCut = issuelistseed.Epoch.Add(150 * 24 * time.Hour).UTC().Format(time.RFC3339)
 
-// v1CompareCase is one form of GET /api/v1/issues the comparison reads: its name, which says
-// where a corpus holds no row of the size the case names and the case reads the nearest it holds;
-// its query, without as_of, since each case is read at the present and at v1CompareCut; and
-// whether it is read while the roster's listener is down.
 type v1CompareCase struct {
 	name       string
 	query      string
 	rosterDown bool
 }
 
-// v1CompareRead is one read sent to both builds: its name (a case's names the case, the moment, the
-// trees header and the encoding), its path and query, whether it sends `Dispatch-Trees: 1`,
-// whether it asks for gzip, where it otherwise asks for identity, the login it reads as where it is
-// not the reader's, and the tag it names in If-None-Match, if any.
 type v1CompareRead struct {
 	name        string
 	path        string
@@ -78,14 +54,10 @@ type v1CompareRead struct {
 	ifNoneMatch string
 }
 
-// reads are the case's eight reads: at the present and at v1CompareCut, each without and with
-// `Dispatch-Trees: 1`, each in identity and in gzip.
 func (c v1CompareCase) reads() []v1CompareRead {
 	return c.readsAt("", v1CompareCut)
 }
 
-// readsAt are the case's reads at each of cuts, "" for the present: each without and with
-// `Dispatch-Trees: 1`, each in identity and in gzip.
 func (c v1CompareCase) readsAt(cuts ...string) []v1CompareRead {
 	var reads []v1CompareRead
 	for _, cut := range cuts {
@@ -117,7 +89,6 @@ func (c v1CompareCase) readsAt(cuts ...string) []v1CompareRead {
 	return reads
 }
 
-// v1Query writes pairs, key then value, as a query, each value escaped.
 func v1Query(pairs ...string) string {
 	parts := make([]string, 0, len(pairs)/2)
 	for index := 0; index+1 < len(pairs); index += 2 {
@@ -126,15 +97,8 @@ func v1Query(pairs ...string) string {
 	return strings.Join(parts, "&")
 }
 
-// v1Moment writes a stored time as a query value, to its microsecond, so a bound on it is that
-// boundary exactly.
 func v1Moment(moment time.Time) string { return moment.UTC().Format(time.RFC3339Nano) }
 
-// v1Fixture is what the matrix reads besides the corpus Seed answered, read from the seeded
-// database: how many issues the corpus holds; the two labels the most issues carry; an
-// updated_at in the middle of the issues' and two closed_at at a third and two thirds of the
-// closed issues', the boundary times of the time filters; the issue whose children are the most
-// open issues with no route among them; and the session ids the issues' `session:` routes name.
 type v1Fixture struct {
 	corpus                  issuelistseed.Corpus
 	issues                  int
@@ -147,8 +111,6 @@ type v1Fixture struct {
 	priorityAfter           string
 }
 
-// readV1Fixture reads the fixture of corpus from database, and fails t where the corpus holds no
-// open routed issue, which the rows of the roster that is down need.
 func readV1Fixture(t *testing.T, database *store.Store, corpus issuelistseed.Corpus) v1Fixture {
 	t.Helper()
 	ctx := context.Background()
@@ -207,7 +169,6 @@ func readV1Fixture(t *testing.T, database *store.Store, corpus issuelistseed.Cor
 	return f
 }
 
-// v1SessionRoutes are the session ids the issues' `session:` routes name, in their order.
 func v1SessionRoutes(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -231,7 +192,6 @@ func v1SessionRoutes(t *testing.T, database *store.Store) []string {
 	return sessions
 }
 
-// v1NearestProject is the project of projects whose size is nearest size, the first on a tie.
 func v1NearestProject(projects []issuelistseed.ProjectSize, size int) issuelistseed.ProjectSize {
 	distance := func(p issuelistseed.ProjectSize) int { return max(p.Issues-size, size-p.Issues) }
 	var nearest issuelistseed.ProjectSize
@@ -243,8 +203,6 @@ func v1NearestProject(projects []issuelistseed.ProjectSize, size int) issuelists
 	return nearest
 }
 
-// v1Pick answers the first of choices, pairs of a key and what it is, whose key the corpus holds,
-// and the last pair where it holds none of them.
 func v1Pick(choices ...string) (key, what string) {
 	for index := 0; index+1 < len(choices); index += 2 {
 		key, what = choices[index], choices[index+1]
@@ -255,15 +213,6 @@ func v1Pick(choices ...string) (key, what string) {
 	return key, what
 }
 
-// v1CompareMatrix is c-v1-same's matrix over f: each project size, every issue across projects,
-// parent, status repeated, label repeated, the priority levels and none, advances named, none and
-// any with own, open, moved, pinned and each route_status with the roster up; each judged
-// route_status with the roster down over a list with a routed issue (the base's 503) and over one
-// with none (the base's 200 and []), and route_status=unknown with it down; updated_since,
-// closed_since and closed_before on boundary times; pages at the first, a middle, the last and
-// a past-end offset; and priority cursor pages with their refusals on other forms and at a cut.
-// With no limit, offset or after, the present streams unless it judges route_status or serves one
-// priority's stored order. Where the corpus lacks the named size, the case names its substitute.
 func v1CompareMatrix(f v1Fixture) []v1CompareCase {
 	c := f.corpus
 	var cases []v1CompareCase
@@ -310,8 +259,6 @@ func v1CompareMatrix(f v1Fixture) []v1CompareCase {
 	add("priority none", v1Query("priority", "none"))
 	add("priority repeated: 0 and none", v1Query("priority", "0", "priority", "none"))
 
-	// An id no priority carries matches no issue rather than refusing, which is what a corpus with
-	// fewer priorities than a case names reads.
 	const noPriority = "00000000-0000-4000-8000-000000000000"
 	priorities := []string{noPriority, noPriority}
 	for index := range min(len(c.Priorities), 2) {
@@ -385,22 +332,12 @@ func v1CompareMatrix(f v1Fixture) []v1CompareCase {
 	return cases
 }
 
-// v1Roster is the Envoy listener both builds read the route roster from (ENVOY_URL), as the
-// processes the multiprocess tests start read startFakeListener's: an httptest server that answers
-// GET /v1/sessions with one fixed list, so every read of either build judges each route the same
-// way, whichever of them fetched the stored roster. Its list holds a live session that holds the
-// role implementer, which every `role:implementer` route names, and of the sessions the issues'
-// `session:` routes name the first third live and the second third unresponsive; the last third is
-// absent, so those routes have no holder. Down, it drops every connection unanswered, as a
-// listener that is not there: the roster is then unanswered on both builds once its stored answer
-// is older than its five seconds.
 type v1Roster struct {
 	server   *httptest.Server
 	sessions []byte
 	down     atomic.Bool
 }
 
-// startV1Roster serves the roster for the sessions sessionRoutes names until t ends.
 func startV1Roster(t *testing.T, sessionRoutes []string) *v1Roster {
 	t.Helper()
 	type session struct {
@@ -445,10 +382,6 @@ func (r *v1Roster) serve(w http.ResponseWriter, request *http.Request) {
 	_, _ = w.Write([]byte(`{"error":"this listener answers GET /v1/sessions alone"}` + "\n"))
 }
 
-// v1Answer is one answer a build gave a read: its status; its headers; its body, decoded where it
-// came in gzip; whether it came in gzip; the User-Agent the read sent, which names its request line
-// in the server's log; and, where the body ended before its end, why, which is a body cut early, or
-// one that does not decode.
 type v1Answer struct {
 	status  int
 	header  http.Header
@@ -458,9 +391,6 @@ type v1Answer struct {
 	cut     error
 }
 
-// v1Reader sends the comparison's reads as login, where a read names no login of its own, on a
-// transport of its own, so no test server's close beside it closes a connection it reuses, and with
-// compression off, so each read asks for the encoding it names and its answer is read as it came.
 type v1Reader struct {
 	client *http.Client
 	login  string
@@ -473,7 +403,6 @@ func newV1Reader(t *testing.T, login string) *v1Reader {
 	return &v1Reader{client: &http.Client{Transport: transport}, login: login}
 }
 
-// read sends read to p and answers what it answered. Each read sends a User-Agent of its own.
 func (r *v1Reader) read(t *testing.T, p *dispatchProcess, read v1CompareRead) v1Answer {
 	t.Helper()
 	answer := v1Answer{agent: "v1-compare/" + strconv.FormatInt(r.agents.Add(1), 10)}
@@ -521,28 +450,18 @@ func (r *v1Reader) read(t *testing.T, p *dispatchProcess, read v1CompareRead) v1
 	return answer
 }
 
-// v1AnswerHeaders are the headers that carry an answer, which a comparison requires the same in
-// both builds' answers: the media type and the encoding, the tag and what a cache may do with it,
-// what the answer varies on, the successor Link, Deprecation and Sunset every /api/v1 answer
-// carries, and the cut an as_of read answers at with the members it leaves out.
 var v1AnswerHeaders = []string{
 	"Content-Type", "Content-Encoding", "ETag", "Cache-Control", "Vary", "Link", "Deprecation", "Sunset",
 	"Dispatch-As-Of", "Dispatch-As-Of-Absent",
 }
 
-// v1Comparison is one read from both builds.
 type v1Comparison struct {
 	read       v1CompareRead
 	head, base v1Answer
 }
 
-// completed is whether both builds' bodies came whole.
 func (c v1Comparison) completed() bool { return c.head.cut == nil && c.base.cut == nil }
 
-// difference names the read and says how the two answers differ: a body that ended early, two
-// statuses, one of v1AnswerHeaders, or the first byte at which the bodies differ, with the bytes
-// around it in each; "" where both builds answered whole bodies of the same status, the same
-// v1AnswerHeaders and the same bytes.
 func (c v1Comparison) difference() string {
 	clip := func(body []byte, at int) string {
 		return strconv.Quote(string(body[max(at-60, 0):min(at+60, len(body))]))
@@ -571,9 +490,6 @@ func (c v1Comparison) difference() string {
 		c.read.name, c.head.status, at, len(c.head.body), len(c.base.body), clip(c.head.body, at), clip(c.base.body, at))
 }
 
-// v1Tally counts a run of comparisons: how many it plans, how many came whole from both builds,
-// how many were identical, how many answers of each build came in gzip, and what differed in each
-// comparison that was not identical, in the order read.
 type v1Tally struct {
 	expected, read, identical int
 	gzippedHead, gzippedBase  int
@@ -597,8 +513,6 @@ func (tally *v1Tally) add(c v1Comparison) {
 	}
 }
 
-// report logs the tally's counts and fails t on any read that was not identical, naming the first
-// read and how it differs.
 func (tally *v1Tally) report(t *testing.T, what string) {
 	t.Helper()
 	t.Logf("%s: %d comparisons expected, %d read whole from both builds, %d identical (%d of the head's answers and %d of the base's came in gzip)",
@@ -612,15 +526,11 @@ func (tally *v1Tally) report(t *testing.T, what string) {
 	}
 }
 
-// v1Pair is a process of each build on one database: the head's, which booted first, and the
-// base's.
 type v1Pair struct {
 	head, base *dispatchProcess
 	reader     *v1Reader
 }
 
-// startV1Pair starts this tree's envoy-dispatch on databaseURL, then baseServer on the same
-// database, both reading roster, and reads both as login.
 func startV1Pair(t *testing.T, databaseURL, baseServer string, roster *v1Roster, login string) *v1Pair {
 	t.Helper()
 	options := dispatchOptions{SigningKey: v1CompareSigningKey, Env: map[string]string{"ENVOY_URL": roster.server.URL}}
@@ -642,8 +552,6 @@ func startV1Pair(t *testing.T, databaseURL, baseServer string, roster *v1Roster,
 	return pair
 }
 
-// compare reads read from the head, runs between with its answer where it is given, and reads it
-// from the base.
 func (pair *v1Pair) compare(t *testing.T, read v1CompareRead, between func(head v1Answer)) v1Comparison {
 	t.Helper()
 	c := v1Comparison{read: read, head: pair.reader.read(t, pair.head, read)}
@@ -654,7 +562,6 @@ func (pair *v1Pair) compare(t *testing.T, read v1CompareRead, between func(head 
 	return c
 }
 
-// compareAll reads each of cases' reads from both builds into tally.
 func (pair *v1Pair) compareAll(t *testing.T, cases []v1CompareCase, tally *v1Tally) {
 	t.Helper()
 	for _, c := range cases {
@@ -666,7 +573,6 @@ func (pair *v1Pair) compareAll(t *testing.T, cases []v1CompareCase, tally *v1Tal
 	}
 }
 
-// v1Listed is the key and title of each issue of a listing's body.
 func v1Listed(t *testing.T, what string, body []byte) []struct{ Key, Title string } {
 	t.Helper()
 	var listed []struct{ Key, Title string }
@@ -725,7 +631,6 @@ func TestEveryChangedV1IssueListFormAnswersTheBaseBytes(t *testing.T) {
 	default:
 		t.Fatalf("%s=%q names no corpus: %s or %s", v1CompareCorpusEnv, corpus, issuelistseed.Production, issuelistseed.AccessTree)
 	}
-	// The two builds serve at once.
 	dispatchSlots.reserve(t, 2)
 	t.Run(profile.String(), func(t *testing.T) { compareV1Corpus(t, baseServer, profile) })
 	if os.Getenv(v1CompareScaleEnv) != "1" {
@@ -737,8 +642,6 @@ func TestEveryChangedV1IssueListFormAnswersTheBaseBytes(t *testing.T) {
 	}
 }
 
-// compareV1Corpus seeds profile on a database of its own, starts the two builds on it and reads
-// the matrix, the negative control and the refused rows from both.
 func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Profile) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -787,8 +690,6 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 		}
 	}
 
-	// The stored roster answers every read for five seconds: the head's judged read answers the
-	// base's 503 once a fetch since the listener went down has failed.
 	roster.down.Store(true)
 	judged := v1CompareRead{name: "route_status live with the roster down", path: "/api/v1/issues?route_status=live"}
 	testwait.Until(t, "the head to answer a judged route_status 503 with the roster down", func() (string, bool) {
@@ -802,8 +703,6 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 	tally.report(t, "c-v1-same over "+profile.String())
 }
 
-// v1PriorityCursor waits for process to serve priority's first two-issue page from its stored
-// order, because only that page answers next_after, and answers that cursor.
 func v1PriorityCursor(t *testing.T, reader *v1Reader, process *dispatchProcess, priority string) string {
 	t.Helper()
 	read := v1CompareRead{name: "the first stored priority page", path: "/api/v1/issues?" + v1Query("advances", priority, "limit", "2")}
@@ -826,17 +725,10 @@ func v1PriorityCursor(t *testing.T, reader *v1Reader, process *dispatchProcess, 
 	})
 }
 
-// v1StreamedAnswers is how many of the comparison's reads p has logged as streamed answers so far:
-// request lines of its User-Agents that carry stream_fetches, which only a streamed answer's line
-// carries (accesslog's streamAttrs).
 func v1StreamedAnswers(p *dispatchProcess) int {
 	return len(p.logLines(`msg="dispatch: request"`, " user_agent=v1-compare/", " stream_fetches="))
 }
 
-// v1NegativeControl reads the unpaged listing of the corpus's largest project from the head,
-// changes the title of the first issue it lists, reads it from the base, and requires the
-// comparison to differ and its difference to name the case and the changed title. It puts the
-// title back.
 func v1NegativeControl(t *testing.T, pair *v1Pair, database *store.Store, corpus issuelistseed.Corpus) {
 	ctx := context.Background()
 	const changed = " (changed between the two reads)"
@@ -865,31 +757,16 @@ func v1NegativeControl(t *testing.T, pair *v1Pair, database *store.Store, corpus
 	t.Logf("the negative control: the title of %s changed between the reads, and the comparison names it: %s", key, difference)
 }
 
-// v1RefusedRow is a stored state the listing refuses while it resolves its row: write writes it at
-// anchor, the first or the last issue of the unpaged listing, so its row comes first (first) or
-// last, and answers the row's key and what puts it right again.
 type v1RefusedRow struct {
 	name  string
 	write func(t *testing.T, database *store.Store, anchor string, first bool) (row string, repair func())
 }
 
-// v1RefusedRows are the two states the base answers 500 for before it writes (spec R3): a parent
-// chain past refs.IssueDepthCap and a claim that does not decode as an actor. No write of this
-// release makes either, so each is written in the database directly.
 var v1RefusedRows = []v1RefusedRow{
 	{name: "a parent chain past the depth cap", write: writeV1Chain},
 	{name: "a claim that does not decode as an actor", write: writeV1BrokenClaim},
 }
 
-// writeV1Chain writes a chain of refs.IssueDepthCap+2 issues in anchor's project, each the child
-// of the one before, as D/api/issue_repo_test.go writes one, so its last issue is IssueDepthCap+1
-// links below the first and its repository walk cannot finish: the listing refuses that row. Every
-// issue of the chain stands in anchor's status at anchor's rank and closed_at, so its place in the
-// listing's order (issueListOrder: status, rank, created_at, key) is set by its created_at: where
-// first, the chain is made before anchor, so it comes before it; otherwise its last issue is made
-// an hour after anchor and the others an hour after that, so the refused row comes right after
-// anchor and no issue of the chain before it, whose children the repair changes. The repair makes
-// the last issue a root, which leaves a chain the walk finishes.
 func writeV1Chain(t *testing.T, database *store.Store, anchor string, first bool) (string, func()) {
 	t.Helper()
 	ctx := context.Background()
@@ -928,9 +805,6 @@ func writeV1Chain(t *testing.T, database *store.Store, anchor string, first bool
 	}
 }
 
-// writeV1BrokenClaim stores `[]` as anchor's claim actor beside a claimed_at, a claim that does
-// not decode as an actor, which the listing refuses for anchor's row. The repair puts back anchor's
-// own claim.
 func writeV1BrokenClaim(t *testing.T, database *store.Store, anchor string, _ bool) (string, func()) {
 	t.Helper()
 	ctx := context.Background()
@@ -951,13 +825,6 @@ func writeV1BrokenClaim(t *testing.T, database *store.Store, anchor string, _ bo
 	}
 }
 
-// compareV1Refused writes row's state with its row in the first block of the unpaged listing of
-// every issue (first) or after it, reads that listing without and with `Dispatch-Trees: 1`, in
-// identity and in gzip, from both builds, and repairs the state. In the first block the head must
-// answer the base's 500 with the same bytes. After it the base must answer 500, and the head a 200
-// whose body ends early, with a request line that reads aborted=true and stream_end=database: R3's
-// one exception. Once the state is repaired, the base's whole listing must begin with the head's
-// cut body, which holds at least one whole block.
 func compareV1Refused(t *testing.T, pair *v1Pair, database *store.Store, row v1RefusedRow, first bool) {
 	every := v1CompareCase{name: row.name, query: ""}
 	whole := pair.reader.read(t, pair.head, every.readsAt("")[0])
@@ -976,8 +843,6 @@ func compareV1Refused(t *testing.T, pair *v1Pair, database *store.Store, row v1R
 	var repairOnce sync.Once
 	defer repairOnce.Do(repair)
 
-	// A page resolves only its own rows (scanIssuePage), so the head's two pages of the first block
-	// show whether the refused row is in it.
 	inFirstBlock := false
 	for offset := 0; offset < v1CompareStreamBlock; offset += 250 {
 		read := v1CompareRead{name: fmt.Sprintf("the head's page of 250 at %d", offset), path: fmt.Sprintf("/api/v1/issues?limit=250&offset=%d", offset)}
@@ -1039,7 +904,6 @@ func compareV1Refused(t *testing.T, pair *v1Pair, database *store.Store, row v1R
 	}
 }
 
-// v1RequestLine waits for the line of the request whose User-Agent was agent in p's log.
 func v1RequestLine(t *testing.T, p *dispatchProcess, agent string) string {
 	t.Helper()
 	return testwait.Until(t, "the request line of "+agent, func() (string, bool) {
@@ -1050,7 +914,6 @@ func v1RequestLine(t *testing.T, p *dispatchProcess, agent string) string {
 	})
 }
 
-// v1WholeIssues is how many whole issues an array body, or the start of one, holds.
 func v1WholeIssues(body []byte) int {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	if token, err := decoder.Token(); err != nil || token != json.Delim('[') {
@@ -1067,9 +930,6 @@ func v1WholeIssues(body []byte) int {
 	return issues
 }
 
-// compareV1Scale seeds Scale(issues) on a database of its own, starts the two builds on it, and
-// reads its unpaged listings, of every issue and of its one project, from both: c-stream's fourth
-// term at 7,558 and 75,580 issues.
 func compareV1Scale(t *testing.T, baseServer string, issues int) {
 	ctx := context.Background()
 	profile := issuelistseed.Scale(issues)
@@ -1093,10 +953,6 @@ func compareV1Scale(t *testing.T, baseServer string, issues int) {
 	tally.report(t, "c-v1-same over "+profile.String())
 }
 
-// writeV1NoneComponents gives every issue whose number is 4 modulo 9 and that holds no components
-// row of its own a row of mode none with a reason in Markdown, which the seed writes for no issue:
-// both builds then read the tree of each such reason (components_reason_tree) from one database.
-// The rows are written with no event, so a read at a cut sees none of them.
 func writeV1NoneComponents(t *testing.T, database *store.Store) {
 	t.Helper()
 	written, err := database.Pool.Exec(context.Background(), `
@@ -1112,8 +968,6 @@ func writeV1NoneComponents(t *testing.T, database *store.Store) {
 	}
 }
 
-// requireV1ReasonTrees fails where the head's listing of project under `Dispatch-Trees: 1` holds
-// no components_reason_tree, so the reads with the header would compare no tree.
 func requireV1ReasonTrees(t *testing.T, pair *v1Pair, project string) {
 	t.Helper()
 	read := v1CompareRead{name: "the listing of " + project + " with Dispatch-Trees: 1", path: "/api/v1/issues?" + v1Query("project", project), trees: true}
@@ -1122,10 +976,6 @@ func requireV1ReasonTrees(t *testing.T, pair *v1Pair, project string) {
 	}
 }
 
-// issueListQueryKeys are the query keys issueListQuery declares, as the /api/v1 OpenAPI document
-// that api.RenderOpenAPI renders from GET /api/v1/issues's shape (Params: issueListQuery{}) lists
-// them, less `session`, the one parameter every operation carries, which no route's shape names
-// (openapi.go's openAPISessionParameter).
 func issueListQueryKeys(t *testing.T) []string {
 	t.Helper()
 	files, err := api.RenderOpenAPI()

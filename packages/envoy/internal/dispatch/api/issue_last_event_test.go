@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// baseBrokerAppendSQL is the append statement of main at 20f7ea15e309
-// (internal/dispatch/events/broker.go, QueueAppendWithLogins), frozen as a pod of the older build
-// sends it during a roll: it advances issues.last_seq, last_event_at, last_event_at_seq and
-// updated_at, and writes nothing to issue_last_event.
-//
 //go:embed testdata/broker-append-main-20f7ea15.sql
 var baseBrokerAppendSQL string
 
@@ -55,7 +50,6 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 	parent2 := createIssue("Parent 2", nil)
 	onlyOneEvent := createIssue("Single event issue", nil)
 
-	// One issue with no events at all, so every row verifies null for issues with no event.
 	const noEventKey = "PA-999"
 	if _, err := database.Pool.Exec(ctx, `
 		insert into issues (key, project_key, number, title, created_by, rank)
@@ -78,8 +72,6 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 		return appended
 	}
 
-	// readLastEventIDs answers each issue's last_event_id, null where it has no row of
-	// issue_last_event.
 	readLastEventIDs := func(t *testing.T) map[string]*int64 {
 		t.Helper()
 		rows, err := database.Pool.Query(ctx, `
@@ -252,8 +244,6 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 				if err := database.Pool.QueryRow(ctx, `select coalesce(max(seq), 0) from events where issue_key = $1`, issueB.Key).Scan(&seqB); err != nil {
 					t.Fatalf("read max seq B: %v", err)
 				}
-				// Insert explicit ids out of seq order on issueA (higher seq has lower id)
-				// and ascending on issueB in the same COPY statement.
 				highA := headID + 200
 				lowA := headID + 150
 				lowB := headID + 110
@@ -350,8 +340,6 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 		{
 			name: "two owners appending at once",
 			act: func(t *testing.T) {
-				// Start txA and append to issueA first (drawing a lower id), then run and commit
-				// txB on issueB (drawing a higher id) concurrently before txA commits.
 				txA, err := database.Pool.Begin(ctx)
 				if err != nil {
 					t.Fatalf("begin txA: %v", err)
@@ -533,8 +521,6 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 				if err := tx.Commit(ctx); err != nil {
 					t.Fatalf("commit: %v", err)
 				}
-				// Also insert an ownerless and a project-owned event directly via bare insert
-				// so the statement trigger sees rows with issue_key is null.
 				if _, err := database.Pool.Exec(ctx, `
 					insert into events (project_key, seq, type, actor, payload, notify)
 					values ('PA', (select coalesce(max(seq), 0) + 1 from events where project_key = 'PA'),
@@ -566,7 +552,6 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 					t.Fatalf("after deleting newest event of %s, last_event_id = %s, want %d", issueA.Key, formatNullableInt64(gotA), priorID)
 				}
 
-				// Deleting an issue's only event deletes its row, so its last_event_id reads null.
 				if _, err := database.Pool.Exec(ctx, `
 					delete from events where issue_key = $1
 				`, onlyOneEvent.Key); err != nil {

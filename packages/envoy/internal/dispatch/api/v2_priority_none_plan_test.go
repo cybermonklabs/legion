@@ -19,34 +19,18 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The two readers of TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue beside person-0, who
-// may read every project, each a restricted member, who sees a project by its access list alone.
-// keySetWalkReader is on the list of Production's largest project alone: it may read 7,558 of the
-// corpus's 17,502 issues, fewer than it may not, so it reads its cut roots from the parents of the
-// issues it may read (v2ReaderCutsFromSeen). keySetCutReader is on the list of every project but
-// the one of fewest issues, so it reads them from the children of the issues it may not
-// (v2ReaderCutsFromHidden).
 const (
 	keySetWalkReader = "largest-project-reader@example.com"
 	keySetCutReader  = "every-project-but-one-reader@example.com"
 )
 
-// The key sets a read tests each issue against (issueListFilters says why each is a term computed
-// once): priorityKeySets hold the issues that inherit a priority, the walking terms'
-// (issuePriorityFilterTerms, issuePriorityFilterTermsV2WithAccess), and those that resolve one
-// from beyond a cut, the stored texts' (issueChainFilterTermsV2Stored); advancesKeySets hold the
-// issues that advance a priority.
 var (
 	priorityKeySets = []string{"priority_inherited", "priority_tainted"}
 	advancesKeySets = []string{"advancing"}
 )
 
-// keySetTenfoldIssues is the issues of issuelistseed.Tenfold, at whose data the test's last plan of
-// each statement is made.
 const keySetTenfoldIssues = 163710
 
-// keySetRead is one read of the test: target as reader, and the key sets its statements test each
-// issue against.
 type keySetRead struct {
 	reader, target string
 	sets           []string
@@ -183,7 +167,6 @@ func TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue(t *testing.T) {
 	}
 }
 
-// workMemOf is the work_mem, in bytes, that statements on queryer run at.
 func workMemOf(t *testing.T, ctx context.Context, queryer explaintest.Queryer) int64 {
 	t.Helper()
 	var workMem int64
@@ -193,9 +176,6 @@ func workMemOf(t *testing.T, ctx context.Context, queryer explaintest.Queryer) i
 	return workMem
 }
 
-// keySetStatements makes one GET of read's target as its reader on a context trace counts, holds it
-// to 200 OK and to a page of at least one issue, and answers each statement it sent that names one
-// of read's key sets.
 func keySetStatements(t *testing.T, handler http.Handler, trace *speedTrace, read keySetRead) []speedStatement {
 	t.Helper()
 	trace.take()
@@ -219,9 +199,6 @@ func keySetStatements(t *testing.T, handler http.Handler, trace *speedTrace, rea
 	return named
 }
 
-// keySetPlans are the plans of statement the test holds: the plan made for its arguments and the
-// generic plan (readV2StatementPlans), and the plan made for its arguments under stressed, a
-// `set local` of work_mem.
 func keySetPlans(t *testing.T, database *store.Store, statement speedStatement, stressed string) []v2StatementPlan {
 	t.Helper()
 	plan := explaintest.AnalyzedPlanUnder(t, t.Context(), database.Pool, statement.sql, []string{stressed}, statement.arguments...)
@@ -230,9 +207,6 @@ func keySetPlans(t *testing.T, database *store.Store, statement speedStatement, 
 	})
 }
 
-// keySetTerms are sets and every term whose own plan scans one of them outside a subplan, over
-// nodes, explaintest.Nodes' answer: the terms a read takes from them. A term whose plan only tests
-// rows against one through a subplan, as `matched` does, is not one of them.
 func keySetTerms(nodes []explaintest.Node, sets []string) map[string]bool {
 	terms := map[string]bool{}
 	for _, set := range sets {
@@ -256,7 +230,6 @@ func keySetTerms(nodes []explaintest.Node, sets []string) map[string]bool {
 	return terms
 }
 
-// keySetScans is how many scans of one of sets, or of a term read from one, nodes holds.
 func keySetScans(nodes []explaintest.Node, sets []string) int {
 	terms := keySetTerms(nodes, sets)
 	scans := 0
@@ -268,12 +241,6 @@ func keySetScans(nodes []explaintest.Node, sets []string) int {
 	return scans
 }
 
-// keySetReadsPerIssue names each node of nodes, explaintest.Nodes' answer, that runs more than once
-// and reads one of sets or a term read from one: the scan itself, or a node above it up to the
-// subplan it runs under, that subplan's root included. A term's own plan runs once, as the
-// statement's init plan, so the climb ends at its root too. A recursive term reads its own work
-// table once for each level of its walk, not for each issue a read tests, so that WorkTable Scan
-// is not one of them.
 func keySetReadsPerIssue(nodes []explaintest.Node, sets []string) []string {
 	terms := keySetTerms(nodes, sets)
 	var repeated []string
@@ -296,12 +263,6 @@ func keySetReadsPerIssue(nodes []explaintest.Node, sets []string) []string {
 	return repeated
 }
 
-// storedNoneProbeFaults names each node of nodes, explaintest.Nodes' answer for advances=none's
-// stored text, that does what that text must not: build advancing, every live membership of every
-// project, in a node that runs; read advances_tainted once for each issue, or not at all where cut
-// says the reader's chain is cut; or read priority_members once for each issue other than as a
-// probe of its issue_key index by the issue's key. A term's own plan runs once, as the statement's
-// init plan, so a scan inside one is no read for each issue.
 func storedNoneProbeFaults(nodes []explaintest.Node, cut bool) []string {
 	var faults []string
 	for _, node := range nodes {
@@ -326,7 +287,6 @@ func storedNoneProbeFaults(nodes []explaintest.Node, cut bool) []string {
 	return faults
 }
 
-// insideTerm reports whether the node at at of nodes runs inside a term's own plan (a CTE).
 func insideTerm(nodes []explaintest.Node, at int) bool {
 	for ; at >= 0; at = nodes[at].Parent {
 		if strings.HasPrefix(nodes[at].SubplanName, "CTE ") {

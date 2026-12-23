@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// treeShape is what a layout's parent links come to: each issue's children, the roots of its
-// trees, and how many issues have a parent and how many of those a parent in another project.
 type treeShape struct {
 	children               [][]int
 	roots                  []int
@@ -34,7 +32,6 @@ func shapeOf(l *layout) treeShape {
 	return s
 }
 
-// under answers how many issues stand below index and how many links below it the deepest does.
 func (s treeShape) under(index int) (issues, depth int) {
 	type step struct{ index, depth int }
 	walk := []step{{index, 0}}
@@ -50,8 +47,6 @@ func (s treeShape) under(index int) (issues, depth int) {
 	return issues, depth
 }
 
-// specialTrees are the issues below the root of each tree larger than the largest regular tree
-// (regularTreeSizes), largest first, each with its depth: the special trees.
 func (s treeShape) specialTrees() [][2]int {
 	var trees [][2]int
 	for _, root := range s.roots {

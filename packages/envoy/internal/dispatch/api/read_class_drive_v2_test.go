@@ -71,8 +71,6 @@ func init() {
 	copyRead("/priorities/{id}/acts", "/priorities/{id}/history", "/priorities/$priority/acts")
 	copyRead("/search-coverage", "/search/coverage", "/search-coverage")
 	copyRead("/projects/{key}/issues", "/issues", "/projects/$project/issues")
-	// A page of the /api/v2 issue list reads its items through its own texts, not the /api/v1
-	// listing's: its summaries come from the candidates of the page's keys (issueFilteredStartTerms).
 	for _, route := range []string{"GET /api/v2/issues", "GET /api/v2/projects/{key}/issues"} {
 		drive := readRowDrives[route]
 		drive.statement = statementOf(`\bwith\s+recursive\s+candidates\s+as\s+materialized\b`)

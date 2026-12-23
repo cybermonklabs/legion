@@ -995,15 +995,11 @@ extend_events() {
 
 seed_counts() { sql "$1" "$SEED_COUNTS_SQL"; }
 
-# seed_database_url: the database the seed builds, reached directly, not through the latency proxy.
 seed_database_url() { printf 'postgres://postgres@127.0.0.1:%s/dispatch?sslmode=disable\n' "$(port postgres)"; }
 
-# seed_step NAME: one step of the seed's writes, whose order is common.sh's seed_writes.
 seed_step() {
   case $1 in
     start-dispatch)
-      # The build migrates the database the seed builds: its migrate step where it has one (stack.sh
-      # launch_dispatch runs migrate first), else its own boot.
       LOADTEST_ENVOY_RTT='' start_dispatch "$LOGS/dispatch-seed.log"
       ;;
     seed)
@@ -1028,32 +1024,18 @@ seed_step() {
       sql dispatch "$chain_sql" >/dev/null || die "failed to link reply chains in dispatch database"
       ;;
     seed-lists)
-      # The list seed by SQL on the database Dispatch serves, and the people's agent tokens through
-      # Dispatch's own route, so each token is a row of the template.
       note "writing the list seed and the people's agent tokens; log $LOGS/seed-lists.log"
       loadgen seed-lists 2>&1 | tee "$LOGS/seed-lists.log" >&2
       ;;
     seed-issue-lists)
-      # The issue list's corpus (issuelistseed.Production, or the profile
-      # LOADTEST_ISSUE_LIST_PROFILE names: tenfold for the issue list's Job's v2-explain) by SQL on
-      # the database Dispatch serves, which the Dispatch build migrated, before the stack's own
-      # seed; it keeps the corpus in $ROOT/issue-list-corpus.json, which the issue list's route mix
-      # reads.
       note "writing the issue list's corpus; log $LOGS/seed-issue-lists.log"
       loadgen seed-issue-lists ${LOADTEST_ISSUE_LIST_PROFILE:+-profile "$LOADTEST_ISSUE_LIST_PROFILE"} 2>&1 | tee "$LOGS/seed-issue-lists.log" >&2
       ;;
     seed-tokens)
-      # The people's agent tokens through Dispatch's own route, so each token is a row of the
-      # template.
       note "minting the people's agent tokens; log $LOGS/seed-tokens.log"
       loadgen seed-tokens 2>&1 | tee "$LOGS/seed-tokens.log" >&2
       ;;
     seed-finish)
-      # loadgen seed-finish (seedfinish.go), while Dispatch still runs: it waits until the outbox
-      # has published every seed event, then until Dispatch's block-index backfill owes nothing
-      # (each wait at most 15 min), deletes the idempotency keys of the reference writes, runs
-      # vacuum analyze and installs the commit-time trigger. It reaches Postgres directly, not
-      # through the latency proxy.
       loadgen seed-finish -pg "$(seed_database_url)" ||
         die "loadgen seed-finish failed; see $LOGS/dispatch-seed.log"
       ;;
@@ -1085,8 +1067,6 @@ cmd_seed() {
   need_stack
   running postgres || die "Postgres is not running; stack.sh start first"
   if db_exists dispatch_seed && [ -f "$SEED_META" ] && [ "$force" = false ]; then
-    # A seed of another corpus than --corpus names is not the one asked for. A call that names no
-    # corpus, as run-step.sh's own does, takes whichever seed the template holds.
     local made
     made=$(jq -r '.corpus // ""' "$SEED_META")
     if [ -n "$corpus" ] && [ "$made" != "$corpus" ]; then
@@ -1209,12 +1189,6 @@ cmd_restart_dispatch() {
   note "restart-dispatch: pid $old -> $(pid_of dispatch) in $((SECONDS - started)) s"
 }
 
-# cmd_start_dispatch [LOG] starts Dispatch, which must not be running, as cmd_reset starts it after
-# its clone (start_dispatch: the stack's build, the Postgres path LOADTEST_PG_DIRECT names, the
-# listener path LOADTEST_ENVOY_RTT names, and the same migrate step on a build that has one and the
-# same /readyz and /healthz waits), on the database stack.json records as the one Dispatch last ran
-# on (dispatch_db) as that database stands: no clone, and NATS and the listener, with the sessions
-# they hold, keep running. Its log is LOG, $LOGS/dispatch.log by default, as reset's.
 cmd_start_dispatch() {
   [ $# -le 1 ] || die "start-dispatch takes at most one argument, its LOG; got $#"
   local log=${1:-$LOGS/dispatch.log} db

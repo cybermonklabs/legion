@@ -31,9 +31,6 @@ import (
 func TestTheLastEventIDFollowsAResetOfTheEventLog(t *testing.T) {
 	t.Parallel()
 
-	// resetLog writes P01-1 and P01-2 with five events between them, then resets the log, with the
-	// truncate trigger dropped first where withoutTruncateTrigger says so, and answers the newest id
-	// of the old log.
 	resetLog := func(t *testing.T, withoutTruncateTrigger bool) (*store.Store, *changedAfterFixture, int64) {
 		t.Helper()
 		ctx := t.Context()
@@ -60,7 +57,6 @@ func TestTheLastEventIDFollowsAResetOfTheEventLog(t *testing.T) {
 		if _, err := database.Pool.Exec(ctx, `truncate events restart identity cascade`); err != nil {
 			t.Fatalf("reset the event log: %v", err)
 		}
-		// The issues' own seq stays at the old log's, so the new log's events go on from it.
 		return database, fixture, old
 	}
 	serve := func(t *testing.T, database *store.Store) func(target string) *v2IssueListPageReader {
@@ -134,13 +130,11 @@ func TestTheLastEventIDFollowsAResetOfTheEventLog(t *testing.T) {
 	})
 }
 
-// v2IssueListPageReader decodes one answer of the /api/v2 issue list as the page it is.
 type v2IssueListPageReader struct {
 	t        *testing.T
 	response *httptest.ResponseRecorder
 }
 
-// page decodes the answer as a plain page.
 func (r *v2IssueListPageReader) page() v2IssueListTestPage {
 	r.t.Helper()
 	if r.response.Code != http.StatusOK {
@@ -149,14 +143,11 @@ func (r *v2IssueListPageReader) page() v2IssueListTestPage {
 	return decodeV2IssueListPage(r.t, r.response)
 }
 
-// changed decodes the answer as a changed_after page.
 func (r *v2IssueListPageReader) changed() v2ChangedAfterTestPage {
 	r.t.Helper()
 	return decodeChangedAfterPage(r.t, r.response)
 }
 
-// changedItemsText is a changed_after page's items as a failure prints them: each key at its
-// last_event_id.
 func changedItemsText(page v2ChangedAfterTestPage) string {
 	text := "["
 	for i, item := range page.Items {

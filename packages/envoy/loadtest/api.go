@@ -23,10 +23,7 @@ type api struct {
 	base   string
 	token  string
 	client *http.Client
-	// forms is the client of the issue list's forms (routeForm, callForm): a transport of its own
-	// that adds no Accept-Encoding and decodes no answer, so a form sends the encoding its line
-	// names, or none, and reads the bytes Dispatch wrote, under issueListTimeout.
-	forms *http.Client
+	forms  *http.Client
 }
 
 func newAPI(base, token string, maxIdle int) *api {
@@ -224,16 +221,10 @@ func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, cont
 	return a.roundTrip(ctx, method, path, w, contentType, payload, key, nil)
 }
 
-// callForm sends one GET of an issue-list form through the forms' own client (api.forms), with
-// the form's headers (routeForm.setHeaders), and reads its body to the last byte
-// (routeForm.read): kept where the form keeps its bodies or the answer is no 2xx, discarded as it
-// arrives otherwise. A body that ends early is cut, apart from an answer that never came.
 func (a *api) callForm(ctx context.Context, path string, w who, form *routeForm) callResult {
 	return a.roundTrip(ctx, http.MethodGet, path, w, "", nil, "", form)
 }
 
-// roundTrip sends one request and reads its answer, with what the client's trace saw of it; form
-// is the issue-list form a request of callForm is one of, nil for every other request.
 func (a *api) roundTrip(ctx context.Context, method, path string, w who, contentType string, payload []byte, key string, form *routeForm) callResult {
 	var getConn, gotConn, wrote atomic.Int64
 	var connectErr atomic.Pointer[error]
