@@ -86,7 +86,7 @@ private theorem tickStep {rules : Rules} (s : State) (gap : s.gap = none) (unatt
     (allowed : rules.permitsNativeFleet s .tick (ticked s).fleet) (blank : s.native.drain = {}) :
     Step rules s .daemon (.fleet .tick) (ticked s) :=
   quietFleetStep (.native (.tick _)) unattached gap trivial
-    (Or.inr (by simp [TimedFleet.ParentCapacityControls.removedRule])) allowed blank .tick
+    (Or.inr (by cases rules.parent <;> simp [TimedFleet.ParentCapacityControls.removedRule])) allowed blank .tick
     (daemonKeepsModes (.tick _))
 
 private theorem noTickWhileReady {s t : State} {id : SessionId} {limits : NativeTiming.Limits}
@@ -363,7 +363,7 @@ private theorem startAfterReadingEpoch (merge : OpaqueMerge.State) {rules : Rule
     Step rules (wrap merge f) .daemon (.fleet (.start key id))
       { wrap merge f with fleet := t, native := (wrap merge f).native.captureFleet f (.start key id) t } :=
   .fleet _ (.native launch) (by simp [wrap, State.keepsModeAt]) rfl trivial
-    (Or.inr (by simp [TimedFleet.ParentCapacityControls.removedRule]))
+    (Or.inr (by cases rules.parent <;> simp [TimedFleet.ParentCapacityControls.removedRule]))
     ⟨trivial, by simp [Rules.permitsCompetingStart, wrap], fence, Or.inl decider⟩
     (NativeDrain.permitsBlankIntent (daemonKeepsModes launch))
 

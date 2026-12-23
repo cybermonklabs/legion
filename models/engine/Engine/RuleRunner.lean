@@ -435,9 +435,9 @@ def DurableReply (s : State) : RequestRef → Option ReplyPayload
   | .work id => (s.fleet.fleet.workReplies id).map .work
   | .grant id => (s.fleet.fleet.grantReplies id).map .grant
   | .terminal id => (s.fleet.fleet.finalReplies id).map .terminal
-  | .parent id => match s.fleet.fleet.engine.owed id with
-    | some d => some (.parentCommitted d)
-    | none => (s.fleet.fleet.engine.refused id).map fun _ => .parentRefused
+  | .parent id => match s.fleet.fleet.engine.refused id with
+    | some () => some .parentRefused
+    | none => (s.fleet.fleet.engine.owed id).map .parentCommitted
 
 def RequestRecorded (s : State) : RequestRef → Prop
   | .work id => s.fleet.fleet.workRequests id ≠ none
