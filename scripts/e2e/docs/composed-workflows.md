@@ -171,7 +171,10 @@ The reviewer fixtures require no physical start before the ordinary round judge 
 It resumes the undecided entry once, advances the current-head approval without launching a reviewer, and leaves the newer unapproved head in review.
 Each case reads back the same technical handoff from Dispatch.
 The failed-claim case also lets the ordinary start's lease expire after a failed finish and requires replay to keep the first confirmed delivery and launch count.
-The plan cases take the same older unattested version again with one warning, and take a text-only later version of the second unattested plan as version 2.
+The plan cases pin main's behaviour.
+Each unattested plan goes on at boot with its plan as stored.
+Legion takes the same older unattested version again with one warning.
+Legion refuses a text-only later version of the second unattested plan, which changes the text of its unattested task, with `409 PLAN_REFUSED` naming that task, so that plan stays at version 1.
 Each goes on with the steps its plan stored and starts no tester or reviewer.
 The grandfathered plan reaches done; the second unattested plan, whose change no independent pass checks, stops in merging and nothing of it merges.
 The planner-block case keeps each original block under one default task.
@@ -220,8 +223,8 @@ Run each negative case separately with `--control NAME` and a fresh evidence dir
 | `v87-missing-review-entry` | The earlier reviewer's actual report is refused at the missing persisted entry. |
 | `v87-ended-pause` | The earlier controller ended the original pause before the candidate boot. |
 | `v87-repeat-launch` | Once the paused boot stops, its own runtime, the one its daemon launched through, takes each Spawn and Resume of the first boot again. The two-boot launch check, which every run makes on the paused boot's runtime record, then finds a claim that launches two times. |
-| `v87-reject-stored-plan` | The missing-attester refusal, restored at boot, stops the first issue with an unattested task before its stored entry continues. |
-| `v87-accept-later-plan` | The missing-attester refusal, restored for a later plan version only, refuses the second issue's text-only version at registration. |
+| `v87-reject-stored-plan` | The missing-attester refusal, applied at boot as well as at registration, stops the first issue with an unattested task before its stored entry continues. |
+| `v87-accept-later-plan` | The missing-attester refusal, dropped for a later plan version only, lets Legion take the second issue's text-only version at registration. |
 | `v87-drop-owner-hint` | The earlier planner blocks survive, but the continued owner's launch prompt lacks the sentence of `architect.md` on a planner's blocks with no `parent`. |
 
 Each control requires an observed failure at the listed assertion and writes no `obsolete-holds-complete.json`.
