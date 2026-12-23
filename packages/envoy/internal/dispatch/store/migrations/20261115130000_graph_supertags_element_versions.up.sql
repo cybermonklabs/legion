@@ -33,10 +33,14 @@
 -- 20261109051232 announce the change once, at its commit, so every running server installs the
 -- numbers together.
 --
--- Running this file again writes the same rows: each node takes the values it already holds, and
--- each tuple insert appends only a fact the node does not already carry. The migration records no
--- event, so every tuple it writes carries the `source_event` sentinel 0, and its tuples carry a
--- writer of their own, so a reader of the store can tell them from the seed's.
+-- Running this file again writes the same rows: each node takes the values it already holds,
+-- since every later write of the three supertag nodes keeps `since` and `creatable_since` at 3 and
+-- no later migration writes check/ci_check, and each tuple insert appends only a fact the node does
+-- not already carry. After a second run of the seed or of 20261113230000, which takes these values
+-- off the nodes it writes, it puts them back, as
+-- TestASecondRunOfTheTypeMigrationsLeavesTheSameNodes has it do. The migration records no event,
+-- so every tuple it writes carries the `source_event` sentinel 0, and its tuples carry a writer of
+-- their own, so a reader of the store can tell them from the seed's.
 --
 -- Apply `20261113230000` first; it creates the `check/ci_check` node this migration updates.
 

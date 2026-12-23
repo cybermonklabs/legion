@@ -61,10 +61,10 @@
 -- changes: a server reads the new attribute and the new version together, or neither. The
 -- triggers of 20261109051232 announce the change once, at that commit, however many rows it
 -- writes, and every running server installs the schema the nodes then build. now() is the
--- transaction's start, so every row below carries one time. The migration records no event, so
--- every row it writes carries the `source_event` sentinel 0, and its rows carry a writer of their
--- own, so a reader of the store can tell them from the seed's and from the earlier type
--- migrations'.
+-- transaction's start, so every row this file inserts carries one time. The migration records no
+-- event, so every row it inserts carries the `source_event` sentinel 0 and a writer of its own, so
+-- a reader of the store can tell those rows from the seed's and from the earlier type migrations'.
+-- A type node it updates keeps the `made_at`, `made_by` and `source_event` it had.
 --
 -- Apply `20261127114415` first; this file advances the schema it leaves at version 7.
 --
