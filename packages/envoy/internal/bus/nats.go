@@ -56,6 +56,7 @@ type connectOpts struct {
 	keepClock                   clock.Clock
 	pullClock                   clock.Clock
 	subjectsRereadClock         clock.Clock
+	streamReadOverlapClock      clock.Clock
 	keptBuckets                 []string
 	copiedBucketNoGrantBackoff  time.Duration
 	publishAcknowledgementClock AcknowledgementClock
@@ -1074,6 +1075,11 @@ type Client struct {
 	// (WithSubjectsRereadClock; nil is the real clock, read through rereadClock). It is set before
 	// the client connects and never changed.
 	subjectsRereadClock clock.Clock
+	// streamReadOverlapClock is the clock the session consumers' stream reads time their overlap on
+	// (readStreamStates, sessionStreamReadOverlap): WithStreamReadOverlapClock's, which only the
+	// package's tests set; nil is the real clock, read through overlapClock. It is set before the
+	// client connects and never changed.
+	streamReadOverlapClock clock.Clock
 	// slowConsumers counts the slow-consumer errors the client's connections reported
 	// (SlowConsumers).
 	slowConsumers atomic.Uint64
@@ -1416,6 +1422,7 @@ func startClient(ctx context.Context, urls []string, ownsStream bool, opts conne
 		copiedBucketNoGrantBackoff:  opts.copiedBucketNoGrantBackoff,
 		pullClock:                   opts.pullClock,
 		subjectsRereadClock:         opts.subjectsRereadClock,
+		streamReadOverlapClock:      opts.streamReadOverlapClock,
 		clock:                       opts.clock,
 		dialClock:                   opts.dialClock,
 		requestWait:                 opts.requestWait,
@@ -2041,6 +2048,17 @@ func (c *Client) rereadClock() clock.Clock {
 		return clock.Real()
 	}
 	return cmp.Or(c.subjectsRereadClock, clock.Real())
+}
+
+// overlapClock is the clock the session consumers' stream reads time their overlap on
+// (streamReadOverlapClock): clock.Real for a client that set none, a zero-value Client, and a nil
+// one. It is apart from the client's own clock (WithClock), so a row that moves that clock for its
+// other bounds still sees the overlap end on its own.
+func (c *Client) overlapClock() clock.Clock {
+	if c == nil {
+		return clock.Real()
+	}
+	return cmp.Or(c.streamReadOverlapClock, clock.Real())
 }
 
 // jetStreamWait is the wait of a JetStream request nats.go runs for the client, and the bound the

@@ -57,7 +57,7 @@ func TestAStreamWaitWhoseConnectionDropsReadsAgainOnlyOnceTheConnectionIsBack(t 
 	waits := clocktest.New(time.Now())
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
-	ctx = withReadLimit(withWaitClock(ctx, waits))
+	ctx = startReads(ctx, waits)
 	waited := make(chan error, 1)
 	go func() {
 		waited <- awaitStream(ctx, client.logger, reads, afterOpen, Stream, "the connection was not back", "the row's wait on the stream is short, waiting", func(*nats.StreamInfo) string {

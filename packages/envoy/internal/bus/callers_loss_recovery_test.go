@@ -263,9 +263,14 @@ func TestEveryStartAndKeeperCallWhoseReplyTheDropLostRecovers(t *testing.T) {
 			cfg := *client.streamConfig
 			var restored []string
 			if err := answeredOnceBack(t, hold, client, "a keeper's read of the stream", heldNow(hold, streamInfoSubject), runHeld(func() error {
-				var err error
-				restored, err = keepStream(stepOnTheClientsClock(t, client), client.log(), client.JS(), &cfg, serverDefaultsAnUnsetCap(client.Conn.ConnectedServerVersion()))
-				return err
+				// The row drives the keeper's own step (keeperStep) under a run of reads on the
+				// client's clock (startReads). Production's keeper carries no run, so its reconnect
+				// cap stays on the wall clock (readLimitOf); the row moves the cap onto the client's
+				// clock to take it out of the verdict.
+				return client.keeperStep(startReads(testwait.Context(t), client.ownClock()), func(ctx context.Context) (err error) {
+					restored, err = keepStream(ctx, client.log(), client.JS(), &cfg, serverDefaultsAnUnsetCap(client.Conn.ConnectedServerVersion()))
+					return err
+				})
 			})); err != nil || len(restored) != 0 {
 				t.Fatalf("the keeper's pass whose read the drop lost restored %v (%v), want the stream read once the connection was back and found needing nothing", restored, err)
 			}
@@ -274,13 +279,17 @@ func TestEveryStartAndKeeperCallWhoseReplyTheDropLostRecovers(t *testing.T) {
 			heldBucket(t, client, bucket)
 			var info *nats.StreamInfo
 			err := answeredOnceBack(t, hold, client, "a keeper's read of a bucket it raises", heldNow(hold, streamRead), runHeld(func() error {
-				ctx := stepOnTheClientsClock(t, client)
-				var err error
-				if info, err = readBucketStream(ctx, client.log(), client.JS(), bucket); err != nil {
+				// The row drives the keeper's own step (keeperStep) under a run of reads on the
+				// client's clock (startReads). Production's keeper carries no run, so its reconnect
+				// cap stays on the wall clock (readLimitOf); the row moves the cap onto the client's
+				// clock to take it out of the verdict.
+				return client.keeperStep(startReads(testwait.Context(t), client.ownClock()), func(ctx context.Context) (err error) {
+					if info, err = readBucketStream(ctx, client.log(), client.JS(), bucket); err != nil {
+						return err
+					}
+					_, err = raiseStream(ctx, client.log(), client.JS(), info, 2)
 					return err
-				}
-				_, err = raiseStream(ctx, client.log(), client.JS(), info, 2)
-				return err
+				})
 			}))
 			if info == nil || info.Config.Name != "KV_"+bucket {
 				t.Fatalf("the keeper's read of a bucket it raises whose reply the drop lost = %+v (%v), want the bucket's stream read once the connection was back", info, err)
@@ -369,14 +378,6 @@ func TestEveryStartAndKeeperCallWhoseReplyTheDropLostRecovers(t *testing.T) {
 			row.run(t, client, hold)
 		})
 	}
-}
-
-// stepOnTheClientsClock is the context a row hands a keeper's step it calls itself (keepStream,
-// readBucketStream): the shared wait's context carrying a run of reads (withReadLimit) on client's
-// own clock, as a start's step carries one, so the step's read limits and its wait for the
-// reconnect arm their timers on that clock.
-func stepOnTheClientsClock(t *testing.T, client *Client) context.Context {
-	return withReadLimit(withWaitClock(testwait.Context(t), client.ownClock()))
 }
 
 // A read or a compound write of a bucket, or a read of the stream, whose reply the drop of its

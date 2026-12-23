@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
@@ -223,6 +224,15 @@ func WithClosedHook(hook func()) ConnectOption {
 // package's tests only; no production connect can set it.
 func WithCloseSettleBound(bound time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.closeSettleBound = bound })
+}
+
+// WithStreamReadOverlapClock times the overlap of the session consumers' stream reads
+// (sessionStreamReadOverlap) on c in place of the real clock, so a row that needs every call of a
+// burst to join the read behind a lost one holds that read until the burst is in, and then moves c.
+// It is apart from WithClock, whose rows would otherwise never see the overlap end. It is compiled
+// into the package's tests only; no production connect can set it.
+func WithStreamReadOverlapClock(c clock.Clock) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.streamReadOverlapClock = c })
 }
 
 // HookCoverage reads the connection events and how many the successful hook runs covered.

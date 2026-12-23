@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -41,13 +44,17 @@ func TestStreamStateUnchanged(t *testing.T) {
 }
 
 // lostStreamRead starts a NATS server of the test's own whose JetStream store is in memory
-// (testnats.StartOnMemoryFilesystem), connects SessionConsumers to it through a relay that drops
-// the first STREAM.INFO of the notification stream it is armed for, starts session A's read of the
-// stream's identity on it, and returns once that read's request is out and dropped: a read whose
-// answer will never come, on a connection that stays up. It returns the channel that read answers
-// on: the clients wait as long as the test has left (answered), so that answer comes only at the
-// test's give-up.
-func lostStreamRead(t *testing.T) (*SessionConsumers, *testnats.UnansweredRelay, <-chan error) {
+// (testnats.StartOnMemoryFilesystem), so the consumer files the server writes as it creates a
+// consumer wait on no disk, connects SessionConsumers to it through a relay that drops the first
+// STREAM.INFO of the notification stream it is armed for, starts session A's read of the stream's
+// identity on it, and returns once that read's request is out and dropped: a read whose answer
+// will never come, on a connection that stays up. It returns the channel that read answers on: the
+// clients wait as long as the test has left (answered), so that answer comes only at the test's
+// give-up. The relay counts every STREAM.INFO the session consumers send, and their client reads
+// the deployed stream's subjects with one each streamSubjectsRefresh (a minute), so that read is
+// held off until after the binary's deadline (WithStreamSubjectsRefresh): the rows count only the
+// reads of the stream's state.
+func lostStreamRead(t *testing.T, options ...ConnectOption) (*SessionConsumers, *testnats.UnansweredRelay, <-chan error) {
 	t.Helper()
 	_, uri := testnats.StartOnMemoryFilesystem(t)
 	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
@@ -56,7 +63,7 @@ func lostStreamRead(t *testing.T) (*SessionConsumers, *testnats.UnansweredRelay,
 	}
 	t.Cleanup(owner.Close)
 	relay := testnats.StartUnansweredRelayOn(t, uri, streamInfoSubject)
-	consumers, err := ConnectSessionConsumers([]string{relay.URL()}, 0, nil, answered(t)...)
+	consumers, err := ConnectSessionConsumers([]string{relay.URL()}, 0, nil, answered(t, append([]ConnectOption{WithStreamSubjectsRefresh(testwait.UntilGiveUp(t) + testwait.Margin)}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect session consumers through the relay: %v", err)
 	}
@@ -100,31 +107,61 @@ func TestALostStreamReadHoldsAnotherSessionsCreateOnlyForTheOverlap(t *testing.T
 	testwait.UntilBeforeAnswer(t, "the create behind the lost stream read to answer", "the lost stream read", lost, func() (int, bool) {
 		return len(created), len(created) > 0
 	})
+	if len(lost) != 0 {
+		t.Fatal("the lost stream read had answered once the create behind it was in, want it still out")
+	}
 	if err := <-created; err != nil {
-		t.Fatalf("a create behind a lost stream read: %v", err)
+		t.Fatalf("the create behind the lost stream read did not answer while that read was still out: it ended with %v", err)
 	}
 }
 
 // The overlap costs no read storm: a burst of creates for different sessions that all join while
 // a read is out shares the one read that starts after it. Ten creates join behind a lost read and
 // all answer while it is still out, and the relay counts exactly one stream read beside the lost
-// one; a stream state read per create would send ten.
+// one; a stream state read per create would send ten. The overlap runs on a clock of the row's
+// (WithStreamReadOverlapClock) that it moves only once every create of the burst waits on the read
+// behind the lost one, so a create that joins late on a loaded machine still joins that read.
 func TestABurstOfCreatesBehindALostStreamReadSharesOneRead(t *testing.T) {
 	t.Parallel()
 	const burst = 10
-	consumers, relay, lost := lostStreamRead(t)
+	overlap := clocktest.New(time.Now())
+	consumers, relay, lost := lostStreamRead(t, WithStreamReadOverlapClock(overlap))
+	overlap.AwaitArmedAt(t, "the lost stream read's overlap on the row's clock", overlap.Now().Add(sessionStreamReadOverlap))
 
 	ctx := testwait.Context(t)
 	created := make(chan error, burst)
+	ids := make(chan uint64, burst)
 	for i := range burst {
-		go func() { created <- ensureFresh(ctx, consumers, fmt.Sprintf("ses_burst_behind_a_lost_read_%d", i)) }()
+		go func() {
+			ids <- goroutinetest.ID()
+			created <- ensureFresh(ctx, consumers, fmt.Sprintf("ses_burst_behind_a_lost_read_%d", i))
+		}()
 	}
+	headers := make([]string, burst)
+	for i := range headers {
+		headers[i] = fmt.Sprintf("goroutine %d ", testwait.Receive(t, "a create of the burst to start", ids))
+	}
+	testwait.Until(t, fmt.Sprintf("the %d creates of the burst to wait on the read behind the lost one (the last read is how many wait)", burst), func() (int, bool) {
+		waiting := 0
+		for _, trace := range goroutinetest.Traces() {
+			for _, header := range headers {
+				if strings.HasPrefix(trace, header) && strings.Contains(trace, ".(*streamRead).wait(") {
+					waiting++
+				}
+			}
+		}
+		return waiting, waiting == burst
+	})
+	overlap.Advance(sessionStreamReadOverlap)
 	testwait.UntilBeforeAnswer(t, fmt.Sprintf("the %d creates of the burst behind the lost stream read to answer", burst), "the lost stream read", lost, func() (int, bool) {
 		return len(created), len(created) == burst
 	})
+	if len(lost) != 0 {
+		t.Fatalf("the lost stream read had answered once the %d creates of the burst were in, want it still out", burst)
+	}
 	for i := range burst {
 		if err := <-created; err != nil {
-			t.Fatalf("create %d of the burst: %v", i, err)
+			t.Fatalf("create %d of the %d creates of the burst behind the lost stream read did not answer while that read was still out: it ended with %v", i, burst, err)
 		}
 	}
 	if reads := relay.Sent() - 1; reads != 1 {

@@ -107,7 +107,9 @@ func (r *streamRead) wait(ctx context.Context) (sessionStreamState, error) {
 // readStreamStates starts the stream reads streamState calls wait for, each in a goroutine of its
 // own and within the client's streamReadWait on its own clock (sendStreamRead), until none waits.
 // Each read starts once the one before it has answered or has been out sessionStreamReadOverlap, so
-// reads overlap only while one stalls, and then at most one starts per sessionStreamReadOverlap.
+// reads overlap only while one stalls, and then at most one starts per sessionStreamReadOverlap. The
+// overlap runs on the client's overlap clock, the real one unless a test set another
+// (overlapClock).
 func (s *SessionConsumers) readStreamStates() {
 	for {
 		s.streamMu.Lock()
@@ -120,10 +122,10 @@ func (s *SessionConsumers) readStreamStates() {
 		}
 		s.streamMu.Unlock()
 		go s.sendStreamRead(read)
-		overlap := time.NewTimer(sessionStreamReadOverlap)
+		overlap := s.client.overlapClock().NewTimer(sessionStreamReadOverlap)
 		select {
 		case <-read.done:
-		case <-overlap.C:
+		case <-overlap.C():
 		}
 		overlap.Stop()
 	}

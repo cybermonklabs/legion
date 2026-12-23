@@ -199,7 +199,9 @@ func (l *countedLegacy) Update(key string, value []byte, last uint64) (uint64, e
 // countedBucket is a bucket on the test's own server, its handle built over a counting legacy
 // handle (countedLegacy), and the account's JetStream context. The handle sends a write no stream
 // took again until the test's give-up (testwait.UntilGiveUp), so only a row's own read of the
-// write's answer or its caller's end ends the sends before the row's waits give up.
+// write's answer or its caller's end ends the sends before the row's waits give up. Its jetstream
+// context waits to that give-up too for a send whose caller has no deadline
+// (testnats.RequestTimeout), where nats.go would end it after its own five seconds.
 func countedBucket(t *testing.T, bucket string) (KeyValue, *countedLegacy, nats.JetStreamContext, *nats.KeyValueConfig) {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
@@ -215,7 +217,7 @@ func countedBucket(t *testing.T, bucket string) (KeyValue, *countedLegacy, nats.
 	if err != nil {
 		t.Fatalf("create the bucket: %v", err)
 	}
-	streams, err := jetstream.New(conn)
+	streams, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatalf("open the jetstream context: %v", err)
 	}

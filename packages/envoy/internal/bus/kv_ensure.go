@@ -144,12 +144,13 @@ func EnsureKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamConte
 	return ensureKeyValue(withWaitClock(ctx, owner.ownClock()), owner.log(), owner.ownStartGuard(), conn, js, config)
 }
 
-// ensureKeyValue is EnsureKeyValue with guard, its hang guard, named by the caller: a test of the
-// guard shortens it, and every other caller is EnsureKeyValue, which passes the start's hang guard
-// of the client that owns conn (ownStartGuard), startHangGuard unless that client set another. Its
-// lines go to logger. The guard and the limits of its reads run on the clock ctx carries
-// (withWaitClock), the real one when it carries none: EnsureKeyValue's is the clock of the client
-// that owns conn.
+// ensureKeyValue is EnsureKeyValue with guard, its hang guard, named by the caller. A test names its
+// own: a shorter guard where the guard is what it tests, or the test's give-up where only the row's
+// own event may end the start. Every other caller is EnsureKeyValue, which passes the start's hang
+// guard of the client that owns conn (ownStartGuard), startHangGuard unless that client set
+// another. Its lines go to logger. The guard and the limits of its reads run on the clock ctx
+// carries (withWaitClock), the real one when it carries none: EnsureKeyValue's is the clock of the
+// client that owns conn.
 func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (KeyValue, error) {
 	mode := openOnly
 	if _, fixture := fixtureConns.Load(weak.Make(conn)); fixture || !slices.Contains(CopiedBuckets(), config.Bucket) {

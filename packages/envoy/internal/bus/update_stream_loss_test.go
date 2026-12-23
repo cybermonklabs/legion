@@ -74,7 +74,7 @@ func TestAnUpdateStreamWhoseAckTheDropLostWaitsForReconnectBeforeReadingBack(t *
 	waits := clocktest.New(time.Now())
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
-	ctx = withReadLimit(withWaitClock(ctx, waits))
+	ctx = startReads(ctx, waits)
 
 	held := hold.Hold(jsAPI("STREAM.UPDATE", name))
 	answered := make(chan error, 1)

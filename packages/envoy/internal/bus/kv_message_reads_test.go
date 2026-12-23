@@ -255,9 +255,11 @@ func liveBucket(t *testing.T, bucket, key string) KeyValue {
 // over a live value the write is refused, and the read of the marker from the stream's leader
 // (newestMarkerWithin) is sent with a context that ends no later than the caller's deadline, so a
 // read the server holds ends with the caller and the Create answers nats.ErrKeyExists. A read sent
-// with no context would run on its own 10 s. The caller's deadline is the test's give-up, and the
-// row ends the caller, with context.DeadlineExceeded as its cause, once the marker read is sent,
-// so the held read ends on that fact and not on a clock.
+// with no context would run on its own 10 s. The caller's context is the test's, whose deadline,
+// when the test binary has one, is the give-up; the row ends the caller, with
+// context.DeadlineExceeded as its cause, once the marker read is sent, so the held read ends on
+// that fact and not on a clock. The read's context must have ended with the caller, and end no
+// later than the caller's deadline where the caller has one.
 func TestABoundCreatesMarkerReadTakesTheCallersContext(t *testing.T) {
 	t.Parallel()
 	const key = "ses_live"
@@ -283,9 +285,13 @@ func TestABoundCreatesMarkerReadTakesTheCallersContext(t *testing.T) {
 	if given == nil {
 		t.Fatal("the bound Create's marker read was sent with no context, so it runs on its own RequestTimeout past the caller's deadline")
 	}
-	callerEnd, _ := caller.Deadline()
-	if readEnd, ok := given.Deadline(); !ok || readEnd.After(callerEnd) {
-		t.Fatalf("the marker read's context ends at %v (has deadline %t), after the caller's %v", readEnd, ok, callerEnd)
+	if callerEnd, bounded := caller.Deadline(); bounded {
+		if readEnd, ok := given.Deadline(); !ok || readEnd.After(callerEnd) {
+			t.Fatalf("the marker read's context ends at %v (has deadline %t), after the caller's %v", readEnd, ok, callerEnd)
+		}
+	}
+	if given.Err() == nil {
+		t.Fatal("the marker read's context was still live once its caller had ended and the Create had answered, so it is not the caller's")
 	}
 	if !errors.Is(err, nats.ErrKeyExists) || !IsCASConflict(err) {
 		t.Fatalf("a bound Create over a live value whose marker read was held = %v, want nats.ErrKeyExists", err)
