@@ -20,6 +20,8 @@ import (
 
 const migrateUsage = "Usage: envoy-dispatch migrate [--help] | migrate wait [--timeout <duration>]"
 
+const migrateTestRetryBudgetSetting = "DISPATCH_TEST_MIGRATE_RETRY_BUDGET"
+
 func migrateCommand(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 	wait := len(args) > 0 && args[0] == "wait"
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
@@ -66,6 +68,9 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		return fmt.Errorf("open database: %w", err)
 	}
 	defer database.Pool.Close()
+	if boot.MigrateTestRetryBudget != 0 {
+		database.SetLockingRetryBudgetForTest(boot.MigrateTestRetryBudget)
+	}
 	if err := database.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate database: %w", explainMigrateError(err))
 	}

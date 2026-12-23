@@ -143,10 +143,9 @@ func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 	write(moveUnder(d, ""))
 	check("the previous build moves " + d + " up to the root")
 
-	// Enough issues that the fill takes several batches (store.IssueResolvedBatch), so the
-	// previous build's writes can land between them: the previous build makes them under c, which
-	// takes a's values, and under d, which takes none.
-	seeded := 2*store.IssueResolvedBatch + store.IssueResolvedBatch/2
+	// Take three fill batches without a large tail, so previous-build writes can land at
+	// either boundary. Issues made under c take a's values; those under d take none.
+	seeded := 2*store.IssueResolvedBatch + 2
 	makeIssuesForTheFill(t, builds, previous, project, seeded, [2]string{c, d})
 	requireIssueResolvedEqualTheWalk(t, builds, fmt.Sprintf("the previous build makes %d issues under %s and %s", seeded, c, d))
 

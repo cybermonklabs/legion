@@ -30,8 +30,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
+	"time"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
@@ -372,13 +373,13 @@ func admittedScope(writer, reader documentSide, fleet fleetNumbers) string {
 }
 
 // documentSocket is a document socket as a page's provider holds it: authenticated with the
-// page's token, reading every frame the room sends until the connection ends. answered closes once
-// the room has sent its first sync step 2, its answer to a sync step 1 (awaitRoomAnswer).
+// the page's token, reading every frame the room sends until the connection ends. answered
+// receives true for the first sync step 2 (awaitRoomAnswer), or closes when the socket ends.
 type documentSocket struct {
 	artifactID string
 	scope      string
 	connection *gws.Conn
-	answered   chan struct{}
+	answered   chan bool
 	ended      chan struct{}
 	endErr     error
 }
@@ -398,7 +399,7 @@ func openDocumentSocket(t *testing.T, server *dispatchProcess, artifactID string
 		}
 		t.Fatalf("open the document socket %s: status %d %s: %v", address, status, body, err)
 	}
-	socket := &documentSocket{artifactID: artifactID, connection: connection, answered: make(chan struct{}), ended: make(chan struct{})}
+	socket := &documentSocket{artifactID: artifactID, connection: connection, answered: make(chan bool, 1), ended: make(chan struct{})}
 	t.Cleanup(func() {
 		_ = connection.Close()
 		<-socket.ended
@@ -409,23 +410,18 @@ func openDocumentSocket(t *testing.T, server *dispatchProcess, artifactID string
 		encoder.WriteVarUint(hocuspocusAuthToken)
 		encoder.WriteVarString(page.token)
 	})
-	if err := connection.WriteMessage(gws.BinaryMessage, auth); err != nil {
-		t.Fatalf("authenticate the document socket: %v", err)
-	}
 	scopes := make(chan string, 1)
-	// read counts the messages the socket has read, which the wait for the answer names when it
-	// gives up: none, or messages of other kinds than the answer.
-	var read atomic.Int64
 	go func() {
 		roomAnswered := false
 		defer close(socket.ended)
+		defer close(socket.answered)
+		defer close(scopes)
 		for {
 			_, message, err := connection.ReadMessage()
 			if err != nil {
 				socket.endErr = err
 				return
 			}
-			read.Add(1)
 			decoder := encoding.NewDecoder(message)
 			if _, err := decoder.ReadVarString(); err != nil {
 				continue
@@ -437,7 +433,7 @@ func openDocumentSocket(t *testing.T, server *dispatchProcess, artifactID string
 			if kind == hocuspocusSync {
 				if step, _, err := ygsync.ReadSyncMessage(decoder.RemainingBytes()); err == nil && step == ygsync.MsgSyncStep2 && !roomAnswered {
 					roomAnswered = true
-					close(socket.answered)
+					socket.answered <- true
 				}
 				continue
 			}
@@ -463,26 +459,19 @@ func openDocumentSocket(t *testing.T, server *dispatchProcess, artifactID string
 			}
 		}
 	}()
-	answer := testwait.Until(t, "the server to answer the document socket's authentication for "+artifactID, func() (string, bool) {
-		select {
-		case answer := <-scopes:
-			return answer, true
-		case <-socket.ended:
-			t.Fatalf("the document socket for %s closed before the server answered its authentication: %v", artifactID, socket.endErr)
-		default:
-		}
-		return fmt.Sprintf("no answer to the authentication among the %d messages the socket has read, and the socket is open", read.Load()), false
-	})
+	if err := connection.WriteMessage(gws.BinaryMessage, auth); err != nil {
+		t.Fatalf("authenticate the document socket: %v", err)
+	}
+	answer := testwait.Receive(t, "the server to answer the document socket's authentication for "+artifactID, scopes)
+	if answer == "" {
+		t.Fatalf("the document socket for %s closed before the server answered its authentication: %v", artifactID, socket.endErr)
+	}
 	socket.scope = strings.TrimPrefix(answer, "scope ")
 	return socket
 }
 
-// awaitRoomAnswer sends the socket's room a sync step 1 naming no state, as a page's provider does
-// once its socket is authenticated, and waits for the room's sync step 2 in answer: the room has
-// then loaded the document and serves the socket, so a close the server makes as it loads the room
-// or takes the socket's first frames has come before it. It fails the test when the socket closes
-// before the answer.
-func (s *documentSocket) awaitRoomAnswer(t *testing.T) {
+// askRoomForState sends sync step 1 with no state, as a page's provider does after authentication.
+func (s *documentSocket) askRoomForState(t *testing.T) {
 	t.Helper()
 	ask := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
 		encoder.WriteVarString(s.artifactID)
@@ -492,17 +481,15 @@ func (s *documentSocket) awaitRoomAnswer(t *testing.T) {
 	if err := s.connection.WriteMessage(gws.BinaryMessage, ask); err != nil {
 		t.Fatalf("send the room of document %s a sync step 1: %v", s.artifactID, err)
 	}
-	testwait.Until(t, "the room of document "+s.artifactID+" to answer the socket's sync step 1", func() (string, bool) {
-		select {
-		case <-s.answered:
-			return "answered", true
-		default:
-		}
-		if s.closed() {
-			t.Fatalf("the socket for document %s closed before its room answered its sync step 1: %v", s.artifactID, s.endErr)
-		}
-		return "no sync step 2 from the room yet, and the socket is open", false
-	})
+}
+
+// awaitRoomAnswer waits for sync step 2, which shows the room loaded the document. A close
+// during admission would happen before the answer.
+func (s *documentSocket) awaitRoomAnswer(t *testing.T) {
+	t.Helper()
+	if !testwait.Receive(t, "the room of document "+s.artifactID+" to answer the socket's sync step 1", s.answered) {
+		t.Fatalf("the socket for document %s closed before its room answered its sync step 1: %v", s.artifactID, s.endErr)
+	}
 }
 
 func (s *documentSocket) closed() bool {
@@ -559,21 +546,41 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 	builds.startPrevious(t, env)
 	builds.startCurrent(t, env)
 	sides := builds.documentSides(t)
+	var directions, projects [2]string
+	// The independent writes share the live pair, not the documents. The parent keeps
+	// both process slots; only the checks that restart a process need to wait.
+	var running sync.WaitGroup
+	var afterCorpus [2]func(*testing.T)
 	for index, writer := range sides {
 		reader := sides[1-index]
-		t.Run(writer.name+" writes, "+reader.name+" reads", func(t *testing.T) {
-			project := uniqueProjectKey(t, "DOC")
-			writer.process.createProject(t, project, "Two builds")
-			t.Run("corpus", func(t *testing.T) {
-				requireCorpusCrossesBuilds(t, builds, writer, reader, project)
-			})
-			t.Run("approval carry", func(t *testing.T) {
-				requireApprovalCarriedAcrossBuilds(t, writer, reader, project)
-			})
-			t.Run("references", func(t *testing.T) {
-				requireReferencesKeptAcrossBuilds(t, builds, writer, reader, project)
+		directions[index] = writer.name + " writes, " + reader.name + " reads"
+		projects[index] = uniqueProjectKey(t, "DOC")
+		writer.process.createProject(t, projects[index], "Two builds")
+	}
+	for index, writer := range sides {
+		reader := sides[1-index]
+		running.Go(func() {
+			t.Run(directions[index]+" corpus", func(t *testing.T) {
+				requireCorpusCrossesBuilds(t, builds, writer, reader, projects[index])
 			})
 		})
+		running.Go(func() {
+			t.Run(directions[index], func(t *testing.T) {
+				project := projects[index]
+				t.Run("approval carry", func(t *testing.T) {
+					requireApprovalCarriedAcrossBuilds(t, writer, reader, project)
+				})
+				t.Run("references", func(t *testing.T) {
+					afterCorpus[index] = requireReferencesKeptAcrossBuilds(t, builds, writer, reader, project)
+				})
+			})
+		})
+	}
+	running.Wait()
+	for index, requireRebuiltEdges := range afterCorpus {
+		if requireRebuiltEdges != nil {
+			t.Run(directions[index]+" restores edges after rebuild", requireRebuiltEdges)
+		}
 	}
 }
 
@@ -707,6 +714,11 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 	type corpusDocument struct{ file, artifactID string }
 	var created []corpusDocument
 	files := corpusFiles(t, writer.corpus)
+	phase := time.Now()
+	// The assertions are about each document, not its issue. Create one owner, then keep a
+	// separate real document and socket for every file.
+	holder := createExcerptIssue(t, writer.process, project, "Corpus documents")
+	artifacts := "/api/v1/issues/" + holder + "/artifacts"
 	for _, file := range files {
 		markdown, err := os.ReadFile(filepath.Join(writer.corpus, file))
 		if err != nil {
@@ -719,12 +731,33 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 			t.Logf("%s: left out where the %s writes and the %s reads: %s", file, writer.name, reader.name, reason)
 			continue
 		}
-		_, artifactID := createDocument(t, writer.process, project, "Corpus "+file, string(markdown))
+		name := fmt.Sprintf("corpus-%d.md", len(created))
+		artifactID, version := uploadText(t, writer.process, artifacts, name, string(markdown), nil)
+		if version != 1 {
+			t.Fatalf("%s: the %s stored the corpus document at version %d, want 1", file, writer.name, version)
+		}
 		created = append(created, corpusDocument{file: file, artifactID: artifactID})
 	}
-	for _, document := range created {
-		waitForSettlementOwed(t, builds.database, document.artifactID, false)
+	t.Logf("created the corpus documents in %s", time.Since(phase))
+	phase = time.Now()
+	ids := make([]string, len(created))
+	for i := range created {
+		ids[i] = created[i].artifactID
 	}
+	if len(ids) == 0 {
+		t.Fatalf("no corpus documents were created from %s", writer.corpus)
+	}
+	testwait.Until(t, "every corpus document to settle (pending settlements)", func() (int, bool) {
+		var pending int
+		if err := builds.database.Pool.QueryRow(testwait.Context(t), `
+			select count(*) from doc_settlements_pending where artifact_id = any($1::uuid[])
+		`, ids).Scan(&pending); err != nil {
+			t.Fatalf("count corpus documents still owed a settlement: %v", err)
+		}
+		return pending, pending == 0
+	})
+	t.Logf("settled the corpus documents in %s", time.Since(phase))
+	phase = time.Now()
 	var sockets []*documentSocket
 	for _, document := range created {
 		file, artifactID := document.file, document.artifactID
@@ -743,8 +776,11 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 			t.Errorf("%s: the %s admits a socket with the %s page's parameters (%s) as %q, want %q",
 				file, reader.name, writer.name, writer.page, socket.scope, want)
 		}
+		socket.askRoomForState(t)
 		sockets = append(sockets, socket)
 	}
+	t.Logf("read and edited the corpus and started room sync in %s", time.Since(phase))
+	phase = time.Now()
 	// A close the server makes as it loads a socket's room, or as it takes the socket's first
 	// frames, comes before the room's answer to the socket's sync step 1, so once every room has
 	// answered, a socket still open was not closed on its admission. A close on a server timer after
@@ -753,13 +789,14 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 	for _, socket := range sockets {
 		socket.awaitRoomAnswer(t)
 	}
+	t.Logf("received the remaining room answers in %s", time.Since(phase))
 	for _, socket := range sockets {
 		if socket.closed() {
 			t.Errorf("the %s closed the socket it admitted for document %s: %v", reader.name, socket.artifactID, socket.endErr)
 		}
 	}
 	t.Logf("%d corpus documents of the %s read, took an edit and kept a socket open on the %s, admitted %s by a fleet reading version %d and creating up to %d",
-		len(files), writer.name, reader.name, admittedScope(writer, reader, fleet), fleet.minVersion, fleet.maxCreatable)
+		len(created), writer.name, reader.name, admittedScope(writer, reader, fleet), fleet.minVersion, fleet.maxCreatable)
 }
 
 // typedBlockID is the block id the typed-block document gives each typed block: tb-<type name>.
@@ -1357,7 +1394,7 @@ func waitForSettled(t *testing.T, builds *twoBuilds, artifactID string) {
 // forms the reader reads is unchanged, and a new one is added for the rest: the writer's forms
 // drain (docs.Service.RunRefsFormsReconciliation) indexes the text again and writes them back,
 // read here while both builds' loops run, with no hook a real deploy lacks.
-func requireReferencesKeptAcrossBuilds(t *testing.T, builds *twoBuilds, writer, reader documentSide, project string) {
+func requireReferencesKeptAcrossBuilds(t *testing.T, builds *twoBuilds, writer, reader documentSide, project string) func(*testing.T) {
 	shared, writerOnly := referencesMarkdown(t, writer.fixtures, reader.fixtures)
 	key, artifactID := createDocument(t, writer.process, project, "Every reference form", shared)
 	written := documentRefs(t, builds, artifactID)
@@ -1367,41 +1404,50 @@ func requireReferencesKeptAcrossBuilds(t *testing.T, builds *twoBuilds, writer, 
 	apart := hrefsReadApart(t, writer, reader)
 	appendParagraph(t, reader.process, artifactID, "Rewritten on the "+reader.name+".")
 	requireRefsKept(t, documentRefs(t, builds, artifactID), written, apart, "after the "+reader.name+" rewrote the body", writer.name, reader)
+	// Queue the independent rewrites before waiting. The normal worker pass can drain
+	// them together, and each wait below still reads the edges of its own document.
+	var rewritten documentEdgesWritten
+	var triggers formsTriggerDocuments
+	if writerOnly != "" {
+		rewritten = rewriteWriterOnlyReferences(t, builds, writer, reader, project, writerOnly)
+		if reader.process == builds.previous() && readsTabAddresses(t, writer.fixtures) && !readsTabAddresses(t, reader.fixtures) {
+			triggers = seedFormsTriggerDocuments(t, builds, writer, reader, project, key)
+		}
+	}
 	waitForSettled(t, builds, artifactID)
 	awaitReferencesSettled(t, builds, artifactID)
 	dropped := requireRefsKept(t, documentRefs(t, builds, artifactID), written, apart, "after the "+reader.name+"'s rewrite settled", writer.name, reader)
 	t.Logf("%d of the %d refs rows the %s wrote survived the %s's rewrite", len(written)-len(dropped), len(written), writer.name, reader.name)
 	if writerOnly == "" {
 		t.Logf("the %s's tables hold every reference form of the %s's: no body of forms only the %s reads", reader.name, writer.name, writer.name)
-		return
+		return nil
 	}
-	requireWriterOnlyReferencesBack(t, builds, writer, reader, project, writerOnly)
-	switch {
-	case reader.process != builds.previous():
-		t.Logf("the %s is not the previous build, whose rebuild-refs the trigger rows run", reader.name)
-	case !readsTabAddresses(t, writer.fixtures) || readsTabAddresses(t, reader.fixtures):
-		t.Logf("the tab addresses are not a form only the %s reads: no trigger row", writer.name)
-	default:
-		requireEachTriggerOwesTheDocument(t, builds, writer, reader, project, key)
+	requireWriterOnlyReferencesBack(t, builds, writer, reader, rewritten)
+	if triggers.versionOwed.id == "" {
+		return nil
+	}
+	return func(t *testing.T) {
+		requireEachTriggerOwesTheDocument(t, builds, writer, reader, triggers)
 	}
 }
 
-// requireWriterOnlyReferencesBack creates markdown, the forms only the writer's table holds, on the
-// writer, appends a paragraph on the reader, and waits through the shared wait until the
-// document's edges are the ones the writer wrote again: every refs row back, and no row of a kind
-// the writer wrote that it did not write, which would mean the writer's index of the reader's text
-// read one form as another target, and its blocks' edges as the writer wrote them. Until then the
-// reader's rewrite may have dropped rows of the kinds it extracts, which is logged; the wait runs
-// once the rewrite's settlement has run (waitForSettled), so a settlement that rewrites the
-// document after the edit has dropped them too.
-func requireWriterOnlyReferencesBack(t *testing.T, builds *twoBuilds, writer, reader documentSide, project, markdown string) {
+// rewriteWriterOnlyReferences records the writer's edges before it has the reader edit the text.
+// The reader may drop the edges it cannot read, which this logs before waiting for the writer.
+func rewriteWriterOnlyReferences(t *testing.T, builds *twoBuilds, writer, reader documentSide, project, markdown string) documentEdgesWritten {
 	_, artifactID := createDocument(t, writer.process, project, "Every reference form only the writer reads", markdown)
-	written, writtenBlocks := documentRefs(t, builds, artifactID), documentBlockEdges(t, builds, artifactID)
+	written := documentEdgesWritten{id: artifactID, refs: documentRefs(t, builds, artifactID), blocks: documentBlockEdges(t, builds, artifactID)}
 	appendParagraph(t, reader.process, artifactID, "Rewritten on the "+reader.name+".")
-	if lost, _ := refRowsMoved(documentRefs(t, builds, artifactID), written); len(lost) > 0 {
+	if lost, _ := refRowsMoved(documentRefs(t, builds, artifactID), written.refs); len(lost) > 0 {
 		t.Logf("after the %s rewrote the body of the forms only the %s reads, it dropped %d of the %d rows the %s wrote:\n%s",
-			reader.name, writer.name, len(lost), len(written), writer.name, refRowsText(lost))
+			reader.name, writer.name, len(lost), len(written.refs), writer.name, refRowsText(lost))
 	}
+	return written
+}
+
+// requireWriterOnlyReferencesBack waits until the rewrite has settled and the writer's edges
+// are back, with no new rows of kinds the writer indexed.
+func requireWriterOnlyReferencesBack(t *testing.T, builds *twoBuilds, writer, reader documentSide, rewrite documentEdgesWritten) {
+	artifactID, written, writtenBlocks := rewrite.id, rewrite.refs, rewrite.blocks
 	waitForSettled(t, builds, artifactID)
 	testwait.Until(t, fmt.Sprintf("all %d refs rows and %d block edges the %s wrote of the forms only it reads to be back after the %s's rewrite",
 		len(written), len(writtenBlocks), writer.name, reader.name), func() (string, bool) {
@@ -1481,6 +1527,22 @@ func formsOwed(t *testing.T, builds *twoBuilds, artifactID string) bool {
 	return owed
 }
 
+type formsTriggerDocuments struct {
+	onlyForms, twice, versionOwed documentEdgesWritten
+}
+
+func seedFormsTriggerDocuments(t *testing.T, builds *twoBuilds, writer, reader documentSide, project, key string) formsTriggerDocuments {
+	t.Helper()
+	_, twin := createDocument(t, writer.process, project, "Forms only the writer reads, written by it", formsOnlyMarkdown(key))
+	onlyForms := writtenEdges(t, builds, twin)
+	_, issueTwice := createDocument(t, writer.process, project, "The issue twice", issueTwiceMarkdown(key))
+	twice := writtenEdges(t, builds, issueTwice)
+	// A version alone: the reader creates the same text the writer indexed in twin.
+	_, readerWrote := createDocument(t, reader.process, project, "Forms only the writer reads, written by the reader", formsOnlyMarkdown(key))
+	versionOwed := documentEdgesWritten{id: readerWrote, refs: onlyForms.refs, blocks: onlyForms.blocks}
+	return formsTriggerDocuments{onlyForms: onlyForms, twice: twice, versionOwed: versionOwed}
+}
+
 // requireEachTriggerOwesTheDocument shows each trigger that owes the writer (X, this build) a
 // document the reader (Y, the previous build, which reads no tab address) re-indexed needed on its
 // own, each through a re-index the other two do not see:
@@ -1500,15 +1562,9 @@ func formsOwed(t *testing.T, builds *twoBuilds, artifactID string) bool {
 // X, started again, must then write both documents' edges back. A run with any one of the three
 // triggers removed fails its own step, where today's rewrite row passes with either of the first
 // two removed. The rows stop and restart both builds' processes, and so run last.
-func requireEachTriggerOwesTheDocument(t *testing.T, builds *twoBuilds, writer, reader documentSide, project, key string) {
-	_, twin := createDocument(t, writer.process, project, "Forms only the writer reads, written by it", formsOnlyMarkdown(key))
-	onlyForms := writtenEdges(t, builds, twin)
-	_, issueTwice := createDocument(t, writer.process, project, "The issue twice", issueTwiceMarkdown(key))
-	twice := writtenEdges(t, builds, issueTwice)
-
-	// A version alone: the reader creates the same text the writer indexed in twin.
-	_, readerWrote := createDocument(t, reader.process, project, "Forms only the writer reads, written by the reader", formsOnlyMarkdown(key))
-	versionOwed := documentEdgesWritten{id: readerWrote, refs: onlyForms.refs, blocks: onlyForms.blocks}
+func requireEachTriggerOwesTheDocument(t *testing.T, builds *twoBuilds, writer, reader documentSide, documents formsTriggerDocuments) {
+	onlyForms, twice, versionOwed := documents.onlyForms, documents.twice, documents.versionOwed
+	twin, issueTwice := onlyForms.id, twice.id
 	// The waits on a build's block index here (this one, the wait for the writer's documents to owe
 	// nothing, the reader's below and the writer's last) wait with Until, which has no minute: a
 	// block index drains every docs.BlockIndexReconcileInterval (30 s), a document owed stays owed

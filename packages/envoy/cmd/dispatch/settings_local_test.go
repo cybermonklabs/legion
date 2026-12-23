@@ -379,6 +379,27 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HORIZON_WARN_EVERY": "250ms"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
+	"DISPATCH_TEST_BLOCK_INDEX_WAKE": func(t *testing.T) {
+		refusedWith(t, map[string]string{"DISPATCH_TEST_BLOCK_INDEX_WAKE": "1"}, "DISPATCH_TEST_HOOKS=1 required")
+		if boot := resolveWith(t, map[string]string{}); boot.BlockIndexTestWake {
+			t.Error("the block-index wake is enabled without a test setting")
+		}
+		if boot := resolveWith(t, map[string]string{
+			"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_BLOCK_INDEX_WAKE": "1",
+		}); !boot.BlockIndexTestWake {
+			t.Error("the test setting did not enable the block-index wake")
+		}
+	},
+	migrateTestRetryBudgetSetting: func(t *testing.T) {
+		refusedWith(t, map[string]string{migrateTestRetryBudgetSetting: "6s"}, "DISPATCH_TEST_HOOKS=1 required")
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", migrateTestRetryBudgetSetting: "0s"}, "expected a positive Go duration")
+		if boot := resolveWith(t, map[string]string{}); boot.MigrateTestRetryBudget != 0 {
+			t.Errorf("default migration retry budget = %s; want the zero value that keeps production's", boot.MigrateTestRetryBudget)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", migrateTestRetryBudgetSetting: "6s"}); boot.MigrateTestRetryBudget != 6*time.Second {
+			t.Errorf("migration retry budget = %s; want 6s", boot.MigrateTestRetryBudget)
+		}
+	},
 	"DISPATCH_TEST_EDIT_NOTICE_QUIET": func(t *testing.T) {
 		const shortQuiet = 3 * time.Second
 		boot := resolveWith(t, map[string]string{

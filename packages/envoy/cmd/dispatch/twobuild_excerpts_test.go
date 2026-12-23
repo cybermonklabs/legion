@@ -121,13 +121,19 @@ func soloDatabase(t *testing.T, binary twoBuildExecutable) *store.Store {
 	return database
 }
 
+func excerptEnv() map[string]string {
+	env := referenceEnv()
+	env[blockIndexWakeSetting] = "1"
+	return env
+}
+
 func (s *excerptSide) start(t *testing.T) {
 	t.Helper()
 	options := dispatchOptions{
 		NATSURL:    s.nats,
 		SigningKey: multiprocessSigningKey,
 		WebDist:    s.webDist,
-		Env:        referenceEnv(),
+		Env:        excerptEnv(),
 	}
 	s.process = s.binary.start(t, s.databaseURL, options)
 	waitTwoBuildHealthy(t, s.process)
@@ -140,6 +146,24 @@ func (s *excerptSide) stop(t *testing.T) {
 	}
 	stop(t, s.process)
 	s.process = nil
+}
+
+// When the release has no test wake, its boot pass can drain the work instead. Keep the database
+// and every owed row, clearing only the period marker so startup can take the real leased pass.
+func (s *excerptSide) releaseForIndex(t *testing.T, release func(), sameSource bool) {
+	t.Helper()
+	if sameSource {
+		release()
+		return
+	}
+	s.stop(t)
+	if _, err := s.database.Pool.Exec(testwait.Context(t), `
+		delete from duty_passes where lease = $1 or starts_with(lease, $1 || '/')
+	`, docs.BlockIndexLease); err != nil {
+		t.Fatalf("%s: free the block-index pass for startup: %v", s.name, err)
+	}
+	release()
+	s.start(t)
 }
 
 // rebuildRefs runs s.binary's `rebuild-refs` subcommand against s.database with referenceServerURL.
@@ -204,7 +228,20 @@ var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, decision
 // each of them, and is also registered with t.Cleanup.
 func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, processes ...*dispatchProcess) func() {
 	t.Helper()
-	return holdWorkerLeases(t, label, database, append([]string{docs.ReferenceExcerptLease, docs.BlockIndexLease}, formsLeases...), processes...)
+	release := holdWorkerLeases(t, label, database, append([]string{docs.ReferenceExcerptLease, docs.BlockIndexLease}, formsLeases...), processes...)
+	return func() {
+		release()
+		// A running build that knows this wake can drain now. An earlier release still
+		// uses its own periodic pass; both waits inspect what their servers actually wrote.
+		wakeTwoBuildBlockIndex(t, database)
+	}
+}
+
+func wakeTwoBuildBlockIndex(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(testwait.Context(t), `select pg_notify($1, '')`, blockIndexTestWakeChannel); err != nil {
+		t.Fatalf("wake the block-index pass: %v", err)
+	}
 }
 
 // holdWorkerLeases takes, on one dedicated session of database, the session-level two-key advisory
@@ -951,6 +988,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	ctx := context.Background()
 	prevBuild := openPreviousBuild(t)
 	currBinary := currentTwoBuildExecutable(t)
+	_, currentCommit := twoBuildCurrentSource(t)
+	sameSource := prevBuild.commit == currentCommit
 
 	prev := newExcerptSide(t, "previous build ("+shortCommit(prevBuild.commit)+")", prevBuild.executable(), prevBuild.path("web"))
 	curr := newExcerptSide(t, "current build", currBinary, "")
@@ -1199,8 +1238,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantExcerptText: "same.md",
 	})
 
-	releasePrev()
 	releaseCurr()
+	prev.releaseForIndex(t, releasePrev, sameSource)
 	waitForExcerptSettlement(t, prev.name, prev.database, []string{notesPrev.ID, heavyPrev.ID, samePrev.ID}, prev.process)
 	waitForExcerptSettlement(t, curr.name, curr.database, []string{notesCurr.ID, heavyCurr.ID, sameCurr.ID}, curr.process)
 	compareAcrossSides(t, prev, curr, crossSideCheck{
@@ -1328,8 +1367,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantNodeKind:    "artifact",
 		wantExcerptText: "rebuilt.md",
 	})
-	releasePrev()
 	releaseCurr()
+	prev.releaseForIndex(t, releasePrev, sameSource)
 	waitForExcerptSettlement(t, prev.name, prev.database, []string{notesPrev.ID, heavyPrev.ID, samePrev.ID, rebuiltPrev.ID}, prev.process)
 	waitForExcerptSettlement(t, curr.name, curr.database, []string{notesCurr.ID, heavyCurr.ID, sameCurr.ID, rebuiltCurr.ID}, curr.process)
 	compareAcrossSides(t, prev, curr, crossSideCheck{
@@ -1698,6 +1737,8 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
+	_, currentCommit := twoBuildCurrentSource(t)
+	sameSource := builds.build.commit == currentCommit
 
 	// Make the rollback twin at the start of the test: migrated and served by the previous binary
 	// alone, which also decides directly from the binary itself whether it holds
@@ -1710,8 +1751,8 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	// for its migration. The shared pair and rollback twin run three processes at once.
 	dispatchSlots.reserve(t, 3)
 
-	prev := builds.startPrevious(t, referenceEnv())
-	curr := builds.startCurrent(t, referenceEnv())
+	prev := builds.startPrevious(t, excerptEnv())
+	curr := builds.startCurrent(t, excerptEnv())
 	twin.start(t)
 
 	targetProject := uniqueProjectKey(t, "RLT")
@@ -1829,6 +1870,7 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	// v5: upload of a version over 2,000 blocks by this build; read before and after drains.
 	v5MD := "# Roll\n\n" + keepText + "\n\n" + editV5 + "\n\n" + secondV5 + "\n\nUncited large marker five.\n\n" + largeListTail(excerptItemsOverBlockBound)
 	releaseShared := holdExcerptWorkerLeases(t, "shared database", builds.database, prev, curr)
+	releaseTwin := holdExcerptWorkerLeases(t, twin.name, twin.database, twin.process)
 	uploadExcerptDoc(t, curr, holderKey, "roll.md", v5MD)
 	uploadExcerptDoc(t, twin.process, holderKey, "roll.md", v5MD)
 	if idx := readDocumentBlockIndexVersion(t, "shared database", builds.database, rollDoc.ID); idx != nil {
@@ -1852,6 +1894,7 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 		t.Fatalf("v5 large upload before drains tSecond = %#v, want artifact edge with document name roll.md", beforeSecond.Edges)
 	}
 	releaseShared()
+	twin.releaseForIndex(t, releaseTwin, sameSource)
 	waitForExcerptSettlement(t, "shared database", builds.database, []string{rollDoc.ID}, prev, curr)
 	waitForExcerptSettlement(t, twin.name, twin.database, []string{twinDoc.ID}, twin.process)
 	compareBothBuildsOnShared(t, "v5 large upload after drains", builds.database, prev, curr,
@@ -1891,6 +1934,7 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 		t.Fatalf("read stored v7 markdown on twin database: %v", err)
 	}
 	releaseShared = holdExcerptWorkerLeases(t, "shared database", builds.database, prev, curr)
+	releaseTwin = holdExcerptWorkerLeases(t, twin.name, twin.database, twin.process)
 	uploadExcerptDoc(t, curr, holderKey, "roll.md", v7MDShared)
 	uploadExcerptDoc(t, twin.process, holderKey, "roll.md", v7MDTwin)
 	if idx := readDocumentBlockIndexVersion(t, "shared database", builds.database, rollDoc.ID); idx != nil {
@@ -1905,6 +1949,7 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 		builds.previousName(), builds.currentName(), rollDoc.RefKey, rollDoc.ID,
 		[]string{tKeep, tEdit, tSecond}, nil)
 	releaseShared()
+	twin.releaseForIndex(t, releaseTwin, sameSource)
 	waitForExcerptSettlement(t, "shared database", builds.database, []string{rollDoc.ID}, prev, curr)
 	waitForExcerptSettlement(t, twin.name, twin.database, []string{twinDoc.ID}, twin.process)
 	compareBothBuildsOnShared(t, "v8 unrendered upload after drains", builds.database, prev, curr,
@@ -2105,6 +2150,8 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 	t.Parallel()
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
+	_, currentCommit := twoBuildCurrentSource(t)
+	sameSource := builds.build.commit == currentCommit
 
 	// The twin, migrated and served by the previous binary alone. Its schema says whether that
 	// build reads the owed row: a release before migration 20261205112557 holds no
@@ -2292,7 +2339,7 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 	}
 	writeBackoffOneHour(t, "shared database", builds.database, doc.ID, owedVersion)
 	releaseSharedExcerpts()
-	prev := builds.startPrevious(t, referenceEnv())
+	prev := builds.startPrevious(t, excerptEnv())
 	prev.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
 	rolledBack := &excerptSide{
 		name:        "rolled-back " + builds.previousName(),
@@ -2327,9 +2374,12 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 	// database settles, the rolled-back build answers the latest version's cut of each mention as
 	// the twin does.
 	clearBackoffAndNotify(t, "shared database", builds.database, doc.ID)
-	releaseSharedIndex()
-	releaseTwin()
-	waitForExcerptSettlementAs(t, rolledBack.name, rolledBack.database, prevReadsOwed, []string{doc.ID}, prev)
+	rolledBack.releaseForIndex(t, func() {
+		releaseSharedIndex()
+		wakeTwoBuildBlockIndex(t, rolledBack.database)
+	}, sameSource)
+	twin.releaseForIndex(t, releaseTwin, sameSource)
+	waitForExcerptSettlementAs(t, rolledBack.name, rolledBack.database, prevReadsOwed, []string{doc.ID}, rolledBack.process)
 	waitForExcerptSettlement(t, twin.name, twin.database, []string{twinDoc.ID}, twin.process)
 	compareWithTwin("after the rollback's drains", rolledBack, "block", latestCuts)
 	requireOwedLikeTwin("after the rollback's drains", rolledBack)
