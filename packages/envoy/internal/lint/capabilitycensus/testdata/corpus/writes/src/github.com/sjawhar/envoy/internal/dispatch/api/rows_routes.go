@@ -10,6 +10,7 @@ import (
 // handleSteps serves POST /api/v2/writes/steps: it stores the step's display tree.
 func (s *server) handleSteps(w http.ResponseWriter, r *http.Request) {
 	s.storeStepTree(r.Context(), r.URL.Path)
+	s.storeStepTreeQuoted(r.Context(), r.URL.Path)
 }
 
 // handleComments serves POST /api/v2/writes/comments: it stores the comment's display trees, marks
@@ -37,6 +38,18 @@ func (s *server) storeStepTree(ctx context.Context, key string) {
 		return
 	}
 	if _, err := pool.Exec(ctx, `insert into display_trees (key) values ($1) on conflict do nothing`, key); err != nil {
+		return
+	}
+}
+
+// A write beneath a Drops stop, of a table named in quotes, that the pins do not hold.
+// corpus: writes/beneath-drops-quoted-unpinned
+func (s *server) storeStepTreeQuoted(ctx context.Context, key string) {
+	pool, err := s.readyPool()
+	if err != nil {
+		return
+	}
+	if _, err := pool.Exec(ctx, `insert into "display_trees" (key) values ($1) on conflict do nothing`, key); err != nil {
 		return
 	}
 }

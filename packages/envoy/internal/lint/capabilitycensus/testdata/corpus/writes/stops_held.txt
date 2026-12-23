@@ -18,6 +18,9 @@ walk api.server.storeCommentTreeRows	caller api.server.handleComments	1
 walk api.server.storeStepTree	api.stepKeyValue.Value writes step_key_values	1
 walk api.server.storeStepTree	api.stepTracer.TraceQueryStart writes step_traces	1
 walk api.server.storeStepTree	caller api.server.handleSteps	1
+walk api.server.storeStepTreeQuoted	api.stepKeyValue.Value writes step_key_values	1
+walk api.server.storeStepTreeQuoted	api.stepTracer.TraceQueryStart writes step_traces	1
+walk api.server.storeStepTreeQuoted	caller api.server.handleSteps	1
 walk api.server.storeTreesDetached	api.server.storeTreesDetached writes display_trees	1
 walk api.server.storeTreesDetached	api.stepKeyValue.Value writes step_key_values	1
 walk api.server.storeTreesDetached	api.stepTracer.TraceQueryStart writes step_traces	1
