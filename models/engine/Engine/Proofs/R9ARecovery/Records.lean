@@ -12,6 +12,7 @@ import Engine.Proofs.R9ARecovery.DecisionService
 import Engine.Proofs.R9ARecovery.TerminalIntent
 import Engine.Proofs.R9ARecovery.AskService
 import Engine.Proofs.R9ARecovery.WorkerOutcome
+import Engine.Proofs.R9ARecovery.DrainOutcome
 
 namespace Engine.V7.Contracts.Proofs.R9ARecovery
 
