@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Beside a Legion bridge that takes receipts, the receipts connection's opening line lists taken in its reads, and the plugin takes the bridge's taken line, which that bridge sends where an echo or a result naming a person's Send proves its take only after its transcript_unread answer or line: the plugin posts the line's report as the attempt's taken receipt over the cannot-tell reply, or in its place where that reply has not posted, once, and acknowledges the line only once the receipt is posted. The Send's written receipt at the bridge's settled line still replaces it, and a watch that line already ended posts no taken receipt.
+time: 2026-12-23T03:55:51Z
+custom:
+  Issue: pr7226
