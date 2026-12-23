@@ -6,7 +6,6 @@ lock_held_loss_test.go 1 pending
 lost_reply_relay_test.go 1 pending
 marker_gate_test.go 2 pending
 missing_buckets_known_grant_test.go 1 pending
-missing_buckets_open_test.go 1 pending
 missing_buckets_process_test.go 4 pending
 missing_buckets_split_test.go 1 pending
 missing_ci_state_test.go 1 pending
