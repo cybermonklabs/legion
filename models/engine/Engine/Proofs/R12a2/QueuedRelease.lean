@@ -600,14 +600,15 @@ theorem repeatedReleaseFencesSend (merge : OpaqueMerge.State) (id : SessionId) :
   case fleet =>
     subst_vars
     exact (fences.1 _ _ _ actual).elim
-  case gap event =>
-    cases event <;> simp [timedEvent, RuleRunner.Event.capturedFleet] at selected
-    subst_vars
-    exact (fences.2 _ _ _ actual).elim
-  case dutyInput =>
-    cases ‹NativeDuties.Duty› <;> simp [timedEvent, RuleRunner.Event.capturedFleet] at selected
-  case duties =>
-    cases ‹NativeDuties.Event› <;> simp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent] at selected
+  case gap =>
+    have off : ((repeatedRun merge).state m).gap = none :=
+      congrArg (fun x => x.2.1) (roundTransport merge m)
+    cases actual
+    have on := ‹((repeatedRun merge).state m).gap = some _›
+    rw [off] at on
+    cases on
+  case dutyInput => cases ‹NativeDuties.Duty› <;> cases selected
+  case duties => cases ‹NativeDuties.Event› <;> cases selected
 
 #print axioms repeatedReleaseFencesSend
 
@@ -616,14 +617,15 @@ private theorem gapRecordsPending {s : RuleRunner.State} {episode : Nat} (h : Pa
   have cfg : (ended s episode).native.limits = some {} := by
     simp [ended, queueNext, NativeState.recordReleaseEnd, h.active, h.limits]
   change (match (ended s episode).native.limits, TimedFleet.Event.finishRelease episode with
-    | some _, .finishRelease ep =>
-      match (timed s).starts 3, (timed s).sent 3, (timed s).results 3, (world s).daemon.attempts 3 with
+    | some _, .finishRelease ep => fun id =>
+      match (timed s).starts id, (timed s).sent id, (timed s).results id, (world s).daemon.attempts id with
       | some clock, none, none, some ⟨key, role, .pending⟩ =>
         if key = clock.key ∧ role = clock.role then some (ep, clock) else none
       | _, _, _, _ => none
-    | _, _ => (ended s episode).native.releasePending 3) = some (episode, ticket)
+    | _, _ => (ended s episode).native.releasePending) 3 = some (episode, ticket)
+  rw [cfg]
   obtain ⟨ticketAt, unsent, unanswered, attempt⟩ := h.pending
-  rw [cfg, ticketAt, unsent, unanswered, attempt] <;> simp
+  rw [ticketAt, unsent, unanswered, attempt] <;> simp
 
 private theorem queueExpiryRequires {rules : Rules} {s t : RuleRunner.State} {part id}
     (move : RuleRunner.Step rules s part (.queueExpired id) t) :
@@ -735,7 +737,7 @@ private theorem everyRoundPhase (merge : OpaqueMerge.State) (n : Nat) {P : RuleR
 
 private theorem repeatedPending (merge : OpaqueMerge.State) (n : Nat) :
     PendingStart ((repeatedRun merge).state n) 3 ticket := by
-  apply everyRoundPhase
+  apply everyRoundPhase merge n (P := fun s => PendingStart s 3 ticket)
   intro q j bound
   have frame := repeatsFrame merge q
   have phases : j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 ∨ j = 4 := by omega
@@ -747,7 +749,7 @@ private theorem repeatedIssue (merge : OpaqueMerge.State) (n : Nat) :
     induction q with
     | zero => rfl
     | succ _ prior => exact prior
-  apply everyRoundPhase
+  apply everyRoundPhase merge n (P := fun s => (world s).dispatch.issues 0 = some issue)
   intro q j bound
   have phases : j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 ∨ j = 4 := by omega
   rcases phases with h | h | h | h | h <;> rw [h] <;> exact frozen q
@@ -762,9 +764,9 @@ private theorem neverChoseSendOrCancel (merge : OpaqueMerge.State) (n : Nat) :
   rcases phases with h | h | h | h | h <;> rw [h] <;> exact
     ⟨(by intro bad; cases bad), (by intro _ bad; cases bad)⟩
 
-/-- Even while time passes, the pending ticket is neither sent nor made
-obsolete. Its mode stamp is the projection of the actual zero-epoch row;
-inside this suffix no new start record replaces the carried ticket. -/
+/-- No suffix edge sends, replaces, cancels, or changes the mode of the
+carried ticket. The suffix alone has no authoring edge, so its projection
+defaults to epoch zero; a joined run must use its original authoring edge. -/
 theorem repeatedReleaseKeepsExactTicket (merge : OpaqueMerge.State) (inputs : InputTrace) :
     ∀ n, ¬ StartSent (repeatedRun merge) n 3 key ∧
       ¬ StartNoLongerOwed (repeatedRun merge) (project (repeatedRun merge) inputs) n 3 key := by
@@ -848,7 +850,10 @@ private theorem beginHasQueue (merge : OpaqueMerge.State) (n episode : Nat)
 matching end commands. Other handlers, sender responses, and runtime input
 are not invented by this suffix. -/
 theorem repeatedReleaseFitsScript (merge : OpaqueMerge.State) : FitsInputs (repeatedRun merge) releaseScript := by
-  refine ⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, rfl⟩
+  refine ⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_,
+    ?_, ?_, ?_, ?_,
+    ?_, ?_, ?_, ?_, ?_, ?_,
+    ?_, ?_, ?_, rfl⟩
   · intro n entry seen
     change nativeInputAt (roundEvent (n / 5) (n % 5)) = some entry at seen
     rw [releaseScriptAt]
@@ -888,13 +893,7 @@ theorem repeatedReleaseFitsScript (merge : OpaqueMerge.State) : FitsInputs (repe
     rw [releaseScriptAt]
     change roundInput (n / 5) (n % 5) = some (.releaseEnd episode) ↔
       roundEvent (n / 5) (n % 5) = .releaseEndInput episode
-    rcases relevantPhase n with h | h | h | h | h <;> rw [h]
-    · exact ⟨(by intro bad; cases bad), (by intro bad; cases bad)⟩
-    · exact ⟨(by intro bad; cases bad), (by intro bad; cases bad)⟩
-    · exact ⟨fun eq => congrArg RuleRunner.Event.releaseEndInput (Option.some.inj eq),
-        fun eq => congrArg (fun ep => some (.releaseEnd ep)) (RuleRunner.Event.releaseEndInput.inj eq)⟩
-    · exact ⟨(by intro bad; cases bad), (by intro bad; cases bad)⟩
-    · exact ⟨(by intro bad; cases bad), (by intro bad; cases bad)⟩
+    rcases relevantPhase n with h | h | h | h | h <;> simp [h, roundInput, roundEvent]
   · intro n id impossible
     change roundEvent (n / 5) (n % 5) = .request (.lose id) at impossible
     rcases relevantPhase n with h | h | h | h | h <;> rw [h] at impossible <;> cases impossible
@@ -946,6 +945,175 @@ theorem repeatedReleaseCausalScript (merge : OpaqueMerge.State) :
 
 #print axioms repeatedReleaseCausalScript
 #print axioms repeatedReleaseFitsScript
+
+private theorem shareFleetEdge {s t : RuleRunner.State} {p e}
+    (move : RuleRunner.Step Original s p (.fleet e) t)
+    (timing : ∀ f, Original.permitsNativeFleet s e f → skipsDrain.permitsNativeFleet s e f) :
+    RuleRunner.Step skipsDrain s p (.fleet e) t := by
+  cases move with
+  | fleet edge mode gap permit parent native drain =>
+    exact .fleet _ (.native (Audit.originalStep edge)) mode gap permit parent (timing _ native) drain
+  | admission edge mode gap permit parent native drain =>
+    exact .admission _ edge mode gap permit parent (timing _ native) drain
+  | parent edge mode gap permit native drain =>
+    exact .parent _ edge mode gap permit (timing _ native) drain
+
+private theorem shareGrantPrefix (merge : OpaqueMerge.State) (n : Nat) (early : n < 5) :
+    RuleRunner.Step skipsDrain (grantLaunchState merge n) (grantLaunchOwner n) (grantLaunchEvent n)
+      (grantLaunchState merge (n + 1)) := by
+  have edge := grantLaunchStep merge n (by omega)
+  rcases n with _ | _ | _ | _ | _ | n
+  · exact shareFleetEdge edge (fun _ h => h)
+  · cases edge with
+    | eligibility authorized native payload apply mode drain =>
+      exact .eligibility _ _ authorized (.native (Audit.originalStep native)) payload apply mode drain
+  · exact shareFleetEdge edge (fun _ h => h)
+  · exact shareFleetEdge edge (fun _ h => h)
+  · exact shareFleetEdge edge (fun _ h => ⟨h.1, rfl, h.2.2⟩)
+  · omega
+
+private def releasePrefixState (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  if n ≤ 5 then grantLaunchState merge n else
+    match n with
+    | 6 | 7 | 8 => starting merge
+    | 9 => paused merge
+    | 10 => queued merge
+    | 11 => finishing merge
+    | 12 => reopened merge
+    | _ => repaused merge
+
+private def releasePrefixEvent (n : Nat) : RuleRunner.Event :=
+  if n < 5 then grantLaunchEvent n else
+    match n with
+    | 5 => .sender (.offer (.grant 3))
+    | 6 => .sender (.arrive (.grant 3))
+    | 7 => .sender (.receive (.grant 3))
+    | 8 => .fleet (.beginRelease 1)
+    | 9 => .queueRelease 2 actor
+    | 10 => .releaseEndInput 1
+    | 11 => .fleet (.finishRelease 1)
+    | _ => .fleet (.beginRelease 2)
+
+private def releasePrefixOwner (n : Nat) : Part :=
+  if n < 5 then grantLaunchOwner n else if n = 5 then .dispatch else .daemon
+
+private def releasePrefixSenderEvent : Nat → Option SenderAction
+  | 5 => some (.offer (.grant 3))
+  | 6 => some (.arrive (.grant 3))
+  | 7 => some (.receive (.grant 3))
+  | _ => none
+
+private def releasePrefixSender (n : Nat) : SenderState :=
+  if n ≤ 5 then {} else if n = 6 then GrantMailbox.offered 3 else
+    if n = 7 then GrantMailbox.arrived 3 else settledGrantMail
+
+private theorem localEdge {rules : Rules} {s t : RuleRunner.State} {p e mail}
+    (step : RuleRunner.Step rules s p e t) (quiet : s.native.pendingInput = none) :
+    ComposedStep rules s mail p e none t mail :=
+  ⟨step, rfl, .inr (.inl (by simp [Rules.allowsNormal, quiet]))⟩
+
+private theorem sharedReleasePrefix (merge : OpaqueMerge.State) (n : Nat) (early : n < 12) :
+    ∀ rules, (rules = Original ∨ rules = skipsDrain) →
+      ComposedStep rules (releasePrefixState merge n) (releasePrefixSender n) (releasePrefixOwner n)
+        (releasePrefixEvent n) (releasePrefixSenderEvent n) (releasePrefixState merge (n + 1))
+        (releasePrefixSender (n + 1)) := by
+  intro rules allowed
+  by_cases boot : n < 5
+  · have here : n ≤ 5 := by omega
+    have next : n + 1 ≤ 5 := by omega
+    have noSender : releasePrefixSenderEvent n = none := by
+      rcases n with _ | _ | _ | _ | _ | n <;> first | rfl | omega
+    have quiet : (grantLaunchState merge n).native.pendingInput = none := by
+      rcases n with _ | _ | _ | _ | _ | n <;> first | rfl | omega
+    simp only [releasePrefixState, here, next, ite_true, releasePrefixSender, releasePrefixEvent, boot,
+      releasePrefixOwner, noSender]
+    rcases allowed with rfl | rfl
+    · exact localEdge (grantLaunchStep merge n (by omega)) quiet
+    · exact localEdge (shareGrantPrefix merge n boot) quiet
+  have phases : n = 5 ∨ n = 6 ∨ n = 7 ∨ n = 8 ∨ n = 9 ∨ n = 10 ∨ n = 11 := by omega
+  rcases phases with rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · exact (GrantMailbox.settleConfiguredGrant merge rules).1
+  · exact (GrantMailbox.settleConfiguredGrant merge rules).2.1
+  · exact (GrantMailbox.settleConfiguredGrant merge rules).2.2
+  · rcases allowed with rfl | rfl
+    · exact localEdge (beginFirst merge) rfl
+    · exact localEdge (shareFleetEdge (beginFirst merge)
+        (fun _ _ => ⟨trivial, Or.inl ⟨rfl, Or.inr (Or.inr (Or.inl rfl))⟩⟩)) rfl
+  · exact localEdge (.queueRelease _ 1 2 actor rfl (by decide) rfl) rfl
+  · exact localEdge (.releaseEndInput _ 1) rfl
+  · rcases allowed with rfl | rfl
+    · exact localEdge (finishFirst merge) rfl
+    · exact localEdge (shareFleetEdge (finishFirst merge) (fun _ h => h)) rfl
+
+/-- Both policies take the same configured boot, durable mailbox delivery,
+queued release input and matching completion. The mutant's very next edge
+reaches the already-indexed infinite suffix. -/
+theorem repeatedReleaseSharesBootPrefix (merge : OpaqueMerge.State) :
+    (∀ n < 12, ∀ rules, (rules = Original ∨ rules = skipsDrain) →
+      ComposedStep rules (releasePrefixState merge n) (releasePrefixSender n) (releasePrefixOwner n)
+        (releasePrefixEvent n) (releasePrefixSenderEvent n) (releasePrefixState merge (n + 1))
+        (releasePrefixSender (n + 1))) ∧
+      ComposedStep skipsDrain (releasePrefixState merge 12) (releasePrefixSender 12)
+        (releasePrefixOwner 12) (releasePrefixEvent 12) none ((repeatedRun merge).state 0)
+        ((repeatedRun merge).sender 0) ∧
+      ComposedStep Original (releasePrefixState merge 12) (releasePrefixSender 12) .daemon
+        (.fleet (.send 3)) none (sent merge) settledGrantMail :=
+  ⟨sharedReleasePrefix merge, localEdge (beginSecond merge) rfl, localEdge (sendOriginal merge) rfl⟩
+
+#print axioms repeatedReleaseSharesBootPrefix
+
+private def spliceRelease {α : Type} (before after : Nat → α) (n : Nat) : α :=
+  if n < 13 then before n else after (n - 13)
+
+/-- The mutant executes the same selected rule set from configured boot
+through every recurring pause. There is no policy switch at the splice. -/
+def repeatedReleaseFromBoot (merge : OpaqueMerge.State) : Runner skipsDrain where
+  state := spliceRelease (releasePrefixState merge) (repeatedRun merge).state
+  sender := spliceRelease releasePrefixSender (repeatedRun merge).sender
+  owner := spliceRelease releasePrefixOwner (repeatedRun merge).owner
+  event := spliceRelease releasePrefixEvent (repeatedRun merge).event
+  senderEvent := spliceRelease releasePrefixSenderEvent (repeatedRun merge).senderEvent
+  valid n := by
+    simp only [Nat.not_lt_zero, ite_false]
+    by_cases before : n < 12
+    · have here : n < 13 := by omega
+      have next : n + 1 < 13 := by omega
+      simpa only [spliceRelease, here, next, ite_true] using
+        sharedReleasePrefix merge n before skipsDrain (Or.inr rfl)
+    · by_cases cut : n = 12
+      · subst n
+        exact (repeatedReleaseSharesBootPrefix merge).2.1
+      · have here : ¬ n < 13 := by omega
+        have next : ¬ n + 1 < 13 := by omega
+        have advance : n + 1 - 13 = n - 13 + 1 := by omega
+        simpa only [spliceRelease, here, next, ite_false, Nat.not_lt_zero, advance] using
+          (repeatedRun merge).valid (n - 13)
+
+theorem repeatedReleaseBoots (merge : OpaqueMerge.State) : Boots (repeatedReleaseFromBoot merge) := by
+  exact ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩,
+    (by intro _ impossible; cases impossible), (by intro _ impossible; cases impossible), rfl, rfl⟩
+
+theorem repeatedReleaseFromBootClock (merge : OpaqueMerge.State) : ClockRuns (repeatedReleaseFromBoot merge) := by
+  intro n deadline
+  let q := max n deadline
+  refine ⟨13 + 5 * q, by dsimp [q]; have := Nat.le_max_left n deadline; omega, ?_⟩
+  have cut : ¬ 13 + 5 * q < 13 := by omega
+  have elapsed : 13 + 5 * q - 13 = 5 * q := by omega
+  have div : 5 * q / 5 = q := by omega
+  have modEq : 5 * q % 5 = 0 := by omega
+  change deadline ≤ (timed (spliceRelease _ (repeatedRun merge).state (13 + 5 * q))).now
+  rw [spliceRelease, ite_eq_right cut, elapsed]
+  change deadline ≤ (timed (roundState merge (5 * q / 5) (5 * q % 5))).now
+  rw [div, modEq]
+  change deadline ≤ (timed (repeats merge q)).now
+  rw [repeatedTime]
+  have := Nat.le_max_right n deadline
+  dsimp [q]
+  omega
+
+#print axioms repeatedReleaseFromBoot
+#print axioms repeatedReleaseBoots
+#print axioms repeatedReleaseFromBootClock
 
 #print axioms repeatedReleaseClockAndInputs
 
