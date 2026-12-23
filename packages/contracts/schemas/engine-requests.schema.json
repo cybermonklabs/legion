@@ -397,7 +397,7 @@
         "kind": { "const": "close" },
         "result": { "enum": ["verified", "cancelled"] },
         "target_issue": { "$ref": "engine-events.schema.json#/$defs/IssueKey" },
-        "reason": { "type": "string", "minLength": 1 }
+        "reason": { "type": "string", "pattern": "\\S" }
       },
       "if": { "properties": { "result": { "const": "cancelled" } } },
       "then": { "required": ["reason"] }

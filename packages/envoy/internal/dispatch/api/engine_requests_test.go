@@ -11,7 +11,12 @@ import (
 
 func newWorkLedgerRig(t *testing.T) (*brokerTokenRig, *brokerCaller, string, int64) {
 	t.Helper()
-	rig := newBrokerTokenRig(t)
+	return newWorkLedgerRigOn(t, testServerOptions{})
+}
+
+func newWorkLedgerRigOn(t *testing.T, options testServerOptions) (*brokerTokenRig, *brokerCaller, string, int64) {
+	t.Helper()
+	rig := newBrokerTokenRigOn(t, options)
 	key := createTestIssue(t, rig.handler, "WORK", "Engine work")
 	caller := newBrokerCaller(t)
 	for _, session := range []string{"architect", "worker"} {

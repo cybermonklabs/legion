@@ -127,28 +127,33 @@ func (s *server) storeEngineRequest(
 		return answer, false, err
 	}
 	owners := []store.Owner{store.IssueOwner(key)}
+	var projects []string
 	if req.MayClose {
 		if err := lockDeploymentIssueDependencies(ctx, tx); err != nil {
 			return answer, false, err
 		}
-		for _, target := range req.CloseTargets {
-			owners = append(owners, store.IssueOwner(target))
-		}
-		// The status write also emits child.status on the parent of each closed issue.
-		parents, err := tx.Query(ctx, `select distinct parent_key from issues where key=any($1) and parent_key is not null`, req.CloseTargets)
+		// Qualify a target by parentage under the deployment lock before taking its
+		// owner lock. A close also appends child.status to the target's parent.
+		rows, err := tx.Query(ctx, `select key,project_key,parent_key from issues
+			where (key=$2 or key=any($1)) and (key=$2 or parent_key=$2)`, req.CloseTargets, key)
 		if err != nil {
 			return answer, false, err
 		}
-		for parents.Next() {
-			var parent string
-			if err := parents.Scan(&parent); err != nil {
-				parents.Close()
+		for rows.Next() {
+			var target, project string
+			var parent *string
+			if err := rows.Scan(&target, &project, &parent); err != nil {
+				rows.Close()
 				return answer, false, err
 			}
-			owners = append(owners, store.IssueOwner(parent))
+			owners = append(owners, store.IssueOwner(target))
+			if parent != nil {
+				owners = append(owners, store.IssueOwner(*parent))
+			}
+			projects = append(projects, project)
 		}
-		parents.Close()
-		if err := parents.Err(); err != nil {
+		rows.Close()
+		if err := rows.Err(); err != nil {
 			return answer, false, err
 		}
 	}
@@ -221,6 +226,9 @@ func (s *server) storeEngineRequest(
 	if reason != "" {
 		answer = engineAnswerRefused(reason)
 	} else {
+		if err := events.LockEngineProjects(ctx, tx, projects); err != nil {
+			return answer, false, err
+		}
 		// A refusal is durable, but no writes made while evaluating its actions may survive it.
 		attempt, err := tx.Begin(ctx)
 		if err != nil {
@@ -290,7 +298,7 @@ func (s *server) storeEngineRequest(
 
 func engineRequestFencesIssueRevision(kind string) bool {
 	switch kind {
-	case "architect_authority", "admission_grant", "close_request":
+	case "architect_authority", "admission_grant":
 		return true
 	default:
 		return false

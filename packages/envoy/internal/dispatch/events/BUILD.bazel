@@ -4,6 +4,7 @@ go_library(
     name = "events",
     srcs = [
         "broker.go",
+        "engine_lock.go",
         "engine_work.go",
         "horizon.go",
         "horizon_sharing.go",

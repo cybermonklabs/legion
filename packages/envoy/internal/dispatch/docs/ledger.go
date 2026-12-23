@@ -119,10 +119,11 @@ type Ledger struct {
 	// builds it, on which a write made meanwhile in the ledger's transaction puts its statements
 	// (write). afterWrites are the steps the caller registered to run once that batch has run and
 	// before the commit (AfterWrites), in the order it registered them.
-	queue       []WriteStep
-	sealed      bool
-	batch       *store.WriteBatch
-	afterWrites []WriteStep
+	queue               []WriteStep
+	sealed              bool
+	batch               *store.WriteBatch
+	afterWrites         []WriteStep
+	verificationChanges []verificationChange
 	// artifacts is the address of each artifacts row this transaction creates and has not
 	// written yet, by artifact id (RegisterPendingArtifact), and issues the key of each issues
 	// row it creates and has not written yet (RegisterPendingIssue): the two rows a write
@@ -398,6 +399,10 @@ func (l *Ledger) runQueue(ctx context.Context, after func(context.Context) error
 		if err != nil {
 			return batch.SendFailed(ctx, l.writer, err)
 		}
+	}
+	l.queueVerificationChanges(&batch)
+	if l.writer == nil && len(l.verificationChanges) != 0 {
+		return batch.Send(ctx, l.tx)
 	}
 	return batch.Send(ctx, l.writer)
 }
@@ -1343,6 +1348,15 @@ func commitLedgers(ctx context.Context, tx pgx.Tx, ledgers ...*Ledger) error {
 			ledger.endRebuilds()
 		}
 	})
+	if err == nil {
+		for _, ledger := range ledgers {
+			if hook := ledger.service.afterLiveCommit; hook != nil {
+				for _, artifactID := range ledger.order {
+					hook(artifactID)
+				}
+			}
+		}
+	}
 	for _, ledger := range ledgers {
 		ledger.finishCommit(err)
 	}
@@ -1397,7 +1411,7 @@ func (l *Ledger) runAfterWrites(ctx context.Context) error {
 			return err
 		}
 	}
-	return nil
+	return l.refreshVerificationChanges(ctx)
 }
 
 // noteAppended notes to the compaction queue (noteStoredUpdates) the last version each append of
@@ -1561,6 +1575,7 @@ func (l *Ledger) Discard() {
 	l.sealed = true
 	l.queue = nil
 	l.afterWrites = nil
+	l.verificationChanges = nil
 	for _, artifactID := range l.order {
 		l.service.finishLiveWrite(l.live[artifactID])
 	}

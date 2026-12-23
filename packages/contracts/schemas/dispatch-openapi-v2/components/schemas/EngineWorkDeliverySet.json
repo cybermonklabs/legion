@@ -4,6 +4,9 @@
     "delivers": {
       "type": "string"
     },
+    "obsolete": {
+      "type": "boolean"
+    },
     "pull_requests": {
       "items": {
         "$ref": "#/components/schemas/EngineDeliveryPullRequest"
@@ -26,6 +29,7 @@
     "record_revision",
     "verification_version",
     "delivers",
+    "obsolete",
     "pull_requests"
   ],
   "type": "object"

@@ -56,10 +56,37 @@ func (s *server) tryEngineClose(ctx context.Context, tx pgx.Tx, issue engineIssu
 	var zero engineevent.EngineHTTPAnswer
 	closeWork := ctx.Value(engineCloseRequestKey{}).(*engineCloseRequestContext)
 	fact := issueCloseCoreFact{requestID: request, reason: "close", issue: issue}
-	if result == "verified" {
+	before, err := s.loadIssue(ctx, tx, issue.Key)
+	if err != nil {
+		return zero, err
+	}
+	if before.Status == "done" {
+		return committedWorkResult(engineevent.EngineRequestCloseRequestResult{Revision: int64(before.LastSeq)})
+	}
+	var conflict *parentStatusConflict
+	if s.deps.ParentStatusRule.holds(issue.Project) {
+		plan := issueWritePlan{steps: []issueWriteStep{{
+			key: issue.Key, title: before.Title, project: issue.Project, parentBefore: before.Parent,
+			statusBefore: before.Status, statusAfter: new("done"),
+		}}}
+		conflict, err = parentStatusConflictOf(ctx, tx, plan, s.deps.ParentStatusRule.holds, projectOfWorkActor(actor))
+		if err != nil {
+			return zero, err
+		}
+	}
+	if result == "verified" || conflict != nil {
 		basis, err := s.engineCloseBasisWithPlacement(ctx, tx, issue, revision, closeWork.placement[issue.Key])
 		if err != nil {
 			return zero, err
+		}
+		if conflict != nil {
+			if len(conflict.issues) == 0 {
+				// Report the blocked close without disclosing hidden descendants.
+				basis.miss("open_child", issue.Key)
+			}
+			for _, child := range conflict.issues {
+				basis.miss("open_child", child.Key)
+			}
 		}
 		if len(basis.Unmet) != 0 {
 			if refused, ok := ctx.Value(refusedCloseContextKey{}).(*refusedEngineClose); ok {
@@ -73,13 +100,6 @@ func (s *server) tryEngineClose(ctx context.Context, tx pgx.Tx, issue engineIssu
 			return engineAnswerRefused("writer_not_permitted"), nil
 		}
 		fact.basis = &basis
-	}
-	before, err := s.loadIssue(ctx, tx, issue.Key)
-	if err != nil {
-		return zero, err
-	}
-	if before.Status == "done" {
-		return committedWorkResult(engineevent.EngineRequestCloseRequestResult{Revision: int64(before.LastSeq)})
 	}
 	if result == "cancelled" {
 		fact.reason = "cancelled_by_parent"
@@ -129,7 +149,7 @@ func (s *server) applyWorkClose(ctx context.Context, tx pgx.Tx, origin engineIss
 	return s.tryEngineClose(ctx, tx, target, actor, decision.DecisionID, action.Result, revision, origin.Mode == "a2" || target.Key != origin.Key)
 }
 
-func (s *server) preloadWorkDecisionCloses(r *http.Request, requestID string, targets []string) (map[string]*closeCheckPlacement, error) {
+func (s *server) preloadWorkDecisionCloses(r *http.Request, request engineevent.EngineWorkDecisionRequest, targets []string, verify map[string]bool) (map[string]*closeCheckPlacement, error) {
 	if len(targets) == 0 {
 		return nil, nil
 	}
@@ -143,13 +163,18 @@ func (s *server) preloadWorkDecisionCloses(r *http.Request, requestID string, ta
 	var allowed bool
 	err = pool.QueryRow(ctx, `select exists (
 		select 1 from issues i where i.key=$1 and i.claimed_by->>'kind'='session' and i.claimed_by->>'id'=$2
-	) and not exists (select 1 from engine_requests where request_id=$3)`, origin, actor.ID, requestID).Scan(&allowed)
+		and i.run_epoch=$4 and i.mode_epoch=$5
+	) and not exists (select 1 from engine_requests where request_id=$3)`, origin, actor.ID, request.RequestID, request.RunEpoch, request.ModeEpoch).Scan(&allowed)
 	if err != nil || !allowed {
 		return nil, err
 	}
 	placements := make(map[string]*closeCheckPlacement, len(targets))
+	var settled []string
 	for _, target := range targets {
 		if _, seen := placements[target]; seen {
+			continue
+		}
+		if target == origin && !verify[target] {
 			continue
 		}
 		var parent *string
@@ -173,6 +198,14 @@ func (s *server) preloadWorkDecisionCloses(r *http.Request, requestID string, ta
 					continue
 				}
 			}
+		}
+		s.settleIssueBeforeClose(outlivingTheClient(r), target)
+		placements[target] = nil
+		settled = append(settled, target)
+	}
+	for _, target := range settled {
+		if !verify[target] {
+			continue
 		}
 		placement, err := s.preloadEngineCloseChecks(ctx, target)
 		if err != nil {

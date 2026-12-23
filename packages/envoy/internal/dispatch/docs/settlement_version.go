@@ -257,6 +257,9 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	if err := ledger.runQueue(ctx, nil); err != nil {
 		return settleDone, st.abandon(err)
 	}
+	if err := ledger.runAfterWrites(ctx); err != nil {
+		return settleDone, st.abandon(err)
+	}
 	st.published = ledger.events
 	// The commit marks the in-flight credits the version listed consumed before it releases the
 	// room's state, and the room updates the settlement stored marked stored (commitSettlement); a

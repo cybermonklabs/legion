@@ -364,7 +364,7 @@ func (r *closeCheckReads) defaultBranch(ctx context.Context, repo string) (strin
 	}
 	var branch string
 	err := r.q.QueryRow(ctx, `select coalesce(
-		(select default_branch from merge_window_repositories where repo=lower($1)),
+		(select default_branch from merge_window_repositories where lower(repo)=lower($1) order by repo limit 1),
 		(select min(base_ref) from repository_protected_bases where repo=lower($1) and source='github_default' having count(*)=1), '')`, repo).Scan(&branch)
 	if seen := r.defaults[repo].branch; seen != "" && seen != branch {
 		return "", err
@@ -388,13 +388,7 @@ func (s *server) closeBranchCheckStands(ctx context.Context, r *closeCheckReads,
 		if against == "" {
 			return false, nil
 		}
-		var pulls []delivery.MergedPullRequest
-		var err error
-		if strings.EqualFold(repo, against) {
-			pulls, err = s.deps.Attributor.MergeOfIssue(ctx, r.q, check.IssueKey, delivery.HeadAnswers{})
-		} else {
-			pulls, err = s.deps.Attributor.MergeIn(ctx, r.q, check.IssueKey, against, delivery.HeadAnswers{})
-		}
+		pulls, err := s.attributedCloseMerges(ctx, r.q, check.IssueKey, repo, against)
 		if err != nil {
 			return false, err
 		}
@@ -410,6 +404,27 @@ func (s *server) closeBranchCheckStands(ctx context.Context, r *closeCheckReads,
 		}
 		return closePassOnBranches(ctx, r, check, repo, subject, true)
 	}
+	against := repo
+	if scope != "" {
+		against = scope
+	}
+	if against != "" {
+		pulls, err := s.attributedCloseMerges(ctx, r.q, check.IssueKey, repo, against)
+		if err != nil {
+			return false, err
+		}
+		if len(pulls) > 1 && slices.ContainsFunc(pulls, func(p delivery.MergedPullRequest) bool { return p.MergedAt == nil }) {
+			return false, nil
+		}
+		if len(pulls) > 0 {
+			newest := closeMerge{repo: against, commit: pulls[0].MergeCommitSHA, branch: pulls[0].BaseRef}
+			if !slices.ContainsFunc(merges, func(m closeMerge) bool {
+				return strings.EqualFold(m.repo, newest.repo) && m.commit == newest.commit && m.branch == newest.branch
+			}) {
+				merges = append(slices.Clone(merges), newest)
+			}
+		}
+	}
 	stands := len(merges) != 0
 	for _, merge := range merges {
 		if merge.commit == "" || merge.branch == "" || (scope != "" && !strings.EqualFold(scope, merge.repo)) {
@@ -423,6 +438,13 @@ func (s *server) closeBranchCheckStands(ctx context.Context, r *closeCheckReads,
 		stands = stands && pass
 	}
 	return stands, nil
+}
+
+func (s *server) attributedCloseMerges(ctx context.Context, q queryer, issue, repository, against string) ([]delivery.MergedPullRequest, error) {
+	if strings.EqualFold(repository, against) {
+		return s.deps.Attributor.MergeOfIssue(ctx, q, issue, delivery.HeadAnswers{})
+	}
+	return s.deps.Attributor.MergeIn(ctx, q, issue, against, delivery.HeadAnswers{})
 }
 
 func closePassOnBranches(ctx context.Context, r *closeCheckReads, check displaymodel.CheckBlock, repo string, merge closeMerge, trunkOnly bool) (bool, error) {

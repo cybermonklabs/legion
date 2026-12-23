@@ -19,6 +19,7 @@ const (
 var requestValidators = sync.OnceValues(func() (map[string]*jsonschema.Schema, error) {
 	compiler := jsonschema.NewCompiler()
 	compiler.DefaultDraft(jsonschema.Draft2020)
+	compiler.AssertFormat()
 	for _, input := range []struct{ url, source string }{
 		{engineRequestURL, RequestJSONSchema}, {engineEventURL, EventJSONSchema},
 	} {

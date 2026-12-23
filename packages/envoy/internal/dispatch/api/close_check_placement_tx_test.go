@@ -37,6 +37,7 @@ func TestCloseCheckPlacementRechecksHeadAndDeliveryRevisionInTransaction(t *test
 	}
 	record := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+key+"/results", map[string]string{
 		"check": "files", "verdict": "pass", "commit": head, "observed": "The files were present.",
+		"negative_control": "Remove the delivered file; the check refuses the incomplete tree.",
 	}, "alice")
 	requireTaken(t, "record the check", record, http.StatusCreated)
 	preloaded, err := rig.served.preloadEngineCloseChecks(ctx, key)

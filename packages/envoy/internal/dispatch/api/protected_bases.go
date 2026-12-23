@@ -4,15 +4,12 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
-
-type protectedBasesInput struct {
-	BaseRefs []string `json:"base_refs" required:"true" nullable:"false" description:"Explicit protected branch names for the repository."`
-}
 
 type protectedBasesResponse struct {
 	BaseRefs []string `json:"base_refs" nullable:"false" description:"Protected branch names, including the seeded GitHub default if one is known."`
@@ -35,7 +32,7 @@ func (s *server) putProtectedBases(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidProject, "expected a GitHub repository as owner/name")
 		return
 	}
-	input := v2Body[protectedBasesInput](r)
+	input := v2Body[engineevent.EngineProtectedBasesRequest](r)
 	for _, branch := range input.BaseRefs {
 		if branch == "" || branch != strings.TrimSpace(branch) {
 			writeError(w, r, apicode.InvalidProject, "base_refs must contain nonempty branch names")

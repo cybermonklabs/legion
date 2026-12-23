@@ -145,9 +145,10 @@ A2 is supported only on the rig until E16; do not set it on a production project
 
 On an A2 rig issue, `dispatch work read --issue KEY` prints the current work record.
 Use `dispatch work decide --issue KEY --file decision.json` to record a decision, and
-`dispatch work delivery-set --issue KEY --file delivery.json` to bind the pull requests to the
-current record and approved verification. Use `dispatch work report --issue KEY --file report.json`
-to report the outcome of the attempt assigned to your session.
+`dispatch work delivery-set --issue KEY --file delivery.json` to bind pull requests to tasks and approved verification.
+A later session request for a task in the set marks the set `obsolete`.
+If you request a merger for a task already in the set, write the set again before closing.
+Use `dispatch work report --issue KEY --file report.json` to report the outcome of the attempt assigned to your session.
 After a write loses its reply, resend the same JSON body and request ID.
 
 `dispatch work close --issue KEY --result verified` closes only on current checks and delivery.

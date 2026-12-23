@@ -18,15 +18,18 @@ func TestVerifiedCloseUsesCheckPlacement(t *testing.T) {
 		head  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 		merge = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 		later = "cccccccccccccccccccccccccccccccccccccccc"
+		newer = "dddddddddddddddddddddddddddddddddddddddd"
 	)
 	for _, tc := range []struct {
 		name, when, result, unmet string
 		holdsMerge                bool
+		newerMerge                bool
 	}{
 		{name: "before_merge_at_final_head", when: "before_merge", result: head},
 		{name: "before_merge_off_final_head", when: "before_merge", result: later, unmet: "check"},
 		{name: "after_merge_on_later_main_commit", when: "after_merge", result: later, holdsMerge: true},
 		{name: "after_merge_on_main_without_the_merge", when: "after_merge", result: later, unmet: "after_merge"},
+		{name: "after_merge_result_does_not_cover_newest_attributed_merge", when: "after_merge", result: later, holdsMerge: true, newerMerge: true, unmet: "after_merge"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -52,6 +55,16 @@ func TestVerifiedCloseUsesCheckPlacement(t *testing.T) {
 				  values ($1,$2,17,'ship','merged',$3,'main',true)`, []any{key, repo, merge}},
 			} {
 				if _, err := rig.database.Pool.Exec(ctx, stmt.sql, stmt.args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.newerMerge {
+				writeKnownMergeOnBase(t, rig.database, repo, 18, newer, key, "main", newer)
+				if _, err := rig.database.Pool.Exec(ctx, `update pull_request_heads set merged_at=clock_timestamp() where repo=$1 and number=18`, repo); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := rig.database.Pool.Exec(ctx, `insert into commit_holds (repo,commit_sha,merge_sha,holds,checked_at) values ($1,$2,$3,false,now())`,
+					repo, later, newer); err != nil {
 					t.Fatal(err)
 				}
 			}
