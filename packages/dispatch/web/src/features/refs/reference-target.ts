@@ -1442,7 +1442,7 @@ export function useReferenceTarget(
   // or any caller that did not ask for trees, answers the markdown alone, and a deploy serving
   // two builds has a dashboard reading both at once. `useMarkdownHeadline` reads the fallback
   // only where `tree` is undefined, so a stored text that came with its tree is still parsed
-  // nowhere (`e2e/parse-count.e2e.ts`). The title reads none of the references in it, so each
+  // nowhere. The title reads none of the references in it, so each
   // `dispatch://` one reads as its short form with either reading (`TITLE_NAMING`).
   const headline = useMarkdownHeadline(
     authoredTree,
