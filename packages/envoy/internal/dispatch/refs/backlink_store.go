@@ -41,9 +41,6 @@ var backlinkStoredSQL = `
 		+ coalesce((select c.count from public.issue_backlink_counts c
 			where c.issue_key = $1 and c.definition_id = d.id
 			and c.part = '` + backlinkAuthorPart + `' || (` + graphstore.BoundAuthorKeySQL("$3") + `)::text), 0)
-		+ coalesce((select c.count from public.issue_backlink_counts c
-			where c.issue_key = $1 and c.definition_id = d.id
-			and c.part = '` + backlinkCredentialPart + `' || (` + graphstore.BoundCredentialKeySQL("$3") + `)::text), 0)
 	from public.issue_backlink_count_definitions d
 	where d.id = $2 and case
 		when not exists (select from public.issue_backlink_counts c
