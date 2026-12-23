@@ -288,7 +288,9 @@ type parkedRow struct {
 // Batch replays up to ReplayBatchSize due rows at now in one transaction of pool, which holds
 // durable's key (DurableKey) from before it begins, as the intake's batches do. An error other
 // than a row's own (RetryLater, NeedsMessage, ErrPoison, a data or integrity error) rolls the
-// whole batch back, leaving every row as it was.
+// whole batch back, leaving every row as it was. A row whose handler needs a hold is published
+// again as a replay message once the batch has committed (publishReplays), so no transaction stays
+// open across a publish.
 func (r *Replayer) Batch(ctx context.Context, pool *store.Pool, durable string, now time.Time) (ReplayOutcome, error) {
 	outcome := ReplayOutcome{Applied: map[string]int{}}
 	kinds := r.registry.Kinds()
@@ -305,12 +307,69 @@ func (r *Replayer) Batch(ctx context.Context, pool *store.Pool, durable string, 
 		return outcome, err
 	}
 	outcome.Rows = len(parked)
+	var replays []replayPublish
 	for _, row := range parked {
-		if _, err := r.replayRow(ctx, tx, row, now, &outcome); err != nil {
+		if _, err := r.replayRow(ctx, tx, row, now, &outcome, &replays); err != nil {
 			return outcome, err
 		}
 	}
-	return outcome, tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return outcome, err
+	}
+	return outcome, r.publishReplays(ctx, pool, durable, now, replays, &outcome)
+}
+
+// replayPublish is a row a replay batch claimed to publish again as its replay message.
+type replayPublish struct {
+	row      parkedRow
+	envelope contracts.Envelope
+}
+
+// republishClaim is how long a row a batch claimed to publish again stays out of every later
+// batch (claimRepublish): its publish and the delete after it take well under it, and a row whose
+// delete a crash stopped is published again once it lapses. The copy published twice carries one
+// replay id (SourceEventID), so its second apply is refused as a duplicate.
+const republishClaim = time.Minute
+
+// claimRepublish moves the row at key's next try to republishClaim after now, in the batch's
+// transaction, so no later batch takes it while it is published.
+func claimRepublish(ctx context.Context, tx pgx.Tx, key parkedKey, now time.Time) error {
+	_, err := tx.Exec(ctx, `update ci_event_parked set not_before = $3 where stream_epoch = $1 and stream_seq = $2`,
+		key.epoch, int64(key.seq), now.Add(republishClaim))
+	return err
+}
+
+// publishReplays publishes each claimed row's replay message, outside any transaction, and then,
+// in a transaction of its own that holds durable's key, deletes the row its publish took, or, where
+// the publish failed, leaves the row to try again as a RetryLater does (retry).
+func (r *Replayer) publishReplays(ctx context.Context, pool *store.Pool, durable string, now time.Time, replays []replayPublish, outcome *ReplayOutcome) error {
+	for _, replay := range replays {
+		if err := r.settleReplay(ctx, pool, durable, now, replay, r.publish(ctx, replay.envelope), outcome); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// settleReplay deletes replay's row where its publish answered nil, and otherwise leaves it to try
+// again (retry), in a transaction of its own that holds durable's key.
+func (r *Replayer) settleReplay(ctx context.Context, pool *store.Pool, durable string, now time.Time, replay replayPublish, published error, outcome *ReplayOutcome) error {
+	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(DurableKey(durable)))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if published != nil {
+		if _, err := r.retry(ctx, tx, replay.row, now, fmt.Errorf("publish the row again as a replay message: %w", published), outcome); err != nil {
+			return err
+		}
+	} else {
+		if err := deleteParked(ctx, tx, replay.row.key); err != nil {
+			return err
+		}
+		outcome.Republished++
+	}
+	return tx.Commit(ctx)
 }
 
 // dueRows takes, for update, the due no_handler rows of kinds at now, oldest pair first.
@@ -339,7 +398,9 @@ func dueRows(ctx context.Context, tx pgx.Tx, kinds []string, now time.Time) ([]p
 }
 
 // replayRow replays row in tx under a savepoint of its own, and answers whether it is left waiting.
-func (r *Replayer) replayRow(ctx context.Context, tx pgx.Tx, row parkedRow, now time.Time, outcome *ReplayOutcome) (waiting bool, err error) {
+// A row whose handler needs a hold is claimed and appended to replays, for Batch to publish once tx
+// has committed.
+func (r *Replayer) replayRow(ctx context.Context, tx pgx.Tx, row parkedRow, now time.Time, outcome *ReplayOutcome, replays *[]replayPublish) (waiting bool, err error) {
 	msg, err := Decode(Raw{
 		Subject: row.subject, Data: []byte(row.payload), StreamEpoch: row.key.epoch, StreamSeq: row.key.seq,
 		PublishedAt: row.published,
@@ -367,11 +428,8 @@ func (r *Replayer) replayRow(ctx context.Context, tx pgx.Tx, row parkedRow, now 
 	case errors.Is(applyErr, RetryLater):
 		return r.retry(ctx, tx, row, now, applyErr, outcome)
 	case errors.Is(applyErr, NeedsMessage) && msg.Repair == nil:
-		if err := r.publish(ctx, replayEnvelope(msg)); err != nil {
-			return r.retry(ctx, tx, row, now, fmt.Errorf("publish the row again as a replay message: %w", err), outcome)
-		}
-		outcome.Republished++
-		return false, deleteParked(ctx, tx, row.key)
+		*replays = append(*replays, replayPublish{row: row, envelope: replayEnvelope(msg)})
+		return false, claimRepublish(ctx, tx, row.key, now)
 	case errors.Is(applyErr, NeedsMessage):
 		// A repair answer is no delivery a replay message could stand for: it waits as a RetryLater
 		// does (ledger: a parked repair answer whose handler needs a hold).
