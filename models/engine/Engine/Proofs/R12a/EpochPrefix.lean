@@ -9,7 +9,7 @@ abbrev earlyEpochRules : Rules := { gap := .countsActBeforeRetirement }
 private theorem relaxedNative {s : RuleRunner.State} {t : TimedFleet.State} {e : TimedFleet.Event}
     (guard : Original.permitsNativeFleet s e t) : earlyEpochRules.permitsNativeFleet s e t := by
   unfold RuleRunner.Rules.permitsNativeFleet at *
-  cases configured : s.native.limits <;> rw [configured] at guard ⊢
+  cases s.native.limits
   · trivial
   cases e <;> try exact guard
   case start => exact ⟨guard.1, guard.2.1, Or.inr rfl⟩

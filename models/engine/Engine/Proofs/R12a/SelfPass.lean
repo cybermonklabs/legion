@@ -19,12 +19,16 @@ private theorem authoredByFour : authored.isImplementer key 3 4 := by
 
 private def trainFrame (row : Issue) (unmanaged : row.row.managed = false) (train : NativeFinalization.State)
     (emptyOutcome : ∀ k r, train.outcomes k = some r → False)
-    (emptyRecorded : ∀ k r, train.recorded k = some r → False) (now : Nat) : QuietTail.Frame :=
+    (emptyRecorded : ∀ k r, train.recorded k = some r → False) (now : Nat)
+    (prior : Table IssueId Issue := fun _ => none)
+    (priorUnmanaged : ∀ i x, prior i = some x → x.row.managed = false := by
+      intro _ _ missing
+      cases missing) : QuietTail.Frame :=
   { merge := unmanagedCreated.merge
     limits := {}
     now
     release := 0
-    issues := put (fun _ => none) 0 (some row)
+    issues := put prior 0 (some row)
     unmanaged := by
       intro i x read
       by_cases root : i = 0
@@ -32,7 +36,7 @@ private def trainFrame (row : Issue) (unmanaged : row.row.managed = false) (trai
         have equal : row = x := Option.some.inj read
         subst x
         exact unmanaged
-      · simp [put, root] at read
+      · exact priorUnmanaged i x (by simpa [put, root] using read)
     parents := put (fun _ => none) 0 none
     noParent := by intro i; simp [put]
     creationOrdinals := put (fun _ => none) 0 (some 0)
@@ -48,6 +52,15 @@ private def policy (bad : Bool) : Rules := if bad then QuietTail.Variant.selfPas
 
 private def ending (bad : Bool) (now : Nat) : QuietTail.Frame :=
   if bad then trainFrame approvedIssue rfl selfApproved (fun _ _ h => by cases h) (fun _ _ h => by cases h) now
+      (world unmanagedCreated).dispatch.issues (by
+        intro i x seen
+        change put (fun _ => none) 0 (some issue) i = some x at seen
+        by_cases same : i = 0
+        · subst i
+          have identified : issue = x := Option.some.inj seen
+          subst x
+          rfl
+        · simp [put, same] at seen)
   else trainFrame issue rfl selfPassed (fun _ _ h => by cases h) (fun _ _ h => by cases h) (now + 1)
 
 private def state (bad : Bool) : Nat → RuleRunner.State
@@ -203,7 +216,8 @@ private theorem passIsAuthor (bad : Bool) (who : Nat) (standing : (project (run 
   have exactAuthor : who = 4 := by
     by_cases equal : who = 4
     · exact equal
-    · simp [NativeFinalization.State.hasPass, selfPassed, NativeFinalization.State.setPass, put, equal] at pass
+    · simp [NativeFinalization.State.hasPass, selfPassed, NativeFinalization.State.setPass,
+        candidate, authored, NativeFinalization.State.addImplementer, put, equal] at pass
   subst who
   exact ⟨2, authoredByFour⟩
 

@@ -1,6 +1,7 @@
 import Engine.Proofs.R12a.GrantTape
 import Engine.Proofs.R12a.CounterexampleEffects
 import Engine.Proofs.R9.R9C
+import Engine.Proofs.FairContinuation.All
 
 namespace Engine.V7.Contracts.Proofs.R12a
 
@@ -297,6 +298,14 @@ theorem closeTapeStep (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (within
     · exact ⟨evidence.2.2.2.2, rfl, Or.inr (Or.inl trivial)⟩
     · exact ⟨submitReady merge bad, rfl, Or.inr (Or.inl trivial)⟩
     · exact ⟨answerReady merge bad, rfl, Or.inr (Or.inl trivial)⟩
+
+def closePrefix (merge : OpaqueMerge.State) (bad : Bool) : FairContinuation.Prefix (rules bad) 15 :=
+  { state := closeTapeState merge bad
+    sender := fun _ => {}
+    owner := closeTapeOwner
+    event := closeTapeEvent
+    senderEvent := fun _ => none
+    valid := closeTapeStep merge bad }
 
 #print axioms closeTapeStep
 

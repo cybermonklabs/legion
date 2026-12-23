@@ -1,5 +1,6 @@
 import Engine.Proofs.R12a.GrantTape
 import Engine.Proofs.R12a.CounterexampleEffects
+import Engine.Proofs.FairContinuation.All
 
 namespace Engine.V7.Contracts.Proofs.R12a
 
@@ -83,6 +84,7 @@ private theorem createActual {rules : Rules} {s : RuleRunner.State} {i : IssueId
   refine liftParent (.create i) (.native (.base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _
     (.create _ i parent row.row empty todo) rfl) trivial trivial) trivial trivial)) free unattached normal mode parentMode ?_
   intro j old found
+  change (world s).dispatch.issues j = some old at found
   by_cases same : j = i
   · subst j
     rw [empty] at found
@@ -223,6 +225,7 @@ theorem parentForkPrefix (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (wit
       (.reparent _ 1 2 childRow secondParentRow 0 rfl rfl (by decide) rfl) rfl) trivial trivial) trivial trivial))
       rfl rfl ⟨trivial, trivial⟩ (by cases bad <;> rfl) (by cases bad <;> rfl) ?_, rfl, Or.inr (Or.inl trivial)⟩
     intro i row read
+    change (world (chosen merge)).dispatch.issues i = some row at read
     by_cases same : i = 1
     · subst i
       have identified : childRow = row := Option.some.inj read
@@ -251,10 +254,11 @@ theorem movedParentExactFork (merge : OpaqueMerge.State) :
   have stale : ¬ duty.current (world s) := fun current => moved current.1
   refine ⟨rfl, rfl, rfl, ?_, rfl, ?_, rfl⟩
   · exact liftParent .cancel (.native (.base _ _ _ _ (.engine _ _ _ _
-      (.cancelParentChoice _ duty .childMoved (by decide) stale moved rfl rfl) trivial trivial) trivial trivial))
+      (.cancelParentChoice _ duty .childMoved rfl stale moved rfl rfl) trivial trivial) trivial trivial))
       rfl rfl ⟨trivial, trivial⟩ rfl rfl (constantModes rfl)
   · exact liftParent .apply (.staleParentEffect _ duty choice rootRow changedChild rfl rfl rfl
-      ⟨2, rfl, by decide⟩ rfl rfl rfl rfl (Or.inl rfl) (by decide) rfl rfl ⟨rfl, rfl⟩ rfl rfl (by decide))
+      ⟨2, rfl, by decide⟩ rfl rfl rfl rfl (Or.inl rfl) (by change (1 : IssueId) ∉ [0]; simp)
+      rfl rfl ⟨rfl, rfl⟩ rfl rfl (by decide))
       rfl rfl ⟨trivial, trivial⟩ rfl rfl (constantModes rfl)
 
 def parentControlState (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) : RuleRunner.State :=
@@ -309,6 +313,14 @@ theorem parentControlStep (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (wi
       cases bad
       · exact ⟨(movedParentExactFork merge).2.2.2.1, rfl, Or.inr (Or.inl trivial)⟩
       · exact ⟨(movedParentExactFork merge).2.2.2.2.2.1, rfl, Or.inr (Or.inl trivial)⟩
+
+def parentPrefix (merge : OpaqueMerge.State) (bad : Bool) : FairContinuation.Prefix (profile bad) 19 :=
+  { state := parentControlState merge bad
+    sender := fun _ => {}
+    owner := parentControlOwner
+    event := parentControlEvent bad
+    senderEvent := fun _ => none
+    valid := parentControlStep merge bad }
 
 #print axioms parentControlStep
 
