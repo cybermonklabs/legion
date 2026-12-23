@@ -29,6 +29,35 @@ func TestCaptureMeasuresStartedProcesses(t *testing.T) {
 	}
 }
 
+func TestCaptureStopsACommandAtItsDeadline(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "ran")
+	script := []string{"sh", "-c", "touch '" + marker + "'; exec sleep 600"}
+	out := Capture(t.Context(), Command{Args: script, Timeout: time.Hour, Deadline: time.Now().Add(-time.Second)})
+	if _, err := os.Stat(marker); err == nil || out.Code != -1 || out.Problem != "timed out after 3600s" || out.Timeout != time.Hour || !out.Started.IsZero() {
+		t.Fatalf("a passed deadline: %+v (ran: %t)", out, err == nil)
+	}
+	result := make(chan Output, 1)
+	go func() {
+		result <- Capture(t.Context(), Command{Args: script, Timeout: time.Hour, Deadline: time.Now().Add(5 * time.Second)})
+	}()
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if _, err := os.Stat(marker); err == nil {
+			break
+		}
+		select {
+		case out := <-result:
+			t.Fatalf("the command ended before its child said it started: %+v", out)
+		case <-tick.C:
+		}
+	}
+	if out := <-result; out.Problem != "timed out after 3600s" || out.Timeout != time.Hour || !out.TimedOut() || out.Started.IsZero() {
+		t.Fatalf("a deadline that ends a running child: %+v", out)
+	}
+}
+
 type slowDeadline struct{ context.Context }
 
 func (c slowDeadline) Deadline() (time.Time, bool) {
