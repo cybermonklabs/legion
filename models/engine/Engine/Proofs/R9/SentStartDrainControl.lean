@@ -87,29 +87,16 @@ private theorem onlyThreeEffects (merge : OpaqueMerge.State) (a : NativeDrain.Ad
   obtain ⟨kind, id⟩ := a
   cases kind <;> try cases saved
   case start =>
-    by_cases h : id = 3
-    · exact Or.inl (by subst id; rfl)
-    · change (if decide (3 = id ∧ _) && _ then _ else none) = some e at saved
-      simp [Ne.symm h] at saved
+    rcases id with _ | _ | _ | _ | id <;> first | exact Or.inl rfl | cases saved
   case executionGrant =>
-    by_cases h : id = 3
-    · exact Or.inr (Or.inl (by subst id; rfl))
-    · change (if id = 3 then _ else none) = some e at saved
-      simp [h] at saved
+    rcases id with _ | _ | _ | _ | id <;> first | exact Or.inr (Or.inl rfl) | cases saved
   case admissionGrant generation =>
-    by_cases h : id = 3
-    · subst id
-      by_cases epoch : generation = 0
-      · exact Or.inr (Or.inr (by subst generation; rfl))
-      · change (if decide (0 = generation) then _ else none) = some e at saved
-        simp [Ne.symm epoch] at saved
-    · change (if decide (3 = id ∧ _) && _ && _ then _ else none) = some e at saved
-      simp [Ne.symm h] at saved
+    rcases id with _ | _ | _ | _ | id <;> cases generation <;>
+      first | exact Or.inr (Or.inr rfl) | cases saved
 
 private theorem ordinaryCovered (merge : OpaqueMerge.State) :
     (covered merge).native.drain.coveredAtSwitch (covered merge).fleet 0 1 := by
-  let s := covered merge
-  apply s.native.drain.coveredAtSwitchOfNoneHeld
+  apply (covered merge).native.drain.coveredAtSwitchOfNoneHeld (workers := by intro w frozen; cases frozen)
   · intro a e saved
     rcases onlyThreeEffects merge a e saved with rfl | rfl | rfl
     · exact ⟨.completed, rfl⟩
@@ -117,16 +104,12 @@ private theorem ordinaryCovered (merge : OpaqueMerge.State) :
     · exact ⟨.completed, rfl⟩
   · intro id
     rintro ⟨res, held, identified, _, _, _, pending, _⟩
-    have unique : ∀ res ∈ (fleet s).occupied, res.id = 3 := by
-      intro candidate members
-      simp only [List.mem_cons, List.not_mem_nil, or_false] at members
-      subst candidate
-      rfl
-    have same := (unique res held).symm.trans identified
+    change res ∈ [_] at held
+    have sameRes := List.mem_singleton.mp held
+    subst res
+    change 3 = id at identified
     subst id
     cases pending
-  · intro w frozen
-    cases frozen
 
 private def fencedRow : Issue := { row with modeEpoch := 1 }
 
@@ -223,7 +206,7 @@ private theorem timeoutInReverseDrain (merge : OpaqueMerge.State) :
       cases kind <;> cases queued
     · rintro _ ⟨kind, _⟩ committed
       cases kind <;> cases committed
-  exact .fleet s (.native (.timeout s.fleet 3 ticket ⟨rfl, rfl, rfl⟩ (by decide)))
+  exact .fleet s (.native (.timeout s.fleet 3 ticket ⟨rfl, rfl, rfl⟩ (Nat.le_refl 1)))
     (by intro _ h; cases h) rfl trivial (Or.inl rfl) guard drain
 
 /-- The completed start's ticket can time out in the next, reverse drain.
