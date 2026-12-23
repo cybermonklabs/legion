@@ -20,6 +20,8 @@ func TestTaskPreparationUpgradeStopsForUnstartedPullRequestReaders(t *testing.T)
 		role   string
 		prep   bool
 		began  bool
+		join   bool
+		pull   string
 		refuse bool
 	}{
 		{name: "clean database"},
@@ -30,6 +32,9 @@ func TestTaskPreparationUpgradeStopsForUnstartedPullRequestReaders(t *testing.T)
 		{name: "prepared plan", phase: "admitted", task: "review", gen: 1, role: "reviewer", prep: true},
 		{name: "custom pass or fail step", phase: "admitted", task: "check", gen: 1, role: "checker"},
 		{name: "reviewer already started", phase: "reviewing", task: "review", gen: 1, role: "reviewer", began: true},
+		{name: "reviewer saved restart has no pull request", phase: "reviewing", task: "review", gen: 1, role: "reviewer", began: true, join: true, refuse: true},
+		{name: "reviewer saved restart has a closed pull request", phase: "reviewing", task: "review", gen: 1, role: "reviewer", began: true, join: true, pull: "closed", refuse: true},
+		{name: "reviewer saved restart has an open pull request", phase: "reviewing", task: "review", gen: 1, role: "reviewer", began: true, join: true, pull: "open"},
 		{name: "finished issue", phase: "done", task: "review", gen: 1, role: "reviewer"},
 		{name: "historical generation", phase: "admitted", task: "review", gen: 2, role: "reviewer"},
 	} {
@@ -81,6 +86,16 @@ func TestTaskPreparationUpgradeStopsForUnstartedPullRequestReaders(t *testing.T)
 					exec(`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, entry, branch, role)
 						values ($1, $2, $3, 'step', 1, 1, 'legion-legion-legion-208-reviewer', now(), 'open', 1, 'legion/LEGION-208', 'reviewer')`, key, tc.gen, tc.task)
 				}
+				if tc.join {
+					exec(`update plan_tasks set branch = 'legion/LEGION-208.review', step_wait = 'join', step_wait_since = now(), join_attempt = 2
+						where issue = $1 and generation = $2 and task = $3`, key, tc.gen, tc.task)
+				}
+				if tc.pull != "" {
+					exec(`insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing, fix_attempts,
+						blocked_attempts, check_runs, generation, snapshot, head_counted, state) values
+						($1, 'acme/widgets', 12, 'legion/LEGION-208.review', repeat('a', 40), now(), '[]', 0, 0, '[]', $2, '', '', $3)`,
+						key, tc.gen, tc.pull)
+				}
 			}
 			var name string
 			var count int
@@ -92,7 +107,7 @@ func TestTaskPreparationUpgradeStopsForUnstartedPullRequestReaders(t *testing.T)
 				want = 1
 			}
 			if name != "pull request preparation required" || count != want {
-				t.Fatalf("operator's precheck = %q, %d tasks; want the preparation check to count %d", name, count, want)
+				t.Errorf("operator's precheck = %q, %d tasks; want the preparation check to count %d", name, count, want)
 			}
 			applied, err := st.pool.pg.Migrate(ctx, migrationsThrough(t, version))
 			if !tc.refuse {

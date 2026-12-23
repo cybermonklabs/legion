@@ -77,6 +77,70 @@ func newPlanWorld(t *testing.T, recorded bool) planWorld {
 		sub: newLiveClaimIn(t, h, "LEGION-208", "LEGION-211", claim.RoleArchitect), third: newLiveClaimIn(t, h, "LEGION-208", "LEGION-212", claim.RoleArchitect)}
 }
 
+// legacyReader records a completed reviewer-only task as an older daemon could leave it.
+func legacyReader(t *testing.T) (planWorld, dispatch.DocumentBlock, dispatch.DocumentBlock) {
+	t.Helper()
+	w := newPlanWorld(t, true)
+	w.givesWithSlug()
+	a := taskBlock("a", "implementer reviewer")
+	b := needing(taskBlock("b", "reviewer"), childRef("a"))
+	w.h.handoffs.givePlan(childDoc, 1, a, b)
+	err := store.Transact(t.Context(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		v := record.PlanVersion{Issue: "LEGION-209", Generation: 1, Version: 1, Source: record.PlanSourceOwner,
+			ArtifactID: childDoc, GivenBy: w.root.token, GivenAt: time.Now()}
+		tasks := []record.PlanTask{
+			{Issue: v.Issue, Generation: 1, PlanVersion: 1, Task: "a", BlockText: a.Text, State: record.TaskWaiting},
+			{Issue: v.Issue, Generation: 1, PlanVersion: 1, Task: "b", BlockText: b.Text, Needs: []string{"a"}, State: record.TaskDone,
+				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+		}
+		steps := []record.PlanStep{
+			{Issue: v.Issue, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
+			{Issue: v.Issue, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: plan.TypeReview, Agent: "reviewer"},
+			{Issue: v.Issue, Generation: 1, Task: "b", Position: 1, Role: "reviewer", Type: plan.TypeReview, Agent: "reviewer"},
+		}
+		return record.NewStore().PutPlan(ctx, tx, v, tasks, steps)
+	})
+	if err != nil {
+		t.Fatalf("record the legacy plan: %v", err)
+	}
+	return w, a, b
+}
+
+func TestALaterPlanKeepsACompletedLegacyPullRequestReader(t *testing.T) {
+	w, a, b := legacyReader(t)
+	a.Text = "Make one more change."
+	w.h.handoffs.givePlan(childDoc, 2, a, b)
+	if added := w.registeredAdded(t, w.root, 2); len(added) != 0 {
+		t.Fatalf("an edit to an existing task added %v", added)
+	}
+	var state string
+	if err := w.h.store.Pool().QueryRow(t.Context(), `select state from plan_tasks
+		where issue = 'LEGION-209' and generation = 1 and task = 'b'`).Scan(&state); err != nil || state != "done" {
+		t.Fatalf("the completed reviewer task now stands at %q, error %v; want done", state, err)
+	}
+}
+
+func TestAFreshRunStopsAnUnpreparedTaskFromAnEarlierPlan(t *testing.T) {
+	w, _, _ := legacyReader(t)
+	// Admission has opened a fresh generation for a child whose earlier run did not merge.
+	if _, err := w.h.store.Pool().Exec(t.Context(), `update issues set generation = 2 where key = 'LEGION-209'`); err != nil {
+		t.Fatalf("record a fresh generation: %v", err)
+	}
+	w.firstStep(t)
+	var previous, current, why, upstream string
+	if err := w.h.store.Pool().QueryRow(t.Context(), `select old.state, copy.state, copy.stopped_reason, upstream.state
+		from plan_tasks old join plan_tasks copy on copy.issue = old.issue and copy.task = old.task
+		join plan_tasks upstream on upstream.issue = copy.issue and upstream.generation = copy.generation and upstream.task = 'a'
+		where old.issue = 'LEGION-209' and old.generation = 1 and old.task = 'b' and copy.generation = 2`).
+		Scan(&previous, &current, &why, &upstream); err != nil {
+		t.Fatalf("read both runs' task rows: %v", err)
+	}
+	if previous != "done" || current != "stopped" || !strings.Contains(why, "implementer") || upstream != "running" {
+		t.Fatalf("prior b=%q, fresh b=%q (%s), upstream a=%q; want the earlier work preserved, b stopped for preparation, and a running",
+			previous, current, why, upstream)
+	}
+}
+
 // planAnswer is register_plan's answer to version of childDoc, as the route answers a give it took
 // or answers as taken: the plan given, the tasks the version added (`added`, the contract entry
 // 20261204223640 several-tasks), added the list's members as JSON ("" for none), its task a, which

@@ -14,7 +14,7 @@ The query returns one row. `blocked_tasks` must be zero. It counts unstarted tas
 
 The message names the issue, generation, task, and step. The failed migration does not commit. Earlier migrations in the same upgrade may already have committed.
 
-1. Start the earlier release. If any migration newer than that release committed, run its [way back](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) first. Do not run a way back for this uncommitted migration.
+1. Before starting the earlier release, use the [rollback procedure](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) to compare the database's recorded migrations with the target release's migration files. Run the applicable ways back in reverse application order, not reverse version order. Do not run a way back for this uncommitted migration. Then start the earlier release.
 2. Have the issue's architect register a plan version with the built-in `implementer` step before the task's original steps. Assign that step to prepare the branch and open the pull request. If the earlier release records the task as running or held, stop it before changing its steps. Keep qualifying attestations for the implementation work in the input tasks. The reviewer after preparation attests the prepared task, not those inputs.
 3. Rerun the precheck until it reports zero. Stop the daemons that share the database and upgrade again. Do not delete plan rows or mark the migration applied by hand.
 
