@@ -78,6 +78,10 @@ type ExchangeConfig struct {
 	Hold               *hold.Gate
 	Clock              clock.Clock
 	Introspectors      map[identity.Account][]identity.Account
+	// KeysReadLimit and DispatchReadLimit replace exchangeReadLimit when positive, for a test of
+	// the keys deadline or of a Dispatch read that must not wait 3 s; no deployment sets them.
+	KeysReadLimit     time.Duration
+	DispatchReadLimit time.Duration
 }
 
 func (c *ExchangeConfig) lifetimeClock() clock.Clock {
@@ -85,6 +89,13 @@ func (c *ExchangeConfig) lifetimeClock() clock.Clock {
 		return clock.Real()
 	}
 	return c.Clock
+}
+
+func readLimit(limit time.Duration) time.Duration {
+	if limit > 0 {
+		return limit
+	}
+	return exchangeReadLimit
 }
 
 func (c ExchangeConfig) validate() error {
@@ -258,13 +269,13 @@ func keySetUnreadable(ctx context.Context, err error) *Refusal {
 	}
 }
 
-func exchangeKeysContext(ctx context.Context, arm oidc.WaitArm) context.Context {
+func exchangeKeysContext(ctx context.Context, arm oidc.WaitArm, limit time.Duration) context.Context {
 	var deadline context.Context
 	var cancel context.CancelFunc
 	if arm == nil {
-		deadline, cancel = projectaccess.ReadContext(ctx, exchangeReadLimit, exchangeReadReserve)
+		deadline, cancel = projectaccess.ReadContext(ctx, limit, exchangeReadReserve)
 	} else {
-		deadline, cancel = arm(ctx, exchangeReadLimit)
+		deadline, cancel = arm(ctx, limit)
 	}
 	context.AfterFunc(ctx, cancel)
 	return oidc.WithKeysDeadline(ctx, deadline)
@@ -276,7 +287,7 @@ type exchangeTypes struct {
 }
 
 func (c exchangeTypes) GetRFC8693TokenTypes(ctx context.Context) map[string]oauth2.RFC8693TokenType {
-	return c.exchange.tokenTypes(exchangeKeysContext(ctx, c.exchange.KeysWaitArm))
+	return c.exchange.tokenTypes(exchangeKeysContext(ctx, c.exchange.KeysWaitArm, readLimit(c.exchange.KeysReadLimit)))
 }
 
 func (c ExchangeConfig) customJWTTypeFactory(config oauth2.Configurator, storage, strategy any) any {
@@ -906,7 +917,7 @@ func (p *Provider) approverKind(ctx context.Context, approver string) (exchange.
 	if p.exchange.Projects == nil {
 		return exchange.ApproverUnrestricted, nil
 	}
-	read, cancel := projectaccess.ReadContext(ctx, exchangeReadLimit, exchangeReadReserve)
+	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
 	kind, err := p.exchange.Projects.MemberKind(read, approver)
 	cancel()
 	switch {
@@ -962,7 +973,7 @@ func (p *Provider) projectAccess(ctx context.Context, subjectTokenType string, s
 		if access == nil {
 			return nil
 		}
-		read, cancel := projectaccess.ReadContext(ctx, exchangeReadLimit, exchangeReadReserve)
+		read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
 		err := projectaccess.ListAllowed(read, access, person, projects)
 		cancel()
 		var unseen *projectaccess.NotVisibleError
@@ -991,7 +1002,7 @@ func (p *Provider) projectAccess(ctx context.Context, subjectTokenType string, s
 	if access == nil {
 		return oauth2.ErrInvalidRequest.WithHintf("The token names projects, and this broker checks no project against Dispatch: its operator sets BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE to take a list of projects.")
 	}
-	read, cancel := projectaccess.ReadContext(ctx, exchangeReadLimit, exchangeReadReserve)
+	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
 	err = projectaccess.Visible(read, access, person, projects)
 	cancel()
 	var unseen *projectaccess.NotVisibleError
