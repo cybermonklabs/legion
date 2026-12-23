@@ -1,10 +1,3 @@
-/**
- * The headless parser's read-only mode draws a container directive the block schema refuses as
- * its literal fence lines around its formatted content, and leaves the paragraph-line directive
- * refusals unapplied, so a displayed body formats instead of falling back to its raw source. The
- * default mode keeps every refusal.
- */
-
 import { expect, test } from "bun:test";
 import type { BlockSchema } from "../src/block-schema.js";
 import { createHeadlessProof, type SoftBreaks } from "../src/lib-headless.js";
@@ -157,9 +150,6 @@ test("read-only without a block schema draws every container directive as text",
 });
 
 test("read-only keeps every line of a typed block whose content a drawn directive would break", async () => {
-  // The server's ask takes `paragraph+ bullet_list?`. Drawing the unknown :::note after the list
-  // puts paragraphs where the ask allows none; Milkdown then drops the whole ask and the reader
-  // sees none of its text, where the default mode's refusal at least showed the raw source.
   const proof = await createHeadlessProof({
     blockSchema: {
       version: 1,
@@ -305,8 +295,6 @@ test("read-only draws a carriage-return directive in a blockquote once", async (
 });
 
 test("read-only checks the blocks inside a block-level mark span against the content rule", async () => {
-  // The span wraps the heading in a mark node; Milkdown runs the mark's children into the ask
-  // itself, so the heading breaks the ask's `paragraph+ bullet_list?` and the ask is drawn.
   const doc = await readOnlyServerParse(
     ':::ask\n<span data-dispatch="ask" data-id="x">\n\n# Heading words\n\n</span>\n:::'
   );
@@ -333,7 +321,6 @@ test("read-only draws no closing fence from a last line with text before its col
 });
 
 test("read-only draws no closing fence from a colon run shorter than the opening one", async () => {
-  // `:::` is the definition's destination: a run shorter than `::::` does not close the block.
   expect(blocks(await readOnlyServerParse("::::note\nbody\n\n[x]:\n:::"))).toEqual([
     ["paragraph", "::::note"],
     ["paragraph", "body"],
@@ -341,8 +328,6 @@ test("read-only draws no closing fence from a colon run shorter than the opening
 });
 
 test("read-only draws no closing fence from a line inside a mark span's last block", async () => {
-  // The unclosed span wraps the blockquote in a mark node with no source position of its own;
-  // the `:::` is the quote's text, not the directive's fence.
   const doc = await readOnlyServerParse(':::note\n<span data-dispatch="ask" data-id="x">\n\n> :::');
   expect(blocks(doc)).toEqual([
     ["paragraph", ":::note"],
@@ -351,8 +336,6 @@ test("read-only draws no closing fence from a line inside a mark span's last blo
 });
 
 test("read-only draws a directive after a leading byte-order mark from its own lines", async () => {
-  // micromark drops one leading U+FEFF before it counts offsets, so the transform cuts the lines
-  // from the source without it.
   expect(blocks(await readOnlyServerParse("\ufeff:::note\nbody\n:::\n"))).toEqual([
     ["paragraph", ":::note"],
     ["paragraph", "body"],
@@ -374,7 +357,6 @@ test("read-only keeps every line of a body that starts with a byte-order mark", 
       ["paragraph", "body"],
       ["paragraph", ":::"],
     ]);
-    // remark drops the mark from the first paragraph's text itself, as the default mode does.
     const expected = [
       { text: "Hello ", marks: [] },
       { text: "b", marks: ["strong"] },
@@ -410,12 +392,10 @@ test("read-only reads a kept typed block without any of its server attributes", 
   const ask = doc.child(0);
   expect(ask.attrs.blockId).toBe("a1");
   expect(ask.attrs.urgency).toBe("high");
-  // A server attribute has no default in the editor's schema, so a forged one is read as absent.
   expect(ask.attrs.state).toBeUndefined();
   const server = Object.entries(
     serverBlockSchema.types.find((type) => type.name === "ask")?.attributes ?? {}
   ).filter(([, attribute]) => attribute.server);
-  // The source above forges every server attribute the schema declares.
   expect(server.map(([name]) => name)).toEqual([
     "state",
     "answered_by",

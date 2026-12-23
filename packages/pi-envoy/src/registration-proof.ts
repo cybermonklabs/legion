@@ -35,8 +35,6 @@ function withProofLock<T>(path: string, action: () => T): T {
   flock ??= dlopen(process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6", {
     flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
   }).symbols.flock;
-  // Never unlink the lock: another process could already have opened the same inode. The kernel
-  // releases the lock on close and on process exit, even if the process cannot run cleanup.
   const fd = openSync(`${path}.lock`, "a", 0o600);
   try {
     const deadline = performance.now() + 250;
@@ -76,8 +74,6 @@ function replace(path: string, contents: string): void {
   }
 }
 
-// Keep the raw proof across a restart or session switch so the next process can prove continuity.
-// The revision sidecar prevents delayed replies from restoring a superseded proof.
 export function registrationProofStore() {
   let held: { sessionID: string; proof: string } | undefined;
   return {
@@ -103,8 +99,6 @@ export function registrationProofStore() {
           if (bucket === savedBucket) {
             if (revision <= BigInt(saved.slice(separator + 1))) return;
           } else {
-            // A bucket's UTC creation time ends in Z. Omit it so a whole second sorts
-            // before the fractional times in that second.
             if (bucket.slice(0, -1) <= savedBucket.slice(0, -1)) return;
           }
         }

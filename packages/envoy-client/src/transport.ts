@@ -275,7 +275,6 @@ export function parseSubscribeAnswer(body: unknown): SubscribeResult {
   if (hasRegistrationProof(body)) {
     const proof = body.registration_proof;
     if (typeof proof === "string" && /^[A-Za-z0-9_-]{43}$/.test(proof)) {
-      // Only the registering extension takes this field, never ordinary spreads or notices.
       Object.defineProperty(result, "registrationProof", { value: proof });
     }
   }
@@ -304,7 +303,6 @@ export function parseSubscribeAnswer(body: unknown): SubscribeResult {
   return result;
 }
 
-// Keep only structured listener refusals, never a raw excerpt or a success a proxy gave a different status.
 function registrationRefusal(body: string, proof: string | undefined): string {
   try {
     const raw: unknown = JSON.parse(body);
@@ -315,9 +313,7 @@ function registrationRefusal(body: string, proof: string | undefined): string {
         if (!proof || !safe.includes(proof)) return safe;
       }
     }
-  } catch {
-    // A malformed body is not a listener refusal.
-  }
+  } catch {}
   return "";
 }
 

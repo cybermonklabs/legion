@@ -1,12 +1,5 @@
 package api
 
-// session_moves.go is the proof that lets a moved session keep its own id. A box session that
-// moves into a pod reserves the move of its id onto the one Sandbox the move staged
-// (POST /api/v2/session-moves), with its own box sign-in token; the session watch consumes the
-// reservation (POST /api/v2/session-moves/consume) by Sandbox uid, expected session id, and owner.
-// The watch records the id on the Sandbox, so the pod starts under the same id and keeps its
-// asks, claims, subscriptions, and messages.
-
 import (
 	"context"
 	"crypto/sha256"
@@ -30,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// sessionMoveLife is how long a reservation can be consumed: the watch consumes it at its first
-// sight of the staged Sandbox, within its sweep, long before this.
 const sessionMoveLife = 15 * time.Minute
 
 var sessionMoveWatchRoutes = []string{
@@ -45,8 +36,6 @@ type sessionMoveCurrent struct {
 	generation time.Time
 }
 
-// currentSessionMove returns the session's current Sandbox and its recorded owner. A session
-// with no assignment has an empty Sandbox UID.
 func currentSessionMove(ctx context.Context, q queryer, session string) (sessionMoveCurrent, error) {
 	var current sessionMoveCurrent
 	var submicro int16
@@ -103,10 +92,6 @@ var (
 	sessionMoveStaleRefusal    = apicode.Refusal{Condition: apicode.SessionMoveStale, Code: apicode.AlreadyActioned}
 )
 
-// boxSessionPerson is the person a request's caller acts for where the caller is a session on its
-// own box sign-in token: a proven broker credential of that very session, not delegated, holding
-// the person scope, that the secrets broker minted from the box's Google machine identity
-// (Credential.BoxMachine). It is "" for every other caller, a person's pod's token among them.
 func boxSessionPerson(actor model.Actor) string {
 	if actor.Kind != "session" || !actor.Proven || actor.Owner == nil || actor.Credential == nil ||
 		actor.ID == "" || actor.Credential.Session != actor.ID || actor.Credential.Delegated ||
@@ -117,10 +102,6 @@ func boxSessionPerson(actor model.Actor) string {
 	return model.CanonicalLogin(*actor.Owner)
 }
 
-// createSessionMove answers POST /api/v2/session-moves: the live box session reserves the move of
-// its own id onto the Sandbox uid it names. A session holds one reservation not yet consumed, which
-// a new one replaces only once it expired, and a Sandbox uid serves one reservation for good: once
-// reserved it is no other's, and once consumed it is never reserved again (session_moves).
 func (s *server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	actor, _, err := s.optionalActor(r)
@@ -138,8 +119,6 @@ func (s *server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input sessionMoveReserveInput
-	// This body carries a secret. Do not log even unknown member names, or return a
-	// decode error that could include a value from the request.
 	if _, err := readJSONBodyAllowingNUL(r, &input, maxJSONRequestBytes, errJSONTooLarge); err != nil {
 		var refusal *apiError
 		if errors.As(err, &refusal) && (refusal.code == apicode.JSONContentType || refusal.code == apicode.RequestTooLarge) {
@@ -178,10 +157,6 @@ func (s *server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	// The live process itself, not only its name: the key this request's token is bound to must be
-	// the key the session's current Envoy registration was made with. A second box of the same
-	// person, another key on the same box, and the box's old token once a pod registered under the
-	// id each present another key.
 	if presented := actor.Credential.KeyThumbprint; presented == "" || session.KeyThumbprint != presented {
 		writeError(w, r, apicode.NotAuthor, "this request's credential is not bound to the key the session's current Envoy "+
 			"registration was made with, so it is not the live session")
@@ -237,15 +212,11 @@ func (s *server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusCreated, answer)
 }
 
-// Take the session lock in its own statement so the next read sees its holder's commit.
 func lockSessionMoves(ctx context.Context, tx pgx.Tx, session string) error {
 	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('session-moves:' || $1, 0))`, session)
 	return err
 }
 
-// consumeSessionMove records a live reservation as the assignment, retaining its owner.
-// The watch must name the reserved session and owner. A retry reads the current assignment
-// without changing it; a superseded one is refused.
 func (s *server) consumeSessionMove(w http.ResponseWriter, r *http.Request) {
 	if !s.requireSessionMoveWatch(w, r) {
 		return
@@ -296,8 +267,6 @@ func (s *server) consumeSessionMove(w http.ResponseWriter, r *http.Request) {
 		if !sessionMoveOwnerMatches(input.Person, model.CanonicalLogin(consumed.Person)) {
 			return errSessionMoveOwnerConflict
 		}
-		// Consuming uses the database clock for the new generation. A delayed consume
-		// must not use that timestamp to overtake an assignment made after reservation.
 		if superseded {
 			return errStaleSessionMoveGeneration
 		}
@@ -363,8 +332,6 @@ var (
 	errSessionMoveRegistry             = errors.New("Dispatch cannot confirm the session's Envoy registration owner")
 )
 
-// Both inputs are canonical logins. A Sandbox's label is only a consistency check,
-// not a source of ownership: it can name the full login or just its local part.
 func sessionMoveOwnerMatches(label, owner string) bool {
 	local, _, _ := strings.Cut(owner, "@")
 	return owner != "" && (label == owner || label == local)
@@ -449,8 +416,6 @@ func (s *server) assignSessionMove(w http.ResponseWriter, r *http.Request) {
 	var registryOwner string
 	var registryErr error
 	if !hasMove {
-		// A move recorded during the lookup takes precedence over the listener's answer,
-		// even if the listener could not answer.
 		registryOwner, registryErr = s.sessionMoveRegistryOwner(ctx, input.SessionID)
 	}
 	micros := generation.Truncate(time.Microsecond)
@@ -473,7 +438,6 @@ func (s *server) assignSessionMove(w http.ResponseWriter, r *http.Request) {
 			case !errors.Is(err, pgx.ErrNoRows):
 				return err
 			case hasMove:
-				// The preflight skipped the listener. Refuse rather than write without an owner.
 				return errSessionMoveRegistry
 			default:
 				if registryErr != nil {

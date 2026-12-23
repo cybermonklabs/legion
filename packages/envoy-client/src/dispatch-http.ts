@@ -3022,8 +3022,6 @@ export class DispatchClient {
     const url = target.toString();
     const encoded = body === undefined ? undefined : { content: body, type: "application/json" };
     if (method === "POST" && target.pathname.endsWith("/api/v2/session-moves")) {
-      // Never read the reservation response body. Even an intermediary replying with 2xx
-      // can echo the request, which carries the registration proof.
       let response: Response;
       try {
         ({ answer: response } = await this.#sendOnce(

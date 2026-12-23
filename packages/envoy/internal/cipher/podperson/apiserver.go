@@ -17,40 +17,21 @@ import (
 	"github.com/sjawhar/envoy/internal/redirects"
 )
 
-// Scopes are the OAuth scopes of the token the broker reads the cluster with: cloud-platform,
-// which GKE's IAM check of container.clusters.connect takes, and userinfo.email, without which GKE
-// names a Google service account by its numeric id rather than its email, so RBAC bound to the
-// account's email (the deployment's grants) would admit nothing.
 var Scopes = []string{"https://www.googleapis.com/auth/cloud-platform", "https://www.googleapis.com/auth/userinfo.email"}
 
-// answerLimit is the most of an answer a call reads: a TokenReview or a pod is a few kilobytes.
 const answerLimit = 1 << 20
 
-// The extra keys of a TokenReview's user that name the pod a bound ServiceAccount token is bound
-// to, as the API server's ServiceAccount authenticator writes them.
 const (
 	extraPodName = "authentication.kubernetes.io/pod-name"
 	extraPodUID  = "authentication.kubernetes.io/pod-uid"
 )
 
-// APIServer is the person pods' cluster's API server (BROKER_PERSON_POD_API), which the broker
-// reads with Source's token: a create of authentication.k8s.io/v1 TokenReview, and a get of a pod.
-// URL is the server's base URL, with no path. HTTP is the client, which follows no redirect,
-// since each request carries the broker's token.
 type APIServer struct {
 	URL    string
 	HTTP   *http.Client
 	Source oauth2.TokenSource
 }
 
-// ReviewToken creates a TokenReview of token for audiences and answers what it says. The review is
-// authenticated only where its status.audiences holds one of audiences, the check the TokenReview
-// API asks of a client that sets spec.audiences: an authenticated review with no status.audiences
-// says only that the token is valid for the API server's own audience, as a server without
-// audience support answers. Such a review, and one naming only other audiences, is read as not
-// authenticated, so PersonOfPod refuses the pod as gone. Failing closed costs a supported cluster
-// nothing: kube-apiserver 1.36, asked with spec.audiences, answers an authenticated review with
-// the token's audiences among those asked in status.audiences, and refuses a token of none of them.
 func (a *APIServer) ReviewToken(ctx context.Context, token string, audiences []string) (Review, error) {
 	body, err := json.Marshal(map[string]any{
 		"apiVersion": "authentication.k8s.io/v1", "kind": "TokenReview",
@@ -89,7 +70,6 @@ func (a *APIServer) ReviewToken(ctx context.Context, token string, audiences []s
 	}, nil
 }
 
-// Pod reads the named Pod's metadata. ErrPodNotFound means the API server holds no such Pod.
 func (a *APIServer) Pod(ctx context.Context, namespace, name string) (Pod, error) {
 	var answer struct {
 		Kind     string `json:"kind"`
@@ -139,10 +119,6 @@ func (a *APIServer) Sandbox(ctx context.Context, namespace, name string) (Sandbo
 	}, nil
 }
 
-// call sends a request of the broker's account and reads a 2xx answer into out. A 404 is
-// ErrPodNotFound; every other failure is ErrClusterUnavailable naming who and the status, and
-// never a token: a failed call is named by its class alone (secrets.TransportFailure), and no body
-// is quoted.
 func (a *APIServer) call(ctx context.Context, method, path string, body []byte, who string, out any) error {
 	bearer, err := a.Source.Token()
 	if err != nil || bearer.AccessToken == "" {

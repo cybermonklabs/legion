@@ -204,10 +204,8 @@ type Credential struct {
 	// decision rather than a write made for them: the answer, the approval, the decline and the
 	// hand-on of that person's ask, and the close of another session's approval request
 	// (recordAnswer, recordDecline, handAskOn, recordResolution). False for every other credential.
-	PersonPod bool
-	// BoxMachine is nonempty on a person's box sign-in token, which may reserve a move.
-	BoxMachine string `json:"-"`
-	// KeyThumbprint is the verified broker key used to bind a move reservation.
+	PersonPod     bool
+	BoxMachine    string `json:"-"`
 	KeyThumbprint string `json:"-"`
 	// Projects is the credential's list, sorted: a broker token's ciphertoken.Caller.Projects, a
 	// personal token's agent_tokens.projects, and nil for every other credential. Empty is a
@@ -3616,7 +3614,6 @@ var MentionSweepWindowInterval = fmt.Sprintf("interval '%d seconds'", int64(Ment
 // leases, past which that copy is a comment_fallback_copies row rather than a wait. Which process
 // acts on an attempt in each state, and what becomes of the mentioned session's copy of the comment
 // meanwhile, is described once, on publishFallbackCopies in internal/dispatch/outbox.
-
 // DeliveryClaimFreeSQL is true of a delivery attempt no sender holds: never claimed, or claimed
 // more than DeliveryClaimLapse ago. The API's claim transactions take a pending attempt that reads
 // so, a comment mention's and a targeted message's alike.

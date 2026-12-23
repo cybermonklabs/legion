@@ -287,7 +287,6 @@ func TestOrdinaryDispatchRegistryLookupReadsNoMoveEvidence(t *testing.T) {
 			t.Fatalf("ordinary Dispatch registry lookup %s made %d session and %d known-session leader reads; want neither", query, got[entryRead], got[evidenceRead])
 		}
 	}
-	// The move lookup must make both reads, proving the probe can see them on this connection.
 	if got := read("?view=live-move-registration"); got[entryRead] != 1 || got[evidenceRead] != 1 {
 		t.Fatalf("move lookup made %d session and %d known-session leader reads; want one each", got[entryRead], got[evidenceRead])
 	}
@@ -297,7 +296,6 @@ func TestDispatchRegistryReadsReplacementRegistrationKeyFromLeader(t *testing.T)
 	rig := newRegistrationKeyRig(t)
 	registerWithKey(t, rig, rig.caller, "source-box-token")
 
-	// Freeze only the reader's known-session watcher, not its connection to the leader.
 	reader := openKnownSessionsOn(t, rig.deps.client.Conn, time.Now)
 	reader.StopWatch()
 	requireCachedSource := func() {
@@ -309,8 +307,6 @@ func TestDispatchRegistryReadsReplacementRegistrationKeyFromLeader(t *testing.T)
 		}
 	}
 	requireCachedSource()
-	// Mount the Dispatch route on the same live-session registry, but a separate view of
-	// known-session records. Only the writer's view receives updates after the takeover.
 	deps := *rig.deps
 	deps.known = reader
 	routes := http.NewServeMux()

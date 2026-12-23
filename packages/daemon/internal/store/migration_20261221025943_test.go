@@ -6,19 +6,10 @@ import (
 	"testing"
 )
 
-// processedEventsSourceAgeVersion is 20261221025943_processed_events_source_age.up.sql.
 const processedEventsSourceAgeVersion = 20261221025943
 
-// processedEventsSourceAgeIndex is the index 20261221025943 adds, as schemaShape reads it, up to its
-// definition's schema-qualified table name.
 const processedEventsSourceAgeIndex = "index processed_events_source_age CREATE INDEX processed_events_source_age ON "
 
-// 20261221025943 indexes processed_events by source and processed_at, which the prune of the
-// published notice keys (KeepPublishedNoticeKey) reads as a range. On a database migrated to just
-// below it, with processed events of two sources, the migration adds that index alone; its way back
-// and the migration again leave the schema, the versions recorded, the triggers and every row as
-// they stood before the first application and after it (roundTrip). The control is the way back
-// without its drop of the index, which the comparison must report.
 func TestTheProcessedEventsSourceAgeIndexGoesUpBackAndUpAgain(t *testing.T) {
 	t.Parallel()
 	const release = "the release before the published notice keys' index"

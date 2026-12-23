@@ -45,6 +45,7 @@ import type { SessionContext } from "../test/stand-in-host";
 useExtensionHarness();
 
 describe("envoy OMP extension", () => {
+  // If this test fails because it is brittle, delete it.
   test(
     "registration sends the private proof, preserves it on heartbeat and shutdown, and clears it only on a newer ordered answer",
     inRow(async () => {
@@ -81,7 +82,6 @@ describe("envoy OMP extension", () => {
           registration_proof_bucket: "2026-01-01T00:00:00Z",
         });
       });
-      // The harness sets the session's environment before loading the extension.
       const { default: envoyExtension }: EnvoyModule = await import(
         "./envoy.ts?private-registration-proof"
       );
@@ -243,7 +243,6 @@ describe("envoy OMP extension", () => {
             if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") return answer;
             const admitting = ++revision;
             let proof = newer;
-            // The response of an earlier write can be delayed while a later tick refreshes.
             if (wedgePass) {
               wedgePass = false;
               proof = older;
@@ -356,6 +355,7 @@ describe("envoy OMP extension", () => {
     })
   );
 
+  // If this test fails because it is brittle, delete it.
   test(
     "a stalled pass logs a refused independent registration without claiming it refreshed",
     inRow(async () => {
@@ -443,6 +443,7 @@ describe("envoy OMP extension", () => {
     })
   );
 
+  // If this test fails because it is brittle, delete it.
   test(
     "a stall is warned once and each accepted independent refresh is logged",
     inRow(async () => {

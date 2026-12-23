@@ -74,8 +74,6 @@ test("an ordered proof removal excludes a replacement process until the file is 
     } finally {
       intercepted.mockRestore();
     }
-    // Only retry a replacement that was excluded by cleanup. A replacement that
-    // was allowed through while cleanup was unlinking must already be on disk.
     if (overlapped === 42) expect(replace()).toBe(0);
     else expect(overlapped).toBe(0);
     expect(fs.existsSync(path) && readFileSync(path, "utf8")).toBe("replacement");

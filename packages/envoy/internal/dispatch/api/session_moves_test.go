@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// sessionMoveWatch is the subject of the session watch's service-account token, which the tests'
-// servers list in DISPATCH_SESSION_MOVE_CONSUMERS.
 const sessionMoveWatch = "system:serviceaccount:agent-sessions:agent-session-watch"
 
 // Only the watch's own projected token, for Dispatch's audience, from the issuer its entry pins,
@@ -504,7 +502,6 @@ func TestPersonPodMustBeAttestedToCurrentSessionMoveAssignment(t *testing.T) {
 	const wrongOwner = "019a0000-1234-7000-8000-000000000006"
 	const wrongReservation = "019a0000-1234-7000-8000-000000000007"
 	const noOwner = "019a0000-1234-7000-8000-000000000008"
-	// The two reports differ by one nanosecond, below PostgreSQL timestamp precision.
 	current := time.Now().UTC().Add(time.Minute).Truncate(time.Microsecond).Add(2 * time.Nanosecond)
 	requireTaken(t, "the watch assigns the session to the next Sandbox", assign(b, brokerTestSession, "alice", current.Format(time.RFC3339Nano)), http.StatusOK)
 	if got := assign(obsolete, brokerTestSession, "alice", current.Add(-time.Nanosecond).Format(time.RFC3339Nano)); got.Code != http.StatusConflict {
@@ -689,8 +686,6 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 		proof      = "the-boxs-registration-proof"
 	)
 	var sourceLive atomic.Bool
-	// registered is the key each session's current Envoy registration was made with, as the
-	// listener answers Dispatch's principal: the box's key, until a pod registers under the id.
 	var registered sync.Map
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id, isRegistry := strings.CutPrefix(r.URL.Path, "/v1/registry/")
@@ -726,7 +721,6 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 		token := personScopedTokenAnswer(caller.jkt)
 		token.Session, token.Person, token.Machine, token.PersonPod = session, person, machine, pod
 		token.SandboxUID = sandboxUID
-		// The trade's own words on the wire, which the broker never mints: Dispatch reads none.
 		wire, err := json.Marshal(struct {
 			ciphertoken.Introspection
 			Source string `json:"handover_source_session,omitempty"`
@@ -750,8 +744,6 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 	siblingPod := actor("sibling-pod-under-the-same-id", sourceID, "alice", "", true, "")
 	machineless := actor("person-token-of-no-box", sourceID, "alice", "", false, "")
 	otherBox := actorOn(otherBoxKey, "another-box-session", otherID, "alice", boxMachine, false, "")
-	// The three keys IAM named, each a box token of the source's own id and person: a second box of
-	// the same person, another key on the same box, and the box's own token once a pod took over.
 	secondBoxOfAlice := actor("a-second-box-of-alice", sourceID, "alice", "second-box@project.iam.gserviceaccount.com", false, "")
 	otherKeySameBox := actor("another-key-on-the-same-box", sourceID, "alice", boxMachine, false, "")
 	watch := func(uid string) *httptest.ResponseRecorder {
@@ -775,7 +767,6 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 	}](t, approval).Ask.ID
 
 	requireRefused(t, box(http.MethodPost, reservePth, reserve), http.StatusForbidden, "NOT_AUTHOR")
-	// Neither route takes a session query parameter: reserve gets it from the token, and consume from the body.
 	requireRefused(t, box(http.MethodPost, reservePth+"?session="+sourceID, reserve), http.StatusBadRequest, "QUERY_KEY_UNKNOWN")
 	requireRefused(t, agentRequest(t, rig.handler, http.MethodPost, consumePth+"?session="+sourceID, reserve,
 		issuer.mintAs(t, sessionMoveWatch)), http.StatusBadRequest, "QUERY_KEY_UNKNOWN")
@@ -825,9 +816,6 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 		return at
 	}
 	firstConsumedAt := consumedTime()
-	// A consume whose reply was lost, or a watch that restarted before it recorded the id, reads the
-	// same assignment again for the same Sandbox: the reservation was consumed once, and the answer
-	// for that Sandbox stays what it was.
 	sameAssignment := func(when string) {
 		t.Helper()
 		again := watch(sandbox)
@@ -840,13 +828,10 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 		}
 	}
 	sameAssignment("after the first")
-	// A consumed Sandbox uid is spent: neither its own session nor another reserves it again.
 	requireRefused(t, box(http.MethodPost, reservePth, reserve), http.StatusForbidden, "NOT_AUTHOR")
 	requireRefused(t, otherBox(http.MethodPost, reservePth, reserve), http.StatusForbidden, "NOT_AUTHOR")
 	sameAssignment("after the refused reservations")
 
-	// A consumed reservation may be followed by the next move; an expired one is not consumable,
-	// and the uid the first move spent stays spent after the session moves on.
 	requireTaken(t, "a new move after the consumed one", box(http.MethodPost, reservePth, reserveOn(thirdBox)), http.StatusCreated)
 	requireRefused(t, otherBox(http.MethodPost, reservePth, reserve), http.StatusForbidden, "NOT_AUTHOR")
 	if _, err := rig.database.Pool.Exec(context.Background(), `update session_moves set expires_at = clock_timestamp() - interval '1 second' where session_id = $1 and consumed_at is null`, sourceID); err != nil {
@@ -855,17 +840,12 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 	requireRefused(t, watch(thirdBox), http.StatusNotFound, "SESSION_MOVE_NOT_FOUND")
 	sameAssignment("after the next reservation expired unconsumed")
 
-	// The pod took over the id's registration: the box's own token, bound to the box's key, no
-	// longer reserves a move of it, though the reservation of the third Sandbox above, made on the
-	// same token before the takeover, was taken.
 	registered.Store(sourceID, podKey.jkt)
 	if response := box(http.MethodPost, reservePth, reserveOn("019a0000-1234-7000-8000-000000000007")); response.Code != http.StatusForbidden ||
 		!strings.Contains(response.Body.String(), "current Envoy registration") {
 		t.Errorf("the box's old token after the takeover reserved a move: %d %s, want 403 naming the registration's key", response.Code, response.Body.String())
 	}
 
-	// The moved id is its Sandbox's: another pod of the same person, whose token the broker did not
-	// attest to that Sandbox, is not that session's credential, whatever it writes.
 	edit := map[string]string{"question": "Which Sandbox transport?"}
 	requireRefused(t, siblingPod(http.MethodPatch, "/api/v2/asks/"+question, edit), http.StatusUnauthorized, "BROKER_TOKEN_NOT_A_SESSION")
 	requireRefused(t, siblingPod(http.MethodGet, "/api/v1/whoami", nil), http.StatusUnauthorized, "BROKER_TOKEN_NOT_A_SESSION")
@@ -896,7 +876,6 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 		})
 	}
 
-	// The pod runs under the same id: the box session's asks are its own, with nothing transferred.
 	requireTaken(t, "the pod edits its own question", samePod(http.MethodPatch, "/api/v2/asks/"+question, edit), http.StatusOK)
 	closeBody := map[string]string{"state": "retracted", "reason": "The session no longer needs this review."}
 	otherPod := actor("pod-of-another-session", otherID, "alice", "", true, "")
