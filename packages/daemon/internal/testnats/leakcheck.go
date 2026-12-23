@@ -92,14 +92,23 @@ func armLeakCheck(t testing.TB, s *server) {
 // the test registered afterwards — the closes of its own clients among them — has run by the time
 // it is called, cleanups running in reverse order of their registration.
 func leakCheck(t testing.TB, s *server, armed map[uint64]bool) {
-	read := func() ([]Connection, error) { return readConnections(s) }
+	reads := 0
+	read := func() ([]Connection, error) {
+		reads++
+		return readConnections(s)
+	}
 	left, err := settled(t, read, armed)
 	if err != nil {
 		t.Errorf("read the NATS server's connections at the end of %s: %v", t.Name(), err)
 	}
 	if len(left) > 0 {
-		t.Errorf("%s left %d client connection(s) %v open on its NATS server. One this fixture opened it closes now, and no test after this one is failed for it; one the fixture did not open nothing here can close, and the next test of this binary to take the server is failed in this test's name. A test closes every client it opens, and testnats.Connect closes the caller's for it",
-			t.Name(), len(left), left)
+		if reads == 1 {
+			t.Errorf("%s's NATS leak check bound passed before or during its only read, so the check read once and found %d client connection(s) %v. A client the test has just closed may still be listed; this read does not establish a leak",
+				t.Name(), len(left), left)
+		} else {
+			t.Errorf("%s left %d client connection(s) %v open on its NATS server. One this fixture opened it closes now, and no test after this one is failed for it; one the fixture did not open nothing here can close, and the next test of this binary to take the server is failed in this test's name. A test closes every client it opens, and testnats.Connect closes the caller's for it",
+				t.Name(), len(left), left)
+		}
 	}
 	// Recorded here, before the close below narrows it, because the read after that close can
 	// fail: a record cleared by such a failure costs the next test the drain's whole
@@ -233,13 +242,23 @@ func armServerLeakCheck(t testing.TB, read func() ([]Connection, error)) {
 	}
 	armed := cids(open)
 	t.Cleanup(func() {
-		left, err := settled(t, read, armed)
+		reads := 0
+		countedRead := func() ([]Connection, error) {
+			reads++
+			return read()
+		}
+		left, err := settled(t, countedRead, armed)
 		if err != nil {
 			t.Errorf("read the connections of %s's own NATS server at its end: %v", t.Name(), err)
 		}
 		if len(left) > 0 {
-			t.Errorf("%s left %d client connection(s) %v open on its own NATS server. A test closes every client it opens: one left open reconnects to the server's address after the server is gone",
-				t.Name(), len(left), left)
+			if reads == 1 {
+				t.Errorf("%s's own NATS server leak check bound passed before or during its only read, so the check read once and found %d client connection(s) %v. A client the test has just closed may still be listed; this read does not establish a leak",
+					t.Name(), len(left), left)
+			} else {
+				t.Errorf("%s left %d client connection(s) %v open on its own NATS server. A test closes every client it opens: one left open reconnects to the server's address after the server is gone",
+					t.Name(), len(left), left)
+			}
 		}
 	})
 }

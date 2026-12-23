@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  NATS leak checks that reach their bound after only one read still fail, but report that a
+  client the test just closed may still be listed rather than claiming an established leak.
+  Checks that read more than once retain their leak diagnostics.
+time: 2026-12-23T18:13:55Z
+custom:
+  Issue: INFRA-8089
