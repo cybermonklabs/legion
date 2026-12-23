@@ -83,10 +83,17 @@ func watchedPurge(key string, revision uint64) watchedEntry {
 	return purge
 }
 
+// waitUntil waits until condition holds. Its one bound is the test binary's deadline (waitFor):
+// an expiry timer a loaded machine fires late is not a failure.
+func waitUntil(t *testing.T, condition func() bool) {
+	t.Helper()
+	waitFor(t, "the registry's expiry", condition)
+}
+
 // waitForCacheSize waits, reading only CacheSize, until the cache holds want entries.
 func waitForCacheSize(t *testing.T, r *SessionRegistry, want int) {
 	t.Helper()
-	waitFor(t, "the registry's expiry", func() bool { return r.CacheSize() == want })
+	waitUntil(t, func() bool { return r.CacheSize() == want })
 }
 
 // lastSeenHeld reports whether the registry still holds a lastSeen record for id, expired or not.
@@ -268,7 +275,7 @@ func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
 
 	// The rows leave the copy itself, which the expiry callback empties: read under the shared
 	// lock, not through Get, which answers a row past its deadline absent while the copy holds it.
-	waitFor(t, "the registry's expiry", func() bool {
+	waitUntil(t, func() bool {
 		r.mu.RLock()
 		defer r.mu.RUnlock()
 		return r.cache.Len() == 0 && len(r.lastSeen) == 0
@@ -362,7 +369,7 @@ func TestRevisionFenceLeavesWithAReadAndAStaleReplayStaysAbsent(t *testing.T) {
 		t.Fatalf("Get(%s) after a replay the fence holds off = %v, want ErrKeyNotFound", id, err)
 	}
 
-	waitFor(t, "the registry's expiry", func() bool { return !lastSeenHeld(r, id) })
+	waitUntil(t, func() bool { return !lastSeenHeld(r, id) })
 	if r.LastSeen(id) != 0 {
 		t.Fatalf("LastSeen %d after the record left; want 0", r.LastSeen(id))
 	}
@@ -383,7 +390,7 @@ func TestRevisionFenceLeavesWithAReadAndAStaleReplayStaysAbsent(t *testing.T) {
 		t.Fatalf("LiveCount %d after a stale replay; want 0", live)
 	}
 	waitForCacheSize(t, r, 0)
-	waitFor(t, "the registry's expiry", func() bool { return r.LastSeen(id) == 0 })
+	waitUntil(t, func() bool { return r.LastSeen(id) == 0 })
 }
 
 // TestRevisionFencesStayBoundedAsSessionsComeAndGo registers waves of sessions, deletes half of
@@ -406,7 +413,7 @@ func TestRevisionFencesStayBoundedAsSessionsComeAndGo(t *testing.T) {
 			}
 		}
 	}
-	waitFor(t, "the registry's expiry", func() bool {
+	waitUntil(t, func() bool {
 		r.mu.RLock()
 		defer r.mu.RUnlock()
 		return r.cache.Len() == 0 && len(r.lastSeen) == 0 &&
@@ -520,7 +527,7 @@ func TestLastSeenRetentionKeepsTheRecordAndFenceThatLong(t *testing.T) {
 	}
 
 	clock.advance(retention)
-	waitFor(t, "the registry's expiry", func() bool {
+	waitUntil(t, func() bool {
 		r.mu.RLock()
 		defer r.mu.RUnlock()
 		return len(r.lastSeen) == 0 && len(r.expiries) == 0
@@ -562,7 +569,7 @@ func TestLastSeenRetentionShorterThanTheTTLKeepsOneTTL(t *testing.T) {
 		t.Fatalf("the record is kept until %v, want one TTL after the delete, %v", until, want)
 	}
 	clock.advance(ttl)
-	waitFor(t, "the registry's expiry", func() bool { return !lastSeenHeld(r, "ses_deleted") })
+	waitUntil(t, func() bool { return !lastSeenHeld(r, "ses_deleted") })
 	r.sweep()
 	if revision, ok := fence(r, "ses_deleted"); ok {
 		t.Fatalf("a completed read left fence %d", revision)

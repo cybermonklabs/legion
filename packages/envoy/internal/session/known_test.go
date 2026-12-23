@@ -132,7 +132,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 		if _, err := kv.Put(sessionID, []byte(raw)); err != nil {
 			t.Fatalf("put the newer build's record: %v", err)
 		}
-		waitFor(t, "the store's copy to hold the newer build's record", func() bool {
+		awaitKnown(t, "the store's copy to hold the newer build's record", func() bool {
 			record, ok := known.Get(sessionID)
 			return ok && record.Title == title
 		})
@@ -472,6 +472,13 @@ func watchHandle(known *KnownSessions) nats.KeyValue {
 // failed (attemptRepair).
 const knownBackLine = "the known-session cache is back"
 
+// awaitKnown waits for what to hold. Its one bound is the test binary's deadline (waitFor): a
+// repair a loaded machine makes late is not a failure.
+func awaitKnown(t *testing.T, what string, holds func() bool) {
+	t.Helper()
+	waitFor(t, what, holds)
+}
+
 // A move to a recovered connection that failed is repaired by the store itself, on its own
 // backoff. The bus runs a reconnect hook that fails again (internal/bus/recovery.go,
 // AddReconnectHook), but the listener's hook for this store answers nil over the error: a failed
@@ -501,10 +508,10 @@ func TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore(t *testing.T) {
 	// The cluster takes this listener back, and nothing asks the store to move again: no
 	// connection event, no reconnect hook, no rebuild. The store's own retry is the whole repair.
 	grant.Grant(t, knownBucketGrant()...)
-	waitFor(t, "the store's own repair to move the watcher", func() bool {
+	awaitKnown(t, "the store's own repair to move the watcher", func() bool {
 		return watchHandle(known) != before
 	})
-	waitFor(t, "the repair to retire once it had nothing left to repair", func() bool {
+	awaitKnown(t, "the repair to retire once it had nothing left to repair", func() bool {
 		return !repairRunning(known)
 	})
 	if lines := strings.Count(logged(), knownBackLine); lines != 1 {
@@ -513,7 +520,7 @@ func TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore(t *testing.T) {
 
 	// The cache the repair left behind is the bucket's again: it reports the bucket open once the
 	// moved watcher's scan has delivered every record, and the records written through it answer.
-	waitFor(t, "the repaired store to report its bucket open", known.Opened)
+	awaitKnown(t, "the repaired store to report its bucket open", known.Opened)
 	const repaired = "ses_after_the_repair"
 	const topic = "notifications.team.repaired-move"
 	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: repaired, Topics: []string{topic}}, nil); err != nil {
@@ -554,7 +561,7 @@ func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 		t.Fatal("the move that succeeded left the watcher on the handle it had")
 	}
 	fake.Advance(5 * time.Second)
-	waitFor(t, "the retry to end after a move that succeeded", func() bool {
+	awaitKnown(t, "the retry to end after a move that succeeded", func() bool {
 		return !repairRunning(known)
 	})
 	if watchHandle(known) != moved {
@@ -609,7 +616,7 @@ func TestTheStoreSaysItIsBackAfterARepairThroughAConnectionEvent(t *testing.T) {
 		t.Errorf("the line saying the store is back is %q, want an INFO line naming the bucket", back[0])
 	}
 	fake.Advance(5 * time.Second)
-	waitFor(t, "the retry to end after the connection event's repair", func() bool {
+	awaitKnown(t, "the retry to end after the connection event's repair", func() bool {
 		return !repairRunning(known)
 	})
 	if watchHandle(known) != moved {
@@ -641,7 +648,7 @@ func TestAStopEndsTheStoresRetry(t *testing.T) {
 	fake.AwaitArmedAt(t, "the retry after a move that failed", fake.Now().Add(known.retryFirst))
 
 	known.StopWatch()
-	waitFor(t, "the retry to end at the stop", func() bool {
+	awaitKnown(t, "the retry to end at the stop", func() bool {
 		return !repairRunning(known)
 	})
 	select {
@@ -753,7 +760,7 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	waitClosed(t, reading, "the store to install its first read of the bucket once the grant arrived")
 	known.Disconnected()
 	release()
-	waitFor(t, "the first read of the bucket to end", known.watch().Ready)
+	awaitKnown(t, "the first read of the bucket to end", known.watch().Ready)
 	if known.Opened() {
 		t.Fatal("the first read completed over the disconnect said inside it; this test says nothing about a read a disconnect overlapped")
 	}
@@ -771,7 +778,7 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	// The cluster takes this listener back, and nothing asks the store to move again: no
 	// connection event, no reconnect hook, no rebuild.
 	grant.Grant(t, knownBucketGrant()...)
-	waitFor(t, "the store to repair itself after the move that failed during its first read", known.Opened)
+	awaitKnown(t, "the store to repair itself after the move that failed during its first read", known.Opened)
 	if got := matchedIDs(known, topic); !slices.Equal(got, held) {
 		t.Errorf("the repaired store answered %v, want every record the bucket holds, %v", got, held)
 	}
@@ -786,13 +793,13 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	if got := matchedIDs(known, writtenTopic); !slices.Equal(got, []string{written}) {
 		t.Errorf("the repaired store answered %v for the topic of the record just written, want %q", got, written)
 	}
-	waitFor(t, "the repair to retire once it had nothing left to repair", func() bool {
+	awaitKnown(t, "the repair to retire once it had nothing left to repair", func() bool {
 		return !repairRunning(known)
 	})
 
 	// Opened is the moved watcher's read completed, and the open line is written by the goroutine
 	// that waited for that read, so the two are not ordered: wait for the line before counting it.
-	waitFor(t, "the store to say its bucket is open", func() bool {
+	awaitKnown(t, "the store to say its bucket is open", func() bool {
 		return strings.Contains(logged(), openLine)
 	})
 	if lines := strings.Count(logged(), openLine); lines != 1 {
@@ -831,10 +838,10 @@ func TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore(t *test
 	grant.Grant(t, slices.DeleteFunc(knownBucketGrant(), func(subject string) bool {
 		return strings.HasPrefix(subject, "$JS.API.CONSUMER.CREATE.")
 	})...)
-	waitFor(t, "the store to open the bucket", func() bool {
+	awaitKnown(t, "the store to open the bucket", func() bool {
 		return known.watch() != nil
 	})
-	waitFor(t, "the first watch of the bucket to end", func() bool {
+	awaitKnown(t, "the first watch of the bucket to end", func() bool {
 		return known.watch().Err() != nil
 	})
 	if known.Opened() {
@@ -843,7 +850,7 @@ func TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore(t *test
 
 	// The cluster grants the consumer, and nothing asks the store to move: no connection event.
 	grant.Grant(t, knownBucketGrant()...)
-	waitFor(t, "the store to repair the watch that ended before its first read", known.Opened)
+	awaitKnown(t, "the store to repair the watch that ended before its first read", known.Opened)
 	const written = "ses_after_the_ended_watch"
 	const topic = "notifications.team.ended-watch"
 	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: written, Topics: []string{topic}}, nil); err != nil {
@@ -852,7 +859,7 @@ func TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore(t *test
 	if got := matchedIDs(known, topic); !slices.Equal(got, []string{written}) {
 		t.Errorf("the repaired store answered %v for the topic of the record just written, want %q", got, written)
 	}
-	waitFor(t, "the repair to retire once it had nothing left to repair", func() bool {
+	awaitKnown(t, "the repair to retire once it had nothing left to repair", func() bool {
 		return !repairRunning(known)
 	})
 }
