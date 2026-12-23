@@ -516,8 +516,10 @@ const stepGate = hostGate({ programs: ["bash", "python3", "jq", "tee", "timeout"
 const stepsScratch = temporaryDirectories("fixture-midrun");
 
 const postgresFixture = "//packages/envoy/step2:postgres_fixture";
+const independentFixture = "//packages/envoy/step3:independent_fixture";
 type FixtureFault =
   | "build"
+  | "separate-batches"
   | "output-base"
   | "missing-env"
   | "undeclared-data"
@@ -634,6 +636,17 @@ else:
         attrs.push({ name: "data", stringListValue: [postgresFixture] });
       }
     }
+    if (n === 3 && fixtureFault === "separate-batches") {
+      attrs.push(
+        { name: "data", stringListValue: [independentFixture] },
+        {
+          name: "env",
+          stringDictValue: [
+            { key: "LEGION_TEST_FIXTURE_CLI", value: "$(rlocationpath :independent_fixture)" },
+          ],
+        }
+      );
+    }
     if (n === 3 || (n === 2 && routeDamage)) {
       const testName = n === 3 ? "TestUnprovided" : "TestStep2";
       writeFileSync(
@@ -693,16 +706,32 @@ case "$1" in
     cat graph.ndjson
     ;;
   build)
-    [[ \${!#} == ${postgresFixture} ]]
-    if [[ \${FIXTURE_FAULT:-} == build ]]; then exit 1; fi
-    if [[ \${FIXTURE_FAULT:-} == directory-output ]]; then
-      mkdir bazel-bin/postgres
-    else
-      printf '#!/bin/sh\\nexit 0\\n' >bazel-bin/postgres
-      chmod +x bazel-bin/postgres
-    fi
+    for target; do
+      case "$target" in
+        '${postgresFixture}')
+          if [[ \${FIXTURE_FAULT:-} == build || \${FIXTURE_FAULT:-} == separate-batches ]]; then exit 1; fi
+          if [[ \${FIXTURE_FAULT:-} == directory-output ]]; then
+            mkdir bazel-bin/postgres
+          else
+            printf '#!/bin/sh\\nexit 0\\n' >bazel-bin/postgres
+            chmod +x bazel-bin/postgres
+          fi
+          ;;
+        '${independentFixture}')
+          printf '#!/bin/sh\\nexit 0\\n' >bazel-bin/independent
+          chmod +x bazel-bin/independent
+          ;;
+        //*) exit 64 ;;
+      esac
+    done
     ;;
-  cquery) printf '%s\\tbazel-bin/postgres\\n' '${postgresFixture}' ;;
+  cquery)
+    case "\${!#}" in
+      *'${independentFixture}'*) printf '%s\\tbazel-bin/independent\\n' '${independentFixture}' ;;
+      *'${postgresFixture}'*) printf '%s\\tbazel-bin/postgres\\n' '${postgresFixture}' ;;
+      *) exit 64 ;;
+    esac
+    ;;
   info)
     printf 'execution_root: %s\\n' "$TEST_ROOT"
     if [[ \${FIXTURE_FAULT:-} != output-base ]]; then printf 'output_base: %s\\n' "$TEST_ROOT"; fi
@@ -774,6 +803,9 @@ case "$3" in
         *) printf '%s' "$ROUTE_DAMAGE" >"$route" ;;
       esac
       if [[ \${FIXTURE_FAULT:-} == missing-env ]]; then rm "$fixtures/2.env"; fi
+    fi
+    if [[ $n == 3 && \${FIXTURE_FAULT:-} == separate-batches ]]; then
+      printf '%s\\n' "\${LEGION_TEST_FIXTURE_CLI-unset}" >"$TEST_ROOT/step3-fixture"
     fi
     printf '{"Action":"run","Package":"example.test/job/step%s","Test":"TestStep%s"}\\n' "$n" "$n"
     if [[ $n == \${FAIL_STEP:-} ]]; then
@@ -1089,3 +1121,19 @@ for (const [fixtureFault, reason, failStep] of [
     expect(existsSync(join(remote, "verdict.tsv"))).toBe(false);
   });
 }
+
+stepGate.test("keeps a separately built fixture available when another batch fails", async () => {
+  const { exitCode, root, remote } = await runJobSteps({ fixtureFault: "separate-batches" });
+  expect(exitCode).toBe(3);
+  const run = JSON.parse(readFileSync(join(remote, "run.json"), "utf8"));
+  expect(run.steps[1]).toMatchObject({ setup_failed: true, tests: ["TestStep2"] });
+  expect(run.step_exit_codes).toEqual([0, null, 0]);
+  expect(readFileSync(join(root, "step3-fixture"), "utf8")).toBe(
+    `${join(root, "bazel-bin/independent")}\n`
+  );
+  expect(readFileSync(join(remote, "step-3.log"), "utf8")).toContain('"Action":"pass"');
+  expect(readFileSync(join(remote, "artifacts/step-2.setup_failed"), "utf8")).toContain(
+    postgresFixture
+  );
+  expect(existsSync(join(remote, "verdict.tsv"))).toBe(false);
+});

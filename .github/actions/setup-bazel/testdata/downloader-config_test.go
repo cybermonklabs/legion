@@ -29,12 +29,6 @@ import (
 // case has a repository cache and an output base of its own, so every byte is downloaded in that
 // case.
 //
-// The fixture uses HTTP URLs for the module archives and the Zig toolchain downloads. Bazel sends
-// them, including rewrites, to the stand-in proxy that http_proxy names. The proxy answers for
-// mirror.bazel.build, github.com, and ziglang.org and records each URL asked. The rewrites keep
-// the original scheme. The rest of the module graph comes from the declared registry snapshot,
-// with its archive URLs replaced by local file URLs.
-//
 // Each archive's path is written once, and both its addresses are composed from it as the
 // rewrites compose them: .github/scripts/check-ci-tools.sh reads a whole release-asset address
 // under .github/ as an install, and these are addresses the stand-in answers, not fetches.
@@ -435,8 +429,6 @@ func TestTheJobsDownloaderConfigInBothWorkspaces(t *testing.T) {
 	head := filepath.Join(work, "repository")
 	write(t, filepath.Join(head, ".bazelversion"), version+"\n")
 	write(t, filepath.Join(head, "BUILD.bazel"), "")
-	// Zig routing depends on the URL, not on extraction. A repository rule downloads the
-	// fixture bytes with the same SHA-256 check as the toolchain, without needing a tar.xz.
 	write(t, filepath.Join(head, "download.bzl"), `def _download(ctx):
     ctx.download(url = ctx.attr.url, sha256 = ctx.attr.sha256, output = "archive")
     ctx.file("BUILD.bazel", "")
@@ -621,7 +613,6 @@ download(name = "fixture_zig_next", url = %q, sha256 = %q)
 				if err != nil {
 					t.Fatalf("bazel fetch failed: %v\n%s", err, out)
 				}
-				// Bazel fetches these repositories side by side, in no fixed order.
 				asked, want := proxy.firstAsked(), []string{olderURL, otherURL, zigNextURL}
 				slices.Sort(asked)
 				slices.Sort(want)
