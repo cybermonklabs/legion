@@ -471,3 +471,10 @@ filegroup(
     )
     for name, cases in TWO_REPLICA_PARTS.items()
 ]
+
+# keep
+filegroup(
+    name = "files_schema_all",
+    srcs = glob(["schema/**"]),
+    visibility = ["//packages/envoy:__pkg__"],
+)
