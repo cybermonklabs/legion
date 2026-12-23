@@ -97,11 +97,6 @@ func fullSweep() record.VolumeNearFull {
 	}
 }
 
-// One sweep that ended with the volume still above its low mark writes exactly one notice, to the
-// issue's own architect, carrying everything the architect needs to act: which pod, how full, what
-// the sweep freed, why it stopped, the /proc read the kernel refused, and what is on the volume
-// with the two age splits that tell a working set from cold bytes and the clause that says what
-// kind of size those are.
 func TestASweepThatLeavesTheVolumeFullTellsTheArchitectOnce(t *testing.T) {
 	t.Parallel()
 	rig := newVolumeRig(t)
@@ -151,8 +146,6 @@ func TestASweepThatLeavesTheVolumeFullTellsTheArchitectOnce(t *testing.T) {
 	}
 }
 
-// A second sweep of the same pod inside the hour tells nobody: a filling pod reports every
-// reading interval, and each notice is a wake of the architect's session.
 func TestASecondSweepInsideTheHourTellsNobody(t *testing.T) {
 	t.Parallel()
 	rig := newVolumeRig(t)
@@ -179,8 +172,6 @@ func TestASecondSweepInsideTheHourTellsNobody(t *testing.T) {
 	}
 }
 
-// Three notices for one trimmer and episode is all an architect hears of that episode, however
-// long it runs: a fourth says nothing the third did not.
 func TestAFourthSweepOfOneTrimmerAndEpisodeTellsNobodyHoweverLongItWaits(t *testing.T) {
 	t.Parallel()
 	rig := newVolumeRig(t)
@@ -201,9 +192,6 @@ func TestAFourthSweepOfOneTrimmerAndEpisodeTellsNobodyHoweverLongItWaits(t *test
 	}
 }
 
-// A restarted roles container mints a new trimmer identifier, and that is a counting line of its
-// own: the fourth report of the old trimmer is silent and the first of the new one is told, in
-// the same hour.
 func TestANewTrimmerStartsTheCountOver(t *testing.T) {
 	t.Parallel()
 	rig := newVolumeRig(t)
@@ -229,12 +217,6 @@ func TestANewTrimmerStartsTheCountOver(t *testing.T) {
 	}
 }
 
-// A report whose episode a rise raised is sent however recent the pod's last notice was. The
-// launcher raises an episode that way at the start of a reported sweep, where the lower of that
-// start and the one before it stands five points or more above the episode's anchor — the lowest
-// start of its reported sweeps where no rise raised it, the floor that raised it where one did —
-// and at no smaller climb (internal/launcher's riseAt), so no rise follows an anchor above 95%, a
-// reading being at most 100%; what this case holds is what the daemon does with the word.
 func TestARiseRaisedSweepIsToldAtOnce(t *testing.T) {
 	t.Parallel()
 	rig := newVolumeRig(t)
@@ -261,8 +243,6 @@ func TestARiseRaisedSweepIsToldAtOnce(t *testing.T) {
 	}
 }
 
-// A recovery — the volume fell under its low mark and filled again — waits for the hour: it is
-// the volume doing what it did before, and the architect already heard it once.
 func TestARecoveryRaisedSweepWaitsForTheHour(t *testing.T) {
 	t.Parallel()
 	rig := newVolumeRig(t)
@@ -286,10 +266,6 @@ func TestARecoveryRaisedSweepWaitsForTheHour(t *testing.T) {
 	}
 }
 
-// The trimmer switching itself off is the report no sweep makes, and the one the bounds must not
-// swallow: the protection this notice exists for has stopped, on exactly the pod that has been
-// reporting. It is told whatever the counts stand at, and it carries the faults with their stacks
-// and the last reading.
 func TestASwitchedOffTrimmerIsToldWhateverTheCountsStandAt(t *testing.T) {
 	t.Parallel()
 	rig := newVolumeRig(t)
@@ -332,10 +308,6 @@ func TestASwitchedOffTrimmerIsToldWhateverTheCountsStandAt(t *testing.T) {
 	}
 }
 
-// The count is spent where the notice row is written, in one transaction, so a notice the
-// listener can hand to no architect — a role topic nobody holds — is still a notice spent. The
-// engine writes the row and knows nothing of holders; what this drives is that the store's count
-// moved with the row and not with any delivery.
 func TestTheCountIsSpentWithTheRowWhateverBecomesOfIt(t *testing.T) {
 	t.Parallel()
 	rig := newVolumeRig(t)
@@ -353,11 +325,6 @@ func TestTheCountIsSpentWithTheRowWhateverBecomesOfIt(t *testing.T) {
 	}
 }
 
-// The bounds hold across a restart of the daemon, because they are read from the store and never
-// from this process: a daemon that restarted mid-episode and started the count over would tell
-// the architect three more times, on exactly the pod that is reporting every minute. The restart
-// is driven as the daemon restarts — a second store handle and a second engine over the same
-// database — and the fourth report of the episode is still silent.
 func TestTheBoundsHoldAcrossARestartOfTheDaemon(t *testing.T) {
 	t.Parallel()
 	rig := newVolumeRig(t)
@@ -388,8 +355,6 @@ func TestTheBoundsHoldAcrossARestartOfTheDaemon(t *testing.T) {
 	}
 }
 
-// An issue the daemon does not record, and one whose tree lingers after leaving the workflow,
-// write nothing: there is nobody in such a tree to act on the notice.
 func TestAVolumeReportOfAnIssueNobodyRunsWritesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newVolumeRig(t)
@@ -409,18 +374,6 @@ func TestAVolumeReportOfAnIssueNobodyRunsWritesNothing(t *testing.T) {
 	}
 }
 
-// A directory on the pod's volume is named by whatever made it, and /legion/scratch is writable
-// by the role uid, so a role can put a newline and a quotation mark into a name the walk
-// measures. The sentence the architect's session reads must carry such a name as text inside it,
-// quoted and on the one line the rest of the sentence is on, rather than as a line of its own
-// that reads like the daemon's own words. The notice's own Volume member keeps the raw name: it
-// is data a reader computes with, not prose.
-//
-// The trimmer's identifier and what raised its episode are carried the same way. Legion's own
-// launcher mints the one and takes the other from one of three constants, and the launcher's
-// bound cuts both (internal/launcher's volumeReportTrimmerRunes), but the frame's rule reads
-// neither one's contents (shimwire.LauncherVolumeReport.Validate): what keeps them out of the
-// sentence's own voice is this daemon's quoting rather than the sender being that launcher.
 func TestANameTheRoleChoseReachesTheArchitectQuotedAndOnOneLine(t *testing.T) {
 	t.Parallel()
 	rig := newVolumeRig(t)
@@ -457,18 +410,6 @@ func TestANameTheRoleChoseReachesTheArchitectQuotedAndOnOneLine(t *testing.T) {
 	}
 }
 
-// A size the walk could read only in part is told as a lower bound with the first read the walk
-// did not make there, and a walk that went on past it to its end is told nothing of ending
-// early: for exactly that report the sentence used to read `that walk ended early and measured
-// none of ` followed by nothing, with the unreadable directory's bytes given as the directory's
-// own. A directory the walk could not open is told as one it measured none of, with the read the
-// kernel refused, and as no size. A walk its budget cut is told as cut, beside what it measured
-// none of, and where it names nothing as unmeasured the sentence carries no empty list; it is cut
-// before it reached every target, and not every directory, since a regular file can be a target
-// of its own (internal/launcher's sizeWalk.targets). The negative control is fullSweep's own
-// sizes, which the walk read whole and which no row tells as a lower bound, and for the cut
-// walk's word the sentence as it stood at a3f5d0965f3f, which said "before it reached every
-// directory".
 func TestTheNoticeTellsADirectoryReadInPartAndAWalkThatWasCutApart(t *testing.T) {
 	t.Parallel()
 	const pack, under = "/legion/repos/pack", "/legion/repos/pack/under"
@@ -540,13 +481,6 @@ func TestTheNoticeTellsADirectoryReadInPartAndAWalkThatWasCutApart(t *testing.T)
 	}
 }
 
-// The sizes a notice gives are apparent sizes, each file counted once for each name the walk met
-// it under (internal/launcher's measureTree), so a sparse file counts at its length and a file
-// bun linked from its install cache into a workspace's node_modules counts in both, and the sizes
-// can sum past the used bytes the same sentence gives. The sentence says so in one clause, once
-// however many sizes it carries, after the last of them, and says nothing of it where the report
-// carries no size, as a switched-off trimmer's carries none. The negative control is the
-// sentence at 8ce4ac94, which gave the sizes with no such clause.
 func TestANoticeSaysOnceThatItsSizesAreApparentSizes(t *testing.T) {
 	t.Parallel()
 	const clause = "; each size is the apparent size of the files at or under its path, with a file linked under more than one name counted under each name, so the sizes can sum past the bytes the volume uses"
@@ -573,13 +507,6 @@ func TestANoticeSaysOnceThatItsSizesAreApparentSizes(t *testing.T) {
 	}
 }
 
-// The sentence of a sweep is in the past tense: the frame carries no time for the sweep it
-// reports, and a report the launcher held through an outage reaches the daemon after it, so the
-// volume was above its low mark when the sweep ended and the sentence says nothing of it now. Its
-// freed bytes are the sweep's first reading's used bytes less its last's, which are negative when
-// the volume's used bytes grew, and such a sweep is told as the volume growing by that many
-// bytes. The negative control is the sentence at b7085e21, which read "is still above its low
-// mark after a sweep" in both rows and "-1048576 freed by this sweep" in the second.
 func TestAVolumeNoticeTellsTheSweepInThePastAndAGrowthAsAGrowth(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -619,13 +546,6 @@ func TestAVolumeNoticeTellsTheSweepInThePastAndAGrowthAsAGrowth(t *testing.T) {
 	}
 }
 
-// The switched-off trimmer's report is made by no sweep, so its sentence names no bytes freed and
-// no episode: the frame's freed bytes are zero because nothing swept, and its episode and what
-// raised it are filled in for the frame's own rule where the trimmer raised none (launcher's
-// switchOff). Its used and free bytes are the trimmer's last reading, and both zero where it made
-// none, which the sentence says in words rather than as a volume of zero bytes. The negative
-// control is the sentence at b7085e21, which read `0 bytes used, 0 free, 0 freed by this sweep`
-// and `episode 1 raised by "first"` for a trimmer that made no reading and raised no episode.
 func TestASwitchedOffNoticeNamesNoSweepAndNoEpisode(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
