@@ -334,7 +334,7 @@ private theorem tickFleet (s : RuleRunner.State) (n : Nat) :
     (ticks s n).fleet = { s.fleet with now := s.fleet.now + n } := by
   induction n with
   | zero => cases s; rfl
-  | succ n ih => simp only [ticks, tick, ih, Nat.add_assoc, Nat.succ_eq_add_one]
+  | succ n ih => simp only [ticks, tick, ih, Nat.add_assoc]
 
 private theorem tickDrain (s : RuleRunner.State) (n : Nat) :
     (ticks s n).native.drain = s.native.drain := by
@@ -389,26 +389,25 @@ private theorem trainIdleBase {n : Nat} {action : Fleet.Action} {next : Fleet.St
       cases ‹Move _ _ _ _›
       obtain ⟨_, _, h⟩ : ∃ id request, (world (trainIdle n)).agents.personAskIntents id = some request :=
         ⟨_, _, by assumption⟩
-      unfold world timed trainIdle at h
+      unfold world trainIdle at h
       rw [tickFleet] at h
       cases h
     all_goals
       cases move
       cases ‹V7.Step _ _ _ _› <;> first
       | (obtain ⟨_, _, h⟩ : ∃ id duty, (fleet (trainIdle n)).engine.pending id = some duty := ⟨_, _, by assumption⟩
-         unfold fleet timed trainIdle at h; rw [tickFleet] at h; cases h)
+         unfold fleet trainIdle at h; rw [tickFleet] at h; cases h)
       | (obtain ⟨_, _, h⟩ : ∃ key choice, (fleet (trainIdle n)).engine.parentChoices key = some choice := ⟨_, _, by assumption⟩
-         unfold fleet timed trainIdle at h; rw [tickFleet] at h; cases h)
+         unfold fleet trainIdle at h; rw [tickFleet] at h; cases h)
       | (obtain ⟨_, _, h⟩ : ∃ key choice, (fleet (trainIdle n)).engine.decisions key = some choice := ⟨_, _, by assumption⟩
-         unfold fleet timed trainIdle at h; rw [tickFleet] at h; cases h)
+         unfold fleet trainIdle at h; rw [tickFleet] at h; cases h)
       | (obtain ⟨_, h⟩ : ∃ key, ((fleet (trainIdle n)).engine.owed key).isSome := ⟨_, by assumption⟩
-         unfold fleet timed trainIdle at h; rw [tickFleet] at h; cases h)
+         unfold fleet trainIdle at h; rw [tickFleet] at h; cases h)
 
 private theorem trainIdleTimed {n : Nat} {event : TimedFleet.Event} {next : TimedFleet.State}
     (move : TimedFleet.Step (trainIdle n).fleet .dispatch event next) (selected : DispatchTimed event) :
     False := by
-  cases move <;> try simp at selected
-  exact trainIdleBase (by assumption) selected
+  cases move <;> first | exact trainIdleBase (by assumption) selected | simp at selected
 
 private def TrainDispatchHandler (event : RuleRunner.Event) : Prop :=
   (∃ e, timedEvent event = some e ∧ DispatchTimed e) ∨
@@ -431,22 +430,29 @@ private theorem idleFields (n : Nat) :
     refine ⟨a, b, c, ?_, ?_, ?_⟩
     all_goals
       unfold trainIdle at *
-      simp only [ticks, tick, RuleRunner.NativeState.captureFleet]
-      split <;> assumption
+      simp only [ticks, tick, RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet]
+      first | assumption | (split <;> assumption)
 
 private theorem idleDrainPhase (n : Nat) (issue : Nat) :
     ∃ mode, ((trainIdle n).native.drain.ledger (trainIdle n).fleet issue).phase = .active mode := by
   rw [trainIdle, tickDrain, tickFleet]
-  refine ⟨_, ?_⟩
-  rfl
+  unfold NativeDrain.State.ledger
+  change ∃ mode, ((Option.map (fun x : Issue => ({ phase := .active (NativeDrain.issueMode x),
+    epoch := x.modeEpoch } : NativeDrain.Control)) (NativeDrain.world finalTrainState.fleet |>.dispatch.issues issue)).getD {}).phase =
+    .active mode
+  cases (NativeDrain.world finalTrainState.fleet).dispatch.issues issue <;> exact ⟨_, rfl⟩
 
 private theorem idleDrainProcess (n : Nat) (issue : Nat) :
     ((trainIdle n).native.drain.ledger (trainIdle n).fleet issue).process = .running := by
   rw [trainIdle, tickDrain, tickFleet]
-  rfl
+  unfold NativeDrain.State.ledger
+  change ((Option.map (fun x : Issue => ({ phase := .active (NativeDrain.issueMode x),
+    epoch := x.modeEpoch } : NativeDrain.Control)) (NativeDrain.world finalTrainState.fleet |>.dispatch.issues issue)).getD {}).process =
+    .running
+  cases (NativeDrain.world finalTrainState.fleet).dispatch.issues issue <;> rfl
 
 private theorem idleNoAttempt (n : Nat) (id : Nat) : (world (trainIdle n)).daemon.attempts id = none := by
-  unfold world timed trainIdle
+  unfold world trainIdle
   rw [tickFleet]
   rfl
 
@@ -459,12 +465,12 @@ private theorem trainNoDispatch {n : Nat} {event : RuleRunner.Event} {next : Rul
   case admission =>
     cases ‹AdmissionControls.MoveWith _ _ _ _ _›
     · exact trainIdleTimed (by assumption) selected
-    · cases ‹AdmissionControls.DispatchObservation _ _ _› <;> cases selected
+    · cases ‹AdmissionControls.DispatchObservation _ _ _› <;> simp at selected
     all_goals contradiction
   case parent =>
     rcases ParentCapacityControls.originalMoves (by assumption) with actual | ⟨_, observed⟩
     · exact trainIdleTimed actual selected
-    · cases observed <;> cases selected
+    · cases observed <;> simp at selected
   case gap =>
     have h : ∃ cursor, (trainIdle n).gap = some cursor := ⟨_, by assumption⟩
     obtain ⟨_, h⟩ := h
@@ -501,8 +507,10 @@ private theorem trainNoDispatch {n : Nat} {event : RuleRunner.Event} {next : Rul
   case finalization =>
     expose_names
     cases event <;> simp at selected
-    have found := move.publishEffects.2.1
-    have missing := (move.publishedAt_iff _ _).mpr rfl |>.1
+    have original := move
+    rw [show decide (Original.fleet = Audit.Variant.acceptsSelfPass) = false by decide] at original
+    have found := original.publishEffects.2.1
+    have missing := (original.publishedAt_iff _ _).mpr rfl |>.1
     rw [fields.2.2.2.1] at found missing
     change put (fun _ => none) delivery (some Result.landedProtected) _ = some _ at found
     change put (fun _ => none) delivery (some Result.landedProtected) _ = none at missing
@@ -511,15 +519,24 @@ private theorem trainNoDispatch {n : Nat} {event : RuleRunner.Event} {next : Rul
   case drain =>
     cases ‹NativeDrain.Event› <;> simp at selected
     all_goals
-      cases ‹NativeDrain.Step _ _ .dispatch _ _ _› <;> expose_names
+      cases ‹NativeDrain.Step _ _ .dispatch _ _ _›
       first
-      | (have h := idleDrainProcess n i; rw [h] at crashed; cases crashed)
-      | (have ⟨active, h⟩ := idleDrainPhase n i; obtain ⟨_, _, draining⟩ := draining; rw [h] at draining; cases draining)
-      | (have ⟨active, h⟩ := idleDrainPhase n i; rw [h] at phase; cases phase)
-      | (have h := idleNoAttempt n id; rw [h] at pending; cases pending.2.2)
-  case eligibility =>
-    expose_names
-    cases verdict.source <;> simp [RuleRunner.EligibilityVerdict.event] at selected
+      | (obtain ⟨i, down⟩ : ∃ i, ((trainIdle n).native.drain.ledger (trainIdle n).fleet i).process = .crashed :=
+          ⟨_, by assumption⟩
+         rw [idleDrainProcess] at down
+         cases down)
+      | (obtain ⟨i, old, target, drain⟩ :
+          ∃ i old target, ((trainIdle n).native.drain.ledger (trainIdle n).fleet i).phase = .draining old target :=
+          ⟨_, _, _, by assumption⟩
+         obtain ⟨_, active⟩ := idleDrainPhase n i
+         rw [active] at drain
+         cases drain)
+      | (obtain ⟨i, drain⟩ : ∃ i, NativeDrain.InDrain (trainIdle n).native.drain (trainIdle n).fleet i :=
+          ⟨_, by assumption⟩
+         obtain ⟨_, _, phase⟩ := drain.2
+         obtain ⟨_, active⟩ := idleDrainPhase n i
+         rw [active] at phase
+         cases phase)
   case openChoice =>
     expose_names
     obtain ⟨_, id, _, found⟩ := ready
