@@ -717,6 +717,12 @@ func LateLifecycle(observed, applied time.Time) bool {
 	return !observed.IsZero() && !applied.IsZero() && observed.Before(applied)
 }
 
+// A move that starts elsewhere can be the first delivered move of an out-of-order sequence.
+func SynchronizeNeedsHeadRead(pr record.PullRequest, move record.Named) bool {
+	return pr.State == record.PullRequestOpen && move.Before != "" && move.SHA != "" &&
+		move.Before != pr.HeadSHA && !move.At.IsZero() && !move.At.Before(pr.HeadUpdatedAt)
+}
+
 func RepeatedClose(pr record.PullRequest, observed time.Time) bool {
 	return pr.State == record.PullRequestClosed && !observed.After(pr.HeadUpdatedAt)
 }

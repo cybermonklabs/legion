@@ -148,7 +148,7 @@ const (
 	defaultPort                 = 13370
 	defaultBind                 = "127.0.0.1"
 	defaultAdmissionCap         = 4
-	defaultWorkerWakesPerMinute = 8
+	defaultWorkerWakesPerMinute = 0
 	defaultRuntimeName          = "tmux"
 	defaultEnvoyURL             = "http://127.0.0.1:9020"
 
