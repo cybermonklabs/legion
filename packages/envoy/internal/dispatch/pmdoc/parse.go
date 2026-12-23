@@ -972,10 +972,29 @@ func parseTypedDirective(directive *typedDirective, source []byte, footnotes map
 
 func opensWithAParagraph(name string) bool {
 	typ, ok := typedBlock(name)
-	if !ok {
+	switch {
+	case !ok:
+		return false
+	case typ.Content == BlockContentParagraphs:
+		return len(active.Load().contentRules[name]) == 0
+	}
+	return typ.Content == BlockContentParagraphsOptionalBulletList
+}
+
+// writesNoOpeningParagraph reports whether the renderer leaves out typed block n's opening empty
+// paragraph: where its schema fills one in again (opensWithAParagraph), and where n's children keep
+// its type's own `paragraph+`, which a build whose manifest declares no wider rule fills in, so a
+// paragraph-only block is written as that build writes it whatever rule the manifest widens.
+func writesNoOpeningParagraph(n *Node) bool {
+	if opensWithAParagraph(n.Type) {
+		return true
+	}
+	typ, ok := typedBlock(n.Type)
+	if !ok || typ.Content != BlockContentParagraphs {
 		return false
 	}
-	return typ.Content == BlockContentParagraphs || typ.Content == BlockContentParagraphsOptionalBulletList
+	children, _ := splitAdmitted(n.Type, n.Children)
+	return contentBreak(typ.Content, children) == ""
 }
 
 func parseList(list *ast.List, source []byte, footnotes map[int]string, depth int) (*Node, error) {

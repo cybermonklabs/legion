@@ -373,7 +373,7 @@ func (r *renderer) block(n *Node, prefix string) {
 		r.writeSyntax(fence + n.Type + "{" + attrs + "}\n" + prefix)
 		tight := r.inTightItemBelowQuotes()
 		children := n.Children
-		if opensWithAParagraph(n.Type) && opensWithUnwrittenParagraph(n) {
+		if writesNoOpeningParagraph(n) && opensWithUnwrittenParagraph(n) {
 			children = children[1:]
 		}
 		r.enterTyped(n, prefix, colons)

@@ -15,7 +15,7 @@ type BlockSchema struct {
 	// Version is the schema version clients present when they admit a document.
 	Version int `json:"version"`
 	// Nodes is every node of the Proof schema. A manifest that predates element versions names none.
-	Nodes []BlockSchemaElement `json:"nodes,omitempty"`
+	Nodes []BlockSchemaNode `json:"nodes,omitempty"`
 	// Marks is every mark of the Proof schema. A manifest that predates element versions names none.
 	Marks []BlockSchemaElement `json:"marks,omitempty"`
 	// Types is every typed block the schema declares.
@@ -49,6 +49,11 @@ type BlockTypeSchema struct {
 	// CreatableSince is the schema version from which a build creates the typed block; 1 when the
 	// manifest names none.
 	CreatableSince int `json:"creatable_since,omitempty"`
+	// ContentVersions is the wider content rules a block of this type may hold, by rule, each with
+	// from which schema version a build reads a block whose children follow that rule and break the
+	// type's own (`content`), and from which a build may create one. A type that names none holds only
+	// what its own rule admits.
+	ContentVersions map[string]BlockContentVersions `json:"content_versions,omitempty"`
 }
 
 // BlockAttributeSchema describes one typed block attribute.
@@ -87,16 +92,32 @@ type BlockAttributeSchema struct {
 	CreatableSince int `json:"creatable_since,omitempty"`
 }
 
-// BlockSchemaElement is one node or one mark of the Proof schema, as the manifest names it.
+// BlockSchemaElement is one mark of the Proof schema, as the manifest names it.
 type BlockSchemaElement struct {
-	// Name is the node's or the mark's type name.
+	// Name is the mark's type name.
 	Name string `json:"name"`
-	// Since is the schema version from which a build reads the node or the mark; 1 when the manifest
-	// names none.
+	// Since is the schema version from which a build reads the mark; 1 when the manifest names none.
 	Since int `json:"since,omitempty"`
-	// CreatableSince is the schema version from which a build creates the node or the mark; 1 when the
-	// manifest names none.
+	// CreatableSince is the schema version from which a build creates the mark; 1 when the manifest
+	// names none.
 	CreatableSince int `json:"creatable_since,omitempty"`
+}
+
+// BlockSchemaNode is one node of the Proof schema, as the manifest names it: a BlockSchemaElement
+// that may also name wider content rules, which no mark may.
+type BlockSchemaNode struct {
+	// Name is the node's type name.
+	Name string `json:"name"`
+	// Since is the schema version from which a build reads the node; 1 when the manifest names none.
+	Since int `json:"since,omitempty"`
+	// CreatableSince is the schema version from which a build creates the node; 1 when the manifest
+	// names none.
+	CreatableSince int `json:"creatable_since,omitempty"`
+	// ContentVersions is the wider content rules a node of this type may hold, by rule, each with from
+	// which schema version a build reads a node whose children follow that rule and break the node's
+	// own, and from which a build may create one. A node that names none holds only what its own rule
+	// admits.
+	ContentVersions map[string]BlockContentVersions `json:"content_versions,omitempty"`
 }
 
 // BlockElementVersions is from which schema version a build reads one element of the manifest
@@ -110,6 +131,21 @@ type BlockElementVersions struct {
 	// CreatableSince is the schema version from which a build creates the element; 1 when the manifest
 	// names none.
 	CreatableSince int `json:"creatable_since,omitempty"`
+}
+
+// BlockContentVersions is from which schema version a build reads a node whose children follow a
+// wider content rule than its type's own (`since`), and from which a build may create one
+// (`creatable_since`). Both are required: `creatable_since` is null while no build may create the
+// shape, at every schema version, so raising the manifest's version for another element never makes
+// it creatable. A member an entry holds beyond these two is one a later release added, which a
+// build ignores.
+type BlockContentVersions struct {
+	// Since is the schema version from which a build reads a node whose children follow the rule and
+	// break its type's own.
+	Since int `json:"since"`
+	// CreatableSince is the schema version from which a build may create such a node, at least
+	// `since`; null means no build may.
+	CreatableSince *int `json:"creatable_since"`
 }
 
 // BlockAttributeScope limits where a `block[]` attribute may point. `document` points only at a

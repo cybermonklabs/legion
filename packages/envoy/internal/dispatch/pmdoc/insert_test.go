@@ -458,7 +458,7 @@ func TestMoveBlockFindsItsAnchorAgainOnceTheBlockIsOut(t *testing.T) {
 }
 
 func TestMoveBlockRefusesABlockItsParentCannotHold(t *testing.T) {
-	t.Parallel()
+	manifestWithEntries(t, widenedEntries())
 	const fixture = ":::requirement{#r1}\nThe read succeeds.\n:::\n\n- one\n- two\n\n## Latency\n"
 	itemOf := func(t *testing.T, doc *Node, text string) string {
 		t.Helper()
