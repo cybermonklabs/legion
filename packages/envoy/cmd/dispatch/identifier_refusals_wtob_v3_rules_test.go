@@ -2031,6 +2031,22 @@ func wtobV3TestWB36SearchPage(t *testing.T) {
 	wtobFxExpect(t, "another error after it", false, wtobFxAnswers(compareWToB, read(w, head+`page after "": status 500: R4LASTSEARCHAA`), wtobWB36Answer))
 	wtobV3ExpectNamed(t, "two pages where W has one", `B's text names 2 failed pages in B's words`,
 		wtobFxAnswers(compareWToB, read(w, head+`page after "": page after "": `+tail), wtobWB36Answer))
+	// Run 20261223T061300Z-3d1195491db5-021c, r4/last-error/repair-shrinks: the search page GitHub
+	// answered with a GraphQL error, which every build words "page after "<cursor>": <message>"
+	// (delivery/github_prs.go:664 at B ccd91893), beside a runs page WB-36's first wording names.
+	const (
+		sharedHead = `reconcile merged pull requests: search merged pull requests: 1 of 1 installations failed: installation 1 (acme): search merged PRs for acme/deploy in [2026-12-23T06:34:01Z, 2026-12-23T07:34:02Z]: `
+		runsHead   = `; reconcile deploy workflow runs: list deploy workflow runs: .github/workflows/deploy.yaml workflow runs for acme/deploy in [2026-12-23T06:34:01Z, 2026-12-23T07:34:02Z]: `
+		sharedW    = sharedHead + `page after "": R4P10CAL0REPAIRSHRINKS` + runsHead + `page 1 (after 3 attempts): status 422: R4P10CAL1REPAIRSHRINKS`
+		sharedB    = sharedHead + `page after "": R4P10CAL0REPAIRSHRINKS` + runsHead + `list workflow runs (page 1): status 422: R4P10CAL1REPAIRSHRINKS`
+	)
+	wtobFxExpect(t, "a search page both builds word alike, beside a runs page", true, wtobFxAnswers(compareWToB, read(sharedW, sharedB), wtobWB36Answer))
+	wtobFxExpect(t, "a search page both builds word alike, beside a search page W notes the attempts of", true, wtobFxAnswers(compareWToB,
+		read(head+`page after "Y3Vyc29y": R4MSG; `+w, head+`page after "Y3Vyc29y": R4MSG; `+b), wtobWB36Answer))
+	wtobV3ExpectNamed(t, "a page both builds word alike, on another cursor in B's text", `is not W's page`,
+		wtobFxAnswers(compareWToB, read(sharedW, strings.Replace(sharedB, `page after ""`, `page after "Y3Vyc29y"`, 1)), wtobWB36Answer))
+	wtobV3ExpectNamed(t, "B's words for a page W names in neither words", `B's text names 1 failed pages in B's words`,
+		wtobFxAnswers(compareWToB, read(strings.Replace(sharedW, `page after "": `, ``, 1), sharedB), wtobWB36Answer))
 }
 
 // wtobV3TestWB36PullRequests holds WB-36's words for a pull request GitHub answered gone to the

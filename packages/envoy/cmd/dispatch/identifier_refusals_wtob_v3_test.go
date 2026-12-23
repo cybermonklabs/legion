@@ -1631,29 +1631,54 @@ func wtobWB36Names(text string, side int) bool {
 
 // wtobFxPageError puts W's words for each failed page in B's text, where B's text names the same
 // pages, in order, in its own words as W's names in W's, wording by wording, so the bindings that
-// follow judge the rest of the text as before. A B text that names none passes on.
+// follow judge the rest of the text as before. W's text may name a page in B's words too, where
+// every build words it alike (a search page whose answer named a GraphQL error,
+// delivery/github_prs.go:587 at W and :664 at B ccd91893): B's page at that place keeps its words.
+// A B text that names none passes on.
 func wtobFxPageError(left, right any) (any, any, bool, error) {
 	l, lok := left.(string)
 	r, rok := right.(string)
 	if !lok || !rok {
 		return left, right, false, nil
 	}
+	type page struct {
+		at   int
+		name string
+		own  bool
+	}
+	pagesOf := func(re *regexp.Regexp, text string, own bool) []page {
+		var out []page
+		named := re.SubexpIndex("page")
+		for _, m := range re.FindAllStringSubmatchIndex(text, -1) {
+			out = append(out, page{at: m[0], name: text[m[2*named]:m[2*named+1]], own: own})
+		}
+		return out
+	}
 	for _, words := range wtobWB36Words {
-		bPages := words.b.FindAllStringSubmatch(r, -1)
-		if len(bPages) == 0 {
+		bMatches := words.b.FindAllStringSubmatchIndex(r, -1)
+		if len(bMatches) == 0 {
 			continue
 		}
-		wPages := words.w.FindAllStringSubmatch(l, -1)
+		bPages := pagesOf(words.b, r, false)
+		wPages := append(pagesOf(words.w, l, true), pagesOf(words.b, l, false)...)
+		slices.SortFunc(wPages, func(a, b page) int { return cmp.Compare(a.at, b.at) })
 		if len(wPages) != len(bPages) {
-			return nil, nil, false, fmt.Errorf("B's text names %d failed pages in B's words %q, W's %d in its own", len(bPages), words.b, len(wPages))
+			return nil, nil, false, fmt.Errorf("B's text names %d failed pages in B's words %q, W's %d in its own or in those", len(bPages), words.b, len(wPages))
 		}
-		for i := range bPages {
-			bPage, wPage := bPages[i][words.b.SubexpIndex("page")], wPages[i][words.w.SubexpIndex("page")]
-			if bPage != wPage {
-				return nil, nil, false, fmt.Errorf("B's failed page %s is not W's page %s", bPage, wPage)
+		var out strings.Builder
+		last := 0
+		for i, m := range bMatches {
+			if bPages[i].name != wPages[i].name {
+				return nil, nil, false, fmt.Errorf("B's failed page %s is not W's page %s", bPages[i].name, wPages[i].name)
 			}
+			if !wPages[i].own {
+				continue
+			}
+			out.WriteString(r[last:m[0]])
+			out.Write(words.b.ExpandString(nil, words.asW, r, m))
+			last = m[1]
 		}
-		r = words.b.ReplaceAllString(r, words.asW)
+		r = out.String() + r[last:]
 	}
 	return l, r, false, nil
 }
