@@ -40,11 +40,11 @@ func closeCheckInputsChanged(key string) error {
 }
 
 type closeCheckHead struct {
-	repo, sha, branch, linkedRepo string
-	base, merge                   string
-	number, rank, attribution     int
-	open, mergedTimeKnown         bool
-	mergedAt                      int64
+	repo, pullRepo, sha, branch, linkedRepo string
+	base, merge                             string
+	number, rank, attribution               int
+	open, mergedTimeKnown                   bool
+	mergedAt                                int64
 }
 
 type closeCheckBasis struct {
@@ -121,27 +121,29 @@ func closeBasisChanged(key string) error {
 		"%s cannot be closed in the same write that changes the pull requests its checks are compared with; save the links, repository or parent first, then retry the close", key)
 }
 
-func (s *server) proposedCloseBasisMoves(ctx context.Context, q queryer, key string, before closeCheckInputs, edit *closeBasisEdit) (bool, error) {
+// proposedCloseBasis judges a repository, parent or link edit before the write.
+// Only an edit on an issue with Verification needs a second comparison after the write.
+func (s *server) proposedCloseBasis(ctx context.Context, q queryer, key string, before closeCheckInputs, edit *closeBasisEdit) (moves, recheck bool, err error) {
 	if edit == nil {
-		return false, nil
+		return false, false, nil
 	}
 	if before.artifact == "" {
 		if before.basis.merged {
-			return false, nil
+			return false, false, nil
 		}
 		if _, held, err := s.verificationDocument(ctx, q, key, ""); err != nil || !held {
-			return false, err
+			return false, false, err
 		}
 	}
 	repo, err := refs.IssueRepositoryAfter(ctx, q, key, edit.namesRepo, edit.repo, edit.namesParent, edit.parent)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	heads, err := s.deps.Attributor.HeadsAttributedAfter(ctx, q, key, repo, edit.links)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	return hasMergedCloseHead(heads) && !before.basis.equal(closeCheckBasisOf(repo, heads)), nil
+	return hasMergedCloseHead(heads) && !before.basis.equal(closeCheckBasisOf(repo, heads)), true, nil
 }
 
 func hasMergedCloseHead(heads []delivery.AttributedHead) bool {
@@ -172,7 +174,7 @@ func closeCheckBasisOf(repo *string, heads []delivery.AttributedHead) closeCheck
 	basis.heads = make([]closeCheckHead, len(heads))
 	for i, head := range heads {
 		identity := closeCheckHead{
-			repo: head.Repo, sha: head.HeadSHA, branch: head.ApplicabilityBranch(), linkedRepo: head.LinkedRepo,
+			repo: head.Repo, pullRepo: head.PullRepo, sha: head.HeadSHA, branch: head.ApplicabilityBranch(), linkedRepo: head.LinkedRepo,
 			base: head.BaseRef, merge: head.MergeCommitSHA,
 			number: head.Number, rank: head.MergeRank, attribution: head.AttributionRule, open: head.Open,
 		}
@@ -182,7 +184,7 @@ func closeCheckBasisOf(repo *string, heads []delivery.AttributedHead) closeCheck
 		basis.heads[i] = identity
 	}
 	slices.SortFunc(basis.heads, func(a, b closeCheckHead) int {
-		return cmp.Or(cmp.Compare(a.repo, b.repo), cmp.Compare(a.number, b.number))
+		return cmp.Or(cmp.Compare(a.repo, b.repo), cmp.Compare(a.number, b.number), cmp.Compare(a.pullRepo, b.pullRepo))
 	})
 	return basis
 }
@@ -235,7 +237,7 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 		return nil, err
 	}
 	read := &closeCheckRead{inputs: inputs, edit: edit}
-	moves, err := s.proposedCloseBasisMoves(ctx, pool, key, inputs, edit)
+	moves, _, err := s.proposedCloseBasis(ctx, pool, key, inputs, edit)
 	if err != nil {
 		return nil, err
 	}
@@ -264,24 +266,24 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 	return read, nil
 }
 
-func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key string, read *closeCheckRead) error {
+func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key string, read *closeCheckRead) (recheck bool, err error) {
 	if read == nil {
-		return errStaleCloseChecks
+		return false, errStaleCloseChecks
 	}
 	inputs, err := s.readCloseCheckInputs(ctx, q, key)
 	if err != nil {
-		return err
+		return false, err
 	}
-	moves, err := s.proposedCloseBasisMoves(ctx, q, key, inputs, read.edit)
+	moves, recheck, err := s.proposedCloseBasis(ctx, q, key, inputs, read.edit)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if moves {
-		return closeBasisChanged(key)
+		return false, closeBasisChanged(key)
 	}
 	// If the first read stopped at the proposed basis, it did not judge the checks.
 	if read.basisRefused || !read.inputs.equal(inputs) {
-		return errStaleCloseChecks
+		return false, errStaleCloseChecks
 	}
 	for repo, before := range read.deploys {
 		if before.err != nil {
@@ -289,16 +291,16 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 		}
 		current, err := delivery.CurrentDeploys(ctx, q, repo)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if !slices.EqualFunc(before.deploys, current, func(a, b displaymodel.Deploy) bool { return a.ID == b.ID }) {
-			return errStaleCloseChecks
+			return false, errStaleCloseChecks
 		}
 	}
 	for repo, before := range read.defaults {
 		branch, access := s.branches.CachedDefaultBranch(repo)
 		if before.branch != branch || before.read != access {
-			return errStaleCloseChecks
+			return false, errStaleCloseChecks
 		}
 	}
 	if len(read.commits) != 0 {
@@ -306,14 +308,14 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 		for key, before := range read.commits {
 			current, err := before.stored.StillCurrent(ctx, q, key[0], key[2], now)
 			if err != nil {
-				return err
+				return false, err
 			}
 			if !current {
-				return errStaleCloseChecks
+				return false, errStaleCloseChecks
 			}
 		}
 	}
-	return read.refusal
+	return recheck, read.refusal
 }
 
 func closeChecksRefusal(key string, results issueCheckResults) error {
@@ -434,7 +436,7 @@ func (run *statusChangeRun) settleClosingChecks(ctx context.Context, steps []sta
 		if read == nil {
 			continue
 		}
-		err := s.confirmCloseCheckRead(ctx, pool, step.key, read)
+		_, err := s.confirmCloseCheckRead(ctx, pool, step.key, read)
 		if errors.Is(err, errStaleCloseChecks) {
 			read, err = s.readCloseChecks(ctx, step.key, read.edit)
 			if err == nil && read != nil {

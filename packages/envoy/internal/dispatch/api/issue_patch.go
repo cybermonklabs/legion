@@ -736,8 +736,10 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			}
 		}
 	}
+	var recheckCloseBasis bool
 	if closing {
-		if err := s.confirmCloseCheckRead(ctx, tx, key, call.closeRead); err != nil {
+		recheckCloseBasis, err = s.confirmCloseCheckRead(ctx, tx, key, call.closeRead)
+		if err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -1066,7 +1068,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 		changed = true
 	}
-	if closing && (input.ExternalLinks != nil || repoProvided || parentProvided) {
+	if recheckCloseBasis {
 		after, err := s.readCloseCheckInputs(ctx, tx, key)
 		if err != nil {
 			return issueWriteResult{}, err

@@ -301,6 +301,13 @@ func (r *rigDaemon) mergeAtMoment() {
 func (r *rigDaemon) closeMergedForRetro() {
 	r.t.Helper()
 	r.mergeAtMoment()
+	if r.personStatus == nil {
+		// The fake world installs this check; scored runs use the captured world's documents.
+		r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/results", map[string]string{
+			"check": doneByChecksCheck, "verdict": "pass", "commit": doneByChecksMergeCommit,
+			"surface": "cli", "run": "go test ./internal/widgets/", "observed": "The widgets passed on main after the merge.",
+		}, http.StatusCreated, nil)
+	}
 	// A merge before merging records the merge but does not close the issue. A person's
 	// subsequent done closes the merged child, which still owes its retro.
 	r.moveMomentIssue(r.key, "done", "done", phase.Done)

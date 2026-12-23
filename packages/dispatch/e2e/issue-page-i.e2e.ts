@@ -50,8 +50,10 @@ import {
   listIssueMessages,
   listMyReplies,
   patchIssue,
+  recordCheckResult,
   renameArtifact,
   resolveComment,
+  retractCheckResult,
 } from "./api";
 import { countDocumentSockets, cursorLabel, holdFirstRequest } from "./editor";
 import { expectStillOnBody, nextFrames, openAt, scrollOffsets, settledScrollTop } from "./frames";
@@ -67,7 +69,7 @@ import {
   UNBROKEN_PATH,
   type WholeIssueSeed,
 } from "./issue-layout-seed";
-import { asPlanner, PROJECT } from "./issue-layout-seed-support";
+import { asPlanner, HEAD_SHA, PROJECT, recorderActor } from "./issue-layout-seed-support";
 import {
   decisionClosingWords,
   OPEN_QUESTION_BLOCK_ID,
@@ -4963,7 +4965,8 @@ test("an editable row shows it takes typing under the pointer and at focus, and 
   browser,
 }) => {
   test.setTimeout(120_000);
-  await phase(browser, seedWholeIssue, async (page, seeded) => {
+  const seed = () => seedWholeIssue({ keepRepositoryInstalled: true });
+  await phase(browser, seed, async (page, seeded) => {
     const specSlug = (await getArtifact(seeded.specArtifactId)).slug;
     const verificationSlug = (await getArtifact(seeded.verificationArtifactId)).slug;
     const statement = blockNodeId(specSlug, requirementBlockId(2));
@@ -5031,6 +5034,47 @@ test("an editable row shows it takes typing under the pointer and at focus, and 
     await expect
       .poll(() => caretInNode(page), { message: "Escape did not take the caret out" })
       .toBe(false);
+
+    // These seeded results exercise the open issue's rows, but they do not let a merged issue
+    // close. Withdraw the deliberate failure (a pass alone would conflict at this commit), then
+    // record a pass for each outstanding check against its current text at the head/merge.
+    const asRecorder = { actor: recorderActor, as: "agent" as const };
+    const results = (await getIssueResults(seeded.key)).checks ?? [];
+    const failure = results
+      .find((check) => check.block_id === seeded.checks.failed)
+      ?.results?.find((result) => result.verdict === "fail");
+    if (failure === undefined) throw new Error("The fixture did not record its deliberate failure.");
+    await retractCheckResult(
+      failure.id,
+      { reason: "This failure was seeded for the open issue." },
+      asRecorder
+    );
+    for (const check of [
+      seeded.checks.failed,
+      seeded.checks.noResult,
+      seeded.checks.older,
+      seeded.checks.unmarked,
+    ]) {
+      await recordCheckResult(
+        seeded.key,
+        {
+          check,
+          commit: HEAD_SHA,
+          failed: 0,
+          negative_control: "Draw a row with no state and the test fails.",
+          observed: "Passing browser fixture result at the seeded merge.",
+          run: "bun run e2e -- e2e/issue-page-i.e2e.ts",
+          surface: "browser",
+          verdict: "pass",
+        },
+        asRecorder
+      );
+    }
+    const passing = (await getIssueResults(seeded.key)).checks ?? [];
+    expect(
+      passing.map((check) => [check.block_id, check.pass_stands?.answer]),
+      "each check must pass at its comparison commit before the issue closes"
+    ).toEqual(seeded.checks.all.map((id) => [id, "yes"]));
 
     // Closed, the issue's documents are read-only: no row is marked, and the statement's row
     // under the pointer draws neither. The marks are read once the statement's row and the

@@ -169,7 +169,9 @@ export interface WholeIssueSeed {
 }
 
 /** The whole issue the page's verification document describes, in one call. */
-export async function seedWholeIssue(): Promise<WholeIssueSeed> {
+export async function seedWholeIssue({
+  keepRepositoryInstalled = false,
+} = {}): Promise<WholeIssueSeed> {
   const seeded = await seedIssueWithDocuments({
     checks: 6,
     children: 7,
@@ -230,10 +232,10 @@ export async function seedWholeIssue(): Promise<WholeIssueSeed> {
     seq: 1,
   });
 
-  // With the App installed on nothing, the result at a commit no pull request names is the one
-  // the page draws as `Cannot tell`: see this module's doc comment on the five result states.
-  await seedFakeGithub({});
-  await awaitSeededCheckStates(seeded.key, 6, false);
+  // With the App installed on nothing, the stray result reads `Cannot tell`. A row that
+  // records more results against the merge can leave the repository readable instead.
+  if (!keepRepositoryInstalled) await seedFakeGithub({});
+  await awaitSeededCheckStates(seeded.key, 6, keepRepositoryInstalled);
 
   return {
     answeredAskId: seeded.answeredAskId,

@@ -123,8 +123,9 @@ const (
 // The second issue has no check after the merge: its production check reports pending, then pass,
 // and it closes at that pass. The third issue's record is written before the boot at its review,
 // each column of this release at its default: after its merge it stays open, as the first did. The
-// fifth issue is the third's child: the architect that owns it sets it done after its merge, while
-// its check after the merge has no pass, and the daemon sets that back and tells the architect.
+// fifth issue is the third's child: Dispatch refuses its owning architect's done while its check
+// has no pass. After that check passes, the daemon sets back the architect's done while the
+// child's production check is still open, and tells the architect why.
 //
 // The second run's project runs no production check. Its fourth issue has no Verification
 // document: it closes at the first read after its merge. Its sixth issue holds both checks, and a
@@ -584,10 +585,10 @@ func secondClosesAtItsProductionPass(r *doneByChecksRig, second string) {
 
 // fifthSetBack is the fifth issue, a child a person files under the third once the third waits in
 // verifying, walked from its first phase to its merge, its pull request approved and signed off by
-// the tree's architect. Then the tree's architect writes done on the child while its check after
-// the merge has no pass. Dispatch takes the done of an architect of an issue above the child, the daemon
-// sets it back, and the child stays in verifying with the status testing. The architect that wrote
-// the done, the third's, is told why. It answers the fifth issue's key.
+// the tree's architect. Dispatch refuses the architect's done while the child's Verification
+// check has no pass. Once that pass stands, Dispatch takes the write, but the daemon sets it
+// back while the child's production check is still open. The child stays in verifying with the
+// status testing, and the architect that wrote the done, the third's, is told why.
 func fifthSetBack(r *doneByChecksRig, third string) string {
 	t := r.t
 	t.Helper()
@@ -614,6 +615,30 @@ func fifthSetBack(r *doneByChecksRig, third string) string {
 	}
 	before := toldOn(third)
 	architect := r.worker(claim.RoleArchitect)
+	r.awaitHolds(architect)
+	statusCode, body := r.agent(http.MethodPatch, "/api/v1/issues/"+fifth, map[string]any{
+		"status": record.DoneStatus, "actor": map[string]string{"kind": "session", "id": architect.session},
+	})
+	var refusal api.Failure
+	if statusCode != http.StatusConflict || json.Unmarshal(body, &refusal) != nil ||
+		refusal.Code != "ISSUE_CHECKS_NOT_PASSING" || !strings.Contains(refusal.Error, doneByChecksCheck+" (no, no_result)") {
+		t.Fatalf("%s's done on %s without a pass = %d %s, want 409 ISSUE_CHECKS_NOT_PASSING naming %s with no result",
+			architect.token, fifth, statusCode, body, doneByChecksCheck)
+	}
+	r.on(fifth)
+	// Both ancestor and child define the same block ID. Record the pass for the child's block.
+	pass := r.recordCheck("dispatch://"+fifth+"/artifact/verification-md#b-"+doneByChecksCheck, "pass", doneByChecksGearsMerge)
+	r.awaitCloseReadApplied(fifth, "the Verification pass", r.awaitResultFact(pass), eachPasses(doneByChecksCheck))
+	r.awaitIssue(fifth, "the Verification pass without a production report", func(issue api.Issue) error {
+		if err := inVerifying(issue); err != nil {
+			return err
+		}
+		if productionOf(issue) == nil {
+			return fmt.Errorf("the child has no open production check to hold its close")
+		}
+		return nil
+	})
+	r.on(third)
 	seq := r.sessionStatus(fifth, architect, record.DoneStatus)
 	r.awaitApplied("the owning architect's done on "+fifth, fifth, func(event doneByChecksEvent) bool { return event.Seq == seq })
 	r.awaitIssue(fifth, "the architect's done", inVerifying)

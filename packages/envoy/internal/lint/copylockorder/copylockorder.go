@@ -100,7 +100,11 @@ type Function struct {
 // context; sweepClosedIssueAsks begins and commits its own; writeIssue, the PATCH's write core,
 // runs each attempt (writeIssueAttempt) in a transaction the attempt begins and commits or rolls
 // back, so what one attempt or one call takes does not order the next attempt or its caller's
-// later calls; the parent status repair reads its candidates without a transaction and reopens
+// later calls through writeIssueWithRank; a rank wait starts only after an attempt returns.
+// The close's check discovery persists its own facts through the pool, not the issue write's
+// transaction. Closing a group settles each issue in its own transaction and rereads the checks
+// through the pool. Neither phase holds any locks for the next phase.
+// The parent status repair reads its candidates without a transaction and reopens
 // each through writeIssue, so it holds nothing between reopens. Each
 // wording restoration commits or rolls back one ask before it starts the next
 // (docs.Service.restoreDecidedWording); the issue ask repair likewise owns one transaction per
@@ -116,6 +120,10 @@ var OwnTransactionFunctions = []Function{
 	{"internal/dispatch/api/issue_ask_lifecycle.go", "server.settleIssueBeforeClose"},
 	{"internal/dispatch/api/issue_ask_lifecycle.go", "server.sweepClosedIssueAsks"},
 	{"internal/dispatch/api/issue_patch.go", "server.writeIssueAttempt"},
+	{"internal/dispatch/api/issue_patch_rank.go", "server.writeIssueWithRank"},
+	{"internal/dispatch/api/close_checks.go", "server.readCloseChecks"},
+	{"internal/dispatch/api/close_checks.go", "statusChangeRun.readClosingChecks"},
+	{"internal/dispatch/api/close_checks.go", "statusChangeRun.settleClosingChecks"},
 	{"internal/dispatch/api/issue_patch_rank.go", "server.writeIssue"},
 	{"internal/dispatch/api/parent_status_repair.go", "server.repairParentStatuses"},
 	{"internal/dispatch/docs/decided_wording.go", "Service.RestoreDecidedWordings"},
