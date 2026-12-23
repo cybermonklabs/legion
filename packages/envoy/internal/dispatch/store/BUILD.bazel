@@ -18,6 +18,7 @@ go_library(
     srcs = [
         "access_changed.go",
         "asks_anchor_artifact_index.go",
+        "baseline_runner.go",
         "canonical_uuid.go",
         "clickhouse_key.go",
         "connect.go",
@@ -304,6 +305,7 @@ go_test(
         "search_text_test.go",
         "search_text_upgrade_test.go",
         "search_vector_test.go",
+        "serving_selection_test.go",
         "session_projects_test.go",
         "session_settings_test.go",
         "session_titles_deadlock_test.go",

@@ -51,6 +51,10 @@ type Store struct {
 	// (executeBaselineWith), and its error fails the run. Only a test sets it, to hold a boot there
 	// while another records a version. Nil, as Open leaves it, runs nothing.
 	beforeBaseline func(ctx context.Context) error
+	// beforeStep runs before each step of a run's plan, outside the migration key, before the
+	// runner applies or records it (applyPending), and its error fails the run. Only a test sets it,
+	// to hold two runs between their plans and their records. Nil, as Open leaves it, runs nothing.
+	beforeStep func(ctx context.Context, migration pgmigrate.Migration) error
 	// inBaseline runs inside the baseline's transaction once its statements and records are
 	// written, before the commit, while the boot holds the migration key (executeBaselineWith),
 	// and its error rolls the baseline back. Only a test sets it, to hold a boot there while
@@ -360,23 +364,55 @@ func (s *Store) Migrate(ctx context.Context) error {
 	return s.migrateSet(ctx, embeddedMigrations, math.MaxInt)
 }
 
-// MigrateForServing checks every recorded version but leaves optional indexes
-// to MigrateDeferredIndexes once the HTTP server is ready.
+// MigrateForServing is the migration of a step-off boot and of the database subcommands, which
+// serve or work without the optional index migrations (deferredIndexVersion). It judges
+// every recorded version against the whole set, as Migrate does, and applies what servingSelection
+// admits at each plan. On a version table that records no version, that is every migration but the
+// optional index migrations the newest baseline does not cover, so the database starts from that
+// baseline, which builds those it covers in its own transaction. On a table that records any
+// version, it is every migration but the optional index migrations and each baseline that covers
+// one the table lacks, which MigrateDeferredIndexes records once it has built the last of them, and
+// Migrate records as any baseline once every file it covers is recorded.
 func (s *Store) MigrateForServing(ctx context.Context) error {
-	migrations, err := s.loadSet(embeddedMigrations)
+	return s.migrateForServing(ctx, embeddedMigrations)
+}
+
+// migrateForServing is MigrateForServing over the set load answers.
+func (s *Store) migrateForServing(ctx context.Context, load func() ([]pgmigrate.Migration, error)) error {
+	migrations, err := s.loadSet(load)
 	if err != nil {
 		return err
 	}
-	return s.applyPending(ctx, migrations, func(version int) bool { return !deferredIndexVersion(version) })
+	return s.applyPending(ctx, migrations, func(recorded map[int]bool) func(int) bool {
+		return servingSelection(migrations, recorded)
+	})
 }
 
-// MigrateDeferredIndexes applies independent index migrations after startup.
-// A failed index stays pending and does not prevent a later index from building.
-// It first reads the version table without the migration key and returns when no deferred
-// index is pending, so a serving process takes that key only while one is: a process frozen
-// while it holds the key would hold every other server's boot behind it.
+// MigrateDeferredIndexes builds, once a step-off boot serves, each optional index migration
+// (deferredIndexVersion) the version table lacks, under deferredIndexKey rather than the migration
+// key. A failed build stays pending and does not prevent a later one from building.
+//
+// Then it records each baseline that covers an optional index migration (coversDeferredIndex) and
+// that the table lacks, once no unrecorded optional index migration holds it back: the baselines
+// MigrateForServing leaves out of a table that records versions (servingSelection). It records one
+// as a boot's step records a baseline, under the migration key in one short transaction that reads
+// the table again first (applyMigrationWith), so where a boot records the same baseline at once,
+// the second writer finds the row and writes none. A baseline a failed build still holds back stays
+// unrecorded, with no error of its own.
+//
+// It first reads the version table without the migration key and returns when nothing is pending:
+// no optional index migration the table lacks, nor a baseline that covers one that the table lacks
+// while it records every file the baseline covers. So a serving process takes the migration key
+// only while one is: a process frozen while it holds the key would hold every other server's boot
+// behind it. The baseline counts as pending so that a process whose last build another runner
+// finished still records it.
 func (s *Store) MigrateDeferredIndexes(ctx context.Context) error {
-	migrations, err := s.loadSet(embeddedMigrations)
+	return s.migrateDeferredIndexes(ctx, embeddedMigrations)
+}
+
+// migrateDeferredIndexes is MigrateDeferredIndexes over the set load answers.
+func (s *Store) migrateDeferredIndexes(ctx context.Context, load func() ([]pgmigrate.Migration, error)) error {
+	migrations, err := s.loadSet(load)
 	if err != nil {
 		return err
 	}
@@ -384,8 +420,15 @@ func (s *Store) MigrateDeferredIndexes(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	read := make(map[int]bool, len(rows))
+	for _, row := range rows {
+		read[row.Version] = true
+	}
 	pending := slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool {
-		return deferredIndexVersion(m.Version) && !slices.ContainsFunc(rows, func(r pgmigrate.Recorded) bool { return r.Version == m.Version })
+		if read[m.Version] {
+			return false
+		}
+		return deferredIndexVersion(m.Version) || coversDeferredIndex(m) && !slices.ContainsFunc(m.Baseline.Covers, func(c pgmigrate.Covered) bool { return !read[c.Version] })
 	})
 	if !pending {
 		return nil
@@ -405,10 +448,23 @@ func (s *Store) MigrateDeferredIndexes(ctx context.Context) error {
 		if err := s.applyMigrationWith(ctx, s.locking.ForRun(), migrations, migration); err != nil {
 			failures = append(failures, fmt.Errorf("apply migration %d: %w", migration.Version, err))
 			if ctx.Err() != nil {
-				break
+				return errors.Join(failures...)
 			}
 			slog.ErrorContext(ctx, "dispatch: deferred index migration failed", "migration", migration.Name, "error", err)
 		}
+	}
+	byVersion := make(map[int]pgmigrate.Migration, len(migrations))
+	for _, m := range migrations {
+		byVersion[m.Version] = m
+	}
+	if err := s.applyPending(ctx, migrations, func(recorded map[int]bool) func(int) bool {
+		serving := servingSelection(migrations, recorded)
+		return func(version int) bool {
+			m, ok := byVersion[version]
+			return ok && coversDeferredIndex(m) && serving(version)
+		}
+	}); err != nil {
+		failures = append(failures, err)
 	}
 	return errors.Join(failures...)
 }
@@ -416,10 +472,11 @@ func (s *Store) MigrateDeferredIndexes(ctx context.Context) error {
 // deferredIndexVersion is whether version is an optional index migration: one concurrent build no
 // read needs to answer, so a step-off boot serves before it (MigrateForServing) and builds it in
 // the background (MigrateDeferredIndexes), where a build at boot would hold startup behind every
-// older snapshot. Besides the thread and tree-walk indexes, they are the build announcer's indexes
-// of unpublished announcements (20261222175303) and of heartbeats (20261222175310) and the task
-// progress loop's index of stamps by rule (20261222175305), whose reads answer the same without
-// them.
+// older snapshot. A database that records no version gets those the newest baseline covers inside
+// that baseline, before it serves (servingSelection). Besides the thread and tree-walk indexes,
+// they are the build announcer's indexes of unpublished announcements (20261222175303) and of
+// heartbeats (20261222175310) and the task progress loop's index of stamps by rule
+// (20261222175305), whose reads answer the same without them.
 func deferredIndexVersion(version int) bool {
 	switch version {
 	case 20261221100612, 20261221120305, 20261221211037,
@@ -507,7 +564,7 @@ func (s *Store) MigrateVersions(ctx context.Context, fsys fs.FS, versions []int)
 		return err
 	}
 	if versions == nil {
-		return s.applyPending(ctx, migrations, func(int) bool { return true })
+		return s.applyPending(ctx, migrations, everyPlan(func(int) bool { return true }))
 	}
 	requested := make(map[int]bool, len(versions))
 	for _, version := range versions {
@@ -531,7 +588,7 @@ func (s *Store) MigrateVersions(ctx context.Context, fsys fs.FS, versions []int)
 		}
 		return fmt.Errorf("no migration in the supplied set carries these versions: %v (none applied)", unknown)
 	}
-	return s.applyPending(ctx, migrations, func(version int) bool { return requested[version] })
+	return s.applyPending(ctx, migrations, everyPlan(func(version int) bool { return requested[version] }))
 }
 
 // EmbeddedMigrations is a copy of the embedded set as Migrate applies it (embeddedMigrations), for
@@ -657,7 +714,7 @@ func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migrati
 	if version != math.MaxInt && !slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == version }) {
 		return fmt.Errorf("migrate through %d: no embedded migration carries that version, none applied", version)
 	}
-	return s.applyPending(ctx, migrations, pgmigrate.Through(version))
+	return s.applyPending(ctx, migrations, everyPlan(pgmigrate.Through(version)))
 }
 
 // loadSet answers the set load reads. It refuses a store without a pool before it calls load,
@@ -673,9 +730,17 @@ func (s *Store) loadSet(load func() ([]pgmigrate.Migration, error)) ([]pgmigrate
 	return migrations, nil
 }
 
-// applyPending applies, in version order, each migration of the loaded set that selected admits
-// and the version table does not record. The table is judged against the whole set, not only the
-// versions selected.
+// everyPlan is applyPending's selection that admits what selected admits at every plan, whatever
+// the version table records.
+func everyPlan(selected func(int) bool) func(recorded map[int]bool) func(int) bool {
+	return func(map[int]bool) func(int) bool { return selected }
+}
+
+// applyPending applies, in version order, each migration of the loaded set that the version table
+// does not record and that selection admits, asked at each plan of the versions the preparation
+// read as recorded, so a table another boot or the run's own baseline filled is planned as a table
+// that records versions. The table is judged against the whole set, not only the versions
+// selected.
 //
 // What it applies is pgmigrate.PlanRun's plan over the versions the preparation read as recorded.
 // Where that plan starts from a baseline, the preparation's read is only a candidate: another boot
@@ -686,13 +751,13 @@ func (s *Store) loadSet(load func() ([]pgmigrate.Migration, error)) ([]pgmigrate
 // every step after it goes as the steps of a database that ran any migration go. Where the run
 // executed the baseline, it first vacuums each table the baseline's transaction rewrote
 // (vacuumRewritten).
-func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) error {
+func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selection func(recorded map[int]bool) func(int) bool) error {
 	run := s.locking.ForRun()
 	recorded, err := s.prepareVersionTableWith(ctx, run, migrations)
 	if err != nil {
 		return err
 	}
-	plan := pgmigrate.PlanRun(migrations, recorded, selected)
+	plan := pgmigrate.PlanRun(migrations, recorded, selection(recorded))
 	for plan.Baseline != nil {
 		if s.beforeBaseline != nil {
 			if err := s.beforeBaseline(ctx); err != nil {
@@ -703,13 +768,13 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 		if err != nil {
 			return fmt.Errorf("apply migration %d: %w", plan.Baseline.Version, err)
 		}
-		if err := s.vacuumRewritten(ctx, run, *plan.Baseline, rewritten); err != nil {
+		if err := s.vacuumRewritten(ctx, run, rewritten); err != nil {
 			return fmt.Errorf("apply migration %d: %w", plan.Baseline.Version, err)
 		}
 		if recorded, err = s.prepareVersionTableWith(ctx, run, migrations); err != nil {
 			return err
 		}
-		plan = pgmigrate.PlanRun(migrations, recorded, selected)
+		plan = pgmigrate.PlanRun(migrations, recorded, selection(recorded))
 	}
 	// The prepare read every version the plan leaves out as recorded under the key, in the
 	// transaction that judged every row of the table against this whole set, so this runner applies
@@ -718,137 +783,13 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 	// applyMigrationWith, which judges the table again under the key before it applies anything, so
 	// a version another runner recorded in between is still found there.
 	for _, migration := range plan.Steps {
+		if s.beforeStep != nil {
+			if err := s.beforeStep(ctx, migration); err != nil {
+				return err
+			}
+		}
 		if err := s.applyMigrationWith(ctx, run, migrations, migration); err != nil {
 			return fmt.Errorf("apply migration %d: %w", migration.Version, err)
-		}
-	}
-	return nil
-}
-
-// executeBaselineWith runs baseline, the plan's for a version table the preparation read empty,
-// in one transaction under the migration key (inMigrationLockTx), tried again on a lock timeout as
-// a migration is (applyMigrationWith): it pins the transaction, reads whether schema_migrations
-// records any version, and, where it records none, runs the baseline's statements
-// (pgmigrate.Locking.ExecBaseline) and records every file it covers, each older baseline and itself
-// (pgmigrate.RecordBaseline), so its statements and every record commit or roll back together. A
-// table that records a version, which another boot wrote after this one's preparation, writes
-// nothing here: the caller plans again. The read under the key decides, never the preparation's.
-//
-// It answers the tables the baseline's transaction updated or deleted rows of, read in that
-// transaction (rewrittenTables), or none where it ran no baseline, for the caller to vacuum once
-// the transaction has committed.
-func (s *Store) executeBaselineWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, baseline pgmigrate.Migration) (rewritten []pgx.Identifier, err error) {
-	err = locking.RetryLockTimeouts(ctx, baseline.Name, func(ctx context.Context) error {
-		rewritten = nil
-		return s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			if err := locking.Pin(ctx, tx); err != nil {
-				return fmt.Errorf("pin the runner's settings: %w", err)
-			}
-			var recordsAny bool
-			if err := tx.QueryRow(ctx, "select exists (select from schema_migrations)", pgx.QueryExecModeExec).Scan(&recordsAny); err != nil {
-				return fmt.Errorf("check that schema_migrations records no version: %w", err)
-			}
-			if recordsAny {
-				return nil
-			}
-			if err := locking.ExecBaseline(ctx, tx, baseline, s.Pool.Config().BeforeConnect); err != nil {
-				return executeError{err}
-			}
-			if err := pgmigrate.RecordBaseline(ctx, tx, versionTable, migrations, baseline); err != nil {
-				return err
-			}
-			tables, err := rewrittenTables(ctx, tx)
-			if err != nil {
-				return err
-			}
-			rewritten = tables
-			if s.inBaseline != nil {
-				return s.inBaseline(ctx)
-			}
-			return nil
-		})
-	})
-	if err != nil {
-		return nil, err
-	}
-	return rewritten, nil
-}
-
-// rewrittenTables answers the tables whose rows tx updated or deleted, in name order, as
-// pg_stat_xact_user_tables counts them: a baseline's are the tables of its UPDATE statements, which
-// compute a varying column again in its load's transaction. The view also holds an earlier
-// transaction's counts of the same session until the session flushes them, which can add a table
-// the baseline did not rewrite, at the cost of a vacuum. The view counts nothing where track_counts
-// is off, so it refuses such a session rather than answer none.
-func rewrittenTables(ctx context.Context, tx pgx.Tx) ([]pgx.Identifier, error) {
-	var counts string
-	if err := tx.QueryRow(ctx, "select current_setting('track_counts')", pgx.QueryExecModeExec).Scan(&counts); err != nil {
-		return nil, fmt.Errorf("read the tables the baseline rewrote: %w", err)
-	}
-	if counts != "on" {
-		return nil, fmt.Errorf("read the tables the baseline rewrote: track_counts is %s, so pg_stat_xact_user_tables counts no row the baseline rewrote", counts)
-	}
-	rows, err := tx.Query(ctx, "select schemaname::text, relname::text from pg_stat_xact_user_tables where n_tup_upd + n_tup_del > 0 order by schemaname, relname", pgx.QueryExecModeExec)
-	if err != nil {
-		return nil, fmt.Errorf("read the tables the baseline rewrote: %w", err)
-	}
-	tables, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (pgx.Identifier, error) {
-		var schema, table string
-		err := row.Scan(&schema, &table)
-		return pgx.Identifier{schema, table}, err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("read the tables the baseline rewrote: %w", err)
-	}
-	return tables, nil
-}
-
-// vacuumRewritten vacuums each of tables, the tables baseline's committed transaction rewrote, with
-// INDEX_CLEANUP ON and no ANALYZE, before the runner plans again. A row the baseline set anew by
-// an update that is not HOT, one that changes an indexed column or finds no room on the row's
-// page, leaves a dead version, which pruning makes a dead item that only a vacuum that also
-// vacuums the table's indexes frees. Once a table has grown so that those items sit on fewer than
-// 2% of its pages, a plain VACUUM (INDEX_CLEANUP AUTO) skips index vacuuming and leaves them, and
-// a page that holds one is not set all-visible.
-//
-// VACUUM cannot run in a transaction, so each runs on a connection outside one, under the
-// migration key, taken again after the baseline's transaction (withSessionKey), so no other runner
-// applies a step that takes that key while it runs, though an optional index build, which takes
-// deferredIndexKey, can. Its lock wait is bounded by the store's Timeout
-// (pgmigrate.Locking.PinSession) and tried again within the run's retry budget
-// (pgmigrate.Locking.RetryTableLockTimeouts). Its statement and transaction timeouts are cleared
-// for the session, which the key's release resets (unlockSessionKey): a role or database default
-// shorter than the VACUUM would end it. A table another runner dropped in between is passed by. An
-// error names the table and fails the run. A vacuum the run does not complete after the baseline's
-// commit, because it or one before it failed, the process stopped or the run was cancelled, or the
-// commit's answer was lost, is not done again: the next run finds versions recorded and runs no
-// baseline, and the dead items stay until a vacuum of the table with index cleanup frees them.
-func (s *Store) vacuumRewritten(ctx context.Context, locking pgmigrate.Locking, baseline pgmigrate.Migration, tables []pgx.Identifier) error {
-	for _, table := range tables {
-		name := table.Sanitize()
-		err := locking.RetryTableLockTimeouts(ctx, "a runner's vacuum of a table a baseline rewrote", name, func(ctx context.Context) error {
-			return s.withSessionKey(ctx, migrationLockKey, migrationLockName, func(ctx context.Context, conn *pgxpool.Conn) error {
-				if err := locking.PinSession(ctx, conn.Conn()); err != nil {
-					return fmt.Errorf("pin the runner's settings: %w", err)
-				}
-				var exists bool
-				if err := conn.QueryRow(ctx, "select to_regclass($1) is not null", pgx.QueryExecModeExec, name).Scan(&exists); err != nil {
-					return err
-				}
-				if !exists {
-					return nil
-				}
-				if _, err := conn.Exec(ctx, `select set_config('statement_timeout', '0', false),
-					case when current_setting('transaction_timeout', true) is null then null
-					     else set_config('transaction_timeout', '0', false) end`, pgx.QueryExecModeExec); err != nil {
-					return fmt.Errorf("clear the session's statement and transaction timeouts: %w", err)
-				}
-				_, err := conn.Exec(ctx, "vacuum (index_cleanup on) "+name, pgx.QueryExecModeSimpleProtocol)
-				return err
-			})
-		})
-		if err != nil {
-			return fmt.Errorf("vacuum %s, which baseline %s rewrote: %w", name, baseline.Name, err)
 		}
 	}
 	return nil
@@ -859,13 +800,15 @@ func (s *Store) vacuumRewritten(ctx context.Context, locking pgmigrate.Locking, 
 // inMigrationLockTx, vacuumRewritten through withSessionKey, applyNonTransactionalMigration on a
 // connection of the shared pool it closes rather than give back (freeKeyThenClose). The
 // auto-deployer (deploy/scripts/autodeploy.sh, schema_applied) polls the same key before reading
-// schema_migrations and reads only once a try of its own is granted, so a migration in flight when
-// it starts is waited out only if it ends inside the deployer's 60-second deadline. That read ends
-// within those 60 seconds, since each try's own timeout is the smaller of 60 seconds and the time
-// the deadline leaves; a migration still holding the key then is not waited out at all - that read
-// fails and the deployer refuses to deploy rather than read behind a held key. A change of key must
-// change both: TestTheDeployerTakesTheMigrationKeyThisPackageDefines reads the script's own key and
-// fails when only one of the two moves.
+// schema_migrations and reads only once a try of its own is granted, so a migration that takes the
+// key and is in flight when it starts is waited out only if it ends inside the deployer's 60-second
+// deadline. An optional index build takes deferredIndexKey instead, as vacuumRewritten says, so the
+// deployer can read the table while one runs. That read ends within those 60 seconds, since each
+// try's own timeout is the smaller of 60 seconds and the time the deadline leaves; a migration
+// still holding the key then is not waited out at all - that read fails and the deployer refuses to
+// deploy rather than read behind a held key. A change of key must change both:
+// TestTheDeployerTakesTheMigrationKeyThisPackageDefines reads the script's own key and fails when
+// only one of the two moves.
 const migrationLockKey int64 = 8150001
 
 // migrationKeyName is how an error names migrationLockKey.
@@ -1268,7 +1211,7 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 				return err
 			}
 			if len(missing) > 0 {
-				return fmt.Errorf("record baseline %s: %s records no row of the versions %v it covers, so the baseline is not recorded; the next boot applies them and records it", migration.Name, versionTable, missing)
+				return fmt.Errorf("record baseline %s: %s records no row of the versions %v it covers, so the baseline is not recorded; the next run applies them and records it", migration.Name, versionTable, missing)
 			}
 			return pgmigrate.Record(ctx, tx, versionTable, migration)
 		}

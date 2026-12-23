@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -19,8 +18,12 @@ func CheckVersions(ctx context.Context, databaseURL string) (*pgmigrate.VersionC
 	return checkVersions(ctx, databaseURL, false)
 }
 
-// CheckRequiredVersions keeps identity checks for every migration, but omits
-// pending optional indexes from the schema prerequisites for an operator read.
+// CheckRequiredVersions keeps identity checks for every migration, but keeps in Pending only the
+// required migrations the table lacks (requiredUnrecorded), for an operator read that needs the
+// schema a step-off boot serves with: it leaves out the optional index migrations
+// (deferredIndexVersion), and, as it leaves them out, each baseline that waits for one
+// (waitsForDeferredIndex), which a server builds and records once it serves
+// (MigrateDeferredIndexes).
 func CheckRequiredVersions(ctx context.Context, databaseURL string) (*pgmigrate.VersionCheck, error) {
 	return checkVersions(ctx, databaseURL, true)
 }
@@ -46,21 +49,31 @@ func checkVersions(ctx context.Context, databaseURL string, requiredOnly bool) (
 	if err != nil || !requiredOnly {
 		return check, err
 	}
+	pending := make(map[string]bool, len(check.Pending))
+	for _, name := range check.Pending {
+		pending[name] = true
+	}
+	recorded := make(map[int]bool, len(migrations))
 	for _, migration := range migrations {
-		if deferredIndexVersion(migration.Version) {
-			check.Pending = slices.DeleteFunc(check.Pending, func(name string) bool { return name == migration.Name })
+		if !pending[migration.Name] {
+			recorded[migration.Version] = true
 		}
 	}
+	var required []string
+	for _, migration := range requiredUnrecorded(migrations, recorded) {
+		required = append(required, migration.Name)
+	}
+	check.Pending = required
 	return check, nil
 }
 
 // UnappliedRequiredMigrations answers the version of every required migration this binary embeds
-// that schema_migrations, read in tx, records no row of, in version order: every one of them, the
-// baseline and the files it names among them, where the table does not exist yet
-// (pgmigrate.RecordedVersions). It leaves out the optional indexes (deferredIndexVersion): a store
-// census needs the required migrations' schema, not those indexes. It writes nothing, so the
-// census asks it in its own read-only snapshot rather than probing a table or a column of one
-// migration.
+// that schema_migrations, read in tx, records no row of, in version order (requiredUnrecorded); a
+// table that does not exist yet records none (pgmigrate.RecordedVersions). It leaves out the
+// optional index migrations (deferredIndexVersion), and, as it leaves them out, each baseline that
+// waits for one (waitsForDeferredIndex): a store census needs the required migrations' schema, not
+// those indexes. It writes nothing, so the census asks it in its own read-only snapshot rather than
+// probing a table or a column of one migration.
 func UnappliedRequiredMigrations(ctx context.Context, tx pgx.Tx) ([]int, error) {
 	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
 	if err != nil {
@@ -71,10 +84,21 @@ func UnappliedRequiredMigrations(ctx context.Context, tx pgx.Tx) ([]int, error) 
 		return nil, err
 	}
 	var unapplied []int
-	for _, migration := range migrations {
-		if !recorded[migration.Version] && !deferredIndexVersion(migration.Version) {
-			unapplied = append(unapplied, migration.Version)
-		}
+	for _, migration := range requiredUnrecorded(migrations, recorded) {
+		unapplied = append(unapplied, migration.Version)
 	}
 	return unapplied, nil
+}
+
+// requiredUnrecorded is each migration of migrations, in their order, that recorded lacks and that a
+// step-off boot needs before it serves: neither an optional index migration (deferredIndexVersion)
+// nor a baseline that waits for one (waitsForDeferredIndex).
+func requiredUnrecorded(migrations []pgmigrate.Migration, recorded map[int]bool) []pgmigrate.Migration {
+	var required []pgmigrate.Migration
+	for _, migration := range migrations {
+		if !recorded[migration.Version] && !deferredIndexVersion(migration.Version) && !waitsForDeferredIndex(migration, recorded) {
+			required = append(required, migration)
+		}
+	}
+	return required
 }

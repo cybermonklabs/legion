@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const (
@@ -229,9 +230,9 @@ type frozen struct {
 // vacuum scopes the session's three timeouts to the one VACUUM, outside an explicit transaction.
 // From PostgreSQL 17, transaction_timeout also bounds a single statement's implicit transaction
 // and ends the session when it fires, so a role or database default shorter than a VACUUM would
-// end every long freeze; PostgreSQL 16 has no such setting to clear or give back (pgmigrate's
-// indexBuildSettings clears it the same way). Catalog reads before and after the VACUUM keep the
-// connection's original timeouts.
+// end every long freeze; PostgreSQL 16 has no such setting to clear or give back
+// (pgmigrate.ClearTimeoutsSQL clears it only where it exists). Catalog reads before and after the
+// VACUUM keep the connection's original timeouts.
 func vacuum(ctx context.Context, conn *pgx.Conn, t table) (result frozen, err error) {
 	// After a shutdown cut an earlier VACUUM short, pgx has closed the connection. A table
 	// reached after that reports the shutdown's own error rather than the closed connection's.
@@ -244,9 +245,7 @@ func vacuum(ctx context.Context, conn *pgx.Conn, t table) (result frozen, err er
 		current_setting('transaction_timeout', true)`).Scan(&lock, &statement, &transaction); err != nil {
 		return
 	}
-	if _, err = conn.Exec(ctx, `select set_config('lock_timeout', '30s', false), set_config('statement_timeout', '0', false),
-		case when current_setting('transaction_timeout', true) is null then null
-		     else set_config('transaction_timeout', '0', false) end`); err != nil {
+	if _, err = conn.Exec(ctx, "select set_config('lock_timeout', '30s', false), "+pgmigrate.ClearTimeoutsSQL); err != nil {
 		return
 	}
 	_, err = conn.Exec(ctx, `VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE) `+pgx.Identifier{t.Schema, t.Name}.Sanitize())
