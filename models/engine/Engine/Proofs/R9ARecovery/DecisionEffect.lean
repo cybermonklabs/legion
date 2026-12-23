@@ -50,7 +50,9 @@ theorem timedReject {s t : TimedFleet.State} {p : Part} {obligation transport : 
         letI : Decidable x.active := by unfold Issue.active; infer_instance
         if x.key d.key.issue = d.key ∧ x.active ∧ x.stepless = true then some d.key else none
       ).map (fun key => (RefusalAddress.work transport, key)) = some (.work transport, d.key)
-    simp [snapshot, key, active, native]
+    rw [snapshot]
+    exact congrArg (Option.map (fun key => (RefusalAddress.work transport, key)))
+      (if_pos ⟨key.symm, active, native⟩)
   refine ⟨d, ?_, ?_, ?_, ?_, ?_⟩
   · change (s.afterBase event nextFleet).fleet.engine.world.agents.decisions obligation = some d
     rw [afterBaseFleet]
@@ -65,8 +67,26 @@ theorem timedReject {s t : TimedFleet.State} {p : Part} {obligation transport : 
     rw [afterBaseFleet]
     exact reply
   · change (s.afterBase event nextFleet).refusalDuties (.work transport) = _
-    simp [TimedFleet.State.afterBase, produced, put]
+    rw [TimedFleet.State.afterBase, produced]
+    simp [put]
 
 #print axioms timedReject
+
+/-- An exact pending terminal request receives a committed effect or a refusal
+with its next duty when its run remains current. No other terminal request
+or sender reply serves this action. -/
+theorem pendingTerminalIntentHasDisposition {rules : Rules} (r : Runner rules)
+    (input : InputTrace) (terminal : r9C r) (n id : Nat) (issue : IssueId)
+    (req : TerminalRequest) (authored : (fleet (r.state n)).finalRequests id = some req)
+    (pending : (fleet (r.state n)).finalReplies id = none) (scope : req.key.issue = issue) :
+    ∃ m ≥ n, ∃ result, DispositionAt r (project r input) n m issue (.terminal id) result := by
+  obtain ⟨m, later, seen, saved, waiting, yes, no⟩ := terminal.2 n id req authored pending
+  by_cases ready : req.ready (world (r.state m))
+  · obtain ⟨reply, committed⟩ := yes ready
+    exact ⟨m, later, .committed, req, saved, scope, seen, waiting, reply, committed⟩
+  · obtain ⟨reply, _, nextDuty⟩ := no ready
+    exact ⟨m, later, .refused, id, req, rfl, authored, scope, saved, waiting, seen, ready, reply, nextDuty⟩
+
+#print axioms pendingTerminalIntentHasDisposition
 
 end Engine.V7.Contracts.Proofs.R9ARecovery
