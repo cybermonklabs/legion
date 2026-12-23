@@ -284,7 +284,6 @@ type r3AtCut struct {
 	answers []r3Answer
 }
 
-// r3Answer holds the complete row comparison and the identities used by the version controls.
 type r3Answer struct {
 	rows  []string
 	items []string
@@ -295,7 +294,6 @@ func (a *r3Answer) read(row pgx.CollectableRow) error {
 	if err != nil {
 		return err
 	}
-	// Matching counts still cannot be null or otherwise fail the integer decode.
 	var total, reachable int64
 	columns := make([]any, len(values))
 	columns[0], columns[1] = &total, &reachable
@@ -303,7 +301,6 @@ func (a *r3Answer) read(row pgx.CollectableRow) error {
 		return fmt.Errorf("read the row's total and reachable counts: %w", err)
 	}
 	a.rows = append(a.rows, fmt.Sprint(values...))
-	// The kind and id columns are null on the totals-only row.
 	if values[2] == nil && values[14] == nil {
 		return nil
 	}
