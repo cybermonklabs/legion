@@ -13,7 +13,12 @@ export async function uploadedDocument(
   markdown: string,
   options?: Parameters<typeof getArtifactText>[1]
 ) {
-  const issue = await createIssue({ project: "CORE", spec: markdown, title: "Read back" });
+  const issue = await createIssue({
+    force: true,
+    project: "CORE",
+    spec: markdown,
+    title: "Read back",
+  });
   return getArtifactText(issue.primary_artifact_id, options);
 }
 
