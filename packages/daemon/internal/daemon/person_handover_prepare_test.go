@@ -540,11 +540,9 @@ func TestBootReconcileLeavesOutATriageRootWhoseEventLogCannotBeRead(t *testing.T
 }
 
 // refusedReads are refusals of the read of leftOutRoot's event log. waits is whether
-// dispatch.Unreachable calls the refusal an outage, which the boot waits out. Three refusals do
-// not clear: the 400 INVALID_QUERY of a query the route does not take, the 404 "no route for …" of
-// a Dispatch without the route, and Dispatch's coded 404 for an issue it does not know, which the
-// events route gives for no issue today (it answers 200 for a key no issue holds). The others are
-// outages: a credential answer (401, 403), a 5xx, and no answer.
+// dispatch.Unreachable calls the refusal an outage, which the boot waits out. A query or
+// router refusal stops the listing. So does the 404 a caller gets for an issue it cannot see.
+// The other cases are outages: a credential answer (401, 403), a 5xx, and no answer.
 var refusedReads = []struct {
 	name    string
 	readErr error

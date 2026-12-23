@@ -212,14 +212,12 @@ func (b *scratchBroker) answersWhoami(next http.Handler) http.Handler {
 	})
 }
 
-// servesBrokerDaemon answers, and reports whether it answered, the two calls only a daemon on
-// dispatch_token_broker makes, for a token the broker minted: GET /api/v1/whoami, as Dispatch
-// reads such a token (broker_token.go's brokerTokenActor) — the session, the person as its owner,
-// and the one project it names — which the boot reads (checkDaemonCaller); and PUT
-// /api/v1/projects/{key}/controller, the controller publication the workflow queues under the
-// setting (openWorkflow, publishProjectController), answered with the binding the body sends, as
-// Dispatch stores it. Every Dispatch stand-in serves them: dispatchBoard and newLiveDispatch
-// through answersWhoami, and a board of a test's own through servedBootCall.
+// servesBrokerDaemon answers the daemon's boot reads and controller publication for a token the
+// broker minted. The whoami gives its session, its person as owner and the one project it names.
+// The daemon setting can be null for a visible project. The controller publication is answered
+// with the binding Dispatch would store. Every Dispatch stand-in serves these calls:
+// dispatchBoard and newLiveDispatch through answersWhoami, and a board of a test's own through
+// servedBootCall.
 func (b *scratchBroker) servesBrokerDaemon(w http.ResponseWriter, r *http.Request) bool {
 	answer, minted := b.presented(r)
 	switch {
@@ -230,6 +228,11 @@ func (b *scratchBroker) servesBrokerDaemon(w http.ResponseWriter, r *http.Reques
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(caller)
+		return true
+	case minted && r.Method == http.MethodGet && len(answer.Projects) == 1 &&
+		r.URL.Path == "/api/v1/projects/"+answer.Projects[0]+"/legion/daemon":
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("null"))
 		return true
 	case minted && r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/projects/") && strings.HasSuffix(r.URL.Path, "/controller"):
 		var binding dispatch.ProjectControllerPublication
