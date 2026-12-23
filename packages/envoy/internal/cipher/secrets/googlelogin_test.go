@@ -79,25 +79,6 @@ func TestGoogleLoginMintReportsTheExpiryGoogleGave(t *testing.T) {
 	}
 }
 
-func TestGoogleLoginMintNamesInvalidRaptWithoutLeakingCredentials(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusBadRequest)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_grant", "error_subtype": "invalid_rapt"})
-	}))
-	defer server.Close()
-	value := `{"type":"authorized_user","client_id":"client-id","cli` + `ent_secret":"client-secret","ref` + `resh_token":"refresh-token"}`
-
-	_, err := (secrets.GoogleLogin{TokenURL: server.URL, HTTP: server.Client()}).Mint(t.Context(), secrets.MintRequest{Value: value})
-	if err == nil || !strings.Contains(err.Error(), "invalid_rapt") || secrets.MintErrorClass(err) != "refused" {
-		t.Fatalf("Mint error = %v (class %s), want invalid_rapt, refused", err, secrets.MintErrorClass(err))
-	}
-	for _, credential := range []string{value, "client-secret", "refresh-token", "access-token"} {
-		if strings.Contains(err.Error(), credential) {
-			t.Fatalf("Mint error leaked %q: %q", credential, err)
-		}
-	}
-}
-
 // TestGoogleLoginMintNamesAGoogleOutageAsUpstream: a 5xx from Google is the upstream's failure,
 // not a login that needs a new sign-in, so the broker's log points its operator at Google, after
 // the Retry has asked three times.

@@ -175,32 +175,32 @@ func TestCloseClosesTheClientAndOneAMakeFinishesAfterIt(t *testing.T) {
 	t.Parallel()
 	digest := sha256.Sum256([]byte("header.claims"))
 	made := &kmssign.Client{Timeout: time.Second}
-	closes, _ := kmssign.FakeClientForTest(made, false)
+	closed, _ := kmssign.FakeClientForTest(made, false)
 	if _, err := made.Signer(version).SignRS256(t.Context(), digest); !errors.Is(err, kmssign.ErrSign) {
 		t.Fatalf("SignRS256 at the fake = %v; want ErrSign", err)
 	}
-	if err := made.Close(); err != nil || closes() != 1 {
-		t.Fatalf("Close = %v after one make, with %d clients closed; want nil and 1", err, closes())
+	if err := made.Close(); err != nil || len(closed) != 1 {
+		t.Fatalf("Close = %v after one make, with %d clients closed; want nil and 1", err, len(closed))
 	}
-	if _, err := made.Signer(version).SignRS256(t.Context(), digest); !errors.Is(err, kmssign.ErrSign) || closes() != 1 {
-		t.Fatalf("SignRS256 after Close = %v, with %d clients closed; want ErrSign and no new client", err, closes())
+	<-closed
+	if _, err := made.Signer(version).SignRS256(t.Context(), digest); !errors.Is(err, kmssign.ErrSign) || len(closed) != 0 {
+		t.Fatalf("SignRS256 after Close = %v, with %d more clients closed; want ErrSign and no new client", err, len(closed))
 	}
 
 	making := &kmssign.Client{Timeout: 100 * time.Millisecond}
-	closes, release := kmssign.FakeClientForTest(making, true)
+	closed, release := kmssign.FakeClientForTest(making, true)
 	defer release()
 	if _, err := making.Signer(version).SignRS256(t.Context(), digest); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("SignRS256 waiting on a stalled make = %v; want its deadline", err)
 	}
-	if err := making.Close(); err != nil {
-		t.Fatalf("Close with a make in flight = %v; want nil", err)
+	if err := making.Close(); err != nil || len(closed) != 0 {
+		t.Fatalf("Close with a make in flight = %v, with %d clients closed; want nil and 0", err, len(closed))
 	}
+	ended := kmssign.MakingForTest(making)
 	release()
-	for deadline := time.Now().Add(10 * time.Second); closes() != 1; {
-		if time.Now().After(deadline) {
-			t.Fatalf("a client whose make ended after Close was closed %d times; want 1", closes())
-		}
-		time.Sleep(10 * time.Millisecond)
+	<-ended
+	if len(closed) != 1 {
+		t.Fatalf("a client whose make ended after Close was closed %d times; want 1", len(closed))
 	}
 }
 

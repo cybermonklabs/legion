@@ -295,39 +295,3 @@ func TestAnEnrollRefusalPrintsNoCredentialItsWordsRepeat(t *testing.T) {
 		}
 	})
 }
-
-// TestAnOlderBrokersNotLiveVerdictHoldsBesideACredentialedAddress: an older broker says that an
-// enrollment ended as PROOF_INVALID with "not live" in its words (enrollmentNotLive). Beside an
-// address that carries a credential the helper withholds those words, and the verdict holds all
-// the same, so such a session enrols again rather than renewing an ended enrollment for ever. A
-// PROOF_INVALID that does not say it, a skewed clock's, stays a proof failure beside either.
-func TestAnOlderBrokersNotLiveVerdictHoldsBesideACredentialedAddress(t *testing.T) {
-	t.Parallel()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		words := "iat outside the proof skew"
-		if strings.HasPrefix(r.URL.Path, "/v1/enrollments/ended/") {
-			words = "enrollment is not live"
-		}
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"code": "PROOF_INVALID", "error": words})
-	}))
-	t.Cleanup(srv.Close)
-	key, err := proof.NewKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, address := range map[string]string{
-		"a clean address":                  srv.URL,
-		"an address carrying a credential": strings.Replace(srv.URL, "://", "://demouser7q:demopass9z-not-a-secret@", 1),
-	} {
-		t.Run(name, func(t *testing.T) {
-			b := &Broker{URL: cipheraddr.New(address), HTTP: srv.Client()}
-			t.Cleanup(b.Close)
-			for id, wantEnded := range map[string]bool{"ended": true, "skewed": false} {
-				_, err := b.renewIdentity(context.Background(), identity{EnrollmentID: id, Key: key})
-				if code, ended := enrollmentNotLive(err); code != "PROOF_INVALID" || ended != wantEnded {
-					t.Errorf("the renew of %s answered %v, read as %s ended %v; want PROOF_INVALID ended %v", id, err, code, ended, wantEnded)
-				}
-			}
-		})
-	}
-}

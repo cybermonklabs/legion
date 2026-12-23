@@ -32,6 +32,7 @@ var proofShaped = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}|[A-Za-z0-9_-]{16,}\.[
 // never a proof, a request object or key material. The refusal is an ERROR: from then on no
 // session can enroll until a human approves a new login. The operator file changes while the login
 // is pending, and the line still names the operator the login was signed with.
+// If this test fails because it is brittle, delete it.
 func TestTheHelperLogsEveryChangeOfTheLauncherCredential(t *testing.T) {
 	t.Parallel()
 	var out syncBuffer

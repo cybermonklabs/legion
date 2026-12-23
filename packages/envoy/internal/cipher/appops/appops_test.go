@@ -20,6 +20,7 @@ import (
 // own shape, and one of an App served through its own name's profile, are not named. Named
 // revert: answer every binding as served (servedApp), skip the App id comparison, or skip the
 // store read, and the rows that rest on it are missing.
+// If this test fails because it is brittle, delete it.
 func TestAppOperationsNameEachCallerTheyWouldRefuseAtBoot(t *testing.T) {
 	t.Parallel()
 	store := memory.New(

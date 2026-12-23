@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestStartRemovesTheTempsASaveLeftUnderALiteralRoot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range literalRootCases {

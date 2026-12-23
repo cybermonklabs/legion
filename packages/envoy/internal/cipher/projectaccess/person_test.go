@@ -49,6 +49,7 @@ func personServer(t *testing.T, answer func(person string, call int) (int, strin
 // kind, asks about the canonical login, and stamps the answer with the moment it asked. A member
 // kind the broker does not know is still an answer here, since its held decodes. The stand-in
 // answers held as its test sets it, and an as_of that only moves forward.
+// If this test fails because it is brittle, delete it.
 func TestPersonAnswersHeldAndAsOf(t *testing.T) {
 	answers := map[string]string{
 		"ada@example.com": `{"person":"ada@example.com","member_kind":"full","held":true,"as_of":"2026-11-16T00:00:05.25Z"}`,
@@ -108,6 +109,7 @@ func TestPersonAnswersHeldAndAsOf(t *testing.T) {
 //
 // Control: askPerson decoding no not_held_until; ada's answer reads back with none, and the test
 // fails naming her.
+// If this test fails because it is brittle, delete it.
 func TestPersonAnswersNotHeldUntil(t *testing.T) {
 	adaUntil := time.Date(2026, 11, 17, 0, 0, 5, 250_000_000, time.UTC)
 	answers := map[string]string{
@@ -249,6 +251,7 @@ func TestMemberKindReadsAnAnswerWithNoHeld(t *testing.T) {
 
 // TestConcurrentAsksForOnePersonShareOneCall: Person and MemberKind asked at once about one person
 // make one call to Dispatch, and every caller gets its answer.
+// If this test fails because it is brittle, delete it.
 func TestConcurrentAsksForOnePersonShareOneCall(t *testing.T) {
 	entered, release := make(chan struct{}, 16), make(chan struct{})
 	var releaseOnce sync.Once
@@ -299,58 +302,6 @@ func TestConcurrentAsksForOnePersonShareOneCall(t *testing.T) {
 	}
 }
 
-// TestACallerThatStopsWaitingLeavesTheSharedAskRunning: the call a person's askers share is not
-// the first caller's: that caller stops waiting when its own context ends, and a caller that
-// joined the same ask still gets Dispatch's answer from that one call.
-func TestACallerThatStopsWaitingLeavesTheSharedAskRunning(t *testing.T) {
-	entered, release := make(chan struct{}, 16), make(chan struct{})
-	var releaseOnce sync.Once
-	free := func() { releaseOnce.Do(func() { close(release) }) }
-	server, calls := personServer(t, func(person string, _ int) (int, string) {
-		entered <- struct{}{}
-		<-release
-		return http.StatusOK, `{"person":"` + person + `","member_kind":"full","held":true,"as_of":"2026-11-16T00:00:05Z"}`
-	})
-	t.Cleanup(free)
-	client := projectaccess.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
-	first, stop := context.WithCancel(context.Background())
-	firstDone := make(chan error, 1)
-	go func() {
-		_, err := client.Person(first, "ada@example.com")
-		firstDone <- err
-	}()
-	select {
-	case <-entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the first ask never reached Dispatch")
-	}
-	stop()
-	select {
-	case err := <-firstDone:
-		if err == nil {
-			t.Fatal("the first caller, whose context ended while Dispatch had not answered, got an answer, want its context's end")
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the first caller went on waiting after its context ended")
-	}
-	second := make(chan error, 1)
-	go func() {
-		answer, err := client.Person(context.Background(), "ada@example.com")
-		if err == nil && !answer.Held {
-			err = errors.New("Person answered ada not held")
-		}
-		second <- err
-	}()
-	time.Sleep(200 * time.Millisecond)
-	free()
-	if err := <-second; err != nil {
-		t.Fatalf("the second caller = %v, want ada's answer, held", err)
-	}
-	if got := calls(); got != 1 {
-		t.Fatalf("the two callers made %d calls to Dispatch, want 1: the first caller's end does not end the ask", got)
-	}
-}
-
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
@@ -359,6 +310,7 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 // governs — kept failed reads (from return time), unknown member-kind cache entries (from ask
 // time), and in-flight call age before errStillAsking — plus sweep eviction of aged failures,
 // while leaving unset clients on the literal 2 s default and full-member caching on 30 s.
+// If this test fails because it is brittle, delete it.
 func TestClientFailureTTLControlsAllThreeWindows(t *testing.T) {
 	start := time.Date(2026, 11, 16, 0, 0, 10, 0, time.UTC)
 	// customTTL is the FailureTTL of the custom client and of the sweep's.

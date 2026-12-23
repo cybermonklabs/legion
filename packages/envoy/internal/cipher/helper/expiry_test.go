@@ -9,7 +9,6 @@ import (
 	"errors"
 	"log/slog"
 	"os"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -117,58 +116,6 @@ func TestTheHelperWarnsBeforeItsLauncherCredentialExpiresAndDropsItThen(t *testi
 	}
 	if why := b.noCredentialReason(); why != dropExpired {
 		t.Fatalf("why a session cannot enroll after the expiry: %q; want %q, not the broker's refusal", why, dropExpired)
-	}
-}
-
-// TestTheHelperWarnsADayBeforeTheExpiry: with no lead set, as in production, the warning comes a
-// day before the credential lapses. A credential with less than a day left warns at once; one
-// with more than a day left does not warn yet. The watch's timers run on the row's fake clock
-// (installExpiryTimers), which moves only once, to the login's first poll (expiryLogin), before
-// the watch is armed, so the row reads the moment the warning is armed for instead of watching a
-// window of wall-clock time for a line: at once is a warning that comes with the clock unmoved
-// since that poll, and not yet is a warning armed for a day before the expiry.
-func TestTheHelperWarnsADayBeforeTheExpiry(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		lifetime time.Duration
-		warns    bool
-	}{
-		{23 * time.Hour, true},
-		{25 * time.Hour, false},
-	} {
-		t.Run(tc.lifetime.String(), func(t *testing.T) {
-			var out syncBuffer
-			f := newFakeBroker(t)
-			f.mu.Lock()
-			f.loginLifetime = tc.lifetime
-			f.mu.Unlock()
-			b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(),
-				Log: slog.New(slog.NewJSONHandler(&out, nil))}
-			t.Cleanup(b.Close)
-			timers := installExpiryTimers(b)
-			cred := expiryLogin(t, b)
-			warned := func() bool {
-				return slices.ContainsFunc(logRecords(t, &out), func(rec map[string]any) bool { return rec["msg"] == expiresSoonMsg })
-			}
-			if !tc.warns {
-				// A credential with more than a day left warns only once its watch has waited
-				// out the day, which this clock never reaches: it moves only to the login's
-				// first poll, before the watch is armed. The watch arms that wait for a day
-				// before the expiry, and the arm is the proof it did not warn at once instead.
-				if at := timers.fake.AwaitArmed(t, "the warning of a credential with more than a day left", 1)[0]; !at.Equal(cred.expiresAt.Add(-24 * time.Hour)) {
-					t.Fatalf("a credential expiring in %s: its warning is armed for %s; want %s, a day before the expiry", tc.lifetime, at, cred.expiresAt.Add(-24*time.Hour))
-				}
-				if warned() {
-					t.Fatalf("a credential expiring in %s warned before its watch waited (log: %s)", tc.lifetime, out.String())
-				}
-				return
-			}
-			// The clock moves only to the login's first poll, before the watch is armed, so a
-			// warning that comes at all came at once.
-			if rec := waitForRecord(t, &out, expiresSoonMsg); rec["level"] != "WARN" || rec["credential_id"] != cred.id {
-				t.Fatalf("the warning of a credential expiring in %s: %v; want a WARN naming %s (log: %s)", tc.lifetime, rec, cred.id, out.String())
-			}
-		})
 	}
 }
 

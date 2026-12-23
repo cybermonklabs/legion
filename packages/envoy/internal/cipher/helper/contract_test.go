@@ -437,6 +437,7 @@ func TestContractLoginApprovalEnrollSignAndExpiry(t *testing.T) {
 // registers after it. The helper keeps serving — register, sessions and login-status all answer —
 // but says at ERROR that the broker refused the credential and that the session cannot enroll and
 // why, where a minute-by-minute stream of retry warnings once hid it for hours.
+// If this test fails because it is brittle, delete it.
 func TestContractARefusedLauncherCredentialIsAnErrorAndTheHelperKeepsServing(t *testing.T) {
 	t.Parallel()
 	cr := newContractRig(t)

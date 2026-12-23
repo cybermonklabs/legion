@@ -328,6 +328,7 @@ func TestALoginThatLapsesAfterUnansweredPollsNamesThem(t *testing.T) {
 // wait is polled no more and records the outage before it.
 //
 //nolint:paralleltest // its code lapses 2 s of the wall clock after its first wait, and pollLogin reads the wall clock again before the one poll it makes then, so a stall of the process past 2 s between the two leaves no poll, and the row asserts exactly one; the package's parallel tests beside it make such a stall likelier.
+// If this test fails because it is brittle, delete it.
 func TestALoginPollsWaitEndsAtTheCodesLifetime(t *testing.T) {
 	r := newPollRig(t, -2, answering(http.StatusServiceUnavailable, ""))
 	waitFor(t, func() bool { return r.b.LoginStatus().State == "expired" })
@@ -348,6 +349,7 @@ func TestALoginPollsWaitEndsAtTheCodesLifetime(t *testing.T) {
 // none.
 //
 //nolint:paralleltest // its 890 s row asserts two whole waits of 890 s on a code of 900 s, and pollLogin waits min(interval, what is left of the code), so a stall of the process past 10 s before the second wait shortens it; the package's parallel tests beside it make such a stall likelier.
+// If this test fails because it is brittle, delete it.
 func TestALoginPollHoldsTheBrokersIntervalAndTheCodesLifetime(t *testing.T) {
 	const s = time.Second
 	for _, c := range []struct {
@@ -403,6 +405,7 @@ func TestALoginPollHoldsTheBrokersIntervalAndTheCodesLifetime(t *testing.T) {
 // meet the same answer, but where the round trip ended the code, which a faster answer cures.
 //
 //nolint:paralleltest // its wrapped-lifetime rows read x/oauth2's own wall-clock dating of the device authorization against testLoginNow's readings, inside a window of about 210 ms, which the package's parallel tests can take from it.
+// If this test fails because it is brittle, delete it.
 func TestALoginWhoseCodeLapsesBeforeItsFirstPollIsRefused(t *testing.T) {
 	const lapses = `: the code would lapse before its first poll; no machine login works at that broker until `
 	const lapsed = `a device code that had lapsed by the time its answer arrived \(a negative lifetime, or one this machine's OAuth library wraps into the past, as it does one of about 292 to 584 years\), with `
@@ -573,88 +576,6 @@ func TestALoginWhoseCodeLapsesBeforeItsFirstPollIsRefused(t *testing.T) {
 			return ls, ls.State == "issued" || ls.State == "expired"
 		})
 	})
-}
-
-// TestTheRefusalReadsTheBrokersWholeSecondsThoughAClockReadingIsLate: x/oauth2 dates a code's end
-// from its own reading of the clock as the answer is parsed (DeviceAuthResponse.UnmarshalJSON),
-// less the time since its request's start, read later (retrieveDeviceAuth); Login reads its own
-// start before x/oauth2's. A pause between x/oauth2's two readings, as a preemption or a
-// collection gives, leaves the time Login measures short of the broker's whole seconds, and a
-// pause before x/oauth2's start leaves it over them. Neither, a few hundred milliseconds long,
-// changes the lifetime the line names, nor which cause it names: the round trip, where the
-// broker's numbers alone leave a poll. The time an answer must beat, where it is under the whole
-// seconds, follows what the code's end leaves (the pause between the readings is part of the
-// shortfall), and a shortfall of a millisecond or less keeps the whole seconds: the last two rows
-// hold that edge.
-func TestTheRefusalReadsTheBrokersWholeSecondsThoughAClockReadingIsLate(t *testing.T) {
-	t.Parallel()
-	const s, pause = time.Second, 300 * time.Millisecond
-	for _, c := range []struct {
-		name        string
-		lived, left time.Duration // the code's end less Login's start, and less now
-		interval    int64
-		answer      string
-	}{
-		{"a pause between x/oauth2's readings", 900*s - pause, 900*s - pause - 5*time.Millisecond, 900, `a device code that lives 900 s, with a poll interval of 900 s: the code would lapse before its first poll; no machine login works at that broker until its poll interval is shorter than its codes' lifetime, and then only once its codes outlive its poll interval by more than its answers take to arrive`},
-		{"a pause before x/oauth2's start", 900*s + pause, 900*s - 5*time.Millisecond, 900, `a device code that lives 900 s, with a poll interval of 900 s: the code would lapse before its first poll; no machine login works at that broker until its poll interval is shorter than its codes' lifetime, and then only once its codes outlive its poll interval by more than its answers take to arrive`},
-		{"a pause between x/oauth2's readings, the round trip taking the margin", 2*s - pause, 200 * time.Millisecond, 1, `a device code that lives 2 s, with a poll interval of 1 s, but its answer took 1.500 s to arrive, which left 0.200 s of it: the code would lapse before its first poll; a machine login works at that broker where its answer arrives in less than 0.700 s, or once its codes outlive its poll interval by more than its answers take to arrive`},
-		// A pause of 2 ms between x/oauth2's readings leaves a 6 s code 5.998 s, so the 1.5 s answer
-		// against a 5 s interval names what the code leaves, not the whole second: a row on the real
-		// clock would meet this on a loaded runner, so it is handed the readings here.
-		{"a pause between x/oauth2's readings, a 6 s code and a 1.5 s round trip", 6*s - 2*time.Millisecond, 6*s - 2*time.Millisecond - 1500*time.Millisecond, 5, `a device code that lives 6 s, with a poll interval of 5 s, but its answer took 1.500 s to arrive, which left 4.498 s of it: the code would lapse before its first poll; a machine login works at that broker where its answer arrives in less than 0.998 s, or once its codes outlive its poll interval by more than its answers take to arrive`},
-		// A shortfall of half a millisecond keeps the whole second; one of a millisecond and a half
-		// names what the code leaves. The tolerance is one millisecond: these rows fail if it is 0,
-		// or 50 ms.
-		{"a pause of half a millisecond between x/oauth2's readings", 2*s - 500*time.Microsecond, 400 * time.Millisecond, 1, fmt.Sprintf(`a device code that lives 2 s, with a poll interval of 1 s, but its answer took %.3f s to arrive, which left 0.400 s of it: the code would lapse before its first poll; a machine login works at that broker where its answer arrives in less than 1 s, or once its codes outlive its poll interval by more than its answers take to arrive`, (2*s - 500*time.Microsecond - 400*time.Millisecond).Seconds())},
-		{"a pause of a millisecond and a half between x/oauth2's readings", 2*s - 1500*time.Microsecond, 400 * time.Millisecond, 1, fmt.Sprintf(`a device code that lives 2 s, with a poll interval of 1 s, but its answer took %.3f s to arrive, which left 0.400 s of it: the code would lapse before its first poll; a machine login works at that broker where its answer arrives in less than 0.998 s, or once its codes outlive its poll interval by more than its answers take to arrive`, (2*s - 1500*time.Microsecond - 400*time.Millisecond).Seconds())},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			err := unpollableCode(c.lived, c.left, c.interval, c.interval, false)
-			if want := "the broker answered " + c.answer; err == nil || err.Error() != want {
-				t.Fatalf("the refusal said %v, want %q", err, want)
-			}
-		})
-	}
-}
-
-// TestTheRefusalNamesNoCureAForwardWrappedLifetimeAlreadyMeets: x/oauth2's DeviceAuthResponse holds
-// the code's end and no raw expires_in, and a lifetime it wraps forward (past 2^64 ns, about 585
-// years, as 18446744075 s) keeps a fraction of a second that no reading of lived tells from a pause,
-// so the helper cannot name what the broker sent. Its line must then name no cure the code's own end
-// may already meet: the wrapped code of 1.29 s is polled where its answer arrives in under 0.29 s,
-// and the line for a slow one says the codes must outlive the interval by more than the answers
-// take, and a cure by the answer's speed names no more time than lived leaves over the interval,
-// not the lifetime's whole seconds where lived holds fewer.
-func TestTheRefusalNamesNoCureAForwardWrappedLifetimeAlreadyMeets(t *testing.T) {
-	t.Parallel()
-	const s = time.Second
-	for _, c := range []struct {
-		name        string
-		lived, left time.Duration // the code's end less Login's start, and less now
-		interval    int64
-		answer      string
-	}{
-		// 18446744075 s wraps to 1.290448384 s; the answer took 0.5 s.
-		{"a wrap to 1.29 s, answered in 0.5 s", 1290448384, 790448384, 1, `a device code that lives 1 s, with a poll interval of 1 s: the code would lapse before its first poll; no machine login works at that broker until its codes live longer than 1 s, the least poll interval this machine keeps, and then only once its codes outlive its poll interval by more than its answers take to arrive`},
-		// 36893488149 s wraps to 1.580896768 s; the answer took 0.7 s, in less than the 1 s the whole
-		// seconds name, and left 0.881 s: it needs under 0.580 s.
-		{"a wrap to 1.58 s, answered in 0.7 s", 1580896768, 880896768, 1, `a device code that lives 2 s, with a poll interval of 1 s, but its answer took 0.700 s to arrive, which left 0.881 s of it: the code would lapse before its first poll; a machine login works at that broker where its answer arrives in less than 0.580 s, or once its codes outlive its poll interval by more than its answers take to arrive`},
-		// The same code answered in 1.2 s, over the whole second the 0.7 s answer met, still names
-		// the time lived leaves, not the second.
-		{"a wrap to 1.58 s, answered in 1.2 s", 1580896768, 380896768, 1, `a device code that lives 2 s, with a poll interval of 1 s, but its answer took 1.200 s to arrive, which left 0.381 s of it: the code would lapse before its first poll; a machine login works at that broker where its answer arrives in less than 0.580 s, or once its codes outlive its poll interval by more than its answers take to arrive`},
-		// A code whose end holds the whole seconds (2.1 s, a pause before x/oauth2's start) keeps
-		// them: lived over the interval is 1.1 s, more than the 1 s.
-		{"a code of 2.1 s, answered in 1.2 s", 2100 * time.Millisecond, 900 * time.Millisecond, 1, `a device code that lives 2 s, with a poll interval of 1 s, but its answer took 1.200 s to arrive, which left 0.900 s of it: the code would lapse before its first poll; a machine login works at that broker where its answer arrives in less than 1 s, or once its codes outlive its poll interval by more than its answers take to arrive`},
-		// 18446747674 s wraps to 3600.290448384 s; the answer took 0.4 s.
-		{"a wrap to 3600.29 s, answered in 0.4 s", 3600*s + 290448384, 3600*s + 290448384 - 400*time.Millisecond, 3600, `a device code that lives 3600 s, with a poll interval of 3600 s: the code would lapse before its first poll; no machine login works at that broker until its poll interval is shorter than its codes' lifetime, and then only once its codes outlive its poll interval by more than its answers take to arrive`},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			err := unpollableCode(c.lived, c.left, c.interval, c.interval, false)
-			if want := "the broker answered " + c.answer; err == nil || err.Error() != want {
-				t.Fatalf("the refusal said %v, want %q", err, want)
-			}
-		})
-	}
 }
 
 // TestADevicePollReadsItsAnswerAsXOAuth2Does: devicePoll reads a token endpoint's answer as

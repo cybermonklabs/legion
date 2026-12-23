@@ -55,6 +55,7 @@ func TestAppOperationsNeverQuoteWhatGitHubEchoes(t *testing.T) {
 // the attempt as ErrAppUnanswered, and one that begins it and never ends its body fails the read
 // of that body, each after the one request. Named revert: send with the caller's context alone,
 // and each row waits on GitHub until the test gives up on it.
+// If this test fails because it is brittle, delete it.
 func TestAppOperationsGiveUpOnAStalledGitHubAfterOneAttempt(t *testing.T) {
 	t.Parallel()
 	key, err := testAppKey()

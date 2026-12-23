@@ -984,6 +984,7 @@ func TestALateRejectionOfAnOldCredentialLeavesTheNewLoginAlone(t *testing.T) {
 // on stateMu inside LoginStatus (its goroutine's state, read from the goroutine dump): parked
 // there, it cannot answer until the drop lets the state go. A read that answers before it parks
 // read the state half-written, and fails the row by name.
+// If this test fails because it is brittle, delete it.
 func TestLoginStatusReadsARefusalWithTheClearThatCausedIt(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)

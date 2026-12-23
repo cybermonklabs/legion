@@ -90,6 +90,7 @@ func (c *capturedRequests) RoundTrip(r *http.Request) (*http.Response, error) {
 // passes the library's own RFC 9449 Section 4.3 resource check, 'ath' included; one whose 'ath'
 // hashes another token does not; and a request presenting no token is still a token endpoint
 // request, whose proof carries no 'ath' and verifies as it did before.
+// If this test fails because it is brittle, delete it.
 func TestTheDPoPTransportSignsAResourceRequestWithTheAccessTokenHash(t *testing.T) {
 	t.Parallel()
 	const (

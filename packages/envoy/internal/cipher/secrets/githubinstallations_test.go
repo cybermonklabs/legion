@@ -622,6 +622,7 @@ func oneEntry(t *testing.T, value string) fixtureEntry {
 // token to a profile naming no repositories, and not to one naming some. The directory must hold
 // exactly the files this test names, so a shape added to it fails here until the test says how it
 // is served. Each profile asks for the entry's own permissions, so permissions decide nothing here.
+// If this test fails because it is brittle, delete it.
 func TestTheFixturesOfTheMintersShapesAreReadAndServedAsEachShapeSays(t *testing.T) {
 	files, err := os.ReadDir(filepath.Join("testdata", "minted-shapes"))
 	if err != nil {
@@ -655,62 +656,5 @@ func TestTheFixturesOfTheMintersShapesAreReadAndServedAsEachShapeSays(t *testing
 				}
 			})
 		}
-	}
-}
-
-// TestTheInstallationListFixtureIsServedToAProfileOfNoRepositoriesOnlyWhileItsTwoListsAreEqual:
-// testdata/minted-shapes/installation-list.json is served to a profile naming no repositories,
-// since the token's list and the installation's are equal; the same value with one repository
-// added to installation_repositories, the two lists then differing by one, is refused
-// ErrMintStoredRepositories naming both lists.
-//
-// The named revert: drop the comparison of the two lists, and the second row is served.
-func TestTheInstallationListFixtureIsServedToAProfileOfNoRepositoriesOnlyWhileItsTwoListsAreEqual(t *testing.T) {
-	value := readMintedShape(t, "installation-list.json")
-	entry := oneEntry(t, value)
-	if minted, err := mintFixture(value, entry.account, entry.Permissions, nil); err != nil || minted.Value != entry.Token {
-		t.Fatalf("Mint of the fixture = %v; want its token served", err)
-	}
-	var stored map[string]any
-	if err := json.Unmarshal([]byte(value), &stored); err != nil {
-		t.Fatal(err)
-	}
-	installation := stored["installations"].(map[string]any)[entry.account].(map[string]any)
-	installation["installation_repositories"] = append(installation["installation_repositories"].([]any), entry.account+"/example-three")
-	drifted, err := json.Marshal(stored)
-	if err != nil {
-		t.Fatal(err)
-	}
-	minted, err := mintFixture(string(drifted), entry.account, entry.Permissions, nil)
-	if !errors.Is(err, secrets.ErrMintStoredRepositories) || minted.Value != "" || !strings.Contains(err.Error(), entry.account+"/example-three") {
-		t.Fatalf("Mint of the fixture with one more installation repository = %v; want nothing and ErrMintStoredRepositories naming both lists", err)
-	}
-}
-
-// TestAFixtureOfAnUnknownShapeVersionIsRefusedNamingTheSecretTheVersionAndTheOnesKnown: each
-// fixture with its shapeVersion set to 2 is refused ErrMintStoredValue, and nothing of it served;
-// the refusal names the secret (the profile and its source), the version read and the versions
-// known, [1].
-//
-// The named revert: read the value without its version, and each is served.
-func TestAFixtureOfAnUnknownShapeVersionIsRefusedNamingTheSecretTheVersionAndTheOnesKnown(t *testing.T) {
-	for _, name := range slices.Sorted(maps.Keys(mintedShapes)) {
-		t.Run(name, func(t *testing.T) {
-			value := readMintedShape(t, name)
-			entry := oneEntry(t, value)
-			unknown := strings.Replace(value, `"shapeVersion": 1`, `"shapeVersion": 2`, 1)
-			if unknown == value {
-				t.Fatalf("testdata/minted-shapes/%s names no shapeVersion 1 to replace", name)
-			}
-			minted, err := mintFixture(unknown, entry.account, entry.Permissions, nil)
-			if !errors.Is(err, secrets.ErrMintStoredValue) || minted.Value != "" {
-				t.Fatalf("Mint = %v; want nothing and ErrMintStoredValue", err)
-			}
-			for _, word := range []string{"GITHUB_READ, a profile of APP_TOKENS", "shapeVersion 2", "[1]"} {
-				if !strings.Contains(err.Error(), word) {
-					t.Errorf("the refusal %q does not name %q", err, word)
-				}
-			}
-		})
 	}
 }

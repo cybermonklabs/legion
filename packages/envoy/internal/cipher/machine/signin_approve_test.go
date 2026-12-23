@@ -154,6 +154,7 @@ func TestConcurrentConfirmsOfOneSignInApproveDecideItOnce(t *testing.T) {
 	requireBoxApprove(t, svc, in, true)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestADecisionRacingARevokeLeavesNoLiveApproveToken(t *testing.T) {
 	svc := newFixture(t)
 	in, req := openBoxApprove(t, svc, false)

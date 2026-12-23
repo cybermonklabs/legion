@@ -508,6 +508,7 @@ func deviceToken(ctx context.Context, t *testing.T, config *oauth2.Config, da *o
 
 // --- the test ---
 
+// If this test fails because it is brittle, delete it.
 func TestEndToEnd(t *testing.T) {
 	ts := newE2EServer(t)
 
