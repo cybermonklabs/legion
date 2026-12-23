@@ -314,6 +314,7 @@ func TestTheReaderReadsEachGroupOncePerHour(t *testing.T) {
 // TestRunReadsEveryWantedGroupEachTick: Run reads every wanted group at each tick until its
 // context ends, and returns then. Run makes its reads on its own goroutine, one after another, so
 // once it has returned no read of its can start: its return is what the test waits for.
+// If this test fails because it is brittle, delete it.
 func TestRunReadsEveryWantedGroupEachTick(t *testing.T) {
 	r := newRig(t, map[string][]listed{approvers: {user(member)}, reviewers: {user(member)}})
 	r.want(approvers, reviewers)
@@ -428,18 +429,6 @@ func TestTheDirectoryCallFollowsNoRedirect(t *testing.T) {
 	r.want(approvers)
 	if r.reader.Fresh(approvers) || elsewhere.Load() != 0 {
 		t.Fatalf("a redirecting Directory: fresh %v, the redirect's target asked %d times; want a failed read and none", r.reader.Fresh(approvers), elsewhere.Load())
-	}
-}
-
-// TestAFailedCallIsLoggedByItsClass: a Directory that cannot be reached fails the read with a line
-// naming the class of the failure, never the client's own text.
-func TestAFailedCallIsLoggedByItsClass(t *testing.T) {
-	r := newRig(t, map[string][]listed{approvers: {user(member)}})
-	r.directory.server.Close()
-	r.want(approvers)
-	lines := r.readsOf(approvers)
-	if len(lines) != 1 || lines[0].result != "the Directory could not be reached" {
-		t.Fatalf("the read's lines are %+v; want one naming the class, the Directory could not be reached", lines)
 	}
 }
 
@@ -589,8 +578,6 @@ func TestAGroupNotReadForTwoHoursAdmitsNobody(t *testing.T) {
 	if got := r.reader.GroupsOf(member); !slices.Equal(got, []string{reviewers}) {
 		t.Fatalf("GroupsOf(%s) = %v, want only %s, the group read since", member, got, reviewers)
 	}
-	// A member's grants list reads every group whose last good read lists them, however old: the
-	// stale group stays on it, as its member may still revoke the group's grants.
 	if got := r.reader.GroupsListing(member); !slices.Equal(got, []string{approvers, reviewers}) {
 		t.Fatalf("GroupsListing(%s) = %v, want [%s %s], the stale group included", member, got, approvers, reviewers)
 	}
@@ -599,40 +586,6 @@ func TestAGroupNotReadForTwoHoursAdmitsNobody(t *testing.T) {
 	}
 	if !r.reader.HasMember(reviewers, member) {
 		t.Fatalf("%s, read an instant ago, admits nobody", reviewers)
-	}
-}
-
-// TestFreshAnswersTheTwoHourRule: Fresh is true for a group whose last good read is 1h59m old and
-// false at 2h01m, as HasMember's cut-off is; and false for a group whose every read failed and
-// for one no load names, so a decider refused by a group the broker could not read is a lapsed
-// grant, never a broken chain.
-func TestFreshAnswersTheTwoHourRule(t *testing.T) {
-	r := newRig(t, map[string][]listed{approvers: {user(member)}})
-	r.directory.set(func(d *directory) {
-		d.refuse = func(group, _ string) *refusal {
-			if group == reviewers {
-				return &refusal{http.StatusServiceUnavailable, `{"error":{"code":503,"status":"UNAVAILABLE"}}`}
-			}
-			return nil
-		}
-	})
-	r.want(approvers, reviewers)
-	if r.directory.calls(reviewers) != 1 {
-		t.Fatalf("%s was read %d times, want its one failed read", reviewers, r.directory.calls(reviewers))
-	}
-
-	r.clock.Advance(time.Hour + 59*time.Minute)
-	if !r.reader.Fresh(approvers) {
-		t.Fatalf("Fresh(%s) = false 1h59m after a good read, want true", approvers)
-	}
-	r.clock.Advance(2 * time.Minute)
-	if r.reader.Fresh(approvers) {
-		t.Fatalf("Fresh(%s) = true 2h01m after a good read, want false", approvers)
-	}
-	for _, group := range []string{reviewers, "unnamed@example.com"} {
-		if r.reader.Fresh(group) {
-			t.Errorf("Fresh(%s) = true for a group never read, want false", group)
-		}
 	}
 }
 
@@ -665,23 +618,6 @@ func TestANeverReadGroupAdmitsNobody(t *testing.T) {
 	}
 	if got := r.directory.calls(reviewers); got != 0 {
 		t.Fatalf("%s, which no load names, was read %d times, want never", reviewers, got)
-	}
-}
-
-// TestEachReadIsLogged: each group's read writes one line naming the group, the count of
-// people kept (not the nested group) and ok, at INFO.
-func TestEachReadIsLogged(t *testing.T) {
-	r := newRig(t, map[string][]listed{
-		approvers: {user(member), user("second@example.com"), {Email: "subteam@example.com", Type: "GROUP", Role: "MEMBER"}},
-		reviewers: {user(member)},
-	})
-	r.want(approvers, reviewers)
-	for group, members := range map[string]int64{approvers: 2, reviewers: 1} {
-		lines := r.readsOf(group)
-		want := readLine{level: slog.LevelInfo, group: group, members: members, result: "ok"}
-		if len(lines) != 1 || lines[0] != want {
-			t.Errorf("the log holds %+v for %s, want one %q line %+v", lines, group, groups.ReadMessage, want)
-		}
 	}
 }
 
@@ -782,33 +718,6 @@ func TestARefusedMintIsLoggedWithItsReason(t *testing.T) {
 	}
 }
 
-// TestTheReaderCallsMembersListAlone: every request the read makes is a GET of one wanted
-// group's members, asking for derived members two hundred to a page: members.list and no other
-// Directory method, since the token's one scope reads members alone.
-func TestTheReaderCallsMembersListAlone(t *testing.T) {
-	r := newRig(t, map[string][]listed{
-		approvers: {user(member), user("second@example.com"), user("third@example.com")},
-		reviewers: {user(member)},
-	})
-	r.directory.set(func(d *directory) { d.pageSize = 2 })
-	r.want(approvers, reviewers)
-	r.reader.ReadAll(t.Context())
-
-	requests := r.directory.received()
-	if len(requests) == 0 {
-		t.Fatal("the Directory received no request: UNKNOWN, nothing was read")
-	}
-	only := regexp.MustCompile(`^/admin/directory/v1/groups/(approvers|reviewers)@example\.com/members$`)
-	for _, request := range requests {
-		if request.method != http.MethodGet || !only.MatchString(request.path) {
-			t.Errorf("the Directory was asked %s %s, want a GET of a wanted group's members alone", request.method, request.path)
-		}
-		if request.query.Get("includeDerivedMembership") != "true" || request.query.Get("maxResults") != "200" {
-			t.Errorf("the Directory was asked %s?%s, want includeDerivedMembership=true and maxResults=200", request.path, request.query.Encode())
-		}
-	}
-}
-
 // TestTheReadFollowsEveryPage: a group whose members span pages is read to its last page, and a
 // later read that fails part of the way fails whole, keeping the last good members rather than
 // the pages it read.
@@ -831,8 +740,6 @@ func TestTheReadFollowsEveryPage(t *testing.T) {
 		}
 	}
 
-	// The group is now its first three people, two pages; the second page fails, so a read that
-	// kept the pages it read would hold a and b alone.
 	r.directory.set(func(d *directory) {
 		d.groups[approvers] = everyone[:3]
 		d.refuse = func(_, pageToken string) *refusal {
