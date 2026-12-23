@@ -1215,3 +1215,15 @@ func TestAMalformedRecordOfFinishedReadsIsReplaced(t *testing.T) {
 		t.Errorf("cache_errors=%d, want 1: %v", number(line, "cache_errors"), line)
 	}
 }
+
+// The legion binary takes a `worker-shim` as the role's, and writes a `legion gh` call's line on
+// its standard error, only where the shim's environment names a role (ghRoleShim).
+func TestGhRoleShimTakesOnlyTheShimAboveARole(t *testing.T) {
+	t.Parallel()
+	if !ghRoleShim(map[string]string{"LEGION_ROLE": "tester"}, 2) {
+		t.Error("ghRoleShim refused the shim above a role's process")
+	}
+	if ghRoleShim(map[string]string{}, 2) {
+		t.Error("ghRoleShim took a shim above a process that names no role")
+	}
+}

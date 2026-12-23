@@ -122,13 +122,18 @@ build constraint keeps to one target links its imports into that target's binary
 what the binary links moves:
   CGO_ENABLED=0 GOOS=<os> GOARCH=<arch> go list -deps ./cmd/legion | grep '^github.com/sjawhar/envoy' |
     sed 's#^github.com/sjawhar/envoy#packages/envoy#' | sort
-The Bazel test `//.github/scripts:check_legion_release_paths` covers the paths the daemon build
-reads: it holds the list to what the release builds legion from
-(.github/scripts/check-legion-release-paths.sh), in a test leg wherever a change reaches its data,
-which hold legion's Go, the release scripts and release.yaml: it reads the step that expands
-LEGION_VERSION_ARGS as GitHub Actions runs it, the paths release-push.sh parses out of it, and the
-files git reads them as, so it also holds go.work, the release scripts and the target list. The
-check's header says which program it asks each question of, and what it fails on.
+Two checks cover the paths the daemon build reads. packages/daemon/cmd/legion/release_list_test.go
+(TestTheReleaseListNamesWhatLegionIsBuiltFrom, a test of the daemon's Bazel targets) runs that
+command for each target and fails naming each package the list misses, with the targets that link
+it, or that no target links any longer. It fails too naming each module file the build reads that
+no listed path covers: the go.mod of each first-party module it links, and go.work. The Bazel test
+`//.github/scripts:check_legion_release_paths` holds the list to what the release builds legion
+from (.github/scripts/check-legion-release-paths.sh), in a test leg wherever a change reaches its
+data, which hold legion's Go, the release scripts and release.yaml: it reads the step that
+expands LEGION_VERSION_ARGS as GitHub Actions runs it, the paths release-push.sh parses out of it,
+and the files git reads them as, so it also holds go.work, the release scripts and the target list,
+which no `go list` names. The check's header says which program it asks each question of, and
+what it fails on.
 
 The list also includes `tools/moves/cmd/` and `tools/moves/internal/`, beside the `tools/go.mod` and `tools/go.sum` it holds because the root go.work uses `./tools`.
 The worker image compiles `legion-carry` from those paths and those module files, though the daemon binary does not link it.
