@@ -53,7 +53,7 @@ static_binaries(
 # keep
 harness_test(
     name = "e2e_refill",
-    size = "medium",
+    size = "small",
     src = "e2e-refill.sh",
     args = [
         "--binaries",
