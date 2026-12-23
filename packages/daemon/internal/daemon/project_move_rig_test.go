@@ -124,7 +124,7 @@ func moduleSource() ([]string, error) {
 // holds ./cmd/legion. It builds with the caches of the process's own homes (goHomes), whatever
 // homes the test that called buildLegion has set since, and the module source moduleSource names,
 // and links leakguardtest.NoNetworkLinked, so no guard of the legion it builds reads GitHub.
-func compileLegion(binary string) (time.Duration, error) {
+func compileLegion(binary string, tags ...string) (time.Duration, error) {
 	pkg, err := testcheckout.Find()
 	if err != nil {
 		return 0, err
@@ -135,8 +135,11 @@ func compileLegion(binary string) (time.Duration, error) {
 	}
 	module := filepath.Join(pkg, "..", "..")
 	started := time.Now()
-	build := exec.Command("go", "build", "-ldflags", leakguardtest.NoNetworkLinked, "-o", binary, "./cmd/legion")
-	build.Dir = module
+	args := []string{"build", "-ldflags", leakguardtest.NoNetworkLinked, "-o", binary}
+	if len(tags) != 0 {
+		args = append(args, "-tags", strings.Join(tags, ","))
+	}
+	build := exec.Command("go", append(args, "./cmd/legion")...)
 	environ := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
 		return slices.Contains(goHomeKeys, key)

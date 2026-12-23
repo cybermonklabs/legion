@@ -17,6 +17,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
+func newEngineGroup(stdout io.Writer) *cobra.Command {
+	engine := group(&cobra.Command{Use: "engine", Short: "Read Dispatch engine facts"},
+		newEngineEventsCommand(stdout), newEngineSnapshotCommand(stdout), newEngineViewCommand(stdout))
+	addTestEngineRequest(engine, stdout)
+	return engine
+}
+
 func newEngineEventsCommand(stdout io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "events --project <KEY> [--after <sequence>]",

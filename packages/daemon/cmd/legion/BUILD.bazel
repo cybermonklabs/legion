@@ -1,4 +1,5 @@
 # gazelle:exclude prepush_fixture.go
+# gazelle:build_tags enginefault
 
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 
@@ -13,6 +14,8 @@ go_library(
         "controller_credential.go",
         "controller_dispatch_token.go",
         "engine.go",
+        "engine_fault_request.go",
+        "engine_fault_request_disabled.go",
         "engine_view.go",
         "gh.go",
         "gh_calls.go",
@@ -116,6 +119,7 @@ go_library(
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/programbound",
@@ -242,6 +246,7 @@ go_test(
         "controller_dispatch_token_test.go",
         "controller_test.go",
         "daemon_tls_timeout_test.go",
+        "engine_fault_request_test.go",
         "engine_test.go",
         "engine_view_test.go",
         "environment_test.go",
@@ -524,6 +529,19 @@ go_test_part(
     env = {},
     tags = [],
     tools = ["source_tree"],
+)
+
+# keep
+go_test_part(
+    name = "legion_enginefault_test",
+    of = "legion_test",
+    args = [
+        "-test.run",
+        "^TestEngineFaultRequest(IsRegisteredAndRequiresItsKind|QueuesTheExactBodyOnce)$",
+    ],
+    env = {},
+    gotags = ["enginefault"],
+    tags = [],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

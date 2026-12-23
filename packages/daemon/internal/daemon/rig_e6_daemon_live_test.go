@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -21,13 +22,11 @@ import (
 	"github.com/sjawhar/envoy/engineevent"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/enginefault"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -265,14 +264,41 @@ func e6DaemonFeedBurst(t *testing.T) {
 	}
 }
 
+func publishE6CheckChanges(ctx context.Context, js jetstream.JetStream, subject string, count int) error {
+	const batch = 256
+	var pending [batch]jetstream.PubAckFuture
+	payload := []byte(`{"type":"check.state_changed"}`)
+	for published := 0; published < count; {
+		size := min(batch, count-published)
+		for i := range size {
+			future, err := js.PublishAsync(subject, payload, jetstream.WithStallWait(time.Second))
+			if err != nil {
+				return fmt.Errorf("publish check change %d to %s: %w", published+i+1, subject, err)
+			}
+			pending[i] = future
+		}
+		for i, future := range pending[:size] {
+			select {
+			case ack := <-future.Ok():
+				if ack == nil || ack.Duplicate {
+					return fmt.Errorf("check change %d was not added to %s", published+i+1, subject)
+				}
+			case err := <-future.Err():
+				return fmt.Errorf("acknowledge check change %d on %s: %w", published+i+1, subject, err)
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		published += size
+	}
+	return nil
+}
+
 func publishE6Burst(t *testing.T, js jetstream.JetStream, subject, unrelated, issue string, seq int64, count int, pool *store.Pool) error {
 	t.Helper()
 	ctx := pg.Worker(t.Context(), pg.ClassFacts)
-	payload := []byte(`{"type":"check.state_changed"}`)
-	for range count / 2 {
-		if _, err := js.PublishAsync(subject, payload, jetstream.WithStallWait(time.Second)); err != nil {
-			return err
-		}
+	if err := publishE6CheckChanges(ctx, js, subject, count/2); err != nil {
+		return err
 	}
 	wire := fmt.Appendf(nil, `{"type":"issue.eligibility_changed","event_id":"burst-%d","event_seq":%d,"project":"LEGION","issue_key":%q,"revision":%d,"run_epoch":1,"mode":"a1","mode_epoch":1,"committed_at":"2026-01-01T00:00:00Z","payload":{"eligible":true,"eligibility_revision":%d}}`, seq, seq, issue, seq, seq)
 	started := time.Now()
@@ -280,20 +306,7 @@ func publishE6Burst(t *testing.T, js jetstream.JetStream, subject, unrelated, is
 		return err
 	}
 	published := make(chan error, 1)
-	go func() {
-		for range count / 2 {
-			if _, err := js.PublishAsync(subject, payload, jetstream.WithStallWait(time.Second)); err != nil {
-				published <- err
-				return
-			}
-		}
-		select {
-		case <-js.PublishAsyncComplete():
-			published <- nil
-		case <-ctx.Done():
-			published <- ctx.Err()
-		}
-	}()
+	go func() { published <- publishE6CheckChanges(ctx, js, subject, count/2) }()
 	timer, cancel := context.WithDeadline(ctx, started.Add(10*time.Second))
 	defer cancel()
 	tick := time.NewTicker(25 * time.Millisecond)
@@ -304,8 +317,12 @@ func publishE6Burst(t *testing.T, js jetstream.JetStream, subject, unrelated, is
 			return fmt.Errorf("FAIL: eligibility during %d %s deliveries: %w", count, subject, err)
 		}
 		if found && row.Eligible && row.EligibilityRevision == seq {
-			t.Logf("eligibility at sequence %d moved in %s during %d %s deliveries", seq, time.Since(started), count, subject)
-			return testwait.Receive(t, "the burst publication to complete", published)
+			elapsed := time.Since(started)
+			if err := testwait.Receive(t, "the burst publication to complete", published); err != nil {
+				return err
+			}
+			t.Logf("eligibility at sequence %d applied in %s; the server acknowledged all %d check changes on %s", seq, elapsed, count, subject)
+			return nil
 		}
 		select {
 		case <-tick.C:
@@ -338,47 +355,59 @@ func e6DaemonRequestAnswer(t *testing.T) {
 	if err := f.w.readEngineSnapshotAtBoot(ctx); err != nil {
 		t.Fatal(err)
 	}
-	token, err := claim.NewToken("legion", issue, claim.RoleArchitect)
-	if err != nil {
+	current := f.view(issue)
+	id := uuid.NewString()
+	grant := engineevent.EngineArchitectAuthorityRequest{
+		RequestID: id, RunEpoch: current.RunEpoch, ModeEpoch: current.ModeEpoch,
+		ExpectedRevision: current.Revision, AuthorityEpoch: 1, SessionAttempt: uuid.NewString(),
+	}
+	legion := filepath.Join(t.TempDir(), "legion-enginefault")
+	if _, err := compileLegion(legion, "enginefault"); err != nil {
 		t.Fatal(err)
 	}
+	row := queueE6AuthorityRequest(t, f, legion, issue, grant)
 	now := time.Now().UTC()
 	f.w.now, f.w.outbox.now = func() time.Time { return now }, func() time.Time { return now }
-	c := supervise.Claim{Token: token, Role: claim.RoleArchitect, Issue: issue, Tree: issue, Generation: 1}
-	if _, err := f.w.prepareEngineLaunch(ctx, c); err == nil {
-		t.Fatal("the dropped Dispatch answer let the architect start")
+	if err := f.w.outbox.runRow(ctx, row); err != nil {
+		t.Fatal(err)
 	}
-	var id, state string
-	if err := f.w.pool.QueryRow(ctx, `select request_id::text,state from engine_requests where issue_key=$1 and kind='architect_authority'`,
-		issue).Scan(&id, &state); err != nil || state != "owed" {
-		t.Fatalf("lost authority answer left request %s in %q: %v", id, state, err)
+	owed, found, err := record.ReadEngineRequest(ctx, f.w.pool, id)
+	if err != nil || !found || owed.State != "owed" || owed.OutboxID != row.ID {
+		t.Fatalf("lost authority answer left request %+v, found %t, error %v; want a pending outbox row", owed, found, err)
+	}
+	var durable string
+	if err := dispatchDB.QueryRow(t.Context(), `select answer from engine_requests where request_id=$1 and issue_key=$2`,
+		id, issue).Scan(&durable); err != nil || durable != "committed" {
+		t.Fatalf("the first request did not commit before the reply was lost: %q, error %v", durable, err)
+	}
+	if os.Getenv(rigLeaveOutEnv) == "skip-request-ledger" {
+		tag, err := dispatchDB.Exec(t.Context(), `delete from engine_requests where request_id=$1 and issue_key=$2`, id, issue)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("UNKNOWN: could not omit the first Dispatch ledger row: rows %d, error %v", tag.RowsAffected(), err)
+		}
 	}
 	now = now.Add(time.Minute)
 	f.w.outbox = &outbox{pool: f.w.pool, records: record.NewStore(), dispatch: f.client,
 		dispatchProject: "LEGION", log: f.w.log, now: f.w.now}
-	start, err := f.w.prepareEngineLaunch(ctx, c)
-	if err != nil || start.AuthorityEpoch != 1 || record.ArchitectAuthorityRequestID(start.AttemptID) != id {
-		t.Fatalf("retry did not recover the same authority grant: %+v, error %v; want request %s", start, err, id)
+	if err := f.w.outbox.runRow(ctx, row); err != nil {
+		t.Fatal(err)
 	}
 	var count int
 	if err := dispatchDB.QueryRow(ctx, `select count(*) from events where issue_key=$1
 		and type='request.answered' and engine_payload->'payload'->>'request_id'=$2`, issue, id).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("Dispatch recorded %d answers for %s: %v; want one", count, id, err)
+		t.Fatalf("FAIL: Dispatch recorded %d answers for the same request %s: %v; want one", count, id, err)
 	}
-	stale := engineevent.EngineArchitectAuthorityRequest{RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1,
+	finished, found, err := record.ReadEngineRequest(ctx, f.w.pool, id)
+	var granted engineevent.EngineRequestArchitectAuthorityResult
+	if err != nil || !found || finished.State != "committed" || !bytes.Equal(finished.Body, owed.Body) ||
+		json.Unmarshal(finished.Answer.Result, &granted) != nil || granted.AuthorityEpoch != 1 {
+		t.Fatalf("retry did not recover the original authority request: %+v, found %t, error %v", finished, found, err)
+	}
+	stale := engineevent.EngineArchitectAuthorityRequest{RequestID: uuid.NewString(), RunEpoch: current.RunEpoch, ModeEpoch: current.ModeEpoch,
 		ExpectedRevision: 0, AuthorityEpoch: 2, SessionAttempt: uuid.NewString()}
-	wire, err := json.Marshal(stale)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Transact(ctx, f.w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.QueueEngineRequest(ctx, tx, f.w.records, record.EngineRequest{
-			ID: stale.RequestID, Issue: issue, Kind: "architect_authority", RunEpoch: 1, ModeEpoch: 1, Body: wire}, now)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.w.outbox.RunOnce(ctx); err != nil {
+	staleRow := queueE6AuthorityRequest(t, f, legion, issue, stale)
+	now = time.Now().UTC()
+	if err := f.w.outbox.runRow(ctx, staleRow); err != nil {
 		t.Fatal(err)
 	}
 	refusal, found, err := record.ReadEngineRequest(ctx, f.w.pool, stale.RequestID)
@@ -389,4 +418,34 @@ func e6DaemonRequestAnswer(t *testing.T) {
 		and payload->>'role'='architect' and strpos(payload->>'body',$2)>0`, issue, stale.RequestID).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("architect refusal notices = %d, %v; want one", count, err)
 	}
+	t.Logf("tagged CLI request %s recovered authority epoch %d with one Dispatch answer; stale request %s queued one architect notice", id, granted.AuthorityEpoch, stale.RequestID)
+}
+
+func queueE6AuthorityRequest(t *testing.T, f *e6DaemonFeed, legion, issue string, in engineevent.EngineArchitectAuthorityRequest) record.OutboxRow {
+	t.Helper()
+	wire, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "request.json")
+	writeProofFile(t, file, string(wire))
+	cmd := exec.CommandContext(t.Context(), legion, "engine", "request", "--kind", "architect_authority",
+		"--issue", issue, "--body-file", file, "--config", f.config)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("legion engine request: %v: %s", err, out)
+	}
+	var queued struct {
+		RequestID string `json:"request_id"`
+		OutboxID  int64  `json:"outbox_id"`
+	}
+	if err := json.Unmarshal(out, &queued); err != nil || queued.RequestID != in.RequestID || queued.OutboxID <= 0 {
+		t.Fatalf("tagged request sender answer %s: %v", out, err)
+	}
+	ctx := pg.Worker(t.Context(), pg.ClassFacts)
+	got, found, err := record.ReadEngineRequest(ctx, f.w.pool, in.RequestID)
+	if err != nil || !found || got.OutboxID != queued.OutboxID || got.State != "owed" || !bytes.Equal(got.Body, wire) {
+		t.Fatalf("tagged request sender did not save %s byte for byte: %+v, found %t, error %v", in.RequestID, got, found, err)
+	}
+	return record.OutboxRow{ID: queued.OutboxID, Issue: issue, Kind: record.OutboxKindEngineRequest}
 }
