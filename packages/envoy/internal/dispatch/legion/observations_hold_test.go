@@ -105,6 +105,63 @@ func heldStateMessage(t *testing.T, seq int, phase string) (stateMessage, int) {
 	return message, len(payload)
 }
 
+// heldBootRun is the run of a held boot message, which is not the run the cursor follows.
+const heldBootRun = "a7d1c0e2-6b8f-4c3a-9e51-0f2b8d4c6a19"
+
+// readyHeldBoot reads INFRA's daemon whole, which leaves the cursor at sequence 1 of the rig's
+// store with INFRA-1's generation current, and readies the batch of the boot of another run at 2,
+// which clears that generation (clearBootGenerations).
+func readyHeldBoot(t *testing.T) (*store.Store, func(context.Context, *store.Pool) error, func(*testing.T)) {
+	t.Helper()
+	daemon := newFakeDaemon(t, daemonState("INFRA", 1, `"INFRA-1":{"phase":"planning","generation":1}`))
+	database, setting := configured(t, daemon.URL)
+	readDaemon(t, database, setting)
+	payload, err := json.Marshal(map[string]any{
+		"project": "INFRA", "stateId": rigStateID, "run": heldBootRun, "firstSeq": 2, "seq": 2,
+		"at":     time.Now().UTC().Format("2006-01-02T15:04:05.000000Z"),
+		"events": []map[string]any{booted(2, stateSchema, 2)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	message, err := decodeStateMessage(&contracts.Envelope{Payload: string(payload)}, nil)
+	if err != nil {
+		t.Fatalf("decode the boot message: %v", err)
+	}
+	write := func(ctx context.Context, pool *store.Pool) error {
+		_, _, err := newIntake(pool, nil, StateReaders{}).applyBatch(ctx, &messageAttempt{message: message, bytes: len(payload)})
+		return err
+	}
+	wrote := func(t *testing.T) {
+		t.Helper()
+		if got := currentValues(t, database, "INFRA")["INFRA-1/generation"]; got != "null" {
+			t.Fatalf("INFRA-1's current generation is %q after the boot of another run, want null", got)
+		}
+	}
+	return database, write, wrote
+}
+
+// TestABootsClearOfTheOldGenerationsWaitsForTheLockOutsideItsTransaction holds the observations'
+// lock (ObservationsKey) in another session for storetest.HeldWaitSpan once the boot's backend
+// queues behind it: every sample of that backend shows no transaction older than
+// storetest.HeldWaitTransactionBound and its wait on the hold's statement, the wait and the clear's
+// write of legion_observations run in different virtualtransactions, and once the lock is let go
+// the old run's generation is cleared.
+func TestABootsClearOfTheOldGenerationsWaitsForTheLockOutsideItsTransaction(t *testing.T) {
+	// Not parallel: it checks HeldWaitTransactionBound, a wall-clock bound of 2.25 s, over a hold
+	// of 5.5 s.
+	key := ObservationsKey()
+	database, write, wrote := readyHeldBoot(t)
+	err, samples := storetest.HoldPastTries(t, database, 0, storetest.HeldKey(key).Writing("legion_observations"), func() error {
+		return write(context.Background(), database.Pool)
+	})
+	samples.RequireOutside(t, key.Session)
+	if err != nil {
+		t.Fatalf("the boot after the hold: %v", err)
+	}
+	wrote(t)
+}
+
 // TestTheIntakesObservationWritesWaitForTheLockOutsideTheirTransactions holds the observations'
 // lock (ObservationsKey) in another session for storetest.HeldWaitSpan once the writer's backend
 // queues behind it, requires every sample of that backend to show no transaction older than
