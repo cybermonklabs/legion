@@ -358,15 +358,14 @@ test("label-features.go runs as the build SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM
   const restore = captureEnvironment(["SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM"]);
   try {
     delete process.env.SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM;
-    expect(labelFeaturesCommand()).toEqual([
-      "go",
-      "run",
-      path.join(import.meta.dir, "label-features.go"),
-    ]);
+    expect(labelFeaturesCommand()).toEqual({
+      kind: "go",
+      args: ["run", path.join(import.meta.dir, "label-features.go")],
+    });
     const built = path.join(fresh("label-features-build"), "label_features");
     writeFileSync(built, "");
     process.env.SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM = built;
-    expect(labelFeaturesCommand()).toEqual([built]);
+    expect(labelFeaturesCommand()).toEqual({ kind: "built", program: built });
     process.env.SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM = `${built}-missing`;
     expect(() => labelFeaturesCommand()).toThrow(
       `SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM names ${JSON.stringify(`${built}-missing`)}, which does not exist`

@@ -139,9 +139,11 @@ export function goInDaemonModule(
     return withGoOverlay(
       replace,
       (overlay) => {
-        // A pane's standard error is part of what the rig reads of it (rig.test.ts reads the
-        // tester's empty), so go's own output, such as `go: downloading` lines on a cold module
-        // cache, stays off it and reaches only the error a failed go throws.
+        // The rig holds a pane's run to an empty standard error: rig.test.ts's worker_fixture row
+        // "the tester's pane keeps the system prompt under HOME…" runs legion_session, whose
+        // worker-pane.ts reaches this, and expects its standard error to be "". So go's standard
+        // error, such as `go: downloading` lines on a cold module cache, stays off this process's
+        // and reaches only the error a failed go throws.
         if (command === "run") {
           return goOutputSync(["run", "-overlay", overlay, "./cmd/daemon-pane", ...args], {
             cwd: module,

@@ -190,24 +190,28 @@ function command(label: string, argv: string[], env: Environment) {
 /** The program readLabelFeatures runs in each label. */
 const LABEL_FEATURES_GO = path.join(import.meta.dir, "label-features.go");
 
-/** The command that runs label-features.go: the build Bazel makes of it where the run names one
+/** How label-features.go runs: the build Bazel makes of it where the run names one
  * (SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM: //packages/pi-legion:bun_test names :label_features,
  * read through prebuiltProgram, which refuses a path that does not exist), else `go run` of the
  * source at each read, in the label. SKILL_SCENARIOS_LABEL_FEATURES is another variable: the
  * label's feature record that owner-cases-run.ts reads. */
-export function labelFeaturesCommand(): string[] {
+export function labelFeaturesCommand():
+  | { readonly kind: "built"; readonly program: string }
+  | { readonly kind: "go"; readonly args: readonly string[] } {
   const built = prebuiltProgram("SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM");
-  return built === undefined ? ["go", "run", LABEL_FEATURES_GO] : [built];
+  return built === undefined
+    ? { kind: "go", args: ["run", LABEL_FEATURES_GO] }
+    : { kind: "built", program: built };
 }
 
 /** What label-features.go prints for args in label, run as labelFeaturesCommand says: `go run`
  * through goOutputSync, so go's standard error reaches this process's as go writes it, and a
  * prebuilt program through command. */
 function runLabelFeatures(label: string, args: string[], env: Environment): string {
-  const argv = [...labelFeaturesCommand(), ...args];
-  return argv[0] === "go"
-    ? goOutputSync(argv.slice(1), { cwd: label, env })
-    : command(label, argv, env);
+  const run = labelFeaturesCommand();
+  return run.kind === "go"
+    ? goOutputSync([...run.args, ...args], { cwd: label, env })
+    : command(label, [run.program, ...args], env);
 }
 
 /** The key of the label's tree, as the rig checkout's own label-texts.sh prints it (`key

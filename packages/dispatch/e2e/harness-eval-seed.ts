@@ -2,12 +2,11 @@
  *  and the session roster for the fake Envoy. Call it after the fake Envoy starts and before
  *  Dispatch starts. */
 
-import { execFile } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
+import { goOutput } from "@legion/test-fixtures/go-command";
 
 import { harnessVariables } from "./harness-ports";
 
@@ -48,8 +47,7 @@ export async function seedEval(
   try {
     const fixture = join(dir, "sessions.json");
     try {
-      const { stdout } = await promisify(execFile)(
-        "go",
+      const stdout = await goOutput(
         [
           "run",
           "./cmd/going-eval",
@@ -59,11 +57,19 @@ export async function seedEval(
           "--envoy-fixture-out",
           fixture,
         ],
-        { cwd: envoyPackage, env: environment, maxBuffer: 1 << 20, signal, timeout: seedMs }
+        {
+          cwd: envoyPackage,
+          env: environment,
+          signal: AbortSignal.any([
+            ...(signal === undefined ? [] : [signal]),
+            AbortSignal.timeout(seedMs),
+          ]),
+        }
       );
       process.stderr.write(stdout);
     } catch (error) {
-      // execFile's error carries the command's stderr, which says why it refused.
+      // goOutput's error carries go's stderr as `stderr`, which says why the seed refused; its
+      // message stays out, since it names the command line, whose database URL can hold a password.
       const stderr =
         error instanceof Error && "stderr" in error ? String(error.stderr ?? "").trim() : "";
       throw new Error(

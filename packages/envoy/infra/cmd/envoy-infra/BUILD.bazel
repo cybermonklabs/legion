@@ -92,6 +92,7 @@ go_test(
         "//packages/envoy/rolegeneration",
         "//packages/envoy/rolegeneration/rolegenerationtest",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
     ],
 )
 

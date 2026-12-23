@@ -327,7 +327,12 @@ describe.skipIf(!dispatchStackEnabled)(
       const ref = "refs/heads/a/b/c";
 
       const ran = await writeResult(runAt(at, 105, { ref }), at);
-      refused(ran, ref);
+      const said = `${ran.stderr}${ran.stdout}`;
+      expect({ code: ran.code, named: said.includes("error_description"), quoted: said.includes(ref) }).toEqual({
+        code: 1,
+        named: true,
+        quoted: false,
+      });
       expect(await running().results(at)).toEqual([]);
     }, 120_000);
 

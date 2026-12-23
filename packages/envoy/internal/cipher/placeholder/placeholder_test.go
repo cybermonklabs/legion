@@ -22,12 +22,15 @@ func TestWholeTakesThePrefixAndExactlyLengthCharactersOfTheAlphabet(t *testing.T
 		}
 	}
 
-	// A few draws under each prefix show that Whole takes what Mint draws:
-	// accepts/each-character-at-each-position already puts every Alphabet byte at every position.
+	// The draws under each prefix use every character of Alphabet between them, so a Mint that
+	// dropped one fails here: 1,000 draws are 32,000 characters, and a uniform draw of 62 leaves
+	// one out with a chance below 62 * (61/62)^32000, about 10^-224.
 	t.Run("accepts/mint-draws", func(t *testing.T) {
+		const draws = 1000
 		longest := "abcdefghijklmnopqrstuvwxyz"[:placeholder.MaxMintedWord]
 		for _, under := range []string{placeholder.Prefix, prefix, placeholder.MintedPrefix("a"), placeholder.MintedPrefix(longest)} {
-			for range 4 {
+			seen := make(map[byte]bool, len(placeholder.Alphabet))
+			for range draws {
 				drawn, err := placeholder.Mint(under)
 				if err != nil {
 					t.Fatal(err)
@@ -35,6 +38,18 @@ func TestWholeTakesThePrefixAndExactlyLengthCharactersOfTheAlphabet(t *testing.T
 				if !placeholder.Whole(drawn, under) {
 					t.Fatalf("Whole(%q, %q) = false for a draw of Mint(%q)", drawn, under, under)
 				}
+				for i := len(under); i < len(drawn); i++ {
+					seen[drawn[i]] = true
+				}
+			}
+			var missing strings.Builder
+			for i := range len(placeholder.Alphabet) {
+				if c := placeholder.Alphabet[i]; !seen[c] {
+					missing.WriteByte(c)
+				}
+			}
+			if missing.Len() > 0 {
+				t.Fatalf("%d draws of Mint(%q) never drew %q of Alphabet", draws, under, missing.String())
 			}
 		}
 	})

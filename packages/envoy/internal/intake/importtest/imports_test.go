@@ -4,7 +4,6 @@ package importtest
 //ci:builds packages/envoy ./cmd/listener TestTheListenerImportsNoIntakePackage goList reads the listener's dependencies with go list -deps
 
 import (
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // envoyModule is this module's import path.
@@ -30,12 +30,8 @@ func goList(t *testing.T, args ...string) []string {
 	command := exec.Command("go", append([]string{"list"}, args...)...)
 	command.Dir = testcheckout.In(t, envoyRoot)
 	command.Env = append(os.Environ(), "GOFLAGS="+strings.TrimSpace(os.Getenv("GOFLAGS")+" -mod=readonly"))
-	out, err := command.Output()
+	out, err := testgo.Output(command)
 	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			t.Fatalf("go list %s: %v: %s", strings.Join(args, " "), err, exit.Stderr)
-		}
 		t.Fatalf("go list %s: %v", strings.Join(args, " "), err)
 	}
 	lines := strings.Fields(strings.TrimSpace(string(out)))

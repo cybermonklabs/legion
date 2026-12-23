@@ -71,8 +71,5 @@ go_test_part(
         "//:go_work",
         "//packages/envoy:tree",
     ],
-    tools = [
-        "go",
-        "source_tree",
-    ],
+    tools = ["source_tree"],
 )

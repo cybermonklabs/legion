@@ -161,6 +161,12 @@ func resultGrantEnviron(t *testing.T, brokerURL string) []string {
 	}
 }
 
+// resultGrantJobs runs result-grant in a GitHub job (GITHUB_ACTIONS=true) and outside one.
+var resultGrantJobs = []struct {
+	name string
+	env  []string
+}{{"github-job", []string{"GITHUB_ACTIONS=true"}}, {"no-job", nil}}
+
 // childVar is the value the child's environment, as `env` printed it, gives name, and whether
 // it gives one.
 func childVar(stdout, name string) (string, bool) {
@@ -330,10 +336,7 @@ func TestResultGrantsUnboundHostRefusalQuotesNoHostOfTheBroker(t *testing.T) {
 	t.Parallel()
 	const unbound = "dispatch.elsewhere.test"
 	bound := []string{"evil.example.test\n::warning::planted", resultPlaceholder + ".example.test", resultHost}
-	for _, job := range []struct {
-		name string
-		env  []string
-	}{{"github-job", []string{"GITHUB_ACTIONS=true"}}, {"no-job", nil}} {
+	for _, job := range resultGrantJobs {
 		t.Run(job.name, func(t *testing.T) {
 			broker := startResultBroker(t, http.StatusOK, placeholderGrant(t, bound...))
 			stdout, stderr, exit := runResultGrant(t, broker, append([]string{"DISPATCH_URL=https://" + unbound}, job.env...)...)
@@ -425,10 +428,7 @@ func TestResultGrantRefusesAPlaceholderOutsideTheBrokersForm(t *testing.T) {
 		{"R8", "a secret release's placeholder", placeholder.Prefix + tail},
 		{"R9", "the approve kind's placeholder", placeholder.MintedPrefix("approve") + tail},
 	} {
-		for _, job := range []struct {
-			name string
-			env  []string
-		}{{"github-job", []string{"GITHUB_ACTIONS=true"}}, {"no-job", nil}} {
+		for _, job := range resultGrantJobs {
 			t.Run(c.row+"/"+job.name, func(t *testing.T) {
 				broker := startResultBroker(t, http.StatusOK, placeholderGrantOf(t, c.held))
 				stdout, stderr, exit := runResultGrant(t, broker, job.env...)
@@ -455,10 +455,7 @@ func TestResultGrantNamesABadExpiresInBeforeThePlaceholdersForm(t *testing.T) {
 		answer["expires_in"] = 0
 		return answer
 	}
-	for _, job := range []struct {
-		name string
-		env  []string
-	}{{"github-job", []string{"GITHUB_ACTIONS=true"}}, {"no-job", nil}} {
+	for _, job := range resultGrantJobs {
 		t.Run(job.name, func(t *testing.T) {
 			alone := startResultBroker(t, http.StatusOK, zero(resultPlaceholder))
 			_, want, _ := runResultGrant(t, alone, job.env...)
@@ -475,17 +472,49 @@ func TestResultGrantNamesABadExpiresInBeforeThePlaceholdersForm(t *testing.T) {
 	}
 }
 
-// TestABrokerRefusalRunsNothing: the broker's refusal of the trade is printed, the command never
-// runs, and result-grant exits 1. The refusal quotes the run's token it was sent, as a broker's
-// error may, and the line printed holds [redacted] in its place and never the token.
+// TestABrokerRefusalRunsNothing: an answer of the broker's that result-grant refuses runs nothing,
+// and result-grant exits 1 with nothing on stdout. Its refusal prints on stderr before any mask, so
+// it names what it refuses and quotes no text the broker chose: of a refusal's error it prints a
+// registered OAuth code alone. Each row's answer holds resultPlaceholder in the member its refusal
+// reads: a refusal's error that is no registered code, the error_description beside a registered
+// one, which also quotes the run's token as a broker's error may, an issued_token_type, an
+// expires_in that is no number, which the decoder's error quotes, and the error of a 503 and of a
+// 302. stderr names what the row refuses, and holds neither resultPlaceholder nor the run's token.
 func TestABrokerRefusalRunsNothing(t *testing.T) {
 	t.Parallel()
-	broker := startResultBroker(t, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "no result entry lists the run of subject token the-runs-oidc-token"})
-	stdout, stderr, exit := runResultGrant(t, broker)
-	if exit != 1 || strings.Contains(stdout, "PATH=") || !strings.Contains(stderr, "invalid_request") {
-		t.Fatalf("result-grant refused by the broker = exit %d, stdout %q, stderr %q; want exit 1, nothing run and the refusal printed", exit, stdout, stderr)
+	grantWith := func(member string, value any) map[string]any {
+		answer := placeholderGrant(t)
+		answer[member] = value
+		return answer
 	}
-	if strings.Contains(stderr, "the-runs-oidc-token") || !strings.Contains(stderr, "subject token [redacted]") {
-		t.Fatalf("the refusal printed = %q; want the run's token as [redacted], and never the token", stderr)
+	for _, c := range []struct {
+		name   string
+		names  []string
+		status int
+		answer map[string]any
+	}{
+		{"error", []string{"HTTP 400"}, http.StatusBadRequest, map[string]any{"error": resultPlaceholder}},
+		{"error_description", []string{"HTTP 400 invalid_request", "error_description"}, http.StatusBadRequest,
+			map[string]any{"error": "invalid_request", "error_description": "no result entry lists the run of subject token the-runs-oidc-token, " + resultPlaceholder}},
+		{"issued_token_type", []string{"issued_token_type"}, http.StatusOK, grantWith("issued_token_type", resultPlaceholder)},
+		{"expires_in", []string{"not JSON"}, http.StatusOK, grantWith("expires_in", resultPlaceholder)},
+		{"503", []string{"HTTP 503"}, http.StatusServiceUnavailable, map[string]any{"error": resultPlaceholder}},
+		{"302", []string{"HTTP 302"}, http.StatusFound, map[string]any{"error": resultPlaceholder}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			broker := startResultBroker(t, c.status, c.answer)
+			stdout, stderr, exit := runResultGrant(t, broker, "GITHUB_ACTIONS=true")
+			if exit != 1 || stdout != "" {
+				t.Errorf("result-grant = exit %d, stdout %q, stderr %q; want exit 1 and nothing on stdout", exit, stdout, stderr)
+			}
+			for _, name := range c.names {
+				if !strings.Contains(stderr, name) {
+					t.Errorf("result-grant's stderr %q does not name %s", stderr, name)
+				}
+			}
+			if strings.Contains(stderr, resultPlaceholder) || strings.Contains(stderr, "the-runs-oidc-token") {
+				t.Errorf("result-grant's stderr %q quotes the broker's answer, which no mask covers yet", stderr)
+			}
+		})
 	}
 }

@@ -1,8 +1,6 @@
 kind: Fixed
 body: |-
   `agent-secrets result-grant`'s refusal of a `DISPATCH_URL` whose host the grant does not bind names that host alone and no longer lists the hosts the broker's answer binds. That line prints before the `::add-mask::` line, on stderr, which a GitHub job's log shows, so a host holding a line break could write workflow commands of the answer's own into the log, and one holding the placeholder showed it unmasked.
-
-  The broker client now refuses a result grant's placeholder that is not of the form the broker mints one in, `agent-secrets-placeholder-result-` and 32 letters and digits (`cipherclient.ErrPlaceholderForm`), as `AirlockPlaceholder`'s doc says it refuses every answer that is no placeholder of a live grant. `result-grant` prints that refusal as before: the same one line on stderr, exit 1, nothing on standard output and nothing run.
 time: 2026-12-20T16:15:44Z
 custom:
     Issue: INFRA-8091

@@ -2,7 +2,9 @@
  * A go command a test starts, run so that what go writes on its standard error reaches this
  * process's as go writes it. A test that only collects go's standard error shows nothing until go
  * exits, and a module download that stalls into the test's timeout never exits: the timeout ends
- * the test with the bytes unread, and the log does not name the download.
+ * the test with the bytes unread, and the log does not name the download. A synchronous run given
+ * `quiet` ({@link goSpawnSync}) gives that up: go's standard error reaches only what the run
+ * answers and the error a failure throws, so a download that stalls shows nothing until go exits.
  *
  * {@link goOutput} runs under Node as well as Bun: Playwright's runner loads the Dispatch e2e
  * harness (packages/dispatch/e2e/harness-postgres.ts) under Node, which takes this module through
@@ -21,15 +23,17 @@ export interface GoCommand {
 /**
  * Runs `go <args>` and returns its standard output, with go's standard error going to this
  * process's as go writes it. It throws when go exits non-zero, naming the command and carrying
- * what go wrote on both streams. `command.env`, when set, is go's whole environment; left out, go
- * inherits this process's. An abort of `command.signal` sends go SIGINT, not SIGTERM: cmd/go
- * handles it, waiting for its compile and link and removing $WORK, and goOutput waits for go to
- * exit before it throws, as for any exit but 0.
+ * what go wrote on both streams, with go's standard error alone as the error's `stderr`, for a
+ * caller whose command line holds a secret that its own message leaves out. `command.env`, when
+ * set, is go's whole environment; left out, go inherits this process's. An abort of
+ * `command.signal` sends go SIGINT, not SIGTERM: cmd/go handles it, waiting for its compile and
+ * link and removing $WORK, and goOutput waits for go to exit before it throws, as for any exit
+ * but 0.
  */
 export async function goOutput(
   args: readonly string[],
   command: GoCommand & {
-    readonly env?: Readonly<Record<string, string>>;
+    readonly env?: Readonly<Record<string, string | undefined>>;
     readonly signal?: AbortSignal;
   }
 ): Promise<string> {
@@ -89,19 +93,18 @@ export type GoRun = { readonly stdout: string; readonly stderr: string } & (
 /**
  * Runs `go <args>` and answers how it ended, its standard output and its standard error, without
  * throwing; go's standard error also reaches this process's as go writes it, unless
- * `command.quiet`, for a caller whose own standard error is part of what it answers. `command.stdin`
- * is go's standard input, which is none when it is left out or empty.
+ * `command.quiet`, for a caller whose own standard error is part of what it answers, such as the
+ * skill-scenario rig's panes. `command.stdin` is go's standard input, which is none when it is
+ * left out or empty.
  * `command.env`, when set, is go's whole environment; left out, go inherits this process's.
  *
  * A synchronous spawn hands back a pipe's bytes only once go exits, so a bun child (go-tee.ts) runs
  * go and copies its standard error to this process's as go writes it, and to a file this reads once
  * go has ended. go's environment is often a secret, so it lives only in this process, on the
  * child's standard input, a memory file that Bun makes, which no path names and which ends with the
- * child (Bun hands a child bytes for its stdin as a memfd, as
- * packages/dispatch/e2e/__tests__/outside-path-reach-fixtures.ts notes at `drive`), and in go's own
- * environment: never in a process's arguments, which any user of the host reads in
- * /proc/<pid>/cmdline, and never in a file on disk, which another process of the same user could
- * read, and which a caller killed mid-run would leave behind. This writes it on the child's
+ * child, and in go's own environment: never in a process's arguments, which any user of the host
+ * reads in /proc/<pid>/cmdline, and never in a file on disk, which another process of the same user
+ * could read, and which a caller killed mid-run would leave behind. This writes it on the child's
  * standard input, framed ahead of go's own (go-tee.ts says how). The child starts with an empty
  * environment, since bun acts on variables of its own (BUN_OPTIONS can make it preload a script),
  * in a directory of its own, where no bunfig.toml preloads one, and with --no-env-file, so it reads
@@ -159,7 +162,10 @@ function failure(
   stderr: string
 ) {
   const out = stdout === "" || stdout.endsWith("\n") ? stdout : `${stdout}\n`;
-  return new Error(
-    `go ${args.join(" ")} in ${command.cwd} exited ${code}:\n${out}--- standard error ---\n${stderr}`
+  return Object.assign(
+    new Error(
+      `go ${args.join(" ")} in ${command.cwd} exited ${code}:\n${out}--- standard error ---\n${stderr}`
+    ),
+    { stderr }
   );
 }

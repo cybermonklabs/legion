@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/rolegeneration"
 	"github.com/sjawhar/envoy/rolegeneration/rolegenerationtest"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // The object the generation tests read and write. Its name holds a slash, which each request
@@ -207,11 +208,9 @@ func TestRolesGenerationCommandNeedsNoNATS(t *testing.T) {
 	const rolesPackage = "github.com/sjawhar/envoy/infra/roles"
 	list := exec.CommandContext(testwait.Context(t), "go", "list", "-deps", "-f", "{{.ImportPath}}", rolesPackage)
 	list.Dir = testcheckout.In(t, filepath.Join("..", ".."))
-	var listErr strings.Builder
-	list.Stderr = &listErr
-	out, err := list.Output()
+	out, err := testgo.Output(list)
 	if err != nil {
-		t.Fatalf("go list -deps %s: %v: %s", rolesPackage, err, listErr.String())
+		t.Fatalf("go list -deps %s: %v", rolesPackage, err)
 	}
 	deps := strings.Fields(string(out))
 	// go list -deps names the package it is given among its dependencies; a list without it is not

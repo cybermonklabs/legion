@@ -20,7 +20,7 @@ import (
 // so a server a setting names is reported by its class, beside the server as the message itself
 // names it: the sign-in client (cipherclient's DeviceFlow) prints each failure of a request to the
 // sign-in issuer, or to an endpoint its discovery document names, this way. An OAuth answer's
-// class carries its error code where that code is a registered one (answerCodes), which this
+// class carries its error code where that code is a registered one (RegisteredCode), which this
 // package spells, never the server; a failure already put in words (a classified) keeps those
 // words alone, with no code added to them again. It unwraps to err, so errors.Is and errors.As
 // still classify it.
@@ -31,7 +31,7 @@ func Class(err error) error {
 	text := class(err, "the server")
 	var worded *classified
 	var re *oauth2.RetrieveError
-	if !errors.As(err, &worded) && errors.As(err, &re) && re.Response != nil && answerCodes[re.ErrorCode] {
+	if !errors.As(err, &worded) && errors.As(err, &re) && re.Response != nil && RegisteredCode(re.ErrorCode) {
 		text += " " + re.ErrorCode
 	}
 	return &classified{text, err}
@@ -80,7 +80,7 @@ func BrokerAnswer(err error) (*oauth2.RetrieveError, bool) {
 
 // Answered is a server's refusal, an HTTP status with the body it came with, as a message may
 // print it: "the server answered HTTP <status>", followed by the answer's error code where body
-// names a registered one (answerCodes) as an OAuth error (`{"error":"invalid_grant"}`) or as a
+// names a registered one (RegisteredCode) as an OAuth error (`{"error":"invalid_grant"}`) or as a
 // Google API error's status (`{"error":{"status":"PERMISSION_DENIED"}}`). Nothing else of body
 // prints: a server writes what it likes in a description, a message and a code of its own, an
 // echo of the request that carried a credential among them, and a Google error body has carried
@@ -105,11 +105,17 @@ func Answered(status int, body []byte) string {
 		}
 		code = google.Status
 	}
-	if answerCodes[code] {
+	if RegisteredCode(code) {
 		text += " " + code
 	}
 	return text
 }
+
+// RegisteredCode reports whether code is one of the error codes a refusal may print
+// (answerCodes). Such a code is a constant of the specification that registers it, the same
+// whichever server answers it, so a caller that prints it prints no text the server chose; any
+// other code is the server's own text.
+func RegisteredCode(code string) bool { return answerCodes[code] }
 
 // answerCodes are the error codes a refusal may print: the ones the OAuth specifications register
 // (RFC 6749, 6750, 8628, 8693, 9449 and OpenID Connect Core) and Google's canonical API statuses.

@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // writerProgram is internal/session, internal/store and cmd/listener, type-checked from source.
@@ -169,11 +170,9 @@ func (m *writerImporter) Import(path string) (*types.Package, error) {
 func writerGoList(dir string, args ...string) ([]writerListedPackage, error) {
 	command := exec.Command("go", append([]string{"list"}, args...)...)
 	command.Dir = dir
-	var stderr strings.Builder
-	command.Stderr = &stderr
-	output, err := command.Output()
+	output, err := testgo.Output(command)
 	if err != nil {
-		return nil, fmt.Errorf("go list %s: %w\n%s", strings.Join(args, " "), err, stderr.String())
+		return nil, fmt.Errorf("go list %s: %w", strings.Join(args, " "), err)
 	}
 	var listed []writerListedPackage
 	decoder := json.NewDecoder(bytes.NewReader(output))

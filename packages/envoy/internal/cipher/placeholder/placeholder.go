@@ -2,9 +2,8 @@
 // place of a value its proxy holds, how they are drawn, and the one form of them any query
 // carries. A secret's release (internal/cipher/requests) and a grant of a capability the broker
 // mints and holds (requests.MintedKind) mint them, and the broker's log mask
-// (internal/cipher/logmask) reads them out of every line. Their form (the prefixes, the length,
-// the alphabet and the whole-string check) is cipheraddr's, which a client that checks a
-// placeholder reads without linking the drawing; each form name here is cipheraddr's.
+// (internal/cipher/logmask) reads them out of every line. Their form is cipheraddr's (its package
+// doc says why), and each form name here is one of cipheraddr's.
 package placeholder
 
 import (
@@ -17,23 +16,16 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 )
 
-// Prefix opens every placeholder of a kind that sets no placeholder_prefix, so a value that leaks
-// into a log or a bug report is recognizable for what it is: a string that stands for a secret
-// rather than a secret. A kind of the profiles file that sets one opens its placeholders with that
-// prefix in place of this one (proxyrules.Kind.PlaceholderPrefix, logmask.AddPrefixes). It is
-// cipheraddr.PlaceholderPrefix, which packages/daemon, outside this module's internal packages,
-// reads too.
+// Prefix is cipheraddr.PlaceholderPrefix.
 const Prefix = cipheraddr.PlaceholderPrefix
 
-// MaxMintedWord is cipheraddr.MaxMintedWord: the longest word a minted kind's prefix may hold.
+// MaxMintedWord is cipheraddr.MaxMintedWord.
 const MaxMintedWord = cipheraddr.MaxMintedWord
 
-// MintedPrefix is cipheraddr.MintedPlaceholderPrefix: the prefix of a grant of a capability the
-// broker mints and holds (requests.MintedKind), Prefix, the kind's word and a hyphen.
+// MintedPrefix is cipheraddr.MintedPlaceholderPrefix.
 func MintedPrefix(word string) string { return cipheraddr.MintedPlaceholderPrefix(word) }
 
-// Alphabet and Length are cipheraddr.PlaceholderAlphabet and cipheraddr.PlaceholderLength: what
-// follows a prefix, and what Mint draws.
+// Alphabet and Length are cipheraddr.PlaceholderAlphabet and cipheraddr.PlaceholderLength.
 const (
 	Alphabet = cipheraddr.PlaceholderAlphabet
 	Length   = cipheraddr.PlaceholderLength
@@ -66,8 +58,7 @@ func Mint(prefix string) (string, error) {
 	return string(out), nil
 }
 
-// Whole is cipheraddr.WholePlaceholder: whether text is a placeholder Mint(prefix) can draw and
-// nothing more, prefix then Length characters of Alphabet.
+// Whole is cipheraddr.WholePlaceholder.
 func Whole(text, prefix string) bool { return cipheraddr.WholePlaceholder(text, prefix) }
 
 // MintedFromProxyPassword reads the kind and random part of a compact OAuth
@@ -97,6 +88,10 @@ func Hash(placeholder string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// ASCIILetterOrDigit is cipheraddr.ASCIILetterOrDigit: the left-boundary rule for a kind's own
-// placeholder_prefix, which the proxy's leftover scan and the broker's log mask both call.
-func ASCIILetterOrDigit(b byte) bool { return cipheraddr.ASCIILetterOrDigit(b) }
+// ASCIILetterOrDigit is whether b is an ASCII letter or digit, the left-boundary rule for a
+// kind's own placeholder_prefix: a kind prefix right after one of these does not open a
+// placeholder. The proxy's leftover scan and the broker's log mask both call this function for
+// the one rule.
+func ASCIILetterOrDigit(b byte) bool {
+	return 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' || '0' <= b && b <= '9'
+}

@@ -7,6 +7,8 @@ import (
 	"runtime/debug"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // TestAPrebuiltDispatchIsTakenOnlyAsTheTesthooksBuild builds one empty program twice as a build
@@ -31,8 +33,8 @@ func TestAPrebuiltDispatchIsTakenOnlyAsTheTesthooksBuild(t *testing.T) {
 		if os.Getenv("GOCACHE") == "" && os.Getenv("XDG_CACHE_HOME") == "" && os.Getenv("HOME") == "" {
 			cmd.Env = append(cmd.Env, "GOCACHE="+t.TempDir())
 		}
-		if output, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("go %s: %v\n%s", strings.Join(args, " "), err, output)
+		if _, err := testgo.Output(cmd); err != nil {
+			t.Fatalf("go %s: %v", strings.Join(args, " "), err)
 		}
 		return dir
 	}

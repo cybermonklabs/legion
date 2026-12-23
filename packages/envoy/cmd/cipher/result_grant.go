@@ -39,7 +39,8 @@ import (
 // DISPATCH_URL names a host the grant does not bind or is not https on port 443 - the command's
 // writes would go around the proxy with the placeholder in them - or when the airlock release
 // cannot be prepared. In a GitHub job the placeholder and the proxy password are masked before the
-// command can print them.
+// command can print them; the client's refusals, which print before the masks, quote no text the
+// broker chose (cipherclient.Client.AirlockPlaceholder).
 func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 	sep := -1
 	for i, arg := range args {
@@ -174,8 +175,7 @@ var errNotAWorkflowRun = errors.New("the identity is no GitHub workflow run")
 
 // placeholderFormRefusal is result-grant's line on stderr for the client's refusal of a
 // placeholder that is not of the form the broker mints a result grant's in
-// (cipherclient.ErrPlaceholderForm), whose text names the form by its public prefix and length and
-// quotes no part of the placeholder.
+// (cipherclient.ErrPlaceholderForm).
 const placeholderFormRefusal = "agent-secrets result-grant: %s; nothing was run\n"
 
 // runIdentity is the run's identity as the trade reads it: a workflow run's token and nothing

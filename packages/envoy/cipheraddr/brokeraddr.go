@@ -8,6 +8,13 @@
 // broker and, without printing it, by the few checks Raw names. It also says which proxy URL is
 // the broker's airlock proxy (NamesAirlockProxy).
 //
+// It also holds the form of the airlock's placeholders, which internal/cipher/placeholder mints
+// them in: their prefixes, the length and alphabet of what follows a prefix, and the whole-string
+// check (WholePlaceholder). A client that checks a placeholder it was handed
+// (internal/cipherclient's AirlockPlaceholder) reads the form here rather than there, because the
+// intake receiver links that client, and the receiver's import guard (internal/intake/importtest)
+// refuses every package under internal/cipher/ but the broker's contracts.
+//
 // It is a package of its own, outside internal/, because packages/daemon's `legion controller
 // start` holds the address too, and its leak guard reads NamesAirlockProxy, and Go's
 // internal-package rule refuses that module every package under github.com/sjawhar/envoy/internal/.

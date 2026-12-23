@@ -103,12 +103,8 @@ func countedGo(t *testing.T, what string, args ...string) string {
 	ctx := testwait.Context(t)
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = testcheckout.Dir(t)
-	out, err := testgo.Output(cmd)
-	if ctx.Err() != nil {
-		// go can exit 0 as the deadline passes.
-		if err == nil {
-			err = fmt.Errorf("%s exited 0; its standard output:\n%s", cmd, out)
-		}
+	out, ended, err := testgo.OutputWithin(ctx, cmd)
+	if ended {
 		t.Fatalf("testwait: %s: gave up waiting for %s at the shared wait's margin before the test binary's deadline: %v",
 			t.Name(), what, err)
 	}

@@ -1,5 +1,5 @@
-"""The Dispatch browser lane's scripts: its run reads, identity, preparation, blobs, rows, samples
-and shard records.
+"""The Dispatch browser lane's scripts: its run reads, identity, preparation, blobs, rows and
+samples.
 
 Each is a target of //.github/scripts: its BUILD.bazel calls browser_targets()."""
 
@@ -81,4 +81,3 @@ def browser_targets():
             "test-lib.sh",
         ],
     )
-
