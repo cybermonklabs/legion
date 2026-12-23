@@ -138,14 +138,11 @@ const PREFIXED_FLAGS = [
     prefix: "role:",
     names: "a role's name",
     text:
-      "A role the comment mentions, by its name alone, with no role: before it: sends " +
-      "role:<name> in mentions, in the order given among the --mention values. Dispatch " +
-      "delivers the comment to the session that holds the role, whichever session that is, " +
-      "retries a send that does not go through, and records every attempt on the comment. One " +
-      "role per flag, repeated; an empty name is refused before anything is sent. The result " +
-      "reports each attempt's recorded state, holder and kept copy. Its audience is a write-time " +
-      "snapshot, not a delivery receipt. Claims and routes can change before publication. " +
-      "Unknown never means nobody. An older server sends no recipient field and prints no recipient line.",
+      "Pass one nonempty role name per flag, without role:. Mix with --mention to set the order. " +
+      "Dispatch can retry temporary delivery failures. Read the result for the recorded attempts and role holder. " +
+      "An attempt marked kept was queued by Envoy. The audience shows who matches when Dispatch answers, including on replay. " +
+      "Treat it as a snapshot, not a receipt. An unknown audience does not mean nobody. " +
+      "Older servers omit the audience.",
   },
 ] as const;
 
@@ -214,8 +211,7 @@ const STDIN_PATHS: ReadonlySet<string> = new Set([
 ]);
 /** What every `--<field>-file` and `--<field>-json-file` flag's help says of its bytes
  *  (`readFileText`, `parseCommand`'s `unstorable` parse). */
-const FILE_BYTES_RULE =
-  "Bytes that are not UTF-8 are refused in Dispatch's own words, and nothing is sent.";
+const FILE_BYTES_RULE = "Use UTF-8. Invalid UTF-8 prevents the Dispatch request.";
 const BARE_WORD = /^[A-Za-z0-9_./:@%+=,-]+$/;
 const OPTION_SEPARATOR = ": ";
 
@@ -482,7 +478,7 @@ function placeholder(info: FieldInfo): string {
 
 /** `--dry-run`'s help for a command whose spec gives no `dryRunHelp` of its own. */
 export const DRY_RUN_HELP =
-  "Checks the arguments as the call would, then prints them as JSON and sends nothing.";
+  "Check the arguments and print them as JSON without sending the request.";
 
 /** The command's flags, each with its help text. `spec.dryRunHelp` is the spec's own sentence for
  *  `--dry-run`, for a command whose dry run asks Dispatch something past the argument check. */
@@ -507,27 +503,28 @@ function flagTable(
         field,
         action: "file",
         value: "<path>",
-        text: `--${name} read from a file; - reads stdin. ${FILE_BYTES_RULE}`,
+        text: `Read --${name} from a file. Use - for stdin. ${FILE_BYTES_RULE}`,
       });
     } else if (kind === "number") {
       add(`--${name}`, { field, action: "set", value: "<n>", text: about });
     } else if (kind === "boolean") {
       add(`--${name}`, { field, action: "true", text: about });
-      add(`--no-${name}`, { field, action: "false", text: `Sends ${field} as false.` });
+      add(`--no-${name}`, { field, action: "false", text: `Send false for --${name}.` });
     } else if (kind === "options") {
       add(`--${singular(name)}`, {
         field,
         action: "append",
         value: '"<label>: <description>"',
-        text: `${about} One option per flag, repeated; split at the first ": " (without one, the whole value is the label). A label that holds ": " goes in --${name}-json.`.trim(),
+        text: `${about} Repeat the flag for each option. The first ": " separates the label from the description. Omit it for a label alone. Use --${name}-json if a label contains ": ".`.trim(),
       });
       add(`--${name}-json`, {
         field,
         action: "json",
         value: "<json>",
-        text: [`Every option as a JSON list, in place of --${singular(name)}.`, ...info.shape].join(
-          "\n"
-        ),
+        text: [
+          `Pass all options as a JSON list instead of --${singular(name)}.`,
+          ...info.shape,
+        ].join("\n"),
       });
     } else if (kind === "json") {
       add(`--${name}-json`, {
@@ -540,15 +537,15 @@ function flagTable(
         field,
         action: "json-file",
         value: "<path>",
-        text: `--${name}-json read from a file; - reads stdin. ${FILE_BYTES_RULE}`,
+        text: `Read --${name}-json from a file. Use - for stdin. ${FILE_BYTES_RULE}`,
       });
     } else {
-      const none = kind.array === "number-or-null" ? " none is null." : "";
+      const none = kind.array === "number-or-null" ? " Use none or null for a null item." : "";
       add(`--${singular(name)}`, {
         field,
         action: "append",
         value: placeholder(info),
-        text: `${about} One item per flag, repeated.${none}`.trim(),
+        text: `${about} Repeat the flag for each item.${none}`.trim(),
       });
       for (const prefixed of PREFIXED_FLAGS) {
         if (prefixed.tool !== spec.name || prefixed.field !== field) continue;
@@ -566,10 +563,14 @@ function flagTable(
     }
     if (info.clears !== undefined) {
       const sent = info.clears === "null" ? "null" : "an empty list";
-      add(`--clear-${name}`, { field, action: "clear", text: `Sends ${field} as ${sent}.` });
+      add(`--clear-${name}`, {
+        field,
+        action: "clear",
+        text: `Clear the value by sending ${sent}.`,
+      });
     }
   }
-  add("--help", { action: "help", text: "Prints this help." });
+  add("--help", { action: "help", text: "" });
   add("--dry-run", {
     action: "dry-run",
     text: spec.dryRunHelp ?? DRY_RUN_HELP,
@@ -1058,11 +1059,39 @@ export function commandsHelp(hostless: readonly string[]): string {
     "Usage: dispatch <command> [flags]",
     ...rows.map(({ name, sentence }) => `  ${name.padEnd(width)}  ${sentence}`),
     "",
-    "Run dispatch <command> --help for its flags and an example. Every command but dispatch login and dispatch envoy-credential takes --dry-run, which checks its arguments as the call would and prints them as given. It stores nothing. A command whose dry run asks Dispatch something past that check (dispatch artifact: how Dispatch would store its text; dispatch result: the result line the record would print) says so in its --help. dispatch proxy's dry run also checks its environment and prints the Dispatch server, the session and the socket it would use, and starts nothing.",
+    "Run dispatch <command> --help for flags and an example.",
+    "Use --dry-run to check arguments without writing to Dispatch.",
+    "See the help for artifact, result and proxy for their dry-run behavior.",
+    "Login and envoy-credential do not take --dry-run.",
     "",
-    "dispatch login --device is no Dispatch call: it needs no host or session.",
+    "Use a file flag such as --body-file - for stdin. Only one flag per call can read stdin.",
+    "A bare - for a text flag such as --body exits 2. With dispatch artifact --path -, it names a local file.",
+    "Use only the flags the command lists.",
     "",
-    `dispatch ${listed} also run with no host, as in a CI job or a program that a timer starts: each reads DISPATCH_URL and a credential from the environment only (DISPATCH_TOKEN, or the broker's AGENT_SECRETS_URL and AGENT_SECRETS_MACHINE_IDENTITY, a device login among them), acts as the session DISPATCH_SESSION_ID names, and keeps no session's state. Every other command needs a host.`,
+    "Exit codes for Dispatch calls:",
+    "  0  The call succeeded. For a confirmed session write without its answer, read back the change.",
+    "  1  Dispatch refused or failed, the command could not reach Dispatch, or the secrets broker did not issue a token.",
+    "     The command also exits 1 for invalid UTF-8 file or stdin input, or a failed Markdown size or byte check.",
+    "     On ANSWER_NOT_KEPT for a read-only call, run the call again.",
+    "     Blocker add and remove exit 1 if they lose the answer. Read the links with dispatch read --issue <KEY>.",
+    "     They also exit 1 if the answer omits needs_change. Upgrade Dispatch in that case.",
+    "  2  Usage error or unusable configuration. Fix the problem the command reports.",
+    "See proxy, login and envoy-credential help for their exit codes.",
+    "",
+    "Running outside an agent host:",
+    `Use these commands without an agent host: ${listed}.`,
+    "Set DISPATCH_URL. Supply DISPATCH_TOKEN or configure the secrets broker with AGENT_SECRETS_URL and AGENT_SECRETS_MACHINE_IDENTITY.",
+    "These commands read their settings from the environment. Early errors can write a result record for a named session.",
+    "Successful calls without a host leave no session record.",
+    "Set DISPATCH_SESSION_ID for artifact and doc-edit, including dry runs. Without it, they exit 2.",
+    "Without DISPATCH_SESSION_ID, whoami exits 1 without a request. read --message makes a whoami request, then exits 1.",
+    "Neither dry run needs the ID.",
+    "Login and envoy-credential use their own settings and need no Dispatch host or session.",
+    "",
+    "For CI results, run agent-secrets result-grant -- dispatch result --project <KEY> with the other result flags.",
+    "Add --dry-run to dispatch result --project to check arguments and print JSON without the grant.",
+    "The CI result grant can write but cannot read results. Treat landed_without_answer with exit 0 as success.",
+    "If the CI result command exits 1 with write_outcome_unknown, it is safe to run it again.",
     "",
   ].join("\n");
 }
