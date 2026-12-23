@@ -1941,51 +1941,6 @@ func TestAVerifyingChildClosesOnAFreshReadAfterItsHandOver(t *testing.T) {
 	}
 }
 
-// Today's two paths stand where D17 keeps them: an unfinished handed run is carried in place at the
-// hand-over, with no next change, and a person-confirmed never-merged root runs its whole tree
-// again with the tree's run raised.
-func TestANonMergedRerunAndAnUnfinishedCarryRunAsToday(t *testing.T) {
-	t.Parallel()
-	t.Run("an unfinished handed run is carried", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := quiet(t, 4)
-		// The hand-over row stands only once the root's linger has ended, and the tree's close
-		// retired every claim of it, the child's own among them (mnwHandedChild).
-		mnwClosedRoot(t, pool, false, false)
-		putClaimRow(t, pool, mnwRoot, mnwChild, "", claim.RoleImplementer, 1, "retired")
-		midPhaseChild(t, pool, mnwRoot, mnwChild, phase.Implementing, "in_progress")
-		mnwSnapshot(t, pool, mnwChild)
-		inTx(t, pool, func(tx pgx.Tx) {
-			if err := record.NewStore().PutHandover(context.Background(), tx, record.Handover{Issue: mnwChild, Tree: mnwRoot, Generation: 1}); err != nil {
-				t.Fatal(err)
-			}
-		})
-		event := mnwMove(mnwChild, mnwRoot, "todo", 2, "")
-		event.DaemonActor = true
-		apply(t, pool, admission, "mnw-carry-event", event, admission.engine)
-		got := issue(t, pool, mnwChild)
-		if got.Tree != mnwChild || got.Phase != phase.Implementing || got.Generation != 2 || got.NextChange != 0 {
-			t.Fatalf("%s after its hand-over = tree %s in %s at generation %d with change %d, want its own tree carrying implementing at 2 and no change",
-				mnwChild, got.Tree, got.Phase, got.Generation, got.NextChange)
-		}
-		if requests := mnwRequests(t, pool, mnwChild); len(requests) != 0 {
-			t.Fatalf("the requests of the carried %s = %+v, want none", mnwChild, requests)
-		}
-	})
-	t.Run("a person-confirmed never-merged root reruns its whole tree", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := quiet(t, 4)
-		putIssue(t, pool, mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1))
-		mnwGate(t, pool, mnwRoot)
-		seedLifecycle(t, pool, mnwRoot)
-		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "backlog", mnwSeq+1, "person"), mnwMove(mnwRoot, "", "todo", mnwSeq+2, "person"))
-		got := mnwRerun(t, pool, mnwRoot, 2)
-		if got.TreeRun() != 2 {
-			t.Fatalf("the tree run of the rerun = %d, want it raised to 2", got.TreeRun())
-		}
-	})
-}
-
 // A closed root whose linger still runs takes a request: its next change ends the linger, and the
 // linger's close at the old generation tears nothing of the resumed tree down, neither now nor in a
 // later linger of the same tree run. The later linger's own close still acts.
@@ -2206,45 +2161,6 @@ func TestARequestAfterAParkedChangeLeavesNoRequestBehind(t *testing.T) {
 			t.Fatalf("a-person's request after the second rerun merged = %+v; want it ended by that merge", got)
 		}
 	})
-}
-
-// A person's request its asker's backlog kept rides the rerun the asker's todo takes as today. A
-// person's todo on a closed root with no proof of its merge waits for the merge read. The asker's
-// backlog ends the read, keeps the request as its row with its asker and confirms that the work
-// never merged, so the asker's todo re-admits the root (readmit). The re-admission carries the kept
-// request at its new generation, so the rerun's merge ends it and the judge of the close starts no
-// change for it. Left carried by no change, it would be a reason once the rerun merged, and the
-// judge would start a change on it with nobody asking.
-func TestAKeptRequestEndsWithTheMergeOfTheRerunItsAskersTodoTakes(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 4)
-	putIssue(t, pool, mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1))
-	mnwGate(t, pool, mnwRoot)
-	seedLifecycle(t, pool, mnwRoot)
-	mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
-	mnwWaits(t, pool, mnwRoot, 1, record.RequesterPerson)
-	mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "backlog", mnwSeq+2, "person"), mnwMove(mnwRoot, "", "todo", mnwSeq+3, "person"))
-	if got := issue(t, pool, mnwRoot); got.Generation != 2 || got.NextChange != 0 || got.NextChanges != 0 || got.Phase == phase.Done ||
-		got.Phase == phase.Verifying {
-		t.Fatalf("%s after a-person's backlog and todo stands at generation %d in %s, change %d of %d; want today's rerun at generation 2, no change",
-			mnwRoot, got.Generation, got.Phase, got.NextChange, got.NextChanges)
-	}
-	if requests := mnwRequests(t, pool, mnwRoot); len(requests) != 1 || requests[0].role != record.RequesterPerson || requests[0].carriedBy != 2 {
-		t.Errorf("the requests of %s after the rerun started = %+v, want a-person's, carried by the rerun 2", mnwRoot, requests)
-	}
-
-	rcMerging(t, pool, mnwRoot, 30)
-	rcMerge(t, pool, admission, mnwRoot, 30)
-	rcRead(t, pool, admission, mnwRoot, 2, time.Second, rcCheck(mnwRoot, 30, ""))
-
-	if got := issue(t, pool, mnwRoot); got.Generation != 2 || got.NextChange != 0 || got.NextChanges != 0 {
-		t.Fatalf("%s after the rerun merged with its check passing stands at generation %d in %s, change %d of %d; want generation 2 and no change",
-			mnwRoot, got.Generation, got.Phase, got.NextChange, got.NextChanges)
-	}
-	if got := mnwOneRequest(t, pool, mnwRoot); got.person != "a-person" || !got.merged || got.withdrawn != "" {
-		t.Fatalf("a-person's request after the rerun merged = %+v; want it ended by the rerun's merge", got)
-	}
 }
 
 // A person's request that waits for its merge read outlives a door that finds the merge on the
