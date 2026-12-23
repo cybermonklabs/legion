@@ -22,9 +22,22 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testpool"
 )
+
+const calloutFixtureSchema = "broker_test"
+
+func calloutFixtureURL(t *testing.T) string {
+	t.Helper()
+	dsn, err := url.Parse(storetest.DatabaseURL(t))
+	require.True(t, err == nil, "the test database's URL does not parse")
+	query := dsn.Query()
+	query.Set("search_path", calloutFixtureSchema)
+	dsn.RawQuery = query.Encode()
+	return dsn.String()
+}
 
 // holdSigner is the operator's hold signing key as a test holds it: the private half signs each
 // row the test writes, and HoldKeys is the public half alone, as BROKER_NATS_HOLD_SIGNING_KEYS is.
@@ -268,43 +281,50 @@ func TestADifferentRowAtTheGenReadReadsUnknown(t *testing.T) {
 // openPool is a pool on dsn, closed when the test ends.
 func openPool(t *testing.T, dsn string) *pgxpool.Pool {
 	t.Helper()
-	pool, err := pgxpool.New(context.Background(), dsn)
+	pool, err := testpool.NewPool(t.Context(), dsn)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 	return pool
 }
 
-// schemaOf is the schema a storetest DSN's connections use, which natshold.Read names its table
-// by.
-func schemaOf(t *testing.T, dsn string) string {
+func holdPool(t *testing.T) (pool *pgxpool.Pool, dsn string) {
 	t.Helper()
-	parsed, err := url.Parse(dsn)
-	require.True(t, err == nil, "the test database's URL does not parse")
-	return parsed.Query().Get("search_path")
-}
-
-// holdPool is a pool on a migrated schema of the test's own (storetest), and that schema's name. It
-// skips the test when BROKER_TEST_DATABASE_URL is unset.
-func holdPool(t *testing.T) (*pgxpool.Pool, string) {
-	t.Helper()
-	dsn := storetest.URL(t)
-	pool, err := testpool.NewPool(context.Background(), dsn)
-	require.NoError(t, err)
-	t.Cleanup(pool.Close)
-	return pool, schemaOf(t, dsn)
+	dsn = calloutFixtureURL(t)
+	pool = openPool(t, dsn)
+	_, err := pool.Exec(testwait.Context(t), `create schema `+calloutFixtureSchema+`
+		create table nats_hold (
+			id smallint primary key check (id = 1),
+			gen bigint not null check (gen >= 0),
+			phase text not null check (phase in ('released', 'prepare', 'held')),
+			hold_id text not null,
+			reason text not null,
+			updated_at timestamptz not null,
+			updated_by text not null,
+			signed_at timestamptz not null,
+			sig text not null
+		)
+		create table nats_hold_log (
+			gen bigint primary key,
+			phase text not null,
+			hold_id text not null,
+			reason text not null,
+			written_at timestamptz not null,
+			written_by text not null,
+			signed_at timestamptz not null,
+			sig text not null
+		)`)
+	require.NoError(t, err, "create the NATS writer hold fixture tables")
+	return pool, dsn
 }
 
 // proxiedHoldPool is holdPool behind a TCP relay the test cuts and restores (testnats.Proxy), as
 // the hold's own pool of the default BROKER_NATS_HOLD_POOL_SIZE, 2, reaches Postgres: that pool,
-// a direct pool on the same schema for the operator's writes, the relay and the schema.
-func proxiedHoldPool(t *testing.T) (proxied, direct *pgxpool.Pool, proxy *testnats.Proxy, schema string) {
+// a direct pool on the same schema for the operator's writes, and the relay.
+func proxiedHoldPool(t *testing.T) (proxied, direct *pgxpool.Pool, proxy *testnats.Proxy) {
 	t.Helper()
-	dsn := storetest.URL(t)
+	direct, dsn := holdPool(t)
 	proxy = testnats.StartProxy(t, dsn)
-	direct, err := testpool.NewPool(context.Background(), dsn)
-	require.NoError(t, err)
-	t.Cleanup(direct.Close)
-	return openPool(t, proxy.URL()+"&pool_max_conns=2"), direct, proxy, schemaOf(t, dsn)
+	return openPool(t, proxy.URL()+"&pool_max_conns=2"), direct, proxy
 }
 
 // holdTable writes the hold row on a test Postgres: the operator's signed writes, as the broker's
@@ -360,11 +380,13 @@ func (h holdTable) admin(t *testing.T, statement string, args ...any) {
 // listener, and the test fails naming it.
 func TestAnUnsignedOrReplayedHoldRowReadsUnknown(t *testing.T) {
 	t.Parallel()
-	pool, schema := holdPool(t)
+	pool, _ := holdPool(t)
 	table := holdTable{pool: pool, signer: newHoldSigner(t)}
 	now := time.Now()
 	registry := metrics.New()
-	read := func(ctx context.Context) (natshold.Reading, bool, error) { return natshold.Read(ctx, pool, schema) }
+	read := func(ctx context.Context) (natshold.Reading, bool, error) {
+		return natshold.Read(ctx, pool, calloutFixtureSchema)
+	}
 	running := Deps{
 		ServiceToken: serviceTokens(map[string]platformToken{"listener-token": {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)}}),
 		Hold:         NewHoldView(read, table.signer.HoldKeys, nil, NewMetrics(registry)),

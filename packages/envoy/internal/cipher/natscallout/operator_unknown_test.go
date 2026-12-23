@@ -41,7 +41,7 @@ type outcomes struct {
 // admitted during the outage, and the test fails naming it.
 func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 	t.Parallel()
-	pool, direct, proxy, schema := proxiedHoldPool(t)
+	pool, direct, proxy := proxiedHoldPool(t)
 	table := holdTable{pool: direct, signer: newHoldSigner(t)}
 	a := newSession(t, "ses_a", time.Hour)
 	var phase atomic.Int32 // 0 before the outage, 1 during it, 2 after it, 3 while no phase is counted
@@ -49,7 +49,7 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 	var lastFailedRead [3]atomic.Value
 	read := func(ctx context.Context) (natshold.Reading, bool, error) {
 		started := phase.Load()
-		reading, found, err := natshold.Read(ctx, pool, schema)
+		reading, found, err := natshold.Read(ctx, pool, calloutFixtureSchema)
 		if ended := phase.Load(); err != nil && ended == started && ended <= 2 {
 			lastFailedRead[ended].Store(stamped(err))
 		}
@@ -58,7 +58,7 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 	r := startHoldAdmission(t, read, table.signer, a)
 	table.write(t, 1, natsgrant.OperatorPhaseReleased, "hold-1")
 	testwait.Eventually(t, "the hold's pool reaching Postgres before the storm", func() bool {
-		return holdPoolAnswers(pool, schema)
+		return holdPoolAnswers(pool, calloutFixtureSchema)
 	})
 
 	var before, during, after outcomes
@@ -143,7 +143,7 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 
 	proxy.Restore()
 	testwait.Eventually(t, "the hold's pool reaching Postgres through the restored relay", func() bool {
-		return holdPoolAnswers(pool, schema)
+		return holdPoolAnswers(pool, calloutFixtureSchema)
 	})
 	phase.Store(2)
 	testwait.Eventually(t, "connections admitted after the outage", func() bool {
@@ -223,9 +223,11 @@ func connectSessionOnce(url string, s *session) (*nats.Conn, error) {
 // delete, and the test fails naming it.
 func TestAMissingHoldRowFailsClosed(t *testing.T) {
 	t.Parallel()
-	pool, schema := holdPool(t)
+	pool, _ := holdPool(t)
 	table := holdTable{pool: pool, signer: newHoldSigner(t)}
-	read := func(ctx context.Context) (natshold.Reading, bool, error) { return natshold.Read(ctx, pool, schema) }
+	read := func(ctx context.Context) (natshold.Reading, bool, error) {
+		return natshold.Read(ctx, pool, calloutFixtureSchema)
+	}
 	r := startHoldAdmission(t, read, table.signer)
 	table.write(t, 1, natsgrant.OperatorPhaseReleased, "hold-1")
 	table.write(t, 2, natsgrant.OperatorPhasePrepare, "hold-1")
