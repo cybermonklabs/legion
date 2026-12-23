@@ -21,6 +21,7 @@ go_library(
         "repository_authority.go",
         "request_counter.go",
         "rest.go",
+        "ruleset_refs.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/githubapp",
     visibility = ["//packages/envoy:__subpackages__"],

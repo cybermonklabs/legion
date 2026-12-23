@@ -547,10 +547,7 @@ type BranchRulesetSnapshot struct {
 	Enforcement string    `json:"enforcement"`
 	UpdatedAt   time.Time `json:"updated_at"`
 	Conditions  struct {
-		RefName *struct {
-			Include []string `json:"include"`
-			Exclude []string `json:"exclude"`
-		} `json:"ref_name"`
+		RefName *RulesetRefNameCondition `json:"ref_name"`
 	} `json:"conditions"`
 	Rules []BranchRuleEvidence `json:"rules"`
 }

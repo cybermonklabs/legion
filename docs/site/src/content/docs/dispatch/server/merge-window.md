@@ -323,6 +323,7 @@ Other pull requests count toward coverage without a rules or rollup read.
 A request for changes leaves a positive decision unread until GitHub shows that the same reviewer replaced the request with a later approval, or that GitHub dismissed the named review.
 A review dismissal leaves approval unread until GitHub reports the named review dismissed and confirms the aggregate for the observed head.
 A ruleset event leaves the rules unread until the default branch's effective rules reflect the delivered policy for that branch.
+If Dispatch cannot interpret a branch pattern in an active ruleset, it keeps the rules unread rather than assuming the ruleset does not apply.
 A status or check-run event can leave a required check unread before the combined check result settles.
 That invalidation applies to the observed head or validated test merge. A check run from a different App does not replace a check result pinned to one App.
 Dispatch keeps recent runs by repository, commit, name, and App even before it knows which pull request uses that commit. A later read cannot expose a superseded run on either commit, even when a direct read was the only source of the newer run.

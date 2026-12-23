@@ -355,8 +355,9 @@ Both help forms accept `-h` and exit successfully without reading an API.
   UNKNOWN. A ruleset read as it stands is read through the repository's endpoint, which answers an
   organization's ruleset that applies to it. A ruleset deleted since the day, or an
   organization's ruleset that no longer applies to the repository, is in no list, so the check
-  cannot see it. A pattern with `**` reads as UNKNOWN, since GitHub matches it across path
-  segments. A plan or acceptance write's time comes from Dispatch's process and its row's time
+  cannot see it. Branch patterns use GitHub's path syntax: a `**/` segment matches zero or more
+  branch-name segments. If the checker cannot interpret a branch pattern, the day is UNKNOWN.
+  A plan or acceptance write's time comes from Dispatch's process and its row's time
   from the database's clock, so a skew between them larger than the write itself reads as a row on
   another clock. The
   design-gate and workflow reads leave out projects the caller does not see, so run the check with
