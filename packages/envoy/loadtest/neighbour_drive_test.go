@@ -17,6 +17,12 @@ import (
 // neighbourTestMinute is a test schedule's minute: the drive's hour of 60 of them takes 3 s.
 const neighbourTestMinute = 50 * time.Millisecond
 
+// neighbourTestNoDrop is an in-flight bound no test schedule reaches. A schedule the scheduler
+// wakes late sends every call it owes at once, and at 50 ms a minute a stall of 100 ms owes two
+// minutes' calls, past any bound sized for one minute, so a test that proves each minute is sent
+// whole takes this one; TestTheNeighbourDriveNamesAMinuteItCouldNotSend proves the bound's drops.
+const neighbourTestNoDrop = 1 << 20
+
 // neighbourTestDrive drives profile's databases seeded on admin with one test minute of warm-up
 // and the measured hour, and answers neighbour.json.
 func neighbourTestDrive(t *testing.T, admin string, profile neighbourProfile, inFlight int64, only ...string) neighbourFile {
@@ -81,7 +87,7 @@ func TestTheNeighbourDriveSendsEachMinutesScheduleInItsMeasuredMinute(t *testing
 	profile := neighbourTestProfile(name)
 	profile.Databases[0].Statements[0].Calls[5] = 40
 	_, admin, _ := seedNeighbourTestDatabases(t, profile, name)
-	f := neighbourTestDrive(t, admin, profile, 64, name("legion_infra"), name("ledger"))
+	f := neighbourTestDrive(t, admin, profile, neighbourTestNoDrop, name("legion_infra"), name("ledger"))
 
 	if f.ScheduleLowestMinuteShare < 1 || f.ScheduleSentShare < 1 || len(f.ScheduleMinutes) != 60 || f.ServerStatements || f.ServerNote == "" {
 		t.Errorf("the schedule's lowest minute sent %g and the hour %g over %d minutes (server %t, %q); want every call of 60 minutes and the missing server read said",
@@ -147,6 +153,27 @@ func TestTheNeighbourDriveSendsEachMinutesScheduleInItsMeasuredMinute(t *testing
 			t.Errorf("legion_infra's %s schedules tuples %v, want its share of its operation's", c.hash, s.ProductionTuples)
 		}
 	}
+	if len(infra.Writes) != 3 {
+		t.Errorf("legion_infra's write operations are %+v, want INSERT, UPDATE and DELETE", infra.Writes)
+	}
+	for _, w := range infra.Writes {
+		var sent, written, tablesSent, tablesWritten int64
+		for _, s := range infra.Statements {
+			if op, _, _ := strings.Cut(s.Hash, " "); s.Origin == neighbourOriginWrites && op == w.Operation {
+				for m := range s.Sent {
+					tablesSent, tablesWritten = tablesSent+s.Sent[m], tablesWritten+s.TuplesWritten[m]
+				}
+			}
+		}
+		for m := range w.Sent {
+			sent, written = sent+w.Sent[m], written+w.TuplesWritten[m]
+		}
+		want := profileWriteOp(t, profile.Databases[0], w.Operation)
+		if sent == 0 || sent != tablesSent || written != tablesWritten || w.ProductionStatements != want.Statements || w.ProductionTuples != want.Tuples {
+			t.Errorf("legion_infra's %s sent %d statements writing %d tuples beside production's %v and %v, want its tables' %d and %d beside its operation's every table's",
+				w.Operation, sent, written, w.ProductionStatements, w.ProductionTuples, tablesSent, tablesWritten)
+		}
+	}
 	if len(infra.WritesNotRun) != 1 || infra.WritesNotRun[0].Hash != "INSERT retired" || !near(infra.WritesNotRun[0].Share, 0.1) {
 		t.Errorf("the writes not run are %+v, want the inserts into retired, which the schema lacks, at their 0.1", infra.WritesNotRun)
 	}
@@ -190,7 +217,7 @@ func TestTheNeighbourDriveRunsTheWritesAlone(t *testing.T) {
 	name := neighbourTestNames(t)
 	profile := neighbourTestProfile(name)
 	_, admin, _ := seedNeighbourTestDatabases(t, profile, name)
-	f := neighbourTestDriveOf(t, admin, profile, 64, true, name("legion_infra"), name("ledger"), name("broker"))
+	f := neighbourTestDriveOf(t, admin, profile, neighbourTestNoDrop, true, name("legion_infra"), name("ledger"), name("broker"))
 	if !f.WritesOnly || f.ScheduleSentShare < 1 {
 		t.Errorf("a run of the writes alone says writes_only %t and sent %g of its schedule, want true and all of it", f.WritesOnly, f.ScheduleSentShare)
 	}
@@ -229,10 +256,13 @@ func TestTheNeighbourDriveNamesAMinuteItCouldNotSend(t *testing.T) {
 // TestTheNeighbourHourStartsWhereTheWarmUpEnded: a warm-up whose -warmup-end-file is there from the
 // start ends at its minimum, not at -warmup, and neighbour.json records it ended by the file. The
 // measured hour and the read at each of its minute edges start there, so a drive whose -duration
-// holds the minimum, the hour and a little more sends every minute whole, which an hour from
-// -warmup would cut.
+// holds an hour from the latest warm-up end the test takes, and two minutes more, sends every
+// minute whole, which an hour from -warmup would cut.
 func TestTheNeighbourHourStartsWhereTheWarmUpEnded(t *testing.T) {
 	const minute = neighbourTestMinute
+	// latest is how long after the drive's start the warm-up may end, the look that found the file
+	// coming late on a busy machine, and still count as ended at its minimum: under -warmup's 40.
+	const latest = 14 * minute
 	name := neighbourTestNames(t)
 	profile := neighbourTestProfile(name)
 	_, admin, _ := seedNeighbourTestDatabases(t, profile, name)
@@ -243,8 +273,8 @@ func TestTheNeighbourHourStartsWhereTheWarmUpEnded(t *testing.T) {
 	var mu sync.Mutex
 	var reads []time.Time
 	f, err := driveNeighbours(context.Background(), neighbourDriveOptions{dsn: admin, profile: profile, profileSHA256: "sha", only: []string{name("legion_infra")},
-		warmup: 40 * minute, warmupMin: 4 * minute, warmupEndFile: file, warmupPoll: minute / 5, duration: 66 * minute,
-		minute: minute, conns: 4, inFlight: 64, seed: 7, logger: log.New(io.Discard, "", 0),
+		warmup: 40 * minute, warmupMin: 4 * minute, warmupEndFile: file, warmupPoll: minute / 5, duration: latest + 62*minute,
+		minute: minute, conns: 4, inFlight: neighbourTestNoDrop, seed: 7, logger: log.New(io.Discard, "", 0),
 		readings: func(context.Context, *pgx.Conn) (neighbourReadings, error) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -256,7 +286,7 @@ func TestTheNeighbourHourStartsWhereTheWarmUpEnded(t *testing.T) {
 	}
 
 	w := f.Warmup
-	if took := w.End.Sub(w.Start); w.EndedBy != endedByFile || !w.Start.Equal(f.DriveStart) || took < 4*minute || took > 14*minute ||
+	if took := w.End.Sub(w.Start); w.EndedBy != endedByFile || !w.Start.Equal(f.DriveStart) || took < 4*minute || took > latest ||
 		w.MinS != (4*minute).Seconds() || w.MaxS != (40*minute).Seconds() {
 		t.Fatalf("neighbour.json's warmup is %+v, %s long; want it ended by the file at its minimum, %s", w, took, 4*minute)
 	}

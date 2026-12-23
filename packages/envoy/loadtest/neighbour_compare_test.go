@@ -56,3 +56,59 @@ func TestTheServerMinutesAreEachStatementsIncreaseByShape(t *testing.T) {
 		t.Errorf("the server minutes are %v calls at %v ms, want 40 at 2 ms, then 60 at 3 ms, then none", s.ServerCalls, s.ServerMeanMs)
 	}
 }
+
+// TestNeighbourDatabaseTargetsSumToTheirGroups: each database a run starts carrying takes its CPU
+// target in each minute by its group's rule for it alone, so a group's databases' CPU targets sum
+// to the group's, as their block targets a second do; and it carries from the profile its mix's
+// source, why and cover, its factor in each minute, and each write operation's statements and
+// tuples in each minute at the multiple.
+func TestNeighbourDatabaseTargetsSumToTheirGroups(t *testing.T) {
+	p, _, err := runNeighbourTestProfile(t, writeNeighbourTestSeries(t, nil), storedTestHour)
+	if err != nil {
+		t.Fatalf("neighbour-profile: %v", err)
+	}
+	for _, g := range p.Groups {
+		var cpu, disk, buffer neighbourMinutes
+		for _, name := range g.Databases {
+			d := neighbourDatabaseRunOf(profileDatabase(t, p, name), p.Instance)
+			for m := range cpu {
+				cpu[m], disk[m], buffer[m] = cpu[m]+d.CPUTarget[m], disk[m]+d.DiskTarget[m], buffer[m]+d.BufferCacheTarget[m]
+			}
+		}
+		if g.CPUTarget.sum() == 0 {
+			t.Fatalf("%s holds no CPU target to sum to", g.Name)
+		}
+		for m := range cpu {
+			if !nearRel(cpu[m], g.CPUTarget[m]) || !nearRel(disk[m], g.DiskTarget[m]) || !nearRel(buffer[m], g.BufferCacheTarget[m]) {
+				t.Errorf("%s's databases' targets in minute %d sum to %g CPU-s/s, %g and %g blocks a second, want the group's %g, %g and %g",
+					g.Name, m, cpu[m], disk[m], buffer[m], g.CPUTarget[m], g.DiskTarget[m], g.BufferCacheTarget[m])
+				break
+			}
+		}
+	}
+	broker := profileDatabase(t, p, "broker")
+	if d := neighbourDatabaseRunOf(broker, p.Instance); d.Factor == nil || *d.Factor != broker.Mix.Factor || d.Source != broker.Source ||
+		d.SourceWhy != broker.SourceWhy || d.OwnMixWorkShare != broker.OwnMixWorkShare {
+		t.Errorf("broker's run starts as %+v, want its profile's factor, source, why and cover", d)
+	}
+	writing := 0
+	for _, db := range p.Databases {
+		if db.Writes == nil {
+			continue
+		}
+		writing++
+		d := neighbourDatabaseRunOf(db, p.Instance)
+		if len(d.Writes) != len(db.Writes.Operations) {
+			t.Errorf("%s's run starts with writes %+v, want each of its operations %+v", db.Name, d.Writes, db.Writes.Operations)
+			continue
+		}
+		for i, op := range db.Writes.Operations {
+			if w := d.Writes[i]; w.Operation != op.Operation || w.ProductionStatements != op.Statements || w.ProductionTuples != op.Tuples {
+				t.Errorf("%s's %s run starts as %+v, want its profile's statements and tuples", db.Name, op.Operation, w)
+			}
+		}
+	}
+	if writing == 0 {
+		t.Fatal("the profile holds no database that writes")
+	}
+}

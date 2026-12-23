@@ -2271,8 +2271,8 @@ func TestJudgeGivesTheResourceThatLimitsTheShapeByMinute(t *testing.T) {
 }
 
 // The record holds each extension of the database with its version, and how many of the named
-// changes the server build carries, naming each carried and lacked; a judge given no
-// -named-changes has that line unmeasured.
+// changes the server build carries, naming none of them, since a line names a change only where its
+// route is of a change the build lacks; a judge given no -named-changes has that line unmeasured.
 func TestJudgeRecordsTheExtensionsAndTheNamedChanges(t *testing.T) {
 	in := judgeInput{Window: windowSeries{Delta: map[string]float64{}}, Extensions: []pgExtension{{Name: "vector", Version: "0.8.1"}}}
 	ms := runJudgeMeasures(in)
@@ -2283,8 +2283,8 @@ func TestJudgeRecordsTheExtensionsAndTheNamedChanges(t *testing.T) {
 	in.NamedChanges = []heldChange{{namedChange: namedChange{Name: "example/repo#1"}, Held: true}, {namedChange: namedChange{Name: "example/repo#2"}}}
 	ms = runJudgeMeasures(in)
 	ungatedValue(t, ms, "run.named_changes", 1)
-	if m := measureByID(t, ms, "run.named_changes"); !strings.Contains(m.Reason, "carries example/repo#1") || !strings.Contains(m.Reason, "lacks example/repo#2") {
-		t.Errorf("run.named_changes gives %q, want each change carried and lacked named", m.Reason)
+	if m := measureByID(t, ms, "run.named_changes"); strings.Contains(m.Reason, "example/repo#1") || strings.Contains(m.Reason, "example/repo#2") {
+		t.Errorf("run.named_changes gives %q, want no change named", m.Reason)
 	}
 }
 

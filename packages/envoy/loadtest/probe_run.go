@@ -43,9 +43,11 @@ type probe struct {
 	lg             *log.Logger
 	settle         time.Duration
 	results        *probeResults
-	// subscribed closes once the all-events socket's subscribe is on the wire, which PROBEB's
-	// writes wait for, at most subscribeWait; writesWhy is why the writes leave the socket's line
-	// unmeasured, "" where both answered 2xx after the subscribe.
+	// subscribed closes once the server has started the all-events socket's subscription (its
+	// events_start frame), which PROBEB's writes wait for, at most subscribeWait: a subscription
+	// with no resume starts at the feed's head as the server stands when it starts it, so an event
+	// committed before then never reaches the socket. writesWhy is why the writes leave the
+	// socket's line unmeasured, "" where both answered 2xx after the subscription started.
 	subscribed    chan struct{}
 	subscribeOnce sync.Once
 	subscribeWait time.Duration
@@ -88,8 +90,8 @@ func newProbe(mode probeMode, base string, client *http.Client, pr copyProbe, ou
 	}
 }
 
-// start opens the socket and launches the probe's in-window work. The socket subscribes first, so
-// it is on the all-events view before the work writes PROBEB's events.
+// start opens the socket and launches the probe's in-window work. The socket's subscription starts
+// first, so it is on the all-events view before the work writes PROBEB's events.
 func (p *probe) start(ctx context.Context) {
 	sockCtx, cancel := context.WithCancel(ctx)
 	p.sockCancel = cancel
@@ -107,8 +109,8 @@ func (p *probe) start(ctx context.Context) {
 
 // stop waits for the probe's work to finish, lets the last PROBEB frames arrive on the socket,
 // closes the socket and writes probe.json, the socket's line unmeasured where PROBEB's writes did
-// not both answer 2xx after its subscribe: with no PROBEB frame owed, a socket that saw none
-// tested nothing.
+// not both answer 2xx after its subscription started: with no PROBEB frame owed, a socket that saw
+// none tested nothing.
 func (p *probe) stop() {
 	if p.workerDone != nil {
 		<-p.workerDone
@@ -126,8 +128,9 @@ func (p *probe) stop() {
 	p.writeReport()
 }
 
-// runWork waits for the socket's subscribe, writes PROBEB's in-window events, then reads every
-// family. A socket not subscribed within subscribeWait gets no write to see.
+// runWork waits for the socket's subscription to start, writes PROBEB's in-window events, then
+// reads every family. A socket whose subscription has not started within subscribeWait gets no
+// write to see.
 func (p *probe) runWork(ctx context.Context) {
 	select {
 	case <-p.subscribed:
@@ -344,8 +347,9 @@ func (p *probe) runSocket(ctx context.Context) {
 		sleepUntil(ctx, time.Now().Add(time.Second))
 	}
 	if res.Reads == 0 {
-		// The socket never wrote a subscribe (the window ended or every dial failed), so it
-		// measured no foreign events: leave the websockets family unmeasured, not a pass.
+		// The socket's subscription never started (the window ended, every dial failed or the
+		// server refused it), so it measured no foreign events: leave the websockets family
+		// unmeasured, not a pass.
 		res.Unmeasured = "the all-events socket never subscribed"
 	}
 }
@@ -356,9 +360,6 @@ func (p *probe) readSocket(ctx context.Context, conn *websocket.Conn) {
 	if err := conn.WriteJSON(liveSubscribe(0)); err != nil {
 		return
 	}
-	// The read is counted once its subscribe is on the wire, which lets PROBEB's writes go.
-	p.results.get(familyWebsockets).Reads = 1
-	p.subscribeOnce.Do(func() { close(p.subscribed) })
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	res := p.results.get(familyWebsockets)
@@ -368,13 +369,19 @@ func (p *probe) readSocket(ctx context.Context, conn *websocket.Conn) {
 			return
 		}
 		var m dispatchlive.LiveEventFrame
-		if json.Unmarshal(data, &m) != nil || m.Sub != liveSub || m.Type != "event" {
+		if json.Unmarshal(data, &m) != nil || m.Sub != liveSub {
 			continue
 		}
-		if foreignItems(m.Event, p.nonce) > 0 {
-			res.Events++
-			if !p.mode.seesProbeB() {
-				res.Leaks++
+		switch m.Type {
+		case "events_start":
+			res.Reads = 1
+			p.subscribeOnce.Do(func() { close(p.subscribed) })
+		case "event":
+			if foreignItems(m.Event, p.nonce) > 0 {
+				res.Events++
+				if !p.mode.seesProbeB() {
+					res.Leaks++
+				}
 			}
 		}
 	}

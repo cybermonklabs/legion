@@ -201,7 +201,8 @@ func (c *fakeCampaignClock) sleep(ctx context.Context, d time.Duration) error {
 var errFakeCampaignCrash = errors.New("the issue pod was replaced")
 
 // fakeCampaignCluster is the namespace. A Job runs for polls reads of its status (one fewer where
-// "fast", twenty times as many where "slow") and then ends as outcomes give its shape and kind's
+// "fast", twenty times as many where "slow", forty times as many after its measured step where
+// "long-later-steps") and then ends as outcomes give its shape and kind's
 // attempt ("pass" where none is given); its files are what cluster.sh's Job writes to its log for
 // its args, a copy frozen frozenBefore[COPY] before its end (a minute where none is given). A run
 // with --pause-after-measured waits after its measured step, its status reads not moving it on,
@@ -274,9 +275,10 @@ func (j *fakeCampaignJob) claim() (float64, int) {
 }
 
 // measured is whether run j's measured step ended: at its first status read, or, where it
-// "measures-late", at its eighth, after a host's two attempts at a check; a Job that fails never does.
+// "measures-late", at its eighth, after a host's two attempts at a check; a Job that fails, or that
+// stops past its start-by before any load, never does.
 func (j *fakeCampaignJob) measured() bool {
-	return j.reads >= map[bool]int{true: 8, false: 1}[j.outcome == "measures-late"] && j.outcome != "slow" && j.outcome != "job-fails"
+	return j.reads >= map[bool]int{true: 8, false: 1}[j.outcome == "measures-late"] && j.outcome != "slow" && j.outcome != "job-fails" && j.outcome != "late-at-start"
 }
 
 // paused is whether run j waits after its measured step, its --pause-max not passed.
@@ -386,7 +388,8 @@ func (f *fakeCampaignCluster) Status(_ context.Context, name string) (campaignJo
 	if !ok {
 		return campaignJobStatus{State: jobAbsent}, nil
 	}
-	polls := map[string]int{"fast": f.polls - 1, "slow": 20 * f.polls, "measures-late": 8 + f.polls, "last-ends-after-measured": 40 * f.polls}[j.outcome]
+	polls := map[string]int{"fast": f.polls - 1, "slow": 20 * f.polls, "measures-late": 8 + f.polls, "last-ends-after-measured": 40 * f.polls,
+		"long-later-steps": 40 * f.polls}[j.outcome]
 	if polls == 0 {
 		polls = f.polls
 	}
@@ -403,7 +406,7 @@ func (f *fakeCampaignCluster) Status(_ context.Context, name string) (campaignJo
 	default:
 		j.ended, j.endedAt = true, f.clock.now()
 	}
-	if j.outcome == "job-fails" || j.outcome == "ends-paused" || strings.HasSuffix(j.outcome, "ends-after-measured") {
+	if j.outcome == "job-fails" || j.outcome == "ends-paused" || j.outcome == "late-at-start" || strings.HasSuffix(j.outcome, "ends-after-measured") {
 		return campaignJobStatus{State: jobFailed, Reason: "BackoffLimitExceeded: Job has reached the specified backoff limit"}, nil
 	}
 	return campaignJobStatus{State: jobSucceeded}, nil
@@ -554,11 +557,15 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 		}
 		wave, _ := strconv.Atoi(argAfter(a, "--wave"))
 		var replayStart any = j.createdAt.Add(30 * time.Minute)
-		if j.outcome == "late" {
+		switch j.outcome {
+		case "late":
 			replayStart = nil
 			write(shapeGraphsWarmFile, map[string]any{"walkable_at": nil, "gave_up": shapeGraphsWaitLate,
 				"graphs": []any{map[string]any{"graph": "meaning_vectors_p_big_hnsw", "large": true, "walkable": false, "why": "residency below the bound"}}})
-		} else {
+		case "late-at-start":
+			replayStart = nil
+			write(shapeGraphsWarmFile, map[string]any{"walkable_at": j.createdAt.Add(20 * time.Minute), "seconds_from_start": 1200, "graphs": []any{}})
+		default:
 			write(shapeGraphsWarmFile, map[string]any{"walkable_at": j.createdAt.Add(20 * time.Minute), "seconds_from_start": 1200, "graphs": []any{}})
 			write(judgeInputFile, map[string]any{})
 		}
@@ -566,7 +573,7 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 			write(campaignPrewarmRateFile, map[string]any{"rate_bytes_per_s": testStepOneRate})
 		}
 		if slices.Contains(a, "--neighbour-profile") {
-			write(shapeNeighbourFile, map[string]any{"sent_share": 1.0})
+			write(shapeNeighbourFile, neighbourFile{ScheduleSentShare: 1, ScheduleLowestMinuteShare: 1})
 		}
 		if j.outcome == "no-growth" {
 			write(campaignHubStoreFile, map[string]any{"streams": []any{}})
@@ -583,7 +590,11 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 		if n := argAfter(a, "--hub-claim-bytes"); n != "" {
 			claim = map[string]any{"basis": "hub_claim_bytes", "bytes": n, "claim_gi": 0}
 		}
-		write(shapeRecordFile, map[string]any{"dispatch_env": env, "hub_claim": claim})
+		shapeRec := map[string]any{"dispatch_env": env, "hub_claim": claim}
+		if j.outcome == "late-at-start" {
+			shapeRec["late"] = map[string]any{"cause": "own_steps", "at": f.clock.now(), "start_by": argAfter(a, "--start-by")}
+		}
+		write(shapeRecordFile, shapeRec)
 		write("verbs.json", []any{})
 		write(shapeRunRecordFile, rec)
 		for _, item := range strings.Split(argAfter(a, "--prewarm"), ",") {
@@ -612,6 +623,8 @@ func fakeRecallRefusal(args []string) string {
 		return "--deadline D is required, a whole number of s, m or h"
 	case !campaignFullCommit(argAfter(args, "--check-commit")):
 		return "--check-commit SHA is required, 40 hex characters"
+	case slices.Contains(args, "--dry-run") && argAfter(args, "--ready-max") != "":
+		return "--ready-max bounds a counted check's wait for its copy to be ready, which a --dry-run skips"
 	case (binary == "") == (command == ""):
 		return "one of --check-binary FILE and --command-file FILE is required"
 	case binary != "" && (!file(binary) || slices.Contains(args, "--check-input")):
@@ -640,7 +653,10 @@ var regexpClusterSeconds = regexp.MustCompile(`^[1-9][0-9]*[smh]$`)
 // with no V line, "recall-cut" is cut at its deadline, "recall-other-head" names another head in its
 // M line, "recall-other-depths" walks at depths other than those passed,
 // "recall-walked-without-graph" walks a slice of documents without its graph and
-// "recall-unknown-verdict" prints a verdict word the check has none of. An exit 3 refuses the cap
+// "recall-unknown-verdict" prints a verdict word the check has none of, and "recall-no-verdict"
+// exits 0 with no V line. "recall-setup-stop" stops at setup on a head with no pass index, exit 4
+// and one STOPPED|not_ready line: setup_stop under --dry-run, else no result; "recall-not-ready"
+// finds the copy not ready within --ready-max and runs no check (exit 124). An exit 3 refuses the cap
 // as the check names it (cap to psql, CB_RECALL_CAP to the Go test) before any read
 // ("recall-input-fault") or after the M line ("recall-refused-after-m"), or in the other check's form
 // of it, which this one was not passed ("recall-refused-unpassed"); "recall-error-stop" is psql's own
@@ -727,6 +743,18 @@ func fakeRecallRecord(outcome string, args []string) map[string]any {
 		reason = "readings at depths other than those passed"
 	case "recall-unknown-verdict":
 		reason = `the verdict "maybe" is none of pass, miss, no_proof and invalid`
+	case "recall-no-verdict":
+		reason, verdict = "no verdict line", ""
+		lines = append(slices.Clone(lines[:len(lines)-2]), lines[len(lines)-1])
+	case "recall-setup-stop":
+		exit, verdict = 4, ""
+		lines, readings = []string{"STOPPED|not_ready|pass_index:search_items(project_key,kind,issue_key)", "E|wall_seconds|30|exit|4|version|" + strings.Repeat("c", 12)}, []any{}
+		if !slices.Contains(args, "--dry-run") {
+			reason = "the check stopped at setup on a copy the readiness wait found ready: " + lines[0]
+		}
+	case "recall-not-ready":
+		exit, verdict, reason = 124, "", "not ready after "+cmp.Or(argAfter(args, "--ready-max"), "30m")
+		lines, readings = []string{}, []any{}
 	}
 	var refused any
 	for _, l := range lines {
@@ -742,6 +770,13 @@ func fakeRecallRecord(outcome string, args []string) map[string]any {
 		"refused_input": refused}
 	if verdict != "" && exit != nil {
 		rec["verdict"] = verdict
+	}
+	switch outcome {
+	case "recall-setup-stop":
+		rec["not_ready"] = "pass_index:search_items(project_key,kind,issue_key)"
+		rec["outcome"] = "setup_stop"
+	case "recall-not-ready":
+		rec["not_ready"] = "search_items_fill"
 	}
 	if reason != "" {
 		rec["outcome"], rec["reason"] = shapeRecallNoResult, reason
@@ -771,6 +806,8 @@ type fakeCampaignTools struct {
 	builds      [][]string
 	testFiles   map[string]map[string]string
 	unbuildable map[string]bool
+	// searchLines are the search routes' lines the judge adds to each run of a shape.
+	searchLines map[string][]measure
 }
 
 // testRecallTestFiles are the Go test's own files at a commit that changed none of them.
@@ -865,6 +902,7 @@ func (f *fakeCampaignTools) Loadgen(ctx context.Context, args []string) (int, er
 		lines = append(lines, testMeasure(measureDiskTenfoldGiB, 6999.2), testMeasure(measureDiskReadIOPS+".max_1m", 50000),
 			testMeasure(measureDiskWriteIOPS+".max_1m", 10000), testMeasure(measureDiskReadBytes+".max_1m", 600<<20),
 			testMeasure(measureDiskWriteBytes+".max_1m", 100<<20))
+		lines = append(lines, f.searchLines[job.Shape]...)
 		// The judge reads the build the run served: the dump's head, or the base on its control.
 		commit := st.Dumps[job.Dump-1].ServerCommit
 		if job.Kind == shapeKindControl {
@@ -877,7 +915,7 @@ func (f *fakeCampaignTools) Loadgen(ctx context.Context, args []string) (int, er
 		}
 		return write(argAfter(args, "-out"), map[string]any{"sets": []any{}})
 	case "neighbour-cpu":
-		return write(argAfter(args, "-out"), map[string]any{})
+		return write(argAfter(args, "-out"), neighbourCPUFile{Meets: true})
 	case "shape-price":
 		// shape-price prices from the SKU list the campaign stored, and refuses any other.
 		st, err := readCampaignState(f.cluster.state)
@@ -911,8 +949,9 @@ func (f *fakeCampaignTools) Loadgen(ctx context.Context, args []string) (int, er
 				return 0, err
 			}
 			price = testCampaignPrices[inst.Tier+inst.Settings.Tier]
-			// A run is priced at its judged disk at ten times, and on Hyperdisk at its peak too.
-			if inst.Tier != "" {
+			// A run is priced at its judged disk at ten times, and on Hyperdisk at its peak too; one that
+			// replayed nothing has no readings to be priced at.
+			if _, judged := os.Stat(filepath.Join(filepath.Dir(in), reportFile)); inst.Tier != "" && judged == nil {
 				peak := []string{argAfter(args, "-peak-iops"), argAfter(args, "-peak-mibps")}
 				want := []string{"", ""}
 				if inst.DiskType == tableDiskHyperdisk {
@@ -1012,6 +1051,12 @@ type testCampaign struct {
 	out     bytes.Buffer
 }
 
+// testCheckNames are the check's 24 inputs that the server build's constants set: its 20 depths, t,
+// the capped scan's cap and the filter pass's two row bounds.
+var testCheckNames = []string{"issue_l", "issue_d", "issue_one", "issue_x", "ask_l", "ask_d", "ask_one", "ask_x",
+	"message_l", "message_d", "message_one", "message_x", "document_l", "document_d", "document_one", "document_x",
+	"comment_l", "comment_d", "comment_one", "comment_x", "t", "cap", "document_r", "comment_r"}
+
 func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 	t.Helper()
 	root := t.TempDir()
@@ -1062,8 +1107,10 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 		"-recall-source", "dispatch://example/artifact/meaning-recall-check-sh@v1", "-recall-commit", testRecallCommit, "-recall-time", "20m",
 		"-neighbour-prefix", "example_neighbour_", "-mark-sql", file("mark-0a.sql", []byte("select 'mark';\n")), "-mark-source", "dispatch://example/artifact/mark@v1",
 		"-guard-sql", file("guard-g1.sql", []byte("select 'guard';\n")), "-guard-source", "dispatch://example/artifact/guard@v1",
-		"-poll", "10m", "-hub-growth", file("hub-growth.json", testHubStreams(testHubGrowth))}
-	for _, name := range campaignCheckNames() {
+		"-poll", "10m", "-hub-growth", file("hub-growth.json", testHubStreams(testHubGrowth)),
+		"-degraded-causes", testDegradedCauses(t, root, map[string]int64{searchClassBusy: 5, searchClassEmbedderUnavailable: 2}),
+		"-dry-run-steps", file("dry-run-prepare.json", map[string]any{"steps": testDryRunSteps})}
+	for _, name := range testCheckNames {
 		tc.start = append(tc.start, "-depth-constant", name+"=api."+name)
 	}
 	files, err := psqlRecallFiles(argAfter(tc.start, "-recall-command"), checkArgs(tc.start, "-recall-input"))
@@ -1086,6 +1133,54 @@ func testDryRunProof(t *testing.T, dir string, v *campaignRecallVersion, goTest 
 		t.Fatal(err)
 	}
 	return filepath.Join(dir, campaignDryRunCheckFile)
+}
+
+// testDryRunStart is a counted campaign's start as the dry run's: -dry-run, with none of the
+// inputs the dry run makes itself.
+func testDryRunStart(start []string) []string {
+	return append(dropFlags(start, "-hub-growth", "-recall-dry-run", "-degraded-causes", "-dry-run-steps"), "-dry-run")
+}
+
+// testDryRunSteps are the steps of the dry run's prepared copy at multiple 1.
+var testDryRunSteps = []campaignStep{{Step: "restore", StartedAt: "2026-12-18T06:10:00Z", EndedAt: "2026-12-18T07:40:00Z"},
+	{Step: "multiply", StartedAt: "2026-12-18T07:40:00Z", EndedAt: "2026-12-18T08:05:00Z"}}
+
+// testDegradedRoute is the search route of a test dry run's degraded answers, and
+// testDegradedAnswers the answers its p99 counted.
+const (
+	testDegradedRoute   = "GET /api/v1/search"
+	testDegradedAnswers = 1000
+)
+
+// testDegradedCauses writes into dir a dry run's degraded-causes.json of testDegradedRoute's
+// answers, counts of each class or cause among testDegradedAnswers, and gives its path.
+func testDegradedCauses(t *testing.T, dir string, counts map[string]int64) string {
+	t.Helper()
+	route := campaignDegradedRoute{Route: testDegradedRoute}
+	for _, cause := range slices.Sorted(maps.Keys(counts)) {
+		route.Causes = append(route.Causes, campaignDegradedCause{Cause: cause, Count: counts[cause], Answers: testDegradedAnswers, Run: "c0000-d1-w1-r1"})
+	}
+	b, err := json.Marshal(campaignDegraded{Routes: []campaignDegradedRoute{route}})
+	path := filepath.Join(dir, campaignDegradedFile)
+	if err == nil {
+		err = os.WriteFile(path, b, 0o644)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// testSearchRouteLines are a judge's lines of a search route: its p99 over answers, and each
+// class's or meaning_partial cause's count of its degraded answers.
+func testSearchRouteLines(route string, answers int64, degraded map[string]float64) []measure {
+	p99 := gatedLine("route."+route+".p99", measurePass)
+	p99.Basis = &measureBasis{AtOrBelow: answers, Total: answers}
+	out := []measure{p99}
+	for _, cause := range slices.Sorted(maps.Keys(degraded)) {
+		out = append(out, testMeasure("route."+route+".degraded."+cause, degraded[cause]))
+	}
+	return out
 }
 
 // testGoTestServer is the full server commit a Go test campaign runs at, and testGoTestName its test.
@@ -1398,7 +1493,7 @@ func TestCampaignRunsTheFirstRunsThenTheSecondRunsWithTheirControlsAndNamesAShap
 	// base's control never paused.
 	for _, cp := range st.Dumps[0].Copies {
 		rc := cp.Recall
-		if rc == nil || rc.Passed == nil || !*rc.Passed || len(rc.Attempts) != 1 || rc.ServerCommit != "0123456789abcdef" || rc.Depths["issue_l"] != 3000 || len(rc.Depths) != 22 {
+		if rc == nil || rc.Passed == nil || !*rc.Passed || len(rc.Attempts) != 1 || rc.ServerCommit != "0123456789abcdef" || rc.Depths["issue_l"] != 3000 || len(rc.Depths) != 24 {
 			t.Errorf("the copy %s's recall check is %+v, want one that passed on the head's commit at its depth", cp.Key, rc)
 			continue
 		}
@@ -1603,8 +1698,10 @@ func TestCampaignWaitsForTheArchitectOnABlockedCaseAndRunsNoHeldShape(t *testing
 	}
 }
 
-// A held shape the database's architect ruled first leads the next dump's owed runs, every owed run
-// ahead of the rest; -held-ruling takes SHAPE=RULING:REFERENCE alone.
+// A held shape ruled first, by the database owner or by the window's ruling, leads the next dump's
+// owed runs, every owed run ahead of the rest. -held-ruling takes SHAPE=RULING:REFERENCE alone,
+// RULING stop, first or window, and -window-ruling SHAPE=first|stop:REFERENCE: no ruling sends a
+// shape to a person.
 func TestCampaignPutsAHeldShapeRuledFirstAheadOfTheOwedRuns(t *testing.T) {
 	table, err := readShapeTable(writeShapeTable(t, t.TempDir(), testShapeTable()))
 	if err != nil {
@@ -1618,7 +1715,7 @@ func TestCampaignPutsAHeldShapeRuledFirstAheadOfTheOwedRuns(t *testing.T) {
 	b, err := json.Marshal(map[string]any{"shapes": shapes, "rerun": []string{"alone-32"}, "next_dump": []any{
 		map[string]any{"shape": "large-48", "kind": "first", "waiting_since": "2026-12-19T06:00:00Z"},
 		map[string]any{"shape": "prod-32", "kind": "rerun", "waiting_since": "2026-12-20T06:00:00Z", "held_ruling": "first"},
-		map[string]any{"shape": "shared-64", "kind": "rerun", "waiting_since": "2026-12-21T06:00:00Z", "held_ruling": "person"}}})
+		map[string]any{"shape": "shared-64", "kind": "rerun", "waiting_since": "2026-12-21T06:00:00Z", "held_ruling": "first"}}})
 	var rep campaignReport
 	if err == nil {
 		err = json.Unmarshal(b, &rep)
@@ -1629,15 +1726,29 @@ func TestCampaignPutsAHeldShapeRuledFirstAheadOfTheOwedRuns(t *testing.T) {
 	runs, outcome, _ := c.decide(&rep, &campaignDump{Index: 1}, true)
 	if outcome != nil || len(runs) != 4 || runs[0].Shape != "prod-32" || runs[1].Shape != "shared-64" || runs[2].Shape != "large-48" ||
 		!runs[0].Owed || !runs[1].Owed || !runs[2].Owed || runs[3].Owed {
-		t.Errorf("the next dump's runs are %+v (outcome %+v), want prod-32's ruled first and shared-64's sent to the person ahead, then large-48's, all owed, then alone-32's rerun", runs, outcome)
+		t.Errorf("the next dump's runs are %+v (outcome %+v), want prod-32's and shared-64's ruled first ahead, then large-48's, all owed, then alone-32's rerun", runs, outcome)
 	}
-	for _, refused := range []string{"prod-32=first", "prod-32=later:dispatch://example/1", "db-huge-1=stop:dispatch://example/1", "prod-32"} {
+	for _, refused := range []string{"prod-32=first", "prod-32=later:dispatch://example/1", "db-huge-1=stop:dispatch://example/1", "prod-32",
+		"prod-32=person:dispatch://example/1"} {
 		if _, err := campaignHeldRuling(table, refused); err == nil {
 			t.Errorf("-held-ruling %q was taken", refused)
 		}
 	}
-	if shape, err := campaignHeldRuling(table, "prod-32=first:dispatch://example/comment/1"); err != nil || shape != "prod-32" {
-		t.Errorf("-held-ruling prod-32=first:dispatch://example/comment/1 gave %q, %v", shape, err)
+	for _, taken := range []string{"prod-32=first:dispatch://example/comment/1", "prod-32=window:dispatch://example/comment/1"} {
+		if shape, err := campaignHeldRuling(table, taken); err != nil || shape != "prod-32" {
+			t.Errorf("-held-ruling %s gave %q, %v", taken, shape, err)
+		}
+	}
+	for _, refused := range []string{"prod-32=first", "prod-32=window:dispatch://example/1", "prod-32=person:dispatch://example/1",
+		"db-huge-1=stop:dispatch://example/1", "prod-32=stop:"} {
+		if _, err := campaignWindowRuling(table, refused); err == nil {
+			t.Errorf("-window-ruling %q was taken", refused)
+		}
+	}
+	for _, taken := range []string{"prod-32=first:dispatch://example/comment/2", "prod-32=stop:dispatch://example/comment/2"} {
+		if shape, err := campaignWindowRuling(table, taken); err != nil || shape != "prod-32" {
+			t.Errorf("-window-ruling %s gave %q, %v", taken, shape, err)
+		}
 	}
 }
 
@@ -1730,33 +1841,268 @@ func TestCampaignEndsAnUnjudgedStepForARunWaitingForAPlace(t *testing.T) {
 	}
 }
 
-// The campaign's own window rule is judged on the prepared copy's freeze alone: frozen in time for a
-// clone to be made and patched within the dump's 24 hours, the window holds though the A' copy froze
-// too late and no place frees in time, and the dump's runs go to the next dump; frozen too late, the
-// first dump's window stops the campaign.
-func TestCampaignJudgesTheWindowOnThePreparedCopysFreeze(t *testing.T) {
+// No dump's window stops the campaign: a prepared copy ready too late for a clone of it within 24
+// hours of the snapshot stops nothing and asks no question, its runs' 24 hours counted from its ready
+// time. Each run is given its copy's build start (its restore's start), its ready time and its
+// start-by, 24 hours after that ready time; n4-48's are its prepared copy's, its move's aside.
+func TestCampaignCountsEachRunsTwentyFourHoursFromItsCopysReadyTime(t *testing.T) {
+	late := newTestCampaign(t, nil)
+	// The restores end two polls later, 5 minutes before the snapshot plus 24 hours, the prepared copy
+	// frozen a minute before that.
+	late.clock.at = testCampaignSnapshot.Add(24*time.Hour - 25*time.Minute)
+	late.cluster.frozenBefore = map[string]time.Duration{tableCopyPrepared: time.Minute}
+	err := late.run(late.start...)
+	var exit exitStatusError
+	if st := late.stateNow(); (err != nil && (!errors.As(err, &exit) || exit.status != campaignExitNextDump)) || (st.Outcome != nil && st.Outcome.Named == "") || len(st.WindowQuestions) != 0 {
+		t.Errorf("the campaign whose prepared copy was ready 6 minutes before 24 hours after its snapshot ended with %v, the outcome %+v and the window's questions %+v, want no stop and no question for the window's ruling; it printed:\n%s",
+			err, st.Outcome, st.WindowQuestions, &late.out)
+	}
+	tc := newTestCampaign(t, map[string][]string{"derive-1": {"slow"}})
+	if err := tc.run(tc.start...); err != nil {
+		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	st := tc.stateNow()
+	prepared, move := copyOfState(st, 1, tableCopyPrepared), copyOfState(st, 1, "derive-1")
+	if !move.Ready.After(prepared.Ready.Add(time.Hour)) {
+		t.Fatalf("the move to Hyperdisk was ready at %s, the prepared copy at %s, want the move hours later", move.Ready, prepared.Ready)
+	}
+	made := 0
+	for _, j := range st.Jobs {
+		if j.Role != campaignRoleShape || j.Dump != 1 || len(j.Args) == 0 {
+			continue
+		}
+		made++
+		from := prepared
+		if j.Shape == "n4-48-inrow" {
+			from = copyOfState(st, 1, tableCopyAPrime)
+		}
+		want := []string{stampUTC(tc.cluster.jobs[from.Job].createdAt), stampUTC(*from.Ready), stampUTC(from.Ready.Add(24 * time.Hour))}
+		if got := []string{argAfter(j.Args, "--copy-build-start"), argAfter(j.Args, "--copy-ready-at"), argAfter(j.Args, "--start-by")}; !slices.Equal(got, want) {
+			t.Errorf("%s's %s run was given the build start, ready time and start-by %v, want the copy %s's %v", j.Shape, j.Kind, got, from.Key, want)
+		}
+	}
+	if made < 7 {
+		t.Errorf("the campaign made %d runs on dump 1, want at least its seven first runs", made)
+	}
+}
+
+// A queued run's 24 hours run from its copy's ready time, n4-48's from its prepared copy's, its move
+// holding no place. Past them, it is late for want of a place only where no place with room for its
+// store was free in time for its clone and patch, the runs ahead of it holding them; where one was,
+// and its own copy (n4-48's move) was not ready in time, it is late from its own steps. A run whose
+// copy's life ends before its clone could be made goes to the next dump with the copy gone, its
+// plan unmarked (shapes-report's -copy-died moves it, counting toward no stop and no hold); one whose
+// move is gone is late from its own steps.
+func TestCampaignClassesALateRunByItsPlaceOrItsOwnStart(t *testing.T) {
+	ready := testCampaignSnapshot.Add(3 * time.Hour)
+	after := func(d time.Duration) *time.Duration { return &d }
 	for _, tc := range []struct {
-		name   string
-		frozen time.Duration
-		stops  bool
-	}{{"frozen in time", 10 * time.Minute, false}, {"frozen too late", time.Minute, true}} {
+		name                string
+		shape               string
+		kind                shapeRunKind
+		now, life, moveLife time.Duration
+		move, place, queued *time.Duration
+		noHoldWait          bool
+		late                bool
+		copyFits, cloneFits bool
+		dead, recallWait    bool
+	}{
+		{name: "no place freed in time", shape: "prod-32", now: 23*time.Hour + 55*time.Minute, late: true, copyFits: true},
+		{name: "its move still under way in time", shape: "n4-48", now: 23*time.Hour + 40*time.Minute, copyFits: true, cloneFits: true},
+		{name: "its move ready too late, a place free since", shape: "n4-48", now: 23*time.Hour + 55*time.Minute, move: after(23*time.Hour + 55*time.Minute), place: after(time.Hour), late: true},
+		{name: "its move not ready in time, a place free since", shape: "n4-48", now: 23*time.Hour + 55*time.Minute, place: after(time.Hour), late: true},
+		{name: "its copy's life ending before its clone", shape: "prod-32", now: 2 * time.Hour, life: 2*time.Hour + 5*time.Minute, late: true, copyFits: true, cloneFits: true, dead: true},
+		{name: "its move's life ending before its clone", shape: "n4-48", now: 2 * time.Hour, move: after(time.Hour), moveLife: 2*time.Hour + 5*time.Minute, late: true, dead: true},
+		{name: "a second run queued too late by its verdicts' wait", shape: "prod-32", kind: shapeKindSecond, now: 23*time.Hour + 55*time.Minute, queued: after(23*time.Hour + 55*time.Minute), late: true},
+		{name: "a second run queued too late by a recall check that counts toward no hold", shape: "prod-32", kind: shapeKindSecond, now: 23*time.Hour + 55*time.Minute,
+			queued: after(23*time.Hour + 55*time.Minute), noHoldWait: true, late: true, recallWait: true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := newTestCampaign(t, nil)
-			// The restores end two polls later, 5 minutes before the snapshot plus 24 hours; -clone is
-			// 10 minutes, and the A' copy froze a minute before its end.
-			c.clock.at = testCampaignSnapshot.Add(24*time.Hour - 25*time.Minute)
-			c.cluster.frozenBefore = map[string]time.Duration{tableCopyPrepared: tc.frozen}
-			err := c.run(c.start...)
-			var exit exitStatusError
-			st := c.stateNow()
-			d := st.Dumps[0]
-			switch {
-			case tc.stops && (!errors.As(err, &exit) || exit.status != campaignExitStopped || !d.WindowLate || !strings.Contains(st.Outcome.Stopped, "prepared copy was frozen and counted")):
-				t.Errorf("the campaign ended with %v, dump 1's window late %t, want the window's stop on the prepared copy's freeze; it printed:\n%s", err, d.WindowLate, &c.out)
-			case !tc.stops && (!errors.As(err, &exit) || exit.status != campaignExitNextDump || d.WindowLate || st.Outcome != nil):
-				t.Errorf("the campaign ended with %v, dump 1's window late %t (%s), want the window held and the runs owed to the next dump; it printed:\n%s", err, d.WindowLate, d.Done, &c.out)
+			c := testStoreCampaign(t, testShapeTable())
+			clock := &fakeCampaignClock{at: ready.Add(tc.now)}
+			c.dir, c.now, c.out = t.TempDir(), clock.now, io.Discard
+			// A run made here fails the test in the fake's create, which finds no campaign state.
+			c.kube = &fakeCampaignCluster{t: t, jobs: map[string]*fakeCampaignJob{}}
+			c.st.Config.Clone = campaignDuration(10 * time.Minute)
+			prepared := &campaignCopy{Key: tableCopyPrepared, Role: campaignRolePrepare, Shapes: []string{"prod-32"}, Job: "c1a2c-d1-c1", Instance: "example-scratch-p",
+				Ready: &ready, BuildStart: &testCampaignSnapshot}
+			move := &campaignCopy{Key: "derive-1", Role: campaignRoleDerive, Shapes: []string{"n4-48"}, Job: "c1a2c-d1-c2"}
+			if tc.move != nil {
+				at := ready.Add(*tc.move)
+				move.Ready, move.Instance = &at, "example-scratch-m"
+			}
+			prepared.Recall = &campaignCopyRecall{WaitedNoHold: tc.noHoldWait}
+			c.st.Dumps = []*campaignDump{{Index: 1, Snapshot: testCampaignSnapshot, Copies: []*campaignCopy{prepared, move}}}
+			kind := cmp.Or(tc.kind, shapeKindFirst)
+			run := &campaignJob{Name: "c1a2c-d1-w1-r1", Role: campaignRoleShape, Dump: 1, Wave: 1, Shape: tc.shape, Kind: kind, State: jobQueued, CreatedAt: ready,
+				Planned: &campaignPlannedRun{Shape: tc.shape, Kind: kind, Job: "c1a2c-d1-w1-r1", Fits: true}}
+			if tc.queued != nil {
+				run.CreatedAt = ready.Add(*tc.queued)
+			}
+			if tc.place != nil {
+				at := ready.Add(*tc.place)
+				run.PlaceAt = &at
+			}
+			c.st.Jobs = []*campaignJob{
+				{Name: prepared.Job, Role: campaignRolePrepare, Dump: 1, Copy: prepared.Key, State: jobSucceeded, Fetched: true, Args: []string{"--delete-after", stampUTC(ready.Add(cmp.Or(tc.life, 30*time.Hour)))}},
+				{Name: move.Job, Role: campaignRoleDerive, Dump: 1, Copy: move.Key, State: jobRunning, Args: []string{"--delete-after", stampUTC(ready.Add(cmp.Or(tc.moveLife, 30*time.Hour)))}},
+				run}
+			plan := filepath.Join(c.dir, "plan-wave-1.json")
+			if err := os.WriteFile(plan, []byte(`{"waves": [{"runs": [{"name": "`+tc.shape+`", "copy_fits": true, "clone_fits": true}]}]}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			c.st.Waves = []*campaignWaveState{{Dump: 1, Wave: 1, Runs: []campaignPlannedRun{*run.Planned}, Plan: plan}}
+			free := float64(1 << 40)
+			made, err := c.makeRun(context.Background(), run, campaignRoom{Storage: &free})
+			if err != nil || made {
+				t.Fatalf("makeRun made %t with %v, want the run not made", made, err)
+			}
+			var fits struct {
+				Waves []struct {
+					Runs []struct {
+						CopyFits   bool `json:"copy_fits"`
+						CloneFits  bool `json:"clone_fits"`
+						RecallWait bool `json:"recall_wait"`
+					} `json:"runs"`
+				} `json:"waves"`
+			}
+			b, err := os.ReadFile(plan)
+			if err == nil {
+				err = json.Unmarshal(b, &fits)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := fits.Waves[0].Runs[0]
+			serving, _ := c.copyOf(c.st.Dumps[0], tc.shape)
+			if (run.State == jobLate) != tc.late || r.CopyFits != tc.copyFits || r.CloneFits != tc.cloneFits || (serving.Dead != "") != tc.dead || r.RecallWait != tc.recallWait {
+				t.Errorf("the run is %s (%s), copy_fits %t, clone_fits %t and recall_wait %t, its copy gone %q; want late %t, copy_fits %t, clone_fits %t, recall_wait %t, gone %t",
+					run.State, run.Late, r.CopyFits, r.CloneFits, r.RecallWait, serving.Dead, tc.late, tc.copyFits, tc.cloneFits, tc.recallWait, tc.dead)
 			}
 		})
+	}
+}
+
+// A prepared copy gone before it is ready takes with it the copies to be made from it not yet made,
+// n4-48's move here, while the A' copy, made already, goes on. shapes-report is told each gone copy
+// with -copy-died, but a move that failed itself, which its runs' own steps hold.
+func TestCampaignTakesOnlyTheCopiesNotYetMadeWithAGonePreparedCopy(t *testing.T) {
+	c := &campaign{dir: t.TempDir(), out: io.Discard, now: func() time.Time { return testCampaignSnapshot.Add(2 * time.Hour) }, st: &campaignState{
+		Jobs: []*campaignJob{{Name: "c1a2c-d1-c1", Role: campaignRolePrepare, Dump: 1}, {Name: "c1a2c-d1-c2", Role: campaignRolePrepare, Dump: 1},
+			{Name: "c1a2c-d2-c3", Role: campaignRoleDerive, Dump: 2}}}}
+	d := &campaignDump{Index: 1, Snapshot: testCampaignSnapshot, Copies: []*campaignCopy{{Key: tableCopyPrepared, Role: campaignRolePrepare, Job: "c1a2c-d1-c1"},
+		{Key: tableCopyAPrime, Role: campaignRolePrepare, Job: "c1a2c-d1-c2"}, {Key: "derive-1", Role: campaignRoleDerive, Job: "c1a2c-d1-c3"}}}
+	later := testCampaignSnapshot.Add(48 * time.Hour)
+	failed := &campaignDump{Index: 2, Snapshot: later, Copies: []*campaignCopy{{Key: "derive-1", Role: campaignRoleDerive, Job: "c1a2c-d2-c3"}}}
+	c.st.Dumps = []*campaignDump{d, failed}
+	if err := c.copyDied(d, d.Copies[0], "its instance's life ended before it was ready"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.copyDied(failed, failed.Copies[0], "its move failed"); err != nil {
+		t.Fatal(err)
+	}
+	if d.Copies[1].Dead != "" || d.Copies[2].Dead == "" || d.Done != "" {
+		t.Errorf("after the prepared copy was gone the A' copy is gone %q and the move %q, dump 1 done %q, want the move gone with it, the A' copy and the dump going on", d.Copies[1].Dead, d.Copies[2].Dead, d.Done)
+	}
+	want := []string{"-copy-died", tableCopyPrepared + "@" + stampUTC(testCampaignSnapshot), "-copy-died", "derive-1@" + stampUTC(testCampaignSnapshot)}
+	if got := c.diedCopies(); !slices.Equal(got, want) {
+		t.Errorf("shapes-report is told %v, want %v: not dump 2's move, which failed itself", got, want)
+	}
+}
+
+// A dump whose first restore would start more than 24 hours after its snapshot makes nothing: its
+// copies are void, and its runs go to the next dump, counting toward no stop and no hold.
+func TestCampaignMakesNothingOnADumpPastItsCopiesTwentyFourHours(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		after time.Duration
+		void  bool
+	}{{"a restore within them", 24*time.Hour - time.Minute, false}, {"a restore past them", 24*time.Hour + time.Minute, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestCampaign(t, nil)
+			c.clock.at = testCampaignSnapshot.Add(tc.after)
+			err := c.run(c.start...)
+			st := c.stateNow()
+			var exit exitStatusError
+			switch made := slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRolePrepare }); {
+			case made == tc.void:
+				t.Errorf("the campaign starting %s after the snapshot made copies %t, want %t; it printed:\n%s", tc.after, made, !tc.void, &c.out)
+			case tc.void && (!errors.As(err, &exit) || exit.status != campaignExitNextDump || st.Dumps[0].Done == "" || len(st.Stops) != 0 || st.Outcome != nil):
+				t.Errorf("the campaign past its copies' 24 hours ended with %v, dump 1 done %q and the stops %+v, want its runs owed to the next dump and no stop", err, st.Dumps[0].Done, st.Stops)
+			}
+		})
+	}
+}
+
+// A copy the sweeper deletes before it is ready sends its dump's runs to the next dump, counting
+// toward no stop and no hold; one that dies on two dumps in a row is posted for the architect, and
+// the next dump waits for the architect's ruling on it, -copy-ruling KEY@SNAPSHOT=REFERENCE.
+func TestCampaignMovesTheRunsOfADeadCopyAndWaitsOnOneDeadTwice(t *testing.T) {
+	tc := newTestCampaign(t, map[string][]string{tableCopyPrepared: {"job-fails", "job-fails"}})
+	var exit exitStatusError
+	// The pod is replaced once the dump's prepared copy is made, and comes back past the copy's life.
+	dies := func(n int, args ...string) error {
+		tc.cluster.crashWhen = func(st *campaignState) bool {
+			return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRolePrepare && j.Dump == n })
+		}
+		if err := tc.run(args...); !errors.Is(err, errFakeCampaignCrash) {
+			t.Fatalf("dump %d ended with %v, want the pod replaced at its prepared copy's create; it printed:\n%s", n, err, &tc.out)
+		}
+		tc.clock.at = tc.clock.at.Add(36 * time.Hour)
+		return tc.run("-state", tc.state, "-resume")
+	}
+	err := dies(1, tc.start...)
+	st := tc.stateNow()
+	if !errors.As(err, &exit) || exit.status != campaignExitNextDump || copyOfState(st, 1, tableCopyPrepared).Dead == "" || len(st.Stops) != 0 || st.Outcome != nil {
+		t.Fatalf("dump 1, whose prepared copy the sweeper deleted before it was ready, ended with %v, the copy %+v, the stops %+v and the outcome %+v, want its runs owed to the next dump and no stop; it printed:\n%s",
+			err, copyOfState(st, 1, tableCopyPrepared), st.Stops, st.Outcome, &tc.out)
+	}
+	next := func(at time.Time) []string {
+		return []string{"-dump-bucket", "example-dumps", "-dump-prefix", "dumps/" + stampUTC(at) + "/", "-dump-snapshot", stampUTC(at)}
+	}
+	second := tc.clock.now().Truncate(time.Second)
+	err = dies(2, append([]string{"-state", tc.state, "-resume"}, next(second)...)...)
+	if !errors.As(err, &exit) || exit.status != campaignExitWaits || !strings.Contains(err.Error(), "-copy-ruling "+tableCopyPrepared+"@"+stampUTC(second)) {
+		t.Fatalf("dump 2, whose prepared copy died again, ended with %v, want it waiting for the architect's ruling on the copy; it printed:\n%s", err, &tc.out)
+	}
+	third := tc.clock.now().Truncate(time.Second)
+	if err := tc.run(append([]string{"-state", tc.state, "-resume"}, next(third)...)...); err == nil || !strings.Contains(err.Error(), "-copy-ruling") {
+		t.Errorf("dump 3 with no ruling on the copy dead twice was taken with %v, want it refused", err)
+	}
+	if err := tc.run("-state", tc.state, "-resume", "-copy-ruling", tableCopyPrepared+"@"+stampUTC(testCampaignSnapshot)+"=dispatch://example/comment/copy"); err == nil {
+		t.Errorf("a ruling on dump 1's copy, which did not die on two dumps in a row up to it, was taken")
+	}
+	ruling := tableCopyPrepared + "@" + stampUTC(second) + "=dispatch://example/comment/copy"
+	if err := tc.run("-state", tc.state, "-resume", "-copy-ruling", ruling); !errors.As(err, &exit) || exit.status != campaignExitNextDump || !slices.Equal(tc.stateNow().CopyRulings, []string{ruling}) {
+		t.Errorf("the ruling on the copy dead twice ended with %v and the rulings %v, want it kept and the next dump owed the runs; it printed:\n%s", err, tc.stateNow().CopyRulings, &tc.out)
+	}
+}
+
+// The headroom steps (step 3) are decided once, before a dump's first run, from its first wave
+// planned with them: dropped where campaign-plan finds that a run waiting for a place has no room for
+// them in its 24 hours, and where a run's clone of a copy would be made past that copy's life.
+func TestCampaignDropsTheHeadroomStepsWhereACopysLifeHasNoRoomForThem(t *testing.T) {
+	life := testCampaignSnapshot.Add(35 * time.Hour)
+	c := &campaign{st: &campaignState{Config: campaignConfig{Clone: campaignDuration(10 * time.Minute)},
+		Jobs: []*campaignJob{{Name: "c1a2c-d1-c1", Role: campaignRolePrepare, Dump: 1, Args: []string{"--delete-after", stampUTC(life)}}}}}
+	d := &campaignDump{Index: 1, Copies: []*campaignCopy{{Key: tableCopyPrepared, Role: campaignRolePrepare, Job: "c1a2c-d1-c1", Shapes: []string{"prod-32"}}}}
+	for _, tc := range []struct {
+		name     string
+		headroom bool
+		clone    time.Time
+		kept     bool
+	}{
+		{"every clone within the copy's life", true, life.Add(-20 * time.Minute), true},
+		{"a clone past the copy's life", true, life.Add(-5 * time.Minute), false},
+		{"a run waiting for a place with no room in its 24 hours", false, life.Add(-20 * time.Minute), false},
+	} {
+		plan := campaignPlanRead{Headroom: tc.headroom}
+		plan.Waves = append(plan.Waves, struct {
+			Runs []campaignPlanReadRun `json:"runs"`
+		}{Runs: []campaignPlanReadRun{{Name: "prod-32", Kind: shapeKindFirst, CloneFits: true, CloneStart: tc.clone}}})
+		if kept, why := c.headroomFits(d, plan); kept != tc.kept {
+			t.Errorf("%s: the headroom steps kept %t (%s), want %t", tc.name, kept, why, tc.kept)
+		}
 	}
 }
 
@@ -1813,12 +2159,20 @@ func TestCampaignMovesASecondRunAndItsControlsTogether(t *testing.T) {
 		map[string]any{"name": "prod-32", "clone_fits": true, "replay_fits": true}, map[string]any{"name": "prod-32", "clone_fits": true, "replay_fits": true}}}}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := markPlanUnfit(path, []int{1}, false); err != nil {
+	if err := markPlanUnfit(path, []int{1}, true, true); err != nil {
 		t.Fatal(err)
 	}
 	plan, _, err := readStepFile[campaignPlanRead](path, "plan", "a campaign-plan output", false)
 	if err != nil || !plan.Headroom || len(plan.Waves) != 1 || !plan.Waves[0].Runs[0].CloneFits || plan.Waves[0].Runs[1].CloneFits || !plan.Waves[0].Runs[1].ReplayFits {
 		t.Errorf("the plan reads %+v (%v), want its second run marked as not fitting and the rest kept", plan, err)
+	}
+	raw, _, _ := readStepFile[struct {
+		Waves []struct {
+			Runs []map[string]any `json:"runs"`
+		} `json:"waves"`
+	}](path, "plan", "a campaign-plan output", false)
+	if r := raw.Waves[0].Runs; r[1]["copy_fits"] != false || r[1]["recall_wait"] != true || r[0]["recall_wait"] != nil {
+		t.Errorf("the plan's runs read %v, want the second late from its own steps with recall_wait, the first unmarked", r)
 	}
 }
 
@@ -2146,6 +2500,36 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 			}
 		}, "growth_bytes_per_hour"},
 		{"a hub growth beside -dry-run", func(c *testCampaign) { c.start = append(c.start, "-dry-run") }, "-hub-growth"},
+		{"no degraded causes", func(c *testCampaign) { c.start = dropFlags(c.start, "-degraded-causes") }, "-degraded-causes"},
+		{"degraded causes beside -dry-run", func(c *testCampaign) {
+			c.start = append(dropFlags(c.start, "-hub-growth", "-recall-dry-run"), "-dry-run")
+		}, "-degraded-causes"},
+		{"degraded causes of more answers than the route's", func(c *testCampaign) {
+			testDegradedCauses(t, filepath.Dir(c.start[slices.Index(c.start, "-degraded-causes")+1]), map[string]int64{searchClassBusy: testDegradedAnswers + 1})
+		}, testDegradedRoute},
+		{"a ruling on degraded causes at the start", func(c *testCampaign) {
+			c.start = append(c.start, "-degraded-ruling", "dispatch://example/comment/degraded")
+		}, "-degraded-ruling comes with -resume"},
+		{"a window's ruling at the start", func(c *testCampaign) {
+			c.start = append(c.start, "-window-ruling", "prod-32=first:dispatch://example/comment/window")
+		}, "-window-ruling comes with -resume"},
+		{"no dry run's steps", func(c *testCampaign) { c.start = dropFlags(c.start, "-dry-run-steps") }, "-dry-run-steps"},
+		{"a dry run's step with no end", func(c *testCampaign) {
+			b, err := json.Marshal(map[string]any{"steps": []any{map[string]any{"step": "restore", "started_at": "2026-12-18T06:10:00Z", "ended_at": ""}}})
+			if err == nil {
+				err = os.WriteFile(argAfter(c.start, "-dry-run-steps"), b, 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}, "-dry-run-steps"},
+		{"a ten-times record timing no step", func(c *testCampaign) {
+			path := filepath.Join(t.TempDir(), "ten-times-prepare.json")
+			if err := os.WriteFile(path, []byte(`{"steps": []}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			c.start = append(c.start, "-ten-times-steps", path)
+		}, "-ten-times-steps"},
 		{"a head whose store writes no leg's drop", func(c *testCampaign) {
 			c.tools.migrations = map[string]string{campaignMigrations + "/20261222000000_related_checks_legs.up.sql": "ALTER TABLE related_checks ADD COLUMN cross_project_ms integer;\n"}
 		}, "cross_project_dropped, cross_project_drop_reason"},
@@ -2184,6 +2568,17 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 			i := slices.Index(c.start, "cap=api.cap")
 			c.start = slices.Delete(c.start, i-1, i+1)
 		}, "cap"},
+		{"no constant for the documents' row bound", func(c *testCampaign) {
+			i := slices.Index(c.start, "document_r=api.document_r")
+			c.start = slices.Delete(c.start, i-1, i+1)
+		}, "document_r"},
+		{"no constant for the comments' row bound", func(c *testCampaign) {
+			i := slices.Index(c.start, "comment_r=api.comment_r")
+			c.start = slices.Delete(c.start, i-1, i+1)
+		}, "comment_r"},
+		{"a malformed constant for the row bound", func(c *testCampaign) {
+			c.start[slices.Index(c.start, "document_r=api.document_r")] = "document_r=document_r"
+		}, "document_r=document_r"},
 		{"request lines with no degraded mark", func(c *testCampaign) {
 			path := filepath.Join(filepath.Dir(c.state), "request-lines.log")
 			if err := os.WriteFile(path, []byte(strings.Join(searchAnswers(testCampaignSnapshot, 3, ""), "\n")), 0o644); err != nil {
@@ -2469,8 +2864,7 @@ func TestCampaignHostsARecallCheckOnTheNextRunWhereItsHostGaveNoResult(t *testin
 func TestCampaignDryRunMeasuresTheHubStoresGrowth(t *testing.T) {
 	dry := func(outcomes map[string][]string) (*testCampaign, error) {
 		tc := newTestCampaign(t, outcomes)
-		i := slices.Index(tc.start, "-hub-growth")
-		tc.start = append(dropFlags(slices.Delete(tc.start, i, i+2), "-recall-dry-run"), "-dry-run")
+		tc.start = testDryRunStart(tc.start)
 		return tc, tc.run(tc.start...)
 	}
 	tc, err := dry(nil)
@@ -2533,25 +2927,28 @@ func TestCampaignDryRunMeasuresTheHubStoresGrowth(t *testing.T) {
 	}
 }
 
-// A run whose copy is ready too late for its clone to be made and patched within 24 hours of the
-// snapshot is never made: late from its copy, the plan says so, and the next dump owes it, planned
-// first with the last report's owed runs (-previous). campaign-plan plans a copy still under way as
-// ready at its Job's create plus -copy-time, not now.
+// A run's 24 hours run from its copy's ready time, n4-48's from the prepared copy's: an n4-48 whose
+// move ends too late for its clone to be made and patched within them is never made, late from its
+// own steps, the plan says so, and the next dump owes it, planned first with the last report's owed
+// runs (-previous). campaign-plan plans a copy still under way as ready at its Job's create plus
+// -copy-time, not now.
 func TestCampaignMakesNoRunWhoseCopyIsReadyTooLate(t *testing.T) {
-	tc := newTestCampaign(t, map[string][]string{tableCopyAPrime: {"slow"}})
-	tc.clock.at = testCampaignSnapshot.Add(24*time.Hour - time.Hour)
+	// Each poll is 40 minutes, so the move, twenty times a Job's polls, ends some 26 hours after it
+	// starts at the prepared copy's freeze.
+	tc := newTestCampaign(t, map[string][]string{"derive-1": {"slow"}})
 	tc.start[slices.Index(tc.start, "-copy-time")+1] = "30m"
+	tc.start[slices.Index(tc.start, "-poll")+1] = "40m"
 	err := tc.run(tc.start...)
 	var exit exitStatusError
 	if !errors.As(err, &exit) || exit.status != campaignExitNextDump {
 		t.Fatalf("the campaign ended with %v, want the next dump to owe the late runs; it printed:\n%s", err, &tc.out)
 	}
 	st := tc.stateNow()
-	inrow := jobOfState(st, "n4-48-inrow", shapeKindFirst)
-	if inrow == nil || inrow.State != jobLate || !strings.Contains(inrow.Late, "its copy aprime") || tc.cluster.jobs[inrow.Name] != nil {
-		t.Fatalf("n4-48-inrow's first run is %+v, want it never made, late from its copy", inrow)
+	n4 := jobOfState(st, "n4-48", shapeKindFirst)
+	if n4 == nil || n4.State != jobLate || !strings.Contains(n4.Late, "its own steps") || tc.cluster.jobs[n4.Name] != nil {
+		t.Fatalf("n4-48's first run is %+v, want it never made, late from its own steps", n4)
 	}
-	w := st.Waves[slices.IndexFunc(st.Waves, func(w *campaignWaveState) bool { return w.Dump == 1 && w.Wave == inrow.Wave })]
+	w := st.Waves[slices.IndexFunc(st.Waves, func(w *campaignWaveState) bool { return w.Dump == 1 && w.Wave == n4.Wave })]
 	plan, _, _ := readStepFile[struct {
 		Waves []struct {
 			Runs []struct {
@@ -2560,20 +2957,20 @@ func TestCampaignMakesNoRunWhoseCopyIsReadyTooLate(t *testing.T) {
 			} `json:"runs"`
 		} `json:"waves"`
 	}](w.Plan, "plan", "a campaign-plan output", false)
-	if r := plan.Waves[0].Runs[inrow.Planned.PlanIndex]; r.CopyFits || r.CloneFits {
-		t.Errorf("the plan says n4-48-inrow's first run fits its copy %t and its clone %t, want neither", r.CopyFits, r.CloneFits)
+	if r := plan.Waves[0].Runs[n4.Planned.PlanIndex]; r.CopyFits || r.CloneFits {
+		t.Errorf("the plan says n4-48's first run fits its own steps %t and its clone %t, want neither", r.CopyFits, r.CloneFits)
 	}
-	aprime := st.Dumps[0].Copies[slices.IndexFunc(st.Dumps[0].Copies, func(cp *campaignCopy) bool { return cp.Key == tableCopyAPrime })]
-	want := "aprime=n4-48-inrow@" + stampUTC(tc.cluster.jobs[aprime.Job].createdAt.Add(30*time.Minute))
+	move := copyOfState(st, 1, "derive-1")
+	want := "derive-1=n4-48@" + stampUTC(tc.cluster.jobs[move.Job].createdAt.Add(30*time.Minute))
 	args := tc.tools.plans[slices.IndexFunc(tc.tools.plans, func(a []string) bool { return filepath.Base(argAfter(a, "-out")) == "plan.json" })]
-	var copies []string
+	var moves []string
 	for k, a := range args {
-		if a == "-copy" {
-			copies = append(copies, args[k+1])
+		if a == "-move" {
+			moves = append(moves, args[k+1])
 		}
 	}
-	if !slices.Contains(copies, want) {
-		t.Errorf("dump 1's plan took -copy %q, want %q, the copy's create plus -copy-time", copies, want)
+	if !slices.Contains(moves, want) {
+		t.Errorf("dump 1's plan took -move %q, want %q, the move's create plus -copy-time", moves, want)
 	}
 	snapshot := tc.clock.now().Truncate(time.Second)
 	before := len(tc.tools.plans)
@@ -2584,8 +2981,8 @@ func TestCampaignMakesNoRunWhoseCopyIsReadyTooLate(t *testing.T) {
 		previous = cmp.Or(previous, argAfter(args, "-previous"))
 	}
 	owed, _, err := readStepFile[campaignReport](previous, "report", "a shapes-report output", false)
-	if err != nil || !slices.ContainsFunc(owed.NextDump, func(n campaignOwedEntry) bool { return n.Shape == "n4-48-inrow" }) {
-		t.Errorf("dump 2's plan took -previous %q holding %+v (%v), want the owed n4-48-inrow run", previous, owed.NextDump, err)
+	if err != nil || !slices.ContainsFunc(owed.NextDump, func(n campaignOwedEntry) bool { return n.Shape == "n4-48" }) {
+		t.Errorf("dump 2's plan took -previous %q holding %+v (%v), want the owed n4-48 run", previous, owed.NextDump, err)
 	}
 }
 
@@ -2616,7 +3013,8 @@ func TestCampaignStopsOnAPreparedCopyWithNoPassOnTwoDumps(t *testing.T) {
 }
 
 // A recall check that ends control_never_falls or invalid holds the copy's runs for the architect:
-// it runs once, with no rerun, and no shape the copy serves runs again.
+// it runs once, with no rerun, and no shape the copy serves runs again. An invalid check's output goes
+// to the check's owner; no proof goes to the architect alone.
 func TestCampaignHoldsACopysRunsWhoseCheckHoldsThem(t *testing.T) {
 	for _, outcome := range []string{shapeRecallControlNeverFalls, shapeRecallInvalid} {
 		t.Run(outcome, func(t *testing.T) {
@@ -2632,6 +3030,9 @@ func TestCampaignHoldsACopysRunsWhoseCheckHoldsThem(t *testing.T) {
 			}) {
 				t.Errorf("the stops are %+v, want the prepared copy held for the architect; it printed:\n%s", st.Stops, &tc.out)
 			}
+			if posted := strings.Contains(tc.out.String(), "post its output (post in "+prepared.Recall.File+") for the check's owner"); posted != (outcome == shapeRecallInvalid) {
+				t.Errorf("the %s check's output was posted for the check's owner %t, want %t; it printed:\n%s", outcome, posted, outcome == shapeRecallInvalid, &tc.out)
+			}
 			checked := tc.cluster.jobs[prepared.Recall.Attempts[0].Job].endedAt
 			for _, j := range st.Jobs {
 				if serving, _ := (&campaign{st: st, table: tc.table()}).copyOf(st.Dumps[j.Dump-1], j.Shape); j.Role == campaignRoleShape && serving != nil &&
@@ -2645,7 +3046,8 @@ func TestCampaignHoldsACopysRunsWhoseCheckHoldsThem(t *testing.T) {
 
 // Every run at the head's build of a copy whose check on the dump has not run pauses after its
 // measured step, a second run or a delay control made on a dump that owes it as well as a first
-// run; the base's control never does, nor any run once the check has a record or does not run.
+// run, and so does one made while the check holds the copy's runs for a fix, which may then run on
+// it; the base's control never does, nor any run once the check has a record or does not run.
 func TestCampaignPausesTheHeadBuildsRunsUntilTheCopysCheckRuns(t *testing.T) {
 	c := &campaign{st: &campaignState{Config: campaignConfig{RecallCommand: "recall.sh"}}}
 	d := &campaignDump{Index: 1, ServerCommit: "0123456789abcdef"}
@@ -2660,6 +3062,8 @@ func TestCampaignPausesTheHeadBuildsRunsUntilTheCopysCheckRuns(t *testing.T) {
 		{"a delay control, the check not run", nil, shapeKindControlDelay, true},
 		{"the base's control, the check not run", nil, shapeKindControl, false},
 		{"a second run, the check recorded", &campaignCopyRecall{File: "recall-record.json"}, shapeKindSecond, false},
+		{"a first run, the check held invalid", &campaignCopyRecall{File: "recall-record.json", Held: shapeRecallInvalid}, shapeKindFirst, true},
+		{"the base's control, the check held invalid", &campaignCopyRecall{File: "recall-record.json", Held: shapeRecallInvalid}, shapeKindControl, false},
 		{"a first run, the host lost", &campaignCopyRecall{HostLost: "no run left"}, shapeKindFirst, false},
 	} {
 		if got := c.pausesForCheck(d, &campaignCopy{Key: tableCopyPrepared, Recall: tc.recall}, tc.kind); got != tc.want {
@@ -2715,8 +3119,11 @@ func TestCampaignBoundsEachRecallAttemptAtTheGivenTimeAndHalfAnHour(t *testing.T
 			t.Errorf("the copy %s's check took --deadline %q (%s) and --check-commit %q, want 14400s, the given 3h30m and 30 minutes, and %s",
 				cp.Key, argAfter(args, "--deadline"), time.Duration(a.Deadline), argAfter(args, "--check-commit"), testRecallCommit)
 		}
-		if most, err := time.ParseDuration(argAfter(tc.cluster.jobs[a.Host].args, "--pause-max")); err != nil || most < 8*time.Hour+15*time.Minute {
-			t.Errorf("the copy %s's check's host pauses for --pause-max %q, want at least two attempts of 4 hours and 15 minutes to start them", cp.Key, argAfter(tc.cluster.jobs[a.Host].args, "--pause-max"))
+		if argAfter(args, "--ready-max") != "1800s" || slices.Contains(args, "--dry-run") {
+			t.Errorf("the copy %s's check took --ready-max %q (--dry-run %t), want the campaign's 30 minutes and no dry run", cp.Key, argAfter(args, "--ready-max"), slices.Contains(args, "--dry-run"))
+		}
+		if most, err := time.ParseDuration(argAfter(tc.cluster.jobs[a.Host].args, "--pause-max")); err != nil || most < 9*time.Hour+15*time.Minute {
+			t.Errorf("the copy %s's check's host pauses for --pause-max %q, want at least two attempts of 4 hours, each with its 30-minute wait for the copy, and 15 minutes to start them", cp.Key, argAfter(tc.cluster.jobs[a.Host].args, "--pause-max"))
 		}
 	}
 }
@@ -2770,14 +3177,14 @@ func TestCampaignGivesThePsqlReferenceItsFilesEnvAndVariables(t *testing.T) {
 			}
 			vars[name] = v
 		}
-		for _, name := range campaignCheckNames() {
+		for _, name := range testCheckNames {
 			if vars[name] != "3000" {
 				t.Errorf("the copy %s's check takes -v %s=%q, want the server build's 3000", cp.Key, name, vars[name])
 			}
 		}
 		if vars["neighbour_prefix"] != "example_neighbour_" || vars["instance_prefix"] != "example-scratch-" || cp.FrozenAt == nil ||
-			vars["frozen_at"] != cp.FrozenAt.UTC().Format(time.RFC3339Nano) || len(vars) != 25 {
-			t.Errorf("the copy %s's check takes the variables %v, want the 20 depths, t, cap, the two prefixes and its frozen_at %v", cp.Key, vars, cp.FrozenAt)
+			vars["frozen_at"] != cp.FrozenAt.UTC().Format(time.RFC3339Nano) || len(vars) != 27 {
+			t.Errorf("the copy %s's check takes the variables %v, want the 20 depths, t, cap, document_r, comment_r, the two prefixes and its frozen_at %v", cp.Key, vars, cp.FrozenAt)
 		}
 	}
 	if derived == 0 {
@@ -3014,7 +3421,7 @@ func TestCampaignBoundsARerunWithinItsHostsPause(t *testing.T) {
 func TestCampaignDryRunRunsTheCheckThroughItsRoute(t *testing.T) {
 	dry := func(outcomes map[string][]string, change func(*testCampaign)) (*testCampaign, error) {
 		tc := newTestCampaign(t, outcomes)
-		tc.start = append(dropFlags(tc.start, "-hub-growth", "-recall-dry-run"), "-dry-run")
+		tc.start = testDryRunStart(tc.start)
 		if change != nil {
 			change(tc)
 		}
@@ -3033,11 +3440,12 @@ func TestCampaignDryRunRunsTheCheckThroughItsRoute(t *testing.T) {
 			t.Errorf("the dry run's copy %s's check record says %s (%v), want every value's source the head", cp.Key, b, err)
 		}
 	}
-	// Where the head maps no constant the dry run passes check doc v2's stand-in values, named so.
+	// Where the head maps no constant the dry run passes check doc v2's stand-in values, named so: R,
+	// the filter pass's row bound, at its stand-in 9617.
 	standIns := func(tc *testCampaign) {
 		tc.start = dropFlags(tc.start, "-depth-constant")
-		for _, name := range campaignCheckNames() {
-			tc.start = append(tc.start, "-dry-run-stand-in", name+"=1000")
+		for _, name := range testCheckNames {
+			tc.start = append(tc.start, "-dry-run-stand-in", name+"="+map[bool]string{true: "9617", false: "1000"}[strings.HasSuffix(name, "_r")])
 		}
 	}
 	tc, err = dry(nil, standIns)
@@ -3047,8 +3455,10 @@ func TestCampaignDryRunRunsTheCheckThroughItsRoute(t *testing.T) {
 	for _, cp := range tc.stateNow().Dumps[0].Copies {
 		args := tc.cluster.jobs[cp.Recall.Attempts[0].Job].args
 		b, _ := os.ReadFile(cp.Recall.File)
-		if !slices.Contains(checkArgs(args, "--check-arg"), "cap=1000") || len(checkArgs(args, "--check-arg")) != 50 || !strings.Contains(string(b), `"cap": "stand-in"`) {
-			t.Errorf("the dry run's copy %s's check with stand-ins took %q and recorded %s, want each stand-in passed and named its source", cp.Key, checkArgs(args, "--check-arg"), b)
+		passed := checkArgs(args, "--check-arg")
+		if !slices.Contains(passed, "cap=1000") || !slices.Contains(passed, "document_r=9617") || !slices.Contains(passed, "comment_r=9617") || len(passed) != 54 ||
+			!strings.Contains(string(b), `"cap": "stand-in"`) || !strings.Contains(string(b), `"document_r": "stand-in"`) {
+			t.Errorf("the dry run's copy %s's check with stand-ins took %q and recorded %s, want each stand-in passed and named its source", cp.Key, passed, b)
 		}
 	}
 	if c, err := dry(nil, func(tc *testCampaign) { tc.start = dropFlags(tc.start, "-depth-constant") }); err == nil || !strings.Contains(err.Error(), "-dry-run-stand-in") {
@@ -3070,53 +3480,70 @@ func TestCampaignDryRunRunsTheCheckThroughItsRoute(t *testing.T) {
 	}
 }
 
-// A check owner's fix of an invalid check, named once its host's pause is over while the host's
+// A fix of a check that holds its copy's runs, named once its host's pause is over while the host's
 // instance lives, runs the check again on that instance only once the host's later steps have ended,
-// never in them: the host kept its instance for it, and deletes it after. A pass there lets the
-// copy's runs count.
+// never in them, with a full attempt's bound: the check owner's fix of an invalid check, the fixed
+// rerun its architect decides on a check that had no proof, and the fix of a second no result where
+// no other run of the copy at the head's build is left. The host kept its instance for it, and
+// deletes it after. A pass there lets the copy's runs count.
 func TestCampaignRunsAFixedCheckOnItsHostsKeptInstanceAfterItsLastStep(t *testing.T) {
-	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-invalid"}})
-	preparedOf := func(st *campaignState) *campaignCopy {
-		return st.Dumps[0].Copies[slices.IndexFunc(st.Dumps[0].Copies, func(cp *campaignCopy) bool { return cp.Key == tableCopyPrepared })]
-	}
-	tc.cluster.crashWhen = func(st *campaignState) bool {
-		rc := preparedOf(st).Recall
-		return rc != nil && rc.Held == shapeRecallInvalid && jobOfName(st, rc.Attempts[0].Host).Resumed
-	}
-	if err := tc.run(tc.start...); !errors.Is(err, errFakeCampaignCrash) {
-		t.Fatalf("the campaign ended with %v, want the pod replaced once the invalid check's host was resumed; it printed:\n%s", err, &tc.out)
-	}
-	prepared := preparedOf(tc.stateNow())
-	first := prepared.Recall.Attempts[0]
-	host := tc.cluster.jobs[first.Host]
-	if host.ended {
-		t.Fatalf("the host %s ended before the fix was named; the test wants it in its later steps", first.Host)
-	}
-	const ref = "dispatch://example/comment/fix-1"
-	err := tc.run("-state", tc.state, "-resume", "-recall-fix", prepared.Instance+"@"+stampUTC(testCampaignSnapshot)+"="+ref)
-	st := tc.stateNow()
-	rc := preparedOf(st).Recall
-	again := rc.Attempts[len(rc.Attempts)-1]
-	if len(rc.Attempts) != 2 || again.Fix != ref || again.Job == "" || again.Host != first.Host || again.Instance != first.Instance {
-		t.Fatalf("the prepared copy's check is %+v, want it run once more for the fix on its host's instance %s; the campaign ended with %v and printed:\n%s", rc, first.Instance, err, &tc.out)
-	}
-	ran := tc.cluster.jobs[again.Job]
-	if ran.createdAt.Before(host.endedAt) || again.Deadline != campaignDuration(50*time.Minute) || argAfter(ran.args, "--deadline") != "3000s" {
-		t.Errorf("the fix's check was made at %s bounded at %s, its host in its later steps until %s, want it after them with the full bound of 50 minutes",
-			ran.createdAt, time.Duration(again.Deadline), host.endedAt)
-	}
-	if rc.Passed == nil || !*rc.Passed || rc.Held != "" {
-		t.Errorf("the prepared copy's check after the fix is %+v, want it passed", rc)
-	}
-	if last := tc.tools.reports[len(tc.tools.reports)-1]; !slices.Contains(last, prepared.Instance+"="+filepath.Join(tc.state, "runs", again.Job, "recall-record.json")) {
-		t.Errorf("the last shapes-report took %v, want the fix's check record as the copy's -recall", last)
-	}
-	i := slices.IndexFunc(st.Jobs, func(o *campaignJob) bool { return o.Role == campaignRoleDelete && o.Host == first.Host })
-	if i < 0 || st.Jobs[i].Args[len(st.Jobs[i].Args)-1] != first.Instance || tc.cluster.jobs[st.Jobs[i].Name].createdAt.Before(ran.endedAt) {
-		t.Errorf("the host's kept instance %s was not deleted once the fix's check ended at %s", first.Instance, ran.endedAt)
-	}
-	if err := tc.run("-state", tc.state, "-resume", "-recall-fix", "example-scratch-none@"+stampUTC(testCampaignSnapshot)+"="+ref); err == nil {
-		t.Errorf("a -recall-fix of no copy of the campaign was taken")
+	for _, c := range []struct {
+		name, copy, held string
+		outcomes         map[string][]string
+	}{
+		{"an invalid check's fix", tableCopyPrepared, shapeRecallInvalid, map[string][]string{"recall/prepared": {"recall-invalid"}}},
+		{"the fixed rerun decided on a check that had no proof", tableCopyPrepared, shapeRecallControlNeverFalls, map[string][]string{"recall/prepared": {"recall-no_proof"}}},
+		{"a second no result's fix, no other run of the copy left", tableCopyAPrime, shapeRecallNoResult,
+			map[string][]string{"recall/aprime": {"recall-none", "recall-none"}, "n4-48-inrow/first": {"long-later-steps"}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tc := newTestCampaign(t, c.outcomes)
+			copyOf := func(st *campaignState) *campaignCopy {
+				if i := slices.IndexFunc(st.Dumps[0].Copies, func(cp *campaignCopy) bool { return cp.Key == c.copy }); i >= 0 {
+					return st.Dumps[0].Copies[i]
+				}
+				return &campaignCopy{}
+			}
+			tc.cluster.crashWhen = func(st *campaignState) bool {
+				rc := copyOf(st).Recall
+				return rc != nil && rc.Held == c.held && jobOfName(st, lastHosted(rc).Host).Resumed
+			}
+			if err := tc.run(tc.start...); !errors.Is(err, errFakeCampaignCrash) {
+				t.Fatalf("the campaign ended with %v, want the pod replaced once the held check's host was resumed; it printed:\n%s", err, &tc.out)
+			}
+			cp := copyOf(tc.stateNow())
+			first, attempts := lastHosted(cp.Recall), len(cp.Recall.Attempts)
+			host := tc.cluster.jobs[first.Host]
+			if host.ended {
+				t.Fatalf("the host %s ended before the fix was named; the test wants it in its later steps", first.Host)
+			}
+			const ref = "dispatch://example/comment/fix-1"
+			err := tc.run("-state", tc.state, "-resume", "-recall-fix", cp.Instance+"@"+stampUTC(testCampaignSnapshot)+"="+ref)
+			st := tc.stateNow()
+			rc := copyOf(st).Recall
+			again := rc.Attempts[len(rc.Attempts)-1]
+			if len(rc.Attempts) != attempts+1 || again.Fix != ref || again.Job == "" || again.Host != first.Host || again.Instance != first.Instance {
+				t.Fatalf("the copy %s's check is %+v, want it run once more for the fix on its host's instance %s; the campaign ended with %v and printed:\n%s", c.copy, rc, first.Instance, err, &tc.out)
+			}
+			ran := tc.cluster.jobs[again.Job]
+			if ran.createdAt.Before(host.endedAt) || again.Deadline != campaignDuration(50*time.Minute) || argAfter(ran.args, "--deadline") != "3000s" {
+				t.Errorf("the fix's check was made at %s bounded at %s, its host in its later steps until %s, want it after them with the full bound of 50 minutes",
+					ran.createdAt, time.Duration(again.Deadline), host.endedAt)
+			}
+			if rc.Passed == nil || !*rc.Passed || rc.Held != "" {
+				t.Errorf("the copy %s's check after the fix is %+v, want it passed", c.copy, rc)
+			}
+			if last := tc.tools.reports[len(tc.tools.reports)-1]; !slices.Contains(last, cp.Instance+"="+filepath.Join(tc.state, "runs", again.Job, "recall-record.json")) {
+				t.Errorf("the last shapes-report took %v, want the fix's check record as the copy's -recall", last)
+			}
+			i := slices.IndexFunc(st.Jobs, func(o *campaignJob) bool { return o.Role == campaignRoleDelete && o.Host == first.Host })
+			if i < 0 || st.Jobs[i].Args[len(st.Jobs[i].Args)-1] != first.Instance || tc.cluster.jobs[st.Jobs[i].Name].createdAt.Before(ran.endedAt) {
+				t.Errorf("the host's kept instance %s was not deleted once the fix's check ended at %s", first.Instance, ran.endedAt)
+			}
+			if err := tc.run("-state", tc.state, "-resume", "-recall-fix", "example-scratch-none@"+stampUTC(testCampaignSnapshot)+"="+ref); err == nil {
+				t.Errorf("a -recall-fix of no copy of the campaign was taken")
+			}
+		})
 	}
 }
 
@@ -3245,7 +3672,7 @@ func TestCampaignRerunsAnExitThreeThatRefusedNoInputItPassed(t *testing.T) {
 			}
 			rc := copyOfState(tc.stateNow(), 1, tableCopyPrepared).Recall
 			if len(rc.Attempts) != 2 || rc.Attempts[1].Host != rc.Attempts[0].Host || strings.Contains(rc.Attempts[0].Failure, "a fault of the campaign's inputs") ||
-				!strings.Contains(tc.out.String(), "stopped with exit 3, no result: post its E and ERROR lines") || rc.Passed == nil || !*rc.Passed {
+				!strings.Contains(tc.out.String(), "post its E and ERROR lines (post in "+rc.Attempts[0].Record+") for the check's owner") || rc.Passed == nil || !*rc.Passed {
 				t.Errorf("the check is %+v, want no result posted for the check's owner, then one rerun on its host that passed; it printed:\n%s", rc, &tc.out)
 			}
 		})
@@ -3427,6 +3854,27 @@ func TestCampaignHoldsAFixWithANewInputUntilItsDryRun(t *testing.T) {
 	if err := tc.run("-state", tc.state, "-resume", "-recall-version-dry-run", unproven); err == nil || !strings.Contains(err.Error(), "window_rows") {
 		t.Errorf("a dry run that passed no window_rows was taken for the version with %v, want it refused naming it", err)
 	}
+	// An input refusal is the campaign's fault, and a setup stop is neither a pass nor a failure, so
+	// neither fails the version.
+	for _, waits := range []campaignCheckProof{
+		{Failure: "has no result: the check exited 3", InputFault: "it refused the input window_rows"},
+		{SetupStop: "pass_index:search_items(project_key,kind,issue_key)"},
+	} {
+		waits.Version, waits.Inputs, waits.RecallTime, waits.RecallOnly = v.Files, recallVersionInputs(false, v), v.Time, true
+		path := filepath.Join(t.TempDir(), campaignDryRunCheckFile)
+		b, _ = json.Marshal(waits)
+		if err := os.WriteFile(path, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		err := tc.run("-state", tc.state, "-resume", "-recall-version-dry-run", path)
+		st := tc.stateNow()
+		if w, rc := st.RecallVersions[1], copyOfState(st, 1, tableCopyPrepared).Recall; len(w.Unproven) == 0 || w.Failed != "" || rc.Awaiting == "" || len(rc.Attempts) != 1 {
+			t.Errorf("after the dry run %+v the version is %+v and the check %+v (the campaign ended with %v), want the version still waiting and failed by none", waits, w, rc, err)
+		}
+		if posted := cmp.Or(waits.SetupStop, waits.InputFault); !testInputTaken(err) || !strings.Contains(tc.out.String(), posted) {
+			t.Errorf("the dry run %+v ended the campaign with %v, want it taken and %q posted; it printed:\n%s", waits, err, posted, &tc.out)
+		}
+	}
 	proof := filepath.Join(t.TempDir(), campaignDryRunCheckFile)
 	b, _ = json.Marshal(campaignCheckProof{Version: v.Files, Inputs: recallVersionInputs(false, v), RecallTime: v.Time, RecallOnly: true})
 	if err := os.WriteFile(proof, b, 0o644); err != nil {
@@ -3516,54 +3964,70 @@ func TestCampaignBuildsATestOnlyFixIntoTheRunsServerCommit(t *testing.T) {
 	}
 }
 
-// A server-code fix is a new server commit: -resume takes it beside the fix, at depths that raise
-// nothing; the dump ends, the fixed copy's runs leave the hold and go to the next dump, counting toward
-// no stop, and every run goes again at the new commit, as after a raise.
+// A server-code fix, under the command or under the Go test, is a new server commit: -resume takes it
+// beside the fix, at depths that raise nothing; the dump ends, the fixed copy's runs leave the hold and
+// go to the next dump, counting toward no stop, and every run goes again at the new commit, as after a
+// raise, the runs at the old commit no longer counted: each shape's first run is judged again there,
+// and the Go test is built at it.
 func TestCampaignTakesAServerCodeFixAsANewServerCommit(t *testing.T) {
-	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-invalid"}})
-	_ = tc.run(tc.start...)
-	cp := copyOfState(tc.stateNow(), 1, tableCopyPrepared)
-	key := cp.Instance + "@" + stampUTC(testCampaignSnapshot)
-	const head = "fedcba9876543210"
-	tc.tools.depths[head] = 3000
-	newHead := []string{"-server-commit", head, "-base-commit", testBaseCommit, "-dispatch-image", "example.invalid/envoy-fix" + testDigest}
-	if err := tc.run(append([]string{"-state", tc.state, "-resume", "-recall-fix", "example-scratch-none@" + stampUTC(testCampaignSnapshot) + "=dispatch://example/comment/x"}, newHead...)...); err == nil {
-		t.Errorf("a server-code fix of no copy of the campaign was taken")
-	}
-	var exit exitStatusError
-	err := tc.run(append([]string{"-state", tc.state, "-resume", "-recall-fix", key + "=dispatch://example/comment/graph-build-fix"}, newHead...)...)
-	st := tc.stateNow()
-	rc := copyOfState(st, 1, tableCopyPrepared).Recall
-	switch {
-	case !errors.As(err, &exit) || exit.status != campaignExitNextDump || st.Config.ServerCommit != head || st.Dumps[0].Done == "":
-		t.Fatalf("the server-code fix ended with %v, server commit %s and dump 1 done %q, want the dump ended and the next at %s; it printed:\n%s",
-			err, st.Config.ServerCommit, st.Dumps[0].Done, head, &tc.out)
-	case rc.File != "" || rc.Held != "" || rc.HostLost == "":
-		t.Errorf("the fixed copy's check is %+v, want its runs moved to the next dump, no longer held", rc)
-	}
-	if last := tc.tools.reports[len(tc.tools.reports)-1]; !slices.Contains(last, cp.Instance+"@"+stampUTC(testCampaignSnapshot)) ||
-		slices.ContainsFunc(last, func(a string) bool { return strings.HasPrefix(a, cp.Instance+"=") }) {
-		t.Errorf("the last shapes-report took %v, want the fixed copy's runs moved with -host-lost and its invalid record gone", last)
-	}
-	snapshot := tc.clock.now().Truncate(time.Second)
-	err = tc.run("-state", tc.state, "-resume", "-dump-bucket", "example-dumps", "-dump-prefix", "dumps/"+snapshot.Format(time.RFC3339)+"/",
-		"-dump-snapshot", snapshot.Format(time.RFC3339))
-	st = tc.stateNow()
-	if len(st.Dumps) != 2 || st.Dumps[1].ServerCommit != head {
-		t.Fatalf("the next dump is %+v, want it at the fix's server commit %s; the campaign ended with %v and printed:\n%s", st.Dumps, head, err, &tc.out)
-	}
-	for _, cp := range st.Dumps[1].Copies {
-		if rc := cp.Recall; rc == nil || rc.Passed == nil || !*rc.Passed || rc.ServerCommit != head {
-			t.Errorf("dump 2's copy %s's check is %+v, want one that passed at %s", cp.Key, cp.Recall, head)
-		}
-	}
-	if !slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool {
-		return j.Role == campaignRoleShape && j.Dump == 2 && j.Shape == "prod-32" && j.Judged
-	}) {
-		t.Errorf("no run of prod-32, which the fixed copy serves, was judged on dump 2")
-	}
-	if err != nil || st.Outcome == nil || st.Outcome.Named == "" {
-		t.Errorf("the campaign at the fix's server commit ended with %v and the outcome %+v, want a named shape; it printed:\n%s", err, st.Outcome, &tc.out)
+	for _, goTest := range []bool{false, true} {
+		t.Run(map[bool]string{false: "the command", true: "the Go test"}[goTest], func(t *testing.T) {
+			outcomes := map[string][]string{"recall/prepared": {"recall-invalid"}}
+			tc, head := newTestCampaign(t, outcomes), "fedcba9876543210"
+			if goTest {
+				tc, head = newTestGoTestCampaign(t, outcomes, testGoTestServer), "fedcba9876543210fedcba9876543210fedcba98"
+			}
+			_ = tc.run(tc.start...)
+			cp := copyOfState(tc.stateNow(), 1, tableCopyPrepared)
+			key := cp.Instance + "@" + stampUTC(testCampaignSnapshot)
+			tc.tools.depths[head] = 3000
+			newHead := []string{"-server-commit", head, "-base-commit", testBaseCommit, "-dispatch-image", "example.invalid/envoy-fix" + testDigest}
+			if err := tc.run(append([]string{"-state", tc.state, "-resume", "-recall-fix", "example-scratch-none@" + stampUTC(testCampaignSnapshot) + "=dispatch://example/comment/x"}, newHead...)...); err == nil {
+				t.Errorf("a server-code fix of no copy of the campaign was taken")
+			}
+			var exit exitStatusError
+			err := tc.run(append([]string{"-state", tc.state, "-resume", "-recall-fix", key + "=dispatch://example/comment/graph-build-fix"}, newHead...)...)
+			st := tc.stateNow()
+			rc := copyOfState(st, 1, tableCopyPrepared).Recall
+			switch {
+			case !errors.As(err, &exit) || exit.status != campaignExitNextDump || st.Config.ServerCommit != head || st.Dumps[0].Done == "":
+				t.Fatalf("the server-code fix ended with %v, server commit %s and dump 1 done %q, want the dump ended and the next at %s; it printed:\n%s",
+					err, st.Config.ServerCommit, st.Dumps[0].Done, head, &tc.out)
+			case rc.File != "" || rc.Held != "" || rc.HostLost == "":
+				t.Errorf("the fixed copy's check is %+v, want its runs moved to the next dump, no longer held", rc)
+			}
+			if last := tc.tools.reports[len(tc.tools.reports)-1]; !slices.Contains(last, cp.Instance+"@"+stampUTC(testCampaignSnapshot)) ||
+				slices.ContainsFunc(last, func(a string) bool { return strings.HasPrefix(a, cp.Instance+"=") }) {
+				t.Errorf("the last shapes-report took %v, want the fixed copy's runs moved with -host-lost and its invalid record gone", last)
+			}
+			snapshot := tc.clock.now().Truncate(time.Second)
+			err = tc.run("-state", tc.state, "-resume", "-dump-bucket", "example-dumps", "-dump-prefix", "dumps/"+snapshot.Format(time.RFC3339)+"/",
+				"-dump-snapshot", snapshot.Format(time.RFC3339))
+			st = tc.stateNow()
+			if len(st.Dumps) != 2 || st.Dumps[1].ServerCommit != head {
+				t.Fatalf("the next dump is %+v, want it at the fix's server commit %s; the campaign ended with %v and printed:\n%s", st.Dumps, head, err, &tc.out)
+			}
+			for _, cp := range st.Dumps[1].Copies {
+				rc := cp.Recall
+				if rc == nil || rc.Passed == nil || !*rc.Passed || rc.ServerCommit != head {
+					t.Errorf("dump 2's copy %s's check is %+v, want one that passed at %s", cp.Key, cp.Recall, head)
+					continue
+				}
+				if args := tc.cluster.jobs[rc.Attempts[0].Job].args; goTest && (argAfter(args, "--check-commit") != head || !strings.Contains(argAfter(args, "--check-binary"), head)) {
+					t.Errorf("dump 2's copy %s's Go test ran %q at %q, want it built and run at the fix's commit %s", cp.Key, argAfter(args, "--check-binary"), argAfter(args, "--check-commit"), head)
+				}
+			}
+			for _, shape := range cp.Shapes {
+				if !slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool {
+					return j.Role == campaignRoleShape && j.Dump == 2 && j.Shape == shape && j.Kind == shapeKindFirst && j.Judged
+				}) {
+					t.Errorf("no first run of %s, which the fixed copy serves, was judged on dump 2, at the fix's server commit", shape)
+				}
+			}
+			if err != nil || st.Outcome == nil || st.Outcome.Named == "" {
+				t.Errorf("the campaign at the fix's server commit ended with %v and the outcome %+v, want a named shape; it printed:\n%s", err, st.Outcome, &tc.out)
+			}
+		})
 	}
 }
 
@@ -3626,7 +4090,7 @@ func testRecallOnlyProof(t *testing.T, v *campaignRecallVersion, failure, inputF
 func TestCampaignDryRunsTheRecallPartAlone(t *testing.T) {
 	recallOnly := func(outcomes map[string][]string) (*testCampaign, error) {
 		tc := newTestCampaign(t, outcomes)
-		tc.start = append(dropFlags(tc.start, "-hub-growth", "-recall-dry-run"), "-dry-run", "-recall-only", "-recall-value", "window_rows=500")
+		tc.start = append(testDryRunStart(tc.start), "-recall-only", "-recall-value", "window_rows=500")
 		return tc, tc.run(tc.start...)
 	}
 	tc, err := recallOnly(nil)
@@ -3649,6 +4113,8 @@ func TestCampaignDryRunsTheRecallPartAlone(t *testing.T) {
 		t.Errorf("the recall part's record is %+v (%v), want the check version it ran with every input, window_rows among them", proof, perr)
 	case tc.tools.catalogs != 0 || st.Estimate != nil:
 		t.Errorf("the recall part's dry run fetched %d catalogs and posted the estimate %+v, want neither", tc.tools.catalogs, st.Estimate)
+	case !slices.Contains(tc.cluster.jobs[cp.Recall.Attempts[0].Job].args, "--dry-run") || argAfter(tc.cluster.jobs[cp.Recall.Attempts[0].Job].args, "--ready-max") != "":
+		t.Errorf("the recall part's check took %q, want --dry-run and no wait for the copy to be ready", tc.cluster.jobs[cp.Recall.Attempts[0].Job].args)
 	}
 	tc, err = recallOnly(map[string][]string{"recall/prepared": {"recall-none"}})
 	proof, perr = readRecallOnlyProof(filepath.Join(tc.state, campaignDryRunCheckFile))
@@ -3659,6 +4125,13 @@ func TestCampaignDryRunsTheRecallPartAlone(t *testing.T) {
 	proof, perr = readRecallOnlyProof(filepath.Join(tc.state, campaignDryRunCheckFile))
 	if err == nil || perr != nil || proof.Failure == "" || !strings.Contains(proof.InputFault, "cap") {
 		t.Errorf("the recall part's dry run whose check refused the cap it was passed ended with %v and left the record %+v (%v), want it failed and the refused input recorded", err, proof, perr)
+	}
+	// A head without the pass indexes stops the check at setup: neither a pass nor a failure, so the
+	// record proves nothing and fails nothing.
+	tc, err = recallOnly(map[string][]string{"recall/prepared": {"recall-setup-stop"}})
+	proof, perr = readRecallOnlyProof(filepath.Join(tc.state, campaignDryRunCheckFile))
+	if err == nil || perr != nil || proof.Failure != "" || !strings.Contains(proof.SetupStop, "pass_index:") {
+		t.Errorf("the recall part's dry run whose check stopped at setup ended with %v and left the record %+v (%v), want no pass, no failure and its setup stop recorded", err, proof, perr)
 	}
 }
 
@@ -3758,4 +4231,275 @@ func TestCampaignHoldsARaisesHostsWhileItsNewInputWaitsForItsDryRun(t *testing.T
 	if err != nil || st.Outcome == nil || st.Outcome.Named == "" {
 		t.Errorf("the campaign after the version's dry run ended with %v and the outcome %+v, want a named shape; it printed:\n%s", err, st.Outcome, &tc.out)
 	}
+}
+
+// The dry run posts each search route's answers marked degraded, by class and meaning_partial
+// cause, each cause's largest share of the route's answers among its runs, in degraded-causes.json,
+// naming the causes outside the shape and those that alone spend the route's p99 budget.
+func TestCampaignDryRunPostsEachSearchRoutesDegradedShareByCause(t *testing.T) {
+	tc := newTestCampaign(t, nil)
+	tc.start = testDryRunStart(tc.start)
+	const related = "GET /api/v1/issues/{key}/related"
+	cold := searchDegradedMeaningPartial + ".graph_cold"
+	tc.tools.searchLines = map[string][]measure{
+		"prod-32": slices.Concat(testSearchRouteLines(testDegradedRoute, 1000, map[string]float64{searchClassBusy: 30, searchClassEmbedderUnavailable: 12, cold: 3}),
+			testSearchRouteLines(related, 500, map[string]float64{searchClassEmbedderUnavailable: 1})),
+		"alone-32": testSearchRouteLines(testDegradedRoute, 2000, map[string]float64{searchClassBusy: 4, searchClassEmbedderUnavailable: 6, cold: 20}),
+	}
+	if err := tc.run(tc.start...); err != nil {
+		t.Fatalf("the dry run ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	st := tc.stateNow()
+	type want struct {
+		count, answers  int64
+		shape           string
+		outside, spends bool
+	}
+	wants := map[string]map[string]want{
+		testDegradedRoute: {searchClassBusy: {30, 1000, "prod-32", false, true}, searchClassEmbedderUnavailable: {12, 1000, "prod-32", true, true},
+			cold: {20, 2000, "alone-32", true, true}},
+		related: {searchClassEmbedderUnavailable: {1, 500, "prod-32", true, false}},
+	}
+	posted, _, err := readStepFile[campaignDegraded](filepath.Join(tc.state, campaignDegradedFile), "degraded causes", "a degraded-causes.json", false)
+	if err != nil || len(posted.Routes) != len(wants) {
+		t.Fatalf("the dry run posted %+v (%v), want each of the routes %v", posted, err, slices.Sorted(maps.Keys(wants)))
+	}
+	for _, r := range posted.Routes {
+		if len(r.Causes) != len(wants[r.Route]) {
+			t.Errorf("the dry run posted %s's causes %+v, want %v", r.Route, r.Causes, wants[r.Route])
+		}
+		for _, e := range r.Causes {
+			w, ok := wants[r.Route][e.Cause]
+			if j := jobOfState(st, w.shape, shapeKindFirst); !ok || e.Count != w.count || e.Answers != w.answers || j == nil || e.Run != j.Name ||
+				e.Share != float64(w.count)/float64(w.answers) || (e.Outside != "") != w.outside || e.SpendsP99 != w.spends {
+				t.Errorf("the dry run posted %s's %s as %+v, want %d of %d answers from %s's first run, outside the shape %t, spending the p99 budget %t",
+					r.Route, e.Cause, e, w.count, w.answers, w.shape, w.outside, w.spends)
+			}
+		}
+	}
+	if !strings.Contains(tc.out.String(), "-degraded-ruling") {
+		t.Errorf("the dry run did not post that a campaign waits for the database owner's ruling on the causes outside the shape; it printed:\n%s", &tc.out)
+	}
+}
+
+// A cause outside the shape whose answers alone spend a search route's p99 budget in the dry run,
+// the stub embedder's timing or the harness, holds every create until -resume -degraded-ruling
+// brings the database owner's ruling; causes of the shape's own, or outside causes each within the
+// budget, hold none.
+func TestCampaignStartsNoRunUntilTheOwnerRulesOnACauseOutsideTheShape(t *testing.T) {
+	const ruling = "dispatch://example/comment/degraded-ruling"
+	for _, tc := range []struct {
+		name   string
+		counts map[string]int64
+		waits  bool
+	}{
+		{"the stub embedder's timing", map[string]int64{searchClassEmbedderUnavailable: 12, searchClassBusy: 3}, true},
+		{"the harness", map[string]int64{searchDegradedMeaningPartial + ".graph_cold": 10}, true},
+		{"the shape's own causes", map[string]int64{searchClassBusy: 50, searchClassMeaningTimeout: 20, searchClassEmbedderUnavailable: 9,
+			searchDegradedMeaningPartial + ".graph_missing": 9}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestCampaign(t, nil)
+			testDegradedCauses(t, filepath.Dir(argAfter(c.start, "-degraded-causes")), tc.counts)
+			err := c.run(c.start...)
+			if !tc.waits {
+				if err != nil || len(c.cluster.creates) == 0 {
+					t.Fatalf("the campaign ended with %v and made %v, want its runs made; it printed:\n%s", err, c.cluster.creates, &c.out)
+				}
+				if err := c.run("-state", c.state, "-resume", "-degraded-ruling", ruling); err == nil || !strings.Contains(err.Error(), "-degraded-ruling") {
+					t.Errorf("-degraded-ruling with no cause waiting for it ended with %v, want its refusal", err)
+				}
+				return
+			}
+			var exit exitStatusError
+			if !errors.As(err, &exit) || exit.status != campaignExitWaits || !strings.Contains(err.Error(), testDegradedRoute) || len(c.cluster.creates) != 0 {
+				t.Fatalf("the campaign ended with %v and made %v, want it to wait, naming %s, before any create; it printed:\n%s", err, c.cluster.creates, testDegradedRoute, &c.out)
+			}
+			if err := c.run("-state", c.state, "-resume"); !errors.As(err, &exit) || exit.status != campaignExitWaits || len(c.cluster.creates) != 0 {
+				t.Fatalf("taken up with no ruling, the campaign ended with %v and made %v, want it to wait still", err, c.cluster.creates)
+			}
+			if err := c.run("-state", c.state, "-resume", "-degraded-ruling", " "); err == nil || !strings.Contains(err.Error(), "-degraded-ruling") {
+				t.Errorf("an empty -degraded-ruling ended with %v, want its refusal", err)
+			}
+			if err := c.run("-state", c.state, "-resume", "-degraded-ruling", ruling); err != nil || len(c.cluster.creates) == 0 {
+				t.Fatalf("with the database owner's ruling the campaign ended with %v and made %v, want its runs made; it printed:\n%s", err, c.cluster.creates, &c.out)
+			}
+			if st := c.stateNow(); st.DegradedRuling != ruling {
+				t.Errorf("the state keeps the ruling %q, want %q", st.DegradedRuling, ruling)
+			}
+			if b, err := os.ReadFile(filepath.Join(c.state, campaignResultFile)); err != nil || !strings.Contains(string(b), ruling) {
+				t.Errorf("the result does not post the database owner's ruling %s: %v\n%s", ruling, err, b)
+			}
+		})
+	}
+}
+
+// testHeldCampaign runs a campaign over two dumps on each of which large-48's run stops past its
+// start-by, late from its own steps, so that shapes-report holds large-48; change, where given, alters
+// the start's args first.
+func testHeldCampaign(t *testing.T, change func(*testCampaign)) *testCampaign {
+	t.Helper()
+	tc := newTestCampaign(t, map[string][]string{"large-48/first": {"late-at-start", "late-at-start"}, "large-48/rerun": {"late-at-start", "late-at-start"}})
+	if change != nil {
+		change(tc)
+	}
+	var exit exitStatusError
+	if err := tc.run(tc.start...); !errors.As(err, &exit) || exit.status != campaignExitNextDump {
+		t.Fatalf("dump 1, large-48 late, ended with %v, want the next dump to owe its run; it printed:\n%s", err, &tc.out)
+	}
+	_ = tc.run(testNextDump(tc, "")...)
+	if rep, err := (&campaign{st: tc.stateNow()}).latestReport(); err != nil || !slices.Contains(rep.heldShapes(), "large-48") {
+		t.Fatalf("after large-48 was late on two dumps the last report holds %v (%v), want large-48; it printed:\n%s", rep.heldShapes(), err, &tc.out)
+	}
+	return tc
+}
+
+// A held shape's window sent to the window's ruling takes its basis at ten times from
+// -ten-times-steps' record where given, beside the dry run's at multiple 1, and posts each step's
+// start and end beside the question.
+func TestCampaignPostsTheWindowsQuestionWithItsStepsAtOneAndTenTimes(t *testing.T) {
+	tenTimes := []campaignStep{{Step: "restore", StartedAt: "2026-12-10T06:00:00Z", EndedAt: "2026-12-10T14:00:00Z"},
+		{Step: "graph_build", StartedAt: "2026-12-10T14:00:00Z", EndedAt: "2026-12-11T02:00:00Z"}}
+	b, err := json.Marshal(map[string]any{"steps": tenTimes})
+	path := filepath.Join(t.TempDir(), "ten-times-prepare.json")
+	if err == nil {
+		err = os.WriteFile(path, b, 0o644)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := testHeldCampaign(t, func(c *testCampaign) { c.start = append(c.start, "-ten-times-steps", path) })
+	if err := c.run("-state", c.state, "-resume", "-held-ruling", "large-48=window:dispatch://example/comment/1"); !testInputTaken(err) {
+		t.Fatalf("the held shape's window sent to the window's ruling ended with %v; it printed:\n%s", err, &c.out)
+	}
+	st := c.stateNow()
+	if len(st.WindowQuestions) != 1 {
+		t.Fatalf("the campaign posted the questions %+v for the window's ruling, want one", st.WindowQuestions)
+	}
+	if q := st.WindowQuestions[0]; q.Shape != "large-48" || !slices.Equal(q.DryRun, testDryRunSteps) || q.DryRunFrom != st.Config.DryRunSteps ||
+		!slices.Equal(q.TenTimes, tenTimes) || q.TenTimesFrom != st.Config.TenTimesSteps {
+		t.Errorf("the window's question is %+v, want large-48's with the dry run's steps %v and the ten-times steps %v from %s", q, testDryRunSteps, tenTimes, st.Config.TenTimesSteps)
+	}
+	for _, s := range slices.Concat(testDryRunSteps, tenTimes) {
+		if !strings.Contains(c.out.String(), s.Step+" "+s.StartedAt+" to "+s.EndedAt) {
+			t.Errorf("the campaign did not post the step %+v beside the window's question; it printed:\n%s", s, &c.out)
+		}
+	}
+}
+
+// The database owner sends a held shape's window to the window's ruling: the question is posted
+// with its basis, and -window-ruling answers it, one for each hold sent there; a window sent for a
+// shape the last report holds not, a window's ruling with no hold waiting for it, and a person's
+// answer are refused, and none of them is kept.
+func TestCampaignSendsAHeldShapesWindowToTheWindowsRuling(t *testing.T) {
+	tc := testHeldCampaign(t, nil)
+	resume := func(args ...string) error { return tc.run(append([]string{"-state", tc.state, "-resume"}, args...)...) }
+	for _, refused := range []struct {
+		args  []string
+		names string
+	}{
+		{[]string{"-held-ruling", "prod-32=window:dispatch://example/comment/1"}, "prod-32"},
+		{[]string{"-window-ruling", "large-48=stop:dispatch://example/comment/2"}, "large-48"},
+		{[]string{"-held-ruling", "large-48=person:dispatch://example/comment/1"}, "-held-ruling"},
+	} {
+		if err := resume(refused.args...); err == nil || !strings.Contains(err.Error(), refused.names) {
+			t.Errorf("-resume %v ended with %v, want a refusal naming %s", refused.args, err, refused.names)
+		}
+	}
+	if st := tc.stateNow(); len(st.HeldRulings) != 0 || len(st.WindowRulings) != 0 || len(st.WindowQuestions) != 0 {
+		t.Fatalf("the state keeps refused rulings %v and %v and questions %+v", st.HeldRulings, st.WindowRulings, st.WindowQuestions)
+	}
+	sent := "large-48=window:dispatch://example/comment/1"
+	if err := resume("-held-ruling", sent); !testInputTaken(err) {
+		t.Fatalf("-resume -held-ruling %s ended with %v; it printed:\n%s", sent, err, &tc.out)
+	}
+	st := tc.stateNow()
+	prepared, err := readCampaignSteps(filepath.Join(tc.state, "dumps", strconv.Itoa(len(st.Dumps)), "copies", tableCopyPrepared, "prepare.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.WindowQuestions) != 1 || st.WindowQuestions[0].Shape != "large-48" || !slices.Equal(st.WindowQuestions[0].DryRun, testDryRunSteps) ||
+		!slices.Equal(st.WindowQuestions[0].TenTimes, prepared) {
+		t.Fatalf("the questions for the window's ruling are %+v, want large-48's with the dry run's steps %v and the prepared copy's %v", st.WindowQuestions, testDryRunSteps, prepared)
+	}
+	ruled := "large-48=stop:dispatch://example/comment/2"
+	if err := resume("-window-ruling", ruled); !testInputTaken(err) {
+		t.Fatalf("-resume -window-ruling %s ended with %v", ruled, err)
+	}
+	if err := resume("-window-ruling", "large-48=first:dispatch://example/comment/3"); err == nil || !strings.Contains(err.Error(), "large-48") {
+		t.Errorf("a second -window-ruling on large-48's one hold sent there ended with %v, want its refusal", err)
+	}
+	if st := tc.stateNow(); !slices.Equal(st.HeldRulings, []string{sent}) || !slices.Equal(st.WindowRulings, []string{ruled}) {
+		t.Errorf("the state keeps the rulings %v and the window's %v, want %s and %s", st.HeldRulings, st.WindowRulings, sent, ruled)
+	}
+}
+
+// A ruling acts at once: -resume with it runs shapes-report again with it before anything else, so
+// what follows, the next dump's first wave among it, is decided from a report that reads it.
+func TestCampaignTakesARulingIntoTheReportAtOnce(t *testing.T) {
+	tc := testHeldCampaign(t, nil)
+	before := len(tc.tools.reports)
+	const ruling = "large-48=first:dispatch://example/comment/held-first"
+	if err := tc.run("-state", tc.state, "-resume", "-held-ruling", ruling); !testInputTaken(err) {
+		t.Fatalf("-resume -held-ruling %s ended with %v; it printed:\n%s", ruling, err, &tc.out)
+	}
+	if len(tc.tools.reports) == before || !slices.Contains(tc.tools.reports[before], ruling) {
+		t.Errorf("after the ruling shapes-report ran %v, want it run at once with -held-ruling %s", tc.tools.reports[before:], ruling)
+	}
+}
+
+// testInputTaken is whether a run of the campaign took the inputs it was given: it ended, its work
+// done or waiting, rather than refusing them.
+func testInputTaken(err error) bool {
+	var exit exitStatusError
+	return err == nil || errors.As(err, &exit)
+}
+
+// A real hold, large-48 late from its own steps on two dumps in a row, sent by the database owner to
+// the window's ruling, then ruled first there: shapes-report takes both rulings, and the report owes
+// large-48's run to the next dump first.
+func TestCampaignCarriesAHeldShapesWindowRulingThroughShapesReport(t *testing.T) {
+	tc := testHeldCampaign(t, nil)
+	const held, window = "large-48=window:dispatch://example/comment/to-the-window", "large-48=first:dispatch://example/comment/window-first"
+	for _, args := range [][]string{{"-held-ruling", held}, {"-window-ruling", window}} {
+		if err := tc.run(append([]string{"-state", tc.state, "-resume"}, args...)...); !testInputTaken(err) {
+			t.Fatalf("-resume %v ended with %v; it printed:\n%s", args, err, &tc.out)
+		}
+	}
+	last := tc.tools.reports[len(tc.tools.reports)-1]
+	if argAfter(last, "-held-ruling") != held || argAfter(last, "-window-ruling") != window {
+		t.Errorf("the last shapes-report took %v, want -held-ruling %s and -window-ruling %s", last, held, window)
+	}
+	rep, err := (&campaign{st: tc.stateNow()}).latestReport()
+	if err != nil || len(rep.NextDump) == 0 || rep.NextDump[0].Shape != "large-48" {
+		t.Errorf("the last report owes the next dump %+v (%v), want large-48's run first", rep.NextDump, err)
+	}
+}
+
+// A run that shape stopped past its start-by, before any load, is a late run: shapes-report takes it
+// with its run directory, never as a Job that ended after its measured step, and its failed Job counts
+// toward no stop.
+func TestCampaignTakesARunStoppedPastItsStartByAsLate(t *testing.T) {
+	tc := newTestCampaign(t, map[string][]string{"alone-32/first": {"late-at-start"}})
+	err := tc.run(tc.start...)
+	st := tc.stateNow()
+	j := jobOfState(st, "alone-32", shapeKindFirst)
+	if j == nil || j.State != jobFailed || !j.Judged || !testShapeStoppedLate(t, j) {
+		t.Fatalf("alone-32's first run is %+v, want its failed Job read, its shape.json late; the campaign ended with %v and printed:\n%s", j, err, &tc.out)
+	}
+	for _, args := range tc.tools.reports {
+		if slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, j.Dir+"=") }) {
+			t.Errorf("shapes-report took %v, want alone-32's late run not named a Job that ended", args)
+		}
+	}
+	if st.FailureStops["alone-32"] != "" {
+		t.Errorf("alone-32 was stopped (%s) for a run late from its own steps", st.FailureStops["alone-32"])
+	}
+}
+
+// testShapeStoppedLate is whether run j's shape.json says it stopped late.
+func testShapeStoppedLate(t *testing.T, j *campaignJob) bool {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(j.Dir, shapeRecordFile))
+	return err == nil && strings.Contains(string(b), `"own_steps"`)
 }

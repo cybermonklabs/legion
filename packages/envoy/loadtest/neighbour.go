@@ -47,8 +47,11 @@ const (
 // neighbourGroups are the groups in the order every file lists them.
 var neighbourGroups = []string{neighbourGroupBroker, neighbourGroupDaemons}
 
-// The limits a load meets its targets within, as shares of each target: the CPU over the hour and
-// in its highest minute, and the block accesses over the hour.
+// The limits a load meets its targets within, as shares of each target: its CPU over the hour and
+// in the minutes its target is at its p95 and at its highest may run up to neighbourCPUTolerance
+// above the target and never under it, since a shared run is judged on its instance's raw CPU,
+// which a short load would understate; its block accesses over the hour come within
+// neighbourBlockTolerance either side.
 const (
 	neighbourCPUTolerance   = 0.10
 	neighbourBlockTolerance = 0.25
@@ -220,6 +223,34 @@ func (m neighbourMinutes) scaled(f float64) neighbourMinutes {
 		m[i] *= f
 	}
 	return m
+}
+
+// neighbourDatabaseRunOf is db as a run starts carrying it, beside production's figures at the
+// multiple from the profile: its source, the share of its work its own statements cover, its
+// mix's factor, its CPU and block targets in each minute, and each write operation's statements
+// and tuples. Its CPU target is its group's rule for it alone: its share of the instance's work
+// times the instance's CPU, so a group's databases' targets sum to the group's.
+func neighbourDatabaseRunOf(db neighbourDatabase, inst neighbourInstance) neighbourDatabaseRun {
+	d := neighbourDatabaseRun{Name: db.Name, TestDatabase: neighbourTestDatabase(db.Name), Group: db.Group, Source: db.Source, SourceWhy: db.SourceWhy,
+		OwnMixWorkShare: db.OwnMixWorkShare, Gaps: db.Gaps, DiskTarget: db.Target.Disk.scaled(1.0 / 60), BufferCacheTarget: db.Target.BufferCache.scaled(1.0 / 60)}
+	if db.Mix != nil {
+		factor := db.Mix.Factor
+		d.Factor = &factor
+	}
+	for m := range d.CPUTarget {
+		// The target's work is at the multiple and the instance's at production's rate, so their
+		// ratio is the share at the multiple, as the group's target takes it.
+		workS := max(0, db.Target.ExecMs[m]-db.Target.IOMs[m]-db.Target.LockMs[m]) / 1e3 / 60
+		if inst.StatementSPerS[m] > 0 {
+			d.CPUTarget[m] = workS / inst.StatementSPerS[m] * inst.CPUSecondsPerSecond[m]
+		}
+	}
+	if db.Writes != nil {
+		for _, op := range db.Writes.Operations {
+			d.Writes = append(d.Writes, neighbourWriteRun{Operation: op.Operation, ProductionStatements: op.Statements, ProductionTuples: op.Tuples})
+		}
+	}
+	return d
 }
 
 // neighbourProfile is the file loadgen neighbour-profile writes from the stored series: the

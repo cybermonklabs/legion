@@ -147,8 +147,10 @@ func truncText(text string, n int) string {
 // neighbourFile is neighbour.json: what the load sent in each minute of the measured hour beside
 // its schedule, which the decision reads (ScheduleLowestMinuteShare under neighbourMinuteSentFloor
 // voids the run), the groups' targets, which loadgen neighbour-cpu reads the run's instance
-// against, and each database beside production's figures: its relations' sizes, and each
-// statement's calls and mean time in each minute at the multiple beside what the run made of it.
+// against, and each database beside production's figures: its source, its relations' sizes, its
+// factor and its CPU and block targets in each minute, each statement's calls and mean time in
+// each minute at the multiple beside what the run made of it, and each write operation's
+// statements and tuples in each minute at the multiple beside the run's.
 // WritesOnly says the drive ran each database's writes alone, the calibration's first run, whose
 // work the profile's factor leaves out.
 type neighbourFile struct {
@@ -192,24 +194,62 @@ type neighbourScheduleMinute struct {
 
 // neighbourDatabaseRun is one database as the run carried it, beside production's figures.
 type neighbourDatabaseRun struct {
-	Name            string   `json:"name"`
-	TestDatabase    string   `json:"test_database"`
-	Group           string   `json:"group"`
+	Name         string `json:"name"`
+	TestDatabase string `json:"test_database"`
+	Group        string `json:"group"`
+	// Source is its mix's source, SourceWhy why, and OwnMixWorkShare the share of its work its own
+	// statements cover.
 	Source          string   `json:"source"`
+	SourceWhy       string   `json:"source_why"`
 	OwnMixWorkShare float64  `json:"own_mix_work_share"`
 	Gaps            []string `json:"gaps,omitempty"`
+	// Factor is its mix's factor in each minute, none for a database with no mix.
+	Factor *neighbourMinutes `json:"factor,omitempty"`
+	// CPUTarget is its CPU target in each minute, CPU seconds a second, and DiskTarget and
+	// BufferCacheTarget its block targets a second, each at the multiple.
+	CPUTarget         neighbourMinutes `json:"cpu_target_s_per_s"`
+	DiskTarget        neighbourMinutes `json:"disk_target_per_s"`
+	BufferCacheTarget neighbourMinutes `json:"buffer_cache_target_per_s"`
 	// ProductionBytes is the sum of its relations' measured sizes, RunBytes its test database's
 	// size as the drive found it.
 	ProductionBytes int64                   `json:"production_bytes"`
 	RunBytes        int64                   `json:"run_bytes"`
 	Relations       []neighbourRelationRun  `json:"relations"`
 	Statements      []neighbourStatementRun `json:"statements"`
+	Writes          []neighbourWriteRun     `json:"writes,omitempty"`
 	// NotRun is each statement that does not run on its schema, and NotRunShare their part of the
 	// database's work; WritesNotRun is each table's write the drive could not make, with its share
 	// of its operation.
 	NotRun       []neighbourNotRun `json:"not_run,omitempty"`
 	NotRunShare  float64           `json:"not_run_share"`
 	WritesNotRun []neighbourNotRun `json:"writes_not_run,omitempty"`
+}
+
+// neighbourWriteRun is one write operation of a database in each minute: production's statements
+// and tuples at the multiple, every table's together, beside the statements the run sent that
+// returned without an error and the tuples the server answered they wrote.
+type neighbourWriteRun struct {
+	Operation            string           `json:"operation"`
+	ProductionStatements neighbourMinutes `json:"production_statements"`
+	ProductionTuples     neighbourMinutes `json:"production_tuples"`
+	Sent                 [60]int64        `json:"sent"`
+	TuplesWritten        [60]int64        `json:"tuples_written"`
+}
+
+// countWrite adds one table's write statement of operation op to its operation's minutes.
+func (d *neighbourDatabaseRun) countWrite(op string, s neighbourStatementRun) {
+	for i := range d.Writes {
+		w := &d.Writes[i]
+		if w.Operation != op {
+			continue
+		}
+		for m := range w.Sent {
+			w.Sent[m] += s.Sent[m]
+			if s.TuplesWritten != nil {
+				w.TuplesWritten[m] += s.TuplesWritten[m]
+			}
+		}
+	}
 }
 
 // neighbourRelationRun is one relation's measured size beside its test database's.

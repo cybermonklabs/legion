@@ -4,7 +4,9 @@
 # until cluster.sh has copied it in and touched /work/check/ready, bounded; or a script run with
 # bash beside the files it reads, all in the ConfigMap of the Job's name. That ConfigMap also holds
 # the check's args (recall.args) and its other env (recall.env), one a line, read here with no
-# shell expansion. The pod composes the DSN in its own command from the instance's address and its
+# shell expansion, and for a counted check the readiness wait (recall.ready), which runs before the
+# check with the instance's login in its env and ends the pod, no check run, if the copy is not
+# ready in time. The pod composes the DSN in its own command from the instance's address and its
 # login Secret, the form the shape replay's Dispatch composes (dispatch.yaml); it mounts no
 # ServiceAccount token. A Job of one pod (backoffLimit 0, restartPolicy Never) whose name is
 # cluster.sh's call's own; cluster.sh reads its pod's log and its container's end, then deletes it
@@ -42,11 +44,6 @@ spec:
             - |
               esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/'"'"'/\\'"'"'/g'; }
               dsn="host='$(esc "$DSN_HOST")' port='$(esc "$DSN_PORT")' user='$(esc "$DSN_USER")' password='$(esc "$DSN_PASSWORD")' dbname=dispatch sslmode=require"
-              unset DSN_HOST DSN_PORT DSN_USER DSN_PASSWORD
-              while IFS= read -r kv; do export "$kv"; done </etc/recall/recall.env
-              export "__RECALL_DSN_ENV__=$dsn"
-              set --
-              while IFS= read -r arg; do set -- "$@" "$arg"; done </etc/recall/recall.args
               waited=0
               while [ "$waited" -lt __RECALL_COPY_WAIT__ ] && [ ! -e /work/check/ready ]; do
                 sleep 1
@@ -56,6 +53,15 @@ spec:
                 echo "recall: the check's binary did not come into /work/check within __RECALL_COPY_WAIT__ s, so it did not run" >&2
                 exit 125
               fi
+              if [ -f /etc/recall/recall.ready ]; then
+                PGHOST=$DSN_HOST PGPORT=$DSN_PORT PGUSER=$DSN_USER PGPASSWORD=$DSN_PASSWORD PGDATABASE=dispatch PGSSLMODE=require \
+                  sh /etc/recall/recall.ready || exit $?
+              fi
+              unset DSN_HOST DSN_PORT DSN_USER DSN_PASSWORD
+              while IFS= read -r kv; do export "$kv"; done </etc/recall/recall.env
+              export "__RECALL_DSN_ENV__=$dsn"
+              set --
+              while IFS= read -r arg; do set -- "$@" "$arg"; done </etc/recall/recall.args
               exec __RECALL_EXEC__ "$@"
           env:
             - name: DSN_HOST

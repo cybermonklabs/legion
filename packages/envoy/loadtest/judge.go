@@ -1054,7 +1054,9 @@ const (
 
 // recordMeasures are run.extension.<name>, each extension of the database at the window's start, 1
 // with its version as the reason, and run.named_changes, how many named changes the server build
-// carries, each named in the reason, unmeasured for a judge given no -named-changes.
+// carries, unmeasured for a judge given no -named-changes. That line names no change: a line names
+// one only where its route is of a change the build lacks (withLackedChanges), and the report's
+// named changes name each.
 func recordMeasures(extensions []pgExtension, named []heldChange) []measure {
 	var out []measure
 	for _, e := range extensions {
@@ -1066,16 +1068,14 @@ func recordMeasures(extensions []pgExtension, named []heldChange) []measure {
 		return append(out, unmeasuredDiagnostic(measureRunNamedChanges, unitCount,
 			"the judge was given no -named-changes, so the record names none of the cuts the server build carries or lacks"))
 	}
-	var carries, lacks []string
+	carries := 0
 	for _, c := range named {
 		if c.Held {
-			carries = append(carries, c.Name)
-		} else {
-			lacks = append(lacks, c.Name)
+			carries++
 		}
 	}
-	m := diagnostic(measureRunNamedChanges, float64(len(carries)), unitCount)
-	m.Reason = fmt.Sprintf("the server build carries %s and lacks %s", cmp.Or(strings.Join(carries, ", "), "none"), cmp.Or(strings.Join(lacks, ", "), "none"))
+	m := diagnostic(measureRunNamedChanges, float64(carries), unitCount)
+	m.Reason = fmt.Sprintf("the server build carries %d of the %d named changes, which the report's named changes name", carries, len(named))
 	return append(out, m)
 }
 

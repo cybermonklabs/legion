@@ -309,13 +309,16 @@
 # minutes, on a fake clock, ends at the prewarm's end once its window has run --prewarm-duration,
 # at its yield file, at the instance's life and at the hub's store watch's cut, which stops nothing
 # of the run, touching its window's end file each time and recording how it ended, the bytes read
-# and left and the projected end (shape-past-60).
+# and left and the projected end (shape-past-60); (fff) shape records --copy-build-start,
+# --copy-ready-at, --start-by and the replay's warm-up start, bounds the measured graph wait at
+# --start-by, and a run that would start its warm-up past it, before or after that wait, sends no
+# load, records itself late from its own steps and exits 75 (shape-start-by).
 set -euo pipefail
 
 readonly -a cluster_test_parts=(refusals path all-quick all-seeded all-full typing open-docs checker-quota identity units daemons stops waits rollout runner-job cloudsql-up github-fake-up cloudsql-broker cloudsql-no-dispatch copy copy-broker copy-resumes restore copy-pod replay-mix replay-mix-pod replay-mix-fault-delay replay-mix-fault-plant replay-mix-kill replay-mix-kill-outbox-holder replay-mix-rollout replay-mix-fleet replay-mix-rollback-after-ddl replay-mix-creds run-job incluster-up incluster-replay-mix-fleet reuse reuse-foreign tenfold tenfold-reuse tenfold-github-fake github-fake-heads tenfold-seed migrate-order migrate-failed migrate-absent start-sites layout-split layout-samples layout-json stand-ins stand-ins-refusals stand-ins-legion-file-store sign-in background prewindow rollout-split merge-group-cancel
   replay-prepare-migrate copy-rank-migrate rolling-updates errexit-gaps render-refusals all-flags run-job-files-sum replay-mix-window-pods
-  apply-render-refusals hub-store hub-claims scratch-sql restore-cloudsql prepare derive shape shape-base-build embed-query-delays run-job-shape own-names catalog recall shape-window
-  shape-past-60)
+  apply-render-refusals hub-store hub-claims scratch-sql restore-cloudsql prepare derive shape shape-base-build shape-start-by embed-query-delays run-job-shape own-names catalog recall
+  shape-window shape-past-60)
 readonly cluster_test_part=${1-}
 if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
   printf '%s\n' "${cluster_test_parts[@]}"
@@ -573,7 +576,9 @@ flags_name_dir() {
 # exit 3 (gave_up late) for the step FAKE_GRAPH_LATE's and exit 4 (gave_up stall-log) for the step
 # FAKE_GRAPH_STALL_BAD's. Its -bound values are read as the runner's sh reads its script, each
 # quoted: a catalog kind of meaning_vectors that none names is refused, exit 4 and no file, as
-# loadgen refuses a catalog holding a kind with no bound. Its exit status is the call's.
+# loadgen refuses a catalog holding a kind with no bound. Its exit status is the call's. With
+# FAKE_GRAPH_TAKES=SECONDS, each wait moves FAKE_DIR/clock, where a test keeps one, on by SECONDS
+# before it answers, as the fake sleep moves it (one writer at a time, the new second renamed in).
 graph_walkable_fake() {
   local c=$1 graph_out stall kind
   printf '%s\n' "$c" >>"$FAKE_DIR/graph-runs"
@@ -588,6 +593,13 @@ graph_walkable_fake() {
       read -r -t 0.1 <>"$FAKE_DIR/sample-hold" || :
     done
     printf '%s: %s\n' "$stall" "$(head -n1 "$FAKE_DIR/runner$stall" 2>/dev/null)" >>"$FAKE_DIR/graph-stall-logs"
+  fi
+  if [ -n "${FAKE_GRAPH_TAKES:-}" ] && [ -f "$FAKE_DIR/clock" ]; then
+    {
+      flock 9
+      printf '%s\n' "$(($(<"$FAKE_DIR/clock") + FAKE_GRAPH_TAKES))" >"$FAKE_DIR/clock.$$"
+      mv -f -- "$FAKE_DIR/clock.$$" "$FAKE_DIR/clock"
+    } 9>>"$FAKE_DIR/clock.lock"
   fi
   for kind in ask_part comment_block document_block issue message_block; do
     if [[ $c != *" -bound '$kind>"* ]]; then
@@ -680,7 +692,9 @@ catalog_answers() {
 # create until a delete of each by name; recall-events holds "create|delete job|configmap NAME
 # LINE". recall_run NAME: the Job's one pod, run at its create: the container's own command, its
 # mount of the ConfigMap read from that ConfigMap's directory and its /work/check from
-# FAKE_DIR/recall-work.<name>, in an env of the container's env alone, each secretKeyRef read from
+# FAKE_DIR/recall-work.<name>, in an env of the container's env alone and the fake's own (FAKE_DIR,
+# FAKE_RECALL_FILL_POLLS, and FAKE_FAST_SLEEP 30, so the readiness wait's naps move only the fake's
+# clock), each secretKeyRef read from
 # FAKE_DIR/secret.<name>.json (the test's login Secrets). Its output is the pod's log
 # (FAKE_DIR/recall.<name>.log) and FAKE_DIR/recall.<name>.end holds "EXIT STARTED ENDED". A
 # secretKeyRef of a Secret the fake holds no file of, or a ConfigMap not made, leaves the pod
@@ -712,7 +726,8 @@ recall_run() {
   fi
   script=${script//"$mount"/"$dir"}
   started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  env -i PATH="$PATH" HOME=/tmp "${envs[@]}" /bin/sh -c "${script//\/work\/check/$work}" >"$FAKE_DIR/recall.$name.log" 2>&1 || code=$?
+  env -i PATH="$PATH" HOME=/tmp FAKE_DIR="$FAKE_DIR" FAKE_FAST_SLEEP=30 FAKE_RECALL_FILL_POLLS="${FAKE_RECALL_FILL_POLLS:-0}" "${envs[@]}" \
+    /bin/sh -c "${script//\/work\/check/$work}" >"$FAKE_DIR/recall.$name.log" 2>&1 || code=$?
   ended=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   printf '%s %s %s\n' "$code" "$started" "$ended" >"$FAKE_DIR/recall.$name.end"
 }
@@ -2623,7 +2638,8 @@ EOF
 
 cat >"$bin/psql" <<'EOF'
 #!/usr/bin/env bash
-# The fake psql of the restore's and the SQL pod's scripts, which the fake kubectl runs here: each
+# The fake psql of the restore's and the SQL pod's scripts and of the recall pod's readiness wait,
+# which the fake kubectl runs here: each
 # call a line of FAKE_DIR/psql-runs, its arguments and login=env where the login reached it in its
 # environment alone (PGUSER and PGPASSWORD the pod's DSN_USER and DSN_PASSWORD), else login=none,
 # and a line "psql DB SQL" of FAKE_DIR/pod-calls. create database dispatch makes the server's
@@ -2733,6 +2749,26 @@ case $sql in
       | {columns: ["id", "created_at", "project_key", "outcome", "cross_project_ms", "cross_project_dropped", "cross_project_drop_reason"],
          rows: [$all[] | select(($lo == "" or (.[1] | t) >= ($lo | t))
            and ($hi == "" or (if $op == "<=" then (.[1] | t) <= ($hi | t) else (.[1] | t) < ($hi | t) end)))]}'
+    ;;
+  # The recall pod's readiness read (RECALL_READY_SH), as Postgres answers it: the fill not done for
+  # the first FAKE_RECALL_FILL_POLLS reads (FAKE_DIR/recall-ready-polls counts them) and done after,
+  # then each key column of each valid btree index the instance holds: FAKE_DIR/recall-indexes where
+  # the part wrote one, else the four pass indexes under the names Postgres gives them.
+  "select 'fill', "*)
+    polls=$(($(cat -- "$FAKE_DIR/recall-ready-polls" 2>/dev/null || echo 0) + 1))
+    echo "$polls" >"$FAKE_DIR/recall-ready-polls"
+    if ((polls > ${FAKE_RECALL_FILL_POLLS:-0})); then echo 'fill|true|||'; else echo 'fill|false|||'; fi
+    if [ -f "$FAKE_DIR/recall-indexes" ]; then
+      cat -- "$FAKE_DIR/recall-indexes"
+    else
+      printf '%s\n' 'key|issues|issues_project_key_status_idx|1|project_key' 'key|issues|issues_project_key_status_idx|2|status' \
+        'key|search_items|search_items_project_key_kind_expr_idx|1|project_key' 'key|search_items|search_items_project_key_kind_expr_idx|2|kind' \
+        "key|search_items|search_items_project_key_kind_expr_idx|3|(author ->> 'id'::text)" \
+        'key|search_items|search_items_project_key_kind_issue_key_idx|1|project_key' 'key|search_items|search_items_project_key_kind_issue_key_idx|2|kind' \
+        'key|search_items|search_items_project_key_kind_issue_key_idx|3|issue_key' \
+        'key|search_items|search_items_project_key_kind_written_at_idx|1|project_key' 'key|search_items|search_items_project_key_kind_written_at_idx|2|kind' \
+        'key|search_items|search_items_project_key_kind_written_at_idx|3|written_at'
+    fi
     ;;
 esac
 case $file in
@@ -2898,7 +2934,7 @@ unset FAKE_EXEC_FAIL FAKE_SAMPLE FAKE_PROD_MAJOR FAKE_LOADGEN_FAIL FAKE_APPLY_FA
   FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS \
   FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
   FAKE_NEIGHBOUR_DBS FAKE_GRAPH_COLD FAKE_GRAPH_COLD_PREWARM FAKE_PREWARM_RATE_NONE FAKE_GRAPH_LATE FAKE_GRAPH_STALL_BAD FAKE_FILL_STATE \
-  FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_HUB_STREAMS
+  FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_HUB_STREAMS FAKE_GRAPH_TAKES
 # The session that runs up labels every pod of the copy (ii): none, but where a case sets one, so
 # the session that runs this suite labels nothing.
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
@@ -3039,7 +3075,7 @@ reset_fake() {
     "$fake/cloudsql-dispatch-db" "$fake/hnsw-runs" "$fake/prewarm-runs" "$fake/job-files-runs" "$fake/judge-input-runs" "$fake/runner-cps" \
     "$fake/neighbour-runs" "$fake/graph-runs" "$fake/graph-stall-logs" "$fake/fill-read" "$fake/named.yaml" "$fake"/*-lock.json \
     "$fake/before-probed" "$fake/before-running" "$fake/before-lock" "$fake"/catalog.*.yaml "$fake/catalog-events" \
-    "$fake"/recall.* "$fake/recall-events" "$fake"/secret.*.json "$fake/steps-current" "$fake/copy-marker"
+    "$fake"/recall.* "$fake/recall-events" "$fake/recall-ready-polls" "$fake/recall-indexes" "$fake"/secret.*.json "$fake/steps-current" "$fake/copy-marker"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore" "$fake"/recall-cm.* "$fake"/recall-work.* "$fake/graph-jobs" "$fake/window-end-files"
   write_pods
   # The runner Job's one pod, as get pod -l job-name=runner answers it; a part that tests the
@@ -3305,6 +3341,15 @@ doc_of() {
     $0 == k { kind = 1 }
     $0 == n { name = 1 }
     END { if (kind && name) last = doc; printf "%s", last }' "${3:-$fake/applied.yaml}"
+}
+
+# manifest_deadlines FILE...: each render in FILEs (renders end at `---`) whose first line names its
+# manifest and that sets activeDeadlineSeconds, as that manifest and the deadline, sorted, each pair
+# once: "runner.yaml 172800".
+manifest_deadlines() {
+  awk '$0 == "---" { n = 0; next }
+    ++n == 1 { m = ($1 == "#" && $2 ~ /^[a-z-]+\.yaml:$/) ? substr($2, 1, length($2) - 1) : "" }
+    m != "" && $1 == "activeDeadlineSeconds:" { print m, $2; m = "" }' "$@" | sort -u
 }
 
 # The replay fixture for browser typing: a bundle state of one issue with four documents and a
@@ -12324,8 +12369,14 @@ rm -f -- "$fake/lock.json"
 no_create || fail "a refused prepare created something"
 [ ! -s "$fake/scratch-sql-calls" ] || fail "a refused prepare ran the tool: $(cat "$fake/scratch-sql-calls")"
 
-FAKE_MIGRATE=carries run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_MIGRATE=carries run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
 ((RC == 0)) || fail "prepare exited $RC: $(cat "$tmp/out")"
+[ "$(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")" = "dispatch-migrate.yaml 1800
+migrate-probe.yaml 900
+restore.yaml 172800
+runner.yaml 172800
+scratch-sql.yaml 8100" ] ||
+  fail "a prepare in a run-job Job did not give its runner, restore and SQL pods that Job's deadline and its tool and migrate Jobs their own: $(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")"
 run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
 verbs=$(scratch_verbs)
 [ "$(sed -n 1p <<<"$verbs")" = "create $part $da --tier db-custom-32-212992 --edition ENTERPRISE --zonal --storage-type PD_SSD --storage-gb 7000 --flag max_connections=1000" ] &&
@@ -12920,9 +12971,10 @@ jq -e '.prewarm == ["restart", "restart:DISPATCH_MEANING_VECTOR_ARMS=off,DISPATC
   and .warmup == {data_cache: false, end_file: null, min_s: 1800, max_s: 1800, replay: null}
   and ([.steps[].step] == ["graphs-warm-shape", "graphs-warm-headroom-1.2", "graphs-warm-headroom-1.5"])
   and all(.steps[]; (.started_at | test("^[0-9]{4}-")) and (.ended_at | test("^[0-9]{4}-")))
-  and .late == false and .prewarm_rate_exit == {shape: 0, "headroom-1.2": 0, "headroom-1.5": 0, "prewarm-restart": 0, "prewarm-restart-2": 0, "prewarm-stop": 0}' \
+  and .late == false and .prewarm_rate_exit == {shape: 0, "headroom-1.2": 0, "headroom-1.5": 0, "prewarm-restart": 0, "prewarm-restart-2": 0, "prewarm-stop": 0}
+  and (. as $d | all("copy_build_started_at", "copy_ready_at", "start_by", "run_started_at"; . as $k | $d | has($k) and .[$k] == null))' \
   "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
-  fail "shape.json does not record the --dispatch-env, each --graph-bound, the neighbour connections, the settings, the warm-up, each graph wait's times, no void or late step, the search p95, that the prewarm steps ran and each prewarm-rate exit: $(cat "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
+  fail "shape.json does not record the --dispatch-env, each --graph-bound, the neighbour connections, the settings, the warm-up, each graph wait's times, no void or late step, the search p95, that the prewarm steps ran, each prewarm-rate exit, and with no --start-by no copy times and, the replay having written no warm-up, no start: $(cat "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
 ! grep -rqF -- "$cloudsql_pw" "$fake/kubectl.log" "$fake/kubectl-calls.log" "$fake/psql-runs" "$fake/prewarm-runs" "$fake/graph-runs" "$fake/runner-starts" "$run_dir" ||
   fail "the clone's password is on a command line or in a recorded file"
 # Each step writes its name into the runner's /work/steps/current as it starts, which the campaign
@@ -12992,10 +13044,11 @@ reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-yield
 LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_SCRATCH_TRACK_IO=off FAKE_YIELD_AT_CURRENT=prewarm-restart run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" \
   --prewarm restart,stop --prewarm-duration 1m --prewarm-at 30s --drop-neighbours --hub-claim-bytes 5000000000 --pause-after-measured --pause-max 30s
-# In a run-job Job of 172800 s, the runner Job and each SQL pod's Job take that deadline, not their
-# own 12 or 24 hours.
-(($(grep -c '^  activeDeadlineSeconds: 172800$' "$fake/created.yaml") >= 2)) && ! grep -qE '^  activeDeadlineSeconds: (43200|86400)$' "$fake/created.yaml" ||
-  fail "the runner or a SQL pod of a shape run in a run-job Job did not take that Job's deadline: $(grep -n 'activeDeadlineSeconds' "$fake/created.yaml")"
+[ "$(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")" = "migrate-probe.yaml 900
+restore.yaml 172800
+runner.yaml 172800
+scratch-sql.yaml 8100" ] ||
+  fail "a shape run in a run-job Job did not give its runner and SQL pods that Job's deadline and its tool and migrate Jobs their own: $(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")"
 ((RC == 0)) || fail "shape whose prewarm step yielded exited $RC: $(cat "$tmp/out")"
 run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
 [ "$(paste -sd' ' "$fake/steps-current")" = "shape prewarm-restart" ] && ! grep -q '^replay-mix-prewarm-stop ' "$fake/runner-starts" ||
@@ -13054,7 +13107,7 @@ grep -qF 'void for a cold graph' "$tmp/out" || fail "shape did not say its step 
 # 0, down and the clone's delete. Its prewarm-rate's exit 1, no pass ended, is recorded, not fatal.
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-late
-FAKE_PREWARM_RATE_NONE=1 FAKE_GRAPH_LATE=shape run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_args[@]}"
+FAKE_PREWARM_RATE_NONE=1 FAKE_GRAPH_LATE=shape run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_args[@]}" --pause-after-measured --pause-max 1m
 ((RC == 0)) || fail "a late shape exited $RC, not 0: $(cat "$tmp/out")"
 ! grep -qE '^(replay-mix|pg|neighbour)-' "$fake/runner-starts" || fail "a late step's replay, or a later step's, ran: $(grep -E '^(replay-mix|pg|neighbour)-' "$fake/runner-starts")"
 grep -qxE "shape [^ ]+ graphs-warm.json prewarm-log.txt prewarm-rate.json instance.json" "$fake/job-files-runs" ||
@@ -13071,6 +13124,9 @@ grep -qF 'LATE: the step shape' "$tmp/out" && grep -qF 'Tell the architect' "$tm
 grep -qxE "shape [^ ]+ verbs.json shape.json run.json" "$fake/job-files-runs" &&
   jq -e --arg c "$prep" '.replay_start == null and .copy == $c and .wave == 1' "$fake/runner/work/steps/shape/run.json" >/dev/null ||
   fail "a late run did not ship run.json saying it replayed nothing: $(cat "$fake/runner/work/steps/shape/run.json" 2>/dev/null)"
+jq -e '.pause.skipped == true and .pause.max_s == 60 and (.pause | has("start") or has("ended_by") | not)' "$fake/runner/work/steps/shape/shape.json" >/dev/null &&
+  ! grep -qF ':/work/steps/paused' "$fake/kubectl.log" && ! grep -qF 'test -e /work/steps/resume' "$fake/kubectl.log" ||
+  fail "a late run, which has no measured step, paused after it (/work/steps/paused written or resume looked for), or shape.json's pause does not say it skipped: $(jq -c .pause "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
 
 # A stall log graph-walkable cannot read (its exit 4) stops the run, naming the file and the error:
 # no replay, then down and the clone's delete (the trap).
@@ -13243,6 +13299,101 @@ in_order "dispatch-env=$(kline 'set env deployment/dispatch DISPATCH_MEANING_VEC
 pass "shape --base-build, the base's control run: its measured replay runs with no loadgen graph-walkable before or in it, pg-statements without -meaning-graphs and judge-input -base-build; shape.json records base_build true with its sentence; --dispatch-env is still set before Dispatch serves; --graph-bound and --prewarm-log-pattern are refused with it, --headroom and --prewarm with its control run, and --graph-start-bound by every shape"
 }
 
+part_shape_start_by() {
+# ---- shape --copy-build-start, --copy-ready-at and --start-by: a run starts within its copy's 24 h ---
+
+local part=start1 inst prep=${cloudsql_prefix}prep1-a1b2c3 reuse=$tmp/start-by-copy.json bad flags
+inst=$(scratch_full "$part")
+jq -n --arg s "$(date -u -d '-8 hour' +%Y-%m-%dT%H:%M:%SZ)" '{schema: 1, copy_id: "copy-20261219T030000Z", finished_at: "2026-12-20T05:00:00Z",
+  source: {kind: "dump", snapshot_time: $s}}' >"$reuse"
+local start_args=(--prepared "$prep" --instance-part "$part" --reuse-copy "$reuse" --prod-address "$cloudsql_prod_addr" "${tool_args[@]}"
+  --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --warmup 30m "${embed_args[@]}"
+  --graph-bound 'ask_part>10000' --graph-bound 'comment_block>10000' --graph-bound 'document_block>10000' --graph-bound 'issue>=5100'
+  --graph-bound 'message_block>10000' --wave 1 --run-kind first --drop-neighbours)
+# The copy built 6 hours ago and ready 4 hours ago, so --start-by, 20 hours on, is not the dump's
+# snapshot plus 24 hours, 16 hours on.
+local built ready by da
+built=$(date -u -d '-6 hour' +%Y-%m-%dT%H:%M:%SZ) ready=$(date -u -d '-4 hour' +%Y-%m-%dT%H:%M:%SZ) by=$(date -u -d '+20 hour' +%Y-%m-%dT%H:%M:%SZ)
+da=$(delete_after 6)
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-start-by FAKE_FAST_SLEEP='70 30 10'
+scratch_env "$inst"
+for bad in "--copy-build-start 2026-12-22 --copy-ready-at $ready --start-by $by|--copy-build-start '2026-12-22' is not" \
+  "--copy-build-start $built --copy-ready-at 2026-12-22T25:00:00Z --start-by $by|--copy-ready-at '2026-12-22T25:00:00Z' is not" \
+  "--copy-build-start $built --copy-ready-at $ready --start-by 2026-12-22T10:00:00+01:00|--start-by '2026-12-22T10:00:00+01:00' is not" \
+  "--copy-build-start $built --copy-ready-at $ready --start-by $built|--start-by $built is before --copy-ready-at $ready" \
+  "--copy-ready-at $ready --start-by $by|no --copy-build-start" "--copy-build-start $built --copy-ready-at $ready|no --start-by" \
+  "--start-by $by|no --copy-build-start"; do
+  read -r -a flags <<<"${bad%%|*}"
+  run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$da" "${flags[@]}"
+  { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "shape took '${bad%%|*}': $(cat "$tmp/out")"
+done
+no_create || fail "a refused shape created something"
+[ ! -s "$fake/scratch-sql-calls" ] || fail "a refused shape ran the tool: $(cat "$fake/scratch-sql-calls")"
+
+# --data-cache: the fake writes summary.json's warm-up start only with the data cache on.
+run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$da" --data-cache \
+  --copy-build-start "$built" --copy-ready-at "$ready" --start-by "$by"
+((RC == 0)) || fail "shape on time for its --start-by exited $RC: $(cat "$tmp/out")"
+jq -e --arg b "$built" --arg r "$ready" --arg s "$by" '.copy_build_started_at == $b and .copy_ready_at == $r and .start_by == $s
+  and .run_started_at == "2026-12-22T10:00:00Z" and .late == false' "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
+  fail "shape.json does not record the copy's build start, its ready time, --start-by and the replay's warm-up start as given: $(jq -c '{copy_build_started_at, copy_ready_at, start_by, run_started_at, late}' "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
+grep -qF -- " -deadline $by " "$fake/graph-runs" && grep -q '^replay-mix-shape ' "$fake/runner-starts" ||
+  fail "the measured graph wait is not bound at --start-by $by, or the replay did not run: $(cat "$fake/graph-runs" 2>/dev/null)"
+
+local fda fbuilt fready fby
+fda=$(date -u -d "@$((clock_start + 6 * 3600))" +%Y-%m-%dT%H:%M:%SZ)
+fbuilt=$(date -u -d "@$((clock_start - 7200))" +%Y-%m-%dT%H:%M:%SZ) fready=$(date -u -d "@$((clock_start - 3600))" +%Y-%m-%dT%H:%M:%SZ)
+fby=$(date -u -d "@$((clock_start - 1))" +%Y-%m-%dT%H:%M:%SZ)
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-start-by-passed
+run_cluster_fake_clock shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$fda" \
+  --copy-build-start "$fbuilt" --copy-ready-at "$fready" --start-by "$fby" --pause-after-measured --pause-max 1m
+((RC == 75)) || fail "shape past its --start-by exited $RC, not 75: $(cat "$tmp/out")"
+! grep -qE '^(replay-mix|pg|neighbour)-' "$fake/runner-starts" && [ ! -s "$fake/graph-runs" ] && ! grep -qF 'run -source mix' "$fake/kubectl.log" ||
+  fail "a run past its --start-by waited for the graphs or started its replay: $(grep -E '^(replay-mix|pg|neighbour)-' "$fake/runner-starts")"
+jq -e --arg b "$fbuilt" --arg r "$fready" --arg s "$fby" --argjson lo "$clock_start" --argjson hi "$(<"$fake/clock")" \
+  '.late.cause == "own_steps" and .late.start_by == $s and (.late.at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
+  and (.late.at | fromdateiso8601) >= $lo and (.late.at | fromdateiso8601) <= $hi
+  and .copy_build_started_at == $b and .copy_ready_at == $r and .start_by == $s and .run_started_at == null and .void_step == null' \
+  "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
+  fail "shape.json of a run past its --start-by does not record it late from its own steps, when ($clock_start to $(<"$fake/clock") on the clock) and --start-by: $(cat "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
+grep -qxE "shape [^ ]+ instance.json" "$fake/job-files-runs" && grep -qxE "shape [^ ]+ verbs.json shape.json run.json" "$fake/job-files-runs" &&
+  jq -e '.replay_start == null' "$fake/runner/work/steps/shape/run.json" >/dev/null ||
+  fail "a run past its --start-by did not ship instance.json, then verbs.json, shape.json and run.json with no replay start: $(cat "$fake/job-files-runs")"
+jq -e '.pause.skipped == true and .pause.max_s == 60 and (.pause | has("start") or has("ended_by") | not)' "$fake/runner/work/steps/shape/shape.json" >/dev/null &&
+  ! grep -qF ':/work/steps/paused' "$fake/kubectl.log" && ! grep -qF 'test -e /work/steps/resume' "$fake/kubectl.log" ||
+  fail "a run past its --start-by, which has no measured step, paused after it (/work/steps/paused written or resume looked for), or shape.json's pause does not say it skipped: $(jq -c .pause "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
+[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone delete" ] && [ ! -f "$fake/lock.json" ] ||
+  fail "a run past its --start-by did not run down and delete its clone: $(scratch_verbs)"
+
+local gby end_case graph_late
+gby=$(date -u -d "@$((clock_start + 3600))" +%Y-%m-%dT%H:%M:%SZ)
+for end_case in walkable deadline; do
+  reset_fake
+  export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-start-by-$end_case
+  graph_late=""
+  [ "$end_case" != deadline ] || graph_late=shape
+  FAKE_GRAPH_LATE=$graph_late FAKE_GRAPH_TAKES=7200 run_cluster_fake_clock shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" \
+    --delete-after "$fda" --copy-build-start "$fbuilt" --copy-ready-at "$fready" --start-by "$gby"
+  ((RC == 75)) || fail "shape whose graph wait ended past its --start-by ($end_case) exited $RC, not 75: $(cat "$tmp/out")"
+  grep -qF -- " -deadline $gby " "$fake/graph-runs" ||
+    fail "the measured graph wait ($end_case) is not bound at --start-by $gby: $(cat "$fake/graph-runs" 2>/dev/null)"
+  ! grep -qE '^(replay-mix|pg|neighbour)-' "$fake/runner-starts" && ! grep -qF 'run -source mix' "$fake/kubectl.log" ||
+    fail "a run whose graph wait ended past its --start-by ($end_case) started its replay: $(grep -E '^(replay-mix|pg|neighbour)-' "$fake/runner-starts")"
+  jq -e --arg s "$gby" --argjson lo $((clock_start + 7200)) --argjson hi "$(<"$fake/clock")" \
+    '.late.cause == "own_steps" and .late.start_by == $s and (.late.at | fromdateiso8601) >= $lo and (.late.at | fromdateiso8601) <= $hi
+    and (has("late_step") | not) and .void_step == null and .run_started_at == null' "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
+    fail "shape.json of a run whose graph wait ended past its --start-by ($end_case) does not record it late from its own steps at the wait's end ($((clock_start + 7200)) to $(<"$fake/clock") on the clock): $(cat "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
+  grep -qxE "shape [^ ]+ graphs-warm.json prewarm-log.txt prewarm-rate.json instance.json" "$fake/job-files-runs" &&
+    grep -qxE "shape [^ ]+ verbs.json shape.json run.json" "$fake/job-files-runs" ||
+    fail "a run whose graph wait ended past its --start-by ($end_case) did not ship the wait's files, then verbs.json, shape.json and run.json: $(cat "$fake/job-files-runs")"
+  [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone delete" ] && [ ! -f "$fake/lock.json" ] ||
+    fail "a run whose graph wait ended past its --start-by ($end_case) did not run down and delete its clone: $(scratch_verbs)"
+done
+pass "shape refuses a malformed --copy-build-start, --copy-ready-at or --start-by by name, a --start-by before --copy-ready-at, and any of the three without the rest; records the three and the measured replay's warm-up start in shape.json; bounds the measured graph wait at --start-by; and a run past --start-by before its replay, or whose graph wait ends past it, walkable or at its deadline, starts no replay, records late {cause: own_steps, at, start_by}, ships its records, runs down, deletes its clone and exits 75"
+}
+
 part_derive() {
 # ---- derive: the tool's clone of a prepared copy, changed once and kept for shape runs --------------
 
@@ -13280,8 +13431,13 @@ run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" --prepared "$p
 no_create || fail "a refused derive created something"
 [ ! -s "$fake/scratch-sql-calls" ] || fail "a refused derive ran the tool: $(cat "$fake/scratch-sql-calls")"
 
-run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" "${derive_args[@]}"
+LOADTEST_JOB_DEADLINE_SECONDS=172800 run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" "${derive_args[@]}"
 ((RC == 0)) || fail "derive exited $RC: $(cat "$tmp/out")"
+[ "$(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")" = "migrate-probe.yaml 900
+restore.yaml 172800
+runner.yaml 172800
+scratch-sql.yaml 8100" ] ||
+  fail "a derive in a run-job Job did not give its runner and SQL pods that Job's deadline and its tool and migrate Jobs their own: $(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")"
 run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
 [ "$(scratch_verbs)" = "clone $prep $part $da
 set $inst --tier db-custom-N4-48-393216 --storage-type HYPERDISK_BALANCED --iops 60000 --throughput 1200" ] ||
@@ -13500,7 +13656,9 @@ pass "catalog reads Cloud SQL's SKU list in a Job of its own (catalog-<4 random 
 part_recall() {
 # ---- recall: the recall check on one scratch instance, in a Job of its own with that instance's DSN alone
 
-local image loadgen=$tmp/recall-loadgen run=lt-c1-d1-w1-r2-rc inst other lost code bad flags job cm doc rec want_log spec variant want
+local image loadgen=$tmp/recall-loadgen run=lt-c1-d1-w1-r2-rc inst other lost code bad flags job cm doc rec want_log spec variant want dry
+# The version the check's E line gives, and what its setup stop names as not ready.
+local check_version=9c1b7e04d2a3 stop_what='pass_index:search_items(project_key,kind,issue_key)'
 local check_sh=$tmp/recall-check/meaning-recall-check.sh check_sql=$tmp/recall-inputs/meaning-recall-check.sql
 local worker_sql=$tmp/recall-inputs/meaning-recall-worker.sql dup_sql=$tmp/recall-dup/meaning-recall-check.sql binary=$tmp/recall-bin/recall-test
 local inst_file=$tmp/recall-instance.json other_file=$tmp/recall-other.json lost_file=$tmp/recall-lost.json head_sha main_sha
@@ -13529,14 +13687,20 @@ local -a psql_args=(--check-dsn-env COPY_DSN --check-env COPY_HOST=10.9.8.7 --ch
 local -a go_args=(--check-dsn-env DISPATCH_BENCH_DATABASE_URL --check-arg '-test.run=^TestEachKindsMeaningWalkKeepsTheExactTopHundred$' --check-arg -test.timeout=150m)
 # recall_lines FORM VARIANT EXIT: what the check prints after its progress, in the psql reference's
 # form (psql, the lines of its section 4) or the Go test's (go): the verdict VARIANT (pass, miss,
-# no_proof or invalid); none, an error and no verdict, as a psql that stops prints; head, an M line
-# naming another head; depth, a reading at a depth other than the one passed; empty, nothing.
+# no_proof or invalid, or maybe, a word that is none of them); none, an error and no verdict, as a
+# psql that stops prints; refused, an input refusal, and refused-late, one after the M line; head,
+# an M line naming another head; depth, a reading at a depth other than the one passed; two-pass
+# and pass-miss, two verdict lines (V|pass twice, V|pass then V|miss); stopped, a setup stop (its
+# STOPPED|not_ready line and the E line with the check's version), and exit4, that E line alone;
+# empty, nothing.
 recall_lines() {
-  local verdict=$2 m_head=$head_sha one=32
+  local verdict=$2 second="" m_head=$head_sha one=32
   case $2 in
     empty) return 0 ;;
     head) m_head=$(printf 'c%.0s' {1..40}) verdict=pass ;;
     depth) one=40 verdict=pass ;;
+    two-pass) verdict=pass second=pass ;;
+    pass-miss) verdict=pass second=miss ;;
   esac
   if [ "$1" = go ]; then
     # The test binary prints the psql reference's lines among its own; gopass, its own alone.
@@ -13549,11 +13713,15 @@ recall_lines() {
     printf '%s\n' 'REFUSED|input|issue_x' "E|wall_seconds|1|exit|$3"
   elif [ "$2" = refused-late ]; then
     printf '%s\n' "M|head|$head_sha|main|$main_sha|multiple|10" 'REFUSED|input|Frozen_At' "E|wall_seconds|1|exit|$3"
+  elif [ "$2" = stopped ]; then
+    printf '%s\n' "STOPPED|not_ready|$stop_what" "E|wall_seconds|12|exit|$3|version|$check_version"
+  elif [ "$2" = exit4 ]; then
+    printf '%s\n' "E|wall_seconds|12|exit|$3|version|$check_version"
   else
     printf '%s\n' 'P|0|issue:none:every,ask_part:none:one' "M|head|$m_head|main|$main_sha|multiple|10" 'N|issue|52000' \
       'K|issue|none|every|64|400|100|5000|12|3|0|0|12|0|20|20|0.9950|0.9600|halving_2|32|200|100|0.9600|0.8800|pass' \
       "K|ask_part|none|one|$one|$one|100|6590|4|1|0|0|4|0|20|20|1|0.9900|noshort|16|16|100|0.9700|0.9000|pass" \
-      'D|issue|none|every|halving_2|32|200|100|20|0.9600|0.8800|missed' 'T|total|812' "V|$verdict" "E|wall_seconds|812|exit|$3"
+      'D|issue|none|every|halving_2|32|200|100|20|0.9600|0.8800|missed' 'T|total|812' "V|$verdict" ${second:+"V|$second"} "E|wall_seconds|812|exit|$3"
   fi
 }
 # recall_fixture FILE FORM VARIANT EXIT: a check at FILE that, where its DSN env is the instance's
@@ -13628,6 +13796,8 @@ for bad in "--instance-file $inst_file $c_ok|--instance NAME is required" \
   "$i_ok $c_ok --check-env A=1 --check-env A=2|--check-env gives A twice" \
   "$i_ok --command-file $check_sh --check-commit $head_sha|--deadline D is required" \
   "$i_ok --command-file $check_sh --check-commit $head_sha --deadline 1h30m|--deadline '1h30m' is not" \
+  "$i_ok $c_ok --dry-run --ready-max 5m|--ready-max bounds a counted check's wait for its copy to be ready, which a --dry-run skips" \
+  "$i_ok $c_ok --ready-max 1h30m|--ready-max '1h30m' is not" \
   "$i_ok $c_ok --image not-a-digest|--image 'not-a-digest' is not" \
   "$i_ok $c_ok extra|no positional arguments"; do
   read -r -a flags <<<"${bad%%|*}"
@@ -13659,23 +13829,28 @@ grep -qxF "  name: $run-$job" "$fake/named.yaml" || fail "the recall Job does no
 doc=$(doc_of Job "$job" "$fake/created.yaml" | PATH=$real_path python3 -c 'import sys,yaml,json; print(json.dumps(yaml.safe_load(sys.stdin)))') ||
   fail "the recall Job is not YAML: $(cat "$fake/created.yaml")"
 jq -e --arg img "$image" --arg cm "$cm" --arg s "$inst-login" '.spec.template.spec as $p | $p.containers[0] as $c
-  | .spec.backoffLimit == 0 and .spec.activeDeadlineSeconds == 9000 and $c.image == $img and $p.restartPolicy == "Never"
+  | .spec.backoffLimit == 0 and .spec.activeDeadlineSeconds == 10800 and $c.image == $img and $p.restartPolicy == "Never"
   and $p.automountServiceAccountToken == false and ($p | has("serviceAccountName") | not)
   and .spec.template.metadata.annotations["cluster-autoscaler.kubernetes.io/safe-to-evict"] == "false"
   and ([$c.env[] | .valueFrom.secretKeyRef.name // empty] | unique) == [$s]
   and ([$c.env[] | select(.value != null) | {(.name): .value}] | add) == {DSN_HOST: "10.9.8.7", DSN_PORT: "5432"}
   and $p.volumes == [{name: "command", configMap: {name: $cm}}, {name: "check", emptyDir: {}}]' <<<"$doc" >/dev/null ||
-  fail "the recall Job is not one pod of --image, backoffLimit 0, --deadline's 9000 s, no ServiceAccount token, the instance's address and login Secret alone, the check's ConfigMap and its /work/check: $doc"
+  fail "the recall Job is not one pod of --image, backoffLimit 0, --deadline's 9000 s and --ready-max's default 1800 s, no ServiceAccount token, the instance's address and login Secret alone, the check's ConfigMap and its /work/check: $doc"
 jq -e --arg sh "$(cat "$check_sh")" --arg env "$(printf 'COPY_HOST=10.9.8.7\nPROD_ADDRESS=10.0.0.9\nHEAD_SHA=%s\nMAIN_SHA=%s\nCOPY_MULTIPLE=10' "$head_sha" "$main_sha")" \
-  '.data == {"meaning-recall-check.sh": ($sh + "\n"), "meaning-recall-check.sql": "select 1;\n", "meaning-recall-worker.sql": "select 2;\n",
-  "recall.args": "-v\nissue_l=64\n-vissue_d=400\n-v\nask_one=32\n-v\nsessions=4\n", "recall.env": ($env + "\n")}' <<<"$(created_doc ConfigMap "$cm")" >/dev/null ||
-  fail "the check's ConfigMap does not hold the script and each --check-input under its own name, and the args and env a line each: $(created_doc ConfigMap "$cm")"
+  '(.data | del(.["recall.ready"])) == {"meaning-recall-check.sh": ($sh + "\n"), "meaning-recall-check.sql": "select 1;\n", "meaning-recall-worker.sql": "select 2;\n",
+  "recall.args": "-v\nissue_l=64\n-vissue_d=400\n-v\nask_one=32\n-v\nsessions=4\n", "recall.env": ($env + "\n")}
+  and (.data["recall.ready"] | startswith("max=1800\n"))' <<<"$(created_doc ConfigMap "$cm")" >/dev/null ||
+  fail "the check's ConfigMap does not hold the script and each --check-input under its own name, the args and env a line each, and the readiness wait at --ready-max's default 1800 s: $(created_doc ConfigMap "$cm")"
 in_order "configmap=$(awk -v c="$cm" '$1 == "create" && $3 == c { print $4 }' "$fake/recall-events")" \
   "job=$(awk -v j="$job" '$1 == "create" && $3 == j { print $4 }' "$fake/recall-events")" "log=$(kline "logs job/$run-$job")" \
   "delete=$(awk -v j="$job" '$1 == "delete" && $2 == "job" && $3 == j { print $4 }' "$fake/recall-events")"
 grep -qE "^delete configmap $cm " "$fake/recall-events" || fail "recall did not delete the check's ConfigMap: $(cat "$fake/recall-events")"
 want_log=$(recall_log psql pass 0)
-[ "$(framed recall.log)" = "$want_log" ] || fail "recall did not frame the check's whole output as recall.log under $run: $(grep -c '^loadtest-file' "$tmp/out") framed lines"
+# The waited seconds may be above 0: the first read itself may take the clock into the next second.
+[ "$(framed recall.log | sed 1d)" = "$want_log" ] && [[ $(framed recall.log | head -n1) =~ ^WAIT\|ready\|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\|[0-9]$ ]] ||
+  fail "recall did not frame the readiness wait's line and then the check's whole output as recall.log under $run: $(grep -c '^loadtest-file' "$tmp/out") framed lines, the first $(framed recall.log | head -n1)"
+[ "$(cat "$fake/recall-ready-polls" 2>/dev/null)" = 1 ] && grep -qx 'order by 1, 3, 4 login=env' "$fake/psql-runs" ||
+  fail "the pod did not read the copy's readiness once, with the instance's login in psql's env alone: $(cat "$fake/recall-ready-polls" 2>/dev/null) reads, $(tail -n 3 "$fake/psql-runs" 2>/dev/null)"
 rec=$(framed recall.json)
 jq -e --arg i "$inst" --arg sha "$(sha256sum <"$check_sh" | cut -d' ' -f1)" --arg c "$head_sha" --arg m "$main_sha" \
   --arg s1 "$(sha256sum <"$check_sql" | cut -d' ' -f1)" --arg s2 "$(sha256sum <"$worker_sql" | cut -d' ' -f1)" --arg log "$want_log" '
@@ -13689,38 +13864,49 @@ jq -e --arg i "$inst" --arg sha "$(sha256sum <"$check_sh" | cut -d' ' -f1)" --ar
   and (.readings | length) == 2 and .readings[1].kind == "ask_part" and .readings[1].walked_without_graph == 0 and .readings[1].graphs_not_as_specified == 0
   and .controls == [{kind: "issue", case: "none", form: "every", control: "halving_2", l: 32, d: 200, ef_search: 100, queries: 20, mean: 0.96, lowest: 0.88, floor: "missed"}]
   and .wrapper == {wall_seconds: 812, exit: 0} and .errors == [] and .unparsed == [] and .post == ($log | split("\n"))
-  and .refused_input == null
+  and .refused_input == null and .not_ready == null and (.ready_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")) and .ready_waited_s < 30
   and ([.started_at, .ended_at] | all(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))) and .took_s >= 0
   and .took_s == ((.ended_at | fromdateiso8601) - (.started_at | fromdateiso8601))
   and (.output_tail | length) == 200 and .output_tail[-1] == "E|wall_seconds|812|exit|0"' <<<"$rec" >/dev/null ||
   fail "recall.json does not record the instance, the script, its files and commit, exit 0, outcome pass from V|pass, the depths passed, the M line, each K and D line by its fields, the E line, the whole output to post and its last 200 lines: $rec"
 cmp -s <(jq -S . <<<"$rec") <(jq -S . "$LOADTEST_CLUSTER_ROOT/recall/$run-$job/recall.json") || fail "recall did not keep recall.json in CLUSTER_ROOT/recall/$run-$job"
 ! compgen -G "$fake/*lock.json" >/dev/null || fail "recall took a lock"
-! grep -qF -- "$cloudsql_pw" "$fake/kubectl.log" "$fake/kubectl-calls.log" "$fake/created.yaml" "$tmp/out" || fail "the instance's password is on a command line, in a manifest or in the Job's log"
+! grep -qF -- "$cloudsql_pw" "$fake/kubectl.log" "$fake/kubectl-calls.log" "$fake/created.yaml" "$fake/psql-runs" "$tmp/out" ||
+  fail "the instance's password is on a command line, in a manifest or in the Job's log"
 
-# Each end of the check is recorded and recall exits 0: the outcome is the verdict line's, and a
-# non-zero exit, an M line naming another head, a reading at another depth, or no output at all is
-# no result, whose post is the E and error lines alone after a non-zero exit.
+# On a counted copy the readiness wait found the copy ready, so a setup stop there is no result; only
+# a dry run's is setup_stop.
 for spec in "miss 0 miss" "no_proof 0 control_never_falls" "invalid 0 invalid" "none 3 no_result" "head 0 no_result" "depth 0 no_result" "empty 0 no_result" \
-  "refused 3 no_result" "refused-late 3 no_result"; do
-  read -r variant code want <<<"$spec"
+  "refused 3 no_result" "refused-late 3 no_result" "two-pass 0 no_result" "pass-miss 0 no_result" "maybe 0 no_result" \
+  "stopped 4 setup_stop dry" "stopped 4 no_result" "exit4 4 no_result dry"; do
+  read -r variant code want dry <<<"$spec"
   recall_fixture "$tmp/recall-$variant/meaning-recall-check.sh" psql "$variant" "$code"
   : >"$fake/recall-events"
   run_cluster recall --namespace "$ns" --instance "$inst" --instance-file "$inst_file" --command-file "$tmp/recall-$variant/meaning-recall-check.sh" \
-    --check-input "$check_sql" --check-input "$worker_sql" --check-commit "$head_sha" --deadline 45m "${psql_args[@]}"
+    --check-input "$check_sql" --check-input "$worker_sql" --check-commit "$head_sha" --deadline 45m ${dry:+"--dry-run"} "${psql_args[@]}"
   ((RC == 0)) || fail "recall of a check that ends $variant exited $RC: $(cat "$tmp/out")"
   rec=$(framed recall.json)
-  jq -e --arg w "$want" --argjson x "$code" --arg v "$variant" '.outcome == $w and .exit_status == $x
+  jq -e --arg w "$want" --argjson x "$code" --arg v "$variant" --arg dry "$dry" --arg stop "$stop_what" --arg e4 "E|wall_seconds|12|exit|4|version|$check_version" \
+    --arg ver "$check_version" '.outcome == $w and .exit_status == $x
     and (if $v == "none" then .reason == "the check exited 3" and .verdict == null and .readings == []
            and .post == ["psql:/etc/recall/meaning-recall-check.sql:41: ERROR:  relation \"meaning_vectors\" does not exist", "E|wall_seconds|3|exit|3"]
            and .errors == [.post[0]]
          elif $v == "head" then (.reason | test("^its M line is not the run the check was given: head c{40} where a{40} was given$"))
          elif $v == "depth" then .reason == "readings at depths other than those passed: ask_part none one at L 40, D 40"
-         elif $v == "empty" then .reason == "no M line names the head, main and multiple the check ran with" and .post == [] and .output_tail == []
+         elif $v == "empty" then .reason == "no M line names the head, main and multiple the check ran with" and .post == []
+           and (.output_tail | length) == 1 and (.output_tail[0] | startswith("WAIT|ready|"))
          elif $v == "refused" then .reason == "the check exited 3" and .refused_input == "issue_x" and .unparsed == []
          elif $v == "refused-late" then .reason == "the check exited 3" and .refused_input == "Frozen_At" and .unparsed == []
+         elif $v == "two-pass" or $v == "pass-miss" then .reason == "2 verdict lines, where the check prints one" and .verdict == null and (.readings | length) == 2
+         elif $v == "maybe" then .reason == "the verdict \"maybe\" is none of pass, miss, no_proof and invalid" and .verdict == "maybe" and (.readings | length) == 2
+         elif $v == "stopped" and $dry != "" then .reason == null and .not_ready == $stop and .verdict == null and .post == [$e4]
+           and .wrapper == {wall_seconds: 12, exit: 4, version: $ver} and .unparsed == [] and .ready_at == null and .ready_waited_s == null
+         elif $v == "stopped" then .reason == ("the check stopped at setup on a copy the readiness wait found ready: STOPPED|not_ready|" + $stop)
+           and .not_ready == $stop and .post == [$e4] and .unparsed == [] and .ready_waited_s < 30
+         elif $v == "exit4" then .reason == "the check exited 4 with 0 STOPPED|not_ready lines, where its setup stop prints one" and .not_ready == null
+           and .post == [$e4]
          else .reason == null and .verdict == $v and (.readings | length) == 2 end)' <<<"$rec" >/dev/null ||
-    fail "recall.json of a check that ends $variant (exit $code) does not record the outcome $want: $rec"
+    fail "recall.json of a check that ends $variant (exit $code${dry:+, a dry run}) does not record the outcome $want: $rec"
   grep -qE '^delete job recall-' "$fake/recall-events" || fail "recall kept the Job of a check that ends $variant"
 done
 
@@ -13737,10 +13923,13 @@ in_order "job=$(awk -v j="$job" '$1 == "create" && $3 == j { print $4 }' "$fake/
   "cp=$(kline "cp $binary $job-r8m2c:/work/check/recall.test -c recall")" \
   "ready=$(kline "exec $job-r8m2c -c recall -- /bin/sh -c echo '$(sha256sum <"$binary" | cut -d' ' -f1)  /work/check/recall.test' | sha256sum -c --status && chmod 0755 /work/check/recall.test && touch /work/check/ready")" \
   "log=$(kline "logs job/$run-$job")"
-jq -e '.data == {"recall.args": "-test.run=^TestEachKindsMeaningWalkKeepsTheExactTopHundred$\n-test.timeout=150m\n", "recall.env": ""}' <<<"$(created_doc ConfigMap "$cm")" >/dev/null ||
-  fail "the binary's ConfigMap does not hold its args a line each and no env: $(created_doc ConfigMap "$cm")"
-[ "$(doc_of Job "$job" "$fake/created.yaml" | awk '$1 == "activeDeadlineSeconds:" { print $2 }')" = 1860 ] || fail "the binary's Job does not take --deadline's 1860 s"
-[ "$(framed recall.log)" = "$(recall_log go pass 0)" ] || fail "recall did not frame the binary's whole output as recall.log"
+jq -e '(.data | del(.["recall.ready"])) == {"recall.args": "-test.run=^TestEachKindsMeaningWalkKeepsTheExactTopHundred$\n-test.timeout=150m\n", "recall.env": ""}
+  and (.data["recall.ready"] | startswith("max=1800\n"))' <<<"$(created_doc ConfigMap "$cm")" >/dev/null ||
+  fail "the binary's ConfigMap does not hold its args a line each, no env and the readiness wait: $(created_doc ConfigMap "$cm")"
+[ "$(doc_of Job "$job" "$fake/created.yaml" | awk '$1 == "activeDeadlineSeconds:" { print $2 }')" = 3660 ] ||
+  fail "the binary's Job does not take --deadline's 1860 s and --ready-max's default 1800 s"
+[ "$(framed recall.log | sed 1d)" = "$(recall_log go pass 0)" ] && [[ $(framed recall.log | head -n1) == "WAIT|ready|"* ]] ||
+  fail "recall did not frame the readiness wait's line and the binary's whole output as recall.log"
 rec=$(framed recall.json)
 jq -e --arg sha "$(sha256sum <"$binary" | cut -d' ' -f1)" --arg c "$head_sha" '.check == {kind: "binary", sha256: $sha, server_commit: $c, inputs: []}
   and .command_sha256 == null and .exit_status == 0 and .outcome == "pass" and .verdict == "pass" and .depths_passed == {}
@@ -13771,7 +13960,57 @@ jq -e '.outcome == "no_result" and .reason == "the Job was cut at its deadline" 
   fail "recall.json of a Job cut at its deadline does not record no result: $(framed recall.json)"
 grep -qE '^delete job recall-' "$fake/recall-events" && grep -qE '^delete configmap recall-' "$fake/recall-events" ||
   fail "recall kept the Job or the ConfigMap of a Job cut at its deadline: $(cat "$fake/recall-events")"
-pass "recall runs the recall check in a Job of its own (the run's prefix, recall-<4 random bytes>, one pod of --image, backoffLimit 0, --deadline over two hours) with no ServiceAccount token and the instance's DSN alone under --check-dsn-env: the psql reference beside its --check-input files under their own names with its args and env, or a test binary the pod waits for until recall has copied it in and checked its sha256; it frames recall.json (the check's kind, sha256, commit and files, the depths passed, the outcome from the one verdict line, no result with its reason for a non-zero exit, another head, another depth, no verdict or a cut Job, each M, K, D and E line by its fields, the error lines and what to post) and recall.log under the run's name, takes no lock and puts the password on no command line; each flag, another instance's line, a binary with no commit and a check with no deadline among them, is refused before any Job"
+
+# polls2: the fill done at the third read; fill: never done; same-name: an index under the name
+# Postgres gives (project_key, kind, issue_key) on other columns, and no index on those columns.
+local same_name=$tmp/recall-indexes-same-name
+printf '%s\n' 'key|issues|issues_project_key_status_idx|1|project_key' 'key|issues|issues_project_key_status_idx|2|status' \
+  'key|search_items|search_items_project_key_kind_expr_idx|1|project_key' 'key|search_items|search_items_project_key_kind_expr_idx|2|kind' \
+  "key|search_items|search_items_project_key_kind_expr_idx|3|(author ->> 'id'::text)" \
+  'key|search_items|search_items_project_key_kind_issue_key_idx|1|project_key' 'key|search_items|search_items_project_key_kind_issue_key_idx|2|kind' \
+  'key|search_items|search_items_project_key_kind_issue_key_idx|3|status' \
+  'key|search_items|search_items_project_key_kind_written_at_idx|1|project_key' 'key|search_items|search_items_project_key_kind_written_at_idx|2|kind' \
+  'key|search_items|search_items_project_key_kind_written_at_idx|3|written_at' >"$same_name"
+for spec in "polls2 2 pass" "fill 1000 search_items_fill" "same-name 0 $stop_what"; do
+  read -r variant code want <<<"$spec"
+  rm -f -- "$fake/recall-ready-polls" "$fake/recall-indexes" "$fake/naps.log"
+  [ "$variant" != same-name ] || cp -- "$same_name" "$fake/recall-indexes"
+  : >"$fake/recall-events"
+  FAKE_RECALL_FILL_POLLS=$code run_cluster recall --namespace "$ns" --instance "$inst" --instance-file "$inst_file" --command-file "$check_sh" \
+    --check-input "$check_sql" --check-input "$worker_sql" --check-commit "$head_sha" --deadline 45m --ready-max 1m "${psql_args[@]}"
+  ((RC == 0)) || fail "recall whose copy is ready as $variant exited $RC: $(cat "$tmp/out")"
+  job=$(awk '$1 == "create" && $2 == "job" { print $3; exit }' "$fake/recall-events")
+  [ "$(doc_of Job "$job" "$fake/created.yaml" | awk '$1 == "activeDeadlineSeconds:" { print $2 }')" = 2760 ] ||
+    fail "the Job of a check whose copy is ready as $variant does not take --deadline's 2700 s and --ready-max's 60 s"
+  [ "$(cat "$fake/recall-ready-polls" 2>/dev/null)" = 3 ] && [ "$(grep -c ' 30$' "$fake/naps.log" 2>/dev/null)" = 2 ] ||
+    fail "the pod did not read the copy's readiness three times, 30 s apart, as $variant: $(cat "$fake/recall-ready-polls" 2>/dev/null) reads, naps $(cat "$fake/naps.log" 2>/dev/null)"
+  rec=$(framed recall.json)
+  if [ "$variant" = polls2 ]; then
+    [ "$(framed recall.log | sed 1d)" = "$want_log" ] && [[ $(framed recall.log | head -n1) == "WAIT|ready|"*"|60" ]] &&
+      jq -e '.outcome == "pass" and .not_ready == null and (.ready_at | type) == "string" and .ready_waited_s == 60' <<<"$rec" >/dev/null ||
+      fail "the check did not run once its copy was ready at the third read, 60 s in: $(framed recall.log | head -n1) $rec"
+  else
+    [ "$(framed recall.log)" = "WAIT|not_ready|$want|60" ] &&
+      jq -e --arg w "$want" '.outcome == "no_result" and .reason == "not ready after 1m" and .not_ready == $w and .ready_at == null
+        and .ready_waited_s == 60 and .exit_status == 124 and .verdict == null and .post == []' <<<"$rec" >/dev/null ||
+      fail "a copy not ready as $variant within --ready-max did not end with no check run, not ready after 1m, naming $want: $(framed recall.log) $rec"
+  fi
+done
+
+# A dry run skips the wait: its setup stop is the reading.
+rm -f -- "$fake/recall-ready-polls" "$fake/recall-indexes"
+: >"$fake/recall-events"
+run_cluster recall --namespace "$ns" --instance "$inst" --instance-file "$inst_file" --command-file "$check_sh" --check-input "$check_sql" \
+  --check-input "$worker_sql" --check-commit "$head_sha" --deadline 45m --dry-run "${psql_args[@]}"
+((RC == 0)) || fail "recall --dry-run exited $RC: $(cat "$tmp/out")"
+job=$(awk '$1 == "create" && $2 == "job" { print $3; exit }' "$fake/recall-events")
+cm=$(awk '$1 == "create" && $2 == "configmap" { print $3; exit }' "$fake/recall-events")
+[ "$(doc_of Job "$job" "$fake/created.yaml" | awk '$1 == "activeDeadlineSeconds:" { print $2 }')" = 2700 ] &&
+  jq -e '.data | has("recall.ready") | not' <<<"$(created_doc ConfigMap "$cm")" >/dev/null && [ ! -e "$fake/recall-ready-polls" ] &&
+  [ "$(framed recall.log)" = "$want_log" ] &&
+  jq -e '.outcome == "pass" and .ready_at == null and .ready_waited_s == null and .not_ready == null' <<<"$(framed recall.json)" >/dev/null ||
+  fail "recall --dry-run waited for the copy, or its Job is not bound by --deadline's 2700 s alone: $(cat "$fake/recall-ready-polls" 2>/dev/null) reads, $(framed recall.json)"
+pass "recall runs the recall check in a Job of its own (the run's prefix, recall-<4 random bytes>, one pod of --image, backoffLimit 0, --deadline over two hours and --ready-max) with no ServiceAccount token and the instance's DSN alone under --check-dsn-env: the psql reference beside its --check-input files under their own names with its args and env, or a test binary the pod waits for until recall has copied it in and checked its sha256; a counted check starts only once the pod, with the instance's login in psql's env, reads every 30 s the fill done and each pass index by its key columns, never its name, and a copy not ready within --ready-max runs no check; a --dry-run skips the wait; it frames recall.json (the check's kind, sha256, commit and files, the depths passed, the outcome from the one verdict line, setup_stop for a dry run's setup stop, no result with its reason for a non-zero exit, a counted copy's setup stop, another head, another depth, no verdict, two verdict lines, a verdict word other than the four, a copy not ready or a cut Job, not_ready, ready_at and ready_waited_s, each M, K, D and E line by its fields, the error lines and what to post) and recall.log under the run's name, takes no lock and puts the password on no command line; each flag, another instance's line, a binary with no commit, a check with no deadline and a dry run given --ready-max among them, is refused before any Job"
 }
 
 part_shape_window() {

@@ -11,20 +11,24 @@ body: |-
   and `shape` clone it, move the clone to a shape, wait until every large meaning graph is walkable
   by each kind's exact-read bound from the server build (`loadgen meaning-bounds`,
   `graph-walkable`), and replay the mix with headroom and restart steps timed from the moment the
-  instance accepts connections again (`loadgen prewarm-report`). `prepare` marks each restored
-  copy and records its freeze time; `cluster.sh recall` runs the meaning search's recall check on
-  a kept instance in a Job that holds only that instance's DSN and records the check's verdict;
-  `cluster.sh catalog` reads the Cloud Billing Catalog in a Job that `loadgen shape-price -catalog`
-  prices each shape from. `loadgen run` and
-  `neighbour-drive` end a warm-up or a window at a file the issue pod creates. The neighbour load
+  instance accepts connections again (`loadgen prewarm-report`). Each run starts sending load at
+  most 24 hours after its copy is ready (`shape --start-by`), and a copy's restore at most 24 hours
+  after the dump's snapshot. `prepare` marks each restored copy and records its freeze time;
+  `cluster.sh recall` runs the meaning search's recall check on a kept instance in a Job that holds
+  only that instance's DSN, waits for the copy's fill and pass indexes first, and records the
+  check's verdict, a dry run's setup stop or no result; `cluster.sh catalog` reads the Cloud
+  Billing Catalog in a Job that `loadgen shape-price -catalog` prices each shape from. `loadgen
+  run` and `neighbour-drive` end a warm-up at a file the issue pod creates. The neighbour load
   (`neighbour-profile`, `neighbour-schema`, `neighbour-seed`, `neighbour-drive`, `neighbour-cpu`)
   runs each other database's statements scaled to its measured work and its writes at ten times,
-  and posts the tier of their own instance. The judge reports the database's reads, the hot set,
-  disk rates against their limits, memory, the data cache, the resource that limits the shape, the
-  related checks' cross-project leg, and counts every degraded search answer above every search
-  limit. `loadgen shapes-report` decides the shared and alone cases with their ladders, the
-  late-run and window rules and the recall check's outcomes, and names the shape production takes;
-  `loadgen campaign-plan` plans each dump's places.
+  holds its CPU between its target and 10% above it over the hour and in the target's p95 and
+  highest minutes, posts its comparison beside production's figures, and posts the tier of their
+  own instance. The judge reports the database's reads, the hot set, disk rates against their
+  limits, memory, the data cache, the resource that limits the shape, the related checks'
+  cross-project leg, and counts every degraded search answer above every search limit. `loadgen
+  shapes-report` decides the shared and alone cases with their ladders, the late-run and
+  24-hour rules and the recall check's outcomes, posts what the named shape is worked out from,
+  and names the shape production takes; `loadgen campaign-plan` plans each dump's places.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502

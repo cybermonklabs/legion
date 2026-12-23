@@ -141,13 +141,22 @@ type campaignConfig struct {
 	// each run's claims are sized. DryRun says this campaign is the dry run, whose runs size their
 	// claims from every byte sent and which measures that growth; RecallOnly that it is the dry run's
 	// recall part alone, which makes no run.
-	HubGrowth     string           `json:"hub_growth,omitempty"`
-	Hub           *campaignHubFile `json:"hub,omitempty"`
-	DryRun        bool             `json:"dry_run,omitempty"`
-	RecallOnly    bool             `json:"recall_only,omitempty"`
-	ClusterSh     string           `json:"cluster_sh"`
-	Image         string           `json:"image"`
-	DispatchImage string           `json:"dispatch_image"`
+	HubGrowth  string           `json:"hub_growth,omitempty"`
+	Hub        *campaignHubFile `json:"hub,omitempty"`
+	DryRun     bool             `json:"dry_run,omitempty"`
+	RecallOnly bool             `json:"recall_only,omitempty"`
+	// DegradedCauses is the dry run's degraded-causes.json (-degraded-causes): each search route's
+	// degraded answers by class and cause, from which a cause outside the shape that alone spends a
+	// route's p99 budget holds every run until the database owner rules on it.
+	DegradedCauses string `json:"degraded_causes,omitempty"`
+	// DryRunSteps is the dry run's prepared copy's record, each step's start and end at multiple 1,
+	// and TenTimesSteps a copy's record at ten times, else none, the dump's prepared copy's own
+	// then: the basis posted with each question for the window's ruling.
+	DryRunSteps   string `json:"dry_run_steps,omitempty"`
+	TenTimesSteps string `json:"ten_times_steps,omitempty"`
+	ClusterSh     string `json:"cluster_sh"`
+	Image         string `json:"image"`
+	DispatchImage string `json:"dispatch_image"`
 	// BaseCommit is the main commit the head's build merged, whose build the base's control serves.
 	BaseCommit       string           `json:"base_commit"`
 	JobDeadline      campaignDuration `json:"job_deadline"`
@@ -210,6 +219,8 @@ type campaignConfig struct {
 	RecallGOARCH      string           `json:"recall_goarch,omitempty"`
 	RecallBuildLock   string           `json:"recall_build_lock,omitempty"`
 	RecallTime        campaignDuration `json:"recall_time,omitempty"`
+	// ReadyMax is how long a counted copy's recall Job waits for the copy to be ready for its check.
+	ReadyMax campaignDuration `json:"ready_max,omitempty"`
 	// DepthConstants maps each of the check's depths, <kind>_<l|d|one|x>, and its other inputs to the
 	// server build's constant PKG.NAME that sets it, read at each dump's server commit; the dry run
 	// gives each name the head does not map its stand-in value (StandIns), check doc v2's.
@@ -245,12 +256,22 @@ type campaignState struct {
 	NeighbourSchema string `json:"neighbour_schema,omitempty"`
 	InstancesAfter  string `json:"instances_after,omitempty"`
 	AloneExtra      string `json:"alone_extra,omitempty"`
-	// HeldRulings are the database's architect's rulings on held shapes, SHAPE=RULING:REFERENCE.
-	HeldRulings []string `json:"held_rulings,omitempty"`
+	// HeldRulings are the database owner's rulings on held shapes, SHAPE=RULING:REFERENCE, and
+	// WindowRulings the window's rulings on the holds it sent there; WindowQuestions are the
+	// questions posted for the window's ruling, each with its basis.
+	HeldRulings     []string                 `json:"held_rulings,omitempty"`
+	WindowRulings   []string                 `json:"window_rulings,omitempty"`
+	WindowQuestions []campaignWindowQuestion `json:"window_questions,omitempty"`
+	// DegradedRuling is the database owner's ruling on the dry run's degraded causes outside the
+	// shape that alone spend a search route's p99 budget, without which no run starts.
+	DegradedRuling string `json:"degraded_ruling,omitempty"`
 	// StopResolutions are the posted resolutions of stopped shapes, SHAPE=REFERENCE, and CaseNone the
 	// cases the database owner's spec says name none, CASE=REFERENCE.
 	StopResolutions []string `json:"stop_resolutions,omitempty"`
 	CaseNone        []string `json:"case_none,omitempty"`
+	// CopyRulings are the architect's rulings on copies that died on two dumps in a row,
+	// KEY@SNAPSHOT=REFERENCE, the second dump's snapshot.
+	CopyRulings []string `json:"copy_rulings,omitempty"`
 	// RecallFixes are the check owner's fixes of invalid checks, COPY@SNAPSHOT=REFERENCE, each run
 	// once on the copy's host instance while it lives; RecallVersions each version of the check, the
 	// start's first, then each a fix or a new head brought.
@@ -284,6 +305,9 @@ type campaignChecks struct {
 	Room campaignRoom `json:"room"`
 	// Legs are the server commit's store migrations that add each leg column to related_checks.
 	Legs map[string]string `json:"legs"`
+	// DegradedOutside are the dry run's degraded causes outside the shape that alone spend a
+	// search route's p99 budget.
+	DegradedOutside []string `json:"degraded_outside,omitempty"`
 }
 
 // campaignLegColumns are related_checks' columns of the cross-project leg: its time, whether it was
@@ -350,7 +374,6 @@ type campaignDump struct {
 	Plan         string          `json:"plan,omitempty"`
 	Headroom     *bool           `json:"headroom"`
 	Done         string          `json:"done,omitempty"`
-	WindowLate   bool            `json:"window_late,omitempty"`
 	// ServerCommit is the head's commit the dump's runs serve. Bounds are the exact-read bounds,
 	// one KIND>N or KIND>=N for each kind as meaning-bounds gives them at it, BoundsRecord its
 	// record of them, and Depths each of the check's depths there, by its name. RecallMissed is
@@ -373,12 +396,17 @@ type campaignCopy struct {
 	Job      string   `json:"job"`
 	Instance string   `json:"instance,omitempty"`
 	// Ready is when the copy was frozen and counted, or its move finished: its runs clone from then.
+	// BuildStart is when its build began, its restore's start (a move's is its prepared copy's).
 	// FrozenAt is when the copy server read its clock after the freeze, the time the check holds the
 	// copy's rows and queries to; a derive's is its prepared copy's, as every clone's. Multiple is the
 	// copy's multiple, copy.json's.
-	Ready    *time.Time `json:"ready,omitempty"`
-	FrozenAt *time.Time `json:"frozen_at,omitempty"`
-	Multiple int        `json:"multiple,omitempty"`
+	Ready      *time.Time `json:"ready,omitempty"`
+	BuildStart *time.Time `json:"build_start,omitempty"`
+	FrozenAt   *time.Time `json:"frozen_at,omitempty"`
+	Multiple   int        `json:"multiple,omitempty"`
+	// Dead says why the sweeper deleted the copy's instance before it was ready, or before a run of
+	// it could clone it: its runs on the dump go to the next dump.
+	Dead string `json:"dead,omitempty"`
 	// StepMemory is the instance's highest memory use in each step its record times.
 	StepMemory []campaignStepMemory `json:"step_memory,omitempty"`
 	// Recall is the copy's recall check on the dump.
@@ -407,6 +435,9 @@ type campaignCopyRecall struct {
 	FixWaits string `json:"fix_waits,omitempty"`
 	Awaiting string `json:"awaiting,omitempty"`
 	WaitHost string `json:"wait_host,omitempty"`
+	// WaitedNoHold is whether the check waited on the dump for an input that counts toward no hold:
+	// the campaign's corrected input after an input refusal, or a fix's version's dry run.
+	WaitedNoHold bool `json:"waited_no_hold,omitempty"`
 }
 
 // campaignRecallAttempt is one recall Job on the instance of a copy's host run, which pauses after
@@ -494,11 +525,14 @@ type campaignJob struct {
 	// whether a decision took its verdict, or its end with none.
 	Planned *campaignPlannedRun `json:"planned,omitempty"`
 	Late    string              `json:"late,omitempty"`
-	Store   *campaignRunStore   `json:"store,omitempty"`
-	Step4   *campaignStep4      `json:"step_4,omitempty"`
-	Yielded string              `json:"yielded,omitempty"`
-	Resumed bool                `json:"resumed,omitempty"`
-	Decided bool                `json:"decided,omitempty"`
+	// PlaceAt is when a queued run was first offered a place with room for its store, from which
+	// its lateness for want of a place is read.
+	PlaceAt *time.Time        `json:"place_at,omitempty"`
+	Store   *campaignRunStore `json:"store,omitempty"`
+	Step4   *campaignStep4    `json:"step_4,omitempty"`
+	Yielded string            `json:"yielded,omitempty"`
+	Resumed bool              `json:"resumed,omitempty"`
+	Decided bool              `json:"decided,omitempty"`
 	// PrewarmSessions are the session counts the run's prewarm steps carry and what each was
 	// computed from.
 	PrewarmSessions []campaignPrewarmSessions `json:"prewarm_sessions,omitempty"`
@@ -704,6 +738,15 @@ func (c *campaign) run(ctx context.Context) error {
 			return err
 		}
 	}
+	// A cause outside the shape that alone spends a search route's p99 budget would fail every shape
+	// alike, so nothing is made before the database owner rules on it.
+	if checks := c.st.Checks; c.st.Outcome == nil && checks != nil && len(checks.DegradedOutside) > 0 && c.st.DegradedRuling == "" {
+		if err := c.writeResults(); err != nil {
+			return err
+		}
+		return fmt.Errorf("%w: in the dry run, %s: the database owner's ruling on it, -degraded-ruling REFERENCE, before any run starts",
+			errCampaignWaits, strings.Join(checks.DegradedOutside, "; "))
+	}
 	// The dry run's recall part alone makes one copy and runs no run, so it prices nothing.
 	recallOnly := c.st.Config.RecallOnly
 	if c.st.Outcome == nil && c.st.Catalog == nil && !recallOnly {
@@ -739,9 +782,12 @@ func (c *campaign) run(ctx context.Context) error {
 			}
 			c.say("dump %d (snapshot %s) runs no more: %s; take the campaign up on the next dump with -resume -dump-bucket, -dump-prefix and -dump-snapshot",
 				d.Index, stampUTC(d.Snapshot), d.Done)
+			if waits := c.deadCopies(d); waits != "" {
+				return fmt.Errorf("%w: %s", errCampaignWaits, waits)
+			}
 			return errCampaignNextDump
 		}
-		if err := c.copies(ctx, d); err != nil || c.st.Outcome != nil {
+		if err := c.copies(ctx, d); err != nil || c.st.Outcome != nil || d.Done != "" {
 			if err != nil {
 				return err
 			}
@@ -816,6 +862,8 @@ func (c *campaign) end(o campaignOutcome) error {
 // has an image, the head's build marks a degraded search answer on its request line, the head's
 // store migrations add the related checks' leg columns, production's instance is out of the scratch
 // prefix's reach, and the namespace's room for the runs' hubs holds each first run's least store.
+// It keeps the dry run's degraded causes outside the shape that alone spend a search route's p99
+// budget, for which no run starts until the database owner rules.
 func (c *campaign) check(ctx context.Context) error {
 	cfg := c.st.Config
 	checks := campaignChecks{At: c.now()}
@@ -896,6 +944,11 @@ func (c *campaign) check(ctx context.Context) error {
 		if err := c.refuseLeastStores(firsts, checks.Room); err != nil {
 			return err
 		}
+		degraded, _, err := readStepFile[campaignDegraded](cfg.DegradedCauses, "degraded causes", "the dry run's degraded-causes.json", false)
+		if err != nil {
+			return err
+		}
+		checks.DegradedOutside = degraded.outside()
 	}
 	if err := writeIndentedJSON(c.path("checks.json"), checks); err != nil {
 		return err
@@ -904,6 +957,10 @@ func (c *campaign) check(ctx context.Context) error {
 	c.say("checks: %s; %s; the base %s is the head's merge base with origin/main, served as %s; %d of the head build's %d search answers in %s carry %s=",
 		checks.ProdInstanceNotScratch, checks.QueryDelays, checks.BaseMergeBase, checks.BaseImage, checks.DegradedSearchLines, checks.SearchLines,
 		cfg.DegradedEvidence, searchDegradedField)
+	if len(checks.DegradedOutside) > 0 {
+		c.say("FOR THE DATABASE OWNER: in the dry run, %s; no run starts until the database owner rules on it (-resume -degraded-ruling REFERENCE)",
+			strings.Join(checks.DegradedOutside, "; "))
+	}
 	return c.save()
 }
 
@@ -1265,10 +1322,19 @@ func (c *campaign) copies(ctx context.Context, d *campaignDump) error {
 			return err
 		}
 	}
+	// A copy's build starts at its restore, at most 24 hours after the dump's snapshot: a copy whose
+	// restore would start later is void and makes nothing.
+	_, by := copyWindow(d.Snapshot)
 	var prepared *campaignJob
 	var restores []*campaignJob
 	for _, cp := range d.Copies {
-		if cp.Role != campaignRolePrepare {
+		if cp.Role != campaignRolePrepare || cp.Dead != "" {
+			continue
+		}
+		if c.job(cp.Job) == nil && c.now().After(by) {
+			if err := c.copyDied(d, cp, fmt.Sprintf("void: its restore would start at %s, past %s, 24 hours after the dump's snapshot", stampUTC(c.now()), stampUTC(by))); err != nil {
+				return err
+			}
 			continue
 		}
 		j, err := c.copyJob(ctx, d, cp)
@@ -1282,23 +1348,31 @@ func (c *campaign) copies(ctx context.Context, d *campaignDump) error {
 	}
 	// The prepared copy's runs clone at its ready time and the move to Hyperdisk starts at its
 	// freeze; every restore is followed meanwhile, so one ready by then serves the first wave too,
-	// and the rest end beside the waves.
-	if err := c.drive(ctx, restores, 0, func() bool { return prepared.Fetched }); err != nil || c.st.Outcome != nil {
+	// and the rest end beside the waves. A prepared copy that is gone holds nothing.
+	if err := c.drive(ctx, restores, 0, func() bool { return prepared == nil || prepared.Fetched }); err != nil || c.st.Outcome != nil {
 		return err
+	}
+	if prepared != nil {
+		if err := c.copyEnded(ctx, prepared); err != nil || c.st.Outcome != nil || d.Done != "" {
+			return err
+		}
 	}
 	for _, cp := range d.Copies {
 		j := c.job(cp.Job)
-		if cp.Role == campaignRoleDerive && j == nil {
+		if cp.Role == campaignRoleDerive && j == nil && cp.Dead == "" {
 			var err error
 			if j, err = c.copyJob(ctx, d, cp); err != nil {
 				return err
 			}
 		}
-		if j.Fetched {
+		if j != nil && j.Fetched {
 			if err := c.copyEnded(ctx, j); err != nil || c.st.Outcome != nil {
 				return err
 			}
 		}
+	}
+	if !slices.ContainsFunc(d.Copies, func(cp *campaignCopy) bool { return cp.Dead == "" }) {
+		return c.endDump(d, fmt.Sprintf("every copy of dump %d is gone, so it makes no run: the next dump owes them, counting toward no stop and no hold", d.Index))
 	}
 	return nil
 }
@@ -1326,15 +1400,22 @@ func (c *campaign) copyJob(ctx context.Context, d *campaignDump, cp *campaignCop
 	return j, nil
 }
 
-// copyEnded takes up an ended copy Job once its files are read: a failed prepared copy stops the
-// campaign, another failed copy stops the shapes it serves, and a ready one gives its instance and
-// each step's highest memory use.
+// copyEnded takes up an ended copy Job once its files are read: a copy the sweeper deleted before it
+// was ready, or a move that failed, is gone (copyDied); otherwise a failed prepared copy stops the
+// campaign, another failed copy stops the shapes it serves, and a ready one gives its instance, its
+// build's start and each step's highest memory use.
 func (c *campaign) copyEnded(ctx context.Context, j *campaignJob) error {
 	d := c.st.Dumps[j.Dump-1]
 	cp := d.Copies[slices.IndexFunc(d.Copies, func(cp *campaignCopy) bool { return cp.Job == j.Name })]
 	if j.State == jobFailed {
-		if slices.ContainsFunc(c.st.Stops, func(s campaignStop) bool { return s.Copy == cp.Job }) {
+		if slices.ContainsFunc(c.st.Stops, func(s campaignStop) bool { return s.Copy == cp.Job }) || cp.Dead != "" {
 			return nil
+		}
+		if deleteAfter, err := time.Parse(time.RFC3339, argAfterFlag(j.Args, "--delete-after")); err == nil && j.EndedAt != nil && !j.EndedAt.Before(deleteAfter) {
+			return c.copyDied(d, cp, fmt.Sprintf("its instance's life ended at %s, before it was ready (Job %s: %s)", stampUTC(deleteAfter), j.Name, cmp.Or(j.Failure, "no reason given")))
+		}
+		if cp.Role == campaignRoleDerive {
+			return c.copyDied(d, cp, fmt.Sprintf("its move (Job %s) failed: %s", j.Name, cmp.Or(j.Failure, "no reason given")))
 		}
 		why := fmt.Sprintf("dump %d's copy %s (Job %s) failed: %s", d.Index, cp.Key, j.Name, cmp.Or(j.Failure, "no reason given"))
 		if cp.Key == tableCopyPrepared {
@@ -1352,11 +1433,20 @@ func (c *campaign) copyEnded(ctx context.Context, j *campaignJob) error {
 		if err != nil {
 			return fmt.Errorf("the copy %s: %w", cp.Key, err)
 		}
+		type copyStep struct {
+			Step      string     `json:"step"`
+			StartedAt *time.Time `json:"started_at"`
+		}
 		rec, _, err := readStepFile[struct {
 			FrozenAt    *time.Time `json:"frozen_at"`
 			FinishedAt  *time.Time `json:"finished_at"`
 			GuardBefore string     `json:"guard_before"`
 			GuardAfter  string     `json:"guard_after"`
+			Steps       []copyStep `json:"steps"`
+			Mark        *struct {
+				SHA256   string `json:"sha256"`
+				Instance string `json:"instance"`
+			} `json:"mark"`
 		}](filepath.Join(j.Dir, campaignLastFile[j.Role]), "copy record", "a copy's record", false)
 		if err != nil {
 			return err
@@ -1366,9 +1456,15 @@ func (c *campaign) copyEnded(ctx context.Context, j *campaignJob) error {
 		}
 		if cp.Role == campaignRoleDerive {
 			prepared, _ := c.copyOf(d, "")
-			cp.FrozenAt, cp.Multiple = prepared.FrozenAt, prepared.Multiple
+			cp.FrozenAt, cp.Multiple, cp.BuildStart = prepared.FrozenAt, prepared.Multiple, prepared.BuildStart
 		} else {
 			cp.FrozenAt = rec.FrozenAt
+			if i := slices.IndexFunc(rec.Steps, func(s copyStep) bool { return s.Step == "restore" }); i >= 0 {
+				cp.BuildStart = rec.Steps[i].StartedAt
+			}
+			if cp.BuildStart == nil {
+				return fmt.Errorf("the copy %s's %s times no restore step, the start of its build, from which its runs' 24 hours are posted", cp.Key, campaignLastFile[j.Role])
+			}
 			if c.st.Config.RecallCommand != "" || c.st.Config.RecallTestPackage != "" {
 				copied, _, err := readStepFile[struct {
 					Multiple int `json:"multiple"`
@@ -1380,9 +1476,10 @@ func (c *campaign) copyEnded(ctx context.Context, j *campaignJob) error {
 			}
 		}
 		// The dry run shows the guard refusing the copy before its mark and passing it after.
-		if c.st.Config.DryRun && cp.Role == campaignRolePrepare && (rec.GuardBefore != "refused" || rec.GuardAfter != "passed") {
-			return fmt.Errorf("the dry run's copy %s's %s holds guard_before %q and guard_after %q, not refused before the mark and passed after it",
-				cp.Key, campaignLastFile[j.Role], rec.GuardBefore, rec.GuardAfter)
+		if c.st.Config.DryRun && cp.Role == campaignRolePrepare && (rec.GuardBefore != "refused" || rec.GuardAfter != "passed" ||
+			rec.Mark == nil || rec.Mark.SHA256 == "" || rec.Mark.Instance != inst.Name) {
+			return fmt.Errorf("the dry run's copy %s's %s holds guard_before %q, guard_after %q and the mark %+v, not refused before a mark made on its instance %s and passed after it",
+				cp.Key, campaignLastFile[j.Role], rec.GuardBefore, rec.GuardAfter, rec.Mark, inst.Name)
 		}
 		cp.Instance = inst.Name
 		c.say("dump %d: the copy %s is ready on %s", d.Index, cp.Key, inst.Name)
@@ -1398,31 +1495,54 @@ func (c *campaign) copyEnded(ctx context.Context, j *campaignJob) error {
 
 // makeRun makes a queued run once its copy is ready and its least store fits the room, as this
 // poll read it, with its args then, so its instance's delete_after counts from its create. A run
-// whose copy failed fails; one whose copy, or place, comes too late for its clone to be made and
-// patched within the dump's 24 hours is late and never made. It answers whether it made the run.
+// whose copy failed fails; one whose copy died, or that is late by its 24 hours (lateness), is never
+// made and goes to the next dump. It answers whether it made the run.
 func (c *campaign) makeRun(ctx context.Context, j *campaignJob, room campaignRoom) (bool, error) {
 	cfg := c.st.Config
 	d := c.st.Dumps[j.Dump-1]
-	cp, _ := c.copyOf(d, j.Shape)
-	deadline := d.Snapshot.Add(dumpReplayWithin)
-	clone := time.Duration(cfg.Clone)
-	switch {
-	case cp.Instance == "" && c.job(cp.Job) != nil && c.job(cp.Job).State == jobFailed:
+	cp, from := c.copyOf(d, j.Shape)
+	made := c.job(cp.Job)
+	if cp.Instance == "" && made != nil && made.State == jobFailed && cp.Dead == "" && cp.Role != campaignRoleDerive {
 		at := c.now()
 		j.State, j.EndedAt, j.Failure, j.Fetched = jobFailed, &at, "its copy "+cp.Key+" failed", true
 		return false, c.save()
-	case cp.Instance == "" && !c.now().Add(clone).After(deadline):
+	}
+	if cp.Ready != nil && cp.Dead == "" && made != nil {
+		if life, err := time.Parse(time.RFC3339, argAfterFlag(made.Args, "--delete-after")); err == nil && c.now().Add(time.Duration(cfg.Clone)).After(life) {
+			if err := c.copyDied(d, cp, fmt.Sprintf("its instance's life ends at %s, before a run of it could be cloned", stampUTC(life))); err != nil {
+				return false, err
+			}
+		}
+	}
+	if cp.Dead != "" {
+		if c.moveLost(cp) {
+			return false, c.late(j, true, false, "late from its own steps: its move "+cp.Key+" is gone: "+cp.Dead)
+		}
+		j.State, j.Late = jobLate, "its copy "+cp.Key+" is gone: "+cp.Dead
+		c.say("dump %d, wave %d: %s's %s run goes to the next dump, counting toward no stop and no hold: %s", j.Dump, j.Wave, j.Shape, j.Kind, j.Late)
+		return false, c.save()
+	}
+	if from.Ready == nil {
 		return false, nil
-	case cp.Instance == "":
-		return false, c.late(j, true, fmt.Sprintf("its copy %s was not ready by %s, in time for its clone to be made and patched within 24 hours of the snapshot", cp.Key, stampUTC(deadline.Add(-clone))))
-	case cp.Ready.Add(clone).After(deadline):
-		return false, c.late(j, true, fmt.Sprintf("its copy %s was ready at %s, too late for its clone to be made and patched by %s", cp.Key, stampUTC(*cp.Ready), stampUTC(deadline)))
-	case c.now().Add(clone).After(deadline):
-		return false, c.late(j, false, fmt.Sprintf("no place freed by %s, in time for its clone to be made and patched within 24 hours of the snapshot", stampUTC(deadline.Add(-clone))))
 	}
 	store, err := c.storeFor(j, room)
-	if err != nil || (store == nil && !cfg.DryRun) {
+	if err != nil {
 		return false, err
+	}
+	placed := store != nil || cfg.DryRun
+	if placed && j.PlaceAt == nil {
+		at := c.now()
+		j.PlaceAt = &at
+		if err := c.save(); err != nil {
+			return false, err
+		}
+	}
+	if late, why := c.lateness(d, j); late != "" {
+		own := late != runLateForPlace
+		return false, c.late(j, own, own && waitsOnVerdicts(j.Kind) && c.recallOf(d, cp).WaitedNoHold, why)
+	}
+	if cp.Instance == "" || !placed {
+		return false, nil
 	}
 	args, sessions, step4, err := c.shapeArgs(d, *j.Planned, j.Wave, store, c.pausesForCheck(d, cp, j.Kind))
 	if err != nil {
@@ -1439,11 +1559,131 @@ func (c *campaign) makeRun(ctx context.Context, j *campaignJob, room campaignRoo
 	return true, c.create(ctx, j)
 }
 
-// late keeps a queued run from being made, too late for its dump's 24 hours, and marks it so in its
-// wave's plan, which shapes-report reads: late from its copy (copy_fits false), else for want of a
-// place (clone_fits false). A second run and its two controls move together, so those of its trio
-// not made yet go with it.
-func (c *campaign) late(j *campaignJob, fromCopy bool, why string) error {
+// lateness is whether queued run j of dump d is late, and why, as runLate classes it: its 24 hours
+// (runWindow) run from the ready time of the copy it is timed from, its own or a move's prepared
+// copy. It is late for want of a place where no place with room for its store was free for it
+// (PlaceAt, now while none was), the runs ahead of it in the order holding them, in time for its
+// clone to be made and patched before them while its own steps were done: its own copy (n4-48's
+// move) ready, and the run queued, which a run that waits for verdicts is only once they came;
+// otherwise late from its own steps.
+func (c *campaign) lateness(d *campaignDump, j *campaignJob) (string, string) {
+	cp, from := c.copyOf(d, j.Shape)
+	clone := time.Duration(c.st.Config.Clone)
+	_, startBy := runWindow(*from.Ready)
+	own, place := c.now(), c.now()
+	if cp.Ready != nil {
+		own = maxTime(*cp.Ready, j.CreatedAt)
+	}
+	if j.PlaceAt != nil {
+		place = *j.PlaceAt
+	}
+	switch late := runLate(startBy, c.now(), place, own, clone); late {
+	case "":
+		return "", ""
+	case runLateForPlace:
+		return late, fmt.Sprintf("late for want of a place: no place with room for its store freed by %s, in time for its clone to be made and patched before its start by %s, 24 hours after its copy %s was ready",
+			stampUTC(startBy.Add(-clone)), stampUTC(startBy), from.Key)
+	default:
+		return late, fmt.Sprintf("late from its own steps: its copy %s was not ready by %s, in time for its clone to be made and patched before its start by %s, 24 hours after the copy %s was ready",
+			cp.Key, stampUTC(startBy.Add(-clone)), stampUTC(startBy), from.Key)
+	}
+}
+
+// waitsOnVerdicts is whether a run of kind is queued only once its case's verdicts came: a second
+// run and its controls.
+func waitsOnVerdicts(kind shapeRunKind) bool {
+	return kind == shapeKindSecond || kind.control()
+}
+
+// copyDied takes up copy cp of dump d gone, why: void, its restore too late; the sweeper deleted its
+// instance before it was ready or before a run of it could clone it; or its move failed. Its queued
+// runs on the dump go to the next dump: late from their own steps where it is n4-48's move
+// (moveLost), else as shapes-report's -copy-died moves them, counting toward no stop and no hold. A
+// prepared copy gone before it was ready takes with it the copies to be made from it not yet made
+// (the A' copy, n4-48's move); those made go on with their runs.
+func (c *campaign) copyDied(d *campaignDump, cp *campaignCopy, why string) error {
+	cp.Dead = why
+	c.say("dump %d: the copy %s is gone: %s; its queued runs on the dump go to the next dump, %s", d.Index, cp.Key, why,
+		map[bool]string{true: "late from their own steps", false: "counting toward no stop and no hold"}[c.moveLost(cp)])
+	if cp.Key == tableCopyPrepared && cp.Ready == nil {
+		for _, o := range d.Copies {
+			if o != cp && o.Dead == "" && c.job(o.Job) == nil && (o.Role == campaignRoleDerive || o.Key == tableCopyAPrime) {
+				o.Dead = "its prepared copy is gone: " + why
+				c.say("dump %d: the copy %s, to be made from the prepared copy, goes with it", d.Index, o.Key)
+			}
+		}
+	}
+	return c.save()
+}
+
+// moveLost is whether copy cp is n4-48's move, made and then failed or died, which its runs' own
+// steps hold; a move never made because its prepared copy was gone is not.
+func (c *campaign) moveLost(cp *campaignCopy) bool {
+	return cp.Role == campaignRoleDerive && c.job(cp.Job) != nil
+}
+
+// diedCopies are shapes-report's -copy-died flags: each gone copy, as -plan's copies name it, on its
+// dump, but a move its runs' own steps hold.
+func (c *campaign) diedCopies() []string {
+	var args []string
+	for _, d := range c.st.Dumps {
+		for _, cp := range d.Copies {
+			if cp.Dead != "" && !c.moveLost(cp) {
+				args = append(args, "-copy-died", cp.Key+"@"+stampUTC(d.Snapshot))
+			}
+		}
+	}
+	return args
+}
+
+// endDump ends dump d, why: the next dump owes its runs.
+func (c *campaign) endDump(d *campaignDump, why string) error {
+	d.Done = why
+	c.st.Decisions = append(c.st.Decisions, campaignDecision{At: c.now(), Dump: d.Index, Done: why})
+	return c.save()
+}
+
+// deadCopies says each copy made that died on dump d and on the dump before it with no ruling taken
+// on it yet (-copy-ruling), posted for the architect with each copy's step times; "" for none. A copy
+// never made, void or gone with its prepared copy, did not die.
+func (c *campaign) deadCopies(d *campaignDump) string {
+	if d.Index < 2 {
+		return ""
+	}
+	before := c.st.Dumps[d.Index-2]
+	died := func(cp *campaignCopy) bool { return cp.Dead != "" && c.job(cp.Job) != nil }
+	var waits []string
+	for _, cp := range d.Copies {
+		i := slices.IndexFunc(before.Copies, func(o *campaignCopy) bool { return o.Key == cp.Key && died(o) })
+		key := cp.Key + "@" + stampUTC(d.Snapshot)
+		if !died(cp) || i < 0 || slices.ContainsFunc(c.st.CopyRulings, func(r string) bool { return strings.HasPrefix(r, key+"=") }) {
+			continue
+		}
+		waits = append(waits, fmt.Sprintf("the copy %s died on dumps %d and %d in a row (%s; then %s), its steps on dump %d: %s, and on dump %d: %s: the architect's ruling on it, -copy-ruling %s=REFERENCE",
+			cp.Key, before.Index, d.Index, before.Copies[i].Dead, cp.Dead, before.Index, c.copySteps(before.Copies[i]), d.Index, c.copySteps(cp), key))
+	}
+	return strings.Join(waits, "; ")
+}
+
+// copySteps is each step's start and end that copy cp's record times.
+func (c *campaign) copySteps(cp *campaignCopy) string {
+	j := c.job(cp.Job)
+	if j == nil || !j.Fetched {
+		return "no record"
+	}
+	steps, err := readCampaignSteps(filepath.Join(j.Dir, campaignLastFile[j.Role]))
+	if err != nil {
+		return "no record: " + err.Error()
+	}
+	return stepsText(steps)
+}
+
+// late keeps a queued run from being made, too late for its 24 hours, and marks it so in its wave's
+// plan, which shapes-report reads: late from its own steps (copy_fits false), with recallWait
+// (recall_wait) where its case's verdicts waited only on a recall check that counts toward no hold,
+// else for want of a place (clone_fits false). A second run and its two controls move together, so
+// those of its trio not made yet go with it.
+func (c *campaign) late(j *campaignJob, fromCopy, recallWait bool, why string) error {
 	trio := func(k shapeRunKind) bool { return k == shapeKindSecond || k.control() }
 	for _, o := range c.st.Jobs {
 		if o != j && (o.Role != campaignRoleShape || o.State != jobQueued || o.Dump != j.Dump || o.Wave != j.Wave || o.Shape != j.Shape || !trio(o.Kind) || !trio(j.Kind)) {
@@ -1454,7 +1694,7 @@ func (c *campaign) late(j *campaignJob, fromCopy bool, why string) error {
 			for i := range w.Runs {
 				if w.Dump == o.Dump && w.Runs[i].Job == o.Name {
 					w.Runs[i].Fits = false
-					if err := markPlanUnfit(w.Plan, []int{w.Runs[i].PlanIndex}, fromCopy); err != nil {
+					if err := markPlanUnfit(w.Plan, []int{w.Runs[i].PlanIndex}, fromCopy, recallWait); err != nil {
 						return err
 					}
 				}
@@ -1597,7 +1837,7 @@ func (c *campaign) taking(s campaignRunStore, step4 float64) campaignRunStore {
 }
 
 // postStores posts, in the dry run, the bytes each of its runs' hubs was sized for, as shape.json's
-// hub_claim gives them (every byte sent, for the step-4 window --prewarm-past-60-size and the rate
+// hub_claim gives them (every byte sent, for the restart window's --prewarm-past-60-size and the rate
 // step_4_plan gives), and each campaign first run's least and full store, stream by stream, from
 // the growth its runs measured, beside the namespace's room read now, in dry-run-stores.json.
 func (c *campaign) postStores(ctx context.Context) error {
@@ -1878,7 +2118,8 @@ var campaignSetFlags = []string{"--namespace", "--prepared", "--instance-part", 
 	"--neighbour-profile", "--drop-neighbours", "--wave", "--run-kind", "--base-build", "--dispatch-image", "--dispatch-commit",
 	"--headroom", "--headroom-duration", "--prewarm", "--prewarm-duration", "--prewarm-at", "--prewarm-past-60", "--prewarm-past-60-size",
 	"--prewarm-scope-bytes", "--warmup", "--duration", "--fault-delay", "--dump-bucket", "--dump-prefix", "--before-multiply-sql", "--shapes",
-	"--hub-claim-bytes", "--pause-after-measured", "--pause-max", "--mark-sql", "--guard-sql", "--neighbour-prefix"}
+	"--hub-claim-bytes", "--pause-after-measured", "--pause-max", "--mark-sql", "--guard-sql", "--neighbour-prefix",
+	"--copy-build-start", "--copy-ready-at", "--start-by"}
 
 func (c *campaign) toolArgs() []string {
 	return append(c.scratchToolArgs(), "--prod-address", c.st.Config.ProdAddress)
@@ -2184,8 +2425,9 @@ func campaignDepthNames() []string {
 }
 
 // campaignCheckInputs are the check's other inputs from the server build's constants, mapped and
-// passed like its depths: the filter count bound and the capped scan's cap.
-var campaignCheckInputs = []string{"t", "cap"}
+// passed like its depths: the filter count bound, the capped scan's cap and the filter pass's row
+// bound of documents and of comments.
+var campaignCheckInputs = []string{"t", "cap", "document_r", "comment_r"}
 
 // campaignCheckNames are the names -depth-constant maps: the check's depths and its other inputs.
 func campaignCheckNames() []string {
@@ -2255,6 +2497,13 @@ func (c *campaign) recallArgs(ctx context.Context, d *campaignDump, cp *campaign
 	file := filepath.Join(host.Dir, shapeInstanceFile)
 	args := []string{campaignRoleRecall, "--namespace", cfg.Namespace, "--instance", instance, "--instance-file", file,
 		"--deadline", clusterSeconds(campaignDuration(deadline))}
+	// A dry run's setup stop is its reading of a head without the pass indexes; a counted copy's
+	// check starts once the copy is ready for it.
+	if cfg.DryRun {
+		args = append(args, "--dry-run")
+	} else {
+		args = append(args, "--ready-max", clusterSeconds(cfg.ReadyMax))
+	}
 	inst, err := readCampaignInstance(host.Dir)
 	if err != nil {
 		return nil, fmt.Errorf("the recall check's host %s: %w", host.Name, err)
@@ -2344,15 +2593,24 @@ func (c *campaign) recallBound() time.Duration {
 	return time.Duration(c.version().Time) + campaignRecallMargin
 }
 
-// refuseUnfitTime refuses a check's given time t, flag's, whose attempt and rerun, each t and
-// campaignRecallMargin, and campaignRecallStart to start them take more than a shape's first run's
-// instance leaves its check.
+// readyMax is how long a counted copy's recall Job may wait for the copy to be ready before its
+// check, which its Job and its host's pause hold beside recallBound; a dry run's waits for none.
+func (c *campaign) readyMax() time.Duration {
+	if c.st.Config.DryRun {
+		return 0
+	}
+	return time.Duration(c.st.Config.ReadyMax)
+}
+
+// refuseUnfitTime refuses a check's given time t, flag's, whose attempt and rerun, each t,
+// campaignRecallMargin and the wait for the copy to be ready, and campaignRecallStart to start them
+// take more than a shape's first run's instance leaves its check.
 func (c *campaign) refuseUnfitTime(flag string, t campaignDuration) error {
-	need := 2*(time.Duration(t)+campaignRecallMargin) + campaignRecallStart
+	need := 2*(time.Duration(t)+campaignRecallMargin+c.readyMax()) + campaignRecallStart
 	for _, s := range c.table.Shapes {
 		if life := c.checkLife(s, campaignPlannedRun{Shape: s.Name, Kind: shapeKindFirst, Headroom: true}); life < need {
-			return fmt.Errorf("the recall check's given time %s %s does not fit: an attempt and its rerun, each the given time and %s, and %s to start them, take %s, more than the %s %s's first run's instance leaves its check (its %s life less %s, its clone, warm-up, window and later steps)",
-				flag, time.Duration(t), campaignRecallMargin, campaignRecallStart, need, life, s.Name, campaignDeleteAfter, campaignLifeMargin)
+			return fmt.Errorf("the recall check's given time %s %s does not fit: an attempt and its rerun, each the given time, %s and the %s wait for the copy to be ready, and %s to start them, take %s, more than the %s %s's first run's instance leaves its check (its %s life less %s, its clone, warm-up, window and later steps)",
+				flag, time.Duration(t), campaignRecallMargin, c.readyMax(), campaignRecallStart, need, life, s.Name, campaignDeleteAfter, campaignLifeMargin)
 		}
 	}
 	return nil
@@ -2479,7 +2737,7 @@ func (c *campaign) recallBinary(ctx context.Context, server string, v *campaignR
 
 // recallVersionInputs are the names of the inputs a check of version v passes, as the check names
 // them: the env variables and the DSN's, and each psql -v name (the guard's prefixes, frozen_at, the
-// 22 constants, and v's own values and constants); to the Go test (goTest), the DSN's in
+// 24 constants, and v's own values and constants); to the Go test (goTest), the DSN's in
 // DISPATCH_BENCH_DATABASE_URL, and each -v name in capitals after CB_RECALL_ beside
 // CB_RECALL_HEAD_SHA and CB_RECALL_MAIN_SHA.
 func recallVersionInputs(goTest bool, v *campaignRecallVersion) []string {
@@ -2508,6 +2766,8 @@ func checkProof(proof campaignCheckProof, goTest bool, v *campaignRecallVersion)
 		}
 	}
 	switch {
+	case proof.SetupStop != "":
+		return fmt.Errorf("the dry run's check stopped at setup, not ready (%s), on a head without the pass indexes: no dry run ran this check version there; run one on a head that carries them", proof.SetupStop)
 	case !maps.Equal(proof.Version, v.Files):
 		return fmt.Errorf("no dry run ran this check version (%v): the dry run ran %v; run a dry run with it first", v.Files, proof.Version)
 	case len(missing) > 0:
@@ -2596,6 +2856,11 @@ func (c *campaign) nextVersion(ctx context.Context, f campaignVersionFlags, serv
 		if err == nil && proof.Failure != "" {
 			err = fmt.Errorf("the recall part's dry run of the version did not pass, which goes to the check's owner as an invalid check does: %s", proof.Failure)
 		}
+		if err == nil && proof.SetupStop != "" {
+			c.say("the recall part's dry run of the version stopped at setup, not ready (%s): neither a pass nor a failure; post its E line (%s) for the check's owner; the version waits for a dry run on a head that carries the pass indexes",
+				proof.SetupStop, proof.Record)
+			return next, nil
+		}
 		if err == nil {
 			err = c.proveVersion(next, proof)
 		}
@@ -2656,6 +2921,11 @@ func (c *campaign) proveWaiting(file string) error {
 		return fmt.Errorf("-recall-version-dry-run: no check version waits for a dry run of the files it ran, %v", proof.Version)
 	}
 	d, cp, _, fixErr := c.recallFixOf(v.Fix)
+	if proof.SetupStop != "" {
+		c.say("the recall part's dry run of the check version %s stopped at setup, not ready (%s), on a head without the pass indexes: neither a pass nor a failure; post its E line (%s) for the check's owner; the version waits for a dry run on a head that carries them",
+			v.Hash, proof.SetupStop, proof.Record)
+		return nil
+	}
 	if proof.Failure == "" {
 		if err := c.proveVersion(v, proof); err != nil {
 			return fmt.Errorf("-recall-version-dry-run: %w", err)
@@ -2712,7 +2982,7 @@ func (c *campaign) awaitDryRun(d *campaignDump, cp *campaignCopy) error {
 		if err := writeIndentedJSON(out, rec); err != nil {
 			return err
 		}
-		rc.Awaiting, rc.File = rc.File, out
+		rc.Awaiting, rc.File, rc.WaitedNoHold = rc.File, out, true
 	}
 	c.redecide(d, cp)
 	return nil
@@ -2767,9 +3037,9 @@ func (c *campaign) rerunBound(host *campaignJob, cut bool) (time.Duration, error
 	}
 	bound := c.recallBound()
 	if cut {
-		bound = deleteAfter.Add(-campaignLifeMargin).Sub(c.now()) - c.laterSteps(shape, *host.Planned)
+		bound = deleteAfter.Add(-campaignLifeMargin).Sub(c.now()) - c.laterSteps(shape, *host.Planned) - c.readyMax()
 	}
-	return min(bound, host.PausedAt.Add(most-campaignRecallStart).Sub(c.now())), nil
+	return min(bound, host.PausedAt.Add(most-campaignRecallStart-c.readyMax()).Sub(c.now())), nil
 }
 
 // recallEnded takes up an ended recall Job once its files are read, by recall.json's outcome: a pass
@@ -2792,11 +3062,13 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 	if err != nil {
 		found = false
 	}
-	var outcome string
+	var outcome, notReady string
 	if found {
 		_ = json.Unmarshal(rec["outcome"], &outcome)
+		_ = json.Unmarshal(rec["not_ready"], &notReady)
 	}
 	held := (shapeRecall{Outcome: outcome}).held()
+	setup := c.st.Config.DryRun && outcome == shapeRecallSetupStop
 	record := ""
 	v := c.versionOf(a.Version)
 	if found {
@@ -2813,8 +3085,7 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 		if a.Fix != "" {
 			fields["fix"] = a.Fix
 		}
-		// Every end of the check but a pass, a miss or a hold has no result.
-		if outcome != shapeRecallPass && outcome != shapeRecallMiss && !held {
+		if outcome != shapeRecallPass && outcome != shapeRecallMiss && !held && !setup {
 			fields["outcome"] = shapeRecallNoResult
 		}
 		for field, v := range fields {
@@ -2828,15 +3099,26 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 		}
 	}
 	if c.st.Config.DryRun {
-		why := dryRunCheckFault(rec, found)
+		why := ""
+		if !setup {
+			why = dryRunCheckFault(rec, found)
+		}
 		proof := campaignCheckProof{Version: v.Files, Inputs: checkInputNames(j.Args), RecallTime: v.Time, Record: record, RecallOnly: c.st.Config.RecallOnly,
 			Failure: why, InputFault: inputFault(rec, j.Args)}
+		if setup {
+			proof.SetupStop = cmp.Or(notReady, "a setup stop with no not_ready")
+		}
 		// The recall part's record is kept whether or not its check passed: the campaign that waits
 		// on it sends one that did not to the check's owner.
 		if why == "" || c.st.Config.RecallOnly {
 			if err := writeIndentedJSON(c.path(campaignDryRunCheckFile), proof); err != nil {
 				return nil, err
 			}
+		}
+		if setup {
+			c.say("dump %d: the dry run's recall check of the copy %s stopped at setup, not ready (%s), on a head without the pass indexes: neither a pass nor a failure; post its E line (post in %s) for the check's owner; the version waits for a dry run on a head that carries them",
+				j.Dump, cp.Key, proof.SetupStop, record)
+			return nil, fmt.Errorf("the dry run's recall check of the copy %s on %s (Job %s) stopped at setup, not ready (%s): it proves no version", cp.Key, a.Instance, j.Name, proof.SetupStop)
 		}
 		if why != "" {
 			return nil, fmt.Errorf("the dry run's recall check of the copy %s on %s (Job %s) %s", cp.Key, a.Instance, j.Name, why)
@@ -2876,13 +3158,17 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 		if err := writeIndentedJSON(record, rec); err != nil {
 			return nil, err
 		}
-		rc.File, rc.Passed, rc.Held = record, nil, campaignRecallInputFault
+		rc.File, rc.Passed, rc.Held, rc.WaitedNoHold = record, nil, campaignRecallInputFault, true
 		c.say("dump %d: the copy %s's recall check exited 3 naming an input the campaign passed, a fault of the campaign's inputs, not the copy: post it for the architect, not the check's owner; the copy waits, and its check runs again once -resume brings the corrected input with -recall-fix %s@%s=REFERENCE: %s",
 			j.Dump, cp.Key, cp.Instance, stampUTC(d.Snapshot), fault)
 		return nil, c.save()
 	}
-	if exit := string(rec["exit_status"]); found && exit != "null" && exit != "0" {
-		c.say("dump %d: the copy %s's recall check stopped with exit %s, no result: post its E and ERROR lines (post in %s) for the check's owner", j.Dump, cp.Key, exit, record)
+	if notReady != "" && !c.st.Config.DryRun {
+		c.say("dump %d: the copy %s was not ready for its recall check on the host %s (not_ready %s), an order fault on the host: post its STOPPED line (post in %s) for the architect; the check takes the no-result route",
+			j.Dump, cp.Key, a.Host, notReady, record)
+	}
+	if found {
+		c.say("dump %d: the copy %s's recall check had no result (%s): post its E and ERROR lines (post in %s) for the check's owner", j.Dump, cp.Key, a.Failure, record)
 	}
 	if a.Fix != "" && rc.Held != "" {
 		c.say("dump %d: the copy %s's recall check, run again for the fix %s, has no result, so the copy's check keeps its earlier end: %s", j.Dump, cp.Key, a.Fix, a.Failure)
@@ -3123,7 +3409,7 @@ func (c *campaign) fixRecalls(ctx context.Context) ([]*campaignJob, error) {
 // holdsBound is whether host's instance's life, less campaignLifeMargin, still holds a full attempt.
 func (c *campaign) holdsBound(host *campaignJob) bool {
 	deleteAfter, err := time.Parse(time.RFC3339, argAfterFlag(host.Args, "--delete-after"))
-	return err == nil && !deleteAfter.Add(-campaignLifeMargin).Before(c.now().Add(c.recallBound()))
+	return err == nil && !deleteAfter.Add(-campaignLifeMargin).Before(c.now().Add(c.recallBound()+c.readyMax()))
 }
 
 // hostLeft is whether a run of copy cp at the head's build on dump d is still to end its step 2 and
@@ -3165,7 +3451,7 @@ func (c *campaign) cutForFixes(ctx context.Context) error {
 		}
 		host := c.job(lastHosted(rc).Host)
 		deleteAfter, err := time.Parse(time.RFC3339, argAfterFlag(host.Args, "--delete-after"))
-		if err != nil || host.State != jobRunning || host.Yielded != "" || c.now().Before(deleteAfter.Add(-campaignLifeMargin-c.recallBound()-campaignRecallStart)) {
+		if err != nil || host.State != jobRunning || host.Yielded != "" || c.now().Before(deleteAfter.Add(-campaignLifeMargin-c.recallBound()-c.readyMax()-campaignRecallStart)) {
 			continue
 		}
 		step, err := c.kube.FixRoom(ctx, host.Name)
@@ -3572,10 +3858,11 @@ func (c *campaign) record(j *campaignJob) (*campaignJob, error) {
 
 // pausesForCheck is whether a run of kind on copy cp pauses after its measured step: a run at the
 // head's build does while the copy's check on dump d has not run, so the first to pause can host it
-// before its next step; the base's control serves another build, so it never hosts.
+// before its next step, and while the check waits for a fix, which a fix that the last host's life no
+// longer holds may then run on it; the base's control serves another build, so it never hosts.
 func (c *campaign) pausesForCheck(d *campaignDump, cp *campaignCopy, kind shapeRunKind) bool {
 	rc := c.recallOf(d, cp)
-	return kind != shapeKindControl && rc.NotRun == "" && rc.HostLost == "" && (rc.File == "" || rc.FixWaits != "")
+	return kind != shapeKindControl && rc.NotRun == "" && rc.HostLost == "" && (rc.File == "" || rc.FixWaits != "" || waitsForFix(rc))
 }
 
 // recallOf is the copy's recall check on dump d, at the depths it runs at, begun where the copy has
@@ -3716,6 +4003,9 @@ func (c *campaign) advance(ctx context.Context, d *campaignDump) error {
 				if err := c.postGrowth(j); err != nil {
 					return err
 				}
+				if err := c.postDegraded(j); err != nil {
+					return err
+				}
 			}
 		}
 		j.Decided, settled = true, true
@@ -3801,6 +4091,255 @@ func (c *campaign) postGrowth(j *campaignJob) error {
 	}
 	c.say("the dry run's run %s measured the hub store's growth by stream at the ten-times rate: %s; each stream's largest is in %s, the campaign's -hub-growth",
 		j.Name, strings.Join(parts, "; "), out)
+	return nil
+}
+
+// campaignDegradedFile is the dry run's post of each search route's degraded answers by cause,
+// which the campaign takes as -degraded-causes.
+const campaignDegradedFile = "degraded-causes.json"
+
+// campaignDegraded is each search route's degraded answers by class and by meaning_partial cause,
+// each cause's largest share of the route's answers among the dry run's runs.
+type campaignDegraded struct {
+	Routes []campaignDegradedRoute `json:"routes"`
+}
+
+type campaignDegradedRoute struct {
+	Route  string                  `json:"route"`
+	Causes []campaignDegradedCause `json:"causes"`
+}
+
+// campaignDegradedCause is a class's or meaning_partial cause's Count of the Answers its route's p99
+// counted in the measured hour of the run Run; Outside names the part outside the shape it comes
+// from, and SpendsP99 says whether it alone spends the route's p99 budget.
+type campaignDegradedCause struct {
+	Cause     string  `json:"cause"`
+	Count     int64   `json:"count"`
+	Answers   int64   `json:"answers"`
+	Share     float64 `json:"share"`
+	Run       string  `json:"run"`
+	Outside   string  `json:"outside,omitempty"`
+	SpendsP99 bool    `json:"spends_p99_budget"`
+}
+
+// campaignOutsideCause is the part outside the shape a degraded answer's class or meaning_partial
+// cause comes from, "" for one the shape can cause: no embedding within the server's wait, which
+// the stub embedder's drawn times decide, and a meaning graph missing or cold, which the harness's
+// build and prewarm leave. A busy search's slot is held through its embedding call and through the
+// database's walk alike, so a busy answer is the shape's.
+func campaignOutsideCause(cause string) string {
+	reason, partial, _ := strings.Cut(cause, ".")
+	switch {
+	case cause == searchClassEmbedderUnavailable:
+		return "the stub embedder's timing"
+	case searchColdGraph(reason, partial):
+		return "the harness"
+	}
+	return ""
+}
+
+// spendsP99 is whether the cause's answers alone spend its route's p99 budget: every degraded
+// answer counts above every limit, and the p99 holds only with 99 in 100 answers at or below it.
+func (e campaignDegradedCause) spendsP99() bool {
+	return e.Count*100 >= e.Answers
+}
+
+// posted is e with its share, the part outside the shape it comes from and whether it alone spends
+// its route's p99 budget.
+func (e campaignDegradedCause) posted() campaignDegradedCause {
+	e.Share, e.Outside, e.SpendsP99 = float64(e.Count)/float64(e.Answers), campaignOutsideCause(e.Cause), e.spendsP99()
+	return e
+}
+
+func (e campaignDegradedCause) String() string {
+	s := fmt.Sprintf("%s %.2f%% (%d of %d)", e.Cause, 100*float64(e.Count)/float64(e.Answers), e.Count, e.Answers)
+	if outside := campaignOutsideCause(e.Cause); outside != "" {
+		s += ", outside the shape: " + outside
+		if e.spendsP99() {
+			s += ", which alone spends the route's p99 budget"
+		}
+	}
+	return s
+}
+
+// check refuses a route or cause with no name, or a count outside its route's answers.
+func (d campaignDegraded) check(file string) error {
+	for _, r := range d.Routes {
+		for _, e := range r.Causes {
+			if r.Route == "" || e.Cause == "" || e.Answers <= 0 || e.Count < 0 || e.Count > e.Answers {
+				return fmt.Errorf("%s gives the route %q's cause %q %d of %d answers, not a count from 0 to the route's answers, above 0",
+					file, r.Route, e.Cause, e.Count, e.Answers)
+			}
+		}
+	}
+	return nil
+}
+
+// outside are the causes outside the shape whose answers alone spend a search route's p99 budget,
+// each of which would fail every shape alike.
+func (d campaignDegraded) outside() []string {
+	var out []string
+	for _, r := range d.Routes {
+		for _, e := range r.Causes {
+			if campaignOutsideCause(e.Cause) != "" && e.spendsP99() {
+				out = append(out, fmt.Sprintf("%s: %s, in the dry run's run %s", r.Route, e, e.Run))
+			}
+		}
+	}
+	return out
+}
+
+// degradedRoutes are, from the judge's report of run j, each search route's degraded answers by
+// class and cause beside the answers its p99 counted; none where no route's p99 was measured.
+func degradedRoutes(j *campaignJob) ([]campaignDegradedRoute, error) {
+	rep, _, err := readStepFile[report](filepath.Join(j.Dir, reportFile), "report", "a judge report", true)
+	if err != nil {
+		return nil, err
+	}
+	answers := map[string]int64{}
+	for _, m := range rep.Measures {
+		rest, isRoute := strings.CutPrefix(m.ID, "route.")
+		if route, ok := strings.CutSuffix(rest, ".p99"); isRoute && ok && m.Basis != nil && m.Basis.Total > 0 {
+			answers[route] = m.Basis.Total
+		}
+	}
+	var out []campaignDegradedRoute
+	for _, m := range rep.Measures {
+		rest, isRoute := strings.CutPrefix(m.ID, "route.")
+		route, cause, isCount := strings.Cut(rest, ".degraded.")
+		if !isRoute || !isCount || m.Value == nil || answers[route] == 0 {
+			continue
+		}
+		i := slices.IndexFunc(out, func(r campaignDegradedRoute) bool { return r.Route == route })
+		if i < 0 {
+			out, i = append(out, campaignDegradedRoute{Route: route}), len(out)
+		}
+		out[i].Causes = append(out[i].Causes, campaignDegradedCause{Cause: cause, Count: int64(*m.Value), Answers: answers[route], Run: j.Name}.posted())
+	}
+	return out, nil
+}
+
+// postDegraded keeps, in the dry run, each search route's degraded answers by class and cause that
+// run j's judge reported, each cause's largest share among the dry run's runs, in
+// degraded-causes.json, the campaign's -degraded-causes; and says each cause outside the shape that
+// alone spends a route's p99 budget, for which a campaign starts no run until the database owner
+// rules.
+func (c *campaign) postDegraded(j *campaignJob) error {
+	routes, err := degradedRoutes(j)
+	if err != nil || len(routes) == 0 {
+		return err
+	}
+	out := c.path(campaignDegradedFile)
+	posted, _, err := readStepFile[campaignDegraded](out, "degraded causes", "a degraded-causes.json", true)
+	if err != nil {
+		return err
+	}
+	for _, r := range routes {
+		i := slices.IndexFunc(posted.Routes, func(p campaignDegradedRoute) bool { return p.Route == r.Route })
+		if i < 0 {
+			posted.Routes, i = append(posted.Routes, campaignDegradedRoute{Route: r.Route}), len(posted.Routes)
+		}
+		p := &posted.Routes[i]
+		parts := make([]string, len(r.Causes))
+		for n, e := range r.Causes {
+			switch k := slices.IndexFunc(p.Causes, func(q campaignDegradedCause) bool { return q.Cause == e.Cause }); {
+			case k < 0:
+				p.Causes = append(p.Causes, e)
+			case e.Count*p.Causes[k].Answers > p.Causes[k].Count*e.Answers:
+				p.Causes[k] = e
+			}
+			parts[n] = e.String()
+		}
+		c.say("the dry run's run %s: %s's answers marked degraded, by class and cause: %s", j.Name, r.Route, strings.Join(parts, "; "))
+	}
+	if err := writeIndentedJSON(out, posted); err != nil {
+		return err
+	}
+	c.say("each search route's largest share of each cause is in %s, the campaign's -degraded-causes", out)
+	if spent := posted.outside(); len(spent) > 0 {
+		c.say("FOR THE DATABASE OWNER: a campaign starts no run until the database owner rules (-resume -degraded-ruling REFERENCE) on %s", strings.Join(spent, "; "))
+	}
+	return nil
+}
+
+// campaignStep is one step a copy's record times, as prepare.json gives it.
+type campaignStep struct {
+	Step      string `json:"step"`
+	StartedAt string `json:"started_at"`
+	EndedAt   string `json:"ended_at"`
+}
+
+// readCampaignSteps reads the steps a copy's record times, refusing a record that times none or a
+// step with no name or no RFC 3339 start and end.
+func readCampaignSteps(file string) ([]campaignStep, error) {
+	rec, _, err := readStepFile[struct {
+		Steps []campaignStep `json:"steps"`
+	}](file, "record", "a copy's record", false)
+	if err != nil {
+		return nil, err
+	}
+	if len(rec.Steps) == 0 {
+		return nil, fmt.Errorf("%s times no step: give a record whose steps each name the step with its start and its end, {\"steps\": [{\"step\", \"started_at\", \"ended_at\"}]}, as prepare.json's steps do", file)
+	}
+	for _, s := range rec.Steps {
+		_, started := time.Parse(time.RFC3339, s.StartedAt)
+		_, ended := time.Parse(time.RFC3339, s.EndedAt)
+		if s.Step == "" || started != nil || ended != nil {
+			return nil, fmt.Errorf("%s times the step %q from %q to %q, not a named step's RFC 3339 start and end", file, s.Step, s.StartedAt, s.EndedAt)
+		}
+	}
+	return rec.Steps, nil
+}
+
+func stepsText(steps []campaignStep) string {
+	parts := make([]string, len(steps))
+	for i, s := range steps {
+		parts[i] = fmt.Sprintf("%s %s to %s", s.Step, s.StartedAt, s.EndedAt)
+	}
+	return strings.Join(parts, "; ")
+}
+
+// campaignWindowQuestion is a question for the window's ruling on the held shape Shape, asked on
+// dump Dump, posted with its basis: each step's start and end of the dry run's copy at multiple 1
+// and of a copy at ten times, each beside the record it came from.
+type campaignWindowQuestion struct {
+	At           time.Time      `json:"at"`
+	Dump         int            `json:"dump"`
+	Shape        string         `json:"shape"`
+	Question     string         `json:"question"`
+	DryRunFrom   string         `json:"dry_run_from"`
+	DryRun       []campaignStep `json:"dry_run_steps"`
+	TenTimesFrom string         `json:"ten_times_from"`
+	TenTimes     []campaignStep `json:"ten_times_steps"`
+}
+
+// askWindow posts question for the window's ruling on the held shape, asked on dump d, beside its
+// basis: the dry run's steps at multiple 1 (the dry run's own prepared copy's, in the dry run), and at
+// ten times -ten-times-steps' record's, else the latest prepared copy's up to d.
+func (c *campaign) askWindow(d *campaignDump, shape, question string) error {
+	prepared := ""
+	for k := d.Index - 1; k >= 0 && prepared == ""; k-- {
+		for _, cp := range c.st.Dumps[k].Copies {
+			if j := c.job(cp.Job); cp.Key == tableCopyPrepared && j != nil && j.Fetched {
+				prepared = filepath.Join(j.Dir, campaignLastFile[j.Role])
+			}
+		}
+	}
+	q := campaignWindowQuestion{At: c.now(), Dump: d.Index, Shape: shape, Question: question,
+		DryRunFrom: cmp.Or(c.st.Config.DryRunSteps, prepared), TenTimesFrom: cmp.Or(c.st.Config.TenTimesSteps, prepared)}
+	if q.DryRunFrom == "" || q.TenTimesFrom == "" {
+		return fmt.Errorf("the question for the window's ruling (%s) has no copy at ten times whose record times its steps: give -ten-times-steps", question)
+	}
+	var err error
+	if q.DryRun, err = readCampaignSteps(q.DryRunFrom); err != nil {
+		return err
+	}
+	if q.TenTimes, err = readCampaignSteps(q.TenTimesFrom); err != nil {
+		return err
+	}
+	c.st.WindowQuestions = append(c.st.WindowQuestions, q)
+	c.say("FOR THE WINDOW'S RULING: %s. Its basis, each step's start and end: the dry run's at multiple 1 (%s): %s; at ten times (%s): %s",
+		question, q.DryRunFrom, stepsText(q.DryRun), q.TenTimesFrom, stepsText(q.TenTimes))
 	return nil
 }
 
@@ -4006,7 +4545,8 @@ type campaignOwedEntry struct {
 	Shape        string       `json:"shape"`
 	Kind         shapeRunKind `json:"kind"`
 	WaitingSince time.Time    `json:"waiting_since"`
-	// HeldRuling is first where the database's architect ruled a held shape's run goes first.
+	// HeldRuling is first where a ruling on a held shape, the database owner's or the window's, put
+	// its run first.
 	HeldRuling string   `json:"held_ruling"`
 	Reason     string   `json:"reason"`
 	Dir        string   `json:"dir"`
@@ -4040,9 +4580,8 @@ type campaignReport struct {
 	// CopiesStopped are the copies whose recall check passed on neither of two dumps in a row, and
 	// CopiesHeldCheck those whose check ended control_never_falls or invalid: the shapes they served
 	// run no more, and wait for the architect.
-	CopiesStopped   []campaignCopyStop   `json:"copies_stopped"`
-	CopiesHeldCheck []campaignCopyStop   `json:"copies_held_check"`
-	WindowsLate     []campaignWindowLate `json:"windows_late"`
+	CopiesStopped   []campaignCopyStop `json:"copies_stopped"`
+	CopiesHeldCheck []campaignCopyStop `json:"copies_held_check"`
 	NextDumpRoutes  []struct {
 		Shape    string `json:"shape"`
 		DiskType string `json:"disk_type"`
@@ -4050,6 +4589,7 @@ type campaignReport struct {
 	Shapes []struct {
 		Name     string `json:"name"`
 		Stopped  string `json:"stopped"`
+		Held     bool   `json:"held"`
 		Eligible bool   `json:"eligible"`
 		Runs     []struct {
 			Dir       string `json:"dir"`
@@ -4061,9 +4601,18 @@ type campaignReport struct {
 	} `json:"shapes"`
 }
 
-// campaignWindowLate is a dump shapes-report found started no run in time.
-type campaignWindowLate struct {
-	DumpSnapshot time.Time `json:"dump_snapshot"`
+// heldShapes are the shapes the report holds, none where there is no report.
+func (r *campaignReport) heldShapes() []string {
+	if r == nil {
+		return nil
+	}
+	var out []string
+	for _, s := range r.Shapes {
+		if s.Held {
+			out = append(out, s.Name)
+		}
+	}
+	return out
 }
 
 func (c *campaign) latestReport() (*campaignReport, error) {
@@ -4072,6 +4621,18 @@ func (c *campaign) latestReport() (*campaignReport, error) {
 	}
 	rep, _, err := readStepFile[campaignReport](filepath.Join(c.st.Reports[len(c.st.Reports)-1], shapesReportFile), "report", "a shapes-report output", false)
 	return &rep, err
+}
+
+// lateAtStart is whether run j stopped before its replay sent any load, late from its own steps past
+// its start-by, as its shape.json's late says: a late run, which lost no readings, not a Job that
+// ended after its measured step.
+func (c *campaign) lateAtStart(j *campaignJob) bool {
+	rec, found, err := readStepFile[struct {
+		Late *struct {
+			Cause string `json:"cause"`
+		} `json:"late"`
+	}](filepath.Join(j.Dir, shapeRecordFile), "shape record", "a shape.json", true)
+	return err == nil && found && rec.Late != nil && rec.Late.Cause != ""
 }
 
 // report runs shapes-report over every run judged so far, a Job that ended after its measured step
@@ -4090,7 +4651,7 @@ func (c *campaign) report(ctx context.Context) (string, error) {
 			if j.Role == campaignRoleShape && j.Judged {
 				args = append(args, "-run", fmt.Sprintf("%s:%s:%s", j.Shape, j.Case, j.Dir))
 				judged[j.Shape] = true
-				if j.State == jobFailed {
+				if j.State == jobFailed && !c.lateAtStart(j) {
 					args = append(args, "-job-ended", j.Dir+"="+cmp.Or(j.Failure, "its Job failed"))
 				}
 			}
@@ -4103,8 +4664,12 @@ func (c *campaign) report(ctx context.Context) (string, error) {
 		if c.st.AloneExtra != "" {
 			args = append(args, "-alone-extra", c.st.AloneExtra)
 		}
+		args = append(args, c.diedCopies()...)
 		for _, r := range c.st.HeldRulings {
 			args = append(args, "-held-ruling", r)
+		}
+		for _, r := range c.st.WindowRulings {
+			args = append(args, "-window-ruling", r)
 		}
 		for _, r := range c.st.StopResolutions {
 			args = append(args, "-stop-resolution", r)
@@ -4304,16 +4869,20 @@ func (c *campaign) nextWave(ctx context.Context, d *campaignDump) error {
 		extra = append(extra, "-previous", previous)
 	}
 	prepared, _ := c.copyOf(d, "")
-	ready := maxTime(c.now(), *prepared.Ready)
+	ready := c.now()
+	if prepared.Ready != nil {
+		ready = maxTime(ready, *prepared.Ready)
+	}
 	if dumpStart && d.Headroom == nil {
 		d.Plan = c.path("dumps", strconv.Itoa(d.Index), "plan.json")
 		plan, err := c.plan(ctx, d.Plan, d.Snapshot, ready, runs, true, hostOf, extra)
 		if err != nil {
 			return err
 		}
-		d.Headroom = &plan.Headroom
-		if !plan.Headroom {
-			c.say("dump %d: the headroom steps would push a replay past 24 hours after the snapshot, so no run takes them", d.Index)
+		kept, why := c.headroomFits(d, plan)
+		d.Headroom = &kept
+		if !kept {
+			c.say("dump %d: no run takes the headroom steps: %s", d.Index, why)
 		}
 		if err := c.save(); err != nil {
 			return err
@@ -4355,29 +4924,14 @@ func (c *campaign) nextWave(ctx context.Context, d *campaignDump) error {
 		}
 	}
 	if len(moved) > 0 {
-		if err := markPlanUnfit(w.Plan, moved, false); err != nil {
+		if err := markPlanUnfit(w.Plan, moved, false, false); err != nil {
 			return err
 		}
 	}
 	// With no run judged yet, shapes-report cannot owe the next dump the runs that do not fit, so the
-	// campaign ends the dump itself. The window concerns the prepared copy alone, judged on its freeze:
-	// it holds where that copy was frozen and counted in time for a clone of it to be made and patched
-	// within the dump's 24 hours, whatever the other copies' times or the places.
-	windowLate := dumpStart && prepared.Ready.Add(time.Duration(c.st.Config.Clone)).After(d.Snapshot.Add(dumpReplayWithin))
-	if windowLate || ((dumpStart || len(c.st.Reports) == 0) && !slices.Contains(fits, true)) {
-		why := fmt.Sprintf("no place frees in time for a run of dump %d's wave %d to be cloned and patched within 24 hours of its snapshot %s, from %s",
-			d.Index, number, stampUTC(d.Snapshot), stampUTC(c.now()))
-		d.WindowLate = windowLate
-		if windowLate {
-			why = fmt.Sprintf("dump %d's prepared copy was frozen and counted at %s, too late for a clone of it to be made and patched within 24 hours of its snapshot %s",
-				d.Index, stampUTC(*prepared.Ready), stampUTC(d.Snapshot))
-			if d.Index == 1 || c.st.Dumps[d.Index-2].WindowLate || (rep != nil && slices.ContainsFunc(rep.WindowsLate, func(w campaignWindowLate) bool {
-				return w.DumpSnapshot.Equal(c.st.Dumps[d.Index-2].Snapshot)
-			})) {
-				return c.end(campaignOutcome{Stopped: why + ": the dump's window does not hold the campaign; take the measured times to the parent's architect"})
-			}
-		}
-		d.Done = why
+	// campaign ends the dump itself.
+	if (dumpStart || len(c.st.Reports) == 0) && !slices.Contains(fits, true) {
+		d.Done = fmt.Sprintf("no run of dump %d's wave %d can be cloned and patched within its 24 hours, from %s", d.Index, number, stampUTC(c.now()))
 		return c.save()
 	}
 	var starting []campaignPlannedRun
@@ -4497,6 +5051,30 @@ func (c *campaign) priceArgs(runs []campaignPlannedRun) []string {
 	return args
 }
 
+// headroomFits is whether every run of dump d takes the headroom steps (step 3), decided once before
+// its first run from plan, its first wave planned with them at the times at ten times: not where the
+// 24 hours of a run that would wait for a place have no room for them (campaign-plan's headroom),
+// nor where a copy's life has none, a run's clone of it planned past its delete_after.
+func (c *campaign) headroomFits(d *campaignDump, plan campaignPlanRead) (bool, string) {
+	if !plan.Headroom {
+		return false, "they would leave a run that waits for a place no room in its 24 hours"
+	}
+	clone := time.Duration(c.st.Config.Clone)
+	for _, w := range plan.Waves {
+		for _, r := range w.Runs {
+			cp, _ := c.copyOf(d, r.Name)
+			j := c.job(cp.Job)
+			if j == nil {
+				continue
+			}
+			if life, err := time.Parse(time.RFC3339, argAfterFlag(j.Args, "--delete-after")); err == nil && r.CloneStart.Add(clone).After(life) {
+				return false, fmt.Sprintf("%s's clone of the copy %s would be made and patched past the copy's life, which ends at %s", r.Name, cp.Key, stampUTC(life))
+			}
+		}
+	}
+	return true, ""
+}
+
 // trioFits is whether each of a wave's runs fits its dump's 24 hours: a second run and its two
 // controls start together on clones of one copy, so where one of them does not fit, none does,
 // and all three go to the next dump together.
@@ -4518,9 +5096,10 @@ func trioFits(runs []campaignPlannedRun, fits []bool) []bool {
 }
 
 // markPlanUnfit marks the plan's wave-1 runs at idx as not fitting, so shapes-report, which reads
-// the plan, owes the next dump the runs: late from their copy where fromCopy (copy_fits false), else
-// for want of a place, or moved with a late one.
-func markPlanUnfit(path string, idx []int, fromCopy bool) error {
+// the plan, owes the next dump the runs: late from their own steps where fromCopy (copy_fits false),
+// with recallWait (recall_wait) where only their case's verdicts' wait on a recall check that counts
+// toward no hold made them so, else for want of a place, or moved with a late one.
+func markPlanUnfit(path string, idx []int, fromCopy, recallWait bool) error {
 	var plan map[string]json.RawMessage
 	var waves []map[string]json.RawMessage
 	var runs []map[string]json.RawMessage
@@ -4545,6 +5124,9 @@ func markPlanUnfit(path string, idx []int, fromCopy bool) error {
 		if fromCopy {
 			runs[k]["copy_fits"] = json.RawMessage("false")
 		}
+		if recallWait {
+			runs[k]["recall_wait"] = json.RawMessage("true")
+		}
 	}
 	if waves[0]["runs"], err = json.Marshal(runs); err != nil {
 		return err
@@ -4555,10 +5137,10 @@ func markPlanUnfit(path string, idx []int, fromCopy bool) error {
 	return writeIndentedJSON(path, plan)
 }
 
-// planCopies are campaign-plan's -copy flags: the runs of each of dump d's copies but the prepared
-// one, and when the copy is ready, from now on: its ready time where it is ready, else when the copy
-// estimate (-copy-time) plans it from its Job's create, so a copy still under way is not taken as
-// ready now.
+// planCopies are campaign-plan's -copy flags, and -move for a move of the prepared copy: the runs of
+// each of dump d's copies but the prepared one, and when the copy is ready, or the move ends, from
+// now on: its ready time where it is ready, else when the copy estimate (-copy-time) plans it from its
+// Job's create, so a copy still under way is not taken as ready now.
 func (c *campaign) planCopies(d *campaignDump, runs []campaignPlannedRun) []string {
 	shapes := map[string][]string{}
 	var copies []*campaignCopy
@@ -4581,7 +5163,7 @@ func (c *campaign) planCopies(d *campaignDump, runs []campaignPlannedRun) []stri
 		case j != nil:
 			ready = j.CreatedAt.Add(time.Duration(c.st.Config.CopyTime))
 		}
-		args = append(args, "-copy", cp.Key+"="+strings.Join(shapes[cp.Key], ",")+"@"+stampUTC(maxTime(c.now(), ready)))
+		args = append(args, map[bool]string{true: "-move", false: "-copy"}[cp.Role == campaignRoleDerive], cp.Key+"="+strings.Join(shapes[cp.Key], ",")+"@"+stampUTC(maxTime(c.now(), ready)))
 	}
 	return args
 }
@@ -4883,6 +5465,7 @@ type campaignPlanReadRun struct {
 	Kind          shapeRunKind `json:"kind"`
 	CloneFits     bool         `json:"clone_fits"`
 	ReplayFits    bool         `json:"replay_fits"`
+	CloneStart    time.Time    `json:"clone_start"`
 	HeadroomStart *time.Time   `json:"headroom_start"`
 }
 
@@ -5040,7 +5623,7 @@ func (c *campaign) shapeArgs(d *campaignDump, r campaignPlannedRun, wave int, st
 		return nil, nil, nil, err
 	}
 	serving, prepared := c.copyOf(d, shape.Name)
-	if serving.Instance == "" || prepared.Instance == "" {
+	if serving.Instance == "" || prepared.Instance == "" || prepared.Ready == nil || prepared.BuildStart == nil {
 		return nil, nil, nil, fmt.Errorf("dump %d's copy %s is not ready for %s's run", d.Index, serving.Key, shape.Name)
 	}
 	args := []string{campaignRoleShape, "--namespace", cfg.Namespace, "--prepared", serving.Instance, "--instance-part", r.Job,
@@ -5056,6 +5639,10 @@ func (c *campaign) shapeArgs(d *campaignDump, r campaignPlannedRun, wave int, st
 	} else {
 		args = append(args, "--drop-neighbours")
 	}
+	// The run's 24 hours run from the ready time of the copy it is timed from: a move's its prepared
+	// copy's.
+	_, startBy := runWindow(*prepared.Ready)
+	args = append(args, "--copy-build-start", stampUTC(*prepared.BuildStart), "--copy-ready-at", stampUTC(*prepared.Ready), "--start-by", stampUTC(startBy))
 	args = append(args, "--wave", strconv.Itoa(wave), "--run-kind", string(r.Kind))
 	if pause {
 		args = append(args, "--pause-after-measured", "--pause-max", clusterSeconds(campaignDuration(c.checkLife(shape, r))), "--keep-instance")
@@ -5239,7 +5826,36 @@ func (c *campaign) writeResults() error {
 	}
 	for _, r := range c.st.HeldRulings {
 		shape, ruling, _ := strings.Cut(r, "=")
-		fmt.Fprintf(&b, "- %s, held: the database's architect ruled %s\n", shape, ruling)
+		fmt.Fprintf(&b, "- %s, held: the database owner ruled %s\n", shape, ruling)
+	}
+	for _, r := range c.st.WindowRulings {
+		shape, ruling, _ := strings.Cut(r, "=")
+		fmt.Fprintf(&b, "- %s, held: the window's ruling, %s\n", shape, ruling)
+	}
+	if len(c.st.WindowQuestions) > 0 {
+		b.WriteString("\n## For the window's ruling\n\nEach question, with its basis: each step's start and end, the dry run's at multiple 1 and a copy's at ten times.\n")
+		for _, q := range c.st.WindowQuestions {
+			fmt.Fprintf(&b, "\n- %s (%s)\n  - At multiple 1, the dry run's (%s): %s\n  - At ten times (%s): %s\n",
+				q.Question, stampUTC(q.At), q.DryRunFrom, stepsText(q.DryRun), q.TenTimesFrom, stepsText(q.TenTimes))
+		}
+	}
+	degradedFile := cmp.Or(c.st.Config.DegradedCauses, c.path(campaignDegradedFile))
+	if degraded, found, _ := readStepFile[campaignDegraded](degradedFile, "degraded causes", "a degraded-causes.json", true); found {
+		fmt.Fprintf(&b, "\n## The dry run's search answers marked degraded, by class and cause (%s)\n\n", degradedFile)
+		for _, r := range degraded.Routes {
+			parts := make([]string, len(r.Causes))
+			for i, e := range r.Causes {
+				parts[i] = e.String()
+			}
+			fmt.Fprintf(&b, "- %s: %s\n", r.Route, strings.Join(parts, "; "))
+		}
+		switch checks := c.st.Checks; {
+		case checks == nil || len(checks.DegradedOutside) == 0:
+		case c.st.DegradedRuling == "":
+			b.WriteString("\nNo run starts until the database owner rules on each cause outside the shape that alone spends a route's p99 budget (-resume -degraded-ruling REFERENCE).\n")
+		default:
+			fmt.Fprintf(&b, "\nThe database owner ruled on the causes outside the shape that alone spend a route's p99 budget: %s.\n", c.st.DegradedRuling)
+		}
 	}
 	if e := c.st.Estimate; e != nil {
 		fmt.Fprintf(&b, "\n## The estimate\n\n%.1f instance-hours, $%.2f at list price, posted before the first create (%s).\n", e.InstanceHours, e.USD, e.File)
@@ -5253,17 +5869,9 @@ func (c *campaign) writeResults() error {
 			steps := "-"
 			if j := c.job(cp.Job); j != nil && j.Fetched {
 				rec, _, _ := readStepFile[struct {
-					Steps []struct {
-						Step      string `json:"step"`
-						StartedAt string `json:"started_at"`
-						EndedAt   string `json:"ended_at"`
-					} `json:"steps"`
+					Steps []campaignStep `json:"steps"`
 				}](filepath.Join(j.Dir, campaignLastFile[j.Role]), "record", "a copy's record", true)
-				var parts []string
-				for _, s := range rec.Steps {
-					parts = append(parts, fmt.Sprintf("%s %s to %s", s.Step, s.StartedAt, s.EndedAt))
-				}
-				steps = cmp.Or(strings.Join(parts, "; "), "-")
+				steps = cmp.Or(stepsText(rec.Steps), "-")
 			}
 			recall := "-"
 			if rc := cp.Recall; rc != nil {
@@ -5288,7 +5896,7 @@ func (c *campaign) writeResults() error {
 			fmt.Fprintf(&b, "\nDump %d runs no more: %s.\n\n", d.Index, d.Done)
 		}
 	}
-	b.WriteString("\n## Runs\n\n| Job | Dump | Wave | Shape | Kind | Fleet | Job's end | Verdict | Directory |\n| --- | ---: | ---: | --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("\n## Runs\n\n| Job | Dump | Wave | Shape | Kind | Fleet | Job's end | Verdict | Steps | Directory |\n| --- | ---: | ---: | --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, j := range c.st.Jobs {
 		if j.Role != campaignRoleShape {
 			continue
@@ -5297,7 +5905,25 @@ func (c *campaign) writeResults() error {
 		if j.Failure != "" {
 			end += ": " + j.Failure
 		}
-		fmt.Fprintf(&b, "| %s | %d | %d | %s | %s | %s | %s | %s | %s |\n", j.Name, j.Dump, j.Wave, j.Shape, j.Kind, j.Fleet, end, cmp.Or(verdicts[j.Dir], "not judged"), j.Dir)
+		rec, _, _ := readStepFile[struct {
+			Steps []campaignStep `json:"steps"`
+		}](filepath.Join(j.Dir, shapeRecordFile), "shape record", "a shape.json", true)
+		fmt.Fprintf(&b, "| %s | %d | %d | %s | %s | %s | %s | %s | %s | %s |\n", j.Name, j.Dump, j.Wave, j.Shape, j.Kind, j.Fleet, end, cmp.Or(verdicts[j.Dir], "not judged"), cmp.Or(stepsText(rec.Steps), "-"), j.Dir)
+	}
+	for _, j := range c.st.Jobs {
+		if j.Role != campaignRoleShape {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(j.Dir, neighbourCPUFileName)); err != nil {
+			continue
+		}
+		post := filepath.Join(j.Dir, strings.TrimSuffix(neighbourCPUFileName, ".json")+".md")
+		md, err := os.ReadFile(post)
+		text := string(md)
+		if err != nil {
+			text = fmt.Sprintf("Its comparison %s is missing: %v.\n", post, err)
+		}
+		fmt.Fprintf(&b, "\n## The neighbour load beside its targets: the run %s (%s)\n\n%s", j.Name, j.what(), text)
 	}
 	if len(res.NearMisses) > 0 {
 		b.WriteString("\n## Lines that missed their limit by less than 10%\n\n| Shape | Run | Line | Value | Limit |\n| --- | --- | --- | ---: | ---: |\n")
@@ -5466,14 +6092,33 @@ func compareBool(a, b bool) int {
 	return -1
 }
 
-// campaignHeldRuling checks -held-ruling SHAPE=RULING:REFERENCE, RULING stop, first or person, and
-// gives its shape.
+// campaignHeldRuling checks -held-ruling SHAPE=RULING:REFERENCE, the database owner's ruling on a
+// held shape, RULING stop, first or window (its window goes to the window's ruling), and gives its
+// shape.
 func campaignHeldRuling(table shapeTable, v string) (string, error) {
+	return campaignRuling(table, "held-ruling", v, campaignHeldStop, campaignHeldFirst, campaignHeldWindow)
+}
+
+// campaignWindowRuling checks -window-ruling SHAPE=RULING:REFERENCE, the window's ruling on a held
+// shape the database owner sent there, RULING first or stop, and gives its shape.
+func campaignWindowRuling(table shapeTable, v string) (string, error) {
+	return campaignRuling(table, "window-ruling", v, campaignHeldFirst, campaignHeldStop)
+}
+
+// The rulings on a held shape.
+const (
+	campaignHeldStop   = "stop"
+	campaignHeldFirst  = "first"
+	campaignHeldWindow = "window"
+)
+
+func campaignRuling(table shapeTable, flag, v string, rulings ...string) (string, error) {
 	shape, rest, ok := strings.Cut(v, "=")
 	ruling, reference, _ := strings.Cut(rest, ":")
 	if _, isShape := table.shape(shape); !ok || (!isShape && !slices.Contains(table.ladderNames(), shape)) ||
-		!slices.Contains([]string{"stop", "first", "person"}, ruling) || strings.TrimSpace(reference) == "" {
-		return "", fmt.Errorf("-held-ruling %q is not SHAPE=RULING:REFERENCE, SHAPE a shape or ladder run of the table, RULING stop, first or person, and the ruling's reference", v)
+		!slices.Contains(rulings, ruling) || strings.TrimSpace(reference) == "" {
+		return "", fmt.Errorf("-%s %q is not SHAPE=RULING:REFERENCE, SHAPE a shape or ladder run of the table, RULING %s, and the ruling's reference",
+			flag, v, strings.Join(rulings, " or "))
 	}
 	return shape, nil
 }
@@ -5516,8 +6161,8 @@ func campaignStorageCap(v, source string) (float64, string, error) {
 
 // campaignResumeFlags are the flags -resume takes; every other input is the state's.
 var campaignResumeFlags = []string{"state", "resume", "dump-bucket", "dump-prefix", "dump-snapshot", "second-run", "taken", "held-ruling",
-	"stop-resolution", "case-none", "poll", "server-commit", "base-commit", "dispatch-image", "campaign-storage-cap", "campaign-storage-cap-source",
-	"recall-fix", "recall-decision", "depth-constant", "dry-run-stand-in"}
+	"window-ruling", "stop-resolution", "case-none", "poll", "server-commit", "base-commit", "dispatch-image", "campaign-storage-cap",
+	"campaign-storage-cap-source", "recall-fix", "recall-decision", "depth-constant", "dry-run-stand-in", "degraded-ruling", "copy-ruling"}
 
 // campaignVersionFlagNames are the flags that give a check version on -resume, beside a fix or a
 // new head.
@@ -5544,7 +6189,12 @@ carry. In order:
      the base's control serves main's build, which needs none). The room for the runs' hub claims is
      the namespace's ResourceQuotas (requests.storage and persistentvolumeclaims, hard less used),
      within -campaign-storage-cap where given; every first run's least store must fit it whole
-     (state.json's checks keep the read). cluster.sh catalog --namespace --image --out writes Cloud SQL's SKU list into
+     (state.json's checks keep the read). -degraded-causes, the dry run's degraded-causes.json, is
+     read: where a cause outside the shape, embedder_unavailable (the stub embedder's timing) or
+     meaning_partial for a missing or cold meaning graph (the harness), alone spends a search
+     route's p99 budget in the dry run (at least 1 in 100 of the answers its p99 counted), it is
+     posted for the database owner, and nothing is made (exit 5) until -resume -degraded-ruling
+     brings the database owner's ruling on it. cluster.sh catalog --namespace --image --out writes Cloud SQL's SKU list into
      -state's inputs/catalog.json once (state.json keeps its fetched_at, and a resume reuses it),
      and every shape-price call takes it as -catalog. It posts the campaign's instance-hours and
      their list price (estimate.json, estimate.md, and a line on stdout): each shape and ladder run
@@ -5569,7 +6219,7 @@ carry. In order:
      state.json. A failed prepared copy stops the campaign; another failed copy stops the shapes it
      serves.
   3. Each wave is the runs one decision makes (on a dump's first wave the runs the last report's
-     next_dump owes, a held shape the architect ruled first or sent to a person ahead, the rest
+     next_dump owes, a held shape ruled first, by the database owner or by the window's ruling, ahead, the rest
      longest waiting first; one owed for lost readings runs steps 1, 2 and the lost prewarm steps
      alone, whatever its price): at most six runs go at once across the waves, fewer where a run's
      fleet leaves fewer places, each place, as it frees, going to the first run in order whose copy
@@ -5584,16 +6234,23 @@ carry. In order:
      wave from now, the runs beyond its places queued on them, each copy but the prepared one's runs
      named by -copy at its ready time, or, still under way, its Job's create plus -copy-time; on a
      dump's first wave, with -previous (the last report's next_dump, the owed runs alone), it
-     decides whether the headroom steps fit. Every run whose place frees in time for its clone and
-     patch within the dump's 24 hours (clone_fits) is queued and made once a place and its store's
-     room free and its copy is ready, its args then (its instance's --delete-after counts from its
-     create), whatever its planned prewarm; one whose copy, or place, comes too late for that is
-     never made, late from its copy (copy_fits false in the plan) or for want of a place
-     (clone_fits false), and with it its second run's or controls' not made yet (a second run and
-     its controls move to the next dump together), and the plan, given to shapes-report, owes them
-     to the next dump. The window concerns the prepared copy alone, judged on its freeze: a dump
-     whose prepared copy was frozen and counted too late for a clone of it to be made and patched
-     (-clone) within 24 hours of the snapshot is the window's, whatever the other copies' times.
+     decides whether the headroom steps fit; the campaign drops them too where a run's clone of a
+     copy would come past that copy's --delete-after. A copy whose restore would start more than 24
+     hours after the dump's snapshot is void and makes nothing, and its runs go to the next dump. A
+     run's 24 hours run from its copy's ready time (n4-48's from the prepared copy's, its move taking
+     no place), passed as --copy-build-start, --copy-ready-at and --start-by. Every run whose place
+     frees in time for its clone and patch within its 24 hours (clone_fits) is queued and made once
+     a place and its store's room free and its copy is ready, its args then (its instance's
+     --delete-after counts from its create), whatever its planned prewarm; one that cannot be
+     cloned and patched in them is never made, late for want of a place where the runs ahead of it
+     held every place with room for its store until then (clone_fits false in the plan), else late
+     from its own steps (copy_fits false), and with it its second run's or controls' not made yet
+     (a second run and its controls move to the next dump together), and the plan, given to
+     shapes-report, owes them to the next dump; a run that shape stopped past its --start-by is a
+     late run, not a Job that ended. A copy the sweeper deletes before it is ready, or before a run
+     of it is cloned, sends its runs to the next dump, counting toward no stop and no hold; n4-48's
+     move that fails or dies makes its runs late from their own steps. One that dies on two dumps
+     in a row waits for the architect's ruling (-copy-ruling), posted with its steps.
      Each run is a shape Job: a clone of its copy set to its table shape, its case's neighbour load,
      its settings and scope, --wave and --run-kind, the dump's bounds as --graph-bound KIND>N or
      KIND>=N as meaning-bounds gives them (not on the base's control), the fleet's flags (the larger
@@ -5712,11 +6369,18 @@ carry. In order:
      final one came) gains the commits of the judge's report and the fleet where it holds none.
      In the dry run, each run that replayed must have measured the hub store's growth by stream
      (hub-store.json's streams), or the dry run fails; each stream's largest is posted in
-     hub-growth.json, the campaign's -hub-growth.
+     hub-growth.json, the campaign's -hub-growth; and each search route's answers marked degraded
+     (the judge's route.<route>.degraded.<class> and .degraded.meaning_partial.<cause> counts, over
+     the answers its p99 counted), each class's and cause's largest share is posted in
+     degraded-causes.json, the campaign's -degraded-causes, each cause outside the shape that
+     alone spends a route's p99 budget named for the database owner.
      Then shapes-report over every run judged so far with -table, -prepared, -derived, -plan,
      -recall, -host-lost, -job-ended, -alone-extra, -second-run, -taken, -held-ruling,
-     -stop-resolution, -case-none and -stopped: a shape two of whose runs in a row came to nothing,
-     a Job that failed before its measured step among them, stops. A recall check that missed ends
+     -window-ruling, -stop-resolution, -case-none and -stopped: a shape two of whose runs in a row
+     came to nothing, a Job that failed before its measured step among them, stops. A held shape the
+     database owner sends to the window's ruling (-held-ruling SHAPE=window:REFERENCE) is posted
+     for that ruling with the same basis, and runs on no dump until -window-ruling SHAPE=first or
+     stop brings it. A recall check that missed ends
      the dump: the next dump runs at a new head, which -resume takes with that dump's flags as
      -server-commit, -base-commit and -dispatch-image, refused unless each -depth-constant there is
      at least the missed commit's and one is higher, with the check version its commit carries. Its
@@ -5742,9 +6406,11 @@ carry. In order:
 Exits 0 with a named shape, 3 when the campaign stopped (the reason on stdout and in state.json's
 outcome), 4 when the dump's runs ended and the next dump owes the rest (resume with that dump's
 -dump-bucket, -dump-prefix and -dump-snapshot), 5 when no Job is under way and the runs wait for an
-input only -resume brings (a fix, a decision or a version's dry run, named on stdout), 1 on an error
+input only -resume brings (a fix, a decision, a version's dry run or the database owner's ruling on
+the dry run's degraded causes, named on stdout), 1 on an error
 (resume once it is fixed), 2 for a flag it refused. -resume takes only -state, the next dump's
-flags, -second-run, -taken, -held-ruling, -stop-resolution, -case-none, -recall-fix with its
+flags, -second-run, -taken, -held-ruling, -window-ruling, -stop-resolution, -case-none,
+-degraded-ruling, -copy-ruling, -recall-fix with its
 version's -recall-version-command, -recall-version-input, -recall-version-commit,
 -recall-version-time, -recall-version-takes, -recall-value and -recall-version-dry-run,
 -recall-version-dry-run alone, -recall-decision, a corrected -depth-constant or -dry-run-stand-in,
@@ -5768,13 +6434,17 @@ server-code fix, with the version flags of the check their commit carries.`)
 	storageCap := fs.String("campaign-storage-cap", "", "the storage the runs' hub claims may hold together, in bytes or as a Kubernetes quantity such as 2052Gi, within the namespace's quota, while a wait posted elsewhere caps it; with -resume, a new cap, 0 to drop it (default: none, the quota alone)")
 	storageCapSource := fs.String("campaign-storage-cap-source", "", "where the wait that caps the runs' storage is posted (required with -campaign-storage-cap)")
 	hubGrowth := fs.String("hub-growth", "", "the dry run's hub-growth.json, or a hub-store.json of its measured step: each stream's growth_bytes_per_hour at the ten-times rate, its max_bytes and discard, and the hub's max_file_store, from which each run's hub claims are sized (required but with -dry-run)")
+	degradedCauses := fs.String("degraded-causes", "", "the dry run's degraded-causes.json: each search route's answers marked degraded, by class and meaning_partial cause, over the answers its p99 counted; a cause outside the shape that alone spends a route's p99 budget holds every run until -degraded-ruling (required but with -dry-run)")
+	degradedRuling := fs.String("degraded-ruling", "", "with -resume, the reference of the database owner's ruling on the dry run's degraded causes outside the shape that alone spend a search route's p99 budget, without which no run starts")
+	dryRunSteps := fs.String("dry-run-steps", "", "the dry run's prepared copy's prepare.json, each step's start and end at multiple 1, posted beside each question for the window's ruling (required but with -dry-run, whose own prepared copy's are)")
+	tenTimesSteps := fs.String("ten-times-steps", "", "the record of a copy made at ten times, its steps as prepare.json gives them, such as the harness's own ten-times copy's where it has run, posted beside each question for the window's ruling (default: the dump's prepared copy's own)")
 	dryRun := fs.Bool("dry-run", false, "this campaign is the dry run: its runs' hub claims are sized from every byte sent, and each run that replays must measure the hub store's growth by stream, posted in hub-growth.json")
 	recallOnly := fs.Bool("recall-only", false, "with -dry-run, the dry run's recall part alone, for a check version that takes an input no dry run passed (-recall-value or -depth-constant): the dump's prepared copy, made, marked and frozen, hosts its own check with every input, and no run is made; its dry-run-check.json, written whether or not the check passed, is what -resume -recall-version-dry-run takes")
 	clusterSh := fs.String("cluster-sh", "", "the cluster.sh whose run-job --create makes each Job (required)")
 	image := fs.String("image", "", "the loadtest image the Jobs run, REF@sha256:<digest> (required)")
 	dispatchImage := fs.String("dispatch-image", "", "the head's Dispatch build every run but the base's control serves, REF@sha256:<digest> (required)")
 	baseCommit := fs.String("base-commit", "", "the main commit the head's build merged, as the storage change's post names it, whose image the base's control serves: the full commit, which must be git merge-base -server-commit origin/main in -repo (required)")
-	jobDeadline := fs.Duration("job-deadline", 36*time.Hour, "each Job's activeDeadlineSeconds")
+	jobDeadline := fs.Duration("job-deadline", 36*time.Hour, "each Job's activeDeadlineSeconds, which every pod of a copy's or a run's Job takes and which must outlast an instance's life (35h)")
 	upArgsFile := fs.String("up-args", "", "a JSON array of up's flags every Job takes, such as --listener-image; none the campaign sets (required)")
 	replayArgsFile := fs.String("replay-args", "", "a JSON array of replay-mix's flags every shape Job takes, such as --mix and --rate-multiple; none the campaign sets (required)")
 	prepareArgsFile := fs.String("prepare-args", "", "a JSON array of prepare's flags every copy takes, such as --private-projects and copy's --multiple; none the campaign sets (required)")
@@ -5784,7 +6454,9 @@ server-code fix, with the version flags of the check their commit carries.`)
 	neighbourTier := fs.String("neighbour-tier", "", "the calibration's final neighbour-cpu.json, whose tier shape-price -neighbour-tier prices as the alone case's neighbours' own instance, beside -neighbour-profile (required with a shape alone)")
 	firstWaveWaits := fs.String("first-wave-waits", "prod-32", "the shape whose first run takes its place last of the runs whose copy is ready (campaign-plan's -seventh), so it waits for the first place to free where those runs outnumber the places")
 	var heldRulings repeatedValues
-	fs.Var(&heldRulings, "held-ruling", "with -resume, the database's architect's ruling on a held shape as SHAPE=RULING:REFERENCE, RULING stop, first (its owed run goes first on the next dump) or person, and the ruling's reference (repeated)")
+	fs.Var(&heldRulings, "held-ruling", "with -resume, the database owner's ruling on a held shape as SHAPE=RULING:REFERENCE, RULING stop, first (its owed run goes first on the next dump) or window (its window goes to the window's ruling, posted with its basis, and it runs on no dump until -window-ruling), and the ruling's reference (repeated, each of a shape's holds taking the next)")
+	var windowRulings repeatedValues
+	fs.Var(&windowRulings, "window-ruling", "with -resume, the window's ruling on a held shape the database owner sent to it, as SHAPE=RULING:REFERENCE, RULING first (pending again, its owed run first on the next dump) or stop (it stays out, failed for its case's ladder), and the ruling's reference (repeated, one for each hold sent there)")
 	var stopResolutions repeatedValues
 	fs.Var(&stopResolutions, "stop-resolution", "with -resume, a stopped shape's posted resolution as SHAPE=REFERENCE (the database owner's spec text, say), given to shapes-report (repeated)")
 	var caseNone repeatedValues
@@ -5828,8 +6500,9 @@ server-code fix, with the version flags of the check their commit carries.`)
 	recallTestSwitch := fs.String("recall-test-switch", "", "where INFRA-7302 posted that its Go test replaces the command, printing the command's lines, running the same guard on the same inputs and taking frozen_at (required with -recall-test-package)")
 	recallDryRun := fs.String("recall-dry-run", "", "the dry run's dry-run-check.json: the check version it ran (the hash of the psql reference's files, or of the Go test's own files at its commit, never the server commit) and every input it passed, which must be this campaign's version and hold every input it passes; a -recall-time other than the dry run's is held to the fit rule alone (required with a check but in the dry run)")
 	recallTime := fs.Duration("recall-time", 0, "the recall check's given time, its posted time from a cold start: each attempt's Job is bounded at it and 30 minutes until a later version brings its own (-recall-version-time), a run that may host its copy's check pauses for all its instance's life leaves the check, and a time whose attempt and rerun do not fit an instance's life is refused before the first restore (required with a check)")
+	readyMax := fs.Duration("ready-max", 30*time.Minute, "how long a counted copy's recall Job waits for the copy's search_items fill and pass indexes before its check (cluster.sh recall --ready-max): each attempt's Job and the host's pause for it hold it beside the attempt's bound, and the instance's life is read for the sum; a dry run's check waits for none (--dry-run)")
 	depthConstants := map[string]string{}
-	fs.Func("depth-constant", "a depth or other input of the check as NAME=PKG.NAME: NAME <kind>_l, _d, _one or _x of issue, ask, message, document and comment, t (the filter count bound) or cap (the capped scan's cap), and PKG.NAME the server build's constant that sets it (PKG a directory under packages/envoy/internal/dispatch/), read by meaning-bounds -constant at each dump's server commit and passed to the check as -v NAME=VALUE (repeated; each of the 22 with a check)", func(v string) error {
+	fs.Func("depth-constant", "a depth or other input of the check as NAME=PKG.NAME: NAME <kind>_l, _d, _one or _x of issue, ask, message, document and comment, t (the filter count bound), cap (the capped scan's cap), document_r or comment_r (the filter pass's row bound), and PKG.NAME the server build's constant that sets it (PKG a directory under packages/envoy/internal/dispatch/), read by meaning-bounds -constant at each dump's server commit and passed to the check as -v NAME=VALUE (repeated; each of the 24 with a check)", func(v string) error {
 		name, constant, ok := strings.Cut(v, "=")
 		pkg, constName, dotted := strings.Cut(constant, ".")
 		if !ok || !dotted || pkg == "" || constName == "" || !slices.Contains(campaignCheckNames(), name) {
@@ -5847,6 +6520,8 @@ server-code fix, with the version flags of the check their commit carries.`)
 	fs.Var(&recallFixes, "recall-fix", "with -resume, the check owner's fix of a recall check that was invalid, had no result, had no proof, or named an input the campaign passed (its correction given with it), as COPY@SNAPSHOT=REFERENCE, the copy's instance and its dump's snapshot: every later attempt runs with it, and a held check runs again once, after its host's last step on the instance the host kept, with a full bound while that instance's life holds it, else on the next run of the copy to end its step 2 (repeated)")
 	var recallDecisions repeatedValues
 	fs.Var(&recallDecisions, "recall-decision", "with -resume, the check owner's architect's decision on a check that had no proof, as COPY@SNAPSHOT=pass:REFERENCE or COPY@SNAPSHOT=miss:REFERENCE: the copy's check on that dump, recorded with decided_by REFERENCE (repeated)")
+	var copyRulings repeatedValues
+	fs.Var(&copyRulings, "copy-ruling", "with -resume, the architect's ruling on a copy the sweeper deleted on two dumps in a row (before it was ready, or before a run of it could clone it), as KEY@SNAPSHOT=REFERENCE, the copy's key (prepared, aprime, derive-N or restore-DISK) and the second dump's snapshot: the next dump waits for it (repeated)")
 	recallVersionCommand := fs.String("recall-version-command", "", "with -resume and the one -recall-fix it is, the fix's own version of the psql reference's script, which runs from then on beside its -recall-version-input files, each kept under its own name in inputs/recall/<the version's hash>/")
 	var versionInputs repeatedValues
 	fs.Var(&versionInputs, "recall-version-input", "with -recall-version-command, a file the fix's script reads beside it (repeated)")
@@ -5930,9 +6605,9 @@ server-code fix, with the version flags of the check their commit carries.`)
 		c.tools = podCampaignTools{}
 	}
 	if !*resume {
-		for _, name := range []string{"taken", "held-ruling", "stop-resolution", "case-none", "recall-fix", "recall-decision"} {
+		for _, name := range []string{"taken", "held-ruling", "window-ruling", "stop-resolution", "case-none", "recall-fix", "recall-decision", "degraded-ruling", "copy-ruling"} {
 			if given[name] {
-				return fmt.Errorf("-%s comes with -resume, once the database's architect ruled on a campaign under way", name)
+				return fmt.Errorf("-%s comes with -resume, once a ruling came on a campaign under way", name)
 			}
 		}
 		for _, name := range campaignVersionFlagNames {
@@ -6001,12 +6676,24 @@ server-code fix, with the version flags of the check their commit carries.`)
 			}
 			rereport = true
 		}
+		for _, v := range copyRulings {
+			key, ref, ok := strings.Cut(v, "=")
+			copyKey, at, keyed := strings.Cut(key, "@")
+			i := slices.IndexFunc(st.Dumps, func(d *campaignDump) bool { return stampUTC(d.Snapshot) == at })
+			if !ok || !keyed || strings.TrimSpace(ref) == "" || i < 0 || !strings.Contains(c.deadCopies(st.Dumps[i]), "-copy-ruling "+copyKey+"@"+at+"=") {
+				return fmt.Errorf("-copy-ruling %q names no copy that died on the dump of that snapshot and on the dump before it with no ruling yet: KEY@SNAPSHOT=REFERENCE", v)
+			}
+			st.CopyRulings = append(st.CopyRulings, v)
+			c.say("the architect's ruling on the copy %s, which died on two dumps in a row: %s", key, ref)
+		}
 		if newDump {
 			switch {
 			case last.Done == "":
 				return fmt.Errorf("dump %d (snapshot %s) still runs, so a next dump is refused: resume without the dump's flags", last.Index, stampUTC(last.Snapshot))
 			case !snapshot.After(last.Snapshot):
 				return fmt.Errorf("-dump-snapshot %s is not after dump %d's %s", *dumpSnapshot, last.Index, stampUTC(last.Snapshot))
+			case c.deadCopies(last) != "":
+				return fmt.Errorf("a next dump waits for the architect's ruling: %s", c.deadCopies(last))
 			}
 			if newHead && !serverFix {
 				if err := c.newHead(ctx, last, *serverCommit, *baseCommit, *dispatchImage, ""); err != nil {
@@ -6023,13 +6710,52 @@ server-code fix, with the version flags of the check their commit carries.`)
 				st.SecondRun = append(st.SecondRun, name)
 			}
 		}
-		// Each hold of a shape takes its next ruling, and a ruling sent to the person the one after it,
-		// so every ruling is kept in the order given.
+		// Each hold of a shape takes the database owner's next ruling, and each hold sent to the
+		// window's ruling that ruling's next, so every ruling is kept in the order given.
+		rep, err := c.latestReport()
+		if err != nil {
+			return err
+		}
 		for _, v := range heldRulings {
-			if _, err := campaignHeldRuling(c.table, v); err != nil {
+			shape, err := campaignHeldRuling(c.table, v)
+			if err != nil {
 				return err
 			}
 			st.HeldRulings = append(st.HeldRulings, v)
+			if !strings.HasPrefix(v, shape+"="+campaignHeldWindow+":") {
+				continue
+			}
+			if !slices.Contains(rep.heldShapes(), shape) {
+				return fmt.Errorf("-held-ruling %s sends the window of %s to the window's ruling, but the last report holds no such shape", v, shape)
+			}
+			if err := c.askWindow(st.Dumps[len(st.Dumps)-1], shape, fmt.Sprintf("the database owner sent the window of the held shape %s to the window's ruling (%s): it runs on no dump until -window-ruling %s=first or %s=stop brings that ruling",
+				shape, strings.TrimPrefix(v, shape+"="), shape, shape)); err != nil {
+				return err
+			}
+		}
+		for _, v := range windowRulings {
+			shape, err := campaignWindowRuling(c.table, v)
+			if err != nil {
+				return err
+			}
+			count := func(rulings []string, prefix string) int {
+				return len(slices.DeleteFunc(slices.Clone(rulings), func(r string) bool { return !strings.HasPrefix(r, prefix) }))
+			}
+			if count(st.WindowRulings, shape+"=") >= count(st.HeldRulings, shape+"="+campaignHeldWindow+":") {
+				return fmt.Errorf("-window-ruling %s answers no hold of %s that the database owner sent to the window's ruling", v, shape)
+			}
+			st.WindowRulings = append(st.WindowRulings, v)
+			c.say("the window's ruling on the held shape %s: %s", shape, strings.TrimPrefix(v, shape+"="))
+		}
+		if given["degraded-ruling"] {
+			switch {
+			case strings.TrimSpace(*degradedRuling) == "":
+				return errors.New("-degraded-ruling is the reference of the database owner's ruling, not empty")
+			case st.Checks == nil || len(st.Checks.DegradedOutside) == 0:
+				return errors.New("-degraded-ruling answers no wait: no cause outside the shape alone spends a search route's p99 budget in the dry run")
+			}
+			st.DegradedRuling = *degradedRuling
+			c.say("the database owner ruled on the dry run's degraded causes outside the shape (%s): the runs may start", st.DegradedRuling)
 		}
 		for _, v := range stopResolutions {
 			shape, err := campaignStopResolution(c.table, v)
@@ -6099,8 +6825,10 @@ server-code fix, with the version flags of the check their commit carries.`)
 			}
 		}
 		// A campaign that stopped with a check holding its case waits for that check's fix or decision,
-		// and goes on once one comes.
-		if st.Outcome != nil && st.Outcome.Named == "" && (len(recallFixes) > 0 || len(recallDecisions) > 0 || given["recall-version-dry-run"]) {
+		// and goes on once one comes; one that stopped waiting for a ruling goes on with it. A ruling
+		// acts at once: shapes-report reads it now, and what follows is decided from that report.
+		ruled := len(heldRulings)+len(windowRulings)+len(stopResolutions)+len(caseNone) > 0 || given["degraded-ruling"]
+		if st.Outcome != nil && st.Outcome.Named == "" && (len(recallFixes) > 0 || len(recallDecisions) > 0 || given["recall-version-dry-run"] || ruled) {
 			st.Outcome, st.InstancesAfter = nil, ""
 		}
 		if given["campaign-storage-cap"] || given["campaign-storage-cap-source"] {
@@ -6114,12 +6842,14 @@ server-code fix, with the version flags of the check their commit carries.`)
 		}
 		// The last report was made before the architect took the shape, so it asks for no second run
 		// of it; or before a server-code fix moved its copy's runs to the next dump, so it holds them.
-		if reopened || rereport {
+		if reopened || rereport || ruled {
 			out, err := c.report(ctx)
 			if err != nil {
 				return err
 			}
-			c.st.Reports = append(c.st.Reports, out)
+			if out != "" {
+				c.st.Reports = append(c.st.Reports, out)
+			}
 			if err := c.save(); err != nil {
 				return err
 			}
@@ -6131,7 +6861,7 @@ server-code fix, with the version flags of the check their commit carries.`)
 			storageCap: *storageCap, storageCapSource: *storageCapSource,
 			config: campaignConfig{Project: *project, ProdInstance: *prodInstance, ProdAddress: *prodAddress, InstancePrefix: *instancePrefix,
 				ToolConfigMap: *toolConfigMap, ToolKey: *toolKey, ScratchSQLImage: *scratchSQLImage, Namespace: *namespace, ClusterSh: *clusterSh,
-				HubGrowth: *hubGrowth, DryRun: *dryRun, RecallOnly: *recallOnly,
+				HubGrowth: *hubGrowth, DryRun: *dryRun, RecallOnly: *recallOnly, DegradedCauses: *degradedCauses, DryRunSteps: *dryRunSteps, TenTimesSteps: *tenTimesSteps,
 				Image: *image, DispatchImage: *dispatchImage, BaseCommit: *baseCommit, JobDeadline: campaignDuration(*jobDeadline),
 				NeighbourTier: *neighbourTier, FirstWaveWaits: *firstWaveWaits, CopyTier: *copyTier, HyperdiskTier: *hyperdiskTier, CopyStorageGB: *copyStorageGB,
 				CopyTime: campaignDuration(*copyTime), Clone: campaignDuration(*clone), Warmup: campaignDuration(*warmup), Window: campaignDuration(*window),
@@ -6143,7 +6873,7 @@ server-code fix, with the version flags of the check their commit carries.`)
 				RecallCommand: *recallCommand, RecallInputs: recallInputs, RecallSource: *recallSource, RecallCommit: *recallCommit,
 				RecallTestPackage: *recallTestPackage, RecallTestRun: *recallTestRun, RecallTestFiles: recallTestFiles, RecallGOARCH: *recallGOARCH,
 				RecallBuildLock: *recallBuildLock, RecallTestSwitch: *recallTestSwitch, RecallDryRun: *recallDryRun,
-				RecallTime: campaignDuration(*recallTime), DepthConstants: depthConstants, StandIns: standIns, NeighbourPrefix: *neighbourPrefix,
+				RecallTime: campaignDuration(*recallTime), ReadyMax: campaignDuration(*readyMax), DepthConstants: depthConstants, StandIns: standIns, NeighbourPrefix: *neighbourPrefix,
 				MarkSQL: *markSQL, MarkSource: *markSource, GuardSQL: *guardSQL, GuardSource: *guardSource},
 			headroom: *headroom, values: recallValues,
 		}); err != nil {
@@ -6210,6 +6940,14 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		return errors.New("-hub-growth is refused with -dry-run: the dry run measures the hub store's growth itself")
 	case !cfg.DryRun && cfg.HubGrowth == "":
 		return errors.New("-hub-growth is required: the dry run's hub-growth.json, each stream's measured growth by which each run's hub claims are sized")
+	case cfg.DryRun && cfg.DegradedCauses != "":
+		return errors.New("-degraded-causes is refused with -dry-run: the dry run posts each search route's degraded causes itself")
+	case !cfg.DryRun && cfg.DegradedCauses == "":
+		return errors.New("-degraded-causes is required: the dry run's degraded-causes.json, each search route's degraded answers by cause, read before any run starts")
+	case cfg.DryRun && cfg.DryRunSteps != "":
+		return errors.New("-dry-run-steps is refused with -dry-run: the dry run's own prepared copy times its steps at multiple 1")
+	case !cfg.DryRun && cfg.DryRunSteps == "":
+		return errors.New("-dry-run-steps is required: the dry run's prepare.json, each step's start and end at multiple 1, posted with each question for the window's ruling")
 	case cfg.StepOneSessions <= 0:
 		return fmt.Errorf("-step-one-sessions %d must be above 0", cfg.StepOneSessions)
 	}
@@ -6222,6 +6960,20 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 			return fmt.Errorf("-hub-growth: %w", err)
 		}
 		cfg.Hub = &hub
+	}
+	if cfg.DegradedCauses != "" {
+		degraded, _, err := readStepFile[campaignDegraded](cfg.DegradedCauses, "degraded causes", "the dry run's degraded-causes.json", false)
+		if err == nil {
+			err = degraded.check(cfg.DegradedCauses)
+		}
+		if err != nil {
+			return fmt.Errorf("-degraded-causes: %w", err)
+		}
+	}
+	for _, steps := range []struct{ flag, file string }{{"dry-run-steps", cfg.DryRunSteps}, {"ten-times-steps", cfg.TenTimesSteps}} {
+		if _, err := readCampaignSteps(steps.file); steps.file != "" && err != nil {
+			return fmt.Errorf("-%s: %w", steps.flag, err)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(dir, campaignStateFile)); err == nil {
 		return fmt.Errorf("%s holds a campaign already: take it up with -resume, or give a new -state", dir)
@@ -6254,6 +7006,9 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	}
 	if cfg.Window <= 0 || cfg.JobDeadline <= 0 {
 		return fmt.Errorf("-window %s and -job-deadline %s must be above 0", time.Duration(cfg.Window), time.Duration(cfg.JobDeadline))
+	}
+	if cfg.JobDeadline <= campaignDuration(campaignDeleteAfter) {
+		return fmt.Errorf("-job-deadline %s does not outlast an instance's life of %s: every pod of a copy's or a run's Job, its runner among them, takes the Job's deadline and must outlive the instance it makes", time.Duration(cfg.JobDeadline), campaignDeleteAfter)
 	}
 	if cfg.Warmup < campaignMinWarmup {
 		return fmt.Errorf("-warmup %s is under the %s a run warms up at the ten-times rate at least", time.Duration(cfg.Warmup), time.Duration(campaignMinWarmup))
@@ -6391,8 +7146,13 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	if cfg.NamedChanges, err = keep(cfg.NamedChanges, "named-changes.json"); err != nil {
 		return err
 	}
-	if cfg.HubGrowth, err = keep(cfg.HubGrowth, "hub-growth.json"); err != nil {
-		return err
+	for _, k := range []struct {
+		into *string
+		name string
+	}{{&cfg.HubGrowth, "hub-growth.json"}, {&cfg.DegradedCauses, campaignDegradedFile}, {&cfg.DryRunSteps, "dry-run-steps.json"}, {&cfg.TenTimesSteps, "ten-times-steps.json"}} {
+		if *k.into, err = keep(*k.into, k.name); err != nil {
+			return err
+		}
 	}
 	if cfg.MarkSQL, err = keep(cfg.MarkSQL, "mark.sql"); err != nil {
 		return err
@@ -6445,9 +7205,10 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 
 // checkRecallInputs refuses a recall check given by halves: the psql reference with its files, their
 // source and full commit, or the Go test with its test's name, its pod's architecture and the build
-// lock, never both; with either, the check's given time and each of the 22 constants (the 20
-// depths, t and cap), those unmapped named. The dry run, which runs the check, needs one, and gives
-// each name the head does not map its stand-in (-dry-run-stand-in); a counted campaign takes none.
+// lock, never both; with either, the check's given time and each of the 24 constants (the 20
+// depths, t, cap, document_r and comment_r), those unmapped named. The dry run, which runs the
+// check, needs one, and gives each name the head does not map its stand-in (-dry-run-stand-in); a
+// counted campaign takes none.
 func checkRecallInputs(cfg campaignConfig) error {
 	psql, binary := cfg.RecallCommand != "", cfg.RecallTestPackage != ""
 	switch {
@@ -6497,8 +7258,9 @@ const campaignDryRunCheckFile = "dry-run-check.json"
 
 // campaignCheckProof is campaignDryRunCheckFile: the check's version, the names of the inputs the
 // dry run passed it, its given time, and the check's record; RecallOnly says the dry run was its
-// recall part alone, Failure why its check did not pass, and InputFault, where it refused an input
-// the campaign passed, which one.
+// recall part alone, Failure why its check did not pass, InputFault, where it refused an input the
+// campaign passed, which one, and SetupStop what was not ready where it stopped at setup on a head
+// without the pass indexes, neither a pass nor a failure.
 type campaignCheckProof struct {
 	Version    map[string]string `json:"version"`
 	Inputs     []string          `json:"inputs"`
@@ -6507,6 +7269,7 @@ type campaignCheckProof struct {
 	RecallOnly bool              `json:"recall_only,omitempty"`
 	Failure    string            `json:"failure,omitempty"`
 	InputFault string            `json:"input_fault,omitempty"`
+	SetupStop  string            `json:"setup_stop,omitempty"`
 }
 
 // refuseUnprovenCheck refuses a campaign whose check version v no dry run ran with every input the

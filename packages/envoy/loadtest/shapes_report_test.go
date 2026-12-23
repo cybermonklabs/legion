@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -35,13 +37,15 @@ type testRun struct {
 	noRecord           bool
 	// texts are text files of the run by name, written as given: its prewarm logs.
 	texts map[string]string
-	// replayAfter is when the replay started after the dump's snapshot, 10 h where 0; sentShare is
-	// neighbour.json's sent_share, 1 where 0; serverCommit (testCommit where empty), layout (A
-	// where empty) and fleet go to run.json; instance replaces fields of instance.json; env, where
-	// not nil, is shape.json's dispatch_env; files are more JSON files of the run by name; recall
-	// is the copy's recall check on the run's dump where the run hosts it, passing where empty.
+	// replayAfter is when the run started (shape.json's run_started_at) after its copy was ready, at
+	// its dump's snapshot here, 10 h where 0; neighbour, where not nil, is a shared run's
+	// neighbour.json, else one that sent every minute's schedule; serverCommit (testCommit where
+	// empty), layout (A where empty) and fleet go to run.json; instance replaces fields of
+	// instance.json; env, where not nil, is shape.json's dispatch_env; files are more JSON files of
+	// the run by name; recall is the copy's recall check on the run's dump where the run hosts it,
+	// passing where empty.
 	replayAfter  time.Duration
-	sentShare    float64
+	neighbour    *neighbourFile
 	serverCommit string
 	layout       string
 	fleet        any
@@ -185,11 +189,17 @@ func writeTestRun(t *testing.T, root string, i int, r testRun) string {
 	write(shapePriceFile, map[string]any{"monthly_usd": map[string]any{
 		"zonal": map[string]any{"total": r.regional / 2}, "regional": map[string]any{"total": r.regional}}})
 	if r.neighbours {
-		write(shapeNeighbourFile, map[string]any{"databases": []any{}, "sent_share": cmp.Or(r.sentShare, 1)})
+		write(shapeNeighbourFile, cmp.Or(r.neighbour, &neighbourFile{ScheduleLowestMinuteShare: 1, ScheduleSentShare: 1}))
+	}
+	snapshot := at(t, cmp.Or(r.dump, testDump1))
+	settings := map[string]any{"copy_build_started_at": snapshot.Format(time.RFC3339), "copy_ready_at": snapshot.Format(time.RFC3339)}
+	if r.coldGraphs == nil {
+		settings["run_started_at"] = snapshot.Add(cmp.Or(r.replayAfter, 10*time.Hour)).Format(time.RFC3339)
 	}
 	if r.env != nil {
-		write(shapeRecordFile, map[string]any{"dispatch_env": r.env})
+		settings["dispatch_env"] = r.env
 	}
+	write(shapeRecordFile, settings)
 	for name, v := range r.files {
 		write(name, v)
 	}
@@ -518,10 +528,13 @@ func TestShapesReportFailsAShortRunThatAlreadyMissesALimit(t *testing.T) {
 	short := withLine(passingLines(), gatedLine("load.sent_over_offered", measureFail))
 	sum, _ := runShapesReportOn(t,
 		shared("short-and-slow", 3000, withLine(short, gatedLine("family.search.read.p95", measureFail))),
+		shared("short-and-hot", 3200, withLine(short, gatedLine(measureDBCPUP95, measureFail))),
 		shared("short-only", 3500, short),
 	)
-	if s := shapeNamed(t, sum, "short-and-slow"); s.CountedFails != 1 || s.Runs[0].Void {
-		t.Fatalf("short-and-slow: counted_fails=%d void=%v, want a counted fail: more load only worsens a missed limit", s.CountedFails, s.Runs[0].Void)
+	for _, name := range []string{"short-and-slow", "short-and-hot"} {
+		if s := shapeNamed(t, sum, name); s.CountedFails != 1 || s.Runs[0].Void {
+			t.Fatalf("%s: counted_fails=%d void=%v, want a counted fail: more load only worsens a missed limit, a CPU line's as a search line's", name, s.CountedFails, s.Runs[0].Void)
+		}
 	}
 	if s := shapeNamed(t, sum, "short-only"); !s.Runs[0].Void || s.CountedFails != 0 {
 		t.Fatalf("short-only: void=%v counted_fails=%d, want void: a short run that misses nothing says nothing", s.Runs[0].Void, s.CountedFails)
@@ -656,43 +669,55 @@ func TestShapesReportTakesTheDatabaseOwnersRulingOnAHeldShape(t *testing.T) {
 	if md, readErr := os.ReadFile(filepath.Join(root, "out", shapesReportMarkdownFile)); readErr != nil || !strings.Contains(string(md), "ruling-first") {
 		t.Fatalf("SHAPES.md (%v) does not post the ruling's reference:\n%s", readErr, md)
 	}
-	// A window sent to a person keeps a on no dump, and steady unnamed, until the person's answer.
-	sum, err = runShapesReportIn(t, t.TempDir(), []string{"-held-ruling", "a=person:ruling-person"}, runs...)
-	if a := shapeNamed(t, sum, "a"); !a.Out || !strings.Contains(a.Stopped, "ruling-person") || a.StopResolution != "" || caseOf(t, sum, shapeShared).Blocked == nil || len(sum.NextDump) != 0 || err == nil || sum.Named != nil {
-		t.Fatalf("person: a out=%v stopped=%q stop_resolution=%q, next_dump=%+v named=%v err %v, want a out on no dump with no resolution, the case waiting and nothing named",
-			a.Out, a.Stopped, a.StopResolution, sum.NextDump, sum.Named, err)
-	}
-	sum, _ = runShapesReportIn(t, t.TempDir(), []string{"-held-ruling", "a=person:ruling-person", "-held-ruling", "a=first:answer-first"}, runs...)
-	if a := shapeNamed(t, sum, "a"); a.Out || a.HeldRuling == nil || a.HeldRuling.Reference != "answer-first" || len(sum.NextDump) != 1 || sum.NextDump[0].HeldRuling != shapeHeldFirst {
-		t.Fatalf("person answered first: a out=%v held_ruling=%+v next_dump=%+v, want a pending again, its run owed first", a.Out, a.HeldRuling, sum.NextDump)
-	}
-	for _, answer := range [][]string{{"-stop-resolution", "a=answer-a"}, {"-held-ruling", "a=stop:answer-a"}} {
-		sum, err := runShapesReportIn(t, t.TempDir(), append([]string{"-held-ruling", "a=person:ruling-person"}, answer...), runs...)
-		if a := shapeNamed(t, sum, "a"); err != nil || !a.Out || !strings.Contains(a.StopResolution, "answer-a") || sum.Named == nil || *sum.Named != "steady" {
-			t.Fatalf("%v: a out=%v stop_resolution=%q, named=%v err %v, want the answer that stops a posted as its resolution and steady named", answer, a.Out, a.StopResolution, sum.Named, err)
+	// The owner's spec text (-stop-resolution) does not answer a window sent to the window's ruling.
+	for _, flags := range [][]string{{"-held-ruling", "a=window:ruling-window"}, {"-held-ruling", "a=window:ruling-window", "-stop-resolution", "a=answer-a"}} {
+		sum, err = runShapesReportIn(t, t.TempDir(), flags, runs...)
+		if a := shapeNamed(t, sum, "a"); !a.Out || !strings.Contains(a.Stopped, "ruling-window") || a.StopResolution != "" || a.WindowRuling != nil ||
+			caseOf(t, sum, shapeShared).Blocked == nil || len(sum.NextDump) != 0 || err == nil || sum.Named != nil {
+			t.Fatalf("%v: a out=%v stopped=%q stop_resolution=%q window_ruling=%+v, next_dump=%+v named=%v err %v, want a out on no dump with no resolution, the case waiting and nothing named",
+				flags, a.Out, a.Stopped, a.StopResolution, a.WindowRuling, sum.NextDump, sum.Named, err)
 		}
+	}
+	sum, _ = runShapesReportIn(t, t.TempDir(), []string{"-held-ruling", "a=window:ruling-window", "-window-ruling", "a=first:window-first"}, runs...)
+	if a := shapeNamed(t, sum, "a"); a.Out || a.HeldRuling == nil || a.HeldRuling.Ruling != shapeHeldWindow || a.WindowRuling == nil || a.WindowRuling.Reference != "window-first" ||
+		len(sum.NextDump) != 1 || sum.NextDump[0].HeldRuling != shapeHeldFirst {
+		t.Fatalf("window ruled first: a out=%v held_ruling=%+v window_ruling=%+v next_dump=%+v, want a pending again, its run owed first", a.Out, a.HeldRuling, a.WindowRuling, sum.NextDump)
+	}
+	sum, err = runShapesReportIn(t, t.TempDir(), []string{"-held-ruling", "a=window:ruling-window", "-window-ruling", "a=stop:window-stop"}, runs...)
+	if a := shapeNamed(t, sum, "a"); err != nil || !a.Out || !strings.Contains(a.StopResolution, "window-stop") || sum.Named == nil || *sum.Named != "steady" {
+		t.Fatalf("window ruled stop: a out=%v stop_resolution=%q, named=%v err %v, want the window's stop posted as a's resolution and steady named", a.Out, a.StopResolution, sum.Named, err)
 	}
 	judged := append(slices.Clone(runs), on(shared("a", 3000, passingLines()), testDump3, testCopy, "second", 1))
 	sum, err = runShapesReportIn(t, t.TempDir(), []string{"-held-ruling", "a=first:ruling-first"}, judged...)
 	if err != nil || sum.Named == nil || *sum.Named != "a" || len(sum.NextDump) != 0 {
 		t.Fatalf("named=%v next_dump=%+v err %v, want a named: its own run on dump 3, its second pass, judged it", sum.Named, sum.NextDump, err)
 	}
-	for _, c := range []struct{ ruling, want string }{
-		{"steady=stop:ruling-steady", "steady"},
-		{"nowhere=stop:ruling-nowhere", "nowhere"},
-		{"a=later:ruling-a", "a=later:ruling-a"},
-		{"a=stop", "a=stop"},
+	for _, c := range []struct {
+		flags []string
+		want  string
+	}{
+		{[]string{"-held-ruling", "steady=stop:ruling-steady"}, "steady"},
+		{[]string{"-held-ruling", "nowhere=stop:ruling-nowhere"}, "nowhere"},
+		{[]string{"-held-ruling", "a=later:ruling-a"}, "a=later:ruling-a"},
+		{[]string{"-held-ruling", "a=person:ruling-a"}, "a=person:ruling-a"},
+		{[]string{"-held-ruling", "a=stop"}, "a=stop"},
+		{[]string{"-held-ruling", "a=window:ruling-a", "-held-ruling", "a=stop:answer-a"}, "answer-a"},
+		{[]string{"-window-ruling", "a=first:window-a"}, "window-a"},
+		{[]string{"-held-ruling", "a=first:ruling-a", "-window-ruling", "a=stop:window-a"}, "window-a"},
+		{[]string{"-held-ruling", "a=window:ruling-a", "-window-ruling", "a=window:window-a"}, "a=window:window-a"},
+		{[]string{"-window-ruling", "steady=stop:window-steady"}, "steady"},
 	} {
 		root := t.TempDir()
-		args := append([]string{"-out", filepath.Join(root, "out"), "-held-ruling", c.ruling}, runArgs(t, root, runs)...)
+		args := append(append([]string{"-out", filepath.Join(root, "out")}, c.flags...), runArgs(t, root, runs)...)
 		if err := runShapesReport(args); err == nil || !strings.Contains(err.Error(), c.want) {
-			t.Fatalf("-held-ruling %s: err = %v, want a refusal naming %s: a ruling is stop, first or person with its reference, on a held shape", c.ruling, err, c.want)
+			t.Fatalf("%v: err = %v, want a refusal naming %s: on a held shape the database owner rules stop, first or window, and the window's ruling first or stop, each with its reference", c.flags, err, c.want)
 		}
 	}
 }
 
 func TestShapesReportHoldsAShapeRuledFirstAgainAndTakesANewRuling(t *testing.T) {
-	// a's second run was late on dumps 1 and 2, held, ruled first, and late again on dumps 3 and 4.
+	// a's second run was late on dumps 1 and 2, held, ruled first by the database owner or by the
+	// window's ruling the owner sent its window to, and late again on dumps 3 and 4.
 	lateA := func(dump string, wave int) testRun {
 		return late(on(shared("a", 3000, nil), dump, testCopy, "second", wave))
 	}
@@ -702,15 +727,17 @@ func TestShapesReportHoldsAShapeRuledFirstAgainAndTakesANewRuling(t *testing.T) 
 		on(shared("steady", 3500, passingLines()), testDump1, testCopy, "second", 3),
 		lateA(testDump1, 2), lateA(testDump2, 1), lateA(testDump3, 1), lateA("2026-12-22T06:00:00Z", 1),
 	}
-	sum, err := runShapesReportIn(t, t.TempDir(), []string{"-held-ruling", "a=first:ruling-1"}, runs...)
-	if a := shapeNamed(t, sum, "a"); !a.Held || !a.Out || a.HeldRuling != nil || caseOf(t, sum, shapeShared).Blocked == nil ||
-		slices.ContainsFunc(sum.NextDump, func(n shapeNextDumpRun) bool { return n.Shape == "a" }) || err == nil || sum.Named != nil {
-		t.Fatalf("a held=%v out=%v held_ruling=%+v, next_dump=%+v, named=%v, want a held again, out with no ruling on its new hold, no run of it owed and nothing named",
-			a.Held, a.Out, a.HeldRuling, sum.NextDump, sum.Named)
-	}
-	sum, err = runShapesReportIn(t, t.TempDir(), []string{"-held-ruling", "a=first:ruling-1", "-held-ruling", "a=stop:ruling-2"}, runs...)
-	if a := shapeNamed(t, sum, "a"); a.HeldRuling == nil || a.HeldRuling.Reference != "ruling-2" || !a.Out || a.StopResolution == "" || err != nil || sum.Named == nil || *sum.Named != "steady" {
-		t.Fatalf("a held_ruling=%+v out=%v stop_resolution=%q, named=%v err %v, want the new hold's stop ruling posted and steady named", a.HeldRuling, a.Out, a.StopResolution, sum.Named, err)
+	for _, first := range [][]string{{"-held-ruling", "a=first:ruling-1"}, {"-held-ruling", "a=window:ruling-1", "-window-ruling", "a=first:window-1"}} {
+		sum, err := runShapesReportIn(t, t.TempDir(), first, runs...)
+		if a := shapeNamed(t, sum, "a"); !a.Held || !a.Out || a.HeldRuling != nil || a.WindowRuling != nil || caseOf(t, sum, shapeShared).Blocked == nil ||
+			slices.ContainsFunc(sum.NextDump, func(n shapeNextDumpRun) bool { return n.Shape == "a" }) || err == nil || sum.Named != nil {
+			t.Fatalf("%v: a held=%v out=%v held_ruling=%+v window_ruling=%+v, next_dump=%+v, named=%v, want a held again, out with no ruling on its new hold, no run of it owed and nothing named",
+				first, a.Held, a.Out, a.HeldRuling, a.WindowRuling, sum.NextDump, sum.Named)
+		}
+		sum, err = runShapesReportIn(t, t.TempDir(), append(slices.Clone(first), "-held-ruling", "a=stop:ruling-2"), runs...)
+		if a := shapeNamed(t, sum, "a"); a.HeldRuling == nil || a.HeldRuling.Reference != "ruling-2" || !a.Out || a.StopResolution == "" || err != nil || sum.Named == nil || *sum.Named != "steady" {
+			t.Fatalf("%v: a held_ruling=%+v out=%v stop_resolution=%q, named=%v err %v, want the new hold's stop ruling posted and steady named", first, a.HeldRuling, a.Out, a.StopResolution, sum.Named, err)
+		}
 	}
 	root := t.TempDir()
 	args := append([]string{"-out", filepath.Join(root, "out"), "-held-ruling", "a=first:ruling-1", "-held-ruling", "a=first:ruling-2", "-held-ruling", "a=stop:ruling-3"},
@@ -1005,6 +1032,30 @@ func TestShapesReportLetsNoRecallCheckGateAVerdictUnderRecallNotGating(t *testin
 	args := append([]string{"-out", filepath.Join(t.TempDir(), "out"), "-recall-not-gating", "-host-lost", testCopy + "@" + testDump1}, runArgs(t, t.TempDir(), runs[:1])...)
 	if err := runShapesReport(args); err == nil || !strings.Contains(err.Error(), "-recall-not-gating") {
 		t.Fatalf("err = %v, want -host-lost refused beside -recall-not-gating", err)
+	}
+}
+
+func TestShapesReportTakesASetupStopOnADryRunsRecordAlone(t *testing.T) {
+	stop := func(root string) string {
+		path := filepath.Join(root, "setup-stop.json")
+		if err := os.WriteFile(path, []byte(`{"instance": "scratch-a-0", "server_commit": "`+testCommit+`", "ended_at": "2026-12-01T20:30:00Z", "exit_status": 4, `+
+			`"outcome": "setup_stop", "not_ready": "pass_index:search_items(project_key,kind,issue_key)"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	a := withRecall(on(shared("a", 3000, passingLines()), testDump1, testCopy, "first", 1), recallNone)
+	root := t.TempDir()
+	sum, err := runShapesReportIn(t, root, []string{"-recall-not-gating", "-recall", testCopy + "=" + stop(root)}, a, a)
+	if err != nil || len(sum.Recalls) != 1 || sum.Recalls[0].Outcome != shapeRecallSetupStop || sum.Recalls[0].NotReady == "" || len(sum.CopiesStopped) != 0 ||
+		len(sum.CopiesHeldCheck) != 0 || len(sum.NextDump) != 0 || len(sum.Pending) != 0 || sum.Named == nil || *sum.Named != "a" {
+		t.Fatalf("err %v, recalls %+v, copies_stopped %+v, copies_held_check %+v, next_dump %+v, pending %v, named %v, want the dry run's setup stop posted with what was not ready, no stop, no hold, nothing moved and a named",
+			err, sum.Recalls, sum.CopiesStopped, sum.CopiesHeldCheck, sum.NextDump, sum.Pending, sum.Named)
+	}
+	root = t.TempDir()
+	args := append([]string{"-out", filepath.Join(root, "out"), "-recall", testCopy + "=" + stop(root)}, runArgs(t, root, []testRun{a, a})...)
+	if err := runShapesReport(args); err == nil || !strings.Contains(err.Error(), shapeRecallSetupStop) {
+		t.Fatalf("err = %v, want a counted copy's setup_stop refused, naming it: there the stop ends no_result", err)
 	}
 }
 
@@ -1369,58 +1420,13 @@ func TestShapesReportCountsNoControlRunInAShape(t *testing.T) {
 	}
 }
 
-func TestShapesReportHoldsTheWindowOnlyWhereACopyLeftTimeToMakeAndSetAClone(t *testing.T) {
-	// The copy was frozen and counted 22 h after the snapshot: a clone made and set in 3 h would
-	// start its run past the snapshot plus 24 hours, one in 1 h within them.
-	runs := []testRun{
-		late(on(shared("a", 3000, nil), testDump1, testCopy, "first", 1)),
-		late(on(shared("b", 3500, nil), testDump1, testCopy, "first", 1)),
-		on(shared("base", 4060, passingLines()), testDump1, testCopy, "control", 1),
-	}
+func TestShapesReportRefusesTwoPreparedCopiesOfOneDump(t *testing.T) {
 	root := t.TempDir()
-	sum, err := runShapesReportIn(t, root, []string{"-prepared", writePrepared(t, root, testDump1, testCopy, 22*time.Hour), "-clone", "3h"}, runs...)
-	if sum.CampaignStopped == nil || !strings.Contains(*sum.CampaignStopped, testCopy) || len(sum.CopiesLate) != 1 || sum.CopiesLate[0].Copy != testCopy {
-		t.Fatalf("campaign_stopped=%v copies_late=%+v, want a stop naming %s, which left no 3 h to make and set a clone on the campaign's first dump", sum.CampaignStopped, sum.CopiesLate, testCopy)
-	}
-	if !strings.Contains(*sum.CampaignStopped, "2026-12-01") || len(sum.WindowsLate) != 1 || sum.WindowsLate[0].Outcome != shapeWindowStopsCampaign {
-		t.Fatalf("campaign_stopped=%q windows_late=%+v, want the first dump's window late, stopping the campaign", *sum.CampaignStopped, sum.WindowsLate)
-	}
-	var status exitStatusError
-	if sum.Named != nil || !errors.As(err, &status) || status.status != 1 {
-		t.Fatalf("named = %v, err %v, want nothing named and exit 1", sum.Named, err)
-	}
-	b, readErr := os.ReadFile(filepath.Join(root, "out", shapesReportMarkdownFile))
-	if readErr != nil || !strings.Contains(string(b), *sum.CampaignStopped) {
-		t.Fatalf("SHAPES.md (%v) does not give the campaign's stop:\n%s", readErr, b)
-	}
-	root = t.TempDir()
-	sum, _ = runShapesReportIn(t, root, []string{"-prepared", writePrepared(t, root, testDump1, testCopy, 22*time.Hour), "-clone", "1h"}, runs...)
-	if sum.CampaignStopped != nil || len(sum.WindowsLate) != 0 || len(sum.CopiesLate) != 0 || !slices.Equal(owedNextDump(sum), []string{"a:first", "b:first"}) {
-		t.Fatalf("campaign_stopped=%v windows_late=%+v copies_late=%+v next_dump=%v, want no late window and each late run owed: the copy left an hour to make and set a clone",
-			sum.CampaignStopped, sum.WindowsLate, sum.CopiesLate, owedNextDump(sum))
-	}
-	if err := runShapesReport([]string{"-out", t.TempDir(), "-run", "x:shared:/x", "-clone", "-1h"}); err == nil || !strings.Contains(err.Error(), "-clone") {
-		t.Fatalf("err = %v, want a refusal naming -clone, a time below 0", err)
-	}
-}
-
-func TestShapesReportHoldsTheWindowOnThePreparedCopyAlone(t *testing.T) {
-	// The prepared copy was frozen and counted 25 h after the snapshot; the A' copy and a restore
-	// onto Hyperdisk were ready, and their runs started, in time.
-	runs := []testRun{
-		late(on(shared("prod-32", 4060, nil), testDump1, testCopy, "first", 1)),
-		on(testRun{shape: "n4-48-inrow", c: shapeAlone, regional: 3000, measures: passingLines(), layout: layoutAPrime}, testDump1, "copy-aprime", "first", 1),
-		on(testRun{shape: "n4-48", c: shapeAlone, regional: 3200, measures: passingLines()}, testDump1, "copy-hd", "first", 1),
-	}
-	root := t.TempDir()
-	sum, _ := runShapesReportIn(t, root, []string{"-prepared", writePrepared(t, root, testDump1, testCopy, 25*time.Hour)}, runs...)
-	if sum.CampaignStopped == nil || !strings.Contains(*sum.CampaignStopped, testCopy) || len(sum.WindowsLate) != 1 || sum.WindowsLate[0].Outcome != shapeWindowStopsCampaign {
-		t.Fatalf("campaign_stopped=%v windows_late=%+v, want the first dump's window late, stopping the campaign: its prepared copy was late, whatever the other copies' runs did", sum.CampaignStopped, sum.WindowsLate)
-	}
-	args := append([]string{"-out", filepath.Join(root, "out-two"), "-alone-extra", writeAloneExtra(t, root), "-prepared", writePrepared(t, root, testDump1, testCopy, 25*time.Hour),
+	runs := []testRun{on(shared("prod-32", 4060, passingLines()), testDump1, testCopy, "first", 1)}
+	args := append([]string{"-out", filepath.Join(root, "out"), "-prepared", writePrepared(t, root, testDump1, testCopy, 6*time.Hour),
 		"-prepared", writePrepared(t, root, testDump1, "copy-aprime", 6*time.Hour)}, runArgs(t, root, runs)...)
 	if err := runShapesReport(args); err == nil || !strings.Contains(err.Error(), testCopy) || !strings.Contains(err.Error(), "copy-aprime") {
-		t.Fatalf("err = %v, want two copies' records of one dump refused, naming both: the window concerns the prepared copy alone", err)
+		t.Fatalf("err = %v, want two copies' records of one dump refused, naming both", err)
 	}
 }
 
@@ -1444,6 +1450,44 @@ func TestShapesReportHoldsAShapeLateFromItsCopyOnTwoDumpsInARow(t *testing.T) {
 	}
 }
 
+func TestShapesReportHoldsAShapeAgainWhenItsCopyIsLateOnTwoMoreDumps(t *testing.T) {
+	// The A' copy was not ready in time for n4-48-inrow's planned run on dumps 2 and 3, so it was
+	// held, and ruled first; on dumps 4 and 5 its copy was late again.
+	inrow := testRun{shape: "n4-48-inrow", c: shapeAlone, regional: 3000, measures: passingLines(), layout: layoutAPrime}
+	root := t.TempDir()
+	var plans []string
+	for _, dump := range []string{testDump2, testDump3, "2026-12-22T06:00:00Z", "2026-12-29T06:00:00Z"} {
+		plans = append(plans, "-plan", writePlan(t, root, dump, campaignRun{Name: "n4-48-inrow", CloneStart: at(t, dump).Add(23 * time.Hour)}))
+	}
+	runs := []testRun{on(inrow, testDump1, "copy-aprime-1", "first", 1), on(shared("prod-32", 4060, passingLines()), testDump1, testCopy, "first", 1)}
+	sum, _ := runShapesReportIn(t, root, append(slices.Clone(plans), "-held-ruling", "n4-48-inrow=first:ruling-1"), runs...)
+	if s := shapeNamed(t, sum, "n4-48-inrow"); !s.Held || !s.Out || s.HeldRuling != nil {
+		t.Fatalf("n4-48-inrow: held=%v out=%v held_ruling=%+v, want it held again with no ruling on its new hold: late from its copy on dumps 4 and 5", s.Held, s.Out, s.HeldRuling)
+	}
+	sum, _ = runShapesReportIn(t, root, append(slices.Clone(plans), "-held-ruling", "n4-48-inrow=first:ruling-1", "-held-ruling", "n4-48-inrow=stop:ruling-2"), runs...)
+	if s := shapeNamed(t, sum, "n4-48-inrow"); s.HeldRuling == nil || s.HeldRuling.Reference != "ruling-2" || s.StopResolution == "" {
+		t.Fatalf("n4-48-inrow: held_ruling=%+v stop_resolution=%q, want its second hold's stop ruling taken", s.HeldRuling, s.StopResolution)
+	}
+}
+
+func TestShapesReportBlocksTheAloneCaseOnAGrowthFloorsStopOfAShapeWithNoRun(t *testing.T) {
+	// n4-48-inrow's A' copy fell below its graphs' growth floor, so it made no clone and the shape
+	// never ran; every other alone shape failed.
+	cpuFails := readingLines(0.70, 0.95, 0.5, 1.2)
+	root := t.TempDir()
+	table := writeTable(t, root, specLadders, specTableShapes())
+	runs := []testRun{specRun(t, "prod-32", 7176.50, readingLines(0.50, 0.70, 0.5, 1.2)), specRun(t, "prod-32", 7176.50, readingLines(0.52, 0.70, 0.5, 1.2)),
+		specRun(t, "alone-32", 7176.50, cpuFails), specRun(t, "n4-48", 11779.78, cpuFails), specRun(t, "ep-32-cache", 9511.28, cpuFails)}
+	sum, _ := runShapesReportIn(t, root, []string{"-table", table, "-stopped", "n4-48-inrow=its A' copy fell below its graphs' growth floor"}, runs...)
+	a, s := caseOf(t, sum, shapeAlone), caseOf(t, sum, shapeShared)
+	if a.Blocked == nil || a.LadderNext || a.LadderTier != nil || !slices.Equal(a.StoppedOut, []string{"n4-48-inrow"}) || s.Named == nil || *s.Named != "prod-32" {
+		t.Fatalf("alone case %+v, shared case %+v, want the alone case waiting for the architect on n4-48-inrow's stop, with no tier added, and the shared case naming prod-32", a, s)
+	}
+	if s := shapeNamed(t, sum, "n4-48-inrow"); len(s.Runs) != 0 || !s.Out || s.State != shapeStateStopped {
+		t.Fatalf("n4-48-inrow: runs %d out=%v state %q, want it posted stopped with no run", len(s.Runs), s.Out, s.State)
+	}
+}
+
 func TestShapesReportClimbsTheLadderPastAHeldShapeRuledStopped(t *testing.T) {
 	cpuFails := readingLines(0.70, 0.95, 0.5, 1.2)
 	n448 := specRun(t, "n4-48", 7000, nil)
@@ -1455,17 +1499,15 @@ func TestShapesReportClimbsTheLadderPastAHeldShapeRuledStopped(t *testing.T) {
 	if c := caseOf(t, sum, shapeAlone); c.Blocked == nil || c.LadderNext {
 		t.Fatalf("alone case %+v, want it waiting for the architect on n4-48's hold", c)
 	}
-	// A stop ruling, or the person's answer that stops it, counts as failed for the ladder.
-	for _, ruling := range [][]string{{"-held-ruling", "n4-48=stop:ruling-n4"}, {"-held-ruling", "n4-48=person:ruling-n4", "-stop-resolution", "n4-48=answer-n4"},
-		{"-held-ruling", "n4-48=person:ruling-n4", "-held-ruling", "n4-48=stop:answer-n4"}} {
+	for _, ruling := range [][]string{{"-held-ruling", "n4-48=stop:ruling-n4"}, {"-held-ruling", "n4-48=window:ruling-n4", "-window-ruling", "n4-48=stop:window-n4"}} {
 		sum, _ = runShapesReportIn(t, root, append([]string{"-table", table}, ruling...), runs...)
 		if c := caseOf(t, sum, shapeAlone); c.Blocked != nil || !c.LadderNext || c.LadderName == nil || *c.LadderName != "alone-64" {
 			t.Fatalf("%v: alone case %+v, want alone-64 added: alone-32 failed and n4-48, stopped, counts as failed", ruling, c)
 		}
 	}
-	sum, _ = runShapesReportIn(t, root, []string{"-table", table, "-held-ruling", "n4-48=person:ruling-n4"}, runs...)
+	sum, _ = runShapesReportIn(t, root, []string{"-table", table, "-held-ruling", "n4-48=window:ruling-n4", "-stop-resolution", "n4-48=answer-n4"}, runs...)
 	if c := caseOf(t, sum, shapeAlone); c.Blocked == nil || c.LadderNext {
-		t.Fatalf("alone case %+v, want it waiting: n4-48's person has not answered", c)
+		t.Fatalf("alone case %+v, want it waiting: the window's ruling on n4-48 has not come, and the owner's spec text does not answer it", c)
 	}
 }
 
@@ -1488,70 +1530,6 @@ func TestShapesReportNamesNoneForACaseOnlyWhereItsLastTierFailedOrTheSpecSaysSo(
 	}
 	if err := runShapesReport([]string{"-out", t.TempDir(), "-run", "x:shared:/x", "-case-none", "both=spec"}); err == nil || !strings.Contains(err.Error(), "both") {
 		t.Fatalf("err = %v, want a refusal naming both, no case", err)
-	}
-}
-
-func TestShapesReportStopsTheCampaignWhenTheFirstDumpsCopyIsLate(t *testing.T) {
-	root := t.TempDir()
-	sum, _ := runShapesReportIn(t, root, []string{"-prepared", writePrepared(t, root, testDump1, testCopy, 25*time.Hour)},
-		late(on(shared("a", 3000, nil), testDump1, testCopy, "first", 1)),
-		late(on(shared("b", 3500, nil), testDump1, testCopy, "first", 1)),
-	)
-	if sum.CampaignStopped == nil || !strings.Contains(*sum.CampaignStopped, testCopy) {
-		t.Fatalf("campaign_stopped = %v, want a stop naming %s: it was frozen and counted 25 h after the first dump's snapshot", sum.CampaignStopped, testCopy)
-	}
-	if len(sum.CopiesLate) != 1 || sum.CopiesLate[0].Copy != testCopy {
-		t.Fatalf("copies_late = %+v, want %s", sum.CopiesLate, testCopy)
-	}
-}
-
-func TestShapesReportSendsALateDumpToTheNextDumpAfterAnInTimeOne(t *testing.T) {
-	root := t.TempDir()
-	sum, _ := runShapesReportIn(t, root, []string{"-prepared", writePrepared(t, root, testDump1, testCopy, 6*time.Hour),
-		"-prepared", writePrepared(t, root, testDump2, testCopy, 25*time.Hour)},
-		on(shared("a", 3000, passingLines()), testDump1, testCopy, "first", 1),
-		late(on(shared("a", 3000, nil), testDump2, testCopy, "first", 1)),
-		late(on(shared("b", 3500, nil), testDump2, testCopy, "first", 1)),
-		on(shared("base", 4060, passingLines()), testDump2, testCopy, "control", 1),
-	)
-	if sum.CampaignStopped != nil {
-		t.Fatalf("campaign_stopped = %q, want none: dump 1's copy was ready in time", *sum.CampaignStopped)
-	}
-	if len(sum.WindowsLate) != 1 || !sum.WindowsLate[0].DumpSnapshot.Equal(at(t, testDump2)) || sum.WindowsLate[0].Outcome != shapeWindowMoves {
-		t.Fatalf("windows_late = %+v, want dump 2's, going to the next dump: its one copy was frozen and counted past the snapshot plus 24 hours", sum.WindowsLate)
-	}
-	if owed := owedNextDump(sum); !slices.Equal(owed, []string{"a:first", "b:first", "base:control"}) {
-		t.Fatalf("next_dump = %v, want every run of dump 2, the base's control in time included", owed)
-	}
-	if s := shapeNamed(t, sum, "a"); s.Stopped != "" {
-		t.Fatalf("a: stopped=%q, want no hold: a late window blames no shape", s.Stopped)
-	}
-}
-
-func TestShapesReportStopsTheCampaignWhenAWindowIsLateOnTwoDumpsInARow(t *testing.T) {
-	root := t.TempDir()
-	sum, _ := runShapesReportIn(t, root, []string{"-prepared", writePrepared(t, root, testDump1, testCopy, 6*time.Hour),
-		"-prepared", writePrepared(t, root, testDump2, testCopy, 25*time.Hour), "-prepared", writePrepared(t, root, testDump3, testCopy, 25*time.Hour)},
-		on(shared("a", 3000, passingLines()), testDump1, testCopy, "first", 1),
-		late(on(shared("a", 3000, nil), testDump2, testCopy, "first", 1)),
-		late(on(shared("a", 3000, nil), testDump3, testCopy, "first", 1)),
-	)
-	if sum.CampaignStopped == nil || !strings.Contains(*sum.CampaignStopped, "2026-12-15") {
-		t.Fatalf("campaign_stopped = %v, want a stop naming dump 3: its window was late, and dump 2's before it", sum.CampaignStopped)
-	}
-}
-
-func TestShapesReportHoldsNoShapeForALateRunOnADumpWhoseWindowWasLate(t *testing.T) {
-	root := t.TempDir()
-	sum, _ := runShapesReportIn(t, root, []string{"-prepared", writePrepared(t, root, testDump1, testCopy, 6*time.Hour),
-		"-prepared", writePrepared(t, root, testDump2, testCopy, 25*time.Hour)},
-		late(on(shared("a", 3000, nil), testDump1, testCopy, "first", 1)),
-		on(shared("b", 3500, passingLines()), testDump1, testCopy, "first", 1),
-		late(on(shared("a", 3000, nil), testDump2, testCopy, "first", 1)),
-	)
-	if a := shapeNamed(t, sum, "a"); a.Held || a.Stopped != "" || !slices.Equal(owedNextDump(sum), []string{"a:first"}) {
-		t.Fatalf("a: held=%v stopped=%q, next_dump=%v, want no hold and its first run owed: dump 2's window was late, so a's late run there counts toward no hold",
-			a.Held, a.Stopped, owedNextDump(sum))
 	}
 }
 
@@ -1585,12 +1563,13 @@ func writeDerive(t *testing.T, root, dump string, after time.Duration, diskType 
 
 func TestShapesReportRoutesALateMoveToARestoreOntoItsDiskType(t *testing.T) {
 	root := t.TempDir()
-	sum, _ := runShapesReportIn(t, root, []string{"-derived", writeDerive(t, root, testDump1, 25*time.Hour, "HYPERDISK_BALANCED", "n4-48")},
+	sum, _ := runShapesReportIn(t, root, []string{"-derived", writeDerive(t, root, testDump1, 25*time.Hour, "HYPERDISK_BALANCED", "n4-48"),
+		"-prepared", writePrepared(t, root, testDump1, testCopy, 0)},
 		on(shared("prod-32", 4060, passingLines()), testDump1, testCopy, "first", 1),
 	)
 	if len(sum.NextDumpRoutes) != 1 || sum.NextDumpRoutes[0].Shape != "n4-48" || sum.NextDumpRoutes[0].Route != shapeRouteRestore ||
 		sum.NextDumpRoutes[0].DiskType != "HYPERDISK_BALANCED" {
-		t.Fatalf("next_dump_routes = %+v, want n4-48 restored straight onto HYPERDISK_BALANCED: its move finished 25 h after the snapshot", sum.NextDumpRoutes)
+		t.Fatalf("next_dump_routes = %+v, want n4-48 restored straight onto HYPERDISK_BALANCED: its move finished 25 h after the prepared copy was ready", sum.NextDumpRoutes)
 	}
 	if sum.CampaignStopped != nil {
 		t.Fatalf("campaign_stopped = %q, want none: a late move is no stop", *sum.CampaignStopped)
@@ -1618,6 +1597,36 @@ func TestShapesReportGivesNoRouteForAnInTimeMove(t *testing.T) {
 	)
 	if len(sum.NextDumpRoutes) != 0 {
 		t.Fatalf("next_dump_routes = %+v, want none: the move finished 2 h after the snapshot", sum.NextDumpRoutes)
+	}
+}
+
+func TestShapesReportJudgesAMoveAgainstThePreparedCopysReadyTime(t *testing.T) {
+	// The prepared copy was ready 10 h after the snapshot, so n4-48's runs start by 34 h after it;
+	// the plan gives each clone and patch 30 minutes and n4-48's prewarm an hour after the move.
+	routes := func(moveAfter time.Duration) []shapeNextDumpRoute {
+		t.Helper()
+		root := t.TempDir()
+		plan := filepath.Join(root, "plan.json")
+		if err := writeIndentedJSON(plan, campaignPlan{DumpSnapshot: at(t, testDump1), CloneS: 1800,
+			Waves: []campaignWave{{Wave: 1, Runs: []campaignRun{{Name: "n4-48", GraphWaitS: 3600, CopyFits: true, CloneFits: true}}}}}); err != nil {
+			t.Fatal(err)
+		}
+		sum, _ := runShapesReportIn(t, root, []string{"-derived", writeDerive(t, root, testDump1, moveAfter, "HYPERDISK_BALANCED", "n4-48"),
+			"-prepared", writePrepared(t, root, testDump1, testCopy, 10*time.Hour), "-plan", plan},
+			on(shared("prod-32", 4060, passingLines()), testDump1, testCopy, "first", 1))
+		return sum.NextDumpRoutes
+	}
+	if r := routes(25 * time.Hour); len(r) != 0 {
+		t.Errorf("a move ending 25 h after the snapshot: next_dump_routes = %+v, want none: with its clone, patch and prewarm n4-48 starts 26.5 h after it, inside the prepared copy's ready time plus 24 hours", r)
+	}
+	if r := routes(33 * time.Hour); len(r) != 1 || r[0].Shape != "n4-48" {
+		t.Errorf("a move ending 33 h after the snapshot: next_dump_routes = %+v, want n4-48 routed: with its clone, patch and prewarm it would start 34.5 h after it, past 34 h", r)
+	}
+	root := t.TempDir()
+	args := []string{"-out", filepath.Join(root, "out"), "-derived", writeDerive(t, root, testDump1, 2*time.Hour, "HYPERDISK_BALANCED", "n4-48"),
+		"-run", writeTestRun(t, root, 0, on(shared("prod-32", 4060, passingLines()), testDump1, testCopy, "first", 1))}
+	if err := runShapesReport(args); err == nil || !strings.Contains(err.Error(), "-derived") {
+		t.Errorf("a move with no run of its shapes and no -prepared: err = %v, want it refused, naming -derived: nothing gives its runs' ready time", err)
 	}
 }
 
@@ -1706,7 +1715,51 @@ func TestShapesReportCountsNoWantOfAPlaceAgainstAShape(t *testing.T) {
 	}
 }
 
-func TestShapesReportKeepsTheWindowWhereALateShapeRunsBesideARunInTime(t *testing.T) {
+func TestShapesReportCountsNoHoldForASecondRunLateOnlyOnARecallCheckThatHoldsNothing(t *testing.T) {
+	// a's and b's second runs were not made on dumps 2 and 3, late from their own steps: a's only
+	// because its case's verdicts waited on a recall check that counts toward no hold (recall_wait),
+	// b's not.
+	second := func(name string, recallWait bool) campaignRun {
+		return campaignRun{Name: name, Kind: shapeKindSecond, RecallWait: recallWait}
+	}
+	root := t.TempDir()
+	sum, _ := runShapesReportIn(t, root, []string{
+		"-plan", writePlan(t, root, testDump2, second("a", true), second("b", false)),
+		"-plan", writePlan(t, root, testDump3, second("a", true), second("b", false))},
+		on(shared("a", 3000, passingLines()), testDump1, testCopy, "first", 1),
+		on(shared("b", 3500, passingLines()), testDump1, testCopy, "first", 1),
+	)
+	if a := shapeNamed(t, sum, "a"); a.Held || a.Stopped != "" || !slices.Contains(owedNextDump(sum), "a:second") {
+		t.Fatalf("a: held=%v stopped=%q next_dump=%v, want its second run owed and no hold: it waited on a recall check that holds nothing", a.Held, a.Stopped, owedNextDump(sum))
+	}
+	if b := shapeNamed(t, sum, "b"); !b.Held {
+		t.Fatalf("b: held=%v next_dump=%v, want it held: late from its own steps on dumps 2 and 3", b.Held, owedNextDump(sum))
+	}
+}
+
+func TestShapesReportHoldsAShapeWhoseMoveDiedOnTwoDumpsInARow(t *testing.T) {
+	// n4-48's Hyperdisk copy died before n4-48's planned clone on dumps 2 and 3: the move is part of
+	// its runs' start, so each is late from its own steps, and n4-48 is held.
+	root := t.TempDir()
+	var flags []string
+	for _, dump := range []string{testDump2, testDump3} {
+		path := filepath.Join(root, "plan-moved-"+dump+".json")
+		p := campaignPlan{DumpSnapshot: at(t, dump), Copies: campaignPlanCopies{{Copy: "hd", Runs: []string{"n4-48"}, Ready: at(t, dump).Add(3 * time.Hour), Moved: true}},
+			Waves: []campaignWave{{Wave: 1, Runs: []campaignRun{{Name: "n4-48", CopyFits: true, CloneFits: true}}}}}
+		if err := writeIndentedJSON(path, p); err != nil {
+			t.Fatal(err)
+		}
+		flags = append(flags, "-plan", path, "-copy-died", "hd@"+dump)
+	}
+	sum, _ := runShapesReportIn(t, root, flags,
+		on(shared("n4-48", 3000, passingLines()), testDump1, "hd", "first", 1),
+		on(shared("prod-32", 4060, passingLines()), testDump1, testCopy, "first", 1))
+	if s := shapeNamed(t, sum, "n4-48"); !s.Held {
+		t.Fatalf("n4-48: held=%v next_dump=%v, want it held: its move died before its clone on dumps 2 and 3, late from its own steps each time", s.Held, owedNextDump(sum))
+	}
+}
+
+func TestShapesReportHoldsALateShapeBesideARunInTime(t *testing.T) {
 	sum, _ := runShapesReportOn(t,
 		late(on(shared("a", 3000, nil), testDump1, testCopy, "first", 1)),
 		on(shared("b", 3500, passingLines()), testDump1, testCopy, "first", 1),
@@ -1714,11 +1767,8 @@ func TestShapesReportKeepsTheWindowWhereALateShapeRunsBesideARunInTime(t *testin
 		on(shared("base", 4060, passingLines()), testDump2, testCopy, "control", 1),
 		on(shared("b", 3500, passingLines()), testDump2, testCopy, "first", 2),
 	)
-	if sum.CampaignStopped != nil || len(sum.WindowsLate) != 0 {
-		t.Fatalf("campaign_stopped=%v windows_late=%+v, want neither: b started in time on each dump, on dump 2 in its second wave", sum.CampaignStopped, sum.WindowsLate)
-	}
-	if s := shapeNamed(t, sum, "a"); !s.Held || !s.Out {
-		t.Fatalf("a: held=%v out=%v, want it held: it was late on dumps 1 and 2", s.Held, s.Out)
+	if s := shapeNamed(t, sum, "a"); sum.CampaignStopped != nil || !s.Held || !s.Out {
+		t.Fatalf("campaign_stopped=%v, a: held=%v out=%v, want no stop and a held: it was late on dumps 1 and 2", sum.CampaignStopped, s.Held, s.Out)
 	}
 }
 
@@ -1856,7 +1906,7 @@ func specFixedSet(t *testing.T, prepared string) []testRun {
 	prod32 := specRun(t, "prod-32", 7176.50, readingLines(0.70, 0.80, 0.8, 2.0))
 	prod32.recall = prepared
 	neighbourShort := specRun(t, "large-48", 9204.14, readingLines(0.45, 0.60, 0.5, 1.2))
-	neighbourShort.sentShare = 0.90
+	neighbourShort.neighbour = &neighbourFile{ScheduleLowestMinuteShare: 0.90, ScheduleSentShare: 0.98}
 	n448 := specRun(t, "n4-48", 11779.78, readingLines(0.40, 0.60, 0.5, 1.2))
 	n448.instance["dataDiskProvisionedIops"] = 16000
 	n448.copyID = "copy-hd"
@@ -1903,7 +1953,7 @@ func TestShapesReportJudgesTheSpecsSevenShapesEndToEnd(t *testing.T) {
 	for name, c := range map[string]struct {
 		run   int
 		class string
-	}{"large-48": {1, voidNeighbourShort}, "n4-48": {0, voidInstanceDiffers}, "n4-48-inrow": {0, voidDumpAge}} {
+	}{"large-48": {1, voidNeighbourShort}, "n4-48": {0, voidInstanceDiffers}, "n4-48-inrow": {0, voidRunStart}} {
 		if r := shapeNamed(t, sum, name).Runs[c.run]; !r.Void || r.VoidClass != c.class || len(r.VoidReasons) != 1 {
 			t.Fatalf("%s's run %d: void=%v class=%q reasons=%q, want void for %s alone", name, c.run, r.Void, r.VoidClass, r.VoidReasons, c.class)
 		}
@@ -1921,6 +1971,13 @@ func TestShapesReportJudgesTheSpecsSevenShapesEndToEnd(t *testing.T) {
 		if got := shapeNamed(t, sum, name).Notes; len(got) != notes {
 			t.Fatalf("%s's notes = %q, want %d: the bundle of Enterprise Plus and the A′ bytes each add one to the word on scopes", name, got, notes)
 		}
+	}
+	md, err := os.ReadFile(filepath.Join(root, "out", shapesReportMarkdownFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if named := postedInShapeRows(t, string(md)).workOut(t, "the shapes' rows of "+shapesReportMarkdownFile); named != *sum.Named {
+		t.Fatalf("the shapes' rows alone work out %q as the named shape, and the harness named %s", named, *sum.Named)
 	}
 }
 
@@ -2018,17 +2075,27 @@ func TestShapesReportNamesTheLayoutTheNamedShapesRunsRan(t *testing.T) {
 	}
 }
 
-func TestShapesReportVoidsARunThatStartedPastItsDumpsDay(t *testing.T) {
+func TestShapesReportVoidsARunThatStartedMoreThanADayAfterItsCopyWasReady(t *testing.T) {
+	// late-start's copy was ready 25 h before its replay's warm-up began, in-time's 23 h; aged-line's
+	// report fails run.dump_age_hours, which the window does not read.
 	cpuFails := withLine(passingLines(), gatedLine(measureDBCPUP95, measureFail))
-	late := shared("late-start", 3000, cpuFails)
-	late.replayAfter = 25 * time.Hour
-	agedLine := withLine(withLine(passingLines(), gatedLine("run.dump_age_hours", measureFail)), gatedLine("family.search.read.p95", measureFail))
-	sum, _ := runShapesReportOn(t, late, shared("aged-line", 3500, agedLine))
-	for _, name := range []string{"late-start", "aged-line"} {
-		s := shapeNamed(t, sum, name)
-		if r := s.Runs[0]; !r.Void || r.VoidClass != voidDumpAge || s.CountedFails != 0 {
-			t.Fatalf("%s: void=%v class=%q counted_fails=%d, want void for its dump's age, not a counted fail", name, r.Void, r.VoidClass, s.CountedFails)
-		}
+	startedAfter := func(name string, ready time.Duration) testRun {
+		r := shared(name, 3000, cpuFails)
+		start := at(t, testDump1).Add(30 * time.Hour)
+		r.files = map[string]any{shapeRecordFile: map[string]any{"copy_build_started_at": testDump1, "copy_ready_at": start.Add(-ready).Format(time.RFC3339),
+			"run_started_at": start.Format(time.RFC3339)}}
+		return r
+	}
+	agedLine := withLine(passingLines(), gatedLine(measureRunDumpAge, measureFail))
+	sum, _ := runShapesReportOn(t, startedAfter("late-start", 25*time.Hour), startedAfter("in-time", 23*time.Hour), shared("aged-line", 3500, agedLine))
+	if r := shapeNamed(t, sum, "late-start").Runs[0]; !r.Void || r.VoidClass != voidRunStart {
+		t.Fatalf("late-start: void=%v class=%q, want void: it started 25 h after its copy was ready", r.Void, r.VoidClass)
+	}
+	if s := shapeNamed(t, sum, "in-time"); s.Runs[0].Void || s.CountedFails != 1 {
+		t.Fatalf("in-time: void=%v counted_fails=%d, want its CPU miss counted: it started 23 h after its copy was ready", s.Runs[0].Void, s.CountedFails)
+	}
+	if s := shapeNamed(t, sum, "aged-line"); s.Runs[0].Void || s.CountedPasses != 1 {
+		t.Fatalf("aged-line: void=%v counted_passes=%d, want a counted pass: run.dump_age_hours judges no window", s.Runs[0].Void, s.CountedPasses)
 	}
 }
 
@@ -2053,17 +2120,33 @@ func TestShapesReportVoidsARunWhoseInstanceDiffersFromItsShape(t *testing.T) {
 	}
 }
 
-func TestShapesReportVoidsASharedRunWhoseNeighbourLoadFellShort(t *testing.T) {
+func TestShapesReportVoidsASharedRunWhoseNeighbourLoadFellShortInAMinute(t *testing.T) {
+	// fell-short's load sent 0.99 of its hour's schedule but 0.94 of its lowest minute's; held's
+	// lowest minute sent 0.96.
 	fell := shared("fell-short", 3000, passingLines())
-	fell.sentShare = 0.94
+	fell.neighbour = &neighbourFile{ScheduleLowestMinuteShare: 0.94, ScheduleSentShare: 0.99}
 	held := shared("held", 3500, passingLines())
-	held.sentShare = 0.96
+	held.neighbour = &neighbourFile{ScheduleLowestMinuteShare: 0.96, ScheduleSentShare: 0.96}
 	sum, _ := runShapesReportOn(t, fell, held)
 	if r := shapeNamed(t, sum, "fell-short").Runs[0]; !r.Void || r.VoidClass != voidNeighbourShort {
-		t.Fatalf("fell-short: void=%v class=%q, want void: its neighbour load sent 0.94 of its schedule", r.Void, r.VoidClass)
+		t.Fatalf("fell-short: void=%v class=%q, want void: its neighbour load sent 0.94 of a minute's schedule", r.Void, r.VoidClass)
 	}
 	if s := shapeNamed(t, sum, "held"); s.Runs[0].Void || s.CountedPasses != 1 {
-		t.Fatalf("held: void=%v counted passes %d, want a counted pass at 0.96", s.Runs[0].Void, s.CountedPasses)
+		t.Fatalf("held: void=%v reasons=%q counted passes %d, want a counted pass at 0.96 in its lowest minute", s.Runs[0].Void, s.Runs[0].VoidReasons, s.CountedPasses)
+	}
+}
+
+func TestShapesReportRefusesNeighbourFilesInFieldsTheirWritersDoNotWrite(t *testing.T) {
+	for name, files := range map[string]map[string]any{
+		shapeNeighbourFile:   {shapeNeighbourFile: map[string]any{"databases": []any{}, "sent_share": 1}},
+		neighbourCPUFileName: {neighbourCPUFileName: map[string]any{"groups": []any{map[string]any{"name": "monitoring", "of_target": 1.0}}}},
+	} {
+		r := shared("a", 3000, passingLines())
+		r.files = files
+		root := t.TempDir()
+		if err := runShapesReport([]string{"-out", filepath.Join(root, "out"), "-run", writeTestRun(t, root, 0, r)}); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s in made-up fields: err = %v, want it refused, naming it", name, err)
+		}
 	}
 }
 
@@ -2253,6 +2336,364 @@ func TestShapesReportBreaksATieAtOnePriceOnTheHighestCPUP95OfTheCountedRuns(t *t
 	}
 }
 
+// A reader works the named shape out again from the posted table alone, shapes.json's and
+// SHAPES.md's. Each posted part matters here: y's void run, counted, would give x the lower
+// highest CPU p95; lone, priced without the neighbours' own instance, would be the cheaper case's
+// shape; and x's first run and its mean read the lower CPU p95.
+func TestShapesReportPostsWhatItsNamedShapeIsWorkedOutFrom(t *testing.T) {
+	void := withLine(readingLines(0.64, 0.70, 0.5, 1.2), voidLine("void.embed.query.p95", measureFail))
+	lone := testRun{shape: "lone", c: shapeAlone, regional: 4500, measures: readingLines(0.40, 0.60, 0.5, 1.2)}
+	root := t.TempDir()
+	sum, err := runShapesReportIn(t, root, nil,
+		shared("cheap", 4000, readingLines(0.50, 0.70, 0.5, 1.2)), shared("cheap", 4000, readingLines(0.70, 0.90, 0.5, 1.2)),
+		shared("x", 5000, readingLines(0.50, 0.70, 0.5, 1.2)), shared("x", 5000, readingLines(0.62, 0.70, 0.5, 1.2)),
+		shared("y", 5000, readingLines(0.58, 0.70, 0.5, 1.2)), shared("y", 5000, void), shared("y", 5000, readingLines(0.59, 0.70, 0.5, 1.2)),
+		lone, lone)
+	if err != nil || sum.Named == nil || *sum.Named != "y" {
+		t.Fatalf("named = %v, err %v, want y: at x's price its highest counted CPU p95, 0.59, is below x's 0.62, and lone with the neighbours' instance costs 5500", sum.Named, err)
+	}
+	b, err := os.ReadFile(filepath.Join(root, "out", shapesReportFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	md, err := os.ReadFile(filepath.Join(root, "out", shapesReportMarkdownFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for from, post := range map[string]shapesPost{shapesReportFile: postedInJSON(t, b), shapesReportMarkdownFile: postedInMarkdown(t, string(md))} {
+		if named := post.workOut(t, from); named != *sum.Named {
+			t.Errorf("%s: its posted table works out %q as the named shape, and the harness named %s", from, named, *sum.Named)
+		}
+	}
+}
+
+// shapesPost is what a reader reads of shapes-report's post: each case with its shapes and, where
+// the post states them (decided), its named shape and that shape's price; and each shape with its
+// case, its price for that case, the highest CPU p95 it posts, its state, whether its stop has a
+// posted resolution, and its runs.
+type shapesPost struct {
+	cases  []postedCase
+	shapes map[string]postedShape
+}
+
+type postedCase struct {
+	name, named string
+	shapes      []string
+	price       *float64
+	decided     bool
+}
+
+type postedShape struct {
+	name, c, state string
+	price          float64
+	cpuP95         *float64
+	resolved       bool
+	runs           []postedRun
+}
+
+// stopped is whether the shape's posted state is a stop or a hold.
+func (s postedShape) stopped() bool { return s.state == shapeStateStopped || s.state == shapeStateHeld }
+
+// postedRun is one run of a shape as posted: whether it counted, whether it passed, and its CPU p95.
+type postedRun struct {
+	dir             string
+	counted, passes bool
+	cpuP95          *float64
+}
+
+// workOut is the named shape the spec's rule names from p alone: each case takes its shapes by
+// price and then the lower highest CPU p95 of their counted runs, passes over each with a failing
+// counted run or a resolved stop, waits for the architect at a stop or hold with none, and names
+// the first that has at least two passing counted runs; the named shape is the cheaper of the
+// cases' named shapes, on the same tie-break. It holds each shape's posted highest CPU p95 to its
+// counted runs' and its state to their verdicts, and each decided case's named shape and price to
+// the work.
+func (p shapesPost) workOut(t *testing.T, from string) string {
+	t.Helper()
+	show := func(v *float64) string {
+		if v == nil {
+			return "none"
+		}
+		return fmt.Sprint(*v)
+	}
+	order := func(a, b postedShape) int {
+		cpu := func(s postedShape) float64 {
+			if s.cpuP95 == nil {
+				return math.Inf(1)
+			}
+			return *s.cpuP95
+		}
+		return cmp.Or(cmp.Compare(a.price, b.price), cmp.Compare(cpu(a), cpu(b)))
+	}
+	listed := 0
+	var named []postedShape
+	for _, c := range p.cases {
+		var shapes []postedShape
+		passes, fails := map[string]int{}, map[string]int{}
+		for _, name := range c.shapes {
+			s, ok := p.shapes[name]
+			if !ok || s.c != c.name {
+				t.Fatalf("%s: the %s case lists %s, which it posts as no shape of that case", from, c.name, name)
+			}
+			var highest *float64
+			for _, r := range s.runs {
+				switch {
+				case !r.counted:
+					continue
+				case r.passes:
+					passes[name]++
+				default:
+					fails[name]++
+				}
+				if r.cpuP95 != nil && (highest == nil || *r.cpuP95 > *highest) {
+					highest = r.cpuP95
+				}
+			}
+			if show(highest) != show(s.cpuP95) {
+				t.Errorf("%s: %s posts %s as its highest CPU p95, and its counted runs' highest is %s", from, name, show(s.cpuP95), show(highest))
+			}
+			want := ""
+			switch {
+			case s.stopped():
+			case fails[name] > 0:
+				want = shapeStateFailed
+			case passes[name] >= shapePassingRuns:
+				want = shapeStatePassed
+			}
+			if s.state == "" || want != "" && s.state != want {
+				t.Errorf("%s: %s posts the state %q, and its counted runs (%d passing, %d failing) make it %s", from, name, s.state, passes[name], fails[name], cmp.Or(want, "neither failed nor passed"))
+			}
+			shapes = append(shapes, s)
+		}
+		listed += len(shapes)
+		slices.SortStableFunc(shapes, order)
+		work := ""
+		for _, s := range shapes {
+			if s.stopped() && !s.resolved {
+				break
+			}
+			if fails[s.name] > 0 || s.stopped() {
+				continue
+			}
+			if passes[s.name] >= shapePassingRuns {
+				work = s.name
+				named = append(named, s)
+			}
+			break
+		}
+		if !c.decided {
+			continue
+		}
+		if work != c.named {
+			t.Errorf("%s: the %s case posts %q as its named shape, and its posted shapes work out %q", from, c.name, c.named, work)
+		}
+		if price := p.shapes[work].price; work != "" && show(c.price) != show(&price) {
+			t.Errorf("%s: the %s case posts its price as %s, and its named shape %s costs %v", from, c.name, show(c.price), work, price)
+		}
+	}
+	if listed != len(p.shapes) {
+		t.Errorf("%s: the cases list %d shapes, and it posts %d", from, listed, len(p.shapes))
+	}
+	if len(named) < len(p.cases) {
+		return ""
+	}
+	slices.SortStableFunc(named, order)
+	return named[0].name
+}
+
+// postedInJSON reads the post out of shapes.json by its fields' names, failing on each it lacks.
+func postedInJSON(t *testing.T, b []byte) shapesPost {
+	t.Helper()
+	var doc map[string]any
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	field := func(m map[string]any, key, of string) any {
+		t.Helper()
+		v, ok := m[key]
+		if !ok {
+			t.Fatalf("%s posts no %s of %s", shapesReportFile, key, of)
+		}
+		return v
+	}
+	objects := func(v any) []map[string]any {
+		list, _ := v.([]any)
+		out := make([]map[string]any, len(list))
+		for i, o := range list {
+			out[i] = o.(map[string]any)
+		}
+		return out
+	}
+	number := func(v any) *float64 {
+		if v == nil {
+			return nil
+		}
+		f := v.(float64)
+		return &f
+	}
+	post := shapesPost{shapes: map[string]postedShape{}}
+	for _, c := range objects(field(doc, "cases", "the summary")) {
+		name := field(c, "case", "a case").(string)
+		pc := postedCase{name: name, price: number(field(c, "price_regional_usd_month", "the "+name+" case")), decided: true}
+		if n := field(c, "named", "the "+name+" case"); n != nil {
+			pc.named = n.(string)
+		}
+		shapes, _ := field(c, "shapes", "the "+name+" case").([]any)
+		for _, s := range shapes {
+			pc.shapes = append(pc.shapes, s.(string))
+		}
+		post.cases = append(post.cases, pc)
+	}
+	for _, s := range objects(field(doc, "shapes", "the summary")) {
+		name := field(s, "name", "a shape").(string)
+		resolution, _ := s["stop_resolution"].(string)
+		ps := postedShape{name: name, c: field(s, "case", name).(string), state: field(s, "state", name).(string), price: *number(field(s, "price_regional_usd_month", name)),
+			cpuP95: number(field(s, "cpu_p95", name)), resolved: resolution != ""}
+		for _, r := range objects(field(s, "runs", name)) {
+			dir := field(r, "dir", "a run of "+name).(string)
+			pr := postedRun{dir: dir, counted: field(r, "counted", "run "+dir).(bool), passes: field(r, "passes", "run "+dir).(bool)}
+			for _, l := range objects(field(r, "lines", "run "+dir)) {
+				if field(l, "id", "a line of run "+dir) == measureDBCPUP95 {
+					pr.cpuP95 = number(field(l, "value", measureDBCPUP95+" of run "+dir))
+				}
+			}
+			ps.runs = append(ps.runs, pr)
+		}
+		post.shapes[name] = ps
+	}
+	return post
+}
+
+// postedInMarkdown reads the post out of SHAPES.md's tables by their columns' names: the cases',
+// the shapes', the runs' and the lines'.
+func postedInMarkdown(t *testing.T, md string) shapesPost {
+	t.Helper()
+	post := shapesPost{shapes: map[string]postedShape{}}
+	for _, c := range markdownRows(t, md, "Case", "Shapes") {
+		pc := postedCase{name: markdownCell(t, c, "Case"), shapes: strings.Split(markdownCell(t, c, "Shapes"), ", "), price: markdownNumber(t, markdownCell(t, c, "Regional $/month")), decided: true}
+		if named := markdownCell(t, c, "Named"); named != "-" {
+			pc.named = named
+		}
+		post.cases = append(post.cases, pc)
+	}
+	cpu := map[string]*float64{}
+	for _, l := range markdownRows(t, md, "Shape", "Run", "Line", "Value", "Limit", "State") {
+		if markdownCell(t, l, "Line") == measureDBCPUP95 {
+			cpu[markdownCell(t, l, "Run")] = markdownNumber(t, markdownCell(t, l, "Value"))
+		}
+	}
+	for _, row := range markdownRows(t, md, "Shape", "Case") {
+		s := postedShapeRow(t, row)
+		post.shapes[s.name] = s
+	}
+	for _, r := range markdownRows(t, md, "Shape", "Run", "Copy") {
+		s := post.shapes[markdownCell(t, r, "Shape")]
+		dir := markdownCell(t, r, "Run")
+		s.runs = append(s.runs, postedRun{dir: dir, counted: markdownCell(t, r, "Counted") == "yes", passes: markdownCell(t, r, "Passes") == "yes", cpuP95: cpu[dir]})
+		post.shapes[s.name] = s
+	}
+	return post
+}
+
+// postedInShapeRows reads the post out of SHAPES.md's rows of the shapes alone: each row's case,
+// price, highest CPU p95, state, resolution and counted runs, each run as "DIR: pass|fail, CPU p95
+// V". The cases are the rows' cases, which state no named shape.
+func postedInShapeRows(t *testing.T, md string) shapesPost {
+	t.Helper()
+	post := shapesPost{shapes: map[string]postedShape{}}
+	for _, row := range markdownRows(t, md, "Shape", "Case") {
+		s := postedShapeRow(t, row)
+		if counted := markdownCell(t, row, "Counted runs"); counted != "-" {
+			for _, run := range strings.Split(counted, "; ") {
+				dir, rest, _ := strings.Cut(run, ": ")
+				verdict, cpu, ok := strings.Cut(rest, ", CPU p95 ")
+				if !ok || verdict != "pass" && verdict != "fail" {
+					t.Fatalf("%s posts the counted run %q of %s with no verdict and CPU p95", shapesReportMarkdownFile, run, s.name)
+				}
+				s.runs = append(s.runs, postedRun{dir: dir, counted: true, passes: verdict == "pass", cpuP95: markdownNumber(t, cpu)})
+			}
+		}
+		post.shapes[s.name] = s
+		i := slices.IndexFunc(post.cases, func(c postedCase) bool { return c.name == s.c })
+		if i < 0 {
+			post.cases, i = append(post.cases, postedCase{name: s.c}), len(post.cases)
+		}
+		post.cases[i].shapes = append(post.cases[i].shapes, s.name)
+	}
+	return post
+}
+
+// postedShapeRow is a shape's row of SHAPES.md, without its runs: its case, regional price, highest
+// CPU p95 of its counted runs, state and whether its stop has a posted resolution.
+func postedShapeRow(t *testing.T, row map[string]string) postedShape {
+	t.Helper()
+	s := postedShape{name: markdownCell(t, row, "Shape"), c: markdownCell(t, row, "Case"), state: markdownCell(t, row, "State"),
+		cpuP95: markdownNumber(t, markdownCell(t, row, "Highest CPU p95 of counted runs")), resolved: markdownCell(t, row, "Resolution") != "-"}
+	if price := markdownNumber(t, markdownCell(t, row, "Regional $/month")); price != nil {
+		s.price = *price
+	}
+	return s
+}
+
+// markdownCell is row's cell in column, failing where the table has no such column.
+func markdownCell(t *testing.T, row map[string]string, column string) string {
+	t.Helper()
+	v, ok := row[column]
+	if !ok {
+		t.Fatalf("%s posts no column %s in its table of %v", shapesReportMarkdownFile, column, slices.Sorted(maps.Keys(row)))
+	}
+	return v
+}
+
+// markdownNumber is a cell's number, nil for "-".
+func markdownNumber(t *testing.T, text string) *float64 {
+	t.Helper()
+	if text == "-" {
+		return nil
+	}
+	f, err := strconv.ParseFloat(text, 64)
+	if err != nil {
+		t.Fatalf("%s posts %q where a number goes", shapesReportMarkdownFile, text)
+	}
+	return &f
+}
+
+// markdownRows are the rows of md's table whose columns start with first, each row by its
+// table's column names.
+func markdownRows(t *testing.T, md string, first ...string) []map[string]string {
+	t.Helper()
+	cells := func(line string) []string {
+		parts := strings.Split(strings.Trim(line, "|"), "|")
+		for i := range parts {
+			parts[i] = strings.TrimSpace(parts[i])
+		}
+		return parts
+	}
+	lines := strings.Split(md, "\n")
+	for i, line := range lines {
+		header := cells(line)
+		if !strings.HasPrefix(line, "|") || len(header) < len(first) || !slices.Equal(header[:len(first)], first) {
+			continue
+		}
+		var rows []map[string]string
+		for _, row := range lines[i+2:] {
+			if !strings.HasPrefix(row, "|") {
+				break
+			}
+			r := map[string]string{}
+			for j, c := range cells(row) {
+				if j < len(header) {
+					r[header[j]] = c
+				}
+			}
+			rows = append(rows, r)
+		}
+		return rows
+	}
+	t.Fatalf("%s holds no table whose columns start %s", shapesReportMarkdownFile, strings.Join(first, ", "))
+	return nil
+}
+
 func TestShapesReportOwesTheOtherCopysRunsAgainOnTheCommitAfterAMiss(t *testing.T) {
 	onCommit := func(r testRun, commit string) testRun {
 		r.serverCommit = commit
@@ -2337,9 +2778,12 @@ func TestShapesReportJudgesTheStoredReadingsAgainUnderGivenLimits(t *testing.T) 
 func TestShapesReportShowsEachRunsNeighbourLoadAndPrewarmSteps(t *testing.T) {
 	r := shared("a", 3000, passingLines())
 	back := 240.0
+	p95At, peakAt := at(t, "2026-12-01T16:17:00Z"), at(t, "2026-12-01T16:42:00Z")
 	r.files = map[string]any{
-		neighbourCPUFileName: map[string]any{"groups": []any{map[string]any{"name": "monitoring", "achieved_cpu_s_per_s": 3.8,
-			"target": map[string]any{"target_cpu_s_per_s": 4.0}, "of_target": 0.95, "blocks": map[string]any{"of_target": 1.02, "within": true}}}},
+		neighbourCPUFileName: neighbourCPUFile{Groups: []neighbourCPUGroup{{Name: "monitoring", CPUHourOfTarget: 1.04, CPUHourWithin: true,
+			CPUP95Minute: 17, CPUP95MinuteAt: p95At, CPUP95ReplayedAt: p95At.Add(-7 * 24 * time.Hour), CPUP95OfTarget: 0.97,
+			CPUPeakMinute: 42, CPUPeakMinuteAt: peakAt, CPUPeakReplayedAt: peakAt.Add(-7 * 24 * time.Hour), CPUPeakOfTarget: 1.08, CPUPeakWithin: true,
+			BlocksHourOfTarget: 1.02, BlocksHourWithin: true}}},
 		"prewarm-restart.json": map[string]any{"restart_to_ready_s": 45, "ready_to_back_within_limit_s": back, "graphs_still_cold": []any{map[string]any{"graph": "g"}}},
 		"prewarm-stop-2.json":  map[string]any{"restart_to_ready_s": 90, "ready_to_back_within_limit_s": nil, "graphs_still_cold": []any{}},
 		"prewarm-rate.json":    map[string]any{"took_s": 900},
@@ -2347,10 +2791,25 @@ func TestShapesReportShowsEachRunsNeighbourLoadAndPrewarmSteps(t *testing.T) {
 		"prewarm-arm-restart.json":  map[string]any{"kind": "restart", "graphs_walkable_wait_s": 30, "graphs_walkable_exit": 0},
 		"prewarm-rate-restart.json": map[string]any{"took_s": 600},
 	}
-	sum, _ := runShapesReportOn(t, r)
+	root := t.TempDir()
+	sum, _ := runShapesReportIn(t, root, nil, r)
 	run := shapeNamed(t, sum, "a").Runs[0]
-	if len(run.Neighbour) != 1 || run.Neighbour[0].Group != "monitoring" || run.Neighbour[0].OfTarget != 0.95 || !run.Neighbour[0].BlocksWithin {
-		t.Fatalf("neighbour = %+v, want the monitoring group at 0.95 of its CPU target, its blocks within theirs", run.Neighbour)
+	if len(run.Neighbour) != 1 {
+		t.Fatalf("neighbour = %+v, want the monitoring group", run.Neighbour)
+	}
+	if n := run.Neighbour[0]; n.Group != "monitoring" || n.CPUHourOfTarget != 1.04 || n.CPUP95OfTarget != 0.97 || !n.CPUP95MinuteAt.Equal(p95At) ||
+		n.CPUPeakOfTarget != 1.08 || !n.CPUPeakMinuteAt.Equal(peakAt) || n.BlocksHourOfTarget != 1.02 || n.CPUP95Within || !n.CPUPeakWithin || !n.BlocksHourWithin {
+		t.Fatalf("neighbour = %+v, want the monitoring group at 1.04 of its CPU target over the hour, 0.97 in the target's p95 minute at %s (short of it), 1.08 in its highest at %s, its blocks at 1.02",
+			n, p95At, peakAt)
+	}
+	md, err := os.ReadFile(filepath.Join(root, "out", shapesReportMarkdownFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{p95At.Format(time.RFC3339), peakAt.Format(time.RFC3339), "0.97", "1.08"} {
+		if !strings.Contains(string(md), v) {
+			t.Errorf("%s does not post %s, a reading of the neighbour load's p95 or highest minute:\n%s", shapesReportMarkdownFile, v, md)
+		}
 	}
 	if len(run.Prewarm) != 2 || run.Prewarm[0].Step != "restart" || run.Prewarm[0].RestartToReadyS != 45 ||
 		run.Prewarm[0].ReadyToBackWithinLimitS == nil || *run.Prewarm[0].ReadyToBackWithinLimitS != back || run.Prewarm[0].GraphsStillCold != 1 ||
@@ -2438,5 +2897,35 @@ func TestShapesReportMarksTheShapeTheDatabaseOwnerTakes(t *testing.T) {
 	args := append([]string{"-out", filepath.Join(root, "out2"), "-alone-extra", writeAloneExtra(t, root), "-taken", "nowhere"}, runArgs(t, root, runs)...)
 	if err := runShapesReport(args); err == nil || !strings.Contains(err.Error(), "nowhere") {
 		t.Fatalf("err = %v, want a refusal naming the shape no run gives", err)
+	}
+}
+
+func TestShapesReportMovesTheRunsOfAVoidCopyAndOfACopyThatDiedWithNoStopOrHold(t *testing.T) {
+	// a's copy began its build 25 h after the snapshot on dumps 1 and 2; the prepared copy of dump
+	// 2 died before b's planned clone; c could not start on dumps 1 and 2 for want of a place; dump
+	// 1's prepared copy was frozen 25 h after its snapshot, which stops no campaign.
+	builtLate := func(dump string) testRun {
+		r := on(shared("a", 3000, passingLines()), dump, testCopy, "first", 1)
+		build := at(t, dump).Add(25 * time.Hour)
+		r.files = map[string]any{shapeRecordFile: map[string]any{"copy_build_started_at": build.Format(time.RFC3339), "copy_ready_at": build.Add(2 * time.Hour).Format(time.RFC3339),
+			"run_started_at": build.Add(4 * time.Hour).Format(time.RFC3339)}}
+		return r
+	}
+	forPlace := func(dump string) testRun {
+		r := late(on(shared("c", 4000, nil), dump, testCopy, "first", 1))
+		r.files = map[string]any{shapeRecordFile: map[string]any{"late": map[string]any{"cause": runLateForPlace}}}
+		return r
+	}
+	root := t.TempDir()
+	plan := writePlan(t, root, testDump2, campaignRun{Name: "b", CopyFits: true, CloneFits: true, CloneStart: at(t, testDump2).Add(time.Hour)})
+	sum, _ := runShapesReportIn(t, root, []string{"-plan", plan, "-copy-died", "prepared@" + testDump2, "-prepared", writePrepared(t, root, testDump1, testCopy, 25*time.Hour)},
+		builtLate(testDump1), builtLate(testDump2), on(shared("b", 3500, passingLines()), testDump1, testCopy, "first", 1), forPlace(testDump1), forPlace(testDump2))
+	for _, name := range []string{"a", "b", "c"} {
+		if s := shapeNamed(t, sum, name); s.Held || s.Stopped != "" || s.CountedPasses+s.CountedFails > 1 {
+			t.Fatalf("%s: held=%v stopped=%q counted %d, want no hold, no stop and no run of a void copy counted", name, s.Held, s.Stopped, s.CountedPasses+s.CountedFails)
+		}
+	}
+	if owed := owedNextDump(sum); sum.CampaignStopped != nil || !slices.Equal(owed, []string{"a:first", "c:first", "b:"}) {
+		t.Fatalf("campaign_stopped=%v next_dump=%v, want no stop, and a's run of a void copy, c's late run and b's run of a dead copy owed", sum.CampaignStopped, owed)
 	}
 }

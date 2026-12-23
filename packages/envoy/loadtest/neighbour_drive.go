@@ -91,9 +91,16 @@ holds pg_stat_statements, it reads it at each measured minute's edge for the ser
 time. `+neighbourFileName+` holds the warm-up (warmup: start, end, ended_by file or bound, min_s and
 max_s), writes_only, for each measured minute the calls the schedule held and those sent, failed
 and dropped, schedule_lowest_minute_share (the lowest minute's share sent, under which a run is
-void), and each database beside production's figures: its relations' sizes, and each statement's
-calls and mean time in each minute at the multiple beside the run's, a write's tuples too (the
-schedule's, those its calls asked for and those the server wrote).`)
+void), and each database beside production's figures: its mix's source and why (source,
+source_why) and the share of its work its own statements cover (own_mix_work_share); its
+relations' sizes; its mix's factor in each minute (factor); its CPU and block targets in each
+minute at the multiple (cpu_target_s_per_s, its share of the instance's work times the
+instance's CPU, as its group's; disk_target_per_s and buffer_cache_target_per_s); each
+statement's calls and mean time in each minute at the multiple beside the run's, a write's tuples
+too (the schedule's, those its calls asked for and those the server wrote); and each write
+operation's statements and tuples in each minute at the multiple, every table's together, beside
+the statements sent and the tuples the server wrote (writes: operation, production_statements,
+production_tuples, sent, tuples_written).`)
 	dsnFile := fs.String("dsn-file", "", "file holding the run instance's login as a Postgres DSN (required)")
 	profilePath := fs.String("profile", "", "the profile loadgen neighbour-profile wrote, the calibrated one in a run (required)")
 	duration := fs.Duration("duration", 0, "how long the schedule runs, the warm-up at its longest, the measured hour and any time after (required)")
@@ -214,8 +221,9 @@ func driveNeighbours(ctx context.Context, opt neighbourDriveOptions) (neighbourF
 			return neighbourFile{}, err
 		}
 		if !exists {
-			file.Databases = append(file.Databases, neighbourDatabaseRun{Name: db.Name, TestDatabase: neighbourTestDatabase(db.Name), Group: db.Group,
-				Source: db.Source, OwnMixWorkShare: db.OwnMixWorkShare, Gaps: append(slices.Clone(db.Gaps), "no test database: the seed made none, so it carries no load")})
+			run := neighbourDatabaseRunOf(db, opt.profile.Instance)
+			run.Gaps = append(slices.Clone(db.Gaps), "no test database: the seed made none, so it carries no load")
+			file.Databases = append(file.Databases, run)
 			continue
 		}
 		d, err := openNeighbourDriven(ctx, opt, db, writeBase)
@@ -276,6 +284,9 @@ func driveNeighbours(ctx context.Context, opt neighbourDriveOptions) (neighbourF
 				}
 			}
 			d.run.Statements = append(d.run.Statements, s.run)
+			if s.write != nil {
+				d.run.countWrite(s.write.op, s.run)
+			}
 		}
 		file.Databases = append(file.Databases, d.run)
 	}
@@ -293,7 +304,7 @@ func driveNeighbours(ctx context.Context, opt neighbourDriveOptions) (neighbourF
 // inserts number their rows from writeBase.
 func openNeighbourDriven(ctx context.Context, opt neighbourDriveOptions, db neighbourDatabase, writeBase int64) (*neighbourDriven, error) {
 	d := &neighbourDriven{db: db, test: neighbourTestDatabase(db.Name)}
-	d.run = neighbourDatabaseRun{Name: db.Name, TestDatabase: d.test, Group: db.Group, Source: db.Source, OwnMixWorkShare: db.OwnMixWorkShare, Gaps: db.Gaps}
+	d.run = neighbourDatabaseRunOf(db, opt.profile.Instance)
 	dsn, err := neighbourDSN(opt.dsn, d.test)
 	if err != nil {
 		return nil, err

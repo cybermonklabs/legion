@@ -156,10 +156,18 @@ var (
 		Committed1Y: shapePriceBreakdown{Compute: 1881.648, Memory: 2550.912, Storage: 3121.2, DataCache: 480, Total: 8033.76},
 		Committed3Y: shapePriceBreakdown{Compute: 1204.25472, Memory: 1632.58368, Storage: 3121.2, DataCache: 480, Total: 6438.0384},
 	}
+	// 64 × 0.0826 × 730 = 3859.072, 416 × 0.014 × 730 = 4251.52, 9180 × 0.34.
+	wantCustom64 = shapeMonthlyUSD{
+		Regional:    shapePriceBreakdown{Compute: 3859.072, Memory: 4251.52, Storage: 3121.2, Total: 11231.792},
+		Zonal:       shapePriceBreakdown{Compute: 1929.536, Memory: 2125.76, Storage: 1560.6, Total: 5615.896},
+		Committed1Y: shapePriceBreakdown{Compute: 2894.304, Memory: 3188.64, Storage: 3121.2, Total: 9204.144},
+		Committed3Y: shapePriceBreakdown{Compute: 1852.35456, Memory: 2040.7296, Storage: 3121.2, Total: 7014.28416},
+	}
 )
 
-// specShape is one of the six shapes of the spec as the scratch tool describes its clone: zonal,
-// in production's zone, on a disk the clone was raised to, priced at the disk the readings name.
+// specShape is one of the seven shapes of the spec, or the alone case's first ladder tier, as the
+// scratch tool describes its clone: zonal, in production's zone, on a disk the clone was raised to,
+// priced at the disk the readings name.
 type specShape struct {
 	name, instance string
 	vcpus          int
@@ -177,13 +185,15 @@ func specShapes() []specShape {
 		{"n4-48", n4, 48, 384, 0, wantN448},
 		{"n4-48-inrow", n4, 48, 384, 0, wantN448},
 		{"ep-32-cache", instanceLine("us-west1-b", "db-perf-optimized-N-32", "ENTERPRISE_PLUS", "PD_SSD", 9500, 0, 0, true, false), 32, 256, 1500, wantEP32Cache},
+		{"shared-64", instanceLine("us-west1-b", "db-custom-64-425984", "ENTERPRISE", "PD_SSD", 9500, 0, 0, false, false), 64, 416, 0, wantCustom64},
+		{"alone-64", instanceLine("us-west1-b", "db-custom-64-425984", "ENTERPRISE", "PD_SSD", 9500, 0, 0, false, false), 64, 416, 0, wantCustom64},
 	}
 }
 
-// Each of the six shapes is priced from the stored Catalog answer as a regional instance in
-// us-west1 at 730 hours, with the zonal and the committed-use prices beside it, on the disk the
-// readings name.
-func TestShapePricePricesTheSixShapesFromTheCatalog(t *testing.T) {
+// Each of the seven shapes and the alone-64 tier is priced from the stored Catalog answer as a
+// regional instance in us-west1 at 730 hours, with the zonal and the committed-use prices beside it
+// and the same shape's price in us-central1, on the disk the readings name.
+func TestShapePricePricesTheSevenShapesAndTheAlone64TierFromTheCatalog(t *testing.T) {
 	for _, c := range specShapes() {
 		t.Run(c.name, func(t *testing.T) {
 			got, err := shapePriceRun(t, "-instance", priceTestFile(t, "instance.json", c.instance), "-disk-gb", specShapeDiskGB)
@@ -200,6 +210,10 @@ func TestShapePricePricesTheSixShapesFromTheCatalog(t *testing.T) {
 				t.Errorf("hours a month %v, want 730", got.Basis.HoursPerMonth)
 			}
 			checkMonthly(t, c.name, got.MonthlyUSD, c.want)
+			if len(got.BesideRegions) != 1 || got.BesideRegions[0].Region != "us-central1" {
+				t.Fatalf("beside regions %+v, want us-central1 alone", got.BesideRegions)
+			}
+			checkMonthly(t, c.name+" in us-central1", got.BesideRegions[0].MonthlyUSD, c.want)
 		})
 	}
 }

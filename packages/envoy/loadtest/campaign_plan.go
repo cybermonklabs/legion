@@ -17,11 +17,49 @@ import (
 
 // loadgen campaign-plan plans one dump's waves of shape runs on its copy before any runs: the
 // dump's restores, when each run's clone, measured replay and headroom steps start, and whether
-// each replay starts within 24 hours of the dump's snapshot, after which the judge holds a run to
-// no dump (run.dump_age_hours) and graph-walkable's -deadline makes the run late.
+// each replay starts within its window, 24 hours from its copy's ready time (start_by), after which
+// the run is void.
 
-// dumpReplayWithin is how long after the dump's snapshot a replay may start.
+// dumpReplayWithin is how long after its window opens a copy's build or a run's start may come.
 const dumpReplayWithin = 24 * time.Hour
+
+// copyWindow is the window in which a copy of the dump snapshotted at snapshot must start its build
+// (its restore), and runWindow the window in which a run on a copy ready at copyReady must start
+// (its replay's warm-up). Every rule of the window and of lateness in campaign-plan, shapes-report
+// and the campaign reads them here, so that a change of the window is made in one place.
+func copyWindow(snapshot time.Time) (start, end time.Time) {
+	return snapshot, snapshot.Add(dumpReplayWithin)
+}
+
+func runWindow(copyReady time.Time) (start, end time.Time) {
+	return copyReady, copyReady.Add(dumpReplayWithin)
+}
+
+// Why a run is late. It is late for want of a place (runLateForPlace) only where every place it
+// could take, with room for its store, was held by runs ahead of it in the order until too late for
+// its clone and patch, while its own steps would have fitted with a place free; otherwise it is late
+// from its own steps (runLateOwnSteps, cluster.sh's late.cause): its verdict wait, n4-48's move,
+// its clone, its patch or its prewarm, whether or not a place was free.
+const (
+	runLateForPlace = "for_place"
+	runLateOwnSteps = "own_steps"
+)
+
+// runLate is whether a run is late, and why ("" where it is in time): late where its clone, made at
+// cloneAt, is not made and patched (clone) by end, its window's end. placeAt is when a place with
+// room for its store was first offered to it; places are offered to the runs in order, so a placeAt
+// too late means runs ahead of it held every place. ownReadyAt is when its own steps let it clone:
+// its copy, or n4-48's move, ready, and a run that waits for verdicts their coming. It is the one
+// place that decides a run's lateness.
+func runLate(end, cloneAt, placeAt, ownReadyAt time.Time, clone time.Duration) string {
+	switch {
+	case !cloneAt.Add(clone).After(end):
+		return ""
+	case !ownReadyAt.Add(clone).After(end) && placeAt.Add(clone).After(end):
+		return runLateForPlace
+	}
+	return runLateOwnSteps
+}
 
 // campaignPlan is campaign-plan's JSON. CopyReady is when the prepared copy is ready to clone, and
 // Copies are the dump's other copies, each with its runs and when it is ready. Restores are the
@@ -30,7 +68,7 @@ const dumpReplayWithin = 24 * time.Hour
 // Places is the most runs that go at once. Recalls are the copies' recall checks, each RecallS long
 // on the instance of its host run after that run. Headroom says whether the plan keeps the headroom
 // steps in wave 1's runs; where it does not, HeadroomMissed are the runs whose replay started past
-// the deadline in the plan that kept them. InstanceHours are the runs' instances' hours together, at
+// its start_by in the plan that kept them. InstanceHours are the runs' instances' hours together, at
 // InstanceUSD where -price names every run.
 type campaignPlan struct {
 	DumpSnapshot   time.Time          `json:"dump_snapshot"`
@@ -65,8 +103,8 @@ type campaignRecall struct {
 }
 
 // campaignOwed is one run the previous shapes-report's next_dump owes: its shape, kind, the dump it
-// has waited since, HeldRuling "first" for a held shape the ruling made pending again, and Steps,
-// on a run owed for lost readings, the only steps it runs.
+// has waited since, HeldRuling "first" for a held shape the database owner's or the window's ruling
+// made pending again, and Steps, on a run owed for lost readings, the only steps it runs.
 type campaignOwed struct {
 	Shape        string       `json:"shape"`
 	Kind         shapeRunKind `json:"kind"`
@@ -90,7 +128,7 @@ const (
 	campaignRestoreRoute = "route"
 )
 
-// campaignPlanMiss is a run whose replay the headroom steps in wave 1 pushed past the deadline.
+// campaignPlanMiss is a run whose replay the headroom steps in wave 1 pushed past its start_by.
 type campaignPlanMiss struct {
 	Wave        int       `json:"wave"`
 	Name        string    `json:"name"`
@@ -106,15 +144,18 @@ type campaignWave struct {
 
 // campaignRun is one run of a wave: its clone starts once a place is free and its copy is ready,
 // its replay once the clone and its graph wait are done, its headroom steps (where it has them)
-// after the replay's warm-up and window, and its restart steps after those. CopyFits is whether
-// its own copy is ready in time for its clone to be made and set by the deadline, without which it
-// was late from its copy; CloneFits whether its clone is made and set by the deadline, without
-// which, its copy fitting, it was late for want of a place; ReplayFits whether its replay starts by
-// the deadline. An owed run carries its kind and the dump it has waited since, and an owed run for
-// lost readings the steps it runs, no headroom step and a restart step only where they name one; a
-// wait taken from a rate carries the bytes and the rate it came from. A run that
-// hosts its copy's recall check keeps its instance until RecallEnd. Its instance lives from its
-// clone's start to its end, or RecallEnd, InstanceHours, at InstanceUSD where -price names it.
+// after the replay's warm-up and measured hour, and its restart steps after those. StartBy is its
+// window's end (runWindow), 24 hours after its copy was ready, the prepared copy's for a run of
+// n4-48's move. CloneFits is whether its clone is made and patched by StartBy; where it is not, the
+// run is late (runLate), from its own steps where CopyFits is false, else for want of a place.
+// RecallWait, which the campaign marks, is a run late from its own steps only because its case's
+// verdicts waited on a recall check that counts toward no hold, so it counts toward no hold.
+// ReplayFits is whether its replay starts by StartBy. An owed run carries its kind and the dump it
+// has waited since, and an owed run for lost readings the steps it runs, no headroom step and a
+// restart step only where they name one; a wait taken from a rate carries the bytes and the rate it
+// came from. A run that hosts its copy's recall check keeps its instance until RecallEnd. Its
+// instance lives from its clone's start to its end, or RecallEnd, InstanceHours, at InstanceUSD
+// where -price names it.
 type campaignRun struct {
 	Name              string       `json:"name"`
 	Kind              shapeRunKind `json:"kind,omitempty"`
@@ -124,6 +165,7 @@ type campaignRun struct {
 	WaitBytes         float64      `json:"wait_bytes,omitempty"`
 	WaitRateBytesPerS float64      `json:"wait_rate_bytes_per_s,omitempty"`
 	CloneStart        time.Time    `json:"clone_start"`
+	StartBy           time.Time    `json:"start_by"`
 	ReplayStart       time.Time    `json:"replay_start"`
 	HeadroomStart     *time.Time   `json:"headroom_start"`
 	End               time.Time    `json:"end"`
@@ -131,13 +173,15 @@ type campaignRun struct {
 	CopyFits          bool         `json:"copy_fits"`
 	CloneFits         bool         `json:"clone_fits"`
 	ReplayFits        bool         `json:"replay_fits"`
+	RecallWait        bool         `json:"recall_wait,omitempty"`
 	InstanceHours     float64      `json:"instance_hours"`
 	InstanceUSD       *float64     `json:"instance_usd"`
 }
 
-// campaignSteps are the step times every run shares, and a recall check's.
+// campaignSteps are the step times every run shares, and a recall check's: measured is the measured
+// replay's length after its warm-up, its measured hour.
 type campaignSteps struct {
-	clone, warmup, window, headroom, restarts, recall time.Duration
+	clone, warmup, measured, headroom, restarts, recall time.Duration
 }
 
 // campaignRecallCopy is one -recall-copy: a copy and the -wave names of its runs.
@@ -174,12 +218,23 @@ func (c *campaignRecallCopies) Set(v string) error {
 	return nil
 }
 
-// campaignPlanCopy is one -copy: a copy of the dump other than the prepared one, the -wave names of
-// the runs that clone it, and when it is ready to clone.
+// campaignPlanCopy is one -copy or -move: a copy of the dump other than the prepared one, the -wave
+// names of the runs that clone it, when it is ready to clone, and whether it is n4-48's Hyperdisk
+// copy, the prepared copy moved onto Hyperdisk (-move), ready when its move ends, whose runs' 24
+// hours run from the prepared copy's ready time.
 type campaignPlanCopy struct {
 	Copy  string    `json:"copy"`
 	Runs  []string  `json:"runs"`
 	Ready time.Time `json:"ready"`
+	Moved bool      `json:"moved,omitempty"`
+}
+
+// flag is the flag that gave the copy.
+func (c campaignPlanCopy) flag() string {
+	if c.Moved {
+		return "-move"
+	}
+	return "-copy"
 }
 
 type campaignPlanCopies []campaignPlanCopy
@@ -192,25 +247,47 @@ func (c *campaignPlanCopies) String() string {
 	return strings.Join(parts, " ")
 }
 
-func (c *campaignPlanCopies) Set(v string) error {
+func (c *campaignPlanCopies) Set(v string) error { return c.add(campaignPlanCopy{}, v) }
+
+// add appends the copy v gives, as COPY=NAME[,NAME...]@TIME, to c, moved as pc is.
+func (c *campaignPlanCopies) add(pc campaignPlanCopy, v string) error {
 	copyName, rest, ok := strings.Cut(v, "=")
 	names, at, ok2 := strings.Cut(rest, "@")
 	ready, err := time.Parse(time.RFC3339, at)
 	runs := strings.Split(names, ",")
 	switch {
 	case !ok || !ok2 || copyName == "" || slices.Contains(runs, "") || err != nil:
-		return fmt.Errorf("-copy %q is not COPY=NAME[,NAME...]@READY, READY an RFC 3339 time", v)
+		return fmt.Errorf("%s %q is not COPY=NAME[,NAME...]@TIME, TIME an RFC 3339 time", pc.flag(), v)
 	case slices.ContainsFunc(*c, func(o campaignPlanCopy) bool { return o.Copy == copyName }):
-		return fmt.Errorf("-copy names copy %s twice", copyName)
+		return fmt.Errorf("%s names copy %s, which a -copy or -move gives already", pc.flag(), copyName)
 	}
 	for _, o := range *c {
 		if i := slices.IndexFunc(runs, func(r string) bool { return slices.Contains(o.Runs, r) }); i >= 0 {
-			return fmt.Errorf("-copy gives run %s to copies %s and %s: a run clones one copy", runs[i], o.Copy, copyName)
+			return fmt.Errorf("%s gives run %s to copies %s and %s: a run clones one copy", pc.flag(), runs[i], o.Copy, copyName)
 		}
 	}
-	*c = append(*c, campaignPlanCopy{Copy: copyName, Runs: runs, Ready: ready})
+	pc.Copy, pc.Runs, pc.Ready = copyName, runs, ready
+	*c = append(*c, pc)
 	return nil
 }
+
+// campaignPlanMove is -move, n4-48's Hyperdisk copy, kept among the dump's copies.
+type campaignPlanMove struct{ copies *campaignPlanCopies }
+
+func (m campaignPlanMove) String() string {
+	if m.copies == nil {
+		return ""
+	}
+	var moves campaignPlanCopies
+	for _, pc := range *m.copies {
+		if pc.Moved {
+			moves = append(moves, pc)
+		}
+	}
+	return moves.String()
+}
+
+func (m campaignPlanMove) Set(v string) error { return m.copies.add(campaignPlanCopy{Moved: true}, v) }
 
 // campaignWaveRun is one run of a -wave, with its kind where given, or an owed run placed before
 // them with its kind, the dump it has waited since and the steps it runs. A run named with no WAIT
@@ -395,16 +472,17 @@ func placeOwed(waves campaignWaves, owed []campaignOwed) (campaignWaves, error) 
 }
 
 // planCampaign plans the dump's restores and its waves on places places: the waves once with the
-// headroom steps in each of wave 1's runs, kept when every replay starts by the deadline, and
+// headroom steps in each of wave 1's runs, kept when every replay starts by its start_by, and
 // otherwise with no headroom step; each copy's recall check holds its host's place, so it counts in
 // both. ready is when the prepared copy is ready to clone, others the dump's other copies, and
 // seventh wave 1's run that takes the first place to free.
 func planCampaign(snapshot, ready time.Time, others campaignPlanCopies, steps campaignSteps, places int, waves campaignWaves, copies campaignRecallCopies, routes []shapeNextDumpRoute, owed []campaignOwed, seventh string, prices map[string]float64) campaignPlan {
-	plan := campaignPlan{DumpSnapshot: snapshot, ReplayDeadline: snapshot.Add(dumpReplayWithin), CopyReady: ready, Copies: append(campaignPlanCopies{}, others...),
-		CloneS: steps.clone.Seconds(), WarmupS: steps.warmup.Seconds(), WindowS: steps.window.Seconds(),
+	_, end := runWindow(ready)
+	plan := campaignPlan{DumpSnapshot: snapshot, ReplayDeadline: end, CopyReady: ready, Copies: append(campaignPlanCopies{}, others...),
+		CloneS: steps.clone.Seconds(), WarmupS: steps.warmup.Seconds(), WindowS: steps.measured.Seconds(),
 		HeadroomS: steps.headroom.Seconds(), RestartsS: steps.restarts.Seconds(), RecallS: steps.recall.Seconds(),
 		Places: places, Restores: campaignRestores(routes), Owed: owed}
-	plan.Waves, plan.Recalls = scheduleCampaign(plan.ReplayDeadline, ready, others, steps, places, waves, copies, seventh, prices, true)
+	plan.Waves, plan.Recalls = scheduleCampaign(ready, others, steps, places, waves, copies, seventh, prices, true)
 	for _, w := range plan.Waves {
 		for _, r := range w.Runs {
 			if !r.ReplayFits {
@@ -414,7 +492,7 @@ func planCampaign(snapshot, ready time.Time, others campaignPlanCopies, steps ca
 	}
 	plan.Headroom = len(plan.HeadroomMissed) == 0
 	if !plan.Headroom {
-		plan.Waves, plan.Recalls = scheduleCampaign(plan.ReplayDeadline, ready, others, steps, places, waves, copies, seventh, prices, false)
+		plan.Waves, plan.Recalls = scheduleCampaign(ready, others, steps, places, waves, copies, seventh, prices, false)
 	}
 	return plan
 }
@@ -449,33 +527,43 @@ func priceInstances(plan *campaignPlan, prices map[string]float64) {
 // run, or recall check, ends; with headroom, each of wave 1's runs takes the headroom steps, but a
 // run owed for lost readings, which runs its steps alone: no headroom step, and the restart steps
 // only where its steps name one. A run clones once a place is free and its own copy is ready: the
-// prepared copy at ready, another at its -copy's time (others). Each place, as it frees, goes to
-// the first run in order whose copy is ready by then, or, where none is, to the run whose copy is
-// ready first, once it is, so no place waits on a copy, or a planned prewarm, while another run
-// could take it. The order is owed runs first, longest waiting first, then the first runs, then
-// the others (a second run and its controls), each by the cheaper (prices, by run name), then the
-// longer graph wait, but in wave 1 seventh last of the first runs, so where wave 1 has more first
-// runs than places, seventh starts on the first place to free, and a second run takes a place
-// ahead of a first run only where that run's copy is not ready. A copy's recall check runs on the
-// instance of its first run at the head's
-// build (any but the base's control) to reach its restart steps, which every run takes last, so the
-// copy's run that ends first in its first wave, and holds that run's place until it ends; the
-// checks are in the order they start.
-func scheduleCampaign(deadline, ready time.Time, others campaignPlanCopies, steps campaignSteps, places int, waves campaignWaves, copies campaignRecallCopies, seventh string, prices map[string]float64, headroom bool) ([]campaignWave, []campaignRecall) {
+// prepared copy at ready, another at its -copy's time and n4-48's at its -move's end (others).
+// Each place, as it frees, goes to the first run in order whose copy is ready by then, or, where
+// none is, to the run whose copy is ready first, once it is, so no place waits on a copy, or a
+// planned prewarm, while another run could take it. The order is owed runs first, longest waiting
+// first, then the first runs, then the others (a second run and its controls), each by the cheaper
+// (prices, by run name), then the longer graph wait, but in wave 1 seventh last of the first runs,
+// so where wave 1 has more first runs than places, seventh starts on the first place to free, and a
+// second run takes a place ahead of a first run only where that run's copy is not ready. A place
+// that frees is offered to the runs in order up to the one that takes it, so a run's first offer
+// is its placeAt for runLate. A copy's recall check runs on the instance of its first run at the
+// head's build (any but the base's control) to reach its restart steps, which every run takes
+// last, so the copy's run that ends first in its first wave, and holds that run's place until it
+// ends; the checks are in the order they start.
+func scheduleCampaign(ready time.Time, others campaignPlanCopies, steps campaignSteps, places int, waves campaignWaves, copies campaignRecallCopies, seventh string, prices map[string]float64, headroom bool) ([]campaignWave, []campaignRecall) {
 	copyOf := map[string]string{}
 	for _, c := range copies {
 		for _, name := range c.runs {
 			copyOf[name] = c.copy
 		}
 	}
-	copyReady := map[string]time.Time{}
+	copyReady, windowFrom := map[string]time.Time{}, map[string]time.Time{}
 	for _, c := range others {
 		for _, name := range c.Runs {
-			copyReady[name] = c.Ready
+			copyReady[name], windowFrom[name] = c.Ready, c.Ready
+			if c.Moved {
+				windowFrom[name] = ready
+			}
 		}
 	}
 	copyAt := func(name string) time.Time {
 		if at, ok := copyReady[name]; ok {
+			return at
+		}
+		return ready
+	}
+	windowAt := func(name string) time.Time {
+		if at, ok := windowFrom[name]; ok {
 			return at
 		}
 		return ready
@@ -551,6 +639,8 @@ func scheduleCampaign(deadline, ready time.Time, others campaignPlanCopies, step
 			}
 			return cmp.Or(cmp.Compare(prices[a.name], prices[b.name]), cmp.Compare(b.wait, a.wait))
 		})
+		// offered[i] is when a place was first offered to byWait[i], zero while none was.
+		offered := make([]time.Time, len(byWait))
 		for len(byWait) > 0 {
 			p := first(false)
 			for last[p] >= 0 {
@@ -566,8 +656,13 @@ func scheduleCampaign(deadline, ready time.Time, others campaignPlanCopies, step
 					}
 				}
 			}
-			spec := byWait[i]
-			byWait = slices.Delete(byWait, i, i+1)
+			for j := range i + 1 {
+				if offered[j].IsZero() {
+					offered[j] = free[p]
+				}
+			}
+			spec, placeAt := byWait[i], offered[i]
+			byWait, offered = slices.Delete(byWait, i, i+1), slices.Delete(offered, i, i+1)
 			at := free[p]
 			if t := readyAt(spec); t.After(at) {
 				at = t
@@ -575,7 +670,7 @@ func scheduleCampaign(deadline, ready time.Time, others campaignPlanCopies, step
 			r := campaignRun{Name: spec.name, Kind: spec.kind, WaitingSince: spec.waitingSince, Steps: spec.steps, GraphWaitS: spec.wait.Seconds(),
 				WaitBytes: spec.bytes, WaitRateBytesPerS: spec.rate, CloneStart: at}
 			r.ReplayStart = at.Add(steps.clone + spec.wait)
-			end := r.ReplayStart.Add(steps.warmup + steps.window)
+			end := r.ReplayStart.Add(steps.warmup + steps.measured)
 			if headroom && k == 0 && steps.headroom > 0 && spec.steps == nil {
 				h := end
 				r.HeadroomStart = &h
@@ -586,9 +681,10 @@ func scheduleCampaign(deadline, ready time.Time, others campaignPlanCopies, step
 				restarts = 0
 			}
 			r.End = end.Add(restarts)
-			r.CopyFits = !copyAt(spec.name).Add(steps.clone).After(deadline)
-			r.CloneFits = !at.Add(steps.clone).After(deadline)
-			r.ReplayFits = !r.ReplayStart.After(deadline)
+			_, r.StartBy = runWindow(windowAt(spec.name))
+			late := runLate(r.StartBy, at, placeAt, copyAt(spec.name), steps.clone)
+			r.CopyFits, r.CloneFits = late != runLateOwnSteps, late == ""
+			r.ReplayFits = !r.ReplayStart.After(r.StartBy)
 			w.Runs = append(w.Runs, r)
 			free[p], last[p] = r.End, len(w.Runs)-1
 		}
@@ -607,21 +703,25 @@ func renderCampaignPlan(plan campaignPlan) string {
 	seconds := func(s float64) string { return (time.Duration(s) * time.Second).String() }
 	var b strings.Builder
 	b.WriteString("# Campaign plan\n\n")
-	fmt.Fprintf(&b, "Dump snapshot %s: every replay starts by %s, 24 hours after it. The prepared copy is ready at %s.\n\n",
-		stamp(plan.DumpSnapshot), stamp(plan.ReplayDeadline), stamp(plan.CopyReady))
+	fmt.Fprintf(&b, "Dump snapshot %s. The prepared copy is ready at %s, and its runs start by %s, 24 hours after it.\n\n",
+		stamp(plan.DumpSnapshot), stamp(plan.CopyReady), stamp(plan.ReplayDeadline))
 	for _, c := range plan.Copies {
+		if c.Moved {
+			fmt.Fprintf(&b, "n4-48's move %s ends at %s for %s, whose 24 hours run from the prepared copy's ready time.\n\n", c.Copy, stamp(c.Ready), strings.Join(c.Runs, ", "))
+			continue
+		}
 		fmt.Fprintf(&b, "Copy %s is ready at %s for %s.\n\n", c.Copy, stamp(c.Ready), strings.Join(c.Runs, ", "))
 	}
-	fmt.Fprintf(&b, "Each run: clone %s, its graph wait, warm-up %s, window %s, headroom steps %s (wave 1's runs, where the plan keeps them), restart steps %s.\n\n",
+	fmt.Fprintf(&b, "Each run: clone %s, its graph wait, warm-up %s, measured hour %s, headroom steps %s (wave 1's runs, where the plan keeps them), restart steps %s.\n\n",
 		seconds(plan.CloneS), seconds(plan.WarmupS), seconds(plan.WindowS), seconds(plan.HeadroomS), seconds(plan.RestartsS))
 	if plan.Headroom {
-		b.WriteString("**Headroom: kept.** With the headroom steps in each of wave 1's runs, every replay starts by the deadline.\n\n")
+		b.WriteString("**Headroom: kept.** With the headroom steps in each of wave 1's runs, every replay starts by its start_by.\n\n")
 	} else {
 		var missed []string
 		for _, m := range plan.HeadroomMissed {
 			missed = append(missed, fmt.Sprintf("wave %d's %s at %s", m.Wave, m.Name, stamp(m.ReplayStart)))
 		}
-		fmt.Fprintf(&b, "**Headroom: dropped.** With the headroom steps in each of wave 1's runs, the replay of %s would start past the deadline, so no run below takes them.\n\n",
+		fmt.Fprintf(&b, "**Headroom: dropped.** With the headroom steps in each of wave 1's runs, the replay of %s would start past its start_by, so no run below takes them.\n\n",
 			strings.Join(missed, ", "))
 	}
 	b.WriteString("| Restore | Disk type | Shapes | Why |\n| --- | --- | --- | --- |\n")
@@ -681,13 +781,15 @@ func renderCampaignPlan(plan campaignPlan) string {
 }
 
 func runCampaignPlan(args []string) error {
-	fs := newCommandFlagSet("campaign-plan", "-dump-snapshot <RFC 3339> -copy-ready <RFC 3339> [-copy COPY=NAME[,NAME...]@<RFC 3339> ...] -clone <d> -warmup <d> -window <d> -headroom <d> -restarts <d> -wave NAME[:KIND][=WAIT][,NAME[:KIND][=WAIT]...] [-wave ...] [-places N] [-seventh NAME] [-rate NAME=BYTES_PER_S ...] [-scope-bytes NAME=BYTES ...] [-recall-time <d> -recall-copy COPY=NAME[,NAME...] ...] [-price NAME=USD_PER_MONTH ...] [-previous <shapes.json>] -out <plan.json>",
+	fs := newCommandFlagSet("campaign-plan", "-dump-snapshot <RFC 3339> -copy-ready <RFC 3339> [-copy COPY=NAME[,NAME...]@<RFC 3339> ...] [-move COPY=NAME[,NAME...]@<RFC 3339>] -clone <d> -warmup <d> -window <d> -headroom <d> -restarts <d> -wave NAME[:KIND][=WAIT][,NAME[:KIND][=WAIT]...] [-wave ...] [-places N] [-seventh NAME] [-rate NAME=BYTES_PER_S ...] [-scope-bytes NAME=BYTES ...] [-recall-time <d> -recall-copy COPY=NAME[,NAME...] ...] [-price NAME=USD_PER_MONTH ...] [-previous <shapes.json>] -out <plan.json>",
 		`Plans one dump's shape runs on its copy, running nothing: the dump's restores, when each run's
-clone, measured replay and headroom steps start, whether each replay starts within 24 hours of the
-dump's snapshot, the latest a replay may start (the judge's run.dump_age_hours; past it
-graph-walkable's -deadline makes the run late), and the runs' instance-hours and their list price.
-The prepared copy is ready at -copy-ready, and each other copy of the dump (-copy: the A' copy, a
-restore onto a route's disk type, a derive's move) at its own time. A run clones, on a clone of its
+clone, measured replay and headroom steps start, whether each replay starts within its window, 24
+hours from its copy's ready time (its start_by; for a run of n4-48's move, -move, the prepared
+copy's), and the runs' instance-hours and their list price.
+The prepared copy is ready at -copy-ready, and each other copy of the dump (-copy: the A' copy or a
+restore onto a route's disk type) at its own time; n4-48's Hyperdisk copy, the prepared copy moved
+onto Hyperdisk once on the dump, is ready when its move ends (-move), and its runs take no place
+before then. A run clones, on a clone of its
 own, once a place is free and its own copy is ready, on at most -places places (6, the most
 dispatch-scratch takes, or fewer where a larger fleet or the quota leaves no room): each place, as
 it frees, goes to the first run in order whose copy is ready by then, or, where none is, to the run
@@ -697,16 +799,18 @@ run of kind first, or given no kind), then the others (a second run, a control, 
 ladder run), each by the cheaper (-price), then the longer graph wait, but wave 1's -seventh run
 (prod-32) last of the first runs, so where wave 1 has more first runs than places it is the one
 that starts on the first place to free, and a second run takes a place ahead of a first run only
-where that run's copy is not ready; each run past the places has its
-fit to the 24 hours taken from that start. A run's copy fits (copy_fits) when its own copy is ready
-in time for its clone to be made and set by the snapshot plus 24 hours, and its clone fits
-(clone_fits) when the clone is made and set by then: a run whose copy does not fit is late from its
-copy, one whose copy fits and clone does not late for want of a place, and every other run clones,
-whatever its planned prewarm, so its lateness is measured. The next wave starts when the wave's
-last run ends. A run is its
-clone (-clone), its graph wait, the measured replay's warm-up (-warmup) and window (-window), the
-headroom steps (-headroom, in wave 1's runs only) and the restart steps (-restarts); its replay
-starts when its graph wait ends, and its headroom steps when its window ends. An owed run for
+where that run's copy is not ready or its move has not ended; each run past the places has its
+fit to its start_by taken from that start. A run whose clone is not made and patched by its
+start_by (clone_fits false) is late: for want of a place only where every place it could take was
+held by runs ahead of it in the order until too late for its clone and patch, while its own steps
+would have fitted with a place free (copy_fits true); otherwise from its own steps (copy_fits
+false: its copy, n4-48's move, or a place a run behind it took while its own copy was not ready),
+whether or not a place was free. Every other run clones, whatever its planned prewarm, so its
+lateness is measured. The next wave starts when the wave's last run ends. A run is its
+clone (-clone), its graph wait, the measured replay's warm-up (-warmup) and measured hour
+(-window), the headroom steps (-headroom, in wave 1's runs only) and the restart steps
+(-restarts); its replay starts when its graph wait ends, and its headroom steps when its measured
+hour ends. An owed run for
 readings an earlier run lost (next_dump's steps) runs those steps alone: no headroom step, and the
 restart steps only where its steps name a prewarm step. A run's graph wait is
 the WAIT its -wave gives it, or, for a run named with no WAIT, its scope's bytes (-scope-bytes)
@@ -716,7 +820,7 @@ first run at the head's build (any but the base's control) to reach its restart 
 run ends, and holds that run's place until it
 ends, so the wave ends no earlier than the check; it adds nothing before any run's start. The plan
 keeps the headroom steps when, with them in each of wave 1's runs and the recall checks, the replay
-of every run of every wave starts within the 24 hours; otherwise it plans again with no headroom
+of every run of every wave starts by its start_by; otherwise it plans again with no headroom
 step in any run, and names each run whose replay the headroom steps pushed past them. Each run's
 replay_fits is the kept plan's. Each run's instance lives from its clone's start to its end, or to
 its recall check's end; with -price, which must name every run, its hours are priced at the
@@ -725,22 +829,24 @@ first restore and, beside it, one restore straight onto each disk type the previ
 shapes-report routes a shape to (-previous's next_dump_routes: a shape a copy moved onto that disk
 type serves, whose move finished too late or whose run was late), naming its shapes.
 The runs -previous's next_dump owes (owed) take wave 1's first places: a held shape's run that the
-database owner's ruling made pending again (held_ruling "first") ahead of every other,
+database owner's ruling, or the window's ruling on a window the owner sent to it, made pending
+again (held_ruling "first") ahead of every other,
 then longest waiting first (by waiting_since, earliest first): each takes the graph wait and the
 place of the first run of its shape the -wave flags name that no owed run took before it (or,
 where every one is taken, that graph wait as one more run), so a shape owed a run and named in a
 -wave is planned once; then the
 runs fill the waves in order, each wave keeping the size its -wave gives it, and any left over make
 more waves of the last wave's size. An owed run whose shape no -wave names is refused, naming it.
-It plans whatever it is given, a replay past the 24 hours included, and exits 0 with the plan.
+It plans whatever it is given, a replay past its start_by included, and exits 0 with the plan.
 Writes the JSON to -out and a Markdown table beside it, -out's name with .md in place of .json.
 
 JSON fields:
-  dump_snapshot, replay_deadline (the snapshot plus 24 hours), copy_ready; clone_s, warmup_s,
+  dump_snapshot, replay_deadline (the prepared copy's runs' start_by), copy_ready; clone_s, warmup_s,
   window_s, headroom_s, restarts_s and recall_s, in seconds; places; restores, each with kind
   ("first", the dump's first restore, or "route") and, for a route, disk_type, shapes and reasons;
   owed, each with shape, kind, waiting_since, held_ruling ("first": a held shape's run the
-  ruling made pending again) and steps (an owed run for lost readings); recalls, each with copy,
+  database owner's or the window's ruling made pending again) and steps (an owed run for lost
+  readings); recalls, each with copy,
   run (its host), wave, start and end;
   headroom (whether the plan keeps the headroom steps); headroom_missed (where it does not: wave,
   name and replay_start of each run
@@ -748,20 +854,24 @@ JSON fields:
   start, end and runs: name, kind (its -wave's, or an owed run's) and waiting_since and steps (an
   owed run's), graph_wait_s, wait_bytes and
   wait_rate_bytes_per_s (a wait from a rate), clone_start, replay_start, headroom_start (null where
-  the run takes no headroom step), end, recall_end (null but on a recall check's host), copy_fits
-  (its own copy is ready in time to make and set its clone by replay_deadline), clone_fits (its
-  clone is made and set by replay_deadline), replay_fits (its replay starts by
-  replay_deadline), instance_hours and instance_usd (null without -price); instance_hours and
-  instance_usd, the runs' together; copies, each with copy, runs and ready (-copy).`)
+  the run takes no headroom step), end, recall_end (null but on a recall check's host), start_by
+  (24 hours after its copy, or for a run of n4-48's move the prepared copy, was ready), copy_fits
+  (false where it is late from its own steps), clone_fits (its clone is made and patched by
+  start_by), replay_fits (its replay starts by start_by), recall_wait (only where the campaign
+  marked it late from its own steps only because its case's verdicts waited on a recall check that
+  counts toward no hold), instance_hours and instance_usd (null without -price); instance_hours and
+  instance_usd, the runs' together; copies, each with copy, runs, ready (-copy, or for n4-48's
+  move -move's end) and moved (-move).`)
 	snapshotFlag := fs.String("dump-snapshot", "", "the RFC 3339 time of the dump's snapshot, the copy's source (required)")
 	readyFlag := fs.String("copy-ready", "", "the RFC 3339 time the prepared copy is frozen and counted, from when its runs clone; not before -dump-snapshot (required)")
 	var others campaignPlanCopies
 	fs.Var(&others, "copy", "a copy of the dump other than the prepared one, as COPY=NAME[,NAME...]@READY: the -wave names of the runs that clone it and the RFC 3339 time it is ready, not before -dump-snapshot; repeated for each (default: every run clones the prepared copy)")
+	fs.Var(campaignPlanMove{&others}, "move", "n4-48's Hyperdisk copy, the prepared copy moved onto Hyperdisk once on the dump, as COPY=NAME[,NAME...]@END: the -wave names of the runs that clone it and the RFC 3339 time its move ends, not before -dump-snapshot; its runs take no place before then, and their 24 hours run from -copy-ready")
 	var steps campaignSteps
 	fs.DurationVar(&steps.clone, "clone", 0, "the time to clone the copy and set the clone's shape, at the start of each run (required)")
 	fs.DurationVar(&steps.warmup, "warmup", 0, "the measured replay's warm-up (required)")
-	fs.DurationVar(&steps.window, "window", 0, "the measured replay's window, above 0 (required)")
-	fs.DurationVar(&steps.headroom, "headroom", 0, "the headroom steps' total, after the window, in wave 1's runs where the plan keeps them; 0 for none (required)")
+	fs.DurationVar(&steps.measured, "window", 0, "the measured replay's length after its warm-up, its measured hour, above 0 (required)")
+	fs.DurationVar(&steps.headroom, "headroom", 0, "the headroom steps' total, after the measured hour, in wave 1's runs where the plan keeps them; 0 for none (required)")
 	fs.DurationVar(&steps.restarts, "restarts", 0, "the restart steps' total, the last steps of each run; 0 for none (required)")
 	var waves campaignWaves
 	fs.Var(&waves, "wave", "one wave's runs as NAME[:KIND][=WAIT][,NAME[:KIND][=WAIT]...], KIND the run's kind (first, second, control, control-delay, rerun or ladder; none is taken as a first run), WAIT its graph-wait estimate (a duration; with none, from -scope-bytes over -rate), repeated for each wave in wave order (at least one)")
@@ -797,8 +907,8 @@ JSON fields:
 		return fmt.Errorf("-out %q does not end in .json: the Markdown is written beside it with .md", *out)
 	case steps.clone < 0 || steps.warmup < 0 || steps.headroom < 0 || steps.restarts < 0:
 		return fmt.Errorf("-clone %s, -warmup %s, -headroom %s and -restarts %s: none may be below 0", steps.clone, steps.warmup, steps.headroom, steps.restarts)
-	case steps.window <= 0:
-		return fmt.Errorf("-window must be above 0, not %s", steps.window)
+	case steps.measured <= 0:
+		return fmt.Errorf("-window must be above 0, not %s", steps.measured)
 	case *places < 1 || *places > campaignMaxPlaces:
 		return fmt.Errorf("-places %d is not 1 to %d, the most runs dispatch-scratch takes at once", *places, campaignMaxPlaces)
 	case steps.recall < 0 || (steps.recall > 0) != (len(copies) > 0):
@@ -819,7 +929,7 @@ JSON fields:
 	for _, c := range others {
 		for _, name := range c.Runs {
 			if !named(name) {
-				return fmt.Errorf("-copy %s names %s, which no -wave names", c.Copy, name)
+				return fmt.Errorf("%s %s names %s, which no -wave names", c.flag(), c.Copy, name)
 			}
 		}
 	}
@@ -839,7 +949,7 @@ JSON fields:
 	}
 	for _, c := range others {
 		if c.Ready.Before(snapshot) {
-			return fmt.Errorf("-copy %s is ready at %s, before -dump-snapshot %s: a copy is made from its dump", c.Copy, c.Ready.UTC().Format(time.RFC3339), *snapshotFlag)
+			return fmt.Errorf("%s %s is ready at %s, before -dump-snapshot %s: a copy is made from its dump", c.flag(), c.Copy, c.Ready.UTC().Format(time.RFC3339), *snapshotFlag)
 		}
 	}
 	var routes []shapeNextDumpRoute
@@ -860,7 +970,6 @@ JSON fields:
 		for _, n := range prev.NextDump {
 			owed = append(owed, campaignOwed{Shape: n.Shape, Kind: n.Kind, WaitingSince: n.WaitingSince, HeldRuling: n.HeldRuling, Steps: n.Steps})
 		}
-		// A held shape's run that the ruling made pending again goes ahead of every other owed run.
 		slices.SortStableFunc(owed, func(a, b campaignOwed) int {
 			if fa, fb := a.HeldRuling == shapeHeldFirst, b.HeldRuling == shapeHeldFirst; fa != fb {
 				if fa {

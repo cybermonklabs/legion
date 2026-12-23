@@ -564,11 +564,10 @@ func TestAnOverloadedGeneratorIsUnmeasured(t *testing.T) {
 		}))
 		defer srv.Close()
 		s := mixTestSetup(t, mixReplayOptions{only: "GET /api/v1/issues/{key}/events", rate: 100})
-		st := &step{cfg: runConfig{rngSeed: 1}, lg: newLogger("test", io.Discard), ids: s.sessionIDs()}
+		st := &step{cfg: runConfig{rngSeed: 1, duration: time.Second}, lg: newLogger("test", io.Discard), ids: s.sessionIDs()}
 		st.mix = newMixRun(s, st.lg)
 		st.mix.inflightCap = inflight
-		st.start = time.Now()
-		st.winStart, st.winEnd = st.start, st.start.Add(time.Second)
+		st.openWindow(time.Now())
 		load, done := st.runMix(context.Background(), newAPI(srv.URL, "", 64), &population{requestStream: requestStream})
 		<-done
 		return st.mix.record(load.recs.snapshot(), nil, nil, mixSocketCounts{})

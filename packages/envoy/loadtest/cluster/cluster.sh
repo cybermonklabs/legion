@@ -717,6 +717,7 @@
 #                  [--prewarm STEP[,STEP...] --prewarm-duration D --prewarm-at OFFSET
 #                   [--prewarm-past-60 ID [--prewarm-past-60-size D] --prewarm-scope-bytes N]]
 #                  [--hub-claim-bytes N] [--pause-after-measured --pause-max D]
+#                  [--copy-build-start T --copy-ready-at T --start-by T]
 #                  <up's flags but the database's> <replay-mix's flags, --warmup of 30m or more>
 #       One shape's run, as one Job: the tool's clone of the prepared (or derived) instance from
 #       PART (its full name and login Secret from the tool's instance line, which every later verb
@@ -777,9 +778,10 @@
 #       given, a kind's exact-read bound in the server's build (replay-mix's), and shape needs one at
 #       least; graph-walkable refuses a catalog holding copies of a kind no bound names (exit 4,
 #       below). T, given to the measured step's wait
-#       alone, is the dump's snapshot (--reuse-copy's source.snapshot_time) plus 24 hours, after
-#       which its replay may not start, since the judge holds the measured replay's start to 24
-#       hours of it (run.dump_age_hours); a headroom step may start after it, so its wait has no
+#       alone, is --start-by where given, else the dump's snapshot (--reuse-copy's
+#       source.snapshot_time) plus 24 hours, after which its replay may not start, since the judge
+#       holds the measured replay's start to 24 hours of it (run.dump_age_hours); a headroom step may
+#       start after it, so its wait has no
 #       deadline. The stream stops when it returns, and loadgen prewarm-rate -log <that
 #       file> -out prewarm-rate.json (prewarm-rate-<step>.json after the measured step) reads the
 #       log whatever its end (its exit 1, no pass ended, is recorded in shape.json's
@@ -787,8 +789,9 @@
 #       both prewarm files with the step's files. Exit 0 goes on. Exit 1 (gave up: the log stalled)
 #       makes the step void for a cold graph, not failed, and exit 3 (the measured step's deadline
 #       reached) makes the run late, not void: either way job-files ships those three files, no
-#       replay of that step or any later one runs, and the run ends with exit 0, its record, down
-#       and the clone's delete; for a late run shape.json records late true, the step, the
+#       replay of that step or any later one runs, and the run ends with exit 0 (but a run late
+#       from its own steps, below), its record, down
+#       and the clone's delete; for a late run without --start-by shape.json records late true, the step, the
 #       snapshot, the deadline
 #       and "the shape's own prewarm wait would have started the run after the dump turned 24
 #       hours old: the run is late, and the campaign's late-run rule decides whether its shape stops
@@ -906,7 +909,9 @@
 #       one line, "shape <UTC time>", and the run looks every 10 s for /work/steps/resume, which the
 #       campaign touches (one there already ends the pause at the first look), for at most D; then
 #       paused is removed and the run goes on. shape.json's pause gives {start, end, ended_by:
-#       resume or max, max_s} (null without it). --hub-claim-bytes N (a whole number of bytes above
+#       resume or max, max_s} (null without it). A run whose measured step replayed nothing (void
+#       or late) hosts no recall check, so it takes no pause: no paused file and no look for
+#       resume, and shape.json's pause gives {skipped: true, skip_reason, max_s}. --hub-claim-bytes N (a whole number of bytes above
 #       0) makes each hub replica's claim N in whole GiB, the store watch's stop line 80% of it, and
 #       replay-mix makes no check of every byte sent against it; without it each claim holds every
 #       byte the run sends, as above. shape.json's hub_claim gives {basis: hub_claim_bytes or
@@ -924,6 +929,21 @@
 #       loadgen judge-input -base-build, and shape.json records base_build true with that
 #       sentence; it refuses --graph-bound and --prewarm-log-pattern, and, as a control, --headroom
 #       and --prewarm.
+#       --copy-build-start T, --copy-ready-at T and --start-by T (each a UTC time
+#       YYYY-MM-DDTHH:MM:SSZ, all three or none, each refused by name, and --start-by refused before
+#       --copy-ready-at) are the copy's build start (its restore's start), its ready time and the
+#       latest the measured replay's warm-up may start (the campaign gives the copy's ready time
+#       plus 24 hours). shape.json records them as copy_build_started_at, copy_ready_at and
+#       start_by (null without them), and run_started_at, the measured replay's warm-up start
+#       (summary.json's warmup start: when its replay began to send load; null where the replay
+#       wrote none). A run whose clock is past --start-by just before its replay, or once its
+#       measured graph wait ends (walkable, or at its -deadline, --start-by), is late from its own
+#       steps and sends no load: no replay runs, shape.json's late is {"cause": "own_steps", "at":
+#       <that time>, "start_by": <--start-by>}, job-files ships instance.json (with the graph
+#       wait's files where it waited), then run-measured.json, verbs.json, shape.json and run.json
+#       (replay_start null), down and the clone's delete (or, with --keep-instance, its delete
+#       command) follow as for a late run, and shape exits 75, a status no other end of shape
+#       gives, so a run-job Job of it ends Failed.
 #   cluster.sh catalog --namespace NS --image REF@sha256:DIGEST --out FILE [--restore-service-account SA]
 #       Cloud SQL's SKU list from the Cloud Billing Catalog API into FILE, read by a Job of its own
 #       (manifests/catalog.yaml): one pod, backoffLimit 0, a deadline of 900 s, the copy's labels
@@ -940,11 +960,12 @@
 #   cluster.sh recall --namespace NS --instance NAME --instance-file FILE --deadline D --check-commit SHA
 #                  (--check-binary FILE | --command-file FILE [--check-input FILE]...)
 #                  [--check-arg ARG]... [--check-env NAME=VALUE]... [--check-dsn-env NAME]
-#                  [--name RUN] [--image REF@sha256:DIGEST]
+#                  [--dry-run | --ready-max D] [--name RUN] [--image REF@sha256:DIGEST]
 #       The recall check on the scratch instance NAME, in a Job of its own (manifests/recall.yaml):
 #       one pod, backoffLimit 0, a deadline of D (a whole number of s, m or h: the check's given
-#       time and a margin), a name of its own (recall-<4 random bytes>, after the run's prefix with
-#       --own-names' LOADTEST_RUN_NAME) and --image (default LOADTEST_IMAGE, the image of run-job's
+#       time and a margin) and, for a counted check, --ready-max, a name of its own
+#       (recall-<4 random bytes>, after the run's prefix with --own-names' LOADTEST_RUN_NAME) and
+#       --image (default LOADTEST_IMAGE, the image of run-job's
 #       Job), with no ServiceAccount token and the instance's DSN in the env under NAME
 #       (--check-dsn-env, default DATABASE_URL) and nothing else of the copy: the form the shape
 #       replay's Dispatch takes (dbname dispatch, sslmode require), composed in the pod from the
@@ -955,7 +976,14 @@
 #       runs only where FILE is, never in a Job of run-job; or --command-file FILE, a script run with
 #       bash beside each --check-input FILE, each under its own name. Each --check-arg goes after the
 #       binary or the script, in order; each --check-env NAME=VALUE (no line break; never the DSN's
-#       NAME) is in the check's env. The script, its files, the args and the env go in a ConfigMap,
+#       NAME) is in the check's env. A counted check (no --dry-run) starts only once the copy is
+#       ready for it: the pod reads, with the instance's login, every 30 s up to --ready-max (a whole
+#       number of s, m or h, default 30m), that search_items_fill is done and that each pass index is
+#       a valid, ready and live btree index on its table with its key columns in order, read by its
+#       columns and never by its name: search_items (project_key, kind, (author->>'id')),
+#       (project_key, kind, written_at) and (project_key, kind, issue_key), and issues (project_key,
+#       status); then the check runs with its whole bound. A --dry-run skips that wait and takes no
+#       --ready-max. The script, its files, the args, the env and the wait go in a ConfigMap,
 #       the Job's name and -command, under 1 MiB together. Once the Job has ended, recall reads its
 #       pod's log, recall.log, and its container's end, deletes the Job and the ConfigMap either way,
 #       and writes recall.json: instance; check (kind binary or psql, sha256 of the binary or the
@@ -964,21 +992,26 @@
 #       exit_status (null for a Job cut at D); depths_passed (each -v <kind>_l, _d, _one or _x of the
 #       args); outcome: pass, miss, invalid or control_never_falls from the check's one verdict line
 #       (V|pass, V|miss, V|invalid, V|no_proof; both kinds print the same lines, and no other line
-#       decides it), and no_result, with
-#       reason, for a Job cut at D, a non-zero exit, no verdict line or more than one, an M line whose
-#       head, main or multiple is not the HEAD_SHA, MAIN_SHA or COPY_MULTIPLE --check-env gives, or a
-#       K line at depths other than those passed; verdict, m, readings (each K line by its fields'
+#       decides it); setup_stop, on a --dry-run alone, for a check that exits 4 with one
+#       STOPPED|not_ready|<what> line; and no_result, with
+#       reason, for a Job cut at D, a non-zero exit (a counted check's setup stop among them, the
+#       reason naming its line), no verdict line or more than one, an M line whose
+#       head, main or multiple is not the HEAD_SHA, MAIN_SHA or COPY_MULTIPLE --check-env gives, a
+#       K line at depths other than those passed, or a copy not ready within --ready-max ("not ready
+#       after" that --ready-max, and no check run); verdict, m, readings (each K line by its fields'
 #       names), controls (each D line), wrapper
 #       (the E line), errors (psql's error lines), unparsed (a line of these forms that does not
 #       parse), refused_input (the name of a REFUSED|input|<name> line, as printed, wherever it is
-#       in the output, else null),
+#       in the output, else null), not_ready (what the wait found missing, search_items_fill or
+#       pass_index:<table>(<columns>), or a setup stop's <what>, else null), ready_at and
+#       ready_waited_s (when the wait found the copy ready and how long it waited, else null),
 #       post (the whole output after exit 0, else the E and error lines alone) and
 #       output_tail (the log's last 200 lines). loadgen job-files frames recall.json and recall.log
 #       into its own log under RUN (default LOADTEST_RUN_NAME, the name of run-job's Job), and both
 #       stay in CLUSTER_ROOT/recall/<the Job>. It exits 0 for any recorded outcome. A Job that did
-#       not end within D and a minute, or whose container holds no exit status, and a binary whose
-#       copy failed, record no check and exit 1, naming it. It takes no lock and deletes no instance
-#       (cluster.sh instance ... delete NAME does).
+#       not end within its deadline and a minute, or whose container holds no exit status, and a
+#       binary whose copy failed, record no check and exit 1, naming it. It takes no lock and deletes
+#       no instance (cluster.sh instance ... delete NAME does).
 #   cluster.sh run-job --name RUN --namespace dispatch-scratch --image REF@sha256:DIGEST
 #                  --active-deadline-seconds N [--create] [--own-names] -- <cluster.sh args...>
 #       Prints (and, without --create, never applies) the run's manifest for INFRA's controller to
@@ -1685,11 +1718,13 @@ SCRATCH_DEFAULT_FLAGS=" shared_buffers effective_cache_size "
 CATALOG_SECONDS=900
 CATALOG_POLL_SECONDS=5
 # cluster.sh recall (manifests/recall.yaml): how often cluster.sh reads the Job, how many of the
-# log's last lines recall.json keeps, and how long the pod of a --check-binary check waits for its
-# binary before it ends without running it, should the cluster.sh that copies it in have gone.
+# log's last lines recall.json keeps, how long the pod of a --check-binary check waits for its
+# binary before it ends without running it, should the cluster.sh that copies it in have gone, and
+# how long a counted check's pod waits for the copy to be ready (--ready-max's default).
 RECALL_POLL_SECONDS=5
 RECALL_TAIL_LINES=200
 RECALL_COPY_WAIT_SECONDS=900
+RECALL_READY_MAX_DEFAULT=30m
 # shape --prewarm: the steps it takes, and how long a step's poll of a fresh connection to the
 # restarted instance goes on before the step stops the run.
 PREWARM_KINDS=" restart stop "
@@ -1926,9 +1961,9 @@ REPLAY_STEP_FILES=()
 REPLAY_NEIGHBOUR_PROFILE="" REPLAY_NEIGHBOUR_CONNS=""
 # A shape run's measured replay and headroom steps start only once loadgen graph-walkable finds the
 # clone's meaning graphs walkable (replay_graphs_warm): REPLAY_GRAPHS_WARM is deadline for the
-# measured replay, whose wait also ends at the dump's snapshot plus 24 hours, stall for a headroom
-# step, which may start after that, and empty for any other replay; REPLAY_VOID names the step whose
-# graphs it gave up on, after which no replay runs.
+# measured replay, whose wait also ends at --start-by, or without it at the dump's snapshot plus 24
+# hours, stall for a headroom step, which may start after that, and empty for any other replay;
+# REPLAY_VOID names the step whose graphs it gave up on, after which no replay runs.
 REPLAY_GRAPHS_WARM="" REPLAY_VOID=""
 # A shape run's late step (REPLAY_LATE): its graph wait reached the dump's snapshot (SHAPE_DUMP_SNAPSHOT,
 # --reuse-copy's source.snapshot_time) plus 24 hours (SHAPE_DUMP_DEADLINE_S), after which no replay may
@@ -1937,6 +1972,11 @@ REPLAY_GRAPHS_WARM="" REPLAY_VOID=""
 # prewarm-rate exit; PREWARM_STREAM_PIDS the followers streaming the Dispatch pods' prewarm lines.
 REPLAY_LATE="" SHAPE_LATE='{"late": false}' SHAPE_DUMP_SNAPSHOT="" SHAPE_DUMP_DEADLINE_S=0 SHAPE_PREWARM_RATES='{}' PREWARM_STREAM_PIDS=()
 SHAPE_LATE_NOTE="the shape's own prewarm wait would have started the run after the dump turned 24 hours old: the run is late, and the campaign's late-run rule decides whether its shape stops or the run moves to the next dump"
+# shape's --copy-build-start, --copy-ready-at and --start-by as given (empty without them), and
+# --start-by's epoch second: a run on a copy starts within 24 hours of the copy's ready time, so no
+# measured warm-up starts past it. A run that would is late from its own steps (shape_own_late,
+# SHAPE_OWN_LATE) and ends with SHAPE_OWN_LATE_EXIT, which no other end of shape uses.
+SHAPE_COPY_BUILD_START="" SHAPE_COPY_READY_AT="" SHAPE_START_BY="" SHAPE_START_BY_S=0 SHAPE_OWN_LATE="" SHAPE_OWN_LATE_EXIT=75
 # --graph-bound KIND>N|KIND>=N, each as given (GRAPH_BOUNDS, graph_bound_split), every
 # graph-walkable call's and pg-statements -meaning-graphs' -bound; and shape's --prewarm-log-pattern
 # (PREWARM_LOG_PATTERN_DEFAULT unless given).
@@ -1988,7 +2028,9 @@ declare -A PREWARM_KIND=() PREWARM_SETTING=() PREWARM_ITEM=()
 SHAPE_PAST_60="" SHAPE_PAST_60_SIZE_SECONDS=0 SHAPE_SCOPE_BYTES=0 SHAPE_PAST_60_LIFE_END=0 SHAPE_PAST_60_DURATION=""
 SHAPE_PAST_60_ENDED="" SHAPE_PAST_60_AT="" SHAPE_PAST_60_WRC=null REPLAY_WINDOW_END_FILE=""
 # shape --pause-after-measured: --pause-max's seconds and the pause's record (shape_pause), null
-# without the flag; and the hub claims' sizing shape.json records (SHAPE_HUB_CLAIM).
+# without the flag; SHAPE_PAUSE_SKIP_WHY, why a run with no measured step takes none; and the hub
+# claims' sizing shape.json records (SHAPE_HUB_CLAIM).
+SHAPE_PAUSE_SKIP_WHY="the measured step replayed nothing (void or late), so the run hosts no recall check"
 SHAPE_PAUSE_MAX_SECONDS=0 SHAPE_PAUSE=null SHAPE_PAUSE_POLL_SECONDS=10 SHAPE_HUB_CLAIM=null
 declare -A REPLAY_POD_DEPLOYMENT=() REPLAY_POD_ADDRESS=()
 # The values a render of manifests/dispatch.yaml or dispatch-migrate.yaml takes over
@@ -10191,8 +10233,8 @@ replay_mix_run() {
   replay_mix_hooks "$name"
   # A shape run's measured and headroom steps start once the meaning graphs are walkable, after the
   # last roll of Dispatch and before anything of the window starts; a step whose graphs stay cold
-  # is void, and a step it reached the dump's deadline in is late; none of its window runs (down stops
-  # what the step started).
+  # is void, and a measured step whose wait reached its deadline, or ended past --start-by, is late;
+  # none of its window runs (down stops what the step started).
   if [ -n "$REPLAY_GRAPHS_WARM" ]; then
     replay_graphs_warm "$name"
     [ -z "$REPLAY_VOID$REPLAY_LATE" ] || return 0
@@ -11059,17 +11101,98 @@ cmd_catalog() {
   note "catalog: wrote Cloud SQL's SKU list into $out ($bytes bytes, sha256 $sum)"
 }
 
+# RECALL_READY_SH: the readiness wait a counted check's pod runs before the check (the ConfigMap's
+# recall.ready, after a first line max=<--ready-max in seconds>): every 30 s, the fill done
+# (search_items_fill) and each pass index a valid, ready and live btree index on its table whose key
+# columns are those, in that order. Each index is read by its columns (pg_get_indexdef of each key
+# column, as Postgres prints it), never by its name, since the head's build names them. psql takes
+# the login from its env (PGHOST to PGSSLMODE), never from a command line. It prints
+# WAIT|ready|<UTC time>|<seconds waited> and exits 0, or once max has passed, the first thing missing
+# as WAIT|not_ready|<search_items_fill, pass_index:<table>(<columns>) or readiness_query, a read that
+# failed>|<seconds waited> and exits 124, so no check runs. Seconds waited are the clock's, or the
+# naps' sum where that is more.
+# shellcheck disable=SC2016 # expanded by the pod's sh
+read -r -d '' RECALL_READY_SH <<'SH' || true
+slept=0 start=$(date +%s)
+sql=$(
+  cat <<'SQL'
+select 'fill', coalesce(bool_and(done), false)::text, null, null, null from public.search_items_fill
+union all
+select 'key', r.relname::text, x.relname::text, k.n, pg_get_indexdef(i.indexrelid, k.n, true)
+from pg_index i
+join pg_class r on r.oid = i.indrelid
+join pg_namespace s on s.oid = r.relnamespace
+join pg_class x on x.oid = i.indexrelid
+join pg_am a on a.oid = x.relam
+cross join lateral generate_series(1, i.indnkeyatts) k(n)
+where s.nspname = 'public' and r.relname in ('search_items', 'issues') and a.amname = 'btree'
+  and i.indisvalid and i.indisready and i.indislive
+order by 1, 3, 4
+SQL
+)
+prog=$(
+  cat <<'AWK'
+BEGIN {
+  FS = "|"
+  t[1] = "search_items"; c[1] = "project_key,kind,(author->>'id')"; k[1] = "project_key\034kind\034(author ->> 'id'::text)"
+  t[2] = "search_items"; c[2] = "project_key,kind,written_at"; k[2] = "project_key\034kind\034written_at"
+  t[3] = "search_items"; c[3] = "project_key,kind,issue_key"; k[3] = "project_key\034kind\034issue_key"
+  t[4] = "issues"; c[4] = "project_key,status"; k[4] = "project_key\034status"
+}
+$1 == "fill" { fill = $2 }
+$1 == "key" {
+  d = $5
+  for (f = 6; f <= NF; f++) d = d "|" $f
+  i = $2 SUBSEP $3
+  if (i in cols) cols[i] = cols[i] "\034" d
+  else cols[i] = d
+  table[i] = $2
+}
+END {
+  if (fill != "true") { print "search_items_fill"; exit }
+  for (j = 1; j <= 4; j++) {
+    found = 0
+    for (i in cols) if (table[i] == t[j] && cols[i] == k[j]) found = 1
+    if (!found) { print "pass_index:" t[j] "(" c[j] ")"; exit }
+  }
+}
+AWK
+)
+while :; do
+  if out=$(psql -X -At -v ON_ERROR_STOP=1 -c "$sql" 2>&1); then
+    missing=$(printf '%s\n' "$out" | awk "$prog")
+  else
+    missing=readiness_query
+  fi
+  waited=$(($(date +%s) - start))
+  [ "$waited" -ge "$slept" ] || waited=$slept
+  if [ -z "$missing" ]; then
+    echo "WAIT|ready|$(date -u +%Y-%m-%dT%H:%M:%SZ)|$waited"
+    exit 0
+  fi
+  if [ "$waited" -ge "$max" ]; then
+    [ "$missing" != readiness_query ] || printf '%s\n' "$out"
+    echo "WAIT|not_ready|$missing|$waited"
+    exit 124
+  fi
+  sleep 30
+  slept=$((slept + 30))
+done
+SH
+
 # recall: the recall check on the scratch instance --instance, in a Job of its own
 # (manifests/recall.yaml) whose one pod has that instance's DSN in the env under --check-dsn-env and
 # nothing else of the copy. The check is a test binary (--check-binary), which the pod waits for
 # until recall has copied it in and marked it ready, or a script run with bash (--command-file)
 # beside the files it reads (--check-input); the script and its files, the check's args
-# (--check-arg) and its other env (--check-env) go in a ConfigMap of the Job's name. The pod
-# composes the DSN from the address and the login Secret of --instance-file, the tool's instance
-# line of --instance, as scratch_up reads them for the shape's replay. Once the Job has ended, its
-# pod's log is recall.log, and its container's end and the check's lines (recall_outcome) give
-# recall.json; loadgen job-files frames both into this Job's log under --name, and the Job and the
-# ConfigMap are deleted either way. A Job that did not end, that ran past its deadline, or whose
+# (--check-arg) and its other env (--check-env) go in a ConfigMap of the Job's name. A counted check
+# (no --dry-run) first waits in the pod, up to --ready-max, for the copy to be ready for it
+# (RECALL_READY_SH), so its Job's deadline is --deadline and --ready-max; a dry run's is --deadline.
+# The pod composes the DSN from the address and the login Secret of --instance-file, the tool's
+# instance line of --instance, as scratch_up reads them for the shape's replay. Once the Job has
+# ended, its pod's log is recall.log, and its container's end and the check's lines (recall_outcome)
+# give recall.json; loadgen job-files frames both into this Job's log under --name, and the Job and
+# the ConfigMap are deleted either way. A Job that did not end, that ran past its deadline, or whose
 # container holds no exit status records no check. It runs in no run and deletes no instance; both
 # files stay in CLUSTER_ROOT/recall/<Job>.
 cmd_recall() {
@@ -11090,14 +11213,15 @@ cmd_recall() {
       *) rest+=("${argv[i]}") ;;
     esac
   done
-  parse "namespace instance instance-file check-binary command-file check-commit check-dsn-env name image deadline" "" ${rest[@]+"${rest[@]}"}
+  parse "namespace instance instance-file check-binary command-file check-commit check-dsn-env name image deadline ready-max" "dry-run" ${rest[@]+"${rest[@]}"}
   positional 0 "no positional arguments"
   local inst=${OPT[instance]:-} file=${OPT[instance-file]:-} binary=${OPT[check-binary]:-} command=${OPT[command-file]:-}
   local commit=${OPT[check-commit]:-} dsn_env=${OPT[check-dsn-env]:-DATABASE_URL} run=${OPT[name]:-$RUN_NAME}
   local image=${OPT[image]:-${LOADTEST_IMAGE:-}} deadline=${OPT[deadline]:-} loadgen=${LOADTEST_CLUSTER_LOADGEN:-}
+  local dry=${OPT[dry-run]:-} ready_max="" ready_s=0 ready_text=""
   local address secret seconds job cm dir manifest cond="" end code started ended wait_end logs=ok
   local kind exec copy_wait=0 sha pod="" f name kv data inputs_json='[]' args_text="" env_text="" total=0
-  local names=" recall.args recall.env " env_names=" "
+  local names=" recall.args recall.env recall.ready " env_names=" "
   [ -n "$inst" ] || die "recall: --instance NAME is required: the scratch instance the check runs on"
   valid gcpname "$inst" || die "recall: --instance '$inst' is not a Cloud SQL instance name"
   [ -n "$file" ] ||
@@ -11126,7 +11250,7 @@ cmd_recall() {
     [ -f "$f" ] || die "recall: --check-input '$f' is not a file"
     name=${f##*/}
     valid secret_key "$name" || die "recall: the file '$f' is named '$name', which no ConfigMap key can be (letters, digits, '-', '_' and '.' alone)"
-    [[ $names != *" $name "* ]] || die "recall: two files of --command-file and --check-input, or one and the ConfigMap's recall.args or recall.env, are named $name; the script finds each beside it by its name"
+    [[ $names != *" $name "* ]] || die "recall: two files of --command-file and --check-input, or one and the ConfigMap's recall.args, recall.env or recall.ready, are named $name; the script finds each beside it by its name"
     names+="$name "
     total=$((total + $(wc -c <"$f")))
   done
@@ -11146,7 +11270,17 @@ cmd_recall() {
     [[ $kv != *$'\n'* ]] || die "recall: --check-arg '$kv' holds a line break; the pod reads the check's args a line each"
     args_text+=$kv$'\n'
   done
-  total=$((total + ${#args_text} + ${#env_text}))
+  if [ -n "$dry" ]; then
+    [ -z "${OPT[ready-max]:-}" ] ||
+      die "recall: --ready-max bounds a counted check's wait for its copy to be ready, which a --dry-run skips: its setup stop is the reading"
+  else
+    ready_max=${OPT[ready-max]:-$RECALL_READY_MAX_DEFAULT}
+    valid duration "$ready_max" ||
+      die "recall: --ready-max '$ready_max' is not a whole number of s, m or h: how long the pod waits for the copy to be ready before the check"
+    ready_s=$(duration_seconds "$ready_max")
+    ready_text="max=$ready_s"$'\n'"$RECALL_READY_SH"$'\n'
+  fi
+  total=$((total + ${#args_text} + ${#env_text} + ${#ready_text}))
   ((total <= 1048576)) ||
     die "recall: the check's files, args and env are $total bytes, over the 1 MiB (1048576 bytes) Kubernetes holds a ConfigMap's data to, so no ConfigMap carries them"
   [ -n "$run" ] ||
@@ -11156,12 +11290,13 @@ cmd_recall() {
   valid image "$image" || die "recall: --image '$image' is not registry/repository@sha256:<digest>"
   [ -n "$deadline" ] || die "recall: --deadline D is required: the bound on the check's Job, the check's given time and a margin (a whole number of s, m or h)"
   valid duration "$deadline" || die "recall: --deadline '$deadline' is not a whole number of s, m or h: the bound on the check's Job"
-  seconds=$(duration_seconds "$deadline")
+  seconds=$(($(duration_seconds "$deadline") + ready_s))
   [ -z "$IN_CLUSTER" ] || loadgen=${loadgen:-$INCLUSTER_LOADGEN}
   [ -n "$loadgen" ] || die "recall: loadgen job-files frames recall.json and recall.log: outside in-cluster mode, give a prebuilt loadgen as LOADTEST_CLUSTER_LOADGEN"
   [ -x "$loadgen" ] || die "recall: the loadgen '$loadgen' (LOADTEST_CLUSTER_LOADGEN, or in-cluster the image's) is no executable file"
-  # shellcheck disable=SC2016 # $a, $e, $k and $v are jq's variables
-  data=$(jq -n --arg a "$args_text" --arg e "$env_text" '{"recall.args": $a, "recall.env": $e}') || die "recall: rendering the check's args and env failed"
+  # shellcheck disable=SC2016 # $a, $e and $r are jq's variables
+  data=$(jq -n --arg a "$args_text" --arg e "$env_text" --arg r "$ready_text" '{"recall.args": $a, "recall.env": $e}
+    + (if $r == "" then {} else {"recall.ready": $r} end)') || die "recall: rendering the check's args, env and readiness wait failed"
   for f in ${command:+"$command"} ${inputs[@]+"${inputs[@]}"}; do
     # shellcheck disable=SC2016 # $k and $v are jq's variables
     data=$(jq --arg k "${f##*/}" --rawfile v "$f" '. + {($k): $v}' <<<"$data") || die "recall: reading $f for the check's ConfigMap failed"
@@ -11219,7 +11354,7 @@ cmd_recall() {
     [ "$logs" = ok ] || die "recall: reading the log of the Job $job failed ($(tr '\n' ' ' <"$dir/logs.err")), so no check is recorded"
   fi
   # shellcheck disable=SC2016 # $i, $kind, $sha, $c, $in, $s, $e, $x, $n and $log are jq's variables
-  recall_outcome "$dir/recall.log" "$code" "$args_text" "$env_text" |
+  recall_outcome "$dir/recall.log" "$code" "$args_text" "$env_text" "$dry" "$ready_max" |
     jq --arg i "$inst" --arg kind "$kind" --arg sha "$sha" --arg c "$commit" --argjson in "$inputs_json" --arg s "$started" --arg e "$ended" \
       --argjson x "$code" --argjson n "$RECALL_TAIL_LINES" --rawfile log "$dir/recall.log" \
       '{instance: $i, check: {kind: $kind, sha256: $sha, server_commit: $c, inputs: $in}, command_sha256: (if $kind == "psql" then $sha else null end),
@@ -11239,28 +11374,36 @@ recall_delete() {
   kube delete configmap "$2" --ignore-not-found --wait=false >/dev/null 2>&1 || note "recall: deleting the ConfigMap $2 failed; kubectl -n $NS delete configmap $2 removes it"
 }
 
-# recall_outcome LOG EXIT ARGS ENV: recall.json's reading of the check whose output is LOG and whose
-# exit status is EXIT (null for a Job cut at its deadline), given its args ARGS and its env ENV
-# (--check-arg's and --check-env's, one a line), as {depths_passed, outcome, reason, verdict, m,
-# readings, controls, wrapper, errors, unparsed, refused_input, post}.
+# recall_outcome LOG EXIT ARGS ENV DRY READY_MAX: recall.json's reading of the check whose output is
+# LOG and whose exit status is EXIT (null for a Job cut at its deadline), given its args ARGS and its
+# env ENV (--check-arg's and --check-env's, one a line), DRY non-empty for a --dry-run, and the
+# counted check's --ready-max READY_MAX, as {depths_passed, outcome, reason, verdict, m, readings,
+# controls, wrapper, errors, unparsed, refused_input, not_ready, ready_at, ready_waited_s, post}.
 # depths_passed holds each depth the args set
 # as psql -v <kind>_l, _d, _one or _x. The check posts its lines in the psql reference's form, the
 # test binary in the same: M| (the head, main and multiple it ran with), K| (a kind, case and form's
-# reading), D| (a control step), V| (the verdict) and E| (its wrapper's time and exit), each field
-# by its place, beside psql's error lines; no other line, a Go test's own among them, decides
-# anything. The outcome is the one verdict line's: pass, miss, invalid, or no_proof
-# (control_never_falls: no control fell below the floor). It is no_result, reason saying why, for a
-# Job cut at its deadline, a non-zero exit, an M line whose head, main or multiple is not ENV's
-# HEAD_SHA, MAIN_SHA or COPY_MULTIPLE, a reading whose depths are not those passed (form every: L
-# and D the kind's _l and _d; form one: both its _one), or no verdict line or more than one: the
-# check then judged nothing that counts. post is what the result posts: the whole output after
-# exit 0, else the E and error lines alone. The check refuses a missing input with a
+# reading), D| (a control step), V| (the verdict) and E| (its wrapper's time and exit, and its
+# version where it gives one), each field by its place, beside psql's error lines; no other line, a
+# Go test's own among them, decides anything. The outcome is the one verdict line's: pass, miss,
+# invalid, or no_proof (control_never_falls: no control fell below the floor). It is no_result,
+# reason saying why, for a Job cut at its deadline, a non-zero exit, an M line whose head, main or
+# multiple is not ENV's HEAD_SHA, MAIN_SHA or COPY_MULTIPLE, a reading whose depths are not those
+# passed (form every: L and D the kind's _l and _d; form one: both its _one), or no verdict line or
+# more than one: the check then judged nothing that counts. A check that finds the copy not ready
+# stops at setup: it prints one STOPPED|not_ready|<what> line and exits 4. Only on a dry run is that
+# end setup_stop; on a counted copy, which the readiness wait held the check for, it is no_result,
+# reason naming the line, and either way not_ready is <what>. An exit 4 without exactly one such
+# line is no_result, reason counting them. A counted check's pod first waits for the copy
+# (RECALL_READY_SH): its WAIT|ready line gives ready_at and ready_waited_s; its WAIT|not_ready line
+# means no check ran, so the end is no_result, reason "not ready after READY_MAX", not_ready what
+# was missing. post is what the result posts: the whole output after exit 0, else the E and error
+# lines alone, never the pod's WAIT lines. The check refuses a missing input with a
 # REFUSED|input|<name> line, wherever it prints it, and exits 3: refused_input is that name as
 # printed, and the end is no_result, whose fault the campaign decides. A line of these forms that
 # does not parse is kept in unparsed.
 recall_outcome() {
-  # shellcheck disable=SC2016 # $x, $args, $env and jq's other variables are jq's
-  jq -Rn --argjson x "$2" --arg args "$3" --arg env "$4" '
+  # shellcheck disable=SC2016 # $x, $args, $env, $dry, $ready_max and jq's other variables are jq's
+  jq -Rn --argjson x "$2" --arg args "$3" --arg env "$4" --arg dry "$5" --arg ready_max "$6" '
     def num: if test("^-?[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$") then tonumber elif . == "" then null else . end;
     def lines: rtrimstr("\n") | if . == "" then [] else split("\n") end;
     def named($names): . as $f | [range($names | length) | {($names[.]): (if $names[.] | IN("kind", "case", "form", "control", "verdict") then $f[.] else $f[.] | num end)}] | add;
@@ -11278,9 +11421,13 @@ recall_outcome() {
         elif startswith("V|") then
           if ($f | length) == 1 then {verdict: $f[0]} else {unparsed: $l} end
         elif startswith("E|") then
-          if ($f | length) == 4 and $f[0] == "wall_seconds" and $f[2] == "exit" then {wrapper: {wall_seconds: ($f[1] | num), exit: ($f[3] | num)}} else {unparsed: $l} end
+          if (($f | length) == 4 or (($f | length) == 6 and $f[4] == "version")) and $f[0] == "wall_seconds" and $f[2] == "exit" then
+            {wrapper: ({wall_seconds: ($f[1] | num), exit: ($f[3] | num)} + (if ($f | length) == 6 then {version: $f[5]} else {} end))}
+          else {unparsed: $l} end
         elif startswith("REFUSED|") then
           if ($f | length) == 2 and $f[0] == "input" and $f[1] != "" then empty else {unparsed: $l} end
+        elif startswith("STOPPED|") then
+          if ($f | length) == 2 and $f[0] == "not_ready" and $f[1] != "" then empty else {unparsed: $l} end
         elif error_line then {errors: $l}
         else empty end;
     # A reading whose depths are not those the args passed for its kind (ask_part reads ask_).
@@ -11292,8 +11439,12 @@ recall_outcome() {
     | ([range($a | length) as $i | if $a[$i] == "-v" then $a[$i + 1] // empty elif ($a[$i] | startswith("-v")) then $a[$i][2:] else empty end
         | capture("^(?<k>(issue|ask|message|document|comment)_(l|d|one|x))=(?<v>.*)$") | {(.k): (.v | num)}] | add // {}) as $depths
     | ([$env | lines[] | capture("^(?<k>[^=]*)=(?<v>.*)$") | {(.k): .v}] | add // {}) as $e
-    | [inputs] as $all | [$all[] | line] as $lines | [$lines[] | .verdict // empty] as $v
+    | [inputs] as $raw | [$raw[] | select(startswith("WAIT|") | not)] as $all
+    | ([$raw[] | select(test("^WAIT\\|ready\\|[^|]+\\|[0-9]+$")) | split("|")] | first) as $ready
+    | ([$raw[] | select(test("^WAIT\\|not_ready\\|[^|]+\\|[0-9]+$")) | split("|")] | first) as $unready
+    | [$all[] | line] as $lines | [$lines[] | .verdict // empty] as $v
     | ([$all[] | select(test("^REFUSED\\|input\\|[^|]+$")) | split("|")[2]] | first) as $refused
+    | [$all[] | select(test("^STOPPED\\|not_ready\\|[^|]+$")) | split("|")[2]] as $stops
     | ([$lines[] | .m // empty] | last) as $m | [$lines[] | .readings // empty] as $readings
     | ({head: $e.HEAD_SHA, main: $e.MAIN_SHA, multiple: ($e.COPY_MULTIPLE | if . == null then null else num end)} | with_entries(select(.value != null))) as $want
     | (if ($want | length) == 0 then null
@@ -11301,7 +11452,10 @@ recall_outcome() {
        else [$want | to_entries[] | select(.value != $m[.key]) | "\(.key) \($m[.key]) where \(.value) was given"]
          | if length == 0 then null else "its M line is not the run the check was given: " + join(", ") end end) as $m_off
     | [$readings[] | select(differs($depths)) | "\(.kind) \(.case) \(.form) at L \(.l), D \(.d)"] as $d_off
-    | (if $x == null then "the Job was cut at its deadline"
+    | (if $unready != null then "not ready after \($ready_max)"
+       elif $x == null then "the Job was cut at its deadline"
+       elif $x == 4 and ($stops | length) != 1 then "the check exited 4 with \($stops | length) STOPPED|not_ready lines, where its setup stop prints one"
+       elif $x == 4 then (if $dry == "" then "the check stopped at setup on a copy the readiness wait found ready: STOPPED|not_ready|\($stops[0])" else null end)
        elif $x != 0 then "the check exited \($x)"
        elif $m_off != null then $m_off
        elif ($d_off | length) > 0 then "readings at depths other than those passed: " + ($d_off | join(", "))
@@ -11309,11 +11463,15 @@ recall_outcome() {
        elif ($v[0] | IN("pass", "miss", "no_proof", "invalid") | not) then "the verdict \($v[0] | tojson) is none of pass, miss, no_proof and invalid"
        else null end) as $reason
     | {depths_passed: $depths,
-      outcome: (if $reason != null then "no_result" else {pass: "pass", miss: "miss", no_proof: "control_never_falls", invalid: "invalid"}[$v[0]] end),
+      outcome: (if $reason != null then "no_result" elif $x == 4 then "setup_stop"
+        else {pass: "pass", miss: "miss", no_proof: "control_never_falls", invalid: "invalid"}[$v[0]] end),
       reason: $reason, verdict: (if ($v | length) == 1 then $v[0] else null end), m: $m, readings: $readings,
       controls: [$lines[] | .controls // empty], wrapper: ([$lines[] | .wrapper // empty] | last),
       errors: [$lines[] | .errors // empty], unparsed: [$lines[] | .unparsed // empty],
       refused_input: $refused,
+      not_ready: (if $unready != null then $unready[2] elif $x == 4 and ($stops | length) == 1 then $stops[0] else null end),
+      ready_at: (if $ready == null then null else $ready[2] end),
+      ready_waited_s: (if $ready != null then ($ready[3] | tonumber) elif $unready != null then ($unready[3] | tonumber) else null end),
       post: (if $x == 0 then $all else [$all[] | select(startswith("E|") or error_line)] end)}' <"$1"
 }
 
@@ -12277,7 +12435,7 @@ cmd_shape() {
   scratch_shape_split "$@"
   dispatch_env_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   graph_bound_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
-  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy headroom headroom-duration prewarm prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-log-pattern neighbour-profile neighbour-conns wave run-kind hub-claim-bytes pause-max $REPLAY_MIX_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy headroom headroom-duration prewarm prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-log-pattern neighbour-profile neighbour-conns wave run-kind hub-claim-bytes pause-max copy-build-start copy-ready-at start-by $REPLAY_MIX_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   local prepared=${OPT[prepared]:-} part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-} reuse=${OPT[reuse-copy]:-} f
   scratch_target_opts shape
@@ -12317,6 +12475,7 @@ cmd_shape() {
   esac
   [ "${OPT[run-kind]}" != control-delay ] || [ -n "${OPT[fault-delay]:-}" ] ||
     die "shape: --run-kind control-delay is the head's run with a delay on the search route, so it needs --fault-delay (the campaign's is 'GET /api/v1/search=2s')"
+  shape_start_opts
   REPLAY_BASE_BUILD=${OPT[base-build]:-}
   if [ -n "$REPLAY_BASE_BUILD" ]; then
     [ "${OPT[run-kind]}" = control ] || die "shape: --base-build runs the control, so its --run-kind is control, not '${OPT[run-kind]}'"
@@ -12388,6 +12547,44 @@ cmd_shape() {
   trap shape_exit EXIT
   exit_on_signal
   shape_run "$prepared" "$part" "$delete_after" "$reuse"
+  [ -z "$SHAPE_OWN_LATE" ] || exit "$SHAPE_OWN_LATE_EXIT"
+}
+
+# shape_start_opts: --copy-build-start, --copy-ready-at and --start-by, all three or none, each a UTC
+# time YYYY-MM-DDTHH:MM:SSZ, and --start-by not before --copy-ready-at, each refusal naming the flag,
+# into SHAPE_COPY_BUILD_START, SHAPE_COPY_READY_AT, SHAPE_START_BY and SHAPE_START_BY_S.
+shape_start_opts() {
+  local f t given=0 missing=""
+  local -A at=()
+  for f in copy-build-start copy-ready-at start-by; do
+    if [ -n "${OPT[$f]+set}" ]; then given=$((given + 1)); else missing+="${missing:+ and }no --$f"; fi
+  done
+  ((given > 0)) || return 0
+  ((given == 3)) ||
+    die "shape: --copy-build-start, --copy-ready-at and --start-by come together, and this run gives $missing: the copy's build start (its restore's start), its ready time, and the latest the measured replay's warm-up may start"
+  for f in copy-build-start copy-ready-at start-by; do
+    [[ ${OPT[$f]} =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] && t=$(date -u -d "${OPT[$f]}" +%s 2>/dev/null) &&
+      [ "$(hold_at "$t")" = "${OPT[$f]}" ] || die "shape: --$f '${OPT[$f]}' is not a UTC time YYYY-MM-DDTHH:MM:SSZ"
+    at[$f]=$t
+  done
+  ((${at[start-by]} >= ${at[copy-ready-at]})) ||
+    die "shape: --start-by ${OPT[start-by]} is before --copy-ready-at ${OPT[copy-ready-at]}: a run on a copy starts once the copy is ready"
+  SHAPE_COPY_BUILD_START=${OPT[copy-build-start]} SHAPE_COPY_READY_AT=${OPT[copy-ready-at]} SHAPE_START_BY=${OPT[start-by]} SHAPE_START_BY_S=${at[start-by]}
+}
+
+shape_start_passed() { [ -n "$SHAPE_START_BY" ] && (($(now) > SHAPE_START_BY_S)); }
+
+# shape_own_late: the measured replay's warm-up would start past --start-by, so the run is late from
+# its own steps: no replay runs (REPLAY_LATE), and shape.json's late names that cause, when the run
+# found it past and --start-by. The run ends as a late run does, then exits SHAPE_OWN_LATE_EXIT.
+shape_own_late() {
+  local at
+  at=$(hold_at "$(now)")
+  REPLAY_LATE=shape SHAPE_OWN_LATE=1
+  # shellcheck disable=SC2016 # $at and $s are jq's variables
+  SHAPE_LATE=$(jq -cn --arg at "$at" --arg s "$SHAPE_START_BY" '{late: {cause: "own_steps", at: $at, start_by: $s}}') ||
+    die "shape: recording the run late from its own steps failed"
+  note "shape: LATE from its own steps: at $at the measured replay's warm-up would start past --start-by $SHAPE_START_BY, so no replay runs; the run ends with its record and down, and exits $SHAPE_OWN_LATE_EXIT"
 }
 
 # shape_headroom_opts: --headroom FACTOR[,FACTOR...] (each a number above 1, at most once) into
@@ -12538,7 +12735,9 @@ shape_prewarm_opts() {
 # (shape_prewarm). A graph wait that gives up voids its step and every later one, and the run goes
 # on to its end: the related checks of the measured window (shape_related_checks), verbs.json and
 # shape.json (shape_record) to the Job's log; down; and the tool's delete of the clone unless
-# --keep-instance. Any exit after the clone runs down and that delete too (shape_exit).
+# --keep-instance. Any exit after the clone runs down and that delete too (shape_exit). Past
+# --start-by before replay-mix shape, the run is late from its own steps (shape_own_late): no
+# replay, instance.json shipped alone, and the run goes on to its end as a late run does.
 shape_run() {
   local prepared=$1 part=$2 delete_after=$3 reuse=$4 name warmup ship=(verbs.json shape.json run.json)
   SCRATCH_STEPS='[]' REPLAY_VOID="" REPLAY_LATE="" SHAPE_GATE='{}'
@@ -12562,7 +12761,14 @@ shape_run() {
   if [ -n "$SHAPE_CACHE_ON" ]; then
     OPT[warmup]=${SHAPE_CACHE_WARMUP_SECONDS}s REPLAY_WARMUP_MIN=${SHAPE_WARMUP_S}s REPLAY_WARMUP_END_FILE=$SHAPE_WARMUP_END_FILE
   fi
-  replay_mix_run shape "${OPT[mix]}" "${OPT[rate-multiple]}" "${OPT[session-multiple]}" "${OPT[mix-hour]}" "${OPT[duration]}" "${OPT[probe]:-}"
+  if shape_start_passed; then
+    runner_exec mkdir -p /work/steps/shape || die "shape: mkdir /work/steps/shape in the runner failed"
+    shape_own_late
+    runner_put "$RUN_DIR/instance.json" /work/steps/shape/instance.json
+    step_job_files shape instance.json
+  else
+    replay_mix_run shape "${OPT[mix]}" "${OPT[rate-multiple]}" "${OPT[session-multiple]}" "${OPT[mix-hour]}" "${OPT[duration]}" "${OPT[probe]:-}"
+  fi
   OPT[warmup]=$warmup REPLAY_WARMUP_MIN="" REPLAY_WARMUP_END_FILE=""
   shape_run_json "$prepared" "$reuse" "$REPLAY_STARTED_AT"
   [ -z "${OPT[pause-after-measured]:-}" ] || shape_pause
@@ -12609,9 +12815,17 @@ shape_run_json() {
 # copy's recall host or to let it go on; then a look every SHAPE_PAUSE_POLL_SECONDS for
 # /work/steps/resume, which the campaign touches, for at most --pause-max; then paused is removed.
 # SHAPE_PAUSE, shape.json's pause, records its start, its end, what ended it (resume or max) and
-# --pause-max's seconds.
+# --pause-max's seconds. A run whose measured step replayed nothing (REPLAY_VOID or REPLAY_LATE)
+# takes no pause, and SHAPE_PAUSE records it skipped with SHAPE_PAUSE_SKIP_WHY.
 shape_pause() {
   local start ended_by=max left=$SHAPE_PAUSE_MAX_SECONDS nap
+  if [ -n "$REPLAY_VOID$REPLAY_LATE" ]; then
+    # shellcheck disable=SC2016 # $why and $max are jq's variables
+    SHAPE_PAUSE=$(jq -cn --arg why "$SHAPE_PAUSE_SKIP_WHY" --argjson max "$SHAPE_PAUSE_MAX_SECONDS" '{skipped: true, skip_reason: $why, max_s: $max}') ||
+      die "shape: recording the skipped pause failed"
+    note "shape: no pause after the measured step: $SHAPE_PAUSE_SKIP_WHY"
+    return 0
+  fi
   start=$(hold_at "$(now)")
   printf 'shape %s\n' "$start" >"$RUN_DIR/paused" || die "shape: writing $RUN_DIR/paused failed"
   runner_put "$RUN_DIR/paused" /work/steps/paused
@@ -12645,23 +12859,27 @@ shape_pause() {
 # measured step (SHAPE_PAUSE, null without --pause-after-measured), and the measured warm-up: whether the
 # clone's data cache is on, the file that ends it then, its least and most seconds, and the measured
 # replay's own record of it (summary.json's warmup: its start, its end and what ended it), null
-# where the replay wrote none.
+# where the replay wrote none; with --copy-build-start, --copy-ready-at and --start-by as given (null
+# without them) and run_started_at, that record's start, when the run's replay began to send load.
 shape_record() {
   local bounds record max=$SHAPE_WARMUP_S
   [ -z "$SHAPE_CACHE_ON" ] || max=$SHAPE_CACHE_WARMUP_SECONDS
   bounds=$(jq -cn '$ARGS.positional' --args ${GRAPH_BOUNDS[@]+"${GRAPH_BOUNDS[@]}"}) || die "shape: recording --graph-bound failed"
   record=$(jq -c '.warmup // null' "$RUN_DIR/steps/shape/summary.json" 2>/dev/null) || record=null
-  # shellcheck disable=SC2016 # $e, $b, $c, $steps, $v, $base, $note, $p, $g, $set, $tio, $hub, $pause, $cache, $end, $min, $max and $r are jq's variables
+  # shellcheck disable=SC2016 # $e, $b, $c, $steps, $v, $base, $note, $p, $g, $set, $tio, $hub, $pause, $cache, $end, $min, $max, $r, $cb, $cr and $sb are jq's variables
   jq -n --argjson e "$(jq -c '.dispatch_env // {}' "$STATE")" --argjson b "$bounds" --arg c "$REPLAY_NEIGHBOUR_CONNS" \
     --argjson steps "$SCRATCH_STEPS" --arg v "$REPLAY_VOID" --arg base "$REPLAY_BASE_BUILD" --arg note "$SHAPE_BASE_BUILD_NOTE" \
     --argjson p "$PREWARM_STEPS_JSON" --argjson g "$SHAPE_GATE" --argjson late "$SHAPE_LATE" --argjson rates "$SHAPE_PREWARM_RATES" \
     --argjson set "$SCRATCH_SETTINGS" --argjson tio "$SCRATCH_TRACK_IO" --arg cache "$SHAPE_CACHE_ON" --arg end "$SHAPE_WARMUP_END_FILE" --argjson min "$SHAPE_WARMUP_S" \
     --argjson max "$max" --argjson r "$record" --argjson hub "$SHAPE_HUB_CLAIM" --argjson pause "$SHAPE_PAUSE" \
+    --arg cb "$SHAPE_COPY_BUILD_START" --arg cr "$SHAPE_COPY_READY_AT" --arg sb "$SHAPE_START_BY" \
     '{dispatch_env: $e, graph_bound: (if $base != "" then null else $b end), neighbour_conns: (if $c == "" then null else ($c | tonumber) end),
       steps: $steps, void_step: (if $v == "" then null else $v end), base_build: ($base != ""),
       base_build_note: (if $base == "" then null else $note end), prewarm_steps: $p, prewarm_rate_exit: $rates, settings: $set, track_io_flag: $tio,
       hub_claim: $hub, pause: $pause,
-      warmup: {data_cache: ($cache != ""), end_file: (if $cache == "" then null else $end end), min_s: $min, max_s: $max, replay: $r}}
+      warmup: {data_cache: ($cache != ""), end_file: (if $cache == "" then null else $end end), min_s: $min, max_s: $max, replay: $r},
+      copy_build_started_at: (if $cb == "" then null else $cb end), copy_ready_at: (if $cr == "" then null else $cr end),
+      start_by: (if $sb == "" then null else $sb end), run_started_at: ($r.start // null)}
       + $late + $g' >"$RUN_DIR/shape.json" ||
     die "shape: writing $RUN_DIR/shape.json failed"
 }
@@ -13122,29 +13340,32 @@ graph_walkable_script() {
 # streaming into the step's prewarm log (replay_prewarm_stream_start), loadgen graph-walkable in
 # the runner on the clone's database dispatch polls every SHAPE_GRAPH_INTERVAL until each meaning
 # graph is walkable, with that log as its -stall-log and, for the measured replay alone
-# (REPLAY_GRAPHS_WARM deadline), -deadline the dump's snapshot plus 24 hours, into the step's
-# graphs-warm.json; then the stream stops, the wait's start and end go into SCRATCH_STEPS as
-# graphs-warm-NAME, and loadgen prewarm-rate reads the log (replay_prewarm_rate). A headroom step's
-# wait has no deadline, and its exec is bounded by SHAPE_GRAPH_NO_DEADLINE_SECONDS.
+# (REPLAY_GRAPHS_WARM deadline), -deadline --start-by, or without it the dump's snapshot plus 24
+# hours, into the step's graphs-warm.json; then the stream stops, the wait's start and end go into
+# SCRATCH_STEPS as graphs-warm-NAME, and loadgen prewarm-rate reads the log (replay_prewarm_rate). A
+# headroom step's wait has no deadline, and its exec is bounded by SHAPE_GRAPH_NO_DEADLINE_SECONDS.
 # Exit 0 goes on. Exit 1, a wait that gave up (the log stalled), makes the step void for a cold graph:
-# REPLAY_VOID names it. Exit 3, the deadline reached, makes it late, not void: REPLAY_LATE names it,
-# SHAPE_LATE records it with SHAPE_LATE_NOTE, and a line says to tell the architect. Either way
-# job-files ships graphs-warm.json, the two prewarm files and the step's
+# REPLAY_VOID names it. Exit 3, the deadline reached, makes it late, not void: with --start-by late
+# from its own steps (shape_own_late), as is an exit 0 once the clock is past --start-by; without
+# it REPLAY_LATE names the step, SHAPE_LATE records it with SHAPE_LATE_NOTE, and a line says to tell
+# the architect. Either way job-files ships graphs-warm.json, the two prewarm files and the step's
 # staged files, and no replay of it or any later step runs. Exit 4, a stall log it cannot read or a
 # catalog holding a kind no --graph-bound bounds, an exit 3 with no deadline given, and any other
 # exit stop the run.
 replay_graphs_warm() {
-  local name=$1 out log deadline="" until="" started output rc=0 staged
+  local name=$1 out log deadline="" deadline_s why until="" started output rc=0 staged
   local files=("$(step_file "$1" graphs-warm.json)" "$(prewarm_log_file "$1")" "$(prewarm_rate_file "$1")") bound=$SHAPE_GRAPH_NO_DEADLINE_SECONDS
   out=/work/steps/$1/${files[0]}
   log=/work/steps/$1/${files[1]}
   local args=(-interval "$SHAPE_GRAPH_INTERVAL" -stall-log "$log" -stall-after "$SHAPE_GRAPH_STALL_AFTER")
   if [ "$REPLAY_GRAPHS_WARM" = deadline ]; then
-    deadline=$(hold_at "$SHAPE_DUMP_DEADLINE_S")
-    bound=$((SHAPE_DUMP_DEADLINE_S - $(now)))
+    deadline_s=$SHAPE_DUMP_DEADLINE_S why="the dump's snapshot plus 24 hours"
+    [ -z "$SHAPE_START_BY" ] || deadline_s=$SHAPE_START_BY_S why="--start-by"
+    deadline=$(hold_at "$deadline_s")
+    bound=$((deadline_s - $(now)))
     ((bound > 0)) || bound=0
     args+=(-deadline "$deadline")
-    until="at most until $deadline, the dump's snapshot plus 24 hours, or "
+    until="at most until $deadline, $why, or "
   fi
   replay_prewarm_stream_start "$name"
   note "replay-mix $name: waiting until the meaning graphs are walkable (loadgen graph-walkable), ${until}until the prewarm log stalls for $SHAPE_GRAPH_STALL_AFTER"
@@ -13160,8 +13381,11 @@ replay_graphs_warm() {
     *) die "replay-mix $name: loadgen graph-walkable ended with exit $rc (above), so whether the meaning graphs are walkable is unknown and no replay ran" ;;
   esac
   replay_prewarm_rate "$name"
-  ((rc != 0)) || return 0
-  if ((rc == 3)); then
+  if [ -n "$deadline" ] && [ -n "$SHAPE_START_BY" ] && { ((rc == 3)) || { ((rc == 0)) && shape_start_passed; }; }; then
+    shape_own_late
+  elif ((rc == 0)); then
+    return 0
+  elif ((rc == 3)); then
     REPLAY_LATE=$name
     # shellcheck disable=SC2016 # $s, $snap, $d and $why are jq's variables
     SHAPE_LATE=$(jq -cn --arg s "$name" --arg snap "$SHAPE_DUMP_SNAPSHOT" --arg d "$deadline" --arg why "$SHAPE_LATE_NOTE" \
@@ -13172,9 +13396,9 @@ replay_graphs_warm() {
   fi
   for staged in ${REPLAY_STEP_FILES[@]+"${REPLAY_STEP_FILES[@]}"}; do files+=("${staged##*/}"); done
   step_job_files "$name" "${files[@]}"
-  if ((rc == 3)); then
+  if ((rc == 3)) && [ -z "$SHAPE_OWN_LATE" ]; then
     note "shape: LATE: the step $name's graph wait reached $deadline, the dump's snapshot $SHAPE_DUMP_SNAPSHOT plus 24 hours, so its replay would start after the dump turned 24 hours old: $SHAPE_LATE_NOTE. Tell the architect"
-  else
+  elif ((rc == 1)); then
     note "replay-mix $name: loadgen graph-walkable gave up before the meaning graphs were walkable ($out), so the step is void for a cold graph: neither its replay nor any later step's runs, and the run ends with its record, down and the clone's delete"
   fi
 }
