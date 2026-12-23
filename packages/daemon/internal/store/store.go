@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 // Store is the daemon's handle on its database. The pool is the guarded one (Pool): the pgx pool
@@ -40,6 +41,11 @@ type Store struct {
 	// stateQueued is PublishState's switch, read at each claim write. It is nil until the daemon
 	// turns the state events on, and while it is nil no claim write queues one.
 	stateQueued atomic.Pointer[statePublication]
+	// workerEvents is PublishWorkerEvents' switch, the queue of the worker lane, read at each claim
+	// write and release record. It is nil until the daemon turns the worker events on, and while it
+	// is nil no write queues one. The queue's own write wakes the worker lane on commit (the
+	// daemon's projectRecords.Enqueue), so the store wakes nothing.
+	workerEvents atomic.Pointer[func(context.Context, pgx.Tx, workerevent.Event) error]
 	// afterConfirmationClaims runs in ConfirmPodRelease's transaction right after its one read of
 	// the issue's claims (confirmationClaims), on that transaction's context; nil, in production, is
 	// nothing. It is the seam a test commits a claim's turn start at, on a connection of its own,
