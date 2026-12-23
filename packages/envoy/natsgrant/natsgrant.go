@@ -902,6 +902,36 @@ func Daemon() Permissions {
 	}
 }
 
+// EngineDaemon reads one project's engine events and the daemon's existing wake
+// and role lanes. Only filtered create subjects for those durables are granted.
+// Unlike Daemon, it cannot get an arbitrary stored message or bind a legacy reader.
+func EngineDaemon(project string) Permissions {
+	engine := "legion-go-" + project + "-engine"
+	wake := "legion-go-" + project + "-wake"
+	feed := contracts.DispatchEngineTopicPrefix + project + ".>"
+	const wakeSubject = "notifications.legion.wake"
+	publish := []string{
+		jsAPI + "STREAM.INFO." + bus.Stream,
+		jsAPI + "CONSUMER.CREATE." + bus.Stream + "." + engine + "." + feed,
+		jsAPI + "CONSUMER.CREATE." + bus.Stream + "." + wake + "." + wakeSubject,
+	}
+	for _, durable := range []string{engine, wake} {
+		publish = append(publish,
+			jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,
+			jsAPI+"CONSUMER.MSG.NEXT."+bus.Stream+"."+durable,
+			jsAck+bus.Stream+"."+durable+".>")
+	}
+	return Permissions{
+		Publish: publish,
+		Subscribe: []string{
+			bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">",
+			inboxes,
+			feed,
+			wakeSubject,
+		},
+	}
+}
+
 // githubRateLane is every github_rate subject, each of the three forms contracts.GithubRateSubject
 // builds: notifications.envoy.github_rate.<account>._, notifications.envoy.github_rate._app.<app id>
 // and notifications.envoy.github_rate._none.<program>.

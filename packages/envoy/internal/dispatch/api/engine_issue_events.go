@@ -14,8 +14,8 @@ func queueIssueEngineEvent(ledger *docs.Ledger, issue string, actor model.Actor,
 		values ($1, 0, $2, $3, '{}'::jsonb, false, $4)`, issue, kind, actor, engine)
 }
 
-func queueIssueEngineEvents(ledger *docs.Ledger, writer issueWriter, controller bool, before, after model.Issue, changed []string, writeID string, closeFact *issueCloseCoreFact) error {
-	if before.Status != after.Status {
+func queueIssueEngineEvents(ledger *docs.Ledger, writer issueWriter, controller bool, before, after model.Issue, changed []string, writeID string, closeFact *issueCloseCoreFact, stoppedBy *string) error {
+	if before.Status != after.Status || stoppedBy != nil {
 		var event engineevent.IssueStatusChangedEngine
 		event.RunEpoch, event.Mode, event.ModeEpoch = after.RunEpoch, after.Mode, after.ModeEpoch
 		event.Payload.OldStatus, event.Payload.NewStatus = before.Status, after.Status
@@ -35,6 +35,8 @@ func queueIssueEngineEvents(ledger *docs.Ledger, writer issueWriter, controller 
 		switch {
 		case closeFact != nil:
 			event.Payload.Reason = closeFact.reason
+		case stoppedBy != nil:
+			event.Payload.Reason = "stop_by_parent"
 		case after.Status == "done":
 			event.Payload.Reason = "close"
 		case before.Status == "done":

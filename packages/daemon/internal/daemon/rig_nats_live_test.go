@@ -91,8 +91,7 @@ func readRigGrants(t *testing.T, path string) rigGrants {
 	return grants
 }
 
-func daemonGrant() natsGrant {
-	grant := natsgrant.Daemon()
+func daemonGrant(grant natsgrant.Permissions) natsGrant {
 	return natsGrant{
 		Publish:   natsRules{Allow: grant.Publish, Deny: grant.PublishDeny},
 		Subscribe: natsRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
@@ -102,10 +101,11 @@ func daemonGrant() natsGrant {
 var everything = natsGrant{Publish: natsRules{Allow: []string{">"}}, Subscribe: natsRules{Allow: []string{">"}}}
 
 type rigNATS struct {
-	t      *testing.T
-	binary string
-	dir    string
-	grants rigGrants
+	t                 *testing.T
+	binary            string
+	dir               string
+	grants            rigGrants
+	daemonPermissions natsGrant
 
 	host             string
 	monitorPort      int
@@ -128,8 +128,12 @@ type rigNATS struct {
 }
 
 func startRigNATS(t *testing.T, binary string, grants rigGrants, logDir string) *rigNATS {
+	return startRigNATSWithDaemonGrant(t, binary, grants, logDir, natsgrant.Daemon())
+}
+
+func startRigNATSWithDaemonGrant(t *testing.T, binary string, grants rigGrants, logDir string, permissions natsgrant.Permissions) *rigNATS {
 	t.Helper()
-	n := &rigNATS{t: t, binary: binary, dir: t.TempDir(), grants: grants, log: filepath.Join(logDir, "nats.log"),
+	n := &rigNATS{t: t, binary: binary, dir: t.TempDir(), grants: grants, log: filepath.Join(logDir, "nats.log"), daemonPermissions: daemonGrant(permissions),
 		host: testport.LoopbackIP().String()}
 	var listenerSeed, daemonSeed string
 	listenerSeed, n.listenerPublic = testnkeys.User(t)
@@ -173,7 +177,7 @@ func (n *rigNATS) configuration() string {
 	fmt.Fprintf(&b, "jetstream {\n  store_dir: %q\n}\n", filepath.Join(n.dir, "store"))
 	b.WriteString("authorization {\n  users = [\n")
 	b.WriteString(user("the listener's own user: core.ListenerHostPermissions("+n.grants.Machine+") at "+n.grants.Revision, nkey(n.listenerPublic, n.grants.Listener)))
-	b.WriteString(user("the daemon's own user: natsgrant.Daemon at this head", nkey(n.daemonPublic, daemonGrant())))
+	b.WriteString(user("the daemon's own user at this head", nkey(n.daemonPublic, n.daemonPermissions)))
 	b.WriteString(user("Dispatch's user: core.DispatchPermissions("+n.grants.Machine+") at "+n.grants.Revision,
 		map[string]any{"user": "dispatch", "password": n.dispatchPassword, "permissions": n.grants.Dispatch}))
 	b.WriteString(user("the rig's own reads, which no process under test is handed", nkey(n.adminPublic, everything)))
