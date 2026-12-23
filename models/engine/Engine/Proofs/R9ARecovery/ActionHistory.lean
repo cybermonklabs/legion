@@ -1,0 +1,270 @@
+import Engine.Contracts
+
+namespace Engine.V7.Contracts.Proofs.R9ARecovery
+
+open Engine.V6 TimedFleet
+
+private def RowPersists {α : Type} (s t : Table Nat α) : Prop :=
+  ∀ id value, s id = some value → t id = some value
+
+private def DecisionBirth (s t : World) : Prop :=
+  ∀ id, s.dispatch.decided id = none → t.dispatch.decided id ≠ none →
+    ∃ d, s.agents.decisions id = some d ∧ t.dispatch.work d.key.issue d.request ≠ none
+
+private def ActionHistory (s t : World) : Prop :=
+  RowPersists s.agents.decisions t.agents.decisions ∧
+  RowPersists s.agents.personAskIntents t.agents.personAskIntents ∧
+  RowPersists s.dispatch.decided t.dispatch.decided ∧ DecisionBirth s t
+
+private theorem noDecisionBirth {s t : World} (same : t.dispatch.decided = s.dispatch.decided) :
+    DecisionBirth s t := fun id absent wrote => False.elim (wrote ((congrFun same id).trans absent))
+
+private theorem unchanged {s t : World} (decisions : t.agents.decisions = s.agents.decisions)
+    (asks : t.agents.personAskIntents = s.agents.personAskIntents) (decided : t.dispatch.decided = s.dispatch.decided) :
+    ActionHistory s t :=
+  ⟨fun id _ found => (congrFun decisions id).trans found,
+    fun id _ found => (congrFun asks id).trans found,
+    fun id _ found => (congrFun decided id).trans found, noDecisionBirth decided⟩
+
+private theorem freshInsertKeeps {α : Type} {s : Table Nat α} {id : Nat} {value : α}
+    (empty : s id = none) : RowPersists s (put s id (some value)) := by
+  intro other old found
+  by_cases same : other = id
+  · subst other
+    rw [empty] at found
+    cases found
+  · simpa [put, same] using found
+
+private theorem writtenWorkExists {row : V3.IssueRow} {current writer : Nat} {request : V3.RequestKey}
+    {work : V3.WorkRequest} {before after : V3.WorkRecord}
+    (written : V3.writeWork row current writer request work before = some after) : after request = some work := by
+  unfold V3.writeWork at written
+  split at written
+  · split at written
+    · cases written
+      simp [put]
+    · rename_i prior found
+      split at written
+      · rename_i same
+        cases written
+        simpa only [← same] using found
+      · cases written
+  · cases written
+
+private theorem coreHistory {s t : World} {p e} (move : Move s p e t) : ActionHistory s t := by
+  cases move <;> try exact unchanged rfl rfl rfl
+  case decideWork => exact ⟨freshInsertKeeps (by assumption), fun _ _ h => h, fun _ _ h => h, noDecisionBirth rfl⟩
+  case authorAsk => exact ⟨fun _ _ h => h, freshInsertKeeps (by assumption), fun _ _ h => h, noDecisionBirth rfl⟩
+  case commitWork =>
+    expose_names
+    refine ⟨fun _ _ h => h, fun _ _ h => h, freshInsertKeeps (by assumption), ?_⟩
+    intro query absent wrote
+    have same : query = id := by
+      by_cases other : query = id
+      · exact other
+      · simp [put, other, absent] at wrote
+    subst query
+    refine ⟨d, decision, ?_⟩
+    have bound : record d.request = some d.work := writtenWorkExists check
+    have scope := congrArg EscalationKey.issue answers
+    intro missing
+    have actual : (if d.key.issue = owed.key.issue then record else s.dispatch.work d.key.issue) d.request = none := missing
+    rw [if_pos scope.symm, bound] at actual
+    cases actual
+
+private theorem engineHistory {s t : Engine.V7.State} {p e} (step : Engine.V7.Step s p e t) :
+    ActionHistory s.world t.world := by
+  cases step <;> first | exact unchanged rfl rfl rfl | exact coreHistory (by assumption)
+
+private theorem fleetHistory {s t : Fleet.State} {p e} (step : Fleet.Step s p e t) :
+    ActionHistory s.engine.world t.engine.world := by
+  cases step <;> try exact unchanged rfl rfl rfl
+  case engine => exact engineHistory (by assumption)
+  case admission =>
+    cases ‹Admission.Step _ _ _ _› <;> try exact unchanged rfl rfl rfl
+    case answer =>
+      simp only [Fleet.State.applyAdmission, Admission.State.answer]
+      split <;> try exact unchanged rfl rfl rfl
+      split <;> try exact unchanged rfl rfl rfl
+      split <;> exact unchanged rfl rfl rfl
+    case worldEvent => exact coreHistory (by assumption)
+    case external => contradiction
+  case work =>
+    cases ‹WorkStep _ _ _ _› <;> first
+    | exact unchanged rfl rfl rfl
+    | contradiction
+    | exact engineHistory (by assumption)
+    | exact coreHistory (by assumption)
+  case terminal =>
+    cases ‹TerminalStep _ _ _ _› <;> first
+    | exact unchanged rfl rfl rfl
+    | contradiction
+    | exact engineHistory (by assumption)
+    | exact coreHistory (TerminalCommit.worldMove (by assumption))
+
+private theorem timedHistory {s t : TimedFleet.State} {p e} (step : TimedFleet.Step s p e t) :
+    ActionHistory s.fleet.engine.world t.fleet.engine.world := fleetHistory (projectsFleet step)
+
+private theorem observedHistory {s t : TimedFleet.State} {e} (move : AdmissionControls.DispatchObservation s e t) :
+    ActionHistory s.fleet.engine.world t.fleet.engine.world := by
+  cases move <;> exact unchanged rfl rfl rfl
+
+private theorem finalHistory {flag s t f next p event}
+    (move : NativeFinalization.StepWith flag s f p event t next) :
+    ActionHistory (NativeDuties.world f) (NativeDuties.world next) := by
+  cases move <;> try exact unchanged rfl rfl rfl
+  · unfold NativeFinalization.observeOpenFleet
+    split <;> exact unchanged rfl rfl rfl
+  · unfold NativeFinalization.recordFleet
+    split <;> exact unchanged rfl rfl rfl
+
+private theorem runnerHistory {s t : RuleRunner.State} {p e} (move : RuleRunner.Step Original s p e t) :
+    ActionHistory (world s) (world t) := by
+  cases move <;> try exact unchanged rfl rfl rfl
+  case fleet => exact timedHistory (Audit.originalStep (by assumption))
+  case admission =>
+    cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
+    | exact timedHistory (by assumption)
+    | exact observedHistory (by assumption)
+    | contradiction
+  case gap =>
+    cases ‹GapControls.Step _ _ _ _ _› <;> first
+    | exact unchanged rfl rfl rfl
+    | exact timedHistory (by assumption)
+    | contradiction
+  case parent =>
+    rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with actual | ⟨_, o⟩
+    · exact timedHistory actual
+    · exact observedHistory o
+  case acceptReady =>
+    cases ‹Move _ .daemon (.receiveRunning _) _›
+    simp only [world, NativeTiming.acceptReady]
+    split <;> exact unchanged rfl rfl rfl
+  case recoverReady =>
+    cases ‹Move _ .daemon (.receiveRunning _) _›
+    simp only [world, NativeTiming.acceptReady]
+    split <;> exact unchanged rfl rfl rfl
+  case workerClock =>
+    cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;>
+      simp only [RuleRunner.Rules.afterWorkerClock] <;> exact unchanged rfl rfl rfl
+  case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _› <;> exact unchanged rfl rfl rfl
+  case drain =>
+    cases ‹NativeDrain.Step _ _ _ _ _ _ _› <;> first
+    | exact timedHistory (by assumption)
+    | exact unchanged rfl rfl rfl
+  case dutyInput =>
+    cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact unchanged rfl rfl rfl
+    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
+    cases ‹NativeDuties.Duty› <;> exact unchanged rfl rfl rfl
+  case trainInput =>
+    rcases (‹NativeFinalization.Intake _ _ _ _ _ _›).effectOrUnchanged with accepted | ⟨_, same⟩
+    · exact finalHistory accepted
+    · rw [same]
+      exact unchanged rfl rfl rfl
+  case duties =>
+    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact unchanged rfl rfl rfl
+    case delivery => contradiction
+    case finalized => exact finalHistory (by assumption)
+  case finalization => exact finalHistory (by assumption)
+  case eligibility =>
+    rcases ‹(_ ∧ _) ∨ (_ ∧ _)› with ⟨_, rfl⟩ | ⟨_, rfl⟩
+    · exact timedHistory (Audit.originalStep (by assumption))
+    · exact unchanged rfl rfl rfl
+  case creditWrongDelivery => simp [RuleRunner.Rules.creditsWrongDelivery] at *
+
+private theorem historyAt (r : Runner Original) (n : Nat) : ActionHistory (world (r.state n)) (world (r.state (n+1))) := by
+  have step := r.valid n
+  cases tag : r.senderEvent n with
+  | none =>
+    rw [tag] at step
+    have original : r.policy n = Original := by simp [Runner.policy]
+    exact runnerHistory (original ▸ step.1)
+  | some a =>
+    rw [((r.senderMoveAt n a).mp tag).2.1]
+    exact unchanged rfl rfl rfl
+
+private theorem authoredAtBoth {α : Type} {table : Nat → Table Nat α}
+    (history : ∀ n, RowPersists (table n) (table (n+1))) (n m id : Nat) {a b : α}
+    (first : table n id = some a) (second : table m id = some b) : a = b := by
+  have later (j l : Nat) (after : j ≤ l) (v : α) (known : table j id = some v) : table l id = some v := by
+    obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le after
+    clear after
+    induction k with
+    | zero => simpa only [Nat.add_zero] using known
+    | succ k ih => exact history (j+k) id v ih
+  rcases Nat.le_total n m with order | order
+  · exact Option.some.inj ((later n m order a first).symm.trans second)
+  · exact Option.some.inj (first.symm.trans (later m n order b second))
+
+/-- Replay and unrelated engine work preserve both the exact authored payload
+and the Dispatch record of its accepted decision. -/
+theorem authoredDecidedPersists (r : Runner Original) (id n : Nat) (d : AuthoredDecision)
+    (authored : (world (r.state n)).agents.decisions id = some d)
+    (decided : (world (r.state n)).dispatch.decided id = some d.work) :
+    ∀ m ≥ n, (world (r.state m)).agents.decisions id = some d ∧
+      (world (r.state m)).dispatch.decided id = some d.work := by
+  intro m later
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
+  induction k with
+  | zero => simpa only [Nat.add_zero] using And.intro authored decided
+  | succ k ih =>
+    have step := historyAt r (n+k)
+    exact ⟨step.1 id d ih.1, step.2.2.1 id d.work ih.2⟩
+
+#print axioms authoredDecidedPersists
+
+private theorem presentHasBirth {α : Type} (table : Nat → Option α) (n : Nat)
+    (empty : table 0 = none) (present : table n ≠ none) :
+    ∃ m < n, table m = none ∧ table (m+1) ≠ none := by
+  induction n with
+  | zero => exact (present empty).elim
+  | succ n ih =>
+    by_cases already : table n = none
+    · exact ⟨n, Nat.lt_succ_self n, already, present⟩
+    · obtain ⟨m, before, absent, appeared⟩ := ih already
+      exact ⟨m, Nat.lt_trans before (Nat.lt_succ_self n), absent, appeared⟩
+
+/-- A durable decided action has a real intent edge. The proof finds the
+first stored row; an already recorded or replayed row is not a new intent. -/
+theorem decidedActionHasIntent (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (n issue id : Nat) (action : ActionId)
+    (decided : (world (r.state n)).dispatch.decided id ≠ none)
+    (belongs : (project r input).actionOf issue id action) :
+    ∃ m, (project r input).actionIntent m issue action := by
+  obtain ⟨capacity, start, backoff, initial⟩ := boot.1
+  have initialWorld : world (r.state 0) = {} := congrArg (fun f : TimedFleet.State => f.fleet.engine.world) initial
+  change ∃ j, NativeDuties.ActionOf (timed (r.state j)) issue id action.native at belongs
+  obtain ⟨j, belongs⟩ := belongs
+  cases action with
+  | terminal => cases belongs
+  | cancel => cases belongs
+  | worker request =>
+    obtain ⟨d, authored, scope, label⟩ := belongs
+    have empty : (world (r.state 0)).dispatch.decided id = none := by rw [initialWorld]; rfl
+    obtain ⟨j', _, absent, appeared⟩ :=
+      presentHasBirth (fun k => (world (r.state k)).dispatch.decided id) n empty decided
+    obtain ⟨d', signed, work⟩ := (historyAt r j').2.2.2 id absent appeared
+    have same : d = d' := authoredAtBoth (fun k => (historyAt r k).1) j j' id authored signed
+    subst d'
+    rw [scope, label] at work
+    have noWork : (world (r.state 0)).dispatch.work issue request = none := by rw [initialWorld]; rfl
+    obtain ⟨m, _, absent, born⟩ := presentHasBirth
+      (fun k => (world (r.state k)).dispatch.work issue request) (j'+1) noWork work
+    exact ⟨m, absent, born⟩
+  | ask askId =>
+    obtain ⟨ask, authored, scope, _⟩ := belongs
+    have empty : (world (r.state 0)).agents.personAskIntents askId = none := by rw [initialWorld]; rfl
+    obtain ⟨m, _, absent, born⟩ := presentHasBirth
+      (fun k => (world (r.state k)).agents.personAskIntents askId) j empty
+      (fun missing => Option.noConfusion (authored.symm.trans missing))
+    cases row : (world (r.state (m+1))).agents.personAskIntents askId with
+    | none => exact (born row).elim
+    | some actual =>
+      have same : ask = actual := authoredAtBoth (fun k => (historyAt r k).2.1) j (m+1) askId authored row
+      subst actual
+      exact ⟨m, absent, ask, row, scope⟩
+
+#print axioms decidedActionHasIntent
+
+end Engine.V7.Contracts.Proofs.R9ARecovery

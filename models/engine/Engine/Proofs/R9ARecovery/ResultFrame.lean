@@ -34,7 +34,7 @@ private theorem dutyKeepsResult {s t f g z z' p event}
     (move : NativeDuties.Step s f z p event t g z') (id : Nat) : g.results id = f.results id := by
   cases move <;> try rfl
   case delivery => cases ‹NativeDuties.Duty› <;> rfl
-  case finalized => exact finalizationKeepsResult (by assumption) id
+  case finalized => exact finalizationKeepsResult (‹NativeFinalization.Step _ _ _ _ _ _›) id
 
 private theorem dutyInputKeepsResult {fault s t f g z z' p duty attempt}
     (move : NativeDuties.DutyIntake fault s f z p duty attempt t g z') (id : Nat) : g.results id = f.results id := by
@@ -110,6 +110,7 @@ theorem startResultStaysPresent (r : Runner Original) (id n : Nat)
     ∀ m ≥ n, (timed (r.state m)).results id ≠ none := by
   intro m later
   obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
   induction k with
   | zero => simpa only [Nat.add_zero] using present
   | succ k ih =>
@@ -118,7 +119,10 @@ theorem startResultStaysPresent (r : Runner Original) (id n : Nat)
     | none =>
       rw [tag] at step
       have original : r.policy (n + k) = Original := by simp [Runner.policy]
-      exact nativeKeepsResult (original ▸ step.1) id ih
+      have raw : RuleRunner.Step (r.policy (n+k)) (r.state (n+k)) (r.owner (n+k))
+          (r.event (n+k)) (r.state (n+k+1)) := step.1
+      rw [original] at raw
+      exact nativeKeepsResult raw id ih
     | some action =>
       have same := ((r.senderMoveAt (n + k) action).mp tag).2.1
       exact (congrArg (fun s : RuleRunner.State => (timed s).results id) same).symm ▸ ih
