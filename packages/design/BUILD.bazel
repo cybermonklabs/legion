@@ -1,43 +1,69 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
-# Job test-arm64: the package's test script (`bun run test`): the design rules over the files each
-# row writes, compiled against checks/fixtures/app.css with the install's Tailwind; and the
-# consumer tests: import boundary, design rules, and instruments over its sources and Vite build.
+_UNIT_TESTS = [
+    "**/*.test.ts",
+    "**/*.test.tsx",
+]
+
 bun_test(
     name = "bun_test",
-    srcs = glob([
-        "**/*.test.ts",
-        "**/*.test.tsx",
-    ]),
+    size = "small",
+    srcs = glob(_UNIT_TESTS),
     data = glob(
-        ["**"],
-        exclude = [
-            "**/*.test.ts",
-            "**/*.test.tsx",
+        [
+            "checks/**",
+            "consumer/**",
+            "src/**",
+            "test/**",
         ],
-    ),
+        exclude = _UNIT_TESTS + [
+            "consumer/*.e2e.ts",
+            "consumer/expected-colours.ts",
+            "consumer/rows.ts",
+        ],
+    ) + [
+        "bunfig.toml",
+        "package.json",
+        "tsconfig.json",
+    ],
 )
 
 # Job test-arm64: the package's typecheck (`bun run typecheck`).
 bun_script_test(
     name = "typecheck",
-    data = glob(["**"]),
+    size = "small",
+    data = glob([
+        "checks/**/*.ts",
+        "consumer/**/*.ts",
+        "consumer/**/*.tsx",
+        "scripts/**/*.ts",
+        "src/**/*.ts",
+        "src/**/*.tsx",
+        "test/**/*.ts",
+    ]) + [
+        "package.json",
+        "playwright.config.ts",
+        "tsconfig.json",
+    ],
 )
 
 # Chromium's browser tree also holds the ffmpeg Playwright uses for both projects.
 # The WebKit project launches from its own declared tree, with its own libraries and fonts.
 bun_script_test(
     name = "consumer_browser",
-    size = "medium",
+    size = "small",
     command = [
         "scripts/consumer-browser.sh",
         "$(rlocationpath @playwright_webkit_linux_amd64//:fonts.conf)",
     ],
-    data = glob([
-        "consumer/**",
-        "src/**",
-    ]) + [
+    data = glob(
+        [
+            "consumer/**",
+            "src/**",
+        ],
+        exclude = _UNIT_TESTS,
+    ) + [
         "package.json",
         "playwright.config.ts",
         "scripts/consumer-browser.sh",
@@ -46,7 +72,6 @@ bun_script_test(
         "@playwright_webkit_linux_amd64//:browsers",
         "@playwright_webkit_linux_amd64//:fonts.conf",
     ],
-    deadline = 285,
     directory = "packages/design",
     env_inherit = [
         "LANG",

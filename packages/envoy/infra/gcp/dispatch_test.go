@@ -756,10 +756,10 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 		{name: "an Azure deployment without the endpoint", input: "azureEmbedDeployment", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedDeployment = pulumi.String("example-embed-deployment") }, err: []string{"azureEmbedEndpoint is required when azureEmbedDeployment is set"}},
 		{name: "an Azure quota without the endpoint", input: "azureEmbedTokensPerMinute", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedTokensPerMinute = pulumi.IntRef(300000) }, err: []string{"azureEmbedEndpoint is required when azureEmbedTokensPerMinute is set"}},
 		{name: "an Azure key without the endpoint", input: "azureEmbedKeySecret", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedKeySecret = pulumi.String(azureEmbedKeySecret) }, err: []string{"azureEmbedEndpoint is required when azureEmbedKeySecret is set"}},
-		// The sign-in is the embedder's, so it is refused without the embed endpoint.
-		{name: "an Azure tenant without the embed endpoint", input: "azureTenantId", edit: func(a *gcp.DispatchArgs) { a.AzureTenantId = pulumi.String(azureTenantID) }, err: []string{"azureEmbedEndpoint is required when azureTenantId is set", "the Azure sign-in is the embedder's"}},
-		{name: "an Azure client without the embed endpoint", input: "azureClientId", edit: func(a *gcp.DispatchArgs) { a.AzureClientId = pulumi.String(azureClientID) }, err: []string{"azureEmbedEndpoint is required when azureClientId is set"}},
-		{name: "an Azure audience without the embed endpoint", input: "azureFederationAudience", edit: func(a *gcp.DispatchArgs) { a.AzureFederationAudience = pulumi.StringRef("api://example-audience") }, err: []string{"azureEmbedEndpoint is required when azureFederationAudience is set"}},
+		// The embedder and answerer share the sign-in. Refuse it when neither is on Azure.
+		{name: "an Azure tenant without either endpoint", input: "azureTenantId", edit: func(a *gcp.DispatchArgs) { a.AzureTenantId = pulumi.String(azureTenantID) }, err: []string{"azureEmbedEndpoint or azureChatEndpoint is required when azureTenantId is set", "the Azure sign-in is shared"}},
+		{name: "an Azure client without either endpoint", input: "azureClientId", edit: func(a *gcp.DispatchArgs) { a.AzureClientId = pulumi.String(azureClientID) }, err: []string{"azureEmbedEndpoint or azureChatEndpoint is required when azureClientId is set"}},
+		{name: "an Azure audience without either endpoint", input: "azureFederationAudience", edit: func(a *gcp.DispatchArgs) { a.AzureFederationAudience = pulumi.StringRef("api://example-audience") }, err: []string{"azureEmbedEndpoint or azureChatEndpoint is required when azureFederationAudience is set"}},
 		{name: "both Azure credential forms", input: "azureEmbedKeySecret", edit: func(a *gcp.DispatchArgs) {
 			setAzureFederation(a)
 			a.AzureEmbedKeySecret = pulumi.String(azureEmbedKeySecret)
@@ -965,6 +965,7 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed as the cancel app private key secret name", "cancelAppPrivateKeySecretName", func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretName = lower }},
 		{"a seed as the cancel app private key secret key", "cancelAppPrivateKeySecretKey", func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretKey = seed }},
 		{"a seed in the consumer-name setting", "consumerNames", func(a *gcp.DispatchArgs) { a.ConsumerNames = "fresh-" + seed }},
+		{"a seed as an outage grant's project", "issueCreateOutageProjects[0]", func(a *gcp.DispatchArgs) { a.IssueCreateOutageProjects = []string{seed} }},
 		{"a seed in the Azure federation audience", "azureFederationAudience", func(a *gcp.DispatchArgs) {
 			setAzureFederation(a)
 			a.AzureFederationAudience = pulumi.StringRef("api://" + lower)

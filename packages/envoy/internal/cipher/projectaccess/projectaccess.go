@@ -554,10 +554,6 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 		query.Set("person", key.person)
 	}
 	asked := c.now()
-	// The answer's own fields, and slack_channels beside them through a pointer, in one decode:
-	// "no key", the answer of a Dispatch that does not send the key, must read differently from
-	// "an empty list", which a []string alone could not say. Answer's own SlackChannels is
-	// json:"-", so the key reaches this field and no other.
 	var wire struct {
 		Answer
 		SlackChannels *[]string `json:"slack_channels"`
@@ -574,8 +570,6 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 		return Answer{}, &ProjectNotFoundError{Project: project, AskedAt: asked}
 	}
 	answer := wire.Answer
-	// A visibility that is neither of the two is no answer: it is never kept, and no caller can
-	// read it as public, which is what a missing field would otherwise decode to beside Private.
 	if !answer.Public() && !answer.Private() {
 		return Answer{}, fmt.Errorf("%w: %q for %s", ErrUnknownVisibility, answer.Visibility, project)
 	}

@@ -101,8 +101,6 @@ func readPolicyHead(ctx context.Context, q PolicyQueryer, snapshot bool) (policy
 // answers policyrev.ErrHeadMoved, or commits over it, where REPEATABLE READ would fail the lock
 // with SQLSTATE 40001.
 func (s *Store) CommitPolicyRevision(ctx context.Context, candidate policyrev.Candidate) (policyrev.Head, error) {
-	// PostgreSQL stores timestamptz at microsecond precision. Return the same observation the
-	// head reader will see, including in the adoption identity emitted immediately after commit.
 	candidate.Started = candidate.Started.UTC().Truncate(time.Microsecond)
 	var committed policyrev.Head
 	err := pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {

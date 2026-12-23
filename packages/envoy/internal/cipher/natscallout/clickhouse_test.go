@@ -116,10 +116,8 @@ func TestClickHouseIsAdmittedIntoTheHubAccountWithItsGrant(t *testing.T) {
 		require.NoError(t, err, "the hub refused ClickHouse's credential")
 		t.Cleanup(nc.Close)
 		require.Equal(t, config.GlobalNATSAccount, testnats.ConnAccount(t, nc), "the hub placed ClickHouse in another account")
-		// The durable's info is in the grant: the request reaches the server's JetStream.
 		_, err = nc.Request("$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications", nil, 5*time.Second)
 		require.NoError(t, err, "the grant refused the durable's info")
-		// A stream's info is not.
 		require.NoError(t, nc.Publish("$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", nil))
 		require.NoError(t, nc.Flush())
 		select {

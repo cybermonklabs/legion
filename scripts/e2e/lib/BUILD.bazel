@@ -128,6 +128,23 @@ filegroup(
     visibility = ["//scripts/search-measure:__pkg__"],
 )
 
+# What lib/live-daemon-proof.sh reads in a live proof's Bazel target (proofs.bzl): the lib, the
+# helpers it sources, the loopback guard's parser, and Envoy's nats-host.sh and pg-url.sh.
+filegroup(
+    name = "reads_live_daemon_proof",
+    srcs = [
+        "go-tests-passed.sh",
+        "live-daemon-proof.sh",
+        "loopback-dsn.py",
+        "loopback-dsn.sh",
+        "nats-server.sh",
+        "run-verdict.sh",
+        "transcript.sh",
+        "//packages/envoy/scripts:reads_scripts_e2e_lib",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
 exports_files(
     [
         "go-tests-passed.sh",

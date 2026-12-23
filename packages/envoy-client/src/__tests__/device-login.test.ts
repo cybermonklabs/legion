@@ -20,6 +20,7 @@ import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { runDispatchCli } from "../dispatch-cli";
 import { dispatchSettings } from "../dispatch-config";
+import { loginHelp } from "../dispatch-login-command";
 import { readEnvoyConfig } from "../envoy-config";
 import { deviceLoginStandIns } from "./broker-stand-ins";
 
@@ -314,6 +315,11 @@ test("dispatch login --device refuses a scope a Dispatch sign-in cannot hold, an
       ["--scope", "approve"],
       `a Dispatch sign-in may ask only for these scopes: ${DISPATCH_SIGN_IN_SCOPES.join(", ")}`,
     ],
+    [
+      "settings",
+      ["--scope", "person,settings"],
+      `a Dispatch sign-in may ask only for these scopes: ${DISPATCH_SIGN_IN_SCOPES.join(", ")}`,
+    ],
     ["an empty word", ["--scope", "person,"], "a Dispatch sign-in may ask only for these scopes"],
     [
       "a long reason",
@@ -330,6 +336,11 @@ test("dispatch login --device refuses a scope a Dispatch sign-in cannot hold, an
     expect(stdout, name).toContain(`dispatch login was not called: ${says}`);
   }
   expect(stub.authorizations).toHaveLength(0);
+  expect(DISPATCH_SIGN_IN_SCOPES).not.toContain("settings");
+  const scopeFlag = loginHelp().split("\n").indexOf("  --scope <list>");
+  expect(loginHelp().split("\n")[scopeFlag + 1]).toBe(
+    "      Create a Dispatch sign-in for the comma-separated scopes person, p0, issue-create, or none. Omit it for a machine login."
+  );
 });
 
 test("dispatch login --device --scope says when the broker serves no Dispatch sign-in", async () => {

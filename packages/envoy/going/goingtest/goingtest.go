@@ -146,6 +146,29 @@ func NewModel(t testing.TB, replies ...Reply) *Model {
 	return model
 }
 
+// NewInProcessModel serves the same HTTP responses as NewModel without sockets. It buffers
+// each response, so use NewModel when a test must observe frames while a reply is still open.
+func NewInProcessModel(replies ...Reply) (*Model, http.RoundTripper) {
+	model := &Model{URL: "http://model.invalid", replies: replies}
+	return model, modelTransport{model: model}
+}
+
+type modelTransport struct{ model *Model }
+
+func (m modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		defer req.Body.Close()
+	}
+	recorder := httptest.NewRecorder()
+	m.model.serve(recorder, req)
+	if err := req.Context().Err(); err != nil {
+		return nil, err
+	}
+	resp := recorder.Result()
+	resp.Request = req
+	return resp, nil
+}
+
 // Calls reports how many calls the model has served.
 func (m *Model) Calls() int {
 	m.mu.Lock()
