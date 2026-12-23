@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // Ask followers: the sessions an ask's answer, edits, resolution, and replies reach
@@ -113,7 +114,7 @@ func (s *server) changeAskFollower(w http.ResponseWriter, r *http.Request, follo
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	sessionID, ok := followerPathSession(w, r)
+	sessionID, ok := followerPathSession(w, r, follow)
 	if !ok {
 		return
 	}
@@ -127,18 +128,16 @@ func (s *server) changeAskFollower(w http.ResponseWriter, r *http.Request, follo
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// followerPathSession is the session a follower route's path names ({session_id}), trimmed: the id
-// the route compares with the caller's own session, and the exact key it follows, unfollows or
-// records a comment thread's choice under, in the row and in the event. A blank id is 400
-// FOLLOWER_INPUT. An id that holds a lone carriage return is warned of (warnOfALoneCR), read before
-// the trim could remove one. ok is false once it has written the refusal. The ask follower routes
-// of both versions and the comment thread's read it here.
-func followerPathSession(w http.ResponseWriter, r *http.Request) (string, bool) {
+func followerPathSession(w http.ResponseWriter, r *http.Request, follow bool) (string, bool) {
 	sent := r.PathValue("session_id")
 	warnOfALoneCR(r, "session_id", sent)
 	sessionID := strings.TrimSpace(sent)
 	if sessionID == "" {
 		writeError(w, r, apicode.FollowerInput, "follower session id is required")
+		return "", false
+	}
+	if follow && !native.ValidSubjectToken(sessionID) {
+		writeError(w, r, apicode.FollowerInput, "follower session id must be one literal notification address token")
 		return "", false
 	}
 	return sessionID, true
