@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +18,51 @@ func verdictDayAt(clock string) time.Time {
 		panic(err)
 	}
 	return t
+}
+
+// TestVerdictTimeKeepsTheLabelWhileOnlyAPeerIsUnread holds #12 held, then unread with a
+// peer_read_until (another pull request's facts unread), then held, with one label write at the
+// first held. The label is deliberately unchanged only for an unread verdict decided strictly
+// before peer_read_until; an absent, null, equal or expired deadline, or another verdict, still
+// needs the label's removal.
+func TestVerdictTimeKeepsTheLabelWhileOnlyAPeerIsUnread(t *testing.T) {
+	t.Parallel()
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, verdict, peerReadUntil string
+		fail                         bool
+	}{
+		{"before the peer deadline", "unread", `,"peer_read_until":"2026-12-07T10:20:00Z"`, false},
+		{"absent peer deadline", "unread", ``, true},
+		{"null peer deadline", "unread", `,"peer_read_until":null`, true},
+		{"at the peer deadline", "unread", `,"peer_read_until":"2026-12-07T10:10:02Z"`, true},
+		{"past the peer deadline", "unread", `,"peer_read_until":"2026-12-07T10:05:00Z"`, true},
+		{"a free verdict", "free", `,"peer_read_until":"2026-12-07T10:20:00Z"`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var r verdictTimeRecord
+			if err := json.Unmarshal([]byte(`{"decisions":[
+				{"number":12,"head":"h","kind":"push","source":"github","event_at":"2026-12-07T10:00:02Z","decided_at":"2026-12-07T10:00:04Z","verdict":"held","changed":true},
+				{"number":12,"head":"h","kind":"push","source":"github","event_at":"2026-12-07T10:10:00Z","decided_at":"2026-12-07T10:10:02Z","verdict":"`+tc.verdict+`","changed":true`+tc.peerReadUntil+`},
+				{"number":12,"head":"h","kind":"push","source":"github","event_at":"2026-12-07T10:20:00Z","decided_at":"2026-12-07T10:20:03Z","verdict":"held","changed":true}]}`), &r); err != nil {
+				t.Fatal(err)
+			}
+			var p dayPull
+			if err := json.Unmarshal([]byte(fmt.Sprintf(`{"number":12,"issue_events":[
+				{"id":1,"event":"labeled","created_at":"2026-12-07T10:00:05Z","label":{"name":%q},"performed_via_github_app":{"id":%d}}]}`,
+				heldLabel, labelWriterAppID)), &p); err != nil {
+				t.Fatal(err)
+			}
+			var out result
+			r.checkLabelWrites(day, day.AddDate(0, 0, 1), map[int]*dayPull{12: &p}, &out)
+			want := "#12 changed to " + tc.verdict + " at 2026-12-07T10:10:02Z"
+			failed := slices.ContainsFunc(out.failures, func(f string) bool { return strings.HasPrefix(f, want) })
+			if failed != tc.fail || len(out.failures) > 1 {
+				t.Fatalf("failures %q; want a failure starting %q: %t, and no other", out.failures, want, tc.fail)
+			}
+		})
+	}
 }
 
 func requiring(checks ...string) *rulesetState {
