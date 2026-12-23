@@ -548,6 +548,34 @@ func TestAKeptVerificationRunTakesTheLiveFoldedCorrection(t *testing.T) {
 	}
 }
 
+func TestAnOlderCopyOfAKeptVerificationRunDoesNotReplaceIt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo, name = "acme/widgets", "Dispatch verification"
+	older := cistore.Check{Name: name, CheckRunID: 200, AppID: keptAppID, Status: "completed",
+		Conclusion: "success", ObservedAt: "2026-12-01T10:18:00+01:00", Verification: true}
+	newer := older
+	newer.Conclusion, newer.ObservedAt = "failure", "2026-12-01T09:28:00Z"
+	undated := older
+	undated.ObservedAt = ""
+	for i, order := range [][2]cistore.Check{{older, newer}, {newer, older}, {newer, undated}} {
+		head := sha(strconv.Itoa(i + 1))
+		storeMarksHead(t, ctx, pool, repo, 7, head, "merged", "")
+		storeMarksHead(t, ctx, pool, repo, 8, head, "merged", "")
+		for j, check := range order {
+			number := j + 7
+			record := cistore.State{Owner: "acme", Repo: "widgets", Number: strconv.Itoa(number), SHA: head,
+				Checks: map[string]cistore.Check{name: check}}
+			if err := RecordMergedHeadCI(ctx, pool, repo, number, head, &windowTestCI{state: record, present: true}, mergedHeadSourceSettlement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := keptRuns(t, ctx, pool, head)[name]; got.conclusion != newer.Conclusion || got.observedAt != newer.ObservedAt {
+			t.Errorf("after %s then %s: kept %+v, want the newer failure", order[0].ObservedAt, order[1].ObservedAt, got)
+		}
+	}
+}
+
 type mergedHeadReaderFunc func(context.Context, string, string, string, string) (cistore.State, bool, error)
 
 func (f mergedHeadReaderFunc) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
