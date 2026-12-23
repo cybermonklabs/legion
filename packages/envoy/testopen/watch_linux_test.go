@@ -56,6 +56,30 @@ func TestAWatchSeesOpensAndSaysWhenItGoesBlind(t *testing.T) {
 	}
 }
 
+func TestADirectoryWatchCountsOnlyOpensOfTheDirectory(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	child := filepath.Join(dir, "child")
+	if err := os.WriteFile(child, []byte("words\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := Watch(t, dir)
+
+	if _, err := os.ReadFile(child); err != nil {
+		t.Fatal(err)
+	}
+	if opened, err := w.Opened(); opened || err != nil {
+		t.Errorf("after opening only the child: Opened() = %t, %v; want false and no error", opened, err)
+	}
+
+	if _, err := os.ReadDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	if opened, err := w.Opened(); !opened || err != nil {
+		t.Fatalf("after opening the directory: Opened() = %t, %v; want true and no error", opened, err)
+	}
+}
+
 // A watched path whose file is moved away, and a new file then made and opened at that path, makes
 // the watch blind, since it follows the moved file: it says so, naming the path, rather than
 // answering no open for the new file's open.

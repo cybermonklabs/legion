@@ -39,8 +39,9 @@ func Watch(t testing.TB, paths ...string) *Watcher {
 }
 
 // Opened answers whether any watched file was opened since the watch began or since Opened last
-// answered true. A watch follows the file each path named when it began, not the path, so an open
-// of that file through another of its names counts. Its error says Opened can no longer answer for
+// answered true. An open of a directory entry does not count as an open of the directory itself.
+// A watch follows the file each path named when it began, so an open of that file through
+// another of its names counts. Its error says Opened can no longer answer for
 // the path, where false would otherwise read as no open there: the file was moved (IN_MOVE_SELF),
 // so the watch still sees that file's opens but no longer the path's; its last name went with
 // nothing holding it open (IN_IGNORED) or its file system was unmounted (IN_UNMOUNT), so the watch
@@ -73,7 +74,8 @@ func (w *Watcher) Opened() (bool, error) {
 		for off := 0; off+syscall.SizeofInotifyEvent <= n; {
 			wd := int32(binary.NativeEndian.Uint32(buf[off:]))
 			mask := binary.NativeEndian.Uint32(buf[off+4:])
-			off += syscall.SizeofInotifyEvent + int(binary.NativeEndian.Uint32(buf[off+12:]))
+			nameLen := int(binary.NativeEndian.Uint32(buf[off+12:]))
+			off += syscall.SizeofInotifyEvent + nameLen
 			switch {
 			case mask&syscall.IN_Q_OVERFLOW != 0:
 				w.lost = errors.New("the inotify queue overflowed and dropped events, so an open may have gone unseen")
@@ -81,7 +83,7 @@ func (w *Watcher) Opened() (bool, error) {
 				w.lost = fmt.Errorf("the watch of %s went with the file when it was moved, so an open of whatever stands at the path now goes unseen", w.paths[wd])
 			case mask&(syscall.IN_IGNORED|syscall.IN_UNMOUNT) != 0 && w.lost == nil:
 				w.lost = fmt.Errorf("the watch of %s ended: the path was removed or replaced, or its file system unmounted, so a later open of it goes unseen", w.paths[wd])
-			case mask&syscall.IN_OPEN != 0:
+			case mask&syscall.IN_OPEN != 0 && nameLen == 0:
 				opened = true
 			}
 		}
