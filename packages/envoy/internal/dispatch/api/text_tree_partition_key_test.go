@@ -69,8 +69,6 @@ func TestAKeyedStoreThatMakesItsVersionsPartitionLeavesTheKeyUnmarked(t *testing
 	}
 }
 
-// attachedTextTreePartition reports whether name is an attached partition of text_trees, its detach
-// not pending.
 func attachedTextTreePartition(t *testing.T, database *store.Store, name string) bool {
 	t.Helper()
 	partitions, err := store.TextTreePartitions(context.Background(), database.Pool)

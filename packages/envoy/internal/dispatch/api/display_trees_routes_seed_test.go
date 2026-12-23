@@ -22,20 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The seed of TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader
-// (display_trees_routes_test.go): the records the walk reads beside the read drive's own seed.
-
-// newStoredTextWorld is the read drive's seeded world (newDriveWorld's rig and seed) with the
-// records this walk needs beside it: the drive's seed writes an issue with its spec, documents in
-// two versions, comments with a reply and a correction, messages with a correction, asks, a
-// broadcast, a handoff, a priority, references and check results, and seedStoredTexts adds the
-// texts no row of that seed holds. The fills of priority_members and issue_resolved run before
-// the seed's first write, as a deployment's stand once they are done, so a page of one
-// priority's issues is answered by its own handler (priorityPageSource, listPriorityPage) and
-// the walk reads it (storedTextReads). The rig's server runs as one whose process runs the search
-// items worker (searchItemsWorkerRuns), so a search writes nothing before it reads:
-// search_items_queue is drained once after the seed instead, as newDriveWorld drains it, so a
-// search reads the seed's texts and answers their snippets.
 func newStoredTextWorld(t *testing.T) *driveWorld {
 	t.Helper()
 	world := newDriveRig(t)
@@ -48,14 +34,8 @@ func newStoredTextWorld(t *testing.T) *driveWorld {
 	return world
 }
 
-// storedTextReadings counts the readings this walk has made over every world of the package, so
-// a read served over POST carries an idempotency key of its own on each of them and is answered
-// afresh rather than handed the recorded answer of the reading before it.
 var storedTextReadings atomic.Int64
 
-// cut is the database's own present time, the cut each route that answers at a cut is read at:
-// after every write of the seed, and never later than the database's now(), which such a route
-// refuses.
 func (w *driveWorld) cut(t *testing.T) string {
 	t.Helper()
 	var now string
@@ -65,19 +45,6 @@ func (w *driveWorld) cut(t *testing.T) string {
 	return now
 }
 
-// seedStoredTexts writes the stored texts the read drive's own seed does not hold: the ask blocks
-// a document's text read answers and the one the decisions read answers as an open question, the
-// reasons a review and an approval give, an ask with two options answered with a text, an ask
-// declined with a note, an ask resolved with a reason, the reason an issue's components give for
-// touching none, a priority description edited once to cite a lens, a handoff body holding
-// strings and a proof list, a check result with an observed text, the replies that answer a
-// block, the mentions the reference reads answer, the spec's requirement at proposed, which the
-// proposed read answers, the two questions the related reads find, the publication that carries
-// a person's answer to a session, a person's Rewrite of four asks, whose original wording every
-// ask read answers, and a review of the spec, whose reason the issue, Inbox and replies reads
-// answer in its approval gate.
-// Each write names its answer, so a seed that no longer writes what it wrote fails here rather
-// than leaving a path with no text.
 func (w *driveWorld) seedStoredTexts(t *testing.T) {
 	t.Helper()
 	issue, notes := w.values["issue"], w.values["notes"]
@@ -90,11 +57,6 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 		return response
 	}
 
-	// The ask blocks, written before the reviews below so that each review's approval stands on
-	// its document's newest version: one in the notes and one in the guide, each answered with a
-	// text and a chosen label, which every text read of a document answers (model.TextAsk); and
-	// one in the issue's spec, left open, which the decisions reads answer as an open question
-	// (specOpenQuestions, the issue's open asks whose block is in its spec).
 	uploadDocument(t, w.rig.handler, "/api/v1/issues/"+issue, "notes.md", notesWithAnAskBlock)
 	notesAsk := w.askBlock(t, "/api/v1/issues/"+issue+"/asks", "notes-ask")
 	write("the answer the notes' ask block carries", http.MethodPost, "/api/v1/asks/"+notesAsk+"/answer",
@@ -105,32 +67,19 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 	write("the answer the guide's ask block carries", http.MethodPost, "/api/v1/asks/"+guideBlockAsk+"/answer",
 		map[string]any{"selected": []string{"This one"}, "text": "This **guide**, first of all.", "expected_edited_at": nil},
 		http.StatusOK)
-	// The spec also cites the project's guide, so the document references reads of the spec (which
-	// the drive names) answer a cited row: a cited document is built from its artifact columns
-	// alone (noTextOnACitedDocument), and a read that started filling its approval's reason, which
-	// the guide's review below gives, would answer that text there.
 	editSpec(t, w.rig.handler, issue, []map[string]any{{"op": "insert", "after": "end", "markdown": "The drive runs as the **guide** at dispatch://" +
 		driveProject + "/artifact/" + w.values["guideSlug"] + " says.\n\n" + specAskBlock}})
 	specAsk := w.askBlock(t, "/api/v1/issues/"+issue+"/asks", "spec-question")
 	w.seedStoredTextRewrite(t, specAsk)
 
-	// A document review that asks for changes, with its reason, and the approval that follows it
-	// with a reason of its own.
 	write("a review asking for changes, with its reason", http.MethodPost, "/api/v1/artifacts/"+notes+"/reviews",
 		map[string]any{"state": "changes_requested", "reason": "The **rollback** step is missing."}, http.StatusCreated)
 	write("the approval that follows it, with its reason", http.MethodPost, "/api/v1/artifacts/"+notes+"/reviews",
 		map[string]any{"state": "approved", "reason": "The rollback step is *written* now."}, http.StatusCreated)
 
-	// The walk reads the `me` routes as drivePerson, and /api/v1/me/reviews answers only the
-	// reviews a person gave with no approval ask: drivePerson's own approval of the notes, with
-	// its reason. The drive seed's approval of the notes answered their approval ask, so no ask is
-	// open for this review to answer.
 	w.as(t, drivePerson, http.MethodPost, "/api/v1/artifacts/"+notes+"/reviews",
 		map[string]any{"state": "approved", "reason": "The notes read **complete** to me."}, http.StatusCreated)
 
-	// The anchored ask, reworded twice - first to carry two options with descriptions, then over
-	// those options, so the content the second edit replaced holds options with their own
-	// descriptions - and answered with a text and a chosen label.
 	ask := w.values["ask"]
 	write("the ask reworded to carry two options", http.MethodPatch, "/api/v1/asks/"+ask, map[string]any{
 		"question": "Is the **cut** in the right place?",
@@ -152,8 +101,6 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 		"selected": []string{"Yes, `keep it`"}, "text": "Keeping it **here**.", "expected_edited_at": answered.Ask.EditedAt,
 	}, http.StatusOK)
 
-	// An open ask with two options carrying descriptions, which the inbox and the ask lists read,
-	// and an ask declined with a reason.
 	described := decodeBody[model.Ask](t, write("an open ask with two described options", http.MethodPost,
 		"/api/v1/issues/"+issue+"/asks", map[string]any{
 			"question": "Which **reading** does the page draw?",
@@ -167,24 +114,18 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 	write("the decline with its note, which is the resolution's reason", http.MethodPost, "/api/v1/asks/"+declined.ID+"/decline",
 		map[string]any{"note": "The drive **goes on**; nobody need answer."}, http.StatusOK)
 
-	// The reason the issue's components give for touching none.
 	write("the reason the issue's components give", http.MethodPatch, "/api/v1/issues/"+issue,
 		map[string]any{"components": map[string]any{"mode": "none", "reason": "It touches no **component**: it changes a read alone."}}, http.StatusOK)
 
-	// A handoff whose body holds strings and a proof list, the latest of its phase.
 	w.asSession(t, driveSession, http.MethodPost, "/api/v1/issues/"+issue+"/handoffs/"+w.values["phase"],
 		map[string]any{"body": `{"summary":"Shipped the **parser**.","proof":["` + "`go test ./...`" + ` passes.","The *second* proof."]}`},
 		http.StatusCreated)
 
-	// A check result carrying an observed text.
 	if recorded := recordResult(t, w.rig.handler, issue, resultBody("k1", "pass", headCommit,
 		map[string]any{"observed": "The server **recorded** the result."})); recorded.Code != http.StatusCreated {
 		t.Errorf("seed a check result with an observed text: status=%d body=%s", recorded.Code, cutBody(recorded.Body.String()))
 	}
 
-	// A comment on the project document the related reads name, and a reply answering the one
-	// block it holds, so a document's comment list answers a reply and the text of the block it
-	// names.
 	guideComment := decodeBody[model.Comment](t, write("a comment whose head a reference excerpts", http.MethodPost,
 		"/api/v1/artifacts/"+w.values["guide"]+"/comments",
 		map[string]any{"body": "The guide names the **open ask** the issue page lists."}, http.StatusCreated))
@@ -192,25 +133,16 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 		map[string]any{"body": "Answering the guide comment's **block**.", "reply_to": guideComment.ID, "reply_to_block": "b1"},
 		http.StatusCreated)
 
-	// A reply to the comment the drive's reads name, answering the one block that comment holds,
-	// so every read that carries a reply answers a body and the text of the block it names, and
-	// the read of one comment is given that reply beside the thread's root, which names no block.
 	blockReply := decodeBody[model.Comment](t, write("a reply answering the remark's block", http.MethodPost,
 		"/api/v1/issues/"+issue+"/comments", map[string]any{
 			"body": "Answering the remark's **block**.", "reply_to": w.values["comment"], "reply_to_block": "b1",
 		}, http.StatusCreated))
 	w.values["blockReply"] = blockReply.ID
-	// The same for the message the drive's reads name.
 	blockReplyMessage := decodeBody[model.Message](t, write("a reply answering the message's block", http.MethodPost,
 		"/api/v1/issues/"+issue+"/messages", map[string]any{
 			"body": "Answering the message's **block**.", "in_reply_to": w.values["message"], "in_reply_to_block": "b1",
 		}, http.StatusCreated))
 	w.values["blockReplyMessage"] = blockReplyMessage.ID
-	// A comment whose second block starts with a U+FEFF, and a reply answering that block, so the
-	// blocks reads and the block a reply answers carry a piece of a body that starts with one
-	// (pieceFields): read as the piece it is, the U+FEFF is text and the `_a_` after it no
-	// emphasis; read as a whole text, it is the byte order mark the read drops and `_a_` is
-	// emphasis. The block is found by its text, so the seed fails here if no block starts so.
 	pieceComment := decodeBody[model.Comment](t, write("a comment with a block that starts with a U+FEFF", http.MethodPost,
 		"/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A note on **pieces**.\n\n\uFEFF_a_ b"}, http.StatusCreated))
 	w.values["pieceComment"] = pieceComment.ID
@@ -231,9 +163,6 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 		}, http.StatusCreated))
 	w.values["pieceReply"] = pieceReply.ID
 
-	// The document's own asks, which the document ask reads answer: one with two described
-	// options, reworded over them and answered with a text and a chosen label, with a comment in
-	// its thread and a reply answering that comment's block; and one declined with a note.
 	guideAsk := decodeBody[model.Ask](t, write("an ask on the guide with two described options", http.MethodPost,
 		"/api/v1/artifacts/"+w.values["guide"]+"/asks", map[string]any{
 			"question": "Does the **guide** say how the drive runs?",
@@ -267,8 +196,6 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 	write("the decline of the guide's ask, with its note", http.MethodPost, "/api/v1/asks/"+guideDeclined.ID+"/decline",
 		map[string]any{"note": "The guide stands as **one** document."}, http.StatusOK)
 
-	// A comment written in the anchored ask's thread, which every read of that ask's thread
-	// answers, and a reply of it that answers the comment's block.
 	inThread := decodeBody[model.Comment](t, write("a comment in the ask's thread", http.MethodPost,
 		"/api/v1/issues/"+issue+"/comments",
 		map[string]any{"body": "A reply in the **ask's** thread.", "ask_id": ask}, http.StatusCreated))
@@ -276,9 +203,6 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 		"body": "Answering it.", "reply_to": inThread.ID, "reply_to_block": "b1",
 	}, http.StatusCreated)
 
-	// The open ask reworded over its described options, so the content that edit replaced holds a
-	// question and options with their descriptions, which every read of that ask's history shows.
-	// It is the open one: an ask that has been answered is no longer open and is not edited.
 	write("the open ask reworded over its described options", http.MethodPatch, "/api/v1/asks/"+described.ID, map[string]any{
 		"question": "Which **reading** does the page draw first?",
 		"options": []map[string]string{
@@ -288,18 +212,12 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 	}, http.StatusOK)
 	w.seedStoredTextRewrite(t, described.ID)
 
-	// An ask resolved with a reason, which every read that answers a resolution shows and which
-	// the read of one ask names beside the answered one: an ask is answered or resolved, never
-	// both.
 	resolved := decodeBody[model.Ask](t, write("an ask to resolve", http.MethodPost, "/api/v1/issues/"+issue+"/asks",
 		map[string]any{"question": "Shall the drive **count** the rows twice?"}, http.StatusCreated))
 	write("the resolution with its reason", http.MethodPost, "/api/v1/asks/"+resolved.ID+"/resolve",
 		map[string]any{"kind": "resolved", "reason": "The count stands in the **plan** already."}, http.StatusOK)
 	w.values["resolvedAsk"] = resolved.ID
 
-	// The person the reads are sent as answers an ask of her own with words, and writes in its
-	// thread, which her answer history reads. The ask is hers to be written in again: a write of
-	// somebody else's in its thread is the reply of her Inbox row for it (seedFooterBodies).
 	hers := decodeBody[model.Ask](t, write("an ask the person answers with words", http.MethodPost,
 		"/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Which **row** does the page draw first?"}, http.StatusCreated))
 	w.values["personsAsk"] = hers.ID
@@ -308,14 +226,9 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 	w.as(t, drivePerson, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 		map[string]any{"body": "Her **note** in the ask's thread.", "ask_id": hers.ID}, http.StatusCreated)
 
-	// The guide's approval, with the reason its review gave, which every read of that document
-	// answers. The references reads that cite the guide answer no approval (noTextOnACitedDocument).
 	write("the guide's approval, with its reason", http.MethodPost, "/api/v1/artifacts/"+w.values["guide"]+"/reviews",
 		map[string]any{"state": "approved", "reason": "The guide reads **well** enough."}, http.StatusCreated)
 
-	// A comment in the open ask's thread and a reply answering its block: the Inbox and every
-	// list of open asks with their threads carry them, and an open ask's is the only thread
-	// those lists hold.
 	openThread := decodeBody[model.Comment](t, write("a comment in the open ask's thread", http.MethodPost,
 		"/api/v1/issues/"+issue+"/comments",
 		map[string]any{"body": "A note in the **open ask's** thread.", "ask_id": described.ID}, http.StatusCreated))
@@ -323,13 +236,6 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 		"body": "Answering the open thread's **block**.", "reply_to": openThread.ID, "reply_to_block": "b1",
 	}, http.StatusCreated)
 
-	// The mentions the reference reads answer: a comment of the issue naming the project's guide,
-	// so the issue's references answer a link and a member; a comment of the guide naming the
-	// issue, so they answer a row that links in and the graph reads an edge whose excerpt is that
-	// comment's head; and a comment naming the spec whole, so the document references read
-	// answers a backlink with an excerpt. The issue and its own content are in neither list of
-	// its references (refs.Closure, whose `own` leaves them out), so each of the first two
-	// crosses from one owner to another.
 	guideRef := "dispatch://" + driveProject + "/artifact/" + w.values["guideSlug"]
 	write("a comment of the issue naming the project's guide", http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 		map[string]any{"body": "The **guide** at " + guideRef + " says how the drive runs."}, http.StatusCreated)
@@ -339,9 +245,6 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 		"/api/v1/issues/"+issue+"/comments",
 		map[string]any{"body": "The **spec** at dispatch://" + issue + "/spec names the cut."}, http.StatusCreated)
 
-	// A reply to the message the broadcast sent the session, answering the one block that message
-	// holds, so the broadcast reads answer a reply with its body and the text of the block it
-	// names.
 	sent := decodeBody[broadcastRead](t, write("the broadcast read, for the message it sent", http.MethodGet,
 		"/api/v1/broadcasts/"+w.values["broadcast"], nil, http.StatusOK))
 	if len(sent.Recipients) == 0 {
@@ -353,8 +256,6 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 			"in_reply_to": sent.Recipients[0].Message.ID, "in_reply_to_block": "b1",
 		}, http.StatusCreated)
 
-	// The spec's requirement at proposed, so the issue's proposed read answers a node and the
-	// excerpt an edge at it shows, the requirement's own text.
 	write("the spec's requirement at proposed, which the proposed read answers", http.MethodPost,
 		statePath(issue, refs.BlockRef("dispatch://"+issue+"/spec", w.values["block"]), "state"),
 		map[string]any{"state": "proposed"}, http.StatusOK)
@@ -364,11 +265,6 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 	w.seedRelatedQuestions(t, write)
 	w.publishPersonWords(t)
 
-	// The node-model kinds, each holding markdown in every text it carries: a lens on the spec with
-	// its verdict and a finding, a pre-mortem on it that the lens triggered, so the two stand in one
-	// chain, with a risk under it, and the issue's two constraints, a standard with its reference
-	// and a measurement with its value and where it was taken. The lens read, the constraints read
-	// and the reference targets reads answer them.
 	spec := "dispatch://" + issue + "/spec"
 	lens := decodeBody[lensInvoked](t, write("a lens on the spec, with its verdict and a finding", http.MethodPost,
 		"/api/v1/issues/"+issue+"/lenses", map[string]any{
@@ -396,25 +292,15 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 	w.values["riskRef"] = url.QueryEscape(risk.Address)
 	w.values["constraintRef"] = url.QueryEscape(standard.Address)
 
-	// The priority's description, edited once, so its history holds an act stating one. It cites
-	// the lens, so the priorities listings answer the lens among the references the description
-	// cites (description_references), a member whose name carries a tree (nameTreeKinds).
 	write("the priority's description, edited once to cite the lens", http.MethodPatch, "/api/v1/priorities/"+w.values["priority"],
 		map[string]any{"description": "Every read row is driven, and each **tree** read, as " + lens.Address + " decides."}, http.StatusOK)
 
-	// The issue, Inbox and replies reads answer the primary document's gate approval.
-	// Review after the rewrites, so its reason belongs to the latest spec version.
 	write("the primary document's approval-gate reason", http.MethodPost,
 		"/api/v1/artifacts/"+w.values["spec"]+"/reviews",
 		map[string]any{"state": "changes_requested", "reason": "Read the **original wording** before approval."},
 		http.StatusCreated)
 }
 
-// seedStoredTextRewrite applies a person's Rewrite of ask id through the production writer, with
-// the model's answer given here rather than asked of a model. The ask's running row holds the
-// wording startAskRewrite keeps as the run's original (askWordingRead of the ask under its lock),
-// and applyAskRewrite is handed the wording runAskRewrite reads (reviewer.AskSubject), so the edit,
-// its original wording and their trees are the ones a Rewrite writes.
 func (w *driveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 	t.Helper()
 	ask, err := w.rig.served.loadAsk(t.Context(), w.raw.Pool, id)
@@ -436,8 +322,6 @@ func (w *driveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 		values ($1, $2, 'rewriting', $3, $4)`, id, run.run, askedBy, original); err != nil {
 		t.Fatalf("seed the ask's running rewrite: %v", err)
 	}
-	// Starting a rewrite appends this quiet event before the model answers. Include it in the
-	// event logs the route walk reads, with the original wording the real start writer carries.
 	tx, err := w.rig.served.begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -470,28 +354,8 @@ func (w *driveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 	}
 }
 
-// agentFooter is the footer an agent appends to what it writes: an HTML comment, which a body
-// draws as nothing (pmdoc.DisplayBody, bodyRawHTML) and which the latest mode keeps as the node
-// it is. It closes the one line of each body below, so every cut of such a body that a read
-// answers - a block of it, its first line, an excerpt of it - holds the footer too, and each of
-// them is a different tree in the two modes.
 const agentFooter = ` <!-- legion: {"session":"s","phase":"p"} -->`
 
-// seedFooterBodies writes a comment, a message, a broadcast, a reply, a kept body, a session
-// answer and an Inbox row's reply that end with that footer. Every other text this seed writes
-// reads alike in both modes, so these are what hold the reads to the mode: a field read in the
-// mode its text is not read in answers a tree the rule above does not match, and fails naming
-// itself.
-//
-// The comment is P's, so her page's rows carry a title that holds the footer (personNode), and it
-// is corrected, so the kept body its history and corrections reads answer holds one as well. The
-// reply answers the remark's block, the message and the broadcast are read by the lists of each,
-// and the comment naming the spec whole makes the spec's backlinks answer an excerpt holding the
-// footer (model.ReferencedBy, and the v2 references read's own row). P's note in the thread of
-// the ask S asked is delivered to S as a follower of that ask, so S's answers read answers an
-// item of kind comment whose text holds the footer; and the note somebody else writes in the
-// thread of the ask P answered is the reply of her Inbox row for that ask, an ask row whose
-// reply is a comment and not the ask's answer (displaymodel.MyReplyReply).
 func (w *driveWorld) seedFooterBodies(
 	t *testing.T,
 	write func(what, method, target string, body any, want int) *httptest.ResponseRecorder,
@@ -525,12 +389,6 @@ func (w *driveWorld) seedFooterBodies(
 		http.StatusCreated)
 }
 
-// The three ask blocks this seed writes, each a question with two options carrying descriptions
-// (`- <label>: <description>`, which docs' optionOfItem reads): the notes' and the guide's are
-// answered, so a document's text read answers an ask with an answer and the labels it chose
-// (model.TextAsk), and the spec's is left open, so the decisions reads answer it as an open
-// question. Each carries the attributes an ask block must declare (docs' parseAskBlockLeniently:
-// a block id and an urgency).
 const (
 	notesWithAnAskBlock = "# Notes\n\nThe second version.\n\n" +
 		":::ask{#notes-ask urgency=\"med\" multiple=\"false\"}\n" +
@@ -551,10 +409,6 @@ const (
 		":::"
 )
 
-// askBlock is the id of the ask the document's settlement wrote for the block blockID, read
-// through the ask list target names and waited for, since the settlement that indexes an ask
-// block runs after the version that holds it. Its one bound is the test binary's deadline
-// (testwait.UntilPolling), and its failure prints the blocks the asks of that list name.
 func (w *driveWorld) askBlock(t *testing.T, target, blockID string) string {
 	t.Helper()
 	awaitSettledDocuments(t, w.raw)
@@ -578,11 +432,6 @@ func (w *driveWorld) askBlock(t *testing.T, target, blockID string) string {
 	return id
 }
 
-// seedRelatedQuestions writes the two questions the related reads of this walk find
-// (relatedAsked), each on an issue of its own, so that each is the one item of its owner the
-// check can offer: one answered with a text and a chosen label, and one resolved with a reason.
-// A related item's ask carries its state alone, so neither fills a text of those reads: they
-// hold two of the check's three places, and the drive issue holds the third (relatedAsked).
 func (w *driveWorld) seedRelatedQuestions(
 	t *testing.T,
 	write func(what, method, target string, body any, want int) *httptest.ResponseRecorder,
@@ -618,13 +467,6 @@ func (w *driveWorld) seedRelatedQuestions(
 		map[string]any{"kind": "resolved", "reason": "The ledger the **plan** names draws them."}, http.StatusOK)
 }
 
-// publishPersonWords runs the real outbox over the seeded store until every event that can carry
-// a person's words to a session is published, as the session answers fixture runs it
-// (answersFixture.publishOutboxThrough): the session answers reads list a person's answer from an
-// event whose published_destinations hold the session's topic (sessionanswers' S1 arm), and only
-// the publisher writes that column, so without this run those reads hold the messages and the
-// mentions a listener delivered and no answer at all. Its wait has one bound, the test binary's
-// deadline (testwait.UntilPolling).
 func (w *driveWorld) publishPersonWords(t *testing.T) {
 	t.Helper()
 	listen := storetest.Listener(t, w.raw.Pool)
@@ -632,8 +474,6 @@ func (w *driveWorld) publishPersonWords(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		// The server's relay sends the delivery intents the seeded posts commit, as cmd/dispatch
-		// wires Deps.Intents: the outbox publishes no event whose intents no relay sends.
 		outbox.New(outbox.Deps{
 			Store: w.raw, Publisher: acceptingPublisher{}, Broker: events.NewBroker(),
 			Listen: listen, RoleClaims: unclaimedRoles{}, Sessions: unclaimedRoles{},

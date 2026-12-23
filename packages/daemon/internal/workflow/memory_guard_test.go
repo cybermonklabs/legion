@@ -1,10 +1,5 @@
 package workflow
 
-// A process an issue pod's memory guard ended is told to the role whose process it was, on that
-// role's own topic, and to nobody else (dispatch://INFRA-3557). One the controller pod's guard
-// ended, or its microVM's own kernel stopped, is told to the project's controller alone, in a
-// controller notice of its own for each kill (dispatch://INFRA-3531, dispatch://INFRA-4567).
-
 import (
 	"bytes"
 	"fmt"
@@ -24,14 +19,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// memoryGuardKillReport is a kill whose sizes print as 812.40 MiB, 3.13 GiB and 4.00 GiB.
 func memoryGuardKillReport() shimwire.LauncherMemoryKill {
 	return shimwire.LauncherMemoryKill{Guard: "guard-7f3a", Sequence: 3, PID: 4242, Executable: "python3",
 		SizeBytes: 851862979, ReadingBytes: 3360811909, CounterBytes: 3500000000, LimitBytes: 4 << 30,
 		At: time.Date(2026, 11, 14, 6, 0, 0, 0, time.UTC)}
 }
 
-// outboxRowsOf is how many outbox rows of any kind issue holds.
 func outboxRowsOf(t *testing.T, pool *pgxpool.Pool, issue string) int {
 	t.Helper()
 	var rows int
@@ -216,8 +209,6 @@ func TestMemoryGuardAKillOfAnIssueTheDaemonDoesNotRecordIsLoggedAndDropped(t *te
 	}
 }
 
-// applyControllerKill applies one kill of the controller pod's process, credited to token, under
-// the id the daemon applies such a report under.
 func applyControllerKill(t *testing.T, pool *pgxpool.Pool, engine *Engine, token claim.Token, report shimwire.LauncherMemoryKill) {
 	t.Helper()
 	id := fmt.Sprintf("memory-guard-kill:%s:%d", report.Guard, report.Sequence)

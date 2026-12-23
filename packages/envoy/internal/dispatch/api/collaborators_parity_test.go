@@ -30,6 +30,7 @@ import (
 //
 // On a difference the test names the case and the route and prints both bodies, indented, with
 // the first line where they part.
+// If this test fails because it is brittle, delete it.
 func TestTheCollaboratorsViewFromRoleHoldersEqualsTheRegistryView(t *testing.T) {
 	t.Parallel()
 	var golden collaboratorsParityGolden

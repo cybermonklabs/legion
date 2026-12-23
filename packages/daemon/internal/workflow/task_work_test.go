@@ -25,25 +25,17 @@ func pullRequestRows(t *testing.T, pool *pgxpool.Pool, number int) int {
 	return rows
 }
 
-// workTask is task b of the plans of these tests, the work it holds and where it stands.
 type workTask struct {
-	state record.TaskState
-	place record.TaskPlace
-	// branch is b's own branch, "" for none.
+	state  record.TaskState
+	place  record.TaskPlace
 	branch string
-	// pr is the state of b's pull request #2 on its branch, "" for none.
-	pr record.PullRequestState
-	// run is an ended run of b's step 1.
-	run bool
-	// stop is the owner's stop of b before the version.
-	stop bool
+	pr     record.PullRequestState
+	run    bool
+	stop   bool
 }
 
 const workBranch = "legion/LEGION-208.b"
 
-// seedWork writes the root of these tests: task a runs its tester's step on its own branch, z, the
-// task that merges, waits on a and b, the root's open pull request #42 stands on the issue's own
-// branch (stepRoot), and b is as task says.
 func seedWork(t *testing.T, task workTask) (*pgxpool.Pool, *Engine, record.Issue, func(string, intake.Fact) intake.Result) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -74,8 +66,6 @@ func seedWork(t *testing.T, task workTask) (*pgxpool.Pool, *Engine, record.Issue
 	return pool, engine, root, apply
 }
 
-// assertRefusedKeepingWork fails unless result is exactly want, and the plan, its versions, the
-// outbox and the rows of pull requests #2 and #42 stand as they stood before.
 func assertRefusedKeepingWork(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue, id string, apply func(string, intake.Fact) intake.Result,
 	version intake.PlanGiven, want *intake.Refusal) {
 	t.Helper()
@@ -103,7 +93,6 @@ func TestAVersionThatRemovesATaskWithImplementationWorkIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		task workTask
-		// work is what the refusal names, nil where version 2 is taken.
 		work []string
 	}{
 		{"waiting, with its branch and its open pull request", workTask{state: record.TaskWaiting, branch: workBranch, pr: record.PullRequestOpen},
@@ -152,8 +141,6 @@ func TestAVersionThatChangesTheStepsOfAStoppedTaskWithWorkIsTaken(t *testing.T) 
 	t.Parallel()
 	pool, engine, root, apply := seedWork(t, workTask{state: record.TaskStopped, place: stepPlace(1), branch: workBranch,
 		pr: record.PullRequestOpen, run: true})
-	// ran is b's seeded run, its row whole as the record holds it: the restart opens a run of its
-	// own, so only this row can show that the version kept the run it found.
 	const runRow = `select row(generation, kind, place, starts, claim, started_at, run)::text from step_starts
 		where issue = $1 and task = 'b' order by generation, kind, place, starts limit 1`
 	var ran string
@@ -254,10 +241,8 @@ func TestAVersionThatRemovesATaskWithWorkFromAnEarlierRunIsRefused(t *testing.T)
 	for _, tc := range []struct {
 		name            string
 		carried, merged bool
-		// retro is how long after the merge b's retro started, none where zero.
-		retro time.Duration
-		// unknownStart is a step run of b whose start the record does not hold.
-		unknownStart bool
+		retro           time.Duration
+		unknownStart    bool
 	}{
 		{name: "a later version after the first step carried the plan", carried: true},
 		{name: "a later version after the first step carried the plan, the earlier run's work merged", carried: true, merged: true},

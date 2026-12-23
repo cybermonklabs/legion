@@ -48,40 +48,28 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// checkStatesBlock is check block id carrying attributes, with words as its text.
 func checkStatesBlock(id, attributes, words string) string {
 	return ":::check{#" + id + " " + attributes + "}\n" + words + "\n:::\n"
 }
 
-// checkStatesJob is the CI job k3 names: its runs are what the listener's record holds of it.
 const checkStatesJob = "acme-unit"
 
-// checkStatesTwoChecks is the Verification document of most of these tests: k1 and k2, two
-// ordinary `before_merge` checks, in that order.
 var checkStatesTwoChecks = checkStatesBlock("k1", ciCheckOrdinary, "The server records a result against a check.") + "\n" +
 	checkStatesBlock("k2", ciCheckOrdinary, "The server answers a read of the results.")
 
-// checkStatesWithCI adds k3, a check CI proves: its ci_check names checkStatesJob, whose runs the
-// listener's record holds at each head.
 var checkStatesWithCI = checkStatesTwoChecks + "\n" +
 	checkStatesBlock("k3", ciCheckOrdinary+` ci_check="`+checkStatesJob+`"`, "CI builds the server at the head.")
 
-// checkStatesTestSchedule is the production schedule with a short gap, so a loop a test runs is
-// quick to answer; the retry and its ceiling are production's, which the test of a failed read
-// reads back.
 var checkStatesTestSchedule = checkStatesSchedule{
 	minGap: 50 * time.Millisecond, retry: 30 * time.Second, retryMax: 10 * time.Minute,
 	batch: 20, rounds: 5,
 }
 
-// gitHubTrap is a stand-in for GitHub's API that serves every path, answers each request 500 and
-// logs its method and path. newGitHubTrap's cleanup fails the test on any request it logged.
 type gitHubTrap struct {
 	mu       sync.Mutex
 	requests []string
 }
 
-// newGitHubTrap starts a gitHubTrap for t and answers it and its address.
 func newGitHubTrap(t *testing.T) (*gitHubTrap, string) {
 	t.Helper()
 	trap := &gitHubTrap{}
@@ -100,23 +88,17 @@ func newGitHubTrap(t *testing.T) (*gitHubTrap, string) {
 	return trap, server.URL
 }
 
-// logged is every request the trap took, in order.
 func (g *gitHubTrap) logged() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.requests)
 }
 
-// settlerServerOptions is what a settler's server is built of beside its database: the
-// listener's CI record it reads, and whether it runs no CI reconcile pass.
 type settlerServerOptions struct {
 	ciRecords         delivery.CIRecords
 	currentHeadExpiry bool
 }
 
-// newSettlerServer is a server on database, as a second process on the rig's database is, whose
-// GitHub client is a gitHubTrap of its own, App key and all, and whose deps the settler is built
-// of (newCheckStatesSettler, Background.RunCheckStates).
 func newSettlerServer(t *testing.T, database *store.Store, options settlerServerOptions) (*server, *gitHubTrap) {
 	t.Helper()
 	trap, base := newGitHubTrap(t)
@@ -127,12 +109,6 @@ func newSettlerServer(t *testing.T, database *store.Store, options settlerServer
 	return served, trap
 }
 
-// checkStatesRig is a Dispatch on a database of its own, whose server, handler, records every
-// write a test makes and holds no GitHub client, with project ACME, whose default repository is
-// ciJobRepository, and its issue ACME-1, issue, whose Verification document, verification, a test
-// gives; the listener's CI record on a NATS server of the rig's own (ciRecordRig); and a settler
-// built of the deps of a second server on the same database (newSettlerServer), on a lease
-// connection of the rig's own lease pool.
 type checkStatesRig struct {
 	handler      http.Handler
 	database     *store.Store
@@ -145,11 +121,6 @@ type checkStatesRig struct {
 	settler      *checkStatesSettler
 }
 
-// checkStatesRigOptions are what a rig is built with beyond its Verification document: whether
-// the settler's process runs no CI reconcile pass; and whether the listener's store asks Dispatch
-// to verify a settlement (cistore.WithVerify). The CI bucket keeps an hour's MaxAge in every rig
-// (newCIRecordRigOf). noSummaryLoop is the settlement rig's (newCISettlementRigWith): the listener
-// runs no summary loop, so a test makes the listener's claims and settlements itself.
 type checkStatesRigOptions struct {
 	currentHeadExpiry bool
 	ciVerify          bool
@@ -161,13 +132,10 @@ func newCheckStatesRig(t *testing.T, verification string) *checkStatesRig {
 	return newCheckStatesRigWith(t, verification, checkStatesRigOptions{})
 }
 
-// newCheckStatesRigWith is newCheckStatesRig with options.
 func newCheckStatesRigWith(t *testing.T, verification string, options checkStatesRigOptions) *checkStatesRig {
 	t.Helper()
 	ci := newCIRecordRigOf(t, options.ciVerify)
 	handler, database, _ := newTestServer(t, testServerOptions{})
-	// The settler's reader of the record reads each head under every case spelling of its
-	// repository's name, as the process's own does (cmd/dispatch, cistore.WithSettlerLookup).
 	ci.reader = ci.settlerReader()
 	served, trap := newSettlerServer(t, database, settlerServerOptions{ciRecords: ci.reader, currentHeadExpiry: options.currentHeadExpiry})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
@@ -185,11 +153,8 @@ func newCheckStatesRigWith(t *testing.T, verification string, options checkState
 	return r
 }
 
-// ciJobProject is the project of the rig's issues.
 const ciJobProject = "ACME"
 
-// newSettler is a settler of the rig's settler server on a reservation of its own, as another
-// process's settler holds a lease connection of its own.
 func (r *checkStatesRig) newSettler(t *testing.T, caller string) *checkStatesSettler {
 	t.Helper()
 	leases, err := r.callers.For(caller)
@@ -199,7 +164,6 @@ func (r *checkStatesRig) newSettler(t *testing.T, caller string) *checkStatesSet
 	return newCheckStatesSettler(r.served.deps, leases, checkStatesTestSchedule, checkStatesHooks{})
 }
 
-// fileIssue files one more issue of project ACME, with no Verification document, and answers it.
 func (r *checkStatesRig) fileIssue(t *testing.T, title string) string {
 	t.Helper()
 	filed := dispatchRequest(t, r.handler, http.MethodPost, "/api/v1/issues",
@@ -210,8 +174,6 @@ func (r *checkStatesRig) fileIssue(t *testing.T, title string) string {
 	return decodeBody[model.Issue](t, filed).Key
 }
 
-// upload uploads text as issue's Verification document, as its first version or its next one,
-// and waits for the block index to settle it.
 func (r *checkStatesRig) upload(t *testing.T, issue, text string) string {
 	t.Helper()
 	id := uploadDocument(t, r.handler, "/api/v1/issues/"+issue, "verification.md", text).Artifact.ID
@@ -219,7 +181,6 @@ func (r *checkStatesRig) upload(t *testing.T, issue, text string) string {
 	return id
 }
 
-// exec runs one statement on the rig's database.
 func (r *checkStatesRig) exec(t *testing.T, sql string, args ...any) {
 	t.Helper()
 	if _, err := r.database.Pool.Exec(context.Background(), sql, args...); err != nil {
@@ -227,14 +188,11 @@ func (r *checkStatesRig) exec(t *testing.T, sql string, args ...any) {
 	}
 }
 
-// owe marks issue owed, as a write with no row of its own does.
 func (r *checkStatesRig) owe(t *testing.T, issue string) {
 	t.Helper()
 	r.exec(t, `select check_states_owe($1)`, issue)
 }
 
-// checkStatesEvent is one stored check.state_changed event: its owner's sequence, its issue, its
-// actor and its payload, as stored and as decoded.
 type checkStatesEvent struct {
 	Seq     int64
 	Issue   string
@@ -243,7 +201,6 @@ type checkStatesEvent struct {
 	Payload model.CheckStateChangedEventPayload
 }
 
-// check is the payload's check, "" in the set form.
 func (e checkStatesEvent) check() string {
 	if e.Payload.Check == nil {
 		return ""
@@ -251,7 +208,6 @@ func (e checkStatesEvent) check() string {
 	return *e.Payload.Check
 }
 
-// state is the payload's state, "" in the set form.
 func (e checkStatesEvent) state() string {
 	if e.Payload.State == nil {
 		return ""
@@ -259,8 +215,6 @@ func (e checkStatesEvent) state() string {
 	return *e.Payload.State
 }
 
-// line is the event as one line a failure prints: issue, check, repository, head, state, reason
-// and CI case.
 func (e checkStatesEvent) line() string {
 	check := e.check()
 	if check == "" {
@@ -277,7 +231,6 @@ func eventLines(events []checkStatesEvent) []string {
 	return lines
 }
 
-// checkStateEventsAfter is every check.state_changed event above id, in id order.
 func checkStateEventsAfter(t *testing.T, database *store.Store, id int64) []checkStatesEvent {
 	t.Helper()
 	return checkStateEventsAfterOn(t, testwait.Context(t), database, id)
@@ -314,7 +267,6 @@ func checkStateEventsAfterOn(t *testing.T, ctx context.Context, database *store.
 	return events
 }
 
-// dueCheckStateMarks is how many marks of any issue are due.
 func dueCheckStateMarks(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var count int
@@ -325,7 +277,6 @@ func dueCheckStateMarks(t *testing.T, database *store.Store) int {
 	return count
 }
 
-// marksOf is how many marks issue holds, due or not.
 func marksOf(t *testing.T, database *store.Store, issue string) int {
 	t.Helper()
 	var count int
@@ -336,7 +287,6 @@ func marksOf(t *testing.T, database *store.Store, issue string) int {
 	return count
 }
 
-// checkStateMark is one row of check_states_owed.
 type checkStateMark struct {
 	id       int64
 	failures int64
@@ -344,7 +294,6 @@ type checkStateMark struct {
 	dueAt    time.Time
 }
 
-// marksHeld is every mark issue holds, in id order, each with when it falls due from now.
 func marksHeld(t *testing.T, database *store.Store, issue string) []checkStateMark {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -377,7 +326,6 @@ func wantRetryDuring(t *testing.T, marks []checkStateMark, began, ended time.Tim
 	}
 }
 
-// markIDs is the ids of marks, in their order.
 func markIDs(marks []checkStateMark) []int64 {
 	ids := make([]int64, 0, len(marks))
 	for _, mark := range marks {
@@ -386,16 +334,11 @@ func markIDs(marks []checkStateMark) []int64 {
 	return ids
 }
 
-// settleOwed runs the rig's settler's pass until no mark is due, at most 20 passes, and answers
-// the check.state_changed events those passes appended, oldest first. Marks still due after the
-// 20th pass fail the test without ending it, so the test's own assertion on the events says what
-// the settles did not publish.
 func settleOwed(t *testing.T, rig *checkStatesRig) []checkStatesEvent {
 	t.Helper()
 	return settleOwedBy(t, rig.database, rig.settler)
 }
 
-// settleOwedBy is settleOwed with settler's passes, on database.
 func settleOwedBy(t *testing.T, database *store.Store, settler *checkStatesSettler) []checkStatesEvent {
 	t.Helper()
 	ctx := poolguard.WithTransactionTracking(t.Context())
@@ -410,8 +353,6 @@ func settleOwedBy(t *testing.T, database *store.Store, settler *checkStatesSettl
 	return checkStateEventsAfter(t, database, after)
 }
 
-// settleBy runs one settle of the rig's issue by settler, failing the test unless it ran and
-// left no due mark, and answers the events it appended.
 func settleBy(t *testing.T, rig *checkStatesRig, settler *checkStatesSettler) []checkStatesEvent {
 	t.Helper()
 	after := lastEventID(t, rig.database)
@@ -422,8 +363,6 @@ func settleBy(t *testing.T, rig *checkStatesRig, settler *checkStatesSettler) []
 	return checkStateEventsAfter(t, rig.database, after)
 }
 
-// stateWant is one event a test expects: the check ("" for the set form), the head, the state
-// and the reason.
 type stateWant struct {
 	check, head, state, reason string
 }
@@ -440,7 +379,6 @@ func wantOf(event checkStatesEvent) stateWant {
 	return stateWant{check: event.check(), head: event.Payload.Head, state: event.state(), reason: event.Payload.Reason}
 }
 
-// wantEvents fails the test unless events are exactly want, in order.
 func wantEvents(t *testing.T, what string, events []checkStatesEvent, want ...stateWant) {
 	t.Helper()
 	got := make([]stateWant, 0, len(events))
@@ -452,7 +390,6 @@ func wantEvents(t *testing.T, what string, events []checkStatesEvent, want ...st
 	}
 }
 
-// wantEventSet fails the test unless events are want in any order.
 func wantEventSet(t *testing.T, what string, events []checkStatesEvent, want ...stateWant) {
 	t.Helper()
 	got := make([]stateWant, 0, len(events))
@@ -470,7 +407,6 @@ func wantEventSet(t *testing.T, what string, events []checkStatesEvent, want ...
 	}
 }
 
-// eventsOfCheck is the events of check at head among events.
 func eventsOfCheck(events []checkStatesEvent, check, head string) []checkStatesEvent {
 	var of []checkStatesEvent
 	for _, event := range events {
@@ -481,7 +417,6 @@ func eventsOfCheck(events []checkStatesEvent, check, head string) []checkStatesE
 	return of
 }
 
-// eventsAt is the events at head of repo among events.
 func eventsAt(events []checkStatesEvent, repo, head string) []checkStatesEvent {
 	var at []checkStatesEvent
 	for _, event := range events {
@@ -492,8 +427,6 @@ func eventsAt(events []checkStatesEvent, repo, head string) []checkStatesEvent {
 	return at
 }
 
-// publishedState is one row of check_states: the state the settler published for one check at one
-// head.
 type publishedState struct {
 	state  string
 	reason string
@@ -501,8 +434,6 @@ type publishedState struct {
 	ciCase string
 }
 
-// publishedRow is the row of check_states the settler holds for check at head of repo on issue,
-// and false where it holds none.
 func publishedRow(t *testing.T, database *store.Store, issue, repo, head, check string) (publishedState, bool) {
 	t.Helper()
 	var row publishedState
@@ -519,7 +450,6 @@ func publishedRow(t *testing.T, database *store.Store, issue, repo, head, check 
 	return row, true
 }
 
-// holdsPublishedSet reports whether the settler holds a set at this identity.
 func holdsPublishedSet(t *testing.T, database *store.Store, issue, repo, head string) bool {
 	t.Helper()
 	var held bool
@@ -530,8 +460,6 @@ func holdsPublishedSet(t *testing.T, database *store.Store, issue, repo, head st
 	return held
 }
 
-// publishedHeads is each head the settler holds a set of checks at for issue, as repo@head, in
-// order.
 func publishedHeads(t *testing.T, database *store.Store, issue string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
@@ -546,8 +474,6 @@ func publishedHeads(t *testing.T, database *store.Store, issue string) []string 
 	return heads
 }
 
-// computedState is the state a fresh compute of settler gives check at head of repo on issue,
-// and false where the compute holds none there.
 func computedState(t *testing.T, settler *checkStatesSettler, issue, repo, head, check string) (checkStateAt, bool) {
 	t.Helper()
 	computed, err := settler.compute(poolguard.WithTransactionTracking(t.Context()), issue)
@@ -567,8 +493,6 @@ func computedState(t *testing.T, settler *checkStatesSettler, issue, repo, head,
 	return checkStateAt{}, false
 }
 
-// wantPublishedIsComputed fails the test unless the published state of check at head is the
-// state a fresh compute gives it, and no mark of the rig's issue is left.
 func wantPublishedIsComputed(t *testing.T, what string, rig *checkStatesRig, check, head string) {
 	t.Helper()
 	computed, found := computedState(t, rig.settler, rig.issue, ciJobRepository, head, check)
@@ -588,9 +512,6 @@ func wantPublishedIsComputed(t *testing.T, what string, rig *checkStatesRig, che
 	}
 }
 
-// writerFail inserts a tester's fail of check at commit on the rig's issue with plain SQL, through
-// exec, as a writer that runs no code of this build writes a result: the check's version and
-// digest read from the block index.
 func writerFail(t *testing.T, rig *checkStatesRig, exec func(context.Context, string, ...any) error, check, commit string) {
 	t.Helper()
 	if err := exec(context.Background(), `
@@ -604,9 +525,6 @@ func writerFail(t *testing.T, rig *checkStatesRig, exec func(context.Context, st
 	}
 }
 
-// storedResult inserts role's verdict of check at commit on the rig's issue with plain SQL, its
-// row naming repo as the repository of its commit ("" for none, the issue's own), and answers its
-// id.
 func storedResult(t *testing.T, rig *checkStatesRig, check, role, verdict, commit, repo string) string {
 	t.Helper()
 	var id string
@@ -627,9 +545,6 @@ func storedResult(t *testing.T, rig *checkStatesRig, check, role, verdict, commi
 	return id
 }
 
-// pushHead writes repo's pull request number open at sha, credited to issue, through the writer
-// every intake and reconcile write goes through, at the event time at: a `synchronize` that left
-// before where before is not empty, an `opened` otherwise.
 func pushHead(t *testing.T, database *store.Store, repo string, number int, before, sha, issue string, at time.Time) {
 	t.Helper()
 	attributed := issue
@@ -646,11 +561,6 @@ func pushHead(t *testing.T, database *store.Store, repo string, number int, befo
 	}
 }
 
-// holdOnce is a settler hook that holds the first settle that reaches it until release is
-// called, and closes reached when it does. It also
-// returns once its test's context ends, which comes before every cleanup of the test: a cleanup
-// that stops a loop waits for the loop's settle, and a settle still held there would never end,
-// whatever order the test registered its cleanups in.
 type holdOnce struct {
 	reached chan struct{}
 	unblock chan struct{}
@@ -685,7 +595,6 @@ func (h *holdOnce) await(t *testing.T, what string) {
 	testwait.Receive(t, what+" to reach its hook", h.reached)
 }
 
-// runCheckStatesLoop runs run, a settler's loop, on wake until the test ends or stop is called.
 func runCheckStatesLoop(t *testing.T, run func(ctx context.Context, wake <-chan struct{}), wake <-chan struct{}) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -702,8 +611,6 @@ func runCheckStatesLoop(t *testing.T, run func(ctx context.Context, wake <-chan 
 	return stop
 }
 
-// revision is the revision of the key of pull request number of owner/repo at sha in the CI
-// bucket: a write of the record moves it.
 func (r *ciRecordRig) revision(owner, repo string, number int, sha string) uint64 {
 	r.t.Helper()
 	entry, err := r.bucket().Get(testnats.Context(r.t), cistore.Key(owner, repo, strconv.Itoa(number), sha))
@@ -713,8 +620,6 @@ func (r *ciRecordRig) revision(owner, repo string, number int, sha string) uint6
 	return entry.Revision()
 }
 
-// settlerReader is a reader of the rig's bucket opened as the settler's is, which reads a head
-// under every case spelling of its repository's name (cistore.WithSettlerLookup).
 func (r *ciRecordRig) settlerReader() *cistore.Reader {
 	r.t.Helper()
 	js, err := r.conn.JetStream(testnats.MaxWait(r.t))

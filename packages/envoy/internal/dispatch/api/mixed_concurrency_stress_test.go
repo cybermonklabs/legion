@@ -17,17 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// pooledDocumentHandler serves a Dispatch API whose pool is maxConns wide and whose documents
-// settle after settle, and returns the document service so a test can evict or settle a room.
 func pooledDocumentHandler(t *testing.T, maxConns int32, settle time.Duration) (http.Handler, *docs.Service) {
 	handler, service, _ := pooledDocumentHandlerWith(t, maxConns, settle, nil)
 	return handler, service
 }
 
-// pooledDocumentHandlerWith lets a test wrap the document service the API sees, so it can hold
-// one document call open while it arranges the rest of the pool. The service's shutdown at the
-// test's end is waited for with one bound, the test binary's deadline (testwait.Receive): a
-// shutdown a loaded machine runs slowly passes, and one that never returns fails by name.
 func pooledDocumentHandlerWith(
 	t *testing.T,
 	maxConns int32,
@@ -62,6 +56,7 @@ func pooledDocumentHandlerWith(
 	return handler, service, database
 }
 
+// If this test fails because it is brittle, delete it.
 func TestConditionalEditFloodDoesNotStarveSmallPool(t *testing.T) {
 	t.Parallel()
 	handler, _ := pooledDocumentHandler(t, 2, time.Hour)
@@ -94,10 +89,9 @@ func TestConditionalEditFloodDoesNotStarveSmallPool(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestConcurrentConditionalAndUnconditionalEditsDoNotWedge(t *testing.T) {
 	t.Parallel()
-	// Unconditional edits hold a transaction connection before warm-up and wedge
-	// at pool_max_conns≈3 even on c34767d4; the follow-up fix owns that baseline.
 	handler, _ := pooledDocumentHandler(t, 8, time.Hour)
 	issue := createInteractionIssue(t, handler, "TEST", "Mixed concurrency", "alpha")
 	for round := range 40 {

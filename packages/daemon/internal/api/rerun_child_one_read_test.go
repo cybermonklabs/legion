@@ -37,8 +37,7 @@ func TestRerunChildBeforeTheDaemonTookTheBacklogSaysToWait(t *testing.T) {
 	const restart = "LEGION-209 is in phase planning, so rerun_child cannot run it again now. The restart of a running child is backlog, then rerun_child. " +
 		"Write backlog on LEGION-209 first (dispatch issue-update --issue LEGION-209 --status backlog). Then call rerun_child again when read_record shows LEGION-209 at phase done."
 	for _, tc := range []struct {
-		name string
-		// shows is the status Dispatch shows for the child, "" for a read that fails.
+		name  string
 		shows string
 		want  string
 	}{

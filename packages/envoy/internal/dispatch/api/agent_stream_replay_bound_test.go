@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// withheldReplay is a session whose answer to a replay never comes: its Replay hands the context
-// it is given to asked and waits for that context to end.
 type withheldReplay struct {
 	agentstream.Source
 	asked chan<- context.Context
@@ -44,8 +42,6 @@ func TestAReplayWhoseAnswerNeverComesEndsAtTheReplayTimeout(t *testing.T) {
 		bound := fake.Now().Add(agentStreamReplayTimeout)
 		asked := make(chan context.Context, 1)
 		done := make(chan replayAnswer, 1)
-		// Every way out of the test ends the withheld replay, so a failure reads by its name and
-		// not as a bubble whose goroutine never ends.
 		viewer, leave := context.WithCancel(t.Context())
 		defer leave()
 		go func() {
@@ -53,15 +49,11 @@ func TestAReplayWhoseAnswerNeverComesEndsAtTheReplayTimeout(t *testing.T) {
 			done <- replay.state
 		}()
 		replaying := testwait.Receive(t, "the replay to ask the session", asked)
-		// The fake's deadline context reports its parent's Deadline, and the parent here has none,
-		// so a deadline here is one of another clock that can end the wait before the bound.
 		if deadline, set := replaying.Deadline(); set {
 			t.Fatalf("the replay's wait for the session carries a deadline at %s, which can end it before its bound %s", deadline, agentStreamReplayTimeout)
 		}
 		stillWaiting := func(when string) {
 			t.Helper()
-			// These come before the bound's check: a replay that ended early disarms its bound as
-			// it returns, and would then read as one that armed none.
 			if err := replaying.Err(); err != nil {
 				t.Fatalf("%s, the replay's wait for the session ended with %v before its bound %s", when, err, agentStreamReplayTimeout)
 			}

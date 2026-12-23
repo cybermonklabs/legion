@@ -21,15 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// provenSessionsRow is a project as a route answers it. ProvenSessions is nil where the answer
-// carries no proven_sessions, so an absent field is not read as a setting that is off.
 type provenSessionsRow struct {
 	Key            string `json:"key"`
 	ProvenSessions *bool  `json:"proven_sessions"`
 }
 
-// answeredProvenSessions is the proven_sessions of the project response answers. It fails t unless
-// response answered status, and when the answer carries no proven_sessions.
 func answeredProvenSessions(t *testing.T, what string, status int, response *httptest.ResponseRecorder) bool {
 	t.Helper()
 	if response.Code != status {
@@ -42,8 +38,6 @@ func answeredProvenSessions(t *testing.T, what string, status int, response *htt
 	return *row.ProvenSessions
 }
 
-// listedProvenSessions is project's proven_sessions as GET /api/v1/projects lists it. It fails t
-// when the list does not hold the project, or holds it with no proven_sessions.
 func listedProvenSessions(t *testing.T, handler http.Handler, project string) bool {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects", nil, "alice")
@@ -63,9 +57,6 @@ func listedProvenSessions(t *testing.T, handler http.Handler, project string) bo
 	return false
 }
 
-// projectUpdate is a project.updated event: its writer, and the gated steps, the setting and the
-// default repository of the project row its payload carries, provenSessions nil where the payload
-// carries no proven_sessions and defaultRepo nil where it carries no default_repo.
 type projectUpdate struct {
 	actor          model.Actor
 	gatedSteps     []string
@@ -73,7 +64,6 @@ type projectUpdate struct {
 	defaultRepo    *string
 }
 
-// latestProjectUpdate is the last project.updated event of project.
 func latestProjectUpdate(t *testing.T, database *store.Store, project string) projectUpdate {
 	t.Helper()
 	var actor, payload []byte
@@ -116,8 +106,6 @@ func TestSpecWriteProvenSessionsSettingStartsOffAndEveryWriteNeedsSettings(t *te
 	if answeredProvenSessions(t, "a person's create of "+project, http.StatusCreated, created) {
 		t.Errorf("the create of %s answers proven_sessions true, want false", project)
 	}
-	// requireSetting fails t unless the list shows the setting as want, and the project holds
-	// updates project.updated events.
 	requireSetting := func(t *testing.T, what string, want bool, updates int) {
 		t.Helper()
 		if listed := listedProvenSessions(t, rig.handler, project); listed != want {
@@ -127,8 +115,6 @@ func TestSpecWriteProvenSessionsSettingStartsOffAndEveryWriteNeedsSettings(t *te
 			t.Errorf("%s: %s holds %d project.updated events, want %d", what, project, count, updates)
 		}
 	}
-	// requireWriter fails t unless the last project.updated event of the project records recorded
-	// and carries the setting as want.
 	requireWriter := func(t *testing.T, what string, recorded model.Actor, want bool) {
 		t.Helper()
 		update := latestProjectUpdate(t, rig.database, project)
@@ -140,7 +126,6 @@ func TestSpecWriteProvenSessionsSettingStartsOffAndEveryWriteNeedsSettings(t *te
 			t.Errorf("%s: the project.updated event carries proven_sessions %v, want %t", what, update.provenSessions, want)
 		}
 	}
-	// requireRefused fails t unless response is the 403 of a credential that lacks settings.
 	requireRefused := func(t *testing.T, what string, response *httptest.ResponseRecorder) {
 		t.Helper()
 		if code, _ := refusalOf(t, response); response.Code != http.StatusForbidden || code != apicode.OAuthScopeRequired.V1Name() ||
@@ -258,12 +243,9 @@ func TestAProjectUpdateCarriesTheDefaultRepositoryItsWriteLeft(t *testing.T) {
 		{"a gated-steps publication", map[string]any{"steps": []string{model.GatedStepSpec}, "actor": sessionActor()}, "/gated-steps"},
 	} {
 		t.Run(write.name, func(t *testing.T) {
-			// Each write builds a server and a database of its own, so the two run side by side.
 			t.Parallel()
 			ctx := context.Background()
 			handler, database := newTestHandlerWithStore(t)
-			// A token holding the settings scope, which the proven-sessions PUT needs; the gated-steps
-			// publication needs none.
 			writer := personalTokenHolding(t, database, model.ScopeSettings)
 			const project = "REPO"
 			createAdviceProject(t, handler, project)
@@ -283,7 +265,6 @@ func TestAProjectUpdateCarriesTheDefaultRepositoryItsWriteLeft(t *testing.T) {
 			if early, answeredEarly, _ := storetest.AwaitOwnerLockWaiter(t, database, write.name, answered); answeredEarly {
 				t.Fatalf("%s answered %d %s while this test held %s's owner lock", write.name, early.Code, early.Body.String(), project)
 			}
-			// The default repository changes while the write waits on the project's owner lock.
 			if _, err := holder.Exec(ctx, `update projects set default_repo = 'acme/widgets' where key = $1`, project); err != nil {
 				t.Fatalf("set %s's default repository: %v", project, err)
 			}

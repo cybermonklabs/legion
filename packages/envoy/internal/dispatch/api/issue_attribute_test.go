@@ -246,7 +246,6 @@ func TestAnUnrelatedSchemaRaiseKeepsIssueStaged(t *testing.T) {
 	ctx := context.Background()
 	raisedVersion := pmdoc.BuiltSchemaVersion() + 1
 	deferredVersion := raisedVersion + 1
-	// The elements this build creates, which the unrelated raise must leave creatable.
 	created := map[pmdoc.Element]pmdoc.BlockElementVersions{}
 	for _, element := range []pmdoc.Element{
 		{Kind: pmdoc.AttributeElement, Block: "check", Name: "ci_repo"},
@@ -299,10 +298,6 @@ from graph_nodes where (kind, id) in (('attribute', 'plan_task/issue'), ('supert
 		t.Fatal(err)
 	}
 	schema.Nodes, schema.Marks = own.Nodes, own.Marks
-	// The unrelated release reads the raised version and defers the elements still staged there.
-	// Its manifest comes from the real stored schema, not a hand-built response, and it is
-	// installed as that build's own (pmdoctest.UseBlockSchema), so GET /api/v1/schema/blocks
-	// serves it too: UseManifestForTest would keep serving the capped one Install left.
 	pmdoctest.UseBlockSchema(t, schema)
 	handler, _ := versionBlocksProcess(t, database)
 	_, body := readBlockSchemaRoute(t, handler)

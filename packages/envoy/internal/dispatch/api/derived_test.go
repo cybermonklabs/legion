@@ -15,12 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A write phase is one batch (store.WriteBatch), so a value a statement used to read back from
-// the one before it is derived instead: in SQL, or in the read phase before the batch is built.
-// Each test here checks one such value against the row the write left.
-
-// derivedHandler is an interaction server whose document service settles after an hour, so no
-// settlement writes beside the request under test.
 func derivedHandler(t *testing.T) (http.Handler, *store.Store) {
 	t.Helper()
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {

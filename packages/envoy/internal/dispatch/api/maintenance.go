@@ -21,11 +21,6 @@ import (
 // keeps these statements off any tight loop in production.
 const MaintenanceSweepInterval = time.Minute
 
-// maintenanceLease names the lease one pass of this sweep runs under. The name is the one the
-// suggestion outcome sweep carried this work under before it moved here, and it stays so: during
-// a rolling deploy the earlier build's pass, which swept the keys and the owed deliveries inside
-// its own suggestion pass, and this build's timer still exclude each other on that work, which a
-// new name would not.
 const maintenanceLease = "suggestion-outcomes"
 
 // RunMaintenanceSweep removes request keys past contracts.IdempotencyKeyTTL (sweepRequestKeys)
@@ -57,8 +52,6 @@ func RunMaintenanceSweep(
 	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases, settleDeliveries)
 }
 
-// runMaintenanceSweepOn is RunMaintenanceSweep with its ticks on c (duty.RunLeasedOn), so a test
-// moves a fake to the next tick rather than shortening the interval.
 func runMaintenanceSweepOn(
 	ctx context.Context, c clock.Clock, pool *store.Pool, interval time.Duration, leases duty.Leases,
 	settleDeliveries func(context.Context) error,
@@ -68,12 +61,6 @@ func runMaintenanceSweepOn(
 	})
 }
 
-// maintenancePass is one pass of RunMaintenanceSweep, the work it runs under maintenanceLease at
-// each tick: the Idempotency-Key sweep, the DPoP proof sweep, the answer run sweep and the search
-// record sweep, in that order, then the owed deliveries' settle where settleDeliveries is not nil.
-// Each sweep's failure is logged and the next still runs. A test triggers one pass by calling it,
-// rather than running the loop on an interval shortened to bring a tick sooner.
-// The meaning-vector owner repair also runs between the answer run and search record sweeps.
 func maintenancePass(ctx context.Context, pool *store.Pool, settleDeliveries func(context.Context) error) {
 	if err := sweepRequestKeys(ctx, pool); err != nil {
 		slog.Warn("dispatch: idempotency key sweep failed", "error", err)

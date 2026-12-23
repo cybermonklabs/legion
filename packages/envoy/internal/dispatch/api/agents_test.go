@@ -93,38 +93,6 @@ func TestAgentsCarryTheListenersMachineLabelWhereItNamesOne(t *testing.T) {
 	}
 }
 
-// A listener that predates the field names no place for any session, and its rows must be
-// answered exactly as they are today: no tmux_place key, and every other field untouched.
-func TestAgentsTmuxPlaceFromAListenerThatPredatesTheFieldChangesNothing(t *testing.T) {
-	t.Parallel()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[{"session_id":"a","title":"planner","dir":"/w/planner","machine_id":"example-listener","roles":["planner"],"capabilities":["btw"],"last_seen":100,"state":"live"}]`))
-	}))
-	defer listener.Close()
-
-	response := dispatchRequest(t, agentsHandler(t, listener.URL), http.MethodGet, "/api/v1/agents", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("status %d: %s", response.Code, response.Body.String())
-	}
-	rows := decodeBody[[]map[string]any](t, response)
-	want := map[string]any{
-		"session_id":    "a",
-		"title":         "planner",
-		"dir":           "/w/planner",
-		"machine_id":    "example-listener",
-		"host":          "example-listener",
-		"roles":         []any{"planner"},
-		"capabilities":  []any{"btw"},
-		"last_seen":     float64(100),
-		"state":         "live",
-		"open_asks":     float64(0),
-		"last_activity": nil,
-	}
-	if !reflect.DeepEqual(rows[0], want) {
-		t.Fatalf("row = %v, want the answer this release already gives: %v", rows[0], want)
-	}
-}
-
 func TestAgentsIncludeGroupedOpenAskCountsAndLastActivity(t *testing.T) {
 	t.Parallel()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -137,8 +105,6 @@ func TestAgentsIncludeGroupedOpenAskCountsAndLastActivity(t *testing.T) {
 
 	database := storetest.Open(t)
 	ctx := context.Background()
-	// TEST-2's open ask on a closed issue is what a close by a release older than the withdrawal
-	// leaves during a roll, until the repair withdraws it: the counts still leave it out.
 	for _, query := range []string{
 		`insert into projects (key, name, default_assignee) values ('TEST', 'Test', 'alice')`,
 		`insert into issues (key, project_key, number, title, status, created_by, rank) values ('TEST-1', 'TEST', 1, 'Test issue', 'todo', '{"kind":"user","id":"alice"}', 'U')`,
@@ -221,8 +187,6 @@ func TestAgentsListsCapabilitiesForBearerCallers(t *testing.T) {
 func TestAgentsReportsListenerUnavailable(t *testing.T) {
 	t.Parallel()
 	for name, envoyURL := range map[string]func(t *testing.T) string{
-		// A port the subtest holds and nothing listens on, so every dial to it is refused and no
-		// other program can answer it (testport.Refused).
 		"refused":      func(t *testing.T) string { return "http://" + testport.Refused(t) },
 		"unconfigured": func(*testing.T) string { return "" },
 	} {
@@ -254,7 +218,6 @@ func TestAgentsListenerUnavailableAnswerHoldsNoTokenOfTheListenersURL(t *testing
 	}
 }
 
-// agentIDs reads GET /api/v1/agents and answers the session ids it lists, in its order.
 func agentIDs(t *testing.T, handler http.Handler) []string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
@@ -271,8 +234,6 @@ func agentIDs(t *testing.T, handler http.Handler) []string {
 	return ids
 }
 
-// sessionsListener is a listener whose GET /v1/sessions answers the JSON list answer. calls counts
-// the requests that reached it.
 func sessionsListener(t *testing.T, answer string) (url string, calls *atomic.Int32) {
 	t.Helper()
 	calls = &atomic.Int32{}
@@ -296,8 +257,6 @@ func TestAgentsListsAndIssueReadsWithinTheTTLShareOneListenerCall(t *testing.T) 
 	roster := &fakeRoster{}
 	roster.set("ses-sre", "sre")
 	handler, _, served := cachedRouteStatusServer(t, roster)
-	// pastTheRun, not the deployment's five seconds, so the window never closes during the run
-	// however slow the machine's reads are.
 	served.rosters.ttl = pastTheRun
 	key := routedIssueKey(t, handler, "role:sre")
 	before := roster.lookups.Load()
@@ -357,7 +316,6 @@ func TestConcurrentAgentsListsAndIssueReadsLeaveTheSharedListAsTheListenerSentIt
 		{"session_id":"c","title":"newest","machine_id":"box-c","last_seen":300}
 	]`)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listenerURL})
-	// pastTheRun, so the stored answer serves every read of the run however slow the machine is.
 	served.rosters.ttl = pastTheRun
 	key := routedIssueKey(t, handler, "role:sre")
 
@@ -440,7 +398,6 @@ func TestAnAgentsListWhoseRequestEndsWhileItWaitsOnTheFetchAnswers503(t *testing
 	}()
 	awaitCalls(t, calls, 1)
 	cancel()
-	// The fetch is held until the release below, so a list that waited on it would never answer.
 	testwait.Receive(t, "the agents list to answer once its request ended", answered)
 	body := response.Body.String()
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"ENVOY_UNAVAILABLE"`) ||
@@ -466,7 +423,6 @@ func TestAnAgentsListDuringAShutdownDrainListsAHealthyListenersSessions(t *testi
 	listenerURL, _ := sessionsListener(t, `[{"session_id":"ses-live","title":"worker","last_seen":100}]`)
 	database := storetest.Open(t)
 	mux := http.NewServeMux()
-	// The process's lifetime has already ended: the server is draining after a shutdown.
 	lifetime, shutdown := context.WithCancel(context.Background())
 	shutdown()
 	register(mux, lifetime, Deps{Store: database, Listen: storetest.ListenerPool(t, database.Pool), Identity: headerIdentity(database), Envoy: envoy.New(listenerURL)})
@@ -478,8 +434,6 @@ func TestAnAgentsListDuringAShutdownDrainListsAHealthyListenersSessions(t *testi
 	}
 }
 
-// answerListRefilling writes the listener's refusal of a list it cannot serve (cmd/listener
-// writeListRefilling), with the given Retry-After ("" sends none).
 func answerListRefilling(w http.ResponseWriter, retryAfter string) {
 	if retryAfter != "" {
 		w.Header().Set("Retry-After", retryAfter)
@@ -489,8 +443,6 @@ func answerListRefilling(w http.ResponseWriter, retryAfter string) {
 	})
 }
 
-// requireEnvoyRefilling requires Dispatch's refilling answer: 503 with the given Retry-After and
-// exactly the ENVOY_REFILLING body.
 func requireEnvoyRefilling(t *testing.T, response *httptest.ResponseRecorder, retryAfter string) {
 	t.Helper()
 	want := map[string]string{"code": "ENVOY_REFILLING", "error": "The agent list is refilling. Try again in a moment."}

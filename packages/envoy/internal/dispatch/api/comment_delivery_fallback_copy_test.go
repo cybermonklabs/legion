@@ -83,7 +83,6 @@ func TestALiveListenerLeavesTheMentionedSessionTheMentionsCopyAlone(t *testing.T
 func TestAFailedMentionOfASessionNothingSkippedLeavesTheCommentCreatedEventAlone(t *testing.T) {
 	t.Parallel()
 	listener, state := newMentionListener(t)
-	// Never released: the send to s2 waits until its caller gives up, and the attempt fails.
 	_ = state.hold("s2")
 	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, envoyTimeout: time.Second, relay: true})
 	issue := createInteractionIssue(t, handler, "TEST", "A failed mention", "before")
@@ -94,15 +93,11 @@ func TestAFailedMentionOfASessionNothingSkippedLeavesTheCommentCreatedEventAlone
 	if session := state.awaitSend(t); session != "s2" {
 		t.Fatalf("the mention's send went to %s, want s2", session)
 	}
-	// The send is still held, so its intent is pending and the event behind it unpublished.
 	before := commentCreatedRow(t, database, created.ID)
 	if before.publishedAt != nil {
 		t.Fatalf("comment.created of %s is published while its mention's intent is still pending", created.ID)
 	}
 
-	// A send the stand-in never answers is a transport failure, which the relay tries again for a
-	// day before it records the attempt failed, so the test runs that day out (the plan's outcome
-	// table, dispatch://INFRA-7343).
 	relayOutOfItsRetries(t, database, created.ID)
 	settled := settledCommentDeliveries(t, database, created.ID)
 	if len(settled) != 1 || settled[0].State != "failed" {
@@ -117,7 +112,6 @@ func TestAFailedMentionOfASessionNothingSkippedLeavesTheCommentCreatedEventAlone
 	}
 }
 
-// commentCreatedState is a comment.created row's payload, as text, and its published_at.
 type commentCreatedState struct {
 	payload     string
 	publishedAt *time.Time
@@ -134,12 +128,6 @@ func commentCreatedRow(t *testing.T, database *store.Store, commentID string) co
 	return row
 }
 
-// claimedRole is the role reader runOutboxUntilSettled resolves a role route through: every role
-// is claimed by one live, self-subscribed session, so the outbox forwards a role route to that
-// holder with a Request the publisher records, the envelope's topic still the role's
-// (outbox's roleForward). A route the outbox must not publish the comment to is then visible as
-// that topic; an outbox with no reader at all would leave every role route pending, and a routed
-// event unpublished.
 type claimedRole struct{}
 
 func (claimedRole) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
@@ -164,9 +152,6 @@ func (claimedRole) LastSeen(string) int64 { return time.Now().UnixMilli() }
 
 func (claimedRole) TTL() time.Duration { return 5 * time.Minute }
 
-// runOutboxUntilSettled runs the outbox through publisher until every event of issueKey is
-// published and every copy of commentID it held back for a resent mention is settled. Its one
-// bound is the test binary's deadline (testwait.Until).
 func runOutboxUntilSettled(t *testing.T, deps Deps, publisher outbox.Publisher, issueKey, commentID string) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -187,9 +172,6 @@ func runOutboxUntilSettled(t *testing.T, deps Deps, publisher outbox.Publisher, 
 	awaitOutboxSettled(t, deps.Store, issueKey, commentID)
 }
 
-// awaitOutboxSettled waits until the outbox running beside the test has published every event of
-// issueKey and settled every copy of commentID it held back for a mention. Its one bound is the
-// test binary's deadline (testwait.Until).
 func awaitOutboxSettled(t *testing.T, database *store.Store, issueKey, commentID string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the outbox to publish every event of %s and settle every copy of %s (unpublished, unsettled)", issueKey, commentID), func() ([2]int, bool) {
@@ -204,9 +186,6 @@ func awaitOutboxSettled(t *testing.T, database *store.Store, issueKey, commentID
 	})
 }
 
-// recordingOutboxPublisher takes every envelope the outbox publishes and records it, a role
-// route's forward to its holder (outbox's roleForward.send) as any other: the envelope's topic is
-// still the role's, so a copy the outbox sent to a role route shows as that role's topic.
 type recordingOutboxPublisher struct {
 	mu    sync.Mutex
 	items []contracts.Envelope
@@ -240,8 +219,6 @@ func (p *recordingOutboxPublisher) PublishAsync(item contracts.Envelope) <-chan 
 	return accepted
 }
 
-// topicsAbout returns, in the order they were published, the topics of the envelopes whose event
-// is about commentID (its comment.created, a comment.delivery, any other).
 func (p *recordingOutboxPublisher) topicsAbout(t *testing.T, commentID string) []string {
 	t.Helper()
 	p.mu.Lock()
@@ -271,7 +248,6 @@ func (p *recordingOutboxPublisher) topicsAbout(t *testing.T, commentID string) [
 func TestAFailedRetryOfAMentionSendsTheCommentToNoNewDestination(t *testing.T) {
 	t.Parallel()
 	listener, state := newMentionListener(t)
-	// Never released: every send to s2 waits until its caller gives up, and its attempt fails.
 	_ = state.hold("s2")
 	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, envoyTimeout: time.Second})
 	issue := createInteractionIssue(t, handler, "TEST", "A moved route", "before")
@@ -284,13 +260,10 @@ func TestAFailedRetryOfAMentionSendsTheCommentToNoNewDestination(t *testing.T) {
 		}
 	}
 	route("role:planner")
-	// A reply in a thread a person started: no route but the issue's reaches s2.
 	root := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{"body": "Where should this go?"}))
 	created := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Are you there?", "reply_to": root.ID, "mentions": []map[string]any{{"target": "session:s2"}},
 	}))
-	// The relay tries a send the stand-in never answers again for a day; the test runs that day
-	// out (dispatch://INFRA-7343's outcome table).
 	relayOutOfItsRetries(t, database, created.ID)
 	if settled := settledCommentDeliveries(t, database, created.ID); len(settled) != 1 || settled[0].State != "failed" {
 		t.Fatalf("the mention whose send never answered = %#v, want its one attempt failed", settled)
@@ -308,9 +281,6 @@ func TestAFailedRetryOfAMentionSendsTheCommentToNoNewDestination(t *testing.T) {
 	if retry.Code != http.StatusCreated {
 		t.Fatalf("retry the mention: status=%d body=%s", retry.Code, retry.Body.String())
 	}
-	// The Retry's answer carries the attempt as it stood when the request's wait for the relay's
-	// outcome ended: the send to s2 is held, so the relay has not settled it by then. It tries it
-	// again for a day as it tried the first, which the test runs out again.
 	relayOutOfItsRetries(t, database, created.ID)
 	retried := settledCommentDeliveries(t, database, created.ID)
 	if len(retried) != 2 || retried[1].Attempt != 2 || retried[1].State != "failed" {
@@ -332,15 +302,12 @@ func TestAFailedRetryOfAMentionSendsTheCommentToNoNewDestination(t *testing.T) {
 	}
 }
 
-// heldCopy is one comment_fallback_copies row a test reads: where it would go, whether a pass has
-// settled it and whether that pass published it.
 type heldCopy struct {
 	destination string
 	settled     bool
 	published   bool
 }
 
-// fallbackCopiesOf is every fallback row the outbox holds for the comment, by destination.
 func fallbackCopiesOf(t *testing.T, database *store.Store, commentID string) []heldCopy {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -360,10 +327,6 @@ func fallbackCopiesOf(t *testing.T, database *store.Store, commentID string) []h
 	return copies
 }
 
-// awaitFallbackCopies waits until the comment has a fallback row for every destination in want
-// and each of them reads settled, and answers the rows then. want is the copies the outbox is to
-// hold; settled says whether to wait for a pass to decide them. Its one bound is the test
-// binary's deadline (testwait.Until).
 func awaitFallbackCopies(
 	t *testing.T, database *store.Store, commentID string, want []string, settled bool,
 ) []heldCopy {
@@ -380,9 +343,6 @@ func awaitFallbackCopies(
 	})
 }
 
-// awaitPublishedCommentCreated waits until the outbox has published the comment.created event of
-// commentID, and answers the destinations it reached. Its one bound is the test binary's deadline
-// (testwait.Until).
 func awaitPublishedCommentCreated(t *testing.T, database *store.Store, commentID string) []string {
 	t.Helper()
 	return testwait.Until(t, "the outbox to publish the comment.created of "+commentID+" (the destinations it reached)", func() ([]string, bool) {
@@ -398,15 +358,6 @@ func awaitPublishedCommentCreated(t *testing.T, database *store.Store, commentID
 	})
 }
 
-// asAnOlderSendersQueuedAttempts makes every pending attempt of the comment one an older build's
-// sender still holds: the delivery intents its write committed are dropped, the claim that write
-// took is renewed, and the attempts are moved back past the lease the outbox waits a send out for
-// (model.DeliveryClaimLapse). That is the one state in which the outbox holds a session's copy as
-// a comment_fallback_copies row (model.MentionResumedSQL): an event whose comment has delivery
-// intents writes no such row at all, its copies waiting on the intent's chain instead (D4), and
-// an attempt no claim holds would be adopted by the intent pass and relayed (W6). The claim is
-// the one a sender writes again every mentionClaimRefresh while its lane is held
-// (dispatch://INFRA-7343).
 func asAnOlderSendersQueuedAttempts(t *testing.T, database *store.Store, commentID string) {
 	t.Helper()
 	ctx := context.Background()

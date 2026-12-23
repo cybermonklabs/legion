@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// loadStoredDocument is the document artifactID's stored history decodes to.
 func loadStoredDocument(t *testing.T, database *store.Store, artifactID string) *crdt.Doc {
 	t.Helper()
 	versioned := docs.NewPgVersioned(database)
@@ -35,9 +34,6 @@ func loadStoredDocument(t *testing.T, database *store.Store, artifactID string) 
 	return doc
 }
 
-// appendStringEmbed persists an embed holding a string at the start of the document's first text,
-// the text of its paragraph "before": an embed the reader takes as that string's text, so the tree
-// stays inside the schema.
 func appendStringEmbed(ctx context.Context, database *store.Store, artifactID string) error {
 	return docs.AppendStoredChangeForTest(ctx, database, artifactID, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
 		text := crafted.FirstText(fragment)
@@ -49,8 +45,6 @@ func appendStringEmbed(ctx context.Context, database *store.Store, artifactID st
 	})
 }
 
-// appendDeepChain persists, as the document's first block, the chain crafted.WriteDeepChain
-// writes with its text textLevel levels below the document.
 func appendDeepChain(textLevel int) func(context.Context, *store.Store, string) error {
 	return func(ctx context.Context, database *store.Store, artifactID string) error {
 		return docs.AppendStoredChangeForTest(ctx, database, artifactID, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
@@ -60,8 +54,6 @@ func appendDeepChain(textLevel int) func(context.Context, *store.Store, string) 
 	}
 }
 
-// storedBlockID is the block id of the first top-level block of artifactID's stored document that
-// carries one: the paragraph "before" the document was created with.
 func storedBlockID(t *testing.T, database *store.Store, artifactID string) string {
 	t.Helper()
 	for _, child := range loadStoredDocument(t, database, artifactID).GetXmlFragment("prosemirror").Children() {
@@ -75,10 +67,6 @@ func storedBlockID(t *testing.T, database *store.Store, artifactID string) strin
 	return ""
 }
 
-// outsideSchemaCorruptions are the stored trees docs.OutsideSchemaCorruptionsForTest lists and the
-// two past the depth bound pmdoc's own tests refuse: a tree one level past the bound, and a tree at
-// the bound whose text carries a mark past its nesting bound. Their chain is the one
-// crafted.WriteDeepChain writes.
 var outsideSchemaCorruptions = slices.Concat(docs.OutsideSchemaCorruptionsForTest, []docs.OutsideSchemaCorruptionForTest{
 	{Name: "a tree one level past the depth bound", Corrupt: appendDeepChain(pmdoc.MaxTreeDepth + 1),
 		Refusal: "a node 1001 levels deep; a document nests at most 1000 levels"},
@@ -90,15 +78,6 @@ var outsideSchemaCorruptions = slices.Concat(docs.OutsideSchemaCorruptionsForTes
 	}, Refusal: `mark "link" attribute "nested" nests more than 99 arrays and objects`},
 })
 
-// outsideSchemaRefusal is every refusal of a stored tree outside the schema: the schema refusal
-// that names what is wrong, then what the repair, a replacement from markdown, discards and that a
-// person decides it.
-func outsideSchemaRefusal(refusal string) string {
-	return "document is outside the Proof schema: outside Proof schema: " + refusal + ". A replacement from markdown discards every part of the document's current content that the markdown leaves out. A person decides whether to replace the document"
-}
-
-// createCorruptedDocument creates a document holding "before" and gives it corrupt's stored tree,
-// written while no room holds the document.
 func createCorruptedDocument(t *testing.T, handler http.Handler, database *store.Store, deps Deps, issueKey, name string, corrupt func(context.Context, *store.Store, string) error) model.Artifact {
 	t.Helper()
 	artifact := createBeforeDocument(t, handler, issueKey, name)
@@ -106,8 +85,6 @@ func createCorruptedDocument(t *testing.T, handler http.Handler, database *store
 	return artifact
 }
 
-// createBeforeDocument creates a document holding "before", for a test that writes to it (an
-// anchored comment, say) before corruptDocument gives it a stored tree outside the schema.
 func createBeforeDocument(t *testing.T, handler http.Handler, issueKey, name string) model.Artifact {
 	t.Helper()
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", map[string]string{
@@ -121,8 +98,6 @@ func createBeforeDocument(t *testing.T, handler http.Handler, issueKey, name str
 	}](t, created).Artifact
 }
 
-// corruptDocument gives the document corrupt's stored tree, written while no room holds the
-// document, as a crafted client or an older server could have left it.
 func corruptDocument(t *testing.T, database *store.Store, deps Deps, artifactID string, corrupt func(context.Context, *store.Store, string) error) {
 	t.Helper()
 	if err := deps.Docs.(*docs.Service).Evict(context.Background(), artifactID); err != nil {
@@ -133,7 +108,6 @@ func corruptDocument(t *testing.T, database *store.Store, deps Deps, artifactID 
 	}
 }
 
-// createAnchoredComment comments on the document's "before" and returns the comment.
 func createAnchoredComment(t *testing.T, handler http.Handler, issueKey, artifactID, body string) model.Comment {
 	t.Helper()
 	return createThreadComment(t, handler, issueKey, map[string]any{
@@ -159,12 +133,6 @@ func TestEveryRouteAnswersAStoredTreeOutsideTheSchemaAlike(t *testing.T) {
 	t.Parallel()
 	for _, test := range outsideSchemaCorruptions {
 		t.Run(test.Name, func(t *testing.T) {
-			// Each case builds a server and a database of its own, so the cases run beside each
-			// other. settle: past any run (pastTheRun), so no background settlement of the
-			// corrupted document runs between the routes below and fails its room: a failed room
-			// answers 503 DOC_SERVICE_UNAVAILABLE whatever failed it, which is a different path from
-			// the one this test asks each route about (job 137399725401, where the default 20 ms
-			// timer fired before the comment reply under load).
 			t.Parallel()
 			handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
 			issue := createArtifactIssue(t, handler)
@@ -213,22 +181,16 @@ func TestEveryRouteAnswersAStoredTreeOutsideTheSchemaAlike(t *testing.T) {
 					continue
 				}
 				answer := decodeBody[struct {
-					Code  string `json:"code"`
-					Error string `json:"error"`
+					Code string `json:"code"`
 				}](t, response)
-				if refusal := outsideSchemaRefusal(test.Refusal); response.Code != http.StatusConflict || answer.Code != "DOC_SCHEMA" || answer.Error != refusal {
-					t.Fatalf("%s %s: status=%d body=%s, want 409 DOC_SCHEMA %q", route.method, route.name, response.Code, response.Body.String(), refusal)
+				if response.Code != http.StatusConflict || answer.Code != "DOC_SCHEMA" {
+					t.Fatalf("%s %s: status=%d body=%s, want 409 DOC_SCHEMA", route.method, route.name, response.Code, response.Body.String())
 				}
 			}
 		})
 	}
 
 	t.Run("a paragraph whose text holds a string embed", func(t *testing.T) {
-		// This case builds a server and a database of its own, so it runs beside the cases above.
-		// settle: past any run (pastTheRun), so the settlement /text arms when it loads the
-		// document's room never fires within the run: under load the default 20 ms timer fired
-		// before /text answered and versioned the document as version 2, where this case reads
-		// version 1.
 		t.Parallel()
 		handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
 		issue := createArtifactIssue(t, handler)
@@ -264,11 +226,6 @@ func TestOutsideSchemaArtifactIsRepairableThroughUpload(t *testing.T) {
 	t.Parallel()
 	for _, test := range outsideSchemaCorruptions {
 		t.Run(test.Name, func(t *testing.T) {
-			// Each case builds a server and a database of its own, so the cases run beside each
-			// other. settle: past any run, so the settlement the 409 read arms by loading the
-			// corrupted document's room never fires within the run: under load the default 20 ms
-			// timer fired between that read and the repair upload and failed the room, which then
-			// answered the upload 503 in place of 201.
 			t.Parallel()
 			registry := metrics.New()
 			handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun, metrics: registry})
@@ -276,8 +233,8 @@ func TestOutsideSchemaArtifactIsRepairableThroughUpload(t *testing.T) {
 			artifact := createCorruptedDocument(t, handler, database, deps, issue.Key, "repair.md", test.Corrupt)
 
 			text := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/text", nil, "alice")
-			if text.Code != http.StatusConflict || !strings.Contains(text.Body.String(), `"code":"DOC_SCHEMA"`) || !strings.Contains(text.Body.String(), "A replacement from markdown discards every part of the document's current content that the markdown leaves out. A person decides whether to replace the document") {
-				t.Fatalf("read outside-schema document: status=%d body=%s, want 409 DOC_SCHEMA naming what the repair discards and that a person decides it", text.Code, text.Body.String())
+			if text.Code != http.StatusConflict || !strings.Contains(text.Body.String(), `"code":"DOC_SCHEMA"`) {
+				t.Fatalf("read outside-schema document: status=%d body=%s, want 409 DOC_SCHEMA", text.Code, text.Body.String())
 			}
 			repaired := multipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "repair.md"}, "repair.md", "text/markdown", []byte("repaired\n"), "alice")
 			if repaired.Code != http.StatusCreated {

@@ -138,13 +138,8 @@ type PauseHeldPodView struct {
 	Claims []claim.Token `json:"claims"`
 }
 
-// projectPaused is the code of a request refused because the project is paused (decision 20).
 const projectPaused = "PROJECT_PAUSED"
 
-// projectPause is the controller's pause (decision 19): a controller grant, the controller
-// session's or one the operator's bearer minted, pauses the daemon's project, and the pause is the
-// operator's when the operator's bearer minted the grant (controllerActor). Its answer is a
-// plugin's (AnswerProjectPause).
 func (s *server) projectPause(w http.ResponseWriter, r *http.Request) {
 	var req ProjectPauseRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
@@ -155,8 +150,6 @@ func (s *server) projectPause(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// projectResume is the controller's resume, which ends any pause of the project, the operator's
-// included. Its answer is a plugin's (AnswerProjectResume).
 func (s *server) projectResume(w http.ResponseWriter, r *http.Request) {
 	var req ProjectResumeRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
@@ -167,8 +160,6 @@ func (s *server) projectResume(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// operatorProjectPause is `legion project pause`: the operator's bearer pauses the project. Its
-// answer is the `legion` command's, which no plugin parses (answerUnparsed, writeUnparsedAnswer).
 func (s *server) operatorProjectPause(w http.ResponseWriter, r *http.Request) {
 	var req OperatorPauseRequest
 	if !s.readBody(w, r, &req, nil) {
@@ -177,9 +168,6 @@ func (s *server) operatorProjectPause(w http.ResponseWriter, r *http.Request) {
 	s.pauseProject(w, r, answerUnparsed, store.PauseActor{Kind: store.PauseByOperator}, req.Reason)
 }
 
-// operatorProjectResume is `legion project resume`: the operator's bearer ends the project's pause.
-// It reads no body, and refuses one that names anything. Its answer is the `legion` command's, as
-// operatorProjectPause's is.
 func (s *server) operatorProjectResume(w http.ResponseWriter, r *http.Request) {
 	var req struct{}
 	if !s.readOptionalBody(w, r, &req) {
@@ -188,12 +176,6 @@ func (s *server) operatorProjectResume(w http.ResponseWriter, r *http.Request) {
 	s.resumeProject(w, r, answerUnparsed, store.PauseActor{Kind: store.PauseByOperator})
 }
 
-// controllerActor redeems grantID and answers who acts through it: the controller, naming the
-// session that minted the grant, or the operator, whose bearer minted it (credential.Grant's
-// Session and Operator). It refuses a request that names no grant MISSING_FIELD, and a grant that
-// is not a controller grant CONTROLLER_REQUIRED with refusal as the sentence. The pause, the
-// resume and the give-up routes all take their caller from it, so a later rule of what a
-// controller grant must be is written once and holds at each of them.
 func (s *server) controllerActor(w http.ResponseWriter, r *http.Request, grantID, refusal string) (store.PauseActor, bool) {
 	if !s.requireFailureFields(w, r, field{"grantId", grantID}) {
 		return store.PauseActor{}, false
@@ -212,14 +194,6 @@ func (s *server) controllerActor(w http.ResponseWriter, r *http.Request, grantID
 	return store.PauseActor{Kind: store.PauseByController, Session: grant.Session}, true
 }
 
-// pauseProject pauses the project for reason, by `by`, through the pause service, which refuses a
-// blank reason, a configuration that cannot hold a pause, a second pause and a pause while a
-// project release runs (PROJECT_RELEASING), each answered here in its code (decision 20). A
-// refused pause writes nothing and stops no role. The service logs the pause and tells the
-// controller when the operator paused (decisions 23 and 24). The pause it began is written as
-// answer, the id of the route's own answer: AnswerProjectPause on the controller's route, and
-// answerUnparsed on the operator's, which writeUnparsedAnswer writes its bodies under. Every
-// refusal is AnswerRefusal.
 func (s *server) pauseProject(w http.ResponseWriter, r *http.Request, answer AnswerID, by store.PauseActor, reason string) {
 	if s.pause == nil {
 		s.refuseWithoutPause(w, r, "pause")
@@ -261,13 +235,6 @@ func (s *server) pauseProject(w http.ResponseWriter, r *http.Request, answer Ans
 	}
 }
 
-// resumeProject ends the project's pause, by `by`, through the pause service, which refuses a
-// project that is not paused; that refusal names the project's last pause, where one has ended,
-// so a caller that finds the pause already ended learns who ended it and when. A daemon that runs
-// no workflow has no pause service and refuses a resume PAUSE_UNAVAILABLE, as it refuses a pause
-// (refuseWithoutPause); otherwise a resume is never refused for the configuration
-// (pause.Service.Resume). The pause it ended is written as answer, as pauseProject writes the
-// pause it began.
 func (s *server) resumeProject(w http.ResponseWriter, r *http.Request, answer AnswerID, by store.PauseActor) {
 	if s.pause == nil {
 		s.refuseWithoutPause(w, r, "resume")
@@ -299,9 +266,6 @@ func (s *server) resumeProject(w http.ResponseWriter, r *http.Request, answer An
 	}
 }
 
-// refuseWithoutPause is the pause or resume of a daemon that has no pause service: one with no
-// workflow (the daemon's openWorkflow answers none without a dispatch_url), which has no outbox to
-// stop the project's roles or to hold their work.
 func (s *server) refuseWithoutPause(w http.ResponseWriter, r *http.Request, act string) {
 	s.writeAnswer(w, r, AnswerRefusal, http.StatusConflict, PauseFailure{Failure: Failure{Code: pause.CodeUnavailable, Error: fmt.Sprintf(
 		"this daemon cannot %s its project: it runs no workflow (legion.yaml names no dispatch_url), and a pause stops the project's roles and holds their work through the workflow's outbox; nothing changed",
@@ -337,7 +301,6 @@ func pauseActorViewOf(a store.PauseActor) PauseActorView {
 	return PauseActorView{Kind: string(a.Kind), Session: a.Session}
 }
 
-// pauseViewOf is p on the wire, every time in UTC, with when and by whom it ended once it has.
 func pauseViewOf(p store.Pause) PauseView {
 	view := PauseView{ID: p.ID, Since: p.Since.UTC(), By: pauseActorViewOf(p.By), Reason: p.Reason}
 	if p.Ended() {
@@ -347,7 +310,6 @@ func pauseViewOf(p store.Pause) PauseView {
 	return view
 }
 
-// pausedViewOf is the open pause as the state shows it, with its open stops and the rows it holds.
 func pausedViewOf(open store.Pause, stops []store.PauseStop, held []record.PauseHeldRow) *PausedView {
 	view := &PausedView{ID: open.ID, Since: open.Since.UTC(), By: pauseActorViewOf(open.By), Reason: open.Reason,
 		WaitsOn: make([]PauseStopView, len(stops)), Held: make([]PauseHeldView, len(held))}
@@ -361,12 +323,10 @@ func pausedViewOf(open store.Pause, stops []store.PauseStop, held []record.Pause
 	return view
 }
 
-// describePause is p as a refusal's sentence names it: its id, who paused, since when, and why.
 func describePause(p store.Pause) string {
 	return fmt.Sprintf("pause %d, by %s since %s: %s", p.ID, describeActor(p.By), p.Since.UTC().Format(time.RFC3339), p.Reason)
 }
 
-// describeActor is who acted on a pause, as a sentence names them.
 func describeActor(a store.PauseActor) string {
 	if a.Kind == store.PauseByController {
 		return "the controller (session " + a.Session + ")"

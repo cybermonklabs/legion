@@ -1,10 +1,5 @@
 //go:build !race
 
-// This file holds the HTTP answer to an edit past the decode cap, which the race build does not
-// compile: the rebuild runs only past maxUpdateItems, a constant 1 << 20 items, so the history the
-// test builds cannot be smaller. //packages/envoy/internal/dispatch/api:api_norace_test runs it at
-// full size.
-
 package api
 
 import (
@@ -44,9 +39,6 @@ func TestAnEditPastTheDecodeCapAnswersOverHTTP(t *testing.T) {
 		t.Fatalf("append the history just below the decode cap: %v", err)
 	}
 
-	// The room opens when a browser connects: the server loads the document before it upgrades the
-	// connection. The browser's one message, a liveness check, is all the server waits for to keep
-	// the connection; it asks for no state, so the room sends none of its million items.
 	service := deps.Docs.(*docs.Service)
 	sockets := &servedSockets{finished: make(map[string]chan struct{})}
 	server := httptest.NewServer(sockets.serve(service.ServeHTTP))
@@ -84,8 +76,6 @@ func TestAnEditPastTheDecodeCapAnswersOverHTTP(t *testing.T) {
 		t.Fatalf("the document reads %.200q with token %q, want %q and a token", before.Markdown, before.Token, beforeText)
 	}
 
-	// The replacement adds more items than one earlier version did, which is more than the margin
-	// the history leaves under the cap.
 	body := map[string]any{"ops": []model.EditOp{{
 		Op: "replace", Find: beforeText, With: afterText + "\n\n" + strings.Repeat("z\n\n", 8192),
 	}}}
@@ -102,7 +92,6 @@ func TestAnEditPastTheDecodeCapAnswersOverHTTP(t *testing.T) {
 		t.Fatalf("the refused edit left the document reading %.200q with token %q, want it as it was, with token %q", still.Markdown, still.Token, before.Token)
 	}
 
-	// The browser leaves, and the server evicts the room it left behind.
 	if err := socket.Close(); err != nil {
 		t.Fatalf("close the browser's connection: %v", err)
 	}

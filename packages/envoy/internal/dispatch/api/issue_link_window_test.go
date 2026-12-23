@@ -59,8 +59,6 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 		t.Fatalf("create project WIN: status=%d body=%s", response.Code, response.Body.String())
 	}
 	setDefaultRepository(t, handler, "WIN", mergewindowtest.Repo)
-	// A new issue takes the last place of its project's board, so the board order is the order
-	// of these creates.
 	issue := func(title string) string {
 		t.Helper()
 		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
@@ -155,10 +153,6 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 	if !slices.Equal(got, []string{mergewindowtest.Repo}) {
 		t.Fatalf("the link woke the window's refresh %q, want once for %s", got, mergewindowtest.Repo)
 	}
-	// The contract while the read is held is no new success on a rank the read has not given; a
-	// Not judged failure of each head that rank decides is the window saying so. S's conclusion
-	// moves from success, so S gets a new run; T's stays a failure, so the window patches the
-	// title of T's run (mergewindow's planPosts).
 	h.Pass()
 	for _, posted := range h.Posted()[w.seen:] {
 		if posted.Conclusion == "success" {
@@ -249,8 +243,6 @@ func TestALinkPatchAndAnAttributionMoveDoNotDeadlock(t *testing.T) {
 	}
 }
 
-// listenRefreshWakes listens on delivery.MergeWindowRefreshChannel on a connection of its own until
-// the test ends, and answers a reader of the payloads it has received, in order.
 func listenRefreshWakes(t *testing.T, ctx context.Context, h *mergewindowtest.Harness) func() []string {
 	t.Helper()
 	conn, err := pgx.ConnectConfig(ctx, h.Store.Pool.Config().ConnConfig)
@@ -286,14 +278,11 @@ func listenRefreshWakes(t *testing.T, ctx context.Context, h *mergewindowtest.Ha
 	}
 }
 
-// windowWrites reads the check runs the harness's GitHub took since its last read.
 type windowWrites struct {
 	h    *mergewindowtest.Harness
 	seen int
 }
 
-// require fails the test unless the creates and patches since the last read are exactly want, in
-// any order, each as windowCreate or windowPatch renders it.
 func (w *windowWrites) require(t *testing.T, step string, want ...string) {
 	t.Helper()
 	posted := w.h.Posted()
@@ -309,18 +298,14 @@ func (w *windowWrites) require(t *testing.T, step string, want ...string) {
 	}
 }
 
-// windowCreate is a check run's create as windowWrites.require renders it.
 func windowCreate(head, conclusion, title string) string {
 	return strings.Join([]string{http.MethodPost, head, conclusion, title}, " ")
 }
 
-// windowPatch is a patch of the run at head that gives it title, as windowWrites.require renders
-// it: a patch sends the run's output alone, so it names no conclusion, and the run keeps its own.
 func windowPatch(head, title string) string {
 	return strings.Join([]string{http.MethodPatch, head, "", title}, " ")
 }
 
-// windowFree is the title of a merge-window pass of pull request n.
 func windowFree(n int) string {
 	return fmt.Sprintf("No ready pull request of higher delivery rank conflicts with #%d", n)
 }
