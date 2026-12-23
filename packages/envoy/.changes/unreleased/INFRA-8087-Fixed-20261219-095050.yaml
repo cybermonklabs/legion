@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The near-copy gate on issue creates now compares a candidate's share with its two bars exactly.
+  It sums the terms' weights as `numeric` and compares a candidate's weight with the bar times the
+  picked weight, so a share exactly on a bar is at it. Before, four of five equally weighted words,
+  exactly the refusal bar of 0.80, were summed and divided in floating point and came out a bit
+  above or a bit below 0.80 depending on the project's item count: the same create was refused in
+  a project with no term statistics yet or with 7 items, and created with 2 items or 100,000. Such
+  a create is now refused at every item count.
+time: 2026-12-19T09:50:50Z
+custom:
+  Issue: INFRA-8087
