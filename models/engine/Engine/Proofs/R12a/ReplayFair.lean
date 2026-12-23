@@ -111,7 +111,8 @@ private theorem noObserved {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {p e t
     exact noTimed (by assumption) needed
   case acceptReady => subst label; exact needed
   case recoverReady => subst label; exact needed
-  case dutyInput => cases ‹NativeDuties.Duty› <;> try simp at seen; subst label; exact needed
+  case dutyInput =>
+    cases ‹NativeDuties.Duty› <;> cases seen <;> exact needed
   case duties =>
     cases ‹NativeDuties.Event› <;> first
     | assumption
