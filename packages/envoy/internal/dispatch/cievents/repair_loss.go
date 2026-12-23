@@ -2,6 +2,7 @@ package cievents
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -56,9 +57,20 @@ func CaptureCILoss(ctx context.Context, tx pgx.Tx, durable string, epoch int64, 
 		!appliedAt.After(stream.Now.Add(-contracts.GitHubCIReceiptTTL)) {
 		phase, unknown = "unknown", CIReceiptWindowIncomplete
 	}
-	tag, err := tx.Exec(ctx, `insert into ci_loss_recovery
+	// A newer FirstSeq extends the same unknown interval while the checkpoint stays put.
+	tag, err := tx.Exec(ctx, `with previous as materialized (
+		select id from ci_loss_recovery
+		where $7 = 'unknown' and stream_epoch=$1 and first_seq=$2 and phase=$7 and unknown_reason=$8
+		order by last_seq desc limit 1
+	), extended as (
+		update ci_loss_recovery set last_seq=$3, retained_through=greatest(retained_through,$4)
+		where id=(select id from previous) and last_seq < $3
+			and not exists (select 1 from ci_loss_recovery where (stream_epoch,first_seq,last_seq)=($1,$2,$3))
+	)
+	insert into ci_loss_recovery
 		(stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase, unknown_reason)
-		values ($1,$2,$3,$4,$5,$6,$7,$8) on conflict (stream_epoch, first_seq, last_seq) do nothing`,
+	select $1,$2,$3,$4,$5,$6,$7,$8 where not exists (select 1 from previous)
+	on conflict (stream_epoch, first_seq, last_seq) do nothing`,
 		epoch, int64(applied+1), int64(stream.FirstSeq-1), int64(stream.LastSeq), appliedAt, stream.Now, phase, unknown)
 	if err != nil || tag.RowsAffected() == 0 {
 		return "", err
@@ -80,13 +92,26 @@ type lossPosition struct {
 
 type lossReceipt struct {
 	receiptDebt
-	receiptSeq int64
-	skippable  bool
+	skippable bool
 }
 
 const pendingLossRanges = `select id, stream_epoch, first_seq, last_seq, retained_through,
 	earliest_at, observed_at, phase, after_raw, after_receipt, after_guid from ci_loss_recovery
 	where phase in ('waiting', 'ready') order by checked_at, id limit $1`
+
+type interiorCursor struct {
+	epoch, through int64
+	after          lossPosition
+}
+
+// An applied raw copy normally leaves no debt. Avoid reading the broker at
+// all when neither a prefix nor a receipt in the intake's epoch needs a scan.
+const pendingInterior = `select p.stream_epoch, coalesce(c.through_seq,0), coalesce(c.after_raw,0),
+	coalesce(c.after_receipt,0), coalesce(c.after_guid,'')
+	from ci_event_positions p left join ci_loss_interior_scan c using (stream_epoch)
+	where p.durable=$1 and p.worker=0 and p.stream_epoch > 0 and exists (
+		select 1 from ci_receipt_debts d where d.stream_epoch=p.stream_epoch
+		and d.raw_seq > d.claimed_through and d.raw_seq > d.answered_through and not d.recovery_checked)`
 
 // Materialize the bounded index page before checking the apply and parked claims.
 // Do not count a filtered or empty receipt page as proof the stream lost no CI.
@@ -109,12 +134,25 @@ select p.repo, p.head_sha, p.kind, p.object_id, p.context, p.attempt, p.stream_e
 			and prior.claimed_through > 0 and prior.claimed_through >= p.raw_seq)
 from page p order by p.raw_seq, coalesce(p.receipt_seq,0), p.delivery_guid`
 
+func (s *RepairStep) receiptPage(ctx context.Context, epoch, first, last int64, after lossPosition, limit int) ([]lossReceipt, error) {
+	return collect(ctx, s.Pool, rangeReceipts, func(r *lossReceipt) []any {
+		return []any{&r.object.Repo, &r.object.HeadSHA, &r.object.Kind, &r.object.ID, &r.object.Name, &r.object.Attempt,
+			&r.epoch, &r.rawSeq, &r.delivery, &r.receiptSeq, &r.skippable}
+	}, epoch, first, last, after.raw, after.receipt, after.guid, limit)
+}
+
 func (s *RepairStep) recoverLoss(ctx context.Context) error {
 	cursors, err := collect(ctx, s.Pool, pendingLossRanges, func(c *lossCursor) []any {
 		return []any{&c.id, &c.epoch, &c.first, &c.last, &c.watermark, &c.earliest, &c.observed, &c.phase,
 			&c.after.raw, &c.after.receipt, &c.after.guid}
 	}, lossRangesPerPass)
-	if err != nil || len(cursors) == 0 {
+	if err != nil {
+		return err
+	}
+	interior, err := collect(ctx, s.Pool, pendingInterior, func(c *interiorCursor) []any {
+		return []any{&c.epoch, &c.through, &c.after.raw, &c.after.receipt, &c.after.guid}
+	}, bus.DispatchCIDurable)
+	if err != nil || len(cursors) == 0 && len(interior) == 0 {
 		return err
 	}
 	stream, err := s.Publisher.Bus.NotificationStreamInfo(ctx)
@@ -123,6 +161,22 @@ func (s *RepairStep) recoverLoss(ctx context.Context) error {
 	}
 	scanLeft, requestsLeft := lossReceiptScanLimit, s.readsPerPass()
 	seen := make(map[lanerepair.Object]bool)
+	var probeErr error
+	if len(interior) != 0 && interior[0].epoch == stream.Epoch && stream.FirstSeq > 0 &&
+		stream.FirstSeq <= stream.LastSeq && stream.LastSeq <= math.MaxInt64 {
+		scan, requests := scanLeft, requestsLeft
+		if len(cursors) != 0 {
+			scan, requests = scan/2, max(1, requests/2)
+		}
+		var scanned, started int
+		scanned, started, probeErr = s.recoverInterior(ctx, interior[0], stream, scan, requests, seen)
+		scanLeft, requestsLeft = scanLeft-scanned, requestsLeft-started
+	}
+	return errors.Join(probeErr, s.recoverPrefixes(ctx, cursors, stream, scanLeft, requestsLeft, seen))
+}
+
+func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, stream bus.NotificationStreamState,
+	scanLeft, requestsLeft int, seen map[lanerepair.Object]bool) error {
 	for _, c := range cursors {
 		if ctx.Err() != nil || scanLeft == 0 || requestsLeft == 0 {
 			break
@@ -142,38 +196,17 @@ func (s *RepairStep) recoverLoss(ctx context.Context) error {
 				continue
 			}
 		}
-		page, err := collect(ctx, s.Pool, rangeReceipts, func(r *lossReceipt) []any {
-			return []any{&r.object.Repo, &r.object.HeadSHA, &r.object.Kind, &r.object.ID, &r.object.Name, &r.object.Attempt,
-				&r.epoch, &r.rawSeq, &r.delivery, &r.receiptSeq, &r.skippable}
-		}, c.epoch, c.first, c.last, c.after.raw, c.after.receipt, c.after.guid, scanLeft)
+		page, err := s.receiptPage(ctx, c.epoch, c.first, c.last, c.after, scanLeft)
 		if err != nil {
 			return err
 		}
 		end := len(page) < scanLeft
 		scanLeft -= len(page)
-		processed := 0
-		for _, r := range page {
-			if ctx.Err() != nil || requestsLeft == 0 {
-				break
-			}
-			if r.skippable {
-				if err := s.skipLossReceipt(ctx, r.receiptDebt); err != nil {
-					return err
-				}
-			} else if key := receiptObjectKey(r.object); !seen[key] {
-				seen[key] = true
-				requestsLeft--
-				if err := s.readExpiredReceipt(ctx, r.receiptDebt); err != nil {
-					s.log().Warn("dispatch ci loss recovery: receipt remains unread", "kind", r.object.Kind,
-						"repo", r.object.Repo, "sha", r.object.HeadSHA, "object_id", r.object.ID,
-						"attempt", r.object.Attempt, "context", r.object.Name, "error", err)
-				}
-			}
-			processed++
-		}
-		if err := ctx.Err(); err != nil {
+		processed, started, err := s.processLossReceipts(ctx, page, requestsLeft, seen, 0)
+		if err != nil {
 			return err
 		}
+		requestsLeft -= started
 		// At the end, wrap on the next pass. Claims stay durable; only new or
 		// still-unread receipts can reappear, including receipts that came late
 		// for a raw sequence behind this pass's cursor.
@@ -197,6 +230,95 @@ func (s *RepairStep) recoverLoss(ctx context.Context) error {
 			"scanned", len(page), "processed", processed, "finished", finished)
 	}
 	return ctx.Err()
+}
+
+func (s *RepairStep) recoverInterior(ctx context.Context, c interiorCursor, stream bus.NotificationStreamState,
+	scan, requests int, seen map[lanerepair.Object]bool) (scanned, started int, err error) {
+	through := c.through
+	if through == 0 {
+		through = int64(stream.LastSeq)
+	}
+	page, err := s.receiptPage(ctx, c.epoch, int64(stream.FirstSeq), through, c.after, scan)
+	if err != nil {
+		return 0, 0, err
+	}
+	processed, started, err := s.processLossReceipts(ctx, page, requests, seen, int64(stream.LastSeq))
+	if err != nil {
+		return len(page), started, err
+	}
+	next := c.after
+	if len(page) < scan && processed == len(page) {
+		// Cycle even without new traffic: a previous receipt can now name
+		// an expired copy, or an earlier receipt could have committed late.
+		through, next = 0, lossPosition{}
+	} else if processed > 0 {
+		r := page[processed-1]
+		next = lossPosition{r.rawSeq, r.receiptSeq, r.delivery}
+	}
+	if next != c.after || through != c.through {
+		_, err = s.Pool.Exec(ctx, `insert into ci_loss_interior_scan
+			(stream_epoch,through_seq,after_raw,after_receipt,after_guid) values ($1,$2,$3,$4,$5)
+			on conflict (stream_epoch) do update set through_seq=excluded.through_seq,
+			after_raw=excluded.after_raw,after_receipt=excluded.after_receipt,after_guid=excluded.after_guid`,
+			c.epoch, through, next.raw, next.receipt, next.guid)
+	}
+	return len(page), started, err
+}
+
+// A nonzero interiorThrough is the last sequence read from the same epoch
+// before exact broker lookups; the prefix path already has range evidence.
+func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt, requests int,
+	seen map[lanerepair.Object]bool, interiorThrough int64) (processed, started int, err error) {
+	for _, r := range page {
+		if ctx.Err() != nil || started == requests {
+			break
+		}
+		if r.skippable {
+			if err := s.skipLossReceipt(ctx, r.receiptDebt); err != nil {
+				return processed, started, err
+			}
+		} else if key := receiptObjectKey(r.object); !seen[key] {
+			if interiorThrough != 0 {
+				proven, err := s.proveInteriorReceipt(ctx, r.receiptDebt, interiorThrough)
+				if err != nil {
+					return processed, started, err
+				}
+				if !proven {
+					processed++
+					continue
+				}
+			}
+			seen[key] = true
+			started++
+			if err := s.readExpiredReceipt(ctx, r.receiptDebt, interiorThrough != 0); err != nil {
+				s.log().Warn("dispatch ci loss recovery: receipt remains unread", "kind", r.object.Kind,
+					"repo", r.object.Repo, "sha", r.object.HeadSHA, "object_id", r.object.ID,
+					"attempt", r.object.Attempt, "context", r.object.Name, "error", err)
+			}
+		}
+		processed++
+	}
+	return processed, started, ctx.Err()
+}
+
+func (s *RepairStep) proveInteriorReceipt(ctx context.Context, d receiptDebt, through int64) (bool, error) {
+	if d.rawSeq <= 0 || d.receiptSeq <= d.rawSeq || d.receiptSeq > through {
+		return false, nil
+	}
+	missing, err := s.Publisher.Bus.NotificationSequenceMissing(ctx, uint64(d.rawSeq))
+	if err != nil || !missing {
+		return false, err
+	}
+	// The lookup does not carry an epoch. Bracket it with the pass's initial
+	// stream info and this read before authorizing even a credential request.
+	stream, err := s.Publisher.Bus.NotificationStreamInfo(ctx)
+	if err != nil {
+		return false, err
+	}
+	if stream.Epoch != d.epoch || stream.LastSeq < uint64(d.receiptSeq) {
+		return false, fmt.Errorf("notification stream changed during exact CI receipt lookup")
+	}
+	return true, nil
 }
 
 // Readiness is proven by the receipt intake, not by a clock on the repair step.

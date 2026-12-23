@@ -5,6 +5,8 @@ create table ci_receipt_debts (
     kind text not null,
     object_id bigint not null,
     context text not null,
+    -- The receipt intake bounds GitHub's attempt number to a signed 32-bit integer.
+    -- squawk-ignore prefer-bigint-over-int
     attempt int not null,
     delivery_guid text not null,
     stream_epoch bigint not null,
@@ -13,11 +15,17 @@ create table ci_receipt_debts (
     -- A claim precedes the HTTP request. A process dying before the answer is applied is not a success.
     claimed_through bigint not null default 0,
     answered_through bigint not null default 0,
+    receipt_seq bigint,
+    recovery_checked boolean not null default false,
     primary key (repo, head_sha, kind, object_id, context, attempt, stream_epoch, delivery_guid)
 );
 
-create index ci_receipt_debts_due on ci_receipt_debts (received_at)
-    where raw_seq > claimed_through;
+create index ci_receipt_debts_loss_scan on ci_receipt_debts
+    (stream_epoch, raw_seq, (coalesce(receipt_seq, 0)), delivery_guid)
+    where raw_seq > claimed_through and raw_seq > answered_through and not recovery_checked;
+create index ci_receipt_debts_claimed_object on ci_receipt_debts
+    (stream_epoch, repo, kind, object_id, context, attempt, claimed_through)
+    where claimed_through > 0;
 create index ci_receipt_debts_delivery on ci_receipt_debts (delivery_guid);
 
 create view ci_receipt_uncovered as

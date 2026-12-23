@@ -24,9 +24,9 @@ const RepairCaller = "ci_repair"
 // CIRepairReadsPerPass bounds requests, including credentials and redirects, in one loss pass.
 const CIRepairReadsPerPass = 100
 
-// RepairStep consumes receipts for prefixes that the CI intake proved lost. The
-// delivery reconcile runs it under its existing lease; no proved range means no broker
-// query or GitHub read. The step publishes answers for the CI intake to apply.
+// RepairStep reads the objects named by unapplied receipts only when their raw
+// copies are proved lost. Delivery reconciliation runs it under its existing
+// lease; the CI intake applies the answers.
 type RepairStep struct {
 	Pool      *store.Pool
 	Publisher *lanerepair.Publisher
