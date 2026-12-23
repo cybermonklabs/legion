@@ -3,6 +3,7 @@ import Engine.Proofs.R12a2.Effects
 import Engine.Proofs.R12a2.GrantMailbox
 import Engine.Proofs.R12a2.StopCleanup
 import Engine.Proofs.R12a2.CloseMail
+import Engine.Proofs.R12a2.ReleaseSample
 import Engine.Proofs.R12a2.SettledTail
 
 namespace Engine.V7.Contracts.Proofs.R12a2
