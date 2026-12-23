@@ -176,6 +176,7 @@ _API_ENV = {
 
 go_test(
     name = "api_test",
+    size = "medium",  # keep
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
@@ -218,7 +219,7 @@ go_test(
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
     ],
-    deadline = 900,  # keep
+    deadline = 300,  # keep
     embed = [":api"],
     embedsrcs = [
         "testdata/listing-main-8d354c25-paged.sql",
@@ -231,11 +232,12 @@ go_test(
     env = _API_ENV,  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
-    shards = 8,  # keep
+    shards = 48,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "bun",
-        "bun_checkout",
+        "bun_checkout_lazy",
+        "git",
         "postgresql",
         "source_tree",
     ],  # keep
@@ -243,6 +245,7 @@ go_test(
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
         "//packages/envoy/checknames",
+        "//packages/envoy/cipheraddr",
         "//packages/envoy/commitid",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
@@ -256,12 +259,15 @@ go_test(
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/kubernetes",
+        "//packages/envoy/internal/cipher/judge",
         "//packages/envoy/internal/cipher/machine",
         "//packages/envoy/internal/cipher/oauth",
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/projectrepos",
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/record",
@@ -271,6 +277,7 @@ go_test(
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/cipher/wire",
+        "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cistore",
