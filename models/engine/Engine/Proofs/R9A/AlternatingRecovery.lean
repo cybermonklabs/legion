@@ -32,12 +32,15 @@ private theorem addTracking {s t : RuleRunner.State} {p e}
     | none => simp [cfg] at configured
     | some limits =>
       have nn : Original.permitsNativeGap (tracked s cursor) (.fleet e) next := by
-        simpa only [RuleRunner.Rules.permitsNativeGap, tracked, cfg] using native
+        simpa only [RuleRunner.Rules.permitsNativeGap, RuleRunner.Rules.permitsNativeFleet,
+          RuleRunner.Rules.permitsCompetingStart, RuleRunner.Rules.permitsReleaseBegin, tracked, cfg] using native
       have dd : Original.permitsDrainGap (tracked s cursor) (.fleet e) next := by
-        simpa only [RuleRunner.Rules.permitsDrainGap, tracked, cfg] using drain
+        simpa only [RuleRunner.Rules.permitsDrainGap, RuleRunner.Rules.permitsDrainFleet, tracked, cfg] using drain
+      have mode : (tracked s cursor).keepsMode (gap.afterFleet p next).fleet := keeps
       simpa [tracked, published, gap, GapControls.State.afterFleet, GapControls.State.cursor,
         GapControls.Cursor.withFleet, RuleRunner.NativeState.captureGap, cfg] using
-        (RuleRunner.Step.gap (tracked s cursor) rfl taken keeps (Or.inl rfl) nn dd)
+        (RuleRunner.Step.gap (tracked s cursor) (e := .fleet e) (t := gap.afterFleet p next)
+          rfl taken mode (Or.inl rfl) nn dd)
   cases step with
   | fleet => exact lift (Audit.originalStep (by assumption)) (by assumption) (by assumption) (by assumption)
   | admission =>
@@ -114,7 +117,8 @@ private theorem trackedDaemon {s : RuleRunner.State} {cursor e next}
       simpa only [RuleRunner.Rules.permitsDrainGap, limits] using drain
     simpa [trackedFleet, gap, GapControls.State.cursor, GapControls.Cursor.withFleet, GapControls.State.afterFleet,
       RuleRunner.NativeState.captureGap, limits] using
-      (RuleRunner.Step.gap s tracks actual keep (Or.inl rfl) nn dd)
+      (RuleRunner.Step.gap s (e := .fleet e) (t := gap.afterFleet .daemon next)
+        tracks actual keep (Or.inl rfl) nn dd)
 
 private def paused (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := atGrant merge
@@ -185,9 +189,10 @@ private theorem reconnectEdge {s : RuleRunner.State} {c : GapControls.Cursor}
   exact .gap s found (.reconnect _ (Or.inl down)) (by simp [RuleRunner.State.keepsMode, unattached]) trivial native drain
 
 private def processState (s : RuleRunner.State) (process : OpaqueModeDrain.Process) : RuleRunner.State :=
+  let control := { (s.native.drain.ledger s.fleet 0).toControl with process }
+  let drain := s.native.drain.setControl 0 control
   { s with
-    native := { s.native with drain := s.native.drain.setControl 0
-      { (s.native.drain.ledger s.fleet 0).toControl with process } }
+    native := { s.native with drain }
     gap := s.gap.map (fun c => published c .dispatch) }
 
 private theorem crashEdge (s : RuleRunner.State) (unattached : s.modeIssue = none)
@@ -251,7 +256,7 @@ theorem trackedReleaseAlternation (merge : OpaqueMerge.State) :
   let ticked := tickedState online cUp
   let gone := disconnected ticked cUp
   let recovered := processState gone .recovered
-  obtain ⟨prefix, _, owed⟩ := trackedReleasePrefix merge
+  obtain ⟨path, _, owed⟩ := trackedReleasePrefix merge
   have first := disconnectEdge (s := released merge) (c := c) rfl rfl rfl
   have down := crashEdge offline rfl (show OpaqueModeDrain.Process.running ≠ .crashed by decide)
   have up := reconnectEdge (s := crashed) (c := cDown) rfl rfl rfl
@@ -259,7 +264,7 @@ theorem trackedReleaseAlternation (merge : OpaqueMerge.State) :
   have lose := disconnectEdge (s := ticked) (c := cUp) rfl rfl rfl
   have boot := bootEdge gone rfl rfl
   refine ⟨offline, crashed, online, ticked, gone, recovered, cDown.published,
-    .next prefix first, first, down, up, tick, lose, boot, ?_, rfl⟩
+    .next path first, first, down, up, tick, lose, boot, ?_, rfl⟩
   intro s member
   simp only [List.mem_cons, List.not_mem_nil, or_false] at member
   rcases member with rfl | rfl | rfl | rfl | rfl | rfl

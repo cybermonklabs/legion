@@ -181,6 +181,33 @@ theorem startWrittenHasLabel (r : Runner Original) (n id : Nat) (ticket : StartC
     subst actual
     exact label
 
+private def writtenId : Option TimedFleet.Event → Nat
+  | some (.start _ id) | some (.worker _ id) => id
+  | _ => 0
+
+/-- At a finite sample there are always unused start IDs. Each edge adds
+at most the ID it actually names and boot starts with an empty table. -/
+theorem startTicketsBounded (r : Runner Original) (boot : Boots r) (n : Nat) :
+    ∃ cutoff, ∀ id ≥ cutoff, (timed (r.state n)).starts id = none := by
+  induction n with
+  | zero =>
+    obtain ⟨⟨_, _, _, empty⟩, _⟩ := boot
+    refine ⟨0, fun id _ => ?_⟩
+    change (r.state 0).fleet.starts id = none
+    rw [empty]
+    rfl
+  | succ n earlier =>
+    obtain ⟨cutoff, beyond⟩ := earlier
+    let emitted := writtenId (timedEvent (r.event n))
+    refine ⟨max cutoff (emitted + 1), fun id after => ?_⟩
+    rcases ticketFrameAt r n id with same | ⟨ticket, _, _, _, label⟩
+    · exact same.trans (beyond id (Nat.le_trans (Nat.le_max_left _ _) after))
+    · have eq : emitted = id := by
+        rcases label with launch | launch <;> simp [emitted, writtenId, launch]
+      have larger := Nat.le_trans (Nat.le_max_right cutoff (emitted + 1)) after
+      omega
+
+#print axioms startTicketsBounded
 #print axioms startTicketPersists
 #print axioms startTicketOrigin
 #print axioms startWrittenUnique
