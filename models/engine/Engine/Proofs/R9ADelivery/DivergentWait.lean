@@ -211,10 +211,10 @@ private theorem divergentPrefix (merge : OpaqueMerge.State) :
         List.mem_cons_self .., openSlot _ rfl rfl, ⟨row, rfl, rfl, rfl, rfl, rfl⟩, rfl,
         (by intro h; cases h), rfl, rfl⟩
   obtain ⟨ci, ca, cb, cc, cd, ce, cf⟩ := cuts
-  refine ⟨prefixTo 10 (by decide), ((((((RuleRunner.Path.initial.next (authorEdge init 5 ci rfl rfl)).next
-    (commitEdge a 5 ca rfl rfl rfl rfl rfl)).next (authorEdge b 6 cb rfl rfl)).next
-    (commitEdge c 6 cc rfl rfl rfl rfl rfl)).next (declareEdge d 5 cd rfl)).next
-    (registerEdge e ce rfl rfl rfl)).next (declareEdge f 6 cf rfl)⟩
+  exact ⟨prefixTo 10 (by decide), .next (.next (.next (.next (.next (.next (.next .initial
+    (authorEdge init 5 ci rfl rfl)) (commitEdge a 5 ca rfl rfl rfl rfl rfl))
+    (authorEdge b 6 cb rfl rfl)) (commitEdge c 6 cc rfl rfl rfl rfl rfl))
+    (declareEdge d 5 cd rfl)) (registerEdge e ce rfl rfl rfl)) (declareEdge f 6 cf rfl)⟩
 
 /-- The accepted wait and newly declared wait can differ at a real departure.
 The old unanswered registration blocks retry; the new declaration is not an
@@ -264,12 +264,12 @@ private def answered (s : RuleRunner.State) (id owed : Nat) : RuleRunner.State :
     choice := s.native.captureChoice s.fleet f } }
 
 private theorem answerEdge (s : RuleRunner.State) (id owed : Nat)
-    (quiet : s.native.pendingInput = none) (unattached : s.modeIssue = none)
+    (unattached : s.modeIssue = none)
     (known : (world s).dispatch.personAsks id = some ask)
     (unanswered : (world s).dispatch.personAnswers id = none)
     (fresh : NativeDuties.FreshOwed s.native.duties s.fleet owed) :
     RuleRunner.Step Original s .dispatch (.duties (.answer id owed)) (answered s id owed) :=
-  .duties _ (by simp [RuleRunner.Rules.allowsNormal, quiet]) (.answer _ _ _ id owed ask known unanswered fresh)
+  .duties _ trivial (.answer _ _ _ id owed ask known unanswered fresh)
     (by intro i h; rw [unattached] at h; cases h)
 
 private def beforeFence (merge : OpaqueMerge.State) := answered (differentDeclaration merge) 6 7
@@ -287,8 +287,8 @@ private theorem fenceEdge (merge : OpaqueMerge.State) :
     (by intro _ h; cases h) (Or.inr (Or.inr (by intro h; cases h))) trivial
 
 private def completed (s : RuleRunner.State) (addr : NativeDrain.Addr) : RuleRunner.State :=
-  { s with native := { s.native with drain := s.native.drain.setRows 0
-    ((s.native.drain.rows 0).dispose addr .completed) } }
+  let drain := s.native.drain.setRows 0 ((s.native.drain.rows 0).dispose addr .completed)
+  { s with native := { s.native with drain } }
 
 private theorem completionEdge (s : RuleRunner.State) (addr : NativeDrain.Addr) (effect : OpaqueModeDrain.Effect)
     (gap : s.gap = none) (unattached : s.modeIssue = none)
@@ -313,7 +313,7 @@ private theorem completesOrdinary (merge : OpaqueMerge.State) :
   let b := completed a (.start, 3)
   let c := completed b (.executionGrant, 3)
   let d := completed c (.personAsk, 5)
-  refine (((((RuleRunner.Path.initial).next ?_).next ?_).next ?_).next ?_).next ?_
+  refine .next (.next (.next (.next (.next .initial ?_) ?_) ?_) ?_) ?_
   · exact completionEdge s (.admissionGrant 0, 3) ⟨3, .admissionGrant 0, .a2, 0⟩ rfl rfl
       ⟨(by intro h; cases h), .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl (by decide)
   · exact completionEdge a (.start, 3) ⟨3, .start, .a2, 0⟩ rfl rfl
@@ -430,7 +430,8 @@ private theorem supportsTypedCut (merge : OpaqueMerge.State) (duty : NativeDutie
   · rw [NativeDutyDrain.State.frozenCut rfl] at found
     have eligible : NativeDutyDrain.eligible (beforeFence merge).fleet 0 duty = some debt := by
       change (NativeDutyDrain.eligible (beforeFence merge).fleet 0 duty).orElse (fun _ => none) = some debt at found
-      cases h : NativeDutyDrain.eligible (beforeFence merge).fleet 0 duty <;> simpa [h] using found
+      cases h : NativeDutyDrain.eligible (beforeFence merge).fleet 0 duty <;> simp [h] at found
+      exact found
     have source := (NativeDutyDrain.eligibleSource eligible).1
     cases duty with
     | parent id => cases source
@@ -476,7 +477,11 @@ private theorem finishes (merge : OpaqueMerge.State) :
     change 3 = id at exactId
     subst id
     cases pending
-  have allOrdinary := NativeDrain.State.coveredAtSwitchOfNoneHeld _ _ _ 1 (ordinaryCoverage merge) noHeld
+  have noWorker : (typedSettled merge).native.drain.workerCovered (typedSettled merge).fleet 0 := by
+    intro worker held
+    change worker ∈ ([] : List NativeDrain.CommittedWorker) at held
+    cases held
+  have allOrdinary := NativeDrain.State.coveredAtSwitchOfNoneHeld _ _ _ 1 (ordinaryCoverage merge) noHeld noWorker
   exact .drain _ rfl (.finishSwitch _ _ 0 {row with modeEpoch := 1} .a2 .a1 1
     rfl (by intro h; cases h) rfl rfl rfl allOrdinary) (by intro _ h; cases h)
     (Or.inr (Or.inr (by intro h; cases h))) (Or.inr (Or.inr (typedCoverage merge)))
@@ -504,10 +509,10 @@ theorem carriedDutyFirstEnablesInLegacy (merge : OpaqueMerge.State) :
   obtain ⟨booted, waited⟩ := divergentPrefix merge
   let s := answered (legacy merge) 5 8
   refine ⟨differentDeclaration merge, beforeFence merge, typedSettled merge, legacy merge, s,
-    append booted waited, rfl, answerEdge _ _ _ rfl rfl rfl rfl ⟨rfl, rfl⟩, ⟨_, rfl, rfl, rfl⟩,
+    append booted waited, rfl, answerEdge _ _ _ rfl rfl rfl ⟨rfl, rfl⟩, ⟨_, rfl, rfl, rfl⟩,
     ⟨5, ask, rfl, rfl, rfl, rfl⟩, append (append (.next .initial (fenceEdge merge))
       (completesOrdinary merge)) (completesProposals merge), finishes merge, ?_,
-    ⟨5, ask, rfl, rfl, rfl, rfl⟩, answerEdge _ _ _ rfl rfl rfl rfl ⟨rfl, rfl⟩,
+    ⟨5, ask, rfl, rfl, rfl, rfl⟩, answerEdge _ _ _ rfl rfl rfl ⟨rfl, rfl⟩,
     rfl, ?_, ⟨rfl, rfl⟩⟩
   · have final := NativeDutyDrain.State.concludesTypedDuty (owner := .a1) (installed := 1)
       rfl rfl (typedResolves merge 7 (Or.inr rfl))
