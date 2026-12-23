@@ -119,6 +119,9 @@ func (e *Engine) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	if err != nil || result.Refusal != nil {
 		return result, err
 	}
+	if _, sync := fact.(intake.PullRequestSynchronized); sync {
+		return result, nil
+	}
 	return result, e.askMergeState(ctx, tx, fact)
 }
 
@@ -167,7 +170,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.PullRequestOpened:
 		return e.pullRequestOpened(ctx, tx, fact)
 	case intake.PullRequestSynchronized:
-		return e.pullRequestSynchronized(ctx, tx, fact)
+		return e.pullRequestSynchronized(ctx, tx, fact, true)
 	case intake.Push:
 		result, err := e.push(ctx, tx, fact)
 		if err != nil {
