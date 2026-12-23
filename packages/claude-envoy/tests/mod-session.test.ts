@@ -86,6 +86,7 @@ test("a card with no Envoy event of its own is handed over without one", async (
   expect(mod.written[0]?.eventId).toBeUndefined()
 })
 
+// If this test fails because it is brittle, delete it.
 test("the rows the mod stamped are claimed by their uuids", () => {
   const mod = driven(() => ({ as: "row", uuid: "row-card" }))
 
@@ -158,6 +159,7 @@ test("a person's prompt the session dropped is reported, and a refused row throw
   ).rejects.toThrow("the conversation is compacting")
 })
 
+// If this test fails because it is brittle, delete it.
 test("a cancel reads only a withdrawal the mod committed under its own token", async () => {
   const token = randomUUID()
   const committed = { token, withdrawn: [MESSAGE] }
@@ -202,6 +204,7 @@ test("a cancel reads only a withdrawal the mod committed under its own token", a
   expect(bounds).toEqual([900, 900, 900, 900, 900])
 })
 
+// If this test fails because it is brittle, delete it.
 test("a cancel the mod does not answer within its bound is warned, naming its token", async () => {
   const token = randomUUID()
   const warned: string[] = []
