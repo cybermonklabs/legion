@@ -1280,6 +1280,31 @@ test("a late refused line of a Send answered transcript_unread posts the refusal
   }
 })
 
+// The same where the refused line names a lasting drop the bridge classified: the refusal posts
+// that drop's given-up reply over the cannot-tell reply, the text of what the refusal proves.
+// Control: a lasting drop answered with the never-took reply (`late-drop-never-took`).
+test("a late refused line naming a lasting drop of a Send answered transcript_unread posts the drop's given-up reply, and no write receipt", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
+  const session = await pane(directory)
+  try {
+    await answeredUnread(session, inbox)
+    await inbox.refuse(1, "a UserPromptSubmit hook blocked it", "hook")
+    await until("the refusal", () => session.replies.length === 2)
+    await attemptQuiet(inbox, 1)
+    expect(session.replies).toEqual([
+      CANNOT_TELL,
+      {
+        target: expect.objectContaining({ id: MESSAGE, attempt: 1 }),
+        result: { error: GIVEN_UP_REPLIES.hook, followUp: true },
+      },
+    ])
+    expect(session.dispatchCalls.filter(([call]) => call === "written")).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
 // The bridge sends a held Send's line coded transcript_unread in place of its settled line where
 // the take is durable and no sync has covered the row, and only on a receipts connection whose
 // opening line reads it. The plugin answers the Send with the cannot-tell reply once, counts no
