@@ -226,7 +226,7 @@ func TestARegistrationProofReservesAMoveAcrossHeartbeatsAndKeyChange(t *testing.
 			verifier := listenerBrokerTokensOver(t, rig.broker.Server.URL, &spentProofsInMemory{}, func(o *ciphertoken.Options) {
 				o.Origins = []string{origin}
 			}).verifier.Load()
-			dispatch, _ := roleRouteDispatchMux(t, migratedDispatchDatabase(t), listener.URL, rig.deps.client, func(in *dispatchapi.DepsInput) {
+			dispatch := roleRouteDispatchMux(t, migratedDispatchDatabase(t), listener.URL, rig.deps.client, func(in *dispatchapi.DepsInput) {
 				presentAccountToken(in, account)
 				in.BrokerTokens = verifier
 				in.SessionMoveConsumers = []dispatchapi.ServiceSubject{{Subject: "system:serviceaccount:agent-sessions:watch"}}
