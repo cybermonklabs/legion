@@ -143,10 +143,6 @@ type hooks struct {
 	// retentionTTL takes the place of a session copy's TTL in the retention rule, so a test
 	// shortens the 72 hours to what the copies it writes carry; zero keeps native.FanoutCopyTTL.
 	retentionTTL time.Duration
-	// visibilityFreshness takes the place of visibilityFreshness in the origin-visibility rule, so
-	// a test sets the window to the stored times of the copies and the newest message it writes,
-	// which only waiting moves; zero keeps the 60 seconds.
-	visibilityFreshness time.Duration
 	// pinnedURLs and answerURLs are the URLs the pinned and the answering connections dial in
 	// place of Settings.NATSURLs, so a test puts each kind of connection behind a proxy of its own.
 	pinnedURLs []string

@@ -49,9 +49,10 @@ const (
 	// server and keeps the read early in a wait of up to 30 seconds. Each such read follows one
 	// event, so a wait polls nothing: with no event it reads the store again only as it ends.
 	readSettle = 250 * time.Millisecond
-	// passFreshness is how long before a read the pass record of a project's last successful
-	// authority read may have been stored, for a GitHub subject that project's set names to be
-	// visible to a caller whose scope sees the project.
+	// passFreshness is how long before a read, on the service's clock, the covered stored time of
+	// the applied copy, and of the copy or pass record of a project's last successful authority
+	// read, may be, for a GitHub subject that project's set names to be visible to a caller whose
+	// scope sees the project. When either landed never enters.
 	passFreshness = 60 * time.Second
 	// readPrefix begins every subject of the read verb, and daemonReadPrefix the daemon's.
 	readPrefix       = native.CatchupPrefix + string(listenerwire.CatchupVerbRead) + "."
@@ -301,16 +302,17 @@ func (s *Service) subjectVisible(ctx context.Context, conn *bus.Client, scope co
 }
 
 // visibleRepositories is each repository, owner/name, that the set in force of a GitHub subject's
-// key lists with a project the scope permits, with that project's visibility (permitted),
-// and fresh, read at the leader of ENVOY_NOTIFICATIONS on conn. The key is the subject's
+// key lists with a project the scope permits, with that project's visibility (permitted), and
+// fresh, read at the leader of ENVOY_NOTIFICATIONS on conn. The key is the subject's
 // notifications.github.<owner>.<repo> (native.RepositoryAuthoritySubject), and its set in force the
 // one that the replica's applied copy of the pass record names (authoritySet), once the request's
 // own read of ENVOY_CONTROL's newest copy has applied it (newestPass), as the replica's follower
-// applies it. A project is fresh when the newest copy names, for it, a successful read stored at
-// most passFreshness before the read on the service's clock (lastRead): the copy itself when its
-// read there succeeded, or the earlier pass record its failed read names as its last success. A
-// key with no set, or whose set lists no repository, sees none, and its subjects are refused alike
-// whether or not a message is stored on them.
+// applies it. R3's condition holds while that copy decides at the time of the read on the service's
+// clock, within passFreshness (passView.decides), and a project is fresh when the copy names, for
+// it, a successful read whose covered stored time is at most passFreshness before the read
+// (lastRead): the copy itself when its read there succeeded, or the earlier pass record its failed
+// read names as its last success. A key with no set, or whose set lists no repository, sees none,
+// and its subjects are refused alike whether or not a message is stored on them.
 func (s *Service) visibleRepositories(ctx context.Context, conn *bus.Client, scope contextScope, v *visibilities, subject string) ([]string, error) {
 	owner, rest, _ := strings.Cut(strings.TrimPrefix(subject, contracts.GithubTopicPrefix), ".")
 	repo, _, _ := strings.Cut(rest, ".")
@@ -321,11 +323,19 @@ func (s *Service) visibleRepositories(ctx context.Context, conn *bus.Client, sco
 	if _, err := s.newestPass(ctx, conn, v); err != nil {
 		return nil, err
 	}
-	set, err := s.authoritySet(ctx, conn, s.applied(), key)
+	notifications, err := s.newestStored(ctx, conn, v)
 	if err != nil {
 		return nil, err
 	}
-	oldest := s.now().Add(-passFreshness)
+	pass, now := s.applied(), s.now()
+	if decides, _ := pass.decides(notifications.stream.identity, now, passFreshness); !decides {
+		return nil, nil
+	}
+	set, err := s.authoritySet(ctx, conn, pass, notifications, key)
+	if err != nil {
+		return nil, err
+	}
+	oldest := now.Add(-passFreshness)
 	var repositories []string
 	for _, repository := range set.Repositories {
 		for _, project := range repository.Projects {
@@ -336,7 +346,7 @@ func (s *Service) visibleRepositories(ctx context.Context, conn *bus.Client, sco
 			if !visible {
 				continue
 			}
-			read, err := s.lastRead(ctx, conn, v, project)
+			read, err := s.lastRead(ctx, conn, v, pass, project)
 			if err != nil {
 				return nil, err
 			}
@@ -350,19 +360,23 @@ func (s *Service) visibleRepositories(ctx context.Context, conn *bus.Client, sco
 }
 
 // authoritySet is the set in force of the repository key whose authority subject is key under
-// pass, a replica's applied copy of the pass record: the authority index stored at the copy's
-// authority_index_seq, then the record that the index lists for the key, to which a validation
-// record there passes over (readChained), each read by its sequence at the leader of
+// pass, a replica's applied copy of the pass record, for a request that read notifications of
+// ENVOY_NOTIFICATIONS (newestStored): while the copy decides against that read (passView.decides,
+// within visibilityFreshness of the stream's newest message), the authority index stored at the
+// copy's authority_index_seq, then the record that the index lists for the key, to which a
+// validation record there passes over (readChained), each read by its sequence at the leader of
 // ENVOY_NOTIFICATIONS on conn. A record found by its sequence was committed, so neither read needs
-// a proof of currency. With no copy applied there is no index, and a key the index does not list
-// has no set: both are the empty record. A read by sequence that finds no message, a message on
-// another subject than the index's or the key's, an index that does not decode and a listed
-// sequence that resolves to no record, as a validation record whose named record the stream no
-// longer holds does, are errors, which the read answers unavailable: never no set, and never the
-// key's newest record.
-func (s *Service) authoritySet(ctx context.Context, conn *bus.Client, pass passView, key string) (listenerwire.CatchupRepositoryAuthorityRecord, error) {
+// a proof of currency. A copy that decides nothing, as with no copy or one that names an earlier
+// identity of either store, reads no index, and a key the index does not list has no set, nor does
+// one whose record resolves at or below the stream's floor, the restored_through of its newest
+// recovery record, which decides no authority: each is the empty record. A read by sequence that
+// finds no message, a message on another subject than the index's or the key's, an index that does
+// not decode and a listed sequence that resolves to no record, as a validation record whose named
+// record the stream no longer holds does, are errors, which the read answers unavailable: never no
+// set, and never the key's newest record.
+func (s *Service) authoritySet(ctx context.Context, conn *bus.Client, pass passView, notifications notificationsState, key string) (listenerwire.CatchupRepositoryAuthorityRecord, error) {
 	var none listenerwire.CatchupRepositoryAuthorityRecord
-	if pass.Seq == 0 {
+	if decides, _ := pass.decides(notifications.stream.identity, notifications.newest, visibilityFreshness); !decides {
 		return none, nil
 	}
 	at := pass.Record.AuthorityIndexSeq
@@ -395,8 +409,11 @@ func (s *Service) authoritySet(ctx context.Context, conn *bus.Client, pass passV
 	if err != nil {
 		return none, err
 	}
-	if set.Seq == 0 {
+	switch {
+	case set.Seq == 0:
 		return none, fmt.Errorf("the authority index at %d names %d for %s, which resolves to no authority record", at, seq, key)
+	case set.Seq <= notifications.stream.floor:
+		return none, nil
 	}
 	return set.Record, nil
 }

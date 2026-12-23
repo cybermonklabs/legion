@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -90,12 +91,12 @@ const (
 	// passDecided: the copy's line names the project's visibility, or the copy names no line for
 	// the project, which counts as not public.
 	passDecided passVerdict = iota
-	// passUnknown: no copy is applied, or the project's line names no visibility or no revision of
-	// it, so R1's rule and the own mailbox's rule decide.
+	// passUnknown: no copy is applied, the copy decides nothing (passView.decides), as one at or
+	// below the floor, or the project's line names no visibility or no revision of it, so R1's
+	// rule and the own mailbox's rule decide.
 	passUnknown
 	// passStale: the copy decides nothing of the project, since its line names a revision below one
-	// the replica applied, or the copy is at or below the floor; a read whose decision needs the
-	// project's visibility waits.
+	// the replica applied; every read whose decision needs the project's visibility waits.
 	passStale
 )
 
@@ -155,27 +156,101 @@ func (p passState) view() passView {
 	return passView{Identity: p.identity, Seq: p.seq, Record: p.record, Floor: p.floor, highest: p.highest}
 }
 
-// visibility is what v decides of project's visibility: the visibility its line names, decided;
-// none, decided, for a project it names no line for; none, unknown, with no copy, or for a line that
-// names no visibility or no revision of it; and none, stale, for a line below the project's highest
-// revision, or for any project when the copy is at or below the floor.
-func (v passView) visibility(project string) (native.ProjectVisibility, passVerdict) {
+// visibility is what v decides of project's visibility, with the cause of a verdict other than
+// decided: the visibility its line names, decided; none, decided, for a project it names no line
+// for; none, unknown, with no copy (control_empty), for any project when the copy is at or below
+// the floor (identity), or for a line that names no visibility or no revision of it (no_line); and
+// none, stale, for a line below the project's highest revision (stale). It takes no identity and no
+// time of the copy's: decide joins them.
+func (v passView) visibility(project string) (native.ProjectVisibility, passVerdict, waitCause) {
 	switch {
 	case v.Seq == 0:
-		return native.ProjectVisibilityUnknown, passUnknown
+		return native.ProjectVisibilityUnknown, passUnknown, causeControlEmpty
 	case v.Seq <= v.Floor:
-		return native.ProjectVisibilityUnknown, passStale
+		return native.ProjectVisibilityUnknown, passUnknown, causeIdentity
 	}
 	line, ok := passLine(v.Record, project)
 	switch {
 	case !ok:
-		return native.ProjectVisibilityUnknown, passDecided
+		return native.ProjectVisibilityUnknown, passDecided, ""
 	case line.Visibility == native.ProjectVisibilityUnknown || line.VisibilityRevision == nil:
-		return native.ProjectVisibilityUnknown, passUnknown
+		return native.ProjectVisibilityUnknown, passUnknown, causeNoLine
 	case *line.VisibilityRevision < v.highest[project]:
-		return native.ProjectVisibilityUnknown, passStale
+		return native.ProjectVisibilityUnknown, passStale, causeStale
 	}
-	return line.Visibility, passDecided
+	return line.Visibility, passDecided, ""
+}
+
+// waitCause is why a copy decides nothing of a project, and so why a read whose decision needs it
+// waits.
+type waitCause string
+
+// The causes of a wait, in R9's order, the first that holds being the one given.
+const (
+	// causeControlEmpty: ENVOY_CONTROL's pass subject holds no copy, or only a validation record
+	// whose predecessor has aged out.
+	causeControlEmpty waitCause = "control_empty"
+	// causeIdentity: the copy names an earlier identity of either store, or lies at or below
+	// ENVOY_CONTROL's restored_through.
+	causeIdentity waitCause = "identity"
+	// causeStale: the copy's covered stored time is too old, or its line names a revision below
+	// the project's highest.
+	causeStale waitCause = "stale"
+	// causeNoLine: the copy's line for the project names no visibility.
+	causeNoLine waitCause = "no_line"
+)
+
+// causeOrder is R9's order of the causes.
+var causeOrder = [...]waitCause{causeControlEmpty, causeIdentity, causeStale, causeNoLine}
+
+// firstCause is the first of causes in R9's order, "" where they hold none, for a decision that
+// needs several inputs, each of which may give a cause.
+func firstCause(causes ...waitCause) waitCause {
+	for _, cause := range causeOrder {
+		if slices.Contains(causes, cause) {
+			return cause
+		}
+	}
+	return ""
+}
+
+// decides reports whether v decides for a read whose own leader read of ENVOY_NOTIFICATIONS gives
+// its identity notificationsIdentity, judged at at within freshness, and the cause where it does
+// not: control_empty with no copy; identity where the copy names an ENVOY_CONTROL identity other
+// than the one the walk applied it under, an ENVOY_NOTIFICATIONS identity other than
+// notificationsIdentity, or lies at or below the floor; and stale where its covered stored time is
+// more than freshness before at. A project's visibility and the set read through the index judge
+// it at the stored time of ENVOY_NOTIFICATIONS's newest message, the zero time where the stream holds
+// none, which no copy is fresh against; R3's GitHub condition judges it at the time of the read.
+// When the copy landed never enters.
+func (v passView) decides(notificationsIdentity string, at time.Time, freshness time.Duration) (bool, waitCause) {
+	switch {
+	case v.Seq == 0:
+		return false, causeControlEmpty
+	case v.Record.ControlStreamID != v.Identity, v.Record.NotificationsStreamID != notificationsIdentity, v.Seq <= v.Floor:
+		return false, causeIdentity
+	case at.IsZero(), v.Record.CoveredAt.Before(at.Add(-freshness)):
+		return false, causeStale
+	}
+	return true, ""
+}
+
+// decide is what v decides of project's visibility for a read whose own leader read of
+// ENVOY_NOTIFICATIONS gives its identity notificationsIdentity and its newest message's stored time
+// newest: what v's line decides (visibility) while v decides (decides) by freshness; a copy that
+// decides nothing leaves the visibility unknown, unless its line names a revision below the
+// project's highest, which keeps the read waiting (passStale). The cause is the first in R9's order
+// of both.
+func (v passView) decide(project, notificationsIdentity string, newest time.Time, freshness time.Duration) (native.ProjectVisibility, passVerdict, waitCause) {
+	visibility, verdict, cause := v.visibility(project)
+	decides, why := v.decides(notificationsIdentity, newest, freshness)
+	if !decides && verdict != passStale {
+		verdict = passUnknown
+	}
+	if verdict != passDecided {
+		return native.ProjectVisibilityUnknown, verdict, firstCause(why, cause)
+	}
+	return visibility, passDecided, ""
 }
 
 // appliedPasses holds a replica's applied position, which its follower (followPasses) and its
@@ -375,7 +450,7 @@ func (s *Service) applyPasses(read passStream, from string, chain []chainLink[li
 		}
 		if view.Seq > view.Floor {
 			for _, line := range view.Record.Projects {
-				if _, verdict := view.visibility(line.Project); verdict == passStale {
+				if _, verdict, _ := view.visibility(line.Project); verdict == passStale {
 					s.logger.Warn("catch-up applied a copy whose line names a visibility revision below the project's highest, which decides nothing",
 						"project", line.Project, "visibility_revision", *line.VisibilityRevision, "highest", view.highest[line.Project], "seq", view.Seq)
 				}

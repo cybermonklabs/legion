@@ -44,20 +44,45 @@ func leadingCopy(r *rig, rec listenerwire.CatchupPassRecord) uint64 {
 }
 
 // lastCopyAt is when ENVOY_CONTROL stored the newest copy on its pass subject
-// (catchuptest.Writer.LastCopy): the stored time by which the replica's walk of the copies dates a
-// pass.
+// (catchuptest.Writer.LastCopy): when the copy landed, which decides nothing.
 func lastCopyAt(r *rig) time.Time {
 	r.t.Helper()
-	stream, err := r.js.Stream(testnats.Context(r.t), native.ControlStream)
-	if err != nil {
-		r.t.Fatalf("read %s: %v", native.ControlStream, err)
-	}
-	seq := r.writer.LastCopy()
-	msg, err := stream.GetMsg(testnats.Context(r.t), seq)
-	if err != nil {
-		r.t.Fatalf("read the copy at %d of %s: %v", seq, native.ControlStream, err)
-	}
+	msg, _ := passAt(r, native.ControlStream, r.writer.LastCopy())
 	return msg.Time
+}
+
+// lastCoveredAt is the covered stored time of the newest copy on ENVOY_CONTROL's pass subject
+// (catchuptest.Writer.LastCopy): the time by which a replica judges the copy fresh.
+func lastCoveredAt(r *rig) time.Time {
+	r.t.Helper()
+	_, record := passAt(r, native.ControlStream, r.writer.LastCopy())
+	return record.CoveredAt
+}
+
+// passCoveredAt is the covered stored time of the pass record at seq of ENVOY_NOTIFICATIONS, which
+// its copy names too.
+func passCoveredAt(r *rig, seq uint64) time.Time {
+	r.t.Helper()
+	_, record := passAt(r, bus.Stream, seq)
+	return record.CoveredAt
+}
+
+// passAt is the message at seq of stream, a pass record or a copy, and the record it holds.
+func passAt(r *rig, stream string, seq uint64) (*jetstream.RawStreamMsg, listenerwire.CatchupPassRecord) {
+	r.t.Helper()
+	s, err := r.js.Stream(testnats.Context(r.t), stream)
+	if err != nil {
+		r.t.Fatalf("read %s: %v", stream, err)
+	}
+	msg, err := s.GetMsg(testnats.Context(r.t), seq)
+	if err != nil {
+		r.t.Fatalf("read the pass record at %d of %s: %v", seq, stream, err)
+	}
+	link, err := listenerwire.DecodeCatchupChained[listenerwire.CatchupPassRecord](msg.Sequence, msg.Header[listenerwire.CatchupAuthorityValidationHeader], msg.Data)
+	if err != nil || link.Validation {
+		r.t.Fatalf("the message at %d of %s reads as a validation record %t (%v), want a pass record", seq, stream, link.Validation, err)
+	}
+	return msg, link.Record
 }
 
 // controlValidation stores on ENVOY_CONTROL's pass subject a validation record that names q, with
@@ -161,9 +186,9 @@ func TestAReadOfLastSucceededSeqTakesNoValidationRecordAsARead(t *testing.T) {
 // Each reader of catch-up of an authority subject or of ENVOY_CONTROL's pass subject follows a
 // validation record to the record that it names: the read of the newest copy (the project's
 // visibility) and the read of a project's last successful pass through the newest copy's failed line
-// (lastRead), each where the validation record is its subject's newest message, and the read of a
-// repository key's set in force (visibleRepositories) where the applied copy's authority index lists
-// the validation record for the key.
+// (lastRead), which gives that pass's covered stored time, each where the validation record is its
+// subject's newest message, and the read of a repository key's set in force (visibleRepositories)
+// where the applied copy's authority index lists the validation record for the key.
 func TestEveryAuthorityAndPassReaderFollowsAValidationRecord(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{})
@@ -178,13 +203,9 @@ func TestEveryAuthorityAndPassReaderFollowsAValidationRecord(t *testing.T) {
 		{"readLastRead", func(t *testing.T, r *rig) {
 			earlier := r.writer.PassRecord(succeeded(catchuptest.CopyProject))
 			r.writer.ValidationRecord(native.ControlPassSubject, leadingCopy(r, failed(catchuptest.CopyProject, earlier)))
-			stored, err := (&bus.Client{Conn: r.operator}).MessageAt(testnats.Context(t), bus.Stream, earlier)
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := stored.Time
+			want := passCoveredAt(r, earlier)
 			if at, read, err := catchup.LastReadForTest(testwait.Context(t), a.service, catchuptest.CopyProject); err != nil || !read || !at.Equal(want) {
-				t.Fatalf("the last read of %s through a validation record naming its failed copy is at %s (%t, %v), want the earlier pass %d at %s", catchuptest.CopyProject, at, read, err, earlier, want)
+				t.Fatalf("the last read of %s through a validation record naming its failed copy is at %s (%t, %v), want the earlier pass %d's covered stored time %s", catchuptest.CopyProject, at, read, err, earlier, want)
 			}
 		}},
 		{"visibleRepositories", func(t *testing.T, r *rig) {

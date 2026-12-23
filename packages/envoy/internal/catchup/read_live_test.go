@@ -527,11 +527,11 @@ func deliverGitHub(t *testing.T, writer *catchuptest.Writer, event, delivery str
 
 // A real GitHub workflow completion, stored as the listener's webhook handler publishes it, is read
 // by a context whose scope sees the project its repository's set in force names, while that
-// project's last successful authority read is 60 seconds before the read: each envelope comes back
-// byte for byte, on its subject and at its sequence, naming the run. A context whose projects the
-// set does not name, the unauthorized-repository control, is refused subject_not_visible. The
-// authority and pass records are test-written records of fan-out's format, which no fan-out writes
-// yet.
+// project's last successful authority read, the covered stored time of the copy that names it, is 60
+// seconds before the read: each envelope comes back byte for byte, on its subject and at its
+// sequence, naming the run. A context whose projects the set does not name, the
+// unauthorized-repository control, is refused subject_not_visible. The authority and pass records
+// are test-written records of fan-out's format, which no fan-out writes yet.
 func TestAnAuthorizedGitHubWorkflowCompletionIsReadWithin60Seconds(t *testing.T) {
 	rc := newReadCase(t, catchup.Hooks{})
 	// The payload GitHub sent for run 40203304600 of cybermonklabs/legion, recorded; the run reads
@@ -566,7 +566,7 @@ func TestAnAuthorizedGitHubWorkflowCompletionIsReadWithin60Seconds(t *testing.T)
 		{Owner: owner, Repo: repo, Projects: []string{catchuptest.CopyProject}},
 	}})
 	rc.r.writer.PassRecord(succeeded(catchuptest.CopyProject))
-	rc.clock.set(lastCopyAt(rc.r).Add(60 * time.Second))
+	rc.clock.set(lastCoveredAt(rc.r).Add(60 * time.Second))
 	authorized := rc.reader(catchuptest.CopyProject)
 	unauthorized := rc.reader(otherProject)
 	for _, d := range deliveries {
@@ -597,57 +597,68 @@ func TestAnAuthorizedGitHubWorkflowCompletionIsReadWithin60Seconds(t *testing.T)
 	}
 }
 
-// A project whose last successful authority read was stored 61 seconds before the read is stale,
-// and the GitHub subject its set names is refused subject_not_visible; at 60 seconds it is read.
+// A project whose last successful authority read, the covered stored time of the copy that names it,
+// is 61 seconds before the read is stale, and the GitHub subject its set names is refused
+// subject_not_visible; at 60 seconds it is read. The copy covers a message 10 seconds before the
+// event, the newest message when it is written, so when the copy landed would count the project read
+// 51 seconds before the first read.
 func TestAProjectLastRead61SecondsBeforeIsRefused(t *testing.T) {
 	rc := newReadCase(t, catchup.Hooks{})
 	stored := rc.r.writer.Notification(githubSubject, widgetsEvent(t))
 	rc.r.writer.AuthorityRecord(githubOwner, githubRepo, authority(catchuptest.CopyProject))
-	rc.r.writer.PassRecord(succeeded(catchuptest.CopyProject))
-	pass := lastCopyAt(rc.r)
+	pass := succeeded(catchuptest.CopyProject)
+	pass.CoveredSeq, pass.CoveredAt = 1, rc.storedAt(stored).Add(-10*time.Second)
+	rc.r.writer.PassRecord(pass)
 	c := rc.reader(catchuptest.CopyProject)
-	rc.clock.set(pass.Add(61 * time.Second))
-	refusedWith(t, "a read 61 seconds after the pass", c.storedRead(readAfter(githubSubject, rc.identity, 0, 10)), listenerwire.CatchupRefusalSubjectNotVisible)
-	rc.clock.set(pass.Add(60 * time.Second))
-	page := pageOf(t, "a read 60 seconds after the pass", c.storedRead(readAfter(githubSubject, rc.identity, 0, 10)))
+	rc.clock.set(pass.CoveredAt.Add(61 * time.Second))
+	refusedWith(t, "a read 61 seconds after the copy's covered stored time", c.storedRead(readAfter(githubSubject, rc.identity, 0, 10)), listenerwire.CatchupRefusalSubjectNotVisible)
+	rc.clock.set(pass.CoveredAt.Add(60 * time.Second))
+	page := pageOf(t, "a read 60 seconds after the copy's covered stored time", c.storedRead(readAfter(githubSubject, rc.identity, 0, 10)))
 	if got := seqsOf(page); !slices.Equal(got, []uint64{stored}) {
-		t.Errorf("a read 60 seconds after the pass read %v, want %d", got, stored)
+		t.Errorf("a read 60 seconds after the copy's covered stored time read %v, want %d", got, stored)
 	}
 }
 
-// A project whose read succeeded in a pass 31 seconds before the read and failed in the newest pass,
-// 1 second before it, is fresh: the failed pass names the successful one, whose stored time decides,
-// so its set's subject is read. Read 61 seconds after the successful pass it is stale, though the
-// failed pass is fresh; and a newest pass whose failed read names no success leaves it stale.
+// A project whose read succeeded in a pass covering a message 31 seconds before the read and failed
+// in the newest pass, covering one 1 second before it, is fresh: the failed pass names the successful
+// one, whose covered stored time decides, so its set's subject is read. Read 61 seconds after the
+// successful pass's covered stored time it is stale, though the failed pass, covering a message 31
+// seconds before that read, still decides; and a newest pass whose failed read names no success
+// leaves it stale. Both passes are written at once, so when the successful one landed would count
+// the project read about 31 seconds before the second read.
 func TestAProjectReadOkay31AndFailed1SecondBeforeIsVisible(t *testing.T) {
 	rc := newReadCase(t, catchup.Hooks{})
 	stored := rc.r.writer.Notification(githubSubject, widgetsEvent(t))
 	rc.r.writer.AuthorityRecord(githubOwner, githubRepo, authority(catchuptest.CopyProject))
-	okay := rc.r.writer.PassRecord(succeeded(catchuptest.CopyProject))
-	okayAt := rc.storedAt(okay)
-	testwait.Span(t, 30*time.Second, "a pass record's stored time is ENVOY_NOTIFICATIONS' own clock, which only waiting moves: the failed pass must be stored 30 seconds after the successful one")
-	failedAt := rc.storedAt(rc.r.writer.PassRecord(failed(catchuptest.CopyProject, okay)))
+	failedAt := rc.storedAt(stored)
+	okayAt := failedAt.Add(-30 * time.Second)
+	okayPass := succeeded(catchuptest.CopyProject)
+	okayPass.CoveredSeq, okayPass.CoveredAt = 1, okayAt
+	okay := rc.r.writer.PassRecord(okayPass)
+	failedPass := failed(catchuptest.CopyProject, okay)
+	failedPass.CoveredSeq, failedPass.CoveredAt = stored, failedAt
+	rc.r.writer.PassRecord(failedPass)
 	c := rc.reader(catchuptest.CopyProject)
 
 	rc.clock.set(failedAt.Add(time.Second))
-	page := pageOf(t, "a read 1 second after the failed pass", c.storedRead(readAfter(githubSubject, rc.identity, 0, 10)))
+	page := pageOf(t, "a read 1 second after the failed pass's covered stored time", c.storedRead(readAfter(githubSubject, rc.identity, 0, 10)))
 	if got := seqsOf(page); !slices.Equal(got, []uint64{stored}) {
-		t.Errorf("a read %s after the successful pass and 1 second after the failed one read %v, want %d", failedAt.Add(time.Second).Sub(okayAt), got, stored)
+		t.Errorf("a read 31 seconds after the successful pass's covered stored time and 1 second after the failed one's read %v, want %d", got, stored)
 	}
 	rc.clock.set(okayAt.Add(61 * time.Second))
-	refusedWith(t, "a read 61 seconds after the successful pass", c.storedRead(readAfter(githubSubject, rc.identity, 0, 10)), listenerwire.CatchupRefusalSubjectNotVisible)
+	refusedWith(t, "a read 61 seconds after the successful pass's covered stored time", c.storedRead(readAfter(githubSubject, rc.identity, 0, 10)), listenerwire.CatchupRefusalSubjectNotVisible)
 
-	noSuccessAt := rc.storedAt(rc.r.writer.PassRecord(failed(catchuptest.CopyProject, 0)))
-	rc.clock.set(noSuccessAt.Add(time.Second))
+	rc.r.writer.PassRecord(failed(catchuptest.CopyProject, 0))
+	rc.clock.set(lastCoveredAt(rc.r).Add(time.Second))
 	refusedWith(t, "a read after a failed pass naming no success", c.storedRead(readAfter(githubSubject, rc.identity, 0, 10)), listenerwire.CatchupRefusalSubjectNotVisible)
 }
 
-// A stored read takes a project's visibility from the newest pass record's line, whatever that
-// pass's Cipher read of the project gave: the earlier pass names H read and private, and the newest
-// pass names H's Cipher read failed, with the earlier pass as H's last success, and H public. A
-// public-scope context that does not list H, on a clock 30 seconds after the earlier pass, from which
-// the repository authority's freshness comes (lastRead), reads the GitHub subject of a repository
-// whose set names H alone, and a Dispatch issue subject of H's own.
+// A stored read takes a project's visibility from the newest copy's line, whatever that pass's
+// Cipher read of the project gave: the earlier pass names H read and private, and the newest pass
+// names H's Cipher read failed, with the earlier pass as H's last success, and H public. A
+// public-scope context that does not list H, on a clock 30 seconds after the earlier pass's covered
+// stored time, from which the repository authority's freshness comes (lastRead), reads the GitHub
+// subject of a repository whose set names H alone, and a Dispatch issue subject of H's own.
 func TestAStoredReadTakesTheVisibilityOfAPassWhoseCipherReadFailed(t *testing.T) {
 	rc := newReadCase(t, catchup.Hooks{})
 	github := rc.r.writer.Notification(githubSubject, widgetsEvent(t))
@@ -665,7 +676,7 @@ func TestAStoredReadTakesTheVisibilityOfAPassWhoseCipherReadFailed(t *testing.T)
 	record.Scope = native.ProjectScopePublic
 	rc.r.writer.ContextRecord(record)
 	c := rc.r.client(1, n)
-	rc.clock.set(rc.storedAt(earlier).Add(30 * time.Second))
+	rc.clock.set(passCoveredAt(rc.r, earlier).Add(30 * time.Second))
 
 	page := pageOf(t, "a read of the GitHub subject of H's repository", c.storedRead(readAfter(githubSubject, rc.identity, 0, 10)))
 	if got := seqsOf(page); !slices.Equal(got, []uint64{github}) {
@@ -678,12 +689,12 @@ func TestAStoredReadTakesTheVisibilityOfAPassWhoseCipherReadFailed(t *testing.T)
 }
 
 // A stored read of a GitHub subject whose set names a public project P that the reader's public
-// scope does not list follows the newest pass record alone, each read within the 60 seconds of
-// freshness: after a pass that names P read and public the read returns the subject's messages;
-// after a newer pass that names P read with no visibility, as when the writer's Dispatch read of
-// P's visibility fails, the subject is refused; and after a newer pass still, which names P's Cipher
-// read failed and P private, with the earlier fresh pass that names P read and public as P's last
-// success, the subject is refused too.
+// scope does not list follows the newest copy alone, each read within the 60 seconds of freshness of
+// the copy's covered stored time: after a pass that names P read and public the read returns the
+// subject's messages; after a newer pass that names P read with no visibility, as when the writer's
+// Dispatch read of P's visibility fails, the subject is refused; and after a newer pass still, which
+// names P's Cipher read failed and P private, with the earlier fresh pass that names P read and
+// public as P's last success, the subject is refused too.
 func TestAStoredReadOfAnUnlistedPublicProjectFollowsTheNewestPassRecord(t *testing.T) {
 	const p = visibilityFresh
 	rc := newReadCase(t, catchup.Hooks{})
@@ -699,7 +710,7 @@ func TestAStoredReadOfAnUnlistedPublicProjectFollowsTheNewestPassRecord(t *testi
 	}
 	pass := func(line listenerwire.CatchupPassProject) uint64 {
 		seq := rc.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line}})
-		rc.clock.set(rc.storedAt(seq).Add(time.Second))
+		rc.clock.set(lastCoveredAt(rc.r).Add(time.Second))
 		return seq
 	}
 
@@ -710,7 +721,7 @@ func TestAStoredReadOfAnUnlistedPublicProjectFollowsTheNewestPassRecord(t *testi
 	pass(listenerwire.CatchupPassProject{Project: p, Outcome: listenerwire.CatchupPassSucceeded})
 	refusedWith(t, "a read after a newer pass that names no visibility for P", read(), listenerwire.CatchupRefusalSubjectNotVisible)
 	pass(listenerwire.CatchupPassProject{Project: p, Outcome: listenerwire.CatchupPassFailed, LastSucceededSeq: &public, Visibility: native.ProjectVisibilityPrivate})
-	if age := rc.clock.now().Sub(rc.storedAt(public)); age >= 60*time.Second {
+	if age := rc.clock.now().Sub(passCoveredAt(rc.r, public)); age >= 60*time.Second {
 		t.Fatalf("the read comes %s after the pass that names P public, want within the 60 seconds of freshness", age)
 	}
 	refusedWith(t, "a read after a newer pass that names P's Cipher read failed and P private", read(), listenerwire.CatchupRefusalSubjectNotVisible)
@@ -881,6 +892,36 @@ func (ic *indexCase) pass(index uint64, lines ...listenerwire.CatchupPassProject
 	ic.t.Helper()
 	ic.r.writer.PassRecord(listenerwire.CatchupPassRecord{AuthorityIndexSeq: index, Projects: lines})
 	ic.passes.await(ic.t, "a", ic.r.writer.ControlIdentity(), ic.r.writer.LastCopy())
+}
+
+// copyAlone stores record alone as a leading copy in ENVOY_CONTROL, as fan-out stores one while its
+// pass record waits, with its covered pair or, where it names none, ENVOY_NOTIFICATIONS' newest
+// message, and waits until the replica has applied it.
+func (ic *indexCase) copyAlone(record listenerwire.CatchupPassRecord) {
+	ic.t.Helper()
+	ic.passes.await(ic.t, "a", ic.r.writer.ControlIdentity(), ic.r.writer.PassCopy(record))
+}
+
+// requireNewest fails the test unless the message at seq is still the newest that
+// ENVOY_NOTIFICATIONS holds: the message a copy here is judged against.
+func (rc *readCase) requireNewest(seq uint64) {
+	rc.t.Helper()
+	msg, err := (&bus.Client{Conn: rc.r.operator}).LastBySubject(testnats.Context(rc.t), bus.Stream, bus.NotificationTopicPrefix+">")
+	if err != nil || msg.Sequence != seq {
+		rc.t.Fatalf("the newest message of %s is %d (%v), want %d", bus.Stream, msg.Sequence, err, seq)
+	}
+}
+
+// recordStoreReads records every stream message get of the replica's storage connection, each
+// answered by the stream's leader, for the rest of the test.
+func (ic *indexCase) recordStoreReads() *recorder[bus.StreamRead] {
+	ic.t.Helper()
+	reads := &recorder[bus.StreamRead]{}
+	ic.t.Cleanup(catchup.AnswerStoreReadsForTest(ic.a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		reads.add(read)
+		return leader()
+	}))
+	return reads
 }
 
 // read is c's stored read of the case's subject from its start.
@@ -1106,6 +1147,118 @@ func TestAKeyTheIndexDoesNotListHasNoSet(t *testing.T) {
 	if answers[0] != answers[1] {
 		t.Errorf("the read of a key the index does not list answered %s and that of a key with no record %s, which differ", answers[0], answers[1])
 	}
+}
+
+// Case (t)'s stored read, by the copy's covered stored time: the applied copy names the project as
+// read, its covered stored time 61 seconds before a read of acme/site_io's subject, while the copy
+// landed within 1 second before the read. The read is refused subject_not_visible and answers no
+// event. Under a later copy whose covered stored time is 59 seconds before a read at the same time,
+// the subject's event is read. Each copy is stored alone after ENVOY_NOTIFICATIONS' newest message,
+// and the read runs 1 second of the service's clock after that message, so each copy covers a
+// message at most 60 seconds before it and the index that it names is read.
+func TestAGitHubReadUnderACopyCovered61SecondsBeforeIsRefusedThoughItLandedWithin60(t *testing.T) {
+	ic := newIndexCase(t)
+	index := ic.index(listing(t, "acme", "site_io", ic.set(catchuptest.CopyProject)))
+	c := ic.reader(catchuptest.CopyProject)
+	refusedWith(t, "a read before any copy", ic.read(c), listenerwire.CatchupRefusalSubjectNotVisible)
+	newest := ic.r.writer.Notification("notifications.team.read.newest", []byte(`{"newest":1}`))
+	readAt := ic.storedAt(newest).Add(time.Second)
+	ic.clock.set(readAt)
+
+	ic.copyAlone(listenerwire.CatchupPassRecord{AuthorityIndexSeq: index, CoveredSeq: 1, CoveredAt: readAt.Add(-61 * time.Second), Projects: []listenerwire.CatchupPassProject{publicCopy}})
+	if landed := readAt.Sub(lastCopyAt(ic.r)); landed <= 0 || landed > time.Second {
+		t.Fatalf("the copy landed %s before the read, want within 1 second before it", landed)
+	}
+	refusedWith(t, "a read under a copy covered 61 seconds before it", ic.read(c), listenerwire.CatchupRefusalSubjectNotVisible)
+	ic.requireNewest(newest)
+
+	ic.copyAlone(listenerwire.CatchupPassRecord{AuthorityIndexSeq: index, CoveredSeq: 1, CoveredAt: readAt.Add(-59 * time.Second), Projects: []listenerwire.CatchupPassProject{publicCopy}})
+	ic.served("a read under a copy covered 59 seconds before it", ic.read(c))
+	ic.requireNewest(newest)
+}
+
+// Case (t)'s index under an earlier identity: once ENVOY_NOTIFICATIONS is restored in place under a
+// new identity, the applied copy names an identity of it that is not current, and a stored read of
+// acme/site_io's subject makes no read at the authority_index_seq that the copy names and answers no
+// event, refused subject_not_visible, where before the restore the same read read the index and the
+// event.
+func TestAStoredGitHubReadReadsNoIndexUnderACopyOfAnEarlierNotificationsIdentity(t *testing.T) {
+	ic := newIndexCase(t)
+	index := ic.index(listing(t, "acme", "site_io", ic.set(catchuptest.CopyProject)))
+	ic.pass(index, publicCopy)
+	c := ic.reader(catchuptest.CopyProject)
+	reads := ic.recordStoreReads()
+	atIndex := func(reads []bus.StreamRead) bool {
+		return slices.ContainsFunc(reads, func(read bus.StreamRead) bool {
+			return read.Stream == bus.Stream && read.Subject == "" && read.Seq == index
+		})
+	}
+	ic.served("a read before the restore", ic.read(c))
+	if !atIndex(reads.all()) {
+		t.Fatalf("the read before the restore made no read at the index's sequence %d", index)
+	}
+
+	ic.r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{
+		RecoveryID: "test-written-restore-in-place", PreviousStreamID: ic.identity,
+		StreamID: "notifications-restored-in-place", RestoredThrough: ic.r.streamInfo(bus.Stream).State.LastSeq,
+	})
+	before := len(reads.all())
+	refusedWith(t, "a read after the restore", c.storedRead(readAfter(ic.subject, ic.r.writer.NotificationsIdentity(), 0, 10)), listenerwire.CatchupRefusalSubjectNotVisible)
+	if after := reads.all()[before:]; atIndex(after) {
+		t.Errorf("the read after the restore read the index at %d, which the applied copy of the earlier identity %s names", index, ic.identity)
+	}
+}
+
+// The stored read takes the set that the leading copy names, not ENVOY_NOTIFICATIONS' newest pass
+// record: pass k, copy and pass record, names index I1, whose record lists acme/site_io for public
+// project A, which N's token lists; copy k+1, stored alone in ENVOY_CONTROL while its pass record is
+// held back, names index I2, whose record lists it for private project P alone. N's read of
+// acme/site_io's subject is refused subject_not_visible.
+func TestAStoredGitHubReadTakesTheSetThatTheLeadingCopyNames(t *testing.T) {
+	ic := newIndexCase(t)
+	lines := []listenerwire.CatchupPassProject{
+		passLine(closingListed, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic),
+		passLine(closingP, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPrivate),
+	}
+	i1 := ic.index(listing(t, "acme", "site_io", ic.set(closingListed)))
+	ic.pass(i1, lines...)
+	i2 := ic.index(listing(t, "acme", "site_io", ic.set(closingP)))
+	ic.copyAlone(listenerwire.CatchupPassRecord{AuthorityIndexSeq: i2, Projects: lines})
+	newestPass, err := (&bus.Client{Conn: ic.r.operator}).LastBySubject(testnats.Context(t), bus.Stream, native.AuthorityPassSubject)
+	if err != nil {
+		t.Fatalf("read the newest pass record of %s: %v", bus.Stream, err)
+	}
+	if _, passRecord := passAt(ic.r, bus.Stream, newestPass.Sequence); passRecord.AuthorityIndexSeq != i1 {
+		t.Fatalf("%s's newest pass record names the index at %d, want I1 at %d", bus.Stream, passRecord.AuthorityIndexSeq, i1)
+	}
+	refusedWith(t, "N's read under copy k+1", ic.read(ic.readerN()), listenerwire.CatchupRefusalSubjectNotVisible)
+}
+
+// A repository authority record at or below the restored_through of ENVOY_NOTIFICATIONS's newest
+// recovery record decides no authority: the record that lists acme/site_io for public project A,
+// which N's token lists, is stored, then a recovery record restores the stream in place under a new
+// identity with restored_through at that record, then a pass under the new identity whose index
+// names it. N's read of acme/site_io's subject answers no event, refused subject_not_visible. Once a
+// later record of the key, above restored_through, lists the repository for A and a pass's index
+// names it, the read follows it and reads the event.
+func TestAStoredGitHubReadTakesNoAuthorityRecordAtOrBelowRestoredThrough(t *testing.T) {
+	ic := newIndexCase(t)
+	record := ic.set(closingListed)
+	ic.r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{
+		RecoveryID: "test-written-restore-over-the-authority-record", PreviousStreamID: ic.identity,
+		StreamID: "notifications-restored-over-the-record", RestoredThrough: record,
+	})
+	restored := ic.r.writer.NotificationsIdentity()
+	public := passLine(closingListed, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic)
+	ic.pass(ic.index(listing(t, "acme", "site_io", record)), public)
+	n := ic.readerN()
+	read := func() listenerwire.CatchupStoredReadAnswer {
+		return n.storedRead(readAfter(ic.subject, restored, 0, 10))
+	}
+	refusedWith(t, "N's read under the record at restored_through", read(), listenerwire.CatchupRefusalSubjectNotVisible)
+
+	ic.pass(ic.index(listing(t, "acme", "site_io", ic.set(closingListed))), public)
+	ic.served("N's read under a record above restored_through", read())
 }
 
 // fenceCase is a stored-read case for the read's fence: context c, whose person scope lists

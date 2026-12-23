@@ -12,9 +12,10 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// visibilityFreshness is how long before the newest message ENVOY_NOTIFICATIONS holds the pass
-// record that names a project's visibility may have been stored for that visibility to decide a
-// scope. Both times are the stream's own stored times, so the service's clock enters neither.
+// visibilityFreshness is how long before the newest message ENVOY_NOTIFICATIONS holds a copy's
+// covered stored time may be for the copy to decide a project's visibility, or the set read through
+// the authority index. Both times are the stream's own stored times, so neither the service's clock
+// nor when the copy landed enters.
 const visibilityFreshness = 60 * time.Second
 
 // contextScope is a context's scope as each of its records holds it: the token answer's scope,
@@ -39,87 +40,84 @@ func (c contextScope) permits(originProject, originSubject string, originVisibil
 }
 
 // visibilities is what one request reads of its origin projects' visibility, each at most once
-// for the request, however many copies or projects ask: the newest copy of the pass record, the
-// newest message of ENVOY_NOTIFICATIONS, and each project's last successful authority read. The
-// zero value has read nothing yet.
+// for the request, however many copies or projects ask: the newest copy of the pass record, what
+// it reads of ENVOY_NOTIFICATIONS, and each project's last successful authority read. The zero value
+// has read nothing yet.
 type visibilities struct {
 	// passRead is true once the newest message of ENVOY_CONTROL's pass subject is read: pass is the
 	// copy it resolves to (newestPass), whose Seq is 0 where it resolves to none.
 	passRead bool
 	pass     chainLink[listenerwire.CatchupPassRecord]
-	// newestRead is true once the newest message is read: newest is when the stream stored it,
-	// and newestHeld false when the stream holds no message.
-	newestRead, newestHeld bool
-	newest                 time.Time
-	// reads is each project's last successful read, nil for a project the newest copy names none
+	// notificationsRead is true once ENVOY_NOTIFICATIONS is read (newestStored).
+	notificationsRead bool
+	notifications     notificationsState
+	// reads is each project's last successful read, nil for a project the applied copy names none
 	// of.
 	reads map[string]*passRead
 }
 
-// passRead is a project's last successful authority read: when its stream stored the copy, or the
-// pass record, that names it.
+// notificationsState is what a request reads of ENVOY_NOTIFICATIONS at its leader: when it stored
+// the newest message it holds, the zero time where it holds none, and then the stream's identity
+// and its floor, the restored_through of its newest recovery record.
+type notificationsState struct {
+	newest time.Time
+	stream passStream
+}
+
+// passRead is a project's last successful authority read: the covered stored time of the copy, or
+// of the pass record, that names it.
 type passRead struct {
 	at time.Time
 }
 
 // permitted reports whether scope permits a copy, or a stored subject, of project ("" for none) on
 // subject (contextScope.permits): with no read where the decision does not turn on the project's
-// visibility, and otherwise with the visibility originVisibility gives. A project that the
-// replica's applied pass record decides nothing of (passStale) decides no copy whose decision needs
-// it: the decision answers errVisibilityWait, so the read ends before the copy and answers
-// unavailable, rather than withhold mail that may be public.
+// visibility, and otherwise with the visibility originVisibility gives. A project whose line in the
+// replica's applied copy names a revision below the project's highest (passStale) decides no copy
+// whose decision needs it: the decision answers errVisibilityWait with its cause, so the read ends
+// before the copy and answers unavailable, rather than withhold mail that may be public.
 func (s *Service) permitted(ctx context.Context, conn *bus.Client, v *visibilities, scope contextScope, project, subject string) (bool, error) {
 	public := scope.permits(project, subject, native.ProjectVisibilityPublic)
 	if public == scope.permits(project, subject, native.ProjectVisibilityUnknown) {
 		return public, nil
 	}
-	visibility, verdict, err := s.originVisibility(ctx, conn, v, project)
+	visibility, verdict, cause, err := s.originVisibility(ctx, conn, v, project)
 	switch {
 	case err != nil:
 		return false, fmt.Errorf("read the visibility of project %s: %w", project, err)
 	case verdict == passStale:
-		return false, fmt.Errorf("project %s: %w", project, errVisibilityWait)
+		return false, fmt.Errorf("project %s, cause %s: %w", project, cause, errVisibilityWait)
 	}
 	return scope.permits(project, subject, visibility), nil
 }
 
 // originVisibility is the visibility of originProject that a scope decision of the request v
 // belongs to passes to the predicate (contextScope.permits), with what the replica's applied copy
-// of the pass record (applied) decides of the project: R1's freshness verdict of the request's own
-// read joined with that copy. The request reads the newest copy at the leader of ENVOY_CONTROL on
-// conn, which it applies (newestPass), and the newest message ENVOY_NOTIFICATIONS holds; the read is
-// fresh where the copy was stored at most visibilityFreshness, or a test's window, before that
-// message. The visibility is the one the applied copy decides (passView.visibility) where the read
-// is fresh; one the applied copy decides nothing of is stale, whatever the read; and every other
-// case is unknown: a copy of no project, no copy of a pass record, a line that names no visibility,
-// as where fan-out's read of the project's record failed, and a read stored longer before the newest
-// message. A project the applied copy names no line for is decided, and not public. A read that
-// fails is the request's error.
-func (s *Service) originVisibility(ctx context.Context, conn *bus.Client, v *visibilities, originProject string) (native.ProjectVisibility, passVerdict, error) {
+// of the pass record (applied) decides of the project and the cause of a verdict other than
+// decided. The request reads the newest copy at the leader of ENVOY_CONTROL on conn, which it
+// applies (newestPass), and ENVOY_NOTIFICATIONS's newest message and identity (newestStored); the
+// applied copy decides (passView.decide) while both identities it names are current and its covered
+// stored time is at most visibilityFreshness before that message, never by when it landed, and no
+// older copy stands in for it. A read that finds no copy leaves the visibility unknown under cause
+// control_empty, as does a copy of no project with no cause. A project the applied copy names no
+// line for is decided, and not public. A read that fails is the request's error.
+func (s *Service) originVisibility(ctx context.Context, conn *bus.Client, v *visibilities, originProject string) (native.ProjectVisibility, passVerdict, waitCause, error) {
 	if originProject == "" {
-		return native.ProjectVisibilityUnknown, passUnknown, nil
+		return native.ProjectVisibilityUnknown, passUnknown, "", nil
 	}
 	pass, err := s.newestPass(ctx, conn, v)
 	if err != nil {
-		return native.ProjectVisibilityUnknown, passUnknown, err
+		return native.ProjectVisibilityUnknown, passUnknown, "", err
 	}
-	visibility, verdict := s.applied().visibility(originProject)
-	switch {
-	case verdict != passDecided:
-		return native.ProjectVisibilityUnknown, verdict, nil
-	case pass.Seq == 0:
-		return native.ProjectVisibilityUnknown, passUnknown, nil
-	case visibility == native.ProjectVisibilityUnknown:
-		return visibility, passDecided, nil
+	if pass.Seq == 0 {
+		return native.ProjectVisibilityUnknown, passUnknown, causeControlEmpty, nil
 	}
-	newest, held, err := s.newestStored(ctx, conn, v)
+	notifications, err := s.newestStored(ctx, conn, v)
 	if err != nil {
-		return native.ProjectVisibilityUnknown, passUnknown, err
+		return native.ProjectVisibilityUnknown, passUnknown, "", err
 	}
-	if !held || pass.Time.Before(newest.Add(-s.visibilityFreshness)) {
-		return native.ProjectVisibilityUnknown, passUnknown, nil
-	}
-	return visibility, passDecided, nil
+	visibility, verdict, cause := s.applied().decide(originProject, notifications.stream.identity, notifications.newest, visibilityFreshness)
+	return visibility, verdict, cause, nil
 }
 
 // newestPass is the newest copy on ENVOY_CONTROL's pass subject, read at the stream's leader on
@@ -139,18 +137,18 @@ func (s *Service) newestPass(ctx context.Context, conn *bus.Client, v *visibilit
 	return v.pass, nil
 }
 
-// lastRead is project's last successful authority read as the newest copy names it, read once for
-// the request v, and nil when it names none: the copy's own line when its read there succeeded, or,
-// when it failed, the earlier pass record of ENVOY_NOTIFICATIONS its last_succeeded_seq names, read
-// at that stream's leader by its sequence. A record so named that the stream no longer holds,
-// and a validation record there, which is no pass, name no read. The stored read's repository
-// authority takes a project's last read from it; a project's visibility never does
-// (originVisibility).
-func (s *Service) lastRead(ctx context.Context, conn *bus.Client, v *visibilities, project string) (*passRead, error) {
+// lastRead is project's last successful authority read as pass, the replica's applied copy, names
+// it, read once for the request v, and nil when it names none: the copy's covered stored time when
+// its read there succeeded, or, when it failed, the covered stored time of the earlier pass record
+// of ENVOY_NOTIFICATIONS its last_succeeded_seq names, read at that stream's leader by its sequence,
+// a decided field that its copy names too. A record so named that the stream no longer holds, and a
+// validation record there, which is no pass, name no read. The stored read's repository authority
+// takes a project's last read from it; a project's visibility never does (originVisibility).
+func (s *Service) lastRead(ctx context.Context, conn *bus.Client, v *visibilities, pass passView, project string) (*passRead, error) {
 	if read, ok := v.reads[project]; ok {
 		return read, nil
 	}
-	read, err := s.readLastRead(ctx, conn, v, project)
+	read, err := s.readLastRead(ctx, conn, pass, project)
 	if err != nil {
 		return nil, err
 	}
@@ -161,17 +159,16 @@ func (s *Service) lastRead(ctx context.Context, conn *bus.Client, v *visibilitie
 	return read, nil
 }
 
-func (s *Service) readLastRead(ctx context.Context, conn *bus.Client, v *visibilities, project string) (*passRead, error) {
-	pass, err := s.newestPass(ctx, conn, v)
-	if err != nil || pass.Seq == 0 {
-		return nil, err
+func (s *Service) readLastRead(ctx context.Context, conn *bus.Client, pass passView, project string) (*passRead, error) {
+	if pass.Seq == 0 {
+		return nil, nil
 	}
 	line, ok := passLine(pass.Record, project)
 	if !ok {
 		return nil, nil
 	}
 	if line.Outcome == listenerwire.CatchupPassSucceeded {
-		return &passRead{at: pass.Time}, nil
+		return &passRead{at: pass.Record.CoveredAt}, nil
 	}
 	if line.LastSucceededSeq == nil {
 		return nil, nil
@@ -194,7 +191,7 @@ func (s *Service) readLastRead(ctx context.Context, conn *bus.Client, v *visibil
 	if link.Validation {
 		return nil, nil
 	}
-	return &passRead{at: named.Time}, nil
+	return &passRead{at: link.Record.CoveredAt}, nil
 }
 
 // passLine is record's line for project, and false when the record names none.
@@ -206,22 +203,29 @@ func passLine(record listenerwire.CatchupPassRecord, project string) (listenerwi
 	return record.Projects[at], true
 }
 
-// newestStored is when ENVOY_NOTIFICATIONS stored the newest message it holds, read at its leader
-// on conn once for the request v, and false when it holds none. Every subject of the stream is a
-// notification topic, so the newest message under bus.NotificationTopicPrefix is the stream's
-// newest; a filter, unlike >, reads the newest message the stream still holds, where the server
-// reads > as the message at the stream's last sequence, which a removal can have taken.
-func (s *Service) newestStored(ctx context.Context, conn *bus.Client, v *visibilities) (time.Time, bool, error) {
-	if !v.newestRead {
-		newest, err := conn.LastBySubject(ctx, bus.Stream, bus.NotificationTopicPrefix+">")
-		switch {
-		case errors.Is(err, bus.ErrNoMessage):
-		case err != nil:
-			return time.Time{}, false, fmt.Errorf("read the newest message of %s: %w", bus.Stream, err)
-		default:
-			v.newest, v.newestHeld = newest.Time, true
-		}
-		v.newestRead = true
+// newestStored is what ENVOY_NOTIFICATIONS holds at its leader on conn, read once for the request v:
+// the stored time of its newest message, then its identity and floor (readPassStream), so a restore
+// between the two reads leaves the identity of the restored stream, which no copy computed before it
+// names. Every subject of the stream is a notification topic, so the newest message under
+// bus.NotificationTopicPrefix is the stream's newest; a filter, unlike >, reads the newest message
+// the stream still holds, where the server reads > as the message at the stream's last sequence,
+// which a removal can have taken.
+func (s *Service) newestStored(ctx context.Context, conn *bus.Client, v *visibilities) (notificationsState, error) {
+	if v.notificationsRead {
+		return v.notifications, nil
 	}
-	return v.newest, v.newestHeld, nil
+	var read notificationsState
+	newest, err := conn.LastBySubject(ctx, bus.Stream, bus.NotificationTopicPrefix+">")
+	switch {
+	case errors.Is(err, bus.ErrNoMessage):
+	case err != nil:
+		return notificationsState{}, fmt.Errorf("read the newest message of %s: %w", bus.Stream, err)
+	default:
+		read.newest = newest.Time
+	}
+	if read.stream, err = s.readPassStream(ctx, conn, bus.Stream); err != nil {
+		return notificationsState{}, err
+	}
+	v.notifications, v.notificationsRead = read, true
+	return read, nil
 }
