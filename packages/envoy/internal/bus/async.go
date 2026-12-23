@@ -268,8 +268,7 @@ func (w *window) pin(wait time.Duration) error {
 // connection, with pinning released, and pins the window to its current life (connLife), unless
 // another send pinned it first. It takes that life before it reads connected; a report of its end
 // after either read closes the channel and the loop tries the connection again. The reconnect
-// count records a life only while that same channel is still current and unpinned, once
-// connLife.settle has returned after the count was read.
+// count records a life only while that same channel is still current and unpinned.
 //
 // The wait ends on the window clock, as the window's deadline does (expired): production's is the
 // real clock, and a row whose client runs its windows on a fake it never moves (WithWindowClock)
@@ -305,7 +304,6 @@ func (w *window) pinFirst(wait time.Duration) error {
 			if read := w.pinCountRead.Load(); read != nil {
 				(*read)()
 			}
-			life.settle()
 			if !life.pinIf(ch, count) {
 				continue
 			}

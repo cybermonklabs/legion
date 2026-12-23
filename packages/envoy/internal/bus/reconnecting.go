@@ -178,27 +178,28 @@ func alreadyWatched(ctx context.Context) bool {
 // nats.go and the call run beside the wait, so a held handshake cannot hold the caller past ctx.
 //
 // The connection's life is taken before the send, on the caller's goroutine, when something
-// already follows the connection (followedLife), which reads no state of nats.go's. It is the life
-// connLife.settled takes. The goroutine beside the call that takes the rest of the watch can run
-// only after the call has sent its request and the connection has dropped. Without that life it
-// found the drop already made, took the connection for one down before the send, and left a
-// request the drop had lost to wait out its own bound. A connection nats.go is connecting when
-// that goroutine runs is waited for beside that life alone, so its end is the loss, whether or not
-// it has ended by then: nats.go marks the connection reconnecting in the same hold of its lock in
-// which it hands its report of the drop to the life's listener (nats.go@v1.55.0
-// nats.go:3653-3661, 6903-6909), and the life ends only once the drain takes that report
-// (connLife.drain), so a goroutine that reads
-// the connection reconnecting can still find the life current. A call made while the connection is
-// down is waited for the same way, since nothing tells it from a call the drop cut off: it answers
-// nats.go's refusal of its send (the client keeps no reconnect buffer), with its reconnect name,
-// when that refusal comes first, and the loss when the life it took ends first, at a later report
-// of nats.go's that ends a life. Either answer comes without the call's own bound; the loss says
-// the request may have been sent, though nothing was, and its caller answers it as it answers any
-// loss. A client follows each connection it installs (followStatus), but a call can come before
-// that follow has registered the connection's life (lifeOf): the install of a background dial
-// follows its connection on a goroutine of its own, and the install of a replacement for a closed
-// connection follows it only once the replacement is already the client's connection, within its
-// caller's context, which can end first. A connection
+// already follows the connection (followedLife), which reads no state of nats.go's. The goroutine
+// beside the call that takes the rest of the watch can run only after the call has sent its
+// request and the connection has dropped. Without that life it found the drop already made, took
+// the connection for one down before the send, and left a request the drop had lost to wait out
+// its own bound. A connection nats.go is connecting when that goroutine runs is waited for beside
+// that life alone, so its end is the loss, whether or not it has ended by then: nats.go marks the
+// connection reconnecting in the same hold of its lock in which it hands its report of the drop to
+// the life's listener (nats.go@v1.55.0 nats.go:3653-3661, 6903-6909), and the life ends only once
+// the drain takes that report (connLife.drain), so a goroutine that reads the connection
+// reconnecting can still find the life current. A call made while the connection is down is
+// waited for the same way, since nothing tells it from a call the drop cut off: it answers nats.go's
+// refusal of its send (the client keeps no reconnect buffer), with its reconnect name, when that
+// refusal comes first, and the loss when the life it took ends first. The life can end first when
+// the call took it in the drain's lag after a drop, and when a reconnect attempt whose handshake
+// fails reports the connection reconnecting again while the call's send waits for nats.go's lock,
+// which nats.go holds through the attempt (nats.go@v1.55.0 nats.go:3554-3587). Either answer comes
+// without the call's own bound; the loss says the request may have been sent, though nothing was,
+// and its caller answers it as it answers any loss. A client follows each connection it installs
+// (followStatus), but a call can come before that follow has registered the connection's life
+// (lifeOf): the install of a background dial follows its connection on a goroutine of its own, and
+// the install of a replacement for a closed connection follows it only once the replacement is
+// already the client's connection, within its caller's context, which can end first. A connection
 // nothing follows gives the caller's goroutine no life to take, and following it waits for
 // nats.go's connection lock (lifeOf). So the call's own goroutine follows it and takes its life
 // right before the send, and hands that life to the goroutine that reads the watch, which waits
@@ -231,7 +232,7 @@ func watchedBy[T any](j namedRequests, ctx context.Context, owner *Client, call 
 		send = func() (T, error) {
 			var current <-chan struct{}
 			if !j.conn.IsClosed() {
-				current = lifeOf(j.conn).settled()
+				current = lifeOf(j.conn).current()
 			}
 			taken <- current
 			return call()
@@ -255,8 +256,7 @@ func watchedBy[T any](j namedRequests, ctx context.Context, owner *Client, call 
 	if owner.watchRead != nil {
 		watch = func() connWatch { return owner.watchRead(read) }
 	}
-	// The watch already follows the life taken before the send, so the wait takes no second one.
-	value, _, err := boundedBeside(ctx, owner.log, nil, nil, watch, send)
+	value, _, err := boundedBeside(ctx, owner.log, watch, send)
 	// The outer wait can reach ctx's end before the inner named request does. Keep that
 	// request's reconnect name too, without renaming a server refusal read above it.
 	if ctx.Err() != nil && err == ctx.Err() {

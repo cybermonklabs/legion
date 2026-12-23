@@ -77,17 +77,17 @@ type connWatch struct {
 	// conn is the connection the request goes out on, the client's connection when the watch
 	// began (watchConnection).
 	conn *nats.Conn
-	// life is conn's life when the watch began (connLife), taken by connLife.settled after the
-	// reconnect count was read (watchUnowned): closed at nats.go's first report since then of conn
-	// reconnecting, disconnected or closed, which nats.go sends a status listener from inside its
-	// own status change, before it runs any callback of that change. The reconnecting of a reconnect
-	// attempt whose handshake failed closes none: that attempt wrote no request (reportReading). So
-	// the life ends at a drop while every callback of the connection's is still held behind an
-	// earlier one, and its end takes no lock nats.go holds. nil for a watch that follows no
-	// connection, and never closed.
+	// life is conn's life when the watch began (connLife): closed at nats.go's first report since
+	// then of conn reconnecting, disconnected or closed, which nats.go sends a status listener from
+	// inside its own status change, before it runs any callback of that change. The reconnecting of
+	// a reconnect attempt whose handshake failed closes none: that attempt wrote no request
+	// (reportReading). So the life ends at a drop while every callback of the connection's is still
+	// held behind an earlier one, and its end takes no lock nats.go holds. nil for a watch that
+	// follows no connection, and never closed.
 	life <-chan struct{}
-	// reconnects is conn's reconnect count when the watch began (nats.Conn.Stats): the count moves
-	// on a reconnect in place, which drops the request while the connection stays the same one.
+	// reconnects is conn's reconnect count when the watch began (nats.Conn.Stats): the count
+	// moves on a reconnect in place, which drops the request while the connection stays the same
+	// one.
 	reconnects uint64
 	// changed is the client's connection-event channel (Client.ConnectionChanged), taken before
 	// conn was read, so an event between the two closes it, and taken again after each event the
@@ -96,24 +96,19 @@ type connWatch struct {
 	changed <-chan struct{}
 }
 
-// watchConnection reads the client's connection for a request about to go out on it, and watches
-// it as watchUnowned does, with the client and its connection events. The event channel is taken
-// before the connection is read, so an event between the two is seen. A drop after the count is
-// read ends the life the watch takes, or, when the drain takes its report before the watch takes
-// the life, moves the count before the request can be answered on the connection that comes back
-// (lostRequest), so it is seen either way rather than leaving the request waiting on an answer the
-// server dropped. An event or a drop before the request is sent, which nats.go then refuses or
-// sends on the connection that came back, ends it too: the cost is one request sent again, where
-// the cost of missing the event is a wait to the request's deadline. A client with no connection
-// answers a watch whose conn is nil, which follows nothing.
+// watchConnection reads the client's connection for a request about to go out on it, and that
+// connection's life (lifeOf). The event channel and the life are taken before the reconnect count
+// is read, so an event or a drop between them is seen rather than leaving the request waiting on
+// an answer the server dropped. An event or a drop before the request is sent, which nats.go then
+// refuses or sends on the connection that came back, ends it too: the cost is one request sent
+// again, where the cost of missing the event is a wait to the request's deadline. A client with no
+// connection answers a watch whose conn is nil, which follows nothing.
 func (c *Client) watchConnection() connWatch {
-	changed := c.ConnectionChanged()
-	conn := c.Connection()
-	if conn == nil {
-		return connWatch{client: c, changed: changed}
+	watch := connWatch{client: c, changed: c.ConnectionChanged()}
+	if watch.conn = c.Connection(); watch.conn != nil {
+		watch.life = lifeOf(watch.conn).current()
+		watch.reconnects = watch.conn.Stats().Reconnects
 	}
-	watch := watchUnowned(conn)
-	watch.client, watch.changed = c, changed
 	return watch
 }
 
