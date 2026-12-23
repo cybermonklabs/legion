@@ -275,6 +275,7 @@ import {
   SampleOutput,
   SEARCH_503_AFTER_START_S,
   SEARCH_503_SHARE,
+  SEARCH_TAIL_VOCABULARY,
   SERVER_WRITER_PREFIXES,
   type SearchExclusionRecord,
   type ServerTransaction,
@@ -291,6 +292,8 @@ import {
   samplerCoverage,
   searchExclusionCase,
   searchIndexBuildState,
+  searchTailLexemes,
+  searchTailText,
   searchTransactions,
   searchUnavailableShare,
   serverTransactions,
@@ -27379,6 +27382,176 @@ st_index_ratio postgres://copy`,
   expect(refused.ran.stderr.toString()).toContain("less than 2.58 times shared_buffers");
   expect(refused.ran.exitCode).toBe(2);
   expect(JSON.parse(readFileSync(join(refused.out, "index-ratio.json"), "utf8")).fixture_ratio).toBe(2.48);
+});
+
+test("RF9: the staged writes' settling records every poll's counts of what is still owed, prints them every five minutes, fails at its limit naming them, and fails when a server exits", () => {
+  const wait = (owed: number, limit: number, every: number, servers = "baseline_pid=$$; st_drain_pids=($$)") => {
+    const dir = join(work, `rf9-${runs++}`);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "polls"), "0");
+    const ran = recipeShell(
+      ["st_wait_counted", "st_die"],
+      `st_log() { printf 'LOG %s\\n' "$*"; }
+sleep() { :; }
+${servers}
+owed() {
+  local n
+  n=$(($(cat "$ST_DIR/polls") + 1))
+  printf '%s' "$n" >"$ST_DIR/polls"
+  printf 'search_items_queue %s, vectors unembedded %s\\n' "$((ST_OWED - n))" "$((2 * (ST_OWED - n)))"
+  ((n >= ST_OWED))
+}
+st_wait_counted "$ST_LIMIT" "$ST_EVERY" "the staged writes' settling" "$ST_DIR/settle.log" owed`,
+      [],
+      { ST_DIR: dir, ST_OWED: String(owed), ST_LIMIT: String(limit), ST_EVERY: String(every) }
+    );
+    return { ran, log: readFileSync(join(dir, "settle.log"), "utf8") };
+  };
+  const settled = wait(4, 100, 10);
+  expect(settled.ran.exitCode).toBe(0);
+  expect(settled.log).toBe(
+    "0 search_items_queue 3, vectors unembedded 6\n10 search_items_queue 2, vectors unembedded 4\n" +
+      "20 search_items_queue 1, vectors unembedded 2\n30 search_items_queue 0, vectors unembedded 0\n"
+  );
+  expect(settled.ran.stdout.toString()).toContain("LOG the staged writes' settling: 0s, still owed: search_items_queue 3, vectors unembedded 6");
+  expect(settled.ran.stdout.toString()).toContain("LOG the staged writes' settling happened after 30s: search_items_queue 0, vectors unembedded 0");
+  const late = wait(100, 600, 60);
+  expect(late.ran.exitCode).toBe(1);
+  expect(late.ran.stderr.toString()).toContain(
+    "the staged writes' settling did not happen within 600s; still owed: search_items_queue 89, vectors unembedded 178"
+  );
+  expect(late.log.trim().split("\n")).toHaveLength(11);
+  expect(late.ran.stdout.toString().match(/still owed:/g)).toHaveLength(2);
+  const exited = wait(100, 600, 10, "true & gone=$!; wait $gone; baseline_pid=$$; st_drain_pids=($gone)");
+  expect(exited.ran.exitCode).toBe(1);
+  expect(exited.ran.stderr.toString()).toContain("a server exited while waiting for the staged writes' settling");
+  const owedOf = (answer: string) =>
+    recipeShell(["st_staged_artifacts_owed"], `st_psql() { cat >/dev/null; printf '%s\\n' "$ST_ANSWER"; }\nst_staged_artifacts_owed`, [], {
+      ST_ANSWER: answer,
+    });
+  const drained = owedOf("search_items_queue 0, embedding queue 7|t");
+  expect(drained.exitCode).toBe(0);
+  expect(drained.stdout.toString()).toBe("search_items_queue 0, embedding queue 7\n");
+  const owing = owedOf("search_items_queue 12, embedding queue 7|f");
+  expect(owing.exitCode).toBe(1);
+  expect(owing.stdout.toString()).toBe("search_items_queue 12, embedding queue 7\n");
+});
+
+test("RF10: search-tails writes the largest comment, the document and the spec first, then every comment on an issue of its own, each text of exactly its count of distinct one-lexeme tokens, and records what it wrote", async () => {
+  const counts = searchTailLexemes(4659, 28524, 750);
+  expect(counts[0]).toBe(28524);
+  expect(counts[counts.length - 1]).toBe(751);
+  for (let index = 1; index < counts.length; index++) {
+    expect(counts[index]).toBeLessThanOrEqual(counts[index - 1] as number);
+    expect(counts[index]).toBeGreaterThan(750);
+  }
+  const tokensOf = (text: string) => text.split(/\s+/).filter((token) => token !== "");
+  const whole = tokensOf(searchTailText(SEARCH_TAIL_VOCABULARY, 3));
+  expect(new Set(whole).size).toBe(SEARCH_TAIL_VOCABULARY);
+  // PostgreSQL's to_tsvector refuses a vector whose lexemes and positions pass 1,048,575 bytes:
+  // each lexeme's bytes padded to two, then a count and one position of two bytes each.
+  const largest = tokensOf(searchTailText(84363, 4659));
+  expect(largest.reduce((bytes, token) => bytes + token.length + (token.length % 2) + 4, 0)).toBeLessThan(1_048_575);
+  for (const token of largest) expect(token).toMatch(/^[a-z][0-9]{1,4}$/);
+  expect(() => searchTailText(SEARCH_TAIL_VOCABULARY + 1, 0)).toThrow("1 to 100000 distinct lexemes");
+  expect(() => searchTailLexemes(10, 700, 750)).toThrow("a largest above the bound");
+
+  const writes: { path: string; name?: string; text: string; key: string | null; actor: unknown }[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const path = new URL(request.url).pathname;
+      const body = (await request.json()) as { body?: string; name?: string; content?: string; actor: unknown };
+      writes.push({ path, name: body.name, text: body.body ?? body.content ?? "", key: request.headers.get("idempotency-key"), actor: body.actor });
+      if (path.endsWith("/comments")) return Response.json({ id: `comment-${writes.length}` }, { status: 201 });
+      return Response.json({ artifact: { slug: (body.name ?? "").replace(".", "-") }, version: { number: 1 } }, { status: 201 });
+    },
+  });
+  try {
+    const dir = join(work, `rf10-${runs++}`);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "issues.txt"), "SEED1-1\nSEED1-2\nSEED2-3\nSEED1-4\nSEED3-5\nSEED1-6\n");
+    const tails = (comments: string) =>
+      Bun.spawn(
+        ["bun", SCRIPT, "search-tails", "--url", server.url.origin, "--token-env", "ST_TOKEN", "--comment-issues",
+          join(dir, "issues.txt"), "--comments", comments, "--comment-max", "900", "--bound", "750", "--issue", "SEED1-9",
+          "--document-lexemes", "1200", "--spec-name", "Spec of SEED1-9.md", "--spec-lexemes", "800", "--lanes", "2",
+          "--out", join(dir, "search-tails.json")],
+        { env: { ...process.env, ST_TOKEN: "token" }, stderr: "pipe", stdout: "pipe" }
+      );
+    const ran = tails("5");
+    expect(await ran.exited).toBe(0);
+    const distinct = (text: string) => {
+      const tokens = tokensOf(text);
+      expect(new Set(tokens).size).toBe(tokens.length);
+      return tokens.length;
+    };
+    expect(writes.slice(0, 3).map((write) => [write.path, write.name, distinct(write.text)])).toEqual([
+      ["/api/v1/issues/SEED1-1/comments", undefined, 900],
+      ["/api/v1/issues/SEED1-9/artifacts", "staged-search-tail.md", 1200],
+      ["/api/v1/issues/SEED1-9/artifacts", "Spec of SEED1-9.md", 800],
+    ]);
+    const comments = writes.filter((write) => write.path.endsWith("/comments"));
+    expect(comments.map((write) => write.path).sort()).toEqual(
+      ["SEED1-1", "SEED1-2", "SEED1-4", "SEED2-3", "SEED3-5"].map((key) => `/api/v1/issues/${key}/comments`)
+    );
+    expect(comments.map((write) => distinct(write.text)).sort((a, b) => b - a)).toEqual(searchTailLexemes(5, 900, 750));
+    expect(new Set(comments.map((write) => write.key)).size).toBe(5);
+    for (const write of comments) expect(write.key).toBe(`short-transactions-search-tail-${write.path.split("/")[4]}`);
+    for (const write of writes) expect(write.actor).toEqual({ kind: "session", id: "short-transactions-stage" });
+    expect(JSON.parse(readFileSync(join(dir, "search-tails.json"), "utf8"))).toEqual({
+      bound: 750,
+      comments: { count: 5, largest: 900, smallest: 751, lexemes: searchTailLexemes(5, 900, 750).reduce((sum, n) => sum + n, 0) },
+      document: { issue: "SEED1-9", slug: "staged-search-tail-md", lexemes: 1200 },
+      spec: { issue: "SEED1-9", name: "Spec of SEED1-9.md", lexemes: 800 },
+    });
+    const short = tails("7");
+    expect(await short.exited).toBe(2);
+    expect(await new Response(short.stderr).text()).toContain("names 6 issues, fewer than --comments 7");
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("RF11: the search tails' check passes a fixture holding every tail and dies naming each tail it lacks and any message or ask over the bound", () => {
+  const check = (lines: string) => {
+    const file = join(work, `rf11-${runs++}.txt`);
+    writeFileSync(file, lines);
+    return recipeShell(
+      ["st_search_tails_check", "st_die"],
+      `st_log() { printf 'LOG %s\\n' "$*"; }
+tail_bound=750 tail_comments=4659 tail_comment_max=28524 tail_document_max=84363 tail_issue_max=19798 tail_documents=65962
+st_search_tails_check "$1"`,
+      [file],
+      {}
+    );
+  };
+  const held = check(
+    "ask 20437 0 378\ncomment 930000 4700 28524\ndocument 119000 30000 84363\nissue 16435 52 19801\nmessage 46762 0 562\n"
+  );
+  expect(held.stderr.toString()).toBe("");
+  expect(held.exitCode).toBe(0);
+  expect(held.stdout.toString()).toContain(
+    "4700 comments over 750 (--tail-comments 4659), the largest comment 28524 (--tail-comment-max 28524), the largest document 84363 (--tail-document-max 84363), the largest issue 19801 (--tail-issue-max 19798); 30000 documents over 750, beside production's 65962"
+  );
+  const lacking = check(
+    "ask 20437 0 751\ncomment 930000 4658 28523\ndocument 119000 30000 84362\nissue 16435 52 19797\nmessage 46762 1 800\n"
+  );
+  expect(lacking.exitCode).toBe(1);
+  for (const named of [
+    "its largest ask holds 751 lexemes, over 750",
+    "its largest message holds 800 lexemes, over 750",
+    "4658 comments over 750, not 4659",
+    "its largest comment holds 28523 lexemes, not 28524",
+    "its largest document holds 84362 lexemes, not 84363",
+    "its largest issue holds 19797 lexemes, not 19798",
+  ]) {
+    expect(lacking.stderr.toString()).toContain(named);
+  }
+  const empty = check("");
+  expect(empty.exitCode).toBe(1);
+  expect(empty.stderr.toString()).toContain("0 comments over 750, not 4659");
 });
 
 let leftByMH16: string | undefined;

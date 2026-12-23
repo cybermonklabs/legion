@@ -42,6 +42,9 @@
 //              stages, from production's per-issue figures at the growth factor
 //   issue-artifacts  writes production's top issue's artifacts and versions at the growth factor
 //              through the server's upload route
+//   search-tails  writes production's search tails at the growth factor through the server's
+//              comment and upload routes: comments over the search items row bound, the largest
+//              document and the largest issue's spec
 //   top-issue-drive  reads those issues by production's top issue's routes and rate
 //
 // No subcommand reads a credential from its command line: a database connection string and the
@@ -149,6 +152,9 @@ const USAGE = `usage: bun short-transactions.ts <subcommand> [flags]
   issue-artifacts --url URL --token-env NAME --issue KEY --documents N --files N
             --extra-versions N --top-issue KEY --top-versions N --document-bytes N
             --file-bytes N --out FILE
+  search-tails --url URL --token-env NAME --comment-issues FILE --comments N --comment-max N
+            --bound N --issue KEY --document-lexemes N --spec-name NAME --spec-lexemes N
+            [--lanes N] --out FILE
   top-issue-drive --record FILE [--per-hour R] [--shares KIND=S,...]
             (--describe yes | --url URL --token-env NAME --until FILE --out FILE [--ready FILE])
   get       --file FILE (--key KEY [--join FIELD] | --keys KEY,...)
@@ -219,6 +225,7 @@ function main(argv: string[]): Promise<number> {
     get: runGet,
     "legion-shape": runLegionShape,
     "issue-artifacts": runIssueArtifacts,
+    "search-tails": runSearchTails,
     "top-issue-drive": runTopIssueDrive,
   };
   const handler = handlers[command];
@@ -45426,6 +45433,129 @@ async function runIssueArtifacts(flags: Flags): Promise<number> {
     issue, artifacts, top_issue: topIssue, top_artifact: { slug: topSlug, versions: topVersions },
   };
   writeFileSync(required(flags, "--out"), canonical(record));
+  return 0;
+}
+
+/**
+ * The tokens a search tail's text draws its distinct lexemes from. Each is one letter and digits,
+ * which the english text search configuration's parser reads as one numword and its simple
+ * dictionary keeps whole, so every token is one lexeme of its own, none a stop word and none
+ * stemmed into another; at five characters at most, the largest document's lexemes stay inside a
+ * tsvector's 1 MB.
+ */
+export const SEARCH_TAIL_VOCABULARY = 100_000;
+
+/**
+ * searchTailText is a text of exactly lexemes distinct tokens of the vocabulary, starting where
+ * seed puts it, in paragraphs of 60 tokens. The step is prime to the vocabulary's size, so no token
+ * comes twice, and texts of other seeds share tokens as prose shares words.
+ */
+export function searchTailText(lexemes: number, seed: number): string {
+  if (!Number.isInteger(lexemes) || lexemes < 1 || lexemes > SEARCH_TAIL_VOCABULARY) {
+    throw new InputError(`a search tail's text holds 1 to ${SEARCH_TAIL_VOCABULARY} distinct lexemes, not ${lexemes}`);
+  }
+  const start = (seed * 104_729) % SEARCH_TAIL_VOCABULARY;
+  const paragraphs: string[] = [];
+  for (let first = 0; first < lexemes; first += 60) {
+    const words: string[] = [];
+    for (let k = first; k < Math.min(first + 60, lexemes); k++) {
+      const index = (start + k * 7_919) % SEARCH_TAIL_VOCABULARY;
+      words.push(String.fromCharCode(97 + (index % 26)) + String(Math.floor(index / 26)));
+    }
+    paragraphs.push(words.join(" "));
+  }
+  return `${paragraphs.join("\n\n")}\n`;
+}
+
+/**
+ * searchTailLexemes are the distinct lexemes of count rows over bound, largest first: the first is
+ * max, and the rest fall as the expected order statistics of a Pareto tail from bound + 1 whose
+ * largest of count draws is max, so the last is bound + 1.
+ */
+export function searchTailLexemes(count: number, max: number, bound: number): number[] {
+  if (!(Number.isInteger(count) && count >= 1 && Number.isInteger(max) && Number.isInteger(bound) && max > bound)) {
+    throw new InputError(`a search tail takes 1 or more rows and a largest above the bound, not ${count} rows of at most ${max} over ${bound}`);
+  }
+  const floor = bound + 1;
+  const exponent = count > 1 ? Math.log(max / floor) / Math.log(count) : 0;
+  return Array.from({ length: count }, (_, index) =>
+    index === 0 ? max : Math.min(max, Math.max(floor, Math.round(floor * (count / (index + 1)) ** exponent)))
+  );
+}
+
+/**
+ * runSearchTails writes production's search tails through the server's own routes: --comments
+ * comments over --bound distinct lexemes, searchTailLexemes' counts up to --comment-max, the i-th
+ * on the i-th issue --comment-issues names, so each takes its own owner lock and --lanes of them
+ * are written at once; and on --issue a document of --document-lexemes (POST .../artifacts) and a
+ * version of its spec, the document --spec-name, of --spec-lexemes. The largest comment, the
+ * document and the spec go first, so a refusal shows before the rest. Each comment names its own
+ * Idempotency-Key, so a retried one is stored once. It writes what it wrote to --out.
+ */
+async function runSearchTails(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--url", "--token-env", "--comment-issues", "--comments", "--comment-max", "--bound",
+    "--issue", "--document-lexemes", "--spec-name", "--spec-lexemes", "--lanes", "--out"]);
+  const url = required(flags, "--url").replace(/\/+$/, "");
+  const bearer = { bearer: secretFrom(flags, "--token-env") };
+  const issue = required(flags, "--issue");
+  const specName = required(flags, "--spec-name");
+  const bound = integer(required(flags, "--bound"), "--bound", 1, SEARCH_TAIL_VOCABULARY - 1);
+  const lexemes = (name: string) => integer(required(flags, name), name, bound + 1, SEARCH_TAIL_VOCABULARY);
+  const commentMax = lexemes("--comment-max");
+  const documentLexemes = lexemes("--document-lexemes");
+  const specLexemes = lexemes("--spec-lexemes");
+  const comments = integer(required(flags, "--comments"), "--comments", 1, 1_000_000);
+  const lanes = integer(optional(flags, "--lanes") ?? "4", "--lanes", 1, 64);
+  const keys = readFileSync(required(flags, "--comment-issues"), "utf8")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+  if (keys.length < comments) {
+    throw new InputError(`--comment-issues names ${keys.length} issues, fewer than --comments ${comments}: each comment goes on an issue of its own`);
+  }
+  const counts = searchTailLexemes(comments, commentMax, bound);
+  const write = async (path: string, body: unknown, what: string, extra: Record<string, string> = {}) => {
+    for (let attempt = 1; ; attempt++) {
+      const answer = await call(url, "POST", path, bearer, body, extra);
+      if (answer.status === 200 || answer.status === 201) return answer;
+      if ((answer.status === 0 || answer.status === 503) && attempt < 5) {
+        await Bun.sleep(1000 * attempt);
+        continue;
+      }
+      throw new Error(`${what} (POST ${path}) answered ${answer.status}: ${answer.error ?? answer.text.slice(0, 500)}`);
+    }
+  };
+  const stage = actor("short-transactions-stage");
+  let written = 0;
+  const comment = async (index: number) => {
+    const key = keys[index] as string;
+    await write(`/api/v1/issues/${key}/comments`, { body: searchTailText(counts[index] as number, index), actor: stage },
+      `comment ${index + 1} on ${key}`, { "Idempotency-Key": `short-transactions-search-tail-${key}` });
+    written++;
+    if (written % 500 === 0) console.log(`${written}/${comments} comments`);
+  };
+  await comment(0);
+  const uploaded = await write(`/api/v1/issues/${issue}/artifacts`,
+    { name: "staged-search-tail.md", content: searchTailText(documentLexemes, comments), summary: "staged search tail", actor: stage },
+    `the document of ${documentLexemes} lexemes on ${issue}`);
+  const documentSlug = stringMember(member(parseJSON(uploaded.text), "artifact"), "slug");
+  if (!documentSlug) throw new Error(`the upload of the search tail's document to ${issue} named no slug`);
+  await write(`/api/v1/issues/${issue}/artifacts`,
+    { name: specName, content: searchTailText(specLexemes, comments + 1), summary: "staged search tail", actor: stage },
+    `${issue}'s spec (${specName}) of ${specLexemes} lexemes`);
+  console.log(`the largest comment (${commentMax} lexemes), the document (${documentLexemes}) and ${issue}'s spec (${specLexemes}) are written`);
+  let next = 1;
+  const lane = async () => {
+    while (next < comments) await comment(next++);
+  };
+  await Promise.all(Array.from({ length: lanes }, lane));
+  console.log(`${written}/${comments} comments`);
+  writeFileSync(required(flags, "--out"), canonical({
+    bound,
+    comments: { count: comments, largest: counts[0], smallest: counts[comments - 1], lexemes: counts.reduce((sum, n) => sum + n, 0) },
+    document: { issue, slug: documentSlug, lexemes: documentLexemes },
+    spec: { issue, name: specName, lexemes: specLexemes },
+  }));
   return 0;
 }
 
