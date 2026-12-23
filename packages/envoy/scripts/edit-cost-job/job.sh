@@ -27,6 +27,7 @@
 # gs://<out-bucket>/out/legion/edit-cost-<head short sha>/<pod>/ with the pod's metadata token.
 # OUT, SRC and WORK name the output, source and work directories. FUZZTIME defaults to 10m.
 # CHILD_BASE optionally names a second 40-character SHA for the acceptance child-cost controls.
+# LINEAR_SAMPLES is the number of samples of each linear-walk point, 20 by default.
 # No token is stored in the Job or this script.
 set -euo pipefail
 
@@ -61,6 +62,10 @@ readonly testTimeout=60m
 # The benchmark commands run six samples of six iterations, each followed by document compaction
 # outside the timer. They have their own longer timeout; other commands keep testTimeout.
 readonly benchTimeout=480m
+
+# The benchstat that posts the linear-walk series. Its median intervals are the ones
+# verdict/linear.go's medianOrders holds, so a change of this version regenerates that table.
+readonly benchstatVersion=v0.0.0-20261209194708-331cfee220ce
 
 # The names of internal/dispatch/pmdoc/testdata/corpus that the write corpus driver accepts, by
 # chooseWriteCorpusQuotes and writeCorpusPhrase in docs/write_corpus_test.go:
@@ -456,16 +461,34 @@ func alternatingDocument(blocks int) (*crdt.Doc, *crdt.YXmlFragment, error) {
 GO
 }
 
-# The child benchmark has ten samples, not the edit benchmark verdict's six. Keep its evidence
-# separate. Historical docs overlays belong to dedicated remote control runs, not this runner.
+# The linear walk is read by `verdict linear` from each point's median and its confidence interval,
+# so each point takes LINEAR_SAMPLES samples (default 20, at least 10 and at most 60) of 50
+# iterations, in text form, which benchstat reads too. Each pass of the test binary takes one
+# sample of every point, so a slow spell of the node falls across all points rather than on the
+# points that ran during it. The head runs both writers and the control writer that walks the
+# fragment once for each changed block; the child base has the first writer alone. Historical docs
+# overlays belong to dedicated remote control runs, not this runner.
 runChildLinear() {
-  local tree=$1 dir="$SRC/$1/packages/envoy" status=0
+  local tree=$1 dir="$SRC/$1/packages/envoy" status=0 binary="$WORK/$1-pmdoc.test"
+  local benches='^BenchmarkUpdateReplacingEveryOtherBlock$'
+  if [ "$tree" = head ]; then
+    benches='^(BenchmarkUpdateReplacingEveryOtherBlock|BenchmarkUpdateDocumentBlocksReplacingEveryOtherBlock|BenchmarkUpdateDocumentBlocksWalkingPerChangedBlock)$'
+  fi
   (
     cd "$dir"
-    go test "${tags[@]}" -count=1 -json -run '^$' -bench '^BenchmarkUpdateReplacingEveryOtherBlock$' -benchmem -benchtime=50x -count=10 ./internal/dispatch/pmdoc/
-  ) > "$OUT/$tree-c-linear-walk.json" 2>&1 || status=$?
+    go test "${tags[@]}" -c -o "$binary" ./internal/dispatch/pmdoc/
+    cd internal/dispatch/pmdoc
+    for _ in $(seq 1 "${LINEAR_SAMPLES:-20}"); do
+      "$binary" -test.run '^$' -test.bench "$benches" -test.benchmem -test.benchtime=50x -test.count=1
+    done
+  ) > "$OUT/$tree-c-linear-walk.txt" 2>&1 || status=$?
   say "$tree c-linear-walk exit=$status"
-  put "$OUT/$tree-c-linear-walk.json"
+  put "$OUT/$tree-c-linear-walk.txt"
+  [ "$status" = 0 ] || extraFailed=1
+  status=0
+  (cd "$OUT" && go run "golang.org/x/perf/cmd/benchstat@$benchstatVersion" "$tree-c-linear-walk.txt") > "$OUT/$tree-c-linear-walk-benchstat.txt" 2>&1 || status=$?
+  say "$tree c-linear-walk benchstat exit=$status"
+  put "$OUT/$tree-c-linear-walk-benchstat.txt"
   [ "$status" = 0 ] || extraFailed=1
   if [ "$tree" = child-base ]; then
     status=0
@@ -548,6 +571,11 @@ judge bench bench --mode "$mode" --out "$OUT"
 judge replay replay-compare "$OUT/replay-base.jsonl" "$OUT/replay-head.jsonl"
 put "$OUT/replay-base.jsonl"
 put "$OUT/replay-head.jsonl"
+if [ "$mode" = acceptance ]; then
+  linearArgs=(linear --head "$OUT/head-c-linear-walk.txt")
+  if [ -n "${CHILD_BASE:-}" ]; then linearArgs+=(--base "$OUT/child-base-c-linear-walk.txt"); fi
+  judge linear "${linearArgs[@]}"
+fi
 
 say "edit-cost $mode: failed=$failed"
 put "$OUT/rc.txt"
