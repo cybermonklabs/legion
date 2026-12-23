@@ -1766,24 +1766,35 @@ test("an Inbox open whose missed-paint record throws where support is unknown st
 // A watch takes its frame estimate only once its result is complete but for its native paint, so
 // an open that stops being current while the watch waits for that paint ends at its estimate, with
 // the record of why no native paint ended it: when the watch next looks, or at once where the page
-// stops it. A paint that comes later ends it no more.
+// stops it. A paint that comes later ends it no more. The record names the open left only where it
+// was no longer current: a read the page gave up on ends the open while it is still current, and
+// says nothing of the reader leaving.
 test.each([
   {
     abandoned: "a press of another row",
     pressToMark: 1_132,
     checks: { not_current: 1 },
     received: [{ check: "not_current", id: "root", render_ms: 200 }],
+    left: { holding: false },
   },
   {
     abandoned: "a hidden tab",
     pressToMark: 1_132,
     checks: { not_current: 1 },
     received: [{ check: "not_current", id: "root", render_ms: 200 }],
+    left: { holding: false },
   },
-  { abandoned: "a navigation", pressToMark: 132, checks: {}, received: [], pressView: "/" },
+  {
+    abandoned: "a navigation",
+    pressToMark: 132,
+    checks: {},
+    received: [],
+    pressView: "/",
+    left: { holding: false },
+  },
   { abandoned: "its read given up", pressToMark: 132, checks: {}, received: [] },
 ] as const)(
-  "an Inbox open left by $abandoned while awaiting its native paint ends at its estimate with its missed paint",
+  "an Inbox open ended by $abandoned while awaiting its native paint ends at its estimate with its missed paint, which names it left only once it is no longer current",
   async ({ abandoned, pressToMark, checks, received, ...view }) => {
     await withNativeInboxOpen(({ timings, press, screen, content, frame, to }) => {
       let current = true;
@@ -1818,6 +1829,7 @@ test.each([
               entries: received,
               incomplete: "target_unpainted",
               layout_changes: 0,
+              ...("left" in view ? { left: view.left } : {}),
               lower_bound: { hold: "target_unpainted", kept_view: false, ms: 116 },
               targets: 1,
               unpainted: ["root"],
@@ -1835,15 +1847,16 @@ test.each([
   }
 );
 
-// The result was complete at the frame estimate, so an open left while its result draws again
+// The result was complete at the frame estimate, so an open ended while its result draws again
 // after it still ends at that estimate: its record names the hold still holding, and its lower
-// bound is the time it was left, under that hold.
+// bound is the time it ended, under that hold. Only the reader's leaving names the open left with
+// that hold holding; the page's giving up its read ends it while it is still current.
 test.each([
-  { left: "a press of another row", pressToMark: 1_132 },
-  { left: "its read given up", pressToMark: 416 },
+  { ended: "a press of another row", pressToMark: 1_132, left: { holding: true } },
+  { ended: "its read given up", pressToMark: 416 },
 ] as const)(
-  "an Inbox open left by $left while its result draws again after its frame estimate ends at that estimate, bounded below by the hold still holding",
-  async ({ left, pressToMark }) => {
+  "an Inbox open ended by $ended while its result draws again after its frame estimate ends at that estimate, bounded below by the hold still holding, and names it left with that hold only where the reader left it",
+  async ({ ended, pressToMark, ...reason }) => {
     await withNativeInboxOpen(async ({ timings, press, result, screen, frame, to }) => {
       let current = true;
       timings.drawInboxOpenResult(press, OPEN_RESULT, () => current, NO_READ, PREFIX);
@@ -1853,7 +1866,7 @@ test.each([
       result.append(pendingReply());
       await mutationsDelivered();
       frame(516);
-      if (left === "a press of another row") current = false;
+      if (ended === "a press of another row") current = false;
       else timings.dropNamedPress(press);
       to(1_232);
       expect(screen.mark.mock.calls).toEqual([
@@ -1870,6 +1883,7 @@ test.each([
               entries: [],
               incomplete: "pending_markdown",
               layout_changes: 1,
+              ...reason,
               lower_bound: { hold: "pending_markdown", kept_view: true, ms: pressToMark },
               targets: 1,
               unpainted: ["root"],

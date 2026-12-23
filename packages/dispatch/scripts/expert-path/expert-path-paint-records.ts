@@ -51,12 +51,15 @@ function ids(field: unknown): string[] | undefined {
   return listed.length === field.length ? listed : undefined;
 }
 
-/** The fields of a missed-paint record other than its lower bound and the acts it names, whole,
- *  or none where one is out of its shape. */
+/** The fields of a missed-paint record other than its lower bound, its end reason and the acts
+ *  it names, whole, or none where one is out of its shape. */
 function missedPaintFields(
   raw: Record<string, unknown>
 ):
-  | Omit<MissedPaint, "ambiguous_scroll" | "lower_bound" | "reader_resize" | "reader_scroll">
+  | Omit<
+      MissedPaint,
+      "ambiguous_scroll" | "left" | "lower_bound" | "reader_resize" | "reader_scroll"
+    >
   | undefined {
   const entries = list(raw.entries, (row) => {
     const entryId = id(row.id);
@@ -147,6 +150,7 @@ export function projectMissedPaint(value: unknown, pressToMark?: number): Missed
   const ms = time(bound?.ms);
   const hold = oneOf<MissedPaint["lower_bound"]["hold"]>(bound?.hold, incompleteChecks);
   const keptView = bound?.kept_view;
+  const holding = record(raw.left)?.holding;
   const scroll = readerAct(raw.reader_scroll);
   const resize = readerAct(raw.reader_resize);
   const ambiguous = readerAct(raw.ambiguous_scroll);
@@ -162,6 +166,7 @@ export function projectMissedPaint(value: unknown, pressToMark?: number): Missed
     ms < 0 ||
     // The page rounds the record's times to a tenth of a millisecond, and not the mark's.
     (pressToMark !== undefined && ms > Math.round(pressToMark * 10) / 10) ||
+    (raw.left !== undefined && typeof holding !== "boolean") ||
     (raw.reader_scroll !== undefined && scroll === undefined) ||
     (raw.reader_resize !== undefined && resize === undefined) ||
     (raw.ambiguous_scroll !== undefined && (ambiguous === undefined || limit === undefined))
@@ -172,6 +177,7 @@ export function projectMissedPaint(value: unknown, pressToMark?: number): Missed
     ...(ambiguous === undefined || limit === undefined
       ? {}
       : { ambiguous_scroll: { ...ambiguous, limit } }),
+    ...(typeof holding === "boolean" ? { left: { holding } } : {}),
     lower_bound: { hold, kept_view: KEPT_VIEW[hold], ms },
     ...(resize === undefined ? {} : { reader_resize: resize }),
     ...(scroll === undefined ? {} : { reader_scroll: scroll }),

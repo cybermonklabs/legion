@@ -547,14 +547,19 @@ export interface InboxEvent {
   hasServer: boolean;
   serverPart?: string | undefined;
   /** A missing observation's page record of why its mark ended at an estimate. Only its lower
-   *  bound decides anything (`aboveByLowerBound`). */
+   *  bound and whether its reader left it with a hold still holding decide anything
+   *  (`aboveByLowerBound`, `leftBeforeTarget`). */
   missedPaint?: InboxOpenMissedPaint;
   /** A native end's page record of the elements its end credited: a native time all the same,
    *  counted apart (`InboxCohort.credited`). */
   movedIntoView?: MovedIntoView;
 }
 export interface InboxCohort {
+  /** The cohort's opens, those left before the target never among them. */
   total: number;
+  /** Missing observations whose reader left them while a hold still held, at or before the
+   *  target (`leftBeforeTarget`): no opens of the population, so in no other count and no p90. */
+  leftBeforeTarget: number;
   judged: number;
   native: number;
   /** Judged native ends whose page credited an element its own layout moved into view. */

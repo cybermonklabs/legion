@@ -200,6 +200,12 @@ export type InboxOpenMissedPaint = {
    *  hold, and whether it kept that part of the view from being shown (`kept_view`) rather than
    *  only delaying the mark. */
   lower_bound: { ms: number; hold: InboxOpenIncomplete; kept_view: boolean };
+  /** Present where the open ended because it was no longer current (another row pressed, the tab
+   *  hidden, a navigation): the reader left it. `holding` says whether a hold still held then:
+   *  where one did, the result was not complete when the open was left, and `lower_bound` is that
+   *  moment; where none did, the result was complete but for its native paint. A watch the page
+   *  stops while the open is still current names none. */
+  left?: { holding: boolean };
   /** The page changes the watch counted after it armed. */
   layout_changes: number;
 };

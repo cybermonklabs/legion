@@ -857,8 +857,10 @@ That interval does not bound the paint time or measure the estimate's error.
 The error is unknown without a native paint time for the same draw.
 
 An Inbox open's frame estimate also carries `missed_paint`, the page's record of why no native paint ended the open, in two cases.
-Where the page measured `element_timing: "supported"`, its native wait ran and ended at the estimate, as it does where the wait's decision step failed, where the open stopped being current during the wait (another row pressed, the tab hidden, a navigation, its read given up), and where the page stopped its watch with the result drawn.
+Where the page measured `element_timing: "supported"`, its native wait ran and ended at the estimate, as it does where the wait's decision step failed, where the open stopped being current during the wait (another row pressed, the tab hidden, a navigation), where the page gave its read up, and where the page stopped its watch with the result drawn.
 Where the result was drawing again when the open stopped being current, the record names the hold still holding, and its lower bound is the moment the watch ended the open, under that hold, as for any hold still holding at the mark: leaving while the result draws never bounds the open below staying.
+An open that ended because it was no longer current carries `left`, the reader having left it: `holding: true` where a hold still held then, so its lower bound is the moment it was left, and `holding: false` where the result was complete but for its native paint.
+An open the page ended while it was still current, its read given up among them, carries no `left`; the page makes no judgement of the 200 ms target there.
 An estimate the page would take at the 15 s bound or after it ends the open over its bound instead.
 Where support is `unknown`, no native wait ran, and the record still names the open's lower bound.
 It names the commit that armed the result watch (`commit_ms`), the completion check the watch's last pass stopped at (`incomplete`: `pending_markdown`, `picture_loading`, `body_without_target`, `no_body`, `later_shown`, `names_pending`, `target_unpainted` or `nothing_in_view`, a pass that got past every hold with no element demanded in view) and that pass's time (`checked_ms`), and the visible timed targets the pass found (`targets`), with the identifiers of those that had no accepted paint (`unpainted`).
@@ -1173,15 +1175,19 @@ An estimate or browser measurement limitation is never an external latency cause
 `request_start_ms` and `estimate_ms` have separate diagnostic rows and decide nothing.
 A missing observation keeps its mark's `missed_paint` in the record's event evidence and gives one `Inbox missing observation` line, and a record out of its shape is left out.
 So is a record whose `lower_bound` breaks the page's rule: its `kept_view` is not the one its hold has (`KEPT_VIEW` in `web/src/lib/timing-contract.ts`), or its `ms` lies before the press or after the mark's `press_to_mark_ms`.
-Only its lower bound decides anything, whatever the page measured of its support, `unknown` included: a missing observation whose `lower_bound` has `kept_view: true` and `ms` over 200 counts above the 200 ms target in the p90 verdict alone, never as a measured time, and stays out of the judged count.
+Only its lower bound and its `left` decide anything, whatever the page measured of its support, `unknown` included: a missing observation whose `lower_bound` has `kept_view: true` and `ms` over 200 counts above the 200 ms target in the p90 verdict alone, never as a measured time, and stays out of the judged count.
 A valid `unsupported` estimate carries no `missed_paint` and stays unknown time.
 A lower bound of 200 ms or less, or one whose hold only delayed the mark, leaves the open's time unknown.
+The exception is an open whose reader left it while a hold still held (`left.holding: true`), with a lower bound of 200 ms or less: they waited no longer than the target for a result not yet complete, which is evidence neither way, so it is no open of the population.
+It counts in no p90 and in no total, judged, eligible or other count; each cohort's `opens left before the target` line gives how many there are, and its own line says so.
+One left while a hold still held past 200 ms is judged by its lower bound like any other, and one left with `holding: false`, a completed open, keeps its unknown time.
+A `missed_paint` with no `left`, from a page before the field, is judged as it was before.
 An open of uncertain provenance whose lower bound passes 200 ms counts above the target in the miss-favouring p90 alone, and a known pre-repair open's bound decides nothing; its line says which.
-An open that carries `reader_scroll`, `reader_resize` or `ambiguous_scroll` stays counted with unknown time and is never dropped, so a verdict such opens could change is unknown.
+An open that carries `reader_scroll`, `reader_resize` or `ambiguous_scroll` stays counted with unknown time and is never dropped for that act, so a verdict such opens could change is unknown.
 Each cohort's `lower bounds and view changes` line gives the number of missing observations counted by their lower bound and the shares of the cohort's eligible opens that carry `reader_scroll`, `reader_resize` and `ambiguous_scroll` without `before_paint`, an act made before the out-of-view paint being no cause; the verdict line's `bound` counts only runs over the 15 s bound.
 `--check-record` refuses an event whose `support` contradicts its observation: an `unsupported` observation needs `unsupported` support, and a missing observation cannot have it.
 It also refuses a `missed_paint` that is not whole or stands on another observation than a missing one, and a `moved_into_view` that is not whole or stands on another than a native end.
-It reads a format 7 record without the `lower bounds and view changes` lines, and without the `credited ends` lines where none of its ends is credited.
+It reads a format 7 record without the `lower bounds and view changes` lines, without the `credited ends` lines where none of its ends is credited, and without the `opens left before the target` lines where none of its opens is left out.
 An element-sourced mark supplies no draw-estimate width.
 
 A valid repaired whole-press timing survives a missing, ambiguous or mismatched server join.
