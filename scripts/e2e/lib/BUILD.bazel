@@ -1,17 +1,20 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/tools:defs.bzl", "tool_harness_test")
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 # Job test-arm64: the live proofs' libraries, the root manifest's test:e2e-lib script (`bun test
 # --parallel=4 --timeout 200000 scripts/e2e/lib`) without the worker-tar and unread-proc
 # suites, which have their own targets. Four workers share the leg's four CPUs.
 # source-scan.test.ts and start-settings.test.ts use the declared shfmt tool. They also read the
-# shell libraries the e2e scripts source from other packages (exec-env.sh, clients.sh).
+# shell libraries the e2e scripts source from other packages (exec-env.sh, clients.sh,
+# outside-agent-codex-install.sh).
 # dispatch-keyed-comment.test.ts imports envoy-client's route-answers.ts, which reads
 # packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
 # the committed entries, so the copy holds it (API_GENERATED).
 bun_test(
     name = "bun_test",
+    size = "medium",
     timeout = "moderate",
     srcs = glob(
         ["**/*.test.ts"],
@@ -24,6 +27,9 @@ bun_test(
     bun_args = [
         "--path-ignore-patterns=scripts/e2e/lib/unread-proc.test.ts",
         "--path-ignore-patterns=scripts/e2e/lib/worker-tar.test.ts",
+        # Bun starts files without a measurement first. To refresh the schedule, run the same
+        # Bun command with --update-timings. The estimates do not select or skip any file.
+        "--timings=scripts/e2e/lib/bun-test-timings.json",
     ],
     data = glob(
         ["**"],
@@ -34,10 +40,13 @@ bun_test(
         # Tests of shfmt fetch failure and daemon-go-job's NATS release fetch serve fixtures
         # from file:// URLs; they run the real fetch helper without reaching the network.
         "//.github/scripts:fetch_ci_tool",
+        "//.github/scripts:go_build_tags.py",
+        "//.github/scripts:go_name_lists.py",
         # daemon-go-job.test.ts reads the Postgres service's command, ci.yaml's service and
         # //bazel/postgres:server_pg_stat's arguments, and its fixture checkout copies the last.
         "//.github/scripts:postgres-service-settings.sh",
         "//:.github/workflows/ci.yaml",
+        "//bazel:bazel_patterns.py",
         "//bazel/postgres:all_files",
         "//docs/site:reads_scripts_e2e_lib",
         "//packages/contracts:api_documents",
@@ -46,6 +55,7 @@ bun_test(
         "//packages/daemon/internal/daemon:reads_scripts_e2e_lib",
         # live-conversation-sender-check.test.ts checks frames with the web app's frame guard.
         "//packages/dispatch:reads_scripts_e2e_lib",
+        "//packages/dispatch:reads_scripts_e2e_lib_shell",
         # dispatch-keyed-comment.test.ts runs the Dispatch CLI's entry.
         "//packages/envoy-client:dispatch_cli",
         "//packages/envoy-client:test_support",
@@ -188,18 +198,26 @@ bun_script_test(
     tools = ["node"],
 )
 
-# Job test-arm64: the gofmt check of this directory's standalone Go file
-# (live-rig-grants.go, which `go run` runs alone, outside any module): gofmt -l over
-# scripts/e2e/lib, failing when it lists one (.github/scripts/gofmt-check.sh). In the sandbox, where
-# the directory holds its Go files alone, so gofmt's walk of it reads exactly them, with the
-# declared gofmt (the SDK's, which go.work selects).
+# Run the SDK's gofmt over this directory's standalone Go files in the sandbox.
 # keep
-tool_harness_test(
+sh_binary(
+    name = "gofmt_command",
+    srcs = ["//bazel/go:gofmt-check.sh"],
+    data = glob(["*.go"]) + [
+        "//:bazel_pins",
+        "//:go_work",
+    ],
+)
+
+# keep
+with_tools_test(
     name = "gofmt",
-    src = "//.github/scripts:gofmt-check.sh",
     args = ["scripts/e2e/lib"],
-    data = glob(["*.go"]),
-    tools = ["gofmt"],
+    test = ":gofmt_command",
+    tools = [
+        "gofmt",
+        "source_tree",
+    ],
 )
 
 # The Stage 1 skeleton proof shares the port keeper and its process checks with the other rigs.
@@ -229,6 +247,16 @@ filegroup(
         "process-tree.sh",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
+)
+
+filegroup(
+    name = "callout_helpers",
+    srcs = [
+        "codex-host.sh",
+        "held-port.py",
+        "host-tools.sh",
+    ],
+    visibility = ["//scripts:__pkg__"],
 )
 
 # These helpers must be in the Envoy script harnesses' runfiles: dev-stack.sh and
@@ -263,6 +291,14 @@ filegroup(
     visibility = ["//scripts/search-measure:__pkg__"],
 )
 
+exports_files(
+    [
+        "go-tests-passed.sh",
+        "print-log.sh",
+    ],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
 # Files the tests of other packages read, each named in the data of that test.
 exports_files(
     [
@@ -278,7 +314,11 @@ exports_files(
 )
 
 exports_files(
-    ["daemon-go-job-run.sh"],
+    [
+        "daemon-go-job-envoy.py",
+        "daemon-go-job-run.sh",
+        "daemon-go-skip-report.jq",
+    ],
     visibility = ["//.github/scripts:__pkg__"],
 )
 
