@@ -8,8 +8,6 @@ import (
 	aisdk "github.com/grafana/ai-sdk"
 )
 
-// streamDeltas hands out each text the SDK parses a Final reply at as reply streams in deltas of
-// size bytes: the reply so far, after each delta.
 func streamDeltas(reply string, size int, parse func(text string)) {
 	for end := size; ; end += size {
 		parse(reply[:min(end, len(reply))])
@@ -19,7 +17,6 @@ func streamDeltas(reply string, size int, parse func(text string)) {
 	}
 }
 
-// countingOutput counts the partial parses it is asked for and the bytes they read.
 type countingOutput struct {
 	aisdk.Output
 	parses, read int
@@ -31,7 +28,6 @@ func (c *countingOutput) ParsePartial(text string) (any, bool) {
 	return c.Output.ParsePartial(text)
 }
 
-// countedFinal is a Final output of proseSchema whose partial parses are counted.
 func countedFinal(t *testing.T) (*finalPartials, *countingOutput) {
 	t.Helper()
 	out, err := finalOutput(json.RawMessage(proseSchema))

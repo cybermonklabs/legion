@@ -513,3 +513,7 @@ dispatch_build_pins(
     name = "dispatch_build_pins",
     pins = "//packages/envoy/scripts:dispatch-build-pins.txt",
 )
+
+owner_order = use_repo_rule("//packages/daemon/internal/daemon:owner_order.bzl", "owner_order")
+
+owner_order(name = "owner_order")

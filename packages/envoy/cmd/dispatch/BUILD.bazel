@@ -8,6 +8,7 @@ load(":checkout_builds.bzl", "dispatch_checkout_builds")  # keep
 load(":planted_migration_builds.bzl", "dispatch_planted_migration_builds")  # keep
 
 # gazelle:build_tags basebuild
+# gazelle:build_tags bazel
 # gazelle:build_tags e2e
 # gazelle:build_tags memory
 # gazelle:build_tags multiprocess
@@ -85,10 +86,7 @@ MERGE_BOT_RUNTIME = [
 # keep
 MERGE_BOT_RECOVERY = ["TestMergeBotStagingRuntimeRecoveryOnTheNextPoll"]
 
-# The boot refusal rows, each on a server built without pg_textsearch preloaded or loadable, which
-# no CI configuration starts: dispatch_test skips them and dispatch_textsearch_refusals_test,
-# tagged manual, runs them by hand with the rows' variables (pg_textsearch_boot_test.go says how
-# each server is made), so no CI run reports their skips as a pass.
+# The boot refusal rows run separately with two PostgreSQL extension configurations.
 # keep
 TEXTSEARCH_REFUSALS = ["TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNeeds"]
 
@@ -103,8 +101,7 @@ MEASUREMENTS = ["TestTheServerFillsTheCoverageCountsAtScale"]
 # Dispatch, or its Postgres, on the event store. These tests run in event_store_containers_test.
 # keep
 EVENT_STORE = [
-    "TestDispatchAppliesTheEventStoreAtBoot",
-    "TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository",
+    "TestDispatchEventStore",
 ]
 
 # The stamped builds of envoy-dispatch that the tests of dispatch_test and of the targets that take
@@ -481,7 +478,7 @@ go_test(
     # no test runs the host go, and it runs in the sandbox with the Postgres its services start.
     env = {"ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES)},  # keep
     services = ["postgres"],  # keep
-    shards = 16,  # keep
+    shards = 24,  # keep
     # //packages/envoy:dispatch_e2e_verified_github_binaries builds this package's test binary as
     # the browser suite's signed-IAP server.
     visibility = ["//packages/envoy:__pkg__"],  # keep
@@ -928,24 +925,29 @@ go_test_part(
     ],
 )
 
-# TEXTSEARCH_REFUSALS, by hand only: tagged manual, so no CI selection names it.
+# Both refusal cases use the pinned PostgreSQL distribution.
 # keep
 go_test_part(
     name = "dispatch_textsearch_refusals_test",
+    size = "small",
     of = "dispatch_test",
     args = [
         "-test.run",
         anchored(TEXTSEARCH_REFUSALS),
     ],
-    deadline = 3600,
-    env_inherit = [
-        "DISPATCH_TEST_NO_TEXTSEARCH_DATABASE_URL",
-        "DISPATCH_TEST_TEXTSEARCH_NOT_PRELOADED_DATABASE_URL",
+    data = [
+        ":dispatch_test_plain",
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
     ],
-    tags = [
-        "ci-excluded",
-        "manual",
-    ],
+    deadline = 60,
+    env = {
+        "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+        "DISPATCH_TEST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+        "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY]),
+    },
+    gotags = ["bazel"],
+    services = ["postgres"],
 )
 
 # MEASUREMENTS, by hand only: tagged manual and ci-excluded, so no CI selection names it.

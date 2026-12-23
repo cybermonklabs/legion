@@ -32,15 +32,12 @@ func (h Headers) Map() map[string][]string {
 	return m
 }
 
-// A header block opens with headerPreamble, writes each header as its name, headerNameSeparator,
-// its value and headerLineEnd, and ends with headerLineEnd.
 const (
 	headerPreamble      = "NATS/1.0\r\n"
 	headerNameSeparator = ": "
 	headerLineEnd       = "\r\n"
 )
 
-// headerLineBytes is the encoded bytes of one header line of name and a value of valueBytes bytes.
 func headerLineBytes(name string, valueBytes int) int {
 	return len(name) + len(headerNameSeparator) + valueBytes + len(headerLineEnd)
 }
@@ -82,8 +79,6 @@ func validHeaderName(name string) bool {
 	return true
 }
 
-// sessionContextsLineBytes is the encoded Envoy-Session-Contexts line of ids context ids: a value
-// of 64 hex characters for each id and one separator between two, 65·ids − 1 bytes.
 func sessionContextsLineBytes(ids int) int {
 	return headerLineBytes(HeaderSessionContexts, ids*(digestHexLength+len(SessionContextsSeparator))-len(SessionContextsSeparator))
 }
@@ -233,8 +228,6 @@ func ValidGapLossHeader(value string) bool {
 	return isDigestHex(value)
 }
 
-// validOriginSubject reports whether value is an Envoy-Origin-Subject: a subject of at most
-// SubjectMaxBytes bytes whose every token ValidSubjectToken takes.
 func validOriginSubject(value string) bool {
 	if value == "" || len(value) > SubjectMaxBytes {
 		return false
@@ -247,15 +240,10 @@ func validOriginSubject(value string) bool {
 	return true
 }
 
-// validOriginProject reports whether value is an Envoy-Origin-Project: empty for a source of no
-// project, else a project key.
 func validOriginProject(value string) bool {
 	return value == "" || projectKeyPattern.MatchString(value)
 }
 
-// mailboxKindOf is the mailbox kind of a mailbox subject, and "" for any other subject: a session
-// context's mailbox (parseSessionMailbox) or a role mailbox
-// notifications.envoy.mailbox.role.<project>.<role> of at most SubjectMaxBytes bytes.
 func mailboxKindOf(subject string) string {
 	if _, _, ok := parseSessionMailbox(subject); ok {
 		return MailboxKindSession
@@ -273,43 +261,30 @@ func mailboxKindOf(subject string) string {
 
 // FanoutCopy is a fan-out session copy: the source as fan-out read it, and where the copy goes.
 type FanoutCopy struct {
-	// SourceSubject is the source's subject, its original destination: Envoy-Origin-Subject and
-	// the digest's destination subject.
-	SourceSubject  string
-	SourceStreamID string
-	SourceSeq      uint64
-	// Sender and PublicationID are the source's stated sender and publication id
-	// (ComputePublicationDigest).
-	Sender        string
-	PublicationID PublicationID
-	// OriginProject is the project fan-out resolved for the source, "" for none.
+	SourceSubject   string
+	SourceStreamID  string
+	SourceSeq       uint64
+	Sender          string
+	PublicationID   PublicationID
 	OriginProject   string
 	MailboxSubject  string
 	MailboxStreamID string
-	// SessionContexts is the context ids of the copy's session that fan-out copies the source to,
-	// the mailbox's own among them, and ContextCap the deployment's context cap, which they keep.
 	SessionContexts []string
 	ContextCap      int
-	// FencePartition is the partition whose mailbox fence the publish checks, at FenceSeq.
-	FencePartition uint64
-	FenceSeq       uint64
-	// Nonce is the retry nonce fan-out recorded before a publish under its copy id and a nonce:
-	// 32 lowercase hex characters, or "" for none.
-	Nonce string
+	FencePartition  uint64
+	FenceSeq        uint64
+	Nonce           string
 }
 
 // RoleCopy is a role copy the role service stores on a role mailbox.
 type RoleCopy struct {
-	// OriginSubject is the send's original destination subject.
 	OriginSubject   string
 	Sender          string
 	PublicationID   PublicationID
 	OriginProject   string
 	MailboxSubject  string
 	MailboxStreamID string
-	// Predecessor is the role mailbox subject's last sequence, which the publish expects and the
-	// copy stores as its predecessor; 0 when the subject holds none.
-	Predecessor uint64
+	Predecessor     uint64
 }
 
 func checkCopyCommon(originSubject, originProject, mailboxStreamID string) error {
@@ -324,12 +299,6 @@ func checkCopyCommon(originSubject, originProject, mailboxStreamID string) error
 	return nil
 }
 
-// appendFanoutWriterHeaders appends to headers the lines every fan-out write opens with, the lines
-// NATS reads, in this order: Nats-TTL FanoutCopyTTL, Nats-Msg-Id FanoutMsgIDPrefix and id (with
-// ":" and the nonce on a retry under a nonce), and the mailbox fence's
-// Nats-Expected-Last-Subject-Sequence (fenceSeq) and Nats-Expected-Last-Subject-Sequence-Subject
-// (MailboxFenceSubject of fencePartition). A copy and a marker share them, so both carry them in
-// one order and form.
 func appendFanoutWriterHeaders(headers Headers, id, nonce string, fencePartition, fenceSeq uint64) Headers {
 	msgID := FanoutMsgIDPrefix + id
 	if nonce != "" {
@@ -398,45 +367,24 @@ func BuildFanoutCopyHeader(in FanoutCopy) (Headers, error) {
 // from. Each kind reads its own inputs and refuses those of another kind; an empty text or a 0
 // sequence names no input.
 type FanoutMarker struct {
-	// Kind is MarkerRegistration, MarkerRebuildComplete, or a session gap kind (GapKindRetention,
-	// GapKindStreamReplaced, GapKindRepositoryWithheld, GapKindContextUnknown), which a gap marker
-	// carries in Envoy-Gap-Kind under Envoy-Marker MarkerGap.
-	Kind            string
-	MailboxSubject  string
-	MailboxStreamID string
-	// SourceStreamID and SourceSeq are a registration marker's resolved pair, the pair
-	// ResolveRegistration returns for its registration: a position in ENVOY_NOTIFICATIONS, which
-	// the marker carries in Envoy-Source-Stream-Id and Envoy-Source-Seq (MarkerSource).
-	SourceStreamID string
-	SourceSeq      uint64
-	// RegistrationOrigin and RegistrationRevision are a registration marker's registration
-	// identity, its origin and the positive revision it names (never null and never 0), and
-	// NotificationsStreamID the identity of ENVOY_NOTIFICATIONS under which fan-out resolved the
-	// pair it carries. Its id derives from these and the pair (FanoutMarkerID).
+	Kind                  string
+	MailboxSubject        string
+	MailboxStreamID       string
+	SourceStreamID        string
+	SourceSeq             uint64
 	RegistrationOrigin    string
 	RegistrationRevision  uint64
 	NotificationsStreamID string
-	// RecoveryID is a rebuild_complete marker's recovery: the recovery id of the restore whose
-	// boundary the partition's rebuild passed.
-	RecoveryID string
-	// GapStreamID and GapFirstSeq are a gap marker's stream identity and the first sequence the
-	// gap covers, for each session gap kind but GapKindContextUnknown.
-	GapStreamID string
-	GapFirstSeq uint64
-	// GapContext and GapLoss are a context_unknown marker's context id and loss identity, which it
-	// carries in Envoy-Gap-Context and Envoy-Gap-Loss.
-	GapContext string
-	GapLoss    string
-	// FencePartition is the partition whose mailbox fence the publish checks, at FenceSeq.
-	FencePartition uint64
-	FenceSeq       uint64
-	// Nonce is the retry nonce fan-out recorded before a re-store under the marker's id: 32
-	// lowercase hex characters, or "" for none.
-	Nonce string
+	RecoveryID            string
+	GapStreamID           string
+	GapFirstSeq           uint64
+	GapContext            string
+	GapLoss               string
+	FencePartition        uint64
+	FenceSeq              uint64
+	Nonce                 string
 }
 
-// checkFanoutMarker refuses m unless it is a marker of a fan-out kind into a session mailbox,
-// holding each input its kind reads and none of another kind's.
 func checkFanoutMarker(m FanoutMarker) error {
 	if _, _, isSession := parseSessionMailbox(m.MailboxSubject); !isSession {
 		return errors.New("native: a fan-out marker goes to a session mailbox")
@@ -451,7 +399,6 @@ func checkFanoutMarker(m FanoutMarker) error {
 			return errors.New("native: a registration marker names its registration's resolved pair, a stream identity and a sequence above 0, its registration's origin and a revision from 1 to JSONSequenceMax, and the ENVOY_NOTIFICATIONS identity it was resolved under, and no recovery, gap or loss")
 		}
 	case m.Kind == MarkerRebuildComplete:
-		// A recovery id is one word of characters that print, with no white space.
 		printable := utf8.ValidString(m.RecoveryID) && !strings.ContainsFunc(m.RecoveryID, func(r rune) bool {
 			return unicode.IsSpace(r) || !unicode.IsGraphic(r)
 		})
