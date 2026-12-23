@@ -63,6 +63,7 @@ func TestAnotherWorktreesFetchOnDiskHoldsNothingUp(t *testing.T) {
 			packs := t.TempDir()
 			foreign := filepath.Join(packs, "tmp_pack_foreign")
 			write, finish, exited := foreignPackWriter(t, foreign)
+			guard := testwait.Remaining(t)
 			synctest.Test(t, func(t *testing.T) {
 				write(t)
 				read, stop := watchProgress(context.Background(), bound, packsArriving(proc, packs, bound))
@@ -74,7 +75,8 @@ func TestAnotherWorktreesFetchOnDiskHoldsNothingUp(t *testing.T) {
 					defer held.Stop()
 					heldUntil = held.C
 				}
-				watchdog := testwait.Context(t)
+				watchdog, cancel := context.WithTimeout(context.Background(), guard)
+				defer cancel()
 				tick := time.NewTicker(300 * time.Millisecond)
 				defer tick.Stop()
 				for n := 1; ; {
