@@ -8,8 +8,8 @@
 //
 // A write waits for no output: the Log queues the line, and one goroutine writes the queue to
 // standard error in the order of the lines' numbers, so a standard error that takes nothing holds
-// up no program that writes a line. A line that finds the queue full is lost, and its number is a
-// gap.
+// up no program that writes a line. A line that finds the queue full, by its count of entries or by
+// the bytes they hold, is lost, and its number is a gap.
 //
 // The package imports no package of this module, since the daemon, a Go module of its own,
 // imports it.
@@ -58,9 +58,17 @@ const defaultMarkEvery = 60 * time.Second
 // line is lost.
 const queueLength = 4096
 
-// drainWait is how long a stop waits for the writer to write what was queued before it; what is
-// left after it is lost, so a stop never waits on a standard error that takes nothing.
-var drainWait = 5 * time.Second
+// queueBytes is how many bytes the entries of the queue hold at most, as entryBytes counts them,
+// so that records holding strings a client supplied cannot make a Log whose standard error takes
+// nothing hold more memory than this. It is 1 KiB for each of the queueLength entries, where a
+// census registration record of usual values holds under 400 and a line under 200, so the count
+// bounds the queue first unless entries hold strings far larger than those.
+const queueBytes = 4 << 20
+
+// drainWait is how long Stop, and InstallForTest's restore, wait for the writer to write what was
+// queued before them; what is left after it is lost, so a stop never waits on a standard error
+// that takes nothing.
+const drainWait = 5 * time.Second
 
 // AwaitRolesHeld says the program registers its count of roles held (RegisterRolesHeld), as the
 // listener does. The Log then writes its first mark, and starts its mark loop, at that
@@ -90,6 +98,14 @@ type Log struct {
 	issued  uint64
 	closed  bool
 	queue   chan queued
+	// queuedBytes is the bytes (entryBytes) of the entries queued and of the one the writer is
+	// writing: enqueueLocked adds an entry's under queueMu, and the writer takes them away once it
+	// has written it.
+	queuedBytes atomic.Int64
+	// ended is closed once the Log takes no more lines (InstallForTest's restore): the writer then
+	// writes what is queued and ends. It is apart from the queue, so a full queue cannot keep the
+	// end from the writer.
+	ended chan struct{}
 	// written is closed once the writer has written all it will.
 	written chan struct{}
 
@@ -101,13 +117,13 @@ type Log struct {
 	loop      sync.WaitGroup
 }
 
-// queued is one entry of a Log's queue: a record to write through handler, a Flush's marker, which
-// the writer closes once it reaches it, or the stop's marker, after which it writes nothing.
+// queued is one entry of a Log's queue: a record to write through handler, holding bytes as
+// entryBytes counts them, or a Flush's marker, which the writer closes once it reaches it.
 type queued struct {
 	handler slog.Handler
 	record  slog.Record
+	bytes   int64
 	flushed chan struct{}
-	stop    bool
 }
 
 var (
@@ -133,7 +149,8 @@ func Start(program Program, replica string, opts ...Option) *Log {
 // InstallForTest installs a Log as Start does, writing to w and with no check that it is the
 // process's first, and answers it with the function that installs again the Log installed before
 // it and ends this one: its marks stop, it takes no more lines, and its writer writes what was
-// queued, within drainWait, and ends. It is eventlinetest's; a program calls Start.
+// queued and ends, the function waiting for that at most drainWait. It is eventlinetest's; a
+// program calls Start.
 func InstallForTest(program Program, replica string, w io.Writer, opts ...Option) (log *Log, restore func()) {
 	l := newLog(program, replica, w, opts)
 	previous := installed.Swap(l)
@@ -158,6 +175,7 @@ func newLog(program Program, replica string, w io.Writer, opts []Option) *Log {
 		markEvery:      o.markEvery,
 		awaitRolesHeld: o.awaitRolesHeld,
 		queue:          make(chan queued, queueLength),
+		ended:          make(chan struct{}),
 		written:        make(chan struct{}),
 		quit:           make(chan struct{}),
 	}
@@ -174,19 +192,26 @@ func newLog(program Program, replica string, w io.Writer, opts []Option) *Log {
 	return l
 }
 
-// Stop ends the process's Log's marks and waits, at most drainWait, for its writer to write every
-// line and record queued before the call. A program calls it right before it exits, so a clean
-// stop loses nothing it wrote. The Log goes on taking lines after it, each written in its turn,
-// since a program can write one between its stop and its exit. Before Start it does nothing.
-func Stop() {
+// StopBy ends the process's Log's marks and waits, until deadline at the latest, for its writer to
+// write every line and record queued before the call; what is not written by then is lost when the
+// program exits. A program calls it right before each exit after Start, with a deadline inside the
+// stop's own budget, so a clean stop loses nothing it wrote. The Log goes on taking lines after it,
+// each written in its turn, since a program can write one between its stop and its exit, and a
+// later call waits for those by its own deadline. Before Start it does nothing.
+func StopBy(deadline time.Time) {
 	l := installed.Load()
 	if l == nil {
 		return
 	}
-	l.endMarks()
-	deadline := time.NewTimer(drainWait)
-	defer deadline.Stop()
-	l.flush(deadline.C)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	l.endMarks(ctx.Done())
+	l.flush(ctx.Done())
+}
+
+// Stop is StopBy with a deadline drainWait from now.
+func Stop() {
+	StopBy(time.Now().Add(drainWait))
 }
 
 // Hand queues r for the process's Log's writer, which writes it through h in its turn among the
@@ -219,20 +244,20 @@ func (l *Log) Flush() {
 }
 
 // flush returns once the writer has written every entry queued before the call, once the writer
-// has ended, or at deadline where deadline is not nil.
-func (l *Log) flush(deadline <-chan time.Time) {
+// has ended, or once done is closed where done is not nil.
+func (l *Log) flush(done <-chan struct{}) {
 	flushed := make(chan struct{})
 	select {
 	case l.queue <- queued{flushed: flushed}:
 	case <-l.written:
 		return
-	case <-deadline:
+	case <-done:
 		return
 	}
 	select {
 	case <-flushed:
 	case <-l.written:
-	case <-deadline:
+	case <-done:
 	}
 }
 
@@ -288,21 +313,32 @@ func (l *Log) startMarking(count RolesHeld) {
 	}()
 }
 
-// endMarks ends the mark loop and returns once it has queued its last mark.
-func (l *Log) endMarks() {
+// endMarks ends the mark loop and returns once it has queued its last mark, or once done is
+// closed: a mark asks the program for its roles held, which a stop's deadline does not wait on.
+func (l *Log) endMarks(done <-chan struct{}) {
 	l.mu.Lock()
 	if !l.stopped {
 		l.stopped = true
 		close(l.quit)
 	}
 	l.mu.Unlock()
-	l.loop.Wait()
+	loopEnded := make(chan struct{})
+	go func() {
+		defer close(loopEnded)
+		l.loop.Wait()
+	}()
+	select {
+	case <-loopEnded:
+	case <-done:
+	}
 }
 
-// stop ends the Log: it ends the mark loop, closes the queue to every later line, and waits at
-// most drainWait for the writer to write what was queued before and end.
+// stop ends the Log: it ends the mark loop, closes the queue to every later line, ends the writer
+// once it has written what was queued, and waits at most drainWait for that.
 func (l *Log) stop() {
-	l.endMarks()
+	ctx, cancel := context.WithTimeout(context.Background(), drainWait)
+	defer cancel()
+	l.endMarks(ctx.Done())
 	l.queueMu.Lock()
 	closing := !l.closed
 	l.closed = true
@@ -310,33 +346,41 @@ func (l *Log) stop() {
 	if !closing {
 		return
 	}
-	deadline := time.NewTimer(drainWait)
-	defer deadline.Stop()
-	select {
-	case l.queue <- queued{stop: true}:
-	case <-deadline.C:
-		return
-	}
+	close(l.ended)
 	select {
 	case <-l.written:
-	case <-deadline.C:
+	case <-ctx.Done():
 	}
 }
 
-// writeQueued writes the queue in its order until the stop's marker.
+// writeQueued writes the queue in its order until the Log has ended and nothing queued is left.
 func (l *Log) writeQueued() {
 	defer close(l.written)
-	for entry := range l.queue {
-		switch {
-		case entry.stop:
-			return
-		case entry.flushed != nil:
-			close(entry.flushed)
-		default:
-			// A record the handler could not write is lost, as one the queue had no room for.
-			_ = entry.handler.Handle(context.Background(), entry.record)
+	for {
+		select {
+		case entry := <-l.queue:
+			l.writeEntry(entry)
+		case <-l.ended:
+			for {
+				select {
+				case entry := <-l.queue:
+					l.writeEntry(entry)
+				default:
+					return
+				}
+			}
 		}
 	}
+}
+
+func (l *Log) writeEntry(entry queued) {
+	if entry.flushed != nil {
+		close(entry.flushed)
+		return
+	}
+	// A record the handler could not write is lost, as one the queue had no room for.
+	_ = entry.handler.Handle(context.Background(), entry.record)
+	l.queuedBytes.Add(-entry.bytes)
 }
 
 // mark queues a Mark. It issues its own number and names the one before it in one step under
@@ -374,13 +418,51 @@ func lineRecord(event string, line uint64, attrs []slog.Attr) slog.Record {
 	return record
 }
 
-// enqueueLocked puts entry in the queue, or drops it where the queue is full: a dropped line's
-// number is a gap, which is how a reader finds the loss.
+// enqueueLocked puts entry in the queue, or drops it where the queue has no room for it, by its
+// count of entries or by its bytes (queueBytes): a dropped line's number is a gap, which is how a
+// reader finds the loss.
 func (l *Log) enqueueLocked(entry queued) {
+	entry.bytes = entryBytes(entry.record)
+	if l.queuedBytes.Load()+entry.bytes > queueBytes {
+		return
+	}
 	select {
 	case l.queue <- entry:
+		l.queuedBytes.Add(entry.bytes)
 	default:
 	}
+}
+
+// entryBytes is what the queue counts of a record against queueBytes: its message and its
+// attributes' keys and text, the strings a writer of a line or a record can make large. Of a value
+// of any other kind it counts only a string slice, the form of the census records'
+// refusal_fields.
+func entryBytes(r slog.Record) int64 {
+	n := int64(len(r.Message))
+	r.Attrs(func(a slog.Attr) bool {
+		n += attrBytes(a)
+		return true
+	})
+	return n
+}
+
+func attrBytes(a slog.Attr) int64 {
+	n := int64(len(a.Key))
+	switch a.Value.Kind() {
+	case slog.KindString:
+		n += int64(len(a.Value.String()))
+	case slog.KindGroup:
+		for _, member := range a.Value.Group() {
+			n += attrBytes(member)
+		}
+	case slog.KindAny:
+		if texts, ok := a.Value.Any().([]string); ok {
+			for _, text := range texts {
+				n += int64(len(text))
+			}
+		}
+	}
+	return n
 }
 
 // NewHandler is the handler every line is written through: one JSON object a line, at INFO, in

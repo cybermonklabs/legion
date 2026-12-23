@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"os"
@@ -535,6 +536,55 @@ func TestALineTheFullQueueHasNoRoomForIsLostAsAGap(t *testing.T) {
 	}
 }
 
+// A line the queue has no room for by its bytes is lost too, and its number is a gap: while the
+// output takes nothing, the queue holds lines whose strings come to at most 4 MiB, four lines of
+// just under 1 MiB each though its 4096 entries have room for more, every later line is dropped
+// with its number issued, and the first line written once the output takes lines again takes the
+// number after the dropped ones.
+//
+//nolint:paralleltest // eventline.InstallForTest replaces the process's Log.
+func TestALineTheQueueHasNoBytesForIsLostAsAGap(t *testing.T) {
+	const queueBytes, lineBytes, written = 4 << 20, 1<<20 - 1<<10, 16
+	output := &heldOutput{}
+	log, restore := eventline.InstallForTest(eventline.Listener, "replica-a", output, eventline.MarkEvery(time.Hour))
+	t.Cleanup(restore)
+	log.Flush()
+	waiting, release := output.hold()
+	t.Cleanup(release)
+	wrote := make(chan struct{})
+	go func() {
+		defer close(wrote)
+		eventline.NewSessionStart("ses_written").Write()
+		<-waiting
+		for i := range written {
+			eventline.NewSessionStart(fmt.Sprintf("ses_%02d_%s", i, strings.Repeat("x", lineBytes))).Write()
+		}
+	}()
+	within(t, "the writes returned while the output took nothing; want each to return at once", wrote)
+	release()
+	log.Flush()
+	eventline.NewSessionStart("ses_after").Write()
+	log.Flush()
+	var got []string
+	heldBytes := 0
+	for _, entry := range decodeLines(t, output.String()) {
+		name, _ := entry["session"].(string)
+		switch {
+		case name == "":
+			name = fmt.Sprint(entry["event"])
+		case len(name) > lineBytes:
+			heldBytes += len(name)
+			name = name[:len("ses_00")]
+		}
+		got = append(got, fmt.Sprintf("%s %v", name, entry["line"]))
+	}
+	want := []string{"envoy.mark 1", "ses_written 2", "ses_00 3", "ses_01 4", "ses_02 5", "ses_03 6", fmt.Sprintf("ses_after %d", 2+written+1)}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the output took %q, the large lines' sessions %d bytes; want %q: the 4 large lines that fit in %d bytes, then a gap of the %d dropped",
+			got, heldBytes, want, queueBytes, written-4)
+	}
+}
+
 // A stop writes what was queued before it: it waits for an output that takes lines again, and it
 // waits no longer than 5 seconds for one that takes nothing. A line written after it is still
 // written, in its turn, since a program can write one between its stop and its exit.
@@ -590,6 +640,98 @@ func TestAStopWritesWhatWasQueuedWithinItsBound(t *testing.T) {
 				t.Errorf("the stop waited %v for an output that took nothing; want 5s", waited)
 			}
 		})
+	})
+}
+
+// A stop by a deadline waits for the queued lines until that deadline at the latest, however long
+// the output takes nothing, and not at all once it has passed; called again, it waits again by its
+// own deadline. A mark that waits on the program's count of roles held does not hold it past its
+// deadline either. With no Log installed it waits for nothing.
+//
+//nolint:paralleltest // eventline.InstallForTest replaces the process's Log.
+func TestAStopByADeadlineWaitsNoLaterThanIt(t *testing.T) {
+	t.Run("an output that takes nothing", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			output := &heldOutput{}
+			log, restore := eventline.InstallForTest(eventline.Daemon, "replica-a", output, eventline.MarkEvery(time.Hour))
+			defer restore()
+			log.Flush()
+			waiting, release := output.hold()
+			defer release()
+			eventline.NewSessionStart("ses_held").Write()
+			<-waiting
+			for _, by := range []time.Duration{2 * time.Second, time.Second, 0, -time.Second} {
+				began := time.Now()
+				eventline.StopBy(began.Add(by))
+				if waited, want := time.Since(began), max(by, 0); waited != want {
+					t.Errorf("a stop by %v from now waited %v for an output that took nothing; want %v", by, waited, want)
+				}
+			}
+		})
+	})
+	t.Run("a mark waiting on the roles held", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			_, restore := eventline.InstallForTest(eventline.Listener, "replica-a", io.Discard, eventline.MarkEvery(time.Minute), eventline.AwaitRolesHeld())
+			defer restore()
+			counting, answer := make(chan struct{}), make(chan struct{})
+			calls := 0
+			eventline.RegisterRolesHeld(func() int {
+				if calls++; calls == 2 {
+					close(counting)
+					<-answer
+				}
+				return 1
+			})
+			<-counting
+			began := time.Now()
+			eventline.StopBy(began.Add(time.Second))
+			if waited := time.Since(began); waited != time.Second {
+				t.Errorf("a stop by 1s from now waited %v for a mark waiting on the roles held; want 1s", waited)
+			}
+			close(answer)
+		})
+	})
+	t.Run("no Log", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			began := time.Now()
+			eventline.StopBy(began.Add(time.Hour))
+			if waited := time.Since(began); waited != 0 {
+				t.Errorf("with no Log installed a stop by an hour from now waited %v; want nothing", waited)
+			}
+		})
+	})
+}
+
+// A Log installed for a test ends once its output takes lines again, though its restore found the
+// queue full and gave up waiting after 5 seconds: the end reaches the Log's writer apart from the
+// queue, so the writer writes every queued line and ends. synctest.Test fails where it is left
+// waiting.
+//
+//nolint:paralleltest // eventline.InstallForTest replaces the process's Log.
+func TestARestoreThatFindsTheQueueFullStillEndsTheWriter(t *testing.T) {
+	const queueLength = 4096
+	synctest.Test(t, func(t *testing.T) {
+		output := &heldOutput{}
+		log, restore := eventline.InstallForTest(eventline.Dispatch, "replica-a", output, eventline.MarkEvery(time.Hour))
+		log.Flush()
+		waiting, release := output.hold()
+		eventline.NewSessionStart("ses_written").Write()
+		<-waiting
+		for i := range queueLength {
+			eventline.NewSessionStart(fmt.Sprintf("ses_%d", i)).Write()
+		}
+		began := time.Now()
+		restore()
+		if waited := time.Since(began); waited != 5*time.Second {
+			t.Errorf("the restore waited %v for an output that took nothing; want 5s", waited)
+		}
+		release()
+		synctest.Wait()
+		entries := decodeLines(t, output.String())
+		if last := fmt.Sprintf("ses_%d", queueLength-1); len(entries) != 2+queueLength || entries[len(entries)-1]["session"] != last {
+			t.Fatalf("once the output took lines again it held %d lines, the last %v; want the mark, ses_written and the %d queued, %s last",
+				len(entries), entries[len(entries)-1], queueLength, last)
+		}
 	})
 }
 
