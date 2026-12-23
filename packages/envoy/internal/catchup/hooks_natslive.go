@@ -4,6 +4,7 @@ package catchup
 
 import (
 	"context"
+	"slices"
 	"time"
 )
 
@@ -28,4 +29,10 @@ func SetSlotClock(cfg *Config, clock interface {
 	After(d time.Duration) <-chan struct{}
 }) {
 	cfg.hooks.slotClock = clock
+}
+
+// SetPinnedURLsForTest lets a natslive program put only the non-reconnecting storage connection
+// behind a fault proxy, without redirecting the replica's other clients.
+func SetPinnedURLsForTest(cfg *Config, urls []string) {
+	cfg.hooks.pinnedURLs = slices.Clone(urls)
 }
