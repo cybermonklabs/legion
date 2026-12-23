@@ -673,19 +673,21 @@ It derives two target sets from the transformed tree with that Bazel's own query
 It builds every `go_library`, `go_test` and `go_binary` rule of them, and requires the build's own events to report each one completed.
 Last, a fresh Gazelle run must give each moved package the names it kept.
 
-The four tests `//tools/moves/cmd/legion-carry:native_clock_<shard>_test` run it, one for each shard of the importers: `cipher`, `dispatch` and `infra`, the importers under `packages/envoy/internal/cipher`, `packages/envoy/internal/dispatch` and `packages/envoy/infra`, and `other`, every other importer.
-Each builds the moved packages, `model` and its shard's importers, so together they build every target the scenario derives.
-Each logs the size of both derived sets beside the counts the frozen clock proof recorded on the same tree, 10 and 300, which are no gate.
+The four tests `//tools/moves/cmd/legion-carry:native_clock_<shard>_test` run it, one for each shard of the importers: `cipher`, `dispatch` and `infra`, the importers under `packages/envoy/internal/cipher`, `packages/envoy/internal/dispatch/api` and `packages/envoy/infra`; and `other`, every other importer.
+Together they build every target the scenario derives, and each logs the size of both derived sets beside the counts the frozen clock proof recorded on the same tree, 10 and 300, which are no gate.
+`cipher` applies both maps itself and makes every check above, and builds the moved packages and `model` beside its importers.
+The other three build their importers on the carried fixture, `:native_clock_carried`: a build action that runs `TestNativeClockBuild` once to apply the two maps with the same inputs, and keeps the trees of the clock move's map commit and its output, with fixed commit metadata, so the same trees give the same bytes.
+`cipher` requires the carried fixture to hold the same trees as its own carry, and names the first path where they differ.
 
 The tests are sealed: their nested Bazel reads no network, and each declares in its data every input that Bazel reads.
 `native_clock.bzl`, beside them, makes those inputs from pins: the commit, held to its tree; a repository cache of each registry file, module archive, patch and overlay that the commit's `MODULE.bazel.lock` names by digest, with the Go SDKs of its facts, the coverage tools archive that Bazel 8.9.0 itself names, and the Bun binary that the commit's `.github/ci-tools.yaml` pins; and the commit's sums files and its Gazelle's `go.sum`, whose module versions a `go_module_proxy` in sums mode downloads.
 Bazel 8.9.0, the commit's `.bazelversion`, comes from its release for each machine, held to its SHA-256.
 The test gives its nested Bazel these through a `~/.bazelrc` of its own (`tools/moves/internal/sealedbazel`, which the registry test's `bazel_format` maps also use), which also turns its downloads off and keeps the commit's `bun install` from npm's registry, since no target of the scenario reads an npm package.
 The carry's `go` commands run the commit's own Go SDK with the same module tree.
-It first runs itself once for each input with that input left out, and requires each run to fail naming it.
+`cipher` first runs itself once for each input with that input left out, and requires each run to fail naming it.
 At its end, the repository cache must hold the files it was given and no other.
-Bazel's cache answers each test while none of its inputs changes, and a change to `legion-carry`, buildozer, buildifier or `native_clock.bzl` runs it again.
-Each is `large` and reserves the CPUs and memory that `BUILD.bazel` states beside it, from its runs measured on a CI runner.
+Bazel's cache answers each test and the carried fixture while none of their inputs changes, and a change to `legion-carry`, buildozer, buildifier or `native_clock.bzl` runs them again.
+Each test is `large` and reserves the CPUs and memory that `BUILD.bazel` states beside it, and the carried fixture's action those that `native_clock.bzl` states, from their runs measured on a CI runner.
 
 Run one on a machine whose kernel gives linux-sandbox its namespaces, outside an issue pod:
 
