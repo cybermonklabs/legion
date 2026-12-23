@@ -404,7 +404,7 @@ func dispatchFrameWithheld(data []byte, sessionID string, projects []string, sub
 	}
 	switch {
 	case project != "" && slices.Contains(projects, project) && (child == "" || slices.Contains(projects, child)):
-		frame := dispatchIssueFrame{event, delivery}
+		frame := dispatchFrameForProjection(event, delivery)
 		projected := frame.project(data, func(project string) bool { return slices.Contains(projects, project) })
 		return projected, projected.action != framePass
 	case project != "":
@@ -422,14 +422,29 @@ func dispatchFrameWithheld(data []byte, sessionID string, projects []string, sub
 	return frameDrops(withheldDispatchProjectUnread), true
 }
 
-type dispatchIssueFrame struct {
-	event    map[string]json.RawMessage
-	delivery json.RawMessage
+type dispatchProjectableFrame struct {
+	event         map[string]json.RawMessage
+	delivery      json.RawMessage
+	kind          string
+	statusComment bool
 }
 
-func (frame dispatchIssueFrame) project(data []byte, sees func(string) bool) frameVerdict {
-	kind := jsonText(frame.event["type"])
-	if !contracts.IsDispatchIssueEvent(kind) {
+func dispatchFrameForProjection(event map[string]json.RawMessage, delivery json.RawMessage) dispatchProjectableFrame {
+	kind := jsonText(event["type"])
+	if contracts.IsDispatchIssueEvent(kind) {
+		return dispatchProjectableFrame{event: event, delivery: delivery, kind: kind}
+	}
+	if strings.HasPrefix(kind, "comment.") {
+		var actor struct{ Kind, ID string }
+		if json.Unmarshal(event["actor"], &actor) == nil && contracts.IsDispatchStatusCommentActor(actor.Kind, actor.ID) {
+			return dispatchProjectableFrame{event: event, delivery: delivery, kind: kind, statusComment: true}
+		}
+	}
+	return dispatchProjectableFrame{}
+}
+
+func (frame dispatchProjectableFrame) project(data []byte, sees func(string) bool) frameVerdict {
+	if frame.event == nil {
 		return framePasses()
 	}
 	payload, err := exactJSONObject(frame.event["payload"])
@@ -439,7 +454,12 @@ func (frame dispatchIssueFrame) project(data []byte, sees func(string) bool) fra
 	if payload == nil {
 		return framePasses()
 	}
-	projected, err := contracts.RedactDispatchIssueEvent(kind, payload, sees)
+	var projected json.RawMessage
+	if frame.statusComment {
+		projected, err = contracts.RedactDispatchStatusCommentPayload(payload, sees)
+	} else {
+		projected, err = contracts.RedactDispatchIssueEvent(frame.kind, payload, sees)
+	}
 	if err != nil {
 		return frameDrops(withheldDispatchProjectUnread)
 	}

@@ -676,7 +676,7 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 	family("ReplyBlocks", func(recorder *recordingQueryer, record recordCall) {
 		for _, kind := range []ItemKind{ItemComment, ItemAsk, ItemMessage} {
 			record("ReplyBlocks", "ReplyBlocks of kind "+string(kind), func() error {
-				_, err := ReplyBlocks(ctx, recorder, who, kind, []string{"00000000-0000-4000-8000-000000000002"})
+				_, err := ReplyBlocks(ctx, recorder, who, kind, []string{"00000000-0000-4000-8000-000000000002"}, nil)
 				return err
 			})
 		}

@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -162,6 +163,9 @@ func (s *server) readReferences(
 			return graphReferencesRead{}, false
 		}
 		if node.Pin != nil && node.Pin.State == "removed" {
+			if viewerHidesRows(r.Context()) {
+				projectStatusReference(&node, projectSeen(r.Context()))
+			}
 			// The graph lists no link to a block no current version holds.
 			trees := wantsDisplayTrees(r)
 			prefixes, err := s.readGraphPrefixes(r.Context(), node, trees)
@@ -234,6 +238,20 @@ func (s *server) readReferences(
 		}
 		listed, edges = read, read.edges
 	}
+	if viewerHidesRows(r.Context()) {
+		sees := projectSeen(r.Context())
+		projectStatusReference(&node, sees)
+		for i := range edges {
+			edge := &edges[i]
+			if projectStatusReference(&edge.Node, sees) && edge.Excerpt != nil {
+				excerpt := *edge.Excerpt
+				if projected, changed := contracts.RedactDispatchStatusComment(excerpt.Text, sees); changed {
+					excerpt.Text = projected
+					edge.ReplaceExcerpt(&excerpt, refs.ExcerptSource{})
+				}
+			}
+		}
+	}
 	// The node's own text and the text its pin recorded go through the request's reader; each
 	// edge's excerpt is a cut, read where it stands (graphEdgeReads), without each task-form
 	// comment its cut or the whole text it was cut from shows to be a task's empty paragraph,
@@ -260,6 +278,21 @@ func (s *server) readReferences(
 	answer.Node.shape(reader, footnotes, prefixes)
 	reader.resolve()
 	return answer, true
+}
+
+func projectStatusReference(node *model.GraphNode, sees func(string) bool) bool {
+	if len(node.MadeBy) != 1 || !contracts.IsDispatchStatusCommentActor(node.MadeBy[0].Kind, node.MadeBy[0].ID) {
+		return false
+	}
+	node.Text, _ = contracts.RedactDispatchStatusComment(node.Text, sees)
+	if node.Pin != nil {
+		if body, changed := contracts.RedactDispatchStatusComment(node.Pin.Text, sees); changed {
+			pin := *node.Pin
+			pin.Text = body
+			node.Pin = &pin
+		}
+	}
+	return true
 }
 
 // missingReferencedDocument is what readReferences answers ref, a reference to a document or to a

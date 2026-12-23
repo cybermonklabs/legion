@@ -41,15 +41,7 @@ func RedactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 	for _, field := range [...]string{"ancestors", "blocked_by", "needs"} {
 		changed = redactIssueEventList(payload, field, hiddenKey) || changed
 	}
-	changed = redactIssueEventList(payload, "references_changed", func(value json.RawMessage) bool {
-		var reference struct {
-			Kind     string `json:"kind"`
-			ID       string `json:"id"`
-			IssueKey string `json:"issue_key"`
-		}
-		return json.Unmarshal(value, &reference) == nil &&
-			(reference.Kind == "issue" && hidden(reference.ID) || hidden(reference.IssueKey))
-	}) || changed
+	changed = redactEventReferences(payload, hidden) || changed
 	if raw := payload["cause"]; len(raw) != 0 {
 		var cause struct{ Issue string }
 		if json.Unmarshal(raw, &cause) == nil && hidden(cause.Issue) {
@@ -72,6 +64,18 @@ func RedactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 		return nil, nil
 	}
 	return json.Marshal(payload)
+}
+
+func redactEventReferences(payload map[string]json.RawMessage, hidden func(string) bool) bool {
+	return redactIssueEventList(payload, "references_changed", func(value json.RawMessage) bool {
+		var reference struct {
+			Kind     string `json:"kind"`
+			ID       string `json:"id"`
+			IssueKey string `json:"issue_key"`
+		}
+		return json.Unmarshal(value, &reference) == nil &&
+			(reference.Kind == "issue" && hidden(reference.ID) || hidden(reference.IssueKey))
+	})
 }
 
 func redactIssueEventList(payload map[string]json.RawMessage, field string, hidden func(json.RawMessage) bool) bool {

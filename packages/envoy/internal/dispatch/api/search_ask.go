@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -101,21 +102,35 @@ func attachItemAuthors(ctx context.Context, q queryer, results []displaymodel.Se
 		return nil
 	}
 	rows, err := q.Query(ctx, `
-		select 'comment', id::text, author from comments where id = any($1::uuid[])
+		select 'comment', id::text, author,
+		       case when $3::boolean and author->>'kind' = 'system' and author->>'id' = $4 then body end
+		from comments where id = any($1::uuid[])
 		union all
-		select 'message', id::text, author from messages where id = any($2::uuid[])
-	`, commentIDs, messageIDs)
+		select 'message', id::text, author, null::text from messages where id = any($2::uuid[])
+	`, commentIDs, messageIDs, viewerHidesRows(ctx), contracts.DispatchStatusCommentActor)
 	if err != nil {
 		return fmt.Errorf("load search hit authors: %w", err)
 	}
 	defer rows.Close()
+	sees := projectSeen(ctx)
 	for rows.Next() {
 		var kind, id string
 		var author model.Actor
-		if err := rows.Scan(&kind, &id, &author); err != nil {
+		var generatedBody *string
+		if err := rows.Scan(&kind, &id, &author, &generatedBody); err != nil {
 			return fmt.Errorf("scan search hit author: %w", err)
 		}
-		results[indexByItem[[2]string{kind, id}]].Author = &author
+		result := &results[indexByItem[[2]string{kind, id}]]
+		result.Author = &author
+		if generatedBody != nil {
+			if _, changed := contracts.RedactDispatchStatusComment(*generatedBody, sees); changed {
+				// A search cut can start inside a hidden step, so it is not safe to redact the
+				// snippet in isolation. The reader can still open the projected comment.
+				result.Snippet = ""
+				result.SnippetTree = nil
+				result.SnippetTreeTaskComments = nil
+			}
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("load search hit authors: %w", err)

@@ -584,7 +584,7 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 	}
 	if viewer, held := viewerFrom(ctx); held && !viewerSeesEveryRow(viewer) {
 		for i := range events {
-			if _, err := projectIssueEvent(&events[i], viewer); err != nil {
+			if _, err := projectEventRelationships(&events[i], viewer); err != nil {
 				return nil, err
 			}
 		}
@@ -592,8 +592,9 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 	return events, nil
 }
 
-func projectIssueEvent(event *model.Event, viewer model.Viewer) (bool, error) {
-	if !contracts.IsDispatchIssueEvent(event.Type) {
+func projectEventRelationships(event *model.Event, viewer model.Viewer) (bool, error) {
+	statusComment := contracts.IsDispatchStatusCommentEvent(event.Type, event.Actor.Kind, event.Actor.ID)
+	if !statusComment && !contracts.IsDispatchIssueEvent(event.Type) {
 		return false, nil
 	}
 	payload, ok := event.Payload.(json.RawMessage)
@@ -607,9 +608,14 @@ func projectIssueEvent(event *model.Event, viewer model.Viewer) (bool, error) {
 	if err := json.Unmarshal(payload, &fields); err != nil {
 		return false, fmt.Errorf("decode event %d: %w", event.ID, err)
 	}
-	projected, err := contracts.RedactDispatchIssueEvent(event.Type, fields, func(project string) bool {
-		return slices.Contains(viewer.Sees, project)
-	})
+	sees := func(project string) bool { return slices.Contains(viewer.Sees, project) }
+	var projected json.RawMessage
+	var err error
+	if statusComment {
+		projected, err = contracts.RedactDispatchStatusCommentPayload(fields, sees)
+	} else {
+		projected, err = contracts.RedactDispatchIssueEvent(event.Type, fields, sees)
+	}
 	if err != nil {
 		return false, fmt.Errorf("project event %d: %w", event.ID, err)
 	}

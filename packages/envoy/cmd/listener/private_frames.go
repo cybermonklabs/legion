@@ -141,7 +141,7 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 // frame whose payload is no event and no announcement (dispatchAnnouncement), whose event's project
 // and issue key disagree, or whose event names neither and is no person's message in the session's
 // own conversation on its own agent subject (withheldDispatchProjectUnread).
-func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []string, unread string, issue dispatchIssueFrame) {
+func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []string, unread string, issue dispatchProjectableFrame) {
 	topic, _, err := exactFrameTopic(msg.Data)
 	if err != nil {
 		return nil, frameKeyWithheld(err).reason, issue
@@ -203,10 +203,7 @@ func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []str
 		if child != "" {
 			named = append(named, child)
 		}
-		if contracts.IsDispatchIssueEvent(jsonText(event["type"])) {
-			issue = dispatchIssueFrame{event, delivery}
-		}
-		return named, "", issue
+		return named, "", dispatchFrameForProjection(event, delivery)
 	case placed || delivery == nil:
 		return nil, withheldDispatchProjectUnread, issue
 	}

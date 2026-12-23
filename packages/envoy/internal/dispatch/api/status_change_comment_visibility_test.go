@@ -3,9 +3,12 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -124,13 +127,23 @@ func TestStoredStatusChangeCommentsConcealPrivateChildDetails(t *testing.T) {
 	rig.makePrivate(t)
 	requireTaken(t, "read the child without access",
 		rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+child, nil), http.StatusNotFound)
+	bodyPath := "/api/v2/comments/" + id + "/body"
+	blockResponse := rig.asPerson(t, http.MethodGet, bodyPath, nil)
+	requireTaken(t, "read the indexed comment", blockResponse, http.StatusOK)
+	indexed := decodeBody[commentBodyV2](t, blockResponse)
+	if len(indexed.Blocks) != 2 {
+		t.Fatalf("expected the summary and its list as separate blocks: %s", blockResponse.Body)
+	}
+	block := "dispatch://" + parent + "/comment/" + id + "#b-" + indexed.Blocks[1].ID
 	for _, path := range []string{
 		list,
 		"/api/v2/issues/" + parent + "/comments",
 		"/api/v1/comments/" + id,
 		"/api/v1/comments/" + id + "/blocks",
 		"/api/v2/comments/" + id + "?include=blocks",
-		"/api/v2/comments/" + id + "/body",
+		bodyPath,
+		"/api/v1/references?to=" + url.QueryEscape(block),
+		"/api/v1/references?to=" + url.QueryEscape(block+"@v1"),
 		"/api/v1/issues/" + parent + "/events",
 		"/api/v2/issues/" + parent + "/events",
 	} {
@@ -149,6 +162,22 @@ func TestStoredStatusChangeCommentsConcealPrivateChildDetails(t *testing.T) {
 				t.Errorf("parent-only read: want the local move but not private details: %s", outside.Body)
 			}
 		})
+	}
+	search := "/api/v1/search?q=triage&keywords_only=true"
+	authorizedSearch := rig.asPerson(t, http.MethodGet, search, nil)
+	requireTaken(t, "search with access to the child", authorizedSearch, http.StatusOK)
+	if !slices.ContainsFunc(decodeBody[displaymodel.SearchResponse](t, authorizedSearch).Results, func(hit displaymodel.SearchResult) bool {
+		return hit.ID == id && strings.Contains(hit.Snippet, "triage")
+	}) {
+		t.Fatalf("authorized search did not return the generated comment's matching text: %s", authorizedSearch.Body)
+	}
+	restrictedSearch := rig.send(t, scopedToken, http.MethodGet, search, nil)
+	requireTaken(t, "search without access to the child", restrictedSearch, http.StatusOK)
+	matches := decodeBody[displaymodel.SearchResponse](t, restrictedSearch)
+	for _, hit := range matches.Results {
+		if hit.ID == id && hit.Snippet != "" {
+			t.Errorf("search exposed a snippet of the generated comment: %q", hit.Snippet)
+		}
 	}
 	request := rig.caller.presenting(t, http.MethodGet, list, scopedToken, nil)
 	request.Header.Set("If-None-Match", previous.Header().Get("ETag"))

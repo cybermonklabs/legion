@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -119,7 +120,7 @@ func NewParentStatusRule(ctx context.Context, q store.Queryer, projects []string
 // rule makes (reopenAbove, RunParentStatusRepairAtBoot), and it is the author of the comment that
 // each of those reopens and each option of a status change leaves. A status that an option writes
 // stays the caller's.
-var parentStatusRuleActor = model.Actor{Kind: "system", ID: "parent-status-rule"}
+var parentStatusRuleActor = model.Actor{Kind: "system", ID: contracts.DispatchStatusCommentActor}
 
 // issueWriter is who makes a write of an issue.
 type issueWriter struct {

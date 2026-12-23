@@ -1,6 +1,7 @@
 kind: Fixed
 body: |-
     Dispatch issue reads and event feeds no longer show issues of a project the reader cannot see. Readers who can see both projects still get the cross-project relationships and child events.
+    Older generated status comments also omit details about issues the reader cannot see. A person's comment remains unchanged.
 time: 2026-12-23T00:52:53Z
 custom:
     Issue: private-project-reads

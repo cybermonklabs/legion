@@ -272,7 +272,7 @@ func (s *server) sendVisibleEvents(ctx context.Context, stream liveStreamer, sub
 			if !liveEventSeen(event.Event, viewer) {
 				continue
 			}
-			changed, err := projectIssueEvent(&event.Event, viewer)
+			changed, err := projectEventRelationships(&event.Event, viewer)
 			if err == nil && changed {
 				event.Encoded, err = encodeLiveEvent(event.Event)
 			}

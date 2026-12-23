@@ -70,6 +70,7 @@ type commentListKey struct {
 	document bool
 	filter   string
 	trees    bool
+	sight    string
 }
 
 // commentListRow is one comment of a kept list: what orders it, its JSON exactly as the answer
@@ -206,7 +207,7 @@ func newCommentListCache(limit int64) *commentListCache {
 // holds nothing else; charged only its rows and pieces, each such list would cost the cache
 // nothing and none would ever leave it.
 func commentListEntrySize(key commentListKey, kept *commentList) int64 {
-	return kept.charge + int64(len(key.owner)+len(key.filter)) + commentListEntryBytes
+	return kept.charge + int64(len(key.owner)+len(key.filter)+len(key.sight)) + commentListEntryBytes
 }
 
 // get is the list kept under key, or nil. A nil cache, a server a test built directly, keeps
@@ -298,7 +299,7 @@ func (c *commentListCache) nearlyFull() bool {
 // otherwise; basis is what the request's validator was read from. The list is kept for the next
 // read unless no row holds its owner (writeKeptListAnswer says why).
 func (s *server) commentListAnswer(ctx context.Context, owner owner, filter, name string, trees bool, basis commentListBasis) (*commentList, error) {
-	key := commentListKey{owner: name, document: owner.ArtifactID != nil, filter: filter, trees: trees}
+	key := commentListKey{owner: name, document: owner.ArtifactID != nil, filter: filter, trees: trees, sight: basis.sight}
 	var answer *commentList
 	var err error
 	// An issue's key comes back once the issue that held it is gone (commentListETag), and the
@@ -410,6 +411,7 @@ func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
+	projectStatusComments(ctx, fresh)
 	// One read of display trees for the fresh rows and the blocks read again, as one whole build
 	// reads them.
 	reader := s.readDisplayTrees(ctx, trees)
