@@ -294,7 +294,7 @@ func TestEachChangeOfA256TopicContextStoresOnlyWhatItsCommitNeeds(t *testing.T) 
 		t.Fatalf("admission's count holds %d contexts of the session, want the registered context alone", count)
 	}
 
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.authority)
 	if err != nil {
 		t.Fatal(err)
 	}

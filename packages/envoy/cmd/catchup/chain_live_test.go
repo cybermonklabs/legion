@@ -61,7 +61,7 @@ func TestTheProgramsChainBindingAnswersEveryPredecessorReadUnavailable(t *testin
 		t.Fatalf("after its start and before any request the program logged that no chain reader is bound %d times, want once", n)
 	}
 	writer := catchuptest.NewWriter(t, cluster)
-	ctx, err := native.ContextID(sid, native.ProjectScopePerson, false, []string{catchuptest.CopyProject})
+	ctx, err := native.ContextID(sid, native.NewContextAuthority(native.ProjectScopePerson, false, []string{catchuptest.CopyProject}, "", 0))
 	if err != nil {
 		t.Fatalf("the context id: %v", err)
 	}

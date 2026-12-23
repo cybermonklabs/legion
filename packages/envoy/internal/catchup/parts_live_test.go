@@ -4,6 +4,7 @@ package catchup_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -90,7 +91,7 @@ func wideContext(t *testing.T, r *rig) (*contextClient, [][]byte) {
 		projects[i] = fmt.Sprintf("P%09d", i)
 	}
 	c := r.contextClient(2, rigSession, native.ProjectScopePerson, projects...)
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, projects)
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.authority)
 	if err != nil || len(parts) != 3 {
 		t.Fatalf("authority has %d parts (%v), want three", len(parts), err)
 	}
@@ -221,6 +222,67 @@ func TestAPartRequestWritesTheCreationRecordAndItsManifestTakesTheChallenge(t *t
 		t.Fatalf("the head subject holds %+v, want the creation record at %d and then the acknowledged registration's commit at %d", records, created.Revision, result.Commit.Seq)
 	}
 	authorityHolds(t, r, c, parts, "after the commit")
+}
+
+// A registration in parts of a session whose token answer names owner legion-infra and binding
+// generation 3, its staged authority parts among its part requests, takes the challenge at its first
+// manifest and commits at its manifest sent again under acknowledges: its authority parts are the
+// staged parts' bytes, which a registration in one message stores too, and they decode against its
+// context id to that owner and generation.
+func TestARegistrationInPartsStoresItsOwnerAndGenerationInItsAuthorityParts(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	r.start("a", 0, replicaConfig{})
+	c := r.contextClientOf(1, rigSession, ownedAuthority())
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := newChangeID()
+	stageRegistration(c, change, parts)
+	challenge := challenged(t, "the manifest over the creation record", askContext[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister,
+		manifestBody(t, change, native.ContextChangeRegistration, uint64(len(parts)), alphaTopic, betaTopic)))
+	acknowledged := newChangeID()
+	stageRegistration(c, acknowledged, parts)
+	admitted(t, "the acknowledged manifest", askContext[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister,
+		acknowledgingManifest(t, acknowledged, native.ContextChangeRegistration, uint64(len(parts)), &challenge.Challenge, alphaTopic, betaTopic)))
+	authorityHolds(t, r, c, parts, "after the commit")
+	if got := storedAuthority(t, r, c.sid, c.ctx); got.Owner() != "legion-infra" || got.BindingGeneration() != 3 {
+		t.Errorf("the registration in parts left authority parts of owner %q and generation %d, want legion-infra and 3", got.Owner(), got.BindingGeneration())
+	}
+}
+
+// A registration in parts on the context id of no owner and generation 0 whose staged parts hold
+// the seven-element text of owner legion-a takes the challenge at its first manifest, and is
+// answered authority_mismatch at its manifest sent again under acknowledges: the head key holds
+// only the creation record its part requests stored, and no authority key exists.
+func TestARegistrationInPartsWhoseStagedOwnerTheContextIDDoesNotHashIsRefusedAtItsManifest(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	r.start("a", 0, replicaConfig{})
+	c := r.contextOf(1, rigSession, 0)
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, native.NewContextAuthority(c.authority.Scope(), c.authority.ReadOnly(), c.authority.Projects(), "legion-a", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := newChangeID()
+	stageRegistration(c, change, parts)
+	created := r.writer.Head(c.sid, c.ctx)
+	if created.Creation == nil || created.Value != nil {
+		t.Fatalf("the first part request left the head %+v, want the creation record alone", created)
+	}
+	challenge := challenged(t, "the manifest over the creation record", askContext[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister,
+		manifestBody(t, change, native.ContextChangeRegistration, uint64(len(parts)), alphaTopic, betaTopic)))
+	acknowledged := newChangeID()
+	stageRegistration(c, acknowledged, parts)
+	answer := askContext[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister,
+		acknowledgingManifest(t, acknowledged, native.ContextChangeRegistration, uint64(len(parts)), &challenge.Challenge, alphaTopic, betaTopic))
+	if answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalAuthorityMismatch {
+		raw, _ := json.Marshal(answer)
+		t.Errorf("the acknowledged manifest over staged parts of owner legion-a was answered %s, want authority_mismatch", raw)
+	}
+	if h := r.writer.Head(c.sid, c.ctx); h.Creation == nil || h.Value != nil || h.Revision != created.Revision {
+		t.Errorf("the refused manifest left the head %+v, want the creation record at %d alone", h, created.Revision)
+	}
+	noAuthorityParts(t, r, c, "the refused manifest")
 }
 
 // authorityHolds fails t unless each authority key of c holds, at the bucket stream's leader, the

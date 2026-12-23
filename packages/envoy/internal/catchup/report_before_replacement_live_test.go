@@ -441,7 +441,7 @@ func manifestMeetsARecoveryState(t *testing.T, r *rig, c *contextClient, clock *
 		t.Fatal(err)
 	}
 	sendContextPart(c, listenerwire.CatchupVerbRegister, change, native.ContextPartItem{Kind: native.ContextPartTopicText, Bytes: text})
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.authority)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -140,6 +140,13 @@ var agentInputRefusalCases = []string{AgentInputRefusalRoleMailbox, AgentInputRe
 // ENVOY_CONTEXT_DOMAIN.
 const ContextDomain = "envoy-context-v1"
 
+// ContextOwnerMaxBytes is the most bytes a session's owner holds, which a context id binds, and
+// contextOwnerPattern is an owner: 1 to that many bytes of lowercase ASCII letters, digits and -.
+// Generated from ENVOY_CONTEXT_OWNER_MAX_BYTES and ENVOY_CONTEXT_OWNER_PATTERN.
+const ContextOwnerMaxBytes = 64
+
+var contextOwnerPattern = regexp.MustCompile("^[a-z0-9-]{1,64}$")
+
 // The words of other contracts the builders read: the Legion lane's prefix
 // (LEGION_NOTICE_TOPIC_PREFIX), the project-less token (NO_PROJECT), a project key
 // (PROJECT_KEY_PATTERN) and the characters a subject segment writes as _

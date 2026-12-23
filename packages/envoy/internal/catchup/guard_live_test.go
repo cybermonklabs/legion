@@ -250,7 +250,7 @@ var guardRows = []guardRow{
 	}},
 	{kind: "staged-part", stream: catchuptest.ContextRecordsStream, caller: true, prepare: func(t *testing.T, r *rig, _ *replica, _ *collectionClock) guardCase {
 		c := r.contextOf(1, rigSession, 0)
-		parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
+		parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.authority)
 		if err != nil {
 			t.Fatal(err)
 		}

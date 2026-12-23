@@ -296,11 +296,11 @@ func (s *Service) refreshTexts(ctx context.Context, conn *bus.Client, sid, cid s
 	return nil
 }
 
-// storeAuthority stores each authority part of context cid of session sid of scope, readOnly and
-// projects under the head at headRevision (ensureKey), which hash to cid since the endpoint checked
+// storeAuthority stores each authority part of context cid of session sid of authority a under the
+// head at headRevision (ensureKey), which hash to cid since the endpoint or the manifest checked
 // them, and answers their number.
-func (s *Service) storeAuthority(ctx context.Context, conn *bus.Client, sid, cid, scope string, readOnly bool, projects []string, headRevision uint64) (uint64, error) {
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(sid, scope, readOnly, projects)
+func (s *Service) storeAuthority(ctx context.Context, conn *bus.Client, sid, cid string, a native.ContextAuthority, headRevision uint64) (uint64, error) {
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(sid, a)
 	if err != nil {
 		return 0, err
 	}
@@ -578,8 +578,8 @@ func requestedDigests(request listenerwire.CatchupRegisterRequest, manifest *nat
 
 // storeRegistration is a registration's step 1 under h: the text of each of topics, the text of
 // each topic h follows that accepted leaves out stored again where it is old (refreshTexts), and
-// each authority part of request's scope (storeAuthority), whose number it answers, each fenced on
-// h's revision.
+// each authority part of request's authority (storeAuthority), whose number it answers, each fenced
+// on h's revision.
 func (s *Service) storeRegistration(ctx context.Context, conn *bus.Client, h head, request listenerwire.CatchupRegisterRequest, topics, accepted []string) (uint64, error) {
 	if err := s.storeTexts(ctx, conn, h.sid, h.cid, topics, h.revision); err != nil {
 		return 0, err
@@ -590,7 +590,7 @@ func (s *Service) storeRegistration(ctx context.Context, conn *bus.Client, h hea
 			return 0, err
 		}
 	}
-	return s.storeAuthority(ctx, conn, h.sid, h.cid, request.Scope, request.ReadOnly, request.Projects, h.revision)
+	return s.storeAuthority(ctx, conn, h.sid, h.cid, request.Authority(), h.revision)
 }
 
 // createHead stores the creation record in h's key, which holds no value, through the guard

@@ -1,37 +1,62 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { contextId } from "./envoy-native-context";
+import { contextId, type EnvoyContextAuthority } from "./envoy-native-context";
 import { sha256Hex } from "./sha256";
 
 // The context-id vectors, fixtures/envoy-native/context.json, which the Go twin runs too
 // (packages/envoy/listenerwire/native/context_vectors_test.go).
+interface Row extends EnvoyContextAuthority {
+  readonly name: string;
+  readonly sid: string;
+}
 const fixture = JSON.parse(
   readFileSync(path.join(import.meta.dir, "../fixtures/envoy-native/context.json"), "utf8")
 ) as {
-  vectors: {
-    name: string;
-    sid: string;
-    scope: string;
-    read_only: boolean;
-    projects: string[];
-    json: string;
-    ctx: string;
-  }[];
+  vectors: (Row & { json: string; ctx: string })[];
+  refused: Row[];
 };
 
-test("each context id is its vector's, sorted bytewise and changed by read_only and the session", () => {
-  expect(fixture.vectors.length).toBeGreaterThanOrEqual(9);
+test("each context id is its vector's, sorted bytewise and changed by read_only, the session, the owner and the generation", () => {
+  expect(fixture.vectors.length).toBeGreaterThanOrEqual(13);
   for (const row of fixture.vectors) {
-    expect({
+    expect({ name: row.name, ctx: contextId(row.sid, row) }).toEqual({
       name: row.name,
-      ctx: contextId(row.sid, row.scope, row.read_only, row.projects),
-    }).toEqual({ name: row.name, ctx: row.ctx });
+      ctx: row.ctx,
+    });
     expect(sha256Hex(new TextEncoder().encode(row.json))).toBe(row.ctx);
   }
 });
 
-test("a context id refuses text with no UTF-8 encoding", () => {
-  expect(() => contextId("ses_a", "projects", false, ["\ud800"])).toThrow();
-  expect(() => contextId("ses_\udc00", "projects", false, [])).toThrow();
+test("a context id refuses each refused vector's owner or generation", () => {
+  expect(fixture.refused.length).toBeGreaterThanOrEqual(5);
+  for (const row of fixture.refused) {
+    expect({ name: row.name, refused: refuses(() => contextId(row.sid, row)) }).toEqual({
+      name: row.name,
+      refused: true,
+    });
+  }
 });
+
+test("a context id refuses a generation that is no whole number, and text with no UTF-8 encoding", () => {
+  const authority: EnvoyContextAuthority = {
+    scope: "projects",
+    read_only: false,
+    projects: [],
+    owner: "",
+    binding_generation: 0,
+  };
+  expect(() => contextId("ses_a", { ...authority, binding_generation: 1.5 })).toThrow();
+  expect(() => contextId("ses_a", { ...authority, binding_generation: Number.NaN })).toThrow();
+  expect(() => contextId("ses_a", { ...authority, projects: ["\ud800"] })).toThrow();
+  expect(() => contextId("ses_\udc00", authority)).toThrow();
+});
+
+function refuses(call: () => unknown): boolean {
+  try {
+    call();
+    return false;
+  } catch {
+    return true;
+  }
+}

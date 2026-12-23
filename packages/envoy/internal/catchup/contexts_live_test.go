@@ -3,6 +3,7 @@
 package catchup_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/nats-io/nats.go/micro"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
@@ -38,25 +40,31 @@ import (
 // library connects, which sends its context's verbs through the session account's import and
 // reads each answer.
 type contextClient struct {
-	t        *testing.T
-	r        *rig
-	conn     *natsgo.Conn
-	sid, ctx string
-	scope    string
-	projects []string
+	t         *testing.T
+	r         *rig
+	conn      *natsgo.Conn
+	sid, ctx  string
+	authority native.ContextAuthority
 }
 
 // contextClient connects to member the context of session sid, one of the rig's sessions, whose
-// token answer gave scope and projects and is not read-only: its context id is the hash of those
-// (native.ContextID).
+// token answer gave scope and projects, no owner and binding generation 0, and is not read-only:
+// its context id is the hash of those (native.ContextID).
 func (r *rig) contextClient(member int, sid, scope string, projects ...string) *contextClient {
 	r.t.Helper()
-	ctx, err := native.ContextID(sid, scope, false, projects)
+	return r.contextClientOf(member, sid, native.NewContextAuthority(scope, false, projects, "", 0))
+}
+
+// contextClientOf connects to member the context of session sid whose token answer gave authority
+// a, whose context id is its hash (native.ContextID).
+func (r *rig) contextClientOf(member int, sid string, a native.ContextAuthority) *contextClient {
+	r.t.Helper()
+	ctx, err := native.ContextID(sid, a)
 	if err != nil {
 		r.t.Fatalf("the context id of session %s: %v", sid, err)
 	}
 	conn := r.cluster.Connect(r.t, member, r.cluster.Session(r.t, sid, ctx))
-	return &contextClient{t: r.t, r: r, conn: conn, sid: sid, ctx: ctx, scope: scope, projects: projects}
+	return &contextClient{t: r.t, r: r, conn: conn, sid: sid, ctx: ctx, authority: a}
 }
 
 // contextOf is the context of session sid that sees catchuptest.CopyProject and the projects
@@ -78,7 +86,7 @@ func contextProjects(index int) []string {
 // contextIDOf is the id of the context of index index of session sid (contextOf).
 func contextIDOf(t *testing.T, sid string, index int) string {
 	t.Helper()
-	ctx, err := native.ContextID(sid, "person", false, contextProjects(index))
+	ctx, err := native.ContextID(sid, native.NewContextAuthority("person", false, contextProjects(index), "", 0))
 	if err != nil {
 		t.Fatalf("the context id of session %s: %v", sid, err)
 	}
@@ -167,7 +175,9 @@ func requestAsync[Ans listenerwire.CatchupWireType](t *testing.T, conn *natsgo.C
 // registerRequest is a registration of the context accepting topics, a fresh change under a fresh
 // request id.
 func (c *contextClient) registerRequest(topics ...string) listenerwire.CatchupRegisterRequest {
-	return listenerwire.CatchupRegisterRequest{RequestID: newRequestID(), Change: newChangeID(), Scope: c.scope, Projects: c.projects, Topics: append([]string{}, topics...)}
+	request := listenerwire.CatchupRegisterRequest{RequestID: newRequestID(), Change: newChangeID(), Topics: append([]string{}, topics...)}
+	request.SetAuthority(c.authority)
+	return request
 }
 
 // registerWith sends request and returns its bare answer. A refusal and a challenge name the
@@ -469,6 +479,57 @@ func (c *contextClient) noRecords(what string) {
 	}
 }
 
+// storedAuthority is the authority session sid's context ctx's authority parts hold: each
+// <ckey>.authority.<n> its committed head counts, read by key at the leader of the bucket's stream
+// and decoded against ctx, as fan-out reads them.
+func storedAuthority(t *testing.T, r *rig, sid, ctx string) native.ContextAuthority {
+	t.Helper()
+	head := r.writer.Head(sid, ctx)
+	if head.Value == nil {
+		t.Fatalf("the head of %s holds no committed value: %+v", ctx, head)
+	}
+	client := &bus.Client{Conn: r.operator}
+	parts := make([][]byte, 0, head.Value.Parts)
+	for n := range head.Value.Parts {
+		key, err := native.ContextAuthorityKeySubject(sid, ctx, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		part, err := client.LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, key)
+		if err != nil {
+			t.Fatalf("read the authority part %s: %v", key, err)
+		}
+		parts = append(parts, part.Data)
+	}
+	authority, err := listenerwire.DecodeCatchupAuthorityParts(sid, ctx, parts)
+	if err != nil {
+		t.Fatalf("the authority parts of %s: %v", ctx, err)
+	}
+	return authority
+}
+
+// noAuthorityParts fails t when the bucket's stream holds a message, a marker included, on any
+// authority key of c's context, <ckey>.authority.<n>.
+func noAuthorityParts(t *testing.T, r *rig, c *contextClient, what string) {
+	t.Helper()
+	first, err := native.ContextAuthorityKeySubject(c.sid, c.ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := strings.TrimSuffix(first, "0") + "*"
+	stream, err := r.js.Stream(testnats.Context(t), catchuptest.ContextRecordsStream)
+	if err != nil {
+		t.Fatalf("read %s: %v", catchuptest.ContextRecordsStream, err)
+	}
+	info, err := stream.Info(testnats.Context(t), jetstream.WithSubjectFilter(keys))
+	if err != nil {
+		t.Fatalf("read %s's subjects under %s: %v", catchuptest.ContextRecordsStream, keys, err)
+	}
+	if len(info.State.Subjects) != 0 {
+		t.Errorf("%s left authority keys %v of %s, want none", what, info.State.Subjects, c.ctx)
+	}
+}
+
 // sameCommit reports whether two commit answers name the same change, positions, registration_stream
 // and watermark.
 func sameCommit(a, b native.ContextCommitAnswer) bool {
@@ -589,23 +650,8 @@ func TestAContextRecordHoldsTheWholeAcceptedState(t *testing.T) {
 					t.Errorf("record %d has no sourced revision: %+v", index, record)
 				}
 			}
-			current := r.writer.Head(sid, c.ctx)
-			parts := make([][]byte, 0, current.Value.Parts)
-			client := &bus.Client{Conn: r.operator}
-			for n := range current.Value.Parts {
-				key, err := native.ContextAuthorityKeySubject(sid, c.ctx, n)
-				if err != nil {
-					t.Fatal(err)
-				}
-				part, err := client.LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, key)
-				if err != nil {
-					t.Fatal(err)
-				}
-				parts = append(parts, part.Data)
-			}
-			scope, readOnly, projects, err := listenerwire.DecodeCatchupAuthorityParts(sid, c.ctx, parts)
-			if err != nil || scope != c.scope || readOnly || !slices.Equal(projects, c.projects) {
-				t.Fatalf("authority = %q/%v/%v, %v", scope, readOnly, projects, err)
+			if authority := storedAuthority(t, r, sid, c.ctx); authority.Scope() != c.authority.Scope() || authority.ReadOnly() || !slices.Equal(authority.Projects(), c.authority.Projects()) || authority.Owner() != "" || authority.BindingGeneration() != 0 {
+				t.Fatalf("authority = %q/%v/%v/%q/%d", authority.Scope(), authority.ReadOnly(), authority.Projects(), authority.Owner(), authority.BindingGeneration())
 			}
 			for _, published := range slices.Concat(a.subjects(t), a.pinnedSubjects(t)) {
 				if strings.HasPrefix(published, native.ContextPrefix) {
@@ -889,7 +935,7 @@ func TestARegistrationCannotNameAnotherContext(t *testing.T) {
 	narrower := r.contextClient(2, rigSession, "person", catchuptest.CopyProject)
 
 	request := narrower.registerRequest(betaTopic)
-	request.Projects = wider.projects
+	request.Projects = wider.authority.Projects()
 	if answer := narrower.registerWith(request); answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalAuthorityMismatch {
 		t.Errorf("a registration on %s with the scope of %s was answered %+v, want authority_mismatch", narrower.ctx, wider.ctx, answer)
 	}
@@ -953,8 +999,9 @@ func TestANarrowerContextCannotRetireAWiderContext(t *testing.T) {
 }
 
 // The service recomputes the context id from the scope, read_only and projects a registration
-// supplies, and refuses each that does not hash to the request subject's context authority_mismatch,
-// with no write; the supplied scope that does hash to it registers.
+// supplies, with its owner and binding generation, and refuses each that does not hash to the
+// request subject's context authority_mismatch, with no write; the supplied scope that does hash to
+// it registers.
 func TestASuppliedScopeThatDoesNotHashToCtxIsRefused(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
@@ -977,6 +1024,94 @@ func TestASuppliedScopeThatDoesNotHashToCtxIsRefused(t *testing.T) {
 	}
 	c.noRecords("the registrations whose scope does not hash to the context")
 	c.registered(alphaTopic)
+}
+
+// ownedAuthority is the authority of a session whose token answer names owner legion-infra and
+// binding generation 3, of the scope and project contextOf's first context names.
+func ownedAuthority() native.ContextAuthority {
+	return native.NewContextAuthority("person", false, []string{catchuptest.CopyProject}, "legion-infra", 3)
+}
+
+// A registration in one message of a session whose token answer names owner legion-infra and
+// binding generation 3 commits, and its authority parts, read by key at the leader as fan-out reads
+// them, decode against its context id to that owner and generation. Retired and registered again
+// under acknowledges over its retired head, its parts still decode to them.
+func TestARegistrationInOneMessageStoresItsOwnerAndGenerationInItsAuthorityParts(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	r.start("a", 0, replicaConfig{})
+	c := r.contextClientOf(1, rigSession, ownedAuthority())
+	c.registered(alphaTopic)
+	if got := storedAuthority(t, r, c.sid, c.ctx); got.Owner() != "legion-infra" || got.BindingGeneration() != 3 {
+		t.Errorf("the registration's authority parts name owner %q and generation %d, want legion-infra and 3", got.Owner(), got.BindingGeneration())
+	}
+	c.retired()
+	c.registered(alphaTopic)
+	if got := storedAuthority(t, r, c.sid, c.ctx); got.Owner() != "legion-infra" || got.BindingGeneration() != 3 {
+		t.Errorf("the registration over the retired head left authority parts of owner %q and generation %d, want legion-infra and 3", got.Owner(), got.BindingGeneration())
+	}
+}
+
+// A registration of a session whose token answer names no owner and binding generation 0, which
+// sends no owner, stores authority parts that decode to the empty owner and generation 0.
+func TestARegistrationWithNoOwnerStoresTheEmptyOwnerAndGenerationZero(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	r.start("a", 0, replicaConfig{})
+	c := r.contextOf(1, rigSession, 0)
+	if body := encode(t, c.registerRequest(alphaTopic)); bytes.Contains(body, []byte(`"owner"`)) {
+		t.Fatalf("the registration of no owner sends %s, want no owner", body)
+	}
+	c.registered(alphaTopic)
+	if got := storedAuthority(t, r, c.sid, c.ctx); got.Owner() != "" || got.BindingGeneration() != 0 {
+		t.Errorf("the registration's authority parts name owner %q and generation %d, want none and 0", got.Owner(), got.BindingGeneration())
+	}
+}
+
+// A registration in one message on the context id of no owner and generation 0 whose request names
+// owner legion-a, or binding generation 3, is answered authority_mismatch before any challenge:
+// the head key holds no value at all and no authority key exists.
+func TestARegistrationWhoseOwnerTheContextIDDoesNotHashIsRefusedAndStoresNothing(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	r.start("a", 0, replicaConfig{})
+	c := r.contextOf(1, rigSession, 0)
+	for _, row := range []struct {
+		name   string
+		change func(*listenerwire.CatchupRegisterRequest)
+	}{
+		{"owner legion-a", func(r *listenerwire.CatchupRegisterRequest) { r.Owner = "legion-a" }},
+		{"binding generation 3", func(r *listenerwire.CatchupRegisterRequest) { r.BindingGeneration = 3 }},
+	} {
+		request := c.registerRequest(alphaTopic)
+		row.change(&request)
+		if answer := c.registerWith(request); answer.Challenge != nil || answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalAuthorityMismatch {
+			raw, _ := json.Marshal(answer)
+			t.Errorf("%s: the registration was answered %s, want authority_mismatch", row.name, raw)
+		}
+	}
+	c.noRecords("the registrations whose owner or generation the context id does not hash")
+	noAuthorityParts(t, r, c, "the registrations whose owner or generation the context id does not hash")
+}
+
+// A registration in one message whose text has no binding_generation is answered bad_request, as
+// NATS Services' error answer with no body, and stores nothing: the head key holds no value at all
+// and no authority key exists.
+func TestARegistrationWithNoBindingGenerationIsABadRequestAndStoresNothing(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	r.start("a", 0, replicaConfig{})
+	c := r.contextOf(1, rigSession, 0)
+	body := bytes.Replace(encode(t, c.registerRequest(alphaTopic)), []byte(`,"binding_generation":0`), nil, 1)
+	if bytes.Contains(body, []byte("binding_generation")) {
+		t.Fatalf("the registration %s still names binding_generation", body)
+	}
+	msg, err := c.conn.RequestWithContext(testnats.Context(t), c.subject(listenerwire.CatchupVerbRegister), body)
+	if err != nil {
+		t.Fatalf("send the registration with no binding_generation: %v", err)
+	}
+	if code, description := msg.Header.Get(micro.ErrorCodeHeader), msg.Header.Get(micro.ErrorHeader); code != "400" || description != string(listenerwire.CatchupRefusalBadRequest) || len(msg.Data) != 0 {
+		t.Errorf("the registration with no binding_generation was answered error code %q, description %q and body %q, want NATS Services' error answer 400 %s with no body",
+			code, description, msg.Data, listenerwire.CatchupRefusalBadRequest)
+	}
+	c.noRecords("the registration with no binding_generation")
+	noAuthorityParts(t, r, c, "the registration with no binding_generation")
 }
 
 // Each refusal of a registration names its cause and stores nothing: a topic of the CI lane, of
@@ -2344,7 +2479,7 @@ func TestAChangeAgainstAHeadWithNoRegistrationInForceStoresNothing(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(retired.sid, retired.scope, false, retired.projects)
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(retired.sid, retired.authority)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2662,7 +2797,7 @@ func TestAnAuthorityThatDoesNotHashToTheContextKeepsThePartsInForce(t *testing.T
 	}
 	onlyLandingSyncs(t, r, "the registration whose authority does not hash to the context", before)
 
-	staged, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, true, c.projects)
+	staged, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, native.NewContextAuthority(c.authority.Scope(), true, c.authority.Projects(), "", 0))
 	if err != nil {
 		t.Fatal(err)
 	}

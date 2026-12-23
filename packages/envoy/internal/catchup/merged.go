@@ -303,9 +303,9 @@ func (s *Service) authorityScope(ctx context.Context, conn *bus.Client, h head) 
 		}
 		parts = append(parts, msg.Data)
 	}
-	scope, readOnly, projects, err := listenerwire.DecodeCatchupAuthorityParts(h.sid, h.cid, parts)
+	authority, err := listenerwire.DecodeCatchupAuthorityParts(h.sid, h.cid, parts)
 	if err != nil {
 		return contextScope{}, err
 	}
-	return contextScope{scope: scope, readOnly: readOnly, projects: projects}, nil
+	return contextScope{scope: authority.Scope(), readOnly: authority.ReadOnly(), projects: authority.Projects()}, nil
 }

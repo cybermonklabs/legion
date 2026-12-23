@@ -1,5 +1,9 @@
 import { PROJECT_KEY_PATTERN } from "../src/dispatch-tools";
-import { ENVOY_CONTEXT_DOMAIN } from "../src/envoy-native-context";
+import {
+  ENVOY_CONTEXT_DOMAIN,
+  ENVOY_CONTEXT_OWNER_MAX_BYTES,
+  ENVOY_CONTEXT_OWNER_PATTERN,
+} from "../src/envoy-native-context";
 import {
   AGENT_INPUT_CUT_SUBJECT,
   AGENT_INPUT_IN_FAMILY,
@@ -187,6 +191,13 @@ var agentInputRefusalCases = []string{${AGENT_INPUT_REFUSAL_CASES.map((refusal) 
 // ContextDomain is the first member of the array a context id hashes. Generated from
 // ENVOY_CONTEXT_DOMAIN.
 const ContextDomain = ${JSON.stringify(ENVOY_CONTEXT_DOMAIN)}
+
+// ContextOwnerMaxBytes is the most bytes a session's owner holds, which a context id binds, and
+// contextOwnerPattern is an owner: 1 to that many bytes of lowercase ASCII letters, digits and -.
+// Generated from ENVOY_CONTEXT_OWNER_MAX_BYTES and ENVOY_CONTEXT_OWNER_PATTERN.
+const ContextOwnerMaxBytes = ${ENVOY_CONTEXT_OWNER_MAX_BYTES}
+
+var contextOwnerPattern = ${goRegexp(ENVOY_CONTEXT_OWNER_PATTERN)}
 
 // The words of other contracts the builders read: the Legion lane's prefix
 // (LEGION_NOTICE_TOPIC_PREFIX), the project-less token (NO_PROJECT), a project key

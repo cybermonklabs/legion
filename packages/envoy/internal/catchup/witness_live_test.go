@@ -23,7 +23,9 @@ func registrationOf(t *testing.T, r *rig, c *contextClient) listenerwire.Catchup
 	if h.Value == nil {
 		t.Fatalf("the head of %s holds no registration: %+v", c.ctx, h)
 	}
-	return listenerwire.CatchupRegisterRequest{RequestID: newRequestID(), Change: h.Value.Registration.ID, Scope: c.scope, Projects: c.projects, Topics: []string{}}
+	request := c.registerRequest()
+	request.Change = h.Value.Registration.ID
+	return request
 }
 
 // recordsAfter is every record of c's head subject stored after seq.

@@ -55,7 +55,6 @@ import {
   parseCatchupIndexKey,
 } from "./envoy-catchup";
 import {
-  type CatchupAuthority,
   type CatchupAuthorityIndex,
   type CatchupBudgetEntry,
   type CatchupBudgetRecord,
@@ -67,6 +66,8 @@ import {
   type CatchupRefusal,
   type CatchupRepositoryAuthorityRecord,
   CatchupUnknownFormError,
+  catchupAuthority,
+  catchupRequestAuthority,
   decodeCatchup,
   decodeCatchupAuthorityParts,
   decodeCatchupChained,
@@ -87,7 +88,11 @@ import {
   type CatchupShape,
   type CatchupWireTypeName,
 } from "./envoy-catchup-shapes";
-import { contextId } from "./envoy-native-context";
+import {
+  contextId,
+  ENVOY_CONTEXT_OWNER_MAX_BYTES,
+  type EnvoyContextAuthority,
+} from "./envoy-native-context";
 import {
   ENVOY_CONTEXT_BINDING_MAX_BYTES,
   ENVOY_CONTEXT_CHALLENGE_MAX_BYTES,
@@ -423,7 +428,7 @@ test("each container carries the native pieces' own bytes", () => {
         },
       ]),
       (piece) =>
-        `{"request_id":"${requestId}","change":"${requestId}","scope":"projects","read_only":false,"projects":[],"topics":[],"acknowledges":${piece}}`,
+        `{"request_id":"${requestId}","change":"${requestId}","scope":"projects","read_only":false,"projects":[],"binding_generation":0,"topics":[],"acknowledges":${piece}}`,
       "CatchupRegisterRequest",
     ],
     [
@@ -526,6 +531,8 @@ interface AuthorityPartsRow {
   scope?: string;
   read_only?: boolean;
   projects?: string[];
+  owner?: string;
+  binding_generation?: number;
 }
 
 const fromBase64 = (text: string) => new Uint8Array(Buffer.from(text, "base64"));
@@ -646,9 +653,17 @@ test("every committed authority's parts decode to it and it encodes to them, and
     scope = "",
     read_only = false,
     projects = [],
+    owner = "",
+    binding_generation = 0,
   } of file.valid) {
-    const authority: CatchupAuthority = { scope, read_only, projects };
-    expect(contextId(sid, scope, read_only, projects)).toBe(ctx);
+    const authority: EnvoyContextAuthority = {
+      scope,
+      read_only,
+      projects,
+      owner,
+      binding_generation,
+    };
+    expect(contextId(sid, authority)).toBe(ctx);
     expect({
       name,
       authority: decodeCatchupAuthorityParts(sid, ctx, parts.map(fromBase64)),
@@ -931,9 +946,11 @@ function wideTopics(n: number, bytes: number): string[] {
 }
 
 // A registration whose topics are at their bounds, every byte past notifications. one JSON
-// writes as two, with the token answer's fields of the committed vector and acknowledges at the
-// largest native binding, encodes to exactly CATCHUP_REQUEST_MAX_BYTES, as the Go twin measures
-// it; and the largest manifest that acknowledges that binding fits the native manifest's bound.
+// writes as two, with the token answer's scope, read_only and projects of the committed vector, an
+// owner of ENVOY_CONTEXT_OWNER_MAX_BYTES, binding_generation at JSON_SEQUENCE_MAX and acknowledges
+// at the largest native binding, encodes to exactly CATCHUP_REQUEST_MAX_BYTES, as the Go twin
+// measures it; and the largest manifest that acknowledges that binding fits the native manifest's
+// bound.
 test("the largest registration request encodes to CATCHUP_REQUEST_MAX_BYTES", () => {
   const register = decodeCatchup(
     "CatchupRegisterRequest",
@@ -943,6 +960,8 @@ test("the largest registration request encodes to CATCHUP_REQUEST_MAX_BYTES", ()
   const binding = largestBinding();
   const request = encodeCatchup("CatchupRegisterRequest", {
     ...register,
+    owner: "o".repeat(ENVOY_CONTEXT_OWNER_MAX_BYTES),
+    binding_generation: JSON_SEQUENCE_MAX,
     topics,
     start: JSON_SEQUENCE_MAX,
     acknowledges: binding,
@@ -1335,31 +1354,64 @@ test("the largest predecessor progress encodes in CATCHUP_PREDECESSOR_PROGRESS_M
   ).toThrow();
 });
 
+// An authority's wire form leaves out an owner of "" and keeps the rest; a registration built from
+// it encodes, decodes and gives back the same authority, with an owner and with none.
+test("an authority turns to its wire form and back through a registration", () => {
+  const none: EnvoyContextAuthority = {
+    scope: "projects",
+    read_only: false,
+    projects: ["INFRA"],
+    owner: "",
+    binding_generation: 0,
+  };
+  const owned: EnvoyContextAuthority = { ...none, owner: "legion-infra", binding_generation: 3 };
+  expect(Object.keys(catchupAuthority(none))).toEqual([
+    "scope",
+    "read_only",
+    "projects",
+    "binding_generation",
+  ]);
+  expect(catchupAuthority(owned).owner).toBe("legion-infra");
+  for (const authority of [none, owned]) {
+    const body = encodeCatchup("CatchupRegisterRequest", {
+      request_id: "0123456789abcdef0123456789abcdef",
+      change: "5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5",
+      ...catchupAuthority(authority),
+      topics: [],
+    });
+    expect(catchupRequestAuthority(decodeCatchup("CatchupRegisterRequest", body))).toEqual(
+      authority
+    );
+  }
+});
+
 test("an authority past one part spans parts of CATCHUP_AUTHORITY_PART_MAX_BYTES, the last one shorter", () => {
   const sid = "ses_a";
-  const authority: CatchupAuthority = {
+  const authority: EnvoyContextAuthority = {
     scope: "s".repeat(2 * CATCHUP_AUTHORITY_PART_MAX_BYTES + 1000),
     read_only: false,
     projects: ["INFRA", "LEGION"],
+    owner: "legion-infra",
+    binding_generation: 3,
   };
-  const ctx = contextId(sid, authority.scope, authority.read_only, authority.projects);
+  const ctx = contextId(sid, authority);
   const parts = encodeCatchupAuthorityParts(sid, authority);
   expect(parts.map((part) => part.length)).toEqual([
     CATCHUP_AUTHORITY_PART_MAX_BYTES,
     CATCHUP_AUTHORITY_PART_MAX_BYTES,
-    1000 + `["envoy-context-v1","${sid}","",false,["INFRA","LEGION"]]`.length,
+    1000 + `["envoy-context-v1","${sid}","",false,["INFRA","LEGION"],"legion-infra",3]`.length,
   ]);
   expect(decodeCatchupAuthorityParts(sid, ctx, parts)).toEqual(authority);
   expect(() => decodeCatchupAuthorityParts(sid, ctx, [...parts].reverse())).toThrow();
 
   // One part one byte past the bound is refused, though its bytes are the authority's.
-  const overhead = `["envoy-context-v1","${sid}","",false,[]]`.length;
-  const wide: CatchupAuthority = {
+  const overhead = `["envoy-context-v1","${sid}","",false,[],"",0]`.length;
+  const none = { read_only: false, projects: [], owner: "", binding_generation: 0 };
+  const wide: EnvoyContextAuthority = {
+    ...none,
     scope: "s".repeat(CATCHUP_AUTHORITY_PART_MAX_BYTES + 1 - overhead),
-    read_only: false,
-    projects: [],
   };
-  const wideCtx = contextId(sid, wide.scope, wide.read_only, wide.projects);
+  const wideCtx = contextId(sid, wide);
   const [head = new Uint8Array(), tail = new Uint8Array()] = encodeCatchupAuthorityParts(sid, wide);
   expect([head.length, tail.length]).toEqual([CATCHUP_AUTHORITY_PART_MAX_BYTES, 1]);
   expect(decodeCatchupAuthorityParts(sid, wideCtx, [head, tail])).toEqual(wide);
@@ -1367,12 +1419,11 @@ test("an authority past one part spans parts of CATCHUP_AUTHORITY_PART_MAX_BYTES
   expect(() => decodeCatchupAuthorityParts(sid, wideCtx, [whole])).toThrow();
 
   // A full part followed by an empty one is refused, though their bytes are the authority's.
-  const full: CatchupAuthority = {
+  const full: EnvoyContextAuthority = {
+    ...none,
     scope: "s".repeat(CATCHUP_AUTHORITY_PART_MAX_BYTES - overhead),
-    read_only: false,
-    projects: [],
   };
-  const fullCtx = contextId(sid, full.scope, full.read_only, full.projects);
+  const fullCtx = contextId(sid, full);
   const fullParts = encodeCatchupAuthorityParts(sid, full);
   expect(fullParts.map((part) => part.length)).toEqual([CATCHUP_AUTHORITY_PART_MAX_BYTES]);
   expect(() =>

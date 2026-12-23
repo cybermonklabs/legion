@@ -749,7 +749,7 @@ func TestCollectionRetiredHeadDeleteAndAuthorityDeletesLoseToRegistration(t *tes
 		projects[n] = fmt.Sprintf("P%08d", n)
 	}
 	c := r.contextClient(1, rigSession, "person", projects...)
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.authority)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -832,7 +832,7 @@ func TestCollectionACommitPreparedBeforeItsRecordRetriesOnTheNewHead(t *testing.
 				t.Fatal(err)
 			}
 			part := native.ContextPartRequest{Change: change, Items: []native.ContextPartItem{{Kind: native.ContextPartTopicText, Bytes: []byte(topic)}}}
-			authority, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
+			authority, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.authority)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1011,7 +1011,7 @@ func TestCollectionAnAbandonedRegistrationInPartsHasAnIdentifiableCreationHead(t
 	c := r.contextOf(1, rigSession, 0)
 	const topic = "notifications.test.collect.abandoned.part"
 	change := newChangeID()
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.authority)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1056,7 +1056,7 @@ func TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations(t *testin
 		go func() {
 			defer workers.Done()
 			for c := range jobs {
-				parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
+				parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.authority)
 				if err != nil {
 					t.Error(err)
 					return
@@ -1169,7 +1169,7 @@ func TestCollectionKeepsItsBoundsAcrossA150HourOwnerOutage(t *testing.T) {
 	touched[retiringDigest] = commitStoredAt(t, r, retiring.registered(retiringTopic).Commit.Seq)
 	retiredAt := map[string]time.Time{}
 	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{Refresh: 48 * hour, Delete: 72 * hour, MarkerTTL: "20s"})
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.authority)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2177,7 +2177,7 @@ func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 	longTextKey, _ := native.ContextTopicKey(long.sid, long.ctx, digest)
 	longAuthorityKey, _ := native.ContextAuthorityKey(long.sid, long.ctx, 0)
 	longText, longAuthority := collectionPresent(t, r, longTextKey), collectionPresent(t, r, longAuthorityKey)
-	longParts, err := listenerwire.EncodeCatchupAuthorityParts(long.sid, long.scope, false, long.projects)
+	longParts, err := listenerwire.EncodeCatchupAuthorityParts(long.sid, long.authority)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2186,7 +2186,7 @@ func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 	longStagedKey, _ := native.ContextStagedKey(long.sid, long.ctx, longStaging, 0)
 	longStaged := collectionPresent(t, r, longStagedKey)
 	other := r.contextOf(1, rigSession, 1)
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(other.sid, other.scope, false, other.projects)
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(other.sid, other.authority)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3420,7 +3420,7 @@ func recordStoredAt(t *testing.T, r *rig, c *contextClient) time.Time {
 // manifest, one staged authority part under c's head, and answers the part's stored time.
 func stagedPart(t *testing.T, r *rig, c *contextClient) time.Time {
 	t.Helper()
-	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.authority)
 	if err != nil {
 		t.Fatal(err)
 	}
