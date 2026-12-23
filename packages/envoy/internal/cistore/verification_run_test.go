@@ -539,6 +539,52 @@ func TestTheReconcileWriterWithNoAppKeepsTodaysBehaviour(t *testing.T) {
 	}
 }
 
+func TestAnUndatedFailureReplacesAnUnmarkedVerificationPass(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		apps []string
+	}{
+		{"unset", nil},
+		{"restored", []string{windowApp}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			t.Cleanup(cleanup)
+			store := openStore(t, conn)
+			run := verificationObservation(3, "completed", "success", "2026-11-22T00:10:00Z", windowApp)
+			ordinary := run
+			ordinary.CheckName = "lint"
+			ordinary.CheckRunID = 4
+			for _, observation := range []contracts.CIObservation{run, ordinary} {
+				if err := store.Record(t.Context(), observation); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, _ := recordRunsStored(t, store)
+			writer := dispatchWriter(t, conn, WithWriterVerificationApps(tc.apps))
+			run.Conclusion, run.ObservedAt = "failure", ""
+			ordinary.Conclusion, ordinary.ObservedAt = "failure", ""
+			if _, err := writer.RecordRuns(t.Context(), []contracts.CIObservation{run, ordinary}); err != nil {
+				t.Fatal(err)
+			}
+			after, _ := recordRunsStored(t, store)
+			got := after.Checks[verificationName]
+			if got.CheckRunID != 3 || got.Verification || got.Conclusion != "failure" || got.ObservedAt != "" ||
+				got.VerificationUpdatedAt <= before.Checks[verificationName].VerificationUpdatedAt {
+				t.Fatalf("undated unmarked failure was not stored as the new verification result: %+v", got)
+			}
+			for _, marks := range []bool{false, true} {
+				if !slices.Contains(SummaryOf(after, marks).Failed.Checks, verificationName) {
+					t.Errorf("unmarked result did not count as a CI failure with readMarks=%t", marks)
+				}
+			}
+			if after.Checks["lint"] != before.Checks["lint"] {
+				t.Errorf("ordinary CI replaced its dated pass: %+v", after.Checks["lint"])
+			}
+		})
+	}
+}
+
 func TestReplayingAnUnstampedVerificationRunDoesNotRearmCI(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)

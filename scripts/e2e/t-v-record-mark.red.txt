@@ -14,6 +14,7 @@ go packages/envoy/internal/cistore ^TestASecondaryMarkedVerificationRunRepublish
 go packages/envoy/internal/cistore ^TestANewerTimeOfAMarkedVerificationRunRepublishes$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/cistore ^TestAnUndatedMarkedFailureReplacesADatedPass$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/cistore ^TestAnUndatedMarkedFailureIsVisibleBeforeTheClaimAdvances$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestAnUndatedFailureReplacesAnUnmarkedVerificationPass$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/dispatch/mergebot ^TestWindowAndBotReadThePinnedVerificationAppAfterCutover$ packages/envoy/internal/dispatch/mergebot/check_producers_test.go
 go packages/envoy/internal/cistore ^TestTheSettlementLineNamesItsRunsInNoGroup$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/dispatch/delivery ^TestTheWindowReconcileReadsAMarkAsAbsentWithNoApp$ packages/envoy/internal/dispatch/delivery/window_checks_order_test.go
