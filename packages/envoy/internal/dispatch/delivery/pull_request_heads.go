@@ -1330,8 +1330,6 @@ const HeadWinsItsSpellings = `not exists (
 				select 1 from pull_request_heads other
 				where lower(other.repo) = lower(h.repo) and other.number = h.number and other.repo < h.repo)`
 
-// These are the two forms of the same read: stored heads and heads with request-local answers.
-// Naming their SQL at the query call lets the keyed-write analyzer inspect both.
 var (
 	headsAttributedWriterRead   = "with recursive " + linkedPullRequestTerms() + ",\n\t" + storedHeadsRelation + "\n" + headsAttributedQuery
 	headsAttributedAnsweredRead = "with recursive " + linkedPullRequestTerms() + ",\n\t" + answeredHeadsRelation(2, "") + "\n" + headsAttributedQuery
@@ -1874,7 +1872,6 @@ func (a *Attributor) leaveUnreadIfOvertaken(ctx context.Context, pool *store.Poo
 	if held {
 		return nil
 	}
-	// The head is already committed. Try both repairs independently, even if the first fails.
 	repos, numbers := []string{read.head.Repo}, []int64{int64(read.head.Number)}
 	unread := execDiscoveryWrite(ctx, pool, leaveHeadsUnread, repos, numbers)
 	var owed error
@@ -2267,7 +2264,6 @@ func (a *Attributor) freshPullRequestHead(
 	head := &read.head
 	head.windowAttributionPending = !owedRead && head.State == "open" && !head.AttributionComplete &&
 		a.servesWindow(head.Repo)
-	// A refresh stores what GitHub said, not the write the calling request is trying to make.
 	if err := UpsertPullRequestHead(store.WithoutBeforeCommit(ctx), pool, broker, *head); err != nil {
 		return headRefresh{}, err
 	}
@@ -2558,7 +2554,6 @@ func (a *Attributor) ReadCommitPulls(
 // branch answer with it (UpsertPullRequestHead). It answers how many rows it wrote, and stops at
 // the first write that fails.
 func StoreCommitPulls(ctx context.Context, pool *store.Pool, broker *events.Broker, pulls CommitPulls) (int, error) {
-	// Each row is a discovery write, not part of the caller's keyed mutation.
 	ctx = store.WithoutBeforeCommit(ctx)
 	written := 0
 	for _, head := range pulls.Heads {

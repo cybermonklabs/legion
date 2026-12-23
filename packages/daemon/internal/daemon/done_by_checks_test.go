@@ -517,7 +517,6 @@ func fifthSetBack(r *doneByChecksRig, third string) string {
 			architect.token, fifth, statusCode, body, doneByChecksCheck)
 	}
 	r.on(fifth)
-	// Both ancestor and child define the same block ID. Record the pass for the child's block.
 	pass := r.recordCheck("dispatch://"+fifth+"/artifact/verification-md#b-"+doneByChecksCheck, "pass", doneByChecksGearsMerge)
 	r.awaitCloseReadApplied(fifth, "the Verification pass", r.awaitResultFact(pass), eachPasses(doneByChecksCheck))
 	r.awaitIssue(fifth, "the Verification pass without a production report", func(issue api.Issue) error {
@@ -1141,7 +1140,6 @@ func TestARequestOnAMergedIssueEndsWithNoPullRequestOnAFreshAssessment(t *testin
 	}})
 	key := r.key
 	first, firstPass := closedByAPersonAfterItsMerge(r, key)
-	// The next assessment uses the same merge but must wait for its own pass.
 	r.person(http.MethodPost, "/api/v1/results/"+firstPass+"/retract",
 		map[string]string{"reason": "The original observation does not stand for the fresh assessment."}, http.StatusCreated, nil)
 	gates := r.forgetMerge(key)

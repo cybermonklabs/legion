@@ -112,7 +112,6 @@ func TestAnIssueWithNoMergedPullRequestReadsNoCheck(t *testing.T) {
 	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckKept))
 	writePullRequestHeads(t, database, pullRequestHead{repo: closeCheckRepo, number: 12, state: "open", issue: issue})
 
-	// The same GitHub log must see the check read when Dispatch is asked for results.
 	before := len(github.requests())
 	readResults(t, handler, issue)
 	requests := github.requests()
@@ -368,8 +367,6 @@ func TestEveryCloseRouteMeetsTheChecks(t *testing.T) {
 				t.Run(route.name, func(t *testing.T) {
 					issue := rig.issue(t, nil, "", "in_progress")
 					closeCheckDocument(t, rig.handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
-					// Store a separate merge for each route so an unexpected successful close cannot
-					// hide a missing gate on another route.
 					number++
 					writePullRequestHeads(t, rig.database, pullRequestHead{
 						repo: closeCheckRepo, number: number, state: "merged", issue: issue, mergedAt: &mergedHeadsAt,
@@ -406,8 +403,6 @@ func closeChecksOfChildren(t *testing.T, dryRun bool) {
 	grandchild := rig.issue(t, nil, child, "todo")
 	closeCheckDocument(t, rig.handler, child, ciCheckBlock("k1", ciCheckOrdinary))
 
-	// Check the route's step order before making the child ineligible. Both eligible
-	// descendants must precede the refused step, not merely exist in the tree.
 	preview := rig.asPerson(t, http.MethodPost, legionStatusChangePath(parent), map[string]any{
 		"status": "done", "include_children": true, "dry_run": true,
 	})
@@ -456,7 +451,6 @@ func TestARepeatedCloseOfAnAlreadyClosedIssueReadsNoChecks(t *testing.T) {
 	if got := github.allReads() - before; got != 0 {
 		t.Errorf("repeat close read %d GitHub check-run pages, want none", got)
 	}
-	// A results read of the very same issue must still arrive at GitHub for that job.
 	beforeHead := github.reads(head)
 	check := checkOf(t, readResults(t, handler, issue), "k1")
 	if github.reads(head) == beforeHead {
@@ -593,7 +587,6 @@ func TestTheChecksRefusalNamesEachCheckAndTheCommand(t *testing.T) {
 			handler, database, github := resultsGitHubCheckRuns(t)
 			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Merged with twelve unpassed checks").Key
 			var doc strings.Builder
-			// Neither lexical nor numeric order matches this document's order.
 			order := []string{"k4", "k12", "k2", "k5", "k1", "k7", "k8", "k10", "k3", "k6", "k9", "k11"}
 			for _, check := range order {
 				doc.WriteString(ciCheckBlock(check, row.attributes))
@@ -641,7 +634,6 @@ func TestAnAfterMergeCheckWithNoPassHoldsTheClose(t *testing.T) {
 	})
 	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Merged with an after-merge check").Key
 	closeCheckDocument(t, handler, issue, ciCheckBlock("k9", `when="after_merge"`))
-	// An after_merge check uses the branch the pull request merged into, not just its final head.
 	writeKnownMergeOnBase(t, database, closeCheckRepo, 12, head, issue, "main", head)
 
 	stands := checkOf(t, readResults(t, handler, issue), "k9").PassStands
@@ -760,7 +752,6 @@ func TestACloseRechecksAChangedStoredBranchAnswer(t *testing.T) {
 	}
 
 	settlement.after = func() {
-		// Main advances to include the newer result without changing a pull request or result.
 		tag, err := database.Pool.Exec(context.Background(), `
 			update branch_commits set on_branch = true, checked_at = now()
 			where repo = $1 and branch = 'main' and sha = $2 and not on_branch
@@ -797,8 +788,6 @@ func TestACloseDoesNotUseAPassSupersededByAConcurrentFail(t *testing.T) {
 		t.Fatalf("before the competing result, k1 stands %+v, want yes", stands)
 	}
 
-	// The close has already read the pass. Let a competing result commit while
-	// the close is between settlement and acquiring the issue's owner lock.
 	wroteFail := false
 	settlement.after = func() {
 		closeCheckResult(t, handler, issue, "k1", "fail", head)
@@ -862,8 +851,6 @@ func TestCloseRechecksResultChangedWhileReadingGitHub(t *testing.T) {
 		t.Fatal("close did not reach the held GitHub read")
 	}
 
-	// The close already loaded the stored manual pass before it asked GitHub
-	// about the job. Commit the fail before allowing the job read to finish.
 	closeCheckResult(t, handler, issue, "manual", "fail", head)
 	stands := checkOf(t, readResults(t, handler, issue), "manual").PassStands
 	if stands.Answer != "unknown" || stands.Reason != "pass_and_fail" {
@@ -986,8 +973,6 @@ func TestACascadeRereadsVerificationAfterSettlingAPendingBrowserEdit(t *testing.
 	}
 	before := versions[len(versions)-1].Number
 
-	// Before editing, the saved pass lets the dry run plan both eligible
-	// descendants ahead of the child whose Verification will change.
 	preview := rig.asPerson(t, http.MethodPost, legionStatusChangePath(parent), map[string]any{
 		"status": "done", "include_children": true, "dry_run": true,
 	})

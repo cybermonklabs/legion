@@ -190,7 +190,6 @@ func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, s
 	return nil
 }
 
-// execDiscoveryWrite commits one discovery statement without marking the request's key.
 func execDiscoveryWrite(ctx context.Context, pool *store.Pool, sql string, args ...any) error {
 	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
 	if err != nil {

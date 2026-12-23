@@ -33,17 +33,16 @@ const statusChangeRuleSentence = "Dispatch keeps a parent's status in line with 
 	"issue below it."
 
 type statusChangeInput struct {
-	Status          string `json:"status" required:"true"`
-	IncludeChildren bool   `json:"include_children,omitempty"`
-	UnlinkChildren  bool   `json:"unlink_children,omitempty"`
-	IncludeParent   bool   `json:"include_parent,omitempty"`
-	DryRun          bool   `json:"dry_run,omitempty"`
-	// These fields preview the comparison basis of a close without changing the issue.
-	ExternalLinks *[]model.ExternalLink `json:"external_links,omitempty"`
-	Repo          json.RawMessage       `json:"repo,omitempty"`
-	Parent        json.RawMessage       `json:"parent,omitempty"`
-	ExpectedSeq   *int64                `json:"expected_sequence"`
-	Actor         *model.Actor          `json:"actor"`
+	Status          string                `json:"status" required:"true"`
+	IncludeChildren bool                  `json:"include_children,omitempty"`
+	UnlinkChildren  bool                  `json:"unlink_children,omitempty"`
+	IncludeParent   bool                  `json:"include_parent,omitempty"`
+	DryRun          bool                  `json:"dry_run,omitempty"`
+	ExternalLinks   *[]model.ExternalLink `json:"external_links,omitempty"`
+	Repo            json.RawMessage       `json:"repo,omitempty"`
+	Parent          json.RawMessage       `json:"parent,omitempty"`
+	ExpectedSeq     *int64                `json:"expected_sequence"`
+	Actor           *model.Actor          `json:"actor"`
 }
 
 type statusChangeAnswer struct {

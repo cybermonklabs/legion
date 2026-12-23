@@ -425,8 +425,6 @@ func readBranchCommit(ctx context.Context, q store.Queryer, repoFull, branch, sh
 	return answer, true, nil
 }
 
-// recordBranchComparison stores GitHub's answer independently of the request that read it.
-// This transaction must not mark the request's idempotency key committed.
 func recordBranchComparison(ctx context.Context, pool *store.Pool, repoFull, branch, sha string, onBranch bool, now time.Time) error {
 	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
 	if err != nil {

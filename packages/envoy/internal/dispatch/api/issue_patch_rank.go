@@ -15,7 +15,6 @@ import (
 
 const rankMoveAttempts = 3
 
-// The first check read can learn a pull-request head itself and spend one attempt.
 const closeCheckAttempts = 3
 
 func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
@@ -29,8 +28,6 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	return issueWriteResult{}, closeCheckInputsChanged(call.key)
 }
 
-// writeIssueWithRank waits for a held equal-rank key after giving back the attempt's locks.
-// A move whose placement changed under its locks must also start over.
 func (s *server) writeIssueWithRank(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	move := call.fields.Rank
 	if move == nil {

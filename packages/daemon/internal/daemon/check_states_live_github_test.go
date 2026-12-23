@@ -96,15 +96,14 @@ type statesGitHub struct {
 	t   *testing.T
 	url string
 
-	mu        sync.Mutex
-	logged    []statesGitHubRequest
-	minted    int
-	reconcile map[string]time.Time
-	runs      map[string][]statesRun
-	pulls     map[statesPullKey]statesPull
-	window    *rankWindowGitHub
-	land      *statesLandGitHub
-	// Set by a stack part before Dispatch starts. Only the API client's GET of this path gets 502.
+	mu                         sync.Mutex
+	logged                     []statesGitHubRequest
+	minted                     int
+	reconcile                  map[string]time.Time
+	runs                       map[string][]statesRun
+	pulls                      map[statesPullKey]statesPull
+	window                     *rankWindowGitHub
+	land                       *statesLandGitHub
 	settlementCheckRuns502Path string
 }
 

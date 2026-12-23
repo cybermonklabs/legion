@@ -68,9 +68,6 @@ type statesDoneReply struct {
 	body   []byte
 }
 
-// The CLI prints a refusal, not its HTTP envelope. Keep the real response status and body without
-// changing the answer. Translate only P's local transport credential to the scratch server's
-// trusted person header, as handoffDispatch.user does; the sessions present real personal tokens.
 type statesDoneFront struct {
 	url     string
 	mu      sync.Mutex
@@ -127,9 +124,6 @@ func (r *statesProof) doneReadsChecks() {
 		person: statesDoneCaller{name: "P", session: "done-person-shell", token: personToken}}
 	d.session = statesDoneCaller{name: "S", session: "done-assignee-session", token: d.mint(handoffRecordsUser)}
 	d.other = statesDoneCaller{name: "other", session: "done-other-session", token: d.mint(statesDoneOther)}
-	// File these without the legion label or a seeded daemon run. The sibling must have a
-	// lower issue number than the refusing child: closes visit the deepest issues first,
-	// then use issue number to break ties within the project.
 	d.parent = d.create("Parent whose children must pass")
 	d.sibling = d.create("Sibling eligible to close before the refusing child")
 	d.issue = d.create("Merged work whose checks must pass")
@@ -290,7 +284,7 @@ func (d *statesDoneRun) readCheck(issue *statesIssue, id, answer, reason string,
 	if !found || check.PassStands.Answer != answer {
 		d.fail("results-before-close", "%s %s: pass_stands %+v, want answer %s", issue.key, id, check.PassStands, answer)
 	}
-	if number == 0 { // after_merge compares with the merge commit of the branch, not a PR subject.
+	if number == 0 {
 		if check.PassStands.Reason != reason {
 			d.fail("results-before-close", "%s %s: branch reason %q, want %q", issue.key, id, check.PassStands.Reason, reason)
 		}

@@ -1956,7 +1956,6 @@ func TestAStaleCompareCannotOverwriteStoredBranchMembership(t *testing.T) {
 	})
 	fake.handle("GET /repos/acme/widgets/compare/{basehead}", func(w http.ResponseWriter, r *http.Request) {
 		if compares.Add(1) == 1 {
-			// The compare was asked before a merge recorded that the branch held the commit.
 			if err := writeBranchCommit(r.Context(), pool, repo, branch, landedCommit, true, asked.Add(time.Second)); err != nil {
 				t.Errorf("write branch membership while compare is in flight: %v", err)
 				http.Error(w, "failed to record the merge", http.StatusInternalServerError)

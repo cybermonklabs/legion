@@ -57,8 +57,6 @@ func (a closeCheckBasis) equal(b closeCheckBasis) bool {
 	return a.merged == b.merged && a.repo == b.repo && slices.Equal(a.heads, b.heads)
 }
 
-// Keep the stored inputs of readIssueChecks together here so the close can validate them without
-// making GitHub requests while it holds the issue's owner lock.
 type closeCheckInputs struct {
 	basis                closeCheckBasis
 	artifact, version    string
@@ -121,8 +119,6 @@ func closeBasisChanged(key string) error {
 		"%s cannot be closed in the same write that changes the pull requests its checks are compared with; save the links, repository or parent first, then retry the close", key)
 }
 
-// proposedCloseBasis judges a repository, parent or link edit before the write.
-// Only an edit on an issue with Verification needs a second comparison after the write.
 func (s *server) proposedCloseBasis(ctx context.Context, q queryer, key string, before closeCheckInputs, edit *closeBasisEdit) (moves, recheck bool, err error) {
 	if edit == nil {
 		return false, false, nil
@@ -249,7 +245,6 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 	if inputs.artifact == "" {
 		return read, nil
 	}
-	// Discovery can store comparison facts, but it does not commit the close.
 	results, reader, _, err := s.readIssueChecks(store.WithoutBeforeCommit(ctx), key, noCommitNamed, nil, nil, nil)
 	if err != nil {
 		read.refusal = err
@@ -281,7 +276,6 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 	if moves {
 		return false, closeBasisChanged(key)
 	}
-	// If the first read stopped at the proposed basis, it did not judge the checks.
 	if read.basisRefused || !read.inputs.equal(inputs) {
 		return false, errStaleCloseChecks
 	}
@@ -359,12 +353,8 @@ func closeChecksRefusal(key string, results issueCheckResults) error {
 		key, pending, unpassed, len(results.Checks), diagnosis, listed, retry, key)
 }
 
-// The results read can leave the reason on individual heads. A failed read of one head does not
-// make a failure on another head retryable.
 func closeCheckReason(check displaymodel.CheckBlock) string {
 	stands := check.PassStands
-	// The results response keeps the aggregate not_placed and the deciding result's failed read.
-	// Only the latter tells a caller whether retrying this close may help.
 	if stands.Answer == model.PassStandsUnknown && stands.Reason == model.PassStandsReasonNotPlaced && len(stands.Results) == 1 {
 		for _, result := range check.Results {
 			if result.ID == stands.Results[0] && result.CommitStands.Reason == model.ReasonReadFailed {
@@ -418,8 +408,6 @@ func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []statu
 	return nil
 }
 
-// Settle every prospective close before the first step can commit. A later step whose settlement
-// changes its checks must not leave an earlier descendant closed.
 func (run *statusChangeRun) settleClosingChecks(ctx context.Context, steps []statusChangeStep) error {
 	s := run.server
 	pool, err := s.readyPool()

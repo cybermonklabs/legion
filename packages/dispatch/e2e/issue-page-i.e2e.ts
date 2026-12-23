@@ -4168,9 +4168,6 @@ test("an editable row shows it takes typing under the pointer and at focus, and 
       .poll(() => caretInNode(page), { message: "Escape did not take the caret out" })
       .toBe(false);
 
-    // These seeded results exercise the open issue's rows, but they do not let a merged issue
-    // close. Withdraw the deliberate failure (a pass alone would conflict at this commit), then
-    // record a pass for each outstanding check against its current text at the head/merge.
     const asRecorder = { actor: recorderActor, as: "agent" as const };
     const results = (await getIssueResults(seeded.key)).checks ?? [];
     const failure = results
@@ -4212,8 +4209,6 @@ test("an editable row shows it takes typing under the pointer and at focus, and 
     await patchIssue(seeded.key, { status: "done" });
     await openWithNoRowFocused(page, seeded.key);
     await expect(statementRow, "the closed issue's statement row is not drawn").toBeAttached();
-    // The passing check no longer opens its requirement by default. Unfold that requirement
-    // as a reader would, so the read-only assertion still sees the same check row.
     await nodeRow(page, blockNodeId(specSlug, requirementBlockId(3)))
       .first()
       .getByRole("button", { exact: true, name: CONTROL_LABELS.unfold })
