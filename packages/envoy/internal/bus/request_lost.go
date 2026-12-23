@@ -75,13 +75,11 @@ type connWatch struct {
 }
 
 func (c *Client) watchConnection() connWatch {
-	changed := c.ConnectionChanged()
-	conn := c.Connection()
-	if conn == nil {
-		return connWatch{client: c, changed: changed}
+	watch := connWatch{client: c, changed: c.ConnectionChanged()}
+	if watch.conn = c.Connection(); watch.conn != nil {
+		watch.life = lifeOf(watch.conn).current()
+		watch.reconnects = watch.conn.Stats().Reconnects
 	}
-	watch := watchUnowned(conn)
-	watch.client, watch.changed = c, changed
 	return watch
 }
 

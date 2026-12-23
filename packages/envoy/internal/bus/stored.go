@@ -403,9 +403,8 @@ func RequestConfirmedMsgOnConn(ctx context.Context, conn *nats.Conn, msg *nats.M
 }
 
 func watchUnowned(conn *nats.Conn) connWatch {
-	life := lifeOf(conn)
-	watch := connWatch{conn: conn, reconnects: conn.Stats().Reconnects}
-	watch.life = life.settled()
+	watch := connWatch{conn: conn, life: lifeOf(conn).current()}
+	watch.reconnects = conn.Stats().Reconnects
 	return watch
 }
 

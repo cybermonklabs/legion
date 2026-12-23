@@ -169,7 +169,7 @@ func watchedBy[T any](j namedRequests, ctx context.Context, owner *Client, call 
 		send = func() (T, error) {
 			var current <-chan struct{}
 			if !j.conn.IsClosed() {
-				current = lifeOf(j.conn).settled()
+				current = lifeOf(j.conn).current()
 			}
 			taken <- current
 			return call()
@@ -193,8 +193,7 @@ func watchedBy[T any](j namedRequests, ctx context.Context, owner *Client, call 
 	if owner.watchRead != nil {
 		watch = func() connWatch { return owner.watchRead(read) }
 	}
-	// The watch already follows the life taken before the send, so the wait takes no second one.
-	value, _, err := boundedBeside(ctx, owner.log, connWatch{}, watch, send)
+	value, _, err := boundedBeside(ctx, owner.log, watch, send)
 	if ctx.Err() != nil && err == ctx.Err() {
 		err = namedOn(ctx, j.conn, err)
 	}

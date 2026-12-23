@@ -163,7 +163,7 @@ func TestAConnectionsCheckKeepsALifePinnedAfterItsRead(t *testing.T) {
 
 func TestAWatchsReadLeavesALifeToAReportTheDrainHasNotTaken(t *testing.T) {
 	t.Parallel()
-	l := &connLife{reports: make(chan nats.Status, 10), checks: make(chan reconnectRead), settles: make(chan chan struct{}), quit: make(chan struct{}), life: make(chan struct{})}
+	l := &connLife{reports: make(chan nats.Status, 10), checks: make(chan reconnectRead), quit: make(chan struct{}), life: make(chan struct{})}
 	pinned := l.current()
 	if !l.pinIf(pinned, 0) {
 		t.Fatal("control: pin the hand-built life")

@@ -231,7 +231,6 @@ func (w *window) pinFirst(wait time.Duration) error {
 			if read := w.pinCountRead.Load(); read != nil {
 				(*read)()
 			}
-			life.settle()
 			if !life.pinIf(ch, count) {
 				continue
 			}

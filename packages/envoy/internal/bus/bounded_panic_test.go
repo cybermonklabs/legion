@@ -22,7 +22,7 @@ func TestABoundedBesideCallsPanicReachesItsCallerWithTheCallsStack(t *testing.T)
 	var logs logtest.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logs, nil))
 	recovered := recoverFrom(func() {
-		_, _, _ = boundedBeside(t.Context(), func() *slog.Logger { return logger }, connWatch{},
+		_, _, _ = boundedBeside(t.Context(), func() *slog.Logger { return logger },
 			func() connWatch { return connWatch{} }, panicsInABoundedBesideCall)
 	})
 	requireCarried(t, recovered, &logs, "panicsInABoundedBesideCall")
@@ -44,9 +44,9 @@ func TestAThreeLevelBoundedPanicKeepsItsValueAndLogsEachWait(t *testing.T) {
 	followsNone := func() connWatch { return connWatch{} }
 	original := &struct{ value string }{value: "original panic"}
 	recovered := recoverFrom(func() {
-		_, _, _ = boundedBeside(t.Context(), log, connWatch{}, followsNone, func() (int, error) {
-			returned, _, err := boundedBeside(t.Context(), log, connWatch{}, followsNone, func() (int, error) {
-				inner, _, err := boundedBeside(t.Context(), log, connWatch{}, followsNone, func() (int, error) {
+		_, _, _ = boundedBeside(t.Context(), log, followsNone, func() (int, error) {
+			returned, _, err := boundedBeside(t.Context(), log, followsNone, func() (int, error) {
+				inner, _, err := boundedBeside(t.Context(), log, followsNone, func() (int, error) {
 					panic(original)
 				})
 				return inner, err
@@ -71,9 +71,9 @@ func TestABoundedCallCanRecoverTheOriginalInnerPanic(t *testing.T) {
 	followsNone := func() connWatch { return connWatch{} }
 	original := &struct{ value string }{value: "original panic"}
 	intermediate := make(chan any, 1)
-	value, answered, err := boundedBeside(t.Context(), log, connWatch{}, followsNone, func() (int, error) {
+	value, answered, err := boundedBeside(t.Context(), log, followsNone, func() (int, error) {
 		intermediate <- recoverFrom(func() {
-			_, _, _ = boundedBeside(t.Context(), log, connWatch{}, followsNone, func() (int, error) {
+			_, _, _ = boundedBeside(t.Context(), log, followsNone, func() (int, error) {
 				panic(original)
 			})
 		})
@@ -99,13 +99,13 @@ func TestAPanicAsABoundedWaitLeavesReachesItsCaller(t *testing.T) {
 		wait     func(ctx context.Context, call func() (int, error))
 	}{
 		{"BoundedOn's wait, at ctx's end", true, func(ctx context.Context, call func() (int, error)) {
-			_, _, _ = boundedBeside(ctx, discardLog, connWatch{}, func() connWatch { return connWatch{} }, call)
+			_, _, _ = boundedBeside(ctx, discardLog, func() connWatch { return connWatch{} }, call)
 		}},
 		{"BoundedOn's wait, at its connection's loss", false, func(ctx context.Context, call func() (int, error)) {
 			changed := make(chan struct{})
 			close(changed)
 			watch := connWatch{client: &Client{}, conn: &nats.Conn{}, changed: changed}
-			_, _, _ = boundedBeside(ctx, discardLog, connWatch{}, func() connWatch { return watch }, call)
+			_, _, _ = boundedBeside(ctx, discardLog, func() connWatch { return watch }, call)
 		}},
 		{"Bounded, at ctx's end", true, func(ctx context.Context, call func() (int, error)) {
 			_, _, _ = Bounded(ctx, nil, call)
@@ -141,14 +141,14 @@ func TestABoundedBesideCallsPanicAfterItsWaitEndedEndsTheProcess(t *testing.T) {
 				<-started
 				cancel()
 			}()
-			_, _, err := boundedBeside(ctx, discardLog, connWatch{}, func() connWatch { return connWatch{} }, call)
+			_, _, err := boundedBeside(ctx, discardLog, func() connWatch { return connWatch{} }, call)
 			return err
 		}, context.Canceled},
 		{"at its connection's loss", func(call func() (int, error), _ <-chan struct{}) error {
 			changed := make(chan struct{})
 			close(changed)
 			watch := connWatch{client: &Client{}, conn: &nats.Conn{}, changed: changed}
-			_, _, err := boundedBeside(context.Background(), discardLog, connWatch{}, func() connWatch { return watch }, call)
+			_, _, err := boundedBeside(context.Background(), discardLog, func() connWatch { return watch }, call)
 			return err
 		}, ErrRequestLostWithConnection},
 	} {

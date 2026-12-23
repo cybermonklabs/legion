@@ -204,7 +204,6 @@ go_test(
         "kv_watch_refusal_test.go",
         "kv_within_no_stream_test.go",
         "kv_within_test.go",
-        "late_drop_report_test.go",
         "legacy_subjects_test.go",
         "life_drop_test.go",
         "listener_names_test.go",

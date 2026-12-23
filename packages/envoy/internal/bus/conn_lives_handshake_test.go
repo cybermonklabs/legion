@@ -13,7 +13,7 @@ import (
 
 func handBuiltLife(t *testing.T, capacity int) *connLife {
 	t.Helper()
-	l := &connLife{reports: make(chan nats.Status, capacity), checks: make(chan reconnectRead), settles: make(chan chan struct{}), quit: make(chan struct{}), life: make(chan struct{})}
+	l := &connLife{reports: make(chan nats.Status, capacity), checks: make(chan reconnectRead), quit: make(chan struct{}), life: make(chan struct{})}
 	go l.drain()
 	t.Cleanup(func() { l.end(nats.CLOSED) })
 	return l
