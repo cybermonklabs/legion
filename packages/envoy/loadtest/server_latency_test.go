@@ -209,9 +209,9 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 func TestServerLatencyJudgesTheRecordedSchedule(t *testing.T) {
 	const route = "GET /api/v1/agents/{session_id}/answers"
 	for _, tc := range []struct {
-		name                                    string
+		name                                     string
 		scheduled, sent, served, ok, notModified int
-		failure                                 string
+		failure                                  string
 	}{
 		{"95 percent passes", 100, 100, 100, 95, 0, ""},
 		{"94 percent fails", 100, 100, 100, 94, 0, "94 answered 200 of 100 scheduled"},
