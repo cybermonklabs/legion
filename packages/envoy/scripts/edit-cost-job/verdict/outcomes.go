@@ -3,9 +3,11 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -45,7 +47,7 @@ type ranIn struct{ Name, Tree, Pkg string }
 // missingRuns names each row of the table that no command of the Job ran where its row holds it:
 // in each tree the row runs in - the head alone for a head-only test, every tree for each other
 // row - and in the package the row names. A baseline run holds no head-only command, so those
-// rows are left out of it.
+// rows are left out of it. A required row is never waived because its source file is absent.
 func missingRuns(mode string, trees []string, ran map[ranIn]bool) []string {
 	var missing []string
 	for _, test := range plannedTests {
@@ -294,6 +296,60 @@ func declared(dir string) (map[string]bool, error) {
 	return names, nil
 }
 
+// missingAtBase lists missing existing-test files, or file:TestName observations that were
+// removed from a file the base still holds.
+const missingAtBase = "missing-at-base.txt"
+
+// absentAtBase reads explicitly listed observations that have no base-side test. Required
+// two-tree rows and the corpus read check must remain executable and cannot be waived here.
+func absentAtBase(out string, trees map[string]string) (map[string]string, error) {
+	listed, err := os.ReadFile(filepath.Join(out, missingAtBase))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	absent := map[string]string{}
+	for _, entry := range strings.Fields(string(listed)) {
+		path, selected, one := strings.Cut(entry, ":")
+		if !one {
+			if _, err := os.Stat(filepath.Join(trees["base"], path)); err == nil {
+				return nil, fmt.Errorf("%s names %s, which the base tree holds", missingAtBase, path)
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return nil, fmt.Errorf("read the base tree's %s: %w", path, err)
+			}
+		}
+		source, err := os.ReadFile(filepath.Join(trees["head"], path))
+		if err != nil {
+			return nil, fmt.Errorf("%s names %s, which the head tree does not hold: %w", missingAtBase, path, err)
+		}
+		baseNames, err := declared(filepath.Join(trees["base"], filepath.Dir(path)))
+		if err != nil {
+			return nil, err
+		}
+		found := false
+		for _, match := range testNames.FindAllSubmatch(source, -1) {
+			test := string(match[1])
+			if one && test != selected {
+				continue
+			}
+			found = true
+			if baseNames[test] {
+				return nil, fmt.Errorf("%s names %s, which the base tree declares", missingAtBase, test)
+			}
+			if row, known := planned[test]; known && row.Kind != headOnly || test == "TestWriteCorpusReadsOnce" {
+				return nil, fmt.Errorf("%s cannot waive required base-side test %s", missingAtBase, test)
+			}
+			absent[test] = path
+		}
+		if !found {
+			return nil, fmt.Errorf("%s names %s, which declares no selected test", missingAtBase, entry)
+		}
+	}
+	return absent, nil
+}
+
 // name is one name of an anchored alternation.
 var name = regexp.MustCompile(`^(?:Test|Benchmark)[A-Za-z0-9_]*$`)
 
@@ -384,6 +440,10 @@ func outcomes(w io.Writer, mode, out string, trees map[string]string) error {
 	}
 	var problems []string
 	note := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+	absent, err := absentAtBase(out, trees)
+	if err != nil {
+		note("%v", err)
+	}
 	declaredIn := map[string]map[string]bool{}
 	ran := map[ranIn]bool{}
 	table := tabwriter.NewWriter(w, 2, 8, 2, ' ', 0)
@@ -423,7 +483,7 @@ func outcomes(w io.Writer, mode, out string, trees map[string]string) error {
 				declaredIn[key] = found
 			}
 			for _, each := range slices.Concat(wanted, benched) {
-				if !declaredIn[key][each] {
+				if !declaredIn[key][each] && (tree != "base" || absent[each] == "") {
 					note("run %s: %s declares no %s in the %s tree", run.Name, run.Pkg, each, tree)
 				}
 			}
@@ -444,14 +504,19 @@ func outcomes(w io.Writer, mode, out string, trees map[string]string) error {
 			note("run %s of %s: the benchmark package ended %q, and its rows are no measurement", run.Name, run.Tree, read.Action)
 		}
 		for _, each := range wanted {
+			kind := "existing"
+			if test, known := planned[each]; known {
+				kind = test.Kind.String()
+			}
+			file := absent[each]
+			if run.Tree == "base" && file != "" {
+				// The head's run of the same command names it in the table as absent here.
+				continue
+			}
 			want := expect(each, run.Tree, mode)
 			wantedWord := "a pass"
 			if !want.Pass {
 				wantedWord = "the failure on " + want.Row
-			}
-			kind := "existing"
-			if test, known := planned[each]; known {
-				kind = test.Kind.String()
 			}
 			got := judge(read, each, want)
 			if got == "" {
@@ -462,10 +527,25 @@ func outcomes(w io.Writer, mode, out string, trees map[string]string) error {
 			if _, err := fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", run.Tree, run.Name, each, kind, wantedWord, got); err != nil {
 				return err
 			}
+			if run.Tree == "head" && run.twoTree() && file != "" {
+				if _, err := fmt.Fprintf(table, "base\t%s\t%s\t%s\tnothing\tabsent: the base declares no test from %s\n", run.Name, each, kind, file); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	if err := table.Flush(); err != nil {
 		return err
+	}
+	if len(absent) > 0 {
+		if _, err := fmt.Fprintf(w, "\nabsent observations at the base (%s): neither a base failure nor a parity pass\n", missingAtBase); err != nil {
+			return err
+		}
+		for _, each := range slices.Sorted(maps.Keys(absent)) {
+			if _, err := fmt.Fprintf(w, "  %s (%s)\n", each, absent[each]); err != nil {
+				return err
+			}
+		}
 	}
 	// Every row of the table ran where its row holds it: in each tree it runs in and in the
 	// package it names.
@@ -477,7 +557,7 @@ func outcomes(w io.Writer, mode, out string, trees map[string]string) error {
 		for key := range ran {
 			counted[key.Name] = true
 		}
-		_, err := fmt.Fprintf(w, "\noutcomes: %d runs, %d tests and benchmarks, every outcome as the table holds it\n", len(runs), len(counted))
+		_, err := fmt.Fprintf(w, "\noutcomes: %d runs, %d tests and benchmarks, %d of them absent at the base, every outcome as the table holds it\n", len(runs), len(counted), len(absent))
 		return err
 	}
 	slices.Sort(problems)

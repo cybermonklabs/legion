@@ -317,6 +317,7 @@ copyAdded() {
   say "the head's added files are those it added since the merge base $since"
   git -C "$SRC/base" fetch -q --depth 1 "file://$SRC/head" "$head"
   git -C "$SRC/base" fetch -q --depth 1 --filter=blob:none origin "$since"
+  restoreBaseEvidence "$since"
   git -C "$SRC/base" diff --name-only --diff-filter=A "$since" "$head" > "$OUT/added.txt"
   while IFS= read -r path; do
     case "$path" in
@@ -340,19 +341,74 @@ copyAdded() {
   say "copied $copied of the head's added test files onto the base tree (out/copied.txt), and left $skipped of them out (out/skipped.txt)"
 }
 
-# alternation is every `func Test` name of the files named, in the tree's own copy of them, joined
-# by | as a -run alternation takes them.
+# restoreBaseEvidence supplies the comparison's corpus read check when the base holds no copy.
+# Its expectations and helpers come from the common ancestor, so the base keeps its own read
+# counts rather than the head's narrower counts. No production file is replaced.
+restoreBaseEvidence() {
+  local since=$1 dir="$SRC/base/packages/envoy/internal/dispatch/docs"
+  local prefix=packages/envoy/internal/dispatch/docs
+  if ! grep -q '^func runWriteCorpus(' "$dir/"*_test.go; then
+    git -C "$SRC/base" show "$since:$prefix/write_corpus_test.go" |
+      awk '
+        /^func (writeCorpusSha256|TestWriteCorpus)\(/ { omit = 1 }
+        omit { if ($0 == "}") omit = 0; next }
+        /^[[:space:]]*"(bufio|crypto\/sha256|encoding\/hex|encoding\/json|os|path\/filepath)"$/ { next }
+        { print }
+      ' > "$dir/write_corpus_compat_test.go"
+    printf '%s:%s -> %s\n' "$since" "$prefix/write_corpus_test.go" \
+      "$prefix/write_corpus_compat_test.go" >> "$OUT/compatibility-at-base.txt"
+  fi
+  if ! grep -q '^func TestWriteCorpusReadsOnce(' "$dir/"*_test.go; then
+    git -C "$SRC/base" show "$since:$prefix/write_corpus_reads_test.go" \
+      > "$dir/write_corpus_reads_test.go"
+    printf '%s:%s -> %s\n' "$since" "$prefix/write_corpus_reads_test.go" \
+      "$prefix/write_corpus_reads_test.go" >> "$OUT/compatibility-at-base.txt"
+  fi
+  if [ -f "$OUT/compatibility-at-base.txt" ]; then
+    say "base: restored compatibility-only corpus evidence (out/compatibility-at-base.txt)"
+    put "$OUT/compatibility-at-base.txt"
+  fi
+}
+
+# alternation selects the existing tests each tree holds. A required base-side test must have
+# its own executable check, including the corpus adapter restoreBaseEvidence supplies. The two
+# logger-wording observations may be absent upstream; they are listed explicitly, not counted as
+# parity passes. A missing source file is recorded too, but cannot waive another required test.
+# Diagnostics go to standard error because standard output is the alternation.
 alternation() {
-  local dir=$1
+  local tree=$1
   shift
-  local file
+  local dir="$SRC/$tree/packages/envoy" file test
+  local -a held=()
   for file in "$@"; do
-    [ -f "$dir/$file" ] || {
+    if [ "$tree" = base ]; then
+      while IFS= read -r test; do
+        if grep -q "^func $test(" "$dir/$(dirname "$file")/"*_test.go; then continue; fi
+        case "$test" in
+          TestAStoreWritesToTheLoggerOfItsBuilder | TestEachLeasedLoopWritesItsLeaseLinesToTheServicesLogger)
+            printf '%s:%s\n' "$file" "$test" >> "$OUT/missing-at-base.txt"
+            say "base: $test is absent; its logger-wording observation is not a parity pass (out/missing-at-base.txt)" >&2
+            ;;
+          *)
+            printf 'the base holds no executable equivalent of required existing test %s (%s)\n' "$test" "$file" >&2
+            exit 1
+            ;;
+        esac
+      done < <(grep '^func Test' "$SRC/head/packages/envoy/$file" | sed 's/^func \(Test[A-Za-z0-9_]*\).*/\1/')
+    fi
+    if [ -f "$dir/$file" ]; then
+      held+=("$file")
+    elif [ "$tree" = base ]; then
+      printf '%s\n' "$file" >> "$OUT/missing-at-base.txt"
+      say "base: the tree holds no $file, so its tests run at the head alone (out/missing-at-base.txt)" >&2
+    else
       printf 'the tree at %s holds no %s\n' "$dir" "$file" >&2
       exit 1
-    }
+    fi
   done
-  (cd "$dir" && grep -h '^func Test' "$@" | sed 's/^func \(Test[A-Za-z0-9_]*\).*/\1/' | paste -sd'|')
+  if ((${#held[@]} > 0)); then
+    (cd "$dir" && grep -h '^func Test' "${held[@]}" | sed 's/^func \(Test[A-Za-z0-9_]*\).*/\1/' | paste -sd'|')
+  fi
 }
 
 # writeCorpus copies the shapes the write corpus driver accepts into a directory of this run's own
@@ -428,9 +484,10 @@ runTree() {
   say "$tree: DISPATCH_RENDER_CORPUS=$DISPATCH_RENDER_CORPUS"
   say "$tree: DISPATCH_TOKEN_CORPUS=$DISPATCH_TOKEN_CORPUS (${#write_corpus_shapes[@]} shapes: ${write_corpus_shapes[*]})"
   local existingDocs existingAPI existingPmdoc
-  existingDocs=$(alternation "$dir" "${existing_docs_files[@]}")
-  existingAPI=$(alternation "$dir" "${existing_api_files[@]}")
-  existingPmdoc=$(alternation "$dir" "${existing_pmdoc_files[@]}")
+  existingDocs=$(alternation "$tree" "${existing_docs_files[@]}")
+  existingAPI=$(alternation "$tree" "${existing_api_files[@]}")
+  existingPmdoc=$(alternation "$tree" "${existing_pmdoc_files[@]}")
+  if [ -f "$OUT/missing-at-base.txt" ]; then put "$OUT/missing-at-base.txt"; fi
   say "$tree: \$EXISTING_DOCS=$existingDocs"
   say "$tree: \$EXISTING_API=$existingAPI"
   say "$tree: \$EXISTING_PMDOC=$existingPmdoc"
@@ -453,13 +510,20 @@ runTree() {
   runOne "$tree" docs-new ./internal/dispatch/docs/ "^($docs_new)\$" '' base,head both -timeout "$testTimeout"
   runEnv=("AGENT_EDIT_REPLAY_OUT=$OUT/replay-$tree.jsonl")
   runOne "$tree" docs-replay ./internal/dispatch/docs/ '^TestAgentEditsStoreTheBasesVersions$' '' base,head both -timeout "$testTimeout"
-  runOne "$tree" docs-existing ./internal/dispatch/docs/ "^($existingDocs)\$" '' base,head both -timeout "$testTimeout"
+  # An existing command whose files the tree holds none of runs nothing, so it is not made.
+  if [ -n "$existingDocs" ]; then
+    runOne "$tree" docs-existing ./internal/dispatch/docs/ "^($existingDocs)\$" '' base,head both -timeout "$testTimeout"
+  fi
   # Child publish-rule rows, which the baseline's base need not hold yet.
   runOne "$tree" docs-publish ./internal/dispatch/docs/ "^($docs_publish)\$" '' base,head acceptance -timeout "$testTimeout"
   runOne "$tree" api-new ./internal/dispatch/api/ "^($api_new)\$" '' base,head both -timeout "$testTimeout"
-  runOne "$tree" api-existing ./internal/dispatch/api/ "^($existingAPI)\$" '' base,head both -timeout "$testTimeout"
+  if [ -n "$existingAPI" ]; then
+    runOne "$tree" api-existing ./internal/dispatch/api/ "^($existingAPI)\$" '' base,head both -timeout "$testTimeout"
+  fi
   runOne "$tree" pmdoc-new ./internal/dispatch/pmdoc/ "^($pmdoc_new)\$" '' base,head both -timeout "$testTimeout"
-  runOne "$tree" pmdoc-existing ./internal/dispatch/pmdoc/ "^($existingPmdoc)\$" '' base,head both -timeout "$testTimeout"
+  if [ -n "$existingPmdoc" ]; then
+    runOne "$tree" pmdoc-existing ./internal/dispatch/pmdoc/ "^($existingPmdoc)\$" '' base,head both -timeout "$testTimeout"
+  fi
   runOne "$tree" docs-head-only ./internal/dispatch/docs/ "^($docs_head_only)\$" '' head acceptance -timeout "$testTimeout"
   # The commit-stamp row, in both trees: the base's named failure and the head's pass.
   runOne "$tree" docs-commit-stamp ./internal/dispatch/docs/ '^TestALiveWritesRowsAreStampedAtTheCommit$' '' base,head both -timeout "$testTimeout"

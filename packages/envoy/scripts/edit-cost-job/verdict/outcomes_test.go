@@ -349,4 +349,81 @@ func TestTheVerdictReadsEachCapturedOutcome(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("a test whose file the base no longer holds", func(t *testing.T) {
+		t.Parallel()
+		// The head's run of one existing command names TestSamplePasses, of pkg/gone_test.go,
+		// which the base tree does not hold, and the base's run of it names none of that file's
+		// tests. listed is what missing-at-base.txt holds, none where it is empty.
+		verdictOf := func(t *testing.T, listed string) (string, error) {
+			t.Helper()
+			root := t.TempDir()
+			out, base, head := filepath.Join(root, "out"), filepath.Join(root, "base"), filepath.Join(root, "head")
+			captured, err := os.ReadFile(filepath.Join("testdata", "pass.json"))
+			if err != nil {
+				t.Fatalf("read pass.json: %v", err)
+			}
+			files := map[string]string{
+				filepath.Join(head, "pkg", "gone_test.go"): "package pkg\n\nfunc TestSamplePasses(t *testing.T) {}\nfunc TestWriteCorpusReadsOnce(t *testing.T) {}\nfunc TestAnEditsIndexWritesWhatTheWholeIndexWrites(t *testing.T) {}\n",
+				filepath.Join(head, "pkg", "kept_test.go"): "package pkg\n\nfunc TestSampleKept(t *testing.T) {}\n",
+				filepath.Join(base, "pkg", "kept_test.go"): "package pkg\n\nfunc TestSampleKept(t *testing.T) {}\n",
+				filepath.Join(out, "base-existing.json"):   string(captured),
+				filepath.Join(out, "head-existing.json"):   string(captured),
+				filepath.Join(out, "runs.jsonl"): `{"mode":"acceptance","tree":"base","name":"existing","pkg":"pkg","run":"^$","bench":"","trees":"base,head","json":"base-existing.json","exit":0}` + "\n" +
+					`{"mode":"acceptance","tree":"head","name":"existing","pkg":"pkg","run":"^TestSamplePasses$","bench":"","trees":"base,head","json":"head-existing.json","exit":0}` + "\n",
+			}
+			if listed != "" {
+				files[filepath.Join(out, missingAtBase)] = listed
+			}
+			for path, content := range files {
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var printed strings.Builder
+			err = outcomes(&printed, "acceptance", out, map[string]string{"base": base, "head": head})
+			if err == nil {
+				t.Fatal("a Job that ran no row of the table passed the verdict")
+			}
+			return printed.String(), err
+		}
+		const notDeclared = "declares no TestSamplePasses in the base tree"
+
+		printed, err := verdictOf(t, "pkg/gone_test.go:TestSamplePasses\n")
+		if strings.Contains(err.Error(), notDeclared) || strings.Contains(err.Error(), "TestSamplePasses:") {
+			t.Fatalf("a test absent at the base was read as a failure: %v", err)
+		}
+		for _, want := range []string{"TestSamplePasses (pkg/gone_test.go)", "absent: the base declares no test from pkg/gone_test.go"} {
+			if !strings.Contains(printed, want) {
+				t.Fatalf("the verdict printed no %q:\n%s", want, printed)
+			}
+		}
+		for line := range strings.Lines(printed) {
+			if strings.HasPrefix(line, "base ") && strings.Contains(line, "TestSamplePasses") && strings.Contains(line, "as wanted") {
+				t.Fatalf("a test absent at the base was read as a pass there: %q", line)
+			}
+		}
+
+		// The control: with no file listed, the same base is read as one that lacks the test.
+		printed, err = verdictOf(t, "")
+		if !strings.Contains(err.Error(), notDeclared) {
+			t.Fatalf("a base lacking a test its head's command named, and no file listed, was not refused for it: %v", err)
+		}
+		if strings.Contains(printed, "absent") {
+			t.Fatalf("with no file listed the verdict read a test as absent:\n%s", printed)
+		}
+
+		// A file the base does hold is the runner's error.
+		if _, err := verdictOf(t, "pkg/kept_test.go\n"); !strings.Contains(err.Error(), "names pkg/kept_test.go, which the base tree holds") {
+			t.Fatalf("a listed file the base holds was not refused: %v", err)
+		}
+		for _, test := range []string{"TestWriteCorpusReadsOnce", "TestAnEditsIndexWritesWhatTheWholeIndexWrites"} {
+			if _, err := verdictOf(t, "pkg/gone_test.go:"+test+"\n"); !strings.Contains(err.Error(), "cannot waive required base-side test "+test) {
+				t.Fatalf("a required base-side test was waived: %v", err)
+			}
+		}
+	})
 }
