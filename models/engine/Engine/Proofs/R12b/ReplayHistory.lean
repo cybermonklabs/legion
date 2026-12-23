@@ -1,5 +1,6 @@
 import Engine.Proofs.R12b.ReplayLaunch
 import Engine.Proofs.R12b.ReplayCut
+import Engine.Proofs.FairContinuation.All
 
 noncomputable section
 
@@ -97,7 +98,7 @@ private theorem offLineFleet {s : RuleRunner.State} {t : TimedFleet.State} {curs
     have raw := RuleRunner.Step.gap (rules := gapRules v) s known step mode (Or.inl rfl)
       (by simpa only [RuleRunner.Rules.permitsNativeGap, hasLimits] using native)
       (by simpa only [RuleRunner.Rules.permitsDrainGap, hasLimits] using drain)
-    simpa only [captured, RuleRunner.NativeState.captureGap, hasLimits] using raw
+    simpa only [captured, RuleRunner.NativeState.captureGap, hasLimits, GapControls.State.afterFleet] using raw
 
 private def submittedFleet (merge : OpaqueMerge.State) : TimedFleet.State := {
   (detached merge).fleet with fleet := { (fleet (detached merge)) with
@@ -229,5 +230,109 @@ theorem trackedStopResumePrefix (merge : OpaqueMerge.State) (v : GapControls.Var
     (resumeWhileOffline merge v), rfl, rfl, rfl, rfl⟩
 
 #print axioms trackedStopResumePrefix
+
+def selectedGap (faulty : Bool) : GapControls.Variant :=
+  if faulty then .losesGapSnapshot else .original
+
+def prehistory (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  if n < 8 then launchState merge n else
+  match n with
+  | 8 => buffered merge
+  | 9 => awake merge
+  | 10 => detached merge
+  | 11 => submitted merge
+  | 12 => stopped merge
+  | _ => resumed merge
+
+private def reconnectSource (merge : OpaqueMerge.State) :=
+  ({ resumeCursor merge with published := 5 } : GapControls.Cursor).withFleet (resumed merge).fleet
+
+def afterReconnect (merge : OpaqueMerge.State) (faulty : Bool) : RuleRunner.State :=
+  let s := resumed merge
+  let gap := reconnectSource merge
+  let next := if faulty then { gap with connected := true, acknowledged := gap.published } else gap.reconcile
+  {
+    s with
+    fleet := next.fleet
+    gap := some next.cursor
+    native := s.native.captureGap s.fleet (.reconnect 5) next.fleet }
+
+private theorem reconnectEdge (merge : OpaqueMerge.State) (faulty : Bool) :
+    RuleRunner.Step (gapRules (selectedGap faulty)) (resumed merge) .daemon (.gap (.reconnect 5))
+      (afterReconnect merge faulty) := by
+  let s := resumed merge
+  let gap := reconnectSource merge
+  cases faulty with
+  | false =>
+    have edge : GapControls.Step .original gap .daemon (.reconnect 5) gap.reconcile :=
+      .reconnect gap (Or.inl rfl)
+    exact .gap s rfl edge (by intro _ h; cases h) trivial trivial trivial
+  | true =>
+    have edge : GapControls.Step .losesGapSnapshot gap .daemon (.reconnect 5)
+        { gap with connected := true, acknowledged := gap.published } :=
+      .skipSnapshot gap rfl (Or.inl rfl)
+    exact .gap s rfl edge (by intro _ h; cases h) trivial trivial trivial
+
+private def atSample (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) :=
+  if n < 14 then prehistory merge n else afterReconnect merge faulty
+private def owner (n : Nat) : Part :=
+  if n < 7 then launchOwner n else
+  match n with
+  | 10 => .agent
+  | 11 | 12 => .dispatch
+  | _ => .daemon
+private def event (n : Nat) : RuleRunner.Event :=
+  if n < 7 then launchEvent n else
+  match n with
+  | 7 => .ingress (.ready 3)
+  | 8 => .acceptReady 3
+  | 9 => .gap .disconnect
+  | 10 => .gap (.fleet submitLabel)
+  | 11 => .gap (.fleet stopLabel)
+  | 12 => .gap (.fleet resumeLabel)
+  | _ => .gap (.reconnect 5)
+
+/-- The pair has the same sampled boot, input and decision history through
+the disconnect, committed stop and resume. Sample 13 selects reconnect. -/
+def stopResumePrefix (merge : OpaqueMerge.State) (faulty : Bool) :
+    FairContinuation.Prefix (gapRules (selectedGap faulty)) 14 where
+  state := atSample merge faulty
+  sender := fun _ => {}
+  owner := owner
+  event := event
+  senderEvent := fun _ => none
+  valid n earlier := by
+    let v := selectedGap faulty
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+    · exact ⟨launchStep merge v 0 (by decide), rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨launchStep merge v 1 (by decide), rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨launchStep merge v 2 (by decide), rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨launchStep merge v 3 (by decide), rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨launchStep merge v 4 (by decide), rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨launchStep merge v 5 (by decide), rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨launchStep merge v 6 (by decide), rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨.ingress _ _ rfl, rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨readyConsumes merge v, rfl, Or.inr (Or.inr ⟨.ready 3, rfl, Or.inl rfl⟩)⟩
+    · exact ⟨disconnect merge v, rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨submitWhileOffline merge v, rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨stopWhileOffline merge v, rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨resumeWhileOffline merge v, rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨reconnectEdge merge faulty, rfl, Or.inr (Or.inl trivial)⟩
+    · omega
+
+theorem sameStopHistory (merge : OpaqueMerge.State) (n : Nat) (prior : n ≤ 13) :
+    (stopResumePrefix merge false).state n = (stopResumePrefix merge true).state n := by
+  change atSample merge false n = atSample merge true n
+  simp only [atSample, ite_eq_left (show n < 14 by omega)]
+
+theorem stopResumeCarry (merge : OpaqueMerge.State) (faulty : Bool) :
+    (stopResumePrefix merge faulty).ReleaseCarry := by
+  intro n earlier episode activeRelease
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+    first | cases activeRelease | omega
+
+#print axioms stopResumePrefix
+#print axioms sameStopHistory
+#print axioms stopResumeCarry
 
 end Engine.V7.Proofs.R12b.ReplayTrace

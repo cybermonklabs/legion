@@ -54,7 +54,9 @@ theorem nativeParentEnqueueFork {s : RuleRunner.State} {t : TimedFleet.State}
     intro absent
     cases actual
     cases ‹Fleet.Step _ _ _ _›
-    cases ‹V7.Step _ _ _ _› <;> simp [put] at absent
+    cases ‹V7.Step _ _ _ _› <;>
+      (change put _ key (some (_ : ParentDuty)) key = none at absent
+       simp [put] at absent)
   exact ⟨stepped s key t, stepped s key s.fleet,
     .parent s kept (mode _) ungapped trivial enabled drain,
     .parent s dropped (mode _) ungapped trivial skipped noQueue, opened, missing⟩

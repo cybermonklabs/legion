@@ -29,6 +29,7 @@ private theorem trackedNative {s : RuleRunner.State} {t : TimedFleet.State} {e :
     cases e <;> try exact native.2
     case start key id => exact ⟨native.2.1, gapEpoch native.2.2 v⟩
     case worker key id => exact ⟨native.2.1, gapEpoch native.2.2 v⟩
+    case base action => cases action <;> exact native.2
     case send id =>
       refine ⟨native.2.1, ?_⟩
       intro attempt found
@@ -59,11 +60,13 @@ theorem originalFleetCanTrack {s t : RuleRunner.State} {p : Part} {e : TimedFlee
       simp only [RuleRunner.Rules.permitsNativeGap, track, configured]
       exact trackedNative native v cursor
     have drainGap : (gapRules v).permitsDrainGap (track s cursor) (.fleet e) f := by
-      simpa only [RuleRunner.Rules.permitsDrainGap, track, configured] using drain
+      simp only [RuleRunner.Rules.permitsDrainGap, track, configured]
+      change Original.permitsDrainFleet s e f
+      exact drain
     have edge := RuleRunner.Step.gap (rules := gapRules v) (track s cursor) rfl
       (GapControls.Step.native (v := v) (cursor.withFleet s.fleet) real connected (Or.inl current))
       mode parent nativeGap drainGap
-    simpa only [track, RuleRunner.NativeState.captureGap, configured] using edge
+    simpa only [track, RuleRunner.NativeState.captureGap, configured, GapControls.State.afterFleet] using edge
   cases move with
   | fleet actual mode _ _ parent native drain => exact lift (Audit.originalStep actual) mode parent native drain
   | admission actual mode _ _ parent native drain =>
@@ -100,6 +103,7 @@ private theorem newActAtZero {s : GapControls.State} {key : EscalationKey} {stat
   rintro ⟨id, attempt, oldStatus, oldEpoch, _, _, _, found, older⟩
   rw [saved] at found
   have same := congrArg Prod.snd (Option.some.inj found)
+  change key.epoch = oldEpoch at same
   rw [← same, zero] at older
   omega
 
@@ -146,8 +150,10 @@ private theorem prefixSnapshot (merge : OpaqueMerge.State) (v : GapControls.Vari
   let source := track (grantLaunchState merge 4) (committedCursor merge)
   let gap := (committedCursor merge).withFleet (grantLaunchState merge 4).fleet
   have reads : GapControls.Step v gap .daemon (.reconnect 3) gap.reconcile :=
-    .reconnect gap (Or.inr (by decide))
-  exact .gap source rfl reads (by intro _ h; cases h) trivial trivial trivial
+    .reconnect gap (Or.inr (show 1 < 3 by decide))
+  exact RuleRunner.Step.gap (rules := gapRules v) (p := .daemon) (e := .reconnect 3)
+    (t := gap.reconcile) (cursor := committedCursor merge) source rfl reads
+    (by intro _ h; cases h) trivial trivial trivial
 
 def key : EscalationKey := ⟨0, 0⟩
 
@@ -171,6 +177,44 @@ private theorem prefixSend (merge : OpaqueMerge.State) (v : GapControls.Variant)
   have exactAttempt : (⟨key, .architect, .pending⟩ : Attempt) = a := Option.some.inj found
   subst a
   exact newActAtZero (status := .in_progress) rfl rfl
+
+def launchState (merge : OpaqueMerge.State) : Nat → RuleRunner.State
+  | 0 => boot merge
+  | 1 => track (grantLaunchState merge 1) (firstCursor merge)
+  | 2 => track (grantLaunchState merge 2) (eligibleCursor merge)
+  | 3 => track (grantLaunchState merge 3) (eligibleCursor merge)
+  | 4 => track (grantLaunchState merge 4) (committedCursor merge)
+  | 5 => track (grantLaunchState merge 4) (caughtUp merge)
+  | 6 => track (grantLaunchState merge 5) (caughtUp merge)
+  | _ => sent merge
+
+def launchOwner : Nat → Part
+  | 0 | 1 | 3 => .dispatch
+  | _ => .daemon
+
+def launchEvent : Nat → RuleRunner.Event
+  | 0 => .gap (.fleet (.base (.engine (.engine (.create 0)))))
+  | 1 => .eligibility grantLaunchVerdict
+  | 2 => .gap (.fleet (.base (.admission (.reserve 3))))
+  | 3 => .gap (.fleet (.base (.admission (.reply 3))))
+  | 4 => .gap (.reconnect 3)
+  | 5 => .gap (.fleet (.start key 3))
+  | _ => .gap (.fleet (.send 3))
+
+theorem launchStep (merge : OpaqueMerge.State) (v : GapControls.Variant) (n : Nat) (bound : n < 7) :
+    RuleRunner.Step (gapRules v) (launchState merge n) (launchOwner n) (launchEvent n)
+      (launchState merge (n + 1)) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | excess
+  · exact prefixCreate merge v
+  · exact prefixEligibility merge v
+  · exact prefixReserve merge v
+  · exact prefixGrant merge v
+  · exact prefixSnapshot merge v
+  · exact prefixStart merge v
+  · exact prefixSend merge v
+  · omega
+
+#print axioms launchStep
 
 /-- A tracked daemon really starts at empty configured boot and reaches an
 ordinary runtime send, under either of the two reconnect policies. -/
