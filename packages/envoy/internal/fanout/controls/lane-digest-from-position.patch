@@ -1,0 +1,19 @@
+Control lane-digest-from-position of fanout-v-eligibility: the copy writer's digest takes a
+source's stream position, under the identity the stream holds it under now, in place of its
+Nats-Msg-Id, so after a restore that gives ENVOY_NOTIFICATIONS a new identity the second delivery
+of one wake carries another digest than the first.
+It must fail TestALaneMessageDeliveredTwiceCarriesOneDigest:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestALaneMessageDeliveredTwiceCarriesOneDigest$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -333,7 +333,8 @@
+ 	if err != nil {
+ 		return mailboxWrite{}, err
+ 	}
+-	publication, refused := native.SourcePublicationID(nats.Header(src.Header).Get(jetstream.MsgIDHeader), first.StreamID, first.Seq)
++	_ = first                                                                                            // Control lane-digest-from-position.
++	publication, refused := native.PositionPublicationID(write.Source.StreamID, write.Source.Seq), false // Control lane-digest-from-position.
+ 	in := native.FanoutCopy{
+ 		SourceSubject:   write.OriginSubject,
+ 		SourceStreamID:  write.Source.StreamID,
