@@ -17,19 +17,6 @@ const refreshDeleteByTheRule = `delete from oauth_refresh_tokens t where signatu
 	and not exists (select 1 from oauth_refresh_tokens r where r.request_id = t.request_id
 		and r.active and r.expires_at > now() and (r.grace_until is null or r.grace_until >= now()))`
 
-// TestTheRefreshSweepDeletesExactlyTheRowsTheRuleDeletes holds the sweep to the rule its delete
-// stands for (refreshDeleteByTheRule) over a table of families, each a case the rule decides: a
-// family keeps every row while one of them is redeemable, and loses every row once none is. Rows
-// sit on the rule's boundaries: a grace that ends at now() is still running, and an expiry at
-// now() has passed. Two families hold the ended branch a retry inside the grace leaves, as
-// RotateRefreshToken leaves it: the first redemption's successor, inactive and never rotated,
-// which keeps neither family. One keeps its rows for the retry's own successor, and the other,
-// whose retry's successor has expired, loses them. Everything runs in one transaction, so every
-// statement sees the same now(). The rule's delete runs first, under a savepoint the test then
-// rolls back, and must leave the rows the cases keep, or the fixture does not hold the case it
-// names; Sweep must then leave the same rows. A family kept for its replay still serves it after
-// the sweep: its rotated token reads as inactive with its request, and revoking the family hands
-// its credential to Reused and ends every one of its rows.
 func TestTheRefreshSweepDeletesExactlyTheRowsTheRuleDeletes(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
