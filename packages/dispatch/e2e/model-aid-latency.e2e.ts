@@ -263,8 +263,8 @@ test("Define shows its meaning at the model's speed", async ({ page }, testInfo)
     await page.keyboard.press("d");
     const press = await pressEnded(page, PRESS_LIMIT_MS);
     if (!OWN_MODEL && press.outcome === "shown") {
-      expect(press.wordsAt, "the meaning appears before the completed reply").toBeLessThan(
-        press.wholeAt
+      expect(press.firstWordMs, "the meaning appears before the completed reply").toBeLessThan(
+        press.wholeMs
       );
     }
     await page.keyboard.press("Escape");
