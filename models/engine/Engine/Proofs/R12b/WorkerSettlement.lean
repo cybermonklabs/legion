@@ -177,6 +177,372 @@ theorem workerShutdown (faulty : Bool) :
     (applyStop faulty)) (releaseSlot faulty), ?_, ?_, ?_, ?_, ?_⟩
   all_goals cases faulty <;> rfl
 
+open RuleRunner (RequestRef ReplyPayload SenderState SenderStep SenderAction)
+
+private def grantRef : RequestRef := .grant 3
+private def terminalRef : RequestRef := .terminal 4
+private def grantReply : ReplyPayload := .grant (.committed ⟨0, 2⟩)
+private def terminalReply : ReplyPayload := .terminal .committed
+
+private def offer (s : SenderState) (req : RequestRef) : SenderState :=
+  { s with offered := put s.offered req (some ()) }
+
+private def arrive (s : SenderState) (req : RequestRef) : SenderState :=
+  { s with arrived := put s.arrived req (some ()) }
+
+private def receive (s : SenderState) (req : RequestRef) (reply : ReplyPayload) : SenderState :=
+  { s with reply := put s.reply req (some reply), offered := put s.offered req none,
+    arrived := put s.arrived req none, expired := put s.expired req none }
+
+private def grantOffered := offer {} grantRef
+private def grantArrived := arrive grantOffered grantRef
+private def grantReceived := receive grantArrived grantRef grantReply
+private def terminalOffered := offer grantReceived terminalRef
+private def terminalArrived := arrive terminalOffered terminalRef
+def settledSender := receive terminalArrived terminalRef terminalReply
+
+private theorem grantNotWork (id : Nat) : grantRef ≠ .work id := by
+  change RequestRef.grant 3 ≠ .work id
+  intro h
+  cases h
+
+private theorem terminalNotWork (id : Nat) : terminalRef ≠ .work id := by
+  change RequestRef.terminal 4 ≠ .work id
+  intro h
+  cases h
+
+private theorem grantOfferedAt (faulty : Bool) :
+    SenderStep (settled faulty) {} .dispatch (.offer grantRef) grantOffered := by
+  cases faulty <;> exact .offer _ _ grantNotWork (by intro h; cases h) (by intro h; cases h) rfl rfl
+
+private theorem grantArrivedAt (faulty : Bool) :
+    SenderStep (settled faulty) grantOffered .daemon (.arrive grantRef) grantArrived :=
+  .arrive _ _ grantNotWork rfl rfl rfl
+
+private theorem grantReceivedAt (faulty : Bool) :
+    SenderStep (settled faulty) grantArrived .daemon (.receive grantRef) grantReceived := by
+  cases faulty <;> exact .receive _ _ grantReply grantNotWork (by intro h; cases h) rfl rfl rfl rfl
+
+private theorem terminalOfferedAt (faulty : Bool) :
+    SenderStep (settled faulty) grantReceived .dispatch (.offer terminalRef) terminalOffered := by
+  cases faulty <;> exact .offer _ _ terminalNotWork (by intro h; cases h) (by intro h; cases h) rfl rfl
+
+private theorem terminalArrivedAt (faulty : Bool) :
+    SenderStep (settled faulty) terminalOffered .agent (.arrive terminalRef) terminalArrived :=
+  .arrive _ _ terminalNotWork rfl rfl rfl
+
+private theorem terminalReceivedAt (faulty : Bool) :
+    SenderStep (settled faulty) terminalArrived .agent (.receive terminalRef) settledSender := by
+  cases faulty <;> exact .receive _ _ terminalReply terminalNotWork (by intro h; cases h) rfl rfl rfl rfl
+
+private noncomputable def finalSample (faulty : Bool) : Nat → RuleRunner.State
+  | 10 => runningCut faulty
+  | 11 => submitted faulty
+  | 12 => stopped faulty
+  | 13 => buffered faulty
+  | 14 => retired faulty
+  | _ + 15 => settled faulty
+  | n => (workerPrefix faulty).state n
+
+private def finalSender : Nat → SenderState
+  | 16 => grantOffered
+  | 17 => grantArrived
+  | 18 => grantReceived
+  | 19 => terminalOffered
+  | 20 => terminalArrived
+  | _ + 21 => settledSender
+  | _ => {}
+
+private def finalSignal : Nat → Option SenderAction
+  | 15 => some (.offer grantRef)
+  | 16 => some (.arrive grantRef)
+  | 17 => some (.receive grantRef)
+  | 18 => some (.offer terminalRef)
+  | 19 => some (.arrive terminalRef)
+  | 20 => some (.receive terminalRef)
+  | _ => none
+
+private def finalOwner (faulty : Bool) : Nat → Part
+  | 10 | 19 | 20 => .agent
+  | 11 | 15 | 18 => .dispatch
+  | 12 | 13 | 14 | 16 | 17 => .daemon
+  | n => (workerPrefix faulty).owner n
+
+private def finalEvent (faulty : Bool) : Nat → RuleRunner.Event
+  | 10 => .fleet submit
+  | 11 => .fleet answer
+  | 12 => .ingress (.stopFeed stopReceipt)
+  | 13 => .applyStop stopReceipt
+  | 14 => .fleet release
+  | n + 15 => ((finalSignal (n + 15)).map RuleRunner.Event.sender).getD (.fleet .tick)
+  | n => (workerPrefix faulty).event n
+
+private theorem legalFinal (faulty : Bool) (n : Nat) (bound : n < 21) :
+    ComposedStep (workerRules faulty) (finalSample faulty n) (finalSender n) (finalOwner faulty n)
+      (finalEvent faulty n) (finalSignal n) (finalSample faulty (n + 1)) (finalSender (n + 1)) := by
+  have first (m : Nat) (early : m < 10) := (workerPrefix faulty).valid m early
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later
+  · exact first 0 (by decide)
+  · exact first 1 (by decide)
+  · exact first 2 (by decide)
+  · exact first 3 (by decide)
+  · exact first 4 (by decide)
+  · exact first 5 (by decide)
+  · exact first 6 (by decide)
+  · exact first 7 (by decide)
+  · exact first 8 (by decide)
+  · exact first 9 (by decide)
+  · cases faulty <;> exact ⟨submitStop _, rfl, Or.inr (Or.inl trivial)⟩
+  · cases faulty <;> exact ⟨answerStop _, rfl, Or.inr (Or.inl trivial)⟩
+  · cases faulty <;> exact ⟨takeStop _, rfl, Or.inr (Or.inl trivial)⟩
+  · cases faulty <;> exact ⟨applyStop _, rfl, Or.inr (Or.inr ⟨.stopFeed stopReceipt, rfl, rfl⟩)⟩
+  · cases faulty <;> exact ⟨releaseSlot _, rfl, Or.inr (Or.inl trivial)⟩
+  · cases faulty <;> exact ⟨rfl, ⟨rfl, grantOfferedAt _⟩, Or.inr (Or.inl trivial)⟩
+  · cases faulty <;> exact ⟨rfl, ⟨rfl, grantArrivedAt _⟩, Or.inr (Or.inl trivial)⟩
+  · cases faulty <;> exact ⟨rfl, ⟨rfl, grantReceivedAt _⟩, Or.inr (Or.inl trivial)⟩
+  · cases faulty <;> exact ⟨rfl, ⟨rfl, terminalOfferedAt _⟩, Or.inr (Or.inl trivial)⟩
+  · cases faulty <;> exact ⟨rfl, ⟨rfl, terminalArrivedAt _⟩, Or.inr (Or.inl trivial)⟩
+  · cases faulty <;> exact ⟨rfl, ⟨rfl, terminalReceivedAt _⟩, Or.inr (Or.inl trivial)⟩
+  · omega
+
+/-- The concrete fair continuation begins only after both durable replies
+have been offered, arrived, and received at their designated owners. -/
+noncomputable def settledPrefix (faulty : Bool) : Prefix (workerRules faulty) 21 :=
+  ⟨finalSample faulty, finalSender, finalOwner faulty, finalEvent faulty, finalSignal, legalFinal faulty⟩
+
+#print axioms settledPrefix
+
+private theorem settledAttempts (faulty : Bool) (id : SessionId) (a : Attempt)
+    (found : (world (settled faulty)).daemon.attempts id = some a) : a.phase = .ended := by
+  have atStop : (NativeTiming.applyStop (buffered faulty).fleet stopReceipt).fleet.engine.world.daemon.attempts id =
+      some a := found
+  by_cases architect : id = 3
+  · subst id
+    cases faulty <;> cases atStop <;> rfl
+  · by_cases worker : id = workerId
+    · subst id
+      cases faulty <;> cases atStop <;> rfl
+    · have absent : (world (buffered faulty)).daemon.attempts id = none := by
+        cases faulty
+        · change put (fun _ : SessionId => (none : Option Attempt)) 3 (some _) id = none
+          simp [put, architect]
+        · change put (put (fun _ : SessionId => (none : Option Attempt)) 3 (some _)) workerId (some _) id = none
+          simp [put, architect, worker]
+      change ((world (buffered faulty)).daemon.attempts id).map _ = some a at atStop
+      rw [absent] at atStop
+      cases atStop
+
+private theorem settledNoCandidate (faulty : Bool) (i : IssueId) (row : Issue) (route : Admission.Route) :
+    ¬ (fleet (settled faulty)).admission.candidate i row route := by
+  intro ready
+  by_cases exactIssue : i = 0
+  · subst i
+    have current : (world (settled faulty)).dispatch.issues 0 = some parked := by cases faulty <;> rfl
+    have same := Option.some.inj (ready.1.1.symm.trans current)
+    subst row
+    cases route
+    · cases ready.2.1
+    · rcases ready.2.1 with h | h | h | h | h <;> cases h
+  · have published := ready.1.2.2
+    cases faulty <;>
+      change put (fun _ : IssueId => (none : Option Admission.Eligibility)) 0 (some _) i = some _ at published
+    all_goals simp [put, exactIssue] at published
+
+private theorem settledMailComplete (faulty : Bool) (req : RequestRef)
+    (durable : RuleRunner.DurableReply (settled faulty) req ≠ none) : settledSender.reply req ≠ none := by
+  cases req with
+  | grant id =>
+    by_cases exactId : id = 3
+    · subst id; intro h; cases h
+    · have absent : RuleRunner.DurableReply (settled faulty) (.grant id) = none := by
+        cases faulty <;>
+          change (put (fun _ : Nat => (none : Option Admission.Reply)) 3 (some _) id).map ReplyPayload.grant = none
+        all_goals simp [put, exactId]
+      exact (durable absent).elim
+  | terminal id =>
+    by_cases exactId : id = 4
+    · subst id; intro h; cases h
+    · have absent : RuleRunner.DurableReply (settled faulty) (.terminal id) = none := by
+        cases faulty <;>
+          change (put (fun _ : Nat => none) 4 (some _) id).map ReplyPayload.terminal = none
+        all_goals simp [put, exactId]
+      exact (durable absent).elim
+  | work id => cases faulty <;> exact (durable rfl).elim
+  | parent id => cases faulty <;> exact (durable rfl).elim
+
+theorem settledWorkerQuiet (faulty : Bool) : Settled.CutQuiet (settled faulty) settledSender := by
+  have drainDefault (i : IssueId) : (settled faulty).native.drain.control i = none := by cases faulty <;> rfl
+  have ledger (i : IssueId) :
+      (∃ mode, ((settled faulty).native.drain.ledger (settled faulty).fleet i).phase = .active mode) ∧
+      ((settled faulty).native.drain.ledger (settled faulty).fleet i).process = .running := by
+    unfold NativeDrain.State.ledger
+    rw [drainDefault]
+    cases (NativeDrain.world (settled faulty).fleet).dispatch.issues i <;> exact ⟨⟨_, rfl⟩, rfl⟩
+  refine {
+    unattached := ?_, ungapped := ?_, untracked := ?_, unbuffered := ?_, unqueued := ?_,
+    ready := ?_, noReleaseActor := ?_, ended := settledAttempts faulty, noCandidate := settledNoCandidate faulty,
+    noSlot := ?_, noAge := ?_, noRetry := ?_, noWait := ?_, noAsk := ?_, noReport := ?_, noDecision := ?_,
+    noWork := ?_, noParentPending := ?_, noParentOwed := ?_, noParentChoice := ?_, noParentDecision := ?_,
+    noFailure := ?_, noWorkerDue := ?_, noSavedReady := ?_, noOutcome := ?_, noRecorded := ?_,
+    ledgerActive := fun i => (ledger i).1, ledgerRunning := fun i => (ledger i).2, grantAnswered := ?_,
+    terminalAnswered := ?_, mailReceived := settledMailComplete faulty, notOffered := ?_, notExpired := ?_ }
+  all_goals try (cases faulty <;> first | rfl | exact ⟨0, rfl⟩ | exact (fun _ => rfl) | exact (fun _ _ => rfl))
+  · intro id grant present
+    by_cases eq : id = 3
+    · subst id; cases faulty <;> (intro h; cases h)
+    · cases faulty <;> change put (fun _ : Nat => none) 3 (some _) id = some grant at present
+      all_goals simp [put, eq] at present
+  · intro id req present
+    by_cases eq : id = 4
+    · subst id; cases faulty <;> (intro h; cases h)
+    · cases faulty <;> change put (fun _ : Nat => none) 4 (some _) id = some req at present
+      all_goals simp [put, eq] at present
+  · intro req
+    by_cases g : req = grantRef <;> by_cases t : req = terminalRef <;>
+      simp [settledSender, terminalArrived, terminalOffered, grantReceived, grantArrived, grantOffered,
+        offer, arrive, receive, put, g, t]
+  · intro req
+    simp [settledSender, terminalArrived, terminalOffered, grantReceived, grantArrived, grantOffered,
+      offer, arrive, receive, put]
+
+#print axioms settledWorkerQuiet
+
+private def workerEntries : Nat → Option Input
+  | 0 => some (.dispatch (.base (.engine (.engine (.create 0)))))
+  | 1 => some (.eligibility RuleRunner.grantLaunchVerdict)
+  | 8 => some (.ready workerId)
+  | 10 => some (.agent submit)
+  | 12 => some (.stopFeed stopReceipt)
+  | 16 => some (.senderAccepted grantRef)
+  | 19 => some (.senderAccepted terminalRef)
+  | _ => none
+
+private def workerTakes (faulty : Bool) (i : Nat) : Bool := faulty || i != 8
+
+def workerInput (faulty : Bool) : InputTrace :=
+  sampleScript workerEntries (workerTakes faulty) {}
+
+@[simp] private theorem workerInputAt (faulty : Bool) (n : Nat) :
+    (workerInput faulty).at n = if workerTakes faulty n then workerEntries n else none := by simp [workerInput]
+
+private theorem workerRequired (faulty : Bool) (n : Nat) (entry : Input)
+    (listed : workerEntries n = some entry) (required : ¬ ResponseInput entry) : workerTakes faulty n = true := by
+  by_cases optional : n = 8
+  · subst n
+    have known : Input.ready workerId = entry := Option.some.inj listed
+    subst entry
+    exact (required trivial).elim
+  · cases faulty <;> simp [workerTakes, optional]
+
+theorem workerArrivalsMatch : MatchedArrivals (workerInput false) (workerInput true) 6 false := by
+  apply sampleScriptMatches
+  · intro n early
+    have notReady : n ≠ 8 := by omega
+    simp [workerTakes, notReady]
+  · intro n entry listed required
+    exact (workerRequired false n entry listed required).trans (workerRequired true n entry listed required).symm
+
+local macro "worker_samples " n:Lean.Parser.Tactic.elimTarget : tactic =>
+  `(tactic| rcases $n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later)
+
+private theorem runLabels {faulty : Bool} (tail : Runner (workerRules faulty)) (uniform atCut mail)
+    (tailLabels : ∀ n, tail.owner n = .daemon ∧ tail.event n = .fleet .tick ∧ tail.senderEvent n = none) :
+    let r := (settledPrefix faulty).join tail uniform atCut mail
+    ∀ n, r.owner n = finalOwner faulty n ∧ r.event n = finalEvent faulty n ∧ r.senderEvent n = finalSignal n := by
+  intro r n
+  let p := settledPrefix faulty
+  by_cases early : n < 21
+  · exact (p.joinBefore tail uniform atCut mail).2 n early
+  · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_lt early)
+    rw [p.joinOwnerAtTail tail uniform atCut mail k, p.joinEventAtTail tail uniform atCut mail k,
+      p.joinSenderEventAtTail tail uniform atCut mail k]
+    rw [Nat.add_comm 21 k]
+    cases k <;> exact tailLabels _
+
+attribute [local simp] workerEntries workerTakes finalOwner finalEvent finalSignal settledPrefix
+attribute [local simp] nativeInputAt Input.isNativeIntake timedEvent RuleRunner.Event.capturedFleet DispatchCommand
+attribute [local simp] RuleRunner.EligibilityVerdict.event grantRef terminalRef
+
+set_option maxHeartbeats 1000000 in
+theorem workerInputsFit {faulty : Bool} (tail : Runner (workerRules faulty)) (uniform atCut mail)
+    (tailLabels : ∀ n, tail.owner n = .daemon ∧ tail.event n = .fleet .tick ∧ tail.senderEvent n = none) :
+    CausalInputs ((settledPrefix faulty).join tail uniform atCut mail) (workerInput faulty) := by
+  let p := settledPrefix faulty
+  let r := p.join tail uniform atCut mail
+  have states := (p.joinBefore tail uniform atCut mail).1
+  have marks := runLabels tail uniform atCut mail tailLabels
+  have owns (n : Nat) := (marks n).1
+  have takes (n : Nat) := (marks n).2.1
+  have signals (n : Nat) := (marks n).2.2
+  change CausalInputs r (workerInput faulty)
+  unfold CausalInputs FitsInputs NativeInputsFit
+  refine ⟨⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩,
+    ?_, ?_, ?_⟩
+  · intro n entry
+    rw [takes]
+    cases faulty <;> worker_samples n <;> simp [workerPrefix, labels, submit, answer, release]
+  · intro n entry intake
+    rw [takes]
+    cases faulty <;> worker_samples n <;> simp [workerPrefix, labels, submit, answer, release] <;>
+      (intro h; cases h <;> cases intake)
+  · intro n id; rw [takes]
+    cases faulty <;> worker_samples n <;> simp [workerPrefix, labels]
+  · intro n receipt; rw [takes]
+    cases faulty <;> worker_samples n <;> simp [workerPrefix, labels]
+  · intro n id; simp only [Seen, takes]
+    cases faulty <;> worker_samples n <;> simp [workerPrefix, labels, submit, answer, release] <;>
+      (intro equal; subst id; exact ⟨8, by decide, rfl⟩)
+  · intro n ask; simp only [Seen, takes]
+    cases faulty <;> worker_samples n <;> simp [workerPrefix, labels, submit, answer, release]
+  · intro n episode; simp only [Seen, takes]
+    cases faulty <;> worker_samples n <;> simp [workerPrefix, labels, submit, answer, release]
+  · intro n episode; rw [takes]; cases faulty <;> worker_samples n <;> simp [workerPrefix, labels]
+  · intro n id; rw [takes]; cases faulty <;> worker_samples n <;> simp [workerPrefix, labels]
+  · intro n; rw [takes]; cases faulty <;> worker_samples n <;> simp [workerPrefix, labels]
+  · intro n e; rw [takes, owns, signals]
+    cases faulty <;> worker_samples n <;> simp [workerPrefix, labels, owners] <;>
+      (intro equal; cases equal; rfl)
+  · intro n req; rw [signals]; cases faulty <;> worker_samples n <;> simp
+  · intro n req; rw [signals]; cases faulty <;> worker_samples n <;> simp
+  · intro n req; rw [signals]; cases faulty <;> worker_samples n <;> simp
+  · intro n e; rw [owns, takes]
+    cases faulty <;> worker_samples n <;> simp [workerPrefix, labels, owners]
+  · intro n e; simp only [Seen, takes, owns]
+    cases faulty <;> worker_samples n <;> simp [workerPrefix, labels, owners, submit, answer, release] <;>
+      first | (intro equal; cases equal; simp) | trivial
+  · exact sampleScriptDelivers (workerRequired faulty)
+  · exact sampleScriptListed
+  · exact sampleScriptOrdered
+  · exact ((states 0 (by decide)).1 ▸ (by cases faulty <;> rfl))
+  · intro n id; rw [takes]
+    cases faulty <;> worker_samples n <;> simp [workerPrefix, labels]
+    intro same
+    subst id
+    refine ⟨7, by decide, key, (congrArg timedEvent (takes 7)).trans rfl, ?_, ?_⟩
+    · rw [(states 8 (by decide)).1]; rfl
+    · rw [(states 8 (by decide)).1]; rfl
+  · intro n receipt; rw [takes]
+    cases faulty <;> worker_samples n <;> simp [workerPrefix, labels]
+    all_goals
+      intro same
+      subst receipt
+      refine ⟨11, by decide, ?_⟩
+      refine ⟨?_, working, parked, ?_, ?_, rfl, (by intro h; cases h), rfl, rfl⟩
+      · rw [owns]; rfl
+      · rw [(states 11 (by decide)).1]; rfl
+      · rw [(states 12 (by decide)).1]; rfl
+  · intro n req
+    cases faulty <;> worker_samples n <;> simp
+    all_goals
+      intro same
+      subst req
+      first
+      | (refine ⟨16, Nat.le_refl _, ?_⟩; rw [(states 16 (by decide)).1]; intro h; cases h)
+      | (refine ⟨19, Nat.le_refl _, ?_⟩; rw [(states 19 (by decide)).1]; intro h; cases h)
+
+#print axioms workerArrivalsMatch
+#print axioms workerInputsFit
+
 #print axioms workerShutdown
 
 end Engine.V7.Proofs.R12b.WorkerTrace

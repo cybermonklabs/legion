@@ -299,7 +299,7 @@ private def samples (faulty : Bool) : Nat → RuleRunner.State
   | 9 => if faulty then workerBuffered else quietHistory 3
   | _ => if faulty then workerRunning else quietHistory 4
 
-private def labels (faulty : Bool) : Nat → RuleRunner.Event
+def labels (faulty : Bool) : Nat → RuleRunner.Event
   | 0 => RuleRunner.grantLaunchEvent 0
   | 1 => RuleRunner.grantLaunchEvent 1
   | 2 => RuleRunner.grantLaunchEvent 2
@@ -311,7 +311,7 @@ private def labels (faulty : Bool) : Nat → RuleRunner.Event
   | 8 => if faulty then .ingress (.ready workerId) else .fleet rebootLabel
   | _ => if faulty then .acceptReady workerId else .fleet rebootLabel
 
-private def owners : Nat → Part
+def owners : Nat → Part
   | 0 | 1 | 3 => .dispatch
   | _ => .daemon
 
