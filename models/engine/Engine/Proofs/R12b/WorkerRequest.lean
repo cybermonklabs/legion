@@ -4,6 +4,44 @@ namespace Engine.V7.Proofs.R12b
 
 open Engine.V6 Contracts TimedFleet
 
+private theorem workWritePreserves {row authority writer id payload before after req work}
+    (wrote : V3.writeWork row authority writer id payload before = some after)
+    (present : before req = some work) : after req = some work := by
+  unfold V3.writeWork at wrote
+  split at wrote
+  · cases old : before id with
+    | none =>
+      rw [old] at wrote
+      cases Option.some.inj wrote
+      by_cases same : req = id
+      · subst req
+        rw [old] at present
+        cases present
+      · simpa only [put, ite_eq_right same] using present
+    | some prior =>
+      rw [old] at wrote
+      split at wrote
+      · cases Option.some.inj wrote
+        exact present
+      · cases wrote
+  · cases wrote
+
+/-- Later Dispatch commits may add requests but cannot erase the request
+that authorized a worker whose first turn is still in flight. -/
+theorem originalWorldRetainsWorkerRequest {s t : World} {p action issue req work}
+    (step : Move s p action t) (present : s.dispatch.work issue req = some work) :
+    t.dispatch.work issue req = some work := by
+  cases step <;> try exact present
+  case commitWork =>
+    expose_names
+    by_cases same : issue = owed.key.issue
+    · subst issue
+      have saved := workWritePreserves check present
+      simpa only [ite_eq_left rfl] using saved
+    · simpa only [ite_eq_right same] using present
+
+#print axioms originalWorldRetainsWorkerRequest
+
 private def RequestedFor (s : RuleRunner.State) (key : EscalationKey) (id : SessionId) : Prop :=
   ∃ req work, (world s).dispatch.work key.issue req = some work ∧
     req.runEpoch = key.epoch ∧ work.worker = id
