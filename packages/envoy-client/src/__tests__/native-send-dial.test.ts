@@ -1022,6 +1022,7 @@ const UNREACHED_HOST: NativeHost = {
   waitsForNewerReader: () => {},
   withheldCopies: () => {},
   refusedCopies: async () => "applied",
+  contextIsNew: async () => "known",
 };
 
 describe("the bounded dial at a native session's start", () => {

@@ -94,6 +94,9 @@ describe.skipIf(!nativeClusterEnabled)("the native cluster and its stand-ins", (
     async ready(store) {
       harness = await store("harness");
       catchup = await catchupStandIn({ connection: await store("catchup") });
+      // The rig's session sends tail checks with no registration of its own: a head held as
+      // registered answers them with the tail, as a registered context's would be.
+      catchup.tailState(SID, CTX, { state: "registered" });
       roles = await roleStandIn({
         connection: await store("roles"),
         project: PROJECT,

@@ -32,10 +32,11 @@ import { endNativeSession } from "../native/session-end";
 // A context's follow and unfollow on the three-server cluster with the catch-up stand-in: each is
 // one change under a change id every retry keeps, applied by its commit answer, one at a time in
 // call order; a change refused `retired` or `unknown` takes the tail check first, then the
-// registration again and its gap, or no gap where another instance registered the context in
-// between; a retry whose change record aged out is applied as a new change; and a retirement
-// refused `unknown` for a lost retired head takes the same path while the session runs on in a
-// new context, and is only reported at the session's end. Run it alone:
+// challenge's report and the registration again with `acknowledges`, or no gap where another
+// instance registered the context in between; a retry whose change record aged out is applied as
+// a new change; and a retirement refused `unknown` for a lost retired head takes the same path
+// while the session runs on in a new context, and is only reported at the session's end. Run it
+// alone:
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-session-changes.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
@@ -75,6 +76,17 @@ function gaps(host: HostStandIn, sid: string, step: "called" | "effect"): string
     .events()
     .filter((event) => event.session === sid && event.item === "gap" && event.step === step)
     .map((event) => event.key);
+}
+
+/** The context gaps `host` was asked to report for session `sid`, in order: each kind, with the
+ *  retirement record's sequence for `context_retired`. */
+function contextGaps(host: HostStandIn, sid: string): string[] {
+  return host
+    .reports()
+    .filter((report) => report.session === sid)
+    .map((report) =>
+      report.kind === "context_retired" ? `${report.kind} ${report.retirementSeq}` : report.kind
+    );
 }
 
 describe.skipIf(!nativeClusterEnabled)("a context's follow and unfollow", () => {
@@ -212,7 +224,7 @@ describe.skipIf(!nativeClusterEnabled)("a context's follow and unfollow", () => 
     // The host's follows are not what a registration sends from now on: the library's set is.
     host.setFollows([]);
     await registerAgain(APPLIED, clock);
-    expect(catchup.requestsOf("register", APPLIED)[1]?.request).toMatchObject({
+    expect(catchup.requestsOf("register", APPLIED).at(-1)?.request).toMatchObject({
       topics: [SEED, TOPIC_A, TOPIC_B],
     });
   });
@@ -247,7 +259,9 @@ describe.skipIf(!nativeClusterEnabled)("a context's follow and unfollow", () => 
     const again = await settled("a second unfollow", session.unfollow([TOPIC_A]));
     expect(again.change).not.toBe(commit.change);
     await registerAgain(UNFOLLOWED, clock);
-    expect(catchup.requestsOf("register", UNFOLLOWED)[1]?.request).toMatchObject({ topics: [] });
+    expect(catchup.requestsOf("register", UNFOLLOWED).at(-1)?.request).toMatchObject({
+      topics: [],
+    });
   });
 
   test("the changes of a context go one at a time in call order: the second is sent only once the first is applied", async () => {
@@ -277,9 +291,10 @@ describe.skipIf(!nativeClusterEnabled)("a context's follow and unfollow", () => 
     expect(catchup.follows(sid, ctx)).toEqual([TOPIC_A]);
   });
 
-  test("the pending follow and the next change wait until recovery has reported its context gap", async () => {
+  test("the pending follow and the next change wait until recovery has reported its context gap, and the registration again goes only after the report", async () => {
     const { sid, ctx } = RECOVERY;
     const { clock, host, session } = await begin(RECOVERY);
+    const registrations = catchup.requestsOf("register", RECOVERY).length;
     host.authorityUnavailable(true);
     catchup.tailState(sid, ctx, { state: "retired", retirementSeq: 17 });
     const following = session.follow([TOPIC_A]);
@@ -290,9 +305,7 @@ describe.skipIf(!nativeClusterEnabled)("a context's follow and unfollow", () => 
       expect(catchup.applied(sid, ctx)).toEqual([]);
       expect(catchup.requestsOf("follow", RECOVERY)).toHaveLength(1);
       expect(catchup.requestsOf("unfollow", RECOVERY)).toEqual([]);
-      expect(catchup.requestsOf("register", RECOVERY)[1]?.request).toMatchObject({
-        topics: [SEED],
-      });
+      expect(catchup.requestsOf("register", RECOVERY)).toHaveLength(registrations);
     } finally {
       host.authorityUnavailable(false);
       clock.advance(periods.hostRetryMs);
@@ -303,7 +316,12 @@ describe.skipIf(!nativeClusterEnabled)("a context's follow and unfollow", () => 
       { verb: "follow", topics: [TOPIC_A], answer: followed },
       { verb: "unfollow", topics: [SEED], answer: unfollowed },
     ]);
-    expect(gaps(host, sid, "effect")).toEqual(["context context_retired 17"]);
+    expect(catchup.requestsOf("register", RECOVERY).at(-1)?.request).toMatchObject({
+      topics: [SEED],
+      acknowledges: { reason: "retired", retirement: { seq: 17 } },
+    });
+    expect(gaps(host, sid, "effect")).toHaveLength(1);
+    expect(contextGaps(host, sid)).toEqual(["context_retired 17", "context_retired 17"]);
   });
 
   test("a follow refused bare with a word that is no retry and neither retired nor unknown, or answered with a Services error, is returned to the caller with nothing changed, a follow of no topic is refused before anything is sent, and the next change goes on", async () => {
@@ -349,12 +367,12 @@ describe.skipIf(!nativeClusterEnabled)("a context's follow and unfollow", () => 
       { verb: "follow", topics: [TOPIC_B], answer: later },
     ]);
     await registerAgain(REFUSED, clock);
-    expect(catchup.requestsOf("register", REFUSED)[1]?.request).toMatchObject({
+    expect(catchup.requestsOf("register", REFUSED).at(-1)?.request).toMatchObject({
       topics: [SEED, TOPIC_B],
     });
   });
 
-  test("a follow refused retired takes the tail check first, then the registration again with the follow set still without it, one context_retired gap from the retirement's position, and the follow sent again under its change id and applied", async () => {
+  test("a follow refused retired takes the tail check first, then one context_retired report of the challenge's retirement pair, then the registration again with the follow set still without it and `acknowledges`, and the follow sent again under its change id and applied", async () => {
     const { sid, ctx } = RETIRED;
     const { host, session } = await begin(RETIRED);
     const from = verbsOf(RETIRED).length;
@@ -366,13 +384,16 @@ describe.skipIf(!nativeClusterEnabled)("a context's follow and unfollow", () => 
       "the recovered registration's view accounted",
       (position) => position.registration_seq === commit.registration_seq && position.read_seq > 0
     );
-    expect(gaps(host, sid, "called")).toEqual(["context context_retired 7"]);
+    expect(contextGaps(host, sid)).toEqual(["context_retired 7"]);
 
     // The refusal, the tail check, the registration again, the tail check it asks, the follow.
     expect(changeVerbs(RETIRED, from)).toEqual(["follow", "tail", "register", "tail", "follow"]);
     const sent = catchup.requestsOf("follow", RETIRED);
     expect(changeOf(sent[1])).toBe(changeOf(sent[0]));
-    expect(catchup.requestsOf("register", RETIRED)[1]?.request).toMatchObject({ topics: [SEED] });
+    expect(catchup.requestsOf("register", RETIRED).at(-1)?.request).toMatchObject({
+      topics: [SEED],
+      acknowledges: { reason: "retired", retirement: { seq: 7 } },
+    });
     const again = catchup.registered(sid, ctx)[1];
     expect(commit).toMatchObject({
       change: changeOf(sent[0]),
@@ -381,7 +402,7 @@ describe.skipIf(!nativeClusterEnabled)("a context's follow and unfollow", () => 
     expect(catchup.follows(sid, ctx)).toEqual([SEED, TOPIC_A]);
   });
 
-  test("a follow refused unknown takes the tail check first, then the registration again, one context_unknown gap, and the follow sent again under its change id and applied", async () => {
+  test("a follow refused unknown takes the tail check first, then one context_unknown report, then the registration again with `acknowledges`, and the follow sent again under its change id and applied", async () => {
     const { sid, ctx } = UNKNOWN;
     const { host, session } = await begin(UNKNOWN);
     const from = verbsOf(UNKNOWN).length;
@@ -391,20 +412,24 @@ describe.skipIf(!nativeClusterEnabled)("a context's follow and unfollow", () => 
     expect(changeVerbs(UNKNOWN, from)).toEqual(["follow", "tail", "register", "tail", "follow"]);
     const sent = catchup.requestsOf("follow", UNKNOWN);
     expect(changeOf(sent[1])).toBe(changeOf(sent[0]));
-    expect(catchup.requestsOf("register", UNKNOWN)[1]?.request).toMatchObject({ topics: [SEED] });
+    expect(catchup.requestsOf("register", UNKNOWN).at(-1)?.request).toMatchObject({
+      topics: [SEED],
+      acknowledges: { reason: "unknown" },
+    });
     expect(commit).toMatchObject({
       change: changeOf(sent[0]),
       registration_seq: catchup.registered(sid, ctx)[1]?.commit.registration_seq,
     });
     expect(catchup.follows(sid, ctx)).toEqual([SEED, TOPIC_A]);
     await until("the gap shown", () => gaps(host, sid, "effect").length > 0);
-    expect(gaps(host, sid, "called")).toEqual(["context context_unknown"]);
+    expect(contextGaps(host, sid)).toEqual(["context_unknown"]);
   });
 
   test("a follow refused retired while another instance of the session registers the context again before the tail check is sent again against that registration, which the library then holds, and reports no gap", async () => {
     const { sid, ctx } = RECHECK;
     const { host, session } = await begin(RECHECK);
     const from = verbsOf(RECHECK).length;
+    const registered = catchup.requestsOf("register", RECHECK).length;
     catchup.tailState(sid, ctx, { state: "retired", retirementSeq: 9 });
     catchup.registerOnRefusal(sid, ctx);
     const commit = await settled("the follow", session.follow([TOPIC_A]));
@@ -415,14 +440,20 @@ describe.skipIf(!nativeClusterEnabled)("a context's follow and unfollow", () => 
         session: sid,
         mailbox: "context",
         kind: "context_retired",
+        ctx,
+        recordKey: "9".repeat(64),
         retirementSeq: 9n,
+        retirementStream: "n".repeat(32),
         reload: [],
       })
     );
 
-    // The tail check answered the tail: no registration by this instance.
-    expect(changeVerbs(RECHECK, from)).toEqual(["follow", "tail", "follow"]);
-    expect(catchup.requestsOf("register", RECHECK)).toHaveLength(1);
+    // The tail checks, the refused follow's and the one the other instance's registration marker
+    // asks for, answered the tail: no registration by this instance.
+    const verbs = changeVerbs(RECHECK, from);
+    expect(verbs.filter((verb) => verb !== "tail")).toEqual(["follow", "follow"]);
+    expect(verbs.slice(0, 2)).toEqual(["follow", "tail"]);
+    expect(catchup.requestsOf("register", RECHECK)).toHaveLength(registered);
     const registrations = catchup.registered(sid, ctx);
     expect(registrations).toHaveLength(2);
     const sent = catchup.requestsOf("follow", RECHECK);
@@ -441,7 +472,7 @@ describe.skipIf(!nativeClusterEnabled)("a context's follow and unfollow", () => 
         position.registration_seq === registrations[1]?.commit.registration_seq &&
         position.read_seq > 0
     );
-    expect(gaps(host, sid, "called")).toEqual(["context context_retired 9"]);
+    expect(contextGaps(host, sid)).toEqual(["context_retired 9"]);
   });
 
   test("a follow retried after its change record aged out, against the registration in force, is applied again as the host's intent now, with no refusal and no gap", async () => {
@@ -466,7 +497,7 @@ describe.skipIf(!nativeClusterEnabled)("a context's follow and unfollow", () => 
     expect(gaps(host, sid, "called")).toEqual([]);
   });
 
-  test("a follow retried after its change record aged out, against a retired head, is refused retired and takes the refusal path: the tail check, the registration again without it, one context_retired gap, and the follow sent again and applied", async () => {
+  test("a follow retried after its change record aged out, against a retired head, is refused retired and takes the refusal path: the tail check, one context_retired report, the registration again without it, and the follow sent again and applied", async () => {
     const { sid, ctx } = AGED_RETIRED;
     const { clock, host, session } = await begin(AGED_RETIRED);
     catchup.dropAnswer("follow");
@@ -489,7 +520,7 @@ describe.skipIf(!nativeClusterEnabled)("a context's follow and unfollow", () => 
     expect(sent).toHaveLength(3);
     expect(new Set(sent.map(changeOf))).toEqual(new Set([commit.change]));
     // The first application's answer never reached the library, so its set holds no TOPIC_A.
-    expect(catchup.requestsOf("register", AGED_RETIRED)[1]?.request).toMatchObject({
+    expect(catchup.requestsOf("register", AGED_RETIRED).at(-1)?.request).toMatchObject({
       topics: [SEED],
     });
     expect(commit).toMatchObject({
@@ -501,10 +532,10 @@ describe.skipIf(!nativeClusterEnabled)("a context's follow and unfollow", () => 
     ]);
     expect(catchup.follows(sid, ctx)).toEqual([SEED, TOPIC_A]);
     await until("the gap shown", () => gaps(host, sid, "effect").length > 0);
-    expect(gaps(host, sid, "called")).toEqual(["context context_retired 11"]);
+    expect(contextGaps(host, sid)).toEqual(["context_retired 11"]);
   });
 
-  test("a change of scope's retirement of the old context refused unknown for a retired head that carries lost takes the tail check, registers the old context again with its follow set, reports context_unknown, and sends the retirement again under its change id, applied", async () => {
+  test("a change of scope's retirement of the old context refused unknown for a retired head that carries lost takes the tail check, reports context_unknown, registers the old context again with its follow set and `acknowledges`, and sends the retirement again under its change id, applied", async () => {
     const clock = drivenClock(START_MS);
     const host = hostStandIn({
       directory: hostDirectory(),
@@ -563,10 +594,11 @@ describe.skipIf(!nativeClusterEnabled)("a context's follow and unfollow", () => 
       retired: true,
     });
     expect(changeVerbs(SCOPE_OLD, from)).toEqual(["retire", "tail", "register", "retire"]);
-    expect(catchup.requestsOf("register", SCOPE_OLD)[1]?.request).toMatchObject({
+    expect(catchup.requestsOf("register", SCOPE_OLD).at(-1)?.request).toMatchObject({
       topics: [SEED],
+      acknowledges: { reason: "unknown" },
     });
-    expect(gaps(host, SCOPE_OLD.sid, "called")).toEqual(["context context_unknown"]);
+    expect(contextGaps(host, SCOPE_OLD.sid)).toEqual(["context_unknown"]);
   });
 
   test("the end of a session whose retirement is refused unknown for a retired head that carries lost reports that answer and sends no tail check and no registration", async () => {

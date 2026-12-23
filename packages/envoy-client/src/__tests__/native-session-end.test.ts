@@ -19,7 +19,7 @@ import {
 } from "../../test/native/cluster";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { REGISTRATION_STREAM } from "../../test/native/frame-builders";
-import { hostStandIn } from "../../test/native/host-stand-in";
+import { type HostStandIn, hostStandIn } from "../../test/native/host-stand-in";
 import { clusterHooks, START_MS, startSession, TOKEN } from "../../test/native/session-harness";
 import { startStallProxy } from "../../test/stall-proxy";
 import { CatchupClient } from "../native/catchup-client";
@@ -62,6 +62,7 @@ const FAILED = contextsOf("sess-end-failed", 2);
 const SUSPENDED = contextsOf("sess-end-suspended", 1);
 const QUIET = contextsOf("sess-end-quiet", 2);
 const RUNNING = contextsOf("sess-end-running", 2);
+const REFUSED = contextsOf("sess-end-refused", 2);
 
 /** A heartbeat the rows move the clock to; the presence falls far past every move. */
 const periods = nativePeriods({ heartbeatMs: 60_000, presenceMs: 24 * 60 * 60 * 1000 });
@@ -138,7 +139,7 @@ function present<T>(value: T | undefined, what: string): T {
 
 describe.skipIf(!nativeClusterEnabled)("the end of a native session", () => {
   const cluster = nativeCluster(clusterDirectory, {
-    sessions: [...ALL, ...RETRIED, ...FAILED, ...SUSPENDED, ...QUIET, ...RUNNING].map(
+    sessions: [...ALL, ...RETRIED, ...FAILED, ...SUSPENDED, ...QUIET, ...RUNNING, ...REFUSED].map(
       (context) => context.user
     ),
   });
@@ -164,15 +165,20 @@ describe.skipIf(!nativeClusterEnabled)("the end of a native session", () => {
     await Promise.all(sessions.splice(0).map((session) => session.close()));
   });
 
-  /** Starts every context of `contexts` on `clock`, each traced, and waits until each has
-   *  registered and its first read was answered. */
+  /** Starts every context of `contexts` on `clock`, each traced and with a host of its own, and
+   *  waits until each has registered and its first read was answered. */
   async function begin(
     contexts: readonly SessionContext[],
     clock: DrivenClock,
     servers: (index: number) => readonly string[] | undefined = () => undefined
-  ): Promise<{ readonly sessions: NativeSession[]; readonly traces: Traced[] }> {
+  ): Promise<{
+    readonly sessions: NativeSession[];
+    readonly traces: Traced[];
+    readonly hosts: HostStandIn[];
+  }> {
     const started: NativeSession[] = [];
     const traces: Traced[] = [];
+    const hosts: HostStandIn[] = [];
     for (const [index, { token, user }] of contexts.entries()) {
       const { trace, connect } = traced(user);
       const host = hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
@@ -190,11 +196,12 @@ describe.skipIf(!nativeClusterEnabled)("the end of a native session", () => {
       sessions.push(session);
       started.push(session);
       traces.push(trace);
+      hosts.push(host);
     }
     for (const { user } of contexts) {
       await until("the context's first read", () => catchup.requestsOf("catchup", user).length > 0);
     }
-    return { sessions: started, traces };
+    return { sessions: started, traces, hosts };
   }
 
   /** The non-empty list of `contexts`, the end operation's argument. */
@@ -359,7 +366,7 @@ describe.skipIf(!nativeClusterEnabled)("the end of a native session", () => {
     });
     expect(await tail(userOf(retired?.context))).toMatchObject({
       type: "answer",
-      value: { refusal: { code: "retired" } },
+      value: { challenge: { challenge: { reason: "retired" } } },
     });
   });
 
@@ -413,6 +420,7 @@ describe.skipIf(!nativeClusterEnabled)("the end of a native session", () => {
 
     catchup.hold("retire");
     const publishedBefore = [firstTrace.published.length, secondTrace.published.length];
+    const registeredBefore = QUIET.map(({ user }) => catchup.requestsOf("register", user).length);
     const ending = endNativeSession(every(contexts));
     await until("both retirements", () =>
       QUIET.every(({ user }) => catchup.requestsOf("retire", user).length === 1)
@@ -445,23 +453,62 @@ describe.skipIf(!nativeClusterEnabled)("the end of a native session", () => {
       expect(trace.published.slice(publishedBefore[index])).toEqual([
         sessionServiceSubject("retire", user.sid, user.ctx),
       ]);
-      expect(catchup.requestsOf("register", user)).toHaveLength(1);
+      expect(catchup.requestsOf("register", user)).toHaveLength(registeredBefore[index] ?? 0);
     }
   });
 
   test("a running session given the same retired and unknown tail answers registers each context again", async () => {
     const clock = drivenClock(START_MS);
     await begin(RUNNING, clock);
+    const registeredBefore = RUNNING.map(({ user }) => catchup.requestsOf("register", user).length);
     const first = present(RUNNING[0], "the first context");
     const second = present(RUNNING[1], "the second context");
     catchup.tailState(first.user.sid, first.user.ctx, { state: "retired", retirementSeq: 7 });
     catchup.tailState(second.user.sid, second.user.ctx, { state: "unknown" });
     clock.advance(periods.heartbeatMs);
-    for (const { user } of RUNNING) {
+    for (const [index, { user }] of RUNNING.entries()) {
       await until(
         "the context registered again",
-        () => catchup.requestsOf("register", user).length === 2
+        () => catchup.requestsOf("register", user).length === (registeredBefore[index] ?? 0) + 1
       );
     }
+  });
+
+  test("ending a session whose one retirement catch-up refuses retired with no position and another's refused unknown registers neither again, reports no gap, writes nothing more for either, and leaves each head as catch-up holds it", async () => {
+    const clock = drivenClock(START_MS);
+    const { sessions: contexts, traces, hosts } = await begin(REFUSED, clock);
+    const first = present(REFUSED[0], "the first context");
+    const second = present(REFUSED[1], "the second context");
+    catchup.tailState(first.user.sid, first.user.ctx, { state: "retired", retirementSeq: 7 });
+    catchup.refuseRetirement(first.user.sid, first.user.ctx, "retired");
+    catchup.tailState(second.user.sid, second.user.ctx, { state: "unknown" });
+    const publishedBefore = traces.map((trace) => trace.published.length);
+    const registeredBefore = REFUSED.map(({ user }) => catchup.requestsOf("register", user).length);
+    const report = await settled("the end", endNativeSession(every(contexts)));
+    expect(report.contexts.map((context) => context.attempts.at(-1))).toMatchObject([
+      { reply: { refusal: { refused: "retired", retry_after_ms: 0 } } },
+      { reply: { refusal: { refused: "unknown", retry_after_ms: 0 } } },
+    ]);
+    for (const [index, { user }] of REFUSED.entries()) {
+      const trace = present(traces[index], "a context's trace");
+      // The retirement alone: no tail check, no registration and no position write.
+      expect(trace.published.slice(publishedBefore[index])).toEqual([
+        sessionServiceSubject("retire", user.sid, user.ctx),
+      ]);
+      expect(catchup.requestsOf("register", user)).toHaveLength(registeredBefore[index] ?? 0);
+      expect(present(hosts[index], "a context's host").reports()).toEqual([]);
+    }
+    const tail = async (user: NativeSessionUser) => {
+      const client = await clientOf(user);
+      return settled("a tail check", client.send("tail", client.newRequestId(), {}));
+    };
+    expect(await tail(first.user)).toMatchObject({
+      type: "answer",
+      value: { challenge: { challenge: { reason: "retired", retirement: { seq: 7 } } } },
+    });
+    expect(await tail(second.user)).toMatchObject({
+      type: "answer",
+      value: { challenge: { challenge: { reason: "unknown" } } },
+    });
   });
 });

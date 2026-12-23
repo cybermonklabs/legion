@@ -317,8 +317,9 @@ describe.skipIf(!nativeClusterEnabled)("a change of scope's merged view", () => 
     const shared = o.host;
     const old = await begin(O2, o);
     await until("O's first read", () => catchup.requestsOf("catchup", O2.user).length > 0);
-    // N's registration is stored, and so its cut and marker, before its answer comes.
-    catchup.hold("register");
+    // N's registration is stored, and so its cut and marker, before its answer comes: the held
+    // answer is the commit of the registration that acknowledges N's challenge.
+    catchup.holdCommit();
     const n = run({ host: shared });
     const changing = move(old, N2, n);
     await until("N's registration stored", () => catchup.registered(CUT, N2.user.ctx).length === 1);
@@ -533,14 +534,19 @@ describe.skipIf(!nativeClusterEnabled)("a change of scope's merged view", () => 
       await requestsAnswered(n.clock, periods);
       const jsm = await jetstreamManager(harness, { checkAPI: false });
       const { tail } = await mailboxesState(jsm);
-      // The first read's watermark is a write of its own: N has handled no copy yet.
+      // The first read's watermark is a write of its own: N has handled no copy yet, and its
+      // registration marker, the activation point and the last write of its mailbox, moved
+      // mailbox_seq to it.
       const first = await until("the first read's watermark", () =>
         watch.writes.find((write) => write.accounted_at === at(readAt))
       );
+      const marker = await jsm.streams.getMessage(ENVOY_MAILBOXES_STREAM, {
+        last_by_subj: sessionMailboxSubject(MARK, N6.user.ctx),
+      });
       expect(first).toMatchObject({
         outcome: "accounted",
         accounted_seq: tail,
-        mailbox_seq: 0,
+        mailbox_seq: marker?.seq,
         source_stream_id: "",
         source_seq: 0,
       });
@@ -621,7 +627,7 @@ describe.skipIf(!nativeClusterEnabled)("a change of scope's merged view", () => 
       accounted_at: formatNatsTimeStamp(BigInt(CATCHUP_START_MS - HOUR_MS) * 1_000_000n),
     };
     catchup.watermark(FIRST, N7.user.ctx, given);
-    catchup.dropAnswer("register");
+    catchup.dropCommit();
     // N's catch-up read waits, so the registration's write is the last that moves the watermark;
     // its marker's frame still comes before the read's answer and moves read_seq, so the row reads
     // the registration's own write.
@@ -631,16 +637,19 @@ describe.skipIf(!nativeClusterEnabled)("a change of scope's merged view", () => 
       const n = run({ host: o.host });
       const changing = move(old, N7, n);
       await until(
-        "N's first registration",
-        () => catchup.requestsOf("register", N7.user).length === 1
+        "N's acknowledged registration",
+        () => catchup.requestsOf("register", N7.user).length === 2
       );
       n.clock.advance(periods.catchupAnswerWaitMs);
       await settled("the change of scope", changing);
+      // The first registration met N's challenge; the one that acknowledges it lost its answer
+      // and went again as the same request under the same change id.
       const sent = catchup.requestsOf("register", N7.user);
-      expect(sent).toHaveLength(2);
-      expect(sent[0]?.request?.request_id).toBe(sent[1]?.request?.request_id as string);
-      expect(changeOf(sent[0])).toMatch(/^[0-9a-f]{32}$/);
-      expect(changeOf(sent[1])).toBe(changeOf(sent[0]));
+      expect(sent).toHaveLength(3);
+      expect(sent[1]?.request?.request_id).toBe(sent[2]?.request?.request_id as string);
+      expect(changeOf(sent[1])).toMatch(/^[0-9a-f]{32}$/);
+      expect(changeOf(sent[2])).toBe(changeOf(sent[1]));
+      expect(changeOf(sent[1])).not.toBe(changeOf(sent[0]));
       expect(catchup.registered(FIRST, N7.user.ctx)).toHaveLength(1);
       const position = await until("N's registration", () =>
         watch.writes.find((write) => write.outcome === "registered")
@@ -684,11 +693,11 @@ describe.skipIf(!nativeClusterEnabled)("a change of scope's merged view", () => 
       expect(gap.key).toBe(
         `session ${sessionMailboxSubject(GAP, N8.user.ctx)} ${identity} retention ${tail + 1}`
       );
-      // The gap's write moves no sequence: read_seq is the marker's, which the marker's own
-      // write moved it to before the answer's gap, and mailbox_seq stays 0.
+      // The gap's write moves no sequence: read_seq and mailbox_seq are the marker's, which the
+      // marker's own write, the activation point's, moved them to before the answer's gap.
       const beforeGap = watch.writes[watch.writes.indexOf(gapped) - 1];
       expect(gapped).toEqual({ ...beforeGap, outcome: "gap" });
-      expect(gapped).toMatchObject({ mailbox_seq: 0, read_seq: marker?.seq });
+      expect(gapped).toMatchObject({ mailbox_seq: marker?.seq, read_seq: marker?.seq });
       expect(watch.writes[0]).toMatchObject({ outcome: "registered", accounted_seq: 0 });
       expect(watch.writes[0]?.accounted_at).toBeUndefined();
     } finally {
@@ -710,8 +719,8 @@ describe.skipIf(!nativeClusterEnabled)("a change of scope's merged view", () => 
     try {
       await begin(N10, n);
       const key = `session ${sessionMailboxSubject(FRAME_GAP, X10.user.ctx)} ${await cluster.mailboxStreamId()} retention ${copy.seq}`;
-      const waiting = await until("the first host answer", () =>
-        n.host.events().find((event) => event.step === "answered")
+      const waiting = await until("the first host answer of a gap", () =>
+        n.host.events().find((event) => event.item === "gap" && event.step === "answered")
       );
       expect(waiting).toMatchObject({ item: "gap", key, outcome: "wait" });
       await requestsAnswered(n.clock, periods);
@@ -728,7 +737,9 @@ describe.skipIf(!nativeClusterEnabled)("a change of scope's merged view", () => 
       n.clock.advance(periods.hostRetryMs);
       await until(
         "the gap retried while the host is away",
-        () => n.host.events().filter((event) => event.step === "answered").length === 2
+        () =>
+          n.host.events().filter((event) => event.item === "gap" && event.step === "answered")
+            .length === 2
       );
       expect(called(n.host, FRAME_GAP)).toEqual([]);
       await until("the next host retry armed", () =>
@@ -844,9 +855,9 @@ describe.skipIf(!nativeClusterEnabled)("a change of scope's merged view", () => 
   // (1) a fully accounted merged read whose last copies the view excludes moves read_seq past
   // them, keeping the source and, before the activation point, mailbox_seq, and only once the
   // host handled every copy the read handed over; (2) the activation point's marker, the view's
-  // last item, moves read_seq; (3) after it, a marker of N's own mailbox that carries nothing for
-  // the host moves mailbox_seq with read_seq; (4) a duplicate behind the position raises repeats
-  // and keeps the position and that outcome.
+  // last item, moves read_seq and, as a marker of N's own mailbox, mailbox_seq; (3) after it, a
+  // marker of N's own mailbox that carries nothing for the host moves mailbox_seq with read_seq;
+  // (4) a duplicate behind the position raises repeats and keeps the position and that outcome.
   test("a fully accounted merged read whose last copies the view excludes moves read_seq past them as accounted, keeping the source and mailbox_seq, once the host handled the copy before them; after the activation point a marker moves mailbox_seq with read_seq", async () => {
     // X's mailbox: A1, which N's view holds, then B2 and B3, which N's scope does not permit.
     const [a1] = await storeTwins(direct(EXCLUDE, ALPHA, "A1", 1n), X9);
@@ -895,12 +906,13 @@ describe.skipIf(!nativeClusterEnabled)("a change of scope's merged view", () => 
       expect(passed).toEqual({ ...handled, read_seq: tail, outcome: "accounted" });
       expect(passed.read_seq).toBeGreaterThan(b2?.seq ?? 0);
       expect(new Set(called(n.host, EXCLUDE))).toEqual(new Set([a1?.digest]));
-      // (2) N's marker, stored now, is its activation point: it moves read_seq alone.
+      // (2) N's marker, stored now, is its activation point: a marker of N's own mailbox, it moves
+      // read_seq and mailbox_seq to it.
       const marker = await catchup.storeRegistrationMarker(EXCLUDE, N9.user.ctx);
       const activated = await until("the marker's write", () =>
         watch.writes.find((write) => write.read_seq === marker)
       );
-      expect(activated).toMatchObject({ outcome: "accounted", mailbox_seq: 0, source_seq: 1 });
+      expect(activated).toMatchObject({ outcome: "accounted", mailbox_seq: marker, source_seq: 1 });
       // (3) After the activation point a marker that carries nothing for the host moves
       // mailbox_seq and read_seq past it.
       const mailbox = sessionMailboxSubject(EXCLUDE, N9.user.ctx);

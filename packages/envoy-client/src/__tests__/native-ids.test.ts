@@ -234,7 +234,9 @@ describe.skipIf(!nativeClusterEnabled)("ids no session can take", () => {
         "the test session's request",
         taker.send("tail", id as RandomId128, {})
       );
-      expect(outcome).toMatchObject({ type: "answer", value: { result: expect.any(Object) } });
+      // The test session's context holds no registration, so its tail check is answered with the
+      // challenge of a missing head.
+      expect(outcome).toMatchObject({ type: "answer", value: { challenge: expect.any(Object) } });
     }
 
     clock.advance(periods.heartbeatMs);

@@ -1,6 +1,7 @@
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
+  ContextIsNewAnswer,
   HandleOutcome,
   NativeCopy,
   NativeGapReport,
@@ -30,6 +31,14 @@ import type {
  * of the context still open; and it can have refusal marker notices answered `wait`,
  * `already-applied` or thrown, a wait or throw answering every copy call `wait` until the marker
  * is called again.
+ *
+ * It answers `contextIsNew` from records it keeps in the same directory, as the hosts do: each
+ * session id it minted, with the time on its clock, and each registration it began. It answers
+ * `new` only when all four hold: it minted the session id; the minting is less than 48 hours old
+ * by its clock; the challenge's `generation_seen` is earlier than the minting by more than one
+ * hour and its clock margin; and it began no registration of the context. It records the begun
+ * registration before it answers `new`, and otherwise answers `known`. A test can have the next
+ * `contextIsNew` calls and gap reports throw or never answer, and the next reports answer `wait`.
  */
 
 /** Where a host stops when a test crashes it: before it shows the item, after it showed it and
@@ -58,6 +67,10 @@ const HOST_RETENTION_BASE_MS = 72 * 60 * 60 * 1000;
  *  throw, as a host whose record cannot be written. */
 export type RefusalAnswer = "wait" | "already-applied" | "throw";
 
+/** How a test has the host answer one gap report or `contextIsNew` call ahead of its own
+ *  handling: a throw, or no answer at all, and for a report `wait`. */
+export type HostAnswer = "wait" | "throw" | "silent";
+
 /** One step of the host, in the order it took them. */
 export interface HostEvent {
   readonly step:
@@ -70,18 +83,18 @@ export interface HostEvent {
     | "pruned"
     | "waits_for_newer_reader"
     | "told";
-  /** A copy, a gap, a refusal marker's notice (`refusedCopies`), or the count of a catch-up
-   *  request's withheld copies (`withheldCopies`). */
-  readonly item: "copy" | "gap" | "refusal" | "withheld";
+  /** A copy, a gap, a refusal marker's notice (`refusedCopies`), the count of a catch-up
+   *  request's withheld copies (`withheldCopies`), or a `contextIsNew` question (`context`). */
+  readonly item: "copy" | "gap" | "refusal" | "withheld" | "context";
   readonly session: string;
   /** A copy's publication digest, a gap's key ({@link gapKey}), a refusal marker's id, or the
-   *  context a count of withheld copies is told for. */
+   *  context a count of withheld copies is told for or a question asks about. */
   readonly key: string;
   /** The host's clock at the step. */
   readonly at: number;
   /** A copy given as a replay. */
   readonly replay?: boolean;
-  readonly outcome?: HandleOutcome;
+  readonly outcome?: HandleOutcome | ContextIsNewAnswer;
   readonly point?: HostCrashPoint;
   /** The newer envelope format a copy that waits for a newer reader names. */
   readonly format?: number;
@@ -95,6 +108,8 @@ export interface HostEvent {
     readonly lastMs: string;
     readonly limit: string;
   };
+  /** The `generation_seen` a `contextIsNew` call passed; absent where it passed none. */
+  readonly generationSeen?: string;
 }
 
 /** A refusal marker's notice the record holds: its count and its latest refusal time, in decimal,
@@ -138,6 +153,8 @@ export interface HostStandIn extends NativeHost {
   events(): HostEvent[];
   /** The durable record as the file holds it now. */
   record(): HostRecord;
+  /** Every gap report this host was called with, in order. */
+  reports(): NativeGapReport[];
   /** Whether the authority that answers is away: while it is, every copy and gap answers
    *  `wait`. */
   authorityUnavailable(away: boolean): void;
@@ -156,6 +173,15 @@ export interface HostStandIn extends NativeHost {
    *  answers `wait` until the marker's next call, as a host's wait to one item answers every later
    *  call of the context. */
   answerRefusals(answers: readonly RefusalAnswer[]): void;
+  /** Answers the next gap reports as `answers` name them, in order, and each after them by the
+   *  host's own handling. */
+  answerReports(answers: readonly HostAnswer[]): void;
+  /** Answers the next `contextIsNew` calls as `answers` name them (a throw, or no answer), in
+   *  order, and each after them from the host's records. */
+  answerContextIsNew(answers: readonly Exclude<HostAnswer, "wait">[]): void;
+  /** Records that the host minted session id `session` at `at` on its clock; with no `at`, now,
+   *  where its records hold no minting of `session` yet. */
+  mint(session: string, at?: number): void;
   /** The keys of the calls held open now, a copy's digest or a refusal marker's id, in the order
    *  they were made. */
   heldCalls(): string[];
@@ -164,9 +190,28 @@ export interface HostStandIn extends NativeHost {
   answerHeld(key: string, outcome?: "wait"): void;
 }
 
+/** The longest a minting answers `new` for: 48 hours after it. */
+const MINTING_NEW_MS = 48 * 60 * 60 * 1000;
+/** How much earlier than the minting a `generation_seen` must be, besides the clock margin. */
+const GENERATION_BEFORE_MINTING_MS = 60 * 60 * 1000;
+
+/** The records `contextIsNew` answers from: each session id minted and the time of its minting,
+ *  and each context, `<session> <ctx>`, whose registration the host began. */
+interface ContextRecords {
+  readonly minted: Record<string, number>;
+  readonly begun: string[];
+}
+
 const RECORD_FILE = "host-record.json";
 const MARKERS_FILE = "host-markers.json";
 const EVENTS_FILE = "host-events.jsonl";
+const CONTEXTS_FILE = "host-contexts.json";
+
+/** The milliseconds since the Unix epoch a binding time, `generation_seen`'s form with nine
+ *  fraction digits, names, to the millisecond. */
+function bindingTimeMs(time: string): number {
+  return Date.parse(`${time.slice(0, 23)}Z`);
+}
 
 /** The text of `file`, or `fallback` where there is no such file. */
 function readOr(file: string, fallback: string): string {
@@ -182,8 +227,8 @@ function readOr(file: string, fallback: string): string {
  * The key a gap is recorded under: a role gap's gap identity (its scalar or range digest, which
  * names no kind, so one message reported under two kinds is one entry); a session mailbox's gap by
  * its mailbox, stream identity, kind and first sequence; a replaced stream by the mailbox and the
- * new identity; a context's gap by its kind and retirement record. Only a role gap has a contracts
- * digest.
+ * new identity; a context's gap by its context and record key. Only a role gap and a context's
+ * gap have a contracts digest.
  */
 export function gapKey(gap: NativeGapReport): string {
   switch (gap.mailbox) {
@@ -194,9 +239,7 @@ export function gapKey(gap: NativeGapReport): string {
     case "stream":
       return `stream ${gap.subject} ${gap.mailboxStreamId} ${gap.kind}`;
     case "context":
-      return gap.kind === "context_retired"
-        ? `context ${gap.kind} ${gap.retirementSeq}`
-        : `context ${gap.kind}`;
+      return `context ${gap.ctx} ${gap.recordKey}`;
   }
 }
 
@@ -204,10 +247,12 @@ export function gapKey(gap: NativeGapReport): string {
 export function hostStandIn(options: HostStandInOptions): HostStandIn {
   const { directory } = options;
   const now = options.now ?? Date.now;
-  const retentionMs = HOST_RETENTION_BASE_MS + (options.clockMarginMs ?? 5 * 60 * 1000);
+  const clockMarginMs = options.clockMarginMs ?? 5 * 60 * 1000;
+  const retentionMs = HOST_RETENTION_BASE_MS + clockMarginMs;
   const recordFile = join(directory, RECORD_FILE);
   const markersFile = join(directory, MARKERS_FILE);
   const eventsFile = join(directory, EVENTS_FILE);
+  const contextsFile = join(directory, CONTEXTS_FILE);
   let follows = [...(options.follows ?? [])];
   let away = false;
   let crashPoint: HostCrashPoint | undefined;
@@ -225,9 +270,66 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
   /** The sessions whose refusal marker was last answered `wait` or threw: their copies answer
    *  `wait` until its next call. */
   const waitingOnMarker = new Set<string>();
+  /** How the next gap reports and `contextIsNew` calls are answered, before the host's own. */
+  let reportAnswers: HostAnswer[] = [];
+  let contextAnswers: Exclude<HostAnswer, "wait">[] = [];
+  const reports: NativeGapReport[] = [];
 
   const readRecord = (): HostRecord => JSON.parse(readOr(recordFile, '{"sessions":{}}'));
   const readMarkers = (): string[] => JSON.parse(readOr(markersFile, "[]"));
+  const readContexts = (): ContextRecords =>
+    JSON.parse(readOr(contextsFile, '{"minted":{},"begun":[]}'));
+
+  /** The answer a test scripted for the next call, run: a throw, or a promise that never settles;
+   *  undefined when none is scripted or it is `wait`, which the caller answers. */
+  function scripted(
+    answer: HostAnswer | undefined,
+    base: Omit<HostEvent, "at" | "step">
+  ): Promise<never> | undefined {
+    if (answer === "throw") {
+      event({ ...base, step: "threw" });
+      return Promise.reject(new Error("the host could not answer"));
+    }
+    if (answer === "silent") return new Promise<never>(() => {});
+    return undefined;
+  }
+
+  /** `contextIsNew` from the records: `new` only for a session id minted less than 48 hours ago,
+   *  a `generation_seen` earlier than the minting by more than an hour and the clock margin, and
+   *  no registration of the context begun, which it records before it answers. */
+  async function contextIsNew(
+    session: string,
+    ctx: string,
+    generationSeen: string | undefined
+  ): Promise<ContextIsNewAnswer> {
+    const base = {
+      item: "context",
+      session,
+      key: ctx,
+      ...(generationSeen === undefined ? {} : { generationSeen }),
+    } as const;
+    event({ ...base, step: "called" });
+    const failed = scripted(contextAnswers.shift(), base);
+    if (failed !== undefined) return failed;
+    const records = readContexts();
+    const minted = records.minted[session];
+    const context = `${session} ${ctx}`;
+    const fresh =
+      minted !== undefined &&
+      now() - minted < MINTING_NEW_MS &&
+      generationSeen !== undefined &&
+      bindingTimeMs(generationSeen) < minted - GENERATION_BEFORE_MINTING_MS - clockMarginMs &&
+      !records.begun.includes(context);
+    if (fresh) {
+      writeFileSync(
+        contextsFile,
+        JSON.stringify({ ...records, begun: [...records.begun, context] })
+      );
+    }
+    const outcome = fresh ? "new" : "known";
+    event({ ...base, step: "answered", outcome });
+    return outcome;
+  }
 
   function event(entry: Omit<HostEvent, "at">): void {
     appendFileSync(eventsFile, `${JSON.stringify({ ...entry, at: now() })}\n`);
@@ -355,7 +457,19 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
   return {
     retentionMs,
     handle: (copy: NativeCopy) => apply("copy", copy.session, copy.publicationDigest, copy.replay),
-    reportGap: (gap: NativeGapReport) => apply("gap", gap.session, gapKey(gap), undefined),
+    reportGap(gap: NativeGapReport) {
+      reports.push(gap);
+      const answer = reportAnswers.shift();
+      if (answer === undefined) return apply("gap", gap.session, gapKey(gap), undefined);
+      const base = { item: "gap", session: gap.session, key: gapKey(gap) } as const;
+      event({ ...base, step: "called" });
+      if (answer === "wait") {
+        event({ ...base, step: "answered", outcome: "wait" });
+        return Promise.resolve("wait");
+      }
+      return scripted(answer, base) as Promise<never>;
+    },
+    contextIsNew,
     refusedCopies: (session: string, _ctx: string, marker: NativeRefusalMarker) =>
       apply("refusal", session, marker.id, undefined, marker),
     waitsForNewerReader: (copy: NativeNewerFormatCopy) =>
@@ -376,6 +490,21 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
         .filter((line) => line !== "")
         .map((line) => JSON.parse(line) as HostEvent),
     record: readRecord,
+    reports: () => [...reports],
+    answerReports(answers) {
+      reportAnswers = [...answers];
+    },
+    answerContextIsNew(answers) {
+      contextAnswers = [...answers];
+    },
+    mint(session, at) {
+      const records = readContexts();
+      const minted = at ?? records.minted[session] ?? now();
+      writeFileSync(
+        contextsFile,
+        JSON.stringify({ ...records, minted: { ...records.minted, [session]: minted } })
+      );
+    },
     authorityUnavailable(next) {
       away = next;
     },

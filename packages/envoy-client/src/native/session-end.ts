@@ -11,13 +11,12 @@ import type { NativeSession } from "./session";
  * The one operation that ends a native session (`endNativeSession`). The host calls it when the
  * session itself ends, with every context the session holds, and never at a suspension: a
  * context's `close()` suspends it, sends no retirement and leaves the context registered.
- *
  * 1. Each context first stops its background registration, its registration again after a
- *    `retired` or `unknown` tail answer, its reconnect recovery and every other step it runs (the
- *    heartbeat, the presence, catch-up reads, handing items to its host, role receipts and sends),
- *    and keeps only its connection and its context inbox, which send the retirement and receive
- *    its answers. An answer to a request sent before the end, a tail check's `retired` or
- *    `unknown` among them, then changes nothing, and a reconnect recovers nothing.
+ *    challenge, its reconnect recovery and every other step it runs (the heartbeat, the presence,
+ *    catch-up reads, handing items to its host, role receipts and sends), and keeps only its
+ *    connection and its context inbox, which send the retirement and receive its answers. An
+ *    answer to a request sent before the end, a tail check's challenge among them, then changes
+ *    nothing, and a reconnect recovers nothing.
  * 2. It sends the retirement of every context at once, through catch-up's context operation
  *    (`envoy.catchup.v1.retire.session.<sid>.<ctx>`), each sent before any answer is awaited. Each
  *    retirement is one change under a change id of its own. A retirement refused with a retry word
@@ -87,9 +86,9 @@ export interface NativeContextEnding {
   /** Sends retirement `requestId` of change `change` and resolves with what became of it. */
   retire(requestId: RandomId128, change: RandomId128): Promise<ContextChangeOutcome<"retire">>;
   /** A retirement refused `retired` or `unknown` while the session runs on in another context:
-   *  the tail check, and where it answers `retired` or `unknown` the registration again with the
-   *  context's follow set and the gap reported to its host. True once the retirement may be sent
-   *  again. */
+   *  the tail check, and where it answers a challenge, or is refused `retired` or `unknown`, the
+   *  host's report of it and then the registration again with the context's follow set and
+   *  `acknowledges` set to its binding. True once the retirement may be sent again. */
   recheck(): Promise<boolean>;
   /** Closes the inbox and the connection, and resolves the context's `ended` as `ended`. */
   close(): Promise<void>;
@@ -150,10 +149,10 @@ export function notRetired(context: string): ContextRetirement {
 
 /**
  * What a retirement does with a refusal `retired` or `unknown`. `report`: it is the retirement's
- * last answer, and nothing more is sent (the end of the session, which registers no context again).
- * `recheck`: the context's tail check first, then the registration again and its gap where the
- * check answers either word, and the retirement is sent again under its request id and change id
- * (a change of scope's retirement of the context it replaces, while the session runs on).
+ * last answer, and nothing more is sent (the end of the session, which registers no context again
+ * and reports no gap). `recheck`: the context's tail check first, then its challenge's report and
+ * the registration again, and the retirement is sent again under its request id and change id (a
+ * change of scope's retirement of the context it replaces, while the session runs on).
  */
 export type RetirementRefusalRule = "report" | "recheck";
 

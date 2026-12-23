@@ -292,10 +292,15 @@ describe.skipIf(!nativeClusterEnabled)("the store's unavailable and missing answ
       return committed.length > 0 ? committed : undefined;
     });
 
-    const sent = catchup.requestsOf("register", BUDGET);
-    const change = changeOf(sent[0]) ?? "";
+    // The refused registration's manifest met the new context's challenge, and the one that
+    // acknowledges it, a new change, landed.
+    const all = catchup.requestsOf("register", BUDGET);
+    const change = changeOf(all[0]) ?? "";
     expect(change).toMatch(/^[0-9a-f]{32}$/);
-    expect(new Set(sent.map(changeOf))).toEqual(new Set([change]));
+    const sent = all.filter((record) => changeOf(record) === change);
+    const acknowledging = all.slice(sent.length);
+    expect(new Set(acknowledging.map(changeOf)).size).toBe(1);
+    expect(acknowledging.at(-1)?.manifest).toMatchObject({ acknowledges: { reason: "unknown" } });
     expect(sent[1]?.part).toEqual(sent[0]?.part);
     expect(catchup.contextRefusals(sid, ctx)).toEqual([
       { change, refused: "unavailable", retry_after_ms: REFILL_MS },
@@ -306,8 +311,8 @@ describe.skipIf(!nativeClusterEnabled)("the store's unavailable and missing answ
     expect(pass.at(-1)?.manifest).toMatchObject({ change, kind: "registration" });
     const stored = catchup.keysStored(sid, ctx);
     expect(new Set(stored).size).toBe(stored.length);
-    expect(stored).toEqual(keysOf(BUDGET, pass));
-    expect(registered?.commit.change).toBe(change);
+    expect(stored.slice(0, keysOf(BUDGET, pass).length)).toEqual(keysOf(BUDGET, pass));
+    expect(registered?.commit.change).toBe(changeOf(acknowledging[0]) ?? "");
     const position = await positionWhen(
       harness,
       BUDGET,

@@ -13,18 +13,25 @@ import {
   type InheritedReadAnswer,
   isStreamId,
   JSON_SEQUENCE_MAX,
+  MAILBOX_PREDECESSOR_HEADER,
   NATS_STREAM_HEADER,
   NATS_SUBJECT_HEADER,
   type NativeFrame,
   type NativeHeaders,
   type PendingCatchupRequest,
+  parseMailboxPredecessor,
   parseSessionMailboxSubject,
   ROLE_SERVICE_FRAME_MAX_BYTES,
   STORED_READ_PAGE_MAX_ITEMS,
   sessionLiveSubject,
   sessionMailboxSubject,
 } from "@legion/contracts/envoy-native";
-import { isActivationPoint, type RegistrationInForce, type StreamRestore } from "./activation";
+import {
+  isActivationPoint,
+  markerStreamIsRegistrations,
+  type RegistrationInForce,
+  type StreamRestore,
+} from "./activation";
 import { zeroCounts } from "./counts";
 import type { RegistrationPair } from "./positions";
 import { checkSequence } from "./sequence";
@@ -58,9 +65,16 @@ import { checkSequence } from "./sequence";
  * the held identity are released in each mailbox's stored order. Its catch-up frame is taken only
  * for the pending attempt and only in its `Nats-Last-Sequence` chain; a break, or an answer naming
  * another last frame than the chain reached, ends the attempt. A republished frame is taken when
- * its predecessor p is at or below
- * its mailbox's release position and its sequence s above it, and dropped as a repeat when s is at
- * or below it; when p is above it, it waits while the session reads the gap. A replay frame is
+ * its predecessor p is at or below its mailbox's release position and its sequence s above it,
+ * and dropped as a repeat when s is at or below it; when p is above it, it waits while the
+ * session reads the gap. Its predecessor is its `Nats-Last-Sequence`, and where it carries
+ * `Envoy-Mailbox-Predecessor`, read only through the contracts' `parseMailboxPredecessor`, the
+ * message that header names must be at or below the release position too; a value the parser
+ * refuses drops and counts the frame as soon as it arrives, so it moves no position and starts no
+ * read. A refusal marker carries no such header and no record names it there: the copy after it
+ * names the record before it, and on the republish its `Nats-Last-Sequence` is the marker's
+ * sequence while the marker stands or the marker's own once fan-out deleted it, each at or below
+ * the release position the marker left, so the marker is never the chain's tip. A replay frame is
  * given as a replay and moves no position. A full buffer discards every frame it holds, each
  * counted, and ends the attempt, so the session asks again from its durable position, which loses
  * no stored copy. A role mailbox's frame it discards stays stored too: once a tail answer decides
@@ -73,14 +87,22 @@ import { checkSequence } from "./sequence";
  * one of its mailbox has been delivered, and the session hands them to the host in delivery order.
  *
  * A context handles no live copy before its activation point (`./activation`), the marker of its
- * registration in force: from each new registration in force, and from a `stream_replaced`
- * path, it reads its merged view. Until then a republished frame of the held identity is dropped
- * and only starts the next merged read (`merged_read`), whose catch-up frames come from every
- * mailbox of the session the view holds. The item of its own mailbox that is its activation point
- * activates it as the chain releases it; from there it takes republished frames by their
- * predecessor, and a frame of another mailbox of the session later in that merged read's chain is
- * dropped, since every view copy a mailbox gets after the activation point has a twin in the
- * context's own mailbox.
+ * registration in force stored above `floor`, the `mailbox_seq` its registration's write kept:
+ * from each new registration in force, and from a `stream_replaced` path, whose floor is 0, it
+ * reads its merged view. Until then a republished frame of the held identity is dropped and only
+ * starts the next merged read (`merged_read`), whose catch-up frames come from every mailbox of
+ * the session the view holds. The item of its own mailbox that is its activation point activates
+ * it as the chain releases it, and is delivered as the first item past it; from there it takes
+ * republished frames by their predecessor, and a frame of another mailbox of the session later in
+ * that merged read's chain is dropped, since every view copy a mailbox gets after the activation
+ * point has a twin in the context's own mailbox.
+ *
+ * A registration marker of the context's own mailbox that names another pair than the
+ * registration in force is delivered with `pairCheck`, since only catch-up names the registration
+ * in force: until the session tells which pair catch-up holds, no later frame of that mailbox, of
+ * the catch-up chain that brought the marker, or of a gap read is released. A new registration in
+ * force (`registered`) reads the merged view again, and the registration's own pair
+ * (`pairChecked`) lets the frames go on.
  *
  * An inherited read's frames are catch-up frames of its request that name a predecessor's mailbox.
  * Only its answer names the predecessors it covered, so they wait in the live buffer, their
@@ -176,9 +198,16 @@ export type FrameDecision =
       readonly subject?: string;
     }
   /** Hand the frame to the host, after every frame delivered before it. `activated` when the
-   *  context had passed its activation point before the frame: false for the activation point's
-   *  own item, the merged view's last, and for every item before it. */
-  | { readonly type: "deliver"; readonly frame: AcceptedFrame; readonly activated: boolean }
+   *  context had passed its activation point by the frame: true for the activation point's own
+   *  item, and false for every item of the merged view before it. `pairCheck` for a registration
+   *  marker of the context's own mailbox that names another pair than the registration in force,
+   *  which waits for the session's tail check (`pairChecked`). */
+  | {
+      readonly type: "deliver";
+      readonly frame: AcceptedFrame;
+      readonly activated: boolean;
+      readonly pairCheck?: true;
+    }
   /** A repeat of a copy a later read brought again with its gap: the gap reaches the host again
    *  before the read goes on, and the copy does not. */
   | { readonly type: "gap_again"; readonly frame: AcceptedFrame }
@@ -272,6 +301,8 @@ interface Buffered {
   readonly payload: Uint8Array;
   readonly replay: boolean;
   readonly bytes: number;
+  /** The sequence a republished frame's `Envoy-Mailbox-Predecessor` names, where it carries one. */
+  readonly predecessor?: bigint;
 }
 
 /** The role mailbox frames of one identity the full live buffer discarded in one mailbox: the
@@ -291,6 +322,8 @@ interface Attempt {
   last: bigint;
   /** The last frame's sequence its answer names, once it has come. */
   answeredLast?: bigint;
+  /** Its answer ended on the read's budget, short of the tail it captured. */
+  boundEnded?: boolean;
 }
 
 /** `bound` once each count is checked: a whole number of frames and of bytes, at least 1. */
@@ -385,8 +418,18 @@ export class FrameAcceptance {
   private merged = true;
   /** The registration in force, once its answer came. */
   private registration: RegistrationInForce | undefined;
+  /** The `mailbox_seq` the registration in force's write kept, at or below which no marker is the
+   *  activation point. */
+  private floor = 0n;
   /** The `stream_replaced` path the context took while it reads its merged view. */
   private restore: StreamRestore | undefined;
+  /** The sequence of the registration marker naming another pair whose tail check is out: no later
+   *  frame of the context's own mailbox or of a catch-up chain is released until it is answered. */
+  private pairCheck: bigint | undefined;
+  /** A marker of the registration in force at or below `floor` that the merged view met with no
+   *  marker of another pair after it: the context passed it under that registration before, so a
+   *  merged read that reaches its tail with no activation point activates there. */
+  private passed: bigint | undefined;
 
   constructor(input: FrameAcceptanceInput) {
     this.ownMailbox = sessionMailboxSubject(input.session, input.context);
@@ -425,13 +468,14 @@ export class FrameAcceptance {
 
   /**
    * The registration in force is `registration`, the pair its commit answer names, whose register
-   * answer named `mailboxStreamId`. A new registration in force, the first one or one again after
-   * `retired` or `unknown`, starts the context's merged view again from `read_seq` 0 up to its own
-   * marker: the copies of the session's other mailboxes are released again from their first. The
-   * answer to a retry of the same registration, the same `registration_seq` and
-   * `registration_stream`, changes nothing.
+   * answer named `mailboxStreamId`, and its write kept `mailbox_seq` at `floor`. A new registration
+   * in force, the first one, one again after a challenge or one a tail check named after a marker
+   * of another pair, starts the context's merged view again from `read_seq` 0 up to its own marker
+   * stored above `floor`: the copies of the session's other mailboxes are released again from
+   * their first, and a pair check out ends. The answer to a retry of the same registration, the
+   * same `registration_seq` and `registration_stream`, changes nothing.
    */
-  registered(registration: RegistrationPair, mailboxStreamId: string): void {
+  registered(registration: RegistrationPair, mailboxStreamId: string, floor = 0n): void {
     const { registration_seq, registration_stream } = registration;
     if (
       this.registration?.registration_seq === registration_seq &&
@@ -447,7 +491,19 @@ export class FrameAcceptance {
     }
     this.merged = true;
     this.restore = undefined;
+    this.pairCheck = undefined;
+    this.passed = undefined;
+    this.floor = floor;
     this.registration = { registration_seq, registration_stream, mailboxStreamId };
+  }
+
+  /** The tail check a registration marker of another pair asked for named the registration in
+   *  force: the marker changes nothing, and the frames behind it go on. */
+  pairChecked(): FrameDecision[] {
+    this.pairCheck = undefined;
+    const out: FrameDecision[] = [];
+    this.drain(out);
+    return out;
   }
 
   /** The catch-up attempt whose frames the machine takes, if any: from `catchupSent` until its
@@ -504,6 +560,9 @@ export class FrameAcceptance {
       this.inherited = undefined;
       this.gapAsked.clear();
       this.merged = true;
+      this.floor = 0n;
+      this.pairCheck = undefined;
+      this.passed = undefined;
       this.restore =
         result.restored_through === undefined
           ? undefined
@@ -539,6 +598,7 @@ export class FrameAcceptance {
   catchupAnswered(requestId: string, result: CatchupFramesResult): FrameDecision[] {
     if (this.attempt?.id !== requestId) return [this.drop("stale_answer")];
     this.attempt.answeredLast = BigInt(result.last_frame_seq);
+    this.attempt.boundEnded = result.bound_ended;
     const out: FrameDecision[] = [];
     this.drain(out);
     return out;
@@ -589,6 +649,13 @@ export class FrameAcceptance {
     const frame = decoded.value;
     const replay =
       frame.kind === "catchup" && headers.some(([name]) => name === CATCHUP_REPLAY_HEADER);
+    const named = headers.find(([name]) => name === MAILBOX_PREDECESSOR_HEADER);
+    let predecessor: bigint | undefined;
+    if (named !== undefined && frame.kind === "republished") {
+      const parsed = parseMailboxPredecessor(named[1]);
+      if (parsed === undefined) return [this.drop("invalid_header", MAILBOX_PREDECESSOR_HEADER)];
+      predecessor = parsed.seq;
+    }
     if (!this.readable(frame, replay)) {
       return [this.drop("unreadable_mailbox", NATS_SUBJECT_HEADER)];
     }
@@ -621,6 +688,7 @@ export class FrameAcceptance {
       payload: message.payload,
       replay,
       bytes,
+      ...(predecessor === undefined ? {} : { predecessor }),
     };
     this.buffer.push(buffered);
     this.bufferBytes += buffered.bytes;
@@ -735,8 +803,37 @@ export class FrameAcceptance {
     } as AcceptedFrame;
   }
 
+  /** The delivery of `buffered`: a pair check for a registration marker of the context's own
+   *  mailbox that names another pair than the registration in force, which holds back every
+   *  frame behind it until the session's tail check is answered. */
   private deliver(buffered: Buffered): FrameDecision {
-    return { type: "deliver", frame: this.accepted(buffered), activated: !this.merged };
+    const decision = {
+      type: "deliver",
+      frame: this.accepted(buffered),
+      activated: !this.merged,
+    } as const;
+    if (buffered.replay || !this.namesAnotherPair(buffered.frame)) return decision;
+    this.pairCheck = buffered.frame.sequence;
+    return { ...decision, pairCheck: true };
+  }
+
+  /** Whether `frame` is a registration marker of the context's own mailbox naming another pair
+   *  than the registration in force. */
+  private namesAnotherPair(frame: NativeFrame): boolean {
+    const { item } = frame;
+    const registration = this.registration;
+    if (
+      registration === undefined ||
+      frame.subject !== this.ownMailbox ||
+      item.type !== "marker" ||
+      item.marker !== "registration"
+    ) {
+      return false;
+    }
+    return (
+      item.marker_source.seq !== BigInt(registration.registration_seq) ||
+      !markerStreamIsRegistrations(item.marker_source.stream_id, registration.registration_stream)
+    );
   }
 
   private isAttemptFrame(buffered: Buffered): boolean {
@@ -875,6 +972,7 @@ export class FrameAcceptance {
 
   /** A catch-up frame of the pending attempt, in the order its chain arrived. */
   private stepInChain(buffered: Buffered, attempt: Attempt, out: FrameDecision[]): boolean {
+    if (this.pairCheck !== undefined) return false;
     const { frame } = buffered;
     if (frame.last_sequence !== attempt.last) {
       out.push(this.drop("broken_chain"));
@@ -886,15 +984,21 @@ export class FrameAcceptance {
     const position = this.released.get(frame.subject);
     if (frame.subject === this.ownMailbox) {
       if (this.merged && isActivationPoint(frame, this.registration, this.restore)) {
-        // The activation point's item is the merged view's last: it is released before the
-        // context activates.
-        out.push(this.deliver(buffered));
-        this.merged = false;
-        this.restore = undefined;
-        if (position === undefined || frame.sequence > position) {
-          this.released.set(frame.subject, frame.sequence);
+        if (frame.sequence > this.floor) {
+          // The activation point's item is the merged view's last: it is released as the context
+          // activates, so the position passes it in the own mailbox too.
+          this.merged = false;
+          this.restore = undefined;
+          this.passed = undefined;
+          out.push(this.deliver(buffered));
+          if (position === undefined || frame.sequence > position) {
+            this.released.set(frame.subject, frame.sequence);
+          }
+          return true;
         }
-        return true;
+        this.passed = frame.sequence;
+      } else if (this.merged && this.namesAnotherPair(frame)) {
+        this.passed = undefined;
       }
     } else if (attempt.merged && !this.merged) {
       out.push(this.drop("after_activation", undefined, frame.subject));
@@ -914,9 +1018,12 @@ export class FrameAcceptance {
   /** A republished frame, by its mailbox's release position. */
   private stepLive(buffered: Buffered, out: FrameDecision[]): boolean {
     const { frame } = buffered;
+    if (this.pairCheck !== undefined && frame.subject === this.ownMailbox) return false;
     const position = this.released.get(frame.subject);
     if (position === undefined) return false;
-    const predecessorPassed = frame.last_sequence <= position;
+    const predecessorPassed =
+      frame.last_sequence <= position &&
+      (buffered.predecessor === undefined || buffered.predecessor <= position);
     if (frame.sequence <= position) {
       out.push(this.drop("repeat", undefined, frame.subject));
       return true;
@@ -927,7 +1034,9 @@ export class FrameAcceptance {
     return true;
   }
 
-  /** Ends the attempt once its answer has come and no frame of its chain waits. */
+  /** Ends the attempt once its answer has come and no frame of its chain waits. A merged read that
+   *  reached its tail met no activation point, but a marker of the registration in force the
+   *  context had passed (`passed`): the context activates as of it. */
   private endAnsweredAttempt(out: FrameDecision[]): boolean {
     const attempt = this.attempt;
     if (attempt?.answeredLast === undefined) return false;
@@ -939,6 +1048,15 @@ export class FrameAcceptance {
     this.attempt = undefined;
     if (attempt.last !== attempt.answeredLast) {
       out.push({ type: "catchup_chain_break", requestId: attempt.id, cause: "missing_last_frame" });
+    } else if (
+      attempt.merged &&
+      this.merged &&
+      attempt.boundEnded !== true &&
+      this.passed !== undefined
+    ) {
+      this.merged = false;
+      this.restore = undefined;
+      this.passed = undefined;
     }
     return true;
   }
@@ -958,11 +1076,13 @@ export class FrameAcceptance {
   }
 
   /** A gap read for each mailbox whose live frame of the held identity waits on its predecessor,
-   *  once for each release position, and none while a catch-up attempt is reading. */
+   *  once for each release position, and none while a catch-up attempt is reading, nor for the
+   *  context's own mailbox while a pair check holds it. */
   private askGapReads(out: FrameDecision[]): void {
     if (this.held === undefined || this.attempt !== undefined) return;
     for (const { frame } of this.buffer) {
       if (frame.kind === "catchup" || frame.mailbox_stream_id !== this.held) continue;
+      if (this.pairCheck !== undefined && frame.subject === this.ownMailbox) continue;
       const position = this.released.get(frame.subject);
       if (position === undefined || this.gapAsked.get(frame.subject) === position) continue;
       this.gapAsked.set(frame.subject, position);

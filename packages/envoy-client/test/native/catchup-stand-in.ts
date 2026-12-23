@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { agentSubject, NO_PROJECT } from "@legion/contracts";
 import {
   buildServiceFrame,
@@ -28,6 +29,8 @@ import {
   ENVOY_MAILBOXES_STREAM,
   ENVOY_POSITIONS_BUCKET,
   ENVOY_SESSION_MAILBOX_PREFIX,
+  type EnvoyContextBinding,
+  type EnvoyContextChallenge,
   type EnvoyContextChangeKind,
   type EnvoyContextCommitAnswer,
   type EnvoyContextManifest,
@@ -36,9 +39,13 @@ import {
   type EnvoyContextRefusalWord,
   type EnvoyNativePosition,
   encodeCatchup,
+  encodeEnvoyContextBinding,
+  encodeEnvoyContextChallenge,
   encodeEnvoyContextCommitAnswer,
   encodeEnvoyContextPartAnswer,
   encodeEnvoyContextRefusal,
+  envoyContextCkey,
+  envoyContextHistory,
   envoyContextStagedKey,
   envoyContextTopicKey,
   envoyNativePositionKey,
@@ -56,6 +63,7 @@ import {
   parseNatsTimeStamp,
   parseSequence,
   parseSessionMailboxSubject,
+  registrationStream,
   SOURCE_SEQ_HEADER,
   scopePermits,
   sessionLiveSubject,
@@ -114,16 +122,31 @@ import {
  * - it holds one outstanding read per context: a second gets `unavailable` with a one-second
  *   retry until the first is answered, its answer is dropped or its answer is delayed;
  * - it holds each context's head in force (`TailState`), which a registration makes a
- *   registration and a retirement a retirement, and a test sets with `tailState`. A follow, an
+ *   registration and a retirement a retirement, and a test sets with `tailState`; a context it
+ *   never registered and holds no head of has a head key with no value, as a new context's has,
+ *   so its first registration meets a challenge over that missing head. A follow, an
  *   unfollow or a retirement whose head holds no registration is refused, with no position, and
  *   stores nothing: `retired` for a retirement without `lost`, and `unknown` for a head with
  *   `lost`, no head, or a context it holds no registration of; a retirement of a context whose
  *   head is a retirement without `lost` gets the commit answer of that retirement's position and
- *   registration under its own change id, as the service answers one. The tail check
- *   answers the head: its tail, `retired` with the retirement's sequence, or `unknown`. Told
+ *   registration under its own change id, as the service answers one. The tail check answers a
+ *   registered head with its tail and the registration in force, and any other head with the
+ *   native challenge answer, through the contracts' codec: a binding of the head as the service
+ *   reads it (the context's ckey, the bucket's generation, the head's revision, the SHA-256 of
+ *   the head value's bytes, the history of ENVOY_NOTIFICATIONS, `retired` with the retirement's
+ *   pair or `unknown`, and the stand-in's clock), with the generation key's time, which a test
+ *   sets (`generationSeen`). A registration over such a head is answered with that challenge
+ *   under its own change, bare, unless it `acknowledges` a binding of the head's state as it is
+ *   now, its time aside, which replaces the head; a registration over a registered head commits
+ *   whatever it acknowledges. A part request over a head that holds no value writes the creation
+ *   record there first, so the manifest meets a challenge over that record. Told
  *   `registerOnRefusal`, it registers the context again as another instance of the session
  *   would, right after it next refuses one of the context's changes `retired` or `unknown` and
- *   before it serves the next request;
+ *   before it serves the next request. Told `answerEqual`, it answers the context's next
+ *   registration as an equal registration that writes no record: the result of the registration
+ *   in force, under its own change id. Told `rebind`, it resolves the registration in force to
+ *   another pair, as a restore of ENVOY_NOTIFICATIONS makes the resolver give one, which its tail
+ *   answers and its next marker name from then on;
  * - it keeps each request it serves under the id the service stores a queued request under, the
  *   authenticated session and context of its subject with its request id, so two contexts'
  *   requests that carry one request id are both kept and both served. Made with
@@ -368,12 +391,19 @@ export interface SenderRate {
 
 /** A context's head in force: a registration (`registered`); a retirement (`retired`, with the
  *  retirement record's sequence), which a whole-store recovery marked `lost`; or `unknown`, a head
- *  with `lost`, a creation record alone, or no head. Its tail check answers its tail, `retired`
- *  for a retirement without `lost`, and `unknown` for the rest. */
+ *  with `lost`, a creation record alone, or no head, whose `head` is the value as the service
+ *  reads it: "" for a key with no value, the creation record's encoding, or a lost head's value
+ *  unless given. `revision` is the head key's revision. Its tail check answers its tail for a
+ *  registration and a challenge over it otherwise. */
 export type TailState =
   | { readonly state: "registered" }
-  | { readonly state: "retired"; readonly retirementSeq: number; readonly lost?: true }
-  | { readonly state: "unknown" };
+  | {
+      readonly state: "retired";
+      readonly retirementSeq: number;
+      readonly lost?: true;
+      readonly revision?: number;
+    }
+  | { readonly state: "unknown"; readonly head?: string; readonly revision?: number };
 
 /** A follow or an unfollow the stand-in applied: its verb, its topics and its commit answer. */
 export interface AppliedChange {
@@ -443,6 +473,10 @@ export interface CatchupStandIn {
   /** Holds the next `times` answers of `verb` until {@link release}; a held read stays the
    *  context's outstanding one. */
   hold(verb: ServedVerb, times?: number): void;
+  /** Holds the next `times` registration answers that are no challenge until {@link release}, as
+   *  {@link hold} does: a new context's registration meets its challenge first, and the hold takes
+   *  the registration that acknowledges it. */
+  holdCommit(times?: number): void;
   /** Holds the next `times` answers of `verb` until {@link release}, as {@link hold} does, but a
    *  delayed read is not the context's outstanding one: its next read is served meanwhile, as when
    *  an answer is slow on its way and a later attempt reaches the service. */
@@ -457,6 +491,10 @@ export interface CatchupStandIn {
   release(verb?: ServedVerb): number;
   /** Sends none of the next `times` answers of `verb`, as an answer lost on its way. */
   dropAnswer(verb: ServedVerb, times?: number): void;
+  /** Sends none of the next `times` registration answers that are no challenge, as
+   *  {@link dropAnswer} does: a new context's registration meets its challenge first, and the
+   *  lost answer is that of the registration that acknowledges it. */
+  dropCommit(times?: number): void;
   /** Leaves one frame out of the next catch-up read that sends any; its answer still names the
    *  read's last frame. */
   dropFrame(which: DroppedFrame): void;
@@ -494,10 +532,38 @@ export interface CatchupStandIn {
   /** Stores no marker for the context's next new registration, whatever `markRegistrations`
    *  says: the test stores it with {@link storeRegistrationMarker} where its case puts it. */
   leaveUnmarked(sid: string, ctx: string): void;
+  /** Writes every challenge answer of the context, a registration's or a tail check's, with the
+   *  members of each object in the reverse of the contracts' order, which their decoder reads the
+   *  same: bytes that a record key computed from them, not from the decoded binding, would not
+   *  give again. */
+  reorderChallenges(sid: string, ctx: string): void;
   /** Answers the context's next new registration from its head with `pair` and makes no record or
    *  marker, as the service answers a registration again of the accepted set whose record expired;
    *  a control names a pair the head does not hold. */
   answerFromHead(sid: string, ctx: string, pair: RegistrationPair): void;
+  /** Answers the context's next new registration as an equal registration that writes no record:
+   *  the registration in force's result, its own change id among it, with no marker. */
+  answerEqual(sid: string, ctx: string): void;
+  /**
+   * Resolves the context's registration in force to the pair at `seq` of the ENVOY_NOTIFICATIONS
+   * identity `streamId`, with `first` as its first watermark (the stream's tail and the
+   * stand-in's clock now unless given), as a restore of ENVOY_NOTIFICATIONS makes the resolver
+   * give another pair; its tail answers name that pair and its next marker carries it. It
+   * returns the pair.
+   */
+  rebind(
+    sid: string,
+    ctx: string,
+    streamId: string,
+    seq: number,
+    first?: Watermark
+  ): Promise<RegistrationPair>;
+  /** The time of the bucket generation's key every challenge names in `generation_seen` from
+   *  now on, absent for none: the Unix epoch unless set, a bucket made long before any session a
+   *  row's host mints. */
+  generationSeen(at: string | undefined): void;
+  /** Answers the next retirement of `sid`.`ctx` with `refusal`, whatever its head holds. */
+  refuseRetirement(sid: string, ctx: string, refusal: EnvoyContextRefusalWord): void;
   /** Ends the next catch-up read on its budget after `frames` frames: its answer names
    *  `bound_ended`, and the copies past them are withheld. */
   boundNextRead(frames: number): void;
@@ -539,6 +605,8 @@ export interface CatchupStandIn {
 interface Reply {
   readonly text: string;
   readonly headers?: MsgHdrs;
+  /** A registration's bare challenge, in place of its commit answer. */
+  readonly challenge?: true;
 }
 
 /** An answer on its way: its verb, the context it is for, where it goes, and whether it answers a
@@ -607,6 +675,32 @@ function droppedIndex(which: DroppedFrame, count: number): number {
   return which;
 }
 
+/** The identity of the bucket's stream every binding names as its generation. */
+export const BUCKET_GENERATION = "8f2c4b1d9e0a7f3c5b6d2e1a0c9f8e7d";
+
+/** The value a lost head holds unless a test names another. */
+const LOST_HEAD = '{"v":2,"lost":"kept"}';
+
+/** `ms` milliseconds since the Unix epoch in a binding's time form: RFC 3339 in UTC with exactly
+ *  nine fraction digits. */
+export function bindingTime(ms: number): string {
+  return `${new Date(Math.floor(ms)).toISOString().slice(0, 23)}000000Z`;
+}
+
+/** `text`, a JSON document, with the members of each of its objects in reverse order. */
+function reversedMembers(text: string): string {
+  const reverse = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(reverse);
+    if (typeof value !== "object" || value === null) return value;
+    return Object.fromEntries(
+      Object.entries(value)
+        .reverse()
+        .map(([key, member]) => [key, reverse(member)])
+    );
+  };
+  return JSON.stringify(reverse(JSON.parse(text)));
+}
+
 /** A session's sender budget: its rate, the messages it holds, and the time on the stand-in's
  *  clock up to which they are refilled. */
 interface Budget {
@@ -654,6 +748,8 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   const deadLetters = new Map<string, StoredCatchupDeadLetter>();
   const refusals = new Countdown<CatchupRefusal | ChangeRefusal>();
   const holds = new Countdown<true>();
+  const commitHolds = new Countdown<true>();
+  const commitDrops = new Countdown<true>();
   const drops = new Countdown<true>();
   const delays = new Countdown<true>();
   const defers = new Countdown<true>();
@@ -662,8 +758,13 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   const deferred: Deferred[] = [];
   /** The contexts whose read is outstanding. */
   const reading = new Set<string>();
-  /** Each context's head in force; a context with none answers its tail check as registered. */
+  /** Each context's head in force, as a test set it or a change left it (`headOf`). */
   const heads = new Map<string, TailState>();
+  /** The head of context `context`: the one held, or a registration for a context registered
+   *  through the stand-in, or else a head key that holds no value, as a new context's has. */
+  const headOf = (context: string): TailState =>
+    heads.get(context) ??
+    (inForce.has(context) ? { state: "registered" } : { state: "unknown", head: "" });
   const watermarks = new Map<string, Watermark>();
   const registrations = new Map<string, CatchupRegisterResult>();
   /** Each retirement's answer, by its context and change id. */
@@ -692,19 +793,31 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   let nextBound: number | undefined;
   /** The copies a read that reaches them sends withheld gap items in the place of. */
   const withheld = new Set<number>();
-  /** Each context's registration in force: what it accepted and its cut. */
+  /** Each context's registration in force: what it accepted, its cut, and the ENVOY_NOTIFICATIONS
+   *  identity its pair is a sequence of. */
   const inForce = new Map<
     string,
     {
       readonly request: CatchupRegisterRequest;
       readonly result: CatchupRegisterResult;
       readonly cut: number;
+      readonly streamId: string;
     }
   >();
+  /** The contexts whose next new registration is answered as an equal registration. */
+  const equalNext = new Set<string>();
+  /** The refusal each context's next retirement gets. */
+  const retireRefusals = new Map<string, EnvoyContextRefusalWord>();
+  /** The time of the bucket generation's key every challenge names. */
+  let generationSeenAt: string | undefined = bindingTime(0);
+  /** Each registration change a challenge answered, by `<sid>.<ctx>.<change>`. */
+  const challenged = new Set<string>();
   /** A sent frame can be lost, so only the context's durable watermark clears a retention gap. */
   const owedGaps = new Set<string>();
   /** The contexts whose next new registration gets no marker from the stand-in. */
   const unmarked = new Set<string>();
+  /** The contexts whose challenge answers the stand-in writes with their members reversed. */
+  const reordered = new Set<string>();
   /** The pair each context's next new registration is answered with from its head. */
   const headPairs = new Map<string, RegistrationPair>();
   /** Each mailbox identity's `restored_through`. */
@@ -728,6 +841,75 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   let nextPage: number | undefined;
   let positions: KV | undefined;
 
+  /** The value of `head` as the service reads it from the head key: "" for no value. */
+  function headText(head: Exclude<TailState, { readonly state: "registered" }>): string {
+    if (head.state === "unknown") return head.head ?? LOST_HEAD;
+    return `{"v":2,"retirement":${head.retirementSeq}${head.lost === true ? ',"lost":"kept"' : ""}}`;
+  }
+
+  /** The binding of context `sid`.`ctx`'s head `head` as the service reads it now. */
+  function bindingOf(
+    sid: string,
+    ctx: string,
+    head: Exclude<TailState, { readonly state: "registered" }>
+  ): EnvoyContextBinding {
+    const value = headText(head);
+    const retired = head.state === "retired" && head.lost !== true;
+    return {
+      context: envoyContextCkey(sid, ctx),
+      generation: BUCKET_GENERATION,
+      revision: head.revision ?? (value === "" ? 0 : 1),
+      state: createHash("sha256").update(value).digest("hex"),
+      history: envoyContextHistory(REGISTRATION_STREAM_ID, []),
+      reason: retired ? "retired" : "unknown",
+      ...(retired
+        ? { retirement: { seq: head.retirementSeq, stream: REGISTRATION_STREAM_ID } }
+        : {}),
+      at: bindingTime(now()),
+    };
+  }
+
+  /** The challenge of change `change` of context `sid`.`ctx`, whose head holds no registration. */
+  function challengeOf(
+    sid: string,
+    ctx: string,
+    change: string,
+    head: Exclude<TailState, { readonly state: "registered" }>
+  ): EnvoyContextChallenge {
+    return {
+      change,
+      challenge: bindingOf(sid, ctx, head),
+      ...(generationSeenAt === undefined ? {} : { generation_seen: generationSeenAt }),
+    };
+  }
+
+  /** The challenge a registration of change `change` that acknowledges `acknowledges` meets, or
+   *  undefined where it commits: over a registered head, or one whose state `acknowledges` binds
+   *  as it is now, under a change id no challenge answered before, since step 2 answers a change
+   *  id it finds from that change's class again. */
+  function registrationChallenge(
+    sid: string,
+    ctx: string,
+    change: string,
+    acknowledges: EnvoyContextBinding | undefined
+  ): EnvoyContextChallenge | undefined {
+    const head = headOf(`${sid}.${ctx}`);
+    if (head.state === "registered") return undefined;
+    const key = `${sid}.${ctx}.${change}`;
+    const challenge = challengeOf(sid, ctx, change, head);
+    const unstamped = (binding: EnvoyContextBinding) =>
+      encodeEnvoyContextBinding({ ...binding, at: challenge.challenge.at });
+    if (
+      !challenged.has(key) &&
+      acknowledges !== undefined &&
+      unstamped(acknowledges) === unstamped(challenge.challenge)
+    ) {
+      return undefined;
+    }
+    challenged.add(key);
+    return challenge;
+  }
+
   function send(answer: Answer): void {
     if (isRead(answer.verb)) reading.delete(answer.context);
     connection.publish(
@@ -741,10 +923,13 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   function deliver(answer: Answer): void {
     if (
       (answer.manifest && manifestDrops.take(answer.verb) !== undefined) ||
-      drops.take(answer.verb) !== undefined
+      drops.take(answer.verb) !== undefined ||
+      (answer.challenge !== true && commitDrops.take(answer.verb) !== undefined)
     ) {
       if (isRead(answer.verb)) reading.delete(answer.context);
     } else if (holds.take(answer.verb) !== undefined) {
+      held.push(answer);
+    } else if (answer.challenge !== true && commitHolds.take(answer.verb) !== undefined) {
       held.push(answer);
     } else if (delays.take(answer.verb) !== undefined) {
       if (answer.verb === "catchup") reading.delete(answer.context);
@@ -953,7 +1138,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       kind: "registration",
       mailboxSubject: sessionMailboxSubject(sid, ctx),
       ...registrationMarkerSource(
-        REGISTRATION_STREAM_ID,
+        registration.streamId,
         BigInt(registration.result.commit.registration_seq)
       ),
       ...(nonce === undefined ? {} : { nonce }),
@@ -962,7 +1147,8 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
 
   /** The registration of change `request.change` of context `sid`.`ctx`, made at its first
    *  request: its record, the context's registration in force, follow set and head, and its marker
-   *  unless the stand-in leaves it out. A retry of it gets its result again. */
+   *  unless the stand-in leaves it out. A retry of it gets its result again, and an equal
+   *  registration a test named (`answerEqual`) the registration in force's. */
   async function register(
     sid: string,
     ctx: string,
@@ -972,6 +1158,11 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     const { change } = request;
     const key = `${context}.${change}`;
     let result = registrations.get(key);
+    const equal = inForce.get(context);
+    if (result === undefined && equal !== undefined && equalNext.delete(context)) {
+      result = equal.result;
+      registrations.set(key, result);
+    }
     if (result === undefined) {
       const { at, identity, tail } = await capture();
       const notifications = await jsm.streams.info(NOTIFICATIONS_STREAM);
@@ -996,7 +1187,12 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
         ...(watermarks.get(context) ?? { accounted_seq: tail, accounted_at: at }),
       };
       registrations.set(key, result);
-      inForce.set(context, { request, result, cut: notifications.state.last_seq + 1 });
+      inForce.set(context, {
+        request,
+        result,
+        cut: notifications.state.last_seq + 1,
+        streamId: REGISTRATION_STREAM_ID,
+      });
       followSets.set(context, [...request.topics]);
       if (result.accounted_at === undefined) owedGaps.add(context);
       else owedGaps.delete(context);
@@ -1026,7 +1222,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     { readonly commit: EnvoyContextCommitAnswer } | { readonly refused: "retired" | "unknown" }
   > {
     const context = `${sid}.${ctx}`;
-    const head = heads.get(context) ?? { state: "registered" };
+    const head = headOf(context);
     const registration = inForce.get(context);
     if (head.state === "registered" && registration !== undefined) {
       return { commit: registration.result.commit };
@@ -1104,9 +1300,18 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   }
 
   /** Stores the items of part request `part` of context `sid`.`ctx` whose keys hold no value: each
-   *  topic text under its digest, each staged authority part under its change and index. */
+   *  topic text under its digest, each staged authority part under its change and index. A head
+   *  key that holds no value takes the creation record first. */
   function storePart(sid: string, ctx: string, part: EnvoyContextPartRequest): Reply {
     const context = `${sid}.${ctx}`;
+    const head = headOf(context);
+    if (head.state === "unknown" && head.head === "") {
+      heads.set(context, {
+        state: "unknown",
+        head: encodeCatchup("CatchupContextCreation", { create: true }),
+        revision: 1,
+      });
+    }
     const keys = storedKeys.get(context) ?? [];
     storedKeys.set(context, keys);
     for (const item of part.items) {
@@ -1177,6 +1382,10 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
         if (committed !== undefined) {
           return { text: encodeCatchup("CatchupRegisterResult", committed) };
         }
+        const challenge = registrationChallenge(sid, ctx, change, manifest.acknowledges);
+        if (challenge !== undefined) {
+          return { text: encodeEnvoyContextChallenge(challenge), challenge: true };
+        }
         const held = staged.get(`${context}.${change}`);
         const parts: Uint8Array[] = [];
         for (let index = 0; index < manifest.parts; index++) {
@@ -1246,7 +1455,14 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     const { request } = body;
     switch (verb) {
       case "register": {
-        const result = await register(sid, ctx, request as CatchupRegisterRequest);
+        const registration = request as CatchupRegisterRequest;
+        const challenge = registrations.has(`${context}.${change}`)
+          ? undefined
+          : registrationChallenge(sid, ctx, change, registration.acknowledges);
+        if (challenge !== undefined) {
+          return { text: encodeEnvoyContextChallenge(challenge), challenge: true };
+        }
+        const result = await register(sid, ctx, registration);
         return { text: encodeCatchup("CatchupRegisterResult", result) };
       }
       case "follow":
@@ -1256,7 +1472,12 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       case "retire": {
         const kept = retirements.get(`${context}.${change}`);
         if (kept !== undefined) return { text: encodeEnvoyContextCommitAnswer(kept) };
-        const head = heads.get(context) ?? { state: "registered" };
+        const refused = retireRefusals.get(context);
+        if (refused !== undefined) {
+          retireRefusals.delete(context);
+          return refusedChange(context, change, refused, 0);
+        }
+        const head = headOf(context);
         if (head.state === "retired" && head.lost !== true) {
           return {
             text: encodeEnvoyContextCommitAnswer(
@@ -1363,15 +1584,18 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     };
   }
 
-  /** The result, or the refusal, of one decoded request of `verb`, answered in catch-up's
-   *  envelope. */
+  /** The result, the refusal, or for a tail check the challenge, of one decoded request of
+   *  `verb`, answered in catch-up's envelope. */
   async function answer(
     verb: EnvelopeVerb,
     sid: string,
     ctx: string,
     body: ServedBody,
     refusal: CatchupRefusal | undefined
-  ): Promise<CatchupAnswer<unknown>> {
+  ): Promise<
+    | CatchupAnswer<unknown>
+    | { readonly request_id: string; readonly challenge: EnvoyContextChallenge }
+  > {
     const context = `${sid}.${ctx}`;
     const request_id = requestIdIn(body);
     if (refusal !== undefined) return { request_id, refusal };
@@ -1380,11 +1604,11 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     const { request } = body;
     switch (verb) {
       case "tail": {
-        const head = heads.get(context) ?? { state: "registered" };
-        if (head.state === "retired" && head.lost !== true) {
-          return { request_id, refusal: { code: "retired", retirement_seq: head.retirementSeq } };
+        const head = headOf(context);
+        if (head.state !== "registered") {
+          const change = inForce.get(context)?.result.commit.change ?? randomId128(random);
+          return { request_id, challenge: challengeOf(sid, ctx, change, head) };
         }
-        if (head.state !== "registered") return { request_id, refusal: { code: "unknown" } };
         const { at, identity, tail } = await capture();
         if ("progress" in request && request.progress !== undefined) {
           applyProgress(context, request.progress, identity);
@@ -1554,7 +1778,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     (CHANGE_VERBS as readonly ServedVerb[]).includes(verb);
 
   /** The text of envelope answer `value` of `verb`, through the codec's answer type. */
-  const encode = (verb: EnvelopeVerb, value: CatchupAnswer<unknown>) =>
+  const encode = (verb: EnvelopeVerb, value: object) =>
     encodeCatchup(CATCHUP_VERB_TYPES[verb][1], value as never);
 
   /** What a served request the service cannot take now is answered: `unavailable`, with the
@@ -1666,14 +1890,20 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     let answered: Reply;
     try {
       const refusal = refusals.take(verb);
-      answered = isChange(verb)
-        ? await answerChange(verb, sid, ctx, body, refusal as ChangeRefusal | undefined)
-        : {
-            text: encode(
-              verb,
-              await answer(verb, sid, ctx, body, refusal as CatchupRefusal | undefined)
-            ),
-          };
+      if (isChange(verb)) {
+        answered = await answerChange(verb, sid, ctx, body, refusal as ChangeRefusal | undefined);
+      } else {
+        const value = await answer(verb, sid, ctx, body, refusal as CatchupRefusal | undefined);
+        answered = {
+          text: encode(verb, value),
+          ...(typeof value === "object" && value !== null && "challenge" in value
+            ? { challenge: true as const }
+            : {}),
+        };
+      }
+      if (answered.challenge === true && reordered.has(context)) {
+        answered = { ...answered, text: reversedMembers(answered.text) };
+      }
     } catch (error) {
       reading.delete(context);
       throw error;
@@ -1733,6 +1963,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     },
     refuse: (verb, refusal, times = 1) => refusals.add(verb, refusal, times),
     hold: (verb, times = 1) => holds.add(verb, true, times),
+    holdCommit: (times = 1) => commitHolds.add("register", true, times),
     delay: (verb, times = 1) => delays.add(verb, true, times),
     defer: (verb, times = 1) => defers.add(verb, true, times),
     release(verb) {
@@ -1753,6 +1984,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       return due.length + late.length;
     },
     dropAnswer: (verb, times = 1) => drops.add(verb, true, times),
+    dropCommit: (times = 1) => commitDrops.add("register", true, times),
     dropFrame(which) {
       droppedFrame = which;
     },
@@ -1786,6 +2018,9 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     leaveUnmarked(sid, ctx) {
       unmarked.add(`${sid}.${ctx}`);
     },
+    reorderChallenges(sid, ctx) {
+      reordered.add(`${sid}.${ctx}`);
+    },
     boundNextRead(frames) {
       if (!Number.isSafeInteger(frames) || frames < 0) throw new RangeError(`${frames} frames`);
       nextBound = frames;
@@ -1795,6 +2030,32 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     },
     answerFromHead(sid, ctx, pair) {
       headPairs.set(`${sid}.${ctx}`, pair);
+    },
+    answerEqual(sid, ctx) {
+      equalNext.add(`${sid}.${ctx}`);
+    },
+    async rebind(sid, ctx, streamId, seq, first) {
+      const context = `${sid}.${ctx}`;
+      const held = inForce.get(context);
+      if (held === undefined) throw new Error(`context ${context} holds no registration`);
+      const { at, tail } = await capture();
+      const pair = { registration_seq: seq, registration_stream: registrationStream(streamId) };
+      inForce.set(context, {
+        ...held,
+        streamId,
+        result: {
+          ...held.result,
+          commit: { ...held.result.commit, seq, ...pair },
+          ...(first ?? { accounted_seq: tail, accounted_at: at }),
+        },
+      });
+      return pair;
+    },
+    generationSeen(at) {
+      generationSeenAt = at;
+    },
+    refuseRetirement(sid, ctx, refusal) {
+      retireRefusals.set(`${sid}.${ctx}`, refusal);
     },
     restoredThrough(identity, through) {
       boundaries.set(identity, BigInt(through));

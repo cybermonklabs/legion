@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { type IssueReloadHint, roleSubject } from "@legion/contracts";
-import { gapDigest, sessionMailboxSubject } from "@legion/contracts/envoy-native";
+import {
+  type CatchupRegisterRequest,
+  type EnvoyContextBinding,
+  gapChallengeRecordKey,
+  gapDigest,
+  sessionMailboxSubject,
+} from "@legion/contracts/envoy-native";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { jetstreamManager } from "@nats-io/jetstream";
@@ -80,6 +86,7 @@ function recording(host: HostStandIn): {
       waitsForNewerReader: (copy) => host.waitsForNewerReader(copy),
       withheldCopies: (session, ctx, count) => host.withheldCopies(session, ctx, count),
       refusedCopies: (session, ctx, marker) => host.refusedCopies(session, ctx, marker),
+      contextIsNew: (session, ctx, seen) => host.contextIsNew(session, ctx, seen),
     },
   };
 }
@@ -125,7 +132,7 @@ describe.skipIf(!nativeClusterEnabled)("the reload list of a native session's ga
     const clock = drivenClock(START_MS);
     const record = hostStandIn({ directory: hostDirectory(), now: () => clock.now(), follows });
     const { host, gaps } = recording(record);
-    const session = await startSession({ cluster, user, clock, host, periods });
+    const session = await startSession({ cluster, user, clock, host, minter: record, periods });
     sessions.push(session);
     await until("the context's first read", () => catchup.requestsOf("catchup", user).length > 0);
     await requestsAnswered(clock, periods);
@@ -251,20 +258,23 @@ describe.skipIf(!nativeClusterEnabled)("the reload list of a native session's ga
     });
   }
 
-  test("a context gap reported after the registration again that a refused follow leads to names the follows of that registration, never the follow still pending", async () => {
+  test("a challenge's report before the registration again that a refused follow leads to names the follows that registration carries, never the follow still pending, with the context and the binding's record key", async () => {
     const { sid, ctx } = AGAIN;
     const { gaps, session } = await begin(AGAIN, [QA_EVENT_FILTER]);
     catchup.tailState(sid, ctx, { state: "retired", retirementSeq: 7 });
     await settled("the follow", session.follow([PENDING_FOLLOW]));
-    expect(catchup.requestsOf("register", AGAIN)[1]?.request).toMatchObject({
-      topics: [QA_EVENT_FILTER],
-    });
+    const again = catchup.requestsOf("register", AGAIN).at(-1)?.request;
+    expect(again).toMatchObject({ topics: [QA_EVENT_FILTER] });
+    const binding = (again as CatchupRegisterRequest).acknowledges as EnvoyContextBinding;
     expect(gaps).toEqual([
       {
         session: sid,
         mailbox: "context",
         kind: "context_retired",
+        ctx,
+        recordKey: gapChallengeRecordKey(binding),
         retirementSeq: 7n,
+        retirementStream: binding.retirement?.stream as string,
         reload: [{ kind: "project", project: "QA" }],
       },
     ]);

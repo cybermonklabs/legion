@@ -47,6 +47,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A host makes each copy's record durable in the order its call started and answers only once it is, so the position moves over a recorded prefix alone.
   After a `wait`, no later copy starts until the retry period, and the calls go again from the waiting copy; role receipts stay one at a time.
 
+- A native session replaces no recovery state before its host has reported that state's gap, or has answered `new` over a missing head.
+  A challenge withholds the registration until then, and only the registration that acknowledges the challenge's binding replaces the state.
+
 - An ordered role read asks one page at a time, bounded to fit the live buffer less a reserve that live frames keep, and releases a page only after its answer.
   A live frame that finds the reserve full is discarded and read by a later page, never a frame of the page, so a backlog larger than the buffer is read in pages and never loops.
 

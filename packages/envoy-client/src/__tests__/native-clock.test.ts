@@ -36,6 +36,7 @@ describe("the native periods", () => {
       requestTimeoutMs: LISTENER_CALL_TIMEOUT_MS,
       reservationWaitMs: LISTENER_CALL_TIMEOUT_MS,
       hostRetryMs: CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
+      hostAnswerWaitMs: SESSION_HEARTBEAT_MS,
       watermarkMinIntervalMs: WATERMARK_MIN_INTERVAL_MS,
     });
     expect(nativePeriods().catchupAnswerWaitMs).toBe(30 * 60 * 1000);

@@ -108,6 +108,15 @@ filegroup(
     visibility = ["//packages/envoy/internal/contextstate:__pkg__"],
 )
 
+# The catch-up vectors, from which src/__tests__/native-library-codecs.test.ts of
+# //packages/envoy-client lists the forms its codec swap covers.
+# keep
+filegroup(
+    name = "reads_envoy_client",
+    srcs = glob(["testdata/catchup/*.json"]),
+    visibility = ["//packages/envoy-client:__pkg__"],
+)
+
 # The seven client packages clients_test.go inspects with the declared go's `go list -deps -export`
 # (wirecheck.Check), as their sources (bazel/go:srcs.bzl): no test runs a binary or archive Bazel
 # built, so a run of listenerwire_test compiles none of them with Bazel.

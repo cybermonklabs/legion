@@ -200,6 +200,8 @@ filegroup(
 
 filegroup(
     name = "reads_envoy_client",
+    # The glob holds every shared vector file of the native wire forms, which
+    # src/__tests__/native-library-codecs.test.ts lists its forms from.
     srcs = [
         "fixtures/approval-readers/events.json",
         "fixtures/approval-readers/v1-artifact.json",
@@ -216,9 +218,6 @@ filegroup(
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-blank-fields.json",
         "fixtures/envelope-without-role.json",
-        "fixtures/envoy-native/context-records.json",
-        "fixtures/envoy-native/position.json",
-        "fixtures/envoy-native/scope-permits.json",
         "fixtures/envoy-session-no-interests.json",
         "fixtures/github-named-only-follow.json",
         "fixtures/relay-too-large-notice.json",
@@ -227,7 +226,7 @@ filegroup(
         # The entries gen-api.ts assembles both schemas/dispatch-openapi*.json documents from,
         # which test/route-answers.ts reads.
         ":api_documents",
-    ],
+    ] + glob(["fixtures/envoy-native/*.json"]),
     visibility = ["//packages/envoy-client:__pkg__"],
 )
 

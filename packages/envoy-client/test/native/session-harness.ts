@@ -13,7 +13,10 @@ import {
   type EnvoyNativePosition,
   envoyNativePositionKey,
   FRAME_HEADER,
+  formatMailboxPredecessor,
   formatNatsTimeStamp,
+  MAILBOX_PREDECESSOR_HEADER,
+  type MailboxPredecessor,
   msgIdPublicationId,
   NATS_MSG_ID_HEADER,
   NATS_SEQUENCE_HEADER,
@@ -194,6 +197,9 @@ export interface CopyOptions {
   readonly sourceSeq?: bigint;
   /** The copy's body: `copyEnvelope` of its origin subject and label unless given. */
   readonly envelope?: Uint8Array;
+  /** The record its `Envoy-Mailbox-Predecessor` names, as fan-out writes it on a copy after a
+   *  marker of the mailbox; none unless given. */
+  readonly predecessor?: MailboxPredecessor;
 }
 
 /** The headers fan-out writes on a copy of `options` for `user`'s mailbox, and its digest. */
@@ -220,7 +226,13 @@ export async function copyHeaders(
     fenceSeq: 0n,
     ...(options.nonce === undefined ? {} : { nonce: options.nonce }),
   });
-  return { headers, digest: publicationDigest("sender-session", publicationId, originSubject) };
+  return {
+    headers:
+      options.predecessor === undefined
+        ? headers
+        : [...headers, [MAILBOX_PREDECESSOR_HEADER, formatMailboxPredecessor(options.predecessor)]],
+    digest: publicationDigest("sender-session", publicationId, originSubject),
+  };
 }
 
 /**
@@ -261,6 +273,18 @@ export async function storeCopy(
   const ack = await publishFanout(harness, mailbox, envelope, headers);
   if (ack.duplicate) throw new Error(`copy ${options.label} was answered as a duplicate`);
   return { seq: ack.seq, previous: last?.seq ?? 0, digest, envelope, headers };
+}
+
+/** The `Envoy-Mailbox-Predecessor` fan-out writes for the message at `seq` of ENVOY_MAILBOXES:
+ *  its sequence and the time it was stored. */
+export async function storedPredecessor(
+  harness: NatsConnection,
+  seq: number
+): Promise<MailboxPredecessor> {
+  const jsm = await jetstreamManager(harness, { checkAPI: false });
+  const stored = await jsm.streams.getMessage(ENVOY_MAILBOXES_STREAM, { seq });
+  if (stored === null) throw new Error(`ENVOY_MAILBOXES holds no message at ${seq}`);
+  return { seq: BigInt(seq), unixMs: BigInt(stored.time.getTime()) };
 }
 
 /** The position record of `user`'s context as the store account reads it now, and its
@@ -391,6 +415,10 @@ export interface SessionStart {
   readonly user: NativeSessionUser;
   readonly clock: DrivenClock;
   readonly host: NativeHost;
+  /** The host whose records hold the session id's minting, which the start makes where they hold
+   *  none, as the host that started the session did: `host` itself where it mints, unless given;
+   *  none for `false`, a session whose minting no host holds. */
+  readonly minter?: Minter | false;
   readonly periods?: NativePeriods;
   /** Each agent-stream control the session accepts. */
   readonly controls?: AgentStreamControl[];
@@ -411,6 +439,16 @@ export interface SessionStart {
   readonly random?: RandomBytes;
 }
 
+/** A host that records the session ids it minted (`HostStandIn`). */
+export interface Minter {
+  mint(session: string): void;
+}
+
+/** Whether `host` records the session ids it minted. */
+function isMinter(host: NativeHost): host is NativeHost & Minter {
+  return typeof (host as Partial<Minter>).mint === "function";
+}
+
 /** The options `startSession` starts `user`'s session with: the cluster, the driven clock and
  *  `start.token`, TOKEN unless given. The connection options are the ones a host gives: the
  *  servers and the context's credentials, with no inbox prefix, which the library sets itself. */
@@ -420,6 +458,8 @@ export function sessionOptions(start: SessionStart): NativeSessionOptions {
   if (tokenAnswerContextId(token, user.sid) !== user.ctx) {
     throw new Error(`session ${user.sid} is declared with a context its token does not give it`);
   }
+  const minter = start.minter ?? (isMinter(start.host) ? start.host : false);
+  if (minter !== false) minter.mint(user.sid);
   const { inboxPrefix: _inboxPrefix, ...connection } = cluster.sessionOptions(user.sid, user.ctx);
   return {
     session: user.sid,

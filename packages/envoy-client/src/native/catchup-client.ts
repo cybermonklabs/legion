@@ -5,9 +5,11 @@ import {
   type CatchupRegisterResult,
   type CatchupWireTypes,
   decodeCatchup,
+  decodeEnvoyContextChallenge,
   decodeEnvoyContextCommitAnswer,
   decodeEnvoyContextPartAnswer,
   decodeEnvoyContextRefusal,
+  type EnvoyContextChallenge,
   type EnvoyContextCommitAnswer,
   type EnvoyContextPartAnswer,
   type EnvoyContextRefusal,
@@ -28,16 +30,21 @@ import { wireText } from "./wire-text";
  *
  * A tail check, a catch-up read, an inherited read, a dead letter, a reservation and a settle are
  * answered in catch-up's envelope, which `decodeCatchup` reads: taken only when it decodes as that
- * verb's answer type and names the request's id.
+ * verb's answer type and names the request's id. A tail check over a context whose head holds no
+ * registration is answered with the native challenge answer in place of a result.
  *
  * A context change (a registration, a follow, an unfollow or a retirement) goes as its requests
  * (`ContextChange`): the whole change in one request, or part requests and its manifest last, each
  * on the change's subject. Each is answered bare and names no request id: a part request's answer
- * is the native context part answer, a registration's result is `CatchupRegisterResult`, every
- * other change's is the native context commit answer, and a refused change's answer is the native
- * context refusal, each read by its declarer's codec and taken only when it names the request's
- * change; and a change catch-up will not read (`bad_request`, `private_subject`,
- * `restricted_lane`) is a NATS Services error answer, code 400, whose description is the word.
+ * is the native context part answer, a registration's result is `CatchupRegisterResult` or the
+ * native challenge answer, every other change's is the native context commit answer, and a refused
+ * change's answer is the native context refusal, each read by its declarer's codec. A refusal, a
+ * part answer, a challenge and a commit answer are taken only when they name the request's change;
+ * a registration's result is taken whatever change its commit answer names, since an equal
+ * registration that writes no record is answered under the registration in force's own change id,
+ * and the answer comes on the request's own reply subject. A change catch-up will not read
+ * (`bad_request`, `private_subject`, `restricted_lane`) is a NATS Services error answer, code 400,
+ * whose description is the word.
  *
  * An answer taken is the request's one result; anything else on its reply subject is dropped and
  * counted. The answer of every verb comes through the session export, whose response threshold R
@@ -76,10 +83,12 @@ export type CatchupRequestBody<V extends CatchupClientVerb | ContextChangeVerb> 
 /** The result of a verb's answer. */
 export type CatchupResult<V extends CatchupClientVerb> = ResultOf<AnswerType<V>>;
 
-/** A verb's answer: its result, or its refusal. */
+/** A verb's answer: its result, or its refusal, and for a tail check the challenge answer in
+ *  place of a result. */
 export type CatchupReply<V extends CatchupClientVerb> =
   | { readonly result: CatchupResult<V> }
-  | { readonly refusal: CatchupRefusal };
+  | { readonly refusal: CatchupRefusal }
+  | (V extends "tail" ? { readonly challenge: EnvoyContextChallenge } : never);
 
 /** What became of one request. */
 export type CatchupOutcome<V extends CatchupClientVerb> = InboxOutcome<CatchupReply<V>>;
@@ -94,10 +103,12 @@ export type ContextChangeRefusal =
   | { readonly refusal: EnvoyContextRefusal }
   | { readonly serviceError: string };
 
-/** A context change's answer: its result, or why it was refused. */
+/** A context change's answer: its result, why it was refused, or for a registration the challenge
+ *  that withholds it. */
 export type ContextChangeReply<V extends ContextChangeVerb> =
   | { readonly result: ContextChangeResult<V> }
-  | ContextChangeRefusal;
+  | ContextChangeRefusal
+  | (V extends "register" ? { readonly challenge: EnvoyContextChallenge } : never);
 
 /** What became of one context change request. */
 export type ContextChangeOutcome<V extends ContextChangeVerb> = InboxOutcome<ContextChangeReply<V>>;
@@ -124,11 +135,12 @@ export function changeRefusalWord(refusal: ContextChangeRefusal): string {
   return "refusal" in refusal ? refusal.refusal.refused : refusal.serviceError;
 }
 
-/** A context change's answer in its body: its result, its refusal, or a part request's answer,
- *  that catch-up stored the request's items. */
+/** A context change's answer in its body: its result, its refusal, a registration's challenge, or
+ *  a part request's answer, that catch-up stored the request's items. */
 type ChangeBodyAnswer<V extends ContextChangeVerb> =
   | { readonly result: ContextChangeResult<V> }
   | { readonly refusal: EnvoyContextRefusal }
+  | { readonly challenge: EnvoyContextChallenge }
   | { readonly stored: EnvoyContextPartAnswer };
 
 function decoded<T>(decode: () => T): T | undefined {
@@ -152,6 +164,10 @@ function decodeChangeAnswer<V extends ContextChangeVerb>(
     const part = decoded(() => decodeEnvoyContextPartAnswer(text));
     return part === undefined || part.stored !== items ? undefined : { stored: part };
   }
+  if (verb === "register") {
+    const challenge = decoded(() => decodeEnvoyContextChallenge(text));
+    if (challenge !== undefined) return { challenge };
+  }
   const result = decoded(() =>
     verb === "register"
       ? decodeCatchup("CatchupRegisterResult", text)
@@ -160,12 +176,14 @@ function decodeChangeAnswer<V extends ContextChangeVerb>(
   return result === undefined ? undefined : { result: result as ContextChangeResult<V> };
 }
 
-/** The change a decoded answer names. */
-function answeredChange(answer: ChangeBodyAnswer<ContextChangeVerb>): string {
-  if ("refusal" in answer) return answer.refusal.change;
-  if ("stored" in answer) return answer.stored.change;
+/** Whether a decoded answer answers change `change`: a registration's result whatever change its
+ *  commit answer names, and every other answer only when it names `change`. */
+function answers(answer: ChangeBodyAnswer<ContextChangeVerb>, change: string): boolean {
+  if ("refusal" in answer) return answer.refusal.change === change;
+  if ("stored" in answer) return answer.stored.change === change;
+  if ("challenge" in answer) return answer.challenge.change === change;
   const { result } = answer;
-  return "commit" in result ? result.commit.change : result.change;
+  return "commit" in result || result.change === change;
 }
 
 export interface CatchupClientOptions {
@@ -230,6 +248,7 @@ export class CatchupClient {
         readonly request_id: string;
         readonly result?: unknown;
         readonly refusal?: CatchupRefusal;
+        readonly challenge?: EnvoyContextChallenge;
       };
       try {
         answer = decodeCatchup(answerType, wireText(message.data));
@@ -237,12 +256,11 @@ export class CatchupClient {
         return { drop: "undecodable_answer" };
       }
       if (answer.request_id !== requestId) return { drop: "wrong_request_id" };
-      return {
-        value:
-          answer.refusal === undefined
-            ? { result: answer.result as CatchupResult<V> }
-            : { refusal: answer.refusal },
-      };
+      if (answer.refusal !== undefined) return { value: { refusal: answer.refusal } };
+      if (answer.challenge !== undefined) {
+        return { value: { challenge: answer.challenge } as CatchupReply<V> };
+      }
+      return { value: { result: answer.result as CatchupResult<V> } };
     };
     return this.inbox.request(
       sessionServiceSubject(verb, this.session, this.context),
@@ -261,7 +279,7 @@ export class CatchupClient {
    * no responder or the inbox's close ends it with the change at the request whose answer it
    * lacks, which the next attempt sends again. The first request is published before this
    * returns. The change id stands where a request id stands for `send`: an answer that names
-   * another change is dropped as naming another request.
+   * another change is dropped as naming another request, but a registration's result.
    */
   async change<V extends ContextChangeVerb>(
     staged: ContextChange<V>,
@@ -283,8 +301,8 @@ export class CatchupClient {
         const answer =
           text === undefined ? undefined : decodeChangeAnswer(staged.verb, items, text);
         if (answer === undefined) return { drop: "undecodable_answer" };
-        if (answeredChange(answer) !== staged.change) return { drop: "wrong_request_id" };
-        return { value: answer };
+        if (!answers(answer, staged.change)) return { drop: "wrong_request_id" };
+        return { value: answer as ChangeBodyAnswer<V> };
       };
       const outcome = await this.inbox.request(subject, body, waitMs, read);
       if (outcome.type !== "answer") return outcome;
@@ -297,7 +315,8 @@ export class CatchupClient {
         staged.again();
         continue;
       }
-      return { type: "answer", value: answer };
+      // A challenge decodes only for a registration (`decodeChangeAnswer`).
+      return { type: "answer", value: answer as ContextChangeReply<V> };
     }
   }
 }

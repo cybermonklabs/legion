@@ -32,6 +32,7 @@ import {
   clusterHooks,
   copyEnvelope,
   copyHeaders,
+  type Minter,
   positionWhen,
   readPosition,
   SOURCE_STREAM,
@@ -153,6 +154,12 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
     return positionWhen(harness, user, `the position at ${seq}`, (p) => p.mailbox_seq === seq);
   }
 
+  /** The position once its mailbox_seq is at least `seq`: copies stored before a session's start
+   *  lie below its registration marker, whose activation moves mailbox_seq past them. */
+  function positionPast(user: NativeSessionUser, seq: number) {
+    return positionWhen(harness, user, `the position past ${seq}`, (p) => p.mailbox_seq >= seq);
+  }
+
   async function bucket() {
     return new Kvm(harness).open(ENVOY_POSITIONS_BUCKET);
   }
@@ -163,7 +170,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
     const two = await storeCopy(cluster, harness, ROLLBACK, { label: "two", sourceSeq: 2n });
     const three = await storeCopy(cluster, harness, ROLLBACK, { label: "three", sourceSeq: 3n });
     const first = await begin(ROLLBACK, host);
-    const handled = await positionAt(ROLLBACK, three.seq);
+    const handled = await positionPast(ROLLBACK, three.seq);
     await first.session.close();
     expect(handled).toMatchObject({ source_stream_id: SOURCE_STREAM, source_seq: 3 });
     // The position bucket comes back older than what the host handled, with the source it held.
@@ -202,7 +209,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
       copies.push(await storeCopy(cluster, harness, LOST, { label, sourceSeq }));
     }
     const first = await begin(LOST, host);
-    await positionAt(LOST, copies[1]?.seq ?? 0);
+    await positionPast(LOST, copies[1]?.seq ?? 0);
     await first.session.close();
     await (await bucket()).delete(envoyNativePositionKey(LOST.sid, LOST.ctx));
     const retained = await storeCopy(cluster, harness, LOST, { label: "retained", sourceSeq: 1n });
@@ -247,7 +254,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
     const host = hostStandIn({ directory: hostDirectory() });
     const first = await storeCopy(cluster, harness, OUTAGE, { label: "first" });
     const { clock } = await begin(OUTAGE, host);
-    await positionAt(OUTAGE, first.seq);
+    const active = await positionPast(OUTAGE, first.seq);
     host.authorityUnavailable(true);
     const waiting = await storeCopy(cluster, harness, OUTAGE, { label: "waiting" });
     await until("the host asked", () => answered(host, OUTAGE.sid, waiting.digest).length === 1);
@@ -259,7 +266,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
       "the host asked again",
       () => answered(host, OUTAGE.sid, waiting.digest).length === 2
     );
-    expect((await readPosition(harness, OUTAGE))?.position.mailbox_seq).toBe(first.seq);
+    expect((await readPosition(harness, OUTAGE))?.position.mailbox_seq).toBe(active.mailbox_seq);
     host.authorityUnavailable(false);
     clock.advance(periods.hostRetryMs);
     await positionAt(OUTAGE, waiting.seq);
@@ -337,7 +344,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
     clock.advance(70 * HOUR_MS);
     const handling = hostStandIn({ directory, now: () => clock.now() });
     const first = await begin(LATE_HANDLED, handling, { clock });
-    const handled = await positionAt(LATE_HANDLED, copy.seq);
+    const handled = await positionPast(LATE_HANDLED, copy.seq);
     await first.session.close();
     clock.advance(10 * HOUR_MS);
     await (await bucket()).put(
@@ -392,7 +399,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
         clockMarginMs: CLOCK_MARGIN_MS,
       });
       const first = await begin(user, handling, { clock });
-      await positionAt(user, many[many.length - 1]?.seq ?? 0);
+      await positionPast(user, many[many.length - 1]?.seq ?? 0);
       await first.session.close();
       clock.advance(72 * HOUR_MS);
       // A skew the stamping clock shares cancels out of an entry's age, so the record is read
@@ -426,7 +433,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
   test("a replay frame reaches the host as a replay and moves no position", async () => {
     const stand = hostStandIn({ directory: hostDirectory() });
     const seen: NativeCopy[] = [];
-    const host: NativeHost = {
+    const host: NativeHost & Minter = {
       handle: (copy) => {
         seen.push(copy);
         return stand.handle(copy);
@@ -436,10 +443,12 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
       waitsForNewerReader: (copy) => stand.waitsForNewerReader(copy),
       withheldCopies: (session, ctx, count) => stand.withheldCopies(session, ctx, count),
       refusedCopies: (session, ctx, marker) => stand.refusedCopies(session, ctx, marker),
+      contextIsNew: (session, ctx, seen) => stand.contextIsNew(session, ctx, seen),
+      mint: (session) => stand.mint(session),
     };
     const copy = await storeCopy(cluster, harness, REPLAY, { label: "handled" });
     await begin(REPLAY, host);
-    const before = await positionAt(REPLAY, copy.seq);
+    const before = await positionPast(REPLAY, copy.seq);
     const replayed = await copyHeaders(cluster, REPLAY, { label: "replayed" });
     const frame = catchupFrame(replayed.headers, BigInt(copy.seq + 1_000), BigInt(copy.seq), {
       mailbox: sessionMailboxSubject(REPLAY.sid, REPLAY.ctx),
@@ -500,7 +509,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
       sourceSeq: 20n,
     });
     const first = await begin(RESTORED, host);
-    const handled = await positionAt(RESTORED, p.seq);
+    const handled = await positionPast(RESTORED, p.seq);
     await first.session.close();
     expect(handled).toMatchObject({ source_stream_id: SOURCE_STREAM, source_seq: 20 });
     // The restore: a new stream identity, the snapshot's copies again, and the retry of the
@@ -553,7 +562,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
       sourceSeq: 11n,
     });
     await begin(RESTORED_SECOND, host, { token: SECOND_TOKEN });
-    await positionAt(RESTORED_SECOND, again.seq);
+    await positionPast(RESTORED_SECOND, again.seq);
     expect(answered(host, RESTORED.sid, retry.digest)).toEqual([
       "applied",
       "already-applied",

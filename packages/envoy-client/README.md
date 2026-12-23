@@ -595,13 +595,17 @@ endpoint under a change id every retry keeps (a lost answer, `unavailable`, the 
 registration again), one at a time in call order. Each resolves with the change's commit answer,
 and only then does the follow set, which every later registration sends, take it; a refusal that
 is no retry and neither `retired` nor `unknown` rejects with `NativeChangeRefused`, nothing
-changed. A change refused `retired` or `unknown` runs the tail check first: where it answers
-either word, the context is registered again with the follow set still without the change, its
-gap is reported, and the change is sent again; where it answers the tail, another instance of
-the session registered the context and reported the gap, and the change is sent again with no
-gap. `endNativeSession` is the one operation that ends a session: it retires every context it is
-given and closes each connection, and reports a retirement refused `retired` or `unknown` with no
-tail check and no registration again, while a context's `close()` only suspends it.
+changed. A change refused `retired` or `unknown` runs the tail check first: where it answers a
+challenge, the challenge is reported and the context registered again with the follow set still
+without the change, and the change is sent again; where it answers the tail, another instance of
+the session registered the context, and the change is sent again with no gap. A tail check or a
+registration over a head that holds no registration answers a challenge, and the context replaces
+no such state before its host reported it: the library hands its host the report and only after
+`applied` or `already-applied` registers again, under a new change id with `acknowledges` set to
+the challenge's binding. `endNativeSession` is the one operation that ends a session: it retires
+every context it is given and closes each connection, and reports a retirement refused `retired`
+or `unknown` with no tail check, no report and no registration again, while a context's `close()`
+only suspends it.
 `changeNativeScope(from, to)` moves a session to a new context, which reads its merged view up to
 its activation point while the old one is retired, a retirement refused either word taking the
 tail check and the registration again as a change does, and `returnToLegacy(contexts, delivery)`
@@ -616,6 +620,14 @@ that record is durable; the library has up to 16 such calls of the context's own
 once, started in stored order, writes their positions in that order, and after a `wait` starts no
 later copy until the retry period, when it calls again from the waiting copy. `reportGap(gap)`
 does the same for a gap; its `reload` field does not make lost agent mail readable from Dispatch.
+A context's gap, a challenge's report or a `context_unknown` marker's, names the context (`ctx`)
+and the record key the host keeps it under (`recordKey`), and `context_retired` the retirement's
+sequence and stream; a challenge's report that answers `wait`, throws or is not answered within
+`hostAnswerWaitMs` is asked again after `hostRetryMs`. `contextIsNew(session, ctx, generationSeen)`
+is asked over a challenge over a missing head (a head key with no value, or the creation record),
+with the challenge's `generation_seen` or none: `new` lets the context register with no report,
+and the host records the begun registration before it answers so; `known` has the library report
+`context_unknown`; a call that throws or gets no answer is asked again.
 `refusedCopies(session, ctx, marker)` shows and records a session mailbox's refusal marker, fan-out's
 count of the copies to that mailbox it refused, with the mailbox subject, the marker id the library
 computes, the count, the first and latest refusal times and the limit, and answers as `handle`

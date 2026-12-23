@@ -168,9 +168,13 @@ describe.skipIf(!nativeClusterEnabled)("the native session on the injected clock
     catchup.dropAnswer("catchup");
     const { clock, host, controls } = await begin(ANSWER, { periods });
     await until("the copy handled", () => shown(host, ANSWER.sid).length === 1);
-    await until(
-      "the copy's position",
-      async () => (await readPosition(harness, ANSWER))?.position.mailbox_seq === copy.seq
+    // The registration's marker, stored after the copy, is the activation point: passing it moves
+    // mailbox_seq past the copy.
+    const active = await positionWhen(
+      harness,
+      ANSWER,
+      "the activation's position",
+      (p) => p.mailbox_seq > copy.seq
     );
     expect(catchup.requestsOf("catchup", ANSWER)).toHaveLength(1);
     clock.advance(answerWaitMs - 1);
@@ -181,7 +185,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session on the injected clock
     await until("the next attempt", () => catchup.requestsOf("catchup", ANSWER).length === 2);
     const [lost, next] = catchup.requestsOf("catchup", ANSWER).map((record) => record.request);
     expect(next?.request_id).not.toBe(lost?.request_id);
-    expect(next).toMatchObject({ mailbox_seq: copy.seq });
+    expect(next).toMatchObject({ mailbox_seq: active.mailbox_seq });
     await until("the retry armed on the injected clock", () =>
       clock.pending().some((timer) => timer.ms === retryAfterMs)
     );
@@ -195,7 +199,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session on the injected clock
       () => catchup.requestsOf("catchup", ANSWER).length === 3
     );
     const third = catchup.requestsOf("catchup", ANSWER)[2]?.request;
-    expect(third).toMatchObject({ mailbox_seq: copy.seq });
+    expect(third).toMatchObject({ mailbox_seq: active.mailbox_seq });
     expect([lost?.request_id, next?.request_id]).not.toContain(third?.request_id);
     expect(shown(host, ANSWER.sid)).toEqual([copy.digest]);
   });
@@ -212,8 +216,9 @@ describe.skipIf(!nativeClusterEnabled)("the native session on the injected clock
     catchup.delay("catchup");
     const { clock, host, session, controls } = await begin(LATE, { periods });
     await until("the copy handled", () => shown(host, LATE.sid).length === 1);
-    // The first read's frames brought the copy and the registration's marker after it.
-    await positionWhen(harness, LATE, "the marker passed", (p) => p.read_seq > copy.seq);
+    // The first read's frames brought the copy and the registration's marker after it, which
+    // activates the context and moves mailbox_seq to it.
+    await positionWhen(harness, LATE, "the marker passed", (p) => p.mailbox_seq > copy.seq);
     const first = await until(
       "the first attempt's request",
       () => catchup.requestsOf("catchup", LATE)[0]?.request
@@ -246,8 +251,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session on the injected clock
       "the answer naming the first attempt dropped",
       () => session.counters().inbox.wrong_request_id === 1
     );
-    // The next attempt read the registration's marker again, a repeat behind the position.
-    await positionWhen(harness, LATE, "the marker's repeat", (p) => p.repeats === 1);
+    // The next attempt goes from the durable cursor, the marker, so it reads nothing again.
     const position = await readPosition(harness, LATE);
     const unpending = session.counters().inbox.no_pending_request;
     // The first attempt's own answer reaches its reply, on which no request waits any more.
@@ -417,7 +421,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session on the injected clock
       );
       expect(first).toMatchObject({
         outcome: "accounted",
-        mailbox_seq: copy.seq,
+        mailbox_seq: marker,
         source_stream_id: SOURCE_STREAM,
         source_seq: 1,
       });
@@ -474,9 +478,13 @@ describe.skipIf(!nativeClusterEnabled)("the native session on the injected clock
     const periods = nativePeriods();
     const copy = await storeCopy(cluster, harness, GAP, { label: "first" });
     const { clock, host } = await begin(GAP, { periods });
-    await until(
-      "the copy's position",
-      async () => (await readPosition(harness, GAP))?.position.mailbox_seq === copy.seq
+    // The registration's marker, stored after the copy, activates the context and moves
+    // mailbox_seq to it.
+    const active = await positionWhen(
+      harness,
+      GAP,
+      "the activation's position",
+      (p) => p.mailbox_seq > copy.seq
     );
     await storeCopy(cluster, harness, FILLER, { label: "tail" });
     const { tail } = await mailboxesState(await jetstreamManager(harness, { checkAPI: false }));
@@ -492,6 +500,6 @@ describe.skipIf(!nativeClusterEnabled)("the native session on the injected clock
       const read = await readPosition(harness, GAP);
       return read?.position.outcome === "gap" ? read.position : undefined;
     });
-    expect(position.mailbox_seq).toBe(copy.seq);
+    expect(position.mailbox_seq).toBe(active.mailbox_seq);
   });
 });

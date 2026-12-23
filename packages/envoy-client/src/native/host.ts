@@ -24,6 +24,11 @@ import type { AcceptedGap } from "./frame-acceptance";
 export const HANDLE_OUTCOMES = ["applied", "already-applied", "wait"] as const;
 export type HandleOutcome = (typeof HANDLE_OUTCOMES)[number];
 
+/** The host's answer to `contextIsNew`: `new`, a context its session never began, which the host
+ *  recorded as begun before it answered; `known`, any other, or one the host cannot record. */
+export const CONTEXT_IS_NEW_ANSWERS = ["new", "known"] as const;
+export type ContextIsNewAnswer = (typeof CONTEXT_IS_NEW_ANSWERS)[number];
+
 /** Where a copy is stored: its mailbox, its sequence there and the stream identity it was read
  *  under. */
 export interface NativeMailboxPlace {
@@ -53,7 +58,8 @@ export type RoleGapKind = (typeof ROLE_GAP_KINDS)[number];
 export type SessionMailboxGapKind =
   | (typeof SESSION_GAP_KINDS)[number]
   | (typeof CATCHUP_GAP_KINDS)[number];
-/** A context's own gap, which a tail check answering `retired` or `unknown` reports. */
+/** A context's own gap: a challenge's report before the context registers again, or a
+ *  `context_unknown` gap marker's. */
 export type ContextGapKind = Extract<NativeGapReport, { readonly mailbox: "context" }>["kind"];
 
 /** The gap identity the host keys a role gap's record on: the contracts' scalar gap digest of one
@@ -110,18 +116,30 @@ export type NativeGapReport =
       readonly mailboxStreamId: string;
       readonly reload: NativeReloadState;
     }
+  /** A context whose head in force is a retirement: a challenge of reason `retired`. `ctx` is the
+   *  context the gap is of, and `recordKey` the key the host keeps it under, the contracts'
+   *  `gapChallengeRecordKey` of the challenge's binding as decoded. */
   | {
       readonly session: string;
       readonly mailbox: "context";
       readonly kind: "context_retired";
-      /** The sequence of the retirement record in force. */
+      readonly ctx: string;
+      readonly recordKey: string;
+      /** The retirement record in force: its sequence and the stream it is in. */
       readonly retirementSeq: bigint;
+      readonly retirementStream: string;
       readonly reload: NativeReloadState;
     }
+  /** A context whose state can never be resolved, with no position: a challenge of reason
+   *  `unknown`, keyed by `gapChallengeRecordKey` of its binding, or a `context_unknown` gap marker,
+   *  keyed by `gapLossRecordKey` of its loss identity, so every mailbox's marker of one loss is one
+   *  record. `ctx` is the context the gap is of: a marker's `Envoy-Gap-Context`. */
   | {
       readonly session: string;
       readonly mailbox: "context";
       readonly kind: "context_unknown";
+      readonly ctx: string;
+      readonly recordKey: string;
       readonly reload: NativeReloadState;
     };
 
@@ -160,8 +178,22 @@ export interface NativeRefusalMarker {
 export interface NativeHost {
   /** Shows and records one copy, keyed by `copy.session` and `copy.publicationDigest`. */
   handle(copy: NativeCopy): Promise<HandleOutcome>;
-  /** Shows and records one gap, a role gap keyed by the session and its gap identity. */
+  /** Shows and records one gap, a role gap keyed by the session and its gap identity, a context's
+   *  gap by the session, its `ctx` and its `recordKey`. A challenge's report is asked again after
+   *  `hostRetryMs` while it answers `wait`, throws or is not answered within `hostAnswerWaitMs`,
+   *  and the context registers again only once it answered `applied` or `already-applied`. */
   reportGap(gap: NativeGapReport): Promise<HandleOutcome>;
+  /** Whether context `ctx` of `session` is one the session never began, asked over a challenge
+   *  over a missing head, before any report: `generationSeen` is the challenge's
+   *  `generation_seen`, absent where the challenge carries none. On `new` the context registers
+   *  with no report and shows nothing; on `known` it reports `context_unknown`. A call that throws
+   *  or is not answered within `hostAnswerWaitMs` leaves the context in its challenge and is asked
+   *  again after `hostRetryMs`. */
+  contextIsNew(
+    session: string,
+    ctx: string,
+    generationSeen: string | undefined
+  ): Promise<ContextIsNewAnswer>;
   /** Tells the host, once for each such copy, that the copy waits for a newer reader and that
    *  nothing after it in its own order, its role mailbox's for a role copy and else the context's,
    *  reaches the host until one reads it; a replay holds up nothing. */

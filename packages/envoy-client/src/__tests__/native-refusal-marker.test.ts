@@ -47,6 +47,7 @@ import {
   sessionUser,
   startSession,
   storeCopy,
+  storedPredecessor,
   watchPosition,
 } from "../../test/native/session-harness";
 import { type NativePeriods, nativePeriods } from "../native/clock";
@@ -342,7 +343,10 @@ describe.skipIf(!nativeClusterEnabled)("a session mailbox's refusal marker", () 
     try {
       const c20 = await storeCopy(cluster, harness, LIVE, { label: "20" });
       const marker = await storeRefusal(LIVE);
-      const c22 = await storeCopy(cluster, harness, LIVE, { label: "22" });
+      const c22 = await storeCopy(cluster, harness, LIVE, {
+        label: "22",
+        predecessor: await storedPredecessor(harness, c20.seq),
+      });
       expect(c22.previous).toBe(marker.seq);
       await until("the marker answered wait", () =>
         answered(run.stand, LIVE.sid, marker.id).includes("wait")
@@ -380,7 +384,10 @@ describe.skipIf(!nativeClusterEnabled)("a session mailbox's refusal marker", () 
         return p.mailbox_seq === marker.seq;
       });
       await deleteStored(marker.seq);
-      const c22 = await storeCopy(cluster, harness, DELETED, { label: "22" });
+      const c22 = await storeCopy(cluster, harness, DELETED, {
+        label: "22",
+        predecessor: await storedPredecessor(harness, c20.seq),
+      });
       expect(c22.previous).toBe(c20.seq);
       await positionWhen(harness, DELETED, "mailbox_seq at copy 22", (p) => {
         return p.mailbox_seq === c22.seq;
@@ -409,7 +416,10 @@ describe.skipIf(!nativeClusterEnabled)("a session mailbox's refusal marker", () 
       const c20 = await storeCopy(cluster, harness, LOST, { label: "20" });
       await jsm.streams.update(ENVOY_MAILBOXES_STREAM, { republish });
       const marker = await storeRefusal(LOST);
-      const c22 = await storeCopy(cluster, harness, LOST, { label: "22" });
+      const c22 = await storeCopy(cluster, harness, LOST, {
+        label: "22",
+        predecessor: await storedPredecessor(harness, c20.seq),
+      });
       await until("the marker answered wait", () =>
         answered(run.stand, LOST.sid, marker.id).includes("wait")
       );
@@ -442,7 +452,10 @@ describe.skipIf(!nativeClusterEnabled)("a session mailbox's refusal marker", () 
     try {
       const c20 = await storeCopy(cluster, harness, ALREADY, { label: "20" });
       const marker = await storeRefusal(ALREADY);
-      const c22 = await storeCopy(cluster, harness, ALREADY, { label: "22" });
+      const c22 = await storeCopy(cluster, harness, ALREADY, {
+        label: "22",
+        predecessor: await storedPredecessor(harness, c20.seq),
+      });
       await positionWhen(harness, ALREADY, "mailbox_seq at copy 22", (p) => {
         return p.mailbox_seq === c22.seq;
       });
@@ -466,7 +479,10 @@ describe.skipIf(!nativeClusterEnabled)("a session mailbox's refusal marker", () 
     try {
       const c20 = await storeCopy(cluster, harness, ERROR, { label: "20" });
       const marker = await storeRefusal(ERROR);
-      const c22 = await storeCopy(cluster, harness, ERROR, { label: "22" });
+      const c22 = await storeCopy(cluster, harness, ERROR, {
+        label: "22",
+        predecessor: await storedPredecessor(harness, c20.seq),
+      });
       await until("the marker's notice threw", () =>
         run.stand.events().some((event) => event.key === marker.id && event.step === "threw")
       );
@@ -540,7 +556,10 @@ describe.skipIf(!nativeClusterEnabled)("a session mailbox's refusal marker", () 
   test("Catch-up: copy 20, the marker and copy 22 come in catch-up frames, the marker's with its refusal headers and no Nats-Msg-Id; the marker answered wait and then applied gets the id fan-out wrote, and is called again before copy 22", async () => {
     const c20 = await storeCopy(cluster, harness, CATCHUP, { label: "20" });
     const marker = await storeRefusal(CATCHUP);
-    const c22 = await storeCopy(cluster, harness, CATCHUP, { label: "22" });
+    const c22 = await storeCopy(cluster, harness, CATCHUP, {
+      label: "22",
+      predecessor: await storedPredecessor(harness, c20.seq),
+    });
     const watch = await watchPosition(harness, CATCHUP);
     try {
       const run = await begin(CATCHUP, { answers: ["wait"] });
@@ -551,8 +570,10 @@ describe.skipIf(!nativeClusterEnabled)("a session mailbox's refusal marker", () 
       expect((await readPosition(harness, CATCHUP))?.position.mailbox_seq).toBe(c20.seq);
       const mark = run.stand.events().length;
       run.clock.advance(periods.hostRetryMs);
-      await positionWhen(harness, CATCHUP, "mailbox_seq at copy 22", (p) => {
-        return p.mailbox_seq === c22.seq;
+      // The registration's marker, stored after copy 22, activates the context and moves
+      // mailbox_seq past it.
+      await positionWhen(harness, CATCHUP, "mailbox_seq past copy 22", (p) => {
+        return p.mailbox_seq >= c22.seq;
       });
       expect(calls(run.stand, CATCHUP.sid, mark)).toEqual([marker.id, c22.digest]);
       expectRun(run.stand, CATCHUP, {
@@ -574,7 +595,10 @@ describe.skipIf(!nativeClusterEnabled)("a session mailbox's refusal marker", () 
     catchup.predecessors(sid, [PRIOR.sid]);
     const first = await storeCopy(cluster, harness, PRIOR, { label: "prior-1" });
     const marker = await storeRefusal(PRIOR);
-    const last = await storeCopy(cluster, harness, PRIOR, { label: "prior-2" });
+    const last = await storeCopy(cluster, harness, PRIOR, {
+      label: "prior-2",
+      predecessor: await storedPredecessor(harness, first.seq),
+    });
     const heartbeat = () => {
       const due = run.clock.pending().find((timer) => timer.ms === PREDECESSOR_PERIODS.heartbeatMs);
       if (due === undefined) throw new Error("no heartbeat is armed");
@@ -618,7 +642,10 @@ describe.skipIf(!nativeClusterEnabled)("a session mailbox's refusal marker", () 
     const first = await activated(PATHS);
     const a = await storeCopy(cluster, harness, PATHS, { label: "a" });
     const marker = await storeRefusal(PATHS);
-    const b = await storeCopy(cluster, harness, PATHS, { label: "b" });
+    const b = await storeCopy(cluster, harness, PATHS, {
+      label: "b",
+      predecessor: await storedPredecessor(harness, a.seq),
+    });
     await positionWhen(harness, PATHS, "the position past b", (p) => p.mailbox_seq === b.seq);
     const again = await storeRefusal(PATHS, { again: true });
     expect(again.id).toBe(marker.id);
@@ -626,7 +653,10 @@ describe.skipIf(!nativeClusterEnabled)("a session mailbox's refusal marker", () 
       return p.read_seq === again.seq;
     });
     await deleteStored(again.seq);
-    const c = await storeCopy(cluster, harness, PATHS, { label: "c" });
+    const c = await storeCopy(cluster, harness, PATHS, {
+      label: "c",
+      predecessor: await storedPredecessor(harness, b.seq),
+    });
     expect(c.previous).toBe(b.seq);
     await positionWhen(harness, PATHS, "the position past c", (p) => p.mailbox_seq === c.seq);
     expect(calls(first.stand, PATHS.sid)).toEqual([

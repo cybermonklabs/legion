@@ -99,7 +99,9 @@ describe.skipIf(!nativeClusterEnabled)("the merged view's change cases", () => {
   });
 
   /** `user`'s session on a driven clock under LARGE_TOKEN, its host following TOPICS, and a probe
-   *  that throws once the session stopped, so a wait on it ends at once. */
+   *  that throws once the session stopped, so a wait on it ends at once. The host's first
+   *  contextIsNew answer throws, so the registration that acknowledges the new context's challenge
+   *  waits for the row to move the clock (`challenged`). */
   async function begin(user: NativeSessionUser): Promise<{
     readonly clock: DrivenClock;
     readonly running: () => void;
@@ -110,6 +112,7 @@ describe.skipIf(!nativeClusterEnabled)("the merged view's change cases", () => {
       now: () => clock.now(),
       follows: TOPICS,
     });
+    host.answerContextIsNew(["throw"]);
     const session = await startSession({
       cluster,
       user,
@@ -131,10 +134,20 @@ describe.skipIf(!nativeClusterEnabled)("the merged view's change cases", () => {
     };
   }
 
-  /** Every request of `user`'s registration, each a part request or a manifest of at most
-   *  ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES under one change id. */
-  function registration(user: NativeSessionUser): CatchupRequestRecord[] {
-    const sent = catchup.requestsOf("register", user);
+  /** The count of `user`'s registration requests once its first registration met the new
+   *  context's challenge and the host's question waits on the clock: the knobs a row sets after it
+   *  take the registration that acknowledges the challenge, which `clock`'s move then sends. */
+  async function challenged(user: NativeSessionUser, clock: DrivenClock): Promise<number> {
+    await until("the host asked again after its throw", () =>
+      clock.pending().some((timer) => timer.ms === periods.hostRetryMs)
+    );
+    return catchup.requestsOf("register", user).length;
+  }
+
+  /** Every request of `user`'s registration from its `from`th on, each a part request or a
+   *  manifest of at most ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES under one change id. */
+  function registration(user: NativeSessionUser, from: number): CatchupRequestRecord[] {
+    const sent = catchup.requestsOf("register", user).slice(from);
     for (const record of sent) {
       expect(record.bytes).toBeLessThanOrEqual(ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES);
       expect(record.part !== undefined || record.manifest !== undefined).toBe(true);
@@ -171,30 +184,34 @@ describe.skipIf(!nativeClusterEnabled)("the merged view's change cases", () => {
 
   test("a registration of 256 topics of the longest subject and a three-part authority goes as part requests of at most 524,288 bytes under one change id, its manifest last; the first part's lost answer sends that part again, and the lost commit answer's retry is answered by the one registration it made, under which the context is read", async () => {
     const { sid, ctx } = LOST;
+    const { clock, running } = await begin(LOST);
+    const from = await challenged(LOST, clock);
     catchup.dropAnswer("register");
     catchup.dropManifestAnswer("register");
-    const { clock, running } = await begin(LOST);
+    clock.advance(periods.hostRetryMs);
     await until("the first part sent", () => {
       running();
-      return catchup.requestsOf("register", LOST).length === 1;
+      return catchup.requestsOf("register", LOST).length === from + 1;
     });
     clock.advance(periods.catchupAnswerWaitMs);
     await until("the first manifest sent", () => {
       running();
-      return registration(LOST).some((record) => record.manifest !== undefined);
+      return registration(LOST, from).some((record) => record.manifest !== undefined);
     });
     clock.advance(periods.catchupAnswerWaitMs);
     const [registered] = await until(
       "the manifest sent again and the registration answered",
       () => {
         running();
-        const manifests = registration(LOST).filter((record) => record.manifest !== undefined);
+        const manifests = registration(LOST, from).filter(
+          (record) => record.manifest !== undefined
+        );
         const committed = catchup.registered(sid, ctx);
         return manifests.length === 2 && committed.length > 0 ? committed : undefined;
       }
     );
 
-    const sent = registration(LOST);
+    const sent = registration(LOST, from);
     const change = changeOf(sent[0]) ?? "";
     expect(change).toMatch(/^[0-9a-f]{32}$/);
     // The part whose answer was lost went again, the same part of the same change.
@@ -213,7 +230,12 @@ describe.skipIf(!nativeClusterEnabled)("the merged view's change cases", () => {
       expect(pass?.parts.get(index)).toEqual(part);
     }
     const manifest = sent.at(-1)?.manifest;
-    expect(manifest).toMatchObject({ change, kind: "registration", parts: 3 });
+    expect(manifest).toMatchObject({
+      change,
+      kind: "registration",
+      parts: 3,
+      acknowledges: { reason: "unknown" },
+    });
     expect(manifest?.topics.map((topic) => topic.t)).toEqual(TOPICS.map(envoyTopicDigest));
     expect(manifest?.topics.every((topic) => topic.f)).toBe(true);
     expect(sent.at(-2)?.manifest).toEqual(manifest);
@@ -244,15 +266,17 @@ describe.skipIf(!nativeClusterEnabled)("the merged view's change cases", () => {
   ])[]) {
     test(`a commit refused ${word} stores every topic text and authority part again and commits again under the same change id, which lands`, async () => {
       const { sid, ctx } = user;
+      const { clock, running } = await begin(user);
+      const from = await challenged(user, clock);
       catchup.forgetBeforeManifest(sid, ctx, item);
-      const { running } = await begin(user);
+      clock.advance(periods.hostRetryMs);
       const [registered] = await until("the registration answered", () => {
         running();
         const committed = catchup.registered(sid, ctx);
         return committed.length > 0 ? committed : undefined;
       });
 
-      const sent = registration(user);
+      const sent = registration(user, from);
       const change = changeOf(sent[0]) ?? "";
       expect(catchup.contextRefusals(sid, ctx)).toEqual([
         { change, refused: word, retry_after_ms: 0 },

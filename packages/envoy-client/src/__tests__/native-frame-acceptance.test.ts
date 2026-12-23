@@ -484,13 +484,19 @@ describe("the mailbox stream's identity", () => {
     m.catchupSent(REQUEST_A, 10n);
     const catchup = (headers: NativeHeaders, seq: bigint, last: bigint) =>
       live(catchupFrame(headers, seq, last, { requestId: REQUEST_A }));
-    expect(said(m.receive(catchup(registrationMarkerHeaders(1n), 11n, 10n)))).toEqual([
-      "deliver catchup 11",
-    ]);
+    // A registration marker of another pair than the registration in force waits for the
+    // session's tail check, and every frame behind it waits until that check is answered.
+    const earlier = m.receive(catchup(registrationMarkerHeaders(1n), 11n, 10n));
+    expect(said(earlier)).toEqual(["deliver catchup 11"]);
+    expect(earlier[0]).toMatchObject({ pairCheck: true });
     expect(m.activated()).toBe(false);
     const foreign = registrationMarkerHeaders(2n, IDENTITY_I, "another-incarnation");
-    expect(said(m.receive(catchup(foreign, 12n, 11n)))).toEqual(["deliver catchup 12"]);
+    expect(said(m.receive(catchup(foreign, 12n, 11n)))).toEqual(["buffer"]);
+    const behind = m.pairChecked();
+    expect(said(behind)).toEqual(["deliver catchup 12"]);
+    expect(behind[0]).toMatchObject({ pairCheck: true });
     expect(m.activated()).toBe(false);
+    expect(said(m.pairChecked())).toEqual([]);
     expect(said(m.receive(catchup(registrationMarkerHeaders(2n), 13n, 12n)))).toEqual([
       "deliver catchup 13",
     ]);

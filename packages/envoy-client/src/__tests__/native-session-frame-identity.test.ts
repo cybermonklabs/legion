@@ -161,6 +161,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
         cluster,
         user,
         clock,
+        minter: host,
         host:
           beforeHandle === undefined
             ? host
@@ -173,6 +174,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
                 waitsForNewerReader: (copy) => host.waitsForNewerReader(copy),
                 withheldCopies: (session, ctx, count) => host.withheldCopies(session, ctx, count),
                 refusedCopies: (session, ctx, marker) => host.refusedCopies(session, ctx, marker),
+                contextIsNew: (session, ctx, seen) => host.contextIsNew(session, ctx, seen),
                 follows: () => host.follows(),
               },
         periods: options.periods ?? periods,
@@ -214,7 +216,9 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
       observedEach(seen, [marker, ...copies.map((copy) => copy.seq)])
     );
     await fence(harness, FIRST.sid, controls);
-    expect(host.events()).toEqual([]);
+    // The registration asked the host contextIsNew over the new context's missing head; no copy
+    // or gap reached it.
+    expect(host.events().filter((event) => event.item !== "context")).toEqual([]);
     expect(catchup.requestsOf("catchup", FIRST)).toEqual([]);
     catchup.release("tail");
     await until("the frames delivered", () => shown(host, FIRST.sid).length === 3);
@@ -247,6 +251,9 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
         await confirmed.promise;
       },
     });
+    // The first read goes once the registration is answered, so the copy is stored above its
+    // marker.
+    await until("the first read", () => catchup.requestsOf("catchup", RECONNECT).length > 0);
     const before = await storeCopy(cluster, harness, RECONNECT, { label: "before" });
     await until("the first copy delivered", () => shown(host, RECONNECT.sid).length === 1);
     await until("the first copy's position", async () => {
@@ -315,9 +322,10 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
     const copy = await storeCopy(cluster, harness, SERVICE, { label: "read" });
     // The context's first read finds the registration's marker and a copy after it. It leaves out
     // its last frame, the later copy's, and its answer is held, so the read stays pending with its
-    // chain at the marker, and the row sends that frame itself.
+    // chain at the marker, and the row sends that frame itself. The held answer is the commit of
+    // the registration that acknowledges the new context's challenge.
     catchup.leaveUnmarked(SERVICE.sid, SERVICE.ctx);
-    catchup.hold("register");
+    catchup.holdCommit();
     catchup.dropFrame("last");
     catchup.hold("catchup");
     // The fences below go through the server where the session confirmed its subscriptions.

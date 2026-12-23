@@ -42,6 +42,7 @@ import {
 import {
   clusterHooks,
   copyEnvelope,
+  type Minter,
   PRESENCE,
   PROJECT,
   readPosition,
@@ -132,7 +133,7 @@ interface GateRecord {
 /** A host that logs each item it is handed, with its answer, beside the stand-in's durable
  *  record, and the key of each item as its call starts: a copy's digest, a gap's record key. */
 function recording(host: HostStandIn): {
-  readonly host: NativeHost;
+  readonly host: NativeHost & Minter;
   readonly log: Handed[];
   readonly started: string[];
 } {
@@ -158,6 +159,8 @@ function recording(host: HostStandIn): {
       waitsForNewerReader: (copy) => host.waitsForNewerReader(copy),
       withheldCopies: (session, ctx, count) => host.withheldCopies(session, ctx, count),
       refusedCopies: (session, ctx, marker) => host.refusedCopies(session, ctx, marker),
+      contextIsNew: (session, ctx, seen) => host.contextIsNew(session, ctx, seen),
+      mint: (session) => host.mint(session),
     },
   };
 }
@@ -885,10 +888,11 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
     ]);
     expect(standIn.leaseWrites).toBe(1);
     // The session's own position record holds no gap of the role mailbox: its last write is its
-    // registration's, or one its own mailbox's marker or watermark makes, which handles nothing.
+    // registration's, or one its own mailbox's marker or watermark makes, which handles nothing,
+    // so it names no source.
     const own = (await readPosition(harness, user))?.position;
     expect(["registered", "accounted"]).toContain(own?.outcome ?? "no record");
-    expect(own).toMatchObject({ mailbox_seq: 0, source_seq: 0 });
+    expect(own).toMatchObject({ source_stream_id: "", source_seq: 0 });
   }
 
   test("(8) decided copies 20 and 30 compacted under the descriptor (10, 30] before the claim: the descriptor reaches the host as one retention gap before copy 40, whose deleted predecessor 30 it passes, and receipt 40 commits", async () => {

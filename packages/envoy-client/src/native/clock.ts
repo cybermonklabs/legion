@@ -75,6 +75,9 @@ export interface NativePeriods {
   readonly reservationWaitMs: number;
   /** The wait before the library asks its host again about a copy or gap it answered `wait`. */
   readonly hostRetryMs: number;
+  /** How long the library waits for its host's answer to a challenge's report or to
+   *  `contextIsNew` before it counts the call unanswered and asks again. */
+  readonly hostAnswerWaitMs: number;
   /** The least time between two watermark moves of one context. */
   readonly watermarkMinIntervalMs: number;
   readonly [periodsBrand]: true;
@@ -108,6 +111,9 @@ export const NATIVE_PERIOD_DEFAULTS: Readonly<Record<NativePeriodName, number>> 
   // A host answers `wait` while its authority is away; asking again at the interval catch-up
   // gives its own `unavailable` neither floods the authority nor holds mail long once it is back.
   hostRetryMs: CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
+  // A challenge holds the context unregistered until its host answers; the presence keeps the
+  // session live meanwhile, so a host silent for a heartbeat is asked again within that window.
+  hostAnswerWaitMs: SESSION_HEARTBEAT_MS,
   // The watermark rule: at most one move an hour for each context.
   watermarkMinIntervalMs: WATERMARK_MIN_INTERVAL_MS,
 };

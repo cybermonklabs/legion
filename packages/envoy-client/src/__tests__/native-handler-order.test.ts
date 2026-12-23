@@ -142,8 +142,10 @@ describe.skipIf(!nativeClusterEnabled)("the order of a native context's handle c
       );
       expect(watch.writes.filter((write) => write.mailbox_seq >= two.seq)).toEqual([]);
       catchup.release("deadletter");
-      await positionWhen(harness, REFUSED, "mailbox_seq at copy 3", (position) => {
-        return position.mailbox_seq === three.seq;
+      // The registration's marker, stored after copy 3, activates the context and moves
+      // mailbox_seq past it.
+      await positionWhen(harness, REFUSED, "mailbox_seq past copy 3", (position) => {
+        return position.mailbox_seq >= three.seq;
       });
       expect(called(host, REFUSED.sid)).toEqual([one.digest, three.digest]);
       expect(shown(host, REFUSED.sid)).toEqual([one.digest, three.digest]);
@@ -185,8 +187,10 @@ describe.skipIf(!nativeClusterEnabled)("the order of a native context's handle c
       expect(called(host, LIMIT.sid)).not.toContain(seventeenth.digest);
       expect(watch.writes.filter((write) => write.mailbox_seq >= first.seq)).toEqual([]);
       host.answerHeld(first.digest);
-      await positionWhen(harness, LIMIT, "mailbox_seq at copy 17", (position) => {
-        return position.mailbox_seq === seventeenth.seq;
+      // The registration's marker, stored after copy 17, activates the context and moves
+      // mailbox_seq past it.
+      await positionWhen(harness, LIMIT, "mailbox_seq past copy 17", (position) => {
+        return position.mailbox_seq >= seventeenth.seq;
       });
       expect(called(host, LIMIT.sid)).toEqual(copies.map((copy) => copy.digest));
       expect(stepAt(host, LIMIT.sid, first.digest, "answered")).toBeLessThan(

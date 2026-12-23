@@ -99,6 +99,7 @@ const hostDirectory = temporaryDirectories("native-session-host");
 const GRANT = sessionUser("sess-positions-grant");
 const OTHER = sessionUser("sess-positions-other");
 const KEEPER = sessionUser("sess-positions-keeper");
+const CREATED = sessionUser("sess-positions-created");
 const DUPLICATE = sessionUser("sess-positions-duplicate");
 const AHEAD = sessionUser("sess-positions-ahead");
 const REGISTER = sessionUser("sess-positions-register");
@@ -226,6 +227,7 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
       GRANT,
       OTHER,
       KEEPER,
+      CREATED,
       DUPLICATE,
       AHEAD,
       REGISTER,
@@ -750,6 +752,66 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
     keeper.close();
   });
 
+  test("a write after a direct get that read no key is a create: another writer's record stored between the read and the write makes the stream refuse it for its expected empty subject, and the keeper reads the key again and lands its write on that record", async () => {
+    const { connection } = await sessionConnection(CREATED);
+    const clock = drivenClock(START_MS);
+    const inbox = new ContextInbox({
+      connection,
+      session: CREATED.sid,
+      context: CREATED.ctx,
+      clock,
+      random: cryptoRandomBytes,
+    });
+    inboxes.push(inbox);
+    const errors: unknown[] = [];
+    const keeper = new PositionKeeper({
+      store: natsPositionStore(inbox, CREATED.sid, CREATED.ctx, periods),
+      mailboxSubject: sessionMailboxSubject(CREATED.sid, CREATED.ctx),
+      clock,
+      periods,
+      onWriteError: (error) => errors.push(error),
+    });
+    // The keeper reads the key empty; another writer then creates it.
+    await keeper.load();
+    const identity = await cluster.mailboxStreamId();
+    const stored: EnvoyNativePosition = {
+      protocol: ENVOY_POSITION_PROTOCOL,
+      mailbox_stream_id: identity,
+      mailbox_subject: sessionMailboxSubject(CREATED.sid, CREATED.ctx),
+      mailbox_seq: 9,
+      registration_seq: 2,
+      registration_stream: REGISTRATION_STREAM,
+      read_seq: 9,
+      source_stream_id: SOURCE_STREAM,
+      source_seq: 3,
+      accounted_seq: 0,
+      outcome: "handled",
+      repeats: 4,
+    };
+    const kv = await new Kvm(harness).open(ENVOY_POSITIONS_BUCKET);
+    const revision = await kv.put(
+      envoyNativePositionKey(CREATED.sid, CREATED.ctx),
+      encodeEnvoyNativePosition(stored)
+    );
+    // The keeper's first write, the registration's, is a create: it expects the key empty.
+    keeper.apply({ type: "identity", mailboxStreamId: identity });
+    await settled("the registration's write", keeper.commit(registrationEvent(identity, 2)));
+    const read = await readPosition(harness, CREATED);
+    expect(read?.revision).toBe(revision + 1);
+    // The other writer's record stays, with the registration of its own pair applied to it: no
+    // sequence lowered and no source dropped.
+    expect(read?.position).toMatchObject({
+      mailbox_seq: stored.mailbox_seq,
+      read_seq: stored.read_seq,
+      source_stream_id: SOURCE_STREAM,
+      source_seq: stored.source_seq,
+      registration_seq: 2,
+      outcome: "registered",
+    });
+    expect(errors).toEqual([]);
+    keeper.close();
+  });
+
   // The decided rule: a duplicate behind the position raises repeats and keeps the position and
   // the last outcome, here the outcome of the handled copy it repeats.
   test("a duplicate behind the position raises repeats durably with no later mail, and moves neither the position nor its outcome", async () => {
@@ -1194,7 +1256,7 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
     );
   });
 
-  test("a registration again after retired writes `registered` with its answer's registration_seq and watermark and read_seq 0, keeping mailbox_seq and the source; the next handled copy moves read_seq with mailbox_seq", async () => {
+  test("a registration again after a retired challenge writes the report's `gap` and then `registered` with its answer's registration_seq and watermark and read_seq 0, keeping mailbox_seq and the source; the next handled copy moves read_seq with mailbox_seq", async () => {
     const first = await storeCopy(cluster, harness, REGISTER, { label: "first" });
     // Every write is read: a read's accounted writes follow the copies it hands over.
     const watch = await watchPosition(harness, REGISTER);
@@ -1211,34 +1273,44 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
         source_stream_id: SOURCE_STREAM,
         source_seq: 1,
       });
-      // The first read then passes the registration's marker, which moves read_seq, and writes
-      // its watermark: the context's position before it is registered again.
+      // The first read then passes the registration's marker, its activation point, which moves
+      // read_seq and mailbox_seq, and writes its watermark: the context's position before it is
+      // registered again.
       const before = await until("the first read's watermark", () =>
         watch.writes.find((write) => write.accounted_seq > (registration?.accounted_seq ?? 0))
       );
       expect(before).toMatchObject({
         outcome: "accounted",
-        mailbox_seq: first.seq,
         source_stream_id: SOURCE_STREAM,
         source_seq: 1,
       });
       expect(before.read_seq).toBeGreaterThan(first.seq);
-      // The host's authority is away, so the retirement's gap waits and the registration's write
-      // comes before every write the read after it makes.
+      expect(before.mailbox_seq).toBe(before.read_seq);
+      // The host's authority is away, so the challenge's report waits, and no registration goes
+      // before it.
+      const registered = catchup.requestsOf("register", REGISTER).length;
       host.authorityUnavailable(true);
       catchup.tailState(REGISTER.sid, REGISTER.ctx, { state: "retired", retirementSeq: 3 });
       await requestsAnswered(clock, periods);
       clock.advance(periods.heartbeatMs);
-      await until(
-        "the context registered again",
-        () => catchup.requestsOf("register", REGISTER).length === 2
+      await until("the report waiting on the host", () =>
+        host.events().some((event) => event.item === "gap" && event.outcome === "wait")
       );
+      await requestsAnswered(clock, periods);
+      expect(catchup.requestsOf("register", REGISTER)).toHaveLength(registered);
+      host.authorityUnavailable(false);
+      clock.advance(periods.hostRetryMs);
+      const gapped = await until("the gap's write", () =>
+        watch.writes.find((write) => write.outcome === "gap")
+      );
+      expect(gapped).toEqual({ ...before, outcome: "gap", repeats: gapped.repeats });
       const again = await until("the registration's write", () =>
         watch.writes.find(
           (write) =>
             write.outcome === "registered" && write.registration_seq !== before.registration_seq
         )
       );
+      expect(catchup.requestsOf("register", REGISTER)).toHaveLength(registered + 1);
       const answer = catchup.registered(REGISTER.sid, REGISTER.ctx)[1];
       // Every field of the record before it but the registration's own; a frame read twice may
       // have raised `repeats` meanwhile.
@@ -1252,18 +1324,6 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
         repeats: again.repeats,
       });
       expect(again.registration_seq).toBeGreaterThan(before.registration_seq);
-      // From the registration again the context reads its merged view from read_seq 0, so the
-      // copy it handled comes back, answered already-applied, right behind the gap.
-      host.authorityUnavailable(false);
-      clock.advance(periods.hostRetryMs);
-      const gapped = await until("the gap's write", () =>
-        watch.writes.find((write) => write.outcome === "gap")
-      );
-      expect(gapped).toMatchObject({
-        registration_seq: again.registration_seq,
-        read_seq: 0,
-        mailbox_seq: first.seq,
-      });
       const second = await storeCopy(cluster, harness, REGISTER, { label: "second" });
       const after = await until("the second copy's write", () =>
         watch.writes.find((write) => write.mailbox_seq === second.seq)
@@ -1435,11 +1495,13 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
   test("a new mailbox_stream_id voids mailbox_seq, read_seq and the watermark, and the new stream is read from its first copy", async () => {
     const old = await storeCopy(cluster, harness, VOIDED, { label: "old" });
     const { host } = await begin(VOIDED);
+    // The registration's marker, stored after the old copy, activates the context and moves
+    // mailbox_seq past it.
     const before = await positionWhen(
       harness,
       VOIDED,
-      "the old copy's position and watermark",
-      (p) => p.mailbox_seq === old.seq && p.accounted_at !== undefined
+      "the activation's position and watermark",
+      (p) => p.mailbox_seq > old.seq && p.accounted_at !== undefined
     );
     const watch = await watchPosition(harness, VOIDED);
     try {

@@ -25,9 +25,10 @@ import {
  *    predecessor and reads no other mailbox, and it gains no live permission to them.
  * 4. Retire O on O's connection, then close it. Step 3 does not wait for this step, so a
  *    retirement that fails, and is sent again after each retry refusal's interval, blocks nothing.
- *    A retirement refused `retired` or `unknown` takes O's tail check first; where it answers
- *    either word O is registered again with its follow set and the gap reported to the host, and
- *    the retirement is sent again under its change id (`retireContext`'s rule `recheck`).
+ *    A retirement refused `retired` or `unknown` takes O's tail check first; where it answers a
+ *    challenge, the host reports O's gap, O is registered again with its follow set and
+ *    `acknowledges`, and the retirement is sent again under its change id (`retireContext`'s rule
+ *    `recheck`).
  *
  * A return to the legacy path stops native delivery: each context's handler stops and its last
  * receipt is durable, and its connection closes with no retirement. The legacy relay then

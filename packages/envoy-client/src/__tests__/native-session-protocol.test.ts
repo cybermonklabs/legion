@@ -47,6 +47,7 @@ import {
   copyHeaders,
   envelopeBody,
   fence,
+  type Minter,
   observe,
   observedEach,
   PRESENCE,
@@ -120,7 +121,7 @@ function gapsShown(host: HostStandIn, sid: string): string[] {
 
 /** A host that records each copy it is handed beside the stand-in's durable record. */
 function recording(host: HostStandIn): {
-  readonly host: NativeHost;
+  readonly host: NativeHost & Minter;
   readonly copies: NativeCopy[];
 } {
   const copies: NativeCopy[] = [];
@@ -136,6 +137,8 @@ function recording(host: HostStandIn): {
       waitsForNewerReader: (copy) => host.waitsForNewerReader(copy),
       withheldCopies: (session, ctx, count) => host.withheldCopies(session, ctx, count),
       refusedCopies: (session, ctx, marker) => host.refusedCopies(session, ctx, marker),
+      contextIsNew: (session, ctx, seen) => host.contextIsNew(session, ctx, seen),
+      mint: (session) => host.mint(session),
     },
   };
 }
@@ -253,7 +256,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
     let thirdCalled = false;
     const label = (copy: NativeCopy) =>
       JSON.parse(new TextDecoder().decode(copy.envelope)).payload_summary;
-    const host: NativeHost = {
+    const host: NativeHost & Minter = {
       handle: async (copy) => {
         if (label(copy) === "third") {
           thirdCalled = true;
@@ -266,6 +269,8 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
       waitsForNewerReader: (copy) => stand.waitsForNewerReader(copy),
       withheldCopies: (session, ctx, count) => stand.withheldCopies(session, ctx, count),
       refusedCopies: (session, ctx, marker) => stand.refusedCopies(session, ctx, marker),
+      contextIsNew: (session, ctx, seen) => stand.contextIsNew(session, ctx, seen),
+      mint: (session) => stand.mint(session),
     };
     const session = await startSession({
       cluster,
@@ -366,6 +371,8 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
       "the context's first read",
       () => catchup.requestsOf("catchup", INJECTED).length > 0
     );
+    const registrations = catchup.requestsOf("register", INJECTED).length;
+    const eventsBefore = host.events().length;
     const injector = await sessionConnection(INJECTED);
     // The library's inbox token, read from the answers the stand-in sends it.
     const replies: string[] = [];
@@ -432,8 +439,8 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
     await until("the other id dropped", () => session.counters().inbox.wrong_request_id === 1);
     catchup.release("tail");
     // Neither forged answer re-registered the context nor reached the host.
-    expect(catchup.requestsOf("register", INJECTED)).toHaveLength(1);
-    expect(host.events()).toEqual([]);
+    expect(catchup.requestsOf("register", INJECTED)).toHaveLength(registrations);
+    expect(host.events().slice(eventsBefore)).toEqual([]);
     expect(controls).toEqual([]);
   });
 
@@ -471,9 +478,11 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
     const first = await storeCopy(cluster, harness, REPAIR, { label: "first" });
     const { clock, host } = await begin(REPAIR);
     await caughtUp(REPAIR, host, 1);
-    await until("the first copy's position", async () => {
+    // The registration's marker, stored after the first copy, activates the context and moves
+    // mailbox_seq past it.
+    await until("the activation's position", async () => {
       const read = await readPosition(harness, REPAIR);
-      return read?.position.mailbox_seq === first.seq;
+      return (read?.position.mailbox_seq ?? 0) > first.seq;
     });
     // The stream republishes nothing while the copy is stored: its republish is lost.
     const jsm = await jetstreamManager(harness, { checkAPI: false });
@@ -683,7 +692,9 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
     );
     await until("the copy on the live subject", () => observedEach(seen, [seq]));
     await until("the copy dropped", () => session.counters().frames.duplicate_header === 1);
-    expect(host.events()).toEqual([]);
+    // The registration asked contextIsNew over the new context's missing head; no copy reached
+    // the host.
+    expect(host.events().filter((event) => event.item !== "context")).toEqual([]);
     expect(catchup.requestsOf("deadletter", DUAL_ORIGIN)).toEqual([]);
     expect(session.counters().refused).toMatchObject({ other_session: 0, malformed: 0 });
   });
@@ -1177,11 +1188,13 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
     const first = await storeCopy(cluster, harness, REPLAY_FORMAT, { label: "first" });
     const { host, session } = await begin(REPLAY_FORMAT);
     await caughtUp(REPLAY_FORMAT, host, 1);
+    // The registration's marker, stored after the first copy, activates the context and moves
+    // mailbox_seq past it.
     const before = await positionWhen(
       harness,
       REPLAY_FORMAT,
-      "the first copy's write",
-      (position) => position.mailbox_seq === first.seq
+      "the activation's write",
+      (position) => position.mailbox_seq > first.seq
     );
     const replayed = await copyHeaders(cluster, REPLAY_FORMAT, { label: "replayed" });
     const frame = catchupFrame(replayed.headers, BigInt(first.seq + 1_000), BigInt(first.seq), {
@@ -1330,7 +1343,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
     expect(session.counters()).toMatchObject({ newerFormat: 1, envelopeRefused: 0 });
   });
 
-  test("a tail check answering retired or unknown registers the context again with the follow set its first registration took from the host, a new change under a change id of its own, and reports one gap of each kind", async () => {
+  test("a tail check answering a retired or an unknown challenge reports one gap of each kind, then registers the context again with the follow set its first registration took from the host and `acknowledges`, a new change under a change id of its own", async () => {
     const follows = [agentSubject(PROJECT, "sess-followed")];
     const retired = await begin(RETIRED, { follows });
     const unknown = await begin(UNKNOWN, { follows });
@@ -1338,46 +1351,59 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
       await until("the context's first read", () => catchup.requestsOf("catchup", user).length > 0);
     }
     // The host's follows now are no longer what the library sends: it holds its own follow set.
+    const registered = [RETIRED, UNKNOWN].map(
+      (user) => catchup.requestsOf("register", user).length
+    );
     retired.host.setFollows([]);
     unknown.host.setFollows([]);
     catchup.tailState(RETIRED.sid, RETIRED.ctx, { state: "retired", retirementSeq: 7 });
     catchup.tailState(UNKNOWN.sid, UNKNOWN.ctx, { state: "unknown" });
     retired.clock.advance(periods.heartbeatMs);
     unknown.clock.advance(periods.heartbeatMs);
-    for (const [user, host, gap] of [
-      [RETIRED, retired.host, "context context_retired 7"],
-      [UNKNOWN, unknown.host, "context context_unknown"],
-    ] as const) {
+    for (const [index, [user, host, gap]] of (
+      [
+        [RETIRED, retired.host, { kind: "context_retired", ctx: RETIRED.ctx, retirementSeq: 7n }],
+        [UNKNOWN, unknown.host, { kind: "context_unknown", ctx: UNKNOWN.ctx }],
+      ] as const
+    ).entries()) {
+      const before = registered[index] ?? 0;
       await until(
         "the context registered again",
-        () => catchup.requestsOf("register", user).length === 2
+        () => catchup.requestsOf("register", user).length === before + 1
       );
-      const [first, again] = catchup.requestsOf("register", user);
-      expect(again?.request).toMatchObject({ topics: follows });
+      const [first, again] = catchup.requestsOf("register", user).slice(before - 1);
+      expect(again?.request).toMatchObject({
+        topics: follows,
+        acknowledges: { reason: gap.kind === "context_retired" ? "retired" : "unknown" },
+      });
       // The registration again is a new change: its change id is a new draw.
       expect(changeOf(first)).toMatch(/^[0-9a-f]{32}$/);
       expect(changeOf(again)).toMatch(/^[0-9a-f]{32}$/);
       expect(changeOf(again)).not.toBe(changeOf(first));
       await until("the context gap shown", () => gapsShown(host, user.sid).length === 1);
-      expect(gapsShown(host, user.sid)).toEqual([gap]);
+      expect(host.reports()).toEqual([expect.objectContaining({ mailbox: "context", ...gap })]);
     }
-    // A later check, of the registered context, reports nothing more: the start's check, the
-    // retired or unknown one and the registration's own came before it.
-    retired.clock.advance(periods.heartbeatMs);
-    unknown.clock.advance(periods.heartbeatMs);
-    for (const user of [RETIRED, UNKNOWN]) {
+    // A later check, of the registered context, reports nothing more.
+    for (const [user, clock] of [
+      [RETIRED, retired.clock],
+      [UNKNOWN, unknown.clock],
+    ] as const) {
+      await requestsAnswered(clock, periods);
+      const tails = catchup.requestsOf("tail", user).length;
+      clock.advance(periods.heartbeatMs);
       await until(
         "the next heartbeat's tail check",
-        () => catchup.requestsOf("tail", user).length === 4
+        () => catchup.requestsOf("tail", user).length > tails
       );
+      await requestsAnswered(clock, periods);
     }
     expect(gapsShown(retired.host, RETIRED.sid)).toHaveLength(1);
     expect(gapsShown(unknown.host, UNKNOWN.sid)).toHaveLength(1);
-    expect(catchup.requestsOf("register", RETIRED)).toHaveLength(2);
-    expect(catchup.requestsOf("register", UNKNOWN)).toHaveLength(2);
+    expect(catchup.requestsOf("register", RETIRED)).toHaveLength((registered[0] ?? 0) + 1);
+    expect(catchup.requestsOf("register", UNKNOWN)).toHaveLength((registered[1] ?? 0) + 1);
   });
 
-  test("a registration answered transfer_pending twice is sent again after each interval of the injected clock with no gap and no delivery, then admitted and its mail delivered", async () => {
+  test("a registration answered transfer_pending twice is sent again after each interval of the injected clock with no gap and no delivery, then meets the new context's challenge, is admitted after it and its mail delivered", async () => {
     const copy = await storeCopy(cluster, harness, PENDING, { label: "pending" });
     // No period of the session is this long, so a wait of it on the clock is the retry's.
     const retryAfterMs = 7_000;
@@ -1396,21 +1422,29 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
       clock.advance(retryAfterMs - 1);
       expect(catchup.requestsOf("register", PENDING)).toHaveLength(sent);
       clock.advance(1);
+      // The third goes on at once to the new context's challenge and the registration that
+      // acknowledges it.
       await until(
         `registration ${sent + 1}`,
-        () => catchup.requestsOf("register", PENDING).length === sent + 1
+        () => catchup.requestsOf("register", PENDING).length >= sent + 1
       );
     }
     await until("the copy delivered", () => shown(host, PENDING.sid).length === 1);
     expect(shown(host, PENDING.sid)).toEqual([copy.digest]);
     const registrations = catchup.requestsOf("register", PENDING);
-    expect(registrations).toHaveLength(3);
-    // One registration, sent again as itself: the same request id and the same change id.
-    expect(new Set(registrations.map((record) => record.request?.request_id)).size).toBe(1);
-    expect(changeOf(registrations[0])).toMatch(/^[0-9a-f]{32}$/);
-    expect(new Set(registrations.map(changeOf)).size).toBe(1);
+    expect(registrations).toHaveLength(4);
+    // One registration, sent again as itself, the same request id and the same change id, until
+    // it meets the new context's challenge; the one that acknowledges it is a new change.
+    const [sent, , answered, acknowledging] = registrations;
+    expect(
+      new Set(registrations.slice(0, 3).map((record) => record.request?.request_id)).size
+    ).toBe(1);
+    expect(changeOf(sent)).toMatch(/^[0-9a-f]{32}$/);
+    expect(new Set(registrations.slice(0, 3).map(changeOf)).size).toBe(1);
+    expect(changeOf(acknowledging)).not.toBe(changeOf(answered));
+    expect(acknowledging?.request).toMatchObject({ acknowledges: { reason: "unknown" } });
     expect(gapsShown(host, PENDING.sid)).toEqual([]);
-    // Nothing reached the host before the admitted registration.
+    // Nothing reached the host before the registration's interval ran out twice.
     expect(host.events().every((event) => event.at >= START_MS + 2 * retryAfterMs)).toBe(true);
   });
 });
