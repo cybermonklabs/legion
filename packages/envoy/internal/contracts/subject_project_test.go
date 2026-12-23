@@ -257,16 +257,21 @@ func TestAClaimsProjectIsItsRolesOrTheOneItAsksFor(t *testing.T) {
 	}
 }
 
-// The families SubjectProject reads each name the whole family as a pattern, X.>, or as the one
-// literal subject it is (notifications.envoy.authority.pass), which is what the bus census
-// (internal/bus subject_project_coverage_test.go) compares with the stream's own subjects.
-func TestEverySubjectProjectFamilyIsAPrefixAndWildcardOrALiteralSubject(t *testing.T) {
+// Match the shapes supported by familyRest, which the bus census compares with the stream.
+func TestEverySubjectProjectFamilyUsesARecognizedShape(t *testing.T) {
 	t.Parallel()
 	families := SubjectProjectFamilies()
 	if want := readSubjectProjectFixture(t).Families; !slices.Equal(families, want) {
 		t.Fatalf("SubjectProjectFamilies = %q, want the shared cases' %q", families, want)
 	}
 	for _, family := range families {
+		if family == "private.*.notifications.legion.*.wake" {
+			project, repo, ok := SubjectProject("private.ACME.notifications.legion.acme.wake")
+			if !ok || project != "ACME" || repo != "" {
+				t.Fatalf("private wake belongs to (%q, %q, %t), want (ACME, empty repo, true)", project, repo, ok)
+			}
+			continue
+		}
 		prefix, wildcard := strings.CutSuffix(family, ">")
 		switch {
 		case len(family) < len("notifications.x.>"):

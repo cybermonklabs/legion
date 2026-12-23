@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -136,6 +137,71 @@ func TestTheResumeLaneSurvivesTheBuildOfTheGenerationBefore(t *testing.T) {
 	}
 	if got := deployedStream(t, js).Config.Subjects; !slices.Equal(got, stamped.Subjects) {
 		t.Fatalf("stream subjects = %v after the build before this one started and kept the stream, want %v as it found them", got, stamped.Subjects)
+	}
+}
+
+func TestPrivateWakeStaysReadableDuringThePreviousListenersRoll(t *testing.T) {
+	t.Parallel()
+	const subject = "private.INFRA.notifications.legion.infra.wake"
+	previous := streamConfigGeneration - 1
+	row, ok := streamGenerations[previous]
+	if !ok {
+		t.Fatalf("missing pinned row for generation %d", previous)
+	}
+	older := *streamCfg
+	older.Subjects, older.MaxAge, older.Duplicates = row.subjects, row.maxAge, row.duplicates
+	older.Metadata = map[string]string{generationKey: strconv.Itoa(previous)}
+	uri := testnats.URL(t)
+	js := rawJetStream(t, uri)
+	if _, err := js.AddStream(&older); err != nil {
+		t.Fatalf("create generation %d stream: %v", previous, err)
+	}
+	client, err := Connect([]string{uri})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	item := contracts.Envelope{
+		EventID: "private-wake-roll", Source: "envoy", SourceEventID: "private-wake-roll",
+		Topic: subject, DedupeKey: "private-wake-roll", IssuedAt: contracts.NowMillis(),
+		PayloadSummary: "a private project wake", TraceID: "private-wake-roll",
+		Payload: `{"kind":"agent_message","session":"ses_roll"}`,
+	}
+	if _, err := client.PublishStoredAck(t.Context(), subject, item, item.DedupeKey); !errors.Is(err, ErrSubjectNotDeployed) && !errors.Is(err, nats.ErrNoStreamResponse) {
+		t.Fatalf("control using generation %d's subjects returned %v, want no private wake route", previous, err)
+	}
+	if got := deployedStream(t, js).State.Msgs; got != 0 {
+		t.Fatalf("control stored %d messages, want none", got)
+	}
+
+	owner, err := ConnectOwningStream([]string{uri})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(owner.Close)
+	stamped := deployedStream(t, js).Config
+	if got := stamped.Metadata[generationKey]; got != strconv.Itoa(streamConfigGeneration) {
+		t.Fatalf("new listener left stream at generation %q, want %d", got, streamConfigGeneration)
+	}
+	// Like the resume-lane test, run the previous listener's pinned settings through
+	// reconciliation even though the real older listener stops at the generation check.
+	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, &older, capsAnUnsetStream, atStart); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keepStream(t.Context(), slog.Default(), js, &older, capsAnUnsetStream); err != nil {
+		t.Fatal(err)
+	}
+	after := deployedStream(t, js).Config
+	if !slices.Equal(after.Subjects, stamped.Subjects) || after.Metadata[generationKey] != stamped.Metadata[generationKey] {
+		t.Fatalf("older reconcile changed generation %s's subjects: %v -> %v", stamped.Metadata[generationKey], stamped.Subjects, after.Subjects)
+	}
+	ack, err := owner.PublishStoredAck(t.Context(), subject, item, item.DedupeKey)
+	if err != nil {
+		t.Fatalf("store a private wake during the roll: %v", err)
+	}
+	msg, err := js.GetMsg(Stream, ack.Sequence)
+	if err != nil || msg.Subject != subject {
+		t.Fatalf("read the stored private wake: got %+v, error %v", msg, err)
 	}
 }
 
