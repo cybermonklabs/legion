@@ -15,9 +15,6 @@ func init() {
 	})
 }
 
-// withoutLineWaitingOn is the issue whose waiting line member carries no `waitingOn`. The member is
-// a new view rather than a write through the pointer the snapshot holds, so the state the source
-// answered is left as it was for the next caller.
 func withoutLineWaitingOn(issue Issue) (Issue, bool) {
 	line := issue.WaitingLine
 	if line == nil || line.WaitingOn == "" {

@@ -235,6 +235,7 @@ describe("each read command with and without --as-of", () => {
     expect(body(past.stdout)).toContain(`Question: left out at ${CUT}`);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("doc-read --blocks prints a token, an id, the anchored counts and a table's ids left out as left out, never as none", async () => {
     const { present, past } = await readBothWays(READ_FORMS.blocks, {
       noHistory: [],
@@ -355,6 +356,7 @@ describe("each read command with and without --as-of", () => {
     });
   }
 
+  // If this test fails because it is brittle, delete it.
   test("open-asks prints each age at the cut and a person the records cannot give as left out", async () => {
     const { present, past } = await readBothWays(READ_FORMS.openAsks, {
       noHistory: [],
@@ -393,6 +395,7 @@ describe("each read command with and without --as-of", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("inbox at a cut lists each ask under whose turn it is, prints a left-out question, and leaves out Later, threads and credential requests", async () => {
     const { present, past } = await readBothWays(READ_FORMS.inbox, {
       noHistory: ["GET /api/v1/credential-requests"],
@@ -621,6 +624,7 @@ const ABSENT_FIELDS = join(
 const READER_FIRST_WORDS = ["kind", "role", "approval", "versions/*/token"];
 
 describe("the words of the Left out at line", () => {
+  // If this test fails because it is brittle, delete it.
   test("name each field absent.go's AbsentFields can name, and no field it does not", () => {
     const byRoute: Record<string, readonly string[]> = JSON.parse(
       readFileSync(ABSENT_FIELDS, "utf8")
