@@ -92,7 +92,7 @@ sh_test(
 _go_test(
     name = "wrapper_shard_test",
     size = "small",
-    srcs = ["shard_partition_test.go"],
+    srcs = ["testdata/shard_partition_test.go"],
     data = [
         "wrapper.sh",
         ":shard_fixture_test",
