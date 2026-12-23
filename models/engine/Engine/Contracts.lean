@@ -1122,15 +1122,42 @@ def AppliedFleetEffect {rules : Rules} (r : Runner rules) (n : Nat) (issue : Iss
       (fleet s).grantReplies id = none ∧ (fleet t).grantReplies id = some (.committed grant)) ∨
   (kind = .reportAcceptance ∧ ∃ report, (world s).dispatch.recordedReports id = none ∧
     (world t).dispatch.recordedReports id = some report ∧ report.key.issue = issue) ∨
-  (kind = .request ∧
-    ((∃ decision, (world s).agents.decisions id = some decision ∧ decision.key.issue = issue ∧
+  (kind = .workDecision ∧
+    ∃ decision transport, (world s).agents.decisions id = some decision ∧ decision.key.issue = issue ∧
+      (r.event n).capturedFleet = some (.base (.work (.answer transport))) ∧
+      (fleet s).workRequests transport = some (.commit issue decision.request) ∧
       (world s).dispatch.decided id = none ∧ (world t).dispatch.decided id = some decision.work) ∨
-     (∃ req, (fleet s).finalRequests id = some req ∧ req.key.issue = issue ∧
+  (kind = .terminalRequest ∧
+    ∃ req, (fleet s).finalRequests id = some req ∧ req.key.issue = issue ∧
+      (r.event n).capturedFleet = some (.base (.terminal (.answer id))) ∧
       (fleet s).finalReplies id = none ∧ (fleet t).finalReplies id = some .committed) ∨
-     (∃ ask, (world s).dispatch.personAsks id = none ∧
-      (world t).dispatch.personAsks id = some ask ∧ ask.key.issue = issue))) ∨
+  (kind = .personAsk ∧
+    ∃ ask, (world s).dispatch.personAsks id = none ∧
+      (world t).dispatch.personAsks id = some ask ∧ ask.key.issue = issue ∧
+      (r.event n).capturedFleet = some (.base (.engine (.engine (.commitAsk id))))) ∨
   (∃ wait, kind = .wait wait.deadline ∧ wait.id = id ∧
     (world s).daemon.acceptedWaits issue ≠ some wait ∧ (world t).daemon.acceptedWaits issue = some wait)
+
+/-- A native application is classified at its durable effect address,
+not the Work transport request's number or the legacy opaque request kind. -/
+theorem appliedTypedReceiptHasCapture {rules : Rules} (r : Runner rules) (n issue id : Nat)
+    (kind : OpaqueModeDrain.Kind)
+    (typed : kind = .workDecision ∨ kind = .terminalRequest ∨ kind = .personAsk)
+    (applied : AppliedFleetEffect r n issue id kind) :
+    ∃ event, (r.event n).capturedFleet = some event ∧
+      NativeDrain.captureCommit (timed (r.state n)) (timed (r.state (n+1))) event issue (kind, id) = true := by
+  rcases typed with rfl | rfl | rfl
+  · simp only [AppliedFleetEffect, reduceCtorEq, false_and, true_and, false_or, or_false, exists_false] at applied
+    obtain ⟨d, transport, known, scope, label, request, fresh, decided⟩ := applied
+    exact ⟨_, label, by simp [NativeDrain.captureCommit, NativeDrain.world, request, known, scope, fresh, decided]⟩
+  · simp only [AppliedFleetEffect, reduceCtorEq, false_and, true_and, false_or, or_false, exists_false] at applied
+    obtain ⟨req, known, scope, label, fresh, committed⟩ := applied
+    exact ⟨_, label, by simp [NativeDrain.captureCommit, known, scope, fresh, committed]⟩
+  · simp only [AppliedFleetEffect, reduceCtorEq, false_and, true_and, false_or, or_false, exists_false] at applied
+    obtain ⟨ask, fresh, committed, scope, label⟩ := applied
+    exact ⟨_, label, by simp [NativeDrain.captureCommit, NativeDrain.world, fresh, committed, scope]⟩
+
+#print axioms appliedTypedReceiptHasCapture
 
 def ModeFence {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   (∀ n effect, r.event n = .mode (.commit effect) → effect.kind ≠ .mergeAuthorization →
@@ -1459,13 +1486,17 @@ def NativeModeQueue {rules : Rules} (r : Runner rules) (n : Nat) (issue : IssueI
      | .reportAcceptance => ∃ a, (world s).agents.reports id = none ∧ (world t).agents.reports id = some a ∧
          a.key.issue = issue ∧ effect.epoch = a.modeEpoch
      | .workDecision =>
-         ∃ a, (world s).agents.decisions id = none ∧ (world t).agents.decisions id = some a ∧
+         ∃ a, (r.event n).capturedFleet = some (.base (.engine (.engine (.workDecided id)))) ∧
+           (world s).agents.decisions id = none ∧ (world t).agents.decisions id = some a ∧
            a.key.issue = issue ∧ effect.epoch = a.modeEpoch
      | .personAsk =>
-         effect.epoch = x.modeEpoch ∧ ∃ ask, (world s).agents.personAskIntents id = none ∧
-           (world t).agents.personAskIntents id = some ask ∧ ask.key.issue = issue
+         effect.epoch = x.modeEpoch ∧ ∃ ask actor,
+           (r.event n).capturedFleet = some (.base (.engine (.engine (.authorAsk id actor)))) ∧
+           (world s).agents.personAskIntents id = none ∧ (world t).agents.personAskIntents id = some ask ∧
+           ask.key.issue = issue ∧ ask.key = x.key issue
      | .terminalRequest =>
-         ∃ req, (fleet s).finalRequests id = none ∧ (fleet t).finalRequests id = some req ∧
+         ∃ req, (r.event n).capturedFleet = some (.base (.terminal (.submit id))) ∧
+           (fleet s).finalRequests id = none ∧ (fleet t).finalRequests id = some req ∧
            req.key.issue = issue ∧ effect.epoch = (match req with
              | .close _ _ epoch _ | .stop _ _ epoch _ => epoch)
      | .wait deadline => effect.epoch = x.modeEpoch ∧ ∃ w,
