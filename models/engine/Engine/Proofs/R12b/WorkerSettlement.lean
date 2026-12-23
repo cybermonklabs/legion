@@ -392,7 +392,9 @@ theorem settledWorkerQuiet (faulty : Bool) : Settled.CutQuiet (settled faulty) s
     noAdmitted := Settled.noAdmittedOfEmpty (settledEmpty faulty),
     noAge := ?_, noRetry := ?_, noWait := ?_, noAsk := ?_, noReport := ?_, noDecision := ?_,
     noWork := ?_, noParentPending := ?_, noParentOwed := ?_, noParentChoice := ?_, noParentDecision := ?_,
-    noFailure := ?_, noWorkerDue := ?_, noSavedReady := ?_, noOutcome := ?_, noRecorded := ?_,
+    noFailure := ?_, noWorkerDue := ?_, noSavedReady := ?_,
+    outcomeRecorded := fun _ _ impossible => by cases faulty <;> cases impossible,
+    recordPublished := fun _ _ impossible => by cases faulty <;> cases impossible,
     ledgerActive := fun i => (ledger i).1, ledgerRunning := fun i => (ledger i).2, grantAnswered := ?_,
     terminalAnswered := ?_, mailReceived := settledMailComplete faulty, notOffered := ?_, notExpired := ?_ }
   all_goals try (cases faulty <;> first | rfl | exact ⟨0, rfl⟩ | exact (fun _ => rfl) | exact (fun _ _ => rfl))

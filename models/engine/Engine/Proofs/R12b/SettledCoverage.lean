@@ -33,8 +33,10 @@ structure CutQuiet (s : RuleRunner.State) (mail : SenderState) : Prop where
   noFailure : ∀ id, s.native.duties.failures id = none
   noWorkerDue : ∀ id since, s.native.workers.due (id, since) = none
   noSavedReady : ∀ id, s.native.savedReady id = none
-  noOutcome : ∀ key, s.native.finalization.outcomes key = none
-  noRecorded : ∀ key, s.native.finalization.recorded key = none
+  outcomeRecorded : ∀ key result, s.native.finalization.outcomes key = some result →
+    s.native.finalization.recorded key ≠ none
+  recordPublished : ∀ key result, s.native.finalization.recorded key = some result →
+    s.native.finalization.published key ≠ none
   ledgerActive : ∀ i, ∃ mode, (s.native.drain.ledger s.fleet i).phase = .active mode
   ledgerRunning : ∀ i, (s.native.drain.ledger s.fleet i).process = .running
   grantAnswered : ∀ id res, (fleet s).grants id = some res → (fleet s).grantReplies id ≠ none
@@ -205,7 +207,7 @@ private theorem noNativeTimed {s mail p e t rules} (q : CutQuiet s mail)
 /-- The settled arms share service coverage. The selected fault changes
 only the admissibility of its own service, not the clock schedule. -/
 inductive Profile where
-  | original | staleBlocker | unsolicited | lostSlot | stopRace
+  | original | staleBlocker | unsolicited | lostSlot | stopRace | protectedVerdict | preGrant | prematureRelease
 
 def Profile.rules : Profile → Rules
   | .original => Original
@@ -213,6 +215,9 @@ def Profile.rules : Profile → Rules
   | .unsolicited => { fleet := .startsUnrequestedWorker }
   | .lostSlot => { admission := .dropsStoppedSlotRelease }
   | .stopRace => { admission := .commitsStoppedGrant }
+  | .protectedVerdict => { admission := .missesProtectedVerdict }
+  | .preGrant => { fleet := .startsBeforeGrant }
+  | .prematureRelease => { fleet := .releasesSlotOnRegisteredWait }
 
 private theorem noTimedOffer {s mail p e event t} {profile : Profile} (q : CutQuiet s mail)
     (move : RuleRunner.Step profile.rules s p event t) (label : timedEvent event = some e)
@@ -223,6 +228,10 @@ private theorem noTimedOffer {s mail p e event t} {profile : Profile} (q : CutQu
     cases ‹Audit.MoveWith _ _ _ _ _› <;> first
       | exact noNativeTimed q (by assumption) selected release (by assumption)
       | exact slotImpossible q _ (by assumption)
+      | (obtain ⟨res, _, _, _, _, waiting, _⟩ := (by assumption : s.fleet.grantInFlight _);
+         exact q.grantAnswered res.id res waiting (by assumption))
+      | (obtain ⟨id, _, waiting, _⟩ := (by assumption : (world s).openPersonWait _);
+         exact impossible (q.noWait _) waiting)
       | cases profile <;> contradiction
   case admission =>
     subst e
@@ -323,13 +332,13 @@ private theorem nativeQuiet {s mail} {profile : Profile} (q : CutQuiet s mail)
     cases step
     · cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
       cases ‹NativeFinalization.Step _ _ _ _ _ _›
-      exact impossible (q.noOutcome _) (by assumption)
+      exact q.outcomeRecorded _ _ (by assumption) (by assumption)
     · expose_names
       cases profile <;> simp [Profile.rules, RuleRunner.Rules.creditsWrongDelivery] at fault
     · cases profile <;> contradiction
   case publishFinal =>
     subst e; cases step; cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _›
-    exact impossible (q.noRecorded _) (by assumption)
+    exact q.recordPublished _ _ (by assumption) (by assumption)
   case drainBoot => subst e; cases step; cases ‹NativeDrain.Step _ _ _ _ _ _›; exact noCrashed q (by assumption)
   case attachedBoot =>
     subst e; cases step
@@ -385,7 +394,7 @@ private theorem quietAtClock {s mail} (q : CutQuiet s mail) (n : Nat) : CutQuiet
     noDecision := q.noDecision, noWork := q.noWork, noParentPending := q.noParentPending,
     noParentOwed := q.noParentOwed, noParentChoice := q.noParentChoice, noParentDecision := q.noParentDecision,
     noFailure := q.noFailure, noWorkerDue := q.noWorkerDue, noSavedReady := q.noSavedReady,
-    noOutcome := q.noOutcome, noRecorded := q.noRecorded, ledgerActive := q.ledgerActive,
+    outcomeRecorded := q.outcomeRecorded, recordPublished := q.recordPublished, ledgerActive := q.ledgerActive,
     ledgerRunning := q.ledgerRunning, grantAnswered := q.grantAnswered, terminalAnswered := q.terminalAnswered,
     mailReceived := q.mailReceived, notOffered := q.notOffered, notExpired := q.notExpired }
 

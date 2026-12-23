@@ -848,7 +848,9 @@ theorem settledAfterBlocker (faulty : Bool) : Settled.CutQuiet (sample faulty 11
     noAge := ?_, noRetry := ?_,
     noWait := ?_, noAsk := ?_, noReport := ?_, noDecision := ?_, noWork := ?_,
     noParentPending := ?_, noParentOwed := ?_, noParentChoice := ?_, noParentDecision := ?_,
-    noFailure := ?_, noWorkerDue := ?_, noSavedReady := ?_, noOutcome := ?_, noRecorded := ?_,
+    noFailure := ?_, noWorkerDue := ?_, noSavedReady := ?_,
+    outcomeRecorded := fun _ _ impossible => by cases faulty <;> cases impossible,
+    recordPublished := fun _ _ impossible => by cases faulty <;> cases impossible,
     ledgerActive := fun i => (settledLedger faulty i).1, ledgerRunning := fun i => (settledLedger faulty i).2,
     grantAnswered := settledGrantAnswered faulty,
     terminalAnswered := ?_, mailReceived := settledMailReceived faulty, notOffered := ?_, notExpired := ?_ }

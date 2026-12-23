@@ -242,7 +242,9 @@ theorem stoppedQuiet (faulty : Bool) : Settled.CutQuiet (settled faulty) receive
     noAdmitted := quietNoAdmitted faulty, noAge := ?_, noRetry := ?_,
     noWait := ?_, noAsk := ?_, noReport := ?_, noDecision := ?_, noWork := ?_,
     noParentPending := ?_, noParentOwed := ?_, noParentChoice := ?_, noParentDecision := ?_,
-    noFailure := ?_, noWorkerDue := ?_, noSavedReady := ?_, noOutcome := ?_, noRecorded := ?_,
+    noFailure := ?_, noWorkerDue := ?_, noSavedReady := ?_,
+    outcomeRecorded := fun _ _ impossible => by cases faulty <;> cases impossible,
+    recordPublished := fun _ _ impossible => by cases faulty <;> cases impossible,
     ledgerActive := fun i => (ledger i).1, ledgerRunning := fun i => (ledger i).2,
     grantAnswered := answerRecorded faulty, terminalAnswered := ?_, mailReceived := mailboxComplete faulty,
     notOffered := ?_, notExpired := ?_ }
