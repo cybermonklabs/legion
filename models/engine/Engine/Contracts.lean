@@ -1174,6 +1174,31 @@ structure InputTrace where
 def InputTrace.at (input : InputTrace) (n : Nat) : Option Input :=
   (input.arrival n).bind input.script
 
+/- Invalid and repeated intake has the same raw label as successful intake.
+The after-state, not this label, records whether the event took effect. -/
+def nativeInputAt : RuleRunner.Event → Option Input
+  | .dutyInput (.work id) attempt => some (.dutyTaken (.work id) attempt)
+  | .dutyInput (.refusal id) attempt => some (.dutyTaken (.refusal id) attempt)
+  | .dutyInput (.parent id) attempt => some (.dutyTaken (.parent id) attempt)
+  | .trainInput (.outcome key result) =>
+      some (.trainResult key.issue key.pr key.revision (TrainResult.ofNative result))
+  | .trainInput (.implementation key task author) =>
+      some (.implementation key.issue key.pr key.revision task author)
+  | .trainInput (.pass key task verifier) => some (.pass key.issue key.pr key.revision task verifier)
+  | .trainInput (.retract key task verifier) => some (.retract key.issue key.pr key.revision task verifier)
+  | .trainInput (.candidate key check) => some (.trainCandidate key.issue key.pr key.revision check)
+  | .trainInput (.select key) => some (.selectedDelivery key.issue key.pr key.revision)
+  | _ => none
+
+def Input.isNativeIntake : Input → Prop
+  | .dutyTaken .. | .trainResult .. | .implementation .. | .pass .. | .retract ..
+  | .trainCandidate .. | .selectedDelivery .. => True
+  | _ => False
+
+def NativeInputsFit {rules : Rules} (r : Runner rules) (input : InputTrace) : Prop :=
+  (∀ n entry, nativeInputAt (r.event n) = some entry → input.at n = some entry) ∧
+  (∀ n entry, entry.isNativeIntake → input.at n = some entry → nativeInputAt (r.event n) = some entry)
+
 def ResponseInput : Input → Prop
   | .ready _ | .senderAccepted _ | .dutyTaken .. | .stopFeed _ => True
   | _ => False
@@ -1185,6 +1210,7 @@ def DispatchCommand : TimedFleet.Event → Prop
   | _ => False
 
 def FitsInputs {rules : Rules} (r : Runner rules) (input : InputTrace) : Prop :=
+  NativeInputsFit r input ∧
   (∀ n id, input.at n = some (.ready id) ↔ r.event n = .ingress (.ready id)) ∧
   (∀ n stop, input.at n = some (.stopFeed stop) ↔ r.event n = .ingress (.stopFeed stop)) ∧
   (∀ n id, Seen r n (.connected id) → ∃ k ≤ n, input.at k = some (.ready id)) ∧
@@ -1243,14 +1269,20 @@ theorem everyConfigurationCanBoot (limits : Limits) (merge : OpaqueMerge.State) 
   · refine ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩
     · simp [configuredIdle]
     · simp [configuredIdle]
-  · simp [FitsInputs, configuredIdle, InputTrace.at, Seen, timedEvent, RuleRunner.Event.capturedFleet]
+  · simp [FitsInputs, NativeInputsFit, nativeInputAt, configuredIdle, InputTrace.at, Seen,
+      timedEvent, RuleRunner.Event.capturedFleet]
 
 -- A script cannot attach a ready frame to an unrelated fleet event.
 example {rules : Rules} {r : Runner rules} {input : InputTrace} {n id}
     (fits : FitsInputs r input) (ready : input.at n = some (.ready id)) :
     timedEvent (r.event n) = none := by
-  rw [(fits.1 n id).mp ready]
+  rw [(fits.2.1 n id).mp ready]
   rfl
+
+theorem fittedNativeIntake {rules : Rules} (r : Runner rules) (input : InputTrace)
+    (fits : FitsInputs r input) (n : Nat) (entry : Input) (typed : entry.isNativeIntake) :
+    input.at n = some entry ↔ nativeInputAt (r.event n) = some entry :=
+  ⟨fits.1.2 n entry typed, fits.1.1 n entry⟩
 
 theorem Runner.ingressAt {rules : Rules} (r : Runner rules) (n : Nat) (event : RuleRunner.Ingress)
     (taken : r.event n = .ingress event) :
@@ -1541,7 +1573,7 @@ theorem projectedIngress {rules : Rules} (r : Runner rules) (input : InputTrace)
     (fits : FitsInputs r input) :
     (∀ id, (project r input).runtimeReady n id ↔ input.at n = some (.ready id)) ∧
     (∀ stop, (project r input).stopFeedInput n stop ↔ input.at n = some (.stopFeed stop)) :=
-  ⟨fun id => (fits.1 n id).symm, fun stop => (fits.2.1 n stop).symm⟩
+  ⟨fun id => (fits.2.1 n id).symm, fun stop => (fits.2.2.1 n stop).symm⟩
 
 /-- No clock tick or guessed identity can count as a transport effect. These
 labels witness the applicable native transition by `senderMoveAt` or `requestMoveAt`. -/
