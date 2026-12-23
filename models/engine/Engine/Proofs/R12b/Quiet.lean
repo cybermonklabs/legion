@@ -39,14 +39,18 @@ def scopedDispatchSelected (s : RuleRunner.State) (e : RuleRunner.Event) : Prop 
   (∃ obligation decision, DecisionRejectionSelects obligation decision s e) ∨
   (∃ issue attempt source, PreTicketCancellationSelects issue attempt source s e)
 
-structure QuietAt (rules : Rules) (s : RuleRunner.State) (sender : SenderState) : Prop where
-  daemon : ∀ e t, RuleRunner.Step rules s .daemon e t → ¬ daemonSelected e
+structure QuietAtExcept (rules : Rules) (s : RuleRunner.State) (sender : SenderState)
+    (pulse : RuleRunner.Event → Prop) : Prop where
+  daemon : ∀ e t, RuleRunner.Step rules s .daemon e t → daemonSelected e → pulse e
   dispatch : ∀ e t, RuleRunner.Step rules s .dispatch e t → ¬ dispatchSelected e
   transport : ∀ p e next, SenderStep s sender p e next → ¬ senderSelected e
   duty : ∀ duty attempt next fleet finalization,
     ¬ NativeDuties.Step s.native.duties s.fleet s.native.finalization .daemon (.delivery duty attempt)
       next fleet finalization
   scopedOffers : ∀ e t, RuleRunner.Step rules s .dispatch e t → ¬ scopedDispatchSelected s e
+
+abbrev QuietAt (rules : Rules) (s : RuleRunner.State) (sender : SenderState) :=
+  QuietAtExcept rules s sender (fun _ => False)
 
 private theorem servicesOfQuiet {rules : Rules} {r : Runner rules} {finish : Nat}
     {p : Part} {selects : RuleRunner.Event → Prop}
@@ -56,37 +60,41 @@ private theorem servicesOfQuiet {rules : Rules} {r : Runner rules} {finish : Nat
   obtain ⟨k, later, e, t, chosen, move, _⟩ := enabled (max n finish) (Nat.le_max_left ..)
   exact (selectsKnown k (Nat.le_trans (Nat.le_max_right n finish) later) e t move chosen).elim
 
-private theorem senderOfQuiet {rules : Rules} {r : Runner rules} {finish : Nat}
-    (quiet : ∀ k ≥ finish, QuietAt (r.policy k) (r.state k) (r.sender k))
+private theorem senderOfQuiet {rules : Rules} {r : Runner rules} {finish : Nat} {pulse}
+    (quiet : ∀ k ≥ finish, QuietAtExcept (r.policy k) (r.state k) (r.sender k) pulse)
     (p : Part) (e : SenderAction) (selected : senderSelected e) : SenderService r p e := by
   intro n enabled
   obtain ⟨k, later, next, move, _⟩ := enabled (max n finish) (Nat.le_max_left ..)
   exact ((quiet k (Nat.le_trans (Nat.le_max_right n finish) later)).transport p e next move selected).elim
 
-private theorem dutyOfQuiet {rules : Rules} {r : Runner rules} {finish : Nat}
-    (quiet : ∀ k ≥ finish, QuietAt (r.policy k) (r.state k) (r.sender k))
+private theorem dutyOfQuiet {rules : Rules} {r : Runner rules} {finish : Nat} {pulse}
+    (quiet : ∀ k ≥ finish, QuietAtExcept (r.policy k) (r.state k) (r.sender k) pulse)
     (duty : NativeDuties.Duty) (attempt : SessionId) : DutyService r duty attempt := by
   intro n enabled
   obtain ⟨k, later, opportunity⟩ := enabled (max n finish) (Nat.le_max_left ..)
   obtain ⟨⟨next, fleet, finalization, delivery, _⟩, _⟩ := opportunity
   exact ((quiet k (Nat.le_trans (Nat.le_max_right n finish) later)).duty duty attempt next fleet finalization delivery).elim
 
-private theorem quietDaemon {rules : Rules} {r : Runner rules} {finish : Nat}
-    (quiet : ∀ k ≥ finish, QuietAt (r.policy k) (r.state k) (r.sender k))
+private theorem quietDaemon {rules : Rules} {r : Runner rules} {finish : Nat} {pulse}
+    (quiet : ∀ k ≥ finish, QuietAtExcept (r.policy k) (r.state k) (r.sender k) pulse)
+    (fires : ∀ e, pulse e → ∀ n, ∃ m ≥ n, r.owner m = .daemon ∧ r.event m = e)
     {selects : RuleRunner.Event → Prop} (selectedBy : ∀ e, selects e → daemonSelected e) :
-    Services r .daemon selects :=
-  servicesOfQuiet (finish := finish) (fun k later e t move chosen =>
-    (quiet k later).daemon e t move (selectedBy e chosen))
+    Services r .daemon selects := by
+  intro n enabled
+  obtain ⟨k, later, e, t, selected, offered, _⟩ := enabled (max n finish) (Nat.le_max_left ..)
+  have firesAt := (quiet k (Nat.le_trans (Nat.le_max_right n finish) later)).daemon e t offered (selectedBy e selected)
+  obtain ⟨m, after, owner, event⟩ := fires e firesAt n
+  exact ⟨m, after, owner, event.symm ▸ selected⟩
 
-private theorem quietDispatch {rules : Rules} {r : Runner rules} {finish : Nat}
-    (quiet : ∀ k ≥ finish, QuietAt (r.policy k) (r.state k) (r.sender k))
+private theorem quietDispatch {rules : Rules} {r : Runner rules} {finish : Nat} {pulse}
+    (quiet : ∀ k ≥ finish, QuietAtExcept (r.policy k) (r.state k) (r.sender k) pulse)
     {selects : RuleRunner.Event → Prop} (selectedBy : ∀ e, selects e → dispatchSelected e) :
     Services r .dispatch selects :=
   servicesOfQuiet (finish := finish) (fun k later e t move chosen =>
     (quiet k later).dispatch e t move (selectedBy e chosen))
 
-private theorem quietScoped {rules : Rules} {r : Runner rules} {finish : Nat}
-    (quiet : ∀ k ≥ finish, QuietAt (r.policy k) (r.state k) (r.sender k))
+private theorem quietScoped {rules : Rules} {r : Runner rules} {finish : Nat} {pulse}
+    (quiet : ∀ k ≥ finish, QuietAtExcept (r.policy k) (r.state k) (r.sender k) pulse)
     {selects : RuleRunner.State → RuleRunner.Event → Prop}
     (selectedBy : ∀ s e, selects s e → scopedDispatchSelected s e) :
     ServicesAt r .dispatch selects := by
@@ -95,50 +103,51 @@ private theorem quietScoped {rules : Rules} {r : Runner rules} {finish : Nat}
   exact ((quiet k (Nat.le_trans (Nat.le_max_right n finish) later)).scopedOffers e t move
     (selectedBy _ _ chosen)).elim
 
-/-- After all selected obligations have settled, that suffix rules out the
-recurring-enabled antecedent, even for a handler enabled in the prefix. -/
-theorem temporalFromQuietTail {rules : Rules} {r : Runner rules} {finish : Nat}
-    (quiet : ∀ k ≥ finish, QuietAt (r.policy k) (r.state k) (r.sender k))
+/-- Every selected offer at the tail is either absent or a daemon pulse
+that the actual run selects again. No fairness is assumed for other events. -/
+theorem temporalFromPulseTail {rules : Rules} {r : Runner rules} {finish : Nat} {pulse}
+    (quiet : ∀ k ≥ finish, QuietAtExcept (r.policy k) (r.state k) (r.sender k) pulse)
+    (fires : ∀ e, pulse e → ∀ n, ∃ m ≥ n, r.owner m = .daemon ∧ r.event m = e)
     (clock : ClockRuns r) (release : ReleaseOperatorService r)
     (unattached : (r.state 0).modeIssue = none) : Temporal r := by
   refine ⟨?_, ?_, ?_, clock, release⟩
   · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · intro selected ok
-      exact quietDaemon quiet (fun _ hit => Or.inl ⟨selected, hit, ok⟩)
+      exact quietDaemon quiet fires (fun _ hit => Or.inl ⟨selected, hit, ok⟩)
     · intro key
-      exact quietDaemon quiet (fun _ ⟨id, hit⟩ => Or.inr (Or.inl ⟨key, id, hit⟩))
+      exact quietDaemon quiet fires (fun _ ⟨id, hit⟩ => Or.inr (Or.inl ⟨key, id, hit⟩))
     · intro id
-      exact quietDaemon quiet (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
+      exact quietDaemon quiet fires (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
     · intro id
-      exact quietDaemon quiet (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
+      exact quietDaemon quiet fires (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
     · intro req
       exact senderOfQuiet quiet _ (.retry req) trivial
     · intro id
-      exact quietDaemon quiet (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
+      exact quietDaemon quiet fires (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
     · intro id since
-      exact quietDaemon quiet (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
+      exact quietDaemon quiet fires (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
     · intro id
-      exact quietDaemon quiet (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
+      exact quietDaemon quiet fires (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
     · intro owed attempt
-      exact quietDaemon quiet (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
+      exact quietDaemon quiet fires (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
     · intro id attempt
       exact dutyOfQuiet quiet (.work id) attempt
     · intro id attempt
       exact dutyOfQuiet quiet (.refusal id) attempt
     · intro duty
-      exact quietDaemon quiet (fun _ ⟨id, hit⟩ => Or.inr (Or.inr (Or.inl ⟨id, duty, hit⟩)))
+      exact quietDaemon quiet fires (fun _ ⟨id, hit⟩ => Or.inr (Or.inr (Or.inl ⟨id, duty, hit⟩)))
     · intro key attempt
       exact dutyOfQuiet quiet (.parent key) attempt
     · intro issue attempt
-      exact quietDaemon quiet (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
+      exact quietDaemon quiet fires (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
     · intro attempt
-      exact quietDaemon quiet (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
+      exact quietDaemon quiet fires (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
     · intro attempt
-      exact quietDaemon quiet (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
+      exact quietDaemon quiet fires (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
     · intro attempt
-      exact quietDaemon quiet (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
+      exact quietDaemon quiet fires (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
     · intro attempt owed
-      exact quietDaemon quiet (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
+      exact quietDaemon quiet fires (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
   · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · intro selected ok
       exact quietDispatch quiet (fun _ hit => Or.inl ⟨selected, hit, ok⟩)
@@ -182,13 +191,21 @@ theorem temporalFromQuietTail {rules : Rules} {r : Runner rules} {finish : Nat}
       exact quietScoped quiet (fun _ _ h => Or.inr (Or.inr (Or.inr (Or.inl ⟨obligation, decision, h⟩))))
   · refine ⟨?_, ?_, ?_, ?_⟩
     · intro id
-      exact quietDaemon quiet (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
+      exact quietDaemon quiet fires (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
     · intro id
       exact quietDispatch quiet (fun _ hit => hit.symm ▸ Or.inr (Or.inr trivial))
-    · exact quietDaemon quiet (fun _ ⟨_, hit⟩ => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
+    · exact quietDaemon quiet fires (fun _ ⟨_, hit⟩ => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
     · intro req
       exact ⟨senderOfQuiet quiet _ (.offer req) trivial,
         senderOfQuiet quiet _ (.arrive req) trivial, senderOfQuiet quiet _ (.receive req) trivial⟩
+
+/-- Once all selected offers settle, their recurring-enabled antecedents
+are false even if some were enabled in the prefix. -/
+theorem temporalFromQuietTail {rules : Rules} {r : Runner rules} {finish : Nat}
+    (quiet : ∀ k ≥ finish, QuietAt (r.policy k) (r.state k) (r.sender k))
+    (clock : ClockRuns r) (release : ReleaseOperatorService r)
+    (unattached : (r.state 0).modeIssue = none) : Temporal r :=
+  temporalFromPulseTail quiet (fun _ impossible => impossible.elim) clock release unattached
 
 def atClock (s : RuleRunner.State) (now : Nat) : RuleRunner.State :=
   { s with fleet := { s.fleet with now } }
@@ -272,5 +289,6 @@ theorem settledClockStep {rules : Rules} (s : RuleRunner.State) (n : Nat)
 
 #print axioms settledClockStep
 #print axioms temporalFromQuietTail
+#print axioms temporalFromPulseTail
 
 end Engine.V7.Proofs.R12b
