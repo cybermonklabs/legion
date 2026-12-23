@@ -72,7 +72,7 @@ attribute [local simp] nativeInputAt Input.isNativeIntake Seen timedEvent RuleRu
 attribute [local simp] NativeDuties.Event.timedEvent DispatchCommand RuleRunner.EligibilityVerdict.event
 attribute [local simp] tapeEvent tapeOwner tapeTag prefixInputs WakeCycle.owner
 
-private theorem readyInputBeforeConnected : ∃ k ≤ 8, inputs.at k = some (.ready 3) :=
+private theorem readyInputBeforeConnected : ∃ k ≤ 8, script k = some (.ready 3) :=
   ⟨7, by decide, rfl⟩
 
 private theorem readyInputHasSend (merge : OpaqueMerge.State) :
