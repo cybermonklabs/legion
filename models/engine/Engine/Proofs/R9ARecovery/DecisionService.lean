@@ -38,9 +38,7 @@ private theorem selectedTimedRejection {s t : RuleRunner.State} {p event obligat
       rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with actual | ⟨_, observed⟩
       · exact actual
       · cases observed
-    | dropChildFailureDuty => cases seen
   · cases move
-    case gapDropChildFailureDuty => cases seen
     cases ‹GapControls.Step _ _ _ _ _›
     assumption
 

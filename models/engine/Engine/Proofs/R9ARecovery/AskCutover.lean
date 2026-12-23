@@ -163,4 +163,40 @@ theorem authoredAskCarriesAtSameRunFence (merge : OpaqueMerge.State) :
 
 #print axioms authoredAskCarriesAtSameRunFence
 
+/-- Carry is not one of the disposition alternatives for an authored ask.
+This only rules out the transfer edge, not what happens on its continuation. -/
+theorem askTransferEdgeIsNotARecoveryDisposition {rules : Rules} (r : Runner rules)
+    (input : InputTrace) (origin n issue id owed : Nat) (signed : PersonAsk)
+    (authored : (world (r.state origin)).agents.personAskIntents id = some signed)
+    (carried : r.event n = .drain (.transfer issue (.personAsk, id) owed))
+    (noAsk : (world (r.state (n+1))).dispatch.personAsks id = none)
+    (notReplaced : ¬ IssueReplaced r n signed.key) :
+    ∀ outcome, ¬ DispositionAt r (project r input) origin n issue (.ask id) outcome := by
+  intro outcome disposition
+  cases outcome with
+  | committed =>
+    change (∃ value, (world (r.state n)).dispatch.personAsks id = none ∧
+      (world (r.state (n+1))).dispatch.personAsks id = some value ∧ value.key.issue = issue) at disposition
+    obtain ⟨_, _, published, _⟩ := disposition
+    rw [noAsk] at published
+    cases published
+  | refused =>
+    obtain ⟨_, _, impossible, _⟩ := disposition
+    cases impossible
+  | failed =>
+    obtain ⟨_, _, impossible, _⟩ := disposition
+    cases impossible
+  | cancelled =>
+    rcases disposition with ⟨_, _, impossible, _⟩ | ⟨askId, _, _, label, _⟩
+    · cases impossible
+    · rw [carried] at label
+      cases label
+  | obsolete =>
+    obtain ⟨key, ⟨value, found, same, _⟩, replaced⟩ := disposition
+    have exactValue := Option.some.inj (authored.symm.trans found)
+    subst value
+    exact notReplaced (same.symm ▸ replaced)
+
+#print axioms askTransferEdgeIsNotARecoveryDisposition
+
 end Engine.V7.Contracts.Proofs.R9ARecovery

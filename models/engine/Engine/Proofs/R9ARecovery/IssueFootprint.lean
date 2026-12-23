@@ -85,7 +85,7 @@ private theorem coreRetains {s t : World} {p event} (move : Move s p event t) : 
     · exact Or.inl older
     · simp [Issue.active, stopped] at live
   case reparent => expose_names; exact updated (old := x) found rfl (fun _ => sameShape rfl rfl)
-  case recordBasis => expose_names; exact updated (old := x) found rfl (fun _ => sameShape rfl rfl)
+  case recordBasis => expose_names; exact updated (old := x) existing rfl (fun _ => sameShape rfl rfl)
   case close => exact updated (by assumption) rfl (fun _ => advance (Nat.lt_succ_self _))
   case stop =>
     expose_names
@@ -112,13 +112,10 @@ private theorem fleetRetains {s t : Fleet.State} {p event} (move : Fleet.Step s 
   case admission =>
     cases ‹Admission.Step _ _ _ _› <;> first
     | exact unchanged rfl
-    | exact admissionAnswerRetains _ _
+    | (expose_names; exact admissionAnswerRetains s.admission r)
     | exact coreRetains (by assumption)
     | exact stopPreserves (by assumption)
     | contradiction
-    case answer =>
-      expose_names
-      exact admissionAnswerRetains s.admission r
   case work =>
     cases ‹WorkStep _ _ _ _› <;> first
     | exact unchanged rfl
