@@ -2,17 +2,13 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "versions",
-    srcs = [
-        "delta.go",
-        "versions.go",
-    ],
+    srcs = ["versions.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/versions",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/pmdoc",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
-        "@com_github_pmezard_go_difflib//difflib",
     ],
 )
 
@@ -28,6 +24,7 @@ go_test(
         ":versions",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/versions/versiondeltatest",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],

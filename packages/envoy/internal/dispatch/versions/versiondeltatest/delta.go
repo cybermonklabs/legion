@@ -1,4 +1,5 @@
-package versions
+// Package versiondeltatest encodes reverse deltas for the stored document version tests.
+package versiondeltatest
 
 import (
 	"bytes"
