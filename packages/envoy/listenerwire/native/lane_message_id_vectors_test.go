@@ -29,3 +29,15 @@ func TestLaneMessageIDAllowedVectors(t *testing.T) {
 		}
 	}
 }
+
+// A subject of no lane takes no id form.
+func TestASubjectOfNoLaneTakesNoLaneMessageID(t *testing.T) {
+	t.Parallel()
+	for _, subject := range []string{"notifications.agent._.ses_a", "notifications.envoy.kept.session.INFRA.ses_a"} {
+		for _, form := range []string{"brokerwake", "notice.kept", "notice.catchup"} {
+			if id := form + ".0123456789abcdef0123456789abcdef"; native.LaneMessageIDAllowed(subject, id) {
+				t.Errorf("LaneMessageIDAllowed(%q, %q) = true, want false", subject, id)
+			}
+		}
+	}
+}

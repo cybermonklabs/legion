@@ -33,3 +33,14 @@ test("each Nats-Msg-Id is allowed on its lane subject exactly when its vector sa
     });
   }
 });
+
+test("a subject of no lane takes no id form", () => {
+  for (const subject of [
+    "notifications.agent._.ses_a",
+    "notifications.envoy.kept.session.INFRA.ses_a",
+  ]) {
+    for (const form of ["brokerwake", "notice.kept", "notice.catchup"]) {
+      expect(laneMessageIdAllowed(subject, `${form}.0123456789abcdef0123456789abcdef`)).toBe(false);
+    }
+  }
+});

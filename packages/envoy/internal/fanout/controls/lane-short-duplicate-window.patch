@@ -6,7 +6,7 @@ It must fail TestALaneCopiesOnlyItsWritersNewMessages:
 
 --- a/packages/envoy/internal/fanout/protocol/eligibility_live_test.go
 +++ b/packages/envoy/internal/fanout/protocol/eligibility_live_test.go
-@@ -1279,7 +1279,8 @@
+@@ -1280,7 +1280,8 @@
  		Name:       bus.Stream,
  		Subjects:   []string{native.BrokerWakePrefix + ">", native.NoticePrefix + ">"},
  		MaxAge:     contracts.DeliveryDuplicateWindow,

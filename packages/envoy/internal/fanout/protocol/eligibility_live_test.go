@@ -1248,8 +1248,9 @@ func writtenLabel(form string) string {
 // carrying its id and none of the four headers, is copied to c1 exactly when the vector allows it.
 func TestALaneCopiesOnlyItsWritersNewMessages(t *testing.T) {
 	const sid, heldStream = "ses_a", "HELD"
-	// repeatGap is how long after the first publish of a key the test publishes it again: longer
-	// than the second a stream whose duplicate window were shorter than its age would keep the key.
+	// repeatGap is how long after the first publish of a key the test publishes it again: well within
+	// the stream's age, and long enough that a stream whose duplicate window were shorter, a second,
+	// would have forgotten the key.
 	const repeatGap = 2 * time.Second
 	names := map[string]string{ctxID(1): "c1"}
 	brokerWake, err := native.BrokerWakeSubject(sid)
@@ -1332,18 +1333,18 @@ func TestALaneCopiesOnlyItsWritersNewMessages(t *testing.T) {
 	}
 
 	messages := testwait.Until(t, "the test stream to hold every message each lane takes", func() ([]*natsgo.RawStreamMsg, bool) {
-		messages, err := testnats.StoredMessages(js, bus.Stream)
+		held, err := testnats.StoredMessages(js, bus.Stream)
 		if err != nil {
-			return messages, false
+			return held, false
 		}
 		for _, lane := range lanes {
 			for _, label := range []string{aimedAnswer, aimedNoHeader, aimedEnvelope} {
-				if !slices.ContainsFunc(messages, func(msg *natsgo.RawStreamMsg) bool { return msg.Subject == lane.subject && laneLabel(msg) == label }) {
-					return messages, false
+				if !slices.ContainsFunc(held, func(msg *natsgo.RawStreamMsg) bool { return msg.Subject == lane.subject && laneLabel(msg) == label }) {
+					return held, false
 				}
 			}
 		}
-		return messages, true
+		return held, true
 	})
 
 	p := onePartition(t, protocol.Config{})
