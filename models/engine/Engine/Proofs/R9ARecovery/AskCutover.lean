@@ -101,6 +101,11 @@ theorem authoredAskCancelsAtSameRunFence (merge : OpaqueMerge.State) :
 
 #print axioms authoredAskCancelsAtSameRunFence
 
+private theorem cancelKeepsFleet {s t f g p issue addr}
+    (step : NativeDrain.Step s f p (.cancel issue addr) t g) : g = f := by
+  cases step
+  rfl
+
 /-- `DispositionAt` still has no arm for the exact cancelled ask above.
 An issue run replacement and a cancellation in a mode fence are different
 events, even when they act on the same issue. -/
@@ -111,9 +116,7 @@ theorem typedAskCancellationIsNotARecoveryDisposition {rules : Rules} (r : Runne
     (notReplaced : ¬ IssueReplaced r n authored.key) :
     ∀ outcome, ¬ DispositionAt r (project r input) origin n issue (.ask id) outcome := by
   have step := (r.nativeStepAt n _ cancelled (by intro a impossible; cases impossible)).drainEffect
-  have sameFleet : (r.state (n+1)).fleet = (r.state n).fleet := by
-    cases step
-    rfl
+  have sameFleet := cancelKeepsFleet step
   intro outcome disposition
   cases outcome with
   | committed =>
