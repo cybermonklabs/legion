@@ -231,14 +231,6 @@ func requireForkReads(t *testing.T, what string, got, want forkReads) {
 	}
 }
 
-// A MarkQuote reads the fork twice - before its write, and once after it, the tree the write is
-// weighed and versioned with and its anchor is read off - and a version later in its transaction
-// reads it no more. What it answers is what the committed document's mark anchors to: in a list
-// item, a table cell or a callout, the nested block holding the quote; across top-level siblings,
-// no block. A refusal leaves no rendering its fork disagrees with, and a version after it takes the
-// rendering only where the write kept it: a mark the growth weigh refuses drops the fork with its
-// rendering, a mark already written is no change and keeps both, and a document outside the
-// schema answers its own refusal, which a read of it answers too.
 // If this test fails because it is brittle, delete it.
 func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering(t *testing.T) {
 	t.Parallel()
@@ -506,14 +498,6 @@ func runForkSteps(t *testing.T, service *Service, artifactID string, checks *ren
 	}
 }
 
-// Every rendering a write hands on - to a margin write (applyMargin), to a read joined to its
-// transaction (docTree), to a version (capture), at each fork read, and at its commit, which
-// hands the fork to the room's shadow - is a fresh read and render of its fork, in each
-// transaction the API runs: an anchored comment, a suggestion, an edit and its version, an
-// accept, and a transaction a browser commits under, whose fork stands where its one read left
-// it, so every rendering after that commit is still reused, whether the room stores the browser's
-// commit before the write's publish or after it. Each version records the state its own
-// transaction wrote.
 // If this test fails because it is brittle, delete it.
 func TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork(t *testing.T) {
 	t.Parallel()

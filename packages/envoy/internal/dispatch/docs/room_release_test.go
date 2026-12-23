@@ -25,16 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The room cap counts live rooms, and the service forgets a document's state once its room has
-// gone: touching more documents than the cap since the service started - opened in the editor,
-// read and written through the API - leaves a document nobody has opened openable, and once the
-// rooms the editor opened go idle the service's per-document maps hold only the rooms still live.
-// Before, the service kept state for every document it had touched and counted it against the
-// cap, so the document socket answered every document not touched since the last restart 503.
-//
-// The editor opens its documents a batch at a time, each batch idling out before the next, as
-// documents are opened over a day: what fills the cap is how many were touched, not how many are
-// open at once.
 func TestDocumentsOpenAfterMoreThanTheRoomCapWereTouched(t *testing.T) {
 	t.Parallel()
 	service, database := newRoomReleaseService(t)
@@ -74,9 +64,6 @@ func TestDocumentsOpenAfterMoreThanTheRoomCapWereTouched(t *testing.T) {
 	waitForStateToFollowLiveRooms(t, service)
 }
 
-// Rooms the API opens - an agent's write, a read that warms the room - with no peer ever joining
-// are evicted on the idle schedule too, so touching more documents than the cap through the API
-// alone leaves a new document openable and the service's per-document maps empty once they idle.
 func TestRoomsTheAPIOpenedReleaseTheCapOnceIdle(t *testing.T) {
 	t.Parallel()
 	service, database := newRoomReleaseService(t)
@@ -112,9 +99,6 @@ func TestRoomsTheAPIOpenedReleaseTheCapOnceIdle(t *testing.T) {
 	waitForStateToFollowLiveRooms(t, service)
 }
 
-// A document opened and left without an edit never armed a settlement, so its state holds no
-// timer, and it goes with its room even while another document's settlement timer sits between its
-// registration and its attachment, which the register holds as a nil entry.
 // If this test fails because it is brittle, delete it.
 func TestAStateWithNoTimerIsReleasedWhileAnotherRoomArmsOne(t *testing.T) {
 	t.Parallel()
@@ -130,11 +114,6 @@ func TestAStateWithNoTimerIsReleasedWhileAnotherRoomArmsOne(t *testing.T) {
 	}
 }
 
-// A document written through the API whose issue closes before its settlement runs loses that
-// settlement's timer to the close (closeRecordLocked), and nothing arms one again on the closed
-// room, so its state goes with its room. Its pending-settlement row stays: the resumption settles
-// the document from it whether or not the issue reopens (resumeOwedSettlements), as does its
-// room's next load.
 func TestClosingAnIssueReleasesItsUnsettledDocuments(t *testing.T) {
 	t.Parallel()
 	service, database := newRoomReleaseService(t)
@@ -164,9 +143,6 @@ func TestClosingAnIssueReleasesItsUnsettledDocuments(t *testing.T) {
 	}
 }
 
-// A state forgotten between a lookup finding it and the lookup taking its lock is never the one the
-// lookup hands out, so the write the lookup was for lands on the document's current state: here a
-// seed's author, which the document's settlement attributes its ask blocks to.
 // If this test fails because it is brittle, delete it.
 func TestAStateReleasedAsALookupFindsItTakesNoWrite(t *testing.T) {
 	t.Parallel()

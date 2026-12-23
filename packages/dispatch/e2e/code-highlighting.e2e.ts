@@ -270,7 +270,6 @@ async function watchPlainWrites(root: Locator, selector: string): Promise<void> 
 }
 
 async function plainWrites(page: Page): Promise<CodeWatch> {
-  // The watch is installed before edits; absence means missing instrumentation, not unsettled UI.
   const watched = await page.evaluate(() => window.codeWatch);
   if (watched === undefined) throw new Error("no write watch was started on this page");
   return watched;
@@ -747,7 +746,6 @@ for (const surface of ["comment", "message"] as const) {
       await expect(code).toHaveText(wideCode);
       await expect(code.locator(".proof-code-token")).toHaveCount(0);
       await code.scrollIntoViewIfNeeded();
-      // The code is attached, visible and scrolled into view above, so its box reads once.
       const box = await code.boundingBox();
       if (box === null) throw new Error("the code block has no box");
       await page.mouse.move(box.x + 2, box.y + box.height / 2);

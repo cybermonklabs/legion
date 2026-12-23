@@ -81,9 +81,6 @@ test("the header fits its labels within 50 ms of a load @phone", async ({ browse
       const traffic = watchApiRequests(page);
       await gotoIssue(page, `/issues/${copy.key}/conversation`);
       await expectQueriesSettled(page, traffic, () => expectHeaderDrawn(page));
-      // The second past the load's end that c-header-labels names: a reading the load's last answers
-      // set off, by a width they changed or a typeface that finished loading, is taken and
-      // measured in the frames of that second.
       await page.waitForTimeout(1_000);
       measures = await page.evaluate(
         (name) =>
@@ -301,8 +298,6 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
 async function readHeader(page: Page, width: number, where: string): Promise<HeaderSize> {
   await expect(filterRow(page), `the page draws no view row ${where}`).toBeVisible();
   await page.evaluate(() => window.scrollTo(0, 0));
-  // The view row waited for above is drawn after the header and under it, so both are in the page
-  // by now and a null reading only throws.
   const reading = await headerReading(page);
   if (reading === null) throw new Error(`the page draws no header or no view row ${where}`);
   const description = `${where} at ${width} px: ${reading.lines.length} lines, ${reading.height.toFixed(1)} px`;

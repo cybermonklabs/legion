@@ -3,6 +3,8 @@ import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import type * as TypeScript from "typescript";
 
+import { fileReads, MAY_READ_FILES, workspaceName } from "./web-unit-reads";
+
 const require = createRequire(import.meta.url);
 const ts: typeof TypeScript = require(
   process.env.BROWSER_IMPORT_TYPESCRIPT
@@ -102,7 +104,12 @@ export function programOptions(e2e: string, read: Read): OptionsOf {
   return (path) => (programs.find((program) => program.files.has(path)) ?? programs[0]).options;
 }
 
-export function dependencies(source: string, path: string): string[] {
+interface UnitWalk {
+  readonly workspaces: ReadonlyMap<string, string>;
+  readonly computedImports: (path: string) => readonly string[];
+}
+
+export function dependencies(source: string, path: string, unit?: UnitWalk): string[] {
   const file = ts.createSourceFile(
     path,
     source,
@@ -135,6 +142,15 @@ export function dependencies(source: string, path: string): string[] {
       result.push(argument.text);
       return;
     }
+    if (unit && argument && ts.isTemplateExpression(argument) && argument.head.text.includes("?")) {
+      result.push(argument.head.text);
+      return;
+    }
+    const computed = unit?.computedImports(path);
+    if (computed?.length) {
+      result.push(...computed);
+      return;
+    }
     if (argument && runsInBrowser(node)) return;
     const where = file.getLineAndCharacterOfPosition(node.getStart(file));
     throw new Error(
@@ -145,7 +161,8 @@ export function dependencies(source: string, path: string): string[] {
     if (
       (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
       node.moduleSpecifier &&
-      ts.isStringLiteral(node.moduleSpecifier)
+      ts.isStringLiteral(node.moduleSpecifier) &&
+      !(unit && (ts.isImportDeclaration(node) ? node.importClause?.isTypeOnly : node.isTypeOnly))
     )
       result.push(node.moduleSpecifier.text);
     if (
@@ -169,6 +186,7 @@ export function dependencies(source: string, path: string): string[] {
     )
       addCall(node);
     if (
+      !unit &&
       !path.endsWith("/harness-listeners.ts") &&
       ts.isCallExpression(node) &&
       ts.isIdentifier(node.expression) &&
@@ -181,7 +199,7 @@ export function dependencies(source: string, path: string): string[] {
     }
     if (
       !path.endsWith("/playwright.config.ts") &&
-      path.includes("/e2e/") &&
+      (path.includes("/e2e/") || unit) &&
       ts.isNewExpression(node) &&
       ts.isIdentifier(node.expression) &&
       node.expression.text === "URL"
@@ -190,11 +208,26 @@ export function dependencies(source: string, path: string): string[] {
       if (
         argument &&
         ts.isStringLiteral(argument) &&
-        argument.text.startsWith("./") &&
+        (argument.text.startsWith("./") || (unit && argument.text.startsWith("../"))) &&
+        (!unit || node.arguments?.[1]?.getText(file) === "import.meta.url") &&
         /\.(?:[cm]?js|tsx?)$/.test(argument.text) &&
         !/\.(?:e2e|spec)\.ts$/.test(argument.text)
       )
         result.push(argument.text);
+    }
+    if (unit && ts.isCallExpression(node) && node.arguments.length > 1) {
+      const name = ts.isPropertyAccessExpression(node.expression)
+        ? node.expression.name.text
+        : node.expression.getText(file);
+      const [base, ...parts] = node.arguments;
+      if (
+        (name === "join" || name === "resolve") &&
+        ["import.meta.dir", "import.meta.dirname"].includes(base?.getText(file) ?? "") &&
+        parts.every(ts.isStringLiteral) &&
+        /\.(?:[cm]?js|tsx?)$/.test(parts[parts.length - 1]?.text ?? "")
+      ) {
+        result.push(`./${parts.map((part) => part.text).join("/")}`);
+      }
     }
     if (
       path.endsWith("/playwright.config.ts") &&
@@ -272,11 +305,77 @@ function stubRoot(source: string, path: string): string {
 
 const harnessPackage = "@legion/dispatch-e2e/";
 
+function workspaceModule(
+  specifier: string,
+  directory: string,
+  read: Read
+): readonly [module: string, manifest: string] {
+  const manifest = join(directory, "package.json");
+  const source = read(manifest);
+  if (!source) throw new Error(`Missing workspace manifest ${manifest}`);
+  const pkg = JSON.parse(source) as { exports?: unknown; main?: string; module?: string };
+  const name = workspaceName(specifier);
+  const subpath = specifier === name ? "." : `./${specifier.slice(name.length + 1)}`;
+  function target(value: unknown): string | undefined {
+    if (typeof value === "string") return value;
+    if (value !== null && typeof value === "object") {
+      const conditions = value as Record<string, unknown>;
+      for (const condition of ["bun", "browser", "import", "default"]) {
+        const entry = target(conditions[condition]);
+        if (entry !== undefined) return entry;
+      }
+    }
+    return undefined;
+  }
+  let entry: string | undefined;
+  if (pkg.exports === undefined) {
+    entry = subpath === "." ? (pkg.module ?? pkg.main ?? "./index") : subpath;
+  } else {
+    const exports = pkg.exports as Record<string, unknown>;
+    if (
+      typeof exports === "object" &&
+      exports !== null &&
+      Object.keys(exports).some((key) => key.startsWith("."))
+    ) {
+      entry = target(exports[subpath]);
+      if (entry === undefined) {
+        for (const [key, value] of Object.entries(exports)) {
+          const [head, tail] = key.split("*");
+          if (
+            head !== undefined &&
+            tail !== undefined &&
+            subpath.startsWith(head) &&
+            subpath.endsWith(tail)
+          ) {
+            entry = target(value)?.replace(
+              "*",
+              subpath.slice(head.length, subpath.length - tail.length)
+            );
+            if (entry !== undefined) break;
+          }
+        }
+      }
+    } else if (subpath === ".") {
+      entry = target(pkg.exports);
+    }
+  }
+  if (entry === undefined) throw new Error(`${manifest} does not export ${specifier} to Bun`);
+  const exact = join(directory, entry);
+  const file =
+    read(exact) === undefined
+      ? resolveModule(entry.startsWith(".") ? entry : `./${entry}`, manifest, read)
+      : exact;
+  if (file === undefined)
+    throw new Error(`${manifest}: ${specifier} names missing module ${entry}`);
+  return [file, manifest];
+}
+
 export function moduleClosure(
   roots: string[],
   read: Read,
   cache = new Map<string, string[]>(),
-  optionsOf: OptionsOf = () => bundler
+  optionsOf: OptionsOf = () => bundler,
+  unit?: UnitWalk
 ): string[] {
   const seen = new Set<string>();
   const pending = [...roots];
@@ -289,12 +388,30 @@ export function moduleClosure(
       const source = read(path);
       if (source === undefined) throw new Error(`Missing module ${path}`);
       direct = [];
-      if (!path.endsWith(".json")) {
-        for (const specifier of dependencies(source, path)) {
+      if (unit ? /\.(?:[cm]?[jt]sx?)$/.test(path) : !path.endsWith(".json")) {
+        for (const named of dependencies(source, path, unit)) {
+          const specifier = unit ? (named.split("?", 1)[0] ?? named) : named;
+          const workspace = unit?.workspaces.get(workspaceName(specifier));
+          if (workspace !== undefined) {
+            direct.push(...workspaceModule(specifier, workspace, read));
+            continue;
+          }
           const dependency = resolveModule(specifier, path, read, optionsOf(path));
           if (dependency) {
             direct.push(dependency);
             continue;
+          }
+          if (unit && specifier.startsWith(".")) {
+            const exact = join(dirname(path), specifier);
+            // TypeScript does not resolve raw asset paths or Bun's extensionless .mjs imports.
+            const file = [exact, `${exact}.mjs`].find((candidate) => read(candidate) !== undefined);
+            if (file !== undefined) {
+              direct.push(file);
+              continue;
+            }
+          }
+          if (unit && specifier.startsWith("@legion/")) {
+            throw new Error(`${path}: no workspace declared for ${specifier}`);
           }
           if (!specifier.startsWith(".") && !specifier.startsWith(harnessPackage)) continue;
           throw new Error(`${path}: TypeScript resolves no module for ${specifier}`);
@@ -388,15 +505,110 @@ export function harnessModules(e2e: string): string[] {
 
 export interface ClosureRequest {
   readonly directory: string;
-  readonly stack: Stack;
+  readonly stack: Stack | "none";
   readonly specs: readonly string[];
   readonly reads: Readonly<Record<string, readonly string[]>>;
+  readonly roots?: readonly string[];
+  readonly workspaces?: Readonly<Record<string, string>>;
+  readonly unit_reads?: Readonly<Record<string, readonly string[]>>;
+  readonly dynamic_readers?: readonly string[];
   readonly files: Readonly<Record<string, string>>;
   readonly out: string;
 }
 
+function webUnitInputs(
+  request: ClosureRequest,
+  root: string,
+  packageDir: string,
+  read: Read
+): string[] {
+  const workspaces = new Map(
+    Object.entries(request.workspaces ?? {}).map(([name, dir]) => [name, join(root, dir)])
+  );
+  const declared = request.unit_reads ?? {};
+  const dynamic = new Set(request.dynamic_readers);
+  const candidates = Object.keys(request.files).sort();
+  const contentsOf = (directory: string) => {
+    const prefix = directory ? `${directory}/` : "";
+    return candidates.filter((name) => name.startsWith(prefix));
+  };
+  const unit: UnitWalk = {
+    workspaces,
+    computedImports(path) {
+      const module = relative(packageDir, path);
+      if (!dynamic.has(module)) return [];
+      // e.g. design-rules.ts loads each source module under its declared rules/ directory.
+      return (declared[module] ?? []).flatMap((named) =>
+        named.endsWith("/")
+          ? contentsOf(relative(root, resolve(packageDir, named)))
+              .filter((file) => /\.(?:[cm]?[jt]sx?)$/.test(file) && !file.endsWith(".d.ts"))
+              .map((file) => `./${relative(dirname(path), join(root, file))}`)
+          : []
+      );
+    },
+  };
+  const roots = [
+    ...request.specs.map((spec) => join(packageDir, spec)),
+    ...(request.roots ?? []).flatMap((preload) => {
+      if (!preload.startsWith("@")) return [join(packageDir, preload)];
+      const workspace = workspaces.get(workspaceName(preload));
+      if (workspace === undefined) throw new Error(`No workspace declared for preload ${preload}`);
+      return [...workspaceModule(preload, workspace, read)];
+    }),
+  ];
+  const closure = moduleClosure(roots, read, new Map(), () => bundler, unit);
+  const inputs = new Set(closure.map((file) => relative(root, file)));
+  const imported = new Set(inputs);
+  const errors: string[] = [];
+  for (const path of closure) {
+    const module = relative(packageDir, path);
+    const paths = declared[module];
+    const files = new Set<string>();
+    for (const pathRead of paths ?? []) {
+      const name = relative(root, resolve(packageDir, pathRead));
+      const matching = pathRead.endsWith("/")
+        ? contentsOf(name)
+        : Object.hasOwn(request.files, name)
+          ? [name]
+          : [];
+      if (!matching.length) errors.push(`${module}: declared input ${pathRead} matches no file`);
+      for (const file of matching) files.add(file);
+    }
+    if (/\.(?:[cm]?[jt]sx?)$/.test(path)) {
+      const source = read(path);
+      if (source !== undefined && MAY_READ_FILES.test(source)) {
+        if (paths === undefined) {
+          errors.push(`${module}: declare its filesystem or process inputs in web/test-reads.bzl`);
+        }
+        for (const found of fileReads(ts, source, path, packageDir, workspaces)) {
+          if ("unresolved" in found) {
+            if (!dynamic.has(module)) errors.push(`${module}: cannot resolve ${found.unresolved}`);
+            continue;
+          }
+          const name = relative(root, found.path);
+          if (name.startsWith("../")) continue;
+          if (found.listing) {
+            const required = contentsOf(name);
+            const missing = required.filter((entry) => !files.has(entry));
+            if (required.length === 0 || missing.length > 0) {
+              const needed = missing.length ? missing.join(", ") : "declared directory contents";
+              errors.push(`${module}: listing ${name} needs ${needed}`);
+            }
+          } else if (!files.has(name) && !imported.has(name)) {
+            errors.push(`${module}: ${name} is not among its declared reads or imports`);
+          }
+        }
+      }
+    }
+    for (const file of files) inputs.add(file);
+  }
+  if (errors.length > 0) throw new Error(`Web unit inputs:\n  ${errors.join("\n  ")}`);
+  return [...inputs].sort();
+}
+
 export function groupInputs(request: ClosureRequest, root: string, read: Read): string[] {
   const packageDir = join(root, request.directory);
+  if (request.stack === "none") return webUnitInputs(request, root, packageDir, read);
   const closure = groupClosure(
     join(packageDir, "e2e"),
     request.specs.map((spec) => join(packageDir, spec)),

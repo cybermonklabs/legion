@@ -132,9 +132,6 @@ func copiedSourceStates(t *testing.T, service *Service, original string, asks ma
 	}
 }
 
-// A second document of the same issue written with the first's ask blocks (the spec seed's write,
-// SeedText) opens no ask: each block shows the state and answer of the ask it was copied from and
-// names it, and a later settlement of the copy shows a later answer to its source.
 func TestADocumentCopiedOnItsIssueShowsItsSourcesAsksAndOpensNone(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
@@ -162,11 +159,6 @@ func TestADocumentCopiedOnItsIssueShowsItsSourcesAsksAndOpensNone(t *testing.T) 
 	}
 }
 
-// A copy names its source's document as the source ask's node holds it - the far end of the ask's
-// part_of, the record of where the ask is - and not as the source's row names it: once a claim of
-// the node's part_of states it part of another document of the issue, a copy settled after that
-// names the other document. A source whose row names no node yet, which the boot step's backfill
-// marks, has no part_of to read, and its copy names the document its row does.
 func TestACopysSourceDocumentIsTheSourceAsksPartOf(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
@@ -223,8 +215,6 @@ func openAskBlocksOn(t *testing.T, service *Service, document string) string {
 	return *blocks
 }
 
-// A second document of an issue that uses the first's block id and question for a question of its
-// own, with other options, is no copy: it asks something else, and opens its own ask.
 // If this test fails because it is brittle, delete it.
 func TestABlockAskingTheSameQuestionWithOtherOptionsUnderTheSameIDOpensItsOwnAsk(t *testing.T) {
 	t.Parallel()
@@ -247,8 +237,6 @@ func TestABlockAskingTheSameQuestionWithOtherOptionsUnderTheSameIDOpensItsOwnAsk
 	}
 }
 
-// A block cut from one document and pasted into another is no copy: settlement retracted the ask
-// its first document indexed when the block left it, so the second opens an ask of its own.
 func TestABlockMovedFromADocumentWhoseAskSettlementRetractedOpensItsOwnAsk(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
@@ -278,7 +266,6 @@ func TestABlockMovedFromADocumentWhoseAskSettlementRetractedOpensItsOwnAsk(t *te
 	}
 }
 
-// A copied block whose question the copy rewords is a new question, and opens an ask.
 func TestACopiedAskBlockRewordedOnTheCopyOpensAnAsk(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
@@ -292,8 +279,6 @@ func TestACopiedAskBlockRewordedOnTheCopyOpensAnAsk(t *testing.T) {
 	}
 }
 
-// A project document copied from another of its project's documents opens no ask, while a
-// document of another issue carrying the same block ids is no copy and opens its own.
 func TestCopiedAskSourcesAreTheDocumentOwnersOwn(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
@@ -316,12 +301,6 @@ func TestCopiedAskSourcesAreTheDocumentOwnersOwn(t *testing.T) {
 	}
 }
 
-// The copies of an ask are found by its block's opener as the rendering writes it
-// (pmdoc.TypedBlockIDAttribute), an id written `id="…"` included: a document of the same owner
-// whose latest version holds the block is a copy, and one holding another block is not. Nor is one
-// holding a plan task under the ask's block id, whose opener, `:::plan_task{…}`, holds `ask{` and
-// the id but none of pmdoc.WaitingOpeners. An id holding LIKE's wildcards matches them as written:
-// a block under an id that `%` or `_` would match unescaped is no copy.
 func TestTheCopiesOfAnAskAreFoundByItsBlockIDAsWritten(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
@@ -356,10 +335,6 @@ func TestTheCopiesOfAnAskAreFoundByItsBlockIDAsWritten(t *testing.T) {
 	}
 }
 
-// Under a manifest where ask and poll both wait on a person, ask first, the copies of an ask are
-// found by its block's opener whichever of the two types the block is: copyOpenerArgs takes the
-// openers of each waiting type (pmdoc.WaitingOpeners), not only the first's or the last's.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // installs pmdoc's process-wide block schema.
@@ -436,9 +411,6 @@ func requireOneOpenAskOn(t *testing.T, service *Service, blockID, document strin
 	})
 }
 
-// A block pasted into a second document and then cut from its first, the destination settling
-// first, is a copy until the cut: settlement of the first retracts its ask and settles the copy,
-// which opens the block's own ask. The question is open in exactly one place throughout.
 func TestABlockPastedThenCutOpensItsAskOnTheDocumentItWasPastedInto(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
@@ -459,9 +431,6 @@ func TestABlockPastedThenCutOpensItsAskOnTheDocumentItWasPastedInto(t *testing.T
 	requireOneOpenAskOn(t, service, "moved", pasted)
 }
 
-// A copy of a document whose open ask's block later leaves the source opens that block's own ask
-// once settlement retracts the source's, while its answered and resolved blocks, whose sources are
-// closed and not retracted, go on showing them and open none.
 func TestACopyOpensItsOwnAskWhenItsOpenSourceLeavesItsDocument(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
@@ -482,9 +451,6 @@ func TestACopyOpensItsOwnAskWhenItsOpenSourceLeavesItsDocument(t *testing.T) {
 	requireCopiedStates(t, service, copied, copiedSourceStates(t, service, original, asks)[:2]...)
 }
 
-// Of two asks under one block id asking the same thing, a copy shows the earlier asked: here an
-// answered one, though the later one, which a second document reworded into the same question,
-// is open.
 func TestACopyOfTwoMatchingAsksShowsTheEarlierAsked(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
@@ -517,8 +483,6 @@ func TestACopyOfTwoMatchingAsksShowsTheEarlierAsked(t *testing.T) {
 		`#tie state="answered" answered_by="alice" answered_at="2026-10-08T12:00:00Z" selected=[] answer="eu-west-1" `+copiedFrom(t, service, earlier, original)+"\n")
 }
 
-// A copy taken before its source was reworded asks what the source asked then, which the source's
-// ask.edited event records: it is a copy of that ask, opens none, and shows its state.
 func TestACopyOfASourcesEarlierWordingShowsItsStateAndOpensNoAsk(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
@@ -564,11 +528,6 @@ func rewordShip(t *testing.T, service *Service, original string) model.Ask {
 	return source
 }
 
-// A copy taken while its source was open asks the source's wording of then. Once the source is
-// reworded with other options and then answered or resolved, that state is a decision on a question
-// the copy does not ask, so the copy is no copy of it: its next settlement, which the answer or the
-// resolution owes it, opens the block's own ask on the copy as for any new block, rather than
-// writing a decision on the reworded question into the record.
 // If this test fails because it is brittle, delete it.
 func TestAnAnswerOrResolutionOfACopysSourceAfterARewordingOpensTheCopysOwnAsk(t *testing.T) {
 	t.Parallel()
@@ -636,9 +595,6 @@ func askEditsOf(t *testing.T, service *Service, ask string) int {
 	return count
 }
 
-// A decided ask's wording is fixed. A document edit or an upload that rewords an answered or
-// resolved ask's block leaves its row as it was decided, appends no ask.edited, and settlement
-// writes the decided wording back into the block beside its decision, logging that it did.
 // If this test fails because it is brittle, delete it.
 func TestADocumentEditOfADecidedAsksWordingIsWrittenBackAndLeavesItsRow(t *testing.T) {
 	t.Parallel()
@@ -724,12 +680,6 @@ func rewordAsAnEarlierRelease(t *testing.T, service *Service, document string, a
 	}
 }
 
-// A task of the release before LEGION-651, still running during a rolling deploy after this
-// release's boot restored every decided ask, takes a document's rewording of an answered or
-// resolved ask into its row: the row asks the new wording beside the decision made on the old. The
-// document's next settlement on this release gives the row back the wording the decision was given
-// on, writes it back into the block, and logs the ask, its document and the restored question;
-// the boot's restoration then finds nothing left to restore.
 // If this test fails because it is brittle, delete it.
 func TestASettlementRestoresADecidedAskAnEarlierReleaseReworded(t *testing.T) {
 	t.Parallel()
@@ -771,11 +721,6 @@ func TestASettlementRestoresADecidedAskAnEarlierReleaseReworded(t *testing.T) {
 	}
 }
 
-// A copy that settles while an earlier release's rewording of its decided source is still in the
-// source's row matches the reworded question, and shows the decision beside it. Restoring the
-// source's decided wording, at its document's settlement or at boot, marks the copy owed, and the
-// copy's next settlement opens the block's own ask, the reworded question being one no decision
-// answered. A second restoration finds nothing left, and the copy owes nothing more.
 // If this test fails because it is brittle, delete it.
 func TestARestorationOfACopysSourceSettlesTheCopyAgain(t *testing.T) {
 	t.Parallel()
@@ -840,11 +785,6 @@ func TestARestorationOfACopysSourceSettlesTheCopyAgain(t *testing.T) {
 	}
 }
 
-// The boot's restoration of a decided ask's wording marks the ask's own document owed, as it marks
-// the ask's copies: the document's block still asks the rewording an earlier release took into
-// the row, beside the decision, and nothing else settles the document until someone edits it. The
-// one settlement the boot arms writes the decided wording back into the block, and a second
-// restoration finds nothing to restore and marks nothing.
 // If this test fails because it is brittle, delete it.
 func TestTheBootsRestorationSettlesTheRestoredAsksOwnDocument(t *testing.T) {
 	t.Parallel()
@@ -897,13 +837,6 @@ func TestTheBootsRestorationSettlesTheRestoredAsksOwnDocument(t *testing.T) {
 	}
 }
 
-// A block taken for a copy opens no ask and reaches nobody's Inbox, so settlement logs each block
-// it writes a copy's attributes into, naming the copy, its source ask, the source's document and
-// the state it shows, and never the question. A later settlement that leaves the copy's blocks as
-// they are logs nothing more, and one that shows a change of a source's state logs that block
-// again. The test writes them while another build serves (serveTwoBuilds), for its pages
-// (rollWindowAskAttributes); on a fleet of one build a copy keeps its provenance, and its source's
-// state where that is not open, alone (keptAskState).
 // If this test fails because it is brittle, delete it.
 func TestASettlementLogsEachBlockItTakesForACopyOnce(t *testing.T) {
 	t.Parallel()
@@ -969,9 +902,6 @@ func TestASettlementLogsEachBlockItTakesForACopyOnce(t *testing.T) {
 	}
 }
 
-// A copy of a decided ask's source is a copy only of what was decided. Once its source's own
-// document rewords the answered ask, a copy of the reworded text holds a question no decision
-// answered and opens its own ask, and a copy of the wording that was answered shows the answer.
 // If this test fails because it is brittle, delete it.
 func TestACopyOfADecidedAsksEditedTextOpensItsOwnAskAndACopyOfItsDecidedWordingShowsTheDecision(t *testing.T) {
 	t.Parallel()
@@ -1009,9 +939,6 @@ func TestACopyOfADecidedAsksEditedTextOpensItsOwnAskAndACopyOfItsDecidedWordingS
 		`#ship state="answered" answered_by="alice" answered_at="2026-10-09T09:00:00Z" selected=["Yes"] `+copiedFrom(t, service, source.ID, original)+"\n")
 }
 
-// A copy taken while its source was open stays a copy of it across the source's retraction and
-// restoration, which reopen the wording it asked, and stops being one once the restored source
-// is reworded and the new wording answered: the copy then opens its own ask.
 // If this test fails because it is brittle, delete it.
 func TestACopyOfARestoredSourceRewordedAndAnsweredOpensItsOwnAsk(t *testing.T) {
 	t.Parallel()
@@ -1059,11 +986,6 @@ func TestACopyOfARestoredSourceRewordedAndAnsweredOpensItsOwnAsk(t *testing.T) {
 	}
 }
 
-// A copy whose block a person retypes to a callout under the same id is no copy any more (R3:
-// copied_from is a tuple from the copy to the ask it was copied from), so the settlement after the
-// retype retracts the copied_from the block's node held. It does so where the document still holds
-// another ask block, whose own claim names no other block, and where it holds none, which leaves
-// the settlement no ask block to claim at all.
 func TestACopyRetypedToACalloutStatesNoCopiedFrom(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, beside string }{
@@ -1104,14 +1026,6 @@ func TestACopyRetypedToACalloutStatesNoCopiedFrom(t *testing.T) {
 	}
 }
 
-// A copy whose block an agent's document edit takes out of the document is no copy any more (R3),
-// and the edit's own write ends the copied_from its block's node held. The edit indexes its version
-// in its own transaction, which deletes the block's row and states its node gone, and no settlement
-// after it reads the block at all (claimCopies reads the rows), so the index pass of that write
-// retracts the relation (refs' heldCopiedFrom), under the version's event. The edit runs as
-// POST /api/v1/artifacts/{id}/edits runs it: the edit, its version, the version's event and what
-// the version's index stated under that event, in one transaction. The block's node holds no
-// copied_from right after the edit, and none once the settlement after it has run.
 func TestACopyAnAgentsEditDropsStatesNoCopiedFrom(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1218,10 +1132,6 @@ func pendingSettlements(t *testing.T, service *Service) int {
 	return count
 }
 
-// Three copies of one open ask whose block then leaves its document share one ask: retracting the
-// source settles every copy, the first to settle opens the block's own ask, and the other two are
-// copies of that ask and name it, never the retracted source, so the question waits in one place in
-// one person's Inbox. Which copy settles first is not fixed, so the test names none.
 func TestThreeCopiesOfARetractedAskShareTheOneAskTheFirstOpens(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
@@ -1338,12 +1248,6 @@ func roomGeneration(t *testing.T, service *Service, document string) uint64 {
 	return state.roomGeneration
 }
 
-// Three copies of one open ask on a project's documents, settling at once after settlement retracts
-// the ask, open one ask between them. A project document's owner row is the document itself, so no
-// row orders its siblings' settlements; the project's copy lock does. Each settlement is held past
-// its room lock until all three hold theirs, and past its reconciliation until the others have
-// reconciled too or wait on the copy lock: without the lock all three would read their copy sources
-// before any committed, and each would open an ask.
 func TestThreeProjectCopiesOfARetractedAskSettlingAtOnceShareOneAsk(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
@@ -1396,15 +1300,6 @@ func TestThreeProjectCopiesOfARetractedAskSettlingAtOnceShareOneAsk(t *testing.T
 	}
 }
 
-// A copy settling while its source is answered: the answer runs in the answer route's order (the
-// source's owner row and ask row, then SettleCopiesOf, which marks the copy owed and holds its
-// pending row, then the source's block, then the ask.answered event), and the copy's settlement,
-// whose block the copy no longer holds, takes no copy lock and so runs beside it. The settlement
-// deletes its own pending row before it appends an event, so it waits for the answer holding no
-// lock the answer needs, and both finish. Its events lock only the copy's own row, which the
-// answer, appending on its source's owner, never takes, so a settlement that deleted the row after
-// them would wait for the answer too; what fails this test is a lock the two come to share in
-// opposite orders.
 func TestACopySettlingWhileItsSourceIsAnsweredWaitsForTheAnswerAndNeitherFails(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
@@ -1588,16 +1483,6 @@ func closeSource(ctx context.Context, service *Service, original, blockID string
 
 const closeSourceGate int64 = 0x434C4F5345474154
 
-// A copy settling while its source is answered, with the copy's block still in it, so both take the
-// project's copy lock (the copy's settlement to read its source, the answer to mark the copy owed),
-// in either order. Whichever takes it first finishes holding nothing the other holds while it waits
-// there: the answer holds the source's owner and ask rows, which settlement only reads, and the
-// settlement holds the copy's owner row, which the answer's mark of the copy's pending row reaches
-// only through a foreign key's `for key share`. Both finish, nothing is owed once the settlement
-// after the answer has run, and the copy shows its source's answer as an agent reads it, rendered
-// from the source's ask, while the copy's latest version holds only what a version keeps of it, on
-// a fleet of one build: the source's state, who answered and when, and the copy's provenance, from
-// the source's node (keptAskState), never the answer's words.
 // If this test fails because it is brittle, delete it.
 func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *testing.T) {
 	t.Parallel()
@@ -1713,9 +1598,6 @@ func copyOwed(t *testing.T, service *Service, document string) int {
 	return owed
 }
 
-// The earliest asked match is the source whichever wording it matched on: ask A asks a question
-// first and is reworded twice, ask B is asked later and reworded into A's first wording, and a copy
-// asking that wording is a copy of A, though only B asks it now.
 func TestACopyNamesTheEarliestAskedMatchThoughALaterAskAsksItsWordingNow(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
@@ -1751,11 +1633,6 @@ func TestACopyNamesTheEarliestAskedMatchThoughALaterAskAsksItsWordingNow(t *test
 	requireCopiedStates(t, service, copied, `#tie state="open" `+copiedFrom(t, service, earlier, original)+"\n")
 }
 
-// copiesOf pairs each ask's block id with the patterns of that block's own opener
-// (copyOpenerArgs): a document of the owner that holds the block under the second id, with an ask
-// of its own there, and no block under the first id, is no copy of either ask, though its markdown
-// matches the second id's patterns and it holds no ask under the first. Only the document holding
-// the block under the first id, with no ask of its own, is a copy.
 func TestCopiesOfPairsEachAsksBlockIDWithItsOwnOpener(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)

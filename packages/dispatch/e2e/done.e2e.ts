@@ -154,7 +154,6 @@ async function listPlace(page: Page): Promise<{ order: string[]; scroll: number 
 }
 
 async function actedBefore(page: Page, askId: string, what: string): Promise<string> {
-  // Read before the save starts, when nothing in flight can move the row's drawn time.
   const at = await actedOf(row(page, askId)).getAttribute("datetime");
   if (at === null) throw new Error(`${what}: the row draws no time of the reader's last act`);
   return at;

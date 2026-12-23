@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// recordedMarkRefs reads the marks the rows anchored on one document record: its anchored
-// comments, suggestions and asks. A row anchored on another document, a comment with no anchor
-// and an ask block (block_artifact_id set, no anchor) record none of its marks.
 func TestRecordedMarkRefsListsOnlyTheDocumentsAnchoredRows(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -63,13 +60,6 @@ func TestRecordedMarkRefsListsOnlyTheDocumentsAnchoredRows(t *testing.T) {
 	}
 }
 
-// asks_anchor_artifact_id (migration 0148) guards its uuid cast with a regex, so an anchor whose
-// artifact_id is not a lower-case document id is left out of the index rather than failing its
-// build. recordedMarkRefs compares that same guarded expression, so such a row costs the read
-// neither an error nor a row: the guard answers null for it, and the text comparison beside it
-// never matched its spelling either. Both rows below also name an ask block on another document,
-// so asks_anchor_artifact's coalesce (0032) never cast their anchor - they are exactly the shape
-// an earlier release could have stored and no index has checked.
 func TestRecordedMarkRefsSkipsAnAnchorArtifactIDThatDoesNotCast(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

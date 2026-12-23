@@ -142,8 +142,6 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
 
     await selectEditorText(page, "brown");
     if (isPhone) {
-      // selectEditorText waited for the bar to show, and the bar builds its buttons before it
-      // first shows, so one read lists them all.
       for (const button of await actionBar(page).getByRole("button").all()) {
         const box = await button.boundingBox();
         expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
@@ -221,8 +219,6 @@ test("a phone thread trap keeps Tab inside the sheet while the composer holds a 
     await expect(send).toHaveAttribute("aria-disabled", "true");
     await expect(form.locator(":disabled")).toHaveCount(0);
 
-    // The composer's hold is awaited above, so the sheet's controls are settled, and one read
-    // finds the last of them and counts them.
     const start = await sheet.evaluate((container) => {
       const controls = [
         ...container.querySelectorAll<HTMLElement>(
@@ -330,9 +326,7 @@ test("a phone sheet trap wraps Shift+Tab from its first control to its last whil
 type BarAndSheetEdges = { barBottom: number; sheetTop: number };
 
 async function barAndSheetEdges(page: Page): Promise<BarAndSheetEdges> {
-  // Each caller has seen the bar and the sheet drawn first, so one reading of each box is enough.
   const bar = await actionBar(page).boundingBox();
-  // The sheet, which each caller has seen expanded, is read once by the same rule as the bar.
   const sheet = await page.getByTestId("margin-sheet").boundingBox();
   if (bar === null || sheet === null) throw new Error("expected the bar and the sheet on screen");
   return { barBottom: bar.y + bar.height, sheetTop: sheet.y };
@@ -674,7 +668,6 @@ test("an inline link keeps its line and grows its hit box without covering its n
 
 async function expectEllipsis(link: Locator): Promise<void> {
   await expect(link).toBeVisible();
-  // The wait above drew the link, so the styles and the boxes read here are the drawn ones.
   const state = await link.evaluate((node) => {
     const clippers = [node, ...node.querySelectorAll("*")].filter((element) => {
       const style = getComputedStyle(element);
@@ -699,8 +692,6 @@ async function expectEllipsis(link: Locator): Promise<void> {
         container === undefined || node.getBoundingClientRect().right > container.right + 0.5,
     };
   });
-  // Each failure names what it read: this helper is called on a dozen links and controls, and a
-  // bare "0 clippers" says nothing about which.
   const said = (await link.textContent())?.trim().slice(0, 60) ?? "";
   expect.soft(state.overflowsContainer, `${said} stays inside its container`).toBe(false);
   expect.soft(state.clipperStyles.length, `${said} is cut by something`).toBeGreaterThan(0);
@@ -712,7 +703,6 @@ async function expectEllipsis(link: Locator): Promise<void> {
 }
 async function expectStacked(control: Locator): Promise<void> {
   await expect(control).toBeVisible();
-  // The wait above drew the control, so the boxes of its lines read here are the drawn ones.
   const rows = await control.evaluate((node) =>
     [...node.children].map((child) => {
       const box = child.getBoundingClientRect();

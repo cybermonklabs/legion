@@ -102,8 +102,6 @@ function changeOf(item: Y.Item): ElementChange {
   if (content instanceof Y.ContentType) {
     const { type } = content;
     if (type instanceof Y.XmlElement) {
-      // A Yjs element held in this process's memory, not a page, is read here:
-      // its attribute cannot change between this read and the branch that uses it.
       const blockId = type.getAttribute("blockId");
       return {
         element: type.nodeName,

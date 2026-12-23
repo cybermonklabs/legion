@@ -208,8 +208,6 @@ async function visibleIds(page: Page): Promise<string[]> {
 }
 
 async function focusedRow(page: Page): Promise<string | null> {
-  // Where the keys left the reader at this instant is what this answers, by the focus or else
-  // by the row the tree names: a caller that waits for a row polls this whole function.
   return (await focusedNodeId(page)) ?? (await treeActiveDescendant(page));
 }
 
@@ -650,8 +648,6 @@ test("with no filter the page is the conversation, each node edited once, folded
       `the tree is not centred in the stage: ${place?.left} px at its left, ${place?.right} px at its right`
     ).toBeLessThanOrEqual(1);
 
-    // No document, file or handoff is a row, folded or not: the spec is drawn nowhere
-    // in the outline.
     const folded = await drawnRows(page);
     expectNoIssueNodeRows(folded, outline.slugs, "the page as it opens");
     expect(
@@ -698,8 +694,6 @@ test("with no filter the page is the conversation, each node edited once, folded
     ).toBe("false");
 
     await unfoldEveryBranch(page);
-    // Every fold was pressed open above, and the ids read here are held to every node of the
-    // conversation below, so a read short of a row fails there before the loop at the foot.
     const whole = await drawnRows(page);
     expectNoIssueNodeRows(whole, outline.slugs, "the page with every branch open");
     expect(idsOf(whole), "the memo callout is drawn as a row of the outline").not.toContain(
@@ -799,8 +793,6 @@ function branchMoreIndent(width: number): { readonly inset: number; readonly ste
 }
 
 async function expectPhoneBulletGaps(page: Page, spec: string, where: string): Promise<void> {
-  // Its one caller waited for every read of the load to settle and for the rows to draw, so the
-  // rows' layout is read as it stands now; the two counts at the foot fail a reading of no row.
   const layouts = await rowLayouts(page, spec);
   const bullets = await bulletBoxes(page);
   expect(
@@ -902,17 +894,12 @@ test("a folded branch's line is its first line, cut at a word @phone @phone-only
         })
         .toBeGreaterThan(0);
       const { inset, step } = branchMoreIndent(width);
-      // The poll above waited until the opened branch drew its deeper lines, so this read walks
-      // at least one of them.
       for (const line of await branchMoreIndents(page)) {
         expect(
           line.padding,
           `a deeper branch's line at depth ${line.depth} is indented ${line.padding} px at ${width} px`
         ).toBe(line.depth * step + inset);
       }
-      // The count and its words are one line of words, the space between them drawn: below
-      // 1280 px the line's button is a flex box (`styles.css`), and on a long issue the line
-      // read "21more rows below".
       for (const line of await branchMoreRows(page).evaluateAll((lines) =>
         lines.map((one) => ({
           drawn: (one as HTMLElement).innerText.trim(),
@@ -1121,8 +1108,6 @@ test("each node sits under the parent the model stores", async ({ browser }) => 
     await expectOpeningLanded(page);
     await expect(nodeRow(page, seeded.head), "the thread's head draws no row").toHaveCount(1);
     const folds = nodeRows(page).getByRole("button", { exact: true, name: CONTROL_LABELS.unfold });
-    // The load went quiet above, so the first count reads the folds the page settled on, and
-    // each press draws the branch it opens before its click resolves.
     for (let pressed = 0; pressed < 20 && (await folds.count()) > 0; pressed += 1) {
       await folds.first().click();
     }
@@ -2737,8 +2722,6 @@ test("a crumb draws its node's first line, cut at a word @phone @phone-only", as
         .toBeGreaterThan(1);
     };
     await zoomIntoReply({ height: PHONE.height, width: PHONE.width }, "");
-    // The poll above waited until the zoom drew more than one crumb, so this read holds the
-    // thread's crumb and the loop below walks at least it.
     const texts = (await crumbs.allInnerTexts()).map((crumb) => crumb.trim());
     expect(texts[0], "the issue's crumb repeats its title").toBe(seeded.key);
     expect(texts[1], "the thread's crumb is not its stored first line").toBe(
@@ -2763,11 +2746,6 @@ test("a crumb draws its node's first line, cut at a word @phone @phone-only", as
       ),
       "a crumb is cut by its box, which cuts inside a word"
     ).toBe(0);
-    // A crumb is a word in a line of text and not a control box (`IssueTree.tsx`): below 1280 px
-    // the floor of `styles.css` made each crumb a box at least 44 by 44 px and the line 44 px
-    // tall, around a line of words 16 px tall. Its padding keeps it no shorter than WCAG 2.2's
-    // 24 px target (2.5.8). The two crumbs and the "/" after them fit on one line at 390 px, and
-    // that line is as tall as one line of a crumb's words and its padding.
     const drawn = await crumbs.evaluateAll((all) => {
       const [first] = all;
       const line = first?.parentElement?.getBoundingClientRect();
@@ -2969,8 +2947,6 @@ test("a body opens on focus and nothing opens on hover", async ({ browser }) => 
     };
     const before = await treeText(page);
     const rows = nodeRows(page);
-    // Every read the page made went quiet above, after Conversation drew the outline again, so
-    // this count is every row the outline draws.
     const count = await rows.count();
     for (let index = 0; index < count; index += 1) {
       await rows.nth(index).hover();
@@ -3001,8 +2977,6 @@ test("a body opens on focus and nothing opens on hover", async ({ browser }) => 
     const links = issuePage(page).locator(
       "a[href]:visible, [data-dispatch-ref]:visible, [data-dispatch-href]:visible"
     );
-    // The page's reads went quiet before the walk over the rows, and the poll above saw the
-    // pinned decision draw the links in its words, so one count holds every link drawn.
     const linkCount = await links.count();
     for (let index = 0; index < linkCount; index += 1) {
       await links.nth(index).hover();
@@ -3036,8 +3010,6 @@ test("a body opens on focus and nothing opens on hover", async ({ browser }) => 
     await page.emulateMedia({ forcedColors: "active" });
     const forced = await drawnRows(page);
     expectRowVocabulary(forced, await rowTags(page));
-    // The rows were drawn and read just above with the colours forced, and the assertion below
-    // holds this read to those rows before the loop walks them.
     const painted = await shapesPainted(page);
     expect(
       painted.map((row) => row.id),
@@ -3318,10 +3290,6 @@ test("Tab enters and leaves the tree at one stop and every move keeps the row on
     await page.keyboard.press(".");
     await expectZoomPlaced(page, traffic, ". at 390x664");
     await expectFocusedRowOnScreen(page, ". at 390x664", "left the focused row off the screen");
-    // Right on the row the zoom is rooted at, which is drawn open over what it holds, moves to
-    // its first child, and where nothing is under it says so at the row, as every key with
-    // nowhere to go does. At 390 by 664 it zoomed into the row it was on: nothing moved and
-    // nothing was said.
     const [zoomRoot, under] = await drawnRows(page);
     expect(zoomRoot?.id, ". left the focus on another row than the zoom's own").toBe(
       await focusedRow(page)
@@ -3597,8 +3565,6 @@ test("the tree answers the WAI-ARIA tree pattern's roles and properties", async 
     ).toEqual([]);
 
     const tabbable = rows.filter((row) => row.tabIndex === 0);
-    // One state is the claim, the one the rows above were read in with no key pressed since, and
-    // the ternaries below only spell this answer for the assertion.
     const named = await treeActiveDescendant(page);
     expect(
       `${tabbable.length}/${named === null ? "none" : "named"}`,
@@ -4032,8 +3998,6 @@ test("Enter puts the caret in a node, and Escape gives the row back", async ({ b
       const until = Date.now() + 30_000;
       for (let inBlock = 0; inBlock < 3 && Date.now() < until; ) {
         await page.keyboard.press("Delete");
-        // The instant is the claim: each Delete goes out without waiting, and this read counts
-        // the presses that found the caret standing in the statement.
         if (await caretInRowBlock(page, requirementBlockId(2))) inBlock += 1;
       }
     } finally {

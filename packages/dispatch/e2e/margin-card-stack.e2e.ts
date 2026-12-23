@@ -99,7 +99,6 @@ async function expectReachableControls(page: Page, commentCount: number): Promis
   await expect(change).toHaveCount(3);
   await expect(comments).toHaveCount(commentCount);
   const controls = [...(await keep.all()), ...(await change.all())];
-  // The comment count above waited for every card, so one read lists them all.
   for (const comment of await comments.all()) {
     const reply = comment
       .locator(':scope > button[aria-expanded="false"]')

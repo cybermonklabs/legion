@@ -84,8 +84,6 @@ async function headerFacts(place: Locator): Promise<Record<string, string | unde
     drawnHeaders.locator('[data-agent-state="unknown"]'),
     "a session the header names is unknown until the page takes the agent registry's answer"
   ).toHaveCount(0);
-  // One read is enough: each row holds the page's clock, so a drawn time's words do not move
-  // once the header is drawn, and the read returns that clock beside them.
   const { held, now, times } = await place.evaluate((node) => {
     const names = ["urgency", "asker", "at", "copy", "state"];
     const held: Record<string, string | undefined> = {};

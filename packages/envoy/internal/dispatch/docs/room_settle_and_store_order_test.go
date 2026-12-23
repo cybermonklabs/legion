@@ -23,10 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A content change task B made, which task A's catch-up applies, arms no settlement on task A
-// where none is armed: task B armed its own for it. Where task A has one armed - its own peer typed
-// within the settle delay - the change re-arms it, a settle delay from now, so the burst the two
-// processes' peers type in turn settles once, after its last keystroke on either process.
 // If this test fails because it is brittle, delete it.
 func TestARemoteChangeRearmsOnlyAnArmedSettlement(t *testing.T) {
 	t.Parallel()
@@ -80,10 +76,6 @@ func TestARemoteChangeRearmsOnlyAnArmedSettlement(t *testing.T) {
 	}
 }
 
-// A settlement names the last typist the store records, on whichever process it runs: alice types
-// on task A after bob typed on task B, so task B's settlement - whose room took alice's edit in
-// through a catch-up, which credits no one here - names alice, as the pending-settlement row her
-// append wrote says. Named from task B's own memory, it was bob, whose edit task B saw last.
 func TestASettlementOnTheOtherProcessNamesTheTypistWhoseAppendLandedLast(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -242,22 +234,6 @@ func requireStoreNeverTorn(t *testing.T, database *store.Store, artifactID, afte
 	return markdown
 }
 
-// A live write's warm fork holds its room's updates the store does not hold yet - a browser's
-// edit whose append is waiting, and the browser's next keystroke queued behind it - and the write's
-// own row, made on them, commits while they still wait. The write stores them first, in its own
-// transaction (Ledger.flushThrough), so the history stored after every commit, the write's and
-// each held append's, loads with nothing pending; the held appends then find their updates stored
-// and store nothing twice, and the browser, not the agent, keeps the credit for them. Without that,
-// the store held the agent's row ahead of the updates it edits, which every reader of the store - a
-// cold fork, a read, the other process's catch-up - took for the document.
-//
-// Peers on both processes and agent writes on both interleave: each round a peer on one process
-// rewrites a paragraph, the other process catches up, and there a peer rewrites another paragraph,
-// whose appends are held while an agent edits it. The history is compacted every second round as
-// rooms' persistence compacts it, so the four rounds run every step on each process before a
-// compaction and after one, and compact a history already compacted. The history starts past
-// 2^32 (startHistoryPastInt32), so a version any of these paths holds in a narrower integer fails
-// in round 0, which no count of rounds from version 1 reaches.
 func TestStoredHistoryIsNeverTorn(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -835,7 +835,6 @@ function releaseDragSync(page: Page): Promise<DragSyncCounts> {
 
 async function endHeldSync(page: Page): Promise<void> {
   if (page.isClosed()) return;
-  // One read is enough: only this row's own page calls set or clear either hold.
   const holding = await page.evaluate(() => ({
     selection: window.__unreadCaretHold !== undefined,
     sync: window.__definePressDragSync !== undefined,

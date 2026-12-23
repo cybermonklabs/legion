@@ -1,4 +1,3 @@
-// Package listenertest opens the listener's buckets for tests that run without a listener.
 package listenertest
 
 import (
@@ -13,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// OpenCIStore opens the listener's CI store and stops its watcher when the test ends.
 func OpenCIStore(t testing.TB, conn *natsgo.Conn, opts ...cistore.Option) *cistore.Store {
 	t.Helper()
 	opened, err := cistore.Open(testwait.Context(t), conn, logging.New("listener"), opts...)
@@ -24,8 +22,6 @@ func OpenCIStore(t testing.TB, conn *natsgo.Conn, opts ...cistore.Option) *cisto
 	return opened
 }
 
-// OpenRoleRegistry opens the listener's interest and role claim buckets and stops their watchers
-// when the test ends.
 func OpenRoleRegistry(t testing.TB, conn *natsgo.Conn, opts ...store.OpenOption) *store.Registry {
 	t.Helper()
 	opened, err := store.Open(testwait.Context(t), conn, opts...)
@@ -36,8 +32,6 @@ func OpenRoleRegistry(t testing.TB, conn *natsgo.Conn, opts ...store.OpenOption)
 	return opened
 }
 
-// OpenSessionRegistry opens the listener's session registry and stops its watcher when the test
-// ends.
 func OpenSessionRegistry(t testing.TB, conn *natsgo.Conn, opts ...session.SessionRegistryOption) *session.SessionRegistry {
 	t.Helper()
 	opened, err := session.OpenSessionRegistry(testwait.Context(t), conn, opts...)

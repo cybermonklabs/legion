@@ -223,8 +223,6 @@ export function focusedNodeId(page: Page): Promise<string | null> {
 }
 
 export async function focusInside(scope: Locator): Promise<boolean> {
-  // An answer for this instant, as a predicate is: a caller that means eventually polls it, and
-  // a scope not drawn answers false now rather than wait in `evaluate` for it to attach.
   if ((await scope.count()) === 0) return false;
   return await scope
     .first()
@@ -234,8 +232,6 @@ export async function focusInside(scope: Locator): Promise<boolean> {
 }
 
 export async function onScreen(scope: Locator): Promise<boolean> {
-  // An answer for this instant, as a predicate is: a caller that means eventually polls it, and
-  // a scope not drawn answers false now rather than wait in `evaluate` for it to attach.
   if ((await scope.count()) === 0) return false;
   return await scope.first().evaluate(
     (element, { footHeight, selectors }) => {
@@ -523,8 +519,6 @@ export async function openEveryDeeperBranch(page: Page): Promise<void> {
   const controls = branchMoreRows(page).getByRole("button");
   for (let pressed = 0; pressed < BRANCHES_OPENED_AT_MOST; pressed += 1) {
     const first = controls.first();
-    // The first count reads the tree as its caller waited for it, and each press draws the
-    // branch it opens before its click resolves, so none left is every deeper branch open.
     if ((await first.count()) === 0) return;
     await first.click();
   }
@@ -538,11 +532,7 @@ export async function pickPreset(page: Page, name: string): Promise<void> {
   const row = presetRow(page);
   await row.waitFor();
   const toggle = row.getByRole("button", { exact: true, name });
-  // The wait above drew the row, which draws one shape or the other with it by one media query
-  // and its negation, so one count says which shape this width draws.
   if ((await toggle.count()) > 0) {
-    // Its `aria-pressed` is drawn with it, from the address the page is on, so it says whether
-    // its view is on now: a press on one already on would turn it off.
     if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
     return;
   }
@@ -556,10 +546,6 @@ export async function expectActivePreset(page: Page, name: string): Promise<void
   const row = presetRow(page);
   await row.waitFor();
   const toggle = row.getByRole("button", { exact: true, name });
-  // The wait above drew the row, which draws one shape or the other with it by one media query
-  // and its negation, so one count says which shape this width draws. The one control is read
-  // by its own shape, since a view with no signal names it by the view's name alone, as a
-  // toggle is named.
   if ((await presetChooser(page).count()) === 0) {
     await expect(toggle).toHaveAttribute("aria-pressed", "true");
     return;

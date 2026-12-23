@@ -144,8 +144,6 @@ async function pressOutOfTheEdit(
     await control.tap();
     return;
   }
-  // Both callers wait for the header drawn and the title's editor focused first, so the control
-  // is drawn here; a null box only throws.
   const box = await control.boundingBox();
   if (box === null) throw new Error(`${what} is not drawn while the title is edited`);
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -246,8 +244,6 @@ test("the header shows issue properties and opens its controls @phone", async ({
           heard
         );
       }
-      // The first label, or, where no chip fits whole on the line, the labels' count alone,
-      // which then names every label.
       if ((await headerLabels(page).count()) === 0) {
         await expect(
           labelsLeft(page),
@@ -1086,7 +1082,6 @@ test("the title is clamped again after a key ends an edit whose words the reader
     await expect(editor).toBeFocused();
 
     await editor.selectText();
-    // The editor is focused above, so it is drawn here; a null box only throws.
     const box = await editor.boundingBox();
     if (box === null) throw new Error("the title's editor is not drawn while it is focused");
     const from = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
@@ -1352,8 +1347,6 @@ test("the band stays when the page scrolls, and on a phone the header goes @phon
           message: `the band is stuck with the page at its top at ${width} px`,
         })
         .toBe(false);
-      // Read once the band has said it is at the top (the wait above), so this one reading is the
-      // settled state; the `if` only refuses a page that draws no header at all.
       const top = await stickyReading(page);
       if (top === null) throw new Error(`the page draws no header at ${width} px`);
       expect(top.shadow, `the band draws a shadow at the top at ${width} px`).toBe("none");
@@ -1387,8 +1380,6 @@ test("the band stays when the page scrolls, and on a phone the header goes @phon
           message: `the band's stuck state is wrong once scrolled at ${width} px`,
         })
         .toBe(wide);
-      // The two polls above waited for the scroll and the band's stuck state, so this one reading
-      // is of the settled page; null only throws.
       const scrolled = await stickyReading(page);
       if (scrolled === null) throw new Error("the header left the page as it scrolled");
       expect(
@@ -1915,8 +1906,6 @@ test("the header's menu gives the focus back to its control on Escape and after 
       await page.keyboard.press("Enter");
       await expect(trigger).toHaveAttribute("aria-expanded", "true");
       for (let step = 0; step < at; step += 1) await page.keyboard.press("Tab");
-      // The menu was read open above, and each Tab moves the focus before its press resolves;
-      // null only throws.
       const focused = await page.evaluate(
         () => (document.activeElement as HTMLElement | null)?.dataset.issueAction ?? null
       );
@@ -1972,8 +1961,6 @@ test("the header's menu gives the focus back to its control on Escape and after 
 
 async function expectFocusInSight(page: Page, menuId: string, message: string): Promise<void> {
   const keptFromSight = async (): Promise<string[]> => {
-    // Each read is inside the poll below, which reads again until this answers nothing, so one
-    // instant's answer is safe here.
     const read = await page.evaluate((id) => {
       const menu = document.getElementById(id);
       if (menu === null) throw new Error(`no element carries the actions menu's id ${id}`);
@@ -2026,11 +2013,9 @@ test("the header's menu closes once Tab takes the focus out of it, leaving the f
     await trigger.focus();
     await page.keyboard.press("Enter");
     await expect(trigger).toHaveAttribute("aria-expanded", "true");
-    // The control names its menu from its first render, so a missing name only throws.
     const menuId = await trigger.getAttribute("aria-controls");
     if (menuId === null) throw new Error("the actions control names no menu");
     const actions = page.locator(`[id="${menuId}"] button:enabled`);
-    // The control read expanded above, and the open menu draws its actions with it.
     const reachable = await actions.count();
     expect(reachable, "the open menu holds no action a Tab reaches at 390 px").toBeGreaterThan(0);
     for (let at = 0; at < reachable; at += 1) {
@@ -2055,7 +2040,6 @@ test("the header's menu closes once Tab takes the focus out of it, leaving the f
       for (let press = 1; press <= 6 && !reached; press += 1) {
         await page.keyboard.press("Tab");
         await expectFocusInSight(page, menuId, `Tab ${press} toward ${what} left the focus unseen`);
-        // Each Tab moves the focus before its press resolves, so one read says where it went.
         reached = await target.evaluate((element) => element === document.activeElement);
       }
       expect(reached, `six Tabs did not take the focus on to ${what} at 390 px`).toBe(true);
@@ -2932,7 +2916,6 @@ test("Request changes in its dialog pressed again by Enter before the change req
     ).toBeVisible();
     await framesDrawn(page, 2);
     const pressedOn = await focusNow(page);
-    // This only names the dialog's state in the messages below; no step of the row depends on it.
     const dialogOpen = await dialog.isVisible();
     const where = `${pressedOn.what}, with the dialog ${dialogOpen ? "open" : "shut"}`;
     await page.keyboard.press("Enter");

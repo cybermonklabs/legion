@@ -1,9 +1,3 @@
-// packages/envoy/cmd/cipher/proxy_trust_key_test.go
-//
-// The key a grant's directory name is keyed with (proxyTrustDirKey): no name, trust variable or
-// printed line holds the digits a plain hash of the trust gives, so none lets a reader test a guess
-// of a password the inherited wgetrc holds; runs read back the key their root holds, so runs of one
-// trust share one directory; and a key file this CLI did not write is refused, not used.
 package main
 
 import (

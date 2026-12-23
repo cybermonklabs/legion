@@ -110,8 +110,6 @@ for (const route of reviewedRoutes) {
       await page.addInitScript(recordViolations);
       await page.goto(route.path(seed));
       await waitForRouteSettled(page, route, listedRequests(page));
-      // The init script kept each violation as it was raised, and the drawn page has loaded every
-      // script and style it draws with, so this one read holds every report the page made.
       const violations = await page.evaluate(() => window.__cspViolations ?? []);
       const unknown = new Set<string>();
       for (const violation of violations) {

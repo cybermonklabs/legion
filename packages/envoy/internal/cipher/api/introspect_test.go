@@ -1,7 +1,3 @@
-// introspect_test.go drives POST /v1/oauth/introspect against the real broker (ciphertest's rig,
-// which runs the OAuth provider): a token the broker just issued reads back live, with what the
-// broker knows about it, a string it never issued and a token it revoked read back as simply not
-// live, and a token it cannot read for a storage outage is refused 503 rather than answered.
 package api_test
 
 import (

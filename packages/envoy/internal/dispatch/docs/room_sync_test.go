@@ -69,12 +69,6 @@ func runRoomSync(t *testing.T, rs *roomSync) (stop func()) {
 	return stop
 }
 
-// Membership is the set of processes holding their shared listener connection (the
-// pglisten.Hub room sync registers on), read from pg_stat_activity by the name that connection
-// carries. Two processes on one database, each on a pool of its own, each see both ids, their
-// own included; the NOTIFY sender, a connection of its own as well, is never counted; and a
-// process whose listener stops leaves at once, with nothing to collect, because its connection is
-// gone.
 func TestEveryProcessesRoomSyncListenerIsAMemberUntilItStops(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -117,13 +111,6 @@ func TestEveryProcessesRoomSyncListenerIsAMemberUntilItStops(t *testing.T) {
 	})
 }
 
-// The sender is what a request uses to reach the other processes while it holds a transaction of
-// the shared pool, so it must take no connection of that pool (poolguard.ErrNestedAcquire) and its
-// notification must go out at once, not at the transaction's commit. Here the caller's context
-// refuses a second shared connection, each send reaches the other process's handler before the
-// transaction ends, and the transaction then rolls back, which would have dropped a notification
-// sent inside it. The sender's connection is then killed under it, as one idle for long can die,
-// and the next send redials and still arrives.
 func TestTheRoomSyncSenderReachesTheOtherProcessFromInsideATransaction(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

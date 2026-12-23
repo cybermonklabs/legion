@@ -1465,7 +1465,6 @@ test("an empty composer keeps a populated transcript still when another tab remo
     const widthBefore = await left.evaluate((node) => node.clientWidth);
     const input = composer(left);
     await expect(input).toHaveValue("");
-    // These seeded sessions have fixed names and modes, and publish no commands.
     const hint = await input.evaluate(
       (node: HTMLTextAreaElement) => node.getAttribute("aria-label") ?? node.placeholder
     );
