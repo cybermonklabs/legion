@@ -200,15 +200,14 @@ type overrides struct {
 	// serves the socket `legion start` inherited from LEGION_LISTEN_FD (handed); a test's hands
 	// over a listener it holds.
 	listen func(network, address string) (net.Listener, error)
-	// release is the build `legion start` names this daemon by (cmd/legion's release, else its
+	// release is the build `legiond start` names this daemon by (internal/app's release, else its
 	// revision): what the daemon's Dispatch client names itself with (dispatch.Release). Empty, in a
 	// test, names none, which the client sends as `legion-daemon/(devel)`.
 	release string
-	// paneLegion is the legion executable a tmux daemon's boot hands workerbin.Install, which every
-	// script of the panes' launcher directory execs: bin/legion, bin/gh, bin/git and bin/jj. Empty,
-	// in production, is this process's own executable. A test whose panes run these scripts (a live
-	// proof over localRuntime, through its daemonOverrides) names the legion it built
-	// (buildProofLegion).
+	// paneLegion is the legion executable a tmux daemon's panes run (tmux.Options.Executable) and
+	// its boot hands workerbin.Install, which every script of the panes' launcher directory execs:
+	// bin/legion, bin/gh, bin/git and bin/jj. legiond names the legion beside it (internal/app).
+	// A live test whose panes run these scripts names the legion it built (buildProofLegion).
 	paneLegion string
 	// paneUser stands in for the steps readTmux asks this host about the pane user through
 	// (paneUserHost); nil, in production, is thisHost. A test host has one user, and
@@ -741,7 +740,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	if o.paneUser != nil {
 		host = *o.paneUser
 	}
-	reads, err := readBoot(cfg, o.environment(), getenv, hostOMP, host, log)
+	reads, err := readBoot(cfg, o.environment(), getenv, hostOMP, host, o.paneLegion, log)
 	if err != nil {
 		return plan{}, err
 	}

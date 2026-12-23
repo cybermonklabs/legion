@@ -655,9 +655,9 @@ go_tagged_inner(
 
 _STEP_MODELS_CHAIN_DEADLINE = 2400
 
-# The inner and the legion and Dispatch binaries are built by Bazel. The test packs pi-envoy and
-# pi-legion, builds claude-envoy and runs the Dispatch CLI and comparator from its declared source
-# tree, with Bun's pinned install. Git and jj operate on scratch repositories, not the checkout.
+# Bazel builds the inner test and the legion, legiond and Dispatch binaries. The test packs
+# pi-envoy and pi-legion, builds claude-envoy and runs the Dispatch CLI and comparator from its
+# declared source tree, with Bun's pinned install. Git and jj use scratch repositories.
 # The runner gives the Go test a private HOME and cache; testbin.OMPHome extracts the natives from
 # the pinned omp into that cache and links them into the pane homes. The host Git and shell
 # utilities come from the runner identified by LEGION_RUNNER_TOOLS. The real harnesses use loopback
@@ -682,6 +682,7 @@ with_tools_test(
         "//:go_work",
         "//packages/claude-envoy:tree",
         "//packages/daemon/cmd/legion",
+        "//packages/daemon/cmd/legiond",
         "//packages/envoy/cmd/dispatch:dispatch_test_plain",
         "//scripts:e2e/step-models-check.sh",
         "//scripts/e2e/lib:dispatch-read.sh",
@@ -695,6 +696,7 @@ with_tools_test(
         "LEGION_TEST_BUILD_BAZEL": "1",
         "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
         "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
+        "LEGION_TEST_BUILD_LEGIOND": "$(rlocationpath //packages/daemon/cmd/legiond)",
     },
     services = [
         "nats_jetstream",

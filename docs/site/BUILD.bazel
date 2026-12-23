@@ -88,6 +88,7 @@ static_binaries(
     name = "reference_binaries",
     binaries = {
         "//packages/daemon/cmd/legion": "legion",
+        "//packages/daemon/cmd/legiond": "legiond",
         "//packages/envoy/cmd/cipher": "agent-secrets",
         "//packages/envoy/cmd/cipher-helper": "agent-secrets-helper",
         "//packages/envoy/cmd/cipherd": "envoy-broker",

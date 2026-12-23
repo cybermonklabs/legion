@@ -1,4 +1,4 @@
-package main
+package admincmd
 
 import (
 	"context"
@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -240,7 +242,7 @@ func TestMergeHistoryReportCountsEachIssueOnce(t *testing.T) {
 	if got, want := pair.lines["selected"], []string{"7", "ACME-1", "ACME-2", "ACME-3", "ACME-4", "ACME-5", "ACME-6", "ACME-7"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the census of the pair selected %v, want %v", got, want)
 	}
-	if _, unknown := pair.lines["unknown"]; unknown || len(pair.lines["snapshot_at"]) != 1 || pair.lines["snapshot_at"][0] == unknownCount {
+	if _, unknown := pair.lines["unknown"]; unknown || len(pair.lines["snapshot_at"]) != 1 || pair.lines["snapshot_at"][0] == clicmd.UnknownCount {
 		t.Fatalf("the census of the pair printed %q, want its snapshot's time and no unknown line", pair.stdout)
 	}
 
@@ -264,14 +266,14 @@ func TestMergeHistoryReportCountsEachIssueOnce(t *testing.T) {
 		"total":    {"1", "0", "0", "0"},
 	})
 
-	unknown := [4]string{unknownCount, unknownCount, unknownCount, unknownCount}
+	unknown := [4]string{clicmd.UnknownCount, clicmd.UnknownCount, clicmd.UnknownCount, clicmd.UnknownCount}
 	everyCount := map[string][4]string{"ANSWERED": unknown, "PARTIAL": unknown, "NONE": unknown, "total": unknown}
 	empty := runCensus(t, "--config", config, "--project", "NOPE")
 	empty.expect(t, "a project of no recorded issue", 1, everyCount)
 	if got := empty.lines["unknown"]; !reflect.DeepEqual(got, []string{"empty"}) {
 		t.Fatalf("the census of a project of no recorded issue printed unknown %v, want empty:\n%s", got, empty.stdout)
 	}
-	unreached := runCensus(t, "--config", legionConfig(t, "ACME", 13370))
+	unreached := runCensus(t, "--config", legiontest.LegionConfig(t, "ACME", 13370))
 	unreached.expect(t, "a database it cannot reach", 1, everyCount)
 	if got := unreached.lines["unknown"]; !reflect.DeepEqual(got, []string{"connect"}) {
 		t.Fatalf("the census of a database it cannot reach printed unknown %v, want connect:\n%s", got, unreached.stdout)
@@ -280,8 +282,8 @@ func TestMergeHistoryReportCountsEachIssueOnce(t *testing.T) {
 
 func TestMergeHistoryReportLooksUpConfigWithoutARolePromptFile(t *testing.T) {
 	t.Parallel()
-	path := legionConfig(t, "ACME", 13370)
-	appendTo(t, path, "role_prompt_files: {planner: missing.md}\n")
+	path := legiontest.LegionConfig(t, "ACME", 13370)
+	legiontest.AppendTo(t, path, "role_prompt_files: {planner: missing.md}\n")
 	read := runCensus(t, "--config", path)
 	if got := read.lines["unknown"]; read.code != 1 || !reflect.DeepEqual(got, []string{"connect"}) {
 		t.Fatalf("exit %d, unknown %v; want the connection failure, not a config refusal:\n%s", read.code, got, read.stdout)
@@ -348,7 +350,7 @@ func TestMergeHistoryReportReadsTheMainSchema(t *testing.T) {
 
 	bare := mergeHistoryConfig(t, testdb.Database(t, "legion_merge_history_bare"))
 	unread := runCensus(t, "--config", bare, "--project", "ACME")
-	unknown := [4]string{unknownCount, unknownCount, unknownCount, unknownCount}
+	unknown := [4]string{clicmd.UnknownCount, clicmd.UnknownCount, clicmd.UnknownCount, clicmd.UnknownCount}
 	unread.expect(t, "a database whose catalog holds no record", 1, map[string][4]string{"ANSWERED": unknown, "PARTIAL": unknown, "NONE": unknown, "total": unknown})
 	if got := unread.lines["unknown"]; !reflect.DeepEqual(got, []string{"read"}) {
 		t.Fatalf("the census of a database whose catalog holds no record printed unknown %v, want read:\n%s", got, unread.stdout)

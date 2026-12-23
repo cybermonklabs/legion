@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -128,7 +129,7 @@ func runGitCredential(ctx context.Context, args []string, stdout, stderr io.Writ
 			// read the same hook without duplicating a wrapped helper's line.
 			call := ghForkReadRecord(ctx)
 			if call == nil {
-				call = newGhCall(environmentOf(ghRoutedEnviron(os.Environ())), stderr)
+				call = newGhCall(clicmd.EnvironmentOf(ghRoutedEnviron(os.Environ())), stderr)
 				call.kind, call.command = ghKindCredential, "git-credential"
 				defer func() { call.end(status) }()
 			}

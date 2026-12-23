@@ -143,6 +143,10 @@ func (p *deliveryRankProof) buildBaseAt(rev string) {
 	p.base.legion = filepath.Join(work, "legion")
 	p.baseDispatch = filepath.Join(work, "dispatch")
 	rankGo(t, filepath.Join(p.baseRoot, "packages/daemon"), nil, "build", "-o", p.base.legion, "./cmd/legion")
+	// `legion start` execs the legiond beside it, in a base whose tree has one.
+	if _, err := os.Stat(filepath.Join(p.baseRoot, "packages/daemon/cmd/legiond")); err == nil {
+		rankGo(t, filepath.Join(p.baseRoot, "packages/daemon"), nil, "build", "-o", filepath.Join(work, "legiond"), "./cmd/legiond")
+	}
 	rankGo(t, filepath.Join(p.baseRoot, "packages/envoy"), nil, "build", "-tags", "testhooks", "-o", p.baseDispatch, "./cmd/dispatch")
 	p.base.standin, p.base.seedRepo, p.base.seedSHA = rankStandinAndSeed(t, p.root, work)
 	p.base.contract = rankRun(t, p.baseRoot, "bash", "scripts/daemon-contract.sh")

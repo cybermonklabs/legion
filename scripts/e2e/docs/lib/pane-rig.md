@@ -17,7 +17,7 @@ Five inputs a caller may set before the run:
 
 - `pane_rig_legion`
 
-  a `legion` the caller built at a path it had to name before the run, which the build check takes in place of building one:
+  a `legion` the caller built, with `legiond` beside it, at a path it had to name before the run, which the build check takes in place of building one:
   a deployment whose panes run as a user of their own has that path in its sudo rule, and a binary under this run's own directory could be in no rule written beforehand
 
 - `pane_rig_settings`
@@ -54,7 +54,7 @@ Each item below names a function, then what it does.
 
 - `pane_rig_build`
 
-  builds the `legion` every part of the run uses from the checkout, or takes the one `pane_rig_legion` names and builds nothing, and prints what it was built from ([`lib/built-from.sh`](./built-from.md#libbuilt-fromsh))
+  builds the `legion` every part of the run uses, and the `legiond` beside it that `legion start` execs, from the checkout, or takes the pair `pane_rig_legion` names and builds nothing, and prints what they were built from ([`lib/built-from.sh`](./built-from.md#libbuilt-fromsh))
 
 - `pane_rig_services`
 

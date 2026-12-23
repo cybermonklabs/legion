@@ -7,7 +7,7 @@
 # //.github/scripts:go_release_notices runs it, with the record of each binary it built
 # (families/release.bzl there): a file named <command>_<os>_<arch> that holds the binary's SHA-256.
 #
-# What it covers, per release target: `legion` (release.yaml's legion_build job), over
+# What it covers, per release target: `legion` and `legiond` (release.yaml's legion_build job), over
 # `release-push.sh legion-targets`; the listener and the agent-secrets pair
 # (release-envoy-listener.yaml), over the envoy list of .github/go-release-targets.json; the
 # agent-secrets client, over .github/agent-secrets-client-targets.json; and every envoy-infra
@@ -19,18 +19,20 @@
 # ubuntu-24.04-arm is not the release's (the loop below says why that leaves them the same).
 #
 # Writing notices loads packages without type-checking them, so the commands no other target
-# compiles for every release target are compiled too, by Bazel before the test starts: `legion` for
-# each of its targets, linked with the release's -X list, the darwin agent-secrets client, and every
-# command of packages/envoy/infra/cmd for each envoy-infra target, each with cgo off, as their release
-# builds set CGO_ENABLED=0. A compile error on one platform, or an -X the linker refuses, fails the
-# pull request rather than the release after the merge. This script fails when a target list names a
-# binary that was not built, or a binary was built that no list names, and when the go command that
-# release-build-legion.sh's link mode runs is not the one legion was built as: CGO_ENABLED=0, the
-# target's GOOS and GOARCH, and the -X list LEGION_RELEASE_LDFLAGS holds, which the target sets from
-# the x_defs it links legion with.
+# compiles for every release target are compiled too, by Bazel before the test starts: `legion` and
+# `legiond` for each of their targets, each linked with its release -X list, the darwin
+# agent-secrets client, and every command of packages/envoy/infra/cmd for each envoy-infra target,
+# each with cgo off, as their release builds set CGO_ENABLED=0. A compile error on one platform, or
+# an -X the linker refuses, fails the pull request rather than the release after the merge. This
+# script fails when a target list names a binary that was not built, or a binary was built that no
+# list names, and when the go command that release-build-legion.sh's link or linkd mode runs is not
+# the one legion or legiond was built as: CGO_ENABLED=0, the target's GOOS and GOARCH, and the -X
+# list LEGION_RELEASE_LDFLAGS or LEGIOND_RELEASE_LDFLAGS holds, which the target sets from the
+# x_defs it links that binary with.
 #
 # Run from anywhere:
-#   LEGION_RELEASE_LDFLAGS=<-X list> .github/scripts/go-release-notices.sh <notices directory> <record>...
+#   LEGION_RELEASE_LDFLAGS=<-X list> LEGIOND_RELEASE_LDFLAGS=<-X list> \
+#     .github/scripts/go-release-notices.sh <notices directory> <record>...
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -68,7 +70,7 @@ fi
 
 # The binaries the lists name, against the ones Bazel built.
 expected=()
-for target in "${legion[@]}"; do expected+=("legion_${target/\//_}"); done
+for target in "${legion[@]}"; do expected+=("legion_${target/\//_}" "legiond_${target/\//_}"); done
 for target in $client_targets; do expected+=("cipher_${target/\//_}"); done
 for command in $infra_commands; do
   for target in $infra_targets; do expected+=("${command##*/}_${target/\//_}"); done
@@ -94,11 +96,14 @@ if [ -n "$missing$unlisted" ]; then
   exit 1
 fi
 
-# The go command release-build-legion.sh's link mode runs for each legion target, read by running
-# the mode with a go of this script's own first on PATH, which records its environment and words, one
-# a line, and builds nothing. Each must be the build of the binary Bazel linked for that target.
+# The go command release-build-legion.sh's link and linkd modes run for each legion target, read by
+# running the mode with a go of this script's own first on PATH, which records its environment and
+# words, one a line, and builds nothing. Each must be the build of the binary Bazel linked for that
+# target.
 [ -n "${LEGION_RELEASE_LDFLAGS:-}" ] ||
   fail "LEGION_RELEASE_LDFLAGS is unset or empty: set it to the -X list legion's release binaries are linked with"
+[ -n "${LEGIOND_RELEASE_LDFLAGS:-}" ] ||
+  fail "LEGIOND_RELEASE_LDFLAGS is unset or empty: set it to the -X list legiond's release binaries are linked with"
 recorder=$(mktemp -d)
 trap 'rm -rf "$recorder"' EXIT
 cat > "$recorder/go" <<'GO'
@@ -107,22 +112,26 @@ printf '%s\n' "CGO_ENABLED=${CGO_ENABLED-}" "GOOS=${GOOS-}" "GOARCH=${GOARCH-}" 
 GO
 chmod +x "$recorder/go"
 for target in "${legion[@]}"; do
-  GO_RECORD=$recorder/command PATH="$recorder:$PATH" .github/scripts/release-build-legion.sh link "$target"
-  runs=$(<"$recorder/command")
-  built_as=$(printf '%s\n' CGO_ENABLED=0 "GOOS=${target%/*}" "GOARCH=${target#*/}" go -C packages/daemon build \
-    -buildvcs=false -ldflags "$LEGION_RELEASE_LDFLAGS" -o /dev/null ./cmd/legion)
-  if [ "$runs" != "$built_as" ]; then
-    {
-      echo "::error::go-release-notices.sh: release-build-legion.sh link $target runs a go command that" \
-        "legion_${target/\//_} is not built as; change legion_release, _LEGION_RELEASE_X_DEFS or the" \
-        "release targets in .github/scripts/families/release.bzl to build what the release builds"
-      echo "release-build-legion.sh link $target runs, one word a line:"
-      sed 's/^/  /' <<<"$runs"
-      echo "legion_${target/\//_} is built as:"
-      sed 's/^/  /' <<<"$built_as"
-    } >&2
-    exit 1
-  fi
+  for mode in link linkd; do
+    command=legion ldflags=$LEGION_RELEASE_LDFLAGS
+    if [ "$mode" = linkd ]; then command=legiond ldflags=$LEGIOND_RELEASE_LDFLAGS; fi
+    GO_RECORD=$recorder/command PATH="$recorder:$PATH" .github/scripts/release-build-legion.sh "$mode" "$target"
+    runs=$(<"$recorder/command")
+    built_as=$(printf '%s\n' CGO_ENABLED=0 "GOOS=${target%/*}" "GOARCH=${target#*/}" go -C packages/daemon build \
+      -buildvcs=false -ldflags "$ldflags" -o /dev/null "./cmd/$command")
+    if [ "$runs" != "$built_as" ]; then
+      {
+        echo "::error::go-release-notices.sh: release-build-legion.sh $mode $target runs a go command that" \
+          "${command}_${target/\//_} is not built as; change ${command}_release, the x_defs it links with" \
+          "or the release targets in .github/scripts/families/release.bzl to build what the release builds"
+        echo "release-build-legion.sh $mode $target runs, one word a line:"
+        sed 's/^/  /' <<<"$runs"
+        echo "${command}_${target/\//_} is built as:"
+        sed 's/^/  /' <<<"$built_as"
+      } >&2
+      exit 1
+    fi
+  done
 done
 
 # One subshell per release target: the GOOS, GOARCH and CGO_ENABLED it exports, and the cd below,
@@ -133,7 +142,7 @@ for target in "${legion[@]}"; do
   (
     export CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}"
     cd packages/daemon
-    ../../scripts/go-third-party-notices.sh "$notices/legion-${target%/*}-${target#*/}" ./cmd/legion
+    ../../scripts/go-third-party-notices.sh "$notices/legion-${target%/*}-${target#*/}" ./cmd/legion ./cmd/legiond
   )
 done
 for arch in $arches; do

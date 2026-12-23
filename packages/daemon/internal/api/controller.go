@@ -238,7 +238,7 @@ func (s *server) controllerSecret(w http.ResponseWriter, r *http.Request) {
 			named = fmt.Sprintf("holds the controller's pi-legion to daemon API contract %d", req.PluginContract)
 		}
 		s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
-			"legion controller start %s; this daemon requires %d: run the legion built with this daemon",
+			"legion controller start %s; this daemon requires %d: run legion controller start with legion and legiond from this daemon's release",
 			named, DaemonAPIVersion()))
 		return
 	}
@@ -299,7 +299,7 @@ func (s *server) revokeReplacedControllers(generation uint64) {
 // account, or on none of the accounts the project's repositories are of — leaves the controller no
 // GitHub owner, and the answer says so. Its code stays GITHUB_OWNER_UNCONFIGURED, although no
 // configuration names an owner: a `legion controller start` already deployed reads that code as a
-// daemon with nothing to act as (cmd/legion's controllerStartGitHubCredential), and a deployed
+// daemon with nothing to act as (admincmd's controllerStartGitHubCredential), and a deployed
 // client must still read the answer.
 func (s *server) controllerGitHubCredential(w http.ResponseWriter, r *http.Request) {
 	if s.controllerLaunched {

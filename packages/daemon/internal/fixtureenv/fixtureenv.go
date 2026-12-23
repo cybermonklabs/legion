@@ -49,8 +49,8 @@ func reaches(key string) bool {
 // inherited them would read and write that store. OMP_SESSION_SQL_DSN carries the same URL by
 // value, where a deployment exports the file's contents rather than its name. The three are named
 // rather than an OMP_ or PI_ prefix taken because a test may set a variable of either prefix for
-// the code under test to read: OMP_PROFILE (cmd/legion's probe-image, worker-shim and controller
-// tests) and PI_CONFIG_DIR and PI_CODING_AGENT_DIR (cmd/legion's controller test).
+// the code under test to read: OMP_PROFILE (cmd/legion's probe-image and worker-shim tests and
+// admincmd's controller tests) and PI_CONFIG_DIR and PI_CODING_AGENT_DIR (admincmd's controller test).
 func placesSession(key string) bool {
 	return key == "OMP_SESSION_SQL_DSN_FILE" || key == "OMP_SESSION_STORAGE" ||
 		key == "OMP_SESSION_SQL_DSN"
