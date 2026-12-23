@@ -789,8 +789,11 @@ of a group the chain tested and the chain has gone on from that tested commit. I
 the planner writes a bridge, a commit of `--base`'s tree whose parents are `--base` and `--main`,
 lands the rounds on it and names it in the plan's `bridge` (`commit`, `from`, `match`, the commit
 of `--base`'s history with `--main`'s tree); round 1's chain stands on it, so a push of the chain
-head pushes the bridge too. If the default branch has moved beyond that, build a new chain from
-its tip.
+head pushes the bridge too. A candidate's squash onto the default branch merges over its fork
+from `--main`, which can be older than its fork from the bridge: such a candidate rides only where
+both merges give the same tree, and is otherwise `base-conflict` with `merge-base`, naming the
+files where they differ. If the default branch has moved beyond that, build a new chain from its
+tip.
 Each candidate's head must be in the clone. The plan goes to standard output as JSON,
 and a summary to standard error.
 If a candidate's head differs between the candidate and open lists, refresh both lists and
@@ -806,8 +809,12 @@ check approvals again at the new head before you retry.
 - A candidate with no lower layer that shares several merge bases with a synthetic base, as one
   does that merged both a chain commit and a branch that merged an earlier chain, merges as
   `git merge-tree --write-tree <base> <head>` does, over a virtual base built from all of them.
-  Where that merge conflicts and the merge over its fork from `--main` does not, the planner
-  takes the second. A stacked layer keeps the merge bases its lower layers give it.
+  Two merge bases that conflict with each other leave conflict markers in that virtual base, so
+  Git conflicts in those files whatever either side holds. Only there does the planner take the
+  merge over the candidate's fork from `--main` instead: where the candidate holds one merge base's
+  version of each such file, that merge keeps the chain's version of them, and it equals Git's
+  merge in every other file. Otherwise Git's conflict stands, so a candidate's own change, such as
+  a revert, is never dropped. A stacked layer keeps the merge bases its lower layers give it.
 - Round 1 is checked as a chain of real merges. Dependencies land first, then migration stamps,
   then required candidates and their prerequisites, then rank and pull request number. The plan
   fails if the required members conflict with one another. A required candidate that cannot

@@ -1634,6 +1634,74 @@ func TestACandidateWithSeveralSharedForksMergesOverThemAll(t *testing.T) {
 	}
 }
 
+// A candidate's revert across its shared forks is a change of its own. git's merge over the forks
+// conflicts where the chain changed the same lines again, and a merge over the main fork, where the
+// revert is no change, would drop it. In the first case the candidate reverts a, which its two
+// shared forks agree on and the chain changed again. In the others it takes one fork's side of f,
+// where the forks conflict with each other, and also keeps the main fork's q, which the other fork
+// changed and the chain kept, or the main fork's a, which the other fork changed and the chain
+// changed again; or it takes the other fork's side of f, where the chain took the main fork's.
+// No candidate may ride with the chain's version.
+func TestARevertAcrossSharedForksIsNotDropped(t *testing.T) {
+	t.Parallel()
+	assertConflict := func(t *testing.T, r *repo, main, base, head string, files []string) {
+		t.Helper()
+		cmd := exec.Command("git", "merge-tree", "--write-tree", "--merge-base="+main, "--", base, head)
+		cmd.Dir, cmd.Env = r.dir, r.env
+		if out, err := cmd.Output(); err != nil {
+			t.Fatalf("git merge-tree over the main fork returned %v, %q; want the clean merge that drops the candidate's version", err, out)
+		}
+		got, err := Plan(t.Context(), openRepo(t, r), Input{Main: main, Base: base, Candidates: []Candidate{{Number: 1, Head: head}}}, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s := statusOf(t, got, 1); s.Class != ClassBaseConflict || !slices.Equal(s.Files, files) || len(got.Rounds) != 0 {
+			t.Fatalf("#1 stands %+v with rounds %v, want a conflict with the base in %v", s, roundMembers(got), files)
+		}
+	}
+	t.Run("on a file the forks agree on", func(t *testing.T) {
+		t.Parallel()
+		r := newRepo(t)
+		main := r.commit(map[string]*string{"a": new("a0\n"), "b": new("b0\n"), "e": new("e0\n")})
+		earlier := r.commit(map[string]*string{"a": new("a1\n")}, main)
+		synced := r.commit(map[string]*string{"a": new("a1\n")}, r.commit(map[string]*string{"e": new("e1\n")}, main), earlier)
+		newer := r.commit(map[string]*string{"b": new("b1\n")}, earlier)
+		base := r.commit(map[string]*string{"a": new("a2\n"), "e": new("e1\n")}, newer, synced)
+		head := r.commit(map[string]*string{"a": new("a0\n"), "b": new("b1\n")}, synced, newer)
+		assertConflict(t, r, main, base, head, []string{"a"})
+	})
+	t.Run("beside a file the forks conflict in", func(t *testing.T) {
+		t.Parallel()
+		r := newRepo(t)
+		root := r.commit(map[string]*string{"f": new("root\n"), "q": new("q0\n")})
+		main := r.commit(map[string]*string{"f": new("main\n")}, root)
+		oldStage := r.commit(map[string]*string{"f": new("old staging\n"), "q": new("q1\n")}, root)
+		base := r.commit(map[string]*string{"f": new("chain resolution\n"), "base": new("keep\n")}, oldStage, main)
+		head := r.commit(map[string]*string{"own": new("approved\n")}, main, oldStage)
+		assertConflict(t, r, main, base, head, []string{"f"})
+	})
+	t.Run("on a file the forks agree on, beside one they conflict in", func(t *testing.T) {
+		t.Parallel()
+		r := newRepo(t)
+		root := r.commit(map[string]*string{"f": new("root\n"), "a": new("a0\n")})
+		main := r.commit(map[string]*string{"f": new("main\n")}, root)
+		oldStage := r.commit(map[string]*string{"f": new("old staging\n"), "a": new("a1\n")}, root)
+		base := r.commit(map[string]*string{"f": new("chain resolution\n"), "a": new("a2\n")}, oldStage, main)
+		head := r.commit(map[string]*string{"own": new("approved\n")}, main, oldStage)
+		assertConflict(t, r, main, base, head, []string{"a", "f"})
+	})
+	t.Run("on a file the forks conflict in, from the other fork", func(t *testing.T) {
+		t.Parallel()
+		r := newRepo(t)
+		root := r.commit(map[string]*string{"f": new("root\n")})
+		main := r.commit(map[string]*string{"f": new("main\n")}, root)
+		oldStage := r.commit(map[string]*string{"f": new("old staging\n")}, root)
+		base := r.commit(map[string]*string{"f": new("main\n"), "base": new("keep\n")}, oldStage, main)
+		head := r.commit(map[string]*string{"f": new("old staging\n"), "own": new("approved\n")}, main, oldStage)
+		assertConflict(t, r, main, base, head, []string{"f"})
+	})
+}
+
 // The default branch took a landed group as squash commits, the last with the tree the group's
 // chain tested (oldStage), and the chain went on from that tested commit: the base holds the
 // default branch's tree but not its tip. Merged over its fork from the default branch, a candidate
@@ -1698,6 +1766,36 @@ func TestPlanRefusesAChainThatLacksTheDefaultBranchTipsTree(t *testing.T) {
 	var refusal *InputError
 	if !errors.As(err, &refusal) || !strings.Contains(err.Error(), base) || !strings.Contains(err.Error(), main) {
 		t.Fatalf("error %v, want an input refusal naming base %s and main %s", err, base, main)
+	}
+}
+
+// A bridge can change a candidate's merge base. On a staging commit whose tree the default
+// branch's tip has, the candidate's fork with the bridge is that staging commit, while its squash
+// onto the default branch merges over their older fork. There f, which the candidate reverts and the
+// default branch changed again, keeps the default branch's version, so the tree tested over the
+// bridge is not the tree the squash makes: the candidate must not ride.
+func TestABridgedCandidateWhoseSquashDiffersDoesNotRide(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	root := r.commit(map[string]*string{"f": new("root\n")})
+	shared := r.commit(map[string]*string{"f": new("shared\n")}, root)
+	main := r.commit(map[string]*string{"f": new("shared\n")}, r.commit(map[string]*string{"f": new("root\n")}, shared))
+	staging := r.squash(main, root)
+	base := r.commit(map[string]*string{"chain": new("keep\n")}, staging)
+	head := r.commit(map[string]*string{"f": new("root\n"), "own": new("approved\n")}, staging)
+	if fork := r.git(nil, "", "merge-base", main, head); fork != root {
+		t.Fatalf("the squash's merge base is %s, want the root %s", fork, root)
+	}
+	got, err := Plan(t.Context(), openRepo(t, r), Input{Main: main, Base: base, Candidates: []Candidate{{Number: 1, Head: head}}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Bridge == nil || got.Bridge.Match != staging {
+		t.Fatalf("bridge %+v, want one over the staging commit %s", got.Bridge, staging)
+	}
+	if s := statusOf(t, got, 1); s.Class != ClassBaseConflict || s.Do != DoMergeBase || !slices.Equal(s.Files, []string{"f"}) ||
+		!strings.Contains(s.Reason, "squash") || len(got.Rounds) != 0 {
+		t.Fatalf("#1 stands %+v with rounds %v, want it held for a squash that differs in f", s, roundMembers(got))
 	}
 }
 

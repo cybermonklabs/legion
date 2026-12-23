@@ -60,10 +60,12 @@ type Input struct {
 }
 
 // Merge is the answer of one merge: the merged tree where it is clean, else the files that
-// conflict, sorted. A conflicted merge's tree, which holds conflict markers, is not kept.
+// conflict, sorted, and the conflicted tree, which holds conflict markers, as Marked: a Git that
+// does not write one leaves it empty, and no conflicted merge then rides on a main fork.
 type Merge struct {
 	Tree      string
 	Conflicts []string
+	Marked    string
 }
 
 // Clean reports whether the merge had no conflict.
@@ -181,7 +183,9 @@ type Grouping struct {
 // the group's chain tested, and a chain that went on from that tested commit holds the default
 // branch's content but not its commits. Main merged into From over Match changes nothing, so the
 // bridge brings Main into the chain's history without changing what the chain holds. Round 1's
-// chain stands on the bridge, so a push of its head pushes the bridge too.
+// chain stands on the bridge, so a push of its head pushes the bridge too. The bridge can give a
+// candidate on the default branch a newer merge base than its fork from Main, over which its squash
+// onto the default branch merges; such a candidate rides only where both merges give one tree.
 type Bridge struct {
 	Commit string `json:"commit"`
 	From   string `json:"from"`
@@ -302,7 +306,12 @@ type Status struct {
 //     For a candidate on the default branch, start with its unique fork point from Main.
 //     On a synthetic base, start at a newer shared fork that contains the main fork, if one
 //     exists. A candidate with no lower layer that shares several forks with it merges as git
-//     does over all of them, or over its main fork where only that merge is clean.
+//     does over all of them. Where two forks conflict with each other git conflicts whatever
+//     either side holds; the merge over the main fork stands in only where the candidate holds
+//     one fork's version of each such file, that merge keeps the base's version of them, and it
+//     equals git's merge in every other file. Over a bridge, a candidate whose merge base is not
+//     its main fork rides only where the merge over its main fork, as its squash onto the default
+//     branch makes it, gives the same tree.
 //     Fold in missing active lower layers from the bottom up, each over its own
 //     measured merge base. If a landed lower layer has no squash in the shared history,
 //     its upper layer must merge Base before it can ride.
@@ -357,6 +366,7 @@ func Plan(ctx context.Context, git Git, in Input, opts Options) (Grouping, error
 	if err != nil {
 		return Grouping{}, err
 	}
+	p.bridged = bridge != nil
 	grouping, err := p.plan(ctx)
 	if err != nil {
 		return Grouping{}, err

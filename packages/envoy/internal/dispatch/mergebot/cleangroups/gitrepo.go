@@ -229,7 +229,7 @@ func parseMergeTree(out []byte, conflicted bool) (Merge, error) {
 	if len(files) == 0 {
 		return Merge{}, fmt.Errorf("git merge-tree reported a conflict in no file: %q", out)
 	}
-	return Merge{Conflicts: slices.Sorted(maps.Keys(files))}, nil
+	return Merge{Conflicts: slices.Sorted(maps.Keys(files)), Marked: fields[0]}, nil
 }
 
 // Changes lists the paths that differ between from and to, with no rename detection, so a rename

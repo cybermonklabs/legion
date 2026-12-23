@@ -21,6 +21,7 @@ func gitIn(t *testing.T, dir, stdin string, env []string, args ...string) string
 	cmd.Env = append([]string{
 		"HOME=" + dir, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "LC_ALL=C",
 		"GIT_AUTHOR_NAME=fixture", "GIT_AUTHOR_EMAIL=fixture@example.com", "GIT_COMMITTER_NAME=fixture", "GIT_COMMITTER_EMAIL=fixture@example.com",
+		"GIT_AUTHOR_DATE=2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2000-01-01T00:00:00Z",
 	}, env...)
 	cmd.Stdin = strings.NewReader(stdin)
 	out, err := cmd.CombinedOutput()
@@ -176,6 +177,9 @@ func TestTheCommandBridgesAMainWhoseTreeTheBaseHolds(t *testing.T) {
 	main := gitIn(t, dir, "", nil, "commit-tree", "-p", root, "-m", "squash", tested+"^{tree}")
 	base := commit(t, dir, tested, "chain.txt", "chain\n")
 	head := commit(t, dir, main, "own.txt", "own\n")
+	if dates := gitIn(t, dir, "", nil, "log", "--format=%at %ct", head); dates != strings.TrimSpace(strings.Repeat("946684800 946684800\n", 3)) {
+		t.Fatalf("the fixture's commits have the dates %q, want 2000-01-01T00:00:00Z for every author and committer", dates)
+	}
 	var stdout, stderr bytes.Buffer
 	args := []string{"--repo", dir, "--base", base, "--main", main, "--candidates", "-", "--open", writeFile(t, `[]`)}
 	if code := run(t.Context(), args, strings.NewReader(fmt.Sprintf(`[{"number": 5, "head": %q}]`, head)), &stdout, &stderr); code != 0 {

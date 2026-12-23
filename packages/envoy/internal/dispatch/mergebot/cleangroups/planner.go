@@ -37,6 +37,17 @@ type planner struct {
 	unlanded  [][]int    // unlanded[i]: the open pull requests, no candidates, whose heads i's head holds
 	stackBase []string   // merge base including the lower layers
 
+	// mainFork[i]: for a candidate on the default branch with no lower layer, its fork from Main,
+	// over which its squash onto the default branch merges.
+	mainFork []string
+	// tangled[i]: for a candidate that merges over git's virtual base of the two forks it shares
+	// with a synthetic base, the files the two forks conflict in where it holds one fork's version.
+	tangled []map[string]bool
+	// squashDiffers[i]: over the bridge, i's probe gave a tree its squash onto the default branch
+	// would not give.
+	squashDiffers []bool
+	bridged       bool
+
 	anc      []bitset
 	desc     []bitset
 	stackAnc []bitset
@@ -71,6 +82,7 @@ func newPlanner(git Git, in Input, opts Options) (*planner, error) {
 		landedByHead: make(map[string][]Landed, len(in.Landed)), stackRefusal: make([]*Status, n),
 		forks: make([][]string, n), merged: make([]Merge, n), paths: make([][]string, n), adds: make([][]string, n),
 		stacked: make([][]int, n), unlanded: make([][]int, n), stackBase: make([]string, n),
+		mainFork: make([]string, n), tangled: make([]map[string]bool, n), squashDiffers: make([]bool, n),
 		anc: make([]bitset, n), desc: make([]bitset, n), stackAnc: make([]bitset, n), below: make([]int, n),
 		migrations: make([]map[string][]string, n), newest: map[string]string{},
 		adj: make([]bitset, n), edges: map[[2]int][]string{},
@@ -194,6 +206,10 @@ func (p *planner) plan(ctx context.Context) (Grouping, error) {
 			statuses[i] = *p.stackRefusal[i]
 		case len(p.forks[i]) != 1:
 			statuses[i] = p.forkPointStatus(i, len(p.forks[i]), lower)
+		case p.squashDiffers[i]:
+			statuses[i] = Status{Number: c.Number, Class: ClassBaseConflict, Do: DoMergeBase, Members: []int{}, Files: p.merged[i].Conflicts,
+				Reason: "its squash onto the default branch, merged over its fork from that branch, differs from its merge onto the bridge in " +
+					fileList(p.merged[i].Conflicts) + ": merge the current base"}
 		case !p.merged[i].Clean():
 			status := Status{Number: c.Number, Class: ClassBaseConflict, Do: DoMergeBase, Members: []int{}, Files: p.merged[i].Conflicts,
 				Reason: "conflicts with the base in " + fileList(p.merged[i].Conflicts)}
@@ -374,18 +390,19 @@ func (p *planner) probeHead(ctx context.Context, i int) error {
 	}
 	mergeBase := forks[0]
 	if lower.Number == 0 {
-		bf, several, err := p.syntheticFork(ctx, i, mergeBase)
+		p.mainFork[i] = mergeBase
+		bf, shared, err := p.syntheticFork(ctx, i, mergeBase)
 		if err != nil {
 			return err
 		}
 		switch {
 		case bf != "":
 			mergeBase, p.forks[i][0] = bf, bf
-		case several:
-			if mergeBase, err = p.severalForksBase(ctx, i, mergeBase); err != nil {
+		case len(shared) > 1:
+			mergeBase, p.forks[i][0] = "", ""
+			if err := p.readTangle(ctx, i, shared); err != nil {
 				return err
 			}
-			p.forks[i][0] = mergeBase
 		}
 	} else {
 		m, err := p.stackMergeBase(ctx, i, lower, mergeBase)
@@ -414,7 +431,7 @@ func (p *planner) probeHead(ctx context.Context, i int) error {
 		}
 		onto = m.Tree
 	}
-	if p.merged[i], err = p.chainMerge(ctx, onto, c.Head, mergeBase); err != nil {
+	if p.merged[i], p.squashDiffers[i], err = p.mergeHead(ctx, onto, i, mergeBase); err != nil {
 		return fmt.Errorf("merge #%d onto the base: %w", c.Number, err)
 	}
 	if !p.merged[i].Clean() {
@@ -464,55 +481,159 @@ func (p *planner) stackOnBase(ctx context.Context, i int) (Merge, error) {
 }
 
 // syntheticFork answers the candidate's one shared fork with a synthetic base where it is newer
-// than the candidate's main fork, and whether the candidate shares several forks with it.
-func (p *planner) syntheticFork(ctx context.Context, i int, mainFork string) (string, bool, error) {
+// than the candidate's main fork, else its shared forks where it has several.
+func (p *planner) syntheticFork(ctx context.Context, i int, mainFork string) (string, []string, error) {
 	if p.in.Base == p.in.Main {
-		return "", false, nil
+		return "", nil, nil
 	}
 	c := p.cands[i]
 	forks, err := p.git.ForkPoints(ctx, p.in.Base, c.Head)
 	if err != nil {
-		return "", false, fmt.Errorf("find #%d's fork point from the synthetic base: %w", c.Number, err)
+		return "", nil, fmt.Errorf("find #%d's fork point from the synthetic base: %w", c.Number, err)
 	}
 	if len(forks) == 1 {
 		if forks[0] == mainFork {
-			return "", false, nil
+			return "", nil, nil
 		}
 		holds, err := p.git.Contains(ctx, forks[0], mainFork)
 		if err != nil {
-			return "", false, fmt.Errorf("check #%d's synthetic fork point against its main fork point: %w", c.Number, err)
+			return "", nil, fmt.Errorf("check #%d's synthetic fork point against its main fork point: %w", c.Number, err)
 		}
 		if holds {
-			return forks[0], false, nil
+			return forks[0], nil, nil
 		}
 	}
 	if landed := p.landedBelow[i]; len(landed) != 0 {
 		p.refuseLandedStack(i, landed[0].Number, "has no single shared fork with the base at or after its default-branch fork")
-		return "", false, nil
+		return "", nil, nil
 	}
-	return "", len(forks) > 1, nil
+	if len(forks) > 1 {
+		return "", forks, nil
+	}
+	return "", nil, nil
 }
 
 // A candidate that merged chain commits is credited over its main fork with every change of the
-// chains it merged, and conflicts where a later chain commit changed those lines again; git's
-// virtual base of its shared forks holds those changes. Shared forks that resolved the same lines
-// apart conflict in that virtual base itself, where the main fork can still merge cleanly.
-func (p *planner) severalForksBase(ctx context.Context, i int, mainFork string) (string, error) {
+// chains it merged, so it merges over git's virtual base of its shared forks instead. Two forks
+// that resolved the same lines apart leave conflict markers in that virtual base, and git reports
+// a conflict there whatever either side holds. readTangle lists those files where the candidate
+// holds one fork's version: it wrote nothing of its own in them. git folds more than two forks into
+// its virtual base one after another; such a candidate gets no list.
+func (p *planner) readTangle(ctx context.Context, i int, forks []string) error {
+	if len(forks) != 2 {
+		return nil
+	}
 	c := p.cands[i]
-	m, err := p.chainMerge(ctx, p.in.Base, c.Head, "")
+	m, err := p.chainMerge(ctx, forks[0], forks[1], "")
 	if err != nil {
-		return "", fmt.Errorf("merge #%d onto the base over its shared forks: %w", c.Number, err)
+		return fmt.Errorf("merge #%d's shared forks with each other: %w", c.Number, err)
 	}
 	if m.Clean() {
-		return "", nil
+		return nil
 	}
-	if m, err = p.chainMerge(ctx, p.in.Base, c.Head, mainFork); err != nil {
-		return "", fmt.Errorf("merge #%d onto the base over its main fork: %w", c.Number, err)
+	var changed [2]map[string]bool
+	for k, fork := range forks {
+		changes, err := p.git.Changes(ctx, fork, c.Head)
+		if err != nil {
+			return fmt.Errorf("list the paths #%d changes over its shared fork %s: %w", c.Number, fork, err)
+		}
+		changed[k] = make(map[string]bool, len(changes))
+		for _, change := range changes {
+			changed[k][change.Path] = true
+		}
 	}
-	if m.Clean() {
-		return mainFork, nil
+	tangled := map[string]bool{}
+	for _, file := range m.Conflicts {
+		if !changed[0][file] || !changed[1][file] {
+			tangled[file] = true
+		}
 	}
-	return "", nil
+	p.tangled[i] = tangled
+	return nil
+}
+
+// mergeHead merges i's head onto onto over mergeBase, for its probe, round 1's chain and the later
+// rounds alike. Over a bridge it also answers whether the merge, though clean, is not what i's
+// squash onto the default branch would make, and then the files where they differ as conflicts.
+func (p *planner) mergeHead(ctx context.Context, onto string, i int, mergeBase string) (Merge, bool, error) {
+	head, mainFork := p.cands[i].Head, p.mainFork[i]
+	m, err := p.chainMerge(ctx, onto, head, mergeBase)
+	if err != nil {
+		return Merge{}, false, err
+	}
+	used := mergeBase
+	if !m.Clean() && len(p.tangled[i]) > 0 {
+		alt, err := p.untangle(ctx, onto, i, m)
+		if err != nil {
+			return Merge{}, false, err
+		}
+		if alt.Clean() {
+			m, used = alt, mainFork
+		}
+	}
+	if !p.bridged || mainFork == "" || used == mainFork || !m.Clean() {
+		return m, false, nil
+	}
+	squash, err := p.chainMerge(ctx, onto, head, mainFork)
+	switch {
+	case err != nil:
+		return Merge{}, false, err
+	case !squash.Clean():
+		return squash, true, nil
+	case squash.Tree == m.Tree:
+		return m, false, nil
+	}
+	changes, err := p.git.Changes(ctx, m.Tree, squash.Tree)
+	if err != nil {
+		return Merge{}, false, err
+	}
+	files := make([]string, 0, len(changes))
+	for _, change := range changes {
+		files = append(files, change.Path)
+	}
+	slices.Sort(files)
+	return Merge{Conflicts: slices.Compact(files)}, true, nil
+}
+
+// untangle answers the merge over i's main fork in place of m, git's conflicted merge over i's two
+// shared forks, only where m conflicts in tangled files alone, and the merge over the main fork is
+// clean, keeps onto's version of each of those files and equals m in every other file. Over the
+// main fork a change i holds from a shared fork is no change, so it would drop a revert of i's own
+// that git's merge keeps.
+func (p *planner) untangle(ctx context.Context, onto string, i int, m Merge) (Merge, error) {
+	conflicted := make(map[string]bool, len(m.Conflicts))
+	for _, file := range m.Conflicts {
+		if !p.tangled[i][file] {
+			return m, nil
+		}
+		conflicted[file] = true
+	}
+	if m.Marked == "" {
+		return m, nil
+	}
+	alt, err := p.chainMerge(ctx, onto, p.cands[i].Head, p.mainFork[i])
+	if err != nil || !alt.Clean() {
+		return m, err
+	}
+	others, err := p.git.Changes(ctx, m.Marked, alt.Tree)
+	if err != nil {
+		return Merge{}, err
+	}
+	for _, change := range others {
+		if !conflicted[change.Path] {
+			return m, nil
+		}
+	}
+	kept, err := p.git.Changes(ctx, onto, alt.Tree)
+	if err != nil {
+		return Merge{}, err
+	}
+	for _, change := range kept {
+		if conflicted[change.Path] {
+			return m, nil
+		}
+	}
+	return alt, nil
 }
 
 func (p *planner) refuseLandedStack(i, lower int, why string) {
