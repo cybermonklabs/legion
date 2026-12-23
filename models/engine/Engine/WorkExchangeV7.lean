@@ -115,9 +115,12 @@ theorem r9A_durableWorkRequestAnswered (run : WorkRun) (id n : Nat) (duty : Disp
   exact never ⟨m + 1, by omega, answerRegistersReply step⟩
 
 private def reportIssue : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
-private def report : AuthoredReport := ⟨⟨0, 0⟩, 2, 3, .workReady⟩
+private def report : AuthoredReport := ⟨⟨0, 0⟩, 2, 3, .workReady, 0, ⟨0, 1⟩, 9⟩
 private def source : WorkState := { engine := { world := {
-  dispatch := { issues := put (fun _ => none) 0 (some reportIssue) }
+  dispatch := {
+    issues := put (fun _ => none) 0 (some reportIssue)
+    work := fun i => if i = 0 then put (fun _ => none) ⟨0, 1⟩ (some ⟨1, 2⟩) else fun _ => none }
+  daemon := { attempts := put (fun _ => none) 2 (some ⟨⟨0, 0⟩, .worker, .running⟩) }
   agents := { reports := put (fun _ => none) 4 (some report) } } } }
 private def sentReport : WorkState := { source with
   requests := put source.requests 5 (some (.deliver 4)) }
@@ -135,10 +138,13 @@ private def reportRun : WorkRun where
   action | 0 => .enqueue 5 | 1 => .answer 5 | _ + 2 => .engine (.engine .reboot)
   valid n := by
     match n with
-    | 0 => exact .enqueue source 5 (.deliver 4) ⟨report, reportIssue, rfl, rfl, rfl, rfl, rfl⟩ rfl
+    | 0 =>
+      exact .enqueue source 5 (.deliver 4)
+        ⟨report, reportIssue, rfl, rfl, rfl, rfl, rfl, ⟨rfl, rfl, rfl, rfl, Or.inl rfl⟩⟩ rfl
     | 1 =>
       exact .execute sentReport 5 (.deliver 4) recordedReport rfl rfl
-        (.recordReport source.engine.world 4 0 1 report reportIssue rfl rfl rfl rfl rfl)
+        (.recordReport source.engine.world 4 0 1 report reportIssue rfl rfl rfl rfl rfl
+          ⟨rfl, rfl, rfl, rfl, Or.inl rfl⟩)
     | _ + 2 =>
       exact .engine recorded .daemon (.engine .reboot) recorded.engine
         (.engine recorded.engine .daemon .reboot recordedReport (.reboot _) rfl)

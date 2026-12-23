@@ -36,6 +36,10 @@ theorem onlyAuthorizedCloseWritesDone {s t : World} {p : Part} {e : Event} (i : 
     obtain ⟨same, done⟩ := changedToDoneAt before after
     subst j
     exact (before (by simpa [statusAt, found] using done)).elim
+  case fenceMode j x _ found =>
+    obtain ⟨same, done⟩ := changedToDoneAt before after
+    subst j
+    exact (before (by simpa [statusAt, found] using done)).elim
   case close j x _ key found epoch _ _ complete =>
     have same := (changedToDoneAt before after).1
     subst j

@@ -144,20 +144,24 @@ private def closeBasis (withResult : Bool) : CloseBasis := {
   issueRevision := 2
   verification := some ⟨1, [], .noRepository deliveryCheck⟩
   results := if withResult then put (fun _ => none) deliveryCheck (some .holds) else fun _ => none }
-private def closeWorld (withResult : Bool) : World := { root with dispatch := { root.dispatch with
-  issues := put root.dispatch.issues 0 (some { baseIssue with closeBasis := closeBasis withResult }) } }
-private def request : TerminalRequest := .close rootKey 0
+private def closeWorld (withResult : Bool) : World := { root with
+  dispatch := { root.dispatch with
+    issues := put root.dispatch.issues 0 (some { baseIssue with closeBasis := closeBasis withResult }) }
+  daemon := { root.daemon with
+    attempts := put root.daemon.attempts 0 (some ⟨rootKey, .architect, .running⟩)
+    architectAuthority := put root.daemon.architectAuthority rootKey (some 0) } }
+private def request : TerminalRequest := .close rootKey 0 0 0
 private def closing (allowed : Bool) : TerminalState := {
   engine := { world := closeWorld allowed }, outbox := put (fun _ => none) 2 (some request) }
 
 private theorem readyClose : request.ready (closeWorld true) := by
-  refine ⟨_, rfl, rfl, Or.inl rfl, rfl, rfl, _, rfl, ?_, rfl, rfl, rfl⟩
+  refine ⟨_, rfl, rfl, Or.inl rfl, rfl, ⟨rfl, _, rfl, ?_, rfl, rfl, rfl⟩, rfl, rfl, rfl, rfl⟩
   intro c member
   cases member
 
 private theorem missingClose : ¬ request.ready (closeWorld false) := by
   intro ready
-  obtain ⟨x, found, _, _, _, basis⟩ := ready
+  obtain ⟨x, found, _, _, _, basis, _⟩ := ready
   have same : { baseIssue with closeBasis := closeBasis false } = x := Option.some.inj found
   subst x
   obtain ⟨_, v, verified, agreed, delivered, _⟩ := basis

@@ -171,7 +171,8 @@ theorem pendingReceiptControls :
       ⟨{ pendingAttempt with phase := .running }, rfl, Or.inl rfl⟩⟩
 
 private def runningWorld : World := { replayed with daemon := { replayed.daemon with
-  attempts := put replayed.daemon.attempts 7 (some { pendingAttempt with phase := .running }) } }
+  attempts := put replayed.daemon.attempts 7 (some { pendingAttempt with phase := .running })
+  architectAuthority := put replayed.daemon.architectAuthority pendingAttempt.key (some 7) } }
 
 private def endedWorld : World := { runningWorld with daemon := { runningWorld.daemon with
   attempts := put runningWorld.daemon.attempts 7 (some { pendingAttempt with phase := .ended }) } }

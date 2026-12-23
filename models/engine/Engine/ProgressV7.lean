@@ -22,24 +22,27 @@ def EngineDuty.completed : EngineDuty → World → Prop
 def EngineDuty.ready : EngineDuty → World → Prop
   | .deliverReport id, s =>
     ∃ r x, s.agents.reports id = some r ∧ s.dispatch.issues r.key.issue = some x ∧
-      r.key = x.key r.key.issue ∧ s.dispatch.recordedReports id = none ∧ s.dispatch.obligations r.obligation = none
+      r.key = x.key r.key.issue ∧ s.dispatch.recordedReports id = none ∧
+      s.dispatch.obligations r.obligation = none ∧ s.reportMayCommit id r x
   | .commitWork i key, s =>
-    ∃ obligation owed x work updated,
-      s.dispatch.obligations obligation = some owed ∧ owed.key.issue = i ∧ s.dispatch.issues i = some x ∧
-      s.agents.decisions obligation = some work ∧
-      V3.writeWork x.row x.custody.architect x.custody.architect key work (s.dispatch.work i) = some updated
+    ∃ obligation owed x d updated,
+      s.dispatch.obligations obligation = some owed ∧ owed.key.issue = i ∧
+      s.dispatch.issues i = some x ∧ s.agents.decisions obligation = some d ∧
+      owed.key = d.key ∧ d.request = key ∧ s.decisionMayCommit d x ∧ s.dispatch.decided obligation = none ∧
+      V3.writeWork x.row ((s.daemon.architectAuthority d.key).getD (d.architectAttempt + 1))
+        d.architectAttempt key d.work (s.dispatch.work i) = some updated
 
 theorem engineDutyReadyEnablesAction (duty : EngineDuty) (s : World) (ready : duty.ready s) :
     ∃ p t, Move s p duty.action t := by
   cases duty with
   | deliverReport id =>
-    obtain ⟨r, x, authored, found, epoch, fresh, newOwed⟩ := ready
-    exact ⟨.dispatch, _, .recordReport s id 0 1 r x authored found epoch fresh newOwed⟩
+    obtain ⟨r, x, authored, found, epoch, fresh, newOwed, allowed⟩ := ready
+    exact ⟨.dispatch, _, .recordReport s id 0 1 r x authored found epoch fresh newOwed allowed⟩
   | commitWork i key =>
-    obtain ⟨id, owed, x, work, updated, obligation, scope, found, decision, written⟩ := ready
+    obtain ⟨id, owed, x, d, updated, obligation, scope, found, decision, answers, request, authority, unused, written⟩ := ready
     subst i
-    exact ⟨.dispatch, _, .commitWork s x.custody.architect id key work owed x updated
-      obligation found decision written⟩
+    subst key
+    exact ⟨.dispatch, _, .commitWork s id d owed x updated obligation answers found decision authority unused written⟩
 
 def AttemptDisposition (s : State) (id : SessionId) : Prop :=
   ∃ a, s.world.daemon.attempts id = some a ∧
@@ -235,21 +238,23 @@ theorem silentArchitectReplacementEnabled (s : World) (i id old fresh now grace 
     by simp [put, key], recorded⟩
 
 inductive TerminalRequest where
-  | close (key : EscalationKey) (actor : Nat)
-  | stop (key : EscalationKey) (actor : StopActor)
+  | close (key : EscalationKey) (actor : Nat) (modeEpoch : Nat) (authorityEpoch : SessionId)
+  | stop (key : EscalationKey) (actor : StopActor) (modeEpoch : Nat)
 
 def TerminalRequest.key : TerminalRequest → EscalationKey
-  | .close key _ | .stop key _ => key
+  | .close key .. | .stop key .. => key
 
 def TerminalRequest.action : TerminalRequest → Event
-  | .close key _ => .close key.issue
-  | .stop key _ => .stop key.issue
+  | .close key .. => .close key.issue
+  | .stop key .. => .stop key.issue
 
 def TerminalRequest.ready (req : TerminalRequest) (s : World) : Prop :=
   ∃ x, s.dispatch.issues req.key.issue = some x ∧ req.key = x.key req.key.issue ∧ x.active ∧
     match req with
-    | .close _ actor => actor = x.custody.architect ∧ x.closeBasis.holds x.row.basis.revision
-    | .stop _ actor => x.custody.authorizesStop actor
+    | .close key actor mode authority => actor = x.custody.architect ∧
+        x.closeBasis.holds x.row.basis.revision ∧ x.stepless = true ∧
+        mode = x.modeEpoch ∧ s.currentArchitect key authority
+    | .stop _ actor mode => x.custody.authorizesStop actor ∧ mode = x.modeEpoch
 
 def TerminalRequest.completed (req : TerminalRequest) (s : World) : Prop :=
   ∃ x, s.dispatch.issues req.key.issue = some x ∧
@@ -258,24 +263,24 @@ def TerminalRequest.completed (req : TerminalRequest) (s : World) : Prop :=
 theorem readyFinalMoves (req : TerminalRequest) (s : World) (ready : req.ready s) :
     ∃ t, Move s .dispatch req.action t := by
   cases req with
-  | close key actor =>
-    obtain ⟨x, found, epoch, active, custody, basis⟩ := ready
+  | close key actor _ _ =>
+    obtain ⟨x, found, epoch, active, custody, basis, _⟩ := ready
     exact ⟨_, .close s key.issue x actor key found epoch custody active basis⟩
-  | stop key actor =>
-    obtain ⟨x, found, epoch, active, authority⟩ := ready
+  | stop key actor _ =>
+    obtain ⟨x, found, epoch, active, authority, _⟩ := ready
     exact ⟨_, .stop s key.issue x actor key found epoch authority active⟩
 
 theorem finalMoveWritesReceipt (req : TerminalRequest) {s t : World} {p : Part}
     (ready : req.ready s) (move : Move s p req.action t) : req.completed t := by
   cases req with
-  | close key actor =>
+  | close key actor _ _ =>
     obtain ⟨x, found, epoch, _, _, _⟩ := ready
     change s.dispatch.issues key.issue = some x at found
     change key = x.key key.issue at epoch
     change Move s p (.close key.issue) t at move
     cases move
     simp [TerminalRequest.completed, TerminalRequest.key, put] <;> grind
-  | stop key actor =>
+  | stop key actor _ =>
     obtain ⟨x, found, epoch, _, _⟩ := ready
     change s.dispatch.issues key.issue = some x at found
     change key = x.key key.issue at epoch

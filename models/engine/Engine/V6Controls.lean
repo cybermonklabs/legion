@@ -24,9 +24,11 @@ theorem crashAfterGrantControl :
     .intent granted 0 activeIssue 0 .architect rfl (Or.inl rfl) (by decide) rfl⟩
 
 private def worker : Attempt := ⟨⟨0, 0⟩, .worker, .running⟩
-private def workerOnly : World := { granted with daemon := { granted.daemon with
-  attempts := put granted.daemon.attempts 1 (some worker) } }
-private def report : AuthoredReport := ⟨⟨0, 0⟩, 1, 10, .workReady⟩
+private def workerOnly : World := { granted with
+  daemon := { granted.daemon with attempts := put granted.daemon.attempts 1 (some worker) }
+  dispatch := { granted.dispatch with
+    work := fun i k => if i = 0 ∧ k = ⟨0, 7⟩ then some ⟨7, 1⟩ else none } }
+private def report : AuthoredReport := ⟨⟨0, 0⟩, 1, 10, .workReady, 0, ⟨0, 7⟩, 9⟩
 private def authored : World := { workerOnly with agents := { reports := put (fun _ => none) 8 (some report) } }
 private def recorded : World := { authored with dispatch := { authored.dispatch with
   recordedReports := put authored.dispatch.recordedReports 8 (some report)
@@ -39,8 +41,9 @@ theorem reportWhileArchitectAbsentControl :
     Move authored .dispatch (.reportRecorded 8) recorded ∧
     recorded.dispatch.recordedReports 8 = some report ∧
     recorded.dispatch.obligations 10 = some ⟨⟨0, 0⟩, 0, 2⟩ :=
-  ⟨.authorReport workerOnly 8 report ⟨worker, rfl, rfl, rfl⟩ rfl, rfl,
-    .recordReport authored 8 0 2 report activeIssue rfl rfl rfl rfl rfl, rfl, rfl⟩
+  ⟨.authorReport workerOnly 8 report ⟨worker, rfl, rfl, rfl⟩ activeIssue rfl rfl rfl rfl rfl, rfl,
+    .recordReport authored 8 0 2 report activeIssue rfl rfl rfl rfl rfl ⟨rfl, rfl, rfl, rfl, Or.inl rfl⟩,
+    rfl, rfl⟩
 
 private def parentWait : WaitDeclaration := ⟨22, 1, ⟨0, 0⟩, 2, 9⟩
 private def requestedWait : World := { workerOnly with agents := {

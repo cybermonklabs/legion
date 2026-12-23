@@ -464,12 +464,14 @@ private theorem prefixNext (f : Nat → V) (n : Nat) :
   · have bounds : i < n + 1 ↔ i < n := by omega
     simp [put, entriesBefore, same, bounds]
 
-private def workReport (n : Nat) : AuthoredReport := ⟨⟨2, 0⟩, 2, n, .workReady⟩
+private def workReport (n : Nat) : AuthoredReport := ⟨⟨2, 0⟩, 2, n, .workReady, 0, ⟨0, n⟩, n⟩
 private def workOwed (n : Nat) : OwedRecord := ⟨⟨2, 0⟩, n, n + 1⟩
 private def productive (n : Nat) : World := { mixedWorld with
   agents := { mixedWorld.agents with reports := entriesBefore workReport n }
   dispatch := { mixedWorld.dispatch with
-    recordedReports := entriesBefore workReport n, obligations := entriesBefore workOwed n } }
+    recordedReports := entriesBefore workReport n
+    work := fun i k => if i = 2 then some ⟨k.report, 2⟩ else none
+    obligations := entriesBefore workOwed n } }
 private def produced (n : Nat) : World := { productive n with agents :=
   { (productive n).agents with reports := entriesBefore workReport (n + 1) } }
 
@@ -490,7 +492,7 @@ theorem mixedTraceWithChildObligationRemoved (n : Nat) :
     ¬ ∃ t, FleetMove { mixed with world := productive n, capacityRule := false } .daemon (.childOverdue 1) t := by
   constructor
   · have step := Move.authorReport (productive n) n (workReport n)
-        ⟨productiveAttempt, rfl, rfl, rfl⟩ (prefixAt n)
+        ⟨productiveAttempt, rfl, rfl, rfl⟩ oneParent rfl rfl rfl rfl (prefixAt n)
     simpa [produced, productive, prefixNext] using step
   constructor
   · let t := { produced n with dispatch := { (produced n).dispatch with
@@ -499,6 +501,7 @@ theorem mixedTraceWithChildObligationRemoved (n : Nat) :
     have step : Move (produced n) .dispatch (.reportRecorded n) t :=
       .recordReport (produced n) n n (n + 1) (workReport n) oneParent
         (by simp [produced, entriesBefore]) rfl rfl (prefixAt n) (prefixAt n)
+        ⟨rfl, rfl, rfl, rfl, Or.inl rfl⟩
     have same : t = productive (n + 1) := by
       simp only [t, prefixNext] <;> rfl
     exact same ▸ step

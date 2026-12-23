@@ -6,6 +6,7 @@ import Engine.V6Controls
 import Engine.FleetAdmissionWitness
 import Engine.TimedFleetWitness
 import Engine.FleetNoStranding
+import Engine.FleetAuthority
 
 #print axioms Engine.V6.everyWriteUsesFactOwner
 #print axioms Engine.V6.onlyAuthorizedCloseWritesDone
@@ -83,3 +84,8 @@ import Engine.FleetNoStranding
 #print axioms Engine.V7.TerminalCommit.stopKeepsActor
 #print axioms Engine.V7.TimedFleet.r9C_finalRequestHandled
 #print axioms Engine.V7.closeCanBecomeReadyBeforeHandling
+#print axioms Engine.V7.TimedFleet.runWritesOnlyOwnedFacts
+#print axioms Engine.V7.TimedFleet.reportCommitUsesCurrentEvidence
+#print axioms Engine.V7.TimedFleet.workCommitUsesAuthoredDecision
+#print axioms Engine.V7.TimedFleet.closeCommitChecksCustodyAndEpoch
+#print axioms Engine.V7.TimedFleet.modeFenceChangesOnlyModeAndEpoch
