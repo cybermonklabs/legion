@@ -68,8 +68,9 @@ architect_a2_records() {
 
 architect_a2_events() {
   env "${dispatch_broker_daemon_env[@]}" "$kit/legion" engine events --config "$work/legion.yaml" \
-    --project "$project" --after 0 >"$run_dir/engine-page.json.new" &&
-    jq -e --arg issue "$issue" '.events | select(length < 500) | map(select(.issue_key == $issue))' "$run_dir/engine-page.json.new" \
+    --project "$project" --after 0 >"$run_dir/engine-page.jsonl.new" &&
+    jq -es --arg issue "$issue" 'select(length < 500) | map(select(.issue_key == $issue)) | select(length > 0)' \
+      "$run_dir/engine-page.jsonl.new" \
       >"$run_dir/engine-events.json.new" && mv "$run_dir/engine-events.json.new" "$run_dir/engine-events.json"
 }
 

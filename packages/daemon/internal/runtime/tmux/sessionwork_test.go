@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -61,6 +62,14 @@ func TestLaunchPromptCarriesHandleBrief(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.sessionWork = runtime.SessionWork{Prompts: composer, Resolver: handle.New(server.URL, path)}
+	stale := spec
+	stale.Session.RunEpoch++
+	if _, err := f.Spawn(t.Context(), stale); !errors.Is(err, handle.ErrStale) {
+		t.Fatalf("stale launch returned %v; want stale_handle", err)
+	}
+	if len(f.argvs) != 0 {
+		t.Fatal("a stale handle reached the tmux server")
+	}
 	if _, err := f.Spawn(t.Context(), spec); err != nil {
 		t.Fatal(err)
 	}

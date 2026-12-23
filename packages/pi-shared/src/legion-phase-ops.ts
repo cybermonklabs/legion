@@ -17,6 +17,7 @@ import {
   LEGION_REVIEW_EVENTS,
   LegionInstant,
   type LegionIssue,
+  LegionWaitRequest,
   legionHandoffReportRules,
   legionPlanRatingLoneField,
   legionPlanRatingScale,
@@ -300,6 +301,8 @@ export const PhaseOpArguments = z.discriminatedUnion(
         "wake_at",
         "declare_wait's wake_at must be an RFC 3339 time with seconds"
       ),
+      ends_on: LegionWaitRequest.shape.ends_on,
+      wait_id: LegionWaitRequest.shape.wait_id,
     }),
     operation("handoff_complete", {
       summary: requiredString("handoff_complete", "summary"),
@@ -429,7 +432,10 @@ export const PhaseOpArguments = z.discriminatedUnion(
 type KeysOf<T> = T extends unknown ? keyof T : never;
 
 /** The fields the phase ops take, every op's but `op` itself. */
-export type PhaseOpField = Exclude<KeysOf<z.input<typeof PhaseOpArguments>>, "op">;
+export type PhaseOpField = Exclude<
+  KeysOf<z.input<typeof PhaseOpArguments>>,
+  "op" | "ends_on" | "wait_id"
+>;
 
 /**
  * The fields of `PhaseOpArguments` as a host declares them in its `legion` tool's one object
@@ -443,13 +449,21 @@ export function phaseOpParameters(zod: unknown): Record<PhaseOpField, z.ZodType>
   const fields: Record<string, z.ZodType> = {};
   for (const option of PhaseOpArguments.options) {
     for (const [name, declared] of Object.entries(option.shape)) {
-      if (name === "op") continue;
+      if (name === "op" || name === "ends_on" || name === "wait_id") continue;
       fields[name] = hostField(api, name, declared).optional();
     }
   }
   // Built from the options' shapes, whose keys are exactly `PhaseOpField`.
   const byField = fields as Record<PhaseOpField, z.ZodType>;
   return byField;
+}
+
+export function typedWaitParameters(host: unknown) {
+  const api = zodSchemaApi(host);
+  return {
+    ends_on: hostField(api, "ends_on", LegionWaitRequest.shape.ends_on).optional(),
+    wait_id: hostField(api, "wait_id", LegionWaitRequest.shape.wait_id).optional(),
+  };
 }
 
 /** One field of `PhaseOpArguments`, an object's member among them, built with the host's Zod:
@@ -481,8 +495,10 @@ function hostField(api: SchemaApi<z.ZodType>, name: string, declared: z.core.$Zo
     }
     return api.object(shape);
   }
-  if (field instanceof z.ZodEnum) {
-    const [first, ...rest] = field.options.map(String);
+  if (field instanceof z.ZodEnum || field instanceof z.ZodLiteral) {
+    const [first, ...rest] = (field instanceof z.ZodEnum ? field.options : [...field.values]).map(
+      String
+    );
     if (first === undefined) throw new Error(`phase op field ${name} has no values`);
     return api.enum([first, ...rest]);
   }
@@ -556,7 +572,7 @@ export function createWorkReporter() {
     let body = reports.get(key);
     if (body === undefined) {
       body = dispatch.getIssue(issue).then((current) => {
-        const revision = "revision" in current ? current.revision : undefined;
+        const revision = current.last_seq;
         if (typeof revision !== "number" || !Number.isSafeInteger(revision)) {
           throw new Error("Dispatch did not return the issue's current revision");
         }
@@ -1069,6 +1085,8 @@ export async function executePhaseOp(
         secret: claim.secret,
         waitingOn: args.waiting_on,
         wakeAt: args.wake_at,
+        ...(args.ends_on === undefined ? {} : { ends_on: args.ends_on }),
+        ...(args.wait_id === undefined ? {} : { wait_id: args.wait_id }),
       });
       await runtime.onWaitDeclared?.(answer.wait.id);
       return answer;

@@ -304,7 +304,7 @@ test("an A2 report retries the same request under the pane's own Dispatch identi
         expect(new Headers(init?.headers).get("Authorization")).toBe(`Bearer ${DISPATCH_TOKEN}`);
         if (init?.method === "GET") {
           expect(url.pathname).toBe("/api/v1/issues/LEGION-208");
-          return Response.json({ revision: 7 });
+          return Response.json({ last_seq: 7 });
         }
         expect(url.pathname).toBe("/api/v2/issues/LEGION-208/work-record/reports");
         expect(init?.method).toBe("POST");
@@ -3272,6 +3272,60 @@ function waitingTool(daemon: () => LegionDaemonClient, declared: string[]): Regi
     session: () => WAITING_TESTER,
   });
 }
+
+test("an A2 architect declares a typed obligation wait", async () => {
+  const active = claimSession("architect");
+  if (active.kind !== "architect") throw new Error("the fixture must hold an architect claim");
+  const golden = waitGolden();
+  const ends_on = [{ type: "work.obligation_opened" }];
+  const wait_id = "wait-for-worker-report";
+  const posted: unknown[] = [];
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: PLUGIN_CONTRACT,
+    fetch: (async (input, init) => {
+      expect(new URL(input.toString()).pathname).toBe("/legion/v1/claims/wait");
+      posted.push(JSON.parse(String(init?.body)));
+      return Response.json({ wait: { id: wait_id, wakeAt: golden.wait.wakeAt, ends_on } });
+    }) as typeof fetch,
+  });
+  const declared: string[] = [];
+  const tool = createLegionTool({
+    pi,
+    daemon: () => client,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    onWaitDeclared: (_context, id) => {
+      declared.push(id);
+    },
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+    env: { LEGION_ISSUE_MODE: "a2", LEGION_ROLE: "architect" },
+    session: () => active,
+  });
+  const params = {
+    op: "declare_wait",
+    waiting_on: "a worker report",
+    wake_at: golden.wait.wakeAt,
+    wait_id,
+    ends_on,
+  };
+  expect((tool.parameters as z.ZodType).safeParse(params).success).toBe(true);
+  const answer = await tool.execute("", params, undefined, undefined, context());
+  expect(answer.isError).not.toBe(true);
+  expect(posted).toEqual([
+    {
+      claimToken: active.claimToken,
+      sessionId: active.sessionID,
+      secret: active.secret,
+      waitingOn: "a worker report",
+      wakeAt: golden.wait.wakeAt,
+      wait_id,
+      ends_on,
+    },
+  ]);
+  expect(declared).toEqual([wait_id]);
+});
 
 // The host's declared-wait state quiets the session's reminders, so it may stand only for a wait
 // the daemon recorded. Here the daemon holds its answer to `claims/wait` until the test releases

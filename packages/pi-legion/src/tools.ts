@@ -49,6 +49,7 @@ import {
   REPORT_WORK_DESCRIPTION,
   readBuild,
   reportWorkParameters,
+  typedWaitParameters,
   unknownFieldsRefusal,
 } from "@legion/pi-shared/legion-phase-ops";
 import type { PiApi, RegisteredTool, SessionContext, ToolResult } from "@legion/pi-shared/pi-types";
@@ -1960,6 +1961,7 @@ export function createLegionTool(deps: {
       op: z.enum(reporting ? workerOps : architectOps),
       waiting_on: phaseOp.waiting_on,
       wake_at: phaseOp.wake_at,
+      ...typedWaitParameters(z),
       ...(reporting ? reportWorkParameters(z) : {}),
     }),
   };
