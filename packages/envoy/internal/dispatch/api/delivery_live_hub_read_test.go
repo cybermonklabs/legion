@@ -10,17 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// notePause holds a hub goroutine at a note: the one that makes the next note an armed point
-// matches waits there until the test resumes it, so what the test does meanwhile lands inside that
-// moment of a recompute. The wait also ends with the hub's lifetime, so a test that fails while a
-// recompute is held still stops its hub.
 type notePause struct {
 	mu    sync.Mutex
 	armed *pausePoint
 }
 
-// pausePoint is one armed pause: reached closes once a note matched, note is that note, and
-// resume lets the held goroutine go on.
 type pausePoint struct {
 	match   func(deliveryHubNote) bool
 	reached chan struct{}
@@ -29,8 +23,6 @@ type pausePoint struct {
 	once    sync.Once
 }
 
-// pauseNotes wraps hub's observe, which hubOn has already set, so a test can hold the hub at a
-// note. It is a configure function's work, before the hub starts.
 func pauseNotes(hub *deliveryHub) *notePause {
 	pause := &notePause{}
 	observe, lifetime := hub.observe, hub.lifetime
@@ -54,7 +46,6 @@ func pauseNotes(hub *deliveryHub) *notePause {
 	return pause
 }
 
-// at arms a pause at the next note match returns true for.
 func (p *notePause) at(match func(deliveryHubNote) bool) *pausePoint {
 	point := &pausePoint{match: match, reached: make(chan struct{}), resume: make(chan struct{})}
 	p.mu.Lock()
@@ -63,23 +54,18 @@ func (p *notePause) at(match func(deliveryHubNote) bool) *pausePoint {
 	return point
 }
 
-// wait waits for the pause to hold a goroutine, and answers the note it holds it at. Its one bound
-// is the test binary's deadline (testwait.Receive): a hub a loaded machine runs late still reaches
-// the note, and one that never does fails the test by name.
 func (p *pausePoint) wait(t *testing.T, what string) deliveryHubNote {
 	t.Helper()
 	testwait.Receive(t, "the hub's note "+what, p.reached)
 	return p.note
 }
 
-// proceed lets the held goroutine go on.
 func (p *pausePoint) proceed() { p.once.Do(func() { close(p.resume) }) }
 
 func noteIs(what string) func(deliveryHubNote) bool {
 	return func(note deliveryHubNote) bool { return note.what == what }
 }
 
-// recomputesSince is how many recomputes a change caused since mark.
 func (r *hubRig) recomputesSince(mark int) int {
 	return r.count(mark, recomputeBegin(deliveryCauseChange))
 }
@@ -107,8 +93,6 @@ func TestAMarkMadeBeforeAReadTakesItsPositionIsThatReadsToAnswer(t *testing.T) {
 			conn := newFakeLiveConn()
 			rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 			held := conn.snapshot(t, "t").Body
-			// The recompute the relay's feed asked for (applyFeed) runs out first, so the one held
-			// below is the first merge's.
 			rig.settlePastQuiet(t)
 
 			start := rig.mark()
@@ -132,9 +116,6 @@ func TestAMarkMadeBeforeAReadTakesItsPositionIsThatReadsToAnswer(t *testing.T) {
 				t.Fatalf("the recompute's delta upserts %v, want both merges", got)
 			}
 			requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, held, delta, "")
-			// A second recompute, which a mark left on the view would ask for, would be due a quiet
-			// after that mark at the latest: past the quiet and settled, every recompute the hub
-			// owes has run, so the counts below hold all there will be.
 			rig.settlePastQuiet(t)
 			holdsSecond := func(note deliveryHubNote) bool {
 				return note.what == "recompute position" && note.through >= second
@@ -160,8 +141,6 @@ func TestAChangeAfterAReadsPositionRecomputesTheViewAgain(t *testing.T) {
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 	held := conn.snapshot(t, "t").Body
-	// The recompute the relay's feed asked for (applyFeed) runs out first, so the one held below
-	// is the first merge's.
 	rig.settlePastQuiet(t)
 
 	start := rig.mark()
@@ -181,17 +160,13 @@ func TestAChangeAfterAReadsPositionRecomputesTheViewAgain(t *testing.T) {
 	if got := liveUpsertIDs(t, first, "prs"); !slices.Equal(got, []string{"acme/widgets#1"}) {
 		t.Fatalf("the first recompute's delta upserts %v, want only the merge its read held", got)
 	}
-	// The first answer is its read's, from before the write made while the read was held, so it
-	// lands on no GET made now; the second answer is checked against one.
 	held = applyLiveDelta(t, deliveryLiveTimeline, held, first)
-	// The merge made while the read was held marked the view again, a quiet before its recompute.
 	rig.passQuiet(t)
 	again := conn.delta(t, "t")
 	if got := liveUpsertIDs(t, again, "prs"); !slices.Equal(got, []string{"acme/widgets#2"}) {
 		t.Fatalf("the second recompute's delta upserts %v, want the merge after the read", got)
 	}
 	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, held, again, "")
-	// Past the quiet and settled, every recompute the hub owes has run, a third among them.
 	rig.settlePastQuiet(t)
 	if n := rig.recomputesSince(start); n != 2 {
 		t.Fatalf("recomputes for a merge and one after its read = %d, want 2", n)
@@ -211,8 +186,6 @@ func TestAChangeLogResetDuringAReadKeepsTheViewDirty(t *testing.T) {
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 	held := conn.snapshot(t, "t").Body
-	// The recompute the relay's feed asked for (applyFeed) runs out first, so the one held below
-	// is the first merge's.
 	rig.settlePastQuiet(t)
 
 	start := rig.mark()
@@ -240,14 +213,12 @@ func TestAChangeLogResetDuringAReadKeepsTheViewDirty(t *testing.T) {
 		t.Fatalf("the first recompute's delta upserts %v, want only the merge its read held", got)
 	}
 	held = applyLiveDelta(t, deliveryLiveTimeline, held, first)
-	// The reset's mark, which the read could not take over, is due a quiet after it was made.
 	rig.passQuiet(t)
 	again := conn.delta(t, "t")
 	if got := liveUpsertIDs(t, again, "prs"); !slices.Equal(got, []string{"acme/widgets#2"}) {
 		t.Fatalf("the recompute after the reset's delta upserts %v, want the merge after the read", got)
 	}
 	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, held, again, "")
-	// Past the quiet and settled, every recompute the hub owes has run, a third among them.
 	rig.settlePastQuiet(t)
 	if n := rig.recomputesSince(start); n != 2 {
 		t.Fatalf("recomputes across a reset during a read = %d, want 2", n)
@@ -268,8 +239,6 @@ func TestAnIssueTitleChangeDuringTheReadThatFirstNamesItRecomputesAgain(t *testi
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 	held := conn.snapshot(t, "t").Body
-	// The recompute the relay's feed asked for (applyFeed) runs out first, so the one held below
-	// is the merge's.
 	rig.settlePastQuiet(t)
 
 	start := rig.mark()
@@ -286,15 +255,12 @@ func TestAnIssueTitleChangeDuringTheReadThatFirstNamesItRecomputesAgain(t *testi
 		t.Fatalf("the first recompute's issue_titles = %v, want %s under the title its read saw", got, issue)
 	}
 	held = applyLiveDelta(t, deliveryLiveTimeline, held, first)
-	// The recompute marked the view again as its answer landed (recheckHeardLocked), a quiet
-	// before the next.
 	rig.passQuiet(t)
 	again := conn.delta(t, "t")
 	if got := liveMapValues(t, again, "issue_titles"); got[issue] != "Ship the widgets" {
 		t.Fatalf("the second recompute's issue_titles = %v, want %s retitled", got, issue)
 	}
 	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, held, again, "")
-	// Past the quiet and settled, every recompute the hub owes has run, a third among them.
 	rig.settlePastQuiet(t)
 	if n := rig.recomputesSince(start); n != 2 {
 		t.Fatalf("recomputes for a merge and a retitle during its read = %d, want 2", n)
@@ -314,8 +280,6 @@ func TestASessionTitleChangeDuringTheReadThatFirstNamesItRecomputesAgain(t *test
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 	held := conn.snapshot(t, "t").Body
-	// The recompute the relay's feed asked for (applyFeed) runs out first, so the one held below
-	// is the merge's.
 	rig.settlePastQuiet(t)
 
 	const session = "ses_hub_reader"
@@ -336,15 +300,12 @@ func TestASessionTitleChangeDuringTheReadThatFirstNamesItRecomputesAgain(t *test
 		t.Fatalf("the first recompute's session_titles = %v, want %s shown by its id", got, session)
 	}
 	held = applyLiveDelta(t, deliveryLiveTimeline, held, first)
-	// The recompute marked the view again as its answer landed (recheckHeardLocked), a quiet
-	// before the next.
 	rig.passQuiet(t)
 	again := conn.delta(t, "t")
 	if got := liveMapValues(t, again, "session_titles"); got[session] != "Hub reader" {
 		t.Fatalf("the second recompute's session_titles = %v, want %s titled", got, session)
 	}
 	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, held, again, "")
-	// Past the quiet and settled, every recompute the hub owes has run, a third among them.
 	rig.settlePastQuiet(t)
 	if n := rig.recomputesSince(start); n != 2 {
 		t.Fatalf("recomputes for a merge and a session title during its read = %d, want 2", n)

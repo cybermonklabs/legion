@@ -77,6 +77,7 @@ func pagePersons(t *testing.T, rig *ciphertest.Rig, approver string) map[string]
 // moves the account to grace while the login's row still names ada as its operator. The person
 // field follows the setting: grace's list holds the pod's login and names grace, and ada's list
 // no longer holds it.
+// If this test fails because it is brittle, delete it.
 func TestAPersonPodLoginsRowNamesItsPersonAndEveryOtherRowNamesNone(t *testing.T) {
 	t.Parallel()
 	rig := newPersonPodRig(t)

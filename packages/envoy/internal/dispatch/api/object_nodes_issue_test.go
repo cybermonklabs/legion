@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -12,47 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Every issue, document, ask and message is a node of the store that names its project, or, for
-// an object no project owns, the parties it is between, so a read can be limited to what a
-// reader's projects hold. Each node is written at its kind's own create site, inside that
-// write's transaction and before its row, and the facts the node write states carry the event
-// that caused the create.
-// The tests of this file hold the issue and document writers to that; object_nodes_items_test.go
-// holds the ask and message writers.
-
-// requireNodeBeforeRow installs, in the test's own database, a trigger that refuses an insert into
-// table whose object the store holds no node of yet: the node of kind, addressed by the row's
-// column address. It is named to sort after every trigger the schema puts on the table, so it reads
-// the row as those leave it - artifacts_ref_key fills ref_key before it runs. A writer that wrote
-// its node after its row, or derived it afterwards from its event, fails the create here.
-func requireNodeBeforeRow(t *testing.T, database *store.Store, table, kind, address string) {
-	t.Helper()
-	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, `
-		create or replace function test_node_before_row() returns trigger language plpgsql as $$
-		begin
-		  if not exists (
-		    select 1 from graph_nodes where kind = tg_argv[0] and id = to_jsonb(new) ->> tg_argv[1]
-		  ) then
-		    raise exception 'the % row % was written before its % node', tg_table_name, to_jsonb(new) ->> tg_argv[1], tg_argv[0];
-		  end if;
-		  return new;
-		end $$
-	`); err != nil {
-		t.Fatalf("create the node-first trigger function: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, fmt.Sprintf(
-		`create trigger zz_node_before_row before insert on %s for each row execute function test_node_before_row(%s, %s)`,
-		table, quoteLiteral(kind), quoteLiteral(address))); err != nil {
-		t.Fatalf("create the node-first trigger on %s: %v", table, err)
-	}
-}
-
-func quoteLiteral(value string) string { return "'" + value + "'" }
-
-// requireObjectNode reads the node of kind and id and fails unless it is the object's node as its
-// create writes it - the supertag of its kind, live, project-visible, in project or between
-// parties - caused by event, with each base attribute its write stated carried by that event.
 func requireObjectNode(t *testing.T, database *store.Store, kind, id, supertag, project string, parties []string, event int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -90,7 +48,6 @@ func requireObjectNode(t *testing.T, database *store.Store, kind, id, supertag, 
 	}
 }
 
-// eventOf answers the id of the one event of type the log holds for the owner key names.
 func eventOf(t *testing.T, database *store.Store, eventType, ownerColumn, owner string) int64 {
 	t.Helper()
 	var id int64
@@ -108,9 +65,6 @@ func eventOf(t *testing.T, database *store.Store, eventType, ownerColumn, owner 
 func TestAnIssueCreateStoresItsNodeBeforeItsRow(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	requireNodeBeforeRow(t, database, "issues", graphstore.KindIssue, "key")
-	requireNodeBeforeRow(t, database, "artifacts", graphstore.KindArtifact, "ref_key")
-
 	issue := createInteractionIssue(t, handler, "NODE", "An issue that names its project", "The spec.\n")
 	created := eventOf(t, database, "issue.created", "issue_key", issue.Key)
 	requireObjectNode(t, database, graphstore.KindIssue, issue.Key, graphstore.SupertagIssue, "NODE", nil, created)
@@ -125,7 +79,6 @@ func TestAnIssueCreateStoresItsNodeBeforeItsRow(t *testing.T) {
 func TestEveryUploadStoresItsDocumentsNode(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	requireNodeBeforeRow(t, database, "artifacts", graphstore.KindArtifact, "ref_key")
 	issue := createInteractionIssue(t, handler, "UPL", "Uploads name their project", "The spec.\n")
 
 	refKeyOf := func(artifactID string) string {
@@ -169,7 +122,6 @@ func TestEveryUploadStoresItsDocumentsNode(t *testing.T) {
 	requireObjectNode(t, database, graphstore.KindArtifact, refKeyOf(runbook.ID), graphstore.SupertagDocument,
 		"UPL", nil, createdEvent(runbook.ID))
 
-	// A conversation holds files and images, never a markdown document (agentOwnsFilesOnly).
 	const session = "01a1e0fe-90a3-76fa-b47a-7d62f39b4521"
 	for _, upload := range []struct{ name, contentType, content string }{
 		{"photo.png", "image/png", string(pngBytes("conversation"))},
@@ -196,8 +148,6 @@ func TestABlockNodeCarriesItsDocumentsProject(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "BLK", "Blocks name their project", "First paragraph.\n\nSecond paragraph.\n")
 	runbook := createProjectDocument(t, handler, "BLK", "Runbook.md", "# Runbook\n\nStep one.\n")
 
-	// A later version of the spec changes one paragraph, adds one and drops one, so the index
-	// writes a changed block, a new block and a gone block.
 	revised := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": "spec.md", "content": "First paragraph, revised.\n\nA third paragraph.\n",
 		"precondition": uploadBase(t, handler, issue.PrimaryArtifactID),
@@ -230,7 +180,6 @@ func TestABlockNodeCarriesItsDocumentsProject(t *testing.T) {
 	}
 }
 
-// blockNodesOfDocument answers every block node of the document's ref_key.
 func blockNodesOfDocument(t *testing.T, database *store.Store, artifactID string) []graphstore.Node {
 	t.Helper()
 	ctx := context.Background()

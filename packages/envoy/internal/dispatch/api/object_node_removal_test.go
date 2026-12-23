@@ -93,7 +93,6 @@ func TestARemovalOfADocumentWithNoNodeDatesTheNodeAtItsCreation(t *testing.T) {
 			issue := createInteractionIssue(t, handler, "RMN", "A document an earlier build made", "The spec.\n")
 			document := emptyDocument(t, handler, issue.Key, "Scratch.md")
 			created := row.created(t, database)
-			// The row a build before this one wrote: made by bob at created, with no node.
 			if _, err := database.Pool.Exec(ctx, `
 				with tuples as (delete from graph_tuples where (from_kind = 'artifact' and from_id = $1) or (to_kind = 'artifact' and to_id = $1))
 				delete from graph_nodes where kind = 'artifact' and id = $1
@@ -130,8 +129,6 @@ func TestARemovalOfADocumentWithNoNodeDatesTheNodeAtItsCreation(t *testing.T) {
 	}
 }
 
-// requireDocumentNode fails unless the document node at refKey is in state, caused by event, and
-// states that state as its newest state tuple under the same event.
 func requireDocumentNode(t *testing.T, database *store.Store, refKey, state string, event int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -151,7 +148,6 @@ func requireDocumentNode(t *testing.T, database *store.Store, refKey, state stri
 	}
 }
 
-// artifactEvent is the id of the newest event of eventType whose payload carries the artifact id.
 func artifactEvent(t *testing.T, database *store.Store, eventType, artifactID string) int64 {
 	t.Helper()
 	var id int64

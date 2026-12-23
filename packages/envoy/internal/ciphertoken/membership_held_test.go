@@ -7,13 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// TestVerifierCarriesHeld (K3): an introspection answer that is active and held reaches both
-// checks as Caller.Held, a held answer being a live one: it is kept in the cache as any affirmative
-// answer is, so a request and a heartbeat inside AffirmativeCacheTTL read it from there, and the
-// broker is asked again once AffirmativeCacheTTL has passed, when its answer that the person is
-// no longer held reaches the caller.
-//
-// Control: callerOf leaving Held false; the held answer reaches Verify not held and the test fails.
 func TestVerifierCarriesHeld(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
@@ -50,16 +43,6 @@ func TestVerifierCarriesHeld(t *testing.T) {
 	}
 }
 
-// TestVerifierKeepsNoNotHeldAnswerPastNotHeldUntil (K11, c-iap-deadline): an introspection answer
-// that is live, not held and carries not_held_until reaches both checks as Caller.NotHeldUntil,
-// and the Verifier keeps it until the earlier of AffirmativeCacheTTL and that deadline: a request a
-// millisecond before the deadline, and a heartbeat, read the kept answer, and a request at the
-// deadline asks the broker again. Lapsed, by the verifier's own clock, is false before the deadline
-// and true at it. A held answer carrying a deadline is kept as every held answer is, for
-// AffirmativeCacheTTL, and is never lapsed: a hold is refused as held.
-//
-// Control: answerCache.remember ignoring NotHeldUntil; the request at the deadline reads the kept
-// answer, asking the broker nothing, and the test fails naming it.
 func TestVerifierKeepsNoNotHeldAnswerPastNotHeldUntil(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)

@@ -24,22 +24,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// twoStepsRoot and twoStepsKey are the tree and the member twoReviewerSteps seeds.
 const twoStepsRoot, twoStepsKey = "LEGION-760", "LEGION-761"
 
-// twoReviewerSteps seeds a running tree's member, LEGION-761, in reviewing and holding a slot,
-// whose plan holds tasks a and b, `implementer reviewer` each, both at their reviewer's step, a's
-// agent the reviewer and b's reviewer-2 (record.PlaceAgents: b's step runs on reviewer-2's own
-// numbered claim), and c, which needs both and merges, waiting. The plan of two running tasks is
-// stored directly, past the validator (plan.Supported), before the member's seed, which leaves it
-// as it stands and writes no runs for it (seedPut). b's reviewer step has an open run on
-// reviewer-2 whose start raised entry 5, "Review b.", an hour ago, and a's an open run on the
-// reviewer's own claim whose start raised entry 3, "Review a.", two hours ago, so the role's newest
-// entry (record.RoleEntryRun) is b's run's, while the role's first open step (workflow.OpenStepsOf,
-// in task id order) is a's. Where uncounted, a's step has no run in the store, a run the release
-// before this one started (workflow.Engine.OpenUncountedRuns). The reviewer's own claim, in own,
-// was given entry 3; reviewer-2's, in second and suspended by by, was given nothing. It answers the
-// two tokens.
 func twoReviewerSteps(t *testing.T, pool *pgxpool.Pool, second supervise.ClaimState, by supervise.SuspendSource, uncounted bool) (claim.Token, claim.Token) {
 	t.Helper()
 	project, err := claim.ProjectToken(testProject)
@@ -84,8 +70,6 @@ func twoReviewerSteps(t *testing.T, pool *pgxpool.Pool, second supervise.ClaimSt
 				t.Fatalf("give task %s of %s its branch: %v", task, twoStepsKey, err)
 			}
 		}
-		// The open run of each reviewer step, under the claim its start ran it on, with the entry
-		// that start raised at the moment it started.
 		for _, run := range []struct {
 			task    string
 			token   claim.Token
@@ -107,14 +91,11 @@ func twoReviewerSteps(t *testing.T, pool *pgxpool.Pool, second supervise.ClaimSt
 	return own, numbered
 }
 
-// twoStepsEngine is the workflow engine of these repairs, of the test project.
 func twoStepsEngine() *workflow.Engine {
 	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 }
 
-// reviewerStartsOf is each start of the reviewer of twoStepsKey the outbox holds, as its task, the
-// claim it starts (record.SuperviseRequest.ClaimOf), its entry and its text.
 func reviewerStartsOf(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	var named []string
@@ -128,8 +109,6 @@ func reviewerStartsOf(t *testing.T, pool *pgxpool.Pool) []string {
 	return named
 }
 
-// wantsTheSecondStepsStart fails unless the outbox holds one start of the reviewer of twoStepsKey:
-// task b's, on reviewer-2's claim, at b's entry 5 with the work b's run's start raised.
 func wantsTheSecondStepsStart(t *testing.T, pool *pgxpool.Pool, numbered claim.Token, repair string) {
 	t.Helper()
 	starts := reviewerStartsOf(t, pool)
@@ -138,6 +117,7 @@ func wantsTheSecondStepsStart(t *testing.T, pool *pgxpool.Pool, numbered claim.T
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // Each repair that starts or weighs a phase worker takes the claim of the step it starts, the
 // claim of that step's open run (workflow.StepWorker over record.RunOfStep, on that step's scope),
 // reads the entry from that run, and builds the start on it: admission's owed-entry repair, which
@@ -220,10 +200,6 @@ func TestEachRepairStartsTheStepOfItsOwnClaimAndRow(t *testing.T) {
 	}
 }
 
-// mixedPhaseSteps moves a's actual task and run from twoReviewerSteps back to its implementer.
-// WriteIssue derives implementing from those rows while b keeps its reviewing step and run.
-// The implementer holds its own pending task but is idle, so only b's ready claim can keep the
-// tree at work. a's delivery must neither cover b's missing work nor change which phase b works.
 func mixedPhaseSteps(t *testing.T, pool *pgxpool.Pool) claim.Token {
 	t.Helper()
 	_, reviewer := twoReviewerSteps(t, pool, supervise.StateReady, "", false)
@@ -417,7 +393,6 @@ func TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns(t *testing.T) {
 						t.Fatalf("%s changed the reviewer starts from %+v to %+v while b needs no repair", repair, before, starts)
 					}
 					if wantRepair {
-						// A level resume keeps the run's entry and asks for that entry to be sent again.
 						if len(starts) != 1 {
 							t.Fatalf("%s left reviewer starts %+v, want b's one current start", repair, starts)
 						}

@@ -36,9 +36,6 @@ import (
 func TestTheRealSwitchEndsAWaitForAHeldClonesLockAtTheActsDeadline(t *testing.T) {
 	t.Parallel()
 	account, sudo, legion := paneUserForTheSwitch(t)
-	// One directory for everything the row writes, which the helper must be able to walk into:
-	// testtmp.Dir makes it 0700, the test user's own, and under the Job's sudo the helper is
-	// another user. Nothing under it is a socket, so it asks for no room.
 	under := testtmp.Dir(t, "")
 	if err := os.Chmod(under, 0o755); err != nil {
 		t.Fatal(err)
@@ -52,8 +49,6 @@ func TestTheRealSwitchEndsAWaitForAHeldClonesLockAtTheActsDeadline(t *testing.T)
 	}
 	environ = append(environ, legionCopyEnviron()...)
 	rig := newPaneWorkspaceRig(t, under, account, sudo, legion, environ, false)
-	// Under the Job's sudo the row leaves a clone and a workspace of the pane user's in this
-	// test's directory, which testtmp.Dir's removal, run as this test's user, cannot take apart.
 	if sudo != "" {
 		t.Cleanup(func() { openThePaneUsersTrees(t, rig.host, account, under) })
 	}

@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "nettimeout_test",
+    size = "small",  # keep
     srcs = ["nettimeout_test.go"],
     embed = [":nettimeout"],
 )

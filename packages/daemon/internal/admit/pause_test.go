@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// pauseTestProject opens a pause of the package's project at at, as the operator's pause writes
-// its row (store's Pause, project_pauses), and answers its id.
 func pauseTestProject(t *testing.T, pool *pgxpool.Pool, at time.Time) int64 {
 	t.Helper()
 	var id int64
@@ -31,7 +29,6 @@ func pauseTestProject(t *testing.T, pool *pgxpool.Pool, at time.Time) int64 {
 	return id
 }
 
-// endTestPause ends pause id at at, as the operator's resume ends it (store's Resume).
 func endTestPause(t *testing.T, pool *pgxpool.Pool, id int64, at time.Time) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `update project_pauses
@@ -40,7 +37,6 @@ func endTestPause(t *testing.T, pool *pgxpool.Pool, id int64, at time.Time) {
 	}
 }
 
-// slottedKeys is the issues holding one of the cap's slots, in slot order.
 func slottedKeys(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	var keys []string
@@ -195,8 +191,6 @@ func TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject(t *testing.T) {
 			t.Fatalf("queue the architect start of %s: %v", failed, err)
 		}
 	})
-	// The store dates a queued start in its own clock (record.QueuedSupervise.Age), so each start
-	// is dated by how long ago it was queued against that clock's now.
 	dateStarts := func(root string, age time.Duration) {
 		t.Helper()
 		if _, err := pool.Exec(ctx, `update outbox set created_at = now() - make_interval(secs => $1) where issue = $2 and kind = 'supervise'`,
@@ -238,8 +232,6 @@ func TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject(t *testing.T) {
 		}
 	}
 
-	// Eleven minutes after the pause's end, in both clocks: the start the resume's pass wrote
-	// for unclaimed has stood unrun that long too.
 	now = ended.Add(pastTheHandshake)
 	dateStarts(unclaimed, pastTheHandshake)
 	applySweep(t, pool, admission, "after-the-pause-1")
@@ -290,10 +282,7 @@ func TestTheTookNothingArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
 	before := began.Add(-time.Minute)
 	now := ended.Add(10*time.Minute + 30*time.Second)
 	for _, tc := range []struct {
-		name string
-		// admitted is when the root was admitted and its entry raised, queued when the task of
-		// that entry was first queued to the architect's claim, which stands in state, its agent
-		// last ready at lastReady, none where that is the zero time.
+		name                        string
 		admitted, queued, lastReady time.Time
 		state                       supervise.ClaimState
 		want                        []record.ArchitectStallArm
@@ -372,15 +361,11 @@ func TestTheGateArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
 	began, ended := fixedNow.Add(-2*time.Hour), fixedNow
 	ready := ended.Add(11*time.Minute + 30*time.Second)
 	for _, tc := range []struct {
-		name   string
-		change func(*architectWakeFixture)
-		// queued and confirmed are the claim's handshake of the root's entry: when a task of it
-		// was first queued to the architect's claim and when a turn first confirmed one.
+		name              string
+		change            func(*architectWakeFixture)
 		queued, confirmed time.Time
-		// letOut is the stuck clock of the architect's resume the pause held, none where it is
-		// the zero time, and from the moment the arm counts from, which its reason names.
-		letOut, from time.Time
-		why          string
+		letOut, from      time.Time
+		why               string
 	}{
 		{
 			name: "a root the resume's pass admitted",
@@ -416,9 +401,6 @@ func TestTheGateArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
 			seedArchitectWakeRoot(t, pool, fixture)
 			putArchitectHandshake(t, pool, architectToken(t, root), seededEntry, architectWakeGeneration, tc.queued, tc.confirmed)
 			if !tc.letOut.IsZero() {
-				// The resume the pause's stop took for the launch it owed the architect
-				// (store.PodRecords.TakePodWake), whose stuck clock the reservation of that
-				// launch moved to its let-out (store.Store.SetResumeClock).
 				project, err := claim.ProjectToken(testProject)
 				if err != nil {
 					t.Fatal(err)

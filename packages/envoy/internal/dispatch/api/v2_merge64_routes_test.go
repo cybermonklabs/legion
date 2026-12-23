@@ -1,11 +1,5 @@
 package api
 
-// v2_merge64_routes_test.go holds the /api/v2 successors of GET /api/v1/agents/known and of the
-// agent artifacts' authority: GET /api/v2/known-sessions; and GET
-// /api/v2/agents/{session_id}/artifacts, whose list form keeps the person scope GET
-// /api/v1/agents/{session_id}/artifacts needs while its slug= form keeps the authority of GET
-// /api/v1/agents/{session_id}/artifacts/{slug}.
-
 import (
 	"net/http"
 	"net/http/httptest"
@@ -68,7 +62,6 @@ func TestV2AgentFileListNeedsThePersonScopeAndItsSlugReadDoesNot(t *testing.T) {
 	}
 }
 
-// dispatchRequestBearer is a GET of target under the deployment's shared token.
 func dispatchRequestBearer(t *testing.T, handler http.Handler, target string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, target, nil)
@@ -83,6 +76,7 @@ func dispatchRequestBearer(t *testing.T, handler http.Handler, target string) *h
 // holds a file of its conversation, and one nothing names), and refuses the same id that is no
 // session id 400 INVALID_QUERY. What each credential reads of both is
 // TestKnownSessionsAnswersEveryCredential's.
+// If this test fails because it is brittle, delete it.
 func TestV2KnownSessionsAnswersWhatTheV1RouteAnswers(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

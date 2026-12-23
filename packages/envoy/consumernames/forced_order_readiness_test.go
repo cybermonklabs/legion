@@ -110,10 +110,6 @@ func TestForcedOrderAHeldConsumerWaitsForItsExactPullSubscription(t *testing.T) 
 	t.Logf("after release, heldConsumer delivered all %d messages and applied its held acknowledgement", protocolMessages)
 }
 
-// ledReadCounter counts the consumer reads answered with a leader. The withheld-subscription row
-// holds the first read sent after one: a read the server leaves unanswered is sent again
-// (readConsumer), so a count of reads sent would take that second send for the wait's next
-// attempt and release the subscription before the wait had read the consumer led without it.
 type ledReadCounter struct {
 	jetstream.JetStream
 	conn     *natsgo.Conn
@@ -142,8 +138,6 @@ func TestForcedOrderAReadinessWaitSendsAgainAConsumerReadNoServerAnswers(t *test
 		t.Fatal(err)
 	}
 	relay := testnats.StartUnansweredRelayOn(t, r.URL, fmt.Sprintf("$JS.API.CONSUMER.INFO.%s.%s", testStream, name))
-	// The reads go through the relay; the subscription check reads the server behind it, which
-	// testnats finds only by the address it started that server at.
 	r.live = &liveStore{conn: r.live.conn, js: reconnectLiveStore(t, relay.URL()).js}
 	relay.Arm(1)
 	r.awaitLed(t, name)

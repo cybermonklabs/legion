@@ -10,7 +10,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/role-holder-session-set", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath,
-		Read:  readNoHistory, // Reads the issue's stored by-session role holders.
+		Read:  readNoHistory,
 		Description: "The session that holds each role of this issue by session, as the Legion daemon last " +
 			"published it: " + issueRoleHoldersText + ", two sessions of one role among them, each {role, session, " +
 			"claim, works_step, recorded_at}, ordered by role then session. The one-session-per-role fold is at GET " +

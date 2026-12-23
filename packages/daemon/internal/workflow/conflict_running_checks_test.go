@@ -31,15 +31,12 @@ import (
 // and nothing where every required check passed.
 func TestAConflictPutOffForRunningChecksIsAskedOnceTheyEnd(t *testing.T) {
 	t.Parallel()
-	// The base requires ci and lint. While the head's checks run, no settlement stands for it, so
-	// neither has a pass on it.
 	rules := &record.BaseRules{Required: []string{"ci", "lint"}}
 	running := conflictingRead(rules)
 	running.HeadChecks = record.HeadChecksRunning
 	for _, place := range []struct {
-		name string
-		seed func(t *testing.T) *pgxpool.Pool
-		// at is the phase the ask names, and stands the phase the issue stands in.
+		name       string
+		seed       func(t *testing.T) *pgxpool.Pool
 		at, stands phase.Phase
 	}{
 		{"implementing", func(t *testing.T) *pgxpool.Pool {
@@ -57,8 +54,7 @@ func TestAConflictPutOffForRunningChecksIsAskedOnceTheyEnd(t *testing.T) {
 		for _, ended := range []struct {
 			name    string
 			settled intake.Fact
-			// checks is what the ask names, nil where nothing is asked.
-			checks []string
+			checks  []string
 		}{
 			{"the required check ci failed", settledRunsAt(conflictHead, 1, []record.AttemptRun{{Name: "ci", ID: 1}, {Name: "lint", ID: 2}}, "ci"),
 				[]string{"ci"}},
@@ -84,7 +80,6 @@ func TestAConflictPutOffForRunningChecksIsAskedOnceTheyEnd(t *testing.T) {
 					t.Fatalf("the settlement of the head's checks asked for reads of %v, want one read of sjawhar/legion#42: the conflict put off while they ran is decided again once they end", asked)
 				}
 
-				// The read the settlement owed: the same head, still conflicting, its checks ended.
 				applyRefusingNothing(t, pool, readsAfter(3*time.Minute), conflictingRead(rules))
 				pr := recordedPR(t, pool, "LEGION-208")
 				if pr.HeadSHA != conflictHead || pr.ConflictingHead != conflictHead {
@@ -135,11 +130,9 @@ func TestAConflictPutOffForRunningChecksIsAskedOnceTheyEnd(t *testing.T) {
 func TestASettlementDuringTheConfirmingReadIsDecidedAgain(t *testing.T) {
 	t.Parallel()
 	rules := &record.BaseRules{Required: []string{"ci"}}
-	// stale is the read that confirms the first one conflictConfirmWait after it, made while ci ran.
 	stale := conflictingRead(rules)
 	stale.ReadAt = firstConflictRead.Add(conflictConfirmWait)
 	stale.HeadChecks = record.HeadChecksRunning
-	// owed is the read the settlement owes, made after the settlement, with the head's checks ended.
 	owed := conflictingRead(rules)
 	owed.ReadAt = firstConflictRead.Add(conflictConfirmWait + 2*time.Second)
 	firstRead := func(t *testing.T, pool *pgxpool.Pool) {
@@ -155,8 +148,6 @@ func TestASettlementDuringTheConfirmingReadIsDecidedAgain(t *testing.T) {
 	inImplementing := func(t *testing.T) *pgxpool.Pool {
 		return seedConflictIssue(t, phase.Implementing, "in_progress", record.PullRequest{})
 	}
-	// reviewed is the issue in reviewing after the reviewer's technical handoff at the head, which
-	// decides nothing, applied by an engine whose reads of the merge state are not the settlement's.
 	reviewed := func(t *testing.T) *pgxpool.Pool {
 		pool := seedConflictIssue(t, phase.Reviewing, "needs_review", record.PullRequest{})
 		handing := readsAfter(0)
@@ -167,18 +158,13 @@ func TestASettlementDuringTheConfirmingReadIsDecidedAgain(t *testing.T) {
 	}
 	failed := settledRunsAt(conflictHead, 1, []record.AttemptRun{{Name: "ci", ID: 1}}, "ci")
 	for _, tc := range []struct {
-		name string
-		// seed leaves the issue standing in at before its conflict.
-		seed func(t *testing.T) *pgxpool.Pool
-		at   phase.Phase
-		// conflict leaves the head's conflict on record before the settlement: a first read
-		// waiting for its second, or a confirmed conflict.
+		name     string
+		seed     func(t *testing.T) *pgxpool.Pool
+		at       phase.Phase
 		conflict func(t *testing.T, pool *pgxpool.Pool)
 		settled  intake.Fact
-		// reads are the reads applied after the settlement, in order, and asksAt the one that asks,
-		// len(reads) where none does.
-		reads  []intake.PullRequestMergeability
-		asksAt int
+		reads    []intake.PullRequestMergeability
+		asksAt   int
 	}{
 		{"a first conflicting read, its confirming read applied after the settlement and before the owed read",
 			inImplementing, phase.Implementing, firstRead, failed, []intake.PullRequestMergeability{stale, owed}, 1},

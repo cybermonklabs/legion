@@ -15,20 +15,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// A claim keeps its death's cause through every later ready, and a cause carried no time, so a
-// reader of the state took a death of days before for the reason a worker is not running now
-// (#5349). Each cause is served beside the time the daemon recorded it.
-
-// causeRecordedAt is the moment the tests below record a cause at, and causeReadyAt the agent's
-// ready an hour later.
 var (
 	causeRecordedAt = time.Date(2026, 11, 21, 4, 3, 34, 0, time.UTC)
 	causeReadyAt    = causeRecordedAt.Add(time.Hour)
 )
 
-// steppedClock is the route harness's still clock at a time a test moves: every timer stays armed
-// and never due, as stillClock leaves it, and Now answers the time the test last set, which the
-// machine records each cause and each ready at.
 type steppedClock struct {
 	stillClock
 	mu  sync.Mutex
@@ -47,8 +38,6 @@ func (c *steppedClock) set(now time.Time) {
 	c.now = now
 }
 
-// newSteppedHarness is the route harness whose machines read clock, set at causeRecordedAt. It is
-// set before any claim is created, since a machine takes its dependencies when it is built.
 func newSteppedHarness(t *testing.T) (*harness, *steppedClock) {
 	t.Helper()
 	h := newHarness(t)
@@ -57,9 +46,6 @@ func newSteppedHarness(t *testing.T) (*harness, *steppedClock) {
 	return h, clock
 }
 
-// servedClaimView is the claim view of c as GET /legion/v1/state serves it, decoded as the
-// plugin's reader sees it: c is the implementer of LEGION-209 in a state of that one issue, asked
-// from no pod, as the operator's `legion state --json` asks.
 func servedClaimView(t *testing.T, c supervise.Claim) map[string]any {
 	t.Helper()
 	state := State{Issues: map[string]Issue{"LEGION-209": {
@@ -73,8 +59,6 @@ func servedClaimView(t *testing.T, c supervise.Claim) map[string]any {
 	return views[0]
 }
 
-// listedClaimKeys is token's claim as GET /legion/v1/operator/claims writes it, the body
-// `legion claims list --json` prints, decoded key by key.
 func listedClaimKeys(t *testing.T, h *harness, token claim.Token) map[string]any {
 	t.Helper()
 	recorder := h.operator(http.MethodGet, "/legion/v1/operator/claims", nil)
@@ -96,7 +80,6 @@ func listedClaimKeys(t *testing.T, h *harness, token claim.Token) map[string]any
 	return nil
 }
 
-// wantTimeKey fails unless view carries key as the RFC 3339 time want.
 func wantTimeKey(t *testing.T, what string, view map[string]any, key string, want time.Time) {
 	t.Helper()
 	raw, carried := view[key]
@@ -111,7 +94,6 @@ func wantTimeKey(t *testing.T, what string, view map[string]any, key string, wan
 	}
 }
 
-// wantNoKeys fails where view carries any of keys.
 func wantNoKeys(t *testing.T, what string, view map[string]any, keys ...string) {
 	t.Helper()
 	for _, key := range keys {
@@ -127,6 +109,7 @@ func wantNoKeys(t *testing.T, what string, view map[string]any, keys ...string) 
 // `lastReady` T+1h after it. The claim was never refused a start, so neither view carries a start
 // failure or its time.
 func TestALastDeathCarriesItsTime(t *testing.T) {
+	t.Parallel()
 	h, clock := newSteppedHarness(t)
 	token, _ := h.launch("LEGION-209", claim.RoleImplementer)
 	h.ready(token, "ses_implementer", 1)
@@ -166,6 +149,7 @@ func TestALastDeathCarriesItsTime(t *testing.T) {
 // `lastStartFailureAt` T. Once the agent says it is ready, at T+1h, the claim drops the start
 // failure with its time, and neither view carries either key.
 func TestALastStartFailureCarriesItsTimeUntilReady(t *testing.T) {
+	t.Parallel()
 	h, clock := newSteppedHarness(t)
 	token, err := claim.NewToken(testProject, "LEGION-209", claim.RoleImplementer)
 	if err != nil {

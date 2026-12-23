@@ -16,12 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// planTask is one task of a plan these tests write through the store: its id, each of its steps
-// as `role` or `role:key`, with a leading `+` (plan.JoinMark) on a step that runs together with
-// the step before it, the name of the step's agent beside it, the tasks it needs, and where it
-// stands. The agents are named as given, not by record.NameAgents: seedTasks calls record.PutPlan
-// directly, which writes each step's Agent exactly as the test gives it, so a plan of several
-// tasks of one role names each agent as the test needs.
 type planTask struct {
 	id     string
 	steps  []string
@@ -31,11 +25,6 @@ type planTask struct {
 	place  record.TaskPlace
 }
 
-// seedTasks writes version 1 of the owner's plan of key at generation, holding tasks: each task's
-// block is "Do <id>.", and each step takes the type its role has among Legion's own roles, or, for
-// a role beside them, the type the plan defines it with (planRolesOf). A task whose own steps
-// passed keeps their head, "head-<id>". The store writes each task at the case's place, then
-// updates the issue's copy from those rows (standAsRows). The issue must be recorded.
 func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...planTask) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -77,16 +66,12 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	standAsRows(t, pool, key)
 }
 
-// stepWord is one step word of a planTask or a keyedTask: its role, its agent key ("" for none),
-// and whether a leading plan.JoinMark runs it together with the step before it.
 func stepWord(word string) (role, key string, together bool) {
 	together = strings.HasPrefix(word, plan.JoinMark)
 	role, key, _ = strings.Cut(strings.TrimPrefix(word, plan.JoinMark), ":")
 	return role, key, together
 }
 
-// seedTypeOf is the type of a step of role: the one Legion's roles give it, else the one these
-// tests' plans define it with (testRoleTypes).
 func seedTypeOf(roles map[string]plan.RoleDef, role string) plan.Type {
 	if def, ok := roles[role]; ok {
 		return def.Type
@@ -94,8 +79,6 @@ func seedTypeOf(roles map[string]plan.RoleDef, role string) plan.Type {
 	return testRoleTypes[role]
 }
 
-// onTask runs act in one transaction, as a fact applies it (applyInTx), on the scope of task of key
-// (Engine.scopeOf).
 func onTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, act func(ctx context.Context, tx pgx.Tx, s TaskScope) error) {
 	t.Helper()
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -114,8 +97,6 @@ func onTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, 
 	})
 }
 
-// taskMovesRaw runs one task's transition without settling its GitHub join. It reads the task's
-// own report row and pull request, not those of another task that determines the issue's phase.
 func taskMovesRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, trigger TriggerKind, reason string) {
 	t.Helper()
 	onTask(t, pool, engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
@@ -131,17 +112,12 @@ func taskMovesRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task st
 	})
 }
 
-// taskMoves is taskMovesRaw, then the end of the join of each task whose step waits for one. A
-// move to done starts each task whose needs it made done, and a task that starts on a branch of
-// its own waits for the join of its needs, so the join of each such task ends after the move
-// (joinsEnd), as the outbox's row of it would end it: the test reads the plan as the start left it.
 func taskMoves(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, trigger TriggerKind, reason string) {
 	t.Helper()
 	taskMovesRaw(t, pool, engine, key, task, trigger, reason)
 	joinsEnd(t, pool, engine, key)
 }
 
-// tasksOf is each task of the plan of key at its generation as the store holds it now, by id.
 func tasksOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) map[string]record.PlanTask {
 	t.Helper()
 	issue := issueOf(t, pool, engine, key)
@@ -157,7 +133,6 @@ func tasksOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) map[s
 	return tasksIn(stored)
 }
 
-// assertTask fails unless task of tasks stands in state at place.
 func assertTask(t *testing.T, tasks map[string]record.PlanTask, task string, state record.TaskState, place record.TaskPlace) {
 	t.Helper()
 	got, ok := tasks[task]
@@ -178,7 +153,6 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting})
 	pool, engine, root := f.pool, f.engine, f.issue
-	// A's implementer already passed at the head its reviewer now reads.
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return engine.store.SetPassedHead(t.Context(), tx, root.Key, root.Generation, "a", "head-a")
 	})
@@ -209,7 +183,6 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 		if !moved {
 			t.Fatal("A's approved last step did not pass")
 		}
-		// Read before this transaction settles or commits, and before any TaskJoined fact.
 		stored, err := engine.store.Plan(ctx, tx, root.Key, root.Generation)
 		if err != nil {
 			return err
@@ -239,7 +212,6 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 	if starts := startsOfTask(t, pool, root.Key, claim.RoleTester, "c"); len(starts) != 0 {
 		t.Fatalf("C's tester started before its join ended: %+v", starts)
 	}
-	// Supply the verified ancestry fact first: it cannot replace C's missing attestation.
 	proveTaskHead(t, pool, engine, root.Key, "a")
 	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskPassed, stepPlace(2))
 
