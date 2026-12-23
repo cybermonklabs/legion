@@ -5598,10 +5598,8 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		}
 		m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
 		if errors.Is(err, runtime.ErrStaleHandle) {
+			err = errors.Join(err, m.stopPrevious(starting))
 			return errors.Join(err, m.failWithEngineCause(ctx, CauseLaunchRefused, err.Error(), "stale_handle"))
-		}
-		if errors.Is(err, runtime.ErrRoleUnavailable) && m.deps.RecordEngineEnd != nil {
-			return errors.Join(err, m.failWithEngineCause(ctx, CauseLaunchRefused, err.Error(), "role_unavailable"))
 		}
 		if errors.Is(err, runtime.ErrPreviousTreeInUse) {
 			m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch waits for the previous tree's Sandbox", err,

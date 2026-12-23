@@ -392,9 +392,9 @@ func TestARecordRowInFlightIsNotReadTwice(t *testing.T) {
 			}
 			first, read, _ := readOf("the first batch's read")
 			if !read || first.record == nil || *first.record != (recordIssue{key: recordIssueKey, project: "TT"}) ||
-				first.owner != recordLanePrefix+strconv.FormatInt(id, 10) || first.event.IssueKey != nil || first.event.Project != "" {
+				first.owner != ownerlessLanePrefix+strconv.FormatInt(id, 10) || first.event.IssueKey != nil || first.event.Project != "" {
 				t.Fatalf("the first batch read record event %d as %+v (read %v), want it on its own lane %s%d, about %s of TT, with no issue key or project of its own",
-					id, first, read, recordLanePrefix, id, recordIssueKey)
+					id, first, read, ownerlessLanePrefix, id, recordIssueKey)
 			}
 			if tc.backedOff && (first.attempts != 1 || first.nextAttempt == nil) {
 				t.Fatalf("the first batch read record event %d at attempt %d, next attempt %v, want the backed-off row at attempt 1",

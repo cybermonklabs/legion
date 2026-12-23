@@ -372,7 +372,7 @@ func TestRetroNamedInAPlanUsesItsImplementationLease(t *testing.T) {
 	if err != nil || bundleTokens(t, legacy)[owner] != "implement-token-for-sjawhar" {
 		t.Fatalf("the plan's implementation role retro got no implementation lease: %v", err)
 	}
-	engine, err := bundles.BundleForDefinition(t.Context(), "LEGION-43", claim.RoleRetro, repo, Planned{})
+	engine, err := bundles.BundleForEngine(t.Context(), "LEGION-43", claim.RoleRetro, repo)
 	if err != nil || bundleTokens(t, engine)[owner] != "review-read-for-sjawhar" {
 		t.Fatalf("the engine's built-in retro got no read-only lease: %v", err)
 	}

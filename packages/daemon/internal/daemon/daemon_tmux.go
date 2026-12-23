@@ -325,7 +325,7 @@ func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.
 		_ func() bool) (runtime.Runtime, error) {
 		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, reads, log)
 		opts.StreamAddress, opts.Conns, opts.LaunchGate = streamAddress, listener, launchGate
-		opts.RuntimeTokenFile, opts.PromptComposer, opts.ListedModels = cfg.DispatchRuntimeTokenFile, p.prompts, cfg.ListedModels()
+		opts.RuntimeTokenFile, opts.PromptComposer = cfg.DispatchRuntimeTokenFile, p.prompts
 		if tokens != nil {
 			opts.OverlayGit, opts.OverlayOrigin = reads.tools["git"], cfg.GitOrigin
 			opts.OverlayReadToken = func(ctx context.Context, repo ghrepo.Repository) (string, error) {

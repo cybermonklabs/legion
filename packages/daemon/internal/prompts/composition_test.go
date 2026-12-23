@@ -216,7 +216,6 @@ func TestWorkerA2Composed(t *testing.T) {
 func checkIssueModes(t *testing.T, rows []composeRow) {
 	t.Helper()
 	base, source := syntheticComposer(t)
-	// Keep this check executable on a checkout that predates ForMode.
 	modes, ok := any(base).(interface{ ForMode(string) *Composer })
 	if !ok {
 		t.Fatal("Composer cannot select an issue mode")

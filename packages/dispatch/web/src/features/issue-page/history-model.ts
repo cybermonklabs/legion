@@ -13,7 +13,12 @@ import type {
   MessageRead,
 } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
-import { activityDescription, dateKey, dayLabel } from "../activity/activity-model";
+import {
+  activityDescription,
+  dateKey,
+  dayLabel,
+  ENGINE_COPY_TYPES,
+} from "../activity/activity-model";
 import type { SentencePart } from "../activity/SentenceParts";
 import { keptForRole } from "../conversation/delivery";
 import type { AgentPart } from "../refs/AgentName";
@@ -345,6 +350,7 @@ export function buildHistory(input: HistoryInput): HistoryDay[] {
   // own, it gives the entry that holds the handoff its Pin (`runsOf`).
   const recorded = new Map<string, DispatchEvent>();
   for (const event of ordered) {
+    if (Object.hasOwn(ENGINE_COPY_TYPES, event.type)) continue;
     if (event.type === "handoff.recorded") {
       recorded.set(event.payload.handoff_id, event);
       continue;

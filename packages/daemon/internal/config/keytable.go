@@ -248,14 +248,7 @@ var topLevelKeys = func() []keyDescriptor {
 		{
 			Name: "dispatch", Default: "no runtime credential", RequiredBy: "no",
 			Description: "Dispatch settings used by the workspace runtime.",
-			Read: func(value *yaml.Node, key string, file *fileConfig) error {
-				fields, err := describedMembers(value, key, "dispatch")
-				if err != nil || fields["runtime_token_file"] == nil {
-					return err
-				}
-				file.DispatchRuntimeTokenFile, err = readNonEmptyString(fields["runtime_token_file"], key+".runtime_token_file")
-				return err
-			},
+			Read:        readDispatchSettings,
 		},
 		{
 			Name: "dispatch_token_file", Default: "none: a configured `dispatch_url` is refused without it unless `dispatch_token_broker` is true under `runtime: kubernetes`", RequiredBy: "when `dispatch_url` is configured, unless `dispatch_token_broker` is true under `runtime: kubernetes`",
@@ -602,12 +595,21 @@ func codeWords[W ~string](words []W) string {
 	return strings.Join(quoted, ", ")
 }
 
+func readDispatchSettings(value *yaml.Node, key string, file *fileConfig) error {
+	fields, err := describedMembers(value, key, "dispatch")
+	if err != nil || fields["runtime_token_file"] == nil {
+		return err
+	}
+	file.DispatchRuntimeTokenFile, err = readNonEmptyString(fields["runtime_token_file"], key+".runtime_token_file")
+	return err
+}
+
 // nestedKeys is every mapping whose nested keys carry a description, by the path an operator
 // writes them under. describedMembers looks a group up by that path, so a reader that passes a
 // path this list does not hold is a bug TestNoKeyBypassesTheKeyTable catches, never a value.
 var nestedKeys = []memberGroup{
 	{Path: "dispatch", Members: []member{
-		{Name: "runtime_token_file", Default: "none", RequiredBy: "for runtime handle reads",
+		{Name: "runtime_token_file", Default: "none", RequiredBy: "when the workspace runtime reads a runtime handle",
 			Description: "Path to the workspace runtime's Dispatch access token and bound proof key. Keep it readable only by the runtime identity."},
 	}},
 	{Path: "gates", Members: []member{

@@ -55,7 +55,7 @@ func newRuntimeCommand(stdout io.Writer) *cobra.Command {
 			spec := runtime.SpawnSpec{Issue: work.IssueKey, Role: legionclaim.Role(work.Role), Session: runtime.SessionStart{
 				Issue: work.IssueKey, Role: work.Role, Mode: mode, RuntimeHandle: key,
 			}}
-			preparation := handle.SessionWork{Prompts: composer, Models: cfg.ListedModels()}
+			preparation := handle.SessionWork{Prompts: composer}
 			if work.Checkout != nil {
 				spec.Repository, err = ghrepo.Parse("runtime checkout repository", work.Checkout.Repo)
 				if err != nil {
@@ -101,7 +101,7 @@ func runtimeDiagnosticRoleReader(cfg config.Config, options appauth.Options) (ha
 		return nil, nil, fmt.Errorf("configure the GitHub Review App read lease for role overlays: %w", err)
 	}
 	tokens := appauth.New(apps, options)
-	return handle.NewRoleReader(git, cfg.GitOrigin, nil, func(ctx context.Context, repo ghrepo.Repository) (string, error) {
+	return handle.NewRoleReader(git, cfg.GitOrigin, func(ctx context.Context, repo ghrepo.Repository) (string, error) {
 		lease, err := tokens.ReadToken(ctx, appauth.Review, repo.Owner())
 		if err != nil {
 			return "", fmt.Errorf("get the GitHub Review App read lease for role overlays in %s: %w", repo, err)

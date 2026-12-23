@@ -21,7 +21,6 @@ go_library(
         ":credential",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/ghrepo",
-        "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/prompts",
         "//packages/daemon/internal/runtime",

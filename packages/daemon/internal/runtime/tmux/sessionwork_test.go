@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/handle"
@@ -66,12 +67,12 @@ func TestLaunchPromptCarriesHandleBrief(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.sessionWork = handle.SessionWork{
-		Prompts: composer, Resolver: handle.New(server.URL, path), Models: []string{"configured"},
+		Prompts: composer, Resolver: handle.New(server.URL, path),
 		ReadRole: func(_ context.Context, repo ghrepo.Repository, ref, role string) (string, error) {
 			if repo.String() != "acme/widgets" || ref != base || role != "implementer" {
 				t.Errorf("overlay resolved from %s %q %q, want the handle's checkout and role", repo, ref, role)
 			}
-			return "---\ntype: implementation\nmodel: configured\n---\n" + baseText, nil
+			return baseText, nil
 		},
 	}
 	stale := spec
@@ -97,5 +98,28 @@ func TestLaunchPromptCarriesHandleBrief(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(f.pairs(t), "\n"), token) {
 		t.Fatal("the pane environment must not carry the runtime credential")
+	}
+}
+
+func TestRoleOverlayUsesDaemonGitWithPaneUserConfigured(t *testing.T) {
+	t.Parallel()
+	git := filepath.Join(t.TempDir(), "git")
+	if err := os.WriteFile(git, []byte(`#!/bin/sh
+case " $* " in
+  *" rev-parse "*) printf '1111111111111111111111111111111111111111\n' ;;
+  *" ls-tree "*) printf '100644 blob 1111111111111111111111111111111111111111\t.legion/roles/implementer.md\n' ;;
+  *" cat-file -s "*) printf '19\n' ;;
+  *" cat-file blob "*) printf 'daemon overlay text' ;;
+esac
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := newPaneUserRuntimeWith(t, &paneUserSessions{}, quietLog(), func(opts *Options, _ paneuser.Account) {
+		opts.OverlayGit = git
+		opts.OverlayReadToken = func(context.Context, ghrepo.Repository) (string, error) { return "fixture-token", nil }
+	})
+	got, err := r.sessionWork.ReadRole(t.Context(), ghrepo.MustParse("acme/widgets"), "main", "implementer")
+	if err != nil || got != "daemon overlay text" {
+		t.Fatalf("overlay = %q, %v; want the daemon's Git read", got, err)
 	}
 }

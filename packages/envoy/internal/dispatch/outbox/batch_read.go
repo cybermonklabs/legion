@@ -59,7 +59,7 @@ type pendingEvent struct {
 	// record is the issue a Legion record row (model.RecordEventTypes) is about, nil for every
 	// other row and for a record whose issue is gone. The row is one no issue owns, so the event
 	// keeps no issue key and no project, and every path that reads those sees an ownerless row;
-	// only its owner (recordLanePrefix) and its envelope read this.
+	// only its lane key and its envelope read this.
 	record *recordIssue
 }
 
@@ -71,10 +71,9 @@ type recordIssue struct {
 	project string
 }
 
-// recordLanePrefix is the prefix of a record row's lane key, "record-event:" + the event's id
-// (readRows): each record is a chain of its own, which one batch holds in flight at a time, and
-// readBatchSQL leaves a row another batch holds alone by this key ($4).
-const recordLanePrefix = "record-event:"
+// ownerlessLanePrefix gives an ownerless row that has a publication destination its own lane.
+// The outbox excludes those ids while a batch is publishing them.
+const ownerlessLanePrefix = "ownerless-event:"
 
 // routing is what the batch read off the event's issue when it publishes, not what it was when the
 // event was written: the owner's route (the issue's, or the issue's whose document the event is
@@ -94,8 +93,8 @@ type routing struct {
 // later ones back from its unreached destinations. An event with no owner has no destination and
 // forms no chain, and is read alone. It reads no event of an owner $2 names, the owners the
 // batches running beside this one hold in flight (lanes), so no two batches ever take one owner
-// and an owner waiting on a send holds back only its own events; nor a record row whose lane key
-// ($4, recordLanePrefix, and its id) $2 names. A pending subscription command
+// and an owner waiting on a send holds back only its own events; nor an ownerless row whose
+// lane key ($4, ownerlessLanePrefix, and its id) $2 names. A pending subscription command
 // (api/subscribers.go) is in no index this reads, and neither is a backed-off event of an owner
 // the batch does not choose. Every predicate on pending is spelled as the indexes spell it
 // (migration 20261101143203_outbox_claim), which is what lets Postgres prove the indexes' predicates from the query's.
@@ -179,7 +178,7 @@ const readBatchSQL = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + threadreach.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, ri.key, ri.project_key, e.engine_payload, coalesce(e.engine_project, '')
+	       r.window_size, ri.key, ri.project_key, e.engine_payload, coalesce(e.engine_project, ''), e.engine_issue_key
 	from ranked r
 	cross join lateral (select * from events where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
@@ -232,9 +231,9 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 	defer deps.lanes.unlock()
 	var rows pgx.Rows
 	if len(deps.HoldPublishTypes) == 0 {
-		rows, err = deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix)
+		rows, err = deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, ownerlessLanePrefix)
 	} else {
-		rows, err = deps.Store.Pool.Query(ctx, readHeldBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix, deps.HoldPublishTypes)
+		rows, err = deps.Store.Pool.Query(ctx, readHeldBatchSQL, batchSize, inFlight, model.RecordEventTypes, ownerlessLanePrefix, deps.HoldPublishTypes)
 	}
 	if err != nil {
 		return nil, false, fmt.Errorf("read the outbox's batch: %w", err)
@@ -273,6 +272,7 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			&recordProject,
 			&engine,
 			&item.event.EngineProject,
+			&item.event.EngineIssueKey,
 		); err != nil {
 			// pgx scans positionally and treats a failure as fatal to the cursor, so this row ends
 			// the batch and rows.Err() below repeats the same error. e.id and the owner's last_seq
@@ -295,7 +295,9 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 		}
 		if recordKey != nil && recordProject != nil {
 			item.record = &recordIssue{key: *recordKey, project: *recordProject}
-			item.owner = recordLanePrefix + strconv.FormatInt(item.event.ID, 10)
+		}
+		if item.record != nil || item.event.EngineIssueKey != nil {
+			item.owner = ownerlessLanePrefix + strconv.FormatInt(item.event.ID, 10)
 		}
 		for _, destination := range destinations {
 			if !destination.Valid {

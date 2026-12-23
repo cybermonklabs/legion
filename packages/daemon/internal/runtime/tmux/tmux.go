@@ -71,7 +71,6 @@ type Options struct {
 	StateDir         string
 	RuntimeTokenFile string
 	PromptComposer   *prompts.Composer
-	ListedModels     []string
 	OverlayGit       string
 	OverlayOrigin    workspace.GitOrigin
 	OverlayReadToken func(context.Context, ghrepo.Repository) (string, error)
@@ -356,7 +355,7 @@ type trackedProcess struct {
 	ghRepo            ghrepo.Repository
 	ghDefault         string
 	role              claim.Role
-	definition        *appauth.Planned
+	engineWork        bool
 	paneUserConfirmed bool
 }
 
@@ -463,17 +462,13 @@ func New(opts Options) (*Runtime, error) {
 		}
 	}
 	markers, agents := agentMarkers(opts.Launchers)
-	var overlayHost paneuser.Switch
-	if opts.PaneUser != nil {
-		overlayHost = opts.PaneUser.Switch()
-	}
 	r := &Runtime{
 		socket:   "legion-" + opts.Project,
 		stateDir: opts.StateDir,
 		sessionWork: handle.SessionWork{
 			Resolver: handle.New(opts.DispatchURL, opts.RuntimeTokenFile),
-			Prompts:  opts.PromptComposer, Models: opts.ListedModels,
-			ReadRole: handle.NewRoleReader(opts.OverlayGit, opts.OverlayOrigin, overlayHost, opts.OverlayReadToken),
+			Prompts:  opts.PromptComposer,
+			ReadRole: handle.NewRoleReader(opts.OverlayGit, opts.OverlayOrigin, opts.OverlayReadToken),
 		},
 		streamAddress:           opts.StreamAddress,
 		daemonURL:               opts.DaemonURL,
