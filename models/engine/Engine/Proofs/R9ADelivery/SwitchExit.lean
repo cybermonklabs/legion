@@ -85,7 +85,9 @@ theorem nativeFenceSnapshotsExactDuty (r : Runner Original) {fence old : Nat}
         rw [found]
         rfl
       · change ((world before).dispatch.obligations id).map _ = _
-        simp only [found, Option.map_some, exactKey]
+        rw [found]
+        change some (⟨d.key, d.since, d.deadline, (world before).daemon.nudged id⟩ : NativeDutyDrain.Debt) = _
+        rw [exactKey]
     | refusal id =>
       obtain ⟨d, found, exactKey, _⟩ := owed
       refine ⟨⟨key, 0, d.nextBy, none⟩, rfl, ?_, ?_⟩
@@ -93,7 +95,9 @@ theorem nativeFenceSnapshotsExactDuty (r : Runner Original) {fence old : Nat}
         rw [found]
         rfl
       · change (before.fleet.refusalDuties id).map _ = _
-        simp only [found, Option.map_some, exactKey]
+        rw [found]
+        change some (⟨d.key, 0, d.nextBy, none⟩ : NativeDutyDrain.Debt) = _
+        rw [exactKey]
     | parent parent =>
       obtain ⟨exactKey, _, ⟨d, found⟩, _, _⟩ := owed
       refine ⟨⟨key, d.owedSince, d.deadline, none⟩, rfl, ?_, ?_⟩

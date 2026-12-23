@@ -57,7 +57,12 @@ private theorem typedDrainFrame {s t : NativeDrain.State} {f g : TimedFleet.Stat
     by_cases chosen : i = issue ∧ a = execAddr id
     · obtain ⟨rfl, rfl⟩ := chosen
       exact Or.inr (Or.inr (Or.inr ⟨_, rfl⟩))
-    · exact Or.inl (disposeOtherExecution _ _ chosen)
+    · apply Or.inl
+      apply otherRow
+      intro owns
+      subst i
+      have distinct : execAddr id ≠ a := fun same => chosen ⟨rfl, same.symm⟩
+      simp [NativeDrain.Rows.dispose, put, distinct]
   case finishSwitch => exact Or.inl (R9.handoverKeepsOtherDisposition _ _ _ _ _ _ _ (by intro _ h; cases h))
   case abortSwitch => exact Or.inl (R9.handoverKeepsOtherDisposition _ _ _ _ _ _ _ (by intro _ h; cases h))
 
@@ -121,6 +126,7 @@ theorem executionDispositionHasExactOrigin (r : Runner Original) (start last : N
         r.event m = .drain (.complete issue (.executionGrant, id)) ∨
         ∃ successor, r.event m = .drain (.transfer issue (.executionGrant, id) successor)) := by
   obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
   induction k with
   | zero => cases fresh.symm.trans settled
   | succ k ih =>

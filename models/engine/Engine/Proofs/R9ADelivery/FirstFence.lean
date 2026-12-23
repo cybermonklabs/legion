@@ -93,6 +93,7 @@ theorem firstFenceWithStableNativePrefix (r : Runner Original) {limits : Limits}
         (∀ j, start ≤ j → j ≤ fence → NativeWindowAt (r.state j) issue epoch) ∧
         ∃ target, IssueFenceAt r issue epoch fence .a2 target ∧
           ((r.state (fence + 1)).native.drain.ledger (timed (r.state (fence + 1))) issue).epoch = epoch + 1 := by
+    induction k with
     | zero =>
       refine Or.inl ?_
       intro j later earlier

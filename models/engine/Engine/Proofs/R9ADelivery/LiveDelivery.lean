@@ -6,6 +6,8 @@ import Engine.Proofs.R9.NativeStampFrame
 import Engine.Proofs.R9A.DutyClockFrame
 import Engine.Proofs.R9A.CurrentRunFrame
 import Engine.Proofs.R9ADelivery.FirstFence
+import Engine.Proofs.R9ADelivery.RegisteredWait
+import Engine.Proofs.R9ADelivery.AttemptVacancy
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -260,6 +262,33 @@ theorem workDepartureUnderRegisteredWait (r : Runner Original) (input : InputTra
     (Or.inr (Or.inr ⟨ask, registered, unanswered, held, workWaitDeliveryDebt r input boot daemon wake _ key id ongoing⟩))
 
 #print axioms workDepartureUnderRegisteredWait
+
+/-- On an actual ordinary architect end in the current native run, a
+work duty either was delivered or retains the exact clock and is owed
+to a retry or held by its actual unanswered registration. -/
+theorem ordinaryWorkDepartureKeepsExactDebt (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (daemon : DaemonService r) (wake : WakeProgress r (project r input))
+    {n m attempt id : Nat} {key : EscalationKey} (later : n ≤ m)
+    (opened : DutyOpen (r.state n) key (.work id))
+    (reader : (world (r.state m)).currentArchitect key attempt)
+    (ended : (world (r.state (m + 1))).daemon.attempts attempt = some ⟨key, .architect, .ended⟩)
+    (accountable : ∀ h, n ≤ h → h ≤ m → ActiveDeliveryReader (r.state h) key attempt)
+    (current : (timed (r.state (m + 1))).current key)
+    (held : (fleet (r.state (m + 1))).hasAdmittedSlot key)
+    (native : RuleRunner.nativeDeciderOwns (r.state (m + 1)).native.drain (timed (r.state (m + 1))) key) :
+    DeliveryOutcome r (project r input) n key (.work id) ∨
+      DepartedDuty r (project r input) n key (.work id) attempt := by
+  have gone : ¬ (world (r.state (m + 1))).currentArchitect key attempt := by
+    intro still
+    have impossible := congrArg Attempt.phase (Option.some.inj (ended.symm.trans still.2))
+    cases impossible
+  have vacant := exactArchitectEndLeavesVacancy r boot m key attempt reader ended
+  rcases vacantNativeIssueOwesOrWaits r boot (m + 1) key current held native vacant with owes | ⟨ask, waiting, answer⟩
+  · exact accountableDepartureKeepsDebt later reader gone accountable
+      (workDutyClockPersists r n (m + 1) key id opened (by omega)) (Or.inl owes)
+  · exact workDepartureUnderRegisteredWait r input boot daemon wake later opened reader gone accountable waiting answer held
+
+#print axioms ordinaryWorkDepartureKeepsExactDebt
 
 #print axioms deliveryOrFirstReaderCut
 
