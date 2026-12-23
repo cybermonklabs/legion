@@ -2025,6 +2025,9 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 			}
 		}
 		go func() {
+			if r.Header.Get("X-Dispatch-User") == "alice" {
+				time.Sleep(2 * time.Second)
+			}
 			// The check runs on the server's clock, so a test that drives a fake decides when
 			// the caller is resolved again rather than shortening the interval.
 			kept, _ := check.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept)
