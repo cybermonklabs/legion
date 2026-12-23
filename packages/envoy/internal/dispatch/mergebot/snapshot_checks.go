@@ -9,6 +9,8 @@ import "github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 type SnapshotChecks struct {
 	Head                        string   // ChecksHead
 	Failed, Running, Successful []string // FailedChecks, RunningChecks, SuccessfulChecks
+	Passed                      []string
+	SkippedRunIDs               map[string]uint64
 	Statuses                    []string // StatusContexts
 }
 
@@ -16,5 +18,5 @@ type SnapshotChecks struct {
 // a head the pull request has moved past, and the gate must see that to fail closed.
 func SnapshotChecksOf(pr mergewindow.PullRequest) SnapshotChecks {
 	return SnapshotChecks{Head: pr.ChecksHead, Failed: pr.FailedChecks, Running: pr.RunningChecks, Successful: pr.SuccessfulChecks,
-		Statuses: pr.StatusContexts}
+		Passed: pr.PassedChecks, SkippedRunIDs: pr.SkippedRunIDs, Statuses: pr.StatusContexts}
 }

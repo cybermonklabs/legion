@@ -164,6 +164,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_PROJECT_OWNER_FALLBACK":              {"invalid-secret", nil},
 	"DISPATCH_SPEC_ROOTS":                          {"invalid-secret", nil},
 	"DISPATCH_PARENT_STATUS_RULE_PROJECTS":         {"invalid-secret", nil},
+	"DISPATCH_CI_ABSENCE_WRITES":                   {"invalid-secret", nil},
 	"DISPATCH_MIGRATE_STEP":                        {"invalid-secret", nil},
 	"DISPATCH_APP_PEM_B64":                         {"invalid-secret", map[string]string{"DISPATCH_APP_CLIENT_ID": "client"}},
 	"DISPATCH_APP_ID":                              {"invalid-secret", map[string]string{"DISPATCH_APP_CLIENT_ID": "client"}},
