@@ -49,7 +49,7 @@ import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversati
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
-import { InboxDrawer } from "./features/inbox/InboxDrawer";
+import { LazyInboxDrawer, preloadInboxDrawer } from "./features/inbox/inbox-drawer-loader";
 import {
   useDrawnInboxCount,
   useInboxCount,
@@ -552,7 +552,7 @@ function ShellReads(): null {
 function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const queryClient = useQueryClient();
   const [navigationOpen, setNavigationOpen] = useState(false);
-  const [inboxDrawerOpen, setInboxDrawerOpen] = useState(false);
+  const [inboxDrawer, setInboxDrawer] = useState<"unopened" | "open" | "closed">("unopened");
   const [barOpen, setBarOpen] = useState(false);
   useRecordRecents();
   const [sidebarHidden, setSidebarHidden] = useUserPreference(
@@ -765,7 +765,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       id: "inbox-drawer",
       keys: "i",
       label: "Open the inbox",
-      run: () => setInboxDrawerOpen((open) => !open),
+      run: () => {
+        void preloadInboxDrawer();
+        setInboxDrawer((state) => (state === "open" ? "closed" : "open"));
+      },
       when: () => !routeIsInbox(location.pathname),
     },
     {
@@ -854,7 +857,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       onClose={() => setNavigationOpen(false)}
       onCreateIssue={() => setCreateOpen(true)}
       onHideSidebar={() => setSidebarHidden(true)}
-      onOpenInboxDrawer={() => setInboxDrawerOpen(true)}
+      onOpenInboxDrawer={() => setInboxDrawer("open")}
       onSearch={() => setBarOpen(true)}
       onSignOut={() => {
         if (askingTabs) return;
@@ -946,7 +949,9 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                     <button
                       aria-label="Peek at the inbox without leaving this page"
                       className={`whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${railHoverBg}`}
-                      onClick={() => setInboxDrawerOpen(true)}
+                      onClick={() => setInboxDrawer("open")}
+                      onFocus={preloadInboxDrawer}
+                      onPointerEnter={preloadInboxDrawer}
                       type="button"
                     >
                       Peek
@@ -1086,7 +1091,16 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           </ErrorBoundary>
         </PageReadTogether>
         <SearchPalette onClose={() => setBarOpen(false)} open={barOpen} />
-        <InboxDrawer onClose={() => setInboxDrawerOpen(false)} open={inboxDrawerOpen} />
+        {inboxDrawer !== "unopened" ? (
+          <ErrorBoundary region="the Inbox drawer" resetKey={location.pathname}>
+            <Suspense fallback={null}>
+              <LazyInboxDrawer
+                onClose={() => setInboxDrawer("closed")}
+                open={inboxDrawer === "open"}
+              />
+            </Suspense>
+          </ErrorBoundary>
+        ) : null}
         <ShortcutHelp onClose={() => setHelpSnapshot(null)} snapshot={helpSnapshot} />
         {createOpen ? (
           <CreateIssueDialog

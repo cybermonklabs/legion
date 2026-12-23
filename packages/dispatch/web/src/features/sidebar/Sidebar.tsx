@@ -26,6 +26,7 @@ import { useLiveViews } from "../agent-view/live-views";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "../agents/unread";
 import { InboxCountBadge } from "../inbox/InboxCountBadge";
+import { preloadInboxDrawer } from "../inbox/inbox-drawer-loader";
 import { useDrawnInboxCount } from "../inbox/useInboxCount";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { PRIORITIES_PATH } from "../priorities/priority-routes";
@@ -245,6 +246,8 @@ export function Sidebar({
               aria-label="Peek at the inbox without leaving this page"
               className={`mt-1 shrink-0 rounded px-2 py-1.5 text-sm font-medium ${railSecondaryText} ${railHoverBg} ${railHoverText}`}
               onClick={onOpenInboxDrawer}
+              onFocus={preloadInboxDrawer}
+              onPointerEnter={preloadInboxDrawer}
               type="button"
             >
               Peek
