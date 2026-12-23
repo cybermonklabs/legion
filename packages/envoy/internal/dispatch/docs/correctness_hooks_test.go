@@ -142,7 +142,7 @@ func TestALayoutReportsItsAddedBytes(t *testing.T) {
 	if added.Blocks == 0 || added.Bytes == 0 || total != added.Bytes {
 		t.Fatalf("the layout reports %+v, want nonempty blocks and parts summing to bytes", added)
 	}
-	for _, part := range []string{"weights", "transaction reader", "stored readings", "re-read cache"} {
+	for _, part := range []string{"block records", "transaction reader", "stored readings", "re-read cache"} {
 		if _, held := added.Parts[part]; !held {
 			t.Errorf("the layout reports no part %q", part)
 		}

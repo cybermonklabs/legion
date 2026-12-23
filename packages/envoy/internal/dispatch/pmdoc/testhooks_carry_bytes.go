@@ -1,17 +1,24 @@
 package pmdoc
 
-import "unsafe"
+import (
+	"slices"
+	"unsafe"
+)
 
-// AddedBytesForTest is the block count of l and the bytes its carry units hold, under "carry
-// inputs" (the carry units, their nodes, variants, escapes and structural records) and "ask
-// wording digests" (the wording records of the asks they hold), each byte counted once: the
-// census its render recorded, and the units MeasureBlocks measured beside it where it measured
-// them. A nil layout holds none.
+// AddedBytesForTest is the block count of l and the bytes of each value it holds of its blocks
+// beside main's ends and flags, by part. "carry inputs" (the carry units, their nodes, variants,
+// escapes and structural records) and "ask wording digests" (the wording records of the asks they
+// hold) are each counted once: the census its render recorded, and the units MeasureBlocks
+// measured beside it where it measured them. The other parts are the measured records
+// (MeasureBlocks), the footnote labels and marked blocks the render recorded, the span charges,
+// the transaction reader's refusals and the totals a splice keeps; each part is named even where
+// it holds nothing. A nil layout holds none.
 func (l *Layout) AddedBytesForTest() (int, map[string]int) {
 	parts := map[string]int{}
 	if l == nil {
 		return 0, parts
 	}
+	parts["carry inputs"], parts["ask wording digests"] = 0, 0
 	var units []blockCarryUnit
 	// The entries of the census and of the measured records are counted by length: their spare
 	// capacity is how each was built (a render appends one unit at a time, a splice sizes it for
@@ -65,6 +72,36 @@ func (l *Layout) AddedBytesForTest() (int, map[string]int) {
 			parts["carry inputs"] += len(variant.text) + carryEscapesBytesForTest(variant.escapes)
 		}
 	}
+	records := l.recorded()
+	parts["block records"] += sliceBytesForTest(records.blocks) + sliceBytesForTest(records.since)
+	parts["stored readings"] += sliceBytesForTest(records.stored)
+	parts["uncreatable elements"] += sliceBytesForTest(records.uncreatable)
+	for _, block := range records.uncreatable {
+		parts["uncreatable elements"] += sliceBytesForTest(block.elements)
+	}
+	parts["carried state"] += sliceBytesForTest(records.carried)
+	parts["declared question blocks"] += sliceBytesForTest(records.questions)
+	for _, declared := range records.questions {
+		parts["declared question blocks"] += len(declared.question.ID) + len(declared.question.CopiedFrom)
+	}
+	parts["stored ask attributes"] += sliceBytesForTest(records.askAttributes)
+	parts["marked check"] += sliceBytesForTest(records.checkMarks)
+	for _, block := range records.checkMarks {
+		parts["marked check"] += stringSliceBytesForTest(block.ids)
+	}
+	parts["footnote labels"] += sliceBytesForTest(l.labels) + sliceBytesForTest(l.sources)
+	for _, block := range slices.Concat(l.labels, l.sources) {
+		parts["footnote labels"] += stringSliceBytesForTest(block.labels)
+	}
+	parts["marked blocks"] += sliceBytesForTest(l.marked)
+	parts["span charges"] += sliceBytesForTest(l.charges)
+	parts["transaction reader"] += sliceBytesForTest(l.readerRefused) + sliceBytesForTest(l.readerErrors)
+	partial := 0
+	if l.partial != nil {
+		partial = int(unsafe.Sizeof(*l.partial)) + sliceBytesForTest(l.partial.totals.UncreatableElements) +
+			len(l.partial.blocks)*int(unsafe.Sizeof(0)+unsafe.Sizeof(measuredBlock{})) + sliceBytesForTest(l.partial.rerendered)
+	}
+	parts["partial records"] = partial
 	return len(l.ends), parts
 }
 

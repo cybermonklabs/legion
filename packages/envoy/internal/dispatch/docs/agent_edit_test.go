@@ -2446,12 +2446,10 @@ func TestTheLayoutsAddedBytesOnTheProseFixture(t *testing.T) {
 	t.Logf("the layout of the 1 MiB prose fixture: %d blocks, %d added bytes (%d per block), by part: %v",
 		added.Blocks, added.Bytes, added.Bytes/added.Blocks, added.Parts)
 	for _, part := range []string{
-		"span charges", "spanless padding", "padding", "weights", "node counts", "task counts",
-		"reads back", "measurement parse", "uncreatable elements", "footnote labels",
-		"stored ask attributes", "ask wording digests", "marked check", "transaction reader",
-		"pointer counts", "mention candidates", "declared question blocks", "since",
-		"cached sums", "node flags", "parents", "changed versions", "other renderer", "joined",
-		"cache stand", "offset permutation", "innermost holders", "re-read cache",
+		"carry inputs", "ask wording digests", "block records", "stored readings",
+		"uncreatable elements", "carried state", "declared question blocks", "stored ask attributes",
+		"marked check", "footnote labels", "marked blocks", "span charges", "transaction reader",
+		"partial records", "re-read cache",
 	} {
 		if _, named := added.Parts[part]; !named {
 			t.Errorf("the layout's added bytes name no part %q, which this issue's values hold", part)
