@@ -5,6 +5,7 @@ import Engine.Proofs.R9ARecovery.FailureGate
 import Engine.Proofs.R9ARecovery.FailureHistory
 import Engine.Proofs.R9ARecovery.FailureWrite
 import Engine.Proofs.R9ARecovery.ActionHistory
+import Engine.Proofs.R9ARecovery.AskCutover
 
 namespace Engine.V7.Contracts.Proofs.R9ARecovery
 
