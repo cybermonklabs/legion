@@ -223,9 +223,11 @@ func TestTheSpecAndPlanVersionsOfAnIssue(t *testing.T) {
 // reads in memory that grows with its events, not with their square: TL-90, filed with its spec and
 // given 2,500 documents of no role and a second version of each, stored in events.issue_facts, reads
 // as its spec's one version through events.document_versions in under 64 MiB, as the query log
-// counts it (8 MiB on a dev box). Control: the view of 20261222063651_versions_prompts_blockers, made
-// again in the control database, gives the same row and takes more than 256 MiB (402 MiB on a dev
-// box), as it looked each event's document up in a copy of the issue's every document id.
+// counts it (8 MiB on a dev box, 7 MiB on CI's ClickHouse 26.8.34.13). Control: the view of
+// 20261222063651_versions_prompts_blockers, made again in the control database, gives the same row
+// in more than 256 MiB (402 MiB on a dev box) or fails at a memory limit (code 241, as on CI's server
+// of an 858,993,459-byte cap), as it looked each event's document up in a copy of the issue's every
+// document id; any other failure of it fails the test.
 func TestTheDocumentVersionsOfAnIssueReadInLinearMemory(t *testing.T) {
 	store := versionsBlockersStore(t)
 	admin := store.Client(telemetrytest.Admin)
@@ -252,14 +254,18 @@ func TestTheDocumentVersionsOfAnIssueReadInLinearMemory(t *testing.T) {
 	if err := admin.Exec(t.Context(), old); err != nil {
 		t.Fatalf("make control.document_versions: %v", err)
 	}
-	// read answers one read's rows and the memory the query log gives it, in MiB, which the log can
-	// take a moment after the answer: each try flushes the logs and reads again.
-	read := func(view string) (string, int) {
+	// read reads TL-90's versions through view as the admin login and answers its rows and the
+	// memory the query log gives the read, in MiB, which the log can take a moment after the answer:
+	// each try flushes the logs and reads again. A read that fails answers its error alone.
+	read := func(view string) (string, int, error) {
 		t.Helper()
 		comment := "document-versions-" + uuid.NewString()
-		rows := store.Query(t, telemetrytest.Admin, "SELECT document, artifact_id, version FROM "+view+" WHERE project = 'TL' AND issue_key = 'TL-90' "+
-			"SETTINGS log_comment = '"+comment+"', max_threads = 2, max_memory_usage = 800000000")
-		return rows, testwait.Until(t, "the query log's row of the read "+comment, func() (int, bool) {
+		rows, err := admin.Query(t.Context(), "SELECT document, artifact_id, version FROM "+view+" WHERE project = 'TL' AND issue_key = 'TL-90' "+
+			"SETTINGS log_comment = '"+comment+"', max_threads = 2, max_memory_usage = 800000000 FORMAT TabSeparated")
+		if err != nil {
+			return "", 0, err
+		}
+		return strings.TrimSuffix(rows, "\n"), testwait.Until(t, "the query log's row of the read "+comment, func() (int, bool) {
 			if err := admin.Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
 				t.Fatal(err)
 			}
@@ -272,18 +278,31 @@ func TestTheDocumentVersionsOfAnIssueReadInLinearMemory(t *testing.T) {
 				t.Fatal(err)
 			}
 			return mib, true
-		})
+		}), nil
 	}
 	const want = "spec\tspec-90\t1"
-	rows, mib := read("events.document_versions")
+	rows, mib, err := read("events.document_versions")
+	if err != nil {
+		t.Fatalf("read TL-90's versions through events.document_versions: %v", err)
+	}
 	t.Logf("TL-90's versions read in %d MiB", mib)
 	if rows != want || mib >= 64 {
 		t.Errorf("events.document_versions of TL-90 gives %q in %d MiB, want %q in under 64 MiB", rows, mib, want)
 	}
-	rows, mib = read("control.document_versions")
-	t.Logf("control: the view before 20261223150000_document_versions_linear reads TL-90's versions in %d MiB", mib)
-	if rows != want || mib <= 256 {
-		t.Errorf("control: the view before the linear one gives %q in %d MiB, want %q in more than 256 MiB", rows, mib, want)
+	// The control's read either finishes in more than 256 MiB or fails at a memory limit (the
+	// query's or the server's: CI's server, capped at 858,993,459 bytes, refuses it); any other
+	// failure fails the test.
+	rows, mib, err = read("control.document_versions")
+	switch {
+	case telemetry.IsCode(err, memoryLimitExceeded):
+		t.Logf("control: the view before 20261223150000_document_versions_linear fails to read TL-90's versions at a memory limit: %v", err)
+	case err != nil:
+		t.Errorf("control: the view before the linear one fails to read TL-90's versions with %v, want more than 256 MiB or a memory limit (code %d)", err, memoryLimitExceeded)
+	default:
+		t.Logf("control: the view before 20261223150000_document_versions_linear reads TL-90's versions in %d MiB", mib)
+		if rows != want || mib <= 256 {
+			t.Errorf("control: the view before the linear one gives %q in %d MiB, want %q in more than 256 MiB or a memory limit (code %d)", rows, mib, want, memoryLimitExceeded)
+		}
 	}
 }
 
