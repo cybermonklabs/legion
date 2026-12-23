@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -1781,8 +1782,9 @@ func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 //
 // No row ends a statement with a bound shorter than production's, so no row waits on the wall
 // clock or on load:
-//   - the stand-in (boundEndsOneStatementTx) answers a `set`, the savepoint, the lock bound's set
-//     or a statement that ends the savepoint with the bound's 57014, unsent;
+//   - the stand-in (boundEndsOneStatementTx) answers a `set`, the read of the snapshot's grants,
+//     the savepoint, the lock bound's set or a statement that ends the savepoint with the bound's
+//     57014, unsent;
 //   - the stand-in sends, in place of the progress read, a statement that cancels its own backend
 //     (statementCancellingItself), so Postgres raises a real 57014 on that one statement
 //     inside the savepoint, and the row requires the read itself to have got that 57014;
@@ -1872,6 +1874,15 @@ func TestEachStatementOfASearchTransactionAnswersItsBound(t *testing.T) {
 		return statementEnded{err: served.setSearchScanAtACut(atCut, &boundEndsOneStatementTx{Tx: tx, statement: statement},
 			parametersOn(atCut).readScan(searchMeaningScan), whole)}
 	}
+	// inTheGrantsRead reads alice's grants on the search's transaction at the cut as a search reads
+	// them (searchSnapshotRead), with the meaning statement's share as runMeaningSearch passes it.
+	// alice is a request's caller (withRequestViewer): the read of a viewer held for no credential
+	// (withHeldViewer), as searchedAtCut carries, sends no statement (snapshotViewerOf).
+	inTheGrantsRead := func(t *testing.T, statement string) statementEnded {
+		standIn := &boundEndsOneStatementTx{Tx: beginRead(t, atCut), statement: statement}
+		_, _, err := served.searchSnapshotRead(withRequestViewer(atCut, model.BrowserActor("alice")), standIn, share)
+		return statementEnded{err: err}
+	}
 	inTheProgressRead := func(ctx context.Context) func(*testing.T, string) statementEnded {
 		return func(t *testing.T, statement string) statementEnded {
 			return readProgress(t, ctx, &boundEndsOneStatementTx{statement: statement})
@@ -1945,6 +1956,8 @@ func TestEachStatementOfASearchTransactionAnswersItsBound(t *testing.T) {
 		{name: "at a cut, the deadline record", caller: atCut, ends: searchDeadlineSetting(whole), end: inTheSettings,
 			fails: true, timeout: true, bound: whole, spent: true},
 		{name: "at a cut, a scan setting", caller: atCut, ends: searchMeaningScan[1], end: inTheSettings,
+			fails: true, timeout: true, bound: whole, spent: true},
+		{name: "at a cut, the read of the snapshot's grants", caller: atCut, ends: access.VisibleProjectsSQL, end: inTheGrantsRead,
 			fails: true, timeout: true, bound: whole, spent: true},
 		{name: "at a cut, the progress read's savepoint", caller: atCut, ends: embeddingProjectKeysFilledSavepoint, end: inTheProgressRead(atCut),
 			fails: true, timeout: true, bound: whole, spent: true},

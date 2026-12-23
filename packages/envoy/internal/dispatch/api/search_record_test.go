@@ -1452,25 +1452,9 @@ func TestASearchAtACutEndedBeforeItsMeaningStatementRecordsNoVectorSet(t *testin
 			if row.hold != "" {
 				defer holdLock(t, w.database, row.hold)()
 			}
-			request := newDispatchRequest(t, http.MethodGet, withAsOf(t, "/api/v1/search/results?"+query.Encode(), cut), nil, "alice")
-			answered := make(chan *httptest.ResponseRecorder, 1)
-			go func() {
-				recorder := httptest.NewRecorder()
-				w.handler.ServeHTTP(recorder, request)
-				answered <- recorder
-			}()
+			answered := serveRequest(t, w.handler, http.MethodGet, withAsOf(t, "/api/v1/search/results?"+query.Encode(), cut), nil, "alice")
 			if row.held != nil {
-				testwait.Until(t, "the tracer to hold the row's statement, or the search to answer", func() (string, bool) {
-					select {
-					case <-row.held.reached:
-						return "the tracer holds it", true
-					case early := <-answered:
-						t.Fatalf("the search at the cut answered before the tracer held the row's statement: status=%d body=%s",
-							early.Code, early.Body.String())
-					default:
-					}
-					return "the tracer holds no statement yet", false
-				})
+				awaitReadHeld(t, row.held.reached, answered, "the tracer to hold the row's statement")
 				fake.Advance(row.whole + 2*searchTransactionMargin)
 			}
 			answer := testwait.Receive(t, "the search at the cut to answer", answered)

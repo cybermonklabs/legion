@@ -479,8 +479,8 @@ func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 // verdict reads the budget the read sent, never how long it took.
 const readBoundLeft = 200 * time.Millisecond
 
-// awaitReadHeld waits until held closes, the read the closure trace holds being held, and fails
-// at once should the read answer first; what names the hold.
+// awaitReadHeld waits until held closes, a tracer holding a statement of the read, and fails at
+// once should the read answer first; what names the hold.
 func awaitReadHeld(t *testing.T, held <-chan struct{}, answered <-chan *httptest.ResponseRecorder, what string) {
 	t.Helper()
 	testwait.Until(t, what, func() (string, bool) {

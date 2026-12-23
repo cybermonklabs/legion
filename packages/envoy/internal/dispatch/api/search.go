@@ -1458,15 +1458,15 @@ func (s *server) searchLeftOf(share, left time.Duration) searchBound {
 //     before any of them ran, is labelled as the first set's. Other errors go back as they came.
 //   - The deadline record (searchDeadlineSetting): the server-held bound the first `set` set just
 //     before it, and D. Its 57014 is spent and names cutBound.
+//   - The read of the snapshot's grants (snapshotViewerOf, on leftQueryer): right after
+//     searchStatementLeft in one pipeline with it, so what is left of the deadline, and D. Its
+//     57014 is spent and names cutBound (searchSnapshotRead).
 //   - The connection check and the scan settings, the progress read's SAVEPOINT, its lock_timeout
 //     set, the read, and the RELEASE that ends the savepoint: each right after searchStatementLeft
 //     in one pipeline with it, so what is left of the deadline, and D. A 57014 is spent and names
 //     cutBound, no fallback. A failed SAVEPOINT or setting before it ends the search with its error;
 //     the read's 57014 ends the search, spent; the read's other failures, its lock bound's 55P03
 //     among them, answer false and the search goes on (embeddingProjectKeysFilled).
-//   - The read of the snapshot's grants (snapshotViewerOf, on leftQueryer): right after
-//     searchStatementLeft in one pipeline with it, so what is left of the deadline, and D. Its
-//     57014 is spent and names cutBound (searchSnapshotRead).
 //   - The ROLLBACK TO that ends the savepoint goes alone, under the setting before it, and D
 //     (endEmbeddingProjectKeysFilledReadAtACut says why); the RELEASE after it has a setting of its
 //     own. Its 57014 is spent and names cutBound; an error of the savepoint's end ends the search.
@@ -1508,16 +1508,6 @@ func (s *server) searchEndedUnder(ctx context.Context, err error, under searchBo
 		return err
 	}
 	return &endedSearchStatement{under: under, err: err}
-}
-
-// searchSnapshotRead is what a search's read of its snapshot's grants (snapshotViewerOf) runs on
-// and the bound its error names: at a cut, leftQueryer and the transaction's deadline, since the
-// read runs right after searchStatementLeft; at the present, tx itself and the statement's bound.
-func (s *server) searchSnapshotRead(ctx context.Context, tx pgx.Tx, bound time.Duration) (store.Queryer, searchBound) {
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		return leftQueryer{tx: tx}, s.searchDeadlineAtACut()
-	}
-	return tx, searchShare(bound)
 }
 
 func searchBoundSpent(err error) bool {
@@ -1682,6 +1672,20 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 	return tx, nil
 }
 
+// searchSnapshotRead is the read of the caller's grants on tx that beginSearchScan describes, as
+// runKeywordSearch and runMeaningSearch make it, its error labelled with the bound it ran under
+// (searchEndedUnder): at a cut on leftQueryer, right after searchStatementLeft, so under what is
+// left of the transaction's deadline; at the present on tx itself, under the statement's bound.
+func (s *server) searchSnapshotRead(ctx context.Context, tx pgx.Tx, bound time.Duration) (context.Context, model.Viewer, error) {
+	var q store.Queryer = tx
+	under := searchShare(bound)
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		q, under = leftQueryer{tx: tx}, s.searchDeadlineAtACut()
+	}
+	read, viewer, err := snapshotViewerOf(ctx, q)
+	return read, viewer, s.searchEndedUnder(ctx, err, under)
+}
+
 // setSearchScanAtACut sends tx, a search transaction at a cut, its settings in one pipeline
 // (store.Pipeline): statement_timeout set to bound, the record of the transaction's deadline,
 // bound past its begin (searchDeadlineSetting), and each setting of scan right after
@@ -1835,17 +1839,8 @@ type leftRow struct {
 
 func (r leftRow) Scan(dest ...any) error {
 	_, err := queryWithin(r.ctx, r.tx, searchStatementLeft, func(rows pgx.Rows) error {
-		if !rows.Next() {
-			if err := rows.Err(); err != nil {
-				return err
-			}
-			return pgx.ErrNoRows
-		}
-		if err := rows.Scan(dest...); err != nil {
-			return err
-		}
-		rows.Close()
-		return rows.Err()
+		_, err := pgx.CollectOneRow(rows, func(row pgx.CollectableRow) (struct{}, error) { return struct{}{}, row.Scan(dest...) })
+		return err
 	}, r.sql, r.args...)
 	return err
 }
@@ -3679,9 +3674,8 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	// The statement binds the grants of this transaction (beginSearchScan says why), not the read
 	// its caller made before it opened.
-	q, under := s.searchSnapshotRead(ctx, tx, bound)
-	if ctx, parameters.viewer, err = snapshotViewerOf(ctx, q); err != nil {
-		return displaymodel.SearchResponse{}, s.searchEndedUnder(ctx, err, under)
+	if ctx, parameters.viewer, err = s.searchSnapshotRead(ctx, tx, bound); err != nil {
+		return displaymodel.SearchResponse{}, err
 	}
 	statement := parameters.keywordStatement()
 	arguments := searchQueryArguments(ctx, parameters)
@@ -3787,9 +3781,8 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	// Every statement here binds the grants of this transaction (beginSearchScan says why), not the
 	// read its caller made before it opened.
-	q, under := s.searchSnapshotRead(ctx, tx, bound)
-	if ctx, parameters.viewer, err = snapshotViewerOf(ctx, q); err != nil {
-		return displaymodel.SearchResponse{}, s.searchEndedUnder(ctx, err, under)
+	if ctx, parameters.viewer, err = s.searchSnapshotRead(ctx, tx, bound); err != nil {
+		return displaymodel.SearchResponse{}, err
 	}
 	var statement, shape string
 	if atCut {

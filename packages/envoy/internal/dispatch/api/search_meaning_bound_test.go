@@ -1337,12 +1337,14 @@ func TestBoundLeftBetweenRefusesAPageBeforeTheReadAndAFreshBound(t *testing.T) {
 // leaves the meaning statement 9 s, keeps the share in force however long the begin took; and a
 // keyword budget of 100 ms, which Postgres's clock in the transaction, the clock the setting reads
 // what is left on, has run past twice over before the setting, leaves less than the share, so what
-// is left is in force however fast the machine is. At a cut the store refuses the list of
-// statements beginSearchScan sends the settings in at the present (asof.Bind), so they go in one
-// pipeline there (setSearchScanAtACut): a scan whose settings went in one Exec would fail to begin
-// here. Each scan is begun on a context that carries a cut, and its settings are read inside it,
-// the meaning scan's two index settings with them, and the server's own defaults on the pool after
-// it: every setting is local to the transaction.
+// is left is in force however fast the machine is. Where what is left is in force, the limit is at
+// least what is left as the row reads it in the same query as the limit, since the setting read
+// Postgres's clock before that read. At a cut the store refuses the list of statements
+// beginSearchScan sends the settings in at the present (asof.Bind), so they go in one pipeline there
+// (setSearchScanAtACut): a scan whose settings went in one Exec would fail to begin here. Each scan
+// is begun on a context that carries a cut, and its settings are read inside it, the meaning scan's
+// two index settings with them, and the server's own defaults on the pool after it: every setting
+// is local to the transaction.
 func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
@@ -1386,15 +1388,16 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 				t.Fatalf("begin the %s scan at a cut: %v", scan.name, err)
 			}
 			defer func() { _ = tx.Rollback(context.Background()) }()
-			left := func(where string) (recorded, timeout float64) {
+			left := func(where string) (recorded, timeout, remaining float64) {
 				t.Helper()
 				if err := tx.QueryRow(context.Background(), `select current_setting('`+searchDeadlineParameter+`')::numeric - extract(epoch from transaction_timestamp()) * 1000,
-					extract(epoch from current_setting('statement_timeout')::interval) * 1000`).Scan(&recorded, &timeout); err != nil {
-					t.Fatalf("read the %s scan's deadline and statement_timeout %s: %v", scan.name, where, err)
+					extract(epoch from current_setting('statement_timeout')::interval) * 1000,
+					current_setting('`+searchDeadlineParameter+`')::numeric - extract(epoch from clock_timestamp()) * 1000`).Scan(&recorded, &timeout, &remaining); err != nil {
+					t.Fatalf("read the %s scan's deadline, statement_timeout and what is left of the deadline %s: %v", scan.name, where, err)
 				}
-				return recorded, timeout
+				return recorded, timeout, remaining
 			}
-			if recorded, timeout := left("once it has begun"); recorded != float64(whole.Milliseconds()) || timeout <= 0 || timeout > recorded {
+			if recorded, timeout, _ := left("once it has begun"); recorded != float64(whole.Milliseconds()) || timeout <= 0 || timeout > recorded {
 				t.Fatalf("the %s scan at a cut recorded its deadline %v ms past its begin, and left statement_timeout %v ms, "+
 					"want the whole bound at a cut, %d ms, and what is left of it", scan.name, recorded, timeout, whole.Milliseconds())
 			}
@@ -1414,7 +1417,7 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 				t.Fatalf("set the %s statement's bound at a cut: %v", scan.name, err)
 			}
 			timeout, _ := showSearchScanSettings(t, tx, "inside the "+scan.name+" scan at a cut")
-			_, inForce := left("once its statement's bound is set")
+			_, inForce, remaining := left("once its statement's bound is set")
 			switch {
 			case inForce <= 0 || inForce > float64(whole.Milliseconds()):
 				t.Fatalf("statement_timeout = %q (%v ms) for the %s statement at a cut, want at most what is left of the %s deadline",
@@ -1424,6 +1427,9 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 			case scan.bound == "" && scan.meaning && inForce >= float64(meaningShare.Milliseconds()):
 				t.Fatalf("statement_timeout = %q (%v ms) for the %s statement at a cut, want what was left of the deadline, below the %s share",
 					timeout, inForce, scan.name, meaningShare)
+			case scan.bound == "" && inForce < remaining:
+				t.Fatalf("statement_timeout = %q (%v ms) for the %s statement at a cut, want what was left of the deadline at its setting, "+
+					"at least the %v ms left of it at the read after that setting", timeout, inForce, scan.name, remaining)
 			}
 			if scan.meaning {
 				var efSearch, iterativeScan string
@@ -1689,12 +1695,7 @@ func TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff(t *testi
 		t.Run(row.name, func(t *testing.T) {
 			releaseMeaning := holdMeaningStatements(t, w.database)
 			mark := len(trace.recorded())
-			answered := make(chan *httptest.ResponseRecorder, 1)
-			go func() {
-				recorder := httptest.NewRecorder()
-				w.handler.ServeHTTP(recorder, aliceSearch(context.Background(), "/api/v1/search/results", "q=marigold&"+url.Values{asOfParameter: {cut.String()}}.Encode()))
-				answered <- recorder
-			}()
+			answered := serveRequest(t, w.handler, http.MethodGet, "/api/v1/search/results?q=marigold&"+url.Values{asOfParameter: {cut.String()}}.Encode(), nil, "alice")
 			pid, early := statementWaitsOrSearchAnswers(t, w.database, trace, mark, meaningAtTheCut, answered)
 			if early != nil {
 				t.Fatalf("the search at the cut answered before its meaning statement waited on embeddings: status=%d body=%s", early.Code, early.Body.String())
@@ -1703,16 +1704,7 @@ func TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff(t *testi
 			if _, err := w.database.Pool.Exec(context.Background(), "select pg_cancel_backend($1)", int64(pid)); err != nil {
 				t.Fatalf("cancel the meaning statement's backend %d: %v", pid, err)
 			}
-			testwait.Until(t, "the keyword fallback to reach its BEGIN, or the search to answer", func() (string, bool) {
-				select {
-				case <-begin.reached():
-					return "the fallback reached its BEGIN", true
-				case early := <-answered:
-					t.Fatalf("the search at the cut answered with no keyword fallback: status=%d body=%s", early.Code, early.Body.String())
-				default:
-				}
-				return "the fallback has not reached its BEGIN", false
-			})
+			awaitReadHeld(t, begin.reached(), answered, "the keyword fallback to be held at its BEGIN")
 			fake.Advance(row.held)
 			begin.release()
 			answer := testwait.Receive(t, "the search at the cut to answer", answered)
@@ -2654,10 +2646,12 @@ func TestAHedgedSearchWhoseMeaningStatementAnswersFirstRunsNoSecondStatement(t *
 // that share has ended it, its keyword statement at the cut runs after it, under the keyword
 // budget, and answers its hits marked meaning_timeout. The hedge is 1 ms and the meaning share
 // 100 ms, so a search at a cut that hedged would start its keyword statement while its meaning
-// statement still ran, which the order of the statements read here fails. The limit read is the
-// one the keyword statement's run went under, past the store's prepare of it (statementRunAt,
-// searchTimeoutBefore). The keyword budget is past any run, so the share is in force however long
-// the search's setup took.
+// statement still ran, which the order of the statements read here fails. The limit is read from
+// the settings before the keyword statement's run, past the store's prepare of it (statementRunAt),
+// as searchTimeoutBefore reads them: the bound of the deadline the keyword transaction recorded,
+// which is more than the run's own statement_timeout by what Postgres's clock ran from the begin to
+// the setting. The keyword budget is past any run, so the share is in force however long the
+// search's setup took.
 func TestASearchAtACutKeepsItsSplitOnAServerThatHedges(t *testing.T) {
 	t.Parallel()
 	trace := &statementTrace{}
@@ -2699,7 +2693,7 @@ func TestASearchAtACutKeepsItsSplitOnAServerThatHedges(t *testing.T) {
 			"started at %d, want the keyword statement started only after the meaning statement ended", meaningEnded, keywordStarted)
 	}
 	if timeout, set := searchTimeoutBefore(events, statementRunAt(events, keywordAtTheCut)); !set || timeout <= meaningShare || timeout > pastTheRun {
-		t.Errorf("the keyword statement at the cut ran under statement_timeout %s (set %t), want more than the %s share and at most the keyword budget, %s",
+		t.Errorf("the keyword statement at the cut ran under a statement_timeout read as %s (read %t), want more than the %s share and at most the keyword budget, %s",
 			timeout, set, meaningShare, pastTheRun)
 	}
 }
