@@ -1000,11 +1000,27 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 	}
 }
 
-// The per-generation worker-shim argv and plain environment arrive in the launcher's start
-// command; only a value the kubelet must resolve, the downward API's, is set on the container.
+// Per-role values arrive through the start command. The launcher itself needs kubelet-resolved
+// values and the operator's pod-wide metadata inputs before it starts any role.
 func (r *Runtime) launcherContainer(l launch, providersMounts []corev1.VolumeMount) corev1.Container {
 	resolved, _ := r.launchEnvironment(l)
+	if l.microVM != nil && l.microVM.Metadata != nil {
+		resolved = r.appendLauncherMetadataEnv(resolved)
+	}
 	return l.kind.launcherContainer(r, l, resolved, providersMounts)
+}
+
+func (r *Runtime) appendLauncherMetadataEnv(env []corev1.EnvVar) []corev1.EnvVar {
+	for _, name := range [...]string{
+		launcher.MetadataProjectNumberVariable,
+		launcher.MetadataInstanceIDVariable,
+		launcher.MetadataInstanceZoneVariable,
+	} {
+		if value := r.pod.Env[name]; value != "" {
+			env = append(env, corev1.EnvVar{Name: name, Value: value})
+		}
+	}
+	return env
 }
 
 // The kubelet's expansion reads `$(NAME)` as another variable's value and `$$` as a literal `$`:

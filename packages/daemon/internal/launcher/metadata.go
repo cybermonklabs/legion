@@ -46,12 +46,15 @@ import (
 // identity it lacks, since the endpoint hands it access tokens of the same Workload Identity
 // principal.
 const (
-	MetadataAddress           = "127.0.0.1:8169"
-	MetadataHostVariable      = "GCE_METADATA_HOST"
-	MetadataIPVariable        = "GCE_METADATA_IP"
-	MetadataRootVariable      = "GCE_METADATA_ROOT"
-	WorkloadIdentityDirName   = "workload-identity"
-	WorkloadIdentityTokenFile = "token"
+	MetadataAddress               = "127.0.0.1:8169"
+	MetadataHostVariable          = "GCE_METADATA_HOST"
+	MetadataIPVariable            = "GCE_METADATA_IP"
+	MetadataRootVariable          = "GCE_METADATA_ROOT"
+	MetadataProjectNumberVariable = "LEGION_METADATA_PROJECT_NUMBER"
+	MetadataInstanceIDVariable    = "LEGION_METADATA_INSTANCE_ID"
+	MetadataInstanceZoneVariable  = "LEGION_METADATA_INSTANCE_ZONE"
+	WorkloadIdentityDirName       = "workload-identity"
+	WorkloadIdentityTokenFile     = "token"
 )
 
 // MetadataConfig is what the endpoint serves: WorkloadPool is the cluster's Workload Identity pool,
@@ -92,9 +95,9 @@ func (c Config) servedMetadata() MetadataConfig {
 		dir = FixedRoot
 	}
 	metadata.tokenFile = cmp.Or(metadata.tokenFile, filepath.Join(dir, WorkloadIdentityDirName, WorkloadIdentityTokenFile))
-	metadata.projectNumber = numericMetadata(os.Getenv("LEGION_METADATA_PROJECT_NUMBER"))
-	metadata.instanceID = numericMetadata(os.Getenv("LEGION_METADATA_INSTANCE_ID"))
-	metadata.instanceZone = os.Getenv("LEGION_METADATA_INSTANCE_ZONE")
+	metadata.projectNumber = numericMetadata(os.Getenv(MetadataProjectNumberVariable))
+	metadata.instanceID = numericMetadata(os.Getenv(MetadataInstanceIDVariable))
+	metadata.instanceZone = os.Getenv(MetadataInstanceZoneVariable)
 	return metadata
 }
 
