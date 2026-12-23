@@ -12,13 +12,15 @@ import (
 )
 
 // judgeFunc judges a step of POST /api/v2/writes/func: it registers the compressor of the step's
-// archives, makes the step's ledger once, pulls the step's cursors and counts the fields of the
-// step's key.
+// archives, makes the step's ledger once, pulls the step's cursors, counts the fields of the step's
+// key, and gathers the step's key and its note in builders from a pool.
 func (s *server) judgeFunc(ctx context.Context, q queryer, step ruleStep) (*ruleAtCall, error) {
 	compressStep(step)
 	_ = ledgerOnce(step)
 	pullStepCursors(step)
 	_ = countStepFields(step)
+	_ = gatherStep(step)
+	_ = noteStep(step)
 	return nil, nil
 }
 
@@ -106,4 +108,39 @@ func (tally *stepTally) String() string { return strconv.Itoa(tally.fields) }
 // corpus+: writes/admitted-func-of-no-module-value
 func countStepFields(step ruleStep) fmt.Stringer {
 	return &stepTally{fields: len(strings.FieldsFunc(step.key, func(r rune) bool { return r == '/' }))}
+}
+
+// A write on the pool in the func a literal stored in a sync.Pool's New calls: Get runs what the
+// pool's New holds where the pool keeps no value, a func no argument of the call hands it.
+// corpus: writes/pool-new-writes
+func newStepBuilder() *strings.Builder {
+	_, _ = sharedPool.Exec(context.Background(), `insert into step_builders (made_at) values (now())`)
+	return new(strings.Builder)
+}
+
+// stepBuilders keeps the builders a step's key is gathered in.
+// corpus+: writes/pool-new-writes
+var stepBuilders = sync.Pool{New: func() any { return newStepBuilder() }}
+
+// gatherStep gathers the step's key in a builder from stepBuilders.
+// corpus+: writes/pool-new-writes
+func gatherStep(step ruleStep) string {
+	builder := stepBuilders.Get().(*strings.Builder)
+	builder.Reset()
+	builder.WriteString(step.key)
+	return builder.String()
+}
+
+// stepNotes keeps the builders a step's note is gathered in: the func its New holds makes a builder
+// and writes nothing, so Get runs no write of its own.
+// corpus: writes/admitted-pool-new-writes-nothing
+var stepNotes = sync.Pool{New: func() any { return new(strings.Builder) }}
+
+// noteStep gathers the step's note in a builder from stepNotes.
+// corpus+: writes/admitted-pool-new-writes-nothing
+func noteStep(step ruleStep) string {
+	builder := stepNotes.Get().(*strings.Builder)
+	builder.Reset()
+	builder.WriteString("step " + step.key)
+	return builder.String()
 }

@@ -131,7 +131,7 @@ func (b *builder) handedOf(c *call, sig *types.Signature) handedValues {
 	if c.ranges != nil {
 		return handedValues{}
 	}
-	held, ifaces := Handed(b.pass.TypesInfo, c.expr, sig)
+	held, ifaces := Handed(b.pass.TypesInfo, c.expr, sig, nil)
 	return handedValues{types: held, ifaces: ifaces}
 }
 
@@ -139,35 +139,42 @@ func (b *builder) handedOf(c *call, sig *types.Signature) handedValues {
 // declaration writes it, hands that can hold a value of a type of the module (holdsValue): each
 // argument it gives a parameter whose type can, and the receiver of a method of a type that is no
 // interface, where that type can, which a value of another module's type built over a value of the
-// module carries to each call of its methods. Each is sorted: held, each type of the module a value
+// module carries to each call of its methods. keep, where it is not nil, leaves out each value it
+// answers false for, asked with the index of the value's argument among call's arguments (0 for
+// each of one call's results spread over the parameters) and the index of the parameter it is
+// given, and with (-1, -1) for the receiver. Each is sorted: held, each type of the module a value
 // it hands is or holds (handedIn), and ifaces the method names of each interface a value it hands
 // is or holds ("{Read Write}"), "{}" for any or a type parameter of the caller's.
-func Handed(info *types.Info, call *ast.CallExpr, sig *types.Signature) (held, ifaces []string) {
+func Handed(info *types.Info, call *ast.CallExpr, sig *types.Signature, keep func(argument, param int) bool) (held, ifaces []string) {
 	if sig == nil {
 		return nil, nil
 	}
+	kept := func(argument, param int) bool { return keep == nil || keep(argument, param) }
 	var arguments []types.Type
+	spread := false
 	if len(call.Args) == 1 {
 		if tuple, ok := info.TypeOf(call.Args[0]).(*types.Tuple); ok {
+			spread = true
 			for each := range tuple.Variables() {
 				arguments = append(arguments, each.Type())
 			}
 		}
 	}
-	if arguments == nil {
+	if !spread {
 		for _, argument := range call.Args {
 			arguments = append(arguments, info.TypeOf(argument))
 		}
 	}
 	keys, interfaces := map[string]bool{}, map[string]bool{}
+	receiver := 0
 	if selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
 		if selection := info.Selections[selector]; selection != nil && selection.Kind() != types.FieldVal {
 			// A method expression's first argument is the receiver its signature's parameters leave
 			// out.
 			if selection.Kind() == types.MethodExpr && len(arguments) > 0 {
-				arguments = arguments[1:]
+				arguments, receiver = arguments[1:], 1
 			}
-			if recv := selection.Obj().(*types.Func).Signature().Recv().Type(); !types.IsInterface(recv) {
+			if recv := selection.Obj().(*types.Func).Signature().Recv().Type(); !types.IsInterface(recv) && kept(-1, -1) {
 				handedIn(recv, keys, interfaces)
 			}
 		}
@@ -175,16 +182,22 @@ func Handed(info *types.Info, call *ast.CallExpr, sig *types.Signature) (held, i
 	params := sig.Params()
 	for at, argument := range arguments {
 		var param types.Type
+		index := at
 		switch {
 		case sig.Variadic() && at >= params.Len()-1:
-			param = params.At(params.Len() - 1).Type()
+			index = params.Len() - 1
+			param = params.At(index).Type()
 			if slice, ok := param.Underlying().(*types.Slice); ok && !call.Ellipsis.IsValid() {
 				param = slice.Elem()
 			}
 		case at < params.Len():
 			param = params.At(at).Type()
 		}
-		if param != nil && argument != nil && holdsValue(param) {
+		position := 0
+		if !spread {
+			position = at + receiver
+		}
+		if param != nil && argument != nil && holdsValue(param) && kept(position, index) {
 			handedIn(argument, keys, interfaces)
 		}
 	}

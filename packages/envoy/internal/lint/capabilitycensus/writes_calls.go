@@ -464,56 +464,29 @@ type forwardUse struct {
 // Census.ValueMethods, which enters nothing a call runs: it hands what each call of n passes there
 // (forward), not every value its type can hold.
 func (w *writesWalk) handing(n *node, call outsideCall, x *ast.CallExpr, sig *types.Signature) outsideCall {
-	info := w.c.pass.TypesInfo
-	own, forwarded := *x, *x
-	own.Args, forwarded.Args = slices.Clone(x.Args), make([]ast.Expr, len(x.Args))
-	for at, argument := range x.Args {
-		forwarded.Args[at] = &ast.BadExpr{}
-		if param := w.paramOf(n, argument); param >= 0 && w.mode != valueWalk {
-			call.forwarded = append(call.forwarded, param)
-			own.Args[at], forwarded.Args[at] = &ast.BadExpr{}, argument
+	var forwarded []int
+	if w.mode != valueWalk {
+		for at, argument := range x.Args {
+			if param := w.paramOf(n, argument); param >= 0 {
+				call.forwarded = append(call.forwarded, param)
+				forwarded = append(forwarded, at)
+			}
 		}
 	}
-	call.handedTypes, call.handedInterfaces = program.Handed(info, &own, sig)
-	if len(call.forwarded) > 0 {
-		call.forwardedTypes, call.forwardedInterfaces = program.Handed(info, &forwarded, sig)
+	info := w.c.pass.TypesInfo
+	call.handedTypes, call.handedInterfaces = program.Handed(info, x, sig, func(argument, _ int) bool { return !slices.Contains(forwarded, argument) })
+	if len(forwarded) > 0 {
+		call.forwardedTypes, call.forwardedInterfaces = program.Handed(info, x, sig, func(argument, _ int) bool { return slices.Contains(forwarded, argument) })
 	}
 	return call
-}
-
-// formatsArguments are the keys of methodsRun whose functions run the methods their entries list
-// of the values handed to them as arguments alone, as fmt formats each value it is handed.
-var formatsArguments = map[string]bool{"fmt": true}
-
-// formats reports whether call, outside the walk beneath an entry of Census.ValueMethods, is a
-// function each entry of methodsRun for it narrows to the methods of its arguments
-// (formatsArguments): it runs a method of the module only where an argument can hold a value of
-// the module, as handing reads it.
-func (w *writesWalk) formats(call outsideCall) bool {
-	if w.mode == valueWalk || call.recv != "" || call.value {
-		return false
-	}
-	met := false
-	for _, key := range call.keys() {
-		if _, narrowed := methodsRun[key]; narrowed {
-			if !formatsArguments[key] {
-				return false
-			}
-			met = true
-		}
-	}
-	return met
 }
 
 // forward enters, at n's call of call at where, what call runs of the values of the module the
 // parameters of n it hands hold (outsideCall.forwarded), as runHanded enters what it hands itself:
 // at each call of n the walk met, and at each it meets later (edge), what that call passes there;
-// where the census reads no argument there, what the parameters' types can hold. A call whose
-// methods methodsRun narrows runs those whatever it is handed (runHanded), but one that formats
-// its arguments.
-func (w *writesWalk) forward(n *node, where place, call outsideCall, formats bool) {
-	narrowed := slices.ContainsFunc(call.keys(), func(key string) bool { _, narrowed := methodsRun[key]; return narrowed })
-	if len(call.forwarded) == 0 || narrowed && !formats {
+// where the census reads no argument there, what the parameters' types can hold.
+func (w *writesWalk) forward(n *node, where place, call outsideCall) {
+	if len(call.forwarded) == 0 {
 		return
 	}
 	use := forwardUse{n: n, where: where, call: call}
@@ -542,36 +515,33 @@ func (w *writesWalk) runForward(use forwardUse, site writeSite) {
 }
 
 // passedAt is what site, a call of n, passes at params, parameters of n, that can hold a value of
-// the module, as program.Handed reads a call; false where the census reads no argument there: code
-// outside the module runs n, a summary keeps the call, or the call spreads one call's results over
-// n's parameters.
+// the module, as program.Handed reads a call of n's signature, or, through a method expression's
+// value (writeSite.shift), of that value's, whose first parameter is the receiver; false where the
+// census reads no argument there: code outside the module runs n, a summary keeps the call, or the
+// value's signature is no method expression's of n.
 func (w *writesWalk) passedAt(n *node, site writeSite, params []int) (held, ifaces []string, ok bool) {
+	if site.passed || site.expr == nil {
+		return nil, nil, false
+	}
 	info := w.c.pass.TypesInfo
 	var sig *types.Signature
 	switch {
+	case site.shift > 0:
+		if value := info.TypeOf(site.expr.Fun); value != nil {
+			sig, _ = value.Underlying().(*types.Signature)
+		}
+		if sig != nil && sig.Params().Len() != len(n.params)+site.shift {
+			sig = nil
+		}
 	case n.object != nil:
 		sig = n.object.Signature()
 	case n.lit != nil:
 		sig, _ = info.TypeOf(n.lit).(*types.Signature)
 	}
-	if sig == nil || site.passed || site.expr == nil || site.shift > len(site.expr.Args) {
+	if sig == nil {
 		return nil, nil, false
 	}
-	args := site.expr.Args[site.shift:]
-	if len(args) == 1 {
-		if _, spread := info.TypeOf(args[0]).(*types.Tuple); spread {
-			return nil, nil, false
-		}
-	}
-	last := sig.Params().Len() - 1
-	passed := &ast.CallExpr{Fun: &ast.BadExpr{}, Args: make([]ast.Expr, len(args)), Ellipsis: site.expr.Ellipsis}
-	for at, argument := range args {
-		passed.Args[at] = &ast.BadExpr{}
-		if slices.Contains(params, at) || sig.Variadic() && at >= last && slices.Contains(params, last) {
-			passed.Args[at] = argument
-		}
-	}
-	held, ifaces = program.Handed(info, passed, sig)
+	held, ifaces = program.Handed(info, site.expr, sig, func(_, param int) bool { return slices.Contains(params, param-site.shift) })
 	return held, ifaces, true
 }
 
@@ -622,9 +592,8 @@ func (o outsideCall) keys() []string {
 // outside judges a call outside the module, at where in n, run through via where a function of the
 // module the program does not keep runs it: one the walk does not pass reports (passes); one it
 // passes that Census.ThirdParty names is followed into each implementation of the module its entry
-// follows, and each runs what it runs of the values of the module it is handed (runHanded) and of
-// those the parameters of n it hands hold (forward); one that formats its arguments, only where it
-// hands a value that can hold one of the module's (formats).
+// follows, and each runs what it runs of the values of the module it is handed (runHanded) and,
+// where that turns on what it hands, of those the parameters of n it hands hold (forward).
 func (w *writesWalk) outside(n *node, where place, call outsideCall, via string) {
 	if !w.passes(n, call, via) {
 		through := ""
@@ -663,11 +632,9 @@ func (w *writesWalk) outside(n *node, where place, call outsideCall, via string)
 			}
 		}
 	}
-	formats := w.formats(call)
-	if !formats || len(call.handedTypes) > 0 || len(call.handedInterfaces) > 0 {
-		w.runHanded(n, where, call)
+	if w.runHanded(n, where, call) {
+		w.forward(n, where, call)
 	}
-	w.forward(n, where, call, formats)
 }
 
 // passes reports whether the walk passes call, made in n or through via: a read of pgx's that

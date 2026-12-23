@@ -681,11 +681,15 @@ var corpusRows = []corpusRow{
 	// module a func sync.OnceValue is handed returns, which takes nothing; and the value of the
 	// module a sequence iter.Pull is handed passes to the func Pull passes it, which returns nothing
 	// of the module. A func of a rune that answers a bool hands nothing, though a type of the tree
-	// converted on the walk has an exported method that writes.
+	// converted on the walk has an exported method that writes. A sync.Pool's Get runs the func its
+	// New holds, which no argument hands it: each func the module stores in a pool's New, so a
+	// write there reports, and a New that writes nothing passes.
 	{kind: "writes", form: "func-result-module-writer", check: ckWrites, tree: "writesfunc"},
 	{kind: "writes", form: "func-result-module-value", check: ckWrites, tree: "writesfunc"},
 	{kind: "writes", form: "func-parameter-module-value", check: ckWrites, tree: "writesfunc"},
 	{kind: "writes", form: "admitted-func-of-no-module-value", check: ckAdmitted, tree: "writesfunc"},
+	{kind: "writes", form: "pool-new-writes", check: ckWrites, tree: "writesfunc"},
+	{kind: "writes", form: "admitted-pool-new-writes-nothing", check: ckAdmitted, tree: "writesfunc"},
 	// A method expression's first argument is its receiver, so the second is what its first
 	// parameter is handed: a module reader given bufio.Writer.ReadFrom's reader runs its Read, and a
 	// module buffer given as the receiver of the ReadFrom it takes from bufio.Writer is no reader.
