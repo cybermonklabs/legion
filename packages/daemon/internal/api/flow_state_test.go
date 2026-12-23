@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -35,11 +36,15 @@ func init() {
 		}
 		flow.Entries = entries()
 		state.Admission.Flow = &flow
+		return state
+	}
+	withRestart := func(state State) State {
 		state.Issues = maps.Clone(state.Issues)
 		if state.Issues == nil {
 			state.Issues = make(map[string]Issue, 1)
 		}
 		issue := Issue{Key: "LEGION-998", Tree: "LEGION-998", Generation: 1,
+			Phase: phase.Implementing, Status: "in_progress",
 			Repo: "acme/widgets", DefaultBranch: "main",
 			WaitingLine: &WaitingLineView{Place: 1, Length: 1, Kind: "member_restart"}}
 		state.Issues[issue.Key] = issue
@@ -47,7 +52,7 @@ func init() {
 	}
 	registerEntryTestRows(entryTestRows{
 		entry:  flowLimitContract,
-		states: func(*testing.T) []State { return []State{carry(State{})} },
+		states: func(*testing.T) []State { return []State{withRestart(carry(State{}))} },
 		carry:  carry,
 		answers: func(*testing.T) map[AnswerID]answerFixture {
 			return map[AnswerID]answerFixture{AnswerState: {bodies: []any{
