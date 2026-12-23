@@ -218,7 +218,7 @@ export type ParseWorkerFactory = () => Worker;
  * streaming into the live view, whose every answer, a stale frame's (`keepAPostedParse`) as much
  * as the newest, stands for a frame it soon moves on from, pushes no other body's answer out,
  * however many of its frames the worker parses. An element shown a text it showed before, rather
- * than one more frame of a stream, parses it again; a finished body keeps the answer it holds.
+ * than one more frame of a stream, may parse it again; a finished body keeps the answer it holds.
  */
 export interface AnswerSlot {
   /** The key of the answer this element's own ask last put in the cache. */

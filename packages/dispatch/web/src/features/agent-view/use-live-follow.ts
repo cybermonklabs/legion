@@ -175,7 +175,8 @@ export function useLiveFollow({
   /** Bumped once per replay merged into the transcript. */
   replayCount: number;
   /** The inert child of `viewport` whose `LIVE_SCROLL_FLOOR` keeps a minimum scroll range while
-   *  the reader follows the live end. */
+   *  the reader follows the live end: a ref, the same for the view's life, since nothing binds to
+   *  the node and each write reads it then. */
   spacer: RefObject<HTMLElement | null>;
   /** A waking Send may need the first Dispatch read even after the live replay has arrived. */
   storedPending?: boolean;

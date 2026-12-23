@@ -3,8 +3,7 @@
  * own: the turn at the top of the viewport (the place the follow hook keeps, `rememberTurn`), the
  * line the reader reads under its middle (`lineAt`), holding that line in place (`holdTheLine`),
  * and the turns the transcript draws. `use-live-follow.ts` keeps what it reads from one commit to
- * the next; this file only reads the page and moves the box, as `features/doc/readers-place.ts`
- * does for a document.
+ * the next; this file only reads the page, and moves the box with `moveTheBox`.
  */
 import { moveTheBox } from "../doc/readers-place";
 import type { LivePlace } from "./live-views";
@@ -67,9 +66,10 @@ export function rememberTurn(element: HTMLElement): LivePlace | null {
 }
 
 /**
- * The reader's line as `holdLine` holds it: the element under it and each of that element's
- * ancestors up to its turn, nearest first, each with its offset from the viewport's top edge. A
- * swap replaces the element it happens in, so the hold keeps the nearest that is still on the page.
+ * The reader's line as `useLiveFollow`'s `holdLine` holds it: the element under it and each of
+ * that element's ancestors up to its turn, nearest first, each with its offset from the viewport's
+ * top edge. A swap replaces the element it happens in, so the hold keeps the nearest that is still
+ * on the page.
  */
 export type HeldLine = readonly { readonly element: Element; readonly top: number }[];
 
@@ -162,11 +162,11 @@ export function placedTurn(element: HTMLElement, place: LivePlace): HTMLElement 
  *
  * The shell mounts a view that wakes before its session has answered its subscription, and a
  * rebuild reaches the DOM a commit after the ids that carried it, so an empty scroller is a
- * state every waking view passes through. It is trivially at its live end (`atLiveEnd`) and
- * holds no turn to measure, which makes it evidence neither that the reader is following nor
- * that the turn they were on is gone - and reading it as either forgets where they were, the
- * place R2 keeps across a sleep. So nothing is decided there: the commit that draws the turns
- * decides, with the turns in hand.
+ * state every waking view passes through. It is trivially at its live end (`use-live-follow.ts`'s
+ * `atLiveEnd`) and holds no turn to measure, which makes it evidence neither that the reader is
+ * following nor that the turn they were on is gone - and reading it as either forgets where they
+ * were, the place R2 keeps across a sleep. So nothing is decided there: the commit that draws the
+ * turns decides, with the turns in hand.
  */
 export function awaitingTurns(element: HTMLElement, place: LivePlace | null): boolean {
   return place !== null && element.querySelector(TURN_SELECTOR) === null;
