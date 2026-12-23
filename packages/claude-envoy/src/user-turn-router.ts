@@ -898,9 +898,10 @@ export interface UserTurnRouter {
    *  with the message decided (`./agent-stream-runner`). Undefined for a row it does not hold. A
    *  host that ties a row to a Send by the row's id alone holds none. */
   heldRow?(row: string): Promise<void> | undefined
-  /** Resolves once every write this router started has landed: each recognised row's record, and
-   *  each take it recorded, then the state's own writes. A stop awaits it, so a message taken
-   *  just before the stop is on disk when the process goes. */
+  /** Resolves once every write this router started has settled: each recognised row's record, and
+   *  each take it recorded, then the state's own writes (`UserTurnState.idle`), which leave out a
+   *  save of a Stop's records waiting to go again. A stop awaits it, so a message taken just before
+   *  the stop is on disk when the process goes, where the disk takes the write. */
   idle(): Promise<void>
 }
 

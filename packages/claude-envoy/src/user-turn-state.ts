@@ -726,9 +726,11 @@ export interface TurnState {
   /** Drops every link of the row `row` (`linkRow`), as where its hold ended with the row going to
    *  no Send. */
   endRowLinks(row: string): Promise<void>
-  /** Resolves once every write queued so far has landed. It returns the same promise until a new
-   *  write is queued, which a router's `idle` reads to tell that nothing was queued meanwhile
-   *  (`routerWrites`, `./user-turn-router`). */
+  /** Resolves once every write queued so far has settled, landed or failed. It returns the same
+   *  promise until a new write is queued, which a router's `idle` reads to tell that nothing was
+   *  queued meanwhile (`routerWrites`, `./user-turn-router`). A save of a Stop's records that
+   *  failed waits off the queue before it goes again (`withdraw`), so this can resolve while
+   *  those records are not on disk. */
   idle(): Promise<void>
   /** The reason a Stop gave when it withdrew the write of the attempt `key` names: the bridge's
    *  words, or "" where the Stop held the write back before the host was asked. Undefined for an

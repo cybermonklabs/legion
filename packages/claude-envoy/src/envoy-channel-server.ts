@@ -1924,8 +1924,9 @@ export function createChannelDelivery(input: {
       )
       if (entry === undefined) return run
       const reservedEntry = entry
-      // A withdrawn Send's frame is the Stop's to settle (`finish`), once its record is written or,
-      // where it could not be, once the Send's error reply is posted.
+      // A withdrawn Send's frame is the Stop's to settle (`finish`), once its record is on disk: in
+      // silence where the Stop's answer names it, and otherwise once the Send's error reply is
+      // posted.
       void run.then(
         (outcome) => {
           waiting.delete(reservedEntry)
@@ -4645,7 +4646,9 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         )
       }
       // What was written meanwhile (a resume point, a ledger record, a message taken) lands
-      // before the process goes.
+      // before the process goes. A save of a Stop's records that failed waits off the turn state's
+      // queue before it goes again (`UserTurnState.idle`), so it is not waited for: a restart then
+      // reads the file as it would after a crash before that save.
       await stateWriter?.idle()
       for (const router of routers) await router.idle()
       await landing.idle()

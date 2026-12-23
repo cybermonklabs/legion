@@ -481,7 +481,7 @@ const sourceRows = [
     "stop-withdrawals",
     "turn-state-write-fails",
     claude,
-    "one save for the Stop's withdrawals, covers and marks; a save that fails keeps each in memory and goes again until one lands, and the Stop's answer names each only then, with no error reply",
+    "one save for the Stop's withdrawals, covers and marks; a save that fails keeps each in memory and goes again until one lands; the Stop's answer names each only then, with no error reply, and where they land only past the Stop's switch point no answer goes out and each withdrawn Send gets the Stop's error reply",
     ["user-turn-state.ts stopRecordsSave", "envoy-channel-server.ts finish"],
     [
       {
@@ -493,6 +493,16 @@ const sourceRows = [
         file: claudeStopTests,
         title:
           "a Stop whose save of its withdrawal of a waiting Send fails names the Send once a later save lands, with no error reply",
+      },
+      {
+        file: claudeStopTests,
+        title:
+          `a Stop whose save of its cover fails answers once a later save lands, and the covered Send is handed over no more after a session restart, its cannot-tell reply at its bound (\${receiptBridge ? "beside a bridge that takes receipts" : "where records are kept"})`,
+      },
+      {
+        file: claudeStopTests,
+        title:
+          "a Stop whose records are on disk only past its switch point sends no answer, and each Send it withdrew gets the Stop's error reply once, the covered Send none",
       },
     ],
   ],
@@ -1418,8 +1428,8 @@ const sourceRows = [
     "restored-withdrawal-due",
     "same-withdrawal-record-fails",
     claude,
-    "keep the withdrawal as it was, its reason and its due state, while its save goes again until it lands",
-    ["Claude userTurnState.withdraw, stopRecordsSave"],
+    "in a session that keeps records, keep the withdrawal as it was, its reason and its due state, while its save goes again until it lands",
+    ["Claude recordTurnState withdraw, stopRecordsSave"],
     [
       {
         file: claudeStateTests,

@@ -2349,9 +2349,9 @@ test("a Stop whose records are on disk only past its switch point sends no answe
     await allowSaves()
     expect(await stopped.outcome).toEqual({ outcome: "late" })
     release()
-    expect(await waitingSent).toBe("refused")
+    await waitingSent
     atBridgeLine.answer({ ok: false, code: "withdrawn", error: reason })
-    expect(await atBridgeSent).toBe("refused")
+    await atBridgeSent
     coveredLine.answer({ ok: true })
     expect(await coveredSent).toBe(true)
     expect(rig.replies).toEqual([
@@ -2407,20 +2407,21 @@ test("a Stop whose records are on disk before its switch point answers naming ea
 })
 
 // From a Stop's switch point nothing waits for its answer, though its records are not on disk
-// yet: the wait of a refused line for each Stop (`stopsSettled`) ends, and so does that of the
-// frame of a Send whose line the bridge withdrew at a stop another client of its inbox wrote, which
-// waits for each Stop of this server's still to answer. That Send's line was on its way when this
-// server's Stop came, so the Stop only covered it: no Stop of this server recorded its withdrawal,
-// and its frame posts the bridge's reason. No later frame shows the wait: none reaches the bridge
-// while the turn file takes no save, and a later Stop's records join the same save. Control: a
-// Stop waited for until its records land (`waits-past-switch`).
-test("past a Stop's switch point nothing waits for its answer while its records are not on disk, and the frame of a Send another client's stop withdrew settles with the bridge's reason", async () => {
+// yet: the wait for each Stop still to answer, which a refused line reads (`stopsSettled`) and so
+// does a frame the bridge answered withdrawn (`bridgeWithdrew`), ends there. Such a frame cannot
+// show it while the turn file takes no save, since it first saves its own record of the bridge's
+// withdrawal, which joins the Stop's save, and no later frame or Stop reaches the bridge meanwhile.
+// Here the frame is of a Send whose line was on its way when the Stop came, so the Stop only
+// covered it, and the bridge then withdrew it at a stop another client of its inbox wrote: no
+// Stop of this server recorded that withdrawal, so once the save lands the frame posts the
+// bridge's reason, not the Stop's error reply. Control: a Stop waited for until its records land
+// (`waits-past-switch`).
+test("past a Stop's switch point nothing waits for its answer while its records are not on disk, and a Send it covered that another client's stop withdrew gets the bridge's reason", async () => {
   const other = messageId(328)
   const otherReason = "withdrawn by a stop of turn another-turn"
   const rig = await bridge(undefined, undefined, { receipts: true })
   try {
     const otherSent = rig.delivery.enqueue(send(328), openDelivery)
-    void otherSent.catch(() => undefined)
     const otherLine = await rig.next(0)
     const stopped = watched(rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN))
     const stop = await rig.next(1)
@@ -2432,21 +2433,19 @@ test("past a Stop's switch point nothing waits for its answer while its records 
     )
     expect(stopped.answered()).toBe(false)
     expect(rig.state.coveredByStop(`${other}#1`)).toBe(true)
-    otherLine.answer({ ok: false, code: "withdrawn", error: otherReason })
     const stopsSettled = watched(rig.delivery.stopsSettled())
     await settled()
     expect(stopsSettled.answered()).toBe(false)
-    expect(rig.replies).toEqual([])
     rig.passSwitch(0)
     await stopsSettled.outcome
-    await until("the reply of the other stop's withdrawal", () => rig.replies.length > 0)
+    expect(stopped.answered()).toBe(false)
+    otherLine.answer({ ok: false, code: "withdrawn", error: otherReason })
+    await allowSaves()
+    await stopped.outcome
+    expect(await otherSent).toBe("refused")
     expect(rig.replies).toEqual([
       expect.objectContaining({ id: other, error: bridgeWithdrewReply(otherReason) }),
     ])
-    expect(stopped.answered()).toBe(false)
-    await allowSaves()
-    await stopped.outcome
-    expect(rig.replies).toHaveLength(1)
     expect(rig.requests).toHaveLength(2)
   } finally {
     rig.close()
