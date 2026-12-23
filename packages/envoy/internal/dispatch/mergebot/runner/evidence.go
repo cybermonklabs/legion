@@ -333,46 +333,27 @@ func loadLeg(dir string) (*NativeLeg, error) {
 	return leg, nil
 }
 
-// readSummaries is each target's overall status in a leg's build events (bep.json's testSummary
-// events). A line that is not JSON, a stream cut while Bazel wrote it, ends the reading there.
 func readSummaries(path string) (map[string]string, error) {
 	summaries := map[string]string{}
-	b, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if os.IsNotExist(err) {
 		return summaries, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	for _, line := range bytes.Split(b, []byte("\n")) {
-		line = bytes.TrimSpace(line)
-		if len(line) == 0 {
-			continue
-		}
-		var e struct {
-			ID struct {
-				TestSummary *struct {
-					Label string `json:"label"`
-				} `json:"testSummary"`
-			} `json:"id"`
-			TestSummary *struct {
-				OverallStatus string `json:"overallStatus"`
-			} `json:"testSummary"`
-		}
-		if err := json.Unmarshal(line, &e); err != nil {
-			break
-		}
+	defer f.Close()
+	_, err = readBEP(f, func(e bepEvent) {
 		if e.ID.TestSummary == nil || e.TestSummary == nil {
-			continue
+			return
 		}
 		label := canonicalLabel(e.ID.TestSummary.Label)
 		status := e.TestSummary.OverallStatus
-		if prior, ok := summaries[label]; ok && prior != "PASSED" {
-			status = prior
+		if prior, exists := summaries[label]; !exists || rankSummary(status) > rankSummary(prior) {
+			summaries[label] = status
 		}
-		summaries[label] = status
-	}
-	return summaries, nil
+	})
+	return summaries, err
 }
 
 // jobKey maps a GitHub job name to its ci.yaml job and leg: `<job> (<leg>)` for a matrix leg, the

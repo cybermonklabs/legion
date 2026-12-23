@@ -5,15 +5,23 @@ go_library(
     srcs = [
         "files.go",
         "main.go",
+        "tests_report.go",
+        "tests_send.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/ci-report",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/commitid",
+        "//packages/envoy/httpoutage",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/placeholder",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/internal/dispatch/mergebot/runner",
         "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/dispatch/specreport",
+        "//packages/envoy/internal/dispatch/testreportwire",
+        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/runnerlog",
     ],
 )
@@ -32,9 +40,12 @@ go_test(
         "record_test.go",
         "sha256_test.go",
         "stub_test.go",
+        "tests_report_test.go",
+        "workflow_test.go",
     ],
     data = [
         ":ci-report",  # keep
+        "//:.github/workflows/test-report.yaml",  # keep
         "//packages/envoy/internal/dispatch/specreport:files_testdata_spec_any",  # keep
         "//packages/envoy/internal/dispatch/specreport:testdata/cached.jsonl",  # keep
         "//packages/envoy/internal/dispatch/specreport:testdata/report.jsonl",  # keep
@@ -62,5 +73,6 @@ go_test(
         "//packages/envoy/internal/dispatch/specreport",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

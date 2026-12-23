@@ -153,6 +153,8 @@ NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_dat
 # api_test skips it, and a group part whose group holds it leaves it out of its -test.run.
 DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 
+TEST_REPORT_PUBLISHER = ["TestAManualRunsReportIsTakenOnlyWithItsEventFields"]
+
 # The access-plan check (search_project_access_plan_test.go), which compares the shared buffers
 # each search statement reads with and without its access tests. While another database on the
 # same server created, indexed and dropped a temporary table in a loop, as the other tests of a
@@ -235,7 +237,7 @@ go_test(
     # is here.
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + CORPUS_MEASUREMENTS + APPEND_COST),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + CORPUS_MEASUREMENTS + APPEND_COST + TEST_REPORT_PUBLISHER),
     ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -511,6 +513,7 @@ go_test(
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@com_github_swaggest_jsonschema_go//:jsonschema-go",
+        "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_sync//semaphore",
     ],
 )
@@ -564,6 +567,27 @@ go_test_part(
         "bun_checkout",
         "source_tree",
     ],
+)
+
+# keep
+go_test_part(
+    name = "api_test_report_publisher_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(TEST_REPORT_PUBLISHER),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    data = [
+        "//:.github/workflows/test-report.yaml",
+        "//packages/envoy/cmd/ci-report",
+    ],
+    deadline = 600,
+    env = _API_ENV | {
+        "TEST_REPORT_PUBLISHER": "$(rootpath //packages/envoy/cmd/ci-report)",
+    },
+    shared = True,
+    tags = _API_PART_TAGS,
 )
 
 # CORPUS_MEASUREMENTS, by hand only: tagged manual, so no CI selection names it. Run it with
