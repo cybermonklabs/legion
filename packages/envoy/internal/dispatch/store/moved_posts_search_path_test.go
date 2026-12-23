@@ -50,7 +50,7 @@ func TestEveryFunctionOfThisReleaseRunsWithAnEmptySearchPath(t *testing.T) {
 	})
 	t.Run("control: comment_mentions_mirror calls mirror_enter() without its schema", func(t *testing.T) {
 		t.Parallel()
-		const file, qualified = "20261221163105_comment_mentions_mirror.up.sql", "public.mirror_enter()"
+		const file, qualified = "20261223091105_comment_mentions_mirror.up.sql", "public.mirror_enter()"
 		database, names := noPathWorld(t, func(name string, text []byte) []byte {
 			if name != file {
 				return text

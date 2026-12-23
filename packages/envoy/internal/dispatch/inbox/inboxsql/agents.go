@@ -103,7 +103,7 @@ func MyAgentRootFilter(row string) string {
 // myAgentDismissedRootSet is the person's own dismissal marks, read once per statement as the set
 // the Inbox's own two states test their roots against, and MyAgentDismissedRoot is that test. What
 // "dismissed" means on the Agent half is a mark existing, with no comparison of two times: the
-// trigger of migration 20261221163012 clears the mark in the transaction the session's reply is
+// trigger of migration 20261223091012 clears the mark in the transaction the session's reply is
 // written in, as user_threads_record clears a Reply thread's (20261105093501), so a thread that
 // came back carries no mark to find.
 //

@@ -25,7 +25,7 @@ var pullRequestReadMigrations = []int{
 // catalogOfTheSchema is one line for each column, constraint, index, function and trigger of the
 // store's schema, in one order, so two stores' schemas compare as two strings. It leaves out a
 // partition bound to a value list, a project's partition of a table partitioned by project: a
-// migration makes one for each project that exists when it runs (20261221163023), so it follows
+// migration makes one for each project that exists when it runs (20261223091023), so it follows
 // the rows of projects, and each of its columns, constraints and indexes is its parent's, which
 // the catalog lists.
 const catalogOfTheSchema = `

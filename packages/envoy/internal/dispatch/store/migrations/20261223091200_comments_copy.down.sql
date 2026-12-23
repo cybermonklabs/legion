@@ -1,0 +1,6 @@
+-- 20261223091200_comments_copy.down.sql
+--
+-- Takes nothing back, on purpose: the copy changes no schema, and the comments it carried are moved
+-- posts that later writes of either build have edited, answered and indexed on the comment side, so
+-- no statement can tell a copied value from one written since. A rollback of the image needs none:
+-- the release before this one reads a comment of an issue as it reads any comment.

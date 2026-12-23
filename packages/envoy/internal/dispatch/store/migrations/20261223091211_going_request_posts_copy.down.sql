@@ -1,0 +1,4 @@
+-- 20261223091211_going_request_posts_copy.down.sql
+--
+-- Takes nothing back, on purpose: the copy changes no schema, and the rows it carried name a going
+-- request's moved post as the comment it is. A rollback of the image needs none.

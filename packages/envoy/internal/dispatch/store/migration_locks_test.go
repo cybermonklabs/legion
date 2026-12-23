@@ -217,18 +217,18 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	const catalogOnlyColumn = "a catalog-only ADD COLUMN, nullable or with a constant default, that writes no row, " +
 		"under lock_timeout = '500ms', so it waits at most 500 ms behind a long read and the runner retries it"
 	acceptedHeldLocks := map[string]map[string]string{
-		"20261221163005_comments_direct_posts": {"comments": catalogOnlyColumn},
-		"20261221163021_comments_moved":        {"comments": catalogOnlyColumn},
-		"20261221163022_embeddings_moved":      {"embeddings": catalogOnlyColumn},
+		"20261223091005_comments_direct_posts": {"comments": catalogOnlyColumn},
+		"20261223091021_comments_moved":        {"comments": catalogOnlyColumn},
+		"20261223091022_embeddings_moved":      {"embeddings": catalogOnlyColumn},
 	}
-	wantAboveAccessRead["20261221163005_comments_direct_posts"] = map[string][]string{
+	wantAboveAccessRead["20261223091005_comments_direct_posts"] = map[string][]string{
 		"broadcasts": {"ShareRowExclusiveLock"},
 		"comments":   {"AccessExclusiveLock", "ShareRowExclusiveLock"},
 	}
-	wantAboveAccessRead["20261221163021_comments_moved"] = map[string][]string{
+	wantAboveAccessRead["20261223091021_comments_moved"] = map[string][]string{
 		"comments": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
 	}
-	wantAboveAccessRead["20261221163022_embeddings_moved"] = map[string][]string{
+	wantAboveAccessRead["20261223091022_embeddings_moved"] = map[string][]string{
 		"embeddings": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
 	}
 

@@ -26,7 +26,7 @@ var searchLabelMoveAllowed = map[string]string{
 	// among the columns, and no route of either build writes a post's issue_key (api/project_scope.go),
 	// so the value they write is the one the twin holds; a message that leaves its issue has its
 	// comment's search_items row deleted in the same function.
-	"internal/dispatch/store/migrations/20261221163100_mirror_functions.up.sql": "carries a post's issue_key between its two twins, which no route moves",
+	"internal/dispatch/store/migrations/20261223091100_mirror_functions.up.sql": "carries a post's issue_key between its two twins, which no route moves",
 }
 
 // TestNoMigrationOrScriptMovesASearchItemToAnotherProject checks that non-Go files preserve the

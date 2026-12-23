@@ -34,7 +34,7 @@
 // before it takes any lock (EarlierRankLockOrder); server_process_version_forms records the
 // highest version form the process reads (VersionForms, migration 20261222010750); and
 // server_process_comment_posts records that it writes every plain-text post as a comment
-// (migration 20261221163013), which a sender reads to tell whether a process of a build that still
+// (migration 20261223091013), which a sender reads to tell whether a process of a build that still
 // writes messages serves (EarlierCommentPosts). admit writes each in the statement that writes the
 // process's server_processes row, and deregister and prune delete each in the statement that
 // deletes it.
@@ -326,7 +326,7 @@ const selectEarlierCommentPosts = `
 
 // EarlierCommentPosts reports whether a live process of a build that still writes messages
 // serves: a server_processes row with no server_process_comment_posts row (migration
-// 20261221163013; admit writes one for every process of this build), whose heartbeat is within
+// 20261223091013; admit writes one for every process of this build), whose heartbeat is within
 // LiveWindow of the database's now(), as Live counts a process. A row whose heartbeat has lapsed
 // does not count, so a rule it drives ends with the roll rather than with the prune. Like
 // EarlierRankLockOrder it is a rollout read and no lock-safety rule: an earlier process can

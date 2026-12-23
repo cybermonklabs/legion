@@ -1,0 +1,28 @@
+-- pgmigrate:non-transactional
+-- 20261223091300_comments_naming_no_node.up.sql
+--
+-- The index behind the graph census's comment pass, which the block-index tick's object pass runs
+-- (graphcensus.WriteOwedObjectNodes), and behind the backfill's comment pass: each walks the
+-- comments naming no node in batches, by id past the last batch's (graphcensus.CommentRowsStatement):
+-- `node_kind is null`, `id > $1`, in id order, 200 at a time. The copy and the mirror write the
+-- comment of every message with no node, so a deploy leaves one such comment for every message.
+-- comments_node_address (20261111043200) serves `node_kind is null` but not the order, and
+-- comments_pkey serves the order but reads every comment that names its node too, so a walk over
+-- either read every comment naming no node, or every comment, for each batch, on every tick that
+-- owes the pass.
+--
+-- This index holds the comments the walk reads and keys them in its order, so each batch reads its
+-- own 200 rows from the cursor on. Its predicate names both node columns, which every writer sets
+-- together, as the walk's own clauses name them, so they prove it. A read that names node_kind alone,
+-- as refs' backlink count does of a comment naming no node (refs.rowNamesNoNode), does not prove it,
+-- so the planner never reads this index there in place of the index that read keys on. A row leaves
+-- the index when its node is named, so once the pass has stated every moved post it holds only the
+-- comments a build writes with no node, and a pass with nothing to write reads it in one probe.
+--
+-- It is built `concurrently`, outside the runner's transaction, because comments is written by
+-- every comment: a concurrent build takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write
+-- waits on. A failed build leaves an INVALID index of this name, which the runner drops with DROP
+-- INDEX CONCURRENTLY and builds again on its next attempt or boot. The release before this one
+-- does not read it, and no constraint and no later migration depends on it.
+create index concurrently if not exists comments_naming_no_node
+    on comments (id) where node_kind is null and node_address is null;

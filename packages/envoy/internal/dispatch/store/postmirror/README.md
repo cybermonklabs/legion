@@ -2,8 +2,8 @@
 
 [`post_mirror.qnt`](post_mirror.qnt) models the mirror of a moved post's two sides while the base and release 1 serve one database.
 A moved post is a message of the base and the comment of the same id.
-The mirror triggers (migrations `20261221163103` to `20261221163135`, their functions in `20261221163100`) carry each write of one side to the other in the writer's transaction, under that transaction's mirroring guard (`dispatch.mirroring`), once the arm (`20261221163136`) has set `mirror_carry_armed`; before it they make no twin.
-The copy migrations (`20261221163200` to `20261221163227`) and release 1's vector copy (`docs.CopyMovedEmbeddings`) carry what the base wrote before.
+The mirror triggers (migrations `20261223091103` to `20261223091135`, their functions in `20261223091100`) carry each write of one side to the other in the writer's transaction, under that transaction's mirroring guard (`dispatch.mirroring`), once the arm (`20261223091136`) has set `mirror_carry_armed`; before it they make no twin.
+The copy migrations (`20261223091200` to `20261223091227`) and release 1's vector copy (`docs.CopyMovedEmbeddings`) carry what the base wrote before.
 [`storetest.MovedPairs`](../storetest/moved_posts.go) names every pair the mirror keeps equal; the model holds four of them.
 
 ## What the model holds

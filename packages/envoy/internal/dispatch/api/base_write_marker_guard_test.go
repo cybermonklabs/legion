@@ -54,7 +54,7 @@ func TestNoProductionFileCarriesTheBaseWriteMarker(t *testing.T) {
 	if !baseWriteMarkerScanSkipped("post_readers_test.go", fakeFile("post_readers_test.go")) ||
 		!baseWriteMarkerScanSkipped("api_norace_test_inner", fakeFile("api_norace_test_inner")) ||
 		baseWriteMarkerScanSkipped("comment_create.go", fakeFile("comment_create.go")) ||
-		baseWriteMarkerScanSkipped("20261221163005_comments_direct_posts.up.sql", fakeFile("20261221163005_comments_direct_posts.up.sql")) {
+		baseWriteMarkerScanSkipped("20261223091005_comments_direct_posts.up.sql", fakeFile("20261223091005_comments_direct_posts.up.sql")) {
 		t.Error("the scan reads a test file or a binary, or leaves out a Go source file or a migration")
 	}
 	if t.Failed() {

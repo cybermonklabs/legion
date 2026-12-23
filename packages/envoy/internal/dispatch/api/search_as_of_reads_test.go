@@ -908,7 +908,7 @@ func requireCorpusPostsCarried(t *testing.T, database *store.Store) {
 //     of its build. No statement these tests measure reads meaning_vectors: a search at a cut walks
 //     embeddings (searchAsOfWindows), and the copy serves the search of the present alone, and they
 //     write no row of embeddings.
-//   - embeddings_mirror (migration 20261221163134) writes each message window's comment twin in
+//   - embeddings_mirror (migration 20261223091134) writes each message window's comment twin in
 //     the load's own statement, which would lay each twin on the page beside its message window.
 //     A deployment's twins come from the copy that runs after the migrations, appended after every
 //     window, so the build carries them that way (carryCorpusWindows), and the windows of the

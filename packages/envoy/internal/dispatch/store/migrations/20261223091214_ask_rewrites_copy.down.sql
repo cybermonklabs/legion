@@ -1,0 +1,4 @@
+-- 20261223091214_ask_rewrites_copy.down.sql
+--
+-- Takes nothing back, on purpose: the copy changes no schema, and question_comment holds the same
+-- id as question_message beside it. A rollback of the image needs none.

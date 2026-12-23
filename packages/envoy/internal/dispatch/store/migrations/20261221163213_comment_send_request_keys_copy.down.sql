@@ -1,4 +1,0 @@
--- 20261221163213_comment_send_request_keys_copy.down.sql
---
--- Takes nothing back, on purpose: the copy changes no schema, and the keys it carried are the Send
--- request keys of moved posts' comments. A rollback of the image needs none.

@@ -388,7 +388,7 @@ func (s *server) markInboxReadUnder(
 //
 // Step 2 comes before the caller's rows because that is the order a session's reply takes those
 // two in. Postgres fires a table's row triggers in name order, so on comments
-// user_agent_comment_thread_dismissed_clear (migration 20261221163012) runs before
+// user_agent_comment_thread_dismissed_clear (migration 20261223091012) runs before
 // user_threads_comment (0095) on a comment, and on an Agent thread's reply it is the only one of
 // the two that does anything at all: that other trigger records no row for a comment with no
 // issue and no document, and an Agent thread's posts carry neither. So a session's reply takes the

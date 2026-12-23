@@ -165,7 +165,7 @@ func loadFixture(t testing.TB, pool *store.Pool, tables []copyTable, rows map[st
 
 // carryMessagesStatements write, one statement for each table, the comment side the mirror writes
 // for the messages a bulk fixture copies, columns as the mirror functions write them
-// (migration 20261221163100): each message's comment, its blocks, its block state at the carry's
+// (migration 20261223091100): each message's comment, its blocks, its block state at the carry's
 // revision 1, and, for a message on an issue, its block links and its refs rows. They are set
 // statements because mirror_carry_message runs some fifteen statements for each message, which
 // for the ten thousand of the one-hop fixture is most of its load. They leave out

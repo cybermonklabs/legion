@@ -1,0 +1,4 @@
+-- 20261223091217_request_keys_copy.down.sql
+--
+-- Takes nothing back, on purpose: the copy changes no schema, and a recovery's comment_id holds the
+-- same id as its message_id. A rollback of the image needs none.

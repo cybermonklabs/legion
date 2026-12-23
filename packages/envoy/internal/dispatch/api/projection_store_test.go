@@ -52,8 +52,8 @@ const movedPostsCommitBeforeTheirNodes = "a moved post's row commits before its 
 // since a migration file stays after the deletion of the mirror. Each must write a projected
 // table, so an entry that exempts nothing fails.
 var projectionWritingMigrations = map[string]string{
-	"20261221163100_mirror_functions.up.sql": movedPostsCommitBeforeTheirNodes,
-	"20261221163200_comments_copy.up.sql":    movedPostsCommitBeforeTheirNodes,
+	"20261223091100_mirror_functions.up.sql": movedPostsCommitBeforeTheirNodes,
+	"20261223091200_comments_copy.up.sql":    movedPostsCommitBeforeTheirNodes,
 }
 
 // projectionWritingFunction is a stored function exempt from requireNoStoredFunctionWritesAProjection
@@ -67,8 +67,8 @@ type projectionWritingFunction struct {
 // exempt until the deletion of the mirror drops it. Each must stand in the schema with the body its
 // migration creates and write a projected table, so an entry that exempts nothing fails.
 var projectionWritingFunctions = []projectionWritingFunction{
-	{name: "mirror_message_to_comment", migration: "20261221163100_mirror_functions.up.sql", reason: movedPostsCommitBeforeTheirNodes},
-	{name: "mirror_move_owner", migration: "20261221163100_mirror_functions.up.sql", reason: movedPostsCommitBeforeTheirNodes},
+	{name: "mirror_message_to_comment", migration: "20261223091100_mirror_functions.up.sql", reason: movedPostsCommitBeforeTheirNodes},
+	{name: "mirror_move_owner", migration: "20261223091100_mirror_functions.up.sql", reason: movedPostsCommitBeforeTheirNodes},
 }
 
 // createdFunctionBody is the body migration creates function name with: the text between the

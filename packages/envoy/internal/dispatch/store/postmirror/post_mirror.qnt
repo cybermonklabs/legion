@@ -2,9 +2,9 @@
 /// The mirror of a moved post's two sides while the base and release 1 serve one database.
 ///
 /// A moved post is a message of the base and the comment of the same id. The mirror triggers
-/// (migrations 20261221163103 to 20261221163135, functions in 20261221163100, armed by
-/// 20261221163136) carry each write of one side to the other in the writer's transaction, under
-/// the transaction's mirroring guard; the copy migrations (20261221163200 to 20261221163227) and
+/// (migrations 20261223091103 to 20261223091135, functions in 20261223091100, armed by
+/// 20261223091136) carry each write of one side to the other in the writer's transaction, under
+/// the transaction's mirroring guard; the copy migrations (20261223091200 to 20261223091227) and
 /// release 1's vector copy (docs.CopyMovedEmbeddings) carry what the base wrote before. The model
 /// holds, for two moved posts and one post with no message side, each side's row, attempts,
 /// reference-queue mark and window, each build's open transaction, and each copy's progress. The
@@ -185,7 +185,7 @@ module post_mirror {
   /// (`for share`), so a write that committed after the statement's snapshot is the one it reads.
   pure def copySource(current: Row, read: Row): Row = current
 
-  /// The windows' migration (20261221163201), after the copy of messages, parks each pending
+  /// The windows' migration (20261223091201), after the copy of messages, parks each pending
   /// message window, and gives it a comment twin with no vector where the comment side has none; a
   /// window embedded before it already reached its twin through the windows' mirror, which stands
   /// from before the arm.

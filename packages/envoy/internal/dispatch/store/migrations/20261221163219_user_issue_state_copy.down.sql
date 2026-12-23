@@ -1,5 +1,0 @@
--- 20261221163219_user_issue_state_copy.down.sql
---
--- Takes nothing back, on purpose: the copy changes no schema, and the comment pins it wrote stand
--- beside the message pins of the same posts, which the release before this one reads alone. A
--- rollback of the image needs none.

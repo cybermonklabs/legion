@@ -8,5 +8,5 @@
 -  pure def copySource(current: Row, read: Row): Row = current
 +  pure def copySource(current: Row, read: Row): Row = read
  
-   /// The windows' migration (20261221163201), after the copy of messages, parks each pending
+   /// The windows' migration (20261223091201), after the copy of messages, parks each pending
    /// message window, and gives it a comment twin with no vector where the comment side has none; a

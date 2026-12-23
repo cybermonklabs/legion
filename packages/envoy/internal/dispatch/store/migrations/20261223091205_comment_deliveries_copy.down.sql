@@ -1,0 +1,5 @@
+-- 20261223091205_comment_deliveries_copy.down.sql
+--
+-- Takes nothing back, on purpose: the copy changes no schema, and the attempts it carried are a
+-- moved post's comment-side rows, which later writes of either build may have changed since. A
+-- rollback of the image needs none.

@@ -1,0 +1,5 @@
+-- 20261223091212_user_agent_comment_thread_dismissed_copy.down.sql
+--
+-- Takes nothing back, on purpose: the copy changes no schema, and the dismissals it carried are a
+-- person's dismissals of moved threads, which later writes of either build may have changed since.
+-- A rollback of the image needs none.

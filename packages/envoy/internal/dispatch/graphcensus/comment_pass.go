@@ -174,8 +174,8 @@ func restateOwnerMoveBatch(ctx context.Context, database *store.Store, ids []str
 }
 
 // fillDirectPostParties reads one batch of the direct posts, in the order of
-// comments_direct_session_created (migration 20261221163006), from where the last run stopped
-// (comment_parties_cursor, migration 20261221163301), and gives the node of each that names its
+// comments_direct_session_created (migration 20261223091006), from where the last run stopped
+// (comment_parties_cursor, migration 20261223091301), and gives the node of each that names its
 // node and whose node holds no project and no parties the parties of its conversation
 // (graphstore.FillScopes over refs.CommentScopeRow's scope), stated as the node's own write would
 // have stated them. A build before this one states the node of a comment naming none with no

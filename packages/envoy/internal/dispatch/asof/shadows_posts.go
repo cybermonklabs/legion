@@ -206,7 +206,7 @@ func CommentHistoryRowsAtCut(cut string) string {
 // author, reply_to, created_at, ask_id, artifact_id, turn, written_version, replies_to_block, answers,
 // replies_to_quote and replies_to_occurrence, which the reply's insert writes beside
 // replies_to_block and no edit changes, 20261125133328, and broadcast_id, broadcast_position,
-// carried_role and moved, 20261221163005 and 20261221163021).
+// carried_role and moved, 20261223091005 and 20261223091021).
 //   - node_kind and node_address: the row's, the address of the comment's node in graph_nodes
 //     (20261109022248). It names the comment, not anything it holds, so it is the same at every
 //     time; a writer of an older build left it null, and a later pass fills it.
@@ -219,7 +219,7 @@ func CommentHistoryRowsAtCut(cut string) string {
 //     cut reads deleted with no body, and with no suggestion, which its delete cleared, as the
 //     present read gives it.
 //   - search: what the comments_search trigger computes, from the body at the cut, and null for a
-//     comment with no issue and no document, for which the trigger computes none (20261221163019).
+//     comment with no issue and no document, for which the trigger computes none (20261223091019).
 //   - direct_session_id: the row's. Its session is written at the insert, or, on a post that
 //     carried_role marks, when an attempt first reaches a session; no index keyed by the comment
 //     holds that attempt's receipt, so a read at a cut gives the row's session at every cut.

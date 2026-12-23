@@ -38,7 +38,7 @@ type knownSessions struct {
 //     is every ask, comment, reply, claim, document version and handoff a session made.
 //   - the conversation's posts: a post of a direct conversation with the session, a broadcast
 //     copy and a moved direct message among them (comments_direct_session_created,
-//     20261221163006).
+//     20261223091006).
 //   - comment deliveries: an attempt to deliver a post to the session, a moved message's
 //     among them (comment_deliveries_session, 0146), or a mention of the session still pending,
 //     whose attempt names the session by its target alone until the relay sends it and writes

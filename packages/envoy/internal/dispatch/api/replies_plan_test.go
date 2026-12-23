@@ -21,7 +21,7 @@ import (
 //
 // The Agent half of each state is here too. Its rows come from the posts themselves, read one
 // root at a time (api/replies_agent.go), and the dismissal it tests is a row of
-// user_agent_comment_thread_dismissed (20261221163011): the Inbox's own reads take the person's
+// user_agent_comment_thread_dismissed (20261223091011): the Inbox's own reads take the person's
 // marks as one set, which the login index answers, and the Dismissed view reads those marks in the
 // order it answers in, which is the same index's other half. Neither may scan that table, and
 // neither may sort it: the sorts those plans do carry are the list's own - the order the Inbox's
@@ -88,7 +88,7 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		// The Inbox's own states read the person's dismissal marks as one set rather than asking
 		// the table about one root at a time, so what answers them is the login index, not the
 		// primary key. The key is what a dismiss and a restore write by, and what the trigger of
-		// 20261221163012 deletes through: its comment_id leads for that delete's sake, which is
+		// 20261223091012 deletes through: its comment_id leads for that delete's sake, which is
 		// the case below.
 		{
 			"the agent rows under state=inbox", myAgentInboxRowsQuery, agentArgs(everyRow),
@@ -107,11 +107,11 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 			agentArgs(&dismissedPage, cursorAt, cursorThread),
 			"user_agent_comment_thread_dismissed_login_dismissed_at", "user_agent_comment_thread_dismissed", "dismissed_at",
 		},
-		// The trigger of 20261221163012 runs in the transaction of every session reply in a direct
+		// The trigger of 20261223091012 runs in the transaction of every session reply in a direct
 		// conversation and deletes by the root alone - the reply does not name whoever dismissed
 		// the thread - so the key's leading column is the whole reason it is (comment_id, login):
 		// under the other order this delete scans a table holding a row per person per thread they
-		// have ever dismissed. The statement is the trigger's own (20261221163012's up-file), which
+		// have ever dismissed. The statement is the trigger's own (20261223091012's up-file), which
 		// names the root and nothing else, with the casts this file's other reads bind their text
 		// through.
 		{
@@ -243,7 +243,7 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 }
 
 // TestAPersonsDirectRootsAreReadThroughTheirIndex holds the two reads that start from one person's
-// own direct conversations to comments_direct_roots (20261222013552): the Inbox's Agent rows
+// own direct conversations to comments_direct_roots (20261223091452): the Inbox's Agent rows
 // (myAgentInboxRowsQuery, api/replies_agent.go) and the count of unread replies the Agents badge
 // reads (userAgentStatesQuery, api/state.go, over unreadDirectRepliesCTE). The store holds 4,000
 // conversations of 200 people with 50 sessions, each answered once, and is analysed, so each plan

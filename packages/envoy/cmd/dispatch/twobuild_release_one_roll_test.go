@@ -33,7 +33,7 @@ import (
 
 // releaseOneArmMigration is the mirror's arm (f-migrations (M6)): a database migrated through it
 // holds every trigger and function of release 1 and none of the copy's migrations.
-const releaseOneArmMigration = 20261221163136
+const releaseOneArmMigration = 20261223091136
 
 // openReleaseOneBaseBuild reads the base build DISPATCH_RELEASE_ONE_BASE_BUILD names, and fails the
 // test before any server starts when its COMMIT is another commit than RELEASE_ONE_BASE_COMMIT

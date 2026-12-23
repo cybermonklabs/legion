@@ -90,7 +90,7 @@ func ownAgentReplyLogin(direct *directPost, actor model.Actor, root *model.Comme
 
 // ownAgentReplyLockRoot takes the root of the Agent thread a person replies under, `for update`,
 // in the reply's write phase before its row (writeComment), so a session's reply that took the
-// root first - the `for key share` of migration 20261221163012's trigger - is in the snapshot of
+// root first - the `for key share` of migration 20261223091012's trigger - is in the snapshot of
 // ownAgentReplyMarksRead, which runs after the row, and a later one waits and stays unread.
 const ownAgentReplyLockRoot = `select 1 from comments where id = $1 for update`
 

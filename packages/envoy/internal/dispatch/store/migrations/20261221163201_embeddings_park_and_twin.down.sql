@@ -1,6 +1,0 @@
--- 20261221163201_embeddings_park_and_twin.down.sql
---
--- Takes nothing back, on purpose: the statement changes no schema, and the twins it gave are moved
--- posts' comment-side windows that later embeds of either build may have written since. The parked
--- rows wait until a write of their text makes them due again, as after the rollback of
--- 20261221163134.

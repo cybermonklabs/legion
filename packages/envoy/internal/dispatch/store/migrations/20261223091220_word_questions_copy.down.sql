@@ -1,0 +1,5 @@
+-- 20261223091220_word_questions_copy.down.sql
+--
+-- Takes nothing back, on purpose: the copy changes no schema, and the questions it carried answer
+-- moved posts as the comments they are, which later writes of either build may have changed since.
+-- A rollback of the image needs none.

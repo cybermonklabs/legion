@@ -1,5 +1,0 @@
--- 20261221163216_kept_delivery_expiries_copy.down.sql
---
--- Takes nothing back, on purpose: the copy changes no schema, and the expiries it carried are the
--- kept deliveries of moved posts' comments, which later writes of either build may have changed
--- since. A rollback of the image needs none.

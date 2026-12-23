@@ -25,7 +25,7 @@ import (
 // 20261204090404 left (storetest.OpenAtSendRequestKeyColumn), where the key that release stored
 // in the column of messages is kept: the next release's migrations carry it into
 // message_send_request_keys (20261206082611) and this release's into comment_send_request_keys
-// (20261221163213), and leave the row it was stored on as it was.
+// (20261223091213), and leave the row it was stored on as it was.
 func TestTheSendRequestKeyIsKeptOnANewDatabaseAndOnOneThatRanTheColumn(t *testing.T) {
 	t.Parallel()
 	t.Run("on a new database", func(t *testing.T) {

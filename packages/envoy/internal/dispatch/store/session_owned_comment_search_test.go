@@ -9,7 +9,7 @@ import (
 
 // searchItemsCommentOwnerVersion is the migration that keeps a comment with no issue and no
 // document out of search_items and deletes such a comment's row that stands.
-const searchItemsCommentOwnerVersion = 20261221163020
+const searchItemsCommentOwnerVersion = 20261223091020
 
 // A comment with no issue and no document, a post of a direct conversation or a message to a role
 // carried to the comment side, is in no search source of either build. Its insert or edit by SQL,

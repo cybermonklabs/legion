@@ -39,7 +39,7 @@ import (
 // message thread (kind message) is the thread of the comment with its root's id, and reads as a
 // comment thread (myRepliesPageRows). An Agent row is a person's direct post to an agent session
 // holding a reply from that session, excluding commands taken as turns. Its dismissal is a row of
-// user_agent_comment_thread_dismissed (20261221163011), since an Agent row has no user_threads row.
+// user_agent_comment_thread_dismissed (20261223091011), since an Agent row has no user_threads row.
 //
 // Marking a thread read changes its unread state, not its Inbox membership, and so does the
 // person's own reply in it. Dismissing it removes it from the Inbox, whether the person presses

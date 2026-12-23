@@ -32,7 +32,7 @@ import (
 
 // movedFirstCarryMigration is mirror_carry_arm, the first migration from which a mirror carries a
 // base write: from its commit on, a base write of a message inserts the comment of the same id.
-const movedFirstCarryMigration = 20261221163136
+const movedFirstCarryMigration = 20261223091136
 
 // movedPostID is the uuid of the n-th post a moved posts' test writes.
 func movedPostID(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", n) }

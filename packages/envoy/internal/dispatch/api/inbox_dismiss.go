@@ -33,7 +33,7 @@ import (
 //
 // The dismissal itself is one mark per thread, beside the read mark for a Reply thread
 // (user_threads.dismissed_at, migration 20261105093500) and a row of its own for an Agent thread
-// (user_agent_comment_thread_dismissed, migration 20261221163011, whose mirror keeps the mark of a
+// (user_agent_comment_thread_dismissed, migration 20261223091011, whose mirror keeps the mark of a
 // moved thread on the message side for the base), and dismissing marks the thread read too, so a
 // dismissed thread never counts as unread.
 
@@ -112,7 +112,7 @@ var (
 //
 // This comment is where `for update` is accounted for, and the route's own steps and the race
 // tests below point here rather than saying it again. It is the one level
-// that conflicts with the `for key share` the clearing trigger of 20261221163012 takes on this
+// that conflicts with the `for key share` the clearing trigger of 20261223091012 takes on this
 // same row before its delete - that migration's header says why the trigger takes that level -
 // and that conflict is the whole of what orders this route against the trigger. A session's
 // reply a base process writes reaches that trigger too, through its comment twin. Two dismisses

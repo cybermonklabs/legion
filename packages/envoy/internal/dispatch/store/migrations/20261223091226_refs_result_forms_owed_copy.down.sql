@@ -1,0 +1,4 @@
+-- 20261223091226_refs_result_forms_owed_copy.down.sql
+--
+-- Takes nothing back, on purpose: the copy changes no schema, and a comment mark it carried is owed
+-- while its message's mark is. A rollback of the image needs none.

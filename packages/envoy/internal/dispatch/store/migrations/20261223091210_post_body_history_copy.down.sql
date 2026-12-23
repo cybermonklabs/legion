@@ -1,0 +1,5 @@
+-- 20261223091210_post_body_history_copy.down.sql
+--
+-- Takes nothing back, on purpose: the copy changes no schema, and the bodies it carried are the
+-- history of a moved post's comment, which release 1's texts arm reads. A rollback of the image
+-- needs none.

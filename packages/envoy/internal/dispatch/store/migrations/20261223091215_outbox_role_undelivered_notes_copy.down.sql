@@ -1,0 +1,4 @@
+-- 20261223091215_outbox_role_undelivered_notes_copy.down.sql
+--
+-- Takes nothing back, on purpose: the copy changes no schema, and comment_id holds the same id as
+-- message_id beside it. A rollback of the image needs none.

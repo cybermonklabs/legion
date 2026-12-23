@@ -425,7 +425,7 @@ func runTheBackfill(t *testing.T, ctx context.Context, database *store.Store) {
 
 // lendBackfillColumns adds the columns of comments this tree's backfill reads
 // (refs.CommentScopeColumns, graphcensus.CommentRowsStatement) that migrations
-// 20261221163005_comments_direct_posts and 20261221163021_comments_moved add, as those define
+// 20261223091005_comments_direct_posts and 20261223091021_comments_moved add, as those define
 // them; dropBackfillColumns drops them again.
 const (
 	lendBackfillColumns = `alter table comments add column direct_session_id text, add column carried_role text,
