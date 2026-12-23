@@ -19,12 +19,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
-// foldTestdata holds the files the projector writes for the fold fixture, from which the fixture's
-// declared module tree is made (//tools/moves/internal/registryinputs:fixture_modules): go.sum, the
-// head's root go.sum; base/go.sum, the folded module's at the entry's base, which also names a
-// go.mod that no requirement of the fold reaches; patches-base/go.sum, the folded module's at
-// patches_base; and workspace/go.work.sum and patches-base/go.work.sum, the root go.work.sum at the
-// entry's base and at patches_base. The two go.work.sum files name go.mod lines alone.
 var foldTestdata = filepath.Join("..", "internal", "registryinputs", "testdata", "fold")
 
 var foldSums = []string{
@@ -162,7 +156,6 @@ func TestDeclaredRegistryTidiesAFoldFromTheDeclaredModules(t *testing.T) {
 	if want := slices.Sorted(maps.Values(sums)); !slices.Equal(slices.Sorted(slices.Values(got)), want) {
 		t.Fatalf("the projector wrote the go.sum files\n%q\nwant those the fixture's module tree is made from,\n%q", got, want)
 	}
-	// golang.org/x/text is named by go.mod lines alone, in base/go.sum and the two go.work.sum files.
 	for _, version := range []string{"v0.20.0", "v0.21.0", "v0.22.0"} {
 		at := filepath.Join(modules, "golang.org", "x", "text", "@v", version)
 		if _, err := os.Stat(at + ".mod"); err != nil {
@@ -213,7 +206,6 @@ func TestDeclaredRegistryTidiesAFoldWithNoRequirementFromNoModules(t *testing.T)
 	testrepo.Isolate(t)
 	projector := fixtureProjector(t)
 	ctx := context.Background()
-	// The file @registry_inputs//:modules aliases where the projector writes no go.sum.
 	unused := filepath.Join(t.TempDir(), "unused")
 	if err := os.WriteFile(unused, nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -244,8 +236,6 @@ func TestDeclaredRegistryTidiesAFoldWithNoRequirementFromNoModules(t *testing.T)
 	}
 }
 
-// mapAndMove commits on dir's HEAD m's manifest.json and files, at paths in m's registry directory,
-// as a move branch's first commit, then the move, which it checks out and returns.
 func mapAndMove(t *testing.T, r *gitx.Repo, dir string, m manifest.Manifest, files map[string]string) string {
 	t.Helper()
 	registry := manifest.RegistryDir + "/" + m.ID
@@ -264,7 +254,6 @@ func mapAndMove(t *testing.T, r *gitx.Repo, dir string, m manifest.Manifest, fil
 	return move
 }
 
-// writePack writes to path a pack of trees and the objects under them, and nothing else.
 func writePack(t *testing.T, dir, path string, trees ...string) {
 	t.Helper()
 	out, err := os.Create(path)
@@ -281,15 +270,11 @@ func writePack(t *testing.T, dir, path string, trees ...string) {
 	}
 }
 
-// fixtureModules is the GOPROXY tree of every module version foldTestdata's files name: under
-// Bazel the declared fixture_modules, made as @registry_inputs//:modules is made from a run's go.sum
-// files, and in a plain go test the same tree, made by the same downloader in the same mode.
 func fixtureModules(t *testing.T) string {
 	t.Helper()
 	if os.Getenv("TEST_SRCDIR") != "" {
 		return runfile(t, "LEGION_REGISTRY_FIXTURE_MODULES")
 	}
-	// The downloader changes directory before it runs the pin check, so its paths are absolute.
 	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	if err != nil {
 		t.Fatal(err)
@@ -316,8 +301,6 @@ func fixtureModules(t *testing.T) string {
 	return out
 }
 
-// fixtureGo sets go's environment as the declared test sets it, with the modules of the GOPROXY tree
-// at modules: under Bazel the declared go first on PATH, and in a plain go test the caller's go.
 func fixtureGo(t *testing.T, modules string) {
 	t.Helper()
 	if os.Getenv("TEST_SRCDIR") != "" {
