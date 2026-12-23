@@ -33,3 +33,13 @@ check 3 'UNKNOWN: legion engine view' a2-mode-probe --source "$work/old-legion" 
 ENGINE_FIXTURE_MODE=a1 check 1 'FAIL: RIG-1' a2-mode-probe --source "$work/new-legion" --issue RIG-1
 ENGINE_FIXTURE_MODE=a2 check 0 'PASS: RIG-1' a2-mode-probe --source "$work/new-legion" --issue RIG-1
 bash "$runner" --list | grep -qxF a2-mode-probe
+
+# A valid control must survive the subreaper re-exec. Leave the database unset so
+# the runner reaches its first prerequisite without starting services.
+status=0
+output=$(env -u LEGION_E2E_SUBREAPER -u LEGION_TEST_PG_DSN bash "$runner" \
+  v-engine-replay --control skip-snapshot-after-gap 2>&1) || status=$?
+if [[ $status != 2 || $output != *'LEGION_TEST_PG_DSN is required'* ]]; then
+  printf 'wanted the missing database refusal (exit 2); got exit %s:\n%s\n' "$status" "$output" >&2
+  exit 1
+fi
