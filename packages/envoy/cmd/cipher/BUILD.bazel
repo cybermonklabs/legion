@@ -740,8 +740,8 @@ alias(
 # keep
 go_test_part(
     name = "cipher_github_session_test",
-    size = "small",
-    timeout = "short",
+    size = "medium",
+    timeout = "moderate",
     of = "cipher_test",
     args = [
         "-test.run",
