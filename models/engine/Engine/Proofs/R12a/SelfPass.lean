@@ -82,20 +82,24 @@ private theorem steps (bad : Bool) (n : Nat) :
     RuleRunner.Step (policy bad) (state bad n) (owner bad n) (event bad n) (state bad (n + 1)) := by
   rcases n with _ | (_ | (_ | (_ | (_ | n))))
   · exact configuredCreateUnmanaged _
-  · exact .trainInput _ (.accept trivial (.implementation _ _ _ _ _ rfl (by intro absent; cases absent)))
+  · refine .trainInput unmanagedCreated (.accept (e := .implementation key 3 4) trivial ?_)
       (by intro _ missing; cases missing)
-  · exact .trainInput _ (.accept trivial (.candidate _ _ _ _ rfl)) (by intro _ missing; cases missing)
-  · exact .trainInput _ (.accept trivial (.pass _ _ _ _ _ ⟨4, authoredByFour⟩ (by intro present; cases present)))
-      (by intro _ missing; cases missing)
+    exact .implementation {} unmanagedCreated.fleet key 3 4 rfl (by intro absent; cases absent)
+  · exact .trainInput (beforeFork authored) (.accept (e := .candidate key 13) trivial
+      (.candidate authored unmanagedCreated.fleet key 13 rfl)) (by intro _ missing; cases missing)
+  · exact .trainInput (beforeFork candidate) (.accept (e := .pass key 3 4) trivial
+      (.pass candidate unmanagedCreated.fleet key 3 4 ⟨4, authoredByFour⟩
+        (by intro present; cases present))) (by intro _ missing; cases missing)
   · cases bad
     · exact (trainFrame issue rfl selfPassed (fun _ _ h => by cases h) (fun _ _ h => by cases h) 0).tick Original
-    · refine .finalization _ trivial (.approve _ _ _ _ _ rfl rfl rfl rfl (by decide) ⟨⟨3, 4, ?_⟩, ?_⟩)
-        (by intro _ missing; cases missing)
-      · simp [NativeFinalization.State.isImplementer, selfPassed, candidate, authored, NativeFinalization.State.setPass,
-          NativeFinalization.State.addImplementer, put]
-      · intro task required
+    · have evidence : selfPassed.approvalEvidence key true := by
+        refine ⟨⟨3, 4, authoredByFour⟩, ?_⟩
+        intro task required
         rw [onlyTask task required]
         exact ⟨4, rfl, Or.inl rfl⟩
+      exact .finalization (beforeFork selfPassed) (event := .approve key 13) trivial
+        (.approve selfPassed unmanagedCreated.fleet key 13 issue rfl rfl rfl rfl
+          (by intro holds; cases holds) evidence) (by intro _ missing; cases missing)
   · cases bad
     · exact (ending false n).tick Original
     · exact (ending true n).tick (policy true)
@@ -112,8 +116,12 @@ private def run (bad : Bool) : Runner (policy bad) where
     simp only [Nat.not_lt_zero, ite_false]
     exact ⟨steps bad n, rfl, Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, empty]))⟩
 
-private theorem boot (bad : Bool) : Boots (run bad) :=
-  ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, fun _ h => by cases h, fun _ h => by cases h, rfl, rfl⟩
+private theorem boot (bad : Bool) : Boots (run bad) := by
+  refine ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩
+  · intro _ missing
+    cases missing
+  · intro _ missing
+    cases missing
 
 private def script : Nat → Option Input
   | 0 => some (.dispatch (.base (.engine (.engine (.create 0)))))
@@ -162,7 +170,7 @@ private theorem causal (bad : Bool) : CausalInputs (run bad) input := by
   refine ⟨fits bad, ?_, ?_, ?_⟩
   all_goals
     intro n
-    rcases n with _ | (_ | (_ | (_ | (_ | _)))) <;> cases bad <;> simp [run, event, owner, script]
+    rcases n with _ | (_ | (_ | (_ | (_ | _)))) <;> cases bad <;> simp [run, event, script]
 
 private theorem clock (bad : Bool) : ClockRuns (run bad) := by
   intro n due
@@ -195,8 +203,7 @@ private theorem passIsAuthor (bad : Bool) (who : Nat) (standing : (project (run 
   have exactAuthor : who = 4 := by
     by_cases equal : who = 4
     · exact equal
-    · change (if who = 4 then some () else none) = some () at pass
-      simp [equal] at pass
+    · simp [NativeFinalization.State.hasPass, selfPassed, NativeFinalization.State.setPass, put, equal] at pass
   subst who
   exact ⟨2, authoredByFour⟩
 
@@ -213,7 +220,7 @@ theorem selfPassControlOfTrain (original : CertifiedOriginal Temporal OpaqueTrai
   · exact ⟨rfl, rfl, fun _ _ => rfl, fun impossible => by cases impossible⟩
   · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> intros <;> rfl
   · intro n before
-    rcases n with _ | (_ | (_ | (_ | (_ | n))))) <;> first | exact ⟨rfl, rfl⟩ | omega
+    rcases n with _ | (_ | (_ | (_ | (_ | n)))) <;> first | exact ⟨rfl, rfl⟩ | omega
   · intro n before
     rcases n with _ | (_ | (_ | (_ | n))) <;> first | exact ⟨rfl, rfl, rfl⟩ | omega
   · rintro ⟨_, bad, _⟩

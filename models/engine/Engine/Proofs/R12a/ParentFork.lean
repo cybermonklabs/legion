@@ -1,0 +1,257 @@
+import Engine.Proofs.R12a.GrantReady
+import Engine.Proofs.R12a.CounterexampleEffects
+
+namespace Engine.V7.Contracts.Proofs.R12a
+
+open Engine.V6 TimedFleet
+
+private def root : EscalationKey := ⟨0, 0⟩
+private def child : EscalationKey := ⟨1, 0⟩
+private def rootRow : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+private def childRow : Issue := { row := ⟨.todo, true, ⟨0, 0⟩⟩ }
+private def secondParentRow : Issue := { row := ⟨.todo, false, ⟨0, 0⟩⟩ }
+private def changedChild : Issue := { childRow with row := childRow.row.edit .todo false }
+private def duty : ParentDutyKey := ⟨root, child, .childOverdue, 0⟩
+private def record : ParentDuty := ⟨1, 2⟩
+private def choice : ParentChoice := ⟨0, 3, 0, .takeWork⟩
+
+def staleParentRules : Rules := { fleet := .staleParentEffect }
+
+private def edge (action : Action) : TimedFleet.Event := .base (.engine action)
+private def capture (s : RuleRunner.State) (e : TimedFleet.Event) (f : TimedFleet.State) : RuleRunner.State :=
+  { s with fleet := f, native := s.native.captureFleet s.fleet e f }
+private def update (s : RuleRunner.State) (action : Action) (next : Engine.V7.State) : RuleRunner.State :=
+  capture s (edge action) (s.fleet.afterBase (.engine action) { s.fleet.fleet with engine := next })
+private def engine (s : RuleRunner.State) : Engine.V7.State := (fleet s).engine
+
+private def create (s : RuleRunner.State) (i : IssueId) (parent : Option IssueId) (row : Issue) : RuleRunner.State :=
+  update s (.engine (.create i)) { engine s with world := { world s with
+    dispatch := (world s).dispatch.createIssue i parent row.row } }
+
+private inductive ParentSample : TimedFleet.Event → Prop
+  | create (i : IssueId) : ParentSample (edge (.engine (.create i)))
+  | reparent (i : IssueId) : ParentSample (edge (.engine (.reparented i)))
+  | eligible : ParentSample (edge (.eligibleChild child))
+  | enqueue : ParentSample (edge (.enqueue duty))
+  | commit : ParentSample (edge (.commit duty))
+  | decide : ParentSample (edge (.decide duty))
+  | choose : ParentSample (edge (.commitParentChoice duty))
+  | cancel : ParentSample (edge (.cancelParentChoice duty))
+  | apply : ParentSample (edge (.commitParentEffect duty))
+  | tick : ParentSample .tick
+
+private theorem emptyCapture {s t : TimedFleet.State} {e : TimedFleet.Event} (sample : ParentSample e)
+    (d : NativeDrain.State)
+    (modes : ∀ i x, (NativeDrain.world s).dispatch.issues i = some x →
+      ∃ y, (NativeDrain.world t).dispatch.issues i = some y ∧ y.modeEpoch = x.modeEpoch ∧ y.stepless = x.stepless) :
+    d.permitsFleet s e t .original := by
+  refine ⟨modes, ?_, ?_⟩
+  · rintro _ ⟨kind, _⟩ _ captured
+    cases sample <;> cases kind <;> cases captured
+  · rintro _ ⟨kind, _⟩ captured
+    cases sample <;> cases kind <;> cases captured
+
+private theorem liftParent {rules : Rules} {s : RuleRunner.State} {t : TimedFleet.State} {p e}
+    (sample : ParentSample e) (move : Audit.MoveWith rules.fleet s.fleet p e t)
+    (free : s.gap = none) (unattached : s.modeIssue = none)
+    (normal : rules.permitsNativeFleet s e t) (mode : rules.mode = .original)
+    (parent : rules.parent = .original)
+    (modes : ∀ i x, (NativeDrain.world s.fleet).dispatch.issues i = some x →
+      ∃ y, (NativeDrain.world t).dispatch.issues i = some y ∧ y.modeEpoch = x.modeEpoch ∧ y.stepless = x.stepless) :
+    RuleRunner.Step rules s p (.fleet e) (capture s e t) := by
+  refine .fleet _ move (by simp [RuleRunner.State.keepsMode, unattached]) free ?_ (Or.inl parent) normal ?_
+  · cases sample <;> trivial
+  · unfold RuleRunner.Rules.permitsDrainFleet
+    cases cfg : s.native.limits
+    · trivial
+    · rw [mode]
+      exact emptyCapture sample _ modes
+
+private theorem constantModes {s t : TimedFleet.State}
+    (same : (NativeDrain.world t).dispatch.issues = (NativeDrain.world s).dispatch.issues) :
+    ∀ i x, (NativeDrain.world s).dispatch.issues i = some x →
+      ∃ y, (NativeDrain.world t).dispatch.issues i = some y ∧ y.modeEpoch = x.modeEpoch ∧ y.stepless = x.stepless := by
+  intro i x read
+  exact ⟨x, by rw [same]; exact read, rfl, rfl⟩
+
+private theorem createActual {rules : Rules} {s : RuleRunner.State} {i : IssueId} {parent : Option IssueId} {row : Issue}
+    (empty : (world s).dispatch.issues i = none) (todo : row.row.status = .todo)
+    (free : s.gap = none) (unattached : s.modeIssue = none)
+    (normal : rules.permitsNativeFleet s (edge (.engine (.create i))) (create s i parent row).fleet)
+    (mode : rules.mode = .original) (parentMode : rules.parent = .original) :
+    RuleRunner.Step rules s .dispatch (.fleet (edge (.engine (.create i)))) (create s i parent row) := by
+  refine liftParent (.create i) (.native (.base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _
+    (.create _ i parent row.row empty todo) rfl) trivial trivial) trivial trivial)) free unattached normal mode parentMode ?_
+  intro j old found
+  by_cases same : j = i
+  · subst j
+    rw [empty] at found
+    cases found
+  · exact ⟨old, by
+      change ((world s).dispatch.createIssue i parent row.row).issues j = some old
+      simpa [Dispatch.createIssue, put, same] using found, rfl, rfl⟩
+
+private def addChild (merge : OpaqueMerge.State) := create (architectRunning merge) 1 (some 0) childRow
+private def addParent (merge : OpaqueMerge.State) := create (addChild merge) 2 none secondParentRow
+private def eligible (merge : OpaqueMerge.State) :=
+  let s := addParent merge
+  update s (.eligibleChild child) { engine s with eligibleSince := put (engine s).eligibleSince child (some 0) }
+private def advanced (merge : OpaqueMerge.State) :=
+  let s := eligible merge
+  capture s .tick { s.fleet with now := s.fleet.now + 1 }
+private def enqueued (merge : OpaqueMerge.State) :=
+  let s := advanced merge
+  update s (.enqueue duty) { engine s with pending := put (engine s).pending duty (some record) }
+private def committed (merge : OpaqueMerge.State) :=
+  let s := enqueued merge
+  update s (.commit duty) { engine s with owed := put (engine s).owed duty (some record) }
+
+private def delivered (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := committed merge
+  { s with fleet := NativeDuties.deliver s.fleet (.parent duty) 3
+           native := { s.native with duties := { s.native.duties with
+             reads := put s.native.duties.reads (.parent duty, 3) (some root) } } }
+
+private def authored (merge : OpaqueMerge.State) :=
+  let s := delivered merge
+  update s (.decide duty) { engine s with parentChoices := put (engine s).parentChoices duty (some choice) }
+private def chosen (merge : OpaqueMerge.State) :=
+  let s := authored merge
+  update s (.commitParentChoice duty) { engine s with decisions := put (engine s).decisions duty (some choice.choice) }
+def movedAfterDecision (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := chosen merge
+  let w := world s
+  update s (.engine (.reparented 1)) { engine s with world := { w with dispatch := { w.dispatch with
+    parents := put w.dispatch.parents 1 (some 2)
+    issues := put w.dispatch.issues 1 (some changedChild) } } }
+
+private theorem parentCurrent (merge : OpaqueMerge.State) : duty.current (world (advanced merge)) :=
+  ⟨rfl, rootRow, childRow, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ held => by
+    change (1 : IssueId) ∈ [0] at held
+    simp at held⟩
+
+private theorem roster (merge : OpaqueMerge.State) : (fleet (advanced merge)).hasAdmittedSlot root :=
+  ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩
+
+private def profile (bad : Bool) : Rules := if bad then staleParentRules else Original
+
+def parentForkState (merge : OpaqueMerge.State) : Nat → RuleRunner.State
+  | 0 => architectRunning merge
+  | 1 => addChild merge
+  | 2 => addParent merge
+  | 3 => eligible merge
+  | 4 => advanced merge
+  | 5 => enqueued merge
+  | 6 => committed merge
+  | 7 => delivered merge
+  | 8 => authored merge
+  | 9 => chosen merge
+  | _ => movedAfterDecision merge
+
+def parentForkEvent : Nat → RuleRunner.Event
+  | 0 => .fleet (edge (.engine (.create 1)))
+  | 1 => .fleet (edge (.engine (.create 2)))
+  | 2 => .fleet (edge (.eligibleChild child))
+  | 3 => .fleet .tick
+  | 4 => .fleet (edge (.enqueue duty))
+  | 5 => .fleet (edge (.commit duty))
+  | 6 => .dutyInput (.parent duty) 3
+  | 7 => .fleet (edge (.decide duty))
+  | 8 => .fleet (edge (.commitParentChoice duty))
+  | _ => .fleet (edge (.engine (.reparented 1)))
+
+def parentForkOwner : Nat → Part
+  | 2 | 3 | 4 | 6 => .daemon
+  | 7 => .agent
+  | _ => .dispatch
+
+/-- An actual architect from the configured boot prefix receives the old duty,
+authors its decision and commits that decision before the child moves. -/
+theorem parentForkPrefix (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (within : n < 10) :
+    ComposedStep (profile bad) (parentForkState merge n) {} (parentForkOwner n) (parentForkEvent n) none
+      (parentForkState merge (n + 1)) {} := by
+  rcases n with _ | (_ | (_ | (_ | (_ | (_ | (_ | (_ | (_ | (_ | n)))))))))
+  · exact ⟨createActual rfl rfl rfl rfl ⟨trivial, trivial⟩ (by cases bad <;> rfl) (by cases bad <;> rfl),
+      rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨createActual rfl rfl rfl rfl ⟨trivial, trivial⟩ (by cases bad <;> rfl) (by cases bad <;> rfl),
+      rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨liftParent .eligible (.native (.base _ _ _ _ (.engine _ _ _ _
+      (.eligibleChild _ child 0 childRow rfl rfl rfl rfl rfl) trivial trivial) trivial trivial))
+      rfl rfl ⟨trivial, trivial⟩ (by cases bad <;> rfl) (by cases bad <;> rfl) (constantModes rfl),
+      rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨liftParent .tick (.native (.tick _)) rfl rfl ⟨trivial, trivial⟩
+      (by cases bad <;> rfl) (by cases bad <;> rfl) (constantModes rfl), rfl, Or.inr (Or.inl trivial)⟩
+  · have current := parentCurrent merge
+    have available : child.issue ∉ (world (advanced merge)).daemon.slots := by
+      change (1 : IssueId) ∉ [0]
+      simp
+    refine ⟨liftParent .enqueue (.native (.base _ _ _ _ (.engine _ _ _ _
+      (.overdueChild _ duty 0 1 1 2 rfl current rfl available (by decide) (Or.inl rfl) rfl) trivial trivial)
+        trivial trivial)) rfl rfl ⟨trivial, ?_⟩ (by cases bad <;> rfl) (by cases bad <;> rfl) (constantModes rfl),
+      rfl, Or.inr (Or.inl trivial)⟩
+    intro entry _ found
+    have same : record = entry := Option.some.inj found
+    subst entry
+    exact ⟨⟨current, roster merge, Or.inl rfl, 0, rfl, Nat.le_refl 1⟩, rfl, rfl⟩
+  · exact ⟨liftParent .commit (.native (.base _ _ _ _ (.engine _ _ _ _
+      (.commitDuty _ duty record rfl (parentCurrent merge) rfl rfl) trivial trivial) trivial trivial))
+      rfl rfl ⟨trivial, trivial⟩ (by cases bad <;> rfl) (by cases bad <;> rfl) (constantModes rfl),
+      rfl, Or.inr (Or.inl trivial)⟩
+  · have actual : NativeDuties.Step (committed merge).native.duties (committed merge).fleet
+      (committed merge).native.finalization .daemon (.delivery (.parent duty) 3)
+      (delivered merge).native.duties (delivered merge).fleet (delivered merge).native.finalization :=
+      .delivery _ _ _ _ _ root ⟨rfl, parentCurrent merge, ⟨_, rfl⟩, rfl, rfl⟩
+        ⟨rootRow, rfl, rfl, Or.inl rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl⟩
+    exact ⟨.dutyInput _ (.deliver actual) (by intro _ impossible; cases impossible),
+      rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨liftParent .decide (.native (.base _ _ _ _ (.engine _ _ _ _
+      (.parentDecides _ duty record rootRow choice rfl (parentCurrent merge) rfl rfl rfl ⟨rfl, rfl⟩ rfl)
+      trivial trivial) trivial trivial)) rfl rfl ⟨trivial, trivial⟩ (by cases bad <;> rfl) (by cases bad <;> rfl)
+      (constantModes rfl), rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨liftParent .choose (.native (.base _ _ _ _ (.engine _ _ _ _
+      (.commitParentChoice _ duty choice rootRow rfl (parentCurrent merge) rfl rfl rfl ⟨rfl, rfl⟩ rfl rfl
+        (by intro badChoice; cases badChoice)) trivial trivial) trivial trivial))
+      rfl rfl ⟨trivial, trivial⟩ (by cases bad <;> rfl) (by cases bad <;> rfl) (constantModes rfl),
+      rfl, Or.inr (Or.inl trivial)⟩
+  · refine ⟨liftParent (.reparent 1) (.native (.base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _
+      (.reparent _ 1 2 childRow secondParentRow 0 rfl rfl (by decide) rfl) rfl) trivial trivial) trivial trivial))
+      rfl rfl ⟨trivial, trivial⟩ (by cases bad <;> rfl) (by cases bad <;> rfl) ?_, rfl, Or.inr (Or.inl trivial)⟩
+    intro i row read
+    by_cases same : i = 1
+    · subst i
+      have identified : childRow = row := Option.some.inj read
+      subst row
+      exact ⟨changedChild, rfl, rfl, rfl⟩
+    · exact ⟨row, by
+        change put (world (chosen merge)).dispatch.issues 1 (some changedChild) i = some row
+        simpa [put, same] using read, rfl, rfl⟩
+  · omega
+
+private def staleWrite (s : RuleRunner.State) : RuleRunner.State :=
+  update s (.commitParentEffect duty) { engine s with parentEffects := put (engine s).parentEffects duty (some choice.choice) }
+private def cancelWrite (s : RuleRunner.State) : RuleRunner.State :=
+  update s (.cancelParentChoice duty) { engine s with cancelledChoices := put (engine s).cancelledChoices duty (some .childMoved) }
+
+theorem movedParentExactFork (merge : OpaqueMerge.State) :
+    let s := movedAfterDecision merge
+    (engine s).decisions duty = some .takeWork ∧ (engine s).parentEffects duty = none ∧
+    (world s).dispatch.parents 1 = some 2 ∧
+    RuleRunner.Step Original s .dispatch (.fleet (edge (.cancelParentChoice duty))) (cancelWrite s) ∧
+    (engine (cancelWrite s)).parentEffects duty = none ∧
+    RuleRunner.Step staleParentRules s .dispatch (.fleet (edge (.commitParentEffect duty))) (staleWrite s) ∧
+    (engine (staleWrite s)).parentEffects duty = some .takeWork := by
+  let s := movedAfterDecision merge
+  have moved : (world s).dispatch.parents child.issue ≠ some root.issue := by intro h; cases h
+  have stale : ¬ duty.current (world s) := fun current => moved current.1
+  refine ⟨rfl, rfl, rfl, ?_, rfl, ?_, rfl⟩
+  · exact liftParent .cancel (.native (.base _ _ _ _ (.engine _ _ _ _
+      (.cancelParentChoice _ duty .childMoved (by decide) stale moved rfl rfl) trivial trivial) trivial trivial))
+      rfl rfl ⟨trivial, trivial⟩ rfl rfl (constantModes rfl)
+  · exact liftParent .apply (.staleParentEffect _ duty choice rootRow changedChild rfl rfl rfl
+      ⟨2, rfl, by decide⟩ rfl rfl rfl rfl (Or.inl rfl) (by decide) rfl rfl ⟨rfl, rfl⟩ rfl rfl (by decide))
+      rfl rfl ⟨trivial, trivial⟩ rfl rfl (constantModes rfl)
+
+#print axioms parentForkPrefix
+#print axioms movedParentExactFork
+
+end Engine.V7.Contracts.Proofs.R12a
