@@ -10,7 +10,6 @@ load(":e2e/import-closure.bzl", "e2e_import_closure")
 load(":e2e/population.bzl", "FULL_STUB_PROJECTS")
 load(":e2e/visual-runtime.bzl", "visual_runtime")
 load(":web-test-shards.bzl", "web_test_shards")
-load(":web_build.bzl", "dispatch_web_build")
 
 _LANE_LABELS = [
     "//packages/cipher-client:srcs",
@@ -298,13 +297,6 @@ bun_build(
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
-dispatch_web_build(
-    name = "legacy_web_dist",
-    testonly = True,
-    commit = "03f954138111f057bddf7dec881eeadbc4a57966",
-    remote = "https://github.com/cybermonklabs/legion.git",
-)
-
 filegroup(
     name = "build_inputs",
     srcs = _BUILD_DATA,
@@ -441,14 +433,6 @@ _BUILT_DATA = [
     "//.github/scripts:dispatch-browser-built-inputs.sh",
     "//packages/envoy:dispatch_e2e_binaries",
 ]
-
-_FULL_BUILT = _BUILT_OPTIONS + [
-    "--legacy-web-build",
-    "$(rlocationpath :legacy_web_dist)",
-    "--",
-]
-
-_FULL_BUILT_DATA = _BUILT_DATA + [":legacy_web_dist"]
 
 _VERIFIED_GITHUB_BUILT_DATA = _BUILT_DATA + ["//packages/envoy:dispatch_e2e_verified_github_binaries"]
 
@@ -636,7 +620,7 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
         command = [
             _RUN_IDENTITY,
             "e2e/run-browser-shard.sh",
-        ] + (_FULL_BUILT if group["mode"] == "real" else []) + [
+        ] + (_BUILT if group["mode"] == "real" else []) + [
             "../../.github/scripts/dispatch-browser-shard-suite.sh",
             "--target",
             str(group["number"]),
@@ -661,13 +645,12 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
                 allow_empty = True,
             ) if group["mode"] == "stub" else []
         ) + (
-            (_FULL_BUILT_DATA + _REAL_BROWSER_DATA) if group["mode"] == "real" else [":web_dist"]
+            (_BUILT_DATA + _REAL_BROWSER_DATA) if group["mode"] == "real" else [":web_dist"]
         ),
         env = {
             "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
         } | ({
             "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
-            "BUN_RUNNER_RUNFILE_ONLY_LEGACY_WEB_DIST": "$(rlocationpath :legacy_web_dist)",
         } if group["mode"] == "real" else {}) | (
             _WITNESS_SERVER_ENV if "e2e/concurrent-witness.e2e.ts" in group["specs"] else {}
         ),
