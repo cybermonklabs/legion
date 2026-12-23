@@ -293,7 +293,7 @@ func (c *CIIntake) bindCIDurableConfig(ctx context.Context, state bus.CIConsumer
 		}
 		// Only extend the filters. Recreating the durable could leave a delivered raw copy behind.
 		got.FilterSubject, got.FilterSubjects = "", want.FilterSubjects
-		info, err := c.nats.JS().UpdateConsumer(bus.Stream, &got, nats.Context(ctx))
+		info, err := c.nats.UpdateCIDurable(ctx, got)
 		if err != nil {
 			return fmt.Errorf("add the receipt filter without replacing the CI durable: %w", err)
 		}

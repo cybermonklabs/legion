@@ -10,8 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -60,12 +58,12 @@ func (p *Publisher) MissingCopies(ctx context.Context, epoch int64, seqs []uint6
 		if seq > start.LastSeq {
 			continue
 		}
-		_, err := p.Bus.JS().GetMsg(bus.Stream, seq, nats.Context(ctx))
-		switch {
-		case errors.Is(err, nats.ErrMsgNotFound):
-			missing[seq] = true
-		case err != nil:
+		gone, err := p.Bus.NotificationSequenceMissing(ctx, seq)
+		if err != nil {
 			return nil, 0, err
+		}
+		if gone {
+			missing[seq] = true
 		}
 	}
 	end, err := p.Bus.NotificationStreamInfo(ctx)
