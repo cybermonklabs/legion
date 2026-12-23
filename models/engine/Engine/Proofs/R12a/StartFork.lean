@@ -105,7 +105,7 @@ private theorem actualStartAt (merge : OpaqueMerge.State) (n : Nat) :
   have noWait : ¬ (world s).openPersonWait key := by rintro ⟨_, _, _, absent, _⟩; cases absent
   have due : (0 : Nat) ≤ n := Nat.zero_le n
   refine ⟨next, .start _ _ _ _ (.engine _ _ _ _ (.retryArchitect _ key 3 issue 0 rfl rfl (Or.inl rfl)
-    (List.mem_cons_self ..) rfl noWait due) trivial ⟨⟨0, rfl⟩, authorizedSlot merge⟩) due
+    (List.mem_cons_self ..) rfl noWait (Nat.le_refl 0)) trivial ⟨⟨0, rfl⟩, authorizedSlot merge⟩) due
     (noArchitect merge) rfl rfl⟩
 
 private theorem skipFrame (merge : OpaqueMerge.State) (n : Nat) :
