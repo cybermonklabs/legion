@@ -2,3 +2,13 @@ import Engine.Proofs.R9BSilent.ArchitectUniqueness
 import Engine.Proofs.R9BSilent.DrainNudgeFrame
 import Engine.Proofs.R9BSilent.TypedConclusion
 import Engine.Proofs.R9BSilent.PeripheralTypedSources
+import Engine.Proofs.R9.DrainCoverage
+import Engine.Proofs.R9.DrainEnable
+import Engine.Proofs.R9.DrainConclusionFrame
+import Engine.Proofs.R9.SilentService
+import Engine.Proofs.R9.SilentReceipt
+import Engine.Proofs.R9BSilent.FrozenWorkers
+import Engine.Proofs.R9BSilent.WorkerNudgeLineage
+import Engine.Proofs.R9BSilent.WorkerCutHistory
+import Engine.Proofs.R9BSilent.AbortRetirement
+import Engine.Proofs.R9BSilent.InheritedNudgeService
