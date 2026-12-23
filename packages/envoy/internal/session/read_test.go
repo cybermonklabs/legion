@@ -845,7 +845,11 @@ func TestABucketRecreatedWithAnotherTTLMovesTheExpiry(t *testing.T) {
 	const firstTTL, maxAge = time.Minute, 24 * time.Hour
 	client := givenUpClient(t)
 	clock := &heldClock{now: time.Now()}
-	r := givenUpRegistry(t, client, WithSessionTTL(firstTTL), WithSessionClock(clock.Now))
+	r, err := OpenSessionRegistry(t.Context(), client.Conn, append(slices.Delete(givenUpRegistryOptions(t), 1, 2), WithSessionTTL(firstTTL), WithSessionClock(clock.Now))...)
+	if err != nil {
+		t.Fatalf("open session registry: %v", err)
+	}
+	t.Cleanup(r.StopWatch)
 	waitFollowing(t, r)
 
 	js, err := jetStreamUntilGiveUp(t, client.Conn)
