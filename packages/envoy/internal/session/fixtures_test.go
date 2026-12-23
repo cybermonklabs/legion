@@ -143,7 +143,7 @@ func rebuildWatcher(t *testing.T, owner watcherOwner, kv bus.KeyValue, cache kvw
 	t.Helper()
 	previous := owner.watch()
 	previous.End(testwait.Context(t))
-	rebuilt := kvwatch.New(previous.Name(), kv, cache, append([]kvwatch.Option{kvwatch.WithRequestWait(previous.RequestWait())}, options...)...)
+	rebuilt := kvwatch.New(previous.Name(), kv, cache, options...)
 	owner.installWatcher(rebuilt)
 	rebuilt.Start()
 	if err := rebuilt.WaitFollowing(testwait.Context(t)); err != nil {
