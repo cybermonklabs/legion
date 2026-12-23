@@ -3,11 +3,14 @@ package cievents
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A replay that publishes a parked row's replay message holds no transaction while it publishes: the
@@ -90,5 +93,93 @@ func TestAReplayPublishedTwiceAppliesOnce(t *testing.T) {
 	second := applyCommitted(t, pool, registry, envelopeRaw(t, published[1], applyEpoch, 9001))
 	if !first[0].Replay || first[0].Refused != "" || second[0].Refused != RefusedDuplicate {
 		t.Fatalf("the two copies applied as %+v and %+v; want the first applied and the second refused as a duplicate", first[0], second[0])
+	}
+}
+
+// A batch whose claim on a row lapsed, and which a second batch claimed and published while the
+// first was still publishing, changes nothing when the first settles, whether its publish went
+// through or failed: the row keeps the second batch's claim and attempts, and the first counts it
+// as moved. The second batch's settle then deletes the row. Where both publishes went through, the
+// two copies stand for one delivery, so applied in turn the first applies and the second is refused
+// as a duplicate. Control: the settle that writes the row by its key alone (the first settle deletes
+// the row, or retries it out of the second's claim; fails). Control of the duplicate: copies
+// published under a delivery id of their own each (the second copy applies again; fails).
+func TestASettleWhoseClaimLapsedLeavesTheNextBatchsRow(t *testing.T) {
+	t.Parallel()
+	for _, first := range []struct {
+		name    string
+		publish error
+	}{
+		{"published", nil},
+		{"publish failed", errors.New("the stream did not acknowledge the publish")},
+	} {
+		t.Run(first.name, func(t *testing.T) {
+			t.Parallel()
+			pool := storetest.Open(t).Pool
+			fakeRowsTable(t, pool)
+			applyCommitted(t, pool, NewRegistry(), deliveryRaw(t, fakeKind, applyEpoch, 7, "delivery-7", `{"object":"run-1"}`))
+			calls := &handlerCalls{}
+			registry := NewRegistry(orderingHandler(calls))
+			now := time.Now().Truncate(time.Microsecond)
+			later := now.Add(republishClaim + time.Second)
+			var published []contracts.Envelope
+			var secondOutcome ReplayOutcome
+			secondDone := make(chan error, 1)
+			secondPublishing, secondSettles := make(chan struct{}), make(chan struct{})
+			letSecondSettle := sync.OnceFunc(func() { close(secondSettles) })
+			defer letSecondSettle()
+			second := NewReplayer(registry, func(_ context.Context, item contracts.Envelope) error {
+				published = append(published, item)
+				close(secondPublishing)
+				<-secondSettles
+				return nil
+			})
+			firstOutcome, err := NewReplayer(registry, func(_ context.Context, item contracts.Envelope) error {
+				published = append(published, item)
+				go func() {
+					var err error
+					secondOutcome, err = second.Batch(context.Background(), pool, "dispatch-ci", later)
+					secondDone <- err
+				}()
+				select {
+				case <-secondPublishing:
+				case err := <-secondDone:
+					secondDone <- err
+					return fmt.Errorf("the second batch ended before it published: %w", err)
+				}
+				return first.publish
+			}).Batch(t.Context(), pool, "dispatch-ci", now)
+			if err != nil {
+				t.Fatalf("the first batch: %v", err)
+			}
+			row, ok := readParked(t, pool, applyEpoch, 7)
+			if !ok || row.reason != ParkedNoHandler || row.attempts != 0 || !row.notBefore.Equal(later.Add(republishClaim)) {
+				t.Fatalf("after the first batch settled the row is %+v (parked %t); want it as the second batch's claim left it: "+
+					"no_handler, no attempt, not_before %s", row, ok, later.Add(republishClaim))
+			}
+			if firstOutcome.Moved != 1 || firstOutcome.Republished != 0 || firstOutcome.Retried != 0 || firstOutcome.Poisoned != 0 {
+				t.Errorf("the first batch = %+v; want the row counted as moved and nothing else settled", firstOutcome)
+			}
+			letSecondSettle()
+			if err := testwait.Receive(t, "the second batch", secondDone); err != nil || secondOutcome.Republished != 1 {
+				t.Fatalf("the second batch = %+v, %v; want the row published again", secondOutcome, err)
+			}
+			if _, ok := readParked(t, pool, applyEpoch, 7); ok {
+				t.Errorf("the row is still parked after the second batch settled its publish")
+			}
+			if first.publish != nil {
+				return
+			}
+			if len(published) != 2 {
+				t.Fatalf("the batches published %d copies, want one each", len(published))
+			}
+			before := len(calls.all())
+			firstCopy := applyCommitted(t, pool, registry, envelopeRaw(t, published[0], applyEpoch, 9000))
+			secondCopy := applyCommitted(t, pool, registry, envelopeRaw(t, published[1], applyEpoch, 9001))
+			if applied := len(calls.all()) - before; applied != 1 || firstCopy[0].Refused != "" || secondCopy[0].Refused != RefusedDuplicate {
+				t.Errorf("the two copies reached the handler %d times, as %+v and %+v; want the first applied and the second refused as a duplicate",
+					applied, firstCopy[0], secondCopy[0])
+			}
+		})
 	}
 }

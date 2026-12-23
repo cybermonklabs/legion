@@ -266,13 +266,15 @@ func (r *Replayer) Attempts() map[string]int {
 }
 
 // ReplayOutcome is what one replay batch did: the rows it took, the rows applied and deleted by
-// kind, and the rows left to wait, parked poison, and published again.
+// kind, and the rows left to wait, parked poison, and published again, and the rows it published
+// again that another batch claimed before this one settled them (Moved), which it left as they were.
 type ReplayOutcome struct {
 	Rows        int
 	Applied     map[string]int
 	Retried     int
 	Poisoned    int
 	Republished int
+	Moved       int
 }
 
 // parkedRow is one ci_event_parked row a replay batch took.
@@ -319,10 +321,12 @@ func (r *Replayer) Batch(ctx context.Context, pool *store.Pool, durable string, 
 	return outcome, r.publishReplays(ctx, pool, durable, now, replays, &outcome)
 }
 
-// replayPublish is a row a replay batch claimed to publish again as its replay message.
+// replayPublish is a row a replay batch claimed to publish again as its replay message, and the
+// claim: the not_before the batch gave the row (claimRepublish).
 type replayPublish struct {
 	row      parkedRow
 	envelope contracts.Envelope
+	claim    time.Time
 }
 
 // republishClaim is how long a row a batch claimed to publish again stays out of every later
@@ -331,17 +335,16 @@ type replayPublish struct {
 // replay id (SourceEventID), so its second apply is refused as a duplicate.
 const republishClaim = time.Minute
 
-// claimRepublish moves the row at key's next try to republishClaim after now, in the batch's
-// transaction, so no later batch takes it while it is published.
-func claimRepublish(ctx context.Context, tx pgx.Tx, key parkedKey, now time.Time) error {
+// claimRepublish moves the row at key's next try to claim, in the batch's transaction, so no later
+// batch takes it while it is published.
+func claimRepublish(ctx context.Context, tx pgx.Tx, key parkedKey, claim time.Time) error {
 	_, err := tx.Exec(ctx, `update ci_event_parked set not_before = $3 where stream_epoch = $1 and stream_seq = $2`,
-		key.epoch, int64(key.seq), now.Add(republishClaim))
+		key.epoch, int64(key.seq), claim)
 	return err
 }
 
-// publishReplays publishes each claimed row's replay message, outside any transaction, and then,
-// in a transaction of its own that holds durable's key, deletes the row its publish took, or, where
-// the publish failed, leaves the row to try again as a RetryLater does (retry).
+// publishReplays publishes each claimed row's replay message, outside any transaction, and then
+// settles the row (settleReplay).
 func (r *Replayer) publishReplays(ctx context.Context, pool *store.Pool, durable string, now time.Time, replays []replayPublish, outcome *ReplayOutcome) error {
 	for _, replay := range replays {
 		if err := r.settleReplay(ctx, pool, durable, now, replay, r.publish(ctx, replay.envelope), outcome); err != nil {
@@ -351,25 +354,41 @@ func (r *Replayer) publishReplays(ctx context.Context, pool *store.Pool, durable
 	return nil
 }
 
+// parkedRowWait is the parked row at ($1, $2), for update. A replay batch of the previous release
+// takes it with no durable key, so a settle takes it NOWAIT and waits for it outside
+// (store.HoldStep.AwaitingRows).
+const parkedRowWait = `select 1 from ci_event_parked where stream_epoch = $1 and stream_seq = $2 for update`
+
 // settleReplay deletes replay's row where its publish answered nil, and otherwise leaves it to try
-// again (retry), in a transaction of its own that holds durable's key.
+// again (retry), in a transaction of its own that holds durable's key and the row. It writes the row
+// only while the row is still the no_handler row of this batch's claim: a claim that lapsed before
+// the settle can have let another batch claim the row and settle it, or the previous release's
+// replay take it, and then the settle changes nothing and counts the row as moved.
 func (r *Replayer) settleReplay(ctx context.Context, pool *store.Pool, durable string, now time.Time, replay replayPublish, published error, outcome *ReplayOutcome) error {
-	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(DurableKey(durable)))
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if published != nil {
-		if _, err := r.retry(ctx, tx, replay.row, now, fmt.Errorf("publish the row again as a replay message: %w", published), outcome); err != nil {
+	key := replay.row.key
+	step := store.HoldKeys(DurableKey(durable)).AwaitingRows(parkedRowWait, parkedRowWait+` nowait`, key.epoch, int64(key.seq))
+	return pool.RunHolding(ctx, pgx.TxOptions{}, []store.HoldStep{step}, func(tx pgx.Tx) error {
+		row := replay.row
+		err := tx.QueryRow(ctx, `select attempts from ci_event_parked
+			where stream_epoch = $1 and stream_seq = $2 and reason = 'no_handler' and not_before = $3`,
+			key.epoch, int64(key.seq), replay.claim).Scan(&row.attempts)
+		if errors.Is(err, pgx.ErrNoRows) {
+			outcome.Moved++
+			return nil
+		}
+		if err != nil {
 			return err
 		}
-	} else {
-		if err := deleteParked(ctx, tx, replay.row.key); err != nil {
+		if published != nil {
+			_, err := r.retry(ctx, tx, row, now, fmt.Errorf("publish the row again as a replay message: %w", published), outcome)
+			return err
+		}
+		if err := deleteParked(ctx, tx, key); err != nil {
 			return err
 		}
 		outcome.Republished++
-	}
-	return tx.Commit(ctx)
+		return nil
+	})
 }
 
 // dueRows takes, for update, the due no_handler rows of kinds at now, oldest pair first.
@@ -428,8 +447,9 @@ func (r *Replayer) replayRow(ctx context.Context, tx pgx.Tx, row parkedRow, now 
 	case errors.Is(applyErr, RetryLater):
 		return r.retry(ctx, tx, row, now, applyErr, outcome)
 	case errors.Is(applyErr, NeedsMessage) && msg.Repair == nil:
-		*replays = append(*replays, replayPublish{row: row, envelope: replayEnvelope(msg)})
-		return false, claimRepublish(ctx, tx, row.key, now)
+		claim := now.Add(republishClaim)
+		*replays = append(*replays, replayPublish{row: row, envelope: replayEnvelope(msg), claim: claim})
+		return false, claimRepublish(ctx, tx, row.key, claim)
 	case errors.Is(applyErr, NeedsMessage):
 		// A repair answer is no delivery a replay message could stand for: it waits as a RetryLater
 		// does (ledger: a parked repair answer whose handler needs a hold).
