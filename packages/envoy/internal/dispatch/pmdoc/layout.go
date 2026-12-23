@@ -7,10 +7,13 @@ import (
 )
 
 type Layout struct {
-	ends           []uint32
-	flags          []blockFlags
-	records        *layoutRecords
-	partial        *partialRecords
+	ends    []uint32
+	flags   []blockFlags
+	records *layoutRecords
+	partial *partialRecords
+	// stampedStored belongs to one edit: old byte-span readings with the IDs its stamp assigned,
+	// while shared records and aggregate measurements still describe the original rendering.
+	stampedStored  map[int]blockStored
 	census         *[]blockCarryUnit
 	emptyRootAttrs bool
 	labels         []blockLabels

@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -39,15 +40,22 @@ func holdsRenderedDecision(rendered renderedTree) bool {
 // Both latest-version and approval comparisons populate the same two-slot room cache. A version
 // declaring a schema version this build does not read is refused before any cache entry or parse
 // answers for it (pmdoc.AdmitDeclared), as every read of a stored version's text refuses it
-// (versions.Stored.Tree).
+// (versions.Stored.Tree). A cache entry answers only where the row's text is the bytes the entry
+// was made of (rereadEntry.storedSum), which the row's read hashes where the room holds an entry;
+// otherwise the text is read and parsed as an uncached read parses it, so it is refused where it
+// holds what this build cannot read.
 func approvedCarryVersion(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID string, number int) (carryInput, bool, error) {
 	if number < 1 {
 		return carryInput{}, false, nil
 	}
+	version := rereadVersion{artifactID: artifactID, number: number, cause: wholeCauseApprovedVersion, approved: true}
+	entry := rereadEntryOf(ctx, tx, version)
 	var hasMarkdown bool
 	var stamp, declared *int
-	if err := tx.QueryRow(ctx, `select `+versions.IsWhole("v")+`, v.renderer_version, `+versions.SchemaVersionOf("v")+`
-		from artifact_versions v where v.artifact_id = $1 and v.number = $2`, artifactID, number).Scan(&hasMarkdown, &stamp, &declared); err != nil {
+	var sum []byte
+	if err := tx.QueryRow(ctx, `select `+versions.IsWhole("v")+`, v.renderer_version, `+versions.SchemaVersionOf("v")+`,
+		case when $3::boolean and `+versions.IsWhole("v")+` then sha256(convert_to(`+versions.TextOf("v")+`, 'UTF8')) end
+		from artifact_versions v where v.artifact_id = $1 and v.number = $2`, artifactID, number, entry != nil).Scan(&hasMarkdown, &stamp, &declared, &sum); err != nil {
 		return carryInput{}, false, fmt.Errorf("read document version %d: %w", number, err)
 	}
 	if !hasMarkdown {
@@ -58,8 +66,10 @@ func approvedCarryVersion(ctx context.Context, logger *slog.Logger, tx pgx.Tx, a
 			return carryInput{}, false, skipUnreadableVersion(logger, artifactID, number, err)
 		}
 	}
-	version := rereadVersion{artifactID: artifactID, number: number, cause: wholeCauseApprovedVersion, approved: true}
-	if entry := rereadEntryOf(ctx, tx, version); entry != nil && entry.rendersAsStored {
+	if entry != nil && !bytes.Equal(sum, entry.storedSum[:]) {
+		entry = nil
+	}
+	if entry != nil && entry.rendersAsStored {
 		rereadKeep(ctx, tx, version, entry)
 		return carryInput{approvedText: entry.text, approvedOtherRenderer: pmdoc.OtherRenderer(stamp), facts: func() (*rereadEntry, error) { return entry, nil }}, true, nil
 	}
@@ -69,9 +79,16 @@ func approvedCarryVersion(ctx context.Context, logger *slog.Logger, tx pgx.Tx, a
 		return carryInput{}, false, fmt.Errorf("read document version %d: %w", number, err)
 	}
 	version.stored = stored.Text
-	entry, err := rereadFacts(ctx, tx, version)
-	if err != nil {
-		return carryInput{}, false, skipUnreadableVersion(logger, artifactID, number, err)
+	if entry != nil {
+		rereadKeep(ctx, tx, version, entry)
+	} else {
+		tree, err := pmdoc.ParseRendering(version.stored)
+		if err == nil {
+			entry, err = rereadFactsFrom(ctx, tx, version, tree)
+		}
+		if err != nil {
+			return carryInput{}, false, skipUnreadableVersion(logger, artifactID, number, err)
+		}
 	}
 	return carryInput{approvedText: stored.Text, approvedOtherRenderer: pmdoc.OtherRenderer(stamp), facts: func() (*rereadEntry, error) { return entry, nil }}, true, nil
 }

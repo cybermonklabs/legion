@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"fmt"
 	"math/rand/v2"
 	"strings"
 	"testing"
@@ -227,5 +228,94 @@ func TestATextReadKeepsNoResidentBlockProjection(t *testing.T) {
 	}
 	if got := service.ResidentReadBuildsForTest(); got != builds+1 {
 		t.Fatalf("the following blocks read built %d projections, want one", got-builds)
+	}
+}
+
+func TestAnIDStampSplicesOnlyTheBlocksItChanges(t *testing.T) {
+	t.Parallel()
+	for _, fixture := range []struct {
+		name string
+		body string
+		edit func(*pmdoc.Node)
+	}{
+		{"missing paragraph ID", "Browser paragraph.\n", func(block *pmdoc.Node) {
+			block.Attrs.BlockID = pmdoc.Attr[string]{}
+		}},
+		{"duplicate paragraph ID", "Browser paragraph.\n", func(block *pmdoc.Node) {
+			block.Attrs.BlockID = pmdoc.Some("edited")
+		}},
+		{"duplicate typed ID", ":::callout{#browser kind=\"note\" title=\"\"}\nBrowser paragraph.\n:::\n", func(block *pmdoc.Node) {
+			block.Attrs.BlockID = pmdoc.Some("edited")
+		}},
+		{"missing nested ID", ":::callout{#browser kind=\"note\" title=\"\"}\nBrowser paragraph.\n:::\n", func(block *pmdoc.Node) {
+			block.Children[0].Attrs.BlockID = pmdoc.Attr[string]{}
+		}},
+		{"missing IDs beside stale spread", "- one\n- two\n", func(block *pmdoc.Node) {
+			item := block.Children[1]
+			attrs := item.Attrs.Core.(pmdoc.ListItemAttrs)
+			attrs.Spread = pmdoc.Some(true)
+			item.Attrs.Core = attrs
+			pmdoc.Walk(block, func(node *pmdoc.Node) bool {
+				node.Attrs.BlockID = pmdoc.Attr[string]{}
+				return true
+			})
+		}},
+	} {
+		for _, conditional := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/conditional=%t", fixture.name, conditional), func(t *testing.T) {
+				t.Parallel()
+				service, artifactID := editCostRoom(t, ":::callout{#held kind=\"note\" title=\"\"}\nKept opening.\n:::\n\n"+
+					":::callout{#edited kind=\"note\" title=\"\"}\nEdit this paragraph.\n:::\n\n"+fixture.body+"\nKept ending.\n")
+				indexSeededVersion(t, service, artifactID)
+				stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
+				seedVersionTotals(t, service, artifactID)
+				editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+					fixture.edit(tree.Children[2])
+					return tree
+				})
+				seedVersionTotals(t, service, artifactID)
+				before := liveTree(t, service, artifactID)
+				if pmdoc.BlockIDRepairCount(before) == 0 {
+					t.Fatal("the browser change left no ID for the agent edit to stamp")
+				}
+				kept := []string{before.Children[0].ID(), before.Children[3].ID()}
+				var precondition *model.EditPrecondition
+				if conditional {
+					precondition = &model.EditPrecondition{Document: documentToken(t, service, artifactID)}
+				}
+				outcome, err := editCostApply(service, artifactID,
+					[]model.EditOp{{Op: "replace", Find: "Edit this paragraph.", With: "Changed this paragraph."}}, precondition)
+				if err != nil || !outcome.Changed {
+					t.Fatalf("edit with an ID stamp: changed=%t, error=%v", outcome.Changed, err)
+				}
+				work, held := readBlockWork(t, service)
+				if !held {
+					t.Fatal("the document service records no block work")
+				}
+				editWorkNoWhole(t, "the edit with an ID stamp", work)
+				rendered := editWorkRenderedBlocks(work)
+				for _, id := range kept {
+					if work.Read[id] != 0 || work.Copied[id] != 0 || work.ReadBackRendered[id] != 0 ||
+						rendered[id] != 0 {
+						t.Errorf("the ID stamp touched kept block %q: %+v", id, work)
+					}
+				}
+				after := liveTree(t, service, artifactID)
+				if repairs := pmdoc.BlockIDRepairCount(after); repairs != 0 {
+					t.Errorf("the edit left %d IDs to stamp", repairs)
+				}
+				if after.Children[0].ID() != kept[0] || after.Children[3].ID() != kept[1] {
+					t.Fatal("the stamp renamed a kept block")
+				}
+				whole, err := pmdoc.Render(after)
+				if err != nil {
+					t.Fatal(err)
+				}
+				requireLatestVersionMarkdown(t, service, artifactID, whole)
+				if !strings.Contains(whole, "Changed this paragraph.") {
+					t.Fatalf("the version lost the edit: %q", whole)
+				}
+			})
+		}
 	}
 }

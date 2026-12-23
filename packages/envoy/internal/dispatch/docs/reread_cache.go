@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"sync"
+	"unsafe"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -62,6 +63,9 @@ const wholeCauseApprovedVersion = "approved version"
 //     later answer/reading/attribute/check-mask comparison selects its pieces;
 //   - rendersAsStored, whether the version's stored text is this build's render of its tree byte
 //     for byte, which carryVerdictOver tests first;
+//   - storedSum, the SHA-256 of the stored text the entry was made of, byte for byte. A compare
+//     that reads only the version's row, not its text (approvedCarryVersion), takes the entry
+//     only where the row's text has this sum, so the entry never answers for other bytes;
 //   - checkMarks, the marks each check block of the version lacking one holds, by id
 //     (approvedCheckMarks), which checkMarksCase reads of the approved version;
 //   - closing, the ids of asks whose blocks admit trailing readings (closesWithReadings).
@@ -78,6 +82,7 @@ type rereadEntry struct {
 	offsets         []pmdoc.BlockOffset
 	layout          *pmdoc.Layout
 	rendersAsStored bool
+	storedSum       [sha256.Size]byte
 	checkMarks      map[string]pmdoc.CheckMarks
 	typed           map[string]struct{}
 	closing         map[string]bool
@@ -100,8 +105,10 @@ func rereadFactsOf(number int, stored string, tree *pmdoc.Node, cause string) (*
 		offsets:         offsets,
 		layout:          layout,
 		rendersAsStored: rendering == stored,
-		checkMarks:      approvedCheckMarks(tree),
-		typed:           typedBlockIDs(tree),
+		// Sum256 only reads its input, so the stored text is hashed in place, not copied.
+		storedSum:  sha256.Sum256(unsafe.Slice(unsafe.StringData(stored), len(stored))),
+		checkMarks: approvedCheckMarks(tree),
+		typed:      typedBlockIDs(tree),
 	}
 	if entry.rendersAsStored {
 		entry.text = stored

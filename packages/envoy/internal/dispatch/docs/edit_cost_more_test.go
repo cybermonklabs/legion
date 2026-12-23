@@ -590,12 +590,6 @@ func editWorkMoreRows() []editWorkRow {
 	const body = "Alpha paragraph holds the words the edit rewrites.\n\nBravo paragraph stands untouched beside it.\n"
 	return []editWorkRow{
 		{
-			// TestAParkedBrowserEditBetweenTwoOperationsStaysOutOfTheVersion: a browser commit
-			// into the room between the batch's two operations. The commit rewrites a block the
-			// operations do not touch, as that test's parked commit does: a block the browser
-			// adds carries no id of its own, and the edit's id stamp would then write into the
-			// blocks the write's rendering describes and render the document whole
-			// (wholeCauseIDRepair), which is not what this row is about.
 			name: "TestAParkedBrowserEditBetweenTwoOperationsStaysOutOfTheVersion/a browser commit between the operations",
 			room: func(t *testing.T) (*Service, string) {
 				t.Helper()
