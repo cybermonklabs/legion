@@ -27,8 +27,7 @@ private theorem nativeWritesDisposition {s t : NativeDrain.State} {f g : TimedFl
     (noAbort : ∀ epoch, event ≠ .abortSwitch issue epoch)
     (diff : (t.rows issue).dispositions address ≠ (s.rows issue).dispositions address) :
     OrdinaryWriter event issue address effect := by
-  cases step <;> try exact (diff rfl).elim
-  case fleet => cases scope
+  cases step <;> try solve | exact (diff rfl).elim | cases scope
   case authorizeStartCancellation =>
     exact (diff (by unfold NativeDrain.State.setRows; split <;> rfl)).elim
   case cancelStart =>

@@ -13,17 +13,17 @@ private theorem parentSourceReadsClock (s : RuleRunner.State) (id : ParentDutyKe
 
 /-- Changing the child does not change the parent clock already captured
 at the fence. This lets the same frozen row be handled, cancelled or carried. -/
-theorem frozenParentSourceKeepsExactDebt (r : Runner Original) (boot : Boots r) (fence m issue : Nat)
+theorem frozenParentSourceKeepsExactDebt (r : Runner Original) (fence m issue : Nat)
     (id : ParentDutyKey) (debt : NativeDutyDrain.Debt)
     (eligible : NativeDutyDrain.eligible (timed (r.state fence)) issue (.parent id) = some debt)
     (later : fence ≤ m) : NativeDutyDrain.source (timed (r.state m)) (.parent id) = some debt := by
   obtain ⟨source, _, _, opened⟩ := NativeDutyDrain.eligibleSource eligible
-  rw [parentSourceReadsClock, R9ADelivery.parentDutyClockPersists r boot fence m debt.key (.parent id) opened later]
+  rw [parentSourceReadsClock, R9ADelivery.parentDutyClockPersists r fence m debt.key id opened later]
   exact (parentSourceReadsClock (r.state fence) id).symm.trans source
 
 /-- Once the stale child's exact cancellation is recorded (or the parent
 operation stayed open or completed), the original parent row is dispositionable. -/
-theorem frozenParentDutyAdmitsExactDisposition (r : Runner Original) (boot : Boots r) (fence m issue epoch : Nat)
+theorem frozenParentDutyAdmitsExactDisposition (r : Runner Original) (fence m issue epoch : Nat)
     (id : ParentDutyKey) (debt : NativeDutyDrain.Debt)
     (eligible : NativeDutyDrain.eligible (timed (r.state fence)) issue (.parent id) = some debt)
     (later : fence ≤ m)
@@ -35,7 +35,7 @@ theorem frozenParentDutyAdmitsExactDisposition (r : Runner Original) (boot : Boo
     ∀ record, NativeDutyDrain.CanRecord (r.state m).native.dutyDrain (timed (r.state m)) issue .a2 epoch (.parent id) record →
       record.debt = debt :=
   exactParentDispositionAvailable _ _ issue epoch id debt cut
-    (frozenParentSourceKeepsExactDebt r boot fence m issue id debt eligible later)
+    (frozenParentSourceKeepsExactDebt r fence m issue id debt eligible later)
     (NativeDutyDrain.eligibleSource eligible).2.1 current state
 
 #print axioms frozenParentSourceKeepsExactDebt
