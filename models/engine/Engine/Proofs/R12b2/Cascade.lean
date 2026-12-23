@@ -1869,8 +1869,8 @@ private theorem KeepsCut.append {rules other : Rules} {cut size length : Nat}
     (bound : cut ≤ size) (prior : KeepsCut p target cut) :
     KeepsCut (appendNative p part label next move allowed) target cut :=
   KeepsCut.trans (fun n h =>
-    ⟨Contracts.Proofs.R12b2.appendNativeState p move allowed (h.trans bound),
-     Contracts.Proofs.R12b2.appendNativeSender p move allowed (h.trans bound)⟩) prior
+    ⟨Contracts.Proofs.R12b2.appendNativeState p move allowed (Nat.le_trans h bound),
+     Contracts.Proofs.R12b2.appendNativeSender p move allowed (Nat.le_trans h bound)⟩) prior
 
 private theorem KeepsCut.exit {profile : TimedFleet.Audit.Variant} {other : Rules} {cut size length : Nat}
     {p : Prefix { fleet := profile } size} {target : Prefix other length} {id}
@@ -1879,7 +1879,7 @@ private theorem KeepsCut.exit {profile : TimedFleet.Audit.Variant} {other : Rule
     {unsent : p.sender size = {}}
     (bound : cut ≤ size) (prior : KeepsCut p target cut) :
     KeepsCut (WorkStop.appendExit profile p id ready transport unsent) target cut :=
-  KeepsCut.trans (fun _ h => WorkStop.appendExitFrame profile p id ready transport unsent (h.trans bound)) prior
+  KeepsCut.trans (fun _ h => WorkStop.appendExitFrame profile p id ready transport unsent (Nat.le_trans h bound)) prior
 
 private theorem KeepsCut.receipt {profile : TimedFleet.Audit.Variant} {other : Rules} {cut size length : Nat}
     {p : Prefix { fleet := profile } size} {target : Prefix other length} {req reply}
@@ -1891,7 +1891,7 @@ private theorem KeepsCut.receipt {profile : TimedFleet.Audit.Variant} {other : R
     (bound : cut ≤ size) (prior : KeepsCut p target cut) :
     KeepsCut (WorkStop.appendReceipt profile p req reply nonWork recorded durable empty fresh quiet unseen) target cut :=
   KeepsCut.trans (fun _ h =>
-    WorkStop.appendReceiptFrame profile p req reply nonWork recorded durable empty fresh quiet unseen (h.trans bound)) prior
+    WorkStop.appendReceiptFrame profile p req reply nonWork recorded durable empty fresh quiet unseen (Nat.le_trans h bound)) prior
 
 private theorem parentGoodSharedCut (merge : OpaqueMerge.State) :
     KeepsCut (originalParentSettledPrefix merge) (submittedPrefix merge) 12 := by
