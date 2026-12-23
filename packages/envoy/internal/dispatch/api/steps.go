@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/unchangedput"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -199,7 +200,7 @@ func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 	write := input.identityWrite()
 	write.StartCommit, write.EndCommit, write.FixCheck = input.StartCommit, input.EndCommit, input.FixCheck
 	unchanged := func(stored workflowstore.StepRead) bool {
-		return putChangesNothing(input, commitsHeld(input, stored), noSetterRecorded, "")
+		return unchangedput.ChangesNothing(input, commitsHeld(input, stored), unchangedput.NoSetterRecorded, "")
 	}
 	s.writeIssueStep(w, r, write, actor, key, assignee, apicode.StepNotFound, unchanged)
 }

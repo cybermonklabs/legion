@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/unchangedput"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -391,14 +392,14 @@ func commentStateOf(comment model.Comment) string {
 	return "resolved"
 }
 
-func commentStateSetter(comment model.Comment) putSetter {
+func commentStateSetter(comment model.Comment) unchangedput.Setter {
 	switch {
 	case !comment.Resolved:
-		return noSetterRecorded
+		return unchangedput.NoSetterRecorded
 	case comment.ResolvedBy == nil:
-		return setBy("")
+		return unchangedput.SetBy("")
 	}
-	return setBy(actorIdentity(*comment.ResolvedBy))
+	return unchangedput.SetBy(actorIdentity(*comment.ResolvedBy))
 }
 
 func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
@@ -411,24 +412,24 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var actor model.Actor
 	var ok bool
-	var unchanged func(current string, setter putSetter) bool
+	var unchanged func(current string, setter unchangedput.Setter) bool
 	var state string
 	switch body := v2BodyArm(r).(type) {
 	case resolveCommentStateInput:
 		state = body.State
 		actor, ok = s.requireActor(w, r, body.Actor)
-		unchanged = func(current string, setter putSetter) bool {
+		unchanged = func(current string, setter unchangedput.Setter) bool {
 			present := body
 			present.State = current
-			return putChangesNothing(body, present, setter, actorIdentity(actor))
+			return unchangedput.ChangesNothing(body, present, setter, actorIdentity(actor))
 		}
 	case commentStateInput:
 		state = body.State
 		actor, ok = s.correctionActor(w, r, body.Actor)
-		unchanged = func(current string, setter putSetter) bool {
+		unchanged = func(current string, setter unchangedput.Setter) bool {
 			present := body
 			present.State = current
-			return putChangesNothing(body, present, setter, actorIdentity(actor))
+			return unchangedput.ChangesNothing(body, present, setter, actorIdentity(actor))
 		}
 	default:
 		s.writeHandlerError(w, r, fmt.Errorf("PUT %s: the state body was decoded as %T, which no state of a comment is", r.URL.Path, body))
@@ -653,11 +654,11 @@ func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 		}
 		present := body
 		present.State = "accepted"
-		accepter := setBy("")
+		accepter := unchangedput.SetBy("")
 		if attemptIsFor(attempt.SessionID, actor.ID) {
-			accepter = setBy(actorIdentity(actor))
+			accepter = unchangedput.SetBy(actorIdentity(actor))
 		}
-		if putChangesNothing(body, present, accepter, actorIdentity(actor)) {
+		if unchangedput.ChangesNothing(body, present, accepter, actorIdentity(actor)) {
 			WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: attempt, Body: message.Body})
 			return
 		}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/unchangedput"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -755,7 +756,7 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 				sent.Text = &lined
 			}
 			current.Selected, current.Text = ask.Answer.Selected, ask.Answer.Text
-			if putChangesNothing(sent, current, setBy(model.CanonicalLogin(ask.Answer.User)), actor.ID) {
+			if unchangedput.ChangesNothing(sent, current, unchangedput.SetBy(model.CanonicalLogin(ask.Answer.User)), actor.ID) {
 				written.writeUnchanged(w, r, http.StatusOK, id)
 				return
 			}
@@ -774,7 +775,7 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == body.State {
 			sent, current := body, body
 			sent.Reason, current.Reason = strings.TrimSpace(pmdoc.LineFeeds(sent.Reason)), pmdoc.LineFeeds(resolution.Reason)
-			if putChangesNothing(sent, current, setBy(actorIdentity(resolution.Actor)), actorIdentity(actor)) {
+			if unchangedput.ChangesNothing(sent, current, unchangedput.SetBy(actorIdentity(resolution.Actor)), actorIdentity(actor)) {
 				written.writeUnchanged(w, r, http.StatusOK, id)
 				return
 			}
@@ -800,7 +801,7 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			stored := pmdoc.LineFeeds(resolution.Reason)
 			sent, current := body, body
 			sent.Reason, current.Reason = &note, &stored
-			if putChangesNothing(sent, current, setBy(actorIdentity(resolution.Actor)), actorIdentity(actor)) {
+			if unchangedput.ChangesNothing(sent, current, unchangedput.SetBy(actorIdentity(resolution.Actor)), actorIdentity(actor)) {
 				written.writeUnchanged(w, r, http.StatusOK, id)
 				return
 			}

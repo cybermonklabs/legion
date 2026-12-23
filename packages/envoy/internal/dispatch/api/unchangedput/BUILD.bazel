@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "unchangedput",
+    srcs = ["compare.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/unchangedput",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "unchangedput_test",
+    size = "small",
+    srcs = ["compare_test.go"],
+    embed = [":unchangedput"],
+    race = "on",  # keep
+)

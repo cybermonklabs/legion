@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/unchangedput"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -360,7 +361,7 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 			if record.State == input.State {
 				standing = raw
 			}
-		case putChangesNothing(input, current, recordSetter(record, login), login):
+		case unchangedput.ChangesNothing(input, current, recordSetter(record, login), login):
 			relayBrokerResponse(w, r, raw, nil)
 			return
 		}
@@ -440,15 +441,15 @@ func lookupMachineRecord(ctx context.Context, client *cipher.Client, code string
 	return record, raw, nil
 }
 
-func recordSetter(stored wire.RecordResponse, login string) putSetter {
+func recordSetter(stored wire.RecordResponse, login string) unchangedput.Setter {
 	service := ""
 	if stored.Service != nil {
 		service = *stored.Service
 	}
 	if record.MayDecide(stored.Kind, stored.Approver, service, login, nil) {
-		return setBy(login)
+		return unchangedput.SetBy(login)
 	}
-	return setBy("")
+	return unchangedput.SetBy("")
 }
 
 func (s *server) lookupMachineLoginV2(w http.ResponseWriter, r *http.Request) {

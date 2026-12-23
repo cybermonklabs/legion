@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/unchangedput"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -166,5 +167,5 @@ func commentBodyUnchanged(actor model.Actor, comment model.Comment, input editCo
 			current.Blocks[index] = itemblocks.Carried{ID: block.ID, From: block.From}
 		}
 	}
-	return putChangesNothing(sent, current, setBy(actorIdentity(comment.Author)), actorIdentity(actor))
+	return unchangedput.ChangesNothing(sent, current, unchangedput.SetBy(actorIdentity(comment.Author)), actorIdentity(actor))
 }

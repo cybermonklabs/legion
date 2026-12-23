@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/unchangedput"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
@@ -865,8 +866,8 @@ func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 	if kept := decision.Kept; kept != nil {
 		present := body
 		present.TextSHA256 = kept.TextSHA256
-		keeper := setBy(actorIdentity(model.Actor{Kind: "user", ID: kept.KeptBy}))
-		if putChangesNothing(body, present, keeper, actorIdentity(actor)) {
+		keeper := unchangedput.SetBy(actorIdentity(model.Actor{Kind: "user", ID: kept.KeptBy}))
+		if unchangedput.ChangesNothing(body, present, keeper, actorIdentity(actor)) {
 			WriteJSON(w, http.StatusOK, *kept)
 			return
 		}
@@ -1042,7 +1043,7 @@ func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 	unchanged := func(standing model.CheckResultRetracted) bool {
 		present := body
 		present.Reason = pmdoc.LineFeeds(standing.Reason)
-		return putChangesNothing(body, present, setBy(actorIdentity(standing.Actor)), actorIdentity(actor))
+		return unchangedput.ChangesNothing(body, present, unchangedput.SetBy(actorIdentity(standing.Actor)), actorIdentity(actor))
 	}
 	if _, ok := s.retractCheckResultAs(w, r, actor, id, body.Reason, unchanged); !ok {
 		return
@@ -1119,7 +1120,7 @@ func (s *server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 	s.putIssueStepFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
 		held := body
 		held.stepRecordInput = stepHeld(body.stepRecordInput, stored)
-		return putChangesNothing(body, held, noSetterRecorded, "")
+		return unchangedput.ChangesNothing(body, held, unchangedput.NoSetterRecorded, "")
 	})
 }
 
@@ -1190,7 +1191,7 @@ func (s *server) putIssueStepRatingV2(w http.ResponseWriter, r *http.Request) {
 	body := v2Body[stepRatingInput](r)
 	body.RatingReason = lineFeedsOf(body.RatingReason)
 	s.putIssueStepRatingFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
-		return putChangesNothing(body, ratingHeld(body, stored), noSetterRecorded, "")
+		return unchangedput.ChangesNothing(body, ratingHeld(body, stored), unchangedput.NoSetterRecorded, "")
 	})
 }
 
@@ -1211,7 +1212,7 @@ func (s *server) putIssueStepExperimentV2(w http.ResponseWriter, r *http.Request
 	}
 	body := v2Body[stepExperimentInput](r)
 	s.putIssueStepExperimentFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
-		return putChangesNothing(body, experimentHeld(body, stored), noSetterRecorded, "")
+		return unchangedput.ChangesNothing(body, experimentHeld(body, stored), unchangedput.NoSetterRecorded, "")
 	})
 }
 
@@ -1240,7 +1241,7 @@ func (s *server) putIssuePlanV2(w http.ResponseWriter, r *http.Request) {
 	}
 	body := v2Body[planRecordInput](r)
 	s.putIssuePlanFrom(w, r, body, func(stored workflowstore.Plan) bool {
-		return putChangesNothing(body, planHeld(body, stored), noSetterRecorded, "")
+		return unchangedput.ChangesNothing(body, planHeld(body, stored), unchangedput.NoSetterRecorded, "")
 	})
 }
 

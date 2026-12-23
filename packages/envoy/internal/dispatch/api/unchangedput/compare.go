@@ -1,22 +1,24 @@
-package api
+package unchangedput
 
 import (
 	"reflect"
 	"time"
 )
 
-type putSetter struct {
+type Setter struct {
 	who    string
 	anyone bool
 }
 
-func setBy(who string) putSetter {
-	return putSetter{who: who}
+func SetBy(who string) Setter {
+	return Setter{who: who}
 }
 
-var noSetterRecorded = putSetter{anyone: true}
+var NoSetterRecorded = Setter{anyone: true}
 
-func putChangesNothing[T any](sent, current T, setter putSetter, caller string) bool {
+var timeType = reflect.TypeFor[time.Time]()
+
+func ChangesNothing[T any](sent, current T, setter Setter, caller string) bool {
 	if !setter.anyone && (setter.who == "" || setter.who != caller) {
 		return false
 	}
