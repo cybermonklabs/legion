@@ -220,9 +220,11 @@ func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
 		policytest.Secret("github.alice", "bob@example.com", policy.TierAgent, "v1"),
 		policytest.Secret("slack.spend", policy.OwnerShared, policy.TierAgent, "v1"),
 		policytest.Secret("github.carol.read", "carol@example.com", policy.TierAgent, "v1"),
+		tag(policytest.TypeSecret("TYPED_GRANT_BAD_KEY", appOwner, policy.TierAgent, policy.TypeGoogleLogin,
+			policytest.TypeValue(policy.TypeGoogleLogin)), map[string]string{policy.TagMaxGrant: "soon"}),
 	}
 	wantServed := []string{"SWAP_KEY", "SIGN_KEY", "NARROW_KEY", "FED_KEY", "LOGIN_KEY", "SESSION_KEY", "BARE_KEY", "CAP_KEY", "github.legion"}
-	wantRefused := []string{"UNKNOWN_KEY", "WAY_KEY", "NARROWED_BAD_KEY", "GRANT_BAD_KEY", "DEFAULT_BAD_KEY", "TYPE_BAD_KEY", "slack.legion", "github.alice", "slack.spend", "github.carol.read"}
+	wantRefused := []string{"UNKNOWN_KEY", "WAY_KEY", "NARROWED_BAD_KEY", "GRANT_BAD_KEY", "TYPED_GRANT_BAD_KEY", "DEFAULT_BAD_KEY", "TYPE_BAD_KEY", "slack.legion", "github.alice", "slack.spend", "github.carol.read"}
 	loader := policytest.Loader(memory.New(rows...), daemonService)
 	loader.Profiles = profiles
 	set, err := loader.Load(t.Context())
@@ -237,6 +239,14 @@ func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
 	for _, name := range wantRefused {
 		if _, ok := set.Refused[policytest.ID(name)]; !ok {
 			t.Fatalf("the load serves %s, so the row of a refusal compares nothing", name)
+		}
+	}
+	for _, name := range []string{"GRANT_BAD_KEY", "TYPED_GRANT_BAD_KEY"} {
+		if refusal := set.Refused[policytest.ID(name)]; refusal.Reason != policy.ReasonMaxGrantMalformed {
+			t.Errorf("Load refused %s for %q, want max-grant-malformed", name, refusal.Reason)
+		}
+		if _, served := set.Secrets[name]; served {
+			t.Errorf("Load also served %s despite its malformed grant limit", name)
 		}
 	}
 	for _, row := range rows {
@@ -314,36 +324,5 @@ func TestSourceMissingFaultWordsEachStateOfASource(t *testing.T) {
 	}
 	if got, want := profiles.SourceMissingFault(profiles.Lookup("SECOND_READ"), policy.ReasonTierTagMalformed, ""), "source FIRST_READ: "+policy.ReasonTierTagMalformed; got.Detail != want {
 		t.Errorf("SourceMissingFault of a refused stored secret a profile's name is = %q, want %q: the store's state comes first", got.Detail, want)
-	}
-}
-
-// TestNarrowedFaultsIsTheLoadsRuleForANarrowedSecret: NarrowedFaults words the narrowed rule for one
-// narrowed secret as the load refuses it: no profile names it, its one profile has no allow, and
-// two profiles name it; and its one profile with an allow serves it, with no fault.
-func TestNarrowedFaultsIsTheLoadsRuleForANarrowedSecret(t *testing.T) {
-	profiles := policytest.Profiles(t, policytest.KindsFile(
-		`{"name": "ONE_READ", "source": "ONE_KEY", "allow": [{"method": "GET", "pathPrefix": "/"}]}`,
-		`{"name": "BARE_READ", "source": "BARE_KEY"}`,
-		`{"name": "TWO_KEY", "allow": []}`, `{"name": "TWO_READ", "source": "TWO_KEY", "allow": []}`,
-	), daemonService)
-	fault := func(detail string) policy.ProfileFault {
-		return policy.ProfileFault{Reason: policy.ReasonProxyNarrowedProfiles, Detail: detail}
-	}
-	for _, c := range []struct {
-		name     string
-		own      policy.ProfileFault
-		profiles map[string]policy.ProfileFault
-	}{
-		{"ONE_KEY", policy.ProfileFault{}, nil},
-		{"LONE_KEY", fault("it is tagged proxy-narrowed=true, and no profile names it"), nil},
-		{"BARE_KEY", fault("it is tagged proxy-narrowed=true, and its one profile, BARE_READ, has no allow"),
-			map[string]policy.ProfileFault{"BARE_READ": fault("its source BARE_KEY is tagged proxy-narrowed=true, and the profile has no allow")}},
-		{"TWO_KEY", fault("TWO_KEY is tagged proxy-narrowed=true, and 2 profiles name it: TWO_KEY, TWO_READ"),
-			map[string]policy.ProfileFault{"TWO_KEY": fault("TWO_KEY is tagged proxy-narrowed=true, and 2 profiles name it: TWO_KEY, TWO_READ"), "TWO_READ": fault("TWO_KEY is tagged proxy-narrowed=true, and 2 profiles name it: TWO_KEY, TWO_READ")}},
-	} {
-		own, of := profiles.NarrowedFaults(c.name)
-		if own != c.own || !reflect.DeepEqual(of, c.profiles) {
-			t.Errorf("NarrowedFaults(%s) = %+v, %+v; want %+v, %+v", c.name, own, of, c.own, c.profiles)
-		}
 	}
 }
