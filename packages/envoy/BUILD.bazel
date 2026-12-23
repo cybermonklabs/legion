@@ -38,6 +38,15 @@ exports_files(
     ],
 )
 
+# The listener's design (architectureDoc in //packages/envoy/cmd/listener): one of that package's
+# tests compares its list of registration refusal causes with the code, and another checks that it
+# names each binding-move window.
+# keep
+exports_files(
+    ["docs/architecture.md"],
+    visibility = ["//packages/envoy/cmd/listener:__pkg__"],
+)
+
 # The configurations of the boundary check and the sleep check (//.github/scripts:dispatch_boundary,
 # //.github/scripts:check_test_sleeps).
 # keep

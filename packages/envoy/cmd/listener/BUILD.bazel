@@ -425,6 +425,9 @@ _LISTENER_TEST_DATA = glob(["testdata/**"]) + [
     # TestTheSingleNodeComposeFileMakesItsListenersBucketsBeforeItStarts reads the single-node
     # Compose file.
     "//packages/envoy:deploy_compose",
+    # TestTheRefusalCausesAreTheDocsList and TestTheBindingMoveEstimateMissesALiveUnseenRelay read
+    # the listener's design (architectureDoc).
+    "//packages/envoy:docs/architecture.md",
     # TestEveryRepairLeftToTheNextRegistrationHasACause reads the non-test Go files of cmd/listener,
     # internal/session, internal/store and internal/bus (repairMentionPackages).
     "//packages/envoy/cmd/listener:go_files",
