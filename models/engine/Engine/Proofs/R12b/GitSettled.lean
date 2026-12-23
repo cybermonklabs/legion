@@ -58,7 +58,7 @@ private theorem noWorkReady (n : Nat) (duty : DispatchDuty) : ¬ duty.effect.rea
     rintro ⟨_, _, authored, _⟩
     cases authored
   | commit i req =>
-    rintro ⟨_, _, _, _, _, _, _, _, found, _⟩
+    rintro ⟨_, _, _, _, _, _, found, _⟩
     cases found
 
 private theorem noDuty (n : Nat) (duty : NativeDuties.Duty) (id : SessionId) (next f z) :

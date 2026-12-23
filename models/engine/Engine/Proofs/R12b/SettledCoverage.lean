@@ -77,7 +77,7 @@ theorem emptyReleaseQuiet {s : RuleRunner.State} (empty : (fleet s).occupied = [
 private theorem noWorkReady {s mail} (q : CutQuiet s mail) (duty : DispatchDuty) : ¬ duty.effect.ready (world s) := by
   cases duty with
   | deliver id => rintro ⟨_, _, found, _⟩; exact impossible (q.noReport id) found
-  | commit _ _ => rintro ⟨id, _, _, _, _, _, _, _, found, _⟩; exact impossible (q.noDecision id) found
+  | commit id _ => rintro ⟨_, _, _, _, _, _, found, _⟩; exact impossible (q.noDecision id) found
 
 private def daemonTimed (e : TimedFleet.Event) : Prop :=
   DaemonHandler e ∨ (match e with | .start .. | .base (.work (.enqueue ..)) => True | _ => False)
@@ -241,6 +241,10 @@ private theorem noTimedOffer {s mail p e event t} {profile : Profile} (q : CutQu
     have tracked : ∃ cursor, s.gap = some cursor := ⟨_, by assumption⟩
     obtain ⟨_, tracked⟩ := tracked
     exact impossible q.ungapped tracked
+  case dropChildFailureDuty =>
+    have fault := (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
+    cases profile <;> cases fault
+  case gapDropChildFailureDuty => exact impossible q.ungapped (by assumption)
   case acceptReady => subst e; simp [wanted] at selected
   case recoverReady => subst e; simp [wanted] at selected
   case eligibility => subst e; simp [wanted] at selected

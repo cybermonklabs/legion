@@ -70,11 +70,11 @@ private def queued (merge : OpaqueMerge.State) : TimedFleet.State :=
 
 private theorem liftNative (v : ParentCapacityControls.Variant) {s : RuleRunner.State} {p e t}
     (move : TimedFleet.Step s.fleet p e t) (unattached : s.modeIssue = none) (ungapped : s.gap = none)
-    (ordinary : ¬ ParentCapacityControls.removedRule e) (notice : (rules v).permitsFleetEvent s e)
+    (ordinary : v.keeps e) (notice : (rules v).permitsFleetEvent s e)
     (native : (rules v).permitsNativeFleet s e t) (drain : (rules v).permitsDrainFleet s e t) :
     RuleRunner.Step (rules v) s p (.fleet e) (capture s e t) :=
   .fleet _ (.native move) (by intro i h; rw [unattached] at h; cases h) ungapped notice
-    (Or.inr ordinary) native drain
+    ordinary native drain
 
 private theorem createChild (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) :
     RuleRunner.Step (rules v) (configuredArchitect merge) .dispatch (.fleet createLabel) (created merge) := by
@@ -83,7 +83,7 @@ private theorem createChild (merge : OpaqueMerge.State) (v : ParentCapacityContr
   have create : TimedFleet.Step s.fleet .dispatch createLabel t :=
     .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.create _ 1 (some 0) child.row rfl rfl) rfl)
       trivial trivial) trivial trivial
-  apply liftNative v create rfl rfl (by intro h; cases h) trivial ⟨trivial, trivial⟩
+  apply liftNative v create rfl rfl (by cases v <;> first | exact Or.inl rfl | exact Or.inr (by intro h; cases h)) trivial ⟨trivial, trivial⟩
   refine ⟨?_, ?_, ?_⟩
   · intro i x found
     by_cases new : i = 1
@@ -118,7 +118,7 @@ private theorem declareWait (merge : OpaqueMerge.State) (v : ParentCapacityContr
   have actual : TimedFleet.Step s.fleet .agent declareLabel t :=
     .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.declareWait _ wait ⟨_, rfl, rfl, rfl⟩) rfl)
       trivial trivial) trivial trivial
-  apply liftNative v actual rfl rfl (by intro h; cases h) trivial ⟨trivial, trivial⟩
+  apply liftNative v actual rfl rfl (by cases v <;> first | exact Or.inl rfl | exact Or.inr (by intro h; cases h)) trivial ⟨trivial, trivial⟩
   refine ⟨fun i x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
   · rintro i ⟨kind, id⟩ effect captured
     cases kind <;> try cases captured
@@ -143,7 +143,7 @@ private theorem acceptWait (merge : OpaqueMerge.State) (v : ParentCapacityContro
   have actual : TimedFleet.Step s.fleet .daemon acceptLabel t :=
     .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.acceptWait _ wait parent 0 rfl rfl rfl
       (by intro h; cases h)) rfl) trivial trivial) trivial trivial
-  apply liftNative v actual rfl rfl (by intro h; cases h) trivial ⟨trivial, trivial⟩
+  apply liftNative v actual rfl rfl (by cases v <;> first | exact Or.inl rfl | exact Or.inr (by intro h; cases h)) trivial ⟨trivial, trivial⟩
   refine ⟨fun i x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
   · rintro i ⟨kind, id⟩ effect captured; cases kind <;> cases captured
   · rintro i ⟨kind, id⟩ fired
@@ -167,14 +167,14 @@ private theorem markEligible (merge : OpaqueMerge.State) (v : ParentCapacityCont
   have actual : TimedFleet.Step (waiting merge).fleet .daemon eligibleLabel (eligible merge).fleet :=
     .base _ _ _ _ (.engine _ _ _ _ (.eligibleChild _ childKey 0 child rfl rfl rfl rfl rfl) trivial trivial)
       trivial trivial
-  apply liftNative v actual rfl rfl (by intro h; cases h) trivial ⟨trivial, trivial⟩
+  apply liftNative v actual rfl rfl (by cases v <;> first | exact Or.inl rfl | exact Or.inr (by intro h; cases h)) trivial ⟨trivial, trivial⟩
   refine ⟨fun i x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
   · rintro i ⟨kind, id⟩ effect captured; cases kind <;> cases captured
   · rintro i ⟨kind, id⟩ fired; cases kind <;> cases fired
 
 private theorem waitUntilDue (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) :
     RuleRunner.Step (rules v) (eligible merge) .daemon (.fleet .tick) (due merge) := by
-  apply liftNative v (.tick (eligible merge).fleet) rfl rfl (by intro h; cases h) trivial ⟨trivial, trivial⟩
+  apply liftNative v (.tick (eligible merge).fleet) rfl rfl (by cases v <;> first | exact Or.inl rfl | exact Or.inr (by intro h; cases h)) trivial ⟨trivial, trivial⟩
   refine ⟨fun i x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
   · rintro i ⟨kind, id⟩ effect captured; cases kind <;> cases captured
   · rintro i ⟨kind, id⟩ fired; cases kind <;> cases fired

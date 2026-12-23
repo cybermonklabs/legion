@@ -237,6 +237,7 @@ private theorem preservesWorkerLaunchFleet {s t : RuleRunner.State} {p e}
     exact .admission _ step mode gap permit parent native drain
   | parent step mode gap permit _ drain =>
     exact .parent _ step mode gap permit native drain
+  | dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
 
 private theorem preservesWorkerLaunchVerdict {s t : RuleRunner.State} {p q}
     (original : RuleRunner.Step Original s p (.eligibility q) t) :
@@ -255,7 +256,7 @@ private theorem mutantBoot (n : Nat) (bound : n < 6) :
   · exact preservesWorkerLaunchFleet actual ⟨trivial, trivial⟩
   · exact preservesWorkerLaunchFleet actual ⟨trivial, trivial⟩
   · exact preservesWorkerLaunchFleet actual ⟨trivial, trivial, unsolicitedRules.permitsEpochZero _ _ rfl,
-      Or.inl ⟨activeIssue, rfl, rfl, rfl, rfl, rfl⟩⟩
+      Or.inl ⟨activeIssue, rfl, rfl, rfl, rfl, rfl⟩, fun _ _ _ absent => by cases absent⟩
   · apply preservesWorkerLaunchFleet actual
     refine ⟨trivial, trivial, ?_⟩
     intro a found

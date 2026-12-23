@@ -10,7 +10,7 @@ private def workKey : V3.RequestKey := ⟨0, 1⟩
 private def work : V3.WorkRequest := ⟨1, 9⟩
 private def decision : AuthoredDecision := ⟨0, 3, key, 0, workKey, work⟩
 private def debt : OwedRecord := ⟨key, 0, 1⟩
-private def duty : DispatchDuty := .commit 0 workKey
+private def duty : DispatchDuty := .commit 4 decision
 private def stamp : OpaqueModeDrain.Effect := ⟨4, .workDecision, .a2, 0⟩
 
 private def authorEvent : TimedFleet.Event := .base (.engine (.engine (.workDecided 4)))
@@ -84,13 +84,14 @@ private theorem typedAuthor (merge : OpaqueMerge.State) (v : RequestTransport.Va
 private theorem typedEnqueue (merge : OpaqueMerge.State) (v : RequestTransport.Variant) :
     RuleRunner.Step (rules v) (authored merge) .daemon (.fleet enqueueEvent) (requested merge) := by
   let s := authored merge
-  have permit : (world s).decisionMayCommit decision issue := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
-  have ready : duty.effect.ready (world s) := ⟨4, debt, issue, decision, storedWork,
-    rfl, rfl, rfl, rfl, rfl, rfl, permit, rfl, rfl⟩
+  have permit : (world s).workDecisionMayApply 4 decision issue :=
+    ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl, rfl, rfl, fun _ _ _ absent => by cases absent⟩
+  have ready : duty.effect.ready (world s) :=
+    ⟨debt, issue, storedWork, rfl, rfl, rfl, rfl, permit, rfl, rfl⟩
   have enqueue : TimedFleet.Step s.fleet .daemon enqueueEvent (requestedFleet merge) :=
     .base s.fleet .daemon (.work (.enqueue 5 duty)) (requestedFleet merge).fleet
       (.work s.fleet.fleet .daemon (.enqueue 5 duty) _
-        (.enqueue (fleet s).work 5 duty ready rfl) trivial) trivial trivial
+        (.enqueue (fleet s).work 5 duty ready rfl rfl (fun _ absent => by cases absent)) trivial) trivial trivial
   have drain : (rules v).permitsDrainFleet s enqueueEvent (requestedFleet merge) := by
     refine ⟨fun i x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
     · rintro i ⟨kind, id⟩ effect captured
@@ -104,8 +105,9 @@ private theorem typedAnswer (merge : OpaqueMerge.State) (v : RequestTransport.Va
     RuleRunner.Step (rules v) (requested merge) .dispatch (.fleet answerEvent) (accepted merge) := by
   let s := requested merge
   let t := acceptedFleet merge
-  have permit : (world s).decisionMayCommit decision issue := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
-  have commit : Move (world s) .dispatch (.workCommitted 0 workKey) (acceptedWorld merge) :=
+  have permit : (world s).workDecisionMayApply 4 decision issue :=
+    ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl, rfl, rfl, fun _ _ _ absent => by cases absent⟩
+  have commit : Move (world s) .dispatch (.workCommitted 4 decision) (acceptedWorld merge) :=
     .commitWork _ 4 decision debt issue storedWork rfl rfl rfl rfl permit rfl rfl
   have answer : TimedFleet.Step s.fleet .dispatch answerEvent t :=
     .base s.fleet .dispatch (.work (.answer 5)) t.fleet
@@ -120,7 +122,7 @@ private theorem typedAnswer (merge : OpaqueMerge.State) (v : RequestTransport.Va
       by_cases hd : id = 4
       · subst id
         have hi : i = 0 := by
-          change decide (0 = i ∧ 0 = i ∧ workKey = workKey ∧
+          change decide (4 = 4 ∧ 0 = i ∧ some decision = some decision ∧
             (none : Option V3.WorkRequest) = none ∧ some work = some work) = true at fired
           simpa [eq_comm] using fired
         subst i
@@ -132,7 +134,8 @@ private theorem typedAnswer (merge : OpaqueMerge.State) (v : RequestTransport.Va
       · have missing : (NativeDrain.world s.fleet).agents.decisions id = none := by
           change put (fun _ => none) 4 (some decision) id = none
           simp [put, hd]
-        simp [NativeDrain.captureCommit, answerEvent, missing] at fired
+        have linked : s.fleet.fleet.workRequests 5 = some duty := rfl
+        simp [NativeDrain.captureCommit, answerEvent, linked, duty, Ne.symm hd, missing] at fired
   exact .fleet _ (.native answer) (by intro _ impossible; cases impossible) rfl trivial (Or.inl rfl)
     ⟨trivial, trivial⟩ drain
 
@@ -197,6 +200,7 @@ private theorem mountedStep (v : RequestTransport.Variant) {s t : RuleRunner.Sta
     | fleet move mode gap permits parent native drain => exact .fleet _ move mode gap permits parent native drain
     | admission move mode gap permits parent native drain => exact .admission _ move mode gap permits parent native drain
     | parent move mode gap permits native drain => exact .parent _ move mode gap permits native drain
+    | dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
   | eligibility q =>
     cases edge
     exact .eligibility _ _ (by assumption) (by assumption) (by assumption) (by assumption) (by assumption) (by assumption)

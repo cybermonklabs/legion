@@ -37,7 +37,7 @@ private theorem noWorkReady (merge : OpaqueMerge.State) (n : Nat) (duty : Dispat
     rintro ⟨_, _, authored, _⟩
     cases authored
   | commit i req =>
-    rintro ⟨_, _, _, _, _, found, _⟩
+    rintro ⟨_, _, _, _, _, _, found, _⟩
     cases found
 
 private theorem noWorkOutbox (merge : OpaqueMerge.State) (n : Nat) (id : Nat) (duty : DispatchDuty) :
@@ -236,6 +236,10 @@ private theorem noTimedOffer {merge n rules p e event t}
     all_goals try (cases ‹NativeDuties.Duty› <;> try simp at label)
     all_goals subst e
     all_goals cases p <;> simp [wanted] at selected
+  case gapDropChildFailureDuty =>
+    subst e
+    cases ‹GapControls.Step _ _ _ _ _›
+    exact noDaemonTimed (by assumption) selected
   all_goals
     have missing : (settledAt merge n).gap = none := by assumption
     change some _ = none at missing
