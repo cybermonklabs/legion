@@ -122,8 +122,8 @@ private theorem directEpochGuard {s : RuleRunner.State} {t : TimedFleet.State} {
     (guard : Original.permitsNativeFleet s e t) : EpochGuard s e := by
   simp only [RuleRunner.Rules.permitsNativeFleet, configured] at guard
   cases e <;> try exact trivial
-  case start => exact originalEndsOlder guard.2.2
-  case worker => exact originalEndsOlder guard.2.2
+  case start => exact originalEndsOlder guard.2.2.1
+  case worker => exact originalEndsOlder guard.2.2.1
   case send =>
     intro a found
     obtain ⟨current, older⟩ := guard.2.2 a found
