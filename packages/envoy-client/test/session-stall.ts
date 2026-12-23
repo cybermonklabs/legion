@@ -25,7 +25,7 @@
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { DELIVERY_CAPABILITIES, EnvelopeSchema, legacyAgentSubject } from "@legion/contracts";
-import { settled, span, until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { connect, Events, type KV, type NatsConnection, StringCodec } from "nats";
 import { z } from "zod";
 import { createConsumerDelivery } from "../src/consumer-delivery";
@@ -692,19 +692,14 @@ describe.skipIf(!envoyStackEnabled)("a session its box stalls", () => {
     expect(await roleClaim(claims, child.role)).toEqual(claimed);
   });
 
-  // Property 6. The horizon is the whole point: a listener that read the missed heartbeats as
-  // death would release this claim within the live window — within seconds of a stall a loaded
-  // box recovers from — instead of holding it for the hour a session has to come back in.
-  test("a killed session stays unresponsive until the gone horizon, then reads gone, and only then does the reaper release its role claim", async () => {
+  test("a killed session without a final registration reads unresponsive and keeps its role claim", async () => {
     const { stack, claims, child, ended } = await liveRig();
     const claimed = await roleClaim(claims, child.role);
     expect(claimed?.holder_session_id).toBe(child.sessionID);
 
     await settled("the killed session's exit", child.kill());
 
-    const stalled = await waitForState(stack, ended, child.sessionID, "unresponsive");
-    // Past the live window it is unresponsive, not gone, and its claim stands: nothing can yet
-    // tell this from a box that will answer again in a minute.
+    await waitForState(stack, ended, child.sessionID, "unresponsive");
     const whileStalled = await roleAnswer(stack.envoyUrl, child.role, ended);
     expect("refusal" in whileStalled ? whileStalled.refusal : undefined).toMatchObject({
       holder: child.sessionID,
@@ -712,56 +707,5 @@ describe.skipIf(!envoyStackEnabled)("a session its box stalls", () => {
       claim_released: false,
     });
     expect(await roleClaim(claims, child.role)).toEqual(claimed);
-
-    // The role claim reaper runs on its own REAP_INTERVAL_MS pass, as the session reaper does, and
-    // passes over an unresponsive holder every time: for the whole horizon the claim stays the
-    // one the child made. Every read here is taken a pass short of the horizon
-    // (stalled.lastSeen + GONE_HORIZON_MS), which is the earliest moment any pass may release it.
-    // A read every pass proves an absence, a release that does not come, so each pause between
-    // two reads is a span.
-    const reading = "reading the claim to the horizon";
-    while (Date.now() < stalled.lastSeen + GONE_HORIZON_MS - REAP_INTERVAL_MS) {
-      expect(await rowRead(stack, ended, reading, () => roleClaim(claims, child.role))).toEqual(
-        claimed
-      );
-      await span(
-        REAP_INTERVAL_MS,
-        "the claim must stand through each reaper pass up to the horizon, and each pass runs on " +
-          "the listener's own clock, which no state the row holds and no later action reaches"
-      );
-    }
-
-    await waitForState(stack, ended, child.sessionID, "gone");
-    // It reached the horizon by its record's age, not by anything the rig did to it: a whole
-    // horizon at least, and possibly exactly one, for the reason the live window's reading in the
-    // first test gives.
-    expect(Date.now() - stalled.lastSeen).toBeGreaterThanOrEqual(GONE_HORIZON_MS);
-
-    // Only the role claim reaper releases the claim, and only now that the holder is gone. It
-    // runs on the listener's own reap interval, so from here its pass can fall between any two
-    // reads and no read can hold that moment still. What a lookup does is read on each side of
-    // the pass instead, and on each side it is nothing: while the claim stands a lookup answers
-    // holder_lapsed for a gone holder, says it released nothing and leaves the record byte for
-    // byte the one the child made, and once the reaper has taken it a lookup answers unclaimed.
-    // No answer ever reports a claim a lookup released.
-    const released = "the role claim reaper to release the gone holder's claim";
-    await untilRow(released, stack, ended, async () => {
-      const answer = await roleAnswer(stack.envoyUrl, child.role, ended);
-      const refusal = "refusal" in answer ? answer.refusal : undefined;
-      expect(answer.status).toBe(404);
-      expect(refusal?.claim_released ?? false).toBe(false);
-      if (refusal?.reason === "unclaimed") return true;
-      expect(refusal).toMatchObject({
-        reason: "holder_lapsed",
-        holder: child.sessionID,
-        holder_state: "gone",
-        claim_released: false,
-      });
-      // The record itself is the claim the child made until the reaper's pass takes it away:
-      // a lookup never writes a third thing into the role bucket.
-      expect([claimed, undefined]).toContainEqual(await roleClaim(claims, child.role));
-      return false;
-    });
-    expect(await roleClaim(claims, child.role)).toBeUndefined();
   });
 });

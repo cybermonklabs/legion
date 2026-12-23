@@ -4,8 +4,9 @@
 // prepare step, which builds natsd and the listener once: its `--timeout` is the one guard of the
 // file's hooks and rows, and it loads the row-deadline preload
 // (`@legion/test-fixtures/row-deadline`) their waits end by.
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { settled, until } from "@legion/test-fixtures/wait";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, jest, test } from "bun:test";
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { settled } from "@legion/test-fixtures/wait";
 import { connect, Events, StringCodec } from "nats";
 import {
   type EnvoyStack,
@@ -22,8 +23,6 @@ import { natsConnectionOptions } from "../nats-connection";
 
 const codec = StringCodec();
 
-/** `ms` as the seconds this file's logs print. */
-const seconds = (ms: number): string => `${(ms / 1000).toFixed(1)} s`;
 
 // Reserved here, at the file's module scope. Once the `describe` below has stopped the stack, the
 // file's `afterAll` removes the directory and waits for the removal (`useEnvoyStackDirectory`).
@@ -67,8 +66,7 @@ describe.skipIf(!envoyStackEnabled)("a NATS connection whose path freezes", () =
   afterEach(async () => {
     rowEnd.abort(new Error("the row ended"));
     // What can hang is a close, or a connect the row's end cut off, which its own dial timeout
-    // ends: nats.js's 20 s default for the publisher, `NATS_DIAL_TIMEOUT_MS`'s 10 s for the
-    // client. The opens run one after another, so at most one is pending.
+    jest.useRealTimers();
     await settled("the row's closes", releaseAll(closes, "the row's closes"));
   });
 
@@ -104,6 +102,7 @@ describe.skipIf(!envoyStackEnabled)("a NATS connection whose path freezes", () =
       const publisher = await closedWithRow(
         connect({ servers: [envoy.natsUrl], name: `nats-stall-pub-${slug}` })
       );
+      jest.useFakeTimers();
       const client = await closedWithRow(
         connect(
           natsConnectionOptions({
@@ -115,13 +114,17 @@ describe.skipIf(!envoyStackEnabled)("a NATS connection whose path freezes", () =
       );
       const subject = `nats-stall.${slug}.${crypto.randomUUID()}`;
       const before = Promise.withResolvers<void>();
+      const after = Promise.withResolvers<void>();
       let arrivedAt: number | undefined;
       client.subscribe(subject, {
         callback: (error, message) => {
           if (error !== null) return;
           const body = codec.decode(message.data);
           if (body === "before") before.resolve();
-          else arrivedAt ??= Date.now();
+          if (body === "after") {
+            arrivedAt = Date.now();
+            after.resolve();
+          }
         },
       });
       await client.flush();
@@ -148,71 +151,42 @@ describe.skipIf(!envoyStackEnabled)("a NATS connection whose path freezes", () =
       for (let sent = 0; sent < unackedBytes; sent += chunk.length) {
         client.publish(`${subject}.unacked`, chunk);
       }
-      // What is measured is nats.js's own wall-clock ping and dial timers, so the wait is real
-      // time. A publish reaches the client only once it has subscribed again on a path that
-      // answers, and each one before that goes to the frozen connection and is lost, so one
-      // goes out every quarter second, the row's pacing of its send, until one arrives or the
-      // bound passes. A natsd or listener that exits meanwhile fails the wait by name
-      // (`EnvoyStack.exited`), and so does the row's end.
-      const recovering = "a publish to arrive, or the recovery's bound to pass";
-      let attempt = 0;
-      const publish = (): void => {
-        // A row that ended publishes nothing more: the `afterEach` closes the publisher after it
-        // has aborted the row's signal.
-        if (ended.aborted) return;
-        publisher.publish(subject, codec.encode(`after-${attempt}`));
-        attempt += 1;
-      };
-      publish();
-      const publishing = setInterval(publish, 250);
-      try {
-        await until(recovering, () => {
-          throwIfRowEnded(ended, `waiting for ${recovering}`);
-          throwIfExited(envoy, `waiting for ${recovering}`);
-          return arrivedAt !== undefined || Date.now() - frozenAt >= RECOVERY_BOUND_MS;
+      const waitFor = (what: string, observed: () => boolean) =>
+        turnsUntil(what, () => {
+          throwIfRowEnded(ended, `waiting for ${what}`);
+          throwIfExited(envoy, `waiting for ${what}`);
+          return observed();
         });
-      } finally {
-        clearInterval(publishing);
+
+      for (let ping = 0; ping < 3; ping++) {
+        jest.advanceTimersByTime(10_000);
+        await turn();
+      }
+      await waitFor("the first redial to be accepted", () => proxy.connections.length > beforeFreeze);
+
+      if (stalledRedials > 0) {
+        const hung = proxy.connections[beforeFreeze];
+        if (hung === undefined) throw new Error("the proxy observed no hung redial");
+        expect(hung.subscribedAt).toBeUndefined();
+        jest.advanceTimersByTime(9_999);
+        await turn();
+        expect(hung.closedAt).toBeUndefined();
+        jest.advanceTimersByTime(1);
+        await settled("the abandoned redial's socket to close", hung.closed);
+        await turn();
+        jest.advanceTimersByTime(3_000);
       }
 
-      const reconnectMs = reconnectedAt === undefined ? undefined : reconnectedAt - frozenAt;
-      const receiveMs = arrivedAt === undefined ? undefined : arrivedAt - frozenAt;
-      const reconnected = reconnectMs === undefined ? "none" : seconds(reconnectMs);
-      const received = receiveMs === undefined ? "never" : seconds(receiveMs);
-      const label = `nats-stall row ${slug.toUpperCase()}`;
-      console.log(
-        `${label}: reconnect ${reconnected}, first publish received ${received} after the freeze`
-      );
-      expect(reconnectMs).toBeDefined();
-      expect(reconnectMs ?? Number.POSITIVE_INFINITY).toBeLessThan(RECOVERY_BOUND_MS);
-      expect(receiveMs).toBeDefined();
-      expect(receiveMs ?? Number.POSITIVE_INFINITY).toBeLessThan(RECOVERY_BOUND_MS);
+      await waitFor("the session's reconnect notification", () => reconnectedAt !== undefined);
+      await client.flush();
+      publisher.publish(subject, codec.encode("after"));
+      await publisher.flush();
+      await settled("the message after reconnection", after.promise);
+      expect((reconnectedAt ?? Number.POSITIVE_INFINITY) - frozenAt).toBeLessThan(RECOVERY_BOUND_MS);
+      expect((arrivedAt ?? Number.POSITIVE_INFINITY) - frozenAt).toBeLessThan(RECOVERY_BOUND_MS);
       const redials = proxy.connections.slice(beforeFreeze);
-      // The stalled redials never subscribed; the one after them did.
       expect(redials.length).toBeGreaterThan(stalledRedials);
-      expect(
-        redials.slice(0, stalledRedials).every((opened) => opened.subscribedAt === undefined)
-      ).toBe(true);
       expect(redials[stalledRedials]?.subscribedAt).toBeDefined();
-      // nats.js abandons a dial after its dial timeout; the socket it opened must go with it, so
-      // the client holds no socket to a redial it gave up on. The proxy never closes a stalled
-      // connection, so its close is the client's. Real nats.js dial timers: the wait polls the
-      // real clock, and fails by name once natsd or the listener has exited or the row has
-      // ended. It has no deadline of its own: if the client never closes the socket, the wait
-      // fails at its row's deadline, naming the close it waited for.
-      const closing = "the client to close a hung redial";
-      for (const hung of redials.slice(0, stalledRedials)) {
-        const closedAt = await until(closing, () => {
-          throwIfRowEnded(ended, `waiting for ${closing}`);
-          throwIfExited(envoy, `waiting for ${closing}`);
-          return hung.closedAt;
-        });
-        const accepted = seconds(hung.acceptedAt - frozenAt);
-        const closed = seconds(closedAt - hung.acceptedAt);
-        console.log(
-          `${label} hung redial: accepted ${accepted} after the freeze, closed ${closed} after it was accepted`
-        );
-      }
     });
   }
 });
