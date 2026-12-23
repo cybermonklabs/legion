@@ -11,7 +11,6 @@ import { MemoryRouter } from "react-router-dom";
 
 import type { Commits } from "../../__tests__/commits";
 import { api } from "../../api/client";
-import { inboxKey, inboxQuery } from "../../api/queries";
 import type { InboxRow, Issue, IssueDetails, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { useHistoryEntry, usePageAddress } from "../../lib/page-address";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
@@ -22,23 +21,6 @@ import { READING_PANE_QUERY } from "../shell/useDialog";
 import { Inbox } from "./Inbox";
 import { issueAsk } from "./inbox-fixture";
 import { type InboxRoute, parseInboxSearch } from "./inbox-route";
-import { INBOX_WAITING_ON_ANYONE, INBOX_WAITING_ON_ME } from "./one-read";
-
-/**
- * Puts `asks` in `client` as the asks an earlier read of the Inbox left, for the reader's own list
- * and for every open ask (`waiting_on` `me` and `anyone`), and keeps them until a row invalidates
- * them: no mount reads them again. The Inbox draws them at once, and its first read of the
- * threads goes out alone. A cold load reads the asks and the threads in one request
- * (`readMyInbox`), so this is how the page stands with its asks drawn and its first thread read
- * out or refused: Done reads the asks and not the threads, so a reader who opened Done and then
- * the Inbox list stands here.
- */
-export function seedAsksReadBefore(client: QueryClient, asks: readonly InboxRow[]): void {
-  client.setQueryDefaults(inboxKey, { staleTime: Number.POSITIVE_INFINITY });
-  for (const waitingOn of [INBOX_WAITING_ON_ME, INBOX_WAITING_ON_ANYONE]) {
-    client.setQueryData(inboxQuery(waitingOn).queryKey, [...asks]);
-  }
-}
 
 export function inboxIssue(
   id: string,
@@ -136,13 +118,10 @@ function DrawerHostedInbox(): ReactNode {
  *  draws beside the Inbox, such as Pending changes (`PendingWritesIndicator`). `main` draws the
  *  Inbox inside the app's own `<main id="main-content" tabIndex={-1}>` (`app.tsx`), the element a
  *  pointer press on a spot of the page that takes no focus focuses, for a test whose press lands
- *  where it lands in the page; every other test draws no `main`. `asksReadBefore` puts those asks
- *  in the client before the page mounts (`seedAsksReadBefore`), for a row whose asks are drawn
- *  while its first thread read is out. */
+ *  where it lands in the page; every other test draws no `main`. */
 export function renderInbox(
   route: InitialEntry | readonly InitialEntry[] = "/",
   {
-    asksReadBefore,
     beside,
     client,
     commits,
@@ -150,7 +129,6 @@ export function renderInbox(
     pane = true,
     runtime,
   }: {
-    asksReadBefore?: readonly InboxRow[];
     beside?: ReactNode;
     client?: QueryClient;
     commits?: Commits<null>;
@@ -165,7 +143,6 @@ export function renderInbox(
     new QueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
-  if (asksReadBefore !== undefined) seedAsksReadBefore(queryClient, asksReadBefore);
   const page = pane ? <Inbox /> : <DrawerHostedInbox />;
   const list = main ? (
     <main id="main-content" tabIndex={-1}>
@@ -311,11 +288,9 @@ function threadsReadOf(rows: readonly MyReplyRow[]): MyRepliesResponse {
   };
 }
 
-/** The Inbox's thread read for `state`, held until the test lands it. The one Inbox read answers
- *  the asks with the threads (`__tests__/network.ts` builds it from this read and the asks'), so
- *  holding it holds a cold load's asks too; a row whose asks are drawn while this read is out
- *  starts from asks an earlier read left (`seedAsksReadBefore`). Every other replies read,
- *  including an owner's unread set, answers at once with nothing. */
+/** The Inbox's thread read for `state`, held until the test lands it. The page may see that
+ *  read complete after the asks' read on a reload or a link. Every other replies read, including
+ *  an owner's unread set, answers at once with nothing. */
 export function holdThreadsRead(state: "inbox" | "dismissed" = "inbox"): {
   land: (rows: readonly MyReplyRow[]) => Promise<void>;
   refuse: (error: Error) => Promise<void>;

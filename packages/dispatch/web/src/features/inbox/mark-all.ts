@@ -15,13 +15,12 @@
  * It takes no row out of the list. Reading and dismissing a thread are separate actions.
  */
 
-import type { MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { markInboxReadByTypeRequest, markInboxReadRequest } from "../../api/client";
 import {
   inboxThreadsQuery,
-  myInboxCountQuery,
+  myRepliesCountQuery,
   myRepliesKey,
   userAgentStateQuery,
 } from "../../api/queries";
@@ -33,7 +32,6 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 import type { InboxFilters } from "./grouping";
 import { type InboxListRow, rowId } from "./list-row";
-import { withUnreadTaken } from "./one-read";
 import { type InboxWriteScope, inboxWriteScope, inWriteScope, sameWriteScope } from "./write-scope";
 
 /** What the page says when the server refused the press and nothing was marked. */
@@ -97,7 +95,7 @@ export function applyMarkAll(
 
 /** What the press rolls back to: the two reads it wrote, as they stood before it. */
 interface MarkAllRollback {
-  readonly count: MeInboxCounts | undefined;
+  readonly count: number | undefined;
   readonly threads: MyRepliesResponse | undefined;
 }
 
@@ -146,7 +144,7 @@ export function useMarkAllRead({
 }): MarkAllRead {
   const queryClient = useQueryClient();
   const threadsKey = inboxThreadsQuery().queryKey;
-  const countKey = myInboxCountQuery().queryKey;
+  const countKey = myRepliesCountQuery().queryKey;
   const scope = inboxWriteScope(filters);
   const body = asOf === undefined ? undefined : markAllReadBody(filters, asOf);
   // What a press may have marked is read again from the server: the list, its counts, and the
@@ -178,7 +176,7 @@ export function useMarkAllRead({
     },
     onMutate: (input) => {
       const threads = queryClient.getQueryData<MyRepliesResponse>(threadsKey);
-      const count = queryClient.getQueryData(countKey);
+      const count = queryClient.getQueryData<number>(countKey);
       const marked = new Set(
         (threads?.rows ?? [])
           .filter((thread) => marksThread(thread, input))
@@ -191,11 +189,11 @@ export function useMarkAllRead({
           applyMarkAll(threads, marked, input.read_through)
         );
       }
-      // The counts every badge shares drop by what this press marks, clamped at zero: an
+      // The count every badge shares drops by what this press marks, clamped at zero: an
       // unfiltered press marks every unread row and reads zero, and a filtered one takes away
       // only its own rows rather than counting the rest of the Inbox away.
       if (count !== undefined) {
-        replaceQueryData(queryClient, countKey, withUnreadTaken(count, marked.size));
+        replaceQueryData(queryClient, countKey, Math.max(0, count - marked.size));
       }
       return { count, threads };
     },

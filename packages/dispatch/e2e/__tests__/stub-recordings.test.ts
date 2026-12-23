@@ -8,8 +8,7 @@
  *  before the commit that causes it merges rather than hours later.
  *
  *  What it refuses, per entry: a path that matches no route of
- *  `packages/contracts/schemas/dispatch-openapi.json` (or, under `/api/v2/`, of
- *  `dispatch-openapi-v2.json`, which holds the one Inbox read), a method that route does not take, a
+ *  `packages/contracts/schemas/dispatch-openapi.json`, a method that route does not take, a
  *  status that operation does not declare, a JSON body that fails that status's schema, and a
  *  200 that answers a stored text without the display tree the contract declares beside it, or
  *  with a tree that holds nothing to draw. An event carries its trees in a map of its own, keyed
@@ -78,49 +77,29 @@ const documentPath = fileURLToPath(
   new URL("../../../contracts/schemas/dispatch-openapi.json", import.meta.url)
 );
 const document = JSON.parse(readFileSync(documentPath, "utf8")) as OpenApiDocument;
-const v2DocumentPath = fileURLToPath(
-  new URL("../../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url)
-);
-const v2Document = JSON.parse(readFileSync(v2DocumentPath, "utf8")) as OpenApiDocument;
-
-/** One generated document a recorded `/api` path is held to, with the ids it is registered under:
- *  `id` as generated, `trees` with the display-tree demand added (`demandingTrees`). Each is
- *  registered apart, so every `$ref` resolves into its own components. */
-interface Contract {
-  readonly document: OpenApiDocument;
-  readonly id: string;
-  readonly trees: string;
-}
-
-const v1Contract: Contract = { document, id: "dispatch", trees: "trees" };
-const v2Contract: Contract = { document: v2Document, id: "dispatch-v2", trees: "trees-v2" };
 
 const recordings = recordingsDirectory();
 
 /** Every committed recording, by its path relative to that directory. */
 const files = recordingsUnder(recordings);
 
-/** The two documents' routes with their segments, split once. `routeOf` runs for every entry of
- *  every recording - thousands over some three hundred and fifty routes - and splitting the table inside
- *  it cost 424 ms of this test's run against 67 ms with the split hoisted. The two documents'
- *  routes never meet: v1's start `/api/v1/` and v2's `/api/v2/`. */
-const routeTable = [v1Contract, v2Contract].flatMap((contract) =>
-  Object.keys(contract.document.paths).map((route) => ({
-    contract,
-    route,
-    segments: route.split("/"),
-  }))
-);
+/** The document's routes with their segments, split once. `routeOf` runs for every entry of
+ *  every recording - thousands over a hundred and fifty routes - and splitting the table inside
+ *  it cost 424 ms of this test's run against 67 ms with the split hoisted. */
+const routeTable = Object.keys(document.paths).map((route) => ({
+  route,
+  segments: route.split("/"),
+}));
 
-/** The templated route that `path` is an instance of, with the document declaring it, or
- *  undefined where none is. A route's `{name}` segment takes one path segment, which is what the
- *  Go route table writes and what the generator copies. The route with the most literal segments
- *  wins, so a path that two routes match is read as the more specific one's. */
-function routeOf(path: string): { contract: Contract; route: string } | undefined {
+/** The templated route of the document that `path` is an instance of, or undefined where none
+ *  is. A route's `{name}` segment takes one path segment, which is what the Go route table
+ *  writes and what the generator copies. The route with the most literal segments wins, so a
+ *  path that two routes match is read as the more specific one's. */
+function routeOf(path: string): string | undefined {
   const wanted = path.split("/");
-  let best: { contract: Contract; route: string } | undefined;
+  let best: string | undefined;
   let bestLiterals = -1;
-  for (const { contract, route, segments } of routeTable) {
+  for (const { route, segments } of routeTable) {
     if (segments.length !== wanted.length) continue;
     let literals = 0;
     let matches = true;
@@ -133,7 +112,7 @@ function routeOf(path: string): { contract: Contract; route: string } | undefine
       literals += 1;
     }
     if (matches && literals > bestLiterals) {
-      best = { contract, route };
+      best = route;
       bestLiterals = literals;
     }
   }
@@ -268,28 +247,18 @@ function demandingTrees(node: unknown, name: string, demanded: TreePair[]): unkn
   return { ...copied, allOf: [...held, ...demands] };
 }
 
-/** Every pair the walk above demanded a tree of in the v1 document, filled as it builds the
- *  document below. */
+/** Every pair the walk above demanded a tree of, filled as it builds the document below. */
 const demandedPairs: TreePair[] = [];
-
-/** The same of the v2 document, whose schemas declare pairs of their own. */
-const demandedV2Pairs: TreePair[] = [];
 
 // `demandingTrees` walks every node of the document and so answers `unknown`; the document it
 // was given is an object, so its clone is one. The root itself stands under no name and declares
 // no property, so the empty name it is walked with is recorded against nothing.
 const demandedDocument = demandingTrees(document, "", demandedPairs) as Record<string, unknown>;
-const demandedV2Document = demandingTrees(v2Document, "", demandedV2Pairs) as Record<
-  string,
-  unknown
->;
 const withTrees = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
-withTrees.addSchema({ $id: v1Contract.trees, ...demandedDocument });
-withTrees.addSchema({ $id: v2Contract.trees, ...demandedV2Document });
+withTrees.addSchema({ $id: "trees", ...demandedDocument });
 
 const ajv = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
-ajv.addSchema({ $id: v1Contract.id, ...document });
-ajv.addSchema({ $id: v2Contract.id, ...v2Document });
+ajv.addSchema({ $id: "dispatch", ...document });
 
 /** The GitHub proxy's contract, which `contract_test.go` in its package holds to the proxy's own
  *  declarations, as the OpenAPI document is held to the route table. */
@@ -594,11 +563,10 @@ function checkTrees(file: string): number {
     // this passes over - a route the contract does not cover, an answer that is no JSON - is one
     // they have already refused, so nothing is left unguarded by the quiet `continue`s here.
     if (entry.response.status !== 200) continue;
-    const found = routeOf(new URL(entry.request.url).pathname);
-    if (found === undefined) continue;
-    const { contract, route } = found;
+    const route = routeOf(new URL(entry.request.url).pathname);
+    if (route === undefined) continue;
     const method = entry.request.method.toLowerCase();
-    const declared = contract.document.paths[route]?.[method]?.responses ?? {};
+    const declared = document.paths[route]?.[method]?.responses ?? {};
     const code = declared["200"] === undefined ? "default" : "200";
     const schema = declared[code]?.content?.["application/json"]?.schema;
     const body = entry.response.content.text;
@@ -610,7 +578,7 @@ function checkTrees(file: string): number {
     ) {
       continue;
     }
-    const validate = withTrees.getSchema(schemaPointer(contract.trees, route, method, code));
+    const validate = withTrees.getSchema(schemaPointer("trees", route, method, code));
     if (validate === undefined) continue;
     const where = `${entry.request.method} ${new URL(entry.request.url).pathname} in ${file}`;
     const answered: unknown = JSON.parse(body);
@@ -738,12 +706,6 @@ describe("every committed recording answers what the generated contract declares
       ],
       ["a check state's reason word", changed, "payload.reason", true],
       [
-        "an empty check state reason",
-        { ...changed, payload: { reason: "" } },
-        "payload.reason",
-        true,
-      ],
-      [
         "a check state's written reason",
         { ...changed, payload: { reason: "the runner lost its disk" } },
         "payload.reason",
@@ -752,12 +714,6 @@ describe("every committed recording answers what the generated contract declares
       [
         "a check state word on a claim",
         { ...changed, type: "issue.claimed" },
-        "payload.reason",
-        false,
-      ],
-      [
-        "a check state word on a comment",
-        { ...changed, type: "comment.created" },
         "payload.reason",
         false,
       ],
@@ -802,16 +758,15 @@ describe("every committed recording answers what the generated contract declares
           checkGithubRead(entry, url, where);
           continue;
         }
-        if (!/^\/api\/v[12]\//.test(url.pathname)) {
+        if (!url.pathname.startsWith("/api/v1/")) {
           expect(url.pathname, `${where}: no contract covers this route`).toBe("/auth/whoami");
           continue;
         }
-        const found = routeOf(url.pathname);
-        expect(found, `${where}: no route of the generated contract takes this path`).toBeDefined();
-        if (found === undefined) continue;
-        const { contract, route } = found;
+        const route = routeOf(url.pathname);
+        expect(route, `${where}: no route of the generated contract takes this path`).toBeDefined();
+        if (route === undefined) continue;
         const method = entry.request.method.toLowerCase();
-        const operation = contract.document.paths[route]?.[method];
+        const operation = document.paths[route]?.[method];
         expect(operation, `${where}: the route declares no such method`).toBeDefined();
         const status = String(entry.response.status);
         const declared = operation?.responses ?? {};
@@ -830,7 +785,7 @@ describe("every committed recording answers what the generated contract declares
         ) {
           continue;
         }
-        const pointer = schemaPointer(contract.id, route, method, code);
+        const pointer = schemaPointer("dispatch", route, method, code);
         const validate = ajv.getSchema(pointer);
         expect(validate, `${where}: the contract holds no schema at ${pointer}`).toBeDefined();
         if (validate === undefined) continue;
@@ -855,9 +810,6 @@ describe("every committed recording answers the display tree of every stored tex
     expect(demandedPairs.map(({ schema, field }) => `${schema}.${field}`).sort()).toEqual([
       ...TREE_PAIRS,
     ]);
-    // The v2 document's pairs are its own schemas', which no list beside it names; a walk that
-    // found none would leave every v2 answer demanded nothing.
-    expect(demandedV2Pairs.length, "the pairs the v2 document declares").toBeGreaterThan(0);
   });
 
   // A condition that named a pair the contract no longer declares would narrow nothing, and the

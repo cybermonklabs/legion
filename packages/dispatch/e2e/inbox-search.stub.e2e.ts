@@ -21,7 +21,6 @@ import {
   closeAssigneeFilter,
   inboxSearchBox,
   openAssigneeFilter,
-  openFilterFields,
   pickAssignee,
   searchInbox,
 } from "./inbox-filter";
@@ -462,11 +461,8 @@ test.describe("inbox search", () => {
     await expect(inboxRow(page, scene.retryAskId)).toBeVisible();
     await expect(inboxSearchBox(page)).toHaveValue("lease");
 
-    const panel = await openFilterFields(page);
-    const clear = panel.getByRole("button", { name: "Remove Asks from Morning auditor filter" });
-    await expect(
-      panel.getByRole("link", { name: "Open live conversation with Morning auditor" })
-    ).toBeVisible();
+    const clear = page.getByRole("button", { name: "Remove Asks from Morning auditor filter" });
+    await expect(clear).toHaveText("Asks from Morning auditor×");
     await clear.click();
 
     await expect(

@@ -253,17 +253,7 @@ test("Done draws dismissed threads and answered asks with the Inbox's short row,
   }
 });
 
-test("Answered by keeps the answers an agent made through the reader's approve token and marks the applied choice", async () => {
-  const user = userEvent.setup();
-  async function expectAnsweredBy(label: RegExp) {
-    await user.click(screen.getByRole("button", { name: /^Filter.*1$/ }));
-    const panel = await screen.findByRole("dialog", { name: "Filter" });
-    await user.click(within(panel).getByRole("button", { name: "Filter by answered by" }));
-    const choices = await screen.findByRole("listbox", { name: "Answered by options" });
-    expect(
-      within(choices).getByRole("option", { name: label, selected: true })
-    ).toBeInTheDocument();
-  }
+test("Answered by keeps the answers an agent made through the reader's approve token, under its chip", async () => {
   doneReads({
     answers: () =>
       answersPage([
@@ -287,14 +277,14 @@ test("Answered by keeps the answers an agent made through the reader's approve t
   const { unmount } = renderInbox("/?show=done&answered_by=agent");
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-token"]));
-    await expectAnsweredBy(/^An agent\b/i);
+    expect(screen.getAllByText("Answered by: an agent").length).toBeGreaterThan(0);
   } finally {
     unmount();
   }
   const you = renderInbox("/?show=done&answered_by=you");
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-1", "ask-plain"]));
-    await expectAnsweredBy(/^You\b/i);
+    expect(screen.getAllByText("Answered by: you").length).toBeGreaterThan(0);
   } finally {
     you.unmount();
   }

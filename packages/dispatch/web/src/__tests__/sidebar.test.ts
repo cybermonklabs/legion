@@ -6,7 +6,7 @@ import { type ComponentProps, createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
-import { myInboxCountQuery, whoAmIQuery } from "../api/queries";
+import { asksWaitingCountQuery, whoAmIQuery } from "../api/queries";
 import type {
   CredentialPendingRow,
   IssueSummary,
@@ -100,17 +100,13 @@ function project(overrides: Partial<Project> = {}): Project {
   };
 }
 
-/** The page the rail is drawn over: not the Inbox, where the list's own read brings the number
- *  and the count read is not made (`useInboxCount`), and this file draws the rail alone. */
-const OFF_INBOX = "/settings";
-
 /** `pending` is the broker's list of credential requests waiting on the viewer; without it this
  *  Dispatch has no broker (the list answers `null`), and `"unreadable"` is a list whose first
  *  read failed. `priorities` is what the rail's summary call answers; by default this
  *  deployment has written none. `waiting` is what the count of the asks waiting on the reader
  *  answers: two by default, or a refusal. */
 function renderSidebar(
-  pathname = OFF_INBOX,
+  pathname = "/",
   pending?: CredentialPendingRow[] | "unreadable",
   priorities: Priorities = summary(0, 0, false),
   unreadThreads: number | null = 0,
@@ -207,7 +203,7 @@ test("sidebar lists Inbox, Pinned, Projects, and Settings with a truthful Inbox 
 });
 
 test("sidebar counts a pending credential request in the Inbox count, beside the asks waiting on you", async () => {
-  const sidebar = renderSidebar(OFF_INBOX, [
+  const sidebar = renderSidebar("/", [
     {
       dispatch_scopes: null,
       identifiers: ["DEMO_API_KEY"],
@@ -234,7 +230,7 @@ test("sidebar counts a pending credential request in the Inbox count, beside the
 // can decide it any more, so the rail's count leaves it out: only the pending request is counted
 // beside the asks.
 test("sidebar leaves an expired credential request out of the Inbox count", async () => {
-  const sidebar = renderSidebar(OFF_INBOX, [
+  const sidebar = renderSidebar("/", [
     {
       dispatch_scopes: null,
       identifiers: ["DEMO_API_KEY"],
@@ -321,7 +317,7 @@ for (const [unread, name] of [
       rows: [],
       total: unread,
     });
-    const sidebar = renderSidebar(OFF_INBOX, undefined, undefined, null);
+    const sidebar = renderSidebar("/", undefined, undefined, null);
 
     try {
       await waitFor(() =>
@@ -354,7 +350,7 @@ test("the rail draws no Inbox number while a read it adds up is out, and the sum
   });
   const counted = Promise.withResolvers<MyRepliesResponse>();
   const listMyReplies = spyOn(api, "listMyReplies").mockReturnValue(counted.promise);
-  const sidebar = renderSidebar(OFF_INBOX, undefined, undefined, null);
+  const sidebar = renderSidebar("/", undefined, undefined, null);
 
   try {
     // Two asks wait on alice, so the old sum would have read `Inbox 2` here.
@@ -381,7 +377,7 @@ test("the rail draws no Inbox number after the credential list's first read fail
     kind: "user",
     login: "alice",
   });
-  const sidebar = renderSidebar(OFF_INBOX, "unreadable");
+  const sidebar = renderSidebar("/", "unreadable");
 
   try {
     const inbox = await screen.findByRole("link", { name: "Inbox" });
@@ -440,7 +436,7 @@ test("sidebar keeps its hide control available while navigation loads", async ()
 // The rail's Priorities entry (INFRA-2947, R8): the way to the page from every other page, with
 // the number of faults now beside it, which is the two fault counts added.
 test("the rail's Priorities entry opens the page and counts both faults as one number", async () => {
-  const sidebar = renderSidebar(OFF_INBOX, undefined, summary(5, 7));
+  const sidebar = renderSidebar("/", undefined, summary(5, 7));
 
   try {
     const entry = await screen.findByRole("link", { name: /^Priorities/ });
@@ -475,7 +471,7 @@ test("the rail's Priorities entry carries no number where no priority exists", a
 
 test("the rail's Inbox number is the count read's, and the rail reads no Inbox", async () => {
   const getInbox = spyOn(api, "getInbox");
-  const sidebar = renderSidebar(OFF_INBOX, undefined, undefined, 1, 4);
+  const sidebar = renderSidebar("/", undefined, undefined, 1, 4);
 
   try {
     await waitFor(() =>
@@ -497,7 +493,7 @@ test("the rail's Inbox number is the count read's, and the rail reads no Inbox",
 // link, with no Inbox number, since no gate of the navigation waits on a count read.
 test("a count read that fails hides no navigation, and the rail draws the Inbox with no number", async () => {
   const sidebar = renderSidebar(
-    OFF_INBOX,
+    "/",
     undefined,
     undefined,
     0,
@@ -508,7 +504,9 @@ test("a count read that fails hides no navigation, and the rail draws the Inbox 
     await screen.findByRole("link", { name: /CORE.*Core/ });
     await waitFor(() => expect(sidebar.getAsksWaitingCount).toHaveBeenCalled());
     await waitFor(() =>
-      expect(sidebar.queryClient.getQueryState(myInboxCountQuery().queryKey)?.status).toBe("error")
+      expect(sidebar.queryClient.getQueryState(asksWaitingCountQuery().queryKey)?.status).toBe(
+        "error"
+      )
     );
     expect(screen.getByRole("link", { name: "Inbox" }).textContent).toBe("Inbox");
     expect(screen.getByRole("link", { name: "Settings" })).toBeTruthy();

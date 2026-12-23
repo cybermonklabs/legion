@@ -51,7 +51,6 @@ func NewEnv(ctx context.Context, repo, base, head, temp, cache string) (Env, err
 	return newEnv(ctx, repo, base, head, temp, cache, census.ClassifyAt)
 }
 
-// classifier is census.ClassifyAt's shape: each path's class at the tree-ish source of repo.
 type classifier func(ctx context.Context, repo, source string, paths []string) (map[string]string, error)
 
 func newEnv(ctx context.Context, repo, base, head, temp, cache string, classify classifier) (Env, error) {
@@ -96,9 +95,6 @@ func newEnv(ctx context.Context, repo, base, head, temp, cache string, classify 
 	}, nil
 }
 
-// readContext is the context Classes' and ConfigSource's Git reads take: the report's, until Narrow
-// gives them a narrower one. Each read takes it as it starts, so once the narrower context has
-// ended no read starts, with no window in which a read still takes the report's context.
 type readContext struct {
 	mu  sync.Mutex
 	ctx context.Context
@@ -116,8 +112,6 @@ func (r *readContext) narrow(ctx context.Context) {
 	r.ctx = ctx
 }
 
-// classMemo answers each side's classes from one git check-attr per batch of paths it has not
-// seen, and keeps every answer. Env.Classes takes no context, so each batch takes the read context.
 type classMemo struct {
 	ctx      *readContext
 	repo     string
@@ -160,8 +154,6 @@ func (m *classMemo) classes(side string, paths []string) (map[string]string, err
 	return out, nil
 }
 
-// configStore copies each configuration file from the base commit into dir/base once, and the
-// head commit's copy into dir/head where the base holds none.
 type configStore struct {
 	ctx                   *readContext
 	repo, base, head, dir string

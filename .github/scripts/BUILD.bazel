@@ -119,7 +119,7 @@ exports_files(
         "check-intake-receiver-image.sh",
         "check-operating-limits-linked.sh",
         "check-private-names.sh",
-        # It and proof-sdk-offline.sh: the action of @proof_sdk_offline_fetch (proof_sdk_offline.bzl).
+        # Inputs of @proof_sdk_offline_fetch (proof_sdk_offline.bzl).
         "ci-fault-proxy.py",
         "ci-file-command.sh",
         "ci-graph.sh",

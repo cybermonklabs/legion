@@ -322,8 +322,6 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "me agreements": "the reader's Agree marks: ask ids, answer event ids and times",
   "me asks":
     "the reader's counts of asks: numbers, session ids and issue keys, no ask row and no text",
-  "me-inbox":
-    "the counts of the reader's one Inbox read (GET /api/v2/me/inbox?shape=counts): numbers alone, no row and no text",
   "new-issue-settings": "the label and session a new issue from the bar takes",
   priorities: "the priorities and the work under them",
   "priorities full": "the priorities and the work under them",

@@ -310,6 +310,7 @@ go_binary(
         "//packages/daemon/internal/testbuild:__pkg__",
         "//packages/envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 
@@ -657,11 +658,15 @@ go_test_part(
 
 # The driver receives each service and binary independently. The receiver
 # starts no browser and never touches the dashboard or the released CLI.
+# Each test below carries issue_create_inner's args and data, which go_test_part
+# gives the inner, and issue-create.sh passes the args on to it
+# (bazel/test-inventory.sh).
 # keep
 _ISSUE_CREATE_DATA = [
     "issue-create.sh",
     ":dispatch_test_plain",
     ":issue_create_inner",
+    ":test_files",
     "//:bazel_pins",
     "//packages/envoy/cmd/cipherd",
     "//packages/envoy/scripts:issue_create_producer",
@@ -686,6 +691,7 @@ with_tools_test(
     args = [
         "packages/envoy/cmd/dispatch/issue-create.sh",
         "TestIssueCreateReceiverLive",
+        "-test.paniconexit0",
     ],
     data = _ISSUE_CREATE_DATA + ["//scripts:e2e/issue-create-receiver.ts"],
     deadline = 720,
@@ -706,6 +712,7 @@ with_tools_test(
     args = [
         "packages/envoy/cmd/dispatch/issue-create.sh",
         "TestIssueCreateClientsLive",
+        "-test.paniconexit0",
     ],
     data = _ISSUE_CREATE_DATA + [
         "//packages/dispatch:package.json",
