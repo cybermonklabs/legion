@@ -78,7 +78,7 @@ private theorem recordedSlotHeldBefore (r : Runner Original) (source last : Nat)
       | release _ _ _ filtered _ _ =>
         rw [filtered] at held
         exact (List.mem_filter.mp held).1
-      | reserve new _ _ _ _ _ fresh occupied _ _ =>
+      | reserve new _ _ _ _ _ _ fresh occupied _ _ =>
         rw [occupied] at held
         rcases List.mem_cons.mp held with same | priorHeld
         · subst new
