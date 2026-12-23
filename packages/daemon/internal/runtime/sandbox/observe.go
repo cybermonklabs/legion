@@ -896,8 +896,8 @@ func roleLines(log string, role claim.Role, n int) string {
 }
 
 // containerLines is the last n lines of an issue pod's one container's log that no role of roles
-// wrote (the runtime's issue roles, Legion's six and each role the deployment defines): every
-// role's output reaches the log behind its `<role>: ` prefix, so a line with none of them is the
+// wrote (roleLog's: the runtime's issue roles and the slots the pod was built with): every role's
+// output reaches the log behind its `<role>: ` prefix, so a line with none of them is the
 // launcher's own, PID 1's.
 func containerLines(log string, n int, roles []claim.Role) string {
 	var own []string
