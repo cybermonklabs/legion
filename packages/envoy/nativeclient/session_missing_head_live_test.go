@@ -149,11 +149,13 @@ func testwaitUntilChallenge(t *testing.T, r *liveRig, tap *wireTap, got *native.
 // record holds no minting of the session id, where the challenge carries no generation_seen, where
 // generation_seen is less than an hour and the margin before the minting, and where the record
 // already holds a begun registration of the context: the host answers known, and the library gives
-// one context_unknown report and then the registration acknowledging the binding. In a last run the
-// host's first answer to the question is an error and its second new: the library asks again and
-// then registers acknowledging the binding, with no report. Catches: a library that takes known as
-// new, which shows no gap; one that rewrites generation_seen to an earlier time; and one that takes
-// an error as either answer.
+// one context_unknown report, which the host answers wait first, and then, with no registration
+// acknowledging a binding on its wire before the host answers applied, the registration
+// acknowledging the binding under a new change id. In a last run the host's first answer to the
+// question is an error and its second new: the library asks again and then registers acknowledging
+// the binding, with no report. Catches: a library that takes known as new, which shows no gap; one
+// that registers in the step that gives the report; one that rewrites generation_seen to an earlier
+// time; and one that takes an error as either answer.
 func TestGoVMissingHeadCase2KnownReportsAndAnErrorIsAskedAgain(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -184,6 +186,8 @@ func TestGoVMissingHeadCase2KnownReportsAndAnErrorIsAskedAgain(t *testing.T) {
 			}
 			if tc.failFirst {
 				x.h.asked = []error{errors.New("the host's record is unreadable")}
+			} else {
+				x.h.outcomes = []string{string(nativeclient.HostWait)}
 			}
 			s := x.start(t, "s", nil, heldIssue)
 			first := x.s.next(t, listenerwire.CatchupVerbRegister)
@@ -193,9 +197,13 @@ func TestGoVMissingHeadCase2KnownReportsAndAnErrorIsAskedAgain(t *testing.T) {
 				sent = time.Time{}
 			}
 			x.s.challenge(t, first, b, sent)
+			if !tc.failFirst {
+				x.unregisteredWhileTheHostWaits(t, s)
+			}
 			reg := x.s.next(t, listenerwire.CatchupVerbRegister)
 			req := reg.register(t)
 			acknowledgesLive(t, req, b, first.register(t).Change)
+			acknowledgedAnew(t, x.tap, x.ctx)
 			qs := x.h.questionsAsked()
 			for _, q := range qs {
 				if tc.noSeen != (q.seen == nil) || (q.seen != nil && !q.seen.Equal(seen)) {
@@ -220,8 +228,10 @@ func TestGoVMissingHeadCase2KnownReportsAndAnErrorIsAskedAgain(t *testing.T) {
 
 // go-v-missing-head, case 3: a challenge over a head that carries lost, over a registration that
 // resolves unknown, over a retirement, and over a creation record that carries collect, for a session
-// id whose minting is more than 72 hours old: the library reports without asking the host. Catches:
-// a library that asks the host over any of these states.
+// id whose minting is more than 72 hours old: the library reports without asking the host, the host
+// answers the report wait first, and only once it answers applied does the session's wire carry the
+// registration acknowledging the binding, under a new change id. Catches: a library that asks the
+// host over any of these states, and one that registers in the step that gives the report.
 func TestGoVMissingHeadCase3EveryOtherStateIsReportedWithoutAQuestion(t *testing.T) {
 	t.Parallel()
 	collect, err := listenerwire.EncodeCatchup(listenerwire.CatchupContextCreation{Create: true, Collect: &listenerwire.CatchupHeadCollect{Keys: 3}})
@@ -237,14 +247,17 @@ func TestGoVMissingHeadCase3EveryOtherStateIsReportedWithoutAQuestion(t *testing
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			x := newReportRig(t, true)
+			x.h.outcomes = []string{string(nativeclient.HostWait)}
 			seen := time.Now().Add(-100 * time.Hour).UTC()
 			x.h.mintedFor(seen.Add(2*time.Hour), time.Now())
 			s := x.start(t, "s", nil, heldIssue)
 			b := liveBinding(t, x.liveRig, x.ctx, tc.reason, tc.state, native.ContextRetirementPair{Seq: 31, Stream: x.pair.Stream}, time.Now())
 			x.s.tailChallenge(t, x.s.next(t, listenerwire.CatchupVerbTail), b, seen)
+			x.unregisteredWhileTheHostWaits(t, s)
 			reg := x.s.next(t, listenerwire.CatchupVerbRegister)
 			req := reg.register(t)
 			acknowledgesLive(t, req, b)
+			acknowledgedAnew(t, x.tap, x.ctx)
 			if qs := x.h.questionsAsked(); len(qs) != 0 {
 				t.Fatalf("the host was asked %+v, want no question over %s", qs, name)
 			}

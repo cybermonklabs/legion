@@ -521,17 +521,20 @@ func TestLibsVProtocolAFamilyCopyTheHostMustNotSeeIsDeadLetteredBeforeThePositio
 // holds retired (a retirement record stored after it, as fan-out's absence retirement stores one),
 // or a registration of which it holds no record, so it answers the session's tail check retired,
 // naming the retirement record's sequence, or unknown. The session shows the host the
-// context_retired gap with that sequence, or the context_unknown gap, registers the context again,
-// and under the new registration in force reads the copy stored meanwhile, which reaches the host
-// after the gap. Catches: a session that loses the context's mail in silence after an absence
-// retirement, that reports one gap for both answers or none, or that keeps reading under the
-// ended registration.
+// context_retired gap with that sequence, or the context_unknown gap, which the host holds; while
+// it holds it the session's wire carries no registration acknowledging a binding, and once it
+// answers the session registers the context again, acknowledging the challenge's binding under a
+// new change id, and under the new registration in force reads the copy stored meanwhile, which
+// reaches the host after the gap. Catches: a session that loses the context's mail in silence after
+// an absence retirement, that reports one gap for both answers or none, that registers before its
+// host's report succeeds, or that keeps reading under the ended registration.
 func TestLibsVProtocolRetiredAndUnknownTailAnswersRegisterAgainWithTheirGaps(t *testing.T) {
 	t.Parallel()
 	for _, code := range []listenerwire.CatchupRefusalCode{listenerwire.CatchupRefusalRetired, listenerwire.CatchupRefusalUnknown} {
 		t.Run(string(code), func(t *testing.T) {
 			t.Parallel()
 			r := newLiveRig(t, true)
+			r.host.reportHold = make(chan struct{})
 			want := nativeclient.Gap{Kind: nativeclient.GapContextUnknown, MailboxStreamID: r.writer.MailboxIdentity()}
 			if code == listenerwire.CatchupRefusalRetired {
 				r.position()
@@ -545,7 +548,9 @@ func TestLibsVProtocolRetiredAndUnknownTailAnswersRegisterAgainWithTheirGaps(t *
 				r.unrecordedPosition()
 			}
 			seq := r.store(1)
-			s := r.start(r.cluster.URLs(), "nativeclient-"+t.Name())
+			tap := newWireTap()
+			s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), tap.on)
+			r.unregisteredWhileTheReportIsHeld(s, tap, r.ctx)
 			r.hostShown(0, "gap "+want.Kind+" "+want.MailboxStreamID, copyLine(seq, 1))
 			// A challenge's report names its context and the record key of the binding, and a
 			// retired one the retirement's pair.
@@ -564,6 +569,7 @@ func TestLibsVProtocolRetiredAndUnknownTailAnswersRegisterAgainWithTheirGaps(t *
 			if v.RegistrationSeq == r.registration || v.RegistrationSeq <= want.RetirementSeq {
 				t.Fatalf("the session reads under registration %d, want a new one stored after the %s answer (registration %d, retirement %d)", v.RegistrationSeq, code, r.registration, want.RetirementSeq)
 			}
+			acknowledgedAnew(t, tap, r.ctx)
 		})
 	}
 }
@@ -901,6 +907,17 @@ func TestLibsVProtocolAScopeChangeRepeatsNoHandledMailAndTheNewContextTakesTheOl
 	}
 }
 
+// libs-v-protocol-go, the envelope formats: the mailbox holds a copy with no format field, a
+// format-1 copy that parses, a format-1 copy that does not parse, a format-2 copy and a copy after
+// it. The first two reach the host. The third is refused for good: while the proxy holds its dead
+// letter back on its way to the real service's intake, the position stays at the second copy and the
+// stream holds no dead letter; once the dead letter is stored the position is written refused at
+// it. The format-2 copy waits for a newer reader: it is counted newer_format, the host is told so,
+// it is neither delivered, receipted nor dead-lettered, and no position write passes it, so the copy
+// after it waits too. A reconnect of the same Session reads it again without a second count or
+// notice, and a new Session counts it and tells the host once more. Catches: a session that
+// dead-letters the format-2 copy, one that advances past it, and one that waits without telling the
+// host.
 func TestLibsVProtocolEnvelopeFormatsDeliverRefuseAndWaitForANewerReader(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, true)

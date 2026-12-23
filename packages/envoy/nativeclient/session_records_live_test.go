@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,7 +49,11 @@ import (
 // liveWire's: the record the key held at an earlier revision, with the headers a direct get
 // answers it with, in place of the server's answer. And a write lost on its way is one liveWire
 // never passes on to the server, which the proxy cannot do for a write the session sends again
-// byte for byte, as it holds every publish a Withhold matches until its Release.
+// byte for byte, as it holds every publish a Withhold matches until its Release. A third case, a
+// retried registration whose answer names the pair already in force while read_seq stands above 0,
+// runs on the scripted stand-in of the catch-up service: the real service stores the registration
+// that follows a challenge under a registration_seq of its own, so its answer names a new pair
+// (TestLibsVMergedViewARegistrationAgainKeepsMailboxSeqAndTheSourcePair).
 
 // positionsStream is the stream behind envoy_session_positions, and positionsDirectGet the direct
 // get of a key subject of it.
@@ -908,6 +913,73 @@ func acknowledgingOn(all []carried, subject string) []wireMessage {
 func sameCommit(a, b native.ContextCommitAnswer) bool {
 	return a.Change == b.Change && a.Seq == b.Seq && a.RegistrationSeq == b.RegistrationSeq &&
 		a.RegistrationStream == b.RegistrationStream && a.Watermark.Seq == b.Watermark.Seq && a.Watermark.At.Equal(b.Watermark.At)
+}
+
+// libs-v-merged-view-go, position-record case "a retried registration" / "the retry keeps
+// read_seq", where read_seq stands above 0 when the retry's answer comes, on real NATS with the
+// scripted stand-in of the catch-up service (session_standin_script_live_test.go). The context's
+// position names registration 7, and the session reads copies 1 and 2 under it, read_seq passing
+// them. The heartbeat's tail check is answered with a challenge over a head that carries lost; the
+// host is given its report and answers applied, and the registration that acknowledges the binding
+// is lost. Once its answer wait passes on the session's clock, the same registration goes again,
+// its change id and binding under a new request id, and the stand-in answers the retry with the
+// registration in force, the pair the position names. The context keeps read_seq: it writes no
+// registered position, reads on from its position at copy 2, an own-mailbox read from mailbox_seq,
+// and hands the host no copy a second time. Catches: a library that takes a retry's answer of the
+// pair in force as a new registration, which writes registered with read_seq 0 and reads the
+// context's merged view again from read_seq 0.
+func TestLibsVMergedViewARetriedRegistrationOfThePairInForceKeepsReadSeq(t *testing.T) {
+	t.Parallel()
+	x := newReportRig(t, true)
+	seqs := []uint64{x.store(1), x.store(2)}
+	tap := newWireTap()
+	s := x.start(t, "s", tap.on, liveSendSubject)
+	x.connect(t, s)
+	read := x.awaitView(s, "copies 1 and 2 read", func(v nativeclient.ContextView) bool {
+		return v.MailboxSeq == seqs[1] && v.ReadSeq >= seqs[1] && !v.Reading
+	})
+	x.liveRig.settled()
+	x.clock.Advance(sessionPeriods.Heartbeat)
+	b := liveBinding(t, x.liveRig, x.ctx, native.ContextChallengeUnknown, stateOf("a head that carries lost"), native.ContextRetirementPair{}, time.Now())
+	x.s.tailChallenge(t, x.s.next(t, listenerwire.CatchupVerbTail), b, time.Time{})
+	lost := x.s.next(t, listenerwire.CatchupVerbRegister)
+	first := lost.register(t)
+	lost.lose()
+	x.clock.Advance(sessionPeriods.CatchupAnswer)
+	retried := x.s.next(t, listenerwire.CatchupVerbRegister)
+	if retry := retried.register(t); retry.Change != first.Change || retry.RequestID == first.RequestID || !reflect.DeepEqual(retry.Acknowledges, first.Acknowledges) {
+		t.Fatalf("the retry went as %+v after %+v, want the same change and binding under a new request id", retry, first)
+	}
+	readSubject := serviceSubject(t, listenerwire.CatchupVerbCatchup, x.ctx)
+	reads := len(catchupRequestsIn(t, tap.carried.all(), readSubject))
+	x.s.registered(t, retried, first.Change, x.pair, 0, time.Time{})
+	v := x.awaitView(s, "the retry's answer taken and the read after it ended", func(v nativeclient.ContextView) bool {
+		return v.Registered && !v.Reading && len(catchupRequestsIn(t, tap.carried.all(), readSubject)) > reads
+	})
+	x.flushed(s)
+	all := tap.carried.all()
+	if v.RegistrationSeq != x.pair.Seq || v.RegistrationStream != x.pair.Stream || v.ReadSeq != read.ReadSeq {
+		t.Fatalf("after the retry's answer the view is %+v, want registration %d of %s with read_seq %d kept", v, x.pair.Seq, x.pair.Stream, read.ReadSeq)
+	}
+	for _, p := range positionsWritten(t, all, x.ctx)[1:] {
+		if p.Outcome == native.OutcomeRegistered {
+			t.Fatalf("after the start's confirmation the session wrote %s under registration %d, want no registered write for a retry of the pair in force", writeLine(p), p.RegistrationSeq)
+		}
+	}
+	for _, q := range catchupRequestsIn(t, all, readSubject)[reads:] {
+		if q.ReadSeq != nil || q.MailboxSeq == nil || *q.MailboxSeq != seqs[1] {
+			t.Fatalf("after the retry's answer the session read %q, want each read from its position, mailbox_seq %d", requestLines(catchupRequestsIn(t, all, readSubject)[reads:]), seqs[1])
+		}
+	}
+	var handled []uint64
+	for _, c := range x.h.calls.all() {
+		if c.copy != nil {
+			handled = append(handled, c.copy.MailboxSeq)
+		}
+	}
+	if !slices.Equal(handled, seqs) {
+		t.Fatalf("the host was handed the copies %v, want copies %v once each", handled, seqs)
+	}
 }
 
 // libs-v-merged-view-go, position-record cases "a merged read past a registration marker and copies

@@ -5,14 +5,20 @@ package nativeclient_test
 import (
 	"bytes"
 	"context"
+	"crypto/md5"
+	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"maps"
+	"math"
+	"math/bits"
 	"net"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -28,7 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -475,6 +480,7 @@ var requiredCatchupHeaders = []struct{ name, refusal string }{
 	{native.HeaderOriginProject, native.RefusalMissingHeader},
 	{native.HeaderSourceStreamID, native.RefusalMissingHeader},
 	{native.HeaderSourceSeq, native.RefusalMissingHeader},
+	{native.HeaderSessionContexts, native.RefusalMissingHeader},
 }
 
 // libs-v-frame-identity case 4 on real NATS, a catch-up frame missing a header: while the
@@ -551,10 +557,11 @@ func TestLibsVFrameIdentityCase4ACatchupFrameMissingARequiredHeaderIsDroppedAndC
 // answers the session's read of copies 1, 2 and 3, and the proxy holds back each frame of copy 2 on
 // its way to the session until the session has counted a break. Frame 3 names 2 as its
 // predecessor, which breaks the chain: the session counts the break, hands the host copy 1 and,
-// once that is durable, reads again from its durable cursor, mailbox_seq 1, whose frames bring
-// copies 2 and 3 once the proxy lets them go; a held frame that comes late is a frame of an ended
-// request. Catches: a session that takes frame 3 across the gap, which loses copy 2, and one that
-// reads again from anywhere but the durable cursor.
+// once that is durable, reads again from its durable cursor, mailbox_seq 1, under a new request
+// id, whose frames bring copies 2 and 3 once the proxy lets them go; a held frame that comes late
+// is a frame of an ended request. Catches: a session that takes frame 3 across the gap, which
+// loses copy 2, one that reads again from anywhere but the durable cursor, and one that reads
+// again under the broken request's id, which the service's queue answers as a duplicate.
 func TestLibsVFrameIdentityCase4AChainWithAMissingMiddleFrameReadsAgainFromTheDurableCursor(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, true)
@@ -577,17 +584,40 @@ func TestLibsVFrameIdentityCase4AChainWithAMissingMiddleFrameReadsAgainFromTheDu
 		return false
 	})
 	middle.Release()
+	brokenAt := func(requests []listenerwire.CatchupCatchupRequest) int {
+		t.Helper()
+		i := slices.IndexFunc(requests, func(q listenerwire.CatchupCatchupRequest) bool { return q.RequestID == broken.Detail })
+		if i < 0 {
+			t.Fatalf("the session counted the break of %q, which none of its requests %q names", broken.Detail, requestLines(requests))
+		}
+		return i
+	}
+	var retry listenerwire.CatchupCatchupRequest
+	r.until("the session to read again after the break of "+broken.Detail, func() bool {
+		requests := tap.requestsSent(t, read)
+		i := brokenAt(requests)
+		if i == len(requests)-1 {
+			return false
+		}
+		retry = requests[i+1]
+		return true
+	})
+	if retry.RequestID == broken.Detail {
+		t.Fatalf("the session read again after the break of %q under that request's id, want a new request id", broken.Detail)
+	}
 
 	r.hostShown(0, copyLine(seqs[0], 1), copyLine(seqs[1], 2), copyLine(seqs[2], 3))
 	requests := tap.requestsSent(t, read)
-	i := slices.IndexFunc(requests, func(q listenerwire.CatchupCatchupRequest) bool { return q.RequestID == broken.Detail })
-	if i < 0 || i == len(requests)-1 {
-		t.Fatalf("the session counted the break of %q and sent the requests %q, want it to read again after the broken one", broken.Detail, requestLines(requests))
+	i := brokenAt(requests)
+	sent := map[string]bool{}
+	for _, q := range requests[:i+1] {
+		sent[q.RequestID] = true
 	}
 	for _, q := range requests[i+1:] {
-		if q.MailboxSeq == nil || *q.MailboxSeq != seqs[0] {
-			t.Fatalf("after the break of %q the session sent %q, want each from the durable cursor, mailbox_seq %d", broken.Detail, requestLines(requests[i+1:]), seqs[0])
+		if q.MailboxSeq == nil || *q.MailboxSeq != seqs[0] || sent[q.RequestID] {
+			t.Fatalf("after the break of %q the session sent %q, want each from the durable cursor, mailbox_seq %d, under a request id of its own", broken.Detail, requestLines(requests[i+1:]), seqs[0])
 		}
+		sent[q.RequestID] = true
 	}
 }
 
@@ -940,29 +970,81 @@ func TestLibsVClocksALostConnectionIsDialledAgainOnlyWhenTheHeldClockReachesTheR
 	}
 }
 
-// wallWaits are the functions of package time that wait on the wall clock.
-var wallWaits = []string{"Sleep", "After", "AfterFunc", "NewTimer", "NewTicker", "Tick"}
+// libraryTestDirs are the directories of the library's packages, seen from nativeclient's own:
+// nativeclient_test's data holds the test files of each (their test_files).
+var libraryTestDirs = []string{".", "../natsdial", "../positions", "../presence", "../publish"}
+
+// wallWaits are the functions of package time that wait on the wall clock, and wallBounds those of
+// package context that bound a wait on it.
+var (
+	wallWaits  = []string{"Sleep", "After", "AfterFunc", "NewTimer", "NewTicker", "Tick"}
+	wallBounds = []string{"WithTimeout", "WithDeadline", "WithTimeoutCause", "WithDeadlineCause"}
+)
+
+// natsTimeouts are the methods of nats.go that wait on the wall clock for a timeout they take, each
+// with the count of its arguments: a subscription's NextMsg, and a connection's FlushTimeout,
+// Request and RequestMsg.
+var natsTimeouts = map[string]int{"NextMsg": 1, "FlushTimeout": 1, "Request": 3, "RequestMsg": 2}
+
+// serverTimerWait is a wait on the wall clock that a natslive test of the library may hold, since
+// what it waits for is the real answer of a NATS server that comes only once a timer of the
+// server's own has run, and no server option sets that timer: in the test file file of the package
+// directory dir, within the function fn, a bound of package context whose duration is the
+// constant bound. why names the timer.
+type serverTimerWait struct {
+	dir, file, fn, bound, why string
+}
+
+// serverTimerWaits are the library's tests' waits on a NATS server's own timers.
+var serverTimerWaits = []serverTimerWait{{
+	dir: "publish", file: "stored_live_test.go", fn: "holdWithoutLeader", bound: "leaderlessReadWait",
+	why: "a copy of a stream that does not lead answers a read naming no leader only once nats-server's election timeout and lost-quorum threshold have run",
+}}
+
+// realPeriodWait is a place where a test waits on a real period, and why it does.
+type realPeriodWait struct {
+	at   token.Position
+	what string
+}
+
+func (w realPeriodWait) String() string { return fmt.Sprintf("%s: %s", w.at, w.what) }
 
 // realPeriodWaits is each place in the _test.go files of dir, of every build, where a test waits on
-// the wall clock or hands a session the wall clock: a use of one of wallWaits, a use of
-// clock.Real, and a SessionConfig with no Clock in a function that starts its session with Start,
-// whose nil Clock is the wall clock. StartWith takes its clock as an argument, which clock.Real's
-// rule holds to a test's own clock.
-func realPeriodWaits(t *testing.T, dir string) []string {
+// a real period, and each of serverTimerWaits those files hold:
+//   - a use of one of wallWaits, of clock.Real, the wall clock, or of nats.go's MaxWait;
+//   - a call of one of wallBounds, a bound on the wall clock, unless it is one of serverTimerWaits;
+//   - a call of one of natsTimeouts with its timeout;
+//   - context.Background() or context.TODO() handed to a call: a context with no deadline, which
+//     the call ends only at a bound of its own, on the wall clock unless the call is of package
+//     context, which waits for nothing, or a function named ...On, which takes the clock that
+//     bound runs on (presence.WriteOn), so that clock.Real's rule holds it to a test's own clock;
+//   - a SessionConfig with no Clock in a function that starts its session with Start, whose nil
+//     Clock is the wall clock. StartWith takes its clock as an argument, which clock.Real's rule
+//     holds to a test's own clock.
+func realPeriodWaits(t *testing.T, dir string) (found []realPeriodWait, held []serverTimerWait) {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
 	if err != nil || len(paths) == 0 {
 		t.Fatalf("read the test files of %s: %v (%d files)", dir, err, len(paths))
 	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		t.Fatalf("the path of %s: %v", dir, err)
+	}
 	fset := token.NewFileSet()
-	var found []string
 	for _, path := range paths {
 		file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
 		if err != nil {
 			t.Fatalf("parse %s: %v", path, err)
 		}
 		timeName := importName(file, "time")
+		contextName := importName(file, "context")
 		clockName := importName(file, "github.com/sjawhar/envoy/internal/clock")
+		natsName := importName(file, "github.com/nats-io/nats.go")
+		packages := map[string]bool{}
+		for _, spec := range file.Imports {
+			packages[importName(file, strings.Trim(spec.Path.Value, `"`))] = true
+		}
 		library := func(n ast.Node, name string) bool {
 			if file.Name.Name == "nativeclient" {
 				ident, ok := n.(*ast.Ident)
@@ -971,20 +1053,60 @@ func realPeriodWaits(t *testing.T, dir string) []string {
 			return selects(n, importName(file, "github.com/sjawhar/envoy/nativeclient"), name)
 		}
 		report := func(n ast.Node, what string) {
-			found = append(found, fmt.Sprintf("%s: %s", fset.Position(n.Pos()), what))
+			found = append(found, realPeriodWait{at: fset.Position(n.Pos()), what: what})
 		}
-		ast.Inspect(file, func(n ast.Node) bool {
-			switch {
-			case selects(n, timeName, wallWaits...):
-				report(n, "time."+n.(*ast.SelectorExpr).Sel.Name+" waits on the wall clock")
-			case selects(n, clockName, "Real"):
-				report(n, "clock.Real is the wall clock")
+		serverTimer := func(fn string, call *ast.CallExpr) (serverTimerWait, bool) {
+			for _, w := range serverTimerWaits {
+				if w.dir == filepath.Base(abs) && w.file == filepath.Base(path) && w.fn == fn && len(call.Args) == 2 && isIdent(call.Args[1], w.bound) {
+					return w, true
+				}
 			}
-			return true
-		})
+			return serverTimerWait{}, false
+		}
+		inspect := func(fn string, root ast.Node) {
+			ast.Inspect(root, func(n ast.Node) bool {
+				switch {
+				case selects(n, timeName, wallWaits...):
+					report(n, "time."+n.(*ast.SelectorExpr).Sel.Name+" waits on the wall clock")
+				case selects(n, clockName, "Real"):
+					report(n, "clock.Real is the wall clock")
+				case selects(n, natsName, "MaxWait"):
+					report(n, "nats.go's MaxWait waits on the wall clock")
+				}
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				name := calledName(call)
+				if selects(call.Fun, contextName, wallBounds...) {
+					if w, ok := serverTimer(fn, call); ok {
+						held = append(held, w)
+					} else {
+						report(call, "context."+name+" bounds a wait on the wall clock")
+					}
+				}
+				if args, ok := natsTimeouts[name]; ok && args == len(call.Args) && isMethod(call, packages) {
+					report(call, name+" waits for its timeout on the wall clock")
+				}
+				if inPackage(call.Fun, contextName) || strings.HasSuffix(name, "On") {
+					return true
+				}
+				for _, arg := range call.Args {
+					if inner, ok := arg.(*ast.CallExpr); ok && selects(inner.Fun, contextName, "Background", "TODO") {
+						report(arg, "a context with no deadline, which the call ends only at a bound of its own, on the wall clock")
+					}
+				}
+				return true
+			})
+		}
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
+			if !ok {
+				inspect("", decl)
+				continue
+			}
+			inspect(fn.Name.Name, fn)
+			if fn.Body == nil {
 				continue
 			}
 			starts := false
@@ -1007,7 +1129,7 @@ func realPeriodWaits(t *testing.T, dir string) []string {
 			}
 		}
 	}
-	return found
+	return found, held
 }
 
 // importName is the name file gives the package at path, "" where it imports none.
@@ -1027,11 +1149,45 @@ func importName(file *ast.File, path string) string {
 // selects reports whether n is the selector of one of names of the package a file imports as pkg.
 func selects(n ast.Node, pkg string, names ...string) bool {
 	sel, ok := n.(*ast.SelectorExpr)
+	return ok && inPackage(sel, pkg) && slices.Contains(names, sel.Sel.Name)
+}
+
+// inPackage reports whether e is a selector of the package a file imports as pkg.
+func inPackage(e ast.Expr, pkg string) bool {
+	sel, ok := e.(*ast.SelectorExpr)
 	if !ok || pkg == "" {
 		return false
 	}
 	x, ok := sel.X.(*ast.Ident)
-	return ok && x.Name == pkg && slices.Contains(names, sel.Sel.Name)
+	return ok && x.Name == pkg
+}
+
+// calledName is the name of the function or method call calls, "" for one it calls by no name.
+func calledName(call *ast.CallExpr) string {
+	switch fun := call.Fun.(type) {
+	case *ast.Ident:
+		return fun.Name
+	case *ast.SelectorExpr:
+		return fun.Sel.Name
+	}
+	return ""
+}
+
+// isMethod reports whether call calls a method: a selector of a value, not of one of packages, the
+// names the file gives the packages it imports.
+func isMethod(call *ast.CallExpr, packages map[string]bool) bool {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	x, ok := sel.X.(*ast.Ident)
+	return !ok || !packages[x.Name]
+}
+
+// isIdent reports whether e is the identifier name.
+func isIdent(e ast.Expr, name string) bool {
+	ident, ok := e.(*ast.Ident)
+	return ok && ident.Name == name
 }
 
 // isKey is whether a composite literal's element sets the field name.
@@ -1046,48 +1202,217 @@ func isKey(name string) func(ast.Expr) bool {
 	}
 }
 
-// libs-v-clocks-go, "no test waits for a real period": every period of the library (the
-// heartbeat, the presence write, the catch-up answer waits and their retries, the reconnect, and
-// each wait on the connection) runs on the session's Clock, so a test of the package waits for a
-// real one only by handing a session the wall clock or by waiting on the wall clock itself. This
-// reads every _test.go file of the package, natslive or not, and fails naming each place that does
-// either (realPeriodWaits). A span a test holds through testwait (Quiet, Span, Idle) is no period
-// of the library: it bounds a proof of absence under the shared wait's rule, and its why says so.
-// Catches: a test that runs a session on the wall clock and lets one of its periods pass, or that
-// sleeps, which makes the suite as slow as the period and its verdict the machine's load.
-func TestLibsVClocksNoTestOfThePackageWaitsForARealPeriod(t *testing.T) {
+// libs-v-clocks-go, "no test waits for a real period": every period and bound of the library (the
+// heartbeat, the presence write, the catch-up answer waits and their retries, the reconnect, each
+// wait on the connection, the dial's bounds, Stored's acknowledgement wait, and a key-value
+// write's bound of a context with no deadline) runs on a clock the caller passes, so a test of the
+// library waits for a real one only by handing it the wall clock, by leaving a bound of its own to
+// the wall clock, or by waiting on the wall clock itself. This reads every _test.go file of each
+// of the library's packages (libraryTestDirs), natslive or not, and fails naming each place that
+// does any of these (realPeriodWaits). The one wait on the wall clock it lets stand is a natslive
+// test's wait for a NATS server's real answer that comes only once a timer of the server's own has
+// run (serverTimerWaits), and it fails when that wait is gone, so the allowance cannot outlive
+// it. A span a test holds through testwait (Quiet, Span, Idle) is no period of the library: it
+// bounds a proof of absence under the shared wait's rule, and its why says so. Catches: a test
+// that runs a session on the wall clock and lets one of its periods pass, one that waits out a
+// library bound such as kvpublish's default timeout of a write under a context with no deadline,
+// or one that sleeps, each of which makes the suite as slow as the period and its verdict the
+// machine's load.
+func TestLibsVClocksNoTestOfTheLibraryWaitsForARealPeriod(t *testing.T) {
 	t.Parallel()
-	if found := realPeriodWaits(t, "."); len(found) > 0 {
-		t.Fatalf("tests of the package wait on the wall clock:\n%s", strings.Join(found, "\n"))
+	var found []string
+	var held []serverTimerWait
+	for _, dir := range libraryTestDirs {
+		waits, timers := realPeriodWaits(t, dir)
+		for _, w := range waits {
+			found = append(found, w.String())
+		}
+		held = append(held, timers...)
+	}
+	if len(found) > 0 {
+		t.Fatalf("tests of the library wait on a real period:\n%s", strings.Join(found, "\n"))
+	}
+	for _, w := range serverTimerWaits {
+		if !slices.Contains(held, w) {
+			t.Fatalf("no test of %s holds the wait on a NATS server's timer that serverTimerWaits lets stand in %s's %s, bound by %s: take it out", w.dir, w.file, w.fn, w.bound)
+		}
 	}
 }
 
-// derivedID is the publication id a library that derives ids, rather than drawing them, gives the
-// nth send of session sid's context ctx: the first 128 bits of the SHA-256 of the three, as hex.
-func derivedID(sid, ctx string, n int) string {
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%s.%s.%d", sid, ctx, n)))
-	return hex.EncodeToString(sum[:16])
+// plantedWaits are test files, by package directory and name, each holding waits on a real
+// period, every one on a line that ends "// want", beside a wait that is none: a write under a
+// context with no deadline that waits out kvpublish's default timeout on the wall clock and one
+// that names clock.Real, beside the same write on a test's own clock; serverTimerWaits' wait,
+// beside the same bound outside its function and another bound in it; a sleep and nats.go's
+// timeouts; and a session started on the wall clock.
+var plantedWaits = map[string]string{
+	"presence/session_account_test.go": `package presence_test
+
+import (
+	"context"
+
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/presence"
+)
+
+func refused() {
+	_, _ = presence.Write(context.Background(), conn, "ses_b", record) // want
+	_, _ = presence.WriteOn(context.Background(), clock.Real(), conn, "ses_b", record) // want
+	_, _ = presence.WriteOn(context.Background(), fake, conn, "ses_b", record)
+	ctx, cancel := context.WithCancel(context.Background())
+}
+`,
+	"publish/stored_live_test.go": `package publish_test
+
+import (
+	"context"
+	"time"
+)
+
+func (r *rig) holdWithoutLeader() {
+	read, cancel := context.WithTimeout(r.ctx, leaderlessReadWait)
+	other, cancelOther := context.WithTimeout(r.ctx, 5*time.Second) // want
 }
 
-// libs-v-ids-go, a send under a drawn id: a test session publishes first, into
-// ENVOY_NOTIFICATIONS, a message under the publication id a derived-id library would give the
-// session's first send (derivedID). The stream's duplicate window spans every subject it carries,
-// so the publisher's subject is its own; the cluster's writer stands in for the test session, as
-// no send of a session chooses its id but through Send. The session's send then draws its id and
-// stores under it, answered stored, beside the first message. Catches: a library that derives the
-// publication id from the session, the context and a counter, whose send the stream answers as a
-// duplicate of the test session's message and so never stores.
+func (r *rig) elsewhere() {
+	read, cancel := context.WithTimeout(r.ctx, leaderlessReadWait) // want
+	time.Sleep(time.Second) // want
+}
+`,
+	"natsdial/natsdial_test.go": `package natsdial_test
+
+import (
+	"context"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+)
+
+func waits(nc *natsgo.Conn, sub *natsgo.Subscription) {
+	_, _ = nc.Request("subject", nil, time.Second) // want
+	_, _ = sub.NextMsg(time.Second) // want
+	ctx, cancel := context.WithDeadline(context.Background(), deadline) // want
+	_ = natsgo.MaxWait(time.Second) // want
+}
+`,
+	"nativeclient/session_test.go": `package nativeclient_test
+
+import "github.com/sjawhar/envoy/nativeclient"
+
+func started() {
+	cfg := nativeclient.SessionConfig{Session: "ses_a"} // want
+	_, _ = nativeclient.Start(ctx, cfg)
+}
+`,
+}
+
+// libs-v-clocks-go, the scan's own case: realPeriodWaits run over plantedWaits finds each planted
+// wait on the line it is on, and nothing else, and holds serverTimerWaits' wait in publish's
+// holdWithoutLeader alone. It catches a scan that misses a kind of wait, such as a library bound
+// waited out under a context with no deadline or a bound of package context, and an allowance that
+// lets a bound stand outside its one function or with another duration.
+func TestLibsVClocksTheRealPeriodScanFindsEachPlantedWait(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	var want, got []string
+	var held []serverTimerWait
+	for name, source := range plantedWaits {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(source), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(source, "\n") {
+			if strings.HasSuffix(line, "// want") {
+				want = append(want, fmt.Sprintf("%s line %d", name, i+1))
+			}
+		}
+		waits, timers := realPeriodWaits(t, filepath.Dir(path))
+		for _, w := range waits {
+			rel, err := filepath.Rel(root, w.at.Filename)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, fmt.Sprintf("%s line %d", rel, w.at.Line))
+		}
+		held = append(held, timers...)
+	}
+	slices.Sort(want)
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Fatalf("the scan found the planted waits at %q, want %q", got, want)
+	}
+	if !slices.Equal(held, serverTimerWaits) {
+		t.Fatalf("the scan let stand %+v, want serverTimerWaits' wait %+v alone", held, serverTimerWaits)
+	}
+}
+
+// derivedIDs are the publication ids a library that derives them, rather than drawing them, would
+// give the first send of session sid's context ctx: built from the session id, the context and a
+// counter that starts at 0 or at 1, the three in each order, joined by nothing or by one of . : -
+// _ / |, and taken as they are or as the first 128 bits, in lowercase hex, of their SHA-256,
+// SHA-512, SHA-1 or MD5.
+func derivedIDs(sid, ctx string) []string {
+	digests := []func(string) string{
+		func(s string) string { return s },
+		func(s string) string { sum := sha256.Sum256([]byte(s)); return hex.EncodeToString(sum[:16]) },
+		func(s string) string { sum := sha512.Sum512([]byte(s)); return hex.EncodeToString(sum[:16]) },
+		func(s string) string { sum := sha1.Sum([]byte(s)); return hex.EncodeToString(sum[:16]) },
+		func(s string) string { sum := md5.Sum([]byte(s)); return hex.EncodeToString(sum[:]) },
+	}
+	var ids []string
+	for _, n := range []string{"0", "1"} {
+		for _, parts := range [][3]string{{sid, ctx, n}, {sid, n, ctx}, {ctx, sid, n}, {ctx, n, sid}, {n, sid, ctx}, {n, ctx, sid}} {
+			for _, sep := range []string{"", ".", ":", "-", "_", "/", "|"} {
+				for _, digest := range digests {
+					ids = append(ids, digest(strings.Join(parts[:], sep)))
+				}
+			}
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
+}
+
+// libs-v-ids-go, a send under a drawn id: a test session, the cluster's other session, first
+// stores into ENVOY_NOTIFICATIONS, on its own connection through the library's sender
+// (publish.SessionSender), one message under each publication id a derived-id library would give
+// session A's first send (derivedIDs). The stream's duplicate window spans every subject it
+// carries, so the test session's own subject serves. A's send then draws its id and stores under
+// it, answered stored at a sequence of its own, beside those messages. Catches: a library that
+// derives the publication id from the session id, the context and a counter by any of those
+// formulas, whose send the stream answers as a duplicate of the test session's message and so
+// never stores.
 func TestLibsVIdsASendStoresUnderItsOwnIDWhereADerivedIDIsTaken(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, true, sendRate...)
 	r.position()
-	taken := derivedID(liveSession, r.ctx, 1)
-	first := r.writer.NotificationUnderID(contracts.AgentSubject("INFRA", peerSession), taken, []byte(`{"from":"the test session"}`))
+	peerCtx, err := liveToken.ContextID(peerSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := r.cluster.Connect(t, 1, r.cluster.Session(t, peerSession, peerCtx))
+	// The fake never moves, so only the stream's answer ends a store.
+	writer, err := publish.NewSessionSender(peer, publish.Options{Clock: clocktest.New(time.Now())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	derived := derivedIDs(liveSession, r.ctx)
+	taken := map[uint64]string{}
+	for _, id := range derived {
+		stored, err := writer.Send(testwait.Context(t), contracts.AgentSubject("INFRA", peerSession), id, []byte(`{"from":"the test session"}`))
+		if err != nil || stored.Result != publish.ResultStored {
+			t.Fatalf("the test session's message under %q answered %+v, %v, want stored", id, stored, err)
+		}
+		taken[stored.Sequence] = id
+	}
 	s := r.start(r.cluster.URLs(), "nativeclient-"+t.Name())
 	drawn := newSendID(t, s)
 	sent, err := s.Send(testwait.Context(t), liveSendSubject, drawn, liveSendEnvelope(liveSendSubject, "agent", 1))
-	if err != nil || sent.Result != publish.ResultStored || sent.Sequence == first {
-		t.Fatalf("the send answered %+v, %v, want stored apart from the test session's message at %d", sent, err, first)
+	if err != nil || sent.Result != publish.ResultStored || taken[sent.Sequence] != "" {
+		t.Fatalf("the send answered %+v, %v, want stored apart from the test session's %d messages under derived ids", sent, err, len(taken))
 	}
 	stream, err := r.operator.Stream(testwait.Context(t), bus.Stream)
 	if err != nil {
@@ -1097,22 +1422,30 @@ func TestLibsVIdsASendStoresUnderItsOwnIDWhereADerivedIDIsTaken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the send: %v", err)
 	}
-	if got := msg.Header.Get(jetstream.MsgIDHeader); got != drawn.Text || got == taken || msg.Sequence != sent.Sequence {
-		t.Fatalf("the stream holds the send at %d under id %q, want it at %d under its drawn id %q, not the derived %q", msg.Sequence, got, sent.Sequence, drawn.Text, taken)
+	if got := msg.Header.Get(jetstream.MsgIDHeader); got != drawn.Text || slices.Contains(derived, got) || msg.Sequence != sent.Sequence {
+		t.Fatalf("the stream holds the send at %d under id %q, want it at %d under its drawn id %q, which no derived id is", msg.Sequence, got, sent.Sequence, drawn.Text)
 	}
+}
+
+// queuedStore is a store of a catch-up request in the service's queue, as a subscriber of the
+// queue's subjects reads it: its subject and its Nats-Msg-Id, the key the queue holds it under.
+type queuedStore struct {
+	subject, msgID string
 }
 
 // libs-v-ids-go, request ids under each session's own endpoint: while session A's catch-up request
 // is in flight (the proxy holds it back), the test session, the cluster's other session, sends
 // first through its own catch-up endpoint, under its own session id and context, a catch-up
 // request with the request id A's request carries, read off A's wire. The real service stores it,
-// one more request in its queue, under the test session's own session and context, and answers it.
-// Once A's request goes on, the service stores it too, one more again, under A's session and
-// context, and answers it; A's copy reaches A's host. Each answer reads its session's copy, or is
-// unavailable when the service's own read of that request failed, which A asks again under a new
-// request id: the store count is what tells the two requests both taken. Catches: request ids the
-// service would key without the session and context, which answers A's request as a duplicate of
-// the test session's and stores nothing of it, so A's request is lost.
+// one more request in its queue, under the test session's own session and context, and serves it:
+// its answer reads the test session's copy. Once A's request goes on, the service stores it too,
+// one more again, under A's session and context, and serves it: its answer reads A's copy, which
+// reaches A's host. The stored keys are read too: a subscriber of the queue's subjects sees each
+// store of that request id, one on each session's own subject naming that session and context,
+// under a Nats-Msg-Id of its own, and the queue answers a store again under each of the two ids
+// as a duplicate at a sequence of its own, so it holds each. Catches: request ids the service
+// would key without the session and context, which answers A's request as a duplicate of the test
+// session's and stores nothing of it, so A's request is lost.
 func TestLibsVIdsTwoSessionsRequestsOfOneRequestIDAreBothServed(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, true)
@@ -1135,13 +1468,22 @@ func TestLibsVIdsTwoSessionsRequestsOfOneRequestIDAreBothServed(t *testing.T) {
 		}
 		return info.State.LastSeq
 	}
-	answered := func(whose string, answer listenerwire.CatchupCatchupAnswer, id string, last uint64) {
+	served := func(whose string, answer listenerwire.CatchupCatchupAnswer, id string, last uint64) {
 		t.Helper()
-		copied := answer.Result != nil && answer.Result.LastFrameSeq == last
-		failed := answer.Result == nil && answer.Refusal != nil && answer.Refusal.Code == listenerwire.CatchupRefusalUnavailable
-		if answer.RequestID != id || !copied && !failed {
-			t.Fatalf("%s request was answered %s, want its copy at %d read, or unavailable", whose, answerLine(answer), last)
+		if answer.RequestID != id || answer.Result == nil || answer.Result.LastFrameSeq != last {
+			t.Fatalf("%s request was answered %s, want it served: its answer reads its copy at %d", whose, answerLine(answer), last)
 		}
+	}
+	contexts := map[string]string{peerSession: peerCtx, liveSession: r.ctx}
+	queueSubject := func(sid string) string { return topology.CatchupRequestsSubjectPrefix + sid + "." + contexts[sid] }
+	stores := make(chan *nats.Msg, 64)
+	sub, err := r.operator.Conn().ChanSubscribe(topology.CatchupRequestsSubjects, stores)
+	if err != nil {
+		t.Fatalf("subscribe to %s: %v", topology.CatchupRequestsSubjects, err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	for sid := range contexts {
+		r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, queueSubject(sid))
 	}
 	read := serviceSubject(t, listenerwire.CatchupVerbCatchup, r.ctx)
 	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
@@ -1170,7 +1512,7 @@ func TestLibsVIdsTwoSessionsRequestsOfOneRequestIDAreBothServed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the test session's catch-up answer: %v", err)
 	}
-	answered("the test session's", theirAnswer, requestID, theirs)
+	served("the test session's", theirAnswer, requestID, theirs)
 	if n := stored() - before; n != 1 {
 		t.Fatalf("the service's queue took %d requests for the test session's one", n)
 	}
@@ -1181,33 +1523,130 @@ func TestLibsVIdsTwoSessionsRequestsOfOneRequestIDAreBothServed(t *testing.T) {
 	if n := stored() - before; n != 2 {
 		t.Fatalf("the service's queue took %d requests in all once session A's request of the same request id was answered %s, want A's taken too, under its own session and context", n, answerLine(answer))
 	}
-	answered("session A's", answer, requestID, own)
+	served("session A's", answer, requestID, own)
 	r.hostShown(0, copyLine(own, 1))
+
+	keys := map[string]queuedStore{}
+	for len(keys) < len(contexts) {
+		m := testwait.Receive(t, "the service's store of each session's request of request id "+requestID, stores)
+		queued, err := listenerwire.DecodeCatchup[listenerwire.CatchupQueuedRequest](m.Data)
+		if err != nil {
+			t.Fatalf("the service stored %q on %s, which is no queued request: %v", m.Data, m.Subject, err)
+		}
+		if queued.Request == nil || queued.Request.RequestID != requestID {
+			continue
+		}
+		if ctx, ok := contexts[queued.SessionID]; !ok || queued.ContextID != ctx || m.Subject != queueSubject(queued.SessionID) {
+			t.Fatalf("the service stored request %s of session %s and context %s on %s, want each session's request on its own context's subject: %q", requestID, queued.SessionID, queued.ContextID, m.Subject, contexts)
+		}
+		keys[queued.SessionID] = queuedStore{subject: m.Subject, msgID: m.Header.Get(jetstream.MsgIDHeader)}
+	}
+	if keys[peerSession].msgID == "" || keys[peerSession].msgID == keys[liveSession].msgID {
+		t.Fatalf("the service stored the two sessions' requests under the Nats-Msg-Ids %q and %q, want one of each session's own", keys[peerSession].msgID, keys[liveSession].msgID)
+	}
+	sequences := map[uint64]string{}
+	for sid, key := range keys {
+		// A store under an id the queue holds is a duplicate whatever the subject's last sequence
+		// is, and one under an id it does not hold is refused for the sequence, so this stores
+		// nothing either way.
+		ack, err := r.operator.PublishMsg(testwait.Context(t), &nats.Msg{Subject: key.subject},
+			jetstream.WithMsgID(key.msgID), jetstream.WithExpectLastSequencePerSubject(math.MaxUint64))
+		if err != nil || !ack.Duplicate || sequences[ack.Sequence] != "" {
+			t.Fatalf("a store again under %s's key %q answered %+v, %v, want a duplicate of a request the queue holds apart from the other session's", sid, key.msgID, ack, err)
+		}
+		sequences[ack.Sequence] = sid
+	}
 }
 
-// libs-v-ids-go, drawn ids: a live session draws 10,000 publication ids (NewPublicationID, from its
-// random source), and 10,000 request ids come from id.New, the source its machine draws each
-// request id from (Start gives the machine id.New as its NewRequestID); each is 128 bits as 32
-// lowercase hex characters, and none comes twice. Catches: ids from a counter, a clock or a small
-// source, which repeat, and which a stream's duplicate window and the catch-up queue then answer as
+// drawnIDs is how many ids each half of the drawn-ids case draws, and drawnIDsQuiet a period no
+// clock of that case reaches, given to the heartbeat and the presence write so that the only
+// deadline the session's clock holds within reach is its lost tail check's.
+const (
+	drawnIDs      = 10000
+	drawnIDsQuiet = 100 * 365 * 24 * time.Hour
+)
+
+// sameBits is how many of the 128 bits every one of ids, each 32 lowercase hex characters, holds
+// alike: none for ids drawn from 128 random bits, where 10,000 draws leave one bit alike once in
+// 2^9999, and most for ids a counter, a clock or a small source gives, whose high bits stay put.
+func sameBits(t *testing.T, kind string, ids []string) int {
+	t.Helper()
+	var ones, everyOne [16]byte
+	for i := range everyOne {
+		everyOne[i] = 0xff
+	}
+	for _, drawn := range ids {
+		b, err := hex.DecodeString(drawn)
+		if err != nil || len(b) != 16 || strings.ToLower(drawn) != drawn {
+			t.Fatalf("the %s id %q is not 32 lowercase hex characters", kind, drawn)
+		}
+		for i := range b {
+			ones[i] |= b[i]
+			everyOne[i] &= b[i]
+		}
+	}
+	same := 0
+	for i := range ones {
+		same += bits.OnesCount8(^ones[i]) + bits.OnesCount8(everyOne[i])
+	}
+	return same
+}
+
+// libs-v-ids-go, drawn ids: a live session draws 10,000 publication ids (NewPublicationID, from
+// its random source) and 10,000 request ids, the latter read off its wire: with no catch-up
+// service and every tail check it sends held at the proxy, each tail check goes unanswered, and
+// each move of the session's clock to its lost-answer deadline sends the next under the request
+// id the session draws for it. Each id is 128 bits as 32 lowercase hex characters, none comes
+// twice, and each of the 128 bits takes both values among each kind. Catches: request or
+// publication ids from a counter or a clock, whose high bits stay put, and from a small source,
+// which repeat, and which a stream's duplicate window and the catch-up queue then answer as
 // duplicates.
 func TestLibsVIdsTenThousandDrawnIDsHoldNoRepeat(t *testing.T) {
 	t.Parallel()
-	r := newLiveRig(t, true)
+	r := newLiveRig(t, false)
 	r.position()
-	s := r.start(r.cluster.URLs(), "nativeclient-"+t.Name())
-	for kind, draw := range map[string]func() string{
-		"publication": func() string { return newSendID(t, s).Text },
-		"request":     id.New,
-	} {
-		seen := make(map[string]bool, 10000)
-		for range 10000 {
-			drawn := draw()
-			if len(drawn) != 32 || strings.Trim(drawn, "0123456789abcdef") != "" {
-				t.Fatalf("the %s id %q is not 32 lowercase hex characters", kind, drawn)
+	tail := serviceSubject(t, listenerwire.CatchupVerbTail, r.ctx)
+	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
+	proxy.Withhold(tail, "")
+	tap := newWireTap()
+	last := r.clock.Now()
+	s := r.startWith([]string{proxy.URL()}, "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
+		tap.on(cfg)
+		cfg.Periods.Heartbeat = drawnIDsQuiet
+		cfg.PresencePeriod = drawnIDsQuiet
+	})
+	lost := sessionPeriods.CatchupAnswer
+	lostAfter := func(armed []time.Time) int {
+		return slices.IndexFunc(armed, func(at time.Time) bool { return !at.Before(last.Add(lost)) && at.Before(last.Add(2*lost)) })
+	}
+	for range drawnIDs - 1 {
+		armed := r.clock.AwaitArmedWhere(t, "the session's tail check lost unanswered", func(armed []time.Time) bool { return lostAfter(armed) >= 0 })
+		last = armed[lostAfter(armed)]
+		r.clock.Set(last)
+	}
+	requests := awaitRecorded(t, fmt.Sprintf("%d tail checks on the session's wire", drawnIDs), tap.carried, func(all []carried) ([]string, bool) {
+		var ids []string
+		for _, m := range sentOn(all, tail) {
+			request, err := listenerwire.DecodeCatchup[listenerwire.CatchupTailRequest](m.body)
+			if err != nil {
+				t.Fatalf("the session sent %q on %s, which is no tail request: %v", m.body, tail, err)
 			}
+			ids = append(ids, request.RequestID)
+		}
+		return ids, len(ids) >= drawnIDs
+	})
+	publications := make([]string, drawnIDs)
+	for i := range publications {
+		publications[i] = newSendID(t, s).Text
+	}
+	for kind, ids := range map[string][]string{"publication": publications, "request": requests[:drawnIDs]} {
+		if same := sameBits(t, kind, ids); same != 0 {
+			t.Fatalf("%d of the 128 bits of every one of %d %s ids are alike, want each bit to take both values", same, len(ids), kind)
+		}
+		seen := make(map[string]bool, len(ids))
+		for _, drawn := range ids {
 			if seen[drawn] {
-				t.Fatalf("the %s id %q came twice in 10,000", kind, drawn)
+				t.Fatalf("the %s id %q came twice in %d", kind, drawn, len(ids))
 			}
 			seen[drawn] = true
 		}

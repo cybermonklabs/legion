@@ -76,6 +76,7 @@ go_test(
         "session_context_changes_live_test.go",
         "session_contracts_live_test.go",
         "session_control_test.go",
+        "session_control_unfollow_refusal_live_test.go",
         "session_follow_live_test.go",
         "session_follow_test.go",
         "session_forged_source_live_test.go",
@@ -116,6 +117,10 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/role-lease-read.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-receipt-request.json",  # keep
         "//packages/envoy/listenerwire:reads_nativeclient",  # keep
+        "//packages/envoy/natsdial:test_files",  # keep
+        "//packages/envoy/positions:test_files",  # keep
+        "//packages/envoy/presence:test_files",  # keep
+        "//packages/envoy/publish:test_files",  # keep
     ],
     embed = [":nativeclient"],
     deps = [

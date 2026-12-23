@@ -401,10 +401,12 @@ func TestLibsVProtocolEveryLostAcceptedHeadRegistersAgainWithItsHeldFollows(t *t
 
 // libs-v-protocol-go, a retirement refused unknown for a retired head that carries lost: the old
 // context of a scope change retires through a head a restore marked lost. While the session runs,
-// its tail answers unknown, it registers again with its follows, reports exactly one
-// context_unknown gap and sends the same retirement again, which retires it; an ending session
-// reports the refusal and registers nothing. Catches: a running session that takes the refusal as
-// final, one that registers before its tail check, and an end that recovers.
+// its tail answers unknown, it reports exactly one context_unknown gap, which the host holds with no
+// registration of the old context acknowledging a binding on the session's wire meanwhile, then
+// registers again with its follows, acknowledging the challenge's binding under a new change id, and
+// sends the same retirement again, which retires it; an ending session reports the refusal and
+// registers nothing. Catches: a running session that takes the refusal as final, one that registers
+// before its tail check or before its host's report succeeds, and an end that recovers.
 func TestLibsVProtocolARetirementOfALostRetiredHeadRecoversOnlyWhileRunning(t *testing.T) {
 	t.Parallel()
 	for _, ending := range []bool{false, true} {
@@ -412,6 +414,9 @@ func TestLibsVProtocolARetirementOfALostRetiredHeadRecoversOnlyWhileRunning(t *t
 			t.Parallel()
 			r := newLiveRig(t, false)
 			r.position()
+			if !ending {
+				r.host.reportHold = make(chan struct{})
+			}
 			h := newHeadResponder(t, r, []string{liveSendSubject})
 			proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
 			retire := serviceSubject(t, listenerwire.CatchupVerbRetire, r.ctx)
@@ -446,6 +451,10 @@ func TestLibsVProtocolARetirementOfALostRetiredHeadRecoversOnlyWhileRunning(t *t
 				}
 				return
 			}
+			r.unregisteredWhileTheReportIsHeld(s, tap, r.ctx, func() bool {
+				_, still := r.views(s)[r.ctx]
+				return !still
+			})
 			r.until("the old context retired", func() bool {
 				_, still := r.views(s)[r.ctx]
 				return !still
@@ -455,6 +464,7 @@ func TestLibsVProtocolARetirementOfALostRetiredHeadRecoversOnlyWhileRunning(t *t
 			if regs := registrations(t, tap, r.ctx); len(regs) != 1 || !slices.Equal(regs[0].Topics, []string{liveSendSubject}) {
 				t.Fatalf("the old context registered again as %+v, want once with its follows", regs)
 			}
+			acknowledgedAnew(t, tap, r.ctx)
 			if gaps := r.contextGaps(); len(gaps) != 1 || gaps[0].Kind != nativeclient.GapContextUnknown {
 				t.Fatalf("the host was shown context gaps %+v, want exactly one context_unknown", gaps)
 			}

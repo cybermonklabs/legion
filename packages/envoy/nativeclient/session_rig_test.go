@@ -209,6 +209,7 @@ func (l *fakeLink) Forward(deliver func(*nats.Msg) bool) {
 func (l *fakeLink) Publish(msg *nats.Msg) error {
 	select {
 	case <-l.closed:
+		l.rig.afterClose.add(published{link: l, msg: msg})
 		return nats.ErrConnectionClosed
 	default:
 	}
@@ -325,16 +326,19 @@ type hostWithheld struct {
 
 // fakeHost records each call and answers HostApplied, and a request control with answer. With
 // hold set, Handle returns only once hold closes, whatever its context does: a host slow to return,
-// which holds the session's teardown. It answers the question over a missing head by the contexts
-// whose registration it began before this session's, as for each context a test gives a position
-// (begin): known for one of them, new for any other; the first silent questions it leaves
+// which holds the session's teardown. With reportHold set, a report of a challenge, a gap that
+// names a record key, returns HostApplied only once reportHold closes, and no answer once its ctx
+// ends first: a host slow to answer the report. It answers the question over a missing head by the
+// contexts whose registration it began before this session's, as for each context a test gives a
+// position (begin): known for one of them, new for any other; the first silent questions it leaves
 // unanswered until their ctx ends, and records as no answer.
 type fakeHost struct {
-	calls     *recorded[hostCall]
-	questions *recorded[hostQuestion]
-	withheld  *recorded[hostWithheld]
-	answer    []byte
-	hold      chan struct{}
+	calls      *recorded[hostCall]
+	questions  *recorded[hostQuestion]
+	withheld   *recorded[hostWithheld]
+	answer     []byte
+	hold       chan struct{}
+	reportHold chan struct{}
 
 	mu     sync.Mutex
 	begun  map[string]bool
@@ -367,8 +371,15 @@ func (h *fakeHost) Handle(_ context.Context, c nativeclient.Copy) (nativeclient.
 	return nativeclient.HostApplied, nil
 }
 
-func (h *fakeHost) ReportGap(_ context.Context, g nativeclient.Gap) (nativeclient.HostOutcome, error) {
+func (h *fakeHost) ReportGap(ctx context.Context, g nativeclient.Gap) (nativeclient.HostOutcome, error) {
 	h.calls.add(hostCall{gap: &g})
+	if h.reportHold != nil && g.RecordKey != "" {
+		select {
+		case <-h.reportHold:
+		case <-ctx.Done():
+			return nativeclient.HostWait, ctx.Err()
+		}
+	}
 	return nativeclient.HostApplied, nil
 }
 
@@ -413,11 +424,14 @@ type sessionRig struct {
 	host      *fakeHost
 	counts    *recorded[nativeclient.Count]
 	published *recorded[published]
-	presence  *recorded[native.Presence]
-	links     *recorded[*fakeLink]
-	requests  *recorded[*serviceCall]
-	stores    *recorded[storeCall]
-	s         *nativeclient.Session
+	// afterClose holds each message the session asked a closed link to publish, which the link
+	// refused.
+	afterClose *recorded[published]
+	presence   *recorded[native.Presence]
+	links      *recorded[*fakeLink]
+	requests   *recorded[*serviceCall]
+	stores     *recorded[storeCall]
+	s          *nativeclient.Session
 
 	// mu guards storeAnswer, how each store is answered, ResultStored where it is nil.
 	mu          sync.Mutex
@@ -434,16 +448,17 @@ var rigToken = native.TokenAnswer{AdmissionProfile: "native", AdmissionProfileVe
 func startSessionRig(t *testing.T, position *native.NativePosition, configure func(*nativeclient.SessionConfig)) *sessionRig {
 	t.Helper()
 	r := &sessionRig{
-		t:         t,
-		clock:     clocktest.New(t0),
-		bucket:    &fakeBucket{revision: 6},
-		host:      newFakeHost(),
-		counts:    &recorded[nativeclient.Count]{},
-		published: &recorded[published]{},
-		presence:  &recorded[native.Presence]{},
-		links:     &recorded[*fakeLink]{},
-		requests:  &recorded[*serviceCall]{},
-		stores:    &recorded[storeCall]{},
+		t:          t,
+		clock:      clocktest.New(t0),
+		bucket:     &fakeBucket{revision: 6},
+		host:       newFakeHost(),
+		counts:     &recorded[nativeclient.Count]{},
+		published:  &recorded[published]{},
+		afterClose: &recorded[published]{},
+		presence:   &recorded[native.Presence]{},
+		links:      &recorded[*fakeLink]{},
+		requests:   &recorded[*serviceCall]{},
+		stores:     &recorded[storeCall]{},
 	}
 	if position != nil {
 		r.bucket.put(t, *position)

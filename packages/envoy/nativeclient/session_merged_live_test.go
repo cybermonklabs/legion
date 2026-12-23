@@ -683,6 +683,89 @@ func TestLibsVMergedViewTheWatermarkTakesTheServicesTimeAndMovesAtMostOnceAnHour
 	}
 }
 
+// libs-v-merged-view-go, the watermark case "two fully accounted reads within an hour write the
+// watermark once", on the catch-up read path, with the mutant "writes it on every read" at a read's
+// end. The real service's clock stands three hours ahead of the session's, and the context's
+// watermark two hours behind the session's when it starts. The context is short of its activation
+// point, so the live frame of each copy stored in its mailbox starts a merged read. The first read,
+// of copy 1, is fully accounted, and its end writes the watermark at its tail at its returned time.
+// Thirty minutes on, copy 2's read is fully accounted too, within the hour of that watermark: the
+// session writes copy 2's receipt and moves no watermark at the read's end. Seventy minutes after
+// the first read, copy 3's read ends past that hour and writes the watermark at its tail at its
+// returned time. After the start's confirmation the watermark the session's writes carry moves
+// twice, each time in a write of outcome accounted: from the old one to the first read's, and from
+// that to the third read's; every write between, copy 2's and copy 3's receipts and the repeats each
+// copy's live frame adds once its read handled the copy, carries the first read's. Catches: a
+// library that moves the watermark at the end of every fully accounted catch-up read, which writes
+// the second read's.
+func TestLibsVMergedViewTwoFullyAccountedCatchupReadsWithinAnHourWriteTheWatermarkOnce(t *testing.T) {
+	t.Parallel()
+	r := newLiveRig(t, false)
+	catchuptest.StartWith(t, r.cluster, func(cfg *catchup.Config) {
+		cfg.Now = func() time.Time { return r.clock.Now().Add(serviceAhead) }
+	})
+	r.position()
+	old := r.clock.Now().Add(-2 * time.Hour).UTC().Truncate(time.Millisecond)
+	revision := r.writer.Position(liveSession, r.ctx, native.NativePosition{
+		MailboxStreamID: r.writer.MailboxIdentity(), RegistrationSeq: r.registration, RegistrationStream: r.writer.RegistrationStream(),
+		SourceStreamID: "source-stream", SourceSeq: 1, AccountedAt: old, Outcome: native.OutcomeRegistered,
+	})
+	r.cluster.AwaitStreamStored(t, testnats.CatchupStoreAccount, positionsStream, 3, revision)
+	seqs := []uint64{r.store(1)}
+	tap := newWireTap()
+	s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
+		tap.on(cfg)
+		cfg.Activated = false
+		cfg.Periods.Heartbeat = recordsBeat
+		cfg.PresencePeriod = recordsPresence
+	})
+	r.hostShown(0, copyLine(seqs[0], 1))
+	_, _, prefix := r.subjects()
+	read := serviceSubject(t, listenerwire.CatchupVerbCatchup, r.ctx)
+	at, _, first := r.readResult(tap, read, prefix, 0)
+	moved := r.positionOf(r.ctx, "the first read's watermark written", func(p native.NativePosition) bool { return !p.AccountedAt.Equal(old) })
+	if moved.AccountedSeq != first.TailSeq || !moved.AccountedAt.Equal(first.TailAt) {
+		t.Fatalf("after the first read the position is %s, want the watermark at the read's tail %d at its returned time %s", watermarkLine(moved), first.TailSeq, first.TailAt.Format(time.RFC3339Nano))
+	}
+	r.awaitView(s, "the first read ended", func(v nativeclient.ContextView) bool { return !v.Reading && v.ReadSeq >= first.TailSeq })
+	r.settled()
+	firstAt := r.clock.Now()
+	r.clock.Set(firstAt.Add(30 * time.Minute))
+
+	seqs = append(seqs, r.store(2))
+	r.hostShown(1, copyLine(seqs[1], 2))
+	at, _, second := r.readResult(tap, read, prefix, at+1)
+	if second.TailSeq != seqs[1] || !second.TailAt.After(first.TailAt) || !second.TailAt.Before(first.TailAt.Add(time.Hour)) {
+		t.Fatalf("copy 2's read was answered %+v, want it fully accounted at copy %d within the hour after %s", second, seqs[1], first.TailAt.Format(time.RFC3339Nano))
+	}
+	r.awaitView(s, "copy 2's read ended", func(v nativeclient.ContextView) bool { return !v.Reading && v.ReadSeq >= seqs[1] })
+	r.settled()
+	r.clock.Set(firstAt.Add(70 * time.Minute))
+
+	seqs = append(seqs, r.store(3))
+	r.hostShown(2, copyLine(seqs[2], 3))
+	_, _, third := r.readResult(tap, read, prefix, at+1)
+	if third.TailSeq != seqs[2] || third.TailAt.Before(first.TailAt.Add(time.Hour)) {
+		t.Fatalf("copy 3's read was answered %+v, want it fully accounted at copy %d an hour or more after %s", third, seqs[2], first.TailAt.Format(time.RFC3339Nano))
+	}
+	r.positionOf(r.ctx, "the third read's watermark written", func(p native.NativePosition) bool { return p.AccountedAt.Equal(third.TailAt) })
+	written := positionsWritten(t, tap.carried.all(), r.ctx)
+	var got []string
+	for i, p := range written[1:] {
+		if i == 0 || p.AccountedSeq != written[i].AccountedSeq || !p.AccountedAt.Equal(written[i].AccountedAt) {
+			got = append(got, watermarkLine(p))
+		}
+	}
+	want := []string{
+		watermarkLine(native.NativePosition{Outcome: native.OutcomeHandled, AccountedAt: old}),
+		watermarkLine(native.NativePosition{Outcome: native.OutcomeAccounted, AccountedSeq: first.TailSeq, AccountedAt: first.TailAt}),
+		watermarkLine(native.NativePosition{Outcome: native.OutcomeAccounted, AccountedSeq: third.TailSeq, AccountedAt: third.TailAt}),
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("after the start's confirmation the session's writes carried the watermarks\n%s\nwant copy 1's receipt, then\n%s", strings.Join(got, "\n"), strings.Join(want[1:], "\n"))
+	}
+}
+
 // libs-v-merged-view-go, the watermark case "a read whose page ends on its byte budget leaves
 // accounted_seq below the withheld eligible copy", with the mutant "advances the watermark past a
 // withheld eligible copy". The context is short of its activation point, so its reads are merged
@@ -782,27 +865,32 @@ func TestLibsVMergedViewAReadWhosePageEndsOnItsByteBudgetLeavesTheWatermarkBelow
 // registration answer returns" and "a retried registration answer returns the same one", with the
 // mutant "computes a first watermark of its own in place of the answer's". The session handles
 // copy 1 in context O, whose watermark is the one its registration stood at, and moves to
-// N{DOCS,INFRA}. N has no head, so its first registration meets a challenge, and the registration
-// that acknowledges it is the one that commits. The real service stores that
-// registration and answers it with N's first watermark: O's, older and lower than N's own captured
-// tail. The proxy holds that answer back; once the registration's answer wait passes on the
-// session's clock, the registration goes again, the same change under a new request id, and the
-// service answers the retry with the same registration and the same watermark, which N takes: its
-// one registered write names that watermark and the registration_seq and registration_stream of
-// the commit answer. The late first answer is dropped and counted, and N's watermark stays.
-// Catches: a library that writes, on a scope change, a first
-// watermark of its own, such as its captured tail, in place of the answer's, so the new context's
-// first read reports no retention gap for mail the old one never accounted for.
+// N{DOCS,INFRA}. The session's DOCS context, which no session here holds, registered before and
+// holds a watermark an hour older than O's (earlierSibling). N has no head, so its first
+// registration meets a challenge, and the registration that acknowledges it is the one that
+// commits. The real service stores that registration and answers it with N's first watermark: the
+// oldest of N's own captured tail and the earlier contexts' watermarks, so the DOCS context's, which
+// is neither O's nor N's own. The proxy holds that answer back; once the registration's answer wait
+// passes on the session's clock, the registration goes again, the same change under a new request
+// id, and the service answers the retry with the same registration and the same watermark, which N
+// takes: its one registered write names that watermark and the registration_seq and
+// registration_stream of the commit answer. The late first answer is dropped and counted, and N's
+// watermark stays. Catches: a library that writes, on a scope change, a first watermark of its own,
+// such as its captured tail or the watermark of the context it moves from, in place of the
+// answer's, so the new context's first read reports no retention gap for mail another context never
+// accounted for.
 func TestLibsVMergedViewAScopeChangeTakesTheWatermarkItsRetriedRegistrationAnswerReturns(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, true)
 	r.position()
+	r.earlierSibling(time.Now().Add(-time.Hour).UTC())
 	first := r.store(1)
 	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
 	tap := newWireTap()
 	s := r.startWith([]string{proxy.URL()}, "nativeclient-"+t.Name(), tap.on)
 	r.hostShown(0, copyLine(first, 1))
 	r.positionOf(r.ctx, "copy 1's write", func(p native.NativePosition) bool { return p.MailboxSeq == first })
+	o := r.view(s, "O's watermark", func(nativeclient.ContextView) bool { return true })
 	n := contextOf(t, "DOCS", "INFRA")
 	register := serviceSubject(t, listenerwire.CatchupVerbRegister, n)
 	acknowledging := func(all []carried) []wireMessage {
@@ -885,8 +973,9 @@ func TestLibsVMergedViewAScopeChangeTakesTheWatermarkItsRetriedRegistrationAnswe
 		retried.AccountedSeq != a.AccountedSeq || !retried.AccountedAt.Equal(a.AccountedAt) {
 		t.Fatalf("the retry was answered %+v, want the first answer's registration and watermark %+v", retried, a)
 	}
-	if a.AccountedAt.IsZero() || (a.AccountedSeq == a.Commit.Watermark.Seq && a.AccountedAt.Equal(a.Commit.Watermark.At)) {
-		t.Fatalf("N's registration was answered %+v: its first watermark is void or N's own tail, so the case cannot tell the answer's from one of the library's own", a)
+	if a.AccountedAt.IsZero() || (a.AccountedSeq == a.Commit.Watermark.Seq && a.AccountedAt.Equal(a.Commit.Watermark.At)) ||
+		(a.AccountedSeq == o.AccountedSeq && a.AccountedAt.Equal(o.AccountedAt)) {
+		t.Fatalf("N's registration was answered %+v: its first watermark is void, N's own tail or O's %d at %s, so the case cannot tell the answer's from one of the library's own", a, o.AccountedSeq, o.AccountedAt.Format(time.RFC3339Nano))
 	}
 	var registered []native.NativePosition
 	for _, p := range positionsWritten(t, all, n) {
@@ -907,14 +996,29 @@ func TestLibsVMergedViewAScopeChangeTakesTheWatermarkItsRetriedRegistrationAnswe
 // voidSibling stores the registration record of the session's context of a person's scope of
 // DOCS, whose key holds no position, as a context that registered and broke off before its first
 // write leaves it: the real service answers a later registration of the session with no first
-// watermark, since a context whose mailbox the merged view reads has accounted for nothing.
-func (r *liveRig) voidSibling() {
+// watermark, since a context whose mailbox the merged view reads has accounted for nothing. It
+// returns the record's sequence.
+func (r *liveRig) voidSibling() uint64 {
 	r.t.Helper()
-	r.writer.ContextRecord(listenerwire.CatchupContextRecord{
+	return r.writer.ContextRecord(listenerwire.CatchupContextRecord{
 		SessionID: liveSession, ContextID: contextOf(r.t, "DOCS"), Kind: listenerwire.CatchupContextRegistration, Change: id.New(),
 		Scope: "person", Projects: []string{"DOCS"}, Topics: []string{contracts.AgentSubject("DOCS", liveSession)},
 		MailboxStreamID: r.writer.MailboxIdentity(), TailSeq: r.writer.MailboxTail(), TailAt: time.Now(),
 	})
+}
+
+// earlierSibling is voidSibling with the position the DOCS context wrote at its registration, under
+// the mailbox stream's identity now and with the watermark 0 at at: the real service takes that
+// watermark into the first watermark of a later registration of the session where it is the
+// oldest.
+func (r *liveRig) earlierSibling(at time.Time) {
+	r.t.Helper()
+	seq := r.voidSibling()
+	revision := r.writer.Position(liveSession, contextOf(r.t, "DOCS"), native.NativePosition{
+		MailboxStreamID: r.writer.MailboxIdentity(), RegistrationSeq: seq, RegistrationStream: r.writer.RegistrationStream(),
+		AccountedAt: at, Outcome: native.OutcomeRegistered,
+	})
+	r.cluster.AwaitStreamStored(r.t, testnats.CatchupStoreAccount, positionsStream, 3, revision)
 }
 
 // registrationOn is the answer that admitted the session's registration of its context, read off

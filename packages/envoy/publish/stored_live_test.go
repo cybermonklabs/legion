@@ -40,8 +40,14 @@ const (
 	// session is the session the agent-input family's subjects address.
 	session = "ses_publish"
 	// leaderlessReadWait bounds each read holdWithoutLeader makes of the copy it leaves running,
-	// which it sends again when it draws no answer: a copy that cannot yet say it has no leader
-	// answers nothing.
+	// which it sends again when it draws no answer. It is a wait on the wall clock because what
+	// it waits for runs on the NATS server's own timers: a copy that does not lead answers
+	// STREAM.INFO only once it holds the group leaderless (nats-server v2.15.4
+	// jsStreamInfoRequest, isGroupLeaderless), which takes the follower's election timeout, 4 to
+	// 9 s (minElectionTimeout, maxElectionTimeout), and its JetStream start or the group's
+	// creation 10 s past (startupThreshold, lostQuorumInterval). No server option sets any of
+	// them, and the copy drops each read it cannot answer yet, so the test sends the read again
+	// on this bound.
 	leaderlessReadWait = 2 * time.Second
 	// streamMessageSize is the largest message the stream of the size test takes, well below the
 	// server's max payload, so a message between the two reaches the stream and is refused there.
@@ -374,11 +380,14 @@ func TestAStoredMessageReservesNoSenderBudget(t *testing.T) {
 	require.Equal(t, uint64(2), r.messages(t))
 }
 
-// A session that can name a row's dedupe key and destination publishes first, into the stream,
-// under the bus's forward id of the two (bus.ForwardMsgID), which carries no nonce. The row's own
-// publish is still stored, at a new sequence, under its own id. It catches a publication id built
-// without the row's nonce: the stream would answer the row's publish as a duplicate of the
-// session's message, and the outbox would finish the row with nothing of the daemon's stored.
+// libs-v-ids-go's publish.Stored case: a session that can name a row's dedupe key and destination
+// publishes first, into the stream, under the bus's forward id of the two (bus.ForwardMsgID),
+// which carries no nonce. The row's own publish is still stored, at a new sequence, as a message
+// whose Nats-Msg-Id is the row's PublicationID with its nonce, and the outbox's retry of the row
+// answers duplicate with that first sequence while the stream keeps the two messages. It catches a
+// publication id built without the row's nonce: the stream would answer the row's publish as a
+// duplicate of the session's message, and the outbox would finish the row with nothing of the
+// daemon's stored.
 func TestAMessageUnderTheRowsKeyAndSubjectWithoutTheNonceDoesNotTakeTheRowsID(t *testing.T) {
 	t.Parallel()
 	r := startRig(t)
@@ -387,11 +396,12 @@ func TestAMessageUnderTheRowsKeyAndSubjectWithoutTheNonceDoesNotTakeTheRowsID(t 
 	p, _ := publisher(t, r.daemon(t, 0))
 	const dedupeKey = "state:INFRA:taken"
 	state := newRow(t, subject, dedupeKey)
+	nonceless := bus.ForwardMsgID(dedupeKey, subject)
+	require.NotEqual(t, nonceless, string(state.id), "the row's id carries its nonce")
 
 	body, err := json.Marshal(envelope(subject, dedupeKey))
 	require.NoError(t, err)
-	taken, err := r.admin.PublishMsg(r.ctx, &natsgo.Msg{Subject: subject, Data: body},
-		jetstream.WithMsgID(bus.ForwardMsgID(dedupeKey, subject)))
+	taken, err := r.admin.PublishMsg(r.ctx, &natsgo.Msg{Subject: subject, Data: body}, jetstream.WithMsgID(nonceless))
 	require.NoError(t, err)
 	require.False(t, taken.Duplicate)
 
@@ -399,6 +409,15 @@ func TestAMessageUnderTheRowsKeyAndSubjectWithoutTheNonceDoesNotTakeTheRowsID(t 
 	require.NoError(t, err)
 	require.Equal(t, publish.ResultStored, own.Result)
 	require.Greater(t, own.Sequence, taken.Sequence)
+	stream, err := r.admin.Stream(r.ctx, bus.Stream)
+	require.NoError(t, err)
+	held, err := stream.GetMsg(r.ctx, own.Sequence)
+	require.NoError(t, err)
+	require.Equal(t, string(state.id), held.Header.Get(jetstream.MsgIDHeader), "the id the row's message is stored under")
+
+	again, err := state.stored(r.ctx, p)
+	require.NoError(t, err)
+	require.Equal(t, publish.Stored{Result: publish.ResultDuplicate, Sequence: own.Sequence}, again)
 	require.Equal(t, uint64(2), r.messages(t))
 }
 

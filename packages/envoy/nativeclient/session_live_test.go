@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -69,6 +70,8 @@ type liveRig struct {
 	clock    *clocktest.Fake
 	host     *fakeHost
 	counts   *recorded[nativeclient.Count]
+	// conns is each connection a session of the rig opened, for flushed.
+	conns *recorded[*nats.Conn]
 	// registration is the sequence of the context's registration record position stored.
 	registration uint64
 }
@@ -140,6 +143,7 @@ func newLiveRigForToken(t *testing.T, token native.TokenAnswer, service bool, se
 		clock:    clocktest.Held(),
 		host:     newFakeHost(),
 		counts:   &recorded[nativeclient.Count]{},
+		conns:    &recorded[*nats.Conn]{},
 	}
 }
 
@@ -279,7 +283,7 @@ func (r *liveRig) startWith(servers []string, name string, configure func(*nativ
 		Activated:       true,
 		Servers:         servers,
 		Plan:            natsdial.Plan{DialBound: 10 * time.Second, PassBudget: 30 * time.Second, RedialWait: time.Second},
-		NATS:            append(user.Options(r.t), nats.Name(name)),
+		NATS:            append(user.Options(r.t), nats.Name(name), nats.ConnectHandler(r.conns.add)),
 		Clock:           nativeclient.AdaptClock(r.clock),
 		Host:            r.host,
 		Presence:        native.Presence{ClientInstanceID: liveInstance, Plugin: "nativeclient-live", PluginVersion: "1"},
@@ -309,6 +313,161 @@ func (r *liveRig) view(s *nativeclient.Session, what string, holds func(nativecl
 		}
 		return v, holds(v)
 	})
+}
+
+// flushed returns once every byte session s handed its connections before the call is on the
+// session's wire, where a wire tap holds it. nats.go writes a publish out of its buffer on a
+// goroutine of its own, so a request the session's loop sent can still be in that buffer when a
+// test reads the wire. The loop takes Views only after the step in progress, so every request of
+// that step is buffered by then, and a flush of each connection the session holds writes its PING
+// after every byte buffered before it and returns once the server answers; a closed connection
+// wrote its buffer as it closed.
+func (r *liveRig) flushed(s *nativeclient.Session) {
+	r.t.Helper()
+	held := len(r.views(s))
+	open := testwait.Until(r.t, "a connection of each context the session holds", func() ([]*nats.Conn, bool) {
+		var open []*nats.Conn
+		for _, conn := range r.conns.all() {
+			if !conn.IsClosed() {
+				open = append(open, conn)
+			}
+		}
+		return open, len(open) >= held
+	})
+	for _, conn := range open {
+		if err := conn.FlushWithContext(testwait.Context(r.t)); err != nil && !errors.Is(err, nats.ErrConnectionClosed) {
+			r.t.Fatalf("flush the session's connection: %v", err)
+		}
+	}
+}
+
+// acknowledgingRegistrations is each registration of context ctx that acknowledges a binding, of
+// what tap's wire carried from the session, in the order it sent them.
+func acknowledgingRegistrations(t *testing.T, tap *wireTap, ctx string) []listenerwire.CatchupRegisterRequest {
+	t.Helper()
+	return slices.DeleteFunc(sentAs[listenerwire.CatchupRegisterRequest](t, tap, serviceSubject(t, listenerwire.CatchupVerbRegister, ctx)),
+		func(req listenerwire.CatchupRegisterRequest) bool { return req.Acknowledges == nil })
+}
+
+// unregisteredWhileTheReportIsHeld waits until the host holds a report of a challenge of context
+// ctx (fakeHost.reportHold), moving the session's clock to each retry it arms meanwhile, and fails
+// t at once when tap's wire, flushed, then carries a registration of ctx that acknowledges a
+// binding: one the session sent before its host's report succeeded. It then lets the host answer.
+// The wait ends too on such a registration, which then fails t, and once one of over reports true,
+// a change that ended with no report, which it leaves to the caller's next check.
+func (r *liveRig) unregisteredWhileTheReportIsHeld(s *nativeclient.Session, tap *wireTap, ctx string, over ...func() bool) {
+	r.t.Helper()
+	r.until("the host holding the report of a challenge of context "+ctx, func() bool {
+		return slices.ContainsFunc(r.host.calls.all(), func(c hostCall) bool { return c.gap != nil && c.gap.Context == ctx && c.gap.RecordKey != "" }) ||
+			len(acknowledgingRegistrations(r.t, tap, ctx)) > 0 || slices.ContainsFunc(over, func(f func() bool) bool { return f() })
+	})
+	defer close(r.host.reportHold)
+	r.flushed(s)
+	if regs := acknowledgingRegistrations(r.t, tap, ctx); len(regs) != 0 {
+		r.t.Fatalf("the session sent the registration %+v of context %s before its host answered the report of the challenge", regs, ctx)
+	}
+}
+
+// wireEvent is one message a tapped connection carried, and whether the session sent it.
+type wireEvent struct {
+	sent bool
+	wireMessage
+}
+
+// wireOrder is every message the tapped connections carried, either way, in the order the tap took
+// the bytes that completed each.
+func wireOrder(all []carried) []wireEvent {
+	type way struct {
+		conn int64
+		sent bool
+	}
+	type stream struct {
+		data []byte
+		read int
+	}
+	streams := map[way]*stream{}
+	var events []wireEvent
+	for _, c := range all {
+		s := streams[way{c.conn, c.sent}]
+		if s == nil {
+			s = &stream{}
+			streams[way{c.conn, c.sent}] = s
+		}
+		s.data = append(s.data, c.data...)
+		messages := readMessages(s.data)
+		for _, m := range messages[s.read:] {
+			events = append(events, wireEvent{sent: c.sent, wireMessage: m})
+		}
+		s.read = len(messages)
+	}
+	return events
+}
+
+// acknowledgedAnew fails t unless tap's wire carried from the session a registration of context
+// ctx that acknowledges a binding, the first of which acknowledges, as the challenge carried it, the
+// binding of a challenge of ctx the session was given before it, under a change id that no request
+// of ctx the session sent before it carried, nor a challenge or a tail answer's registration in
+// force it was given; and returns that registration.
+func acknowledgedAnew(t *testing.T, tap *wireTap, ctx string) listenerwire.CatchupRegisterRequest {
+	t.Helper()
+	ckey, err := native.ContextCkey(liveSession, ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changeOf := map[string]func([]byte) (string, error){
+		serviceSubject(t, listenerwire.CatchupVerbTail, ctx): func(b []byte) (string, error) {
+			req, err := listenerwire.DecodeCatchup[listenerwire.CatchupTailRequest](b)
+			return req.RequestID, err
+		},
+		serviceSubject(t, listenerwire.CatchupVerbFollow, ctx): func(b []byte) (string, error) {
+			req, err := listenerwire.DecodeCatchup[listenerwire.CatchupFollowRequest](b)
+			return req.Change, err
+		},
+		serviceSubject(t, listenerwire.CatchupVerbUnfollow, ctx): func(b []byte) (string, error) {
+			req, err := listenerwire.DecodeCatchup[listenerwire.CatchupUnfollowRequest](b)
+			return req.Change, err
+		},
+		serviceSubject(t, listenerwire.CatchupVerbRetire, ctx): func(b []byte) (string, error) {
+			req, err := listenerwire.DecodeCatchup[listenerwire.CatchupRetireRequest](b)
+			return req.Change, err
+		},
+	}
+	register := serviceSubject(t, listenerwire.CatchupVerbRegister, ctx)
+	var given []native.ContextBinding
+	var earlier []string
+	for _, e := range wireOrder(tap.carried.all()) {
+		switch {
+		case !e.sent:
+			if c, err := native.DecodeContextChallenge(e.body); err == nil && c.Challenge.Context == ckey {
+				given, earlier = append(given, c.Challenge), append(earlier, c.Change)
+			} else if a, err := listenerwire.DecodeCatchup[listenerwire.CatchupTailAnswer](e.body); err == nil && a.Challenge != nil && a.Challenge.Challenge.Context == ckey {
+				given, earlier = append(given, a.Challenge.Challenge), append(earlier, a.Challenge.Change)
+			} else if err == nil && a.Result != nil {
+				earlier = append(earlier, a.Result.Registration.Change)
+			}
+		case e.subject == register:
+			req, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterRequest](e.body)
+			if err != nil {
+				t.Fatalf("the session sent %q on %s: %v", e.body, e.subject, err)
+			}
+			if req.Acknowledges == nil {
+				earlier = append(earlier, req.Change)
+				continue
+			}
+			if !slices.ContainsFunc(given, func(b native.ContextBinding) bool { return reflect.DeepEqual(*req.Acknowledges, b) }) || slices.Contains(earlier, req.Change) {
+				t.Fatalf("the session's first registration of context %s that acknowledges a binding is %+v, want one acknowledging one of the bindings %+v it was given, as given, under a change id none of %q", ctx, req, given, earlier)
+			}
+			return req
+		case changeOf[e.subject] != nil:
+			change, err := changeOf[e.subject](e.body)
+			if err != nil {
+				t.Fatalf("the session sent %q on %s: %v", e.body, e.subject, err)
+			}
+			earlier = append(earlier, change)
+		}
+	}
+	t.Fatalf("the session's wire carries no registration of context %s that acknowledges a binding", ctx)
+	return listenerwire.CatchupRegisterRequest{}
 }
 
 // copies waits until the host has had n calls, each a copy, and returns their mailbox sequences in
@@ -826,10 +985,11 @@ func (r *liveRig) tailOf(ctx string) listenerwire.CatchupTailAnswer {
 
 // libs-v-send-dial, the session of three contexts: the session moves from its context to two more,
 // whose registrations the proxy holds back so no old context retires; its end sends the three
-// retirements in one step, each sent before the first answer comes, reports each context's answer
-// once (the registered one's result, and the unknown of each never registered), sends no
-// registration, and closes. Catches: an end that skips a context's retirement, or retires the
-// contexts one after another.
+// retirements in one step, so with each held back by the proxy, which no answer can then come
+// before, the session's wire carries all three once the first is held; it reports each context's
+// answer once (the registered one's result, and the unknown of each never registered) with its send
+// and answer times, sends no registration, and closes. Catches: an end that skips a context's
+// retirement, or retires the contexts one after another.
 func TestLibsVSendDialTheEndRetiresThreeContextsAtOnce(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, true)
@@ -839,10 +999,35 @@ func TestLibsVSendDialTheEndRetiresThreeContextsAtOnce(t *testing.T) {
 	for _, ctx := range contexts[1:] {
 		proxy.Withhold(serviceSubject(t, listenerwire.CatchupVerbRegister, ctx), "")
 	}
-	s := r.start([]string{proxy.URL()}, "nativeclient-"+t.Name())
+	tap := newWireTap()
+	s := r.startWith([]string{proxy.URL()}, "nativeclient-"+t.Name(), tap.on)
 	r.moveTo(s, "DOCS", "INFRA")
 	r.moveTo(s, "DOCS")
-	report := endedWell(t, testwait.Receive(t, "the session's end", endOf(t, s)))
+	held := make([]*testnats.Withheld, len(contexts))
+	for i, ctx := range contexts {
+		held[i] = proxy.Withhold(serviceSubject(t, listenerwire.CatchupVerbRetire, ctx), "")
+	}
+	reports := endOf(t, s)
+	r.until("a retirement held back", func() bool {
+		return slices.ContainsFunc(held, func(w *testnats.Withheld) bool {
+			select {
+			case <-w.Held():
+				return true
+			default:
+				return false
+			}
+		})
+	})
+	r.flushed(s)
+	for _, ctx := range contexts {
+		if n := len(sentOn(tap.carried.all(), serviceSubject(t, listenerwire.CatchupVerbRetire, ctx))); n != 1 {
+			t.Fatalf("before any retirement was answered the end sent %d retirements of context %s, want one of each of %q", n, ctx, contexts)
+		}
+	}
+	for _, w := range held {
+		w.Release()
+	}
+	report := endedWell(t, testwait.Receive(t, "the session's end", reports))
 	reported := map[string]nativeclient.RetirementReport{}
 	var firstAnswer time.Time
 	for _, rt := range report.Retirements {
@@ -976,11 +1161,13 @@ func unreadableRetirement(id string) []byte {
 // service, to a tail check the proxy holds back until the session's end has sent the context's
 // retirement, which the proxy holds too. The session takes the answer (its view no longer
 // registered), sends no registration during or after its end, and closes once the retirement goes
-// on; a running session of the context given the same answer registers it again, the one
+// on; a running session of the context given the same answer reports the gap once, which the host
+// holds with no registration acknowledging a binding on the session's wire meanwhile, and then
+// registers the context again, acknowledging the challenge's binding under a new change id, the one
 // registration of it the proxy saw. The third subtest ends a session of three contexts with a
 // reconnect recovery pending (endWithAPendingReconnect). Catches: an end that keeps the
-// re-registration after a retired or unknown tail answer, and one that lets a pending reconnect
-// recovery register.
+// re-registration after a retired or unknown tail answer, a running session that registers before
+// its host's report succeeds, and one that lets a pending reconnect recovery register.
 func TestLibsVSendDialNoRegistrationDuringTheEndAfterRetiredAndUnknownTailAnswers(t *testing.T) {
 	t.Parallel()
 	for _, code := range []listenerwire.CatchupRefusalCode{listenerwire.CatchupRefusalRetired, listenerwire.CatchupRefusalUnknown} {
@@ -1021,13 +1208,24 @@ func TestLibsVSendDialNoRegistrationDuringTheEndAfterRetiredAndUnknownTailAnswer
 				t.Fatalf("the ending session registered its context %d times", n)
 			}
 
-			running := r.start([]string{proxy.URL()}, "nativeclient-running-"+t.Name())
+			r.host.reportHold = make(chan struct{})
+			tap := newWireTap()
+			running := r.startWith([]string{proxy.URL()}, "nativeclient-running-"+t.Name(), tap.on)
+			r.unregisteredWhileTheReportIsHeld(running, tap, r.ctx)
 			r.view(running, "the running session's new registration in force", func(v nativeclient.ContextView) bool {
 				return v.Registered && v.RegistrationSeq != r.registration
 			})
 			if n := publishedOf(proxy.TakeSubjects(t), register); n != 1 {
 				t.Fatalf("the context was registered %d times, want once, by the running session", n)
 			}
+			kind := nativeclient.GapContextUnknown
+			if code == listenerwire.CatchupRefusalRetired {
+				kind = nativeclient.GapContextRetired
+			}
+			if gaps := r.contextGaps(); len(gaps) != 1 || gaps[0].Kind != kind {
+				t.Fatalf("the host was shown context gaps %+v, want the running session's one %s report", gaps, kind)
+			}
+			acknowledgedAnew(t, tap, r.ctx)
 		})
 	}
 	t.Run("three contexts and a pending reconnect", endWithAPendingReconnect)

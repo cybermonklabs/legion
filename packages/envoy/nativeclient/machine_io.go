@@ -562,7 +562,7 @@ const (
 	// An operator replay's frame whose replay header names no operator identity counts too, with
 	// Detail native.RefusalInvalidHeader. A frame whose Envoy-Mailbox-Predecessor value
 	// native.ParseMailboxPredecessor refuses counts too, with Detail native.RefusalInvalidHeader,
-	// and a withheld item that carries a body, with Detail native.GapKindWithheld.
+	// and a withheld item that carries a body, with Detail native.RefusalForbiddenBody.
 	CountFrameRefused = "frame_refused"
 	// CountWrongMailbox: the frame names a mailbox the context may not read.
 	CountWrongMailbox = "wrong_mailbox"

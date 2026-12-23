@@ -200,10 +200,12 @@ func restoredTailJSON(request, through string) []byte {
 }
 
 // The agent-stream control subject takes a message with no reply subject only as the exact watch
-// control, and a replay, history or interrupt request only with a reply subject; the host's
-// answer to a request goes to its reply subject. Catches: a session that takes any message on its
-// control subject (an injected publish acknowledgement), that requires a reply for watch, that
-// takes a request with no reply subject, or that loosens the control's shape.
+// control, and a replay, history or interrupt request only with a reply subject. The host's answer
+// to a request goes to its reply subject once, its answer to a watch goes nowhere, and a request
+// with no reply subject is counted and reaches no host call. Catches: a session that takes any
+// message on its control subject (an injected publish acknowledgement), that requires a reply for
+// watch, that takes a request with no reply subject, that loosens the control's shape, that answers
+// a request twice or on another subject, or that publishes the host's answer to a watch.
 func TestAControlIsTakenAsAReplylessWatchOrAsARequestWithAReply(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -237,20 +239,53 @@ func TestAControlIsTakenAsAReplylessWatchOrAsARequestWithAReply(t *testing.T) {
 
 	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
 	r.host.answer = []byte(`{"history":[]}`)
-	r.inject(&nats.Msg{Subject: controlSubject(), Data: []byte(`{"stream":"KV_envoy_presence","seq":3}`)})
-	r.countOf(nativeclient.CountControlRefused, 1)
-	r.inject(&nats.Msg{Subject: controlSubject(), Data: []byte(`{"v":1,"type":"replay"}`)})
-	r.countOf(nativeclient.CountControlRefused, 2)
-	r.inject(&nats.Msg{Subject: controlSubject(), Data: []byte(`{"v":1,"type":"watch"}`)})
-	if c := r.hostCall(1).control; c == nil || c.Kind != nativeclient.ControlWatch {
-		t.Fatalf("the host's first call is %+v, want the watch control", c)
+	const reply = "_INBOX.dispatch.replay"
+	acknowledgement := []byte(`{"stream":"KV_envoy_presence","seq":3}`)
+	replay := []byte(`{"v":1,"type":"replay"}`)
+	_, replyless := nativeclient.DecodeControl(&nats.Msg{Data: replay})
+	if replyless == nil {
+		t.Fatal("the decoder took a replay with no reply subject")
 	}
-	r.inject(&nats.Msg{Subject: controlSubject(), Reply: "_INBOX.dispatch.replay", Data: []byte(`{"v":1,"type":"replay"}`)})
-	if c := r.hostCall(2).control; c == nil || c.Kind != nativeclient.ControlReplay {
-		t.Fatalf("the host's second call is %+v, want the replay control", c)
+	// The session judges its control messages in the order they come, so the acknowledgement sent
+	// last is counted after every control before it: the second refusal is the replyless replay's,
+	// or that acknowledgement's where the session took the replay.
+	for _, msg := range []*nats.Msg{{Data: acknowledgement}, {Data: replay}, {Data: []byte(`{"v":1,"type":"watch"}`)}, {Reply: reply, Data: replay}, {Data: acknowledgement}} {
+		msg.Subject = controlSubject()
+		r.inject(msg)
 	}
-	if answer := r.publishedOn("_INBOX.dispatch.replay", 1); string(answer.msg.Data) != `{"history":[]}` {
-		t.Fatalf("the replay's answer is %q, want the host's", answer.msg.Data)
+	if c := r.countOf(nativeclient.CountControlRefused, 2); c.Detail != replyless.Error() {
+		t.Fatalf("the second control refused was counted %+v, want the replay with no reply subject, refused as %q", c, replyless)
+	}
+	r.hostCall(2)
+	awaitRecorded(t, "the host's answer published", r.published, func(all []published) (published, bool) {
+		i := slices.IndexFunc(all, func(p published) bool { return bytes.Equal(p.msg.Data, r.host.answer) })
+		return published{}, i >= 0
+	})
+	// Close returns once each host call that the session started, and the publish after it, has
+	// ended, and a publish that reached a closed connection is in afterClose, so the controls made no
+	// call and no publish beyond what these read.
+	if err := r.s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	for _, c := range r.host.calls.all() {
+		if c.control == nil {
+			t.Fatalf("the host was shown %+v, want controls alone", c)
+		}
+		kinds = append(kinds, c.control.Kind)
+	}
+	slices.Sort(kinds)
+	if !slices.Equal(kinds, []string{nativeclient.ControlReplay, nativeclient.ControlWatch}) {
+		t.Fatalf("the host was called for the controls %q, want the watch and the replay with a reply subject, once each", kinds)
+	}
+	var answers []string
+	for _, p := range append(r.published.all(), r.afterClose.all()...) {
+		if p.msg.Subject == reply || p.msg.Subject == "" || bytes.Equal(p.msg.Data, r.host.answer) {
+			answers = append(answers, fmt.Sprintf("%s on %q", p.msg.Data, p.msg.Subject))
+		}
+	}
+	if want := []string{fmt.Sprintf("%s on %q", r.host.answer, reply)}; !slices.Equal(answers, want) {
+		t.Fatalf("the session published %q for the controls, want %q: the host's answer once, on the replay's reply subject, and nothing for the watch", answers, want)
 	}
 }
 

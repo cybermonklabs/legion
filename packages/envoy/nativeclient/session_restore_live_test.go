@@ -950,14 +950,20 @@ func TestLibsVRestoreMoveACrashAtAnyStepOfHandlingLosesNoMessage(t *testing.T) {
 }
 
 // libs-v-restore-move-go, "return" (libs-v-restore-move: "retired/unknown return with follows/one
-// gap"), with the mutant "dropped follows". The context's registration, made with one follow, is
-// retired by the real service (a retirement committed on its head) or unknown to it (its head key
-// deleted, as collection deletes it), and the session's host holds two follows. The session shows
-// the host one gap, context_retired or context_unknown, then the copy stored meanwhile, and
-// nothing more; it sends one registration, carrying the host's follows, and the real service
+// gap"), with the mutant "dropped follows", and the order the Verification's preamble sets: a
+// library that registers before its host's report succeeds fails. The context's registration, made
+// with one follow, is retired by the real service (a retirement committed on its head) or unknown
+// to it (its head key deleted, as collection deletes it), and the session's host holds two
+// follows. The host holds its answer to the report (fakeHost.reportHold), and while it holds it no
+// registration is on the session's wire (unregisteredWhileTheReportIsHeld). Then the session shows
+// the host the copy stored meanwhile, and nothing more; it sends one registration, which
+// acknowledges the binding of the challenge it was given under a change id it never sent and no
+// record of the context holds (acknowledgedAnew), and carries the host's follows; the real service
 // commits the new registration in force with them, the one the session reads under. Catches: a
-// session that registers again with no follows or the old ones, which leaves the context following
-// nothing it held, and one that shows the return as no gap or as more than one.
+// session that registers before its host's report succeeds, one that registers again with no
+// follows or the old ones, which leaves the context following nothing it held, one that
+// acknowledges another binding or reuses a change id, and one that shows the return as no gap or as
+// more than one.
 func TestLibsVRestoreMoveARetiredOrUnknownReturnRegistersWithTheFollowsAndShowsOneGap(t *testing.T) {
 	t.Parallel()
 	follows := []string{liveSendSubject, contracts.DispatchIssueSubject("INFRA", "INFRA-1", "comment")}
@@ -971,12 +977,20 @@ func TestLibsVRestoreMoveARetiredOrUnknownReturnRegistersWithTheFollowsAndShowsO
 			if code == listenerwire.CatchupRefusalUnknown {
 				kind = nativeclient.GapContextUnknown
 			}
+			var recorded []string
+			for _, record := range r.writer.Records(liveSession, r.ctx) {
+				if record.Value != nil {
+					recorded = append(recorded, record.Value.Change.ID, record.Value.Registration.ID)
+				}
+			}
 			seq := r.store(1)
 			tap := newWireTap()
+			r.host.reportHold = make(chan struct{})
 			s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
 				tap.on(cfg)
 				cfg.Topics = slices.Clone(follows)
 			})
+			r.unregisteredWhileTheReportIsHeld(s, tap, r.ctx)
 			want := []string{"gap " + kind + " " + r.writer.MailboxIdentity(), copyLine(seq, 1)}
 			r.hostShown(0, want...)
 			v := r.awaitView(s, "the copy's write under the registration again", func(v nativeclient.ContextView) bool {
@@ -990,9 +1004,9 @@ func TestLibsVRestoreMoveARetiredOrUnknownReturnRegistersWithTheFollowsAndShowsO
 			if len(sent) != 1 {
 				t.Fatalf("the session sent %d registrations, want one", len(sent))
 			}
-			request, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterRequest](sent[0].body)
-			if err != nil {
-				t.Fatalf("the registration %q: %v", sent[0].body, err)
+			request := acknowledgedAnew(t, tap, r.ctx)
+			if slices.Contains(recorded, request.Change) {
+				t.Fatalf("the registration again went under change %s, which a record of the context holds, want a new one", request.Change)
 			}
 			if !slices.Equal(request.Topics, follows) {
 				t.Fatalf("the registration again carries the follows %q, want the host's %q", request.Topics, follows)
@@ -1013,10 +1027,10 @@ const replayIdentity = "operator-replay"
 // asks the real service's replay of the context's mailbox from its start, and the service sends a
 // replay frame of each copy on the context's live subject. The host gets copies 1 and 2 again,
 // each marked with the operator's identity, and shows them as replays; the session writes nothing
-// for them, so copy 3, stored next, is the next receipt the session writes, at repeats 0, and the
-// agent was shown each publication once beside the two replays. Catches: a session that writes a
-// position, or raises repeats, for a replay's copy, or that hands it to the host unmarked, which
-// the host takes for a retry of a handled message.
+// for them, so the one position write it sends after copy 2's receipt is copy 3's, stored next, at
+// repeats 0, and the agent was shown each publication once beside the two replays. Catches: a
+// session that writes a position, of any outcome, or raises repeats, for a replay's copy, or that
+// hands it to the host unmarked, which the host takes for a retry of a handled message.
 func TestLibsVRestoreMoveAnOperatorReplayReachesTheHostAsAReplayAndMovesNoPosition(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, true)
@@ -1059,6 +1073,17 @@ func TestLibsVRestoreMoveAnOperatorReplayReachesTheHostAsAReplayAndMovesNoPositi
 	seqs = append(seqs, r.copyIn(r.ctx, ps[2], ""))
 	r.hostShown(4, copyLine(seqs[2], 3))
 	awaitReceipts(t, tap, r.ctx, true, receiptLine(seqs[0], native.OutcomeHandled, 0), receiptLine(seqs[1], native.OutcomeHandled, 0), receiptLine(seqs[2], native.OutcomeHandled, 0))
+	written := positionsWritten(t, tap.carried.all(), r.ctx)
+	last := slices.IndexFunc(written, func(p native.NativePosition) bool {
+		return p.MailboxSeq == seqs[1] && p.Outcome == native.OutcomeHandled
+	})
+	if after := written[last+1:]; len(after) != 1 || after[0].MailboxSeq != seqs[2] || after[0].Outcome != native.OutcomeHandled || after[0].Repeats != 0 {
+		lines := make([]string, len(after))
+		for i, p := range after {
+			lines[i] = fmt.Sprintf("%s, repeats %d", writeLine(p), p.Repeats)
+		}
+		t.Fatalf("after copy %d's receipt the session wrote\n%s\nwant copy %d's receipt alone: the replays write no position", seqs[1], strings.Join(lines, "\n"), seqs[2])
+	}
 	host.shownOnce(t, ps...)
 	replays := 0
 	for _, m := range host.shown.all() {
@@ -1142,9 +1167,12 @@ func TestLibsVRestoreMoveNoEmptyBodyIsSentOrShownToTheHost(t *testing.T) {
 
 // libs-v-merged-view-go, markerless forced restart case 4, both runs, on the real catch-up service,
 // whose tail answer names restored_through from the stream's recovery record. N stays connected
-// across the restore, so its first frame under the new identity starts the one tail read.
-// Catches: waiting for a marker before taking the identity, the old position or watermark kept,
-// activation at the kept marker, which loses the owed sibling copy, and a handled copy shown again.
+// across the restore, so its first frame under the new identity starts the one tail read: the
+// proxy holds that request while the new stream holds that one frame of N's, and the frames stored
+// after it start no other. Catches: a library that starts the tail read at a later frame, or one
+// for each frame, waiting for a marker before taking the identity, the old position or watermark
+// kept, activation at the kept marker, which loses the owed sibling copy, and a handled copy shown
+// again.
 func TestLibsVMarkerlessRestoreRestartsTheViewBeforeCopiesAndKeepsTheHostsDigestRecord(t *testing.T) {
 	t.Parallel()
 	for _, kept := range []bool{false, true} {
@@ -1217,7 +1245,16 @@ func runMarkerlessRestore(t *testing.T, keptMarker, unavailable bool) {
 	if unavailable {
 		setRestoreMetadata(t, r, identity, "{")
 	}
-	rebuilt := []uint64{r.copyIn(r.ctx, P, ""), r.copyIn(r.ctx, U, ""), r.copyIn(r.ctx, p3, "")}
+	rebuilt := []uint64{r.copyIn(r.ctx, P, "")}
+	r.awaitView(s, "N's first frame under the new identity taken", func(v nativeclient.ContextView) bool {
+		return slices.Contains(v.Live, rebuilt[0])
+	})
+	r.flushed(s)
+	if n := len(sentOn(tap.carried.all(), tailSubject)) - tailsBefore; n != 1 {
+		t.Fatalf("N's first frame under the new identity started %d tail reads, want one", n)
+	}
+	testwait.Receive(t, "the tail request N's first frame under the new identity started", hold.Held())
+	rebuilt = append(rebuilt, r.copyIn(r.ctx, U, ""), r.copyIn(r.ctx, p3, ""))
 	var owed uint64
 	if keptMarker {
 		owed = r.copyIn(contextOf(t, "DOCS", "INFRA"), sibling, "")
@@ -1236,7 +1273,10 @@ func runMarkerlessRestore(t *testing.T, keptMarker, unavailable bool) {
 			t.Fatalf("markerless mailbox contains %s at %d: %v", marker, seq, item.Header)
 		}
 	}
-	testwait.Receive(t, "the first new-identity frame's tail request", hold.Held())
+	r.awaitView(s, "N's later frames under the new identity taken", func(v nativeclient.ContextView) bool {
+		return slices.Contains(v.Live, copiedAgain)
+	})
+	r.flushed(s)
 	if n := len(sentOn(tap.carried.all(), tailSubject)) - tailsBefore; n != 1 {
 		t.Fatalf("the new stream's frames started %d tail reads before an answer, want one", n)
 	}
@@ -1467,22 +1507,31 @@ func TestLibsVRestoreBoundaryAbsentAndZeroActivateAtTheirOwnMarkers(t *testing.T
 	}
 }
 
-// libs-v-restore-move-go reload-state case and its three added contexts on the real service and a
-// role-service stand-in. Each own-mailbox retention gap names exactly the issue state of the
-// applied follows; the role gap names none, and the held follow change is not applied. Expected
-// rows are written by hand from the shared classification's rules. Each gap report is compared
-// whole: its kind, its range, its stream identity, the role gap's marker and its reload list, and
-// no other field. The context's next stored copy is the next thing the host is shown after the
-// direct mail. Catches: a gap report that names a lost message by its position or digest, or sets
-// any other field; and a library that, because the list is not empty, gives the host a copy for
-// the gap or reports the gap again as resolved.
+// libs-v-restore-move-go reload-state case, its second run and its three added contexts on the real
+// service and a role-service stand-in. Each own-mailbox retention gap names exactly the issue state
+// of the applied follows; the role gap names none, and the held follow change is not applied. In
+// the first run the document followed is of DOCS, a project no other follow names, so naming it
+// adds an entry; in the second the context follows only a GitHub repository and a Dispatch
+// document, beside its direct mail and the role mail it holds, and its gap report names nothing.
+// Expected rows are written by hand from the shared classification's rules. Each gap report is
+// compared whole: its kind, its range, its stream identity, the role gap's marker and its reload
+// list, and no other field. The context's next stored copy is the next thing the host is shown
+// after the direct mail. Catches: a library that names the document or the GitHub follow, direct
+// mail or role mail as reloadable; a gap report that names a lost message by its position or
+// digest, or sets any other field; and a library that, because the list is not empty, gives the
+// host a copy for the gap or reports the gap again as resolved.
 func TestLibsVRestoreMoveGapReloadStateUsesOnlyAppliedIssueFollows(t *testing.T) {
 	t.Parallel()
+	const (
+		document = "notifications.dispatch.document.DOCS.design.updated"
+		github   = "notifications.github.example.repo.>"
+	)
 	for _, tc := range []struct {
 		name    string
 		follows []string
 		want    []nativeclient.IssueState
-		mixed   bool
+		// role holds a role mailbox, which meets a gap; pending holds a follow change unapplied.
+		role, pending bool
 	}{
 		{
 			name: "mixed-applied-and-pending",
@@ -1491,8 +1540,8 @@ func TestLibsVRestoreMoveGapReloadStateUsesOnlyAppliedIssueFollows(t *testing.T)
 				"notifications.dispatch.issue.INFRA-2.>",
 				"notifications.dispatch.issue.INFRA.>",
 				"notifications.dispatch.issue.*.*.>",
-				"notifications.dispatch.document.INFRA.design.updated",
-				"notifications.github.example.repo.>",
+				document,
+				github,
 			},
 			want: []nativeclient.IssueState{
 				{Kind: "scope"},
@@ -1500,8 +1549,10 @@ func TestLibsVRestoreMoveGapReloadStateUsesOnlyAppliedIssueFollows(t *testing.T)
 				{Kind: "issue", Project: "INFRA", Key: "INFRA-1"},
 				{Kind: "issue", Project: "INFRA", Key: "INFRA-2"},
 			},
-			mixed: true,
+			role:    true,
+			pending: true,
 		},
+		{name: "github-document-direct-and-role-mail", follows: []string{github, document}, role: true},
 		{name: "project-event-filter", follows: []string{"notifications.dispatch.issue.QA.*.comment.created"},
 			want: []nativeclient.IssueState{{Kind: "project", Project: "QA"}}},
 		{name: "old-wildcard-filter", follows: []string{"notifications.dispatch.issue.*.comment.created"},
@@ -1526,7 +1577,7 @@ func TestLibsVRestoreMoveGapReloadStateUsesOnlyAppliedIssueFollows(t *testing.T)
 			readHold := proxy.Withhold(serviceSubject(t, listenerwire.CatchupVerbCatchup, r.ctx), "")
 			defer readHold.Release()
 			var role *roleService
-			if tc.mixed {
+			if tc.role {
 				role = newRoleService(r)
 			}
 			s := r.startWith([]string{proxy.URL()}, "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
@@ -1538,7 +1589,7 @@ func TestLibsVRestoreMoveGapReloadStateUsesOnlyAppliedIssueFollows(t *testing.T)
 			testwait.Receive(t, "the initial read held before its retention gap", readHold.Held())
 			var followDone <-chan error
 			cancel := func() {}
-			if tc.mixed {
+			if tc.pending {
 				followHold := proxy.Withhold(serviceSubject(t, listenerwire.CatchupVerbFollow, r.ctx), "")
 				defer followHold.Release()
 				var ctx context.Context
@@ -1592,6 +1643,8 @@ func TestLibsVRestoreMoveGapReloadStateUsesOnlyAppliedIssueFollows(t *testing.T)
 					wanted, _ := json.Marshal(want.RoleGap)
 					t.Fatalf("role gap %+v %s with reloadable state %+v, want %+v %s: retention (4,9] under its marker 12 and no reloadable state", g, got, state, want, wanted)
 				}
+			}
+			if tc.pending {
 				pendingTopic(t, "the unapplied follow", followDone)
 				cancel()
 				if err := testwait.Receive(t, "the cancelled follow caller", followDone); !errors.Is(err, context.Canceled) {

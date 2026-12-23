@@ -156,6 +156,30 @@ func (r *sessionRig) requireRefused(what string, p published, body string) {
 	}
 }
 
+// ownAnswer is body, an answer's shared vector, with each place it names id, the vector's request
+// id, naming own instead: the id of a request the session's machine sent, so the machine takes
+// body as that request's answer and acts on what the session decoded of it.
+func ownAnswer(body, id, own string) string {
+	return strings.ReplaceAll(body, `"`+id+`"`, `"`+own+`"`)
+}
+
+// vectorRetry is the retry_after_ms of the shared vectors' unavailable answers, 1000.
+const vectorRetry = time.Second
+
+// shortRetry gives a rig's session a Periods.Retry of a millisecond, below vectorRetry, so the
+// retry an unavailable answer arms is the interval the session decoded.
+func shortRetry(cfg *nativeclient.SessionConfig) {
+	cfg.Periods.Retry = time.Millisecond
+}
+
+// retriesAfter fails t unless the session armed a timer for wait after its clock's moment.
+func (r *sessionRig) retriesAfter(what string, wait time.Duration) {
+	r.t.Helper()
+	if want := r.clock.Now().Add(wait); !slices.Contains(r.clock.Armed(), want) {
+		r.t.Fatalf("after %s the session's timers are armed for %v, want its retry at %v, the answer's retry_after_ms from now", what, r.clock.Armed(), want)
+	}
+}
+
 // serviceSubject is the rig's context's subject of catch-up verb.
 func (r *sessionRig) serviceSubject(verb listenerwire.CatchupVerb) string {
 	r.t.Helper()
@@ -196,10 +220,15 @@ func vectorBinding(t *testing.T) *native.ContextBinding {
 // the registration, a follow and an unfollow, the retirement and the dead letter, with the
 // catch-up gap, the challenge, the context commit answer and the context refusal they carry; and a
 // challenge whose members, or its binding's, come in another order or padded with white space is
-// taken as its canonical text, whose binding the next registration acknowledges. Each subtest is
-// one form, and fails when that form's codec in listenerwire writes or reads a member the vector
-// does not hold. Catches: a library that writes or reads any of them through a codec of its own,
-// or through no codec at all, whose output the swap leaves where the vector is.
+// taken as its canonical text, whose binding the next registration acknowledges. An optional member
+// of an answer, which a body's decoder passes over when it finds it under no name it reads, is held
+// by what the session's machine does with its decoded value, the vector being the answer of a
+// request the machine sent: the restore's restored_through bounds the context's activation, an
+// unavailable answer's retry_after_ms times its retry, and a registration result's accounted_at is
+// the watermark the context takes. Each subtest is one form, and fails when that form's codec in
+// listenerwire writes or reads a member the vector holds under another name. Catches: a library
+// that writes or reads any of them through a codec of its own, or through no codec at all, whose
+// output the swap leaves where the vector is.
 func TestTheLibraryCodecsOfTheCatchupRequestsAndAnswers(t *testing.T) {
 	t.Parallel()
 	start := func(t *testing.T) *sessionRig {
@@ -236,6 +265,40 @@ func TestTheLibraryCodecsOfTheCatchupRequestsAndAnswers(t *testing.T) {
 			p := r.applied(nativeclient.SendTail{Context: r.ctx, Request: listenerwire.CatchupTailRequest{RequestID: vectorRequestID}}, subject, i+2)
 			r.requireTaken("the tail answer "+name, p, catchupVector(t, "CatchupTailAnswer", name))
 		}
+
+		// The vectors' restore, as the answer of the session's own tail check: a new identity at tail
+		// 55 whose restored_through is 40. Once the host holds the stream_replaced gap the view reads
+		// the new stream from read_seq 0, and a rebuild_complete marker activates the context only
+		// above restored_through: not at 40, and at 41.
+		const restored, through = "fedcba9876543210fedcba9876543210", 40
+		r = start(t)
+		p := r.requestOf(listenerwire.CatchupVerbTail, 1)
+		r.requireTaken("the tail answer of a restore", p, ownAnswer(catchupVector(t, "CatchupTailAnswer", "an identity a restore created, with restored_through below the tail"), vectorRequestID, r.tailRequest(p)))
+		read := r.catchupRequest(r.requestOf(listenerwire.CatchupVerbCatchup, 1))
+		if read.ReadSeq == nil || *read.ReadSeq != 0 || read.MailboxStreamID != restored {
+			t.Fatalf("after the restore's tail answer the session read %+v, want its merged view under %s from read_seq 0", read, restored)
+		}
+		last := uint64(0)
+		for _, seq := range []uint64{through, through + 1} {
+			r.frame(serviceFrame(t, rebuildMarkerHeader(restored), r.mailbox, seq, restored, read.RequestID, last, nil))
+			last = seq
+			testwait.Until(t, "the rebuild_complete marker passed", func() (nativeclient.ContextView, bool) {
+				v, err := r.s.View(testwait.Context(t))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return v, v.ReadSeq >= seq
+			})
+			if point, known := nativeclient.SessionActivationPoint(r.s, r.ctx); known != (seq > through) || (known && point != seq) {
+				t.Fatalf("after the rebuild_complete marker at %d the activation is (%d, %t), want the first such marker above the vector's restored_through %d", seq, point, known, through)
+			}
+		}
+
+		// The vectors' unavailable answer to the session's own tail check.
+		r = startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), shortRetry)
+		p = r.requestOf(listenerwire.CatchupVerbTail, 1)
+		r.requireTaken("the tail answer unavailable", p, ownAnswer(catchupVector(t, "CatchupTailAnswer", "unavailable"), vectorRequestID, r.tailRequest(p)))
+		r.retriesAfter("the tail answer unavailable", vectorRetry)
 	})
 
 	t.Run("CatchupCatchupRequest", func(t *testing.T) {
@@ -258,6 +321,13 @@ func TestTheLibraryCodecsOfTheCatchupRequestsAndAnswers(t *testing.T) {
 			p := r.applied(nativeclient.SendCatchup{Context: r.ctx, Request: listenerwire.CatchupCatchupRequest{RequestID: vectorRequestID, MailboxSeq: &seq}}, subject, i+1)
 			r.requireTaken("the read's answer "+name, p, catchupVector(t, "CatchupCatchupAnswer", name))
 		}
+
+		// The vectors' unavailable answer to the session's own connect read.
+		r = startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), shortRetry)
+		r.answerTail(r.requestOf(listenerwire.CatchupVerbTail, 1), 2)
+		p := r.requestOf(listenerwire.CatchupVerbCatchup, 1)
+		r.requireTaken("the read's answer unavailable", p, ownAnswer(catchupVector(t, "CatchupCatchupAnswer", "unavailable"), vectorRequestID, r.catchupRequest(p).RequestID))
+		r.retriesAfter("the read's answer unavailable", vectorRetry)
 	})
 
 	t.Run("CatchupInheritedRequest", func(t *testing.T) {
@@ -285,6 +355,21 @@ func TestTheLibraryCodecsOfTheCatchupRequestsAndAnswers(t *testing.T) {
 			p := r.applied(nativeclient.SendInherited{Context: r.ctx, Request: listenerwire.CatchupInheritedRequest{Request: "0f1e2d3c4b5a69788796a5b4c3d2e1f0", Progress: native.ProgressReport{}}}, subject, i+1)
 			r.requireTaken("the inherited read's answer "+name, p, catchupVector(t, "CatchupInheritedAnswer", name))
 		}
+
+		// The vectors' unavailable answer to the session's own inherited read, which a tail answer
+		// naming predecessor mail starts.
+		r = startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), shortRetry)
+		tail := r.requestOf(listenerwire.CatchupVerbTail, 1)
+		answerOn(r, tail, listenerwire.CatchupTailAnswer{RequestID: r.tailRequest(tail), Result: &listenerwire.CatchupTailResult{
+			MailboxStreamID: streamA, TailSeq: 2, TailAt: r.clock.Now(), PredecessorMail: true, Registration: tailRegistration(streamA, r.clock.Now()),
+		}}, listenerwire.EncodeCatchup[listenerwire.CatchupTailAnswer])
+		p := r.requestOf(listenerwire.CatchupVerbInherited, 1)
+		req, err := listenerwire.DecodeCatchup[listenerwire.CatchupInheritedRequest](p.msg.Data)
+		if err != nil {
+			t.Fatalf("the inherited read does not decode: %v", err)
+		}
+		r.requireTaken("the inherited read's answer unavailable", p, ownAnswer(catchupVector(t, "CatchupInheritedAnswer", "unavailable"), "0f1e2d3c4b5a69788796a5b4c3d2e1f0", req.Request))
+		r.retriesAfter("the inherited read's answer unavailable", vectorRetry)
 	})
 
 	t.Run("ContextChallengeReportKey", func(t *testing.T) {
@@ -343,6 +428,33 @@ func TestTheLibraryCodecsOfTheCatchupRequestsAndAnswers(t *testing.T) {
 			RequestID: vectorRequestID, Change: vectorChange, Scope: "projects", Projects: []string{"INFRA"}, Topics: []string{originTopic},
 		}}, r.serviceSubject(listenerwire.CatchupVerbRegister), 1)
 		r.requireTaken("the registration's result", p, catchupVector(t, "CatchupRegisterResult", "a first registration with no watermark"))
+
+		// The vectors' registration whose sources all hold a watermark, as the result of the
+		// session's own first registration, whose change id is the vectors', on the identity its tail
+		// check named: the context takes the result's pair and its first watermark, accounted_seq
+		// 1010 at its accounted_at.
+		change, err := hex.DecodeString(vectorChange)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r = startSessionRig(t, nil, func(cfg *nativeclient.SessionConfig) {
+			cfg.Activated = false
+			cfg.Random = io.MultiReader(bytes.NewReader(change), rand.Reader)
+		})
+		const identity = "n7Kd2pQwZr9xLmTa"
+		tail := r.requestOf(listenerwire.CatchupVerbTail, 1)
+		answerOn(r, tail, listenerwire.CatchupTailAnswer{RequestID: r.tailRequest(tail), Result: &listenerwire.CatchupTailResult{
+			MailboxStreamID: identity, TailSeq: 1186, TailAt: r.clock.Now(), Registration: tailRegistration(identity, r.clock.Now()),
+		}}, listenerwire.EncodeCatchup[listenerwire.CatchupTailAnswer])
+		r.requireTaken("the result of the session's registration", r.requestOf(listenerwire.CatchupVerbRegister, 1), catchupVector(t, "CatchupRegisterResult", "a registration whose sources all hold a watermark"))
+		accountedAt := time.Date(2026, 12, 11, 22, 37, 0, 123456789, time.UTC)
+		v, err := r.s.View(testwait.Context(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !v.Registered || v.RegistrationSeq != 4210 || v.MailboxStreamID != identity || v.AccountedSeq != 1010 || !v.AccountedAt.Equal(accountedAt) {
+			t.Fatalf("after the registration's result the context holds %+v, want registration 4210 with the result's watermark 1010 at %v under %s", v, accountedAt, identity)
+		}
 	})
 
 	t.Run("ContextChallenge", func(t *testing.T) {

@@ -409,6 +409,93 @@ func TestLibsVProtocolInheritedRefusalLostAcknowledgementRestartUsesRealIntake(t
 	inheritedNoNativeReceipts(t, r, again)
 }
 
+// libs-v-protocol-go, the inherited family-refusal case under an intake that refuses the form,
+// against the real catch-up service and its real dead-letter intake: P's mailbox holds a direct
+// copy, then an instruction addressed to P. The direct copy reaches the host, and the instruction
+// goes to the intake as the session's refusal of P's copy. While that request is held, the chain
+// ends P's mail at the instruction's stored time, so the intake no longer takes P's copy as one the
+// session may refuse and answers copy_not_found. The session counts that refusal and asks again a
+// heartbeat later, and the intake refuses again: the copy stays pending, with no record of it, the
+// progress the session reports and catch-up stores staying at the direct copy, no refused
+// position written, and the host shown the direct copy alone. Catches: a library that takes the
+// intake's refusal as the end of the refusal and passes the copy, which loses it with no record.
+func TestLibsVProtocolAnInheritedRefusalTheIntakeRefusesStaysPending(t *testing.T) {
+	t.Parallel()
+	r := newLiveRig(t, false)
+	r.position()
+	chains := catchuptest.NewChains()
+	inheritedChain(chains, inheritedP)
+	catchuptest.StartWith(t, r.cluster, func(cfg *catchup.Config) { cfg.Chain = chains })
+	pctx := inheritedContext(t, inheritedP)
+	prior := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: inheritedP, ContextID: pctx, Data: r.envelope(1)})
+	instruction := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: inheritedP, ContextID: pctx, OriginSubject: familySubject(t, inheritedP, native.AgentInputInstruction), Data: r.envelope(2)})
+	stored, err := (&bus.Client{Conn: r.operator.Conn()}).MessageAt(testwait.Context(t), native.MailboxStream, instruction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadLetter := serviceSubject(t, listenerwire.CatchupVerbDeadLetter, r.ctx)
+	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
+	held := proxy.Withhold(deadLetter, "")
+	host, tap := r.durableHost(), newWireTap()
+	r.startWith([]string{proxy.URL()}, "inherited-refusal-refused", func(cfg *nativeclient.SessionConfig) { tap.on(cfg); cfg.Host = host.run(nil) })
+	r.awaitHeld("the instruction's refusal held before the real intake", held, 1)
+	chains.Set(liveSession, catchup.ChainRow{Successor: liveSession, Predecessor: inheritedP, State: catchup.PredecessorGone, EffectiveEnd: stored.Time})
+	held.Release()
+
+	refused := func(n int) {
+		t.Helper()
+		r.until(fmt.Sprintf("the intake's refusal of attempt %d of the instruction's dead letter counted", n), func() bool {
+			count := 0
+			for _, c := range r.counts.all() {
+				if c.Reason == nativeclient.CountRefusal && c.Detail == string(listenerwire.CatchupRefusalCopyNotFound) {
+					count++
+				}
+			}
+			return count >= n
+		})
+		if letters := r.deadLetters(); len(letters) != 0 {
+			t.Fatalf("the intake that refused the instruction's dead letter holds records %+v", letters)
+		}
+		inheritedReportedPast(t, tap, r.ctx, inheritedP, instruction)
+		for _, p := range positionsWritten(t, tap.carried.all(), r.ctx) {
+			if p.Outcome == native.OutcomeRefused {
+				t.Fatalf("the session wrote a refused position %+v while its refusal had no record", p)
+			}
+		}
+	}
+	refused(1)
+	tail := serviceSubject(t, listenerwire.CatchupVerbTail, r.ctx)
+	checks := len(sentOn(tap.carried.all(), tail))
+	r.clock.Advance(sessionPeriods.Heartbeat)
+	r.until("the heartbeat's tail check", func() bool { return len(sentOn(tap.carried.all(), tail)) > checks })
+	inheritedReportedPast(t, tap, r.ctx, inheritedP, instruction)
+	r.until("catch-up to store the progress the heartbeat's tail check reports", func() bool {
+		return inheritedProgress(t, r, inheritedP).Progress >= prior
+	})
+	if got := inheritedProgress(t, r, inheritedP).Progress; got != prior {
+		t.Fatalf("catch-up stored %s's progress %d from the session's reports, want %d, the direct copy before the pending refusal", inheritedP, got, prior)
+	}
+	refused(2)
+	var attempts []string
+	for _, msg := range sentOn(tap.carried.all(), deadLetter) {
+		req, err := listenerwire.DecodeCatchup[listenerwire.CatchupDeadLetterRequest](msg.body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if req.MailboxSeq != instruction || slices.Contains(attempts, req.RequestID) {
+			t.Fatalf("the session sent the dead letter %+v after the attempts %q, want each of the instruction's copy %d under a request id of its own", req, attempts, instruction)
+		}
+		attempts = append(attempts, req.RequestID)
+	}
+	if len(attempts) < 2 {
+		t.Fatalf("the session sent the instruction's dead letter %d times, want it asked again after the intake's refusal", len(attempts))
+	}
+	if calls := host.calls.all(); len(calls) != 1 || calls[0].copy == nil || calls[0].copy.MailboxSeq != prior {
+		t.Fatalf("the host was shown %q, want the direct copy alone", shown(calls))
+	}
+	inheritedNoNativeReceipts(t, r, tap)
+}
+
 // A predecessor page of four copies larger than a one-frame buffer: each attempt keeps the prefix it
 // holds, the host handles it, and the next attempt asks for the same page from the progress it
 // reports, until every copy is handled. Catches: a page whose whole buffered size must fit before

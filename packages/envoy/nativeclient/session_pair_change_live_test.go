@@ -3,6 +3,8 @@
 package nativeclient_test
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -82,6 +84,27 @@ func positionOfView(p native.NativePosition, v nativeclient.ContextView) bool {
 		p.AccountedSeq == v.AccountedSeq && p.AccountedAt.Equal(v.AccountedAt) && p.Repeats == v.Repeats
 }
 
+// registeredAfter waits until tap's wire carries, after the session's first from writes of context
+// ctx's position, a write of outcome registered at pair, and returns it with the number of writes up
+// to it.
+func registeredAfter(t *testing.T, tap *wireTap, ctx string, pair native.ContextRetirementPair, from int) (native.NativePosition, int) {
+	t.Helper()
+	type found struct {
+		p native.NativePosition
+		n int
+	}
+	f := awaitRecorded(t, fmt.Sprintf("a registered write at %d after write %d", pair.Seq, from), tap.carried, func(all []carried) (found, bool) {
+		written := positionsWritten(t, all, ctx)
+		for i := from; i < len(written); i++ {
+			if p := written[i]; p.Outcome == native.OutcomeRegistered && p.RegistrationSeq == pair.Seq && p.RegistrationStream == pair.Stream {
+				return found{p, i + 1}, true
+			}
+		}
+		return found{}, false
+	})
+	return f.p, f.n
+}
+
 // mergedFromZero is how many merged-view reads from read_seq 0 the stand-in served.
 func (s *scriptedCatchup) mergedFromZero() int {
 	s.mu.Lock()
@@ -95,15 +118,18 @@ func (s *scriptedCatchup) mergedFromZero() int {
 	return n
 }
 
-// go-v-pair-change, case 1: the library is active under its registration at old35; after a restore
-// of ENVOY_NOTIFICATIONS a registration marker of the pair new40 arrives in its own mailbox,
-// catch-up's tail check answers registered with new40, its captured triple and its first watermark,
-// a sibling context's copy waits in the merged view, and a sibling copy between the old and the new
-// watermark is gone by retention. The library sends the tail check, writes registered with new40,
-// that watermark and read_seq 0 before it handles the marker, keeps mailbox_seq, reads its merged
-// view again from 0, gives the host the sibling's copy and the retention gap of the removed copy,
-// and activates at the marker of new40. Catches: a library that keeps its old pair, which never
-// reads the sibling's copy, one that keeps its old watermark or computes one of its own, and one that
+// go-v-pair-change, case 1: the library is active under its registration at old35, its read_seq at
+// the tail its connect read reached, and its watermark at a sibling copy that retention has since
+// removed; after a restore of ENVOY_NOTIFICATIONS a registration marker of the pair new40 arrives in
+// its own mailbox, catch-up's tail check answers registered with new40, its captured triple and its
+// first watermark just below the removed copy, and a sibling context's copy after it waits in the
+// merged view. The library sends the tail check, writes registered with new40, that watermark and
+// read_seq 0 before it handles the marker, keeps mailbox_seq, reads its merged view again from 0,
+// whose read the stand-in answers with a retention gap at the waiting copy since the position's
+// watermark is below the removed one, gives the host that gap and then the sibling's copy, and
+// activates at the marker of new40. Catches: a library that keeps its old pair, which never reads the
+// sibling's copy; one that keeps its old watermark or computes one of its own, under which no read
+// reports the removed copy; one that keeps read_seq; one that places the gap elsewhere; and one that
 // takes the new pair from the marker alone.
 func TestGoVPairChangeCase1ANewPairIsTakenFromCatchupAndTheViewIsReadAgain(t *testing.T) {
 	t.Parallel()
@@ -118,23 +144,30 @@ func TestGoVPairChangeCase1ANewPairIsTakenFromCatchupAndTheViewIsReadAgain(t *te
 		t.Fatal(err)
 	}
 	waiting := x.writer.SessionCopy(catchuptest.SessionCopy{SessionID: liveSession, ContextID: sibling, SourceSeq: 37, Data: x.envelope(37)})
+	revision := x.writer.Position(liveSession, x.ctx, native.NativePosition{
+		MailboxStreamID: x.writer.MailboxIdentity(), RegistrationSeq: x.registration, RegistrationStream: x.writer.RegistrationStream(),
+		SourceStreamID: "source-stream", SourceSeq: 1, AccountedSeq: gone, AccountedAt: time.Now().UTC(), Outcome: native.OutcomeRegistered,
+	})
+	x.cluster.AwaitStreamStored(t, testnats.CatchupStoreAccount, positionsStream, 3, revision)
 	restored := "restored-notifications-" + id.New()
 	newPair := pairOf(t, restored, 40)
-	marker := storeRegistrationMarkerUnder(t, x.liveRig, restored, newPair.Seq)
-	x.s.mergedGap = &native.CatchupGap{Kind: native.GapKindRetention, FirstSeq: waiting}
-	tap := newWireTap()
-	s := x.start(t, "s", tap.on, heldIssue)
+	s := x.start(t, "s", nil, heldIssue)
 	x.s.tailRegistered(t, x.s.next(t, listenerwire.CatchupVerbTail), x.pair, 0, time.Time{})
+	x.awaitView(s, "the connect read up to the waiting copy", func(v nativeclient.ContextView) bool { return v.Held != "" && !v.Reading && v.ReadSeq >= waiting })
+	marker := storeRegistrationMarkerUnder(t, x.liveRig, restored, newPair.Seq)
 	accountedAt := time.Now().Add(-time.Minute).UTC()
 	x.s.tailRegistered(t, x.s.next(t, listenerwire.CatchupVerbTail), newPair, gone-1, accountedAt)
-	v := x.awaitView(s, "the activation at the new pair's marker", func(v nativeclient.ContextView) bool { return v.Activated && !v.Reading })
+	// A library that keeps its old pair passes the marker under it, which ends the wait too.
+	v := x.awaitView(s, "the activation at the new pair's marker, or the marker passed", func(v nativeclient.ContextView) bool {
+		return !v.Reading && (v.MailboxSeq >= marker || v.RegistrationSeq == newPair.Seq && v.Activated)
+	})
 	if point, known := nativeclient.SessionActivationPoint(s, x.ctx); !known || point != marker {
 		t.Fatalf("activation (%d, %t), want the new pair's marker %d", point, known, marker)
 	}
 	if v.RegistrationSeq != newPair.Seq || v.RegistrationStream != newPair.Stream {
 		t.Fatalf("view %+v, want the pair %+v catch-up answered", v, newPair)
 	}
-	writes := registeredWrites(t, tap, x.ctx)
+	writes := registeredWrites(t, x.tap, x.ctx)
 	if len(writes) != 1 || writes[0].RegistrationSeq != newPair.Seq || writes[0].RegistrationStream != newPair.Stream || writes[0].ReadSeq != 0 ||
 		writes[0].AccountedSeq != gone-1 || !writes[0].AccountedAt.Equal(accountedAt) || writes[0].MailboxSeq != 0 {
 		t.Fatalf("the session wrote registered positions %+v, want one of the new pair at read_seq 0 with the answer's first watermark and mailbox_seq kept", writes)
@@ -142,13 +175,12 @@ func TestGoVPairChangeCase1ANewPairIsTakenFromCatchupAndTheViewIsReadAgain(t *te
 	if x.s.mergedFromZero() == 0 {
 		t.Fatal("the session read no merged view from read_seq 0 after the pair changed")
 	}
-	var copied, gap bool
-	for _, c := range x.h.calls.all() {
-		copied = copied || (c.copy != nil && c.copy.MailboxSeq == waiting)
-		gap = gap || (c.gap != nil && c.gap.Kind == native.GapKindRetention)
-	}
-	if !copied || !gap {
-		t.Fatalf("the host was shown %q, want the sibling's copy %d and the retention gap", shown(x.h.calls.all()), waiting)
+	calls := x.h.calls.all()
+	retention := slices.DeleteFunc(slices.Clone(calls), func(c hostCall) bool { return c.gap == nil || c.gap.Kind != native.GapKindRetention })
+	gapAt := slices.IndexFunc(calls, func(c hostCall) bool { return c.gap != nil && c.gap.Kind == native.GapKindRetention })
+	copyAt := slices.IndexFunc(calls, func(c hostCall) bool { return c.copy != nil && c.copy.MailboxSeq == waiting })
+	if len(retention) != 1 || retention[0].gap.FirstSeq != waiting || copyAt < gapAt {
+		t.Fatalf("the host was shown %q with retention gaps %+v, want one retention gap at the sibling's copy %d and then that copy", shown(calls), retention, waiting)
 	}
 }
 
@@ -183,10 +215,10 @@ func TestGoVPairChangeCase2AnEarlierRegistrationsMarkerChangesNoPosition(t *test
 
 // go-v-pair-change, case 3: the pair goes from old35 to new40 and back to old35 under a later
 // identity, so a new marker at old35 follows the first one; the library starts read_seq again at 0
-// and activates at the new old35 marker, not the first, also after a restart; a rebuilt marker of
-// the pair it holds changes nothing. Catches: a library that activates at the first old35 marker,
-// which skips the merged view's copies after it, and one that takes a rebuilt marker of the same
-// pair as a change.
+// at each move of the pair and activates at the new old35 marker, not the first, also after a
+// restart; a rebuilt marker of the pair it holds changes nothing. Catches: a library that activates
+// at the first old35 marker, which skips the merged view's copies after it, one that keeps read_seq
+// across the pair's moves, and one that takes a rebuilt marker of the same pair as a change.
 func TestGoVPairChangeCase3APairThatComesBackActivatesAtItsNewMarker(t *testing.T) {
 	t.Parallel()
 	x := pairRig(t, 35)
@@ -199,10 +231,17 @@ func TestGoVPairChangeCase3APairThatComesBackActivatesAtItsNewMarker(t *testing.
 	tap := newWireTap()
 	s := x.start(t, "first", tap.on, heldIssue)
 	x.s.tailRegistered(t, x.s.next(t, listenerwire.CatchupVerbTail), x.pair, 0, time.Time{})
-	// The new40 marker: the pair moved; then each marker of the pair the session does not hold
-	// starts a check, which answers old35 once the pair came back.
-	x.s.tailRegistered(t, x.s.next(t, listenerwire.CatchupVerbTail), pairOf(t, restored, 40), 0, time.Time{})
+	// The new40 marker: the pair moved, and read_seq starts again at 0; then each marker of the
+	// pair the session does not hold starts a check, which answers old35 once the pair came back,
+	// and read_seq starts at 0 again.
+	newPair := pairOf(t, restored, 40)
+	x.s.tailRegistered(t, x.s.next(t, listenerwire.CatchupVerbTail), newPair, 0, time.Time{})
+	moved, n := registeredAfter(t, tap, x.ctx, newPair, 0)
 	x.s.tailRegistered(t, x.s.next(t, listenerwire.CatchupVerbTail), x.pair, 0, time.Time{})
+	back, _ := registeredAfter(t, tap, x.ctx, x.pair, n)
+	if moved.ReadSeq != 0 || back.ReadSeq != 0 {
+		t.Fatalf("the pair's moves wrote %s and then %s, want each at read_seq 0", writeLine(moved), writeLine(back))
+	}
 	x.s.tailRegistered(t, x.s.next(t, listenerwire.CatchupVerbTail), x.pair, 0, time.Time{})
 	x.awaitView(s, "the activation under old35 past the sibling's copy", func(v nativeclient.ContextView) bool { return v.Activated && v.ReadSeq >= sibling })
 	if point, known := nativeclient.SessionActivationPoint(s, x.ctx); !known || point != again {
@@ -250,9 +289,11 @@ func TestGoVPairChangeCase3APairThatComesBackActivatesAtItsNewMarker(t *testing.
 // go-v-pair-change, case 4: the library reads a marker that names another pair while the
 // registration in force resolves unknown, and in a variant it restarted before it read the marker:
 // the tail check answers an unknown challenge, the host reports context_unknown with no position and
-// answers success, and only then does the library send its registration acknowledging the binding
-// under a new change id, whose pair and watermark it takes. Catches: a library that registers before
-// the host's report succeeds.
+// answers wait first, and until it answers applied the session's wire carries no registration
+// acknowledging a binding; only then does the library send its registration acknowledging the
+// binding under a new change id, whose pair and watermark it takes. Catches: a library that
+// registers before the host's report succeeds, one that names a position on the report, and one
+// that registers under the change id of the registration in force.
 func TestGoVPairChangeCase4AMarkerOverAnUnknownRegistrationReportsFirst(t *testing.T) {
 	t.Parallel()
 	for _, restart := range []bool{false, true} {
@@ -270,17 +311,19 @@ func TestGoVPairChangeCase4AMarkerOverAnUnknownRegistrationReportsFirst(t *testi
 					t.Fatal(err)
 				}
 			}
+			x.h.outcomes = []string{string(nativeclient.HostWait)}
 			restored := "restored-notifications-" + id.New()
 			storeRegistrationMarkerUnder(t, x.liveRig, restored, 40)
-			tap := newWireTap()
-			s := x.start(t, "s", tap.on, heldIssue)
+			s := x.start(t, "s", nil, heldIssue)
 			x.s.tailRegistered(t, x.s.next(t, listenerwire.CatchupVerbTail), x.pair, 0, time.Time{})
 			b := liveBinding(t, x.liveRig, x.ctx, native.ContextChallengeUnknown, stateOf("a registration that resolves unknown"), native.ContextRetirementPair{}, time.Now())
 			x.s.tailChallenge(t, x.s.next(t, listenerwire.CatchupVerbTail), b, time.Time{})
+			x.unregisteredWhileTheHostWaits(t, s)
 			reg := x.s.next(t, listenerwire.CatchupVerbRegister)
 			req := reg.register(t)
 			acknowledgesLive(t, req, b)
-			x.reportedOnce(t, b, nativeclient.GapContextUnknown, heldIssueHints, req.Change)
+			acknowledgedAnew(t, x.tap, x.ctx)
+			unpositioned(t, x.reportedOnce(t, b, nativeclient.GapContextUnknown, heldIssueHints, req.Change))
 			accountedAt := time.Now().Add(-time.Minute).UTC()
 			newPair := pairOf(t, restored, 40)
 			x.s.registered(t, reg, req.Change, newPair, 3, accountedAt)

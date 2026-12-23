@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -28,7 +29,8 @@ import (
 // session_pair_change_live_test.go. The stand-in hands the test each tail check, registration,
 // follow, unfollow and retirement of the rig's context, in the order it took them, and answers each
 // with what the test gives it, encoded by the contracts' own encoders; it answers each catch-up
-// read itself from ENVOY_MAILBOXES. The host stand-in records each gap report and answers by a
+// read itself from ENVOY_MAILBOXES, with a retention gap where a copy above the watermark the
+// context's position holds is gone. The host stand-in records each gap report and answers by a
 // script; both write to one log of events, so a test reads the order in which the host recorded a
 // report and the stand-in took a registration.
 
@@ -43,10 +45,8 @@ type scriptedCatchup struct {
 
 	mu    sync.Mutex
 	taken map[*scriptedCall]bool
-	// mergedGap is the gap each merged-view read from read_seq 0 answers with, nil for none, and
-	// reads each read request the stand-in served.
-	mergedGap *native.CatchupGap
-	reads     []listenerwire.CatchupCatchupRequest
+	// reads is each read request the stand-in served.
+	reads []listenerwire.CatchupCatchupRequest
 }
 
 // scriptedCall is one request of context ctx the stand-in took, which waits for the test's answer.
@@ -105,7 +105,7 @@ func startScriptedCatchup(t *testing.T, r *liveRig, events *recorded[string], ot
 		}
 		mailbox := mailboxOfLive(t, cid)
 		subscribe(listenerwire.CatchupVerbCatchup, func(msg *nats.Msg) {
-			if err := s.serveRead(ctx, msg, leader, storage, mailbox, live); err != nil {
+			if err := s.serveRead(ctx, msg, leader, storage, cid, mailbox, live); err != nil {
 				s.failures.add(fmt.Errorf("catchup: %w", err))
 			}
 		})
@@ -123,9 +123,13 @@ func mailboxOfLive(t *testing.T, cid string) string {
 	return mailbox
 }
 
-// serveRead answers a catch-up read from ENVOY_MAILBOXES: an own-mailbox read with mailbox, a
-// merged-view read with every mailbox of the session, each frame on live before the answer.
-func (s *scriptedCatchup) serveRead(ctx context.Context, msg *nats.Msg, leader *bus.Client, storage *nats.Conn, mailbox, live string) error {
+// serveRead answers a catch-up read of context cid from ENVOY_MAILBOXES: an own-mailbox read with
+// mailbox, a merged-view read with every mailbox of the session, each frame on live before the
+// answer. As the catch-up service does, it reads the watermark of the context's position: where
+// the stream no longer holds a sequence above its accounted_seq that the read passes, a copy gone
+// by retention, the read reports a retention gap, on the frame of the first copy it returns above
+// accounted_seq, or in its answer at its tail plus one where it returns none.
+func (s *scriptedCatchup) serveRead(ctx context.Context, msg *nats.Msg, leader *bus.Client, storage *nats.Conn, cid, mailbox, live string) error {
 	req, err := listenerwire.DecodeCatchup[listenerwire.CatchupCatchupRequest](msg.Data)
 	if err != nil {
 		return err
@@ -144,24 +148,36 @@ func (s *scriptedCatchup) serveRead(ctx context.Context, msg *nats.Msg, leader *
 	if err != nil {
 		return err
 	}
+	accounted, err := s.accountedSeq(ctx, cid)
+	if err != nil {
+		return err
+	}
+	var items []bus.SubjectMessage
+	lost := false
 	prefix := native.SessionMailboxPrefix + liveSession + "."
 	for seq := last + 1; seq <= tailSeq; seq++ {
 		item, err := leader.MessageAt(ctx, native.MailboxStream, seq)
 		if errors.Is(err, nats.ErrMsgNotFound) || errors.Is(err, bus.ErrNoMessage) {
+			lost = lost || seq > accounted
 			continue
 		}
 		if err != nil {
 			return err
 		}
-		if item.Subject != mailbox && (!merged || !strings.HasPrefix(item.Subject, prefix)) {
-			continue
+		if item.Subject == mailbox || (merged && strings.HasPrefix(item.Subject, prefix)) {
+			items = append(items, item)
 		}
+	}
+	gapDue := lost
+	for _, item := range items {
+		carries := gapDue && item.Sequence > accounted
 		header, err := native.BuildServiceFrame(native.ServiceFrame{
 			Kind:         native.FrameKindCatchup,
 			Stored:       native.StoredCopy{Subject: item.Subject, Sequence: item.Sequence, StoredAt: item.Time, Headers: item.Header},
 			ReadStreamID: s.identity,
 			RequestID:    req.RequestID,
 			LastSequence: last,
+			RetentionGap: carries,
 		})
 		if err != nil {
 			return err
@@ -169,23 +185,50 @@ func (s *scriptedCatchup) serveRead(ctx context.Context, msg *nats.Msg, leader *
 		if err := storage.PublishMsg(&nats.Msg{Subject: live, Header: nats.Header(header.Map()), Data: item.Data}); err != nil {
 			return err
 		}
+		gapDue = gapDue && !carries
 		last = item.Sequence
 	}
 	if err := storage.FlushWithContext(ctx); err != nil {
 		return err
 	}
 	result := &listenerwire.CatchupFramesResult{MailboxStreamID: s.identity, TailSeq: tailSeq, TailAt: at, LastFrameSeq: last}
+	if gapDue {
+		result.Gap = &native.CatchupGap{Kind: native.GapKindRetention, FirstSeq: tailSeq + 1}
+	}
 	s.mu.Lock()
 	s.reads = append(s.reads, req)
-	if merged && *req.ReadSeq == 0 {
-		result.Gap = s.mergedGap
-	}
 	s.mu.Unlock()
 	body, err := listenerwire.EncodeCatchup(listenerwire.CatchupCatchupAnswer{RequestID: req.RequestID, Result: result})
 	if err != nil {
 		return err
 	}
 	return msg.Respond(body)
+}
+
+// accountedSeq is the accounted_seq of the watermark that context cid's position holds at the
+// positions stream's leader, 0 for no position or one under another mailbox stream identity, whose
+// watermark the catch-up service does not take.
+func (s *scriptedCatchup) accountedSeq(ctx context.Context, cid string) (uint64, error) {
+	key, err := native.NativePositionKeySubject(liveSession, cid)
+	if err != nil {
+		return 0, err
+	}
+	stream, err := s.r.operator.Stream(ctx, positionsStream)
+	if err != nil {
+		return 0, err
+	}
+	msg, err := stream.GetLastMsgForSubject(ctx, key)
+	if errors.Is(err, jetstream.ErrMsgNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	p, err := native.DecodeNativePosition(msg.Data)
+	if err != nil || p.MailboxStreamID != s.identity {
+		return 0, err
+	}
+	return p.AccountedSeq, nil
 }
 
 // tail is ENVOY_MAILBOXES's last sequence and the time read just before it.

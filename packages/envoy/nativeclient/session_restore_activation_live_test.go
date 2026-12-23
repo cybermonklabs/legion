@@ -3,6 +3,7 @@
 package nativeclient_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -89,6 +90,55 @@ func TestLibsVMergedViewRestoreActivationCase2NActivatesAtItsMarkerStoredAboveRe
 	assertLiveAfterRestore(t, r, run.s, run.tap, marker, newPublication(2))
 }
 
+// libs-v-merged-view-go, restore activation case 3, on the real catch-up service: the snapshot lost
+// N's registration marker, and the rebuild stores it again above restored_through after the copies
+// of earlier sources it stores in N's sibling mailbox of the session, which N's merged view owes.
+// The snapshot keeps the marker of N's earlier registration below restored_through. N reads the
+// restored stream and those sibling copies through its merged view, activates at the re-stored
+// marker, and from then on takes no copy of the sibling mailbox: the rebuild's later sibling copy
+// reaches no host, the rebuild_complete that follows changes nothing, and a further copy of N's own
+// is taken live. Catches: a library that activates at any marker, which activates N at the earlier
+// registration's kept marker and never hands the host the sibling copies, and one that activates
+// only at a rebuild_complete, which leaves N reading its merged view past its marker.
+func TestLibsVMergedViewRestoreActivationCase3NReadsTheSiblingCopiesThenActivatesAtItsMarkerTheRebuildStoresAgain(t *testing.T) {
+	t.Parallel()
+	r := newLiveRig(t, true)
+	earlier := r.recordRegistration(r.ctx, liveToken)
+	r.position()
+	kept := r.writer.RegistrationMarker(liveSession, r.ctx, earlier)
+	lost := r.writer.RegistrationMarker(liveSession, r.ctx, r.registration)
+	run := startAndRestore(t, r, lost)
+	sibling := contextOf(t, "DOCS", "INFRA")
+	owed := []uint64{r.copyIn(sibling, newPublication(2), ""), r.copyIn(sibling, newPublication(3), "")}
+	marker := r.writer.RegistrationMarker(liveSession, r.ctx, r.registration)
+	run.answered(t, r, marker)
+	identity, through := run.recovery.StreamID, run.recovery.RestoredThrough
+	if h := storedHeaderAt(t, r, kept); h.Get(native.HeaderMarker) != native.MarkerRegistration || kept >= through || lost >= through || owed[0] <= through || owed[1] >= marker {
+		t.Fatalf("restore fixture: earlier marker %d holds %v, lost marker %d, sibling copies %d, re-stored marker %d, restored_through %d", kept, h, lost, owed, marker, through)
+	}
+	if _, err := (&bus.Client{Conn: r.operator.Conn()}).MessageAt(testwait.Context(t), native.MailboxStream, lost); err == nil {
+		t.Fatalf("restore fixture: the restored stream holds N's lost marker at %d", lost)
+	}
+	r.awaitView(run.s, "N's merged read past its re-stored marker ended", func(v nativeclient.ContextView) bool {
+		return v.MailboxStreamID == identity && v.ReadSeq >= marker && !v.Reading
+	})
+	want := []string{"gap " + native.GapKindStreamReplaced + " " + identity, "gap " + native.GapKindRetention + " " + identity,
+		copyLine(run.handled, 1), copyLine(owed[0], 2), copyLine(owed[1], 3)}
+	if got := shown(r.host.calls.all()[1:]); !slices.Equal(got, want) {
+		t.Fatalf("by its re-stored marker %d N's merged read showed the host %q, want %q: the sibling copies stored before the marker", marker, got, want)
+	}
+	if got, known := nativeclient.SessionActivationPoint(run.s, r.ctx); !known || got != marker {
+		t.Fatalf("N's activation (%d,%t) once its read passed the re-stored marker, want the marker %d", got, known, marker)
+	}
+	r.copyIn(sibling, newPublication(4), "")
+	point := storeRebuildComplete(t, r, run.recovery)
+	r.awaitView(run.s, "the rebuild_complete passed", func(v nativeclient.ContextView) bool { return v.ReadSeq >= point && !v.Reading })
+	if got := shown(r.host.calls.all()[1:]); !slices.Equal(got, want) {
+		t.Fatalf("after N activated at %d the host was shown %q, want nothing beyond %q: no sibling copy after the activation point", marker, got, want)
+	}
+	assertLiveAfterRestore(t, r, run.s, run.tap, marker, newPublication(5))
+}
+
 // restoreRun is a session of the rig's context, through a proxy and with its connections tapped,
 // that handled the context's copy 1 (handled) under ENVOY_MAILBOXES' old identity, and the restore
 // of that stream under it: recovery is the restore's record, and hold the proxy's hold of the
@@ -104,10 +154,11 @@ type restoreRun struct {
 }
 
 // startAndRestore stores the context's copy 1 and starts a session that handles it. Once the
-// session's reads end, ENVOY_MAILBOXES is snapshotted and restored from that snapshot under a new
-// identity, whose recovery record names the snapshot's last sequence as restored_through. The
-// proxy holds the tail request the first frame under the new identity starts.
-func startAndRestore(t *testing.T, r *liveRig) restoreRun {
+// session's reads end, the messages of ENVOY_MAILBOXES at lost are deleted, ENVOY_MAILBOXES is
+// snapshotted and restored from that snapshot under a new identity, whose recovery record names the
+// snapshot's last sequence as restored_through. The proxy holds the tail request the first frame
+// under the new identity starts.
+func startAndRestore(t *testing.T, r *liveRig, lost ...uint64) restoreRun {
 	t.Helper()
 	oldIdentity := r.writer.MailboxIdentity()
 	run := restoreRun{tap: newWireTap(), handled: r.store(1), tailSubject: serviceSubject(t, listenerwire.CatchupVerbTail, r.ctx)}
@@ -118,6 +169,17 @@ func startAndRestore(t *testing.T, r *liveRig) restoreRun {
 		return v.MailboxStreamID == oldIdentity && v.MailboxSeq == run.handled && !v.Reading
 	})
 	r.readsEnded()
+	if len(lost) > 0 {
+		stream, err := r.operator.Stream(testwait.Context(t), native.MailboxStream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, seq := range lost {
+			if err := stream.DeleteMsg(testwait.Context(t), seq); err != nil {
+				t.Fatalf("delete the message at %d of %s: %v", seq, native.MailboxStream, err)
+			}
+		}
+	}
 	through := r.writer.MailboxTail()
 	snap := r.snapshot(native.MailboxStream)
 	run.tailsBefore = len(sentOn(run.tap.carried.all(), run.tailSubject))

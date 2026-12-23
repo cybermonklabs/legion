@@ -268,11 +268,14 @@ func TestLibsVProtocolFollowAndUnfollowCommitAtTheService(t *testing.T) {
 // libs-v-protocol-go, the refusal words: the context's registration in force at the service is
 // ended, retired by a retirement committed on its head or unknown by its head key's deletion
 // (endRegistration), and a Follow is refused with that word. The session checks the tail, which
-// answers the same; registers the context again with the follows it held before the change;
-// reports one gap, context_retired from the retirement's position or context_unknown; and sends
-// the follow again under its change id, which the service commits. Catches: a library that takes
-// either word as a final error (Follow fails), one that registers before the tail check, one that
-// registers with the pending follow, and one that reports the gap twice.
+// answers the same; reports one gap, context_retired from the retirement's position or
+// context_unknown, which the host holds, and while it holds it the session's wire carries no
+// registration acknowledging a binding; once the host answers, the session registers the context
+// again with the follows it held before the change, acknowledging the challenge's binding under a
+// new change id, and sends the follow again under its change id, which the service commits.
+// Catches: a library that takes either word as a final error (Follow fails), one that registers
+// before the tail check or before its host's report succeeds, one that registers with the pending
+// follow, and one that reports the gap twice.
 func TestLibsVProtocolARefusedFollowRegistersAgainReportsOneGapAndIsApplied(t *testing.T) {
 	t.Parallel()
 	for _, code := range []listenerwire.CatchupRefusalCode{listenerwire.CatchupRefusalRetired, listenerwire.CatchupRefusalUnknown} {
@@ -280,10 +283,13 @@ func TestLibsVProtocolARefusedFollowRegistersAgainReportsOneGapAndIsApplied(t *t
 			t.Parallel()
 			r := newLiveRig(t, true)
 			r.position()
+			r.host.reportHold = make(chan struct{})
 			tap := newWireTap()
 			s := r.connected(testnats.StartProxy(t, r.cluster.Servers[0].URL()), tap)
 			retirement := r.endRegistration(code)
-			if err := r.topicDone("the follow", topicCall(func() error { return s.Follow(testwait.Context(t), r.ctx, []string{liveFollowTopic}) })); err != nil {
+			done := topicCall(func() error { return s.Follow(testwait.Context(t), r.ctx, []string{liveFollowTopic}) })
+			r.unregisteredWhileTheReportIsHeld(s, tap, r.ctx, func() bool { return len(done) > 0 })
+			if err := r.topicDone("the follow", done); err != nil {
 				t.Fatalf("Follow after a %s refusal: %v", code, err)
 			}
 			follow := serviceSubject(t, listenerwire.CatchupVerbFollow, r.ctx)
@@ -293,6 +299,7 @@ func TestLibsVProtocolARefusedFollowRegistersAgainReportsOneGapAndIsApplied(t *t
 			if len(regs) != 1 || !slices.Equal(regs[0].Topics, []string{liveSendSubject}) {
 				t.Fatalf("the session registered again as %+v, want once with the follows it held before the follow", regs)
 			}
+			acknowledgedAnew(t, tap, r.ctx)
 			want := nativeclient.Gap{Kind: nativeclient.GapContextUnknown}
 			if code == listenerwire.CatchupRefusalRetired {
 				want = nativeclient.Gap{Kind: nativeclient.GapContextRetired, RetirementSeq: retirement}
@@ -352,9 +359,11 @@ func TestLibsVProtocolARegistrationElsewhereBeforeTheTailCheckRetriesWithNoGap(t
 // the oldest first, the follow's record among them. The session's retry after R carries the same
 // change id and is decided on the state in force: against the registration the service applies it
 // as the host's intent now, with no gap; against the retirement it is refused retired and takes the
-// tail check, the registration again with one context_retired gap and the resend, which the
-// service commits. Catches: a retry under a new change id, and a library that takes the aged-out
-// retry's retired refusal as final.
+// tail check and one context_retired gap, which the host holds with no registration acknowledging a
+// binding on the session's wire meanwhile, then the registration again under a new change id and
+// the resend, which the service commits. Catches: a retry under a new change id, a library that
+// takes the aged-out retry's retired refusal as final, and one that registers before its host's
+// report succeeds.
 func TestLibsVProtocolAnAgedOutFollowIsDecidedOnTheStateInForce(t *testing.T) {
 	t.Parallel()
 	for _, inForce := range []string{"registered", "retired"} {
@@ -362,6 +371,9 @@ func TestLibsVProtocolAnAgedOutFollowIsDecidedOnTheStateInForce(t *testing.T) {
 			t.Parallel()
 			r := newLiveRig(t, true)
 			r.position()
+			if inForce == "retired" {
+				r.host.reportHold = make(chan struct{})
+			}
 			proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
 			tap := newWireTap()
 			s := r.connected(proxy, tap)
@@ -393,6 +405,9 @@ func TestLibsVProtocolAnAgedOutFollowIsDecidedOnTheStateInForce(t *testing.T) {
 			r.heldBack("the follow's retry held back", retry)
 			lost.Release()
 			retry.Release()
+			if inForce == "retired" {
+				r.unregisteredWhileTheReportIsHeld(s, tap, r.ctx, func() bool { return len(done) > 0 })
+			}
 			if err := r.topicDone("the follow", done); err != nil {
 				t.Fatalf("Follow: %v", err)
 			}
@@ -415,6 +430,7 @@ func TestLibsVProtocolAnAgedOutFollowIsDecidedOnTheStateInForce(t *testing.T) {
 				t.Fatalf("the host was shown context gaps %+v, want one context_retired from %d", gaps, retirement)
 			}
 			tailBeforeRegistration(t, tap, r.ctx, follow)
+			acknowledgedAnew(t, tap, r.ctx)
 		})
 	}
 }
