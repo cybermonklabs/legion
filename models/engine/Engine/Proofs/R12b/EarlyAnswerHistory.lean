@@ -234,6 +234,138 @@ theorem authoredEarlyAnswerWakeFork (merge : OpaqueMerge.State) :
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, wait, answered, held⟩ := authoredAnswerBeforeRegistration merge false
   exact answeredWaitWakeFork (registered merge) key 2 wait answered held rfl rfl rfl
 
+private theorem keepsLaunchFleet {s t : RuleRunner.State} {p e}
+    (source : RuleRunner.Step Original s p (.fleet e) t)
+    (native : dropsWakeRules.permitsNativeFleet s e t.fleet) :
+    RuleRunner.Step dropsWakeRules s p (.fleet e) t := by
+  cases source with
+  | fleet move mode gap permits parent _ drain =>
+    exact .fleet _ (.native (Audit.originalStep move)) mode gap permits parent native drain
+  | admission move mode gap permits parent _ drain =>
+    exact .admission _ move mode gap permits parent native drain
+  | parent move mode gap permits _ drain =>
+    exact .parent _ move mode gap permits native drain
+
+private theorem keepsLaunchVerdict {s t : RuleRunner.State} {p q}
+    (source : RuleRunner.Step Original s p (.eligibility q) t) :
+    RuleRunner.Step dropsWakeRules s p (.eligibility q) t := by
+  cases source
+  exact .eligibility _ _ (by assumption) (.native (Audit.originalStep (by assumption)))
+    (by assumption) (by assumption) (by assumption) (by assumption)
+
+private theorem keepsLaunchIngress {s t : RuleRunner.State} {p id}
+    (source : RuleRunner.Step Original s p (.ingress (.ready id)) t) :
+    RuleRunner.Step dropsWakeRules s p (.ingress (.ready id)) t := by
+  cases source
+  exact .ingress _ _ (by assumption)
+
+private theorem keepsLaunchReady {s t : RuleRunner.State} {p id}
+    (source : RuleRunner.Step Original s p (.acceptReady id) t) :
+    RuleRunner.Step dropsWakeRules s p (.acceptReady id) t := by
+  cases source
+  expose_names
+  have legal := ‹Original.authorizesReady _ _›
+  have kept : dropsWakeRules.authorizesReady s ticket :=
+    ⟨Or.inl (legal.1.resolve_right (by intro fault; cases fault.1)), legal.2⟩
+  exact .acceptReady _ _ _ _ (by assumption) (by assumption) (by assumption) kept
+    (by assumption) (by assumption) (by assumption) (by assumption)
+
+private theorem takesGrantStep (merge : OpaqueMerge.State) (n : Nat) (bound : n < 6) :
+    RuleRunner.Step dropsWakeRules (RuleRunner.grantLaunchState merge n) (RuleRunner.grantLaunchOwner n)
+      (RuleRunner.grantLaunchEvent n) (RuleRunner.grantLaunchState merge (n + 1)) := by
+  have move := RuleRunner.grantLaunchStep merge n bound
+  rcases n with _ | _ | _ | _ | _ | _ | later
+  · exact keepsLaunchFleet move ⟨trivial, trivial⟩
+  · exact keepsLaunchVerdict move
+  · exact keepsLaunchFleet move ⟨trivial, trivial⟩
+  · exact keepsLaunchFleet move ⟨trivial, trivial⟩
+  · apply keepsLaunchFleet move
+    exact ⟨trivial, trivial, dropsWakeRules.permitsEpochZero _ _ rfl, Or.inl ⟨issue, rfl, rfl, rfl, rfl, rfl⟩⟩
+  · apply keepsLaunchFleet move
+    refine ⟨trivial, trivial, ?_⟩
+    intro a found
+    have pending : (⟨key, .architect, .pending⟩ : Attempt) = a := Option.some.inj found
+    subst a
+    exact ⟨Or.inl ⟨issue, rfl, rfl, Or.inl rfl⟩, dropsWakeRules.permitsEpochZero _ _ rfl⟩
+  · omega
+
+private def bootSample (merge : OpaqueMerge.State) : Nat → RuleRunner.State
+  | 0 => RuleRunner.grantLaunchState merge 0
+  | 1 => RuleRunner.grantLaunchState merge 1
+  | 2 => RuleRunner.grantLaunchState merge 2
+  | 3 => RuleRunner.grantLaunchState merge 3
+  | 4 => RuleRunner.grantLaunchState merge 4
+  | 5 => RuleRunner.grantLaunchState merge 5
+  | 6 => RuleRunner.grantLaunchState merge 6
+  | 7 => configuredReady merge
+  | n + 8 => sample merge n
+
+private def bootOwner : Nat → Part
+  | 0 | 1 | 3 => .dispatch
+  | n + 8 => owner n
+  | _ => .daemon
+
+private def bootEvent : Nat → RuleRunner.Event
+  | 0 => RuleRunner.grantLaunchEvent 0
+  | 1 => RuleRunner.grantLaunchEvent 1
+  | 2 => RuleRunner.grantLaunchEvent 2
+  | 3 => RuleRunner.grantLaunchEvent 3
+  | 4 => RuleRunner.grantLaunchEvent 4
+  | 5 => RuleRunner.grantLaunchEvent 5
+  | 6 => .ingress (.ready 3)
+  | 7 => .acceptReady 3
+  | n + 8 => event n
+
+private theorem earlyBootStep (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) (bound : n < 13) :
+    RuleRunner.Step (rules faulty) (bootSample merge n) (bootOwner n) (bootEvent n) (bootSample merge (n + 1)) := by
+  have grant (i : Nat) (within : i < 6) :
+      RuleRunner.Step (rules faulty) (RuleRunner.grantLaunchState merge i) (RuleRunner.grantLaunchOwner i)
+        (RuleRunner.grantLaunchEvent i) (RuleRunner.grantLaunchState merge (i + 1)) := by
+    cases faulty
+    · exact RuleRunner.grantLaunchStep merge i within
+    · exact takesGrantStep merge i within
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later
+  · exact grant 0 (by decide)
+  · exact grant 1 (by decide)
+  · exact grant 2 (by decide)
+  · exact grant 3 (by decide)
+  · exact grant 4 (by decide)
+  · exact grant 5 (by decide)
+  · cases faulty
+    · exact (configuredArchitectStarts merge).1
+    · exact keepsLaunchIngress (configuredArchitectStarts merge).1
+  · cases faulty
+    · exact (configuredArchitectStarts merge).2
+    · exact keepsLaunchReady (configuredArchitectStarts merge).2
+  · exact authoredAskStep merge faulty 0 (by decide)
+  · exact authoredAskStep merge faulty 1 (by decide)
+  · exact authoredAskStep merge faulty 2 (by decide)
+  · exact authoredAskStep merge faulty 3 (by decide)
+  · exact authoredAskStep merge faulty 4 (by decide)
+  · omega
+
+/-- Both policies start from the same configured empty fleet, sample the
+answer at 11, and register the already answered wait at 12. -/
+def earlyPrefix (merge : OpaqueMerge.State) (faulty : Bool) : FairContinuation.Prefix (rules faulty) 13 where
+  state := bootSample merge
+  owner := bootOwner
+  event := bootEvent
+  sender _ := {}
+  senderEvent _ := none
+  valid n bound := by
+    refine ⟨earlyBootStep merge faulty n bound, rfl, ?_⟩
+    cases faulty <;>
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later <;>
+      first | exact Or.inr (Or.inl trivial) | exact Or.inr (Or.inr ⟨.ready 3, rfl, trivial⟩) | omega
+
+theorem earlyPrefixSameHistory (merge : OpaqueMerge.State) (n : Nat) :
+    (earlyPrefix merge false).state n = (earlyPrefix merge true).state n ∧
+      (earlyPrefix merge false).owner n = (earlyPrefix merge true).owner n ∧
+      (earlyPrefix merge false).event n = (earlyPrefix merge true).event n := ⟨rfl, rfl, rfl⟩
+
+#print axioms earlyPrefix
+#print axioms earlyPrefixSameHistory
+
 #print axioms authoredAnswerBeforeRegistration
 #print axioms authoredEarlyAnswerWakeFork
 

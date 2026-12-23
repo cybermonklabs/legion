@@ -29,8 +29,8 @@ private def capture (s : RuleRunner.State) (e : TimedFleet.Event) (t : TimedFlee
 
 private def created (merge : OpaqueMerge.State) :=
   let s := configuredArchitect merge
-  capture s createLabel (withWorld s { (world s) with dispatch :=
-    (world s).dispatch.createIssue 1 (some 0) child.row })
+  let dispatch := (world s).dispatch.createIssue 1 (some 0) child.row
+  capture s createLabel (withWorld s { (world s) with dispatch })
 
 private def publishedFleet (merge : OpaqueMerge.State) : TimedFleet.State :=
   let s := created merge
