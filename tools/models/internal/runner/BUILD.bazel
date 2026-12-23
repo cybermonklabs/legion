@@ -40,6 +40,7 @@ go_library(
 
 go_test(
     name = "runner_test",
+    size = "medium",
     srcs = [
         "apalache_fake_test.go",
         "apalache_test.go",
@@ -74,7 +75,7 @@ go_test(
         ]),
     ],  # keep
     data = glob(["testdata/**"]),
-    deadline = 900,  # keep
+    deadline = 300,  # keep
     embed = [":runner"],
     deps = [
         "//packages/envoy/testwait",
