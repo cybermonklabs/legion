@@ -65,6 +65,130 @@ theorem bootedStaleStartGrantQueue (merge : OpaqueMerge.State) :
   exact staleStartBlockedByGrantQueue (effect := intent) (row := fencedRow) rfl rfl rfl (by decide) rfl
     (fun address entry capture => (gate.2.1 0 address entry capture).2.2)
 
+private def unchecked : Rules := { mode := .uncheckedEpoch }
+
+private theorem relaxedCapture {s : RuleRunner.State} {e f}
+    (gate : Original.permitsDrainFleet s e f) : unchecked.permitsDrainFleet s e f := by
+  cases configured : s.native.limits with
+  | none => simp [RuleRunner.Rules.permitsDrainFleet, configured]
+  | some limits =>
+    simp only [RuleRunner.Rules.permitsDrainFleet, configured] at gate ⊢
+    refine ⟨gate.1, ?_, ?_⟩
+    · intro i addr effect captured
+      obtain ⟨address, fresh, issue, rowAt, active⟩ := gate.2.1 i addr effect captured
+      exact ⟨address, fresh, issue, rowAt, Or.inl active⟩
+    · intro i addr commit
+      obtain ⟨recorded, blank⟩ := gate.2.2 i addr commit
+      refine ⟨?_, blank⟩
+      intro effect stored
+      obtain ⟨issue, rowAt, active, receipt, disposition, mode⟩ := recorded effect stored
+      have valid := active.resolve_right (by intro bypass; cases bypass.1)
+      exact ⟨issue, rowAt, Or.inl valid, receipt, disposition, mode⟩
+
+private theorem retagFleet {s t : RuleRunner.State} {p e}
+    (edge : RuleRunner.Step Original s p (.fleet e) t) : RuleRunner.Step unchecked s p (.fleet e) t := by
+  cases edge with
+  | fleet move mode gap allows parent native drain =>
+    exact .fleet _ move mode gap allows parent native (relaxedCapture drain)
+  | admission move mode gap allows parent native drain =>
+    exact .admission _ move mode gap allows parent native (relaxedCapture drain)
+  | parent move mode gap allows native drain =>
+    exact .parent _ move mode gap allows native (relaxedCapture drain)
+
+private theorem retagEligibility {s t : RuleRunner.State} {p verdict}
+    (edge : RuleRunner.Step Original s p (.eligibility verdict) t) :
+    RuleRunner.Step unchecked s p (.eligibility verdict) t := by
+  cases edge
+  expose_names
+  exact .eligibility _ _ authorized publish payload applied keepsMode (relaxedCapture drain)
+
+private theorem uncheckedLaunch (merge : OpaqueMerge.State) (n : Nat) (within : n < 5) :
+    RuleRunner.Step unchecked (RuleRunner.grantLaunchState merge n) (RuleRunner.grantLaunchOwner n)
+      (RuleRunner.grantLaunchEvent n) (RuleRunner.grantLaunchState merge (n + 1)) := by
+  rcases n with _ | _ | _ | _ | _ | n
+  · exact retagFleet (RuleRunner.grantLaunchStep merge 0 (by decide))
+  · exact retagEligibility (RuleRunner.grantLaunchStep merge 1 (by decide))
+  · exact retagFleet (RuleRunner.grantLaunchStep merge 2 (by decide))
+  · exact retagFleet (RuleRunner.grantLaunchStep merge 3 (by decide))
+  · exact retagFleet (RuleRunner.grantLaunchStep merge 4 (by decide))
+  · omega
+
+private theorem uncheckedPrefix (merge : OpaqueMerge.State) (n : Nat) (within : n ≤ 5) :
+    RuleRunner.Path unchecked (RuleRunner.grantLaunchState merge 0) (RuleRunner.grantLaunchState merge n) := by
+  induction n with
+  | zero => exact .initial
+  | succ n ih => exact .next (ih (by omega)) (uncheckedLaunch merge n (by omega))
+
+private theorem uncheckedDrain (merge : OpaqueMerge.State) :
+    unchecked.permitsDrainFleet (fenced merge) (.send 3) (sent merge) := by
+  let s := fenced merge
+  have stale : NativeDrain.StaleStartSend s.native.drain s.fleet (sent merge) (.send 3) 0 intent :=
+    ⟨rfl, rfl, rfl, rfl, (by decide : OpaqueModeDrain.Process.running ≠ .crashed), Nat.lt_succ_self 0⟩
+  refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro i ⟨kind, id⟩ effect queued
+    cases kind <;> try cases queued
+    by_cases atId : id = 3
+    · subst id
+      by_cases atIssue : i = 0
+      · subst i
+        have exact : ({ intent with kind := .executionGrant } : OpaqueModeDrain.Effect) = effect :=
+          Option.some.inj queued
+        subst effect
+        exact ⟨rfl, rfl, fencedRow, rfl, Or.inr ⟨intent, rfl, rfl, stale⟩⟩
+      · cases row : (s.native.drain.rows i).effects (.start, 3) <;>
+          simp [NativeDrain.captureQueue, show (NativeDrain.world s.fleet).daemon.attempts 3 = some attempt by rfl,
+            row, attempt, key, Ne.symm atIssue] at queued
+    · simp [NativeDrain.captureQueue, atId] at queued
+  · rintro i ⟨kind, id⟩ committed
+    cases kind <;> try cases committed
+    have atId : id = 3 := by
+      by_cases same : id = 3
+      · exact same
+      · simp [NativeDrain.captureCommit, Ne.symm same] at committed
+    subst id
+    have atIssue : i = 0 := by
+      change decide (0 = i ∧ some key = some key) = true at committed
+      simpa [eq_comm] using committed
+    subst i
+    refine ⟨?_, fun h => by cases h⟩
+    intro effect stored
+    have exact : intent = effect := Option.some.inj stored
+    subst effect
+    exact ⟨fencedRow, rfl, Or.inr ⟨rfl, rfl, stale⟩, rfl, rfl, rfl⟩
+
+private def applied (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := fenced merge
+  { s with fleet := sent merge, native := s.native.captureFleet s.fleet (.send 3) (sent merge) }
+
+private theorem uncheckedSend (merge : OpaqueMerge.State) :
+    RuleRunner.Step unchecked (fenced merge) .daemon (.fleet (.send 3)) (applied merge) := by
+  let s := fenced merge
+  have native : unchecked.permitsNativeFleet s (.send 3) (sent merge) := by
+    refine ⟨trivial, trivial, ?_⟩
+    intro a known
+    have exact : attempt = a := Option.some.inj known
+    subst a
+    exact ⟨Or.inl ⟨fencedRow, rfl, rfl, Or.inl rfl⟩, RuleRunner.Rules.permitsEpochZero unchecked _ _ rfl⟩
+  exact .fleet s (.native (actualSend merge)) (by intro i h; cases h) rfl (Or.inl rfl)
+    (Or.inl rfl) native (uncheckedDrain merge)
+
+/-- Both profiles reach the same booted prefix. The mutation applies the real
+stale send and records the old stamp at the start receipt and its derived grant. -/
+theorem bootedNativeStaleSendFork (merge : OpaqueMerge.State) :
+    ∃ cut bad : RuleRunner.State,
+      RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) cut ∧
+      RuleRunner.Path unchecked (RuleRunner.grantLaunchState merge 0) cut ∧
+      RuleRunner.Step unchecked cut .daemon (.fleet (.send 3)) bad ∧
+      (cut.native.drain.rows 0).effects (.start, 3) = some intent ∧
+      (world cut).dispatch.issues 0 = some fencedRow ∧ intent.epoch < fencedRow.modeEpoch ∧
+      (world bad).daemon.runtimeOutbox 3 = some key ∧
+      (bad.native.drain.rows 0).receipts (.start, 3) = some intent.epoch ∧
+      (bad.native.drain.rows 0).effects (.executionGrant, 3) = some { intent with kind := .executionGrant } := by
+  exact ⟨fenced merge, applied merge, .next (launchPrefix merge 5 (by decide)) (fence Original merge),
+    .next (uncheckedPrefix merge 5 (by decide)) (fence unchecked merge), uncheckedSend merge,
+    rfl, rfl, Nat.lt_succ_self 0, rfl, rfl, rfl⟩
+
 #print axioms bootedStaleStartGrantQueue
+#print axioms bootedNativeStaleSendFork
 
 end Engine.V7.Proofs.R12b2

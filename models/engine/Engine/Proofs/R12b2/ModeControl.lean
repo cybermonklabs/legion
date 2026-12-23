@@ -47,9 +47,8 @@ theorem staleStartBlockedByGrantQueue {s : NativeDrain.State} {f t : TimedFleet.
   have eq : row.modeEpoch = effect.epoch := same ▸ active.2.2.2.1
   exact (Nat.ne_of_lt old) eq.symm
 
-/-- On the original shared runner, even the stale-epoch profile cannot take
-the native fault edge: it does not bypass the associated queue guard. -/
-theorem configuredStaleStartCannotCommit {rules : Rules} {r : Runner rules} {n i effect row}
+/-- The configured original rejects the stale start at its associated grant queue. -/
+theorem configuredStaleStartCannotCommit {r : Runner Original} {n i effect row}
     (configured : (r.state n).native.limits.isSome = true)
     (start : effect.kind = .start) (current : (world (r.state n)).dispatch.issues i = some row)
     (old : effect.epoch < row.modeEpoch) (input : InputTrace) : ¬ (project r input).effectAt n i effect := by
@@ -60,6 +59,7 @@ theorem configuredStaleStartCannotCommit {rules : Rules} {r : Runner rules} {n i
   obtain ⟨⟨event, label, fired⟩, queued, _, _⟩ := receipt
   have valid := r.nativeStepAt n _ rfl (by intro a tag; rw [tag] at label; cases label)
   have gate := (valid.captureEdge configured label).1
+  rw [show r.policy n = Original by simp [Runner.policy]] at gate
   have address : NativeDrain.address effect = (.start, effect.id) :=
     congrArg (fun k => (k, effect.id)) start
   change ((r.state n).native.drain.rows i).effects (NativeDrain.address effect) = some effect at queued
