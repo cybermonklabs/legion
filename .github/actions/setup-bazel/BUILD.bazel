@@ -125,6 +125,11 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+exports_files(
+    ["home-rc.sh"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

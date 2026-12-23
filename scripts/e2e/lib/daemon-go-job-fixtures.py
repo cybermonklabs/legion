@@ -171,6 +171,12 @@ def migration_build_env(ref, notices):
     return env
 
 
+def downloader_config(directory):
+    writer = TOOLS / ".github/actions/setup-bazel/home-rc.sh"
+    return subprocess.check_output(["bash", str(writer), "--config-only"],
+                                   env={**os.environ, "RUNNER_TEMP": str(directory)}, text=True).strip()
+
+
 def prepare(directory, config, daemon_helper):
     groups = step_packages(config["steps"])
     packages = {label for group in groups for label in group.values() if label is not None}
@@ -200,7 +206,10 @@ def prepare(directory, config, daemon_helper):
         if targets:
             env = migration_build_env(config.get("ref"), notices) if any(
                 "DISPATCH_MIGRATION_BASE_STATE" in step for step in bindings) else None
-            paths, root = build_outputs(bazel, ["--config=race"] if config.get("race") else [], targets, env)
+            flags = [f"--downloader_config={downloader_config(directory)}"]
+            if config.get("race"):
+                flags.append("--config=race")
+            paths, root = build_outputs(bazel, flags, targets, env)
     except QueryFailed as error:
         print(error.stderr, file=sys.stderr, end="")
         relevant = packages

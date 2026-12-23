@@ -147,3 +147,33 @@ print('fixture build ended', file=sys.stderr, flush=True)
   },
   12_000
 );
+
+streamingGate.test(
+  "shares the CI downloader rules without changing the Job's Bazel startup options",
+  () => {
+    const sh = bash;
+    if (sh === null) throw new Error("bash is not on this host");
+    const root = streamingScratch();
+    const writer = join(import.meta.dir, "../../../.github/actions/setup-bazel/home-rc.sh");
+    function writeConfig(command: string, mode: string[]) {
+      const home = streamingScratch();
+      const rc = join(home, ".bazelrc");
+      const existing = "common --jobs=2\n";
+      writeFileSync(rc, existing);
+      const output = Bun.spawnSync([command, writer, ...mode], {
+        env: { PATH: process.env.PATH, HOME: home, RUNNER_TEMP: root },
+      });
+      if (output.exitCode !== 0) throw new Error(output.stderr.toString());
+      return {
+        existing,
+        rc: readFileSync(rc, "utf8"),
+        config: readFileSync(output.stdout.toString().trim(), "utf8"),
+      };
+    }
+    const job = writeConfig(sh, ["--config-only"]);
+    const ci = writeConfig(sh, []);
+    expect(job.rc).toBe(job.existing);
+    expect(ci.rc).not.toBe(ci.existing);
+    expect(job.config).toBe(ci.config);
+  }
+);

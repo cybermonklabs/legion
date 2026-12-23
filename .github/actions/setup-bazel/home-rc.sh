@@ -3,8 +3,9 @@
 # downloader config it names, then prints that config's path. The action runs it once Bazel is
 # installed; downloader-config.test.sh runs it into a fixture home and drives the pinned Bazel with
 # what it wrote.
+# Config-only mode writes the downloader config without changing the caller's ~/.bazelrc.
 #
-# Usage: HOME=<home> RUNNER_TEMP=<absolute directory> bash .github/actions/setup-bazel/home-rc.sh
+# Usage: HOME=<home> RUNNER_TEMP=<absolute directory> bash home-rc.sh [--config-only]
 set -euo pipefail
 
 config="${RUNNER_TEMP:?RUNNER_TEMP must name the temporary directory of the job}/bazel-downloader.cfg"
@@ -26,7 +27,14 @@ esac
 cat > "$config" << 'CFG'
 rewrite (github\.com/bazelbuild/rules_jvm_external/releases/download/6\.3/rules_jvm_external-6\.3\.tar\.gz) mirror.bazel.build/$1
 rewrite (github\.com/bazelbuild/rules_jvm_external/releases/download/6\.3/rules_jvm_external-6\.3\.tar\.gz) $1
+rewrite (ziglang\.org/download/[0-9]+\.[0-9]+\.[0-9]+/zig-[^/]+\.tar\.xz) mirror.bazel.build/$1
+rewrite (ziglang\.org/download/[0-9]+\.[0-9]+\.[0-9]+/zig-[^/]+\.tar\.xz) $1
 CFG
+
+if [ "${1:-}" = --config-only ]; then
+  echo "$config"
+  exit 0
+fi
 
 # `common` applies an option to each command that takes it (Bazel 8), so a query uses both as a
 # build does, with or without --config=ci. The repository cache is under /tmp, not $RUNNER_TEMP:
