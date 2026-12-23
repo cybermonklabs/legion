@@ -11089,7 +11089,6 @@ test("Inbox list summaries are batched while the selected approval's document is
           .filter((reads) => reads.length > 0);
         expect(batches).toEqual([paths]);
       },
-      // A pause waiting for the document is not equivalent to an independent next-task batch.
       { timeout: 1_000 }
     );
     await waitFor(() =>

@@ -148,7 +148,6 @@ test("a short Inbox row shares one plain projection between its control and prev
     await waitFor(() =>
       expect(preview?.querySelector('[data-dispatch-ref="dispatch://CORE-2"]')).not.toBeNull()
     );
-    // Rendering uses the candidate and link readers; the two plain labels need only one more.
     const summary = queryClient.getQueryCache().find({ queryKey: ["issue-summary", "CORE-2"] });
     expect(getSummary).toHaveBeenCalledWith("CORE-2");
     expect(summary?.getObserversCount()).toBe(3);

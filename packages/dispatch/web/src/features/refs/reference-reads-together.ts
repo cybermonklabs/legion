@@ -382,7 +382,6 @@ export function ReadTogether({
   );
 }
 
-/** Batches this surface's reads without waiting for a sibling document to open. */
 export function IndependentReadTogether({ children }: { children: ReactNode }): ReactNode {
   return createElement(
     PageReadsTogetherContext.Provider,
