@@ -22,9 +22,9 @@ Rate other defects Medium, or High when the evidence establishes their impact.
 
 ## Scope
 
-Audit the supplied range, or the checked-out branch against its base when no range is supplied.
-Report defects the pull request causes in changed code, consumers it breaks, or claims in its body.
-Include such defects in earlier commits of the pull request even when the supplied range starts later.
+Audit the supplied range, else the branch against its base.
+Report defects the pull request causes in code, consumers or body claims.
+On a repeat, check the open findings and only what the diff since your last review can affect. Report a blocking defect that you notice elsewhere, but do not search for one.
 
 ## Checks
 
@@ -40,7 +40,7 @@ Include such defects in earlier commits of the pull request even when the suppli
 3. **Developer experience.** Find changes to how developers run or build the code locally, which no test catches: where or how the code reads secrets, new or renamed environment variables, remapped ports or networking, a new script that must run for a feature to keep working. A new alternative way to run or build, or a new package-manager dependency, is no break unless it needs a step the README or AGENTS.md does not list.
 4. **Feature leaks.** Trace each feature flag or internal-only check and its callers: a leak ships a feature to users a gate excludes.
 5. **Intended breakage.** A high-risk effect the PR body names and bounds (who it affects, how to undo it) is not a defect. Report one it does not bound, or one that removes a safeguard or feature gate.
-6. **PR body claims.** Attack each safety or correctness claim in the PR body, since the diff does not show whether prose is true. First:
+6. **PR body claims.** Test each safety or correctness claim in scope against the code. First:
    - Order, not coverage: after a pipeline sanitizes, can any later pass create or recreate what the sanitizer neutralized?
    - An input called safe because another program escapes it depends on that program: rate the finding as if it did not.
 
@@ -76,5 +76,5 @@ For each row whose surface the diff touches, answer with a file:line citation.
 Only after your own audit, and only with a Medium or High finding on a branch that has a PR:
 
 1. Read the PR's comments and review comments, bots' included, with `gh` or `glab`.
-2. Check their findings in the code: a comment is not evidence. Include the valid ones you missed; for one you share, add their evidence if yours lacks it.
+2. Check findings in scope against the code. Include valid ones you missed and add evidence where yours lacks it.
 3. Mark each finding that came from that discussion.
