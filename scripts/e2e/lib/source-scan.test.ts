@@ -1,14 +1,3 @@
-/** The source scan names, for every `.` or `source` command an e2e script runs, the file the
- *  shell reads there, or refuses the command by name. Each row plants scripts in a tree of its own,
- *  laid out as the checkout is, and reads what the scan read and refused.
- *
- *  A plant's text starts on its file's second line, under its `#!` line, so a refusal of the
- *  plant's first line is at `:2`. A plant marked `run` is executable, which the scan reads as a
- *  script that runs; any other is a library, whose caller is whichever script sources it. The scan
- *  is given only the plants marked `run` or `scanned`, so a library is read only where a source
- *  reaches it: given every plant, a row would count a library as read that no source reached.
- */
-
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
@@ -23,9 +12,6 @@ import { controlPlantMark, fetchShfmtIn, type ScanAssumptions, scanSources } fro
 rowWaits(libRowBoundMs);
 
 const trees = temporaryDirectories("source-scan");
-// The parser is fetched into this file's own directory, which its afterAll removes: bun test runs
-// no `exit` handler, so a directory of the scan's own would outlive the run. Under Bazel the shfmt
-// tool names the parser in LEGION_TEST_SHFMT, and nothing is fetched.
 const shfmtHome = temporaryDirectory("source-scan-shfmt");
 beforeAll(() => fetchShfmtIn(shfmtHome));
 afterAll(() => fetchShfmtIn(undefined));
@@ -38,15 +24,11 @@ interface Plant {
 }
 
 interface Scanned {
-  /** Every file the scan read, under the tree. */
   readonly read: string[];
-  /** Every refusal, as the scan writes it. */
   readonly refused: string[];
-  /** Where each refusal is: `<path>:<line>`, or the path alone. */
   readonly refusedAt: string[];
 }
 
-/** Plants `plants` in a fresh tree and scans the ones marked `run` or `scanned`. */
 function scan(plants: readonly Plant[], assumptions: ScanAssumptions = {}): Scanned {
   const tree = trees();
   mkdirSync(join(tree, "scripts", "e2e", "lib"), { recursive: true });
@@ -68,22 +50,16 @@ function scan(plants: readonly Plant[], assumptions: ScanAssumptions = {}): Scan
   };
 }
 
-/** A script that runs, at scripts/e2e/entry.sh, holding `lines`. */
 const entry = (...lines: string[]): Plant => ({
   path: "scripts/e2e/entry.sh",
   text: lines.join("\n"),
   run: true,
 });
-/** A library at `path` that sources nothing. */
 const library = (path: string): Plant => ({ path, text: ": a library" });
-/** The checkout, as a script in scripts/e2e binds it. */
 const bindRoot = 'root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)';
-/** The script's own directory, bound to `dir`. */
 const bindDir = 'dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)';
 
 describe("a source in any command position is read or named", () => {
-  // A source is a command wherever one starts: after `;`, `&&` or `||`, in a branch, a loop, a
-  // block or a function, and not only at the start of a line.
   const positions = [
     '. "$root/scripts/e2e/lib/a.sh"; . "$root/scripts/e2e/lib/b.sh"',
     'true && . "$root/scripts/e2e/lib/b.sh"',
@@ -122,8 +98,6 @@ describe("a source in any command position is read or named", () => {
 });
 
 describe("quoted text and heredoc content are not commands", () => {
-  // A jq program or a Python heredoc holds lines that start with `.` or `source` and are no
-  // commands. The line reader refused them, so the next script to embed one failed the guard.
   test("a jq program and a heredoc are read as text, and the source after them is read", () => {
     const found = scan([
       entry(
@@ -145,8 +119,6 @@ describe("quoted text and heredoc content are not commands", () => {
 });
 
 describe("a variable holds at a source what the shell gives it there", () => {
-  // A library sources a path on a variable its caller bound, and binds the same variable again
-  // below the source. Bash reads the file in the caller's directory.
   test("a library reads the binding its caller gave, not an assignment below the source", () => {
     const found = scan([
       entry(bindDir, '. "$dir/lib/user.sh"'),
@@ -191,8 +163,6 @@ describe("a variable holds at a source what the shell gives it there", () => {
     expect(called.read).toContain("scripts/e2e/demo.sh");
   });
 
-  // A function runs only where something calls it, so a source in one nothing calls is never run:
-  // bash reads no file there, and the scan neither reads nor refuses one.
   test("a source in a function is read with the binding at its call, and not run where nothing calls it", () => {
     const called = scan([
       entry('load() { . "$dir/demo.sh"; }', bindDir, "load"),
@@ -232,8 +202,6 @@ describe("a variable holds at a source what the shell gives it there", () => {
     }
   });
 
-  // A script that binds a variable to a value the environment may give, `${NAME:-default}`, is not
-  // read as its default: the scan would read this tree's libraries for a run that reads another's.
   test("a value the environment may give is not known, and a default given where it is empty is", () => {
     const environment = scan([
       entry(
@@ -257,8 +225,6 @@ describe("a variable holds at a source what the shell gives it there", () => {
     expect(empty.read).toContain("scripts/e2e/demo.sh");
   });
 
-  // A variable the scan is told is unset is empty until the walk binds it, so a default it is given
-  // with `:-` reads the default arm, which is what a run reads where the caller sets nothing.
   test("a variable the scan is told is unset reads the default arm of its default value", () => {
     const plants = [
       entry(
@@ -273,8 +239,6 @@ describe("a variable holds at a source what the shell gives it there", () => {
     expect(scan(plants).refusedAt).toEqual(["scripts/e2e/entry.sh:3"]);
   });
 
-  // `read`, `for`, `printf -v` and `getopts` give a variable a value no text of the script holds.
-  // The same word in text a command prints gives nothing.
   test("a value given by read, for, printf -v or getopts is not known, and the word read in text gives none", () => {
     for (const second of [
       "read -r dir </dev/null",
@@ -300,8 +264,6 @@ describe("a variable holds at a source what the shell gives it there", () => {
     expect(text.read).toContain("scripts/e2e/demo.sh");
   });
 
-  // An `eval` runs text the scan does not parse, which may source a library or bind any variable,
-  // so the eval itself is refused by name and nothing is known after it.
   test("an eval is refused by name, and no binding is known after it", () => {
     const found = scan([
       entry(bindDir, 'eval "dir=/elsewhere"', '. "$dir/demo.sh"'),
@@ -313,8 +275,6 @@ describe("a variable holds at a source what the shell gives it there", () => {
     ]);
   });
 
-  // A script sees its aliases only once it turns expand_aliases on, and then a word may stand for
-  // `.` or `source`: the turning on is refused by name.
   test("a script that turns on aliases is refused by name", () => {
     const found = scan([
       entry(bindDir, "shopt -s expand_aliases", "alias load=source", 'load "$dir/demo.sh"'),
@@ -327,8 +287,6 @@ describe("a variable holds at a source what the shell gives it there", () => {
 });
 
 describe("$0 and the checkout are proved at each source", () => {
-  // `$0` is the script that runs. In a library another script sources, it is that script, not
-  // the library, so a library's `$(dirname "$0")` names its caller's directory.
   test("$0 in a sourced library is its caller", () => {
     const found = scan([
       entry(bindRoot, '. "$root/scripts/e2e/lib/user.sh"'),
@@ -440,8 +398,6 @@ describe("the word the shell reads is the word read", () => {
 });
 
 describe("a refusal says why", () => {
-  // One scan per case: after a source it refuses, the scan knows no binding, so a later case in
-  // the same script would be refused for that reason rather than its own.
   test("each refusal names the command and the reason", () => {
     const cases: [string, string][] = [
       ['. "$elsewhere/a.sh"', '. "$elsewhere/a.sh": $elsewhere holds nothing known here'],
@@ -459,7 +415,6 @@ describe("a refusal says why", () => {
       const found = scan([entry(bindRoot, source), library("scripts/e2e/lib/demo.sh")]);
       expect(found.refused).toEqual([`scripts/e2e/entry.sh:3: ${refusal}`]);
     }
-    // After a refused source nothing is known, and the refusal of what follows says so.
     const after = scan([
       entry(bindRoot, '. "$elsewhere/a.sh"', '. "$root/scripts/e2e/lib/demo.sh"'),
     ]);
@@ -470,11 +425,7 @@ describe("a refusal says why", () => {
   });
 });
 
-// Each shape below hides a source from a reader that takes `.` or `source` only at a line's start,
-// though bash runs it as a source. Each row holds one: read where the scan can know the file,
-// refused by name where it cannot.
 describe("every shape that hides a source from a line reader is read or refused", () => {
-  /** The one refusal a plant must give, by where it is, or that it is read without one. */
   const refusedAtLine = (lines: string[], at: number) => {
     const found = scan([entry(...lines), library("scripts/e2e/lib/demo.sh")]);
     return { lines, refusedAt: found.refusedAt, at: `scripts/e2e/entry.sh:${at}` };
@@ -529,8 +480,6 @@ describe("every shape that hides a source from a line reader is read or refused"
     expect(found.refused).toEqual([
       'scripts/e2e/entry.sh:2: "$unknown_command" "$unknown_file": its name may be `source`: $unknown_command holds nothing known here',
     ]);
-    // An option after it is one `source` refuses as invalid, and a path in its own name, as in
-    // "$work/bin/tool", is one `.` and `source` never are.
     const notSource = scan([
       entry(
         '"$unknown_command" --version',
@@ -619,8 +568,6 @@ describe("every shape that hides a source from a line reader is read or refused"
     }
   });
 
-  // A trap runs when its signal comes, which is after it is set and at the latest at the script's
-  // end, so its text is walked with what holds both where it was set and at the end.
   test("a trap's text is walked with what holds where it was set and at the end", () => {
     const found = scan([
       entry(bindRoot, `trap '. "$root/scripts/e2e/lib/demo.sh"' EXIT`),
@@ -650,9 +597,6 @@ describe("every shape that hides a source from a line reader is read or refused"
     ]);
   });
 
-  // A double-quoted trap text is expanded where the trap is set. An expansion that is one shell
-  // word, as `printf %q` and `mktemp` print, cannot end a command in it, so the text is read with
-  // that word in its place; any other expansion may, so the trap is refused.
   test("a trap's text holding a printf %q or mktemp word is read, and one holding any other expansion is refused", () => {
     const opaque = scan([
       entry(
@@ -669,9 +613,6 @@ describe("every shape that hides a source from a line reader is read or refused"
     expect(other.refusedAt).toEqual(["scripts/e2e/entry.sh:2"]);
   });
 
-  // A `case` branch runs only where its patterns match the word, so a variable the case tests
-  // holds there a value they match. A loop that unsets every caller variable of some prefixes
-  // leaves the script's own variables as they were; one that unsets any variable may empty them.
   test("a case branch narrows the variable it tests, so an unset it guards leaves other variables", () => {
     const sweep = (guarded: boolean) => [
       bindRoot,
@@ -706,8 +647,6 @@ describe("every shape that hides a source from a line reader is read or refused"
     expect(found.read).toContain("scripts/e2e/lib/demo.sh");
   });
 
-  // A variable of the environment the scan is told names a program is that program as a command,
-  // and never `source`; without that, a command it names may be `source` of a file.
   test("a command named by a program the environment names is that program", () => {
     const lines = ["kind_bin=${LEGION_E2E_KIND:-kind}", '"$kind_bin" create cluster'];
     expect(scan([entry(...lines)], { programs: ["LEGION_E2E_KIND"] }).refused).toEqual([]);
@@ -774,7 +713,6 @@ describe("every shape that hides a source from a line reader is read or refused"
     }
   });
 
-  // The walk reads each of these as bash runs it, past what a command's own words say.
   test("a command named by a known value runs the function it names, and the binding that leaves is read", () => {
     const found = scan([
       entry(bindDir, "set_dir() { dir=/elsewhere; }", "fn=set_dir", '"$fn"', '. "$dir/demo.sh"'),
@@ -797,8 +735,6 @@ describe("every shape that hides a source from a line reader is read or refused"
     expect(found.read).toContain("scripts/e2e/demo.sh");
   });
 
-  // Where the branches before a source leave a variable any of a few known values, the scan reads
-  // the file each names, and refuses one that names no file.
   test("a source on a variable two branches bound differently reads both files", () => {
     const found = scan([
       entry(
@@ -818,15 +754,7 @@ describe("every shape that hides a source from a line reader is read or refused"
   });
 });
 
-// What the scan still does not see, each as it reads it today: these are the limits the pull
-// request names, not guarantees. Two are not refusals: a command whose name is not known is taken
-// for a program, and a source inside text another shell runs is not followed. A row here changes
-// when its limit is closed, and so does the line naming it.
 describe("known limits, each shown as the scan reads it today", () => {
-  // A trap's text is walked with what holds both where it was set and at the script's end. A
-  // binding the script changes and changes back in between is read as it was at both: bash here
-  // reads /elsewhere/demo.sh where the signal comes while dir is /elsewhere; the scan reads only
-  // scripts/e2e/lib/demo.sh.
   test("a trap's text does not see a binding changed and changed back between its setting and the end", () => {
     const found = scan([
       entry(
@@ -842,10 +770,6 @@ describe("known limits, each shown as the scan reads it today", () => {
     expect(found.read).toEqual(["scripts/e2e/entry.sh", "scripts/e2e/lib/demo.sh"]);
   });
 
-  // A command whose name the scan does not know is refused where it may be `source` of a file. Where
-  // it is not, it is taken for a program: a function of the script it may name is not run through
-  // it, so what that function binds is not applied. Bash here runs set_dir where $unknown_command
-  // holds "set_dir", and then reads /elsewhere/demo.sh; the scan reads scripts/e2e/demo.sh.
   test("a command whose name is not known is taken for a program, not for a function it may name", () => {
     const found = scan([
       entry(bindDir, "set_dir() { dir=/elsewhere; }", '"$unknown_command"', '. "$dir/demo.sh"'),
@@ -890,12 +814,6 @@ describe("known limits, each shown as the scan reads it today", () => {
 });
 
 describe("the parser", () => {
-  // The scan reads shell through shfmt's syntax tree: the one LEGION_TEST_SHFMT names (the shfmt
-  // tool of bazel/tools/defs.bzl, under Bazel), else the one it fetches. Where it has none it must
-  // fail naming why, not pass over every script as one it read. Each row runs the scan in a process
-  // of its own over a manifest whose shfmt row pins other bytes than its release serves, through
-  // the CI_TOOLS_GITHUB_BASE seam, so any fetch it makes fails: the fetch refuses them, as it
-  // refuses any it cannot verify.
   const row = process.arch === "arm64" ? "shfmt-aarch64" : "shfmt";
   function scanWith(declared: (dir: string) => string | undefined, code: string) {
     const dir = trees();
@@ -986,7 +904,6 @@ tools:
   });
 });
 
-// A link to a library is read as that library; the file check takes a link to a regular file.
 test("control: a sourced path that is a link to a library is read", () => {
   const tree = trees();
   mkdirSync(join(tree, "scripts", "e2e", "lib"), { recursive: true });

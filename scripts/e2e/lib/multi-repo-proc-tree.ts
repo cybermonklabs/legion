@@ -2,15 +2,8 @@ import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { dir, nextRun } from "./multi-repo-acceptance-harness";
 
-// A fake /proc tree for second-owner's as_role mechanism.
-
-// The one path the prober accepts as a worker shim's executable: the image's own legion binary.
 const LEGION_BINARY = "/opt/legion/bin/legion";
 
-// writeProcEntry builds one /proc/<pid>-shaped directory: status (PPid: line), cmdline
-// (NUL-separated argv, trailing NUL), environ (NUL-separated VAR=value pairs, trailing NUL when
-// non-empty) and, with `exe`, the /proc/<pid>/exe symlink to that path — exactly what
-// scripts/e2e/lib/as-role.py reads.
 function writeProcEntry(
   root: string,
   pid: string,
@@ -32,12 +25,6 @@ function writeProcEntry(
   }
 }
 
-// fakeProcTree builds a minimal pod process tree under a fresh directory: pid 1 (the launcher, no
-// role markers), one worker-shim at pid 7 with parent 1, and one agent at pid 9 with parent 7.
-// The shim carries `--` then `agentArgv` (default ["omp", "--mode", "rpc"]); the agent's cmdline
-// is exactly that argv. pid 10 (a bash child of the agent) and pid 15 (a zombie child with empty
-// environ) are also present but must not be selected. `roleEnviron` is shared by the shim, agent
-// and bash child. The shim's `exe` symlink points to the image's legion binary, as the prober requires.
 export interface FakeProcTreeOptions {
   agentArgv?: string[];
 }

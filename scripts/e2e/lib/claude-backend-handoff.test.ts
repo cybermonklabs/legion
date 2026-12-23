@@ -2,15 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { expectNoMissingHelpers, nameMissingHelpers, scriptFunctions } from "./script-functions";
 
-// The Claude backend proofs' implementer checkpoint, assert_implementer_handoff, and the read of the
-// implementer's handoff their stall check makes, implementer_handoff through handoff_recorded, taken
-// from lib/claude-transcript.sh by name with lib/workflow.sh's assert_round_handoff, and run under
-// the proofs' own `set -Eeuo pipefail` against stand-ins for the rig: a daemon whose issue LEG-1
-// stands in $PHASE until wait_for_phase moves it and whose implementer reported the commit $HANDOFF
-// (none when empty) at review round 0, and a GitHub whose only open pull requests are $OPEN_PRS on
-// legion/LEG-1 of sjawhar/legion-smoke. A stand-in the checkpoint calls for its effect writes its
-// call on fd 3, the run's stdout, so a row reads what the checkpoint asked of the rig and in what
-// order.
 const transcriptLib = join(import.meta.dir, "claude-transcript.sh");
 const workflowLib = join(import.meta.dir, "workflow.sh");
 const fromTranscript = scriptFunctions(transcriptLib);

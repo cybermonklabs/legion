@@ -1,4 +1,3 @@
-// Checks the guides through Bazel or locally: bun test --timeout=60000 scripts/semantic-line-breaks.guides.test.ts
 import { expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,7 +22,6 @@ const GUIDES = [
 const TESTING = "docs/testing";
 const KUBERNETES = "docs/kubernetes";
 const DISPATCH_GUIDES = "docs/site/src/content/docs/dispatch/server";
-/** The directory of the E2E documents, one per script, with the helper documents nested under lib/. */
 const E2E_DOCS = "scripts/e2e/docs";
 
 function testingGuideFiles() {
@@ -44,7 +42,6 @@ function e2eDocFiles() {
   return files;
 }
 
-/** Every Dispatch server page is checked, including pages added after this test was written. */
 function dispatchGuideFiles() {
   const files = markdownFiles(REPO_ROOT, DISPATCH_GUIDES);
   if (files.length === 0) throw new Error(`${DISPATCH_GUIDES} has no Markdown guides`);
@@ -61,13 +58,8 @@ function guideFiles() {
   ];
 }
 
-/** The rollback directory holds supplemental instructions and section-only procedure pages. */
 const ROLLBACKS = "docs/rollbacks";
 
-/**
- * The root ARCHITECTURE.md and each package's, read from the tree as it stands, so a package that
- * gains one is checked with no edit here.
- */
 function architectureFiles() {
   const packages = readdirSync(resolve(REPO_ROOT, "packages"), { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
@@ -77,7 +69,6 @@ function architectureFiles() {
   return ["ARCHITECTURE.md", ...packages];
 }
 
-/** Runs the script as a contributor does: `bun scripts/semantic-line-breaks.ts [--write] <files>`. */
 function run(args: string[]) {
   const result = Bun.spawnSync(["bun", SCRIPT, ...args], { cwd: REPO_ROOT });
   return {
@@ -102,13 +93,9 @@ test("the repository guides keep the layout", () => {
   expect(stdout).toBe("");
   expect(stderr).toBe("");
   expect(exitCode).toBe(0);
-  // One run of the checker over every guide can outlast Bun's 5 s default on a loaded runner, and
-  // Bun then kills the child, whose exitCode reads null.
 }, 60_000);
 
 test("the rollback files keep the layout", () => {
-  // The files are read from the directory, so a new one is checked with no edit here; a directory
-  // with no Markdown file, which would check nothing, fails rather than passing empty.
   const files = markdownFiles(REPO_ROOT, ROLLBACKS);
   expect(files).not.toEqual([]);
   const { exitCode, stdout, stderr } = run(files);
@@ -118,7 +105,6 @@ test("the rollback files keep the layout", () => {
 });
 
 test("the architecture files keep the layout", () => {
-  // The root file and at least one package's: a tree with no package file would check only the root.
   const files = architectureFiles();
   expect(files.length).toBeGreaterThan(1);
   const { exitCode, stdout, stderr } = run(files);
@@ -184,9 +170,6 @@ test("runbook links to Kubernetes and rollback procedures resolve", () => {
 }, 60_000);
 
 test("the repository guides hold no raw HTML block, which the checker skips", () => {
-  // A line that starts with a block-level tag such as `<dir>` or `<p>` opens an HTML block even in
-  // the middle of a paragraph, as GitHub reads it: every line up to the next blank line is then raw
-  // HTML, which R1 never reads and GitHub does not render as the paragraph's text.
   const found: string[] = [];
   for (const file of guideFiles()) {
     const tree = markdownTree(readFileSync(resolve(REPO_ROOT, file), "utf8"));
@@ -200,12 +183,9 @@ test("the repository guides hold no raw HTML block, which the checker skips", ()
     visit(tree, false);
   }
   expect(found).toEqual([]);
-  // Parsing the guides can outlast Bun's default deadline, which is for a parse that hangs, not a measure of its speed.
 }, 60_000);
 
 test("--write changes none of the repository guides, which the checker accepts", () => {
-  // A guide the checker accepts is one `--write` leaves as it is. Each runs on a copy, so a failure
-  // leaves the repository as it was.
   const files = [
     "packages/envoy/AGENTS.md",
     "packages/envoy/cmd/dispatch/README.md",

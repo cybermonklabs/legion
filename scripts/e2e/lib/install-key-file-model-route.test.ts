@@ -4,26 +4,14 @@ import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { plainPathDirectories, shellQuote } from "./script-functions";
 
-// The key-file route's own installer: unlike the Hawk gateway route, its key command has no mint
-// and no cache, so there is nothing to fake — every call is a plain read of a caller-supplied file.
 const lib = import.meta.dir;
 const dir = temporaryDirectory("install-key-file-test");
 const operatorHome = join(dir, "operator-home");
 beforeAll(() => {
   mkdirSync(operatorHome);
 });
-// Every --dest and --key-dir this file hands the installer: it refuses any character in them but
-// letters, digits and `_ . / -`, since the profile's `!exec` word carries them, so they come from
-// a base that holds no other (plainPathDirectories). The rest of each run, --home and --key-file
-// among it, stays under `dir`, the system's tmpdir.
 const plainDirectory = plainPathDirectories("install-key-file-test");
 
-// install writes a fresh profile's route from a fresh --key-file. --dest and --key-dir are always
-// two different directories (the installer refuses otherwise): --dest gets only the call record,
-// which a stage proof keeps as evidence after every outcome; --key-dir gets the key command
-// itself, which bakes in --key-file's resolved path and so can read the key for as long as that
-// path holds one — the caller's own cleanup must remove it unconditionally, on every outcome,
-// which is exactly what this suite's own scrub asserts the installer makes possible.
 let installs = 0;
 function install(keyContents = "sk-ant-test-key-00000000000000000000000", extra: string[] = []) {
   const run = join(dir, `install-${++installs}`);
@@ -55,7 +43,6 @@ function install(keyContents = "sk-ant-test-key-00000000000000000000000", extra:
   return { run, home, dest, keyDir, keyFile, keyContents, result };
 }
 
-// call runs the key command as Oh My Pi does, in a pane's own working directory.
 async function call(keyCommand: string, cwd: string) {
   mkdirSync(cwd, { recursive: true });
   const child = Bun.spawn(["/bin/sh", "-c", `exec ${shellQuote(keyCommand)}`], {
@@ -89,9 +76,6 @@ describe("the key-file model route installer", () => {
     await call(join(keyDir, "anthropic-key"), join(dir, "pane-cwd-dest-check"));
     const entries = readdirSync(dest).sort();
     expect(entries).toEqual(["anthropic-key.calls", "anthropic-key.log"]);
-    // The call record legitimately names --key-file's own path (a diagnostic: where a served call
-    // read from), documented in model-gateway-unserved.sh's header — only the key's own value,
-    // which nothing here ever needs to log, is the thing --dest must never hold.
     for (const entry of entries) {
       expect(readFileSync(join(dest, entry), "utf8")).not.toContain(keyContents);
     }

@@ -9,7 +9,6 @@ const { test } = hostGate({ programs: ["bash", "git"] });
 const lib = join(import.meta.dir, "merge-base.sh");
 const scratch = temporaryDirectories("merge-base-test");
 
-/** A git command in HOME's own environment, which throws on failure. */
 function git(home: string, args: readonly string[], input?: string): string {
   const result = Bun.spawnSync(["git", ...args], {
     env: {
@@ -30,19 +29,12 @@ function git(home: string, args: readonly string[], input?: string): string {
   return result.stdout.toString().trim();
 }
 
-/**
- * An origin as GitHub serves one (a bare repository that answers partial fetches) whose main runs
- * m1, m2, m3, m4, and whose branch topic leaves main at m2 with one commit of its own; and a
- * one-commit-deep clone of topic from it, as actions/checkout makes. Commits are made with git's
- * plumbing (no `git commit`, which an issue pod's git wrapper hands to Legion).
- */
 function fixture() {
   const dir = scratch();
   const home = join(dir, "home");
   mkdirSync(home);
   const source = join(dir, "source");
   git(home, ["init", "--quiet", "--initial-branch=main", source]);
-  // Git holds the empty tree whatever the object store has, so the commits name a tree of one file.
   const blob = git(home, ["-C", source, "hash-object", "-w", "--stdin"], "a file\n");
   const tree = git(home, ["-C", source, "mktree"], `100644 blob ${blob}\tREADME\n`);
   const commit = (message: string, parent?: string) =>
@@ -81,7 +73,6 @@ function fixture() {
   return { home, checkout, work, m2, m4, topic };
 }
 
-/** Calls merge_base_with_main the way the proofs do. */
 function mergeBase(home: string, root: string, head: string, work: string) {
   const run = Bun.spawnSync(
     [
@@ -103,7 +94,6 @@ test("prints where a shallow checkout's head leaves main, not main's tip", () =>
   const { home, checkout, work, m2, topic } = fixture();
   expect(git(home, ["-C", checkout, "rev-parse", "--is-shallow-repository"])).toBe("true");
   expect(mergeBase(home, checkout, topic, work)).toEqual({ code: 0, out: `${m2}\n`, err: "" });
-  // The checkout is left as it was: still shallow, and still without the merge base.
   expect(git(home, ["-C", checkout, "rev-parse", "--is-shallow-repository"])).toBe("true");
   expect(() => git(home, ["-C", checkout, "cat-file", "-e", `${m2}^{commit}`])).toThrow();
 });
@@ -137,7 +127,6 @@ test("refuses a head that origin does not have, with git's words and nothing on 
   expect(result.err).toContain("not our ref 0000000000000000000000000000000000000001");
 });
 
-/** Calls fetch_base_commit the way hnsw-freeze.sh's seed does. */
 function fetchBase(home: string, root: string, sha: string) {
   const run = Bun.spawnSync(
     [
@@ -162,8 +151,6 @@ test("fetch_base_commit fetches a commit a shallow checkout lacks one commit dee
 });
 
 test("fetch_base_commit leaves a whole checkout whole, with the commit's history", () => {
-  // INFRA-2257: a depth makes a whole clone shallow, so every worktree of a shared clone reads cut
-  // history. The clone here takes topic alone, so it lacks main's m3 and m4.
   const { home, checkout, m4 } = fixture();
   const origin = git(home, ["-C", checkout, "remote", "get-url", "origin"]);
   const whole = join(checkout, "..", "whole");

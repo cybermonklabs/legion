@@ -11,15 +11,10 @@ import { firstDifference } from "./same-code";
 
 const SCRIPT = resolve(import.meta.dir, "same-code.ts");
 
-// bun is read once, here, before any HOME of the test's own: a mise shim under such a HOME
-// refuses to run.
 const BUN = hostTool("bun") ?? process.execPath;
 
 const scratch = temporaryDirectories("same-code");
 
-// A scratch git repository of its own, with the git binary that git on PATH runs (gitPath) and an
-// environment that reads none of the developer's or the pod's git configuration; the checker the
-// test starts runs that same git, first on its PATH.
 interface Repository {
   directory: string;
   gitPath: string;
@@ -29,8 +24,6 @@ interface Repository {
 async function repository(): Promise<Repository> {
   const directory = scratch();
   const gitPath = await gitBinary(directory);
-  // The checker runs `git`, so a bin directory of the test's own, first on its PATH, holds the
-  // git the test runs and nothing else.
   const bin = join(scratch(), "bin");
   await mkdir(bin);
   await symlink(gitPath, join(bin, "git"));
@@ -192,9 +185,6 @@ test("a shell or Starlark pair compares its lines without their # comments", () 
   });
 });
 
-// A comment the toolchain reads is code: removing or changing it changes what builds, what is
-// embedded, which C is compiled, what type-checks or which interpreter runs the file. Text inside
-// a heredoc or a string that only looks like a # comment is data.
 const readByTheToolchain: [string, string, string, string][] = [
   [
     "a Go build constraint removed",
@@ -309,7 +299,6 @@ for (const [name, path, before, after] of readByTheToolchain) {
   });
 }
 
-// The control: beside each of those, a comment that no tool reads is still only a comment.
 const onlyComments: [string, string, string, string][] = [
   [
     "a Go comment above an import of another package",

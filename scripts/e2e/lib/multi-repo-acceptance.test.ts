@@ -14,12 +14,8 @@ import {
   useScratchDirectory,
 } from "./multi-repo-acceptance-harness";
 
-// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own.
 setDefaultTimeout(HANG_GUARD_MS);
 
-// The acceptance observer's failed Dispatch reads must not print the bearer.
-// The stubs and fakes it runs against are in multi-repo-acceptance-harness.ts.
 useScratchDirectory();
 
 afterEach(() => {
@@ -44,11 +40,6 @@ describe("a failed Dispatch read never prints the bearer", () => {
   });
 });
 
-// Daemon API contract entry 20261130025255: the daemon answers its state only to a bearer of its
-// own. The observer reads it with LEGION_E2E_DAEMON_TOKEN_FILE's bearer, which the stand-in daemon
-// checks; a bearer it refuses fails the read, and neither run prints the bearer. `negative
-// no-repo` reads the state first and Dispatch after: the stand-in Dispatch knows no issue, so a
-// run whose state read was served stops at the Dispatch read instead.
 describe("the state read presents the daemon's bearer", () => {
   test("the daemon's own bearer reads the state, and one it refuses fails the read", async () => {
     const daemonServer = daemonStub();

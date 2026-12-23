@@ -15,9 +15,6 @@ const jobFunctions = scriptFunctions(jobScript);
 const hostUname = hostTool("uname");
 type ClientMachine = "x86_64" | "aarch64";
 
-/** The runner as the Job runs it: tools.tar, written by daemon-go-job.sh's daemon_go_tools_tar,
- *  unpacked into `dir`/tools, so the runner fetches nats-server with the fetch files beside it
- *  and none of the checkout it runs in. Returns the unpacked runner's path. */
 function stagedRunner(dir: string): string {
   const tools = join(dir, "tools");
   mkdirSync(tools, { recursive: true });
@@ -52,15 +49,11 @@ if (postgresCommand.exitCode !== 0 || !connectionSetting) {
   );
 }
 const maxConnections = Number(connectionSetting[1]);
-// The settings of that command line, name=value, in its order.
 const postgresSettings = postgresCommand.stdout
   .toString()
   .trim()
   .split(" ")
   .filter((_, index, words) => index > 0 && words[index - 1] === "-c");
-// CI's Postgres service as .github/workflows/ci.yaml defines it: the Job's database is held to its
-// image (named as a cluster pulls it, without the :443 the runner's pull needs), its password and
-// the database URL the workflow exports.
 const ciWorkflow = readFileSync(join(root, ".github/workflows/ci.yaml"), "utf8");
 const ciPostgres =
   /\n {6}postgres: &postgres\n(?: {8}#.*\n)* {8}image: (\S+)\n {8}env:\n {10}POSTGRES_PASSWORD: (\S+)\n/.exec(
@@ -71,15 +64,11 @@ if (!ciPostgres || !ciDatabaseURL) throw new Error("could not read ci.yaml's Pos
 const ciPostgresImage = ciPostgres[1].replace("ghcr.io:443/", "ghcr.io/");
 const ciPostgresPassword = ciPostgres[2];
 const ciDatabase = ciDatabaseURL[1];
-// The SCRAM iterations //bazel/postgres:server's initdb stores the password verifier at: the
-// default of postgres_server's scram_iterations, which the Job's sidecars are held to.
 const bazelScram = /def postgres_server\([^)]*scram_iterations = (\d+)/.exec(
   readFileSync(join(root, "bazel/postgres/defs.bzl"), "utf8")
 );
 if (!bazelScram) throw new Error("could not read postgres_server's scram_iterations default");
 const bazelScramIterations = bazelScram[1];
-// CI's pg_stat server, //bazel/postgres:server_pg_stat: the service's settings, then the -c
-// arguments its target adds, a later setting of a name replacing the earlier.
 const pgStatTarget = /postgres_server\(\s*name = "server_pg_stat",\s*args = \[([^\]]*)\]/.exec(
   readFileSync(join(root, "bazel/postgres/BUILD.bazel"), "utf8")
 );
@@ -95,14 +84,11 @@ const pgStatSettings = Object.entries(
     ])
   )
 ).map(([name, value]) => `${name}=${value}`);
-// The databases' part of a runner's configuration, as the client writes it.
 const postgresConfig = {
   postgres_settings: postgresSettings,
   postgres_pg_stat_settings: pgStatSettings,
 };
 
-/** The `inputs` hash that the fixture checkout's install-strace prints, and the digest of the
- *  prepush strace recorder that the fixture bucket keeps under it. */
 const straceInputs = "a".repeat(64);
 const straceDigest = "b".repeat(64);
 const customTimeFlag = /--custom-time=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z/;
@@ -111,11 +97,8 @@ const normalizedCopyCalls = (calls: string) =>
     new RegExp(customTimeFlag.source, "g"),
     "--custom-time=<time>"
   );
-/** Where the fixture bucket keeps that recorder: one place for every project's client. */
 const straceStore = `gs://example/out/builds/prepush-strace/${straceInputs}`;
 
-/** A fixture gcloud's JSON listing of straceStore's identity file: `versions` gives each version's
- *  noncurrent_time, empty for the live one. gcloud lists the versions a replace or a delete left. */
 function straceListing(...versions: string[]): string {
   const name = `out/builds/prepush-strace/${straceInputs}/install-identity.json`;
   const rows = versions.map((noncurrent, n) => ({
@@ -125,14 +108,9 @@ function straceListing(...versions: string[]): string {
   }));
   return `printf '%s' '${JSON.stringify(rows)}'`;
 }
-/** The identity file of straceStore after one replace: a version the replace left, and the live one. */
 const straceListed = straceListing("2026-12-20T00:09:42+0000", "");
-/** The identity file of straceStore, recording a build of straceInputs. */
 const straceIdentity = `printf '%s' '${JSON.stringify({ inputs_sha256: straceInputs, binary_sha256: straceDigest })}' > "$last"`;
 
-/** The first lines of a fixture gcloud: they answer the client's listing, read and copy of the
- *  recorder the bucket keeps in straceStore, and its read of the jj copy, which records the digest
- *  its path names, and leave every other call to the lines after them. */
 const straceAnswers = `for arg; do last=$arg; done
 case "$*" in
   "storage objects list ${straceStore}/install-identity.json "*) ${straceListed}; exit 0;;
@@ -144,15 +122,12 @@ case "$*" in
 esac
 `;
 
-// A small checkout with its own origin/main makes the client's history checks independent of CI checkout depth.
-// `files` are more files of its one commit, by path.
 function checkout(
   dir: string,
   files: Record<string, string> = {},
   machine: ClientMachine = "x86_64"
 ): string {
   const repo = join(dir, "repo");
-  // The fixture bucket serves x86-64 NATS, independent of the host running Bun.
   fakeUname(join(dir, "client-bin"), machine);
   const e2e = join(repo, "scripts/e2e");
   mkdirSync(join(e2e, "lib"), { recursive: true });
@@ -170,7 +145,6 @@ function checkout(
   ]) {
     copyFileSync(join(root, "scripts/e2e", file), join(e2e, file));
   }
-  // The fetch files daemon_go_tools_tar puts in tools.tar beside the runner.
   mkdirSync(join(repo, ".github/scripts"), { recursive: true });
   for (const file of [
     ".github/ci-tools.yaml",
@@ -186,7 +160,6 @@ function checkout(
     mkdirSync(dirname(join(repo, file)), { recursive: true });
     copyFileSync(join(root, file), join(repo, file));
   }
-  // install-strace's identity, whose inputs hash names the recorder the client reads.
   mkdirSync(join(repo, ".github/actions/install-strace"), { recursive: true });
   writeFileSync(
     join(repo, ".github/actions/install-strace/install.sh"),
@@ -218,10 +191,6 @@ function checkout(
   return repo;
 }
 
-// A psql that answers as CI's servers would: each `show` from the settings of the server its URL
-// names (the pg_stat server's on port 5433, the service's otherwise), unless FAKE_PG_SHOW
-// (name=value words) names another value, and the identity read with PG_SUPER (default t) and an
-// en_US.utf8 database.
 function fakePostgres(bin: string): void {
   const [pgStatShown, serviceShown] = [pgStatSettings, postgresSettings].map((settings) =>
     settings
@@ -490,8 +459,6 @@ test("a step's verdicts come out whole when its names pass the 128 KiB argument 
   );
   const namesFile = join(dir, "names.json");
   writeFileSync(namesFile, namesJSON);
-  // The names are read inside bash, as the runner holds them, since as an argument of bash they
-  // would meet the same limit before the runner did.
   const result = Bun.spawnSync(
     [
       "bash",
@@ -608,8 +575,6 @@ test("an unpushed ref reaches an offline checkout from the client's packs", () =
   expect(existsSync(join(pod, "other.txt"))).toBe(false);
 });
 
-/** The environment a fixture's git runs in: versionControlEnvironment's, on a home of its own,
- *  without this process's GIT_ names, and with `config` as the global configuration if given. */
 function gitEnvironment(config?: string): Record<string, string | undefined> {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))
@@ -621,7 +586,6 @@ function gitEnvironment(config?: string): Record<string, string | undefined> {
   };
 }
 
-/** Runs git in `cwd` with the fixture's identity in gitEnvironment(config). */
 function gitIn(cwd: string, args: string[], config?: string) {
   return Bun.spawnSync(
     ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", ...args],
@@ -629,15 +593,12 @@ function gitIn(cwd: string, args: string[], config?: string) {
   );
 }
 
-/** gitIn's output without its last line break; a failed git fails the test. */
 function fixtureGit(cwd: string, args: string[], config?: string): string {
   const result = gitIn(cwd, args, config);
   if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr.toString()}`);
   return result.stdout.toString().trim();
 }
 
-/** Main moves on in the fixture checkout, one commit at a time: lines.txt at v1, lines.txt at
- *  v2, then other.txt. main and origin/main name the last; the three commits are returned. */
 function mainHistory(repo: string): string[] {
   const commits: string[] = [];
   for (const [path, body] of [
@@ -654,7 +615,6 @@ function mainHistory(repo: string): string[] {
   return commits;
 }
 
-/** Runs the client until its source-pack upload, retaining both packs in a fixture bucket. */
 function packClient(dir: string, repo: string, ref: string, run = "first") {
   const bin = join(dir, "bin");
   mkdirSync(bin, { recursive: true });
@@ -727,7 +687,6 @@ ${straceAnswers}
   return { snapshot, source, calls, updates, packCalls };
 }
 
-/** Runs the staged checkout with an unreachable origin unless a fixture origin is supplied. */
 function podCheckout(
   dir: string,
   ref: string,
@@ -899,8 +858,6 @@ test("the client builds an absent snapshot once and reuses the shared copy", () 
   expectCheckout(repo, pod, config, ref, ref, ref);
 });
 
-/** A commit of `path` = `body` in `repo` committed at `date`, which fixtureGit cannot set: its
- *  environment drops every GIT_ name. Returns the commit. */
 function commitAt(repo: string, path: string, body: string, date: string): string {
   writeFileSync(join(repo, path), body);
   fixtureGit(repo, ["add", path]);
@@ -934,8 +891,6 @@ test("a failed walk of the anchor's files uploads no snapshot", () => {
   mkdirSync(bin);
   const git = Bun.which("git");
   if (!git) throw new Error("git is required");
-  // The first walk of a commit's whole tree is the snapshot's; it dies as a lazy fetch that fails
-  // partway through would, after printing part of its list.
   writeFileSync(
     join(bin, "git"),
     `#!/bin/bash
@@ -1000,7 +955,6 @@ exit 1
 test("two refs whose merge bases share a six-hour window share one snapshot", () => {
   const dir = scratch();
   const repo = checkout(dir);
-  // The anchor of both is the commit before 12:00Z: each later commit is in the window that opens then.
   const anchor = commitAt(repo, "lines.txt", "v1\n", "2026-12-20T11:30:00Z");
   const first = commitAt(repo, "lines.txt", "v2\n", "2026-12-20T13:00:00Z");
   const second = commitAt(repo, "other.txt", "main moved\n", "2026-12-20T14:00:00Z");
@@ -1157,15 +1111,12 @@ test("the client refuses with exit 2 where the manifest has no nats-server row",
   expect(readFileSync(calls, "utf8")).not.toContain("/nats-server/");
 });
 
-/** The digest the `jj` row of the manifest text pins: the jj binary's own sha256. */
 function jjDigest(manifest: string): string {
   const row = /\n {2}- name: jj\n(?: {4}.*\n)*? {4}digest: ([0-9a-f]{64})\n/.exec(manifest);
   if (!row) throw new Error("the manifest has no jj row with a digest");
   return row[1];
 }
 
-/** A client run of the fixture checkout's HEAD whose gcloud records its calls in `calls`, answers
- *  with `answers` first, and refuses the run pack's upload, so the run stops after config.json. */
 function jjClient(dir: string, repo: string, calls: string, answers = "") {
   const bin = join(dir, "bin");
   mkdirSync(bin);
@@ -1201,8 +1152,6 @@ ${straceAnswers}
   );
 }
 
-// The jj a test of the pinned jj runs (fixturegit.PinnedJJ) is the one the tested tree pins, which
-// can differ from the client checkout's own: here the checkout's working copy pins another digest.
 test("the client names in the Job's configuration the jj copy of the digest the tested tree pins", () => {
   const dir = scratch();
   const repo = checkout(dir);
@@ -1294,8 +1243,6 @@ exit 1
   expect(result.stderr.toString()).toContain(
     "the build nodes are x86_64, and this aarch64 machine would fetch another nats-server"
   );
-  // The recorder's four calls and the read of the jj copy, which the build nodes' jj row names on
-  // any client: nothing of NATS.
   const made = readFileSync(calls, "utf8").trim().split("\n");
   expect(made).toHaveLength(5);
   expect(made.filter((call) => call.includes("/prepush-strace"))).toHaveLength(4);
@@ -1304,11 +1251,7 @@ exit 1
   expect(existsSync(join(out, "config.json"))).toBe(false);
 });
 
-// ci-tools.sh reads the jj row of every run, and the nats-server row of a NATS run, with PyYAML.
 test("the client refuses a run, with or without NATS, before any bucket call where python3 has no PyYAML", () => {
-  // The fake delegates to the interpreter itself, read before bin shadows PATH: a version
-  // manager's shim (mise's) runs the next python3 on PATH, which is this fake once bin is ahead,
-  // and recurses.
   const found = Bun.which("python3");
   if (!found) throw new Error("python3 is required");
   const resolved = Bun.spawnSync([found, "-c", "import sys; print(sys.executable)"], {
@@ -1647,7 +1590,6 @@ test("a managed shared copy refuses corrupt pinned bytes even when the live copy
   expect(existsSync(run.uploaded)).toBe(false);
 });
 
-/** A Go stand-in for module staging: records each invocation and creates a download cache. */
 function installModuleGo(bin: string) {
   writeFileSync(
     join(bin, "go"),
@@ -1856,7 +1798,6 @@ test("an upload failure has no verdict and exits 3", () => {
   const repo = checkout(dir);
   const bin = join(dir, "bin");
   mkdirSync(bin);
-  // The cache refresh succeeds, so the first call that fails is the upload of the run's inputs.
   writeFileSync(
     join(bin, "gcloud"),
     `#!/bin/sh\n${straceAnswers}case "$*" in *"objects update"*) exit 0;; esac\necho reached > "$UPLOAD_MARKER"\nexit 1\n`,
@@ -1899,10 +1840,6 @@ test("the client refuses before it uploads the run's inputs where the bucket kee
   const read = `storage cp ${identity} `;
   const copy = `storage cp --if-generation-match=0 ${straceStore}/strace gs://example/in/builds/infra/`;
   const fail = (error: string) => `echo ${JSON.stringify(error)} >&2; exit 1`;
-  /** One case: the fixture's answers to the listing, the read of the identity file and the copy of
-   *  the binary; the refusal; whether it is about what the bucket holds, and so carries the command
-   *  that uploads a build; the error gcloud printed for a read or copy that failed; and the calls
-   *  the client makes. */
   type Row = {
     name: string;
     list: string;
@@ -1925,7 +1862,6 @@ test("the client refuses before it uploads the run's inputs where the bucket kee
     },
     {
       name: "denied",
-      // gcloud prints an empty list on stdout before it fails on a denied bucket.
       list: `echo '[]'; ${fail("ERROR: (gcloud.storage.objects.list) HTTPError 403: denied")}`,
       refusal: `could not list ${identity} (gcloud's error is above), so whether the bucket holds the prepush strace recorder of install-strace inputs ${straceInputs} is unknown`,
       gcloudError: "ERROR: (gcloud.storage.objects.list) HTTPError 403: denied",
@@ -2005,7 +1941,6 @@ esac
     if (row.upload) {
       expect(stderr).toContain(upload);
     } else {
-      // A listing, read or copy that failed says nothing about what the bucket holds.
       expect(stderr).not.toContain("holds no prepush strace recorder");
       expect(stderr).not.toContain(upload);
     }
@@ -2033,7 +1968,6 @@ test("the client refuses before any upload where the tree the Job tests holds an
     patch,
     Bun.spawnSync(["git", "diff"], { cwd: repo, env: gitEnv, stdout: "pipe" }).stdout
   );
-  // First the checkout holds the edit and the Job tests HEAD; then the checkout is HEAD and the patch holds the edit.
   const cases: [string, string[]][] = [
     ["checkout", []],
     ["patch", ["--patch", patch]],
@@ -2084,8 +2018,6 @@ test("the client of every project copies the one recorder of install-strace's in
     `#!/bin/bash\necho "$*" >> "$CALLS"\n${straceAnswers}case "$*" in *"objects describe"*) echo 1;; esac\n`,
     { mode: 0o755 }
   );
-  // The build depends on install-strace's inputs alone, so a client of another project than the
-  // one that uploaded it reads the same objects.
   for (const project of ["infra", "linux"]) {
     const calls = join(dir, `calls-${project}`);
     const out = join(dir, `out-${project}`);
@@ -2121,7 +2053,6 @@ test("the client of every project copies the one recorder of install-strace's in
     const made = readFileSync(calls, "utf8");
     expect(made).toContain(`storage cp ${straceStore}/install-identity.json `);
     expect(made).toContain(`storage cp --if-generation-match=0 ${straceStore}/strace ${object}\n`);
-    // The generation the runner fetches is the run's copy's, not the shared build's.
     expect(made).toContain(`storage objects describe ${object} --format=value(generation)\n`);
   }
 });
@@ -2330,7 +2261,6 @@ daemon_go_snapshot "$2" "$3"`,
           scenario === "wrong-reason" ? "BackoffLimitExceeded" : undefined,
           scenario === "other-failure" ? 2 : 1
         );
-  // Run the rendered container command. Only the scratch mount and the storage API are fixtures.
   writeFileSync(
     join(dir, "bootstrap-fixture.ts"),
     `
@@ -2372,7 +2302,6 @@ if (ran.exitCode !== expected) throw new Error(ran.stdout.toString() + ran.stder
   if (moduleRecovery) {
     fakePostgres(bin);
     writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-    // The host fixture lacks the pod's /scratch mount. Give the real runner its fixture mount.
     writeFileSync(
       join(bin, "bash"),
       `#!/bin/sh
@@ -2401,7 +2330,6 @@ esac
   }
   const clockHook = join(dir, "late-clock.sh");
   if (scenario === "late") {
-    // Advance only the submitting shell's clock, after the second dry-run returns.
     writeFileSync(
       clockHook,
       `
@@ -2813,7 +2741,7 @@ esac
     expect(existsSync(join(dir, "create"))).toBe(false);
     expect(existsSync(join(out, "job.yaml"))).toBe(false);
   } else {
-    expect(result.exitCode).toBe(3); // The simulated Kubernetes create is refused.
+    expect(result.exitCode).toBe(3);
     expect(existsSync(join(dir, "create"))).toBe(true);
     expect(readFileSync(join(out, "job.yaml"), "utf8")).toContain(
       `- name: SNAPSHOT_GENERATION\n              value: "${pin}"`
@@ -3287,7 +3215,6 @@ test.each(["FAIL", "MISSING"])("the client fails a step whose verdict is %s", (v
   expect(failed.stdout.toString()).toContain("VERDICT fail");
 });
 
-// A requested test that skipped is no pass, and no failure either: the verdict names it apart.
 test("the client reports a step whose requested test skipped as a skip, not a failure", () => {
   const { dir, fixture, step } = artifactJob();
   writeFileSync(join(fixture, "verdict.tsv"), "1\tTestArtifact\tSKIP\t./internal/intake\n");
@@ -3706,8 +3633,6 @@ test("the Job template is valid YAML before substitution", () => {
   expect(Bun.YAML.parse(template)).toMatchObject({ kind: "Job" });
 });
 
-// A package BUILD.bazel with a target that runs TestSecond and TestThird on the pg_stat server, as
-// api_pg_stat_test runs its four, and one that names no server.
 const pgStatBuild = `go_test_part(
     name = "admit_pg_stat_test",
     of = "admit_test",
@@ -3825,10 +3750,6 @@ test("dry-run carries steps, environment and race into its Job", () => {
     capabilities: { drop: ["ALL"] },
     seccompProfile: { type: "RuntimeDefault" },
   });
-  // The worker image's /var/run/legion/private is a root-owned, empty mount point that an issue
-  // pod binds each role's own private directory over, and that the leak guard copies a check
-  // under whenever it is there. The Job mounts a directory of its own there, as a pod does, so a
-  // test of `legion gh` or of the relay can make that copy.
   const privateMount = parsed.spec.template.spec.containers[0]?.volumeMounts.find(
     (mount) => mount.mountPath === "/var/run/legion/private"
   );
@@ -3853,10 +3774,8 @@ test("dry-run carries steps, environment and race into its Job", () => {
   const config = JSON.parse(configText);
   expect(config.env).toEqual(callerEnv);
   expect(config.race).toBe(true);
-  // A dry run uploads nothing, so it copies no recorder and no jj into the run's input.
   expect(config.prepush_strace).toBeNull();
   expect(config.jj).toBeNull();
-  // TestSecond runs on the pg_stat server in CI, so its step goes there, after the rest.
   expect(config.steps).toEqual([
     { dir: "packages/daemon", packages: ["./internal/admit"], tests: ["TestFirst"] },
     {
@@ -3868,8 +3787,6 @@ test("dry-run carries steps, environment and race into its Job", () => {
   ]);
   expect(config.postgres_settings).toEqual(postgresSettings);
   expect(config.postgres_pg_stat_settings).toEqual(pgStatSettings);
-  // The databases are CI's, beside the tests: ci.yaml's image and password, the command line every
-  // CI service runs (and the pg_stat server's, on its own port), and a 1 GiB /dev/shm each.
   const pod = parsed.spec.template.spec;
   for (const [name, args] of [
     ["postgres", postgresCommand.stdout.toString().trim().split(" ")],
@@ -3955,7 +3872,6 @@ test("a truncated session lookup falls back to the default Job title", () => {
 
 test("the client refuses a step whose server it cannot tell", () => {
   const dir = scratch();
-  // The pg_stat target's run list becomes a name the client cannot read as a list of tests.
   const repo = checkout(dir, {
     "packages/daemon/internal/admit/BUILD.bazel": pgStatBuild.replace(
       /anchored\(\[[^\]]*\]\)/,
@@ -4180,7 +4096,6 @@ func TestNotInThisBuild(t *testing.T) { t.Fatal("wrong build") }
   });
   const go = Bun.which("go");
   if (!go) throw new Error("Go is required");
-  // Leave the inventory intact but elide one test result, even when the Go command exits zero.
   writeFileSync(
     join(bin, "go"),
     `#!/bin/bash
@@ -4358,7 +4273,6 @@ esac
 `,
     { mode: 0o755 }
   );
-  // The fixture bucket accepts refreshes of the pinned cache inputs and serves the step outputs.
   writeFileSync(
     join(bin, "gcloud"),
     `#!/bin/bash
@@ -4421,8 +4335,6 @@ esac
   expect(readFileSync(join(out, "step-2.log"), "utf8")).toBe("step 2\n");
 });
 
-// The defaults come from the runs that took them, 2026-12-14 to 2026-12-20 (daemon-go-job.sh's
-// header); a caller that needs more passes its own.
 test("dry-run requests the measured defaults, and --cpu, --memory and --disk replace them", () => {
   const dir = scratch();
   const repo = checkout(dir);
@@ -4485,7 +4397,6 @@ test("dry-run requests the measured defaults, and --cpu, --memory and --disk rep
   expect(render("memory-race", ["--memory", "24Gi", "--race"])).toEqual(
     shape("8", "24Gi", "20Gi", "18Gi")
   );
-  // The smallest and largest disk the client takes; scratch keeps 2 GiB out of each.
   expect(render("smallest-disk", ["--disk", "3Gi"])).toEqual(shape("8", "32Gi", "3Gi", "1Gi"));
   expect(render("largest-disk", ["--disk", "9999Gi"])).toEqual(
     shape("8", "32Gi", "9999Gi", "9997Gi")
@@ -4496,8 +4407,6 @@ test("dry-run requests the measured defaults, and --cpu, --memory and --disk rep
 });
 
 test("the client refuses a --disk that is not a whole number of GiB from 3 to 9999", () => {
-  // 9223372036854775807Gi fits Bash's arithmetic, but Kubernetes caps it at the same byte count as
-  // its scratch volume, which would leave nothing outside scratch.
   for (const disk of [
     "30G",
     "31.5Gi",
@@ -4539,12 +4448,6 @@ test("the client refuses an empty --memory rather than taking a default", () => 
   expect(result.stderr.toString()).toContain("--memory is not a quantity");
 });
 
-/**
- * Writes a ci-tools manifest beside `dir` whose nats-server rows name release tarballs of `server`,
- * at the github.com addresses of the real rows, which the CI_TOOLS_GITHUB_BASE seam set to
- * `file://${release}` serves from `release`. With `wrongDigest`, each row's digest is that of
- * other bytes. Returns the manifest's path.
- */
 function natsManifest(dir: string, server: string, release: string, wrongDigest = false): string {
   const rows = [
     ["nats-server", "amd64"],
@@ -4649,7 +4552,6 @@ fi
   );
   const copyMarker = join(dir, "copy-called");
   const result = Bun.spawnSync(["bash", staged, config, out, remote, work], {
-    // A checkout without the NATS image helper, so the runner builds none (the helper's own test).
     cwd: dir,
     env: {
       ...process.env,
@@ -4755,7 +4657,6 @@ test("a step list past the 128 KiB argument limit reaches the Job's configuratio
   writeFileSync(join(bin, "kubectl"), "#!/bin/sh\nprintf kueue.x-k8s.io/multikueue\n", {
     mode: 0o755,
   });
-  // Each step stays under the limit, as one argument must; together they pass it.
   const steps = Array.from({ length: 5 }, (_, step) =>
     Array.from(
       { length: 800 },
@@ -4786,7 +4687,6 @@ test("a step list past the 128 KiB argument limit reaches the Job's configuratio
   expect(result.exitCode).toBe(0);
   const config = JSON.parse(readFileSync(join(out, "config.json"), "utf8"));
   expect(config.steps.flatMap((step: { tests: string[] }) => step.tests)).toEqual(listed);
-  // The client checks each of the 4,000 names in bash, which takes seconds on a busy runner.
 }, 60_000);
 
 test("a later step cannot change an earlier verdict or step status", () => {
@@ -4811,9 +4711,6 @@ echo 'Listening for client connections on 127.0.0.1:4222'
 echo 'Server is ready'
 exec sleep 30`
   );
-  // The runner takes the nats-server release .github/ci-tools.yaml pins through ci-tools.sh, which
-  // holds it to that row's digest: here a manifest whose rows name tarballs of the stand-in above,
-  // served from a directory through the CI_TOOLS_GITHUB_BASE seam.
   const release = join(dir, "release");
   const manifest = natsManifest(dir, join(bin, "nats-server"), release);
   program(
@@ -4857,7 +4754,6 @@ esac`
   const result = Bun.spawnSync(
     ["bash", stagedRunner(dir), config, out, remote, join(dir, "work")],
     {
-      // A checkout without the NATS image helper, so the runner builds none (the helper's own test).
       cwd: dir,
       env: {
         ...process.env,
@@ -4891,7 +4787,6 @@ esac`
   expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe(
     "1\tTestFirst\tSKIP\t./internal/admit\n2\tTestSecond\tPASS\t./internal/intake\n3\tTestThird\tFAIL\t./internal/intake\n"
   );
-  // What the runner read back from each server: its settings, its role and its database's locale.
   const [serviceRead, pgStatRead] = [postgresSettings, pgStatSettings].map((settings) => ({
     rolsuper: true,
     settings: Object.fromEntries(
@@ -4917,8 +4812,6 @@ esac`
   });
 });
 
-// The Job checks out REF and runs the runner from tools.tar: a REF from before the fetch helper
-// holds no .github/scripts/fetch-ci-tool.sh, so the runner must take the fetch from beside itself.
 test("the runner fetches nats-server with the files beside it, from a checkout that has none", () => {
   const dir = scratch();
   const bin = join(dir, "bin");
@@ -4992,8 +4885,6 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"T
   );
 });
 
-// The pod has no Docker, so a test of a nats-server release itself (testnats.StartContainer) runs
-// the release binary through the tested tree's image helper; a tree without the helper gets none.
 test("the runner builds the tested tree's NATS image helper and names it and the release's binary to each step", () => {
   for (const name of ["with-helper", "without-helper"]) {
     const dir = join(scratch(), name);
@@ -5090,7 +4981,6 @@ test("the runner puts the jj copy first on PATH only when it has the digest the 
   const bin = join(dir, "bin");
   mkdirSync(bin);
   fakePostgres(bin);
-  // The worker image's own jj, which the pinned copy must come before on PATH.
   writeFileSync(join(bin, "jj"), "#!/bin/sh\necho image jj\n", { mode: 0o755 });
   writeFileSync(
     join(bin, "go"),
@@ -5521,7 +5411,6 @@ test("a server off CI's settings, a role that is no superuser, or no settings li
     expect(result.stderr.toString()).toContain(expected);
     expect(() => readFileSync(join(remote, "verdict.tsv"))).toThrow();
   }
-  // A configuration that names no settings would hold the server to nothing: refused, not passed.
   const unlisted = join(dir, "unlisted.json");
   writeFileSync(
     unlisted,

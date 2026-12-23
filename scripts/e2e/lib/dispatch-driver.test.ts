@@ -8,14 +8,12 @@ const { test } = hostGate({ programs: ["bash", "find", "cp"] });
 const lib = join(import.meta.dir, "dispatch-driver.sh");
 const scratch = temporaryDirectories("dispatch-driver-test");
 
-/** The files the drivers keep, each with bytes of its own. */
 const kept = {
   "e2e/test-results/a/results.json": '{"status":"passed"}\n',
   "e2e/test-results/b/error-context.md": "# Page snapshot\n",
   "e2e/test-results/c/trace.zip": "trace archive\n",
 };
 
-/** A dispatch package whose results hold the kept files and two the drivers do not keep. */
 function dispatchPackage() {
   const dir = scratch("package");
   const files = {
@@ -30,8 +28,6 @@ function dispatchPackage() {
   return dir;
 }
 
-/** Calls dispatch_driver_keep_results as dispatch_driver_log_check does: on the left of `||`,
- * where `set -e` does not stop the function at a failed command. */
 function keepResults(dir: string, dest: string) {
   const run = Bun.spawnSync([
     "bash",
@@ -45,7 +41,6 @@ function keepResults(dir: string, dest: string) {
   return { code: run.exitCode, err: run.stderr.toString() };
 }
 
-/** Every regular file under `root`, relative to it. */
 function filesUnder(root: string) {
   const paths = readdirSync(root, { recursive: true, encoding: "utf8" });
   return paths.filter((path) => statSync(join(root, path)).isFile()).sort();

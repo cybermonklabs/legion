@@ -9,12 +9,6 @@ import { fakeDispatchFetch } from "../../../packages/envoy-client/test/fake-disp
 import { fakeDispatchRead } from "./fake-dispatch-command";
 import { heldModels, transcriptResponses } from "./step-models-check";
 
-// step-models-check.sh against the fake `dispatch` of lib/fake-dispatch-command.ts, first on PATH.
-// The fake answers `dispatch steps --issue <KEY>` with that issue's records, lines of
-// testdata/step-models/printed-steps-16.txt, printed-steps-16-b.txt and printed-steps-16-c.txt, or
-// of the whole-chain test's printed-steps-16-captured-A.txt and -B.txt. The daemon's logs, the
-// transcripts and the agents files are the other files of testdata/step-models. Its README names
-// each record (A0 to A8, C1 to C3, C1b, C3b, D1 to D10, T1 and S1), and which fixtures are made.
 const script = join(import.meta.dir, "..", "step-models-check.sh");
 const data = join(import.meta.dir, "testdata", "step-models");
 const dir = temporaryDirectory("step-models-check-test");
@@ -47,8 +41,6 @@ const tester = "legion-legion-legion-3550-tester";
 const omp = "gateway-openai/openai/gpt-6.1-sol";
 const fallback = "gateway/openai/gpt-6.1-sol";
 const sonnet = "anthropic/claude-sonnet-4-5";
-// The lines that A1 and A6 pass with, in each row that takes them. A taken step's line names its
-// harness.
 const A1Passes = `PASS: c-real: harness omp: ${A} default 2 step attempt 1: ${omp}=4,${fallback}=2`;
 const A6Passes = `PASS: live-at-both-reads: harness omp: ${A} default 2 step attempt 6: ${omp}=2`;
 
@@ -56,16 +48,10 @@ function answer(issue: string, lines: string[], steps = lines.length): string {
   return `${[`${issue}: ${steps} steps in 1 tasks`, ...lines].join("\n")}\n`;
 }
 
-// Agents files of one claim each, written beside the run. Each names its transcript by its full
-// path, where agents.json names its own by a path relative to its directory.
 const agentsFile = (name: string) => join(dir, `agents-${name}.json`);
 const agentsJson = join(data, "agents.json");
 const daemonLog = join(data, "daemon-log-reads.jsonl");
-// The read lines of LEGION-3552's records, D1 to D10, T1 and S1, and the start read of the step
-// after D10.
 const completionLog = join(data, "daemon-log-reads-completion.jsonl");
-// The same log with line 6, A2's end read, cut to its first 200 bytes, as a copy made while the
-// daemon writes may be. The cut line still holds the read line's message.
 const cutLog = join(dir, "daemon-log-cut.jsonl");
 beforeAll(() => {
   const one = (claim: string, harness: string, transcript: string, setModel: string) =>
@@ -104,7 +90,6 @@ beforeAll(() => {
 });
 
 const readOf = fakeDispatchRead(script, dir, []);
-// The run needs bun on its PATH beside the fake, for lib/step-models-check.ts.
 const path = `${dir}:${dirname(process.execPath)}:/usr/bin:/bin`;
 
 function check(
@@ -135,9 +120,6 @@ function check(
   return { ...run, verdicts: run.stdout.trimEnd().split("\n").slice(-2) };
 }
 
-// One session of Claude Code captured against a stand-in endpoint, its subagent's transcript, and
-// the endpoint's own list of each response it served. Claude Code asked for claude-model, and the
-// endpoint served claude-served-model each time. The README says which run captured them.
 const captured = "claude-session-capture-differ.jsonl";
 const capturedSubagent = "claude-session-capture-differ-subagent.jsonl";
 const served: Array<{ id: string; subagent: boolean; asked: string; model: string }> = JSON.parse(
@@ -367,9 +349,6 @@ describe("step-models-check.sh", () => {
     }
   });
 
-  // Where the records of the issue's newest run name an experiment, dispatch steps prints the line
-  // `Experiment <experiment>: variant <variant>.` right after its header (steps.ts).
-  // step-records-read.sh reads it at line 2 alone, and so does the comparator.
   const variant = "Experiment planning: variant b.";
 
   test("the line of the issue's experiment right after the header is no fault", () => {
@@ -396,9 +375,6 @@ describe("step-models-check.sh", () => {
     }
   });
 
-  // dispatch steps prints the line of each task of the issue's plan, `task <task> needs <needs>:
-  // …`, before that task's runs (steps.ts). It is no run, and the comparator passes over it, as
-  // step-records-read.sh does.
   test("the line of a task of the plan is no run: the comparison passes", () => {
     const task = "task default needs []: 1 planner passed, 2 implementer passed";
     for (const lines of [
@@ -695,7 +671,6 @@ describe("step-models-check.sh", () => {
   });
 
   test("the chain's captured records of both issues pass both comparisons", () => {
-    // Each issue's records are what `dispatch steps` printed in the whole-chain test, header first.
     const [headerA, ...recordsA] = lines("printed-steps-16-captured-A.txt");
     const [headerB, ...recordsB] = lines("printed-steps-16-captured-B.txt");
     const [issueA, issueB] = [headerA, headerB].map((header) => header.split(":")[0]);
@@ -723,8 +698,6 @@ describe("step-models-check.sh", () => {
     expect(run.calls).toBe(`steps --issue ${issueA}\nsteps --issue ${issueB}\n`);
   });
 
-  // The rows below read LEGION-3552's records. Each step that its agent ended calls the `legion`
-  // tool with a completion op in its last response before the end read, as a real agent does.
   test("an Oh My Pi step counts its completion's response, 0.050 s before its end read", () => {
     const run = check({ [D]: [D1] }, agentsFile("d-implementer"), { log: completionLog });
     expect(run.stdout).toContain(
@@ -751,7 +724,6 @@ describe("step-models-check.sh", () => {
 
   test("another response 1.500 s before the end read refuses the step", () => {
     const run = check({ [D]: [D2] }, agentsFile("d-implementer"), { log: completionLog });
-    // That response calls the `legion` tool too, with the op `read_record`.
     expect(run.stdout).toContain(
       `GAP: ${D} default 2 step attempt 2 (omp): start read 2026-11-21T10:01:00.000318273Z: the last response ended 47.000 s before it, the next 3.000 s after it. end read 2026-11-21T10:01:10.000216347Z: the last response ended 1.500 s before it, the next 3.000 s after it. The end read leaves out the response of 2026-11-21T10:01:09.950Z, which holds the completion call and ended 0.050 s before it. Not taken: a response ended within 2 s of its end read.`
     );
@@ -789,7 +761,6 @@ describe("step-models-check.sh", () => {
   });
 
   test("a step that another fact ended gets no exception at its end read", () => {
-    // D7's last response before its end read calls handoff_complete 0.050 s before the stop.
     const run = check({ [D]: [D7] }, agentsFile("d-implementer"), { log: completionLog });
     expect(run.stdout).toContain("GAP: harness omp: saw no step that its agent ended");
     expect(run.stdout).toContain("live-at-both-reads: UNKNOWN: took no step of harness omp");

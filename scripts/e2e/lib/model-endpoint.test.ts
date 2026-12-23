@@ -3,11 +3,6 @@ import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
-// model_key_preflight against an endpoint shaped like the LiteLLM proxy the proofs' gateway is:
-// /v1/models refuses a call with no key and answers one with the key, and the key's metadata is
-// at /key/info (LiteLLM mounts its key management routes at the root, not under /v1, so
-// /v1/key/info is not found). The preflight must name the key's alias there, which is the run's
-// only record of which key the endpoint saw.
 const lib = import.meta.dir;
 const dir = temporaryDirectory("model-endpoint-test");
 const key = "sk-gateway-test";
@@ -42,7 +37,6 @@ afterAll(() => {
 test("the preflight names the key's alias from a LiteLLM proxy's /key/info", async () => {
   const keyFile = join(dir, "key");
   writeFileSync(keyFile, key, { mode: 0o600 });
-  // An async spawn: a synchronous one would block the server above, in this same process.
   const run = Bun.spawn(
     [
       "bash",
@@ -70,11 +64,6 @@ model_key_preflight "$2" "$3" "$4/header" "the key file"`,
   expect(output).toContain("the model key is legion-infra");
 });
 
-// responses_turn_preflight against an OpenAI Responses-compatible endpoint, one base for each
-// answer, /turn/<answer>/v1: `completed` answers a completed turn; `models-refused` and
-// `responses-refused` refuse that call with a body quoting a credential, as an endpoint's refusal
-// may quote the key it was sent; `no-assistant` answers a completed result with no assistant
-// message. The preflight must keep each body in its evidence and print none of it.
 const turnModel = "gpt-test";
 const quoted = "sk-quoted-credential-SENTINEL";
 const assistantText = "ready-assistant-text-SENTINEL";
@@ -95,13 +84,11 @@ function turnAnswer(path: string, request: Request): Response {
   return Response.json({ id: "resp_test", status: "completed", error: null, output });
 }
 
-/** responses_turn_preflight against the base of ANSWER, with the header file its caller writes. */
 async function turnPreflight(answer: string) {
   const base = `http://127.0.0.1:${server.port}/turn/${answer}/v1`;
   const header = join(dir, `${answer}.header`);
   const evidence = join(dir, answer);
   writeFileSync(header, `Authorization: Bearer ${key}\n`, { mode: 0o600 });
-  // An async spawn: a synchronous one would block the server above, in this same process.
   const run = Bun.spawn(
     [
       "bash",

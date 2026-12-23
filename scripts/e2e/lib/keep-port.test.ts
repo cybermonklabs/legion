@@ -4,21 +4,13 @@ import { join } from "node:path";
 import { requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
-// lib/rig.sh's keep_port and start_kept, driven as a proof drives them, from a work directory
-// whose path is long: a unix socket path holds at most 107 bytes, and a keeper's socket under such
-// a work directory would be refused (`AF_UNIX path too long`), as a gVisor pod's 54-byte TMPDIR did
-// for the two-builds proofs. The keeper must hold its port, a server started on it must serve that
-// port, and once the keeper is stopped its socket and the directory made for it must be gone.
 const root = join(import.meta.dir, "..", "..", "..");
 const scratch = temporaryDirectory("keep-port");
 
 function run(body: string) {
   requireHostTools("bash", "python3");
-  // A work directory well past the limit on its own: 120 bytes or more of path.
   const work = join(scratch, `w-${"x".repeat(Math.max(0, 120 - scratch.length))}`);
   mkdirSync(join(work, "logs"), { recursive: true });
-  // The trap stops the keeper and the kept server however the body ends, so a failed case leaves no
-  // keeper holding its port; the timeout bounds a body that hangs.
   const ran = Bun.spawnSync(
     [
       "bash",

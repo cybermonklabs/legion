@@ -158,8 +158,6 @@ printf 'Created STAGERUN-1: fixture\\n'
 `
   );
   await chmod(cli, 0o700);
-  // gh answers the project guard's reads: no branch and no pull request under the project; it
-  // refuses to answer with the rig's Dispatch token in its environment.
   const bin = join(dir, "bin");
   await Bun.write(
     join(bin, "gh"),

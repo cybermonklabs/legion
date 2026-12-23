@@ -1,13 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { workflowHarness } from "./workflow-harness";
 
-// close_run_pull_requests (lib/workflow.sh) under workflow-harness.ts, against a fake gh that
-// refuses every call whose first argument is an option, as the devbox shim's leak check can: so
-// each gh call of the lib is held to naming its command before -R. The fake logs each call, each
-// argument as a shell word (printf %q), so one argument holding spaces does not read as several.
-// It answers `pr list` with FAKE_GH_PRS, the open pull requests as run_pull_requests' --jq leaves
-// them. For FAKE_GH_BRANCH_KEPT, a pull request whose close leaves its branch, the close exits 1
-// and `pr view` answers CLOSED.
 const run = workflowHarness(
   "run-pull-requests-test",
   `#!/usr/bin/env bash
@@ -31,8 +24,6 @@ esac
 `
 );
 
-// The close runs as the Claude Code proof's teardown runs it: cleanup() in
-// claude-backend-tmux.sh turns set -e off and sets this ERR trap of its own.
 const teardown = `set +e
 trap 'printf "cleanup warning: line %s exited %s\\n" "$LINENO" "$?" >&2' ERR
 close_run_pull_requests`;

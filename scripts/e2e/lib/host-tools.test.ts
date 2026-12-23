@@ -14,15 +14,10 @@ import { join } from "node:path";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-// lib/host-tools.sh as a driver sources it: each row builds a PATH of its own, with mise shims
-// (links to a stand-in mise) where it needs them, and reads what host_tool and host_tools answer.
 const lib = join(import.meta.dir, "host-tools.sh");
 const bash = hostTool("bash") ?? "bash";
-// Under the physical tmpdir, since host_tool answers a directory by its physical path, and a
-// macOS tmpdir is a link.
 const directories = temporaryDirectories("host-tools-test", { root: realpathSync(tmpdir()) });
 
-/** An executable file at path holding a shell script. */
 function script(path: string, body: string): string {
   mkdirSync(join(path, ".."), { recursive: true });
   writeFileSync(path, `#!/bin/sh\n${body}\n`);
@@ -30,9 +25,6 @@ function script(path: string, body: string): string {
   return path;
 }
 
-/** A stand-in mise under dir: `mise which <name>` prints what `named` gives for name, or fails as
- *  mise does for a name with no version set; run under any other name, it refuses as a shim with
- *  no version and logs that it ran. */
 function standInMise(dir: string, named: Record<string, string>): string {
   const cases = Object.entries(named)
     .map(([name, path]) => `    ${name}) echo ${JSON.stringify(path)}; exit 0 ;;`)
@@ -54,7 +46,6 @@ function standInMise(dir: string, named: Record<string, string>): string {
   );
 }
 
-/** A mise shim of name in dir: a link named for it to mise. */
 function shim(dir: string, name: string, mise: string): string {
   mkdirSync(dir, { recursive: true });
   const path = join(dir, name);
@@ -62,7 +53,6 @@ function shim(dir: string, name: string, mise: string): string {
   return path;
 }
 
-/** Runs body in bash with lib/host-tools.sh sourced, under path as PATH and home as HOME. */
 function sourced(body: string, path: string, home: string) {
   const run = Bun.spawnSync([bash, "-c", `set -euo pipefail\n. ${JSON.stringify(lib)}\n${body}`], {
     env: { PATH: path, HOME: home },
@@ -128,7 +118,6 @@ describe("host_tool", () => {
     script(join(dir, "bin", name), 'echo "textual parent"');
     mkdirSync(join(dir, "elsewhere", "sub"));
     symlinkSync(join(dir, "elsewhere", "sub"), join(dir, "link"));
-    // Spelled out, since join would fold the .. by its text.
     const entry = `${join(dir, "link")}/../bin`;
     expect(sourced(`host_tool ${name}\n${name}`, `${entry}:${systemPath}`, dir)).toEqual({
       code: 0,
@@ -203,8 +192,6 @@ describe("host_tool", () => {
   });
 });
 
-/** A host_tools row's own programs: a bun in <dir>/bin, a tmux shim in <dir>/shims whose stand-in
- *  mise names the row's own tmux, and the directory the row links into. */
 function linkRig() {
   const dir = directories();
   const bun = script(join(dir, "bin", "bun"), 'echo "stand-in bun"');

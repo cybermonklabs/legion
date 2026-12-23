@@ -4,27 +4,18 @@ import { dirname, join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { expectNoMissingHelpers, nameMissingHelpers, scriptFunctions } from "./script-functions";
 
-// `go test` exits 0 when no tests match or all matching tests skip. The proof must read each
-// named test's own PASS line and must also refuse a non-zero exit.
-
 const e2e = join(import.meta.dir, "..");
 const lib = join(import.meta.dir, "go-tests-passed.sh");
 const scratch = temporaryDirectories("go-tests-passed-test");
 
-/** LINES as a program prints them, one a line. */
 function text(lines: readonly string[]): string {
   return lines.map((line) => `${line}\n`).join("");
 }
 
-/** Writes the bash program BODY at PATH, executable. */
 function program(path: string, body: string): void {
   writeFileSync(path, `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
 }
 
-/**
- * A stand-in of a Go test binary, or of go itself, at PATH: as its first act it writes its
- * arguments, one a line, to PATH.args; it prints LINES and exits with STATUS.
- */
 function standIn(path: string, lines: readonly string[], status: number) {
   writeFileSync(`${path}.out`, text(lines));
   program(
@@ -39,29 +30,22 @@ exit ${status}`
   };
 }
 
-/** The argument that follows FLAG in ARGS. */
 function argumentAfter(args: readonly string[], flag: string): string | undefined {
   const at = args.indexOf(flag);
   return at === -1 ? undefined : args[at + 1];
 }
 
-/** The one line of OUTPUT that starts with PREFIX. */
 function lineStarting(output: string, prefix: string): string {
   const found = output.split("\n").filter((line) => line.startsWith(prefix));
   expect(found).toHaveLength(1);
   return found[0];
 }
 
-// What a test binary run with -test.v prints when its -test.run matches no test, and exits 0.
 const noTestsRan = ["testing: warning: no tests to run", "PASS"];
 
 describe("go_tests_passed", () => {
   const name = "TestAFixtureLive";
 
-  /**
-   * go_tests_passed, sourced as each proof sources it, called with LOG as given and NAMES;
-   * OPTIONS name the child's working directory and give its stdin.
-   */
   function call(
     log: string,
     names: readonly string[],
@@ -81,7 +65,6 @@ describe("go_tests_passed", () => {
     return { code: run.exitCode, out: run.stdout.toString(), err: run.stderr.toString() };
   }
 
-  /** go_tests_passed, sourced as each proof sources it, on a log holding LINES. */
   function passed(lines: readonly string[], ...names: string[]) {
     const log = join(scratch(), "go-test.log");
     writeFileSync(log, text(lines));
@@ -125,8 +108,6 @@ describe("go_tests_passed", () => {
     });
   });
 
-  // An empty NAME's line, `--- PASS:  (`, is one no run prints, so it is missing from every log;
-  // a proof whose TEST came through empty runs -test.run '^$', which matches no test and exits 0.
   test("refuses an empty name on a run whose -run matched no test", () => {
     expect(passed(noTestsRan, "").code).not.toBe(0);
   });
@@ -135,8 +116,6 @@ describe("go_tests_passed", () => {
     expect(passed([`--- PASS: ${name} (0.01s)`, "PASS"], name, "").code).not.toBe(0);
   });
 
-  // awk reads an operand of the form name=value as a variable to set and then reads its stdin, so
-  // a LOG handed to awk as an operand would be judged by the caller's stdin.
   test("refuses a log at a path awk reads as an assignment while its stdin holds the PASS line", () => {
     const cwd = scratch();
     mkdirSync(join(cwd, "run=1"));
@@ -162,7 +141,6 @@ describe("controller-sweep-kind.sh's drive", () => {
   const fn = scriptFunctions(script);
   const helperGuard = nameMissingHelpers(script);
   const testName = "TestTheControllerOrphanSweepLive";
-  // The Docker stand-in runs the container's own command with the host's shell.
   const docker = `while [ "$#" -gt 0 ] && [ "$1" != sh ]; do shift; done
 [ "$#" -gt 0 ] || { echo "the docker stand-in found no sh command to run" >&2; exit 125; }
 shift
@@ -225,16 +203,12 @@ describe("dispatch-broker.sh", () => {
     ...noTestsRan,
     "ok  \tgithub.com/sjawhar/legion/daemon/internal/daemon\t0.019s [no tests to run]",
   ];
-  /** What go test -v prints when each of TESTS passed. */
   const goTestPassed = (...tests: string[]) => [
     ...tests.flatMap((name) => [`=== RUN   ${name}`, `--- PASS: ${name} (0.01s)`]),
     "PASS",
     "ok  \tgithub.com/sjawhar/legion/daemon/internal/daemon\t0.042s",
   ];
 
-  /** The whole script, in the mode MODE sets, over a go that prints LINES and exits with STATUS,
-   *  a psql that answers nothing, and a python3 that answers lib/loopback-dsn.py with the host a
-   *  loopback DSN names. */
   function broker(lines: readonly string[], status: number, mode: Record<string, string> = {}) {
     const dir = scratch();
     const bin = join(dir, "bin");
@@ -249,7 +223,6 @@ describe("dispatch-broker.sh", () => {
       if (value !== undefined && !modeNames.includes(name)) env[name] = value;
     }
     Object.assign(env, mode, {
-      // The bun that runs this file, after the stand-ins: the script's tool check asks for one.
       PATH: `${bin}:${dirname(process.execPath)}:${process.env.PATH ?? ""}`,
       TMPDIR: tmp,
       LEGION_TEST_PG_DSN: "postgres://fixture@127.0.0.1:1/fixture?sslmode=disable",

@@ -1,92 +1,4 @@
 #!/usr/bin/env bash
-# A branch made before dispatch://INFRA-1569 that adds a numbered entry converts to an entry
-# file with one script, and then merges that change with no conflict (R8, check c-convert).
-#
-# The test makes a scratch branch, in a worktree of this checkout, from the commit this change
-# branched from: the commit given as its one argument, else the merge base of HEAD with
-# refs/remotes/origin/main. That commit declares `const DaemonAPIVersion = N`. The branch adds
-# numbered entry N+1 as an author did before the cutover:
-#
-#   - its text, a `// N+1: ` paragraph above the const line of version.go, and the const line
-#     raised to N+1;
-#   - its constant, `const convertProbeContract = N+1` beside the other contracts of shaping.go,
-#     appended to SupportedContracts;
-#   - its band, a row of stateNarrowings naming the constant, whose strip function is in a new
-#     file of its own;
-#   - a new answer, a row of Answers that arrives at the constant, with its AnswerID and its
-#     place in shapeAnswer's identity case, and its fixture in contract_shapes_test.go;
-#   - one row the script does not move: a value of the waiting line's `kind`, an existing
-#     enumerated field, arriving at the constant in answers.go's lineKinds, which
-#     TestNoFrozenRowNamesAnEntry reads (enumeratedFields() values' Since);
-#   - its edits of the manifests and fixtures: `legion.daemonApiVersion` of both manifests by
-#     hand, and every golden by `go test ./internal/api -update` as the bump rule said, among them
-#     version.json, the state marks, the records of N+1 in contract-shapes.json and
-#     request-shapes.json, the `since: N+1` row of answers.json and the `since: N+1` value of
-#     enumerated-fields.json.
-#
-# Then it runs scripts/daemon-contract-convert.sh on the branch, with this change (HEAD) as the
-# main it merges, and requires:
-#
-#   - the merge of this change into the branch exits 0 with no conflict;
-#   - the branch holds one entry file, with the entry's text and its band;
-#   - no edit of a derived copy remains: version.go, shaping.go, the manifests, the state goldens
-#     and the four record files are this change's, and answers.go differs from it by the one
-#     row left behind;
-#   - the script names the file and line of that row;
-#   - TestNoFrozenRowNamesAnEntry fails until the test moves that row into the entry file;
-#   - after the move and the `-update` that then writes the entry's fixture, with the request part
-#     of the entry that the script kept (`-entry-requests`, no change here), the fixture holds the
-#     two `since: N+1` rows (the answer's and the value's), and the contract check and the shape
-#     gate pass.
-#
-# Without the conversion the merge conflicts in version.go and answers.go, and the test fails
-# there (the control: this file with the line that runs the script taken out).
-#
-# A second scratch branch, from the same commit, adds two numbered entries, N+1 and N+2, each in a
-# commit of its own as the rule before the cutover had it: its text, its constant in
-# SupportedContracts, one field of the body of `POST /legion/v1/project/pause` (convertFirst, then
-# convertSecond), its manifests, and its goldens by `-update`, which writes the records of its own
-# number in request-shapes.json and keeps those of the numbers below it. So the branch's record of
-# N+1 holds convertFirst alone, and its record of N+2 both fields. After the conversion, the
-# fixture of N+1's entry records convertFirst alone and the fixture of N+2's convertSecond alone:
-# the request types of the converted branch read both fields at every number, so only the
-# branch's records of each number, which the script keeps before it puts request-shapes.json back,
-# tell one entry's change from the other's. TestEntryFixtures and the request gate then pass over
-# the two fixtures.
-#
-# More rows hold the script to the ref the branch merges, --base, and to a stacked branch: one made
-# from the first branch's commit of N+1, which adds numbered entry N+2 (its text, its constant in
-# SupportedContracts, its manifests and its goldens by `-update`). Before the first branch's
-# conversion, the script refuses each ref it cannot merge, exits non-zero naming the ref, and
-# leaves the branch as it was: on the first branch, the first branch's base, a main from before the
-# cutover whose tree defines no registerEntry, and this change with no version.go, which it cannot
-# read; on the stacked branch, the first branch, a base branch that has not merged the cutover yet,
-# and so with that branch's refusal where the two have two merge bases (the crossed branch: the
-# stacked branch with a commit from before the cutover merged, which the first branch merges too);
-# a branch whose entry declares no constant, over a main where another change's entry file
-# declares the one the script would name it, which --report too leaves out without calling the
-# branch empty; and a branch stacked on it, with an entry of its own
-# with no constant and the same issue key, over a main that took its base branch's entry as a
-# squash, where the refusal names its own entry by the name it would get with that entry gone, and
-# over the main of another change's entry file that declares the name both entries would get.
-# After the first branch is converted and its row moved, the stacked branch is refused, the same
-# way, over a main that took the first branch as a squash: over its merge base with that main the
-# stacked branch reads N+1 as its own, and the refusal names the entry file that main holds of it;
-# over one that took the first branch with N+1's text reworded, where that text opens no entry file
-# and the refusal names the entry's constant, which the entry file declares too;
-# and the crossed branch with two merge bases with the first branch, converted, where the refusal
-# names both and the way to one. The commit both branches merge carries a numbered entry, so a
-# plain rebase of the crossed branch onto the commit the refusal names stops; rebased onto it with
-# each commit the first branch holds dropped, the crossed branch is its own commit alone, and
-# converts N+2 alone.
-# Then the script run on the stacked branch with --base naming the first branch converts N+2 alone
-# and merges the first branch, in a commit that names it: the stacked branch then differs from the
-# first branch by N+2's entry file and fixture, so N+1, which the first branch converted, is not
-# converted a second time under another id. A branch from the same commit whose edit of N+1's
-# row of lineKinds makes the merge of the first branch conflict gets its conversion committed
-# alone, and the script names the first branch and its commit, for the author to merge by hand.
-#
-# Run from the repository root: bash scripts/daemon-contract-convert.test.sh [<base>]
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
@@ -206,9 +118,6 @@ PY
   write_goldens "entry $1"
 }
 
-# added_entry_files REF prints, one a line in name order, each entry file that HEAD adds over REF.
-# With no rename detection: an entry converted again differs from REF's file of it by its id alone,
-# which git would read as a rename.
 added_entry_files() {
   git diff --no-renames --name-only --diff-filter=A "$1" HEAD -- "$api" | grep -E '/contract_[0-9]{14}_[a-z0-9-]+\.go$' | sort || true
 }
@@ -230,8 +139,6 @@ fixture_of() {
   sed -E "s|.*/contract_([0-9]{14})_(.*)\\.go\$|$fixtures/contracts/\\1_\\2.json|" <<<"$1"
 }
 
-# tree_with REV ARG... prints the tree of REV with `git update-index ARG...` applied to it, in an
-# index of its own, so the worktree and its index stay as they were.
 tree_with() {
   local rev=$1
   shift
@@ -262,11 +169,8 @@ refused() {
     fail "$1 changed the branch: HEAD $(git rev-parse --short HEAD), want ${at:0:10}"
 }
 
-# git's identity is the test's own, so the test needs no configuration of the machine it runs on.
 export GIT_AUTHOR_NAME=convert-test GIT_AUTHOR_EMAIL=convert-test@localhost
 export GIT_COMMITTER_NAME=convert-test GIT_COMMITTER_EMAIL=convert-test@localhost
-# The contract check runs here with its base, DAEMON_API_CONTRACT_BASE, which it refuses beside the
-# no-base fact.
 unset CI_COMPARISON_KIND
 
 api=packages/daemon/internal/api
@@ -381,11 +285,6 @@ numbered_entry "$((k + 1))" stacked
 git add -A
 git commit -q -m "feat(daemon): the conversion test's entry $((k + 1)), stacked on entry $k"
 stacked_commit=$(git rev-parse HEAD)
-# A commit from before the cutover with a numbered entry of its own, as a commit of main had, which
-# the stacked branch merges apart from the first branch, as a branch merges main: the crossed
-# branch. Where the first branch merges it too, the two have two merge bases, that commit and the
-# first branch's commit of entry $k. Each merge keeps its own version.go, as an author's merge
-# that renumbers would, and takes the commit's file convert-side.txt.
 side_blob=$(printf 'convert-test: a commit both branches merge\n' | git hash-object -w --stdin)
 side_file=(--add --cacheinfo "100644,$side_blob,convert-side.txt")
 git show "$base:$api/version.go" >"$scratch/side-version.go"
@@ -398,14 +297,10 @@ git branch "$branch_crossed" "$crossed"
 cd "$repo"
 
 step "a main from before the cutover is refused"
-# The base is such a main: its version.go declares `const DaemonAPIVersion`, and its tree defines
-# no registerEntry, which the entry files of the conversion call.
 refused "the conversion against main at ${base:0:10}, which declares const DaemonAPIVersion," \
   "$base (${base:0:10}) declares \`const DaemonAPIVersion\`" "it has not merged the cutover" -- --base "$base"
 
 step "a ref whose version.go git cannot read is refused"
-# This change with no version.go: the script cannot tell whether it holds the cutover, so it
-# refuses it, where it would otherwise read it as after the cutover.
 no_version=$(git commit-tree "$(tree_with "$this" --force-remove "$api/version.go")" -p "$this" -m "convert-test: this change with no version.go")
 refused "the conversion against this change with no version.go" \
   "$no_version (${no_version:0:10}) holds no $api/version.go that git can read" -- --base "$no_version"
@@ -418,10 +313,6 @@ refused "the conversion of the stacked branch over $branch, not converted yet," 
 cd "$repo"
 
 step "a base branch that has not merged the cutover is refused so, whatever its merge bases"
-# The first branch, not converted yet, merges the commit the crossed branch merges: the two have
-# two merge bases. What the author does first is to convert the first branch, so that is the
-# refusal; the advice for two merge bases names the first branch as it was before it merged the
-# cutover, which it has not done.
 cd "$repo_stacked"
 side_base=$(git commit-tree "$(tree_with "$entry_commit" "${side_file[@]}")" -p "$entry_commit" -p "$side" -m "convert-test: the first branch, not converted yet, merges it")
 git checkout -q "$branch_crossed"
@@ -432,9 +323,6 @@ git checkout -q "$branch_stacked"
 cd "$repo"
 
 step "an entry with no constant is refused where an entry file of the ref declares the one it would get"
-# A branch from the base adds numbered entry $k with no constant of its own, whose text opens with
-# dispatch://INFRA-1569, so the script would name its constant infra1569Contract. Over a main where
-# another change's entry file declares that name, the second declaration would not compile.
 cd "$repo_stacked"
 git checkout -q -b "$branch_named" "$base"
 numbered_text "$api/version.go" "$k" "dispatch://INFRA-1569 conversion test -- an entry with no constant of its own."
@@ -459,11 +347,6 @@ grep -qxF "onmain $k $named_file" "$scratch/report-named.txt" ||
 cat "$scratch/report-named.txt"
 
 step "an entry with no constant is named once the base branch's entries are left out"
-# A main takes that branch's entry $k as a squash, as an entry file that opens with its text and
-# declares infra1569Contract. A branch stacked on it adds its own entry $((k + 1)), with no constant
-# either and a text with the same issue key. The script names $((k + 1)) as it would with $k gone:
-# infra1569Contract, not infra15692Contract (slug infra-1569-2), the name the conversion over the
-# base branch would give it too. So one run refuses both, $k by its text and $((k + 1)) by that name.
 git checkout -q -b "$branch_named_stacked" "$branch_named"
 numbered_text "$api/version.go" "$((k + 1))" "dispatch://INFRA-1569 conversion test -- the stacked entry with no constant of its own."
 git commit -q -am "feat(daemon): the conversion test's entry $((k + 1)), with no constant, stacked on entry $k"
@@ -478,12 +361,6 @@ refused "the conversion of a stacked entry with no constant over a main that too
   -- --base "$named_squash"
 
 step "an entry held by its constant leaves its name to the entries after it"
-# Over the main where another change's entry file declares infra1569Contract, the same stacked
-# branch's entry $k opens no entry file, and the name the script gives it is that file's: so only
-# its constant holds it. The script names $((k + 1)) again with $k gone, infra1569Contract too, and
-# one run refuses both. A run that left $k's name taken would name $((k + 1)) infra15692Contract and
-# refuse $k alone; the run the refusal advises next would name $((k + 1)) infra1569Contract and
-# refuse it then.
 refused "the conversion of a stacked entry with no constant over a main whose entry file declares the name both would get" \
   "entry $k of this branch declares no constant, and the one this script names it, infra1569Contract, $named_file of $named_main declares" \
   "entry $((k + 1)) of this branch declares no constant, and the one this script names it, infra1569Contract, $named_file of $named_main declares" \
@@ -492,7 +369,6 @@ git checkout -q "$branch_stacked"
 cd "$repo"
 
 step "the conversion"
-# The control takes out the one line that runs the script, and leaves the branch as it was.
 : >"$scratch/convert.txt"
 bash "$root/scripts/daemon-contract-convert.sh" --base "$this" >"$scratch/convert.txt" 2>&1 || { cat "$scratch/convert.txt"; fail "scripts/daemon-contract-convert.sh failed"; }
 cat "$scratch/convert.txt"
@@ -520,8 +396,6 @@ grep -qF '{contract: convertProbeContract, state: withoutConvertProbe, dropped: 
   fail "$entry does not hold the band"
 grep -qF '{ID: AnswerConvertProbe, Routes: []string{}, Since: convertProbeContract, NoBody: true},' "$entry" ||
   fail "$entry does not hold the answer"
-# The row left in lineKinds is the entry's, and its fixture records it, so TestEntryFixtures
-# writes no fixture of the entry while that row is left: the test writes it after the move.
 fixture=$(fixture_of "$entry")
 
 step "no edit of a derived copy remains"
@@ -568,8 +442,6 @@ with open(entry, "w") as f:
     f.write(text[:close + 1] + moved + text[close:])
 PY
 gofmt -w "$api/answers.go" "$entry"
-# The fixture: written now, where the conversion wrote none while the row was left, else again,
-# with the request part of each entry that the script kept, as the script tells the author to.
 requests=$(sed -n 's/^kept the request part of each entry, read from .* at its number, in \(\/.*\)$/\1/p' "$scratch/convert.txt")
 [ -f "$requests" ] || fail "the script names no file it kept of the entries' request parts: ${requests:-none}"
 jq -e --arg id "$id" '.[$id] == []' "$requests" >/dev/null ||
@@ -601,9 +473,6 @@ DAEMON_API_CONTRACT_BASE=$this bash .github/scripts/check-daemon-api-contract.sh
 echo "PASS: entry $k converts to entry $id, merges this change with no conflict, and passes the contract check and the shape gate"
 
 step "a stacked branch whose base branch main took as a squash is refused"
-# main takes the first branch, converted, as a squash, and GitHub retargets the stacked branch to
-# main. Over its merge base with that main, from before the cutover, the stacked branch would read
-# entry $k as its own, though that main holds it as the first branch's entry file.
 cd "$repo_stacked"
 squash=$(git commit-tree "$branch^{tree}" -p "$this" -m "convert-test: the first branch, taken as a squash")
 refused "the conversion of the stacked branch over a main that took its base branch as a squash" \
@@ -611,11 +480,6 @@ refused "the conversion of the stacked branch over a main that took its base bra
   -- --base "$squash"
 
 step "a stacked branch whose base branch main took reworded as a squash is refused by the entry's constant"
-# The first branch's entry text changes after its conversion, in review, and main takes it so as a
-# squash. The stacked branch, which merged the first branch before that, still carries the old
-# text, which then opens no entry file of that main; the constant convertProbeContract, which its
-# entry declares, is the one the entry file declares. A constant main declares can also be another
-# change's, which took the same name, so the refusal names both causes and what to do for each.
 old_text=$(git rev-parse "$branch:$entry")
 new_text=$(git show "$branch:$entry" | sed '0,/the probe entry the conversion test adds/s//the probe entry, reworded in review, that the conversion test adds/' | git hash-object -w --stdin)
 [ "$new_text" != "$old_text" ] || fail "the reword changed nothing of $entry"
@@ -627,9 +491,6 @@ refused "the conversion of the stacked branch over a main that took its base bra
   "Or another change took that name: rename the entry's constant in the branch" -- --base "$reworded"
 
 step "a branch with two merge bases with its base branch is refused"
-# The first branch, converted, merges the commit the crossed branch merges: the crossed branch's
-# merge bases with it are then that commit and the first branch's commit of entry $k, and the one
-# git prints would decide which entries the crossed branch reads as its own.
 base_crossed=$(git commit-tree "$(tree_with "$branch" "${side_file[@]}")" -p "$branch" -p "$side" -m "convert-test: the first branch merges it")
 git checkout -q "$branch_crossed"
 refused "the conversion of the crossed branch with two merge bases with its base branch" \
@@ -638,13 +499,6 @@ refused "the conversion of the crossed branch with two merge bases with its base
   "cherry-pick the branch's own commits onto a branch made at that commit" -- --base "$base_crossed"
 
 step "the way out of two merge bases that the refusal names leads to one"
-# The refusal names the first branch as it was before it merged the cutover, the first parent of
-# its conversion: its commit of entry $k, which the crossed branch holds already, so a merge of it
-# leaves the two merge bases. A plain `git rebase` onto it replays the merged commit too, whose
-# numbered entry meets the branch's own in version.go, and stops. `git rebase -i` onto it, with
-# each commit the first branch holds dropped as the refusal says, leaves the crossed branch its own
-# commit alone on it; that commit is then the one merge base, and the conversion over the first
-# branch converts entry $((k + 1)) alone.
 git checkout -q -b "$branch_rebased" "$branch_crossed"
 ! git rebase -q "$entry_commit" >"$scratch/rebase-plain.txt" 2>&1 ||
   fail "a plain rebase of the crossed branch onto ${entry_commit:0:10} replays the merged commit's numbered entry and does not stop"
@@ -695,10 +549,6 @@ stacked_fixture=$(fixture_of "$stacked")
 echo "PASS: the stacked branch converts entry $((k + 1)) alone to $stacked, and differs from $branch by that entry's file and fixture"
 
 step "a merge of the base branch that conflicts is left to the author, with the ref and its commit"
-# A branch made from the first branch's commit of entry $k adds numbered entry $((k + 1)) and edits
-# the row of lineKinds that the first branch moved into its entry file after its conversion, so
-# the merge of the first branch conflicts in answers.go. The script commits the conversion alone,
-# and says which ref to merge by hand and at which commit, the one it read.
 git checkout -q -b "$branch_conflict" "$entry_commit"
 numbered_entry "$((k + 1))" conflict
 sed -i 's/{Value: "convert_probe", Since: convertProbeContract},/{Value: "convert_probe_edited", Since: convertProbeContract},/' "$api/answers.go"

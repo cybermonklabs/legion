@@ -45,12 +45,6 @@ import { mutationExpect, mutationOutcome } from "./relay-too-large-mutation";
 import { MUTATIONS } from "./relay-too-large-mutations";
 import { checkFixtures } from "./relay-too-large-parser";
 
-// The proof parser of relay-too-large-sessions.sh over the committed fixtures of every output it
-// reads (scripts/e2e/testdata/relay-too-large/, whose manifest.json names each one's source and
-// expected value): the fixture check as the driver's --check-fixtures runs it, each reader on its
-// fixtures and on faults of its own, the criteria, each mutation, the judge of a run directory
-// (one of Oh My Pi and Claude Code, and one of a Codex session alone) and the command lines.
-
 const fixtures = join(import.meta.dir, "..", "testdata", "relay-too-large");
 const parser = join(import.meta.dir, "relay-too-large-parser.ts");
 const driver = join(import.meta.dir, "..", "relay-too-large-sessions.sh");
@@ -67,8 +61,6 @@ const manifest = JSON.parse(fixture("manifest.json"));
 const expected = (key: string): unknown => manifest.expected[key];
 const head = manifest.sides.head;
 
-/** The manifest's record of LABEL's session on SIDE: a capture's own for Oh My Pi and Claude
- *  Code, the composed one for Codex. */
 function clientOf(side: "head" | "baseline", label: Label) {
   return label === "codex" ? manifest.sides.codex[side] : manifest.sides[side].clients[label];
 }
@@ -192,9 +184,7 @@ describe("each reader reads its fixtures as manifest.json expects", () => {
       const reading = parseTranscript(label, fixture(name), targets(side, label));
       expect<unknown>(reading).toEqual(expected(name));
     }
-    // The Claude Code record that is no conversation entry quotes the notice's first words.
     expect(fixture("claude-notice.jsonl").split("\n")[1]).toContain(NOTICE_SUMMARY);
-    // The Codex notice's model-facing user copy, which the reader does not count, quotes it too.
     expect(fixture("codex-notice.jsonl").split("\n")[4]).toContain(NOTICE_SUMMARY);
   });
 
@@ -463,9 +453,6 @@ describe("the criteria", () => {
     ]);
   });
 
-  // The captured notice record with the injection's event id, topic or size made the start of a
-  // longer one wherever the record names it: its summary still begins as a notice's does, and it
-  // is no notice of the injection.
   type RunOn = (target: TranscriptTargets) => [string, string];
   const longer: [string, RunOn][] = [
     ["event id", (target) => [target.eventId, `${target.eventId}0`]],
@@ -558,8 +545,6 @@ describe("the judge of a run directory", () => {
     }
   }
 
-  /** The discovery outputs of the head's capture, in the driver's layout, but for its banner and
-   *  GET /v1/sessions, which name its sessions. */
   const discovery: [string, string][] = [
     ["discovery/ports/keep-listener-shared.port", "ports/keep-listener-shared-head.port"],
     ["discovery/ports/keep-dispatch.port", "ports/keep-dispatch-head.port"],
@@ -570,9 +555,6 @@ describe("the judge of a run directory", () => {
     ["discovery/natsd-healthz.body", "natsd-healthz.body"],
   ];
 
-  /** The driver's record of LABEL's session (clients.<label>), from the fixtures' record KNOWN of
-   *  it, its transcript at TRANSCRIPT, with a ladder of two probes 160 bytes apart (probe 0 and
-   *  probe 8 of the capture). */
   function clientRecord(label: Label, known: ClientFacts, transcript: string) {
     const probes: ProbeFacts[] = [head.probes.first, head.probes.last];
     return {
@@ -599,8 +581,6 @@ describe("the judge of a run directory", () => {
     };
   }
 
-  /** The manifest the driver writes of a run that requested the sessions CLIENTS records, in that
-   *  order, its discovery the head capture's independent record. */
   function runManifest(clients: Record<string, unknown>): string {
     const independent = head.independent;
     const run = {
@@ -627,8 +607,6 @@ describe("the judge of a run directory", () => {
     return `${JSON.stringify(run, null, 2)}\n`;
   }
 
-  /** A run directory in the driver's layout of a run that requested pi and cc, its pi session's
-   *  outputs the head's fixtures and its cc session's outputs missing but for its transcript. */
   function runDirectory(name: string): string {
     const dir = join(scratch, name);
     const copies: [string, string][] = [
@@ -665,9 +643,6 @@ describe("the judge of a run directory", () => {
     return dir;
   }
 
-  /** A run directory of a run that requested the Codex session alone (the composed Codex banner
-   *  and rollout), whose listener shared logged that session's notice and whose other outputs of
-   *  the Codex session are missing. */
   function codexRunDirectory(name: string): string {
     const dir = join(scratch, name);
     const codex = facts("head", "codex");
@@ -808,9 +783,6 @@ describe("the command lines", () => {
     expect(run.stdout.toString()).toContain("PASS: the head's fixtures pass");
   }, 60000);
 
-  // Each command line the driver refuses, exit 2, before it runs anything. An option whose value
-  // is empty is refused, and not read as no option: beside a valid --check-fixtures, such an
-  // option would leave the fixture check to run alone and pass.
   const refusals: [string[]][] = [
     [["--check-fixtures"]],
     [["--check-fixtures", join(scratch, "none")]],
@@ -827,9 +799,6 @@ describe("the command lines", () => {
     expect(run.exitCode).toBe(2);
   });
 
-  // Each --sessions the driver refuses, exit 2, before it builds or starts anything, with the
-  // words of its refusal: the harness's grammar (pi, cc and codex, each once, comma separated),
-  // and no --sessions beside --check-fixtures, which starts no session.
   const sessionRefusals: [string[], string][] = [
     [["--sessions", ""], "--sessions needs a list of sessions"],
     [["--sessions", "pi,pi"], "--sessions names pi more than once in 'pi,pi'"],

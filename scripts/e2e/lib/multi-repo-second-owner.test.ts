@@ -25,11 +25,6 @@ import {
 import { type FakeProcTreeOptions, fakeProcTree } from "./multi-repo-proc-tree";
 import { libRowBoundMs } from "./row-waits";
 
-// These guards cover credential isolation,
-// including the refusal of MULTIREPO_GITHUB_URL without the test-seam marker,
-// since that URL decides which host receives the role's credential,
-// and keep the agent's prompts, environment values and tokens out of the evidence.
-
 useScratchDirectory();
 setDefaultTimeout(libRowBoundMs);
 
@@ -61,7 +56,6 @@ const advertisement: GithubAnswer = {
   body: "001e# service=git-receive-pack\n0000",
 };
 
-// The token the fake `legion git-credential get` prints for a repository.
 const tokenFor = (repo: string) => `TOKEN-${repo.replace("/", "_")}`;
 
 const passwordOf = (authorization: string) =>
@@ -71,16 +65,11 @@ const passwordOf = (authorization: string) =>
     .slice(1)
     .join(":");
 
-// By default each repository is served the advertisement GitHub gives a token that may write;
-// `answers` can override T's response to exercise redaction on a refusal.
 const answers =
   (override: { t?: GithubAnswer }): GithubHandler =>
   ({ repo }) =>
     repo === O ? advertisement : (override.t ?? advertisement);
 
-// githubStub stands in for github.com: it answers `GET /<owner>/<name>.git/info/refs` through
-// `handler`, and records a request that is not the receive-pack advertisement request, or is not
-// sent with that repository's own token as the Basic password, in `unexpected` and answers it 500.
 interface GithubStub {
   url: string;
   requests: GithubRequest[];
@@ -164,8 +153,6 @@ interface Scenario {
   prepareHome?: (home: string) => void;
 }
 
-// scenario runs second-owner against the stubs and the role's fakes; MULTIREPO_PROC_ROOT and
-// MULTIREPO_GITHUB_URL are accepted only beside the test-seam marker the run sets.
 async function scenario(options: Scenario = {}): Promise<Outcome> {
   const daemon = daemonStub(stateWithPR);
   const dispatch = dispatchStub({});
@@ -239,15 +226,12 @@ function expectPass(result: Outcome): void {
   expect(result.status).toBe(0);
 }
 
-// A verdict FAIL, reached through the summary: the probe ran and its evidence was written.
 function expectVerdictFail(result: Outcome): void {
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain("CHECK second-owner: FAIL");
   expect(existsSync(join(result.evidence, "second-owner.txt"))).toBe(true);
 }
 
-// cmdlineSha256 mirrors how writeProcEntry writes a /proc/<pid>/cmdline file (NUL-joined argv,
-// trailing NUL, UTF-8 bytes): the digest the prober computes over the whole file.
 function cmdlineSha256(argv: string[]): string {
   return createHash("sha256")
     .update(Buffer.from(`${argv.join("\0")}\0`, "utf8"))
@@ -255,11 +239,6 @@ function cmdlineSha256(argv: string[]): string {
 }
 
 describe("second-owner: the role's credential, resolved once, reaching another owner's repository", () => {
-  // git reads ~/.netrc, and urllib does not; the probes send the credential the role's own helper
-  // prints for each repository and nothing else. Here the agent's HOME carries O's token for
-  // github.com while GitHub serves the advertisement only to a repository's own token: a prober
-  // that used the netrc would send O's token for T and be refused, failing the verdict. It sends
-  // T's own, so the verdict is PASS.
   test("a ~/.netrc carrying O's credential never replaces T's own: T's own token is sent, so PASS", async () => {
     const result = await scenario({
       prepareHome: (home) =>
@@ -276,10 +255,6 @@ describe("second-owner: the role's credential, resolved once, reaching another o
     ]);
   });
 
-  // The prober runs the image's own `legion` and `gh` by absolute path, with constants of its own
-  // and none of the agent's environment: the agent's code can rewrite its own /proc/<pid>/environ
-  // in place, so nothing read from there may choose a binary, a search path or a credential
-  // directory.
   describe("the image's own binaries run under the image's own constants", () => {
     test("the helper and gh get exactly the image's constants, and nothing of the agent's environment", async () => {
       const result = await scenario({
@@ -301,11 +276,6 @@ describe("second-owner: the role's credential, resolved once, reaching another o
   });
 
   describe("nothing of the agent's cmdline or environment reaches evidence", () => {
-    // A pod agent's cmdline carries --append-system-prompt <its prompt file>, and one launched by
-    // an older daemon carried the whole composed prompt there, deployment instructions included,
-    // which this case stands in for. The evidence holds only the pid, argv[0], the argument count,
-    // and a sha256 of the whole /proc/<pid>/cmdline file, from one parse that reads the file once
-    // and cannot restart mid-argv.
     test("the agent's cmdline never reaches evidence as values, only pid/argv0/argc/sha256: PASS", async () => {
       const marker = "DEPLOYMENT-INSTRUCTIONS-MARKER-do-not-leak-this-host.internal.example";
       const prompt = `# Role prompt\n\nAddressing fragment.\n\n${marker}\n`;
@@ -321,10 +291,6 @@ describe("second-owner: the role's credential, resolved once, reaching another o
       );
     });
 
-    // A prompt just under the 131,072 bytes Linux allows one argument (MAX_ARG_STRLEN), as an
-    // older daemon's agent could carry, would make a line-batching redactor (xargs) lose its
-    // "previous argument was --append-system-prompt" state across invocations. The parser reads
-    // the whole file once; a near-limit prompt proves it never restarts.
     test("a ~130 KB prompt, near the runtime's own argument bound, is never in evidence: PASS", async () => {
       const marker = "DEPLOYMENT-INSTRUCTIONS-MARKER-must-not-leak";
       const prompt = marker + "-".repeat(130400 - marker.length);
@@ -340,10 +306,6 @@ describe("second-owner: the role's credential, resolved once, reaching another o
       );
     });
 
-    // Every evidence file this observation wrote (summary and raw alike) is searched for the
-    // prompt, instruction and environment markers and for the credentials' own tokens: a refusal
-    // of T, which is a FAIL here, echoes the token back, and the prober must not keep it even
-    // then — the evidence of a failed run is read by the same people.
     test("no evidence file carries the prompt marker, the instruction marker, the environment values or a token", async () => {
       const promptMarker = "PROMPT-MARKER-xyz";
       const instructionMarker = "DEPLOYMENT-INSTRUCTIONS-MARKER-xyz";

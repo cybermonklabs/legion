@@ -8,24 +8,8 @@ import {
 } from "@legion/test-fixtures/temporary-directories";
 import { libRowBoundMs, type RowWaits, rowWaits } from "./row-waits";
 
-// The rig of the tests of scripts/e2e/dispatch-spec-job.sh: dispatch-spec-job.test.ts, its options,
-// refusals, manifest and the commands of the Job's container, and dispatch-spec-job-verdict.test.ts,
-// the negative control's verdict. scripts/e2e/dispatch-spec-job.sh renders one Job, creates it,
-// waits for its end and reads its report back from Cloud Storage. Each run of the script here runs
-// the whole script with its normal arguments against two python3 stand-ins first on its PATH, and
-// answers what a caller of the script sees: its exit status and lines, the environment of the Job's
-// container in the manifest it created, and the calls it made.
-//   - kubectl answers the gate's two `auth can-i`, the create, whose manifest it keeps, the wait's
-//     `get job` (a started Job that completed), the cleanup's delete and a dry run's server dry run,
-//     and refuses any other call.
-//   - curl answers the metadata server's token, and the report object's metadata and bytes: a
-//     tarball the run builds with run.txt (Playwright's exit status), rows.txt, job.log and the
-//     JSON report Playwright writes.
-// DISPATCH_SPEC_JOB_SCRIPT names another copy of the script to run, such as an older commit's; its
-// lib/ beside it holds the files it reads there.
 const script =
   process.env.DISPATCH_SPEC_JOB_SCRIPT || join(import.meta.dir, "..", "dispatch-spec-job.sh");
-/** The programs the rows run, which each test file's hostGate names. */
 export const hostPrograms = ["bash", "python3", "jq", "tar", "gzip", "setsid", "sha256sum", "ls"];
 export const bash = hostTool("bash") ?? "bash";
 export const python = hostTool("python3") ?? "python3";
@@ -172,12 +156,6 @@ else:
 record()
 `;
 
-// What Playwright 1.64 writes for a failed assertion of a locator, as its JSON report holds it
-// (formatMatcherMessage in playwright/lib/matchers/expect.js): `Error: ` and the message the
-// assertion names, a blank line, the matcher's line in the colours of a terminal, the Locator,
-// Expected and Received lines, `Timeout:` where the assertion waited out its timeout, an
-// `Error: ` line where the wait ended on an error (a crashed or closed page, a box never found),
-// the call log, and the quoted code and the stack after them.
 export const esc = "\u001b";
 export const matcher = `${esc}[2mexpect(${esc}[22m${esc}[31mlocator${esc}[39m${esc}[2m).${esc}[22mtoHaveValue${esc}[2m(${esc}[22m${esc}[32mexpected${esc}[39m${esc}[2m)${esc}[22m failed`;
 export const message = "the comment box writes the bullet the newline key adds";
@@ -201,7 +179,6 @@ export interface Result {
 export interface ReportRow {
   title: string;
   line: number;
-  /** Playwright's outcome of the test, its `status`; undefined writes a test with none. */
   outcome: string | undefined;
   results: Result[];
 }
@@ -243,9 +220,6 @@ export function jsonLines<T>(path: string): T[] {
     .map((line) => JSON.parse(line) as T);
 }
 
-/** One run of the script with ARGS after the common ones, in a directory of the row's and inside
- *  its waits, the stand-in storage serving a report of REPORT's rows with Playwright's exit status,
- *  where the row gives one. */
 function runScriptIn(
   context: { scratch: TemporaryDirectoryMaker; waits: RowWaits },
   id: string,
@@ -300,8 +274,6 @@ function runScriptIn(
     },
     stdout: "pipe",
     stderr: "pipe",
-    // The end is SIGKILL: the script traps TERM, and bash runs that trap only once its foreground
-    // command ends. spawnSync takes whole milliseconds, and reads 0 as no bound at all.
     timeout: Math.max(1, Math.floor(context.waits.end() - performance.now())),
     killSignal: "SIGKILL",
   });
@@ -330,8 +302,6 @@ function runScriptIn(
   };
 }
 
-/** A run that created its Job, read its report back from the run it created, and deleted the Job,
- *  with no call a stand-in refused. */
 export function expectWholeRun(run: Run): void {
   const created = run.calls.find((call) => call.verb === "create")?.run;
   expect({
@@ -351,7 +321,6 @@ export function expectWholeRun(run: Run): void {
   });
 }
 
-/** A run the script refused before it called kubectl: exit 2, the refusal naming REASON. */
 export function expectRefused(run: Run, reason: RegExp): void {
   expect({
     exit: run.exit,
@@ -360,13 +329,8 @@ export function expectRefused(run: Run, reason: RegExp): void {
   }).toEqual({ exit: 2, refusal: true, calls: [] });
 }
 
-/** What a row of a test file of the script takes from the rig: its temporary directories, its
- *  waits, and a run of the script that takes both. Each test file calls it at its module scope, so
- *  the hooks those register are that file's. */
 export function specJobRig(prefix: string) {
   const scratch = temporaryDirectories(prefix);
-  // A row's run of the script is killed at the end of the row's waits (lib/row-waits.ts), so a run
-  // that hangs fails with its output.
   const waits = rowWaits(libRowBoundMs);
   return {
     scratch,

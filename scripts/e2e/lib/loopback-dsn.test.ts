@@ -11,22 +11,12 @@ import { join } from "node:path";
 import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-// loopback-dsn.py's tests: the helper reads each DSN with the real libpq of this host, so every
-// case asserts the answer libpq gave the helper rather than a pattern of the DSN's text. The
-// next block drives lib/loopback-dsn.sh's run_database_url, which the proofs call and lib/rig.sh
-// sources, and pins the connection string it answers with. A host with no python3 fails them,
-// naming it; a host with no libpq skips them naming it, and fails them so under GITHUB_ACTIONS.
-// The helper trace block runs lib/loopback-dsn.sh's helpers under `set -x` over stand-ins for
-// python3 and psql, and reads where the trace holds the DSN.
-
 const root = join(import.meta.dir, "..", "..", "..");
 const helper = join(import.meta.dir, "loopback-dsn.py");
 const variable = "LOOPBACK_DSN_TEST";
 const what = "this run creates and drops databases there";
-/** A password no refusal may print. It is in the userinfo of each refused DSN that carries one. */
 const password = "hunter2";
 
-/** What the helper answered: its exit status, the host it printed, and its refusal line. */
 function guard(dsn: string): { code: number; host: string; refusal: string } {
   const run = Bun.spawnSync(["python3", helper, variable, what], {
     env: { ...process.env, [variable]: dsn },
@@ -40,9 +30,6 @@ function guard(dsn: string): { code: number; host: string; refusal: string } {
   };
 }
 
-/** The shell a run_database_url case runs: the rig as a proof sources it, with the note and the
- *  fail every proof defines, and the `|| fail` each caller of the function writes. $1 is the
- *  checkout, and $2 to $5 are the function's own arguments. */
 const rig = `set -euo pipefail
 note() { :; }
 fail() { echo "$*" >&2; exit 1; }
@@ -55,8 +42,6 @@ run_database_url url "$2" "$3" "$4" "$5" || fail "$url"
 printf '%s\\n' "$url"
 `;
 
-/** What run_database_url answered for dsn and database: its exit status, the connection string
- *  it assigned, and the line it failed with. */
 function rewrite(dsn: string, database: string): { code: number; url: string; refusal: string } {
   const run = Bun.spawnSync(["bash", "-c", rig, "rig", root, variable, dsn, database, what], {
     stderr: "pipe",
@@ -69,9 +54,6 @@ function rewrite(dsn: string, database: string): { code: number; url: string; re
   };
 }
 
-// Every row runs the helper under python3, so a host without it fails each row by name, never
-// skipping; the helper refuses every DSN where this host has no libpq, and says so in that
-// refusal, which skips the rows outside CI and fails them by name under GITHUB_ACTIONS.
 const host = hostGate({
   never: ["python3"],
   reason:
@@ -99,8 +81,6 @@ host.describe("loopback-dsn.py takes a loopback DSN", () => {
     });
   });
 
-  // libpq ends the user name at the first `@` and a `?` does not end it, so the user name here
-  // is `evil.example?x=` and the host is localhost. pgx v5 reads the same two.
   test("a host name inside the user name is no host", () => {
     expect(guard("postgres://evil.example?x=@localhost")).toEqual({
       code: 0,
@@ -117,15 +97,6 @@ host.describe("loopback-dsn.py takes a loopback DSN", () => {
     });
   });
 
-  // The two DSNs a WHATWG `URL` reads another host from: it ends the user name at the last `@`
-  // and starts the query at the first `?`, so it reads the hosts 10.1.2.3 and evil.example.
-  // libpq ends the user name at the first `@` and starts no query before it, so the host of
-  // both is localhost, and the guard takes them and prints that host. The clients the proofs
-  // then connect with are libpq's own — psql, and the string run_database_url rebuilds below —
-  // so each client agrees with the guard. Measured with psql 18.6: the first names the port
-  // `5432@10.1.2.3`, which psql refuses with `invalid integer value "5432@10.1.2.3" for
-  // connection option "port"` before it connects anywhere, and the second connects to
-  // `localhost (127.0.0.1)` as the user `evil.example?`.
   test("a second `@` is part of the port, and no second host", () => {
     expect(guard("postgres://u@localhost:5432@10.1.2.3/db")).toEqual({
       code: 0,
@@ -142,9 +113,6 @@ host.describe("loopback-dsn.py takes a loopback DSN", () => {
     });
   });
 
-  // Host mode writes no value back, so it takes a password libpq reads as no UTF-8 text: libpq
-  // connects with the bytes the DSN gives it, whatever they are. The --dbname mode refuses this
-  // DSN, in the last block below.
   test("a password that is no UTF-8 text is still a loopback host", () => {
     expect(guard("postgres://u:p%ffq@localhost/db")).toEqual({
       code: 0,
@@ -155,8 +123,6 @@ host.describe("loopback-dsn.py takes a loopback DSN", () => {
 });
 
 host.describe("loopback-dsn.py refuses the host libpq reads", () => {
-  // libpq ends the user name at the first `@`, and a `?` does not end it, so the host of each of
-  // these two is evil.example while the authority up to the first `?` reads localhost.
   test("a `?` before the `@` does not end the user name", () => {
     const answer = guard(`postgres://localhost?sslmode=disable:${password}@evil.example/postgres`);
     expect(answer.code).toBe(1);
@@ -278,8 +244,6 @@ host.describe("loopback-dsn.py refuses what it cannot read as one host", () => {
     );
   });
 
-  // U+009B is the 8-bit CSI: one character that begins an escape sequence, which a check for the
-  // C0 controls and DEL alone lets through to the refusal line.
   test("a percent-encoded C1 control in the host is never written out", () => {
     const answer = guard(`postgres://legion_test:${password}@evil%c2%9b2J.example/db`);
     expect(answer.code).toBe(1);
@@ -302,17 +266,6 @@ host.describe("loopback-dsn.py refuses what it cannot read as one host", () => {
 
 host.describe("lib/loopback-dsn.sh's run_database_url names the run's own database", () => {
   const database = "ppd_7_head_1_1";
-  // Each row is a DSN the guard takes, the connection string the function answers with, and the
-  // host the DSN names. The first two hold a `?` inside the user name, where libpq starts no
-  // query, and the third's text ends in a `?`: a `?dbname=` or `&dbname=` appended to the text
-  // of any of the three names another database or parses no more. The helper reads the string
-  // back with libpq before it prints it, so a row that passes is a string libpq reads as the
-  // DSN's own keywords with this database.
-  // The last three are what a text join of the DSN's parts gets wrong. In the fifth a WHATWG
-  // `URL` reads the host 10.1.2.3 and in the sixth evil.example, where libpq reads localhost in
-  // both; the rebuilt string carries libpq's reading, which is the host the guard printed. The
-  // seventh sets dbname twice over, in its path and in its query, and libpq and pgx both take
-  // the query's: the rebuild carries one dbname, which is the run's own database.
   const rows: [string, string, string][] = [
     [
       "postgres://u?x:p@localhost:5433/db",
@@ -362,12 +315,6 @@ host.describe("lib/loopback-dsn.sh's run_database_url names the run's own databa
     );
   });
 
-  // libpq decodes a percent sign, so each of these two reaches the rewrite as a password the
-  // rebuilt string cannot carry, and one check refuses both: a character that does not print.
-  // The first is the byte 0xFF, which the decode keeps as the surrogate U+DCFF, and a file
-  // carries no surrogate back to psql. The second is a line break, which a caller's
-  // configuration file reads as the end of the value. Host mode takes the first of the two, in
-  // the first block above: it writes no value back.
   test("a password libpq reads as no UTF-8 text is refused by its keyword", () => {
     const answer = rewrite("postgres://u:p%ffq@localhost/db", database);
     expect(answer.code).toBe(1);
@@ -391,9 +338,6 @@ host.describe("lib/loopback-dsn.sh's run_database_url names the run's own databa
   });
 });
 
-/** The shell a traced case runs: the lib sourced, then the case's CALL under `set -x`, with the
- *  DSN in the environment as `variable` and stand-ins for python3 and psql first on PATH. $1 is
- *  the checkout, and $2 the call. */
 const tracedRig = `set -euo pipefail
 . "$1/scripts/e2e/lib/loopback-dsn.sh"
 set -x
@@ -403,10 +347,6 @@ printf '%s\\n' "\${answer-}"
 `;
 const scratch = temporaryDirectories("loopback-dsn-test");
 
-/** Runs call under `set -x` (tracedRig), where python3 prints 127.0.0.1 and psql prints the
- *  connection string it was given, then the PGPASSWORD it found, and succeeds, with dsn in
- *  `variable`: its exit status, the trace (its stderr) and its stdout, which is what psql printed
- *  where the call leaves psql's stdout alone, then what the call assigned `answer`. */
 function traced(call: string, dsn: string): { code: number; trace: string; answer: string } {
   const bin = scratch();
   const standIns: [string, string][] = [
@@ -429,10 +369,6 @@ function traced(call: string, dsn: string): { code: number; trace: string; answe
   };
 }
 
-// Each helper turns the shell's xtrace off for itself, so under `bash -x` the DSN's password is
-// on no line of its own trace. A caller's own line that passes the DSN still carries it, which
-// require_loopback_env, run_database_url_env and psql_env avoid by taking the variable's name:
-// their calls hold no DSN at all.
 describe("lib/loopback-dsn.sh's helpers trace no DSN of their own", () => {
   const dsn = `postgres://legion_test:${password}@127.0.0.1:5433/postgres?sslmode=disable`;
 
@@ -455,8 +391,6 @@ describe("lib/loopback-dsn.sh's helpers trace no DSN of their own", () => {
     expect(run.trace).toContain(`+ psql_env ${variable} -X -q -c 'select 1'`);
     expect(run.trace).not.toContain(password);
     expect(run.code).toBe(0);
-    // The stand-in psql printed the connection string it was given, the DSN without its password,
-    // and the password, which psql_env gives it in PGPASSWORD alone.
     expect(run.answer).toBe(
       `postgres://legion_test@127.0.0.1:5433/postgres?sslmode=disable\n${password}`
     );
@@ -472,16 +406,12 @@ describe("lib/loopback-dsn.sh's helpers trace no DSN of their own", () => {
       const run = traced(call, dsn);
       const holding = run.trace.split("\n").filter((line) => line.includes(password));
       expect(holding.length).toBe(1);
-      // The case's call runs through eval, which traces it one `+` deeper than eval's own line.
       expect(holding[0]).toMatch(new RegExp(`^\\++ ${name} `));
       expect(run.code).toBe(0);
     });
   }
 });
 
-// These cases execute the entrypoints themselves and the real libpq guard. Go, psql, the optional
-// bun install and service binaries are stand-ins. The env recorder delegates to the real env.
-// The child environment is built from scratch, so no live credential or service is reachable.
 const proofTools = [
   "bash",
   "sh",
@@ -571,8 +501,6 @@ sys.exit(int(os.environ["PROOF_CHILD_STATUS"]))
   }
   const service = join(bin, "service");
   const flagsFile = join(directory, "flags");
-  // Keep the entrypoint as $0 so sourcing preserves its root resolution. Record the caller's
-  // xtrace bit before EXIT cleanup runs, without depending on any particular traced command.
   const run = Bun.spawnSync(
     [
       join(bin, "bash"),

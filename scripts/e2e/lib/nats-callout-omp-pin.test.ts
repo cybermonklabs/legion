@@ -3,13 +3,6 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { scriptFunctions } from "./script-functions";
 
-// nats-callout-sessions.sh --real-hosts holds the omp it runs to the build .omp-pin names: omp
-// --version prints the release alone, so a mise install of the pinned tool is held to the build by
-// its directory (omp_install_refusal). mise names that directory for the tool, `:` and `/` turned
-// into `-` (measured: github:cybermonklabs/oh-my-pi installs under
-// ~/.mise/installs/github-cybermonklabs-oh-my-pi/<build>), so the check reads it from the pin. The
-// check it replaces matched */github-sjawhar-oh-my-pi/*/bin/omp, and once .omp-pin named
-// github:cybermonklabs/oh-my-pi it held no mise install to any build.
 const e2e = join(import.meta.dir, "..");
 const fn = scriptFunctions(join(e2e, "nats-callout-sessions.sh"));
 const pin = readFileSync(join(e2e, "..", "..", ".omp-pin"), "utf8").trim();
@@ -33,7 +26,6 @@ function refusal(pinned: string, omp: string): string {
 const installs = "/home/someone/.mise/installs";
 
 test("a mise install of today's pinned fork at another build is refused, naming both builds", () => {
-  // The fork as .omp-pin names it on the day this was written, spelled as mise spelled it then.
   const today = "github:cybermonklabs/oh-my-pi@18.18.6-sami.20261117-013345";
   const other = `${installs}/github-cybermonklabs-oh-my-pi/18.18.6-sami.20261101-000000/bin/omp`;
   expect(refusal(today, other)).toBe(

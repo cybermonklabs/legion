@@ -10,8 +10,6 @@ import { heldPort, hostPidMaxMoved, pidMaxPerNamespace, probe, walks } from "./u
 const root = join(import.meta.dir, "..", "..", "..");
 const dir = temporaryDirectory("unread-proc-sudo-test");
 
-// The rows make private namespaces as root and run their probes as the caller with setpriv.
-// In CI the row fails if a tool is missing or sudo needs a password.
 const sudo = hostTool("sudo");
 const sudoSaid =
   sudo === null ? null : Bun.spawnSync([sudo, "-n", "true"], { stdout: "ignore", stderr: "pipe" });
@@ -105,12 +103,6 @@ const restoreHostPidMax = (value: string) => {
   return { exitCode: put.exitCode, stderr: put.stderr.toString() };
 };
 
-// In a PID namespace whose pid_max is 2400, a daemon the rig started
-// ends of itself, bash reaps it, and a stranger, no child of the rig's shell, is given its pid; the
-// rig's cleanup then stops the daemon's recorded pid. The stranger must be left running. The write
-// of 2400 is the namespace's own only from Linux 6.14 (pidMaxPerNamespace), so the row runs only
-// there; and the host's pid_max is read before and after it, and the row fails if it ever moved
-// (hostPidMaxMoved), naming the restore's result and the value read after it.
 pidNamespace.test(
   "in a pid namespace whose pids wrap, stop_pid of a daemon that ended leaves the stranger that took its pid running",
   () => {

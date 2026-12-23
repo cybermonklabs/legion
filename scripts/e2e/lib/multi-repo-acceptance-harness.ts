@@ -12,40 +12,14 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import type { Server } from "bun";
 import { shellQuote } from "./script-functions";
 
-// Shared fixtures for the multi-repository acceptance observer's tests:
-// scripts/e2e/multi-repo-acceptance.sh reads only structured sources — the daemon's state JSON (a
-// Bun.serve stub), Dispatch's own JSON API (a second stub, never `dispatch read`'s prose), GitHub's
-// API (a fake `gh`), and `kubectl` (a fake binary that really execs what it is given, against a
-// FAKE `/proc` tree built under this suite's own temp directory via MULTIREPO_PROC_ROOT, never the
-// host's own `/proc`, whose live Legion panes would otherwise pollute the scan). Every fake, stub
-// and fixture is isolated per test; the host's real dispatch/gh/kubectl/proc are never reachable.
-
 const script = join(import.meta.dir, "..", "multi-repo-acceptance.sh");
 
-/** The scratch root every fixture below draws from, and the bearer files under it: Dispatch's and
- * the daemon's. */
 export let dir = "";
 let tokenFile = "";
 export let daemonTokenFile = "";
 
-/** The bearer the daemon stubs admit on their state route, as the daemon's stateReader admits its
- * operator's and its read-only bearer alone (daemon API contract entry 20261130025255). */
 export const daemonBearer = "daemon-bearer";
 
-/**
- * Reserves the calling test file's scratch root, registers the hooks that make and remove it, and
- * writes the bearer files under it before that file's first test.
- *
- * Each test file that imports this module calls it once, at its own module scope, before any
- * fixture reads `dir`. `temporaryDirectory` registers its hooks where it is called, and Bun
- * evaluates this module once per process, at the load of whichever test file imports it first: a
- * call in this module's body would register them in that one file's scope, and every later file
- * would read a `dir` that file's `afterAll` had already removed.
- *
- * The root is made, and the tokens written, in a `beforeAll`, so a `bun test -t <pattern>` that
- * selects no row of the calling file makes neither: `dir` holds its path from the call, and
- * nothing is there until the hook has run.
- */
 export function useScratchDirectory(): void {
   dir = temporaryDirectory("multi-repo-acceptance-test");
   tokenFile = join(dir, "dispatch-token");
@@ -58,13 +32,10 @@ export function useScratchDirectory(): void {
 
 let runs = 0;
 
-// nextRun numbers a fresh scratch path under dir; every fixture of every test file draws from it.
 export function nextRun(): number {
   return ++runs;
 }
 
-// closeServers stops every stub a test started through the stub builders below. Each test file
-// calls it from its own afterEach.
 const closers: Array<() => void> = [];
 export const servers = {
   track<T extends { stop: (force?: boolean) => unknown }>(server: T): T {
@@ -90,9 +61,7 @@ function realDir(name: string): string {
     try {
       accessSync(join(candidate, name));
       return candidate;
-    } catch {
-      /* keep looking */
-    }
+    } catch {}
   }
   throw new Error(`${name} not found on PATH`);
 }
@@ -103,12 +72,6 @@ function isolatedPath(bin: string): string {
 
 const bashPath = `${realDir("bash")}/bash`;
 
-// realKubectl forwards `exec [-i] <pod> -c <container> -- <rest...>` to a real local exec of
-// <rest>, with the caller's stdin: this is what lets the observer's own in-pod prober run
-// unmodified, scanning MULTIREPO_PROC_ROOT (a fake tree this suite builds) instead of a real pod's
-// `/proc`. A <rest> that enters a role first (`sh -c <role_enter_sh> role-enter <role> <command...>`,
-// lib/role-namespaces.sh's role_enter_sh, which needs a pod's role namespaces) runs its <command>
-// directly.
 export const realKubectl = `
 if [ "$1" = exec ]; then
   shift
@@ -122,7 +85,6 @@ fi
 echo "kubectl: unexpected call: $*" >&2
 exit 1`;
 
-// newWork numbers a fresh scratch directory under dir.
 export function newWork(): string {
   return join(dir, `run-${nextRun()}`);
 }
@@ -167,10 +129,6 @@ export async function run(
   return { ...result, evidence };
 }
 
-// newTrustedRoot lays out the part of the image second-owner's prober runs by absolute path: a
-// directory holding opt/legion/bin (where a test puts the fake `legion` and `gh`) and the
-// interpreter and `env` the fakes' `#!/usr/bin/env bash` lines resolve through the prober's
-// PATH, which names only directories under this root. It returns the root.
 export function newTrustedRoot(): string {
   const root = join(newWork(), "trusted-root");
   mkdirSync(join(root, "opt", "legion", "bin"), { recursive: true });
@@ -182,11 +140,9 @@ export function newTrustedRoot(): string {
 
 export const imageBin = (root: string) => join(root, "opt", "legion", "bin");
 
-// Appends the environment and arguments of each call to `<base>.env` and `<base>.args`.
 const recordCall = (base: string) =>
   `{ env; echo --; } >>${shellQuote(`${base}.env`)}\nprintf '%s\\n' "$*" >>${shellQuote(`${base}.args`)}`;
 
-// The `gh api repos/<T> --jq .full_name` read the prober makes as the role.
 export function fakeRoleGh(bin: string, repo: string, record: string): void {
   fakeBin(
     bin,
@@ -200,8 +156,6 @@ esac`
   );
 }
 
-// The credential helper: for `git-credential get` with `path=<repo>` on stdin it prints that
-// repository's own token.
 export function fakeRoleLegion(bin: string, record: string): void {
   fakeBin(
     bin,
@@ -231,7 +185,6 @@ const IMAGE_PATH = [
   "/bin",
 ];
 
-// The environment the image's constants give `legion` and `gh` under a trusted root.
 export const imageEnv = (root: string): Record<string, string> => ({
   HOME: "/nonexistent",
   PATH: IMAGE_PATH.map((directory) => root + directory).join(":"),
@@ -240,8 +193,6 @@ export const imageEnv = (root: string): Record<string, string> => ({
   GH_CONFIG_DIR: `${root}${OWNERS_DIR}/zeta`,
 });
 
-// What a recording fake saw: one environment per call (without the variables bash adds itself),
-// and the arguments of each call.
 export function recordedCalls(base: string): {
   envs: Array<Record<string, string>>;
   args: string[];
@@ -281,7 +232,6 @@ export const fullInputs = (daemonUrl: string, dispatchUrl: string): Record<strin
   DISPATCH_TOKEN_FILE: tokenFile,
 });
 
-// A fixed daemon /legion/v1/state body, overridable per test.
 export function makeStateBody(overrides: Record<string, unknown> = {}): string {
   return JSON.stringify({
     daemon: { project: "ACME" },
@@ -311,13 +261,8 @@ export function makeStateBody(overrides: Record<string, unknown> = {}): string {
 }
 const stateBody = makeStateBody();
 
-// healthBody is what the daemon's `GET /healthz` answers from contract 193 on (`api.Health`):
-// its status and the project it serves. The stub answers the whole typed body, so the script's
-// own health check is exercised against a body that carries more than `status`.
 const healthBody = { project: "legion", status: "ok" };
 
-/** The daemon's answer to a state read: body to one that presents daemonBearer, and the daemon's
- * 403 refusal to any other, as its stateReader answers. */
 function stateAnswer(req: Request, body: string): Response {
   if (req.headers.get("authorization") !== `Bearer ${daemonBearer}`) {
     return Response.json({ error: "Invalid state read credential" }, { status: 403 });
@@ -358,9 +303,6 @@ export function dispatchStub(issues: Record<string, string>): Server<undefined> 
   );
 }
 
-// daemonActorEvent is one event with the daemon's own exact actor identity
-// (legion-daemon:<PROJECT>, internal/dispatch/client.go:287-289), a seq, and a message.created
-// body.
 export function daemonActorEvent(
   project: string,
   seq: number,
@@ -382,6 +324,5 @@ export function daemonActorEvent(
   };
 }
 
-// noneNote is the daemon's note on an issue of project ACME whose repository resolves to none.
 export const noneNote =
   "Legion did not admit this issue: its repository resolves to none. Set its repository (the issue header's Repository picker, or dispatch issue-update --repo owner/name), or the default repository of project ACME, in Dispatch, and move it to todo again.";

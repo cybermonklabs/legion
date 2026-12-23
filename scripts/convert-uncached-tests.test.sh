@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tests for convert-uncached-tests.py. Outside Bazel:
-#   CONVERT_TEST_BUILDOZER=$(command -v buildozer) scripts/convert-uncached-tests.test.sh
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -27,7 +25,6 @@ convert() {
   printf '%s\n' "$status" > "$ws.status"
 }
 
-# Buildozer reads both files as rules, without comparing comments, spacing, or rule order.
 build_contract() {
   local file=$1 output=$2 status=0
   "$buildozer" -output_json \
@@ -103,7 +100,6 @@ for category in job-postgres stale; do
   fi
 done
 
-# buildozer prints {} where a package holds no part.
 mkdir -p "$work/lone/t"
 : > "$work/lone/MODULE.bazel"
 cp "$fixtures/stale/t/BUILD.bazel.in" "$work/lone/t/BUILD.bazel" &&

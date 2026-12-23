@@ -7,33 +7,15 @@ import { executeDispatchTool } from "../../../packages/envoy-client/src/dispatch
 import { fakeDispatchFetch } from "../../../packages/envoy-client/test/fake-dispatch";
 import { changed, fakeDispatchRead } from "./fake-dispatch-command";
 
-// step-records-read.sh (the read of a deployed issue's step records after the merge, judged by
-// its plan) against the fake `dispatch` of lib/fake-dispatch-command.ts, first on PATH, which
-// prints a warning on stderr where a case gives one, as the real command prints its
-// `dispatch: <warning>` lines before its answer. The step answers below are the lines `dispatch
-// steps` prints (packages/envoy-client/src/dispatch-commands/steps.ts): a header; where the
-// records of the issue's newest run name an experiment, the line
-// `Experiment <experiment>: variant <variant>.`, and no such line where they name none; then the
-// line of each task of the issue's plan before that task's runs, and one run per line. Each run's
-// 16 words end in its set model and the models that answered it, and its commits and the check a
-// fix fixes may follow them. The plan answers are what `dispatch plans`
-// (dispatch-commands/plans.ts) prints of typed finished issues, rendered by that command itself,
-// so a plan line the command prints and the script cannot read fails here.
 const script = join(import.meta.dir, "..", "step-records-read.sh");
 const dir = temporaryDirectory("step-records-read-test");
 
 const project = "INFRA";
 const key = "INFRA-42";
 const defaultSteps = ["planner", "implementer", "tester", "reviewer", "acceptance:owner"];
-// counted ends the line of a run whose calls were all on its set model. It names that model, then
-// its calls and their share.
 const counted = "set anthropic/claude-opus-5 answered anthropic/claude-opus-5=3(100%)";
 const run = (step: string) =>
   `default ${step} legion-infra-infra-42-${step.split(" ")[2]} anthropic/claude-opus-5 2026-11-20T09:00:00Z 2026-11-20T09:40:00Z passed ${counted}`;
-// A whole answer: steps 1 to 5, a review that failed and the runs it sent back, the retro and the
-// merge, each ended, each with an agent, each step with a model. Their set models and answers take
-// each form the command prints for a run that ended. That is one model's calls, two models' calls,
-// no set model with counts not known (a record of the release before), and no call.
 const whole = [
   `${key}: 10 steps in 1 tasks`,
   run("1 step planner planning attempt 1"),
@@ -49,8 +31,6 @@ const whole = [
 ];
 const unended = (line: string) =>
   line.replace(/ \S+ \S+ set (\S+) answered \S+$/, " running running set $1 answered running");
-// The line `dispatch steps` prints before the runs of the plan's one task, and the line of the
-// issue's experiment, which it prints right after the header for an issue a draw put in a group.
 const taskLine =
   "task default needs []: 1 planner passed, 2 implementer passed, 3 tester passed, 4 reviewer passed, 5 acceptance:owner passed";
 const variantLine = "Experiment planning: variant b.";
@@ -61,10 +41,6 @@ function without(drop: RegExp): string {
   return records(whole.slice(1).filter((line) => !drop.test(line)));
 }
 
-/** A finished issue of the project, closed at noon, whose newest run ran from a plan of these
- *  tasks' steps (the default task of the default steps when they are those), or from none. Each
- *  task needs none and no step attests it, as this release's daemon writes a plan of one task
- *  whose run takes no task attestations. */
 function finished(issue: string, tasks: string[][] | null): FinishedIssue {
   const source = tasks?.length === 1 && tasks[0] === defaultSteps ? "default" : "owner";
   const plan: PlanRecord | null =
@@ -101,9 +77,6 @@ function finished(issue: string, tasks: string[][] | null): FinishedIssue {
   };
 }
 
-/** What `dispatch plans --project INFRA --since 1970-01-01T00:00:00Z`, the read the script runs,
- *  prints of these finished issues: by default INFRA-42 on the default steps and INFRA-41, which
- *  the read passes over, on another plan. */
 async function plans(
   issues: FinishedIssue[] = [finished(key, [defaultSteps]), finished("INFRA-41", [["implementer"]])]
 ): Promise<string> {
@@ -156,9 +129,6 @@ describe("step-records-read.sh", () => {
     expect(code).toBe(0);
   });
 
-  // `dispatch steps` prints the line of each task of the issue's plan before that task's runs; it
-  // is no run, and the read judges the runs alone. The control is the read that takes every line
-  // after the header for a run, which answers this whole read UNKNOWN.
   test("the line of a task of the plan is no run, and a whole answer with it passes", () => {
     const { code, stdout } = read(`${[whole[0], taskLine, ...whole.slice(1)].join("\n")}\n`);
     expect(stdout).toContain(`PASS: ${key}: 10 records;`);
@@ -272,10 +242,6 @@ describe("step-records-read.sh", () => {
     }
   });
 
-  // An issue a draw put in a group that runs a plan gets both lines, in the order `dispatch steps`
-  // prints them: the header, the Experiment line, then the task's line before its runs. The read
-  // passes over each. The control is the same answer with the two lines swapped: the Experiment
-  // line is read only right after the header, so the read answers UNKNOWN.
   test("the Experiment line and then a task line, as dispatch steps prints them, pass", () => {
     const printed = read(`${[whole[0], variantLine, taskLine, ...whole.slice(1)].join("\n")}\n`);
     expect(printed.stdout).toContain(`${whole[0]}\n${variantLine}\n${taskLine}\n`);
@@ -308,8 +274,6 @@ describe("step-records-read.sh", () => {
     expect(code).toBe(1);
   });
 
-  // The steps come from the plan, not from the records: a record lost for the last step leaves
-  // no higher step to show the gap, and the read still fails, naming it.
   test("an answer with the record of the plan's last step lost fails, exit 1, naming it", () => {
     const { code, stdout } = read(without(/ 5 step acceptance /));
     expect(stdout).toContain(`FAIL: ${key}: no record of step 5 (acceptance:owner)`);
@@ -429,8 +393,6 @@ describe("step-records-read.sh", () => {
   });
 
   test("an end that is no moment, `-` or any word, fails, exit 1: only a moment ends a record", () => {
-    // steps.ts prints `running` there for a run that has not ended; a printer that wrote the end
-    // through orDash would print `-`, and another a word of its own: none of them is an end.
     for (const end of ["-", "unknown"]) {
       const { code, stdout } = read(
         changed(whole, / 2 step implementer implementation attempt 2 /, (line) =>
@@ -571,10 +533,6 @@ describe("step-records-read.sh", () => {
     expect(code).toBe(2);
   });
 
-  // The last four words are `set`, the set model or `-`, `answered` and the answers, as steps.ts
-  // prints them. A model is printable ASCII with no space, 1 to 128 characters. The answers are
-  // `running`, `unknown`, `none`, or each model as `<model>=<calls>(<share>%)`, joined by `,`.
-  // A record holds at least one call of each model it names, and a share is at most 100.
   test("a line whose set model or answers are not as the command prints them is no run: UNKNOWN, exit 2, naming it", () => {
     const model = "anthropic/claude-opus-5";
     for (const [why, end] of [
@@ -600,7 +558,6 @@ describe("step-records-read.sh", () => {
   });
 
   test("no dispatch command on PATH is UNKNOWN, exit 2, naming what is missing", () => {
-    // The PATH the script gets holds no directory: bash is named by the path read found it at.
     const { code, stdout } = read("", [key], 0, join(dir, "no-such-directory"));
     expect(stdout).toContain("UNKNOWN: no dispatch command is on PATH, so nothing was read");
     expect(code).toBe(2);

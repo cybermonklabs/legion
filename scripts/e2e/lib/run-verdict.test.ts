@@ -4,15 +4,6 @@ import { basename, dirname, join, relative } from "node:path";
 import { stopped } from "./live-daemon-proof-fixture";
 import { scriptFunctions, sourcedLibraries } from "./script-functions";
 
-// lib/run-verdict.sh is the one rule for a proof's last line: PASS only for a run that ends with
-// status 0 and reached its end, the run_end the script calls after its last check. bash runs a
-// shell's EXIT trap with status 0 when an untrapped TERM, INT or HUP ends it, so the status alone
-// reads a killed run as a pass. The first two describes drive the real lib with a fixture proof
-// that sources it; the last holds every script under scripts/e2e to the rule: no EXIT trap prints
-// PASS but through run_verdict, and each run_end stands where nothing but the shell's end follows:
-// the script's end, a subshell's `)` or an `exit 0`, or the closing brace of a function every call
-// of which stands there in turn.
-
 const lib = join(import.meta.dir, "run-verdict.sh");
 const e2e = join(import.meta.dir, "..");
 
@@ -92,12 +83,6 @@ describe("run_verdict over a fixture proof", () => {
   });
 });
 
-// The shape of dispatch-claimant-delivery.sh, dispatch-served-addresses.sh,
-// verification-results.sh, typed-block-parity.sh, plan-pointer-drive.sh,
-// clean-session-stop-tmux.sh, envoy-session-states.sh and lib/two-builds.sh: INT and TERM trapped
-// to cleanup with the signal's status, HUP not trapped, so the EXIT trap reads 0 for a hangup.
-// dispatch-session-settings.sh, the ninth script that traps INT and TERM, traps them to an exit
-// with that status, which reaches its EXIT trap as the status.
 describe("run_verdict under a script that traps INT and TERM itself", () => {
   const traps = `trap 'cleanup "$?"' EXIT
 trap 'cleanup 130' INT
@@ -148,9 +133,7 @@ function exitTraps(path: string) {
       try {
         fn = { name: name as string, body: scriptFunctions(file)(name as string), file };
         break;
-      } catch {
-        // Not this file's function: the next one the script sources may define it.
-      }
+      } catch {}
     }
     return { command, fn };
   });
@@ -179,12 +162,8 @@ function commandAt(lines: string[], index: number): string {
   return command.replace(quotedText, "''").replace(commentText, "$1");
 }
 
-/** A control operator (`;`, `|`, `||`, `&&`, `&`) in a command commandAt or commandsOf reads, its
- *  quoted text and comments masked: after a call on its line it runs more, and `>&` and `&>` are
- *  redirections, not operators. */
 const controlOperator = /;|\||&&|(?<![<>&])&(?!>)/;
 
-/** controlOperator for every operator of a command (matchAll, which runs a copy of it). */
 const controlOperators = new RegExp(controlOperator.source, "g");
 
 const leadingWords =
@@ -210,7 +189,6 @@ function commandsOf(text: string): string[] {
   });
 }
 
-// Every script's EXIT traps (exitTraps), read once, after the readers they use are declared.
 const trapsOf = new Map(scripts.map((path) => [path, exitTraps(path)]));
 
 function runsAfter(
@@ -357,9 +335,6 @@ describe("every script under scripts/e2e", () => {
     expect(runEndsWithMoreAfter(text)).toEqual([]);
   });
 
-  // controller-sweep-kind.sh's left() runs after the sweep's driver and after the negative
-  // control's: a run_end last in it is followed by its closing brace, and then by more of the
-  // script each time, so a TERM during the negative control's driver would print PASS.
   test("refuses a run_end last in a function the script calls before more of it runs", () => {
     const sweep = join(e2e, "controller-sweep-kind.sh");
     const original = text.get(sweep) ?? "";
@@ -377,9 +352,6 @@ describe("every script under scripts/e2e", () => {
     }
   });
 
-  // busy-relaunch-delivery.sh's negative_control() ends in its run_end, and the script's last
-  // line of code calls it. A call followed on its own line by a control operator runs more after
-  // it there, so a run_end last in the function then has more run after it.
   test("refuses a run_end last in a function whose call runs more after it on its line", () => {
     const busy = join(e2e, "busy-relaunch-delivery.sh");
     const original = text.get(busy) ?? "";
@@ -395,10 +367,6 @@ describe("every script under scripts/e2e", () => {
     ]);
   });
 
-  // An `else` branch does not run after a run_end in the branch before it, up to its `if`'s own
-  // `fi`, and a command after that `fi` does. The reader counts each `if` the branch opens and
-  // each it closes: a one-line `if …; then …; fi` closes on its own line, whatever follows its
-  // `fi` there, and a `fi` before a comment closes its `if`.
   test.each([
     ["a one-line if", "  if false; then note x; fi", "fi"],
     ["a one-line if with more after its fi", "  if false; then note x; fi; note y", "fi"],
@@ -419,9 +387,6 @@ describe("every script under scripts/e2e", () => {
   });
 });
 
-// The two readers of an EXIT trap read every command of a line (commandsOf), not its start alone:
-// a trap or an echo that an operator joins to another command runs all the same, and one in a
-// comment or in quoted text does not run.
 describe("the readers of an EXIT trap read every command of a line", () => {
   test.each([
     ["alone on its line", "trap cleanup EXIT", ["cleanup"]],

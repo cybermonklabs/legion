@@ -6,15 +6,6 @@ const root = join(import.meta.dir, "..", "..", "..");
 
 const skillRig = scriptFunctions(join(root, "packages/pi-legion/scripts/skill-scenarios/rig.sh"));
 
-// The probe runs each walk in a shell with the rigs' helpers sourced and the skill-scenario rig's
-// two (run_env_pids and stop_env_processes, the sweep its exit handlers run) taken from its script,
-// each a one-line definition (stop_walked, which stop_env_processes runs, comes with the
-// lib/process-tree.sh that lib/rig.sh sources), and prints one line a walk: its name, its exit
-// status, and the last line it wrote on stderr.
-// `fail` is a driver's, here one that prints and returns, so refuse_leftovers' report reaches the
-// line. The two port walks ask for PORT, a port this test listens on (heldPort), so the socket is
-// found in /proc/net/tcp and each walk goes on to the processes it must read; a port nothing
-// listens on ends them earlier, with 1, at "0 sockets listen".
 export const probe = `set -u
 root=${JSON.stringify(root)} timeout_hook=
 work=$(mktemp -d "$SCRATCH/work.XXXXXX")
@@ -60,10 +51,6 @@ export function heldPort(): number {
   return listener.port;
 }
 
-// pidMaxPerNamespace says whether a kernel of release KERNEL (`uname -r`) keeps pid_max per pid
-// namespace, as Linux does from 6.14: there /proc/sys/kernel/pid_max inside a pid namespace of its
-// own is that namespace's value. Before 6.14 it is one value for the whole host, and a write from
-// a namespace, as real root, sets the host's. A release it cannot read is taken for an older one.
 export function pidMaxPerNamespace(kernel: string): boolean {
   const version = /^(\d+)\.(\d+)/.exec(kernel);
   if (version === null) return false;
@@ -72,10 +59,6 @@ export function pidMaxPerNamespace(kernel: string): boolean {
 }
 
 type Restore = { exitCode: number; stderr: string };
-// hostPidMaxMoved answers null while the host's pid_max, read by READ, is still BEFORE. Once it has
-// moved, it writes BEFORE back through RESTORE, reads the value again and answers why the row
-// fails: the value the row left, the restore's exit status and stderr, and the value read after
-// the restore, which a restore that failed (a sudo that now asks for a password) leaves moved.
 export function hostPidMaxMoved(
   before: string,
   read: () => string,

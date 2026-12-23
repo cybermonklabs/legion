@@ -20,25 +20,17 @@ import {
   threeFailed,
 } from "./dispatch-spec-job-rig";
 
-// The negative control's verdict of scripts/e2e/dispatch-spec-job.sh --expect-fail
-// (lib/dispatch-spec-job-verdict.jq), through whole runs of the script against the rig's stand-ins
-// (dispatch-spec-job-rig.ts), each over a report the row writes.
 const { runScript } = specJobRig("dispatch-spec-job-verdict");
 const host = hostGate({ programs: hostPrograms });
 
 const valueAssertion = `Error: ${message}\n\n${esc}[2mexpect(${esc}[22m${esc}[31mreceived${esc}[39m${esc}[2m).${esc}[22mtoBe${esc}[2m(${esc}[22m${esc}[32mexpected${esc}[39m${esc}[2m) // Object.is equality${esc}[22m\n\nExpected: 2\nReceived: 1\n${quoted}`;
 const thrown = `Error: ${message}\n    at openBox (/scratch/src/packages/dispatch/e2e/textarea-lists.ts:88:11)${quoted}`;
-// What `expect.poll(…, { message })` writes when its value never matches: the message twice, as
-// the poll and the matcher inside it each put it in front, then the matcher's line, the diff, and
-// the call log of the poll's wait.
 const pollAssertion = `Error: ${message}\n\n${message}\n\n${esc}[2mexpect(${esc}[22m${esc}[31mreceived${esc}[39m${esc}[2m).${esc}[22mtoMatchObject${esc}[2m(${esc}[22m${esc}[32mexpected${esc}[39m${esc}[2m)${esc}[22m\n\n- Expected  - 1\n+ Received  + 3\n\n  Object {\n-   "failed": Array [],\n+   "failed": Array [\n+     "shorter",\n+   ],\n  }\n\nCall Log:\n- Timeout 15000ms exceeded while waiting on the predicate\n${quoted}`;
 const otherParagraphFirst = `Error: ${message}\n\nthe draft could not be read\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: 2\nReceived: 1\n${quoted}`;
 const setupAssertion = `Error: ${matcher.replace("toHaveValue", "toBeVisible")}\n\nLocator: getByRole('textbox')`;
 const timedOut = "Test timeout of 30000ms exceeded.";
 const held = `^Error: ${message}$`;
 
-/** The lines of the negative control's verdict for each row of the report, by its place and
- *  title: `ok` or `AGAINST`. */
 function controlLines(run: Run): Record<string, string> {
   const found: Record<string, string> = {};
   for (const line of run.lines) {
@@ -54,8 +46,6 @@ const verdictOf = (row137: string) =>
 const against = (why: string) => `AGAINST ${verdictOf(why)}`;
 const ok = (why: string) => `ok      ${verdictOf(why)}`;
 
-/** A negative control over one failed row, `bullet list keys` at line 137, of OUTCOME and RESULTS:
- *  the script's exit and that row's verdict line. */
 function control(
   id: string,
   outcome: string | undefined,
@@ -269,8 +259,6 @@ host.test(
 host.test(
   "w7: --expect-fail does not hold where a row's test carries no outcome, though its result failed at an assertion the regex matches: exit 1",
   () => {
-    // The report is the tested tree's own Playwright's, which may write a test with no outcome or
-    // one other than the four Playwright 1.64 writes; the script reads a missing one as `none`.
     expect(control("w7", undefined, failedAt(asserted))).toEqual({
       exit: 1,
       line: against("has the outcome none"),

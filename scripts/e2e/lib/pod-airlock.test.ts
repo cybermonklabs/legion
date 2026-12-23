@@ -3,18 +3,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-// pod-airlock.sh points GitHub's names at its stand and trusts the stands' authority for the whole
-// machine, so it runs only on a GitHub-hosted runner and refuses, exit 2, everywhere else, before
-// any sudo, sysctl, download, /etc/hosts or trust-store change. Each row runs the script itself
-// with sudo, sysctl and curl first on PATH as stand-ins that record each call, change nothing and
-// fail. The hosted row is the control: there the script passes the refusal and calls sudo, so an
-// empty record in another row means the script called none of them.
-
 const scratch = temporaryDirectories("pod-airlock");
 const script = join(import.meta.dir, "..", "pod-airlock.sh");
 const recorded = ["sudo", "sysctl", "curl"];
-// The script checks these are on PATH before its first sudo; on a machine without one, a
-// stand-in that does nothing lets the hosted row reach that sudo.
 const required = ["go", "git", "jq", "psql", "setsid", "sha256sum"];
 const unset = ["GITHUB_ACTIONS", "RUNNER_ENVIRONMENT", "POD_AIRLOCK_EVIDENCE"];
 

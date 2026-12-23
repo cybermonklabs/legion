@@ -7,7 +7,6 @@ import { witnessClosure } from "./witness-closure";
 const directories = temporaryDirectories("witness-closure");
 const entry = "packages/dispatch/e2e/concurrent-witness.future.e2e.ts";
 const helper = "packages/dispatch/e2e/witness/main.ts";
-/** The directory the driver runs the harness in. */
 const run = "packages/dispatch";
 
 function checkTrees(

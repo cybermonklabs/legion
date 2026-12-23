@@ -2,11 +2,6 @@ import { afterEach, expect, test } from "bun:test";
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { libRowBoundMs, rowWaits, untilGone } from "./row-waits";
 
-// The waits run against the real clock, since what they bound in the rows that use them, a process
-// starting or ending, is the kernel's: the row that waits on a process gives untilGone a short end
-// of its own, so the failure is read soon.
-// sleep: the untilGone row that waits on a running process starts a sleep; a host without it skips
-// that row by name outside CI and fails it by name under GITHUB_ACTIONS (hostGate).
 const host = hostGate({ programs: ["sleep"] });
 const waits = rowWaits(libRowBoundMs);
 

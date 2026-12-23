@@ -16,13 +16,6 @@ afterEach(() => {
   }
 });
 
-// The shell's view of what it was handed: its traps on SIGPIPE and SIGXFSZ (`trap -p` names an
-// ignored signal as `trap -- ''`), LC_CTYPE, its blocked and ignored signals, a digest of its whole
-// environment, whether it leads its own group, and its parent. The ignored signals are the shell's
-// own `trap -p` of each signal from 1 to 64; the blocked set is read by a perl the shell starts,
-// which inherits it through its exec (sigprocmask): perl itself ignores SIGFPE when it starts, so
-// its %SIG cannot tell an ignored SIGFPE it was handed. /proc/<pid>/status is no source, since a
-// Legion pod's kernel (4.19.0-gvisor) writes no Sig* line there, and the row would compare nothing.
 const blocked = `use Config; use POSIX ();
 my $set = POSIX::SigSet->new;
 POSIX::sigprocmask(POSIX::SIG_BLOCK(), undef, $set) or die "sigprocmask: $!\\n";
