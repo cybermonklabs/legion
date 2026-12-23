@@ -701,6 +701,9 @@ func TestAKeptRowReadsLiveThroughAReadAndByItsAgeAfterIt(t *testing.T) {
 	if got := r.LiveCount(atStart); got != 1 {
 		t.Fatalf("LiveCount during the read = %d, want 1", got)
 	}
+	if entry, _ := r.Lookup("ses_old"); entry.UpdatedAt != h.heartbeat.UpdatedAt {
+		t.Fatalf("Lookup(ses_old) during the read answered %+v, want the record the copy holds, last registered at %d", entry, h.heartbeat.UpdatedAt)
+	}
 
 	// Past the stale bound on the watcher's clock alone, the copy is refused, and the listing,
 	// which never refuses, judges the rows at the registry's clock again: neither reads live.
