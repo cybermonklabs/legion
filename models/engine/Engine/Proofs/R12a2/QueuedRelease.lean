@@ -794,6 +794,159 @@ theorem repeatedReleaseKeepsExactTicket (merge : OpaqueMerge.State) (inputs : In
 
 #print axioms repeatedReleaseKeepsExactTicket
 
+private def roundInput (round phase : Nat) : Option Input :=
+  match phase with
+  | 1 => some (.releaseQueued (2 + round + 1) actor)
+  | 2 => some (.releaseEnd (2 + round))
+  | _ => none
+
+private def releaseScript : InputTrace where
+  script n := roundInput (n / 5) (n % 5)
+  arrival n := (roundInput (n / 5) (n % 5)).map (fun _ => n)
+  limits := {}
+
+private theorem releaseScriptAt (n : Nat) : releaseScript.at n = roundInput (n / 5) (n % 5) := by
+  simp only [InputTrace.at, releaseScript]
+  cases here : roundInput (n / 5) (n % 5) <;> simp [here]
+
+private theorem relevantPhase (n : Nat) :
+    n % 5 = 0 ∨ n % 5 = 1 ∨ n % 5 = 2 ∨ n % 5 = 3 ∨ n % 5 = 4 := by omega
+
+private theorem beginHasQueue (merge : OpaqueMerge.State) (n episode : Nat)
+    (begin : Seen (repeatedRun merge) n (.beginRelease episode)) :
+    ∃ m < n, ∃ a, releaseScript.at m = some (.releaseQueued episode a) ∧
+      ((repeatedRun merge).state n).native.pendingRelease = some (episode, a) ∧
+      (timed ((repeatedRun merge).state (n + 1))).releaseActor = some a := by
+  let q := n / 5
+  have shown : timedEvent (roundEvent q (n % 5)) = some (.beginRelease episode) := begin
+  have phase : n % 5 = 4 := by
+    rcases relevantPhase n with h | h | h | h | h
+    all_goals first
+      | exact h
+      | (rw [h] at shown; cases shown)
+  have episodeEq : episode = 2 + q + 1 := by
+    rw [phase] at shown
+    exact TimedFleet.Event.beginRelease.inj (Option.some.inj shown).symm
+  subst episode
+  have earlier : 5 * q + 1 < n := by dsimp [q]; omega
+  have div : (5 * q + 1) / 5 = q := by omega
+  have remainder : (5 * q + 1) % 5 = 1 := by omega
+  refine ⟨5 * q + 1, earlier, actor, ?_, ?_, ?_⟩
+  · rw [releaseScriptAt, div, remainder] <;> rfl
+  · change (roundState merge q (n % 5)).native.pendingRelease = _
+    rw [phase]
+    have before := elapsedFrame (repeatsFrame merge q)
+    simp [roundState, gapAfter, ended, queueNext, capture, NativeState.captureFleet,
+      NativeState.afterFleet, NativeState.recordReleaseEnd, setRelease, before.active]
+  · have divNext : (n + 1) / 5 = q + 1 := by dsimp [q]; omega
+    have modNext : (n + 1) % 5 = 0 := by omega
+    change (timed (roundState merge ((n + 1) / 5) ((n + 1) % 5))).releaseActor = _
+    rw [divNext, modNext]
+    exact (repeatsFrame merge (q + 1)).owner
+
+/-- All input in the recurring release suffix comes from actual queue and
+matching end commands. Other handlers, sender responses, and runtime input
+are not invented by this suffix. -/
+theorem repeatedReleaseFitsScript (merge : OpaqueMerge.State) : FitsInputs (repeatedRun merge) releaseScript := by
+  refine ⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, rfl⟩
+  · intro n entry seen
+    change nativeInputAt (roundEvent (n / 5) (n % 5)) = some entry at seen
+    rw [releaseScriptAt]
+    rcases relevantPhase n with h | h | h | h | h <;>
+      rw [h] at seen ⊢ <;> first | exact seen | cases seen
+  · intro n entry intake arrives
+    change nativeInputAt (roundEvent (n / 5) (n % 5)) = some entry
+    rw [releaseScriptAt] at arrives
+    rcases relevantPhase n with h | h | h | h | h <;> rw [h] at arrives ⊢
+    · cases arrives
+    · exact arrives
+    · have what : entry = .releaseEnd (2 + n / 5) := (Option.some.inj arrives).symm
+      subst entry
+      exact intake.elim
+    · cases arrives
+    · cases arrives
+  · intro n id
+    rw [releaseScriptAt]
+    change roundInput (n / 5) (n % 5) = some (.ready id) ↔ roundEvent (n / 5) (n % 5) = .ingress (.ready id)
+    rcases relevantPhase n with h | h | h | h | h <;> rw [h] <;>
+      exact ⟨(by intro bad; cases bad), (by intro bad; cases bad)⟩
+  · intro n stop
+    rw [releaseScriptAt]
+    change roundInput (n / 5) (n % 5) = some (.stopFeed stop) ↔
+      roundEvent (n / 5) (n % 5) = .ingress (.stopFeed stop)
+    rcases relevantPhase n with h | h | h | h | h <;> rw [h] <;>
+      exact ⟨(by intro bad; cases bad), (by intro bad; cases bad)⟩
+  · intro n id impossible
+    change timedEvent (roundEvent (n / 5) (n % 5)) = some (.connected id) at impossible
+    rcases relevantPhase n with h | h | h | h | h <;> rw [h] at impossible <;> cases impossible
+  · intro n ask impossible
+    change timedEvent (roundEvent (n / 5) (n % 5)) = some (.base (.engine (.engine (.answerAsk ask)))) at impossible
+    rcases relevantPhase n with h | h | h | h | h <;> rw [h] at impossible <;> cases impossible
+  · intro n episode seen
+    exact .inr (beginHasQueue merge n episode seen)
+  · intro n episode
+    rw [releaseScriptAt]
+    change roundInput (n / 5) (n % 5) = some (.releaseEnd episode) ↔
+      roundEvent (n / 5) (n % 5) = .releaseEndInput episode
+    rcases relevantPhase n with h | h | h | h | h <;> rw [h]
+    · exact ⟨(by intro bad; cases bad), (by intro bad; cases bad)⟩
+    · exact ⟨(by intro bad; cases bad), (by intro bad; cases bad)⟩
+    · exact ⟨fun eq => congrArg RuleRunner.Event.releaseEndInput (Option.some.inj eq),
+        fun eq => congrArg (fun ep => some (.releaseEnd ep)) (RuleRunner.Event.releaseEndInput.inj eq)⟩
+    · exact ⟨(by intro bad; cases bad), (by intro bad; cases bad)⟩
+    · exact ⟨(by intro bad; cases bad), (by intro bad; cases bad)⟩
+  · intro n id impossible
+    change roundEvent (n / 5) (n % 5) = .request (.lose id) at impossible
+    rcases relevantPhase n with h | h | h | h | h <;> rw [h] at impossible <;> cases impossible
+  · intro n impossible
+    change roundEvent (n / 5) (n % 5) = .gap .disconnect at impossible
+    rcases relevantPhase n with h | h | h | h | h <;> rw [h] at impossible <;> cases impossible
+  · intro _ _ _ impossible; cases impossible
+  · intro _ _ impossible; cases impossible
+  · intro _ _ impossible; cases impossible
+  · intro _ _ impossible; cases impossible
+  · intro _ _ impossible; cases impossible
+  · intro _ _ impossible; cases impossible
+  · intro index command listed _
+    change roundInput (index / 5) (index % 5) = some command at listed
+    exact ⟨index, by simp [releaseScript, listed]⟩
+  · intro n index arrived missing
+    change (roundInput (n / 5) (n % 5)).map (fun _ => n) = some index at arrived
+    cases known : roundInput (n / 5) (n % 5) with
+    | none => rw [known] at arrived; cases arrived
+    | some input =>
+      rw [known] at arrived
+      have same : n = index := Option.some.inj arrived
+      subst index
+      change roundInput (n / 5) (n % 5) = none at missing
+      rw [known] at missing
+      cases missing
+  · intro n m i j before first second
+    have sample {n i : Nat} (arrived : releaseScript.arrival n = some i) : n = i := by
+      change (roundInput (n / 5) (n % 5)).map (fun _ => n) = some i at arrived
+      cases known : roundInput (n / 5) (n % 5) <;> rw [known] at arrived
+      · cases arrived
+      · exact Option.some.inj arrived
+    rw [← sample first, ← sample second]
+    exact before
+
+theorem repeatedReleaseCausalScript (merge : OpaqueMerge.State) :
+    CausalInputs (repeatedRun merge) releaseScript := by
+  have fitted := repeatedReleaseFitsScript merge
+  refine ⟨fitted, ?_, ?_, ?_⟩
+  · intro n id impossible
+    change roundEvent (n / 5) (n % 5) = .ingress (.ready id) at impossible
+    rcases relevantPhase n with h | h | h | h | h <;> rw [h] at impossible <;> cases impossible
+  · intro n stop impossible
+    change roundEvent (n / 5) (n % 5) = .ingress (.stopFeed stop) at impossible
+    rcases relevantPhase n with h | h | h | h | h <;> rw [h] at impossible <;> cases impossible
+  · intro n req impossible
+    rw [releaseScriptAt] at impossible
+    rcases relevantPhase n with h | h | h | h | h <;> rw [h] at impossible <;> cases impossible
+
+#print axioms repeatedReleaseCausalScript
+#print axioms repeatedReleaseFitsScript
+
 #print axioms repeatedReleaseClockAndInputs
 
 #print axioms configuredRepeatedReleaseRounds
