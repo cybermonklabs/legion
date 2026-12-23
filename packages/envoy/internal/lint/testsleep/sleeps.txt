@@ -301,9 +301,7 @@ packages/envoy/internal/cipher/helper/servicebroker_test.go 2 convertible INFRA-
 packages/envoy/internal/cipher/hold/hold_test.go 1 pending
 packages/envoy/internal/cipher/natscallout/operator_held_test.go 2 pending
 packages/envoy/internal/cipher/natscallout/operator_test.go 1 pending
-packages/envoy/internal/cipher/oauth/bounded_reads_test.go 1 pending
 packages/envoy/internal/cipher/projectaccess/person_test.go 1 pending
-packages/envoy/internal/cipher/proxy/dial_log_test.go 1 pending
 packages/envoy/internal/cipher/proxy/h2_test.go 1 pending
 packages/envoy/internal/cipher/proxy/held_test.go 7 pending
 packages/envoy/internal/cipher/proxy/kinds_test.go 1 pending
@@ -311,7 +309,6 @@ packages/envoy/internal/cipher/proxy/log_masking_test.go 1 pending
 packages/envoy/internal/cipher/requests/revoke_lock_wait_test.go 1 pending
 packages/envoy/internal/cipher/secrets/githubapp_kms_fingerprint_test.go 1 pending
 packages/envoy/internal/cipher/secretstore/memory/write_unix_test.go 1 pending
-packages/envoy/internal/cipher/secretstore/onepassword/live_test.go 1 pending
 packages/envoy/internal/cistore/burst_test.go 1 pending
 packages/envoy/internal/dispatch/api/access_log_test.go 1 pending
 packages/envoy/internal/dispatch/api/approval_carry_record_test.go 1 pending
