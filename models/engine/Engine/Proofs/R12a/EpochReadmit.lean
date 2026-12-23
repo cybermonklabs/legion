@@ -487,15 +487,15 @@ theorem readmissionStopsAndReleases (merge : OpaqueMerge.State) (bad : Bool) :
 #print axioms readmissionStopsAndReleases
 
 private def firstGrantPayload : RuleRunner.ReplyPayload := .grant (.committed ⟨0, 2⟩)
-private def nextGrantPayload (merge : OpaqueMerge.State) : RuleRunner.ReplyPayload :=
+private noncomputable def nextGrantPayload (merge : OpaqueMerge.State) : RuleRunner.ReplyPayload :=
   .grant (((fleet (readmitReserved merge)).admission.answer reservation).1)
 private def terminalPayload : RuleRunner.ReplyPayload := .terminal .committed
 
 private def oldRepliesDone : RuleRunner.SenderState := grantAndStop firstGrantPayload 6
-private def nextGrantDone (merge : OpaqueMerge.State) : RuleRunner.SenderState :=
+private noncomputable def nextGrantDone (merge : OpaqueMerge.State) : RuleRunner.SenderState :=
   replySettled oldRepliesDone (.grant 4) (nextGrantPayload merge)
 
-private def epochSender (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.SenderState :=
+private noncomputable def epochSender (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.SenderState :=
   if n ≤ 28 then grantAndStop firstGrantPayload (n - 22)
   else if n ≤ 31 then settleOne oldRepliesDone (.grant 4) (nextGrantPayload merge) (n - 28)
   else settleOne (nextGrantDone merge) (.terminal 5) terminalPayload (n - 31)
@@ -609,7 +609,11 @@ private theorem readmissionSettledSample (merge : OpaqueMerge.State) (bad : Bool
   have clear : s.native.pendingInput = none := by cases bad <;> rfl
   if old : n < 28 then
     have owned : epochSenderPart n = grantAndStopOwner (n - 22) := by
-      simp only [epochSenderPart, epochTag, show ¬ n < 22 by omega, old, ite_false, ite_true, grantAndStopOwner]
+      simp only [epochSenderPart, epochTag, show ¬ n < 22 by omega, old, ite_false, ite_true]
+      generalize grantAndStopTag (n - 22) = tag
+      cases tag with
+      | none => rfl
+      | some action => cases action <;> rfl
     rw [owned]
     simpa only [epochSender, epochTag, show n ≤ 28 by omega, show n + 1 ≤ 28 by omega,
       show ¬ n < 22 by omega, old, ite_false, ite_true, show n + 1 - 22 = (n - 22) + 1 by omega,

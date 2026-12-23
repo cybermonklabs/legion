@@ -1,4 +1,5 @@
 import Engine.Proofs.R12a.GrantTape
+import Engine.Proofs.R12a.StopClock
 
 namespace Engine.V7.Contracts.Proofs.R12a.StartFork
 
@@ -87,5 +88,51 @@ theorem configuredStartRecoveryFork (merge : OpaqueMerge.State) :
 
 #print axioms configuredStartRecoveryFork
 #print axioms rebootStep
+
+private def idleAt (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  StopContinuation.clockSample (before merge) n
+
+private def suppressedAt (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  let s := idleAt merge n
+  { s with native := s.native.captureFleet s.fleet (.start key 3) s.fleet }
+
+private theorem actualStartAt (merge : OpaqueMerge.State) (n : Nat) :
+    let s := idleAt merge n
+    ∃ t, TimedFleet.Step s.fleet .daemon (.start key 3) t := by
+  let s := idleAt merge n
+  let t := StopContinuation.clockSample (grantLaunchState merge 5) n
+  let next := { t.fleet with starts := put s.fleet.starts 3 (some ⟨key, .architect, n + 1⟩) }
+  have noWait : ¬ (world s).openPersonWait key := by rintro ⟨_, _, _, absent, _⟩; cases absent
+  have due : (0 : Nat) ≤ n := Nat.zero_le n
+  refine ⟨next, .start _ _ _ _ (.engine _ _ _ _ (.retryArchitect _ key 3 issue 0 rfl rfl (Or.inl rfl)
+    (List.mem_cons_self ..) rfl noWait due) trivial ⟨⟨0, rfl⟩, authorizedSlot merge⟩) due
+    (noArchitect merge) rfl rfl⟩
+
+private theorem skipFrame (merge : OpaqueMerge.State) (n : Nat) :
+    RuleRunner.Step fault (idleAt merge n) .daemon (.fleet (.start key 3)) (suppressedAt merge n) := by
+  let s := idleAt merge n
+  obtain ⟨t, actual⟩ := actualStartAt merge n
+  have permit : fault.permitsDrainFleet s (.start key 3) s.fleet := by
+    change s.native.drain.permitsFleet s.fleet (.start key 3) s.fleet .original
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro i ⟨kind, id⟩ effect queued
+      cases kind <;> try cases queued
+      change (if decide (3 = id ∧ 0 = i ∧ s.fleet.starts id = none) && false then _ else none) = some effect at queued
+      simp at queued
+    · rintro _ ⟨kind, _⟩ absent
+      cases kind <;> cases absent
+  exact .fleet s (.skipsArchitectRecovery _ t _ _ rfl actual) (by intro _ mode; cases mode)
+    rfl trivial (Or.inl rfl) ⟨trivial, trivial, Rules.permitsEpochZero _ _ _ rfl,
+      Or.inl ⟨issue, rfl, rfl, rfl, rfl, rfl⟩⟩ permit
+
+/-- Advancing the clock never removes the admission authority that selects
+the mutant's skipped handler. The selected handler still writes no ticket. -/
+theorem skippedStartAtAnyClock (merge : OpaqueMerge.State) (n : Nat) :
+    ComposedStep fault (idleAt merge n) {} .daemon (.fleet (.start key 3)) none (suppressedAt merge n) {} ∧
+    (∀ id, (timed (suppressedAt merge n)).starts id = none) ∧
+    (timed (suppressedAt merge n)).now = n :=
+  ⟨⟨skipFrame merge n, rfl, Or.inr (Or.inl trivial)⟩, fun _ => rfl, rfl⟩
+
+#print axioms skippedStartAtAnyClock
 
 end Engine.V7.Contracts.Proofs.R12a.StartFork
