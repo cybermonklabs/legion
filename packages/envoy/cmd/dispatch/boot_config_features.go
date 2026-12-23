@@ -210,10 +210,10 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	_, _, pairErr := oidc.PairFromEnv(env.get, "DISPATCH_OIDC_ISSUER", "DISPATCH_OIDC_AUDIENCE")
 	problems.setTogether([]togetherMember{member("DISPATCH_OIDC_ISSUER", issuers != ""), member("DISPATCH_OIDC_AUDIENCE", boot.OIDCAudience != "")}, nil,
 		func([]string) error { return pairErr })
-	for _, name := range []string{"DISPATCH_PROJECT_REPOSITORY_READERS", "DISPATCH_ACCESS_ACCOUNTS"} {
+	for _, name := range []string{"DISPATCH_PROJECT_REPOSITORY_READERS", "DISPATCH_SESSION_MOVE_CONSUMERS", "DISPATCH_ACCESS_ACCOUNTS"} {
 		entries := func(view settingValues) []string {
 			raw := view.get(name)
-			if name == "DISPATCH_PROJECT_REPOSITORY_READERS" {
+			if name != "DISPATCH_ACCESS_ACCOUNTS" {
 				return strings.Fields(raw)
 			}
 			var subjects []string
@@ -234,9 +234,12 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 			}
 			issuers, _ := oidc.ParseNamedIssuers("DISPATCH_OIDC_ISSUER", strings.TrimSpace(view.get("DISPATCH_OIDC_ISSUER")))
 			parsed, err := serviceSubjects(name, subjects, issuers)
-			if name == "DISPATCH_PROJECT_REPOSITORY_READERS" {
+			switch name {
+			case "DISPATCH_PROJECT_REPOSITORY_READERS":
 				boot.ProjectRepositoryReaders = parsed
-			} else {
+			case "DISPATCH_SESSION_MOVE_CONSUMERS":
+				boot.SessionMoveConsumers = parsed
+			default:
 				boot.AccessAccounts = parsed
 			}
 			return err

@@ -163,6 +163,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		const name = "DISPATCH_TEST_CUTOVER_HOLD_DIR"
 		dir := t.TempDir()
 		refusedWith(t, map[string]string{name: dir}, "DISPATCH_TEST_HOOKS=1 required")
+		refusedWith(t, map[string]string{name: "relative"}, "DISPATCH_TEST_HOOKS=1 required")
 		if !startup.CutoverTestHooks {
 			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: dir}, "requires a build with the testhooks tag")
 			return

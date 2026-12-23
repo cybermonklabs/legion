@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -212,6 +214,22 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 			return fmt.Errorf("DISPATCH_TEST_GOING_FROZEN_SEARCH=%q: %w", raw, err)
 		}
 		boot.GoingFrozenSearch = search
+		return nil
+	})
+	problems.judge(env, "DISPATCH_TEST_CUTOVER_HOLD_DIR", "invalid", func(env settingValues) error {
+		const name = "DISPATCH_TEST_CUTOVER_HOLD_DIR"
+		dir := env.get(name)
+		switch {
+		case dir == "":
+			return nil
+		case env.get("DISPATCH_TEST_HOOKS") != "1":
+			return testHooksRequired(name)
+		case !startup.CutoverTestHooks:
+			return fmt.Errorf("%s requires a build with the testhooks tag", name)
+		case !filepath.IsAbs(dir):
+			return fmt.Errorf("%s must name an absolute directory", name)
+		}
+		boot.TestCutoverHoldDirectory = dir
 		return nil
 	})
 	return boot
