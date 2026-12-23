@@ -19,15 +19,16 @@ import (
 )
 
 // A CI delivery that names no pull request writes the webhook line its held write makes it, from
-// what each record of its commit decided (heldDecision): new where any record took it as new,
-// otherwise change where any took it as a transition, and otherwise redelivery where each record
-// held it already. So it is stored, a check run's with the observation new or change, where a
-// record took it as new or changed; a duplicate, a check run's with the observation redelivery,
-// where each record of the commit held it already, though none changed; ignored where the commit
-// has no record or its one record was past its bounds, since the delivery goes on past that
-// refusal; and refused where the write failed, even beside a record it changed. The Log is the
-// process's and the package's other tests write lines beside this one, so each delivery carries a
-// hook id of its own and the test reads only those lines.
+// what each record of its commit decided (heldDecision), whatever the order of the records: new
+// where any record took it as new, otherwise change where any took it as a transition, and
+// otherwise redelivery where each record held it already. So it is stored, a check run's with the
+// observation new or change, where a record took it as new or changed; a duplicate, a check run's
+// with the observation redelivery, where each record of the commit held it already, though none
+// changed; ignored where the commit has no record or its one record was past its bounds, since the
+// delivery goes on past that refusal; and refused where the write failed, a check run's with the
+// observation of the records written before the failure. The Log is the process's and the
+// package's other tests write lines beside this one, so each delivery carries a hook id of its own
+// and the test reads only those lines.
 func TestAHeldCIDeliveryWritesTheLineItsRecordsMakeIt(t *testing.T) {
 	t.Parallel()
 	lines := eventlinetest.Install(t, eventline.Listener, "held-line", time.Hour)
@@ -75,10 +76,20 @@ func TestAHeldCIDeliveryWritesTheLineItsRecordsMakeIt(t *testing.T) {
 			[]cistore.HeldRecord{record("7", cistore.DecisionRepeat, false), record("8", cistore.DecisionTransition, true)},
 			nil, http.StatusOK, "stored", "change",
 		},
+		{
+			"a run one record took as new and another held already", "check_run", run,
+			[]cistore.HeldRecord{record("7", cistore.DecisionNew, true), record("8", cistore.DecisionRepeat, false)},
+			nil, http.StatusOK, "stored", "new",
+		},
+		{
+			"a run that changed one record and another held already", "check_run", run,
+			[]cistore.HeldRecord{record("7", cistore.DecisionTransition, true), record("8", cistore.DecisionRepeat, false)},
+			nil, http.StatusOK, "stored", "change",
+		},
 		{"a run whose commit has no record", "check_run", run, nil, nil, http.StatusOK, "ignored", ""},
 		{"a run its one record refused past its bounds", "check_run", run, nil, tooLarge, http.StatusOK, "ignored", ""},
 		{"a run that changed a record beside one past its bounds", "check_run", run, changed, tooLarge, http.StatusOK, "stored", "change"},
-		{"a run whose held write failed after a record it changed", "check_run", run, changed, errors.New("store unavailable"), http.StatusServiceUnavailable, "refused", ""},
+		{"a run whose held write failed after a record it changed", "check_run", run, changed, errors.New("store unavailable"), http.StatusServiceUnavailable, "refused", "change"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			hook := fmt.Sprintf("%d", 9000+i)

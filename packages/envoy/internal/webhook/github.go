@@ -303,6 +303,12 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				recorded.Number = record.Number
 				logRecorded(recorded, true)
 			}
+			// A write that fails after others took the observation leaves those records holding it,
+			// so a check run's line names what they made of it beside the refused result the
+			// failure commits.
+			if decision, ok := heldDecision(records); ok {
+				line.recorded(decision, o.CheckName != "")
+			}
 			recordAction := "github ci record"
 			if o.CheckName == "" {
 				recordAction = "github ci suite record"
@@ -316,9 +322,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			} else if err != nil {
 				failures.deliveryFailed(w, recordAction, err, on)
 				return
-			}
-			if decision, ok := heldDecision(records); ok {
-				line.recorded(decision, o.CheckName != "")
 			}
 		}
 		trigger := mentionTrigger

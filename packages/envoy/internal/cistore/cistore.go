@@ -1769,25 +1769,21 @@ func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservat
 		return nil, err
 	}
 	heads := s.heldHeads(observation.Owner, observation.Repo, observation.SHA)
+	apply := s.applyCheckRun
+	if observation.CheckName == "" {
+		apply = s.applySuite
+	}
 	records := make([]HeldRecord, 0, len(heads))
 	var refused error
 	for _, head := range heads {
 		held := observation
 		held.Owner, held.Repo, held.Number = head.Owner, head.Repo, head.Number
 		var decision Decision
-		mutate := func(st *State) bool {
-			applied, decided := s.applyCheckRun(st, held)
+		changed, err := s.updateHeld(ctx, held.Owner, held.Repo, held.Number, held.SHA, s.marked(byHeld, func(st *State) bool {
+			applied, decided := apply(st, held)
 			decision = decided
 			return applied
-		}
-		if held.CheckName == "" {
-			mutate = func(st *State) bool {
-				applied, decided := s.applySuite(st, held)
-				decision = decided
-				return applied
-			}
-		}
-		changed, err := s.updateHeld(ctx, held.Owner, held.Repo, held.Number, held.SHA, s.marked(byHeld, mutate))
+		}))
 		if errors.Is(err, bus.ErrTooLarge) {
 			if refused == nil {
 				refused = err
