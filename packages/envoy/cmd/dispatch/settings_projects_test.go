@@ -108,7 +108,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		settings := map[string]string{
 			"DISPATCH_OIDC_ISSUER":    "first=" + first.URL() + ",second=" + second.URL(),
 			"DISPATCH_OIDC_AUDIENCE":  "dispatch",
-			"DISPATCH_PRIVACY_STORES": "archive/" + subject + "=first",
+			"DISPATCH_PRIVACY_STORES": "archive/ " + subject + "=first",
 		}
 		database := storetest.Open(t)
 		for _, tc := range []struct {

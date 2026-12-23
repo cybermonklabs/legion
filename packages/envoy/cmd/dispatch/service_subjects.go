@@ -19,6 +19,7 @@ func privacyStores(raw string, issuers []oidc.NamedIssuer, issuersJudged bool) (
 			continue
 		}
 		name, entry, found := strings.Cut(item, "/")
+		entry = strings.TrimSpace(entry)
 		subject, _, _ := strings.Cut(entry, "=")
 		if !found || name == "" || name == "." || name == ".." || strings.ContainsAny(name, " \t\r\n%?#") || strings.TrimSpace(subject) == "" {
 			return nil, fmt.Errorf("%s entry %d must be <store>/<subject> or <store>/<subject>=<issuer name>", privacyStoresSetting, index+1)

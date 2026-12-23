@@ -5,11 +5,10 @@ package api
 // (refs.ProjectRepositories), which the secrets broker holds the repositories of a GitHub
 // credential to (its client is internal/cipher/projectrepos). The list names a private project's
 // repositories, so only a verified service-account token whose subject and issuer an entry of
-// DISPATCH_PROJECT_REPOSITORY_READERS names reads it (readsProjectRepositories). While that setting
-// or DISPATCH_ACCESS_ACCOUNTS lists any entry, a verified service-account token is accepted as a
-// listed reader on this route, and as an entry DISPATCH_ACCESS_ACCOUNTS lists on the access answers
-// (accessAnswerRoutes), and nowhere else: every route of the table, and the live socket, refuses
-// any other as a credential Dispatch does not know (serviceTokenActor, decideServiceToken).
+// DISPATCH_PROJECT_REPOSITORY_READERS names reads it (readsProjectRepositories). When any service
+// list is set, each list grants only its own routes: the repository read, the access answers,
+// or the privacy-store routes. Dispatch refuses a service token on every other route and on
+// the live socket (serviceTokenActor, decideServiceToken).
 
 import (
 	"context"
@@ -40,12 +39,9 @@ const projectRepositoriesRoute = http.MethodGet + " /api/v2" + projectRepositori
 // is one value, which decideServiceToken knows it by.
 var errServiceTokenOffItsRoute = errorf(apicode.Unauthorized, "invalid bearer token")
 
-// ServiceSubject is one entry of a list of the verified service-account tokens a route admits, as
-// cmd/dispatch reads DISPATCH_PROJECT_REPOSITORY_READERS and DISPATCH_ACCESS_ACCOUNTS: the subject
-// a token carries, and the name DISPATCH_OIDC_ISSUER gives the issuer that signed it, empty for its
-// one bare issuer URL. A subject is one service account only beside its issuer: two trusted
-// clusters can each run a service account of one name, and a token matches the entry only when
-// both are its own.
+// ServiceSubject identifies a verified service account by its token subject and issuer name.
+// DISPATCH_OIDC_ISSUER leaves the name empty for one bare issuer URL. Two trusted clusters can
+// each run a service account with the same subject, so both fields must match a configured entry.
 type ServiceSubject struct {
 	Issuer, Subject string
 }

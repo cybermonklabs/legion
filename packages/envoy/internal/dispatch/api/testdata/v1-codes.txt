@@ -366,8 +366,8 @@ POINTER_ALREADY_ASSERTED 409 # #4193, a second has_kind or retargeting a pre-mor
 POINTER_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/nodes/{id}/pointers
 POST_DELETED 409 # #3512, the author of a comment or an issue message can correct or delete it
 PRIORITY_CHANGED 409 # #4316, a priority write refuses one whose expected title or description is no longer stored
-PRIVACY_REVISION_STALE 409 # an acknowledgement must name the project's open privacy revision
-PRIVACY_STORE_REQUIRED 403 # only a listed store can read privacy state or acknowledge for itself
+PRIVACY_REVISION_STALE 409 # INFRA-7414, an acknowledgement must name the project's open privacy revision
+PRIVACY_STORE_REQUIRED 403 # INFRA-7414, only a listed store can read privacy state or acknowledge for itself
 PRIVATE_SWITCH_UNAVAILABLE 409 # INFRA-7414, no release before E6b makes a project private
 PROJECTS_REQUIRED 400 # INFRA-7414, a restricted member's agent token lists its projects
 PROJECT_ACCESS_INPUT 400 # INFRA-7414, owners and admins manage who sees a project

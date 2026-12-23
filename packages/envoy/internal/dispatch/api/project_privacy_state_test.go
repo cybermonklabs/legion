@@ -191,6 +191,11 @@ func TestAnAcknowledgementRecordsOnlyItsOwnStoreAtTheOpenRevision(t *testing.T) 
 	seedPrivacyPreparation(t, f, "OPEN", "cancelled", 9)
 	privacyTestState(t, agentRequest(t, f.handler, http.MethodGet, "/api/v2/projects/OPEN/privacy-state", nil, listed), "OPEN", "public", 9)
 	privacyTestRefusal(t, retry(), http.StatusConflict, stale)
+	seedPrivacyPreparation(t, f, "OTHER", "committed", 10)
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		privacyTestRefusal(t, ack(version, "OPEN", "archive", "held", 9), http.StatusConflict, stale)
+		privacyTestRefusal(t, ack(version, "OTHER", "archive", "held", 10), http.StatusConflict, stale)
+	}
 	wantRows(2)
 }
 
