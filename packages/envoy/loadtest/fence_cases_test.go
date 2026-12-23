@@ -8,15 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text/fencecases"
 )
 
-// TestTheReplayScannersReadTheFenceCases reads the shared fence cases
-// (packages/envoy/internal/dispatch/text/testdata/cases/fences.json) with the replay's three
-// scanners of a document's markdown. On a row's line that opens a fence, closes one or is code,
-// sectionStarts finds no section start (the text's start, which is always one, aside),
-// fallbackCandidates no sentence and scanMarkdown no plain run, and scanMarkdown writes a line of
-// code into its rendered text, as Dispatch's find reads a code block's text. A line of prose that
-// is no directive line is one scanMarkdown can edit. A line of prose that opens a directive block
-// (`:::ask{#q1}`) is read as no code: sectionStarts opens the block on it, so a heading the block
-// holds after a blank line starts no section.
 func TestTheReplayScannersReadTheFenceCases(t *testing.T) {
 	for _, c := range fencecases.Read(t, "../internal/dispatch/text/testdata/cases/fences.json") {
 		lines := c.Lines
@@ -31,10 +22,7 @@ func TestTheReplayScannersReadTheFenceCases(t *testing.T) {
 			opener := strings.TrimSpace(line)
 			switch {
 			case opener == ":::":
-				// A line that closes a directive block is no line scanMarkdown edits.
 			case strings.HasPrefix(opener, ":::"):
-				// A heading after a blank line, put inside the block this line opens, starts a
-				// section only if the line opened no block: if it were read as code.
 				probed := append(slices.Clone(lines[:c.Line+1]), append([]string{"", "# Probe"}, lines[c.Line+1:]...)...)
 				probe := end + len("\n\n")
 				if slices.Contains(sectionStarts(strings.Join(probed, "\n")), probe) {
@@ -62,7 +50,6 @@ func TestTheReplayScannersReadTheFenceCases(t *testing.T) {
 	}
 }
 
-// inCodeVerb says what a line that reads as reads does to its code block.
 func inCodeVerb(reads string) string {
 	if reads == "code" {
 		return "stands in"
