@@ -147,22 +147,10 @@ function Thread({
   );
 }
 
-/** The thread's nearness, whose reports a row makes by hand: a turn is near once `comeNear`
- *  names it, as the screen reports a card near, and far again, let go, once `goFar` does, as a
- *  band reports a card leaving it. */
-function nearCards(): {
-  cards: NearCards;
-  comeNear: (id: string) => void;
-  goFar: (id: string) => void;
-} {
-  const store = nearCardsStore();
-  return { cards: store, comeNear: store.cameNear, goFar: store.wentFar };
-}
-
 test("a held part holds the reader's line from its turn coming near until after its body's formatted paint, and keeps no place of its own", async () => {
   const worker = installFakeParseWorker();
   const keeper = spyOn(readersPlace, "keepTheReadersPlace");
-  const { cards, comeNear } = nearCards();
+  const cards = nearCardsStore();
   const events: string[] = [];
   const holdLine = () => {
     events.push(document.querySelector("[data-markdown-held]") === null ? "hold, swapped" : "hold");
@@ -176,7 +164,7 @@ test("a held part holds the reader's line from its turn coming near until after 
     expect(view.container.querySelectorAll("[data-markdown-held]")).toHaveLength(1);
     expect(events).toEqual([]);
 
-    act(() => comeNear("held"));
+    act(() => cards.cameNear("held"));
     expect(events).toEqual(["hold"]);
     expect(view.container.querySelector("[data-markdown-held]")).toBeNull();
 
@@ -206,7 +194,7 @@ test("a held part holds the reader's line from its turn coming near until after 
 
 test("a held part whose formatted paint fails lets go of the reader's line", async () => {
   const worker = installFakeParseWorker();
-  const { cards, comeNear } = nearCards();
+  const cards = nearCardsStore();
   const events: string[] = [];
   const holdLine = () => {
     events.push("hold");
@@ -217,7 +205,7 @@ test("a held part whose formatted paint fails lets go of the reader's line", asy
   const failure = new Error("The formatted paint failed");
   try {
     await clock.land("the newest part's request", worker.waitForRequests(1));
-    act(() => comeNear("held"));
+    act(() => cards.cameNear("held"));
     expect(events).toEqual(["hold"]);
     await clock.land("answer 0", worker.answer(0));
     await clock.land("the held part's request", worker.waitForRequests(2));
@@ -242,7 +230,7 @@ test("a held part whose formatted paint fails lets go of the reader's line", asy
 
 test("a held part whose sliced first paint fails while a newer answer waits keeps the reader's line until that answer's paint lands", async () => {
   const worker = installFakeParseWorker();
-  const { cards, comeNear } = nearCards();
+  const cards = nearCardsStore();
   const events: string[] = [];
   const holdLine = () => {
     events.push("hold");
@@ -279,7 +267,7 @@ test("a held part whose sliced first paint fails while a newer answer waits keep
     await clock.land("the newest part's request", worker.waitForRequests(1));
     await clock.land("answer 0", worker.answer(0));
     clock.stepUntil(() => formatted("Sliced."));
-    act(() => comeNear("queued"));
+    act(() => cards.cameNear("queued"));
     await clock.land("the queued text's request", worker.waitForRequests(2));
     await clock.land("answer 1", worker.answer(1));
     clock.stepUntil(() => formatted("Queued."));
@@ -287,7 +275,7 @@ test("a held part whose sliced first paint fails while a newer answer waits keep
     expect(events).toEqual(["hold", "release"]);
     events.length = 0;
 
-    act(() => comeNear("held"));
+    act(() => cards.cameNear("held"));
     expect(events).toEqual(["hold"]);
     const body = view.container.querySelector<HTMLElement>("[data-markdown-source]");
     if (body === null) throw new Error("the held part shows no text of its own");
@@ -331,7 +319,7 @@ test("a held part whose sliced first paint fails while a newer answer waits keep
 
 test("a held part whose turn comes near while the reader's own scroll may still be moving the page keeps its held block until that scroll ends", async () => {
   const worker = installFakeParseWorker();
-  const { cards, comeNear } = nearCards();
+  const cards = nearCardsStore();
   // The follow hook's own watch, which the live view always holds.
   const stopWatching = watchTheReadersScroll(() => {});
   const view = render(<Thread cards={cards} holdLine={() => () => {}} />);
@@ -341,7 +329,7 @@ test("a held part whose turn comes near while the reader's own scroll may still 
     window.dispatchEvent(new Event("wheel"));
     expect(theReaderIsScrolling()).toBe(true);
 
-    act(() => comeNear("held"));
+    act(() => cards.cameNear("held"));
     expect(view.container.querySelector("[data-markdown-held]")?.textContent).toBe(HELD);
 
     // Two frames with no scroll end the reader's scroll, and the body swaps in then.
@@ -355,7 +343,7 @@ test("a held part whose turn comes near while the reader's own scroll may still 
 
 test("a newest part the band let go holds the reader's line as its turn comes back near, until after its body's formatted paint", async () => {
   const worker = installFakeParseWorker();
-  const { cards, comeNear, goFar } = nearCards();
+  const cards = nearCardsStore();
   const events: string[] = [];
   const holdLine = () => {
     events.push("hold");
@@ -369,11 +357,11 @@ test("a newest part the band let go holds the reader's line as its turn comes ba
     await act(() => worker.answer(0));
     expect(held()).toBe(1);
 
-    act(() => goFar("newest"));
+    act(() => cards.wentFar("newest"));
     expect(held()).toBe(2);
     expect(events).toEqual([]);
 
-    act(() => comeNear("newest"));
+    act(() => cards.cameNear("newest"));
     expect(events).toEqual(["hold"]);
     expect(held()).toBe(1);
     // The body draws the parse it was answered before, and lets go after that paint.
@@ -385,7 +373,7 @@ test("a newest part the band let go holds the reader's line as its turn comes ba
 
 test("a part still being written takes no hold on the reader's line as its turn comes back near, since its body never left", async () => {
   installFakeParseWorker();
-  const { cards, comeNear, goFar } = nearCards();
+  const cards = nearCardsStore();
   const events: string[] = [];
   const holdLine = () => {
     events.push("hold");
@@ -394,9 +382,9 @@ test("a part still being written takes no hold on the reader's line as its turn 
   const view = render(<Thread cards={cards} holdLine={holdLine} running />);
 
   try {
-    act(() => goFar("newest"));
+    act(() => cards.wentFar("newest"));
     expect(view.container.querySelectorAll("[data-markdown-held]")).toHaveLength(1);
-    act(() => comeNear("newest"));
+    act(() => cards.cameNear("newest"));
     expect(events).toEqual([]);
   } finally {
     view.unmount();
@@ -405,7 +393,7 @@ test("a part still being written takes no hold on the reader's line as its turn 
 
 test("a part folded before its body paints lets go of the line once", async () => {
   const worker = installFakeParseWorker();
-  const { cards, comeNear } = nearCards();
+  const cards = nearCardsStore();
   let released = 0;
   const holdLine = () => () => {
     released++;
@@ -414,7 +402,7 @@ test("a part folded before its body paints lets go of the line once", async () =
 
   try {
     await act(() => worker.waitForRequests(1));
-    act(() => comeNear("held"));
+    act(() => cards.cameNear("held"));
     expect(released).toBe(0);
 
     view.rerender(<Thread cards={cards} holdLine={holdLine} open={false} />);
@@ -428,7 +416,7 @@ test("a part folded before its body paints lets go of the line once", async () =
 
 test("a part whose turn goes far again before its body's formatted paint lets go of the line as it is held again, and once", async () => {
   const worker = installFakeParseWorker();
-  const { cards, comeNear, goFar } = nearCards();
+  const cards = nearCardsStore();
   let out = 0;
   const holdLine = () => {
     out++;
@@ -439,10 +427,10 @@ test("a part whose turn goes far again before its body's formatted paint lets go
   const view = render(<Thread cards={cards} holdLine={holdLine} />);
 
   await act(() => worker.waitForRequests(1));
-  act(() => comeNear("held"));
+  act(() => cards.cameNear("held"));
   expect(out).toBe(1);
 
-  act(() => goFar("held"));
+  act(() => cards.wentFar("held"));
   expect(view.container.querySelectorAll("[data-markdown-held]")).toHaveLength(1);
   // The release waits a microtask, past the paint's own mutations.
   await act(async () => {});
@@ -456,7 +444,7 @@ test("a part whose turn goes far again before its body's formatted paint lets go
 
 test("a part the reader is in, its turn gone far and brought back near, leaves no hold on the line out", async () => {
   const worker = installFakeParseWorker();
-  const { cards, comeNear, goFar } = nearCards();
+  const cards = nearCardsStore();
   let out = 0;
   const holdLine = () => {
     out++;
@@ -473,7 +461,7 @@ test("a part the reader is in, its turn gone far and brought back near, leaves n
 
   try {
     await act(() => worker.waitForRequests(1));
-    act(() => comeNear("held"));
+    act(() => cards.cameNear("held"));
     await act(() => worker.answer(0));
     await act(() => worker.waitForRequests(2));
     await act(() => worker.answer(1));
@@ -489,10 +477,10 @@ test("a part the reader is in, its turn gone far and brought back near, leaves n
     range.selectNodeContents(words);
     selection.removeAllRanges();
     selection.addRange(range);
-    act(() => goFar("held"));
+    act(() => cards.wentFar("held"));
     expect(view.container.querySelectorAll("[data-markdown-held]")).toHaveLength(0);
 
-    act(() => comeNear("held"));
+    act(() => cards.cameNear("held"));
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
@@ -505,7 +493,7 @@ test("a part the reader is in, its turn gone far and brought back near, leaves n
 
 test("a held part shows its words in the commit that mounts it, as a near one does", async () => {
   const worker = installFakeParseWorker();
-  const { cards } = nearCards();
+  const cards = nearCardsStore();
   firstDraw.length = 0;
   const view = render(<Thread cards={cards} holdLine={() => () => {}} />);
 
@@ -519,7 +507,7 @@ test("a held part shows its words in the commit that mounts it, as a near one do
 });
 
 test("a part drawn outside a turn is never held, under a nearness that counts nothing near", () => {
-  const { cards } = nearCards();
+  const cards = nearCardsStore();
   const view = render(
     <ReasoningThread.Provider value={{ holdLine: () => () => {}, turns: cards, width: null }}>
       <ReasoningBody text={"- one step\n- another step"} />
@@ -536,13 +524,13 @@ test("a part drawn outside a turn is never held, under a nearness that counts no
 
 test("a part whose turn comes near and goes far again while the worker parses another part's body never sends its own body to the worker", async () => {
   const worker = installFakeParseWorker();
-  const { cards, comeNear, goFar } = nearCards();
+  const cards = nearCardsStore();
   const view = render(<Thread cards={cards} holdLine={() => () => {}} />);
 
   try {
     await act(() => worker.waitForRequests(1));
-    act(() => comeNear("held"));
-    act(() => goFar("held"));
+    act(() => cards.cameNear("held"));
+    act(() => cards.wentFar("held"));
     expect(view.container.querySelector("[data-markdown-held]")?.textContent).toBe(HELD);
 
     // The worker takes the next body only once it has answered the one it holds.
@@ -557,7 +545,7 @@ test("a part whose turn comes near and goes far again while the worker parses an
 test("a finished open part marks its words for the display record, in its held block and in its formatted body", async () => {
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
   const worker = installFakeParseWorker();
-  const { cards, comeNear } = nearCards();
+  const cards = nearCardsStore();
   const view = render(<Thread cards={cards} holdLine={() => () => {}} />);
 
   try {
@@ -566,7 +554,7 @@ test("a finished open part marks its words for the display record, in its held b
     expect(block?.textContent).toBe(HELD);
     expect(block).toHaveAttribute("elementtiming", "agent-live-content");
 
-    act(() => comeNear("held"));
+    act(() => cards.cameNear("held"));
     await act(() => worker.answer(0));
     await act(() => worker.waitForRequests(2));
     await act(() => worker.answer(1));
@@ -608,7 +596,7 @@ test("a held block's estimate wraps each line at as many characters of Inter's a
 test("a held block's estimate wraps at the width of the column the thread measures, from the first draw and after the column widens", async () => {
   const sizes = installResizeObserver();
   const worker = installFakeParseWorker();
-  const { cards } = nearCards();
+  const cards = nearCardsStore();
   const column = document.createElement("div");
   let width = PHONE_COLUMN;
   Object.defineProperty(column, "clientWidth", { get: () => width });
@@ -636,7 +624,7 @@ test("a held block's estimate wraps at the width of the column the thread measur
 test("a part whose words changed after its body drew is held again at the estimate of its words, not the height it drew", async () => {
   const sizes = installResizeObserver();
   const worker = installFakeParseWorker();
-  const { cards, comeNear, goFar } = nearCards();
+  const cards = nearCardsStore();
   const column = document.createElement("div");
   Object.defineProperty(column, "clientWidth", { get: () => DESKTOP_COLUMN });
   const view = render(<Thread cards={cards} column={column} holdLine={() => () => {}} />);
@@ -649,10 +637,10 @@ test("a part whose words changed after its body drew is held again at the estima
     await act(() => worker.waitForRequests(1));
     const block = view.container.querySelector("[data-markdown-held]");
     if (block === null) throw new Error("the far part is not held");
-    act(() => comeNear("held"));
+    act(() => cards.cameNear("held"));
     // The body drew 240 px tall in the desktop column.
     block.getBoundingClientRect = () => new DOMRect(0, 0, DESKTOP_COLUMN, 240);
-    act(() => goFar("held"));
+    act(() => cards.wentFar("held"));
     expect(height()).toBe("240px");
 
     view.rerender(

@@ -1,10 +1,7 @@
 import type { ReactNode } from "react";
 
-import { type NearCards, type NearCardsWatch, useCardNear } from "../../lib/near-cards";
+import { type NearCards, useCardNear } from "../../lib/near-cards";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
-
-/** The Conversation's cards, named by `data-turn`, near the page's screen: near for good. */
-export const CONVERSATION_CARDS: NearCardsWatch = { attribute: "data-turn", root: null };
 
 /**
  * One card of a list whose references hold their reads (`ReferenceReadsHeld`) until it has come

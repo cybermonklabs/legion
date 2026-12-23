@@ -5,7 +5,7 @@ import { memo, type ReactNode, useContext, useState } from "react";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { FIRST_CARDS, useNearCards } from "../../lib/near-cards";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
-import { CONVERSATION_CARDS, HeldUntilNear } from "./held-until-near";
+import { HeldUntilNear } from "./held-until-near";
 
 /** How many times each card of a list below drew itself. */
 const cardDraws = new Map<string, number>();
@@ -29,7 +29,7 @@ const Card = memo(function Card({ id }: { id: string }): ReactNode {
  *  cards. */
 function List({ ids }: { ids: readonly string[] }): ReactNode {
   const [list, setList] = useState<HTMLElement | null>(null);
-  const cards = useNearCards(list, CONVERSATION_CARDS);
+  const cards = useNearCards(list, { attribute: "data-turn", root: null });
   return (
     <ol ref={setList}>
       {ids.map((id, index) => (
