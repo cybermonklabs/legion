@@ -2,6 +2,7 @@ package mergebot_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -139,6 +140,69 @@ func TestMergeBotViewKeepsNoAnswerARecordGapDecided(t *testing.T) {
 	if reads != 2 {
 		t.Fatalf("two judging passes over a record gap read #1's results %d times; want 2, none kept", reads)
 	}
+}
+
+// A write of a CI record that the pull request's last results read folded, as a merged or
+// body-claimed pull request's record at the commit is, ends the kept answer with no change of the
+// issue's revision: the bot's view gives the window the record's revision (BotFacts.Records), so the
+// window judges the repository again, and the kept answer, which holds the revision it was read at,
+// is read again. With nothing written, a judging pass reads nothing again.
+func TestMergeBotViewReadsAgainOnceARecordItsReadFoldedIsWritten(t *testing.T) {
+	t.Parallel()
+	w := newBotWindow(t, mergebot.ModePrint)
+	const merged = "acme.widgets.pr2.0000000000000000000000000000000000000002"
+	w.records = []string{merged}
+	revisions := &fakeRevisions{revisions: map[string]uint64{merged: 5}}
+	w.h.Evaluator.Bot = mergebot.View{Bot: w.bot, Store: w.store, Takes: new(mergebot.TakeCache), Records: revisions}
+	attributor := delivery.NewAttributor()
+	w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		return attributor.LoadEveryWindowSnapshot(ctx, w.h.Store.Pool, repo, now)
+	}
+	asked := func() int {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		return w.asked
+	}
+
+	w.h.Pass()
+	w.h.Pass()
+	w.h.Evaluator.Build = "another release"
+	w.h.Pass()
+	if got := asked(); got != 1 {
+		t.Fatalf("passes with no record written read #1's results %d times; want 1, the answer kept", got)
+	}
+	judged := w.hooked.Load()
+
+	revisions.set(merged, 9)
+	w.h.Pass()
+	if w.hooked.Load() != judged+1 {
+		t.Fatalf("the pass after the record's write judged the repository %d times; want once", w.hooked.Load()-judged)
+	}
+	if got := asked(); got != 2 {
+		t.Fatalf("the pass after the record's write read #1's results %d times in all; want 2", got)
+	}
+}
+
+// fakeRevisions is a watch of CI record revisions (mergebot.RecordRevisions) that a test sets.
+type fakeRevisions struct {
+	mu        sync.Mutex
+	revisions map[string]uint64
+}
+
+func (f *fakeRevisions) Revisions(keys []string) (map[string]uint64, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	got := make(map[string]uint64, len(keys))
+	for _, key := range keys {
+		got[key] = f.revisions[key]
+	}
+	return got, true
+}
+
+func (f *fakeRevisions) set(key string, revision uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.revisions[key] = revision
 }
 
 // appendEvent appends an event of kind to issue's events, as a write of it does.

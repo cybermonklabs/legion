@@ -82,6 +82,7 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 		return mergebot.IssueResults{CIHeads: ciHeads}, err
 	}
 	results.CIHeads = ciHeads
+	results.RecordKeys = gate.records
 	return results, nil
 }
 

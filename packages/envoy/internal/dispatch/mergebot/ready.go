@@ -52,6 +52,11 @@ const PrivateNamesCheck = "private-names"
 // cannot decide it yet (record_undecided): the record's late facts can pass it with no change of
 // the window's facts or of the issue's revision, so View.WouldTake keeps no answer it decided. No
 // readiness rule reads it.
+// RecordKeys is the key of each CI record the gate's read at this head folded, each a
+// cistore.RevisionKey: the records of every pull request of the issue at the head's commit. A write
+// of one can change this answer with no change of the window's facts or of the issue's revision, so
+// the bot's view folds their revisions into the pull request's (View.Facts). No readiness rule reads
+// it.
 type IssueResults struct {
 	Read               bool
 	AcceptanceRequired bool
@@ -63,6 +68,7 @@ type IssueResults struct {
 	StaleHead          *StaleHead
 	UnreadableCIRepo   []UnreadableCIRepo
 	RecordUndecided    []string
+	RecordKeys         []string
 }
 
 // StaleHead is the pull request's head Dispatch stores (Stored) beside the head the bot asked at

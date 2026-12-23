@@ -845,9 +845,9 @@ func (h *mergeBotRuntime) awaitStaging(name string, ready func(mergebot.Staging)
 }
 func (h *mergeBotRuntime) assert(name, check string, controls []string, ok bool, observed any) {
 	h.t.Helper()
-	h.assertions = append(h.assertions, runtimeAssertion{name, check, controls, ok, fmt.Sprintf("%+v", observed)})
+	h.expect(name, check, controls, ok, observed)
 	if !ok {
-		h.t.Fatalf("assertion %s (%s): %v", name, check, observed)
+		h.t.FailNow()
 	}
 }
 

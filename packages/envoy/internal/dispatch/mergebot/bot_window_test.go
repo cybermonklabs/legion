@@ -33,7 +33,9 @@ type botWindow struct {
 	failing bool
 	// undecided has results fail c-ready as a check the listener's CI record cannot decide yet.
 	undecided bool
-	asked     int
+	// records is the CI record keys each results read answers it folded.
+	records []string
+	asked   int
 }
 
 // newBotWindow is botWindow with the bot in mode. The head's first record holds no run of each
@@ -64,12 +66,12 @@ func newBotWindow(t *testing.T, mode string, lacks ...string) *botWindow {
 			defer w.mu.Unlock()
 			w.asked++
 			if w.undecided {
-				return mergebot.IssueResults{Read: true, Failing: []string{"c-ready"}, RecordUndecided: []string{"c-ready"}}, nil
+				return mergebot.IssueResults{Read: true, Failing: []string{"c-ready"}, RecordUndecided: []string{"c-ready"}, RecordKeys: w.records}, nil
 			}
 			if w.failing {
-				return mergebot.IssueResults{Read: true, Failing: []string{"c-ready"}}, nil
+				return mergebot.IssueResults{Read: true, Failing: []string{"c-ready"}, RecordKeys: w.records}, nil
 			}
-			return mergebot.IssueResults{Read: true}, nil
+			return mergebot.IssueResults{Read: true, RecordKeys: w.records}, nil
 		}}
 	h.Evaluator.OnPass = w.bot.OnPass
 	h.Evaluator.WantsJudgement = w.bot.WantsJudgement

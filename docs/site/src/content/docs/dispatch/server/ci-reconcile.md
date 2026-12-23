@@ -297,7 +297,9 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   None of these cases publishes a settlement.
   A run GitHub has not finished (queued, in progress, waiting) is recorded too, as its own webhook would have been: a read that recorded a head's finished runs alone would leave the CI store a record of finished checks, and the store would announce `checks settled` for a head whose CI GitHub was still running.
   The record's ordering keeps such a write from taking the head back: a queued or running run never replaces the same run finished, nor a newer run of its name.
-  A head's runs are one write of its record, one compare-and-swap (`cistore.Writer.RecordRuns`), so they land together or not at all; a failed write is named at WARN, `ci reconcile did not record the check runs of a head`.
+  A head's runs are one write of its record, one compare-and-swap (`cistore.Writer.RecordHeadRuns`), so they land together or not at all.
+  The same listing then goes into the head's record under each other case spelling of the repository's name that the bucket holds, so none of them holds less than the others.
+  A write that fails is named at WARN, `ci reconcile did not land every write of a head's check runs`, with `record_changed`, whether the head's own record changed; the pass counts that record and reads the head again after the wait.
   A write that would take the record past its bound is refused whole: the store writes the record as it was, marked Overflowed, so the head never settles.
   Only a completed suite is recorded: a suite that is not completed can hold the head as a queued run does (`suiteHolds`, `packages/envoy/internal/cistore/cistore.go`), so one left queued with no run of its own would hold it for ever.
   Only the App named by `DISPATCH_VERDICT_APP_ID` can contribute `tester` and `architect` check runs.

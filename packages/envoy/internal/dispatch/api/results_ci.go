@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
@@ -160,10 +161,11 @@ type ciApp struct {
 // reads take from the explicit claims (heads). A route's read has none. ciOKAbsent holds each check the read
 // answered absent at a head, true where each such answer stood for a ci-ok run that proves no
 // check (cichecks.Answer.CIOKProvesNothing): the owner's interim takes absent for that cause alone
-// (gateResultsOf).
+// (gateResultsOf). records holds the key of each CI record the read folded (cistore.RevisionKey).
 type ciGate struct {
 	heads      *gateOpenHeads
 	ciOKAbsent map[string]bool
+	records    []string
 }
 
 // newCIGate is the gate's read of pull request number of repo.
@@ -173,6 +175,16 @@ func newCIGate(repo string, number int) *ciGate {
 
 // noteAbsent records an absent answer of check, whose cause was a ci-ok run that proves no check
 // where ciOK holds.
+// noteRecords records the keys of the CI records of numbers at sha in owner/repo, which the read
+// folded.
+func (g *ciGate) noteRecords(owner, repo string, numbers []int, sha string) {
+	for _, number := range numbers {
+		if key := cistore.RevisionKey(owner, repo, strconv.Itoa(number), sha); !slices.Contains(g.records, key) {
+			g.records = append(g.records, key)
+		}
+	}
+}
+
 func (g *ciGate) noteAbsent(check string, ciOK bool) {
 	if g.ciOKAbsent == nil {
 		g.ciOKAbsent = make(map[string]bool)
@@ -268,7 +280,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	switch {
 	case len(heads) == 0:
 	case gate != nil:
-		atHeads, err = s.readCIRecordsAt(ctx, reader, issueKey, heads, names)
+		atHeads, err = s.readCIRecordsAt(ctx, reader, issueKey, heads, names, gate)
 	default:
 		atHeads, err = s.readCIAtHeads(ctx, reader, issueKey, heads, names)
 	}
@@ -359,8 +371,9 @@ type ciAtHead struct {
 // facts by the one selection (ciSelectRecorded). Where the bucket read fails, each name reads
 // read_failed there. Where the record is missing, overflowed, not whole or lacks a needed suite's
 // facts, each name it cannot decide reads record_undecided, which the gate takes for no pass and
-// not for a failed read (logRecordCannotDecide). It asks for no whole read and writes nothing.
-func (s *server) readCIRecordsAt(ctx context.Context, reader *comparisonReader, issueKey string, heads []delivery.NewestHead, names map[string]struct{}) ([]ciAtHead, error) {
+// not for a failed read (logRecordCannotDecide). It asks for no whole read and writes nothing, and
+// notes in gate the key of each record it folds (ciGate.noteRecords).
+func (s *server) readCIRecordsAt(ctx context.Context, reader *comparisonReader, issueKey string, heads []delivery.NewestHead, names map[string]struct{}, gate *ciGate) ([]ciAtHead, error) {
 	atHeads := make([]ciAtHead, len(heads))
 	var repos []string
 	for index, head := range heads {
@@ -394,6 +407,7 @@ func (s *server) readCIRecordsAt(ctx context.Context, reader *comparisonReader, 
 		var recorded ciRecordedHead
 		owner, repo, recordErr := refs.SplitGitHubRepo(head.Repo)
 		if recordErr == nil {
+			gate.noteRecords(owner, repo, pulls.numbers, head.HeadSHA)
 			recorded, recordErr = readCIRecordedHead(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)
 		}
 		at.undecided = ciCaseRecordUndecided
@@ -554,11 +568,11 @@ func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, is
 			!ciListsUnheldSuite(read.runs, recorded.HeldSuites) {
 			continue
 		}
-		number := pulls.open[0]
-		if slices.Contains(pulls.open, head.Number) {
-			number = head.Number
+		open := pulls.open[0]
+		if i := slices.IndexFunc(pulls.open, func(row delivery.AttributedHead) bool { return row.Number == head.Number }); i >= 0 {
+			open = pulls.open[i]
 		}
-		wholeReads = append(wholeReads, delivery.CIWholeRead{Repo: pulls.rowRepos[number], Number: number, SHA: head.HeadSHA})
+		wholeReads = append(wholeReads, delivery.CIWholeRead{Repo: open.RowRepo(), Number: open.Number, SHA: head.HeadSHA})
 	}
 	if err := delivery.RequestCIWholeReads(ctx, s.deps.Store.Pool, wholeReads); err != nil {
 		return nil, err
@@ -567,12 +581,11 @@ func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, is
 }
 
 // ciPulls is the issue's pull requests at one head: numbers, each whose current head it is and the
-// pull request the read names the head by, open, those of them that are open, and rowRepos, the
-// repository of each open one's row (delivery.AttributedHead.RowRepo), which a whole-read request
-// names it by.
+// pull request the read names the head by, and open, the rows of those that are open, one for each
+// row repository and number (delivery.AttributedHead.RowRepo), which a whole-read request names.
 type ciPulls struct {
-	numbers, open []int
-	rowRepos      map[int]string
+	numbers []int
+	open    []delivery.AttributedHead
 }
 
 // ciPullsAt is the issue's pull requests at head, of attributed, the issue's open and merged pull
@@ -582,16 +595,16 @@ func ciPullsAt(head delivery.NewestHead, attributed []delivery.AttributedHead) c
 	var pulls ciPulls
 	key := ciHeadKeyOf(head.Repo, head.HeadSHA)
 	for _, row := range attributed {
-		if ciHeadKeyOf(row.Repo, row.HeadSHA) != key || slices.Contains(pulls.numbers, row.Number) {
+		if ciHeadKeyOf(row.Repo, row.HeadSHA) != key {
 			continue
 		}
-		pulls.numbers = append(pulls.numbers, row.Number)
-		if row.Open {
-			pulls.open = append(pulls.open, row.Number)
-			if pulls.rowRepos == nil {
-				pulls.rowRepos = map[int]string{}
-			}
-			pulls.rowRepos[row.Number] = row.RowRepo()
+		if !slices.Contains(pulls.numbers, row.Number) {
+			pulls.numbers = append(pulls.numbers, row.Number)
+		}
+		if row.Open && !slices.ContainsFunc(pulls.open, func(open delivery.AttributedHead) bool {
+			return open.Number == row.Number && strings.EqualFold(open.RowRepo(), row.RowRepo())
+		}) {
+			pulls.open = append(pulls.open, row)
 		}
 	}
 	if !slices.Contains(pulls.numbers, head.Number) {

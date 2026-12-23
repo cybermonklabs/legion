@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 )
 
@@ -85,7 +86,10 @@ type StatusCreator struct {
 
 // Parse validates and decodes a .dispatch/ci-checks.yaml file. An empty file
 // or a file holding only comments is a valid empty Map. Any rule violation is
-// returned as an error naming the rule and the offending name.
+// returned as an error naming the rule and the offending name. No mapped name,
+// apps name or workflows name may be the window's or the bot's own check
+// (contracts.SelfDependentCheck), whose run is no check's CI proof, as a
+// Verification check's ci_check may not name either (docs.CICheckRule).
 func Parse(content []byte) (Map, error) {
 	if err := notes.CheckSize(Path, int64(len(content))); err != nil {
 		return Map{}, err
@@ -122,6 +126,9 @@ func Parse(content []byte) (Map, error) {
 		if err := checkName("apps", name); err != nil {
 			return Map{}, err
 		}
+		if err := refuseSelfDependent("apps", name); err != nil {
+			return Map{}, err
+		}
 		if id := raw.Apps[name]; id <= 0 {
 			return Map{}, fmt.Errorf("%s: apps[%q]: App id must be a positive integer, got %d", Path, name, id)
 		}
@@ -145,6 +152,9 @@ func Parse(content []byte) (Map, error) {
 			if target == oldName {
 				return Map{}, fmt.Errorf("%s: checks[%q]: old name must not map to itself", Path, oldName)
 			}
+			if err := refuseSelfDependent(fmt.Sprintf("checks[%q]", oldName), target); err != nil {
+				return Map{}, err
+			}
 			if _, alsoOld := raw.Checks[target]; alsoOld {
 				return Map{}, fmt.Errorf("%s: checks[%q]: mapped name %q is also an old name", Path, oldName, target)
 			}
@@ -156,6 +166,9 @@ func Parse(content []byte) (Map, error) {
 	}
 	for _, name := range slices.Sorted(maps.Keys(raw.Workflows)) {
 		if err := checkName("workflows", name); err != nil {
+			return Map{}, err
+		}
+		if err := refuseSelfDependent("workflows", name); err != nil {
 			return Map{}, err
 		}
 		workflow := raw.Workflows[name]
@@ -298,6 +311,15 @@ func emptyMap() Map {
 		Checks:    map[string][]string{},
 		Workflows: map[string]string{},
 	}
+}
+
+// refuseSelfDependent refuses name, a name of section, where it is the window's or the bot's own
+// check (contracts.SelfDependentCheck).
+func refuseSelfDependent(section, name string) error {
+	if contracts.SelfDependentCheck(name) {
+		return fmt.Errorf("%s: %s: %q is the merge window's or the merge bot's own check, which proves no check", Path, section, name)
+	}
+	return nil
 }
 
 func checkName(section, name string) error {

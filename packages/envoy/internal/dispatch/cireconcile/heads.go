@@ -447,7 +447,9 @@ func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pul
 // one beside it, or the finished runs without the unfinished ones -- which the listener would
 // settle as a head greener, or further along, than GitHub holds it. A write past the record's
 // bound is refused whole, and cistore writes the record marked Overflowed, so the head never
-// settles (refused).
+// settles (refused). The same listing then goes into the head's record under each other spelling
+// of the repository's name that the bucket holds; where that write fails after the head's own
+// landed, the head's own change still counts, and the head is read again after the wait.
 func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHead, items []github.CheckRun) (changedRecord, ok bool) {
 	runs := make([]contracts.CIObservation, 0, len(items))
 	for i := range items {
@@ -459,10 +461,10 @@ func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHea
 	}
 	changed, err := writer.RecordHeadRuns(ctx, contracts.CIHead{Owner: head.owner, Repo: head.repo, Number: head.number, SHA: head.sha}, runs)
 	if err != nil {
-		r.Logger.Warn("ci reconcile did not record the check runs of a head",
+		r.Logger.Warn("ci reconcile did not land every write of a head's check runs",
 			"runs", len(runs), "repository", head.repository(),
-			"pr", head.number, "sha", head.sha, "error", err)
-		return false, refused(err)
+			"pr", head.number, "sha", head.sha, "record_changed", changed, "error", err)
+		return changed, refused(err)
 	}
 	return changed, true
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -226,11 +227,12 @@ func TestAWholeListingOfAHeadsRunsMakesTheRunsWhole(t *testing.T) {
 	}
 }
 
-// A whole listing written under GitHub's spelling of the repository's name marks whole the head's
-// record under another spelling that a build before RunsWhole wrote (markSpellingsWhole), so the
-// fold of the two (MergeStates) reads whole after one whole read, as the settler reads the head,
-// and the listing makes no record under a spelling the bucket did not hold.
-func TestAWholeListingMarksTheHeadsOtherSpellingsWhole(t *testing.T) {
+// A whole listing written under GitHub's spelling of the repository's name goes into the head's
+// record under another spelling too (recordOtherSpellings): the record that a build before
+// RunsWhole wrote there, which lacks the listing's newer run, then holds that run and reads whole,
+// alone as when its alias has expired and folded with it (MergeStates), as the settler reads the
+// head. The listing makes no record under a spelling the bucket did not hold.
+func TestAWholeListingFoldsIntoTheHeadsOtherSpellings(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -241,16 +243,21 @@ func TestAWholeListingMarksTheHeadsOtherSpellingsWhole(t *testing.T) {
 	}
 	rewriteAsEarlierBuild(t, s, func(*State) {})
 	upper := contracts.CIHead{Owner: strings.ToUpper(recordRunsOwner), Repo: strings.ToUpper(recordRunsRepo), Number: recordRunsNumber, SHA: recordRunsSHA}
-	run := suiteRun("test", 7, contracts.GithubActionsAppID, "100")
-	run.Owner, run.Repo = upper.Owner, upper.Repo
-	if _, err := writer.RecordHeadRuns(ctx, upper, []contracts.CIObservation{run}); err != nil {
+	listing := []contracts.CIObservation{suiteRun("test", 7, contracts.GithubActionsAppID, "100"), suiteRun("test", 9, contracts.GithubActionsAppID, "100")}
+	for i := range listing {
+		listing[i].Owner, listing[i].Repo = upper.Owner, upper.Repo
+	}
+	if _, err := writer.RecordHeadRuns(ctx, upper, listing); err != nil {
 		t.Fatalf("RecordHeadRuns under %s/%s: %v", upper.Owner, upper.Repo, err)
 	}
 	earlier, _ := recordRunsStored(t, s)
 	whole := getState(t, s, upper.Owner, upper.Repo, upper.Number, upper.SHA)
-	if !earlier.RunsWhole || !whole.RunsWhole || !MergeStates(earlier, whole).RunsWhole {
-		t.Fatalf("after one whole listing under %s/%s the earlier build's record is whole %v and the listing's %v; want the fold of both whole",
-			upper.Owner, upper.Repo, earlier.RunsWhole, whole.RunsWhole)
+	if !earlier.RunsWhole || earlier.Checks["test"].CheckRunID != 9 || !slices.Equal(runIDs(earlier.Runs["test"]), []uint64{7}) {
+		t.Fatalf("after one whole listing under %s/%s the earlier build's record holds %+v and other runs %v, whole %v; want the listing's newer run 9, run 7 beside it, and whole",
+			upper.Owner, upper.Repo, earlier.Checks["test"], runIDs(earlier.Runs["test"]), earlier.RunsWhole)
+	}
+	if folded := MergeStates(earlier, whole); !folded.RunsWhole || folded.Checks["test"].CheckRunID != 9 {
+		t.Fatalf("the fold of both records reads whole %v with run %d; want whole with run 9", folded.RunsWhole, folded.Checks["test"].CheckRunID)
 	}
 	mixed := Key("Example-Org", recordRunsRepo, recordRunsNumber, recordRunsSHA)
 	if _, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), mixed); !errors.Is(err, jetstream.ErrKeyNotFound) {

@@ -165,7 +165,8 @@ type ciChecksMapWrite struct {
 // The file's checks member maps an old check-run name to the check runs that prove it now. An
 // entry names only check runs that each prove the old name, never a roll-up of other jobs and
 // never a packed leg whose tests move from run to run: Parse cannot tell either from a name, so
-// the rule is the file's writer's.
+// the rule is the file's writer's. Parse refuses the merge window's and the merge bot's own checks
+// as a mapped name and as an apps or workflows name, since their runs prove no check.
 func (i *Importer) readCIChecksMap(
 	ctx context.Context,
 	token, owner, name, mapRepo, commit string,

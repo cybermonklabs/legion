@@ -53,9 +53,9 @@ body: |-
   before starts whole with only the runs written since, so the CI record watch and the settler
   leave a head's recorded expiry that has passed as it is, and the CI reconcile reads such a head
   whole even where its record carries it; only that read, once its writes landed, moves the expiry
-  on. A whole read of a head also marks whole the head's record under each other case spelling of
-  the repository's name that the bucket holds, so a record that a build before this one wrote no
-  longer keeps the head not whole.
+  on. The runs of a whole read of a head also go into the head's record under each other case
+  spelling of the repository's name that the bucket holds, so a record that a build before this one
+  wrote no longer keeps the head not whole.
   The merge bot's gate reads each check CI proves at the head it judges from the listener's record
   of each of the issue's pull requests there, through the settler's reader, in place of the merge
   window's lists of the pull request's checks, and still asks GitHub for no check run there. A run
@@ -64,6 +64,9 @@ body: |-
   the case and reason `record_undecided`, which replaces `snapshot_undecided`, and the results stay
   read, so a lower pull request that conflicts is judged. The merge bot keeps no window answer that
   such a check decided, so the window reads the issue's results again until the record decides it.
+  A kept answer ends once a CI record its read folded is written, the record of a merged or
+  body-claimed pull request at the commit included: each process that runs the merge window watches
+  the CI bucket's record keys, reading no record, and the window judges again on such a write.
   A record gap is never `read_failed` at the gate; a failed read of the record stays
   `read_failed`. The gate reads the record at the judged pull request's head alone, the one subject
   it takes. It logs each check the record cannot decide at INFO, and each `ambiguous` one whose

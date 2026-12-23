@@ -709,13 +709,11 @@ func (w *Writer) RecordRuns(ctx context.Context, observations []contracts.CIObse
 }
 
 // RecordHeadRuns folds a whole listing of one head's check runs into the head's record in one
-// compare-and-swap, each run by the record's own rules as RecordRuns writes it (Checks keeps the
-// newest run of each name, Runs the others), and marks the record's runs whole (State.RunsWhole),
-// also where the listing holds no run: the listing holds every run GitHub has at the head, so the
-// record then holds each one. It then marks whole the record of the head under each other spelling
-// of the repository's name that the bucket holds (markSpellingsWhole), and reports whether the
-// head's own record changed. It refuses, with an error and before it reads anything, a run of
-// another head than head.
+// compare-and-swap (wholeListing), and reports whether that changed the record. It then folds the
+// same listing into the head's record under each other spelling of the repository's name that the
+// bucket holds (recordOtherSpellings); where one of those writes fails, the error names it, and the
+// answer still reports whether the head's own record changed. It refuses, with an error and before
+// it reads anything, a run of another head than head.
 func (w *Writer) RecordHeadRuns(ctx context.Context, head contracts.CIHead, runs []contracts.CIObservation) (bool, error) {
 	for _, run := range runs {
 		if run.Owner != head.Owner || run.Repo != head.Repo || run.Number != head.Number || run.SHA != head.SHA {
@@ -724,7 +722,20 @@ func (w *Writer) RecordHeadRuns(ctx context.Context, head contracts.CIHead, runs
 		}
 	}
 	s := w.store
-	changed, err := s.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", s.marked(byRead, func(st *State) bool {
+	changed, err := s.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", s.marked(byRead, s.wholeListing(runs)))
+	if err != nil {
+		return changed, err
+	}
+	return changed, w.recordOtherSpellings(ctx, head, runs)
+}
+
+// wholeListing folds runs, a whole listing of one head's check runs, into a record of the head,
+// each run by the record's own rules as RecordRuns writes it (Checks keeps the newest run of each
+// name, Runs the others), and marks the record's runs whole (State.RunsWhole), also where the
+// listing holds no run: the listing holds every run GitHub has at the head, so the record then
+// holds each one.
+func (s *Store) wholeListing(runs []contracts.CIObservation) func(*State) bool {
+	return func(st *State) bool {
 		changed := !st.RunsWhole
 		st.RunsWhole = true
 		for _, run := range runs {
@@ -733,42 +744,50 @@ func (w *Writer) RecordHeadRuns(ctx context.Context, head contracts.CIHead, runs
 			}
 		}
 		return changed
-	}))
-	if err != nil {
-		return changed, err
 	}
-	return changed, w.markSpellingsWhole(ctx, head)
 }
 
-// markSpellingsWhole marks whole (State.RunsWhole) each record the bucket holds of head under
-// another spelling of the repository's name that differs in case alone, where one is not whole and
-// has not overflowed. A reader takes a head as whole only where every such record is (MergeStates),
-// and a build before RunsWhole wrote records that read not whole, so one it keyed in another case
-// would keep the head not whole until it expired; the whole listing written under head's own key
-// holds every run any of them holds. It writes no record the bucket does not hold (updateHeld), and
-// passes over a record past its bound, whose head reads overflowed whatever it holds.
-func (w *Writer) markSpellingsWhole(ctx context.Context, head contracts.CIHead) error {
+// recordOtherSpellings folds runs, a whole listing of head's check runs, into each record the bucket
+// holds of head under another spelling of the repository's name that differs in case alone, as
+// RecordHeadRuns folds it into head's own (wholeListing). A reader takes a head as whole only where
+// every such record is (MergeStates), the records expire one by one, and a build before RunsWhole
+// wrote records that read not whole, so each record of the head takes the listing, which leaves
+// none of them holding less than the others. Each record's spelling is the one the record itself
+// holds (State.Owner, State.Repo). It writes no record the bucket does not hold (updateHeld), passes
+// over one past its bound, whose head reads overflowed whatever it holds, and returns at the first
+// failure, with an error that names the record.
+func (w *Writer) recordOtherSpellings(ctx context.Context, head contracts.CIHead, runs []contracts.CIObservation) error {
 	s := w.store
 	own := Key(head.Owner, head.Repo, head.Number, head.SHA)
 	scanned, err := headKeys(ctx, s.clock, s.kv(), head.Number, head.SHA, own)
 	if err != nil {
-		return err
+		return fmt.Errorf("cistore: list the CI records of %s/%s#%s at %s under other spellings: %w", head.Owner, head.Repo, head.Number, head.SHA, err)
 	}
-	for _, entry := range scanned {
-		segments := strings.Split(entry.Key(), ".")
-		if entry.Key() == own || len(segments) != 4 {
+	fold := s.wholeListing(runs)
+	for _, scannedEntry := range scanned {
+		key := scannedEntry.Key()
+		if key == own {
 			continue
 		}
-		owner, repo := strings.ReplaceAll(segments[0], "=", "."), strings.ReplaceAll(segments[1], "=", ".")
-		_, err := s.updateHeld(ctx, owner, repo, head.Number, head.SHA, s.marked(byRead, func(st *State) bool {
-			if st.RunsWhole || st.Overflowed {
-				return false
-			}
-			st.RunsWhole = true
-			return true
+		entry, err := s.kv().GetFromLeader(ctx, key)
+		if errors.Is(err, nats.ErrKeyNotFound) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("cistore: read the CI record %s: %w", key, err)
+		}
+		var held State
+		if err := json.Unmarshal(entry.Value(), &held); err != nil {
+			return fmt.Errorf("cistore: the CI record %s does not decode: %w", key, err)
+		}
+		if Key(held.Owner, held.Repo, head.Number, head.SHA) != key {
+			return fmt.Errorf("cistore: the CI record %s names %s/%s, whose key is another", key, held.Owner, held.Repo)
+		}
+		_, err = s.updateHeld(ctx, held.Owner, held.Repo, head.Number, head.SHA, s.marked(byRead, func(st *State) bool {
+			return !st.Overflowed && fold(st)
 		}))
 		if err != nil && !errors.Is(err, bus.ErrTooLarge) {
-			return fmt.Errorf("mark the CI record of %s/%s#%s at %s whole: %w", owner, repo, head.Number, head.SHA, err)
+			return fmt.Errorf("cistore: fold the whole listing of %s/%s#%s at %s into the CI record %s: %w", head.Owner, head.Repo, head.Number, head.SHA, key, err)
 		}
 	}
 	return nil
@@ -1691,28 +1710,25 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bo
 	return true
 }
 
-// ownAppOf is the App whose runs of key are the window's or the bot's own check (ownCheckApp), or,
-// where the store was opened without that App, as a Writer is, the App of the run Checks holds of
-// key where that run is marked as the window's or the bot's (Check.MergeWindow, Check.MergeBot).
+// ownAppOf is the App whose runs of key are the window's or the bot's own check, as the store was
+// opened with it, or, where it was opened without that App, as a Writer is, the App of the run
+// Checks holds of key where that run is marked as the window's or the bot's (Check.MergeWindow,
+// Check.MergeBot).
 func (s *Store) ownAppOf(st *State, key string) string {
-	if own := s.ownCheckApp(key); own != "" {
-		return own
+	switch key {
+	case checknames.MergeWindowCheck:
+		if s.mergeWindowApp != "" {
+			return s.mergeWindowApp
+		}
+	case checknames.MergeBotCheck:
+		if s.mergeBotApp != "" {
+			return s.mergeBotApp
+		}
 	}
 	if current := st.Checks[key]; current.MergeWindow || current.MergeBot {
 		return current.AppID
 	}
 	return ""
-}
-
-func (s *Store) ownCheckApp(name string) string {
-	switch name {
-	case checknames.MergeWindowCheck:
-		return s.mergeWindowApp
-	case checknames.MergeBotCheck:
-		return s.mergeBotApp
-	default:
-		return ""
-	}
 }
 
 func (s *Store) applyNamedRun(st *State, observation contracts.CIObservation) bool {
@@ -1746,7 +1762,7 @@ func (s *Store) applyNamedRun(st *State, observation contracts.CIObservation) bo
 		switch {
 		case checkRunIDIsOlder(observation.CheckRunID, uint64(current.CheckRunID)):
 			run := next
-			kept = s.keepOtherRun(st, key, run)
+			kept = st.keepRun(key, run)
 			if !concludes(run) || concludes(current) || !concludedMayReplace(run, current.Concluded) {
 				folded := current
 				foldBeforeCIOKEnd(key, &folded, run)
@@ -1768,10 +1784,10 @@ func (s *Store) applyNamedRun(st *State, observation contracts.CIObservation) bo
 			next.Concluded = current.Concluded
 		case concludes(current):
 			next.Concluded = current.concludedRun()
-			s.keepOtherRun(st, key, current)
+			st.keepRun(key, current)
 		default:
 			next.Concluded = current.Concluded
-			s.keepOtherRun(st, key, current)
+			st.keepRun(key, current)
 		}
 		if concludes(next) {
 			next.Concluded = ConcludedRun{}
@@ -1805,24 +1821,17 @@ func (s *Store) applyNamedRun(st *State, observation contracts.CIObservation) bo
 	return true
 }
 
-// keepOtherRun keeps run in st's Runs (State.keepRun) unless it is the window's or the bot's own
-// run (Check.MergeWindow, Check.MergeBot, or a run of the App ownAppOf names for key), and reports
-// whether that changed st. The selection reads another App's runs of those names, which a CI checks
-// map can map a check to, while their own runs write no record, as the App fold writes none
-// (applyCheckRun).
-func (s *Store) keepOtherRun(st *State, key string, run Check) bool {
-	if own := s.ownAppOf(st, key); run.MergeWindow || run.MergeBot || own != "" && run.AppID == own {
+// keepRun keeps run, a run of the check key that Checks does not hold, in st's Runs, in order of
+// its id, and reports whether that changed st. It keeps no run of the window's or the bot's own
+// check names (contracts.SelfDependentCheck), whose runs no check reads: a check's ci_check and a
+// CI checks map both refuse those names (docs.CICheckRule, cichecks.Parse). A run Runs holds under
+// the same id is replaced only as Checks' run of a name is (observationMayReplace), and keeps its
+// stored App where the run names none, as a read whose answer gives the App as null does. A run in
+// Runs keeps no concluded run.
+func (st *State) keepRun(key string, run Check) bool {
+	if contracts.SelfDependentCheck(key) {
 		return false
 	}
-	return st.keepRun(key, run)
-}
-
-// keepRun keeps run, a run of the check key that Checks does not hold, in st's Runs, in order of
-// its id, and reports whether that changed st. A run Runs holds under the same id is replaced only
-// as Checks' run of a name is (observationMayReplace), and keeps its stored mark
-// (Check.MergeWindow) and, where the run names no App, as a read whose answer gives the App as null
-// does, its stored App. A run in Runs keeps no concluded run.
-func (st *State) keepRun(key string, run Check) bool {
 	run.Concluded = ConcludedRun{}
 	runs := st.Runs[key]
 	i, found := slices.BinarySearchFunc(runs, run.CheckRunID, func(held Check, id checkRunID) int {
@@ -1830,7 +1839,7 @@ func (st *State) keepRun(key string, run Check) bool {
 	})
 	if found {
 		held := runs[i]
-		run.MergeWindow, run.AppID = held.MergeWindow, cmp.Or(run.AppID, held.AppID)
+		run.AppID = cmp.Or(run.AppID, held.AppID)
 		if run == held || !observationMayReplace(run.ObservedAt, held.ObservedAt, run.Status, held.Status) {
 			return false
 		}

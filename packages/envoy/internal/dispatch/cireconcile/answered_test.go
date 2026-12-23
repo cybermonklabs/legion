@@ -792,12 +792,15 @@ func TestAStampFromItsReadTakesTheRecordsExpiryAndKeepsALaterDeadline(t *testing
 // A stamp from a read that cannot be made leaves the head to the pass's wait, unstamped and
 // counted waiting, with no stamp line: where the bucket's answer whether it holds the head's
 // record fails, where the mark of the issues that hold the pull request fails, where the stamp's
-// write fails, and where the read of the record after the read's writes fails, the pass after the
-// wait reads the head again and stamps it; where a push moves the head before the stamp's write,
-// the new head stays unread and the old one is stamped nowhere. The controls are a stamp that
-// takes a failed bucket answer for no record, one made though the mark failed, one counted though
-// its write failed, one counted though the row no longer held the head, and one that judges the
-// record after the writes though its read failed.
+// write fails, where the fold of the runs into the head's record under another spelling fails after
+// the head's own record took them, and where the read of the record after the read's writes fails,
+// the pass after the wait reads the head again and stamps it; the failed fold counts the head
+// failed rather than waiting, and the record whose write landed among the records; where a push
+// moves the head before the stamp's write, the new head stays unread and the old one is stamped
+// nowhere. The controls are a stamp that takes a failed bucket answer for no
+// record, one made though the mark failed, one counted though its write failed, a pass that counts
+// no record where another spelling's fold failed, one counted though the row no longer held the
+// head, and one that judges the record after the writes though its read failed.
 func TestAStampFromItsReadThatCannotBeWrittenLeavesTheHeadToItsWait(t *testing.T) {
 	t.Parallel()
 	// start is a harness beside a marking listener whose #7 GitHub answers with a run that names
@@ -869,6 +872,22 @@ func TestAStampFromItsReadThatCannotBeWrittenLeavesTheHeadToItsWait(t *testing.T
 		h.pass()
 		unstamped(t, h)
 		h.exec(`drop trigger refuse_stamp on pull_request_heads`)
+		stampedAfterTheWait(t, h, advance, "names_pull_request")
+	})
+	t.Run("the fold of the runs into another spelling's record fails", func(t *testing.T) {
+		t.Parallel()
+		h, advance, writer := start(t, false)
+		writer.headRunsErr = errors.New("the test refuses the fold into another spelling")
+		h.pass()
+		if writer.headRunsErr != nil {
+			t.Fatal("the pass wrote no check runs of the head")
+		}
+		if line := h.passLine(); number(t, line, "records") != 1 || number(t, line, "heads_failed") != 1 {
+			t.Errorf("the pass line is %v; want the head's own record counted, which its write changed, and the head failed", line)
+		}
+		if read := h.ciReadSHA(gitHubRepository, 7); read != "" {
+			t.Errorf("the head whose runs did not land everywhere is stamped at %q, want it unread", read)
+		}
 		stampedAfterTheWait(t, h, advance, "names_pull_request")
 	})
 	t.Run("the read of the record after the writes fails", func(t *testing.T) {

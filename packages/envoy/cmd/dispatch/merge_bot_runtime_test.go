@@ -96,7 +96,7 @@ var runtimeControls = map[string]runtimeControl{
 	"results-record-twice": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "recorded, recordErr = readCIRecordedHead(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)",
 		"_, _ = readCIRecordedHead(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)\n\t\t\trecorded, recordErr = readCIRecordedHead(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)"}}},
 	// The gate's read at a head lists every head's check runs at GitHub, as a route's read does.
-	"results-lists-github": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "atHeads, err = s.readCIRecordsAt(ctx, reader, issueKey, heads, names)",
+	"results-lists-github": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "atHeads, err = s.readCIRecordsAt(ctx, reader, issueKey, heads, names, gate)",
 		"atHeads, err = s.readCIAtHeads(ctx, reader, issueKey, heads, names)"}}},
 	// The gate logs nothing of a check the record cannot decide.
 	"results-no-undecided-line": {"results", "", "server", []runtimeMutation{{runtimeResultsCI,

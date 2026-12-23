@@ -45,6 +45,10 @@ type BotFacts struct {
 	// that only Dispatch holds: its issue's results, its design gate, and the open heads the gate
 	// places for its issue by explicit claims.
 	Revisions map[int]string
+	// Records is, by number, the revision of the listener's CI records that the bot's last read of
+	// each open pull request's issue results at its head folded: a write of one can change what the
+	// bot would take with no change of Revisions.
+	Records map[int]string
 	// Unread names why the facts could not be read, "" where they were.
 	Unread string
 	// Takes is WouldTake's answer for each pull request that could hold others by its rank, by

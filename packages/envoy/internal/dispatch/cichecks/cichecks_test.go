@@ -398,6 +398,21 @@ func TestParseRefusesEachRule(t *testing.T) {
 			wantAll: []string{"cannot unmarshal"},
 		},
 		{
+			name:    "the merge window's own check as a mapped name",
+			content: []byte("checks:\n  build:\n    - merge-window\n"),
+			wantAll: []string{`checks["build"]`, `"merge-window"`, "own check"},
+		},
+		{
+			name:    "the merge bot's own check as an apps name",
+			content: []byte("apps:\n  merge-bot: 5341240\n"),
+			wantAll: []string{"apps", `"merge-bot"`, "own check"},
+		},
+		{
+			name:    "the merge window's own check as a workflows name",
+			content: []byte("workflows:\n  merge-window: .github/workflows/ci.yaml\n"),
+			wantAll: []string{"workflows", `"merge-window"`, "own check"},
+		},
+		{
 			name:    "status_creator with no login",
 			content: []byte("status_creator:\n  id: 4242\n"),
 			wantAll: []string{"status_creator", "login", "empty"},

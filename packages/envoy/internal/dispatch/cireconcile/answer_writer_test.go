@@ -27,6 +27,7 @@ type answerWriter struct {
 	created            map[string]time.Time
 	failReadAfterWrite bool
 	failNextRead       bool
+	headRunsErr        error
 	afterLook          func()
 	lookArmed          bool
 	clears             int
@@ -79,6 +80,9 @@ func (w *answerWriter) HasRecord(ctx context.Context, owner, repo, number, sha s
 
 func (w *answerWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, observations []contracts.CIObservation) (bool, error) {
 	changed, err := w.Writer.RecordHeadRuns(ctx, head, observations)
+	if err == nil && w.headRunsErr != nil {
+		err, w.headRunsErr = w.headRunsErr, nil
+	}
 	if w.failReadAfterWrite {
 		w.failReadAfterWrite, w.failNextRead = false, true
 	}

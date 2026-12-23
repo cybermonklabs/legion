@@ -175,6 +175,8 @@ func TestTheGateAnswersCIFromTheRecordAndListsNothing(t *testing.T) {
 // a failed read, read_failed, which leaves the results not read. Each answer the record could not
 // decide is logged with the head and the fact it lacks, and no other is; the failed read is logged
 // once, with the check, the read that decided it and the CI read's failure. No row lists GitHub.
+// Each answer names the records the read folded (RecordKeys): #70's, and acme/infra#9's where that
+// pull request is at the commit.
 func TestTheGateReadsTheRecordByTheOneSelection(t *testing.T) {
 	t.Parallel()
 	const line = "dispatch: merge gate: the listener's CI record cannot decide a check"
@@ -249,6 +251,13 @@ func TestTheGateReadsTheRecordByTheOneSelection(t *testing.T) {
 			}
 			if undecided := row.reason == passStandsReasonRecordUndecided; undecided != slices.Equal(got.RecordUndecided, []string{"c1"}) {
 				t.Errorf("the gate's record_undecided checks are %v; want c1 named %t", got.RecordUndecided, undecided)
+			}
+			wantKeys := []string{cistore.RevisionKey("acme", "widgets", "70", headCommit)}
+			if row.infraHit {
+				wantKeys = append(wantKeys, cistore.RevisionKey("acme", "infra", "9", headCommit))
+			}
+			if keys := slices.Sorted(slices.Values(got.RecordKeys)); !slices.Equal(keys, slices.Sorted(slices.Values(wantKeys))) {
+				t.Errorf("the gate's read folded the records %v; want %v", keys, wantKeys)
 			}
 			if row.ciCase != "" {
 				check := r.gateCheckAt(t, headCommit, "c1")

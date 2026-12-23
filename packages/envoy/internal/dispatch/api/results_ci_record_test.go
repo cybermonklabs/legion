@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -562,6 +563,25 @@ func TestALongCheckRunNameIsReadUnderItsRecordKey(t *testing.T) {
 		answer := answers[row.asked]
 		if answer.Case != "" || answer.Conclusion != "success" || len(answer.Runs) != 1 || answer.Runs[0].ID != 41 || byID[41] == nil {
 			t.Errorf("%s: the selection answered case %q, conclusion %q, runs %v, want run 41's success", row.name, answer.Case, answer.Conclusion, answer.Runs)
+		}
+	}
+}
+
+// The issue's pull requests at a head keep each open row, one for each row repository and number,
+// whichever order the rows come in: a parent's pull request that the read learned through a fork
+// (PullRepo) and the fork's own pull request of the same number at one commit are two rows, so the
+// open one stays open at the head, with the row repository a whole-read request names.
+func TestThePullRequestsAtAHeadKeepTheOpenRowOfANumberTwoRepositoriesShare(t *testing.T) {
+	t.Parallel()
+	sha := strings.Repeat("c", 40)
+	head := delivery.NewestHead{Repo: "acme/widgets", Number: 7, HeadSHA: sha}
+	parent := delivery.AttributedHead{Repo: "acme/widgets", PullRepo: "acme/upstream", Number: 7, HeadSHA: sha}
+	fork := delivery.AttributedHead{Repo: "acme/widgets", Number: 7, HeadSHA: sha, Open: true}
+	for _, rows := range [][]delivery.AttributedHead{{parent, fork}, {fork, parent}} {
+		pulls := ciPullsAt(head, rows)
+		if !slices.Equal(pulls.numbers, []int{7}) || len(pulls.open) != 1 || pulls.open[0].RowRepo() != "acme/widgets" {
+			t.Fatalf("the pull requests at the head of rows %s then %s are numbers %v and open %+v; want #7 open on acme/widgets's row",
+				rows[0].RowRepo(), rows[1].RowRepo(), pulls.numbers, pulls.open)
 		}
 	}
 }

@@ -208,12 +208,9 @@ func TestTheWindowsAndTheBotsOwnRunsKeepNoRunOfAnotherApp(t *testing.T) {
 			olderForeign := recordRunsCheck(row.name, 350, "completed", "failure", at+"4:00Z")
 			olderForeign.AppID = foreignApp
 			recordAll(t, s, olderForeign)
-			st, _ := recordRunsStored(t, s)
-			held := func(id checkRunID) bool {
-				return slices.ContainsFunc(st.Runs[row.name], func(run Check) bool { return run.CheckRunID == id })
-			}
-			if !held(350) || held(300) {
-				t.Fatalf("the other runs of %s are %+v, want App %s's older run 350 kept and the %s App's own run 300 not", row.name, st.Runs[row.name], foreignApp, row.name)
+			if st, again := recordRunsStored(t, s); again != revision || len(st.Runs[row.name]) != 0 {
+				t.Fatalf("App %s's older run 350 of %s wrote the record again (revision %d, then %d) or is kept among its other runs %+v; no check reads a run of that name",
+					foreignApp, row.name, revision, again, st.Runs[row.name])
 			}
 		})
 	}
