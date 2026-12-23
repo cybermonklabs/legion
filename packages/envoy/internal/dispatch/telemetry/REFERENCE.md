@@ -3235,6 +3235,8 @@ Migration `20261222063651_versions_prompts_blockers` makes the views below: each
 
 The per-issue views of versions, prompts and sessions (`document_versions`, `document_versions_by_issue`, `prompts`, `prompts_by_session`, `session_releases`) are plain views, live at each read, as the timeline's are: name the issues in the query's `WHERE` by `project` and `issue_key`, and ClickHouse moves that filter into the table each reads (`events.issue_facts`, `events.legion_worker_events`) by its sort key. The blockers' waits (`issue_blocker_waits`, which read a second issue's life for each blocker) and the window views (`release_windows`, `issue_blocker_waits_summary`) are parameterized views: `issues` is a `LIKE` pattern over issue keys whose project is its prefix before the first `-` (`'ACME-%'`, or one issue's key; a pattern with no `-` is refused), and every read of theirs is bounded by the sort key of the table it reads, so the events of other projects add nothing to what they read.
 
+**The blockers' waits and the blocked-by edges are stored.** Migration `20261223110000_blocker_waits_stored` (INFRA-979 rows 54, 56 and 74; the speed bar of one issue in under 100 ms) moves their rules into `events.issue_blocker_waits_rules` and `events.issue_blocked_by_edges_rules`, which give every issue's rows, and every minute the refreshes `events.issue_blocker_wait_rows_refresh` and `events.issue_blocked_by_edge_rows_refresh` append a snapshot of each to `events.issue_blocker_wait_rows` and `events.issue_blocked_by_edge_rows`, sorted by the snapshot, then by project, issue, blocker and time. `events.issue_blocker_waits` and `events.issue_blocked_by_edges` read the newest whole snapshot by that key, with the same names, columns, types and parameters, so their `_public` views and the summaries read the stored rows too; privacy applies at the read. **A row is as of the newest whole snapshot: a fact reaches these views within a minute and the time a refresh runs** (about a second on a store of production's size), and an open wait's hours still run to the read. The refresh computes every issue each time, since a blocker's move to done changes the rows of each issue that waits on it. Snapshots are kept and read as `events.tree_fact_rows`' are ("Each issue's timeline"): a reader reads only a snapshot its replica holds whole, a snapshot is dropped about an hour after it is stored, no read needs `FINAL`, each read requires a snapshot of the last day (which keeps it out of the query condition cache), and with no whole snapshot left a read fails with an error that names the table. The migration stores the first snapshot of each itself. Measured as a reader of the public views on a local store of 4,018 issues (16,046 facts, 4,677 waits, 6,075 edges), one issue's waits took 27 ms instead of 206 ms, its summary 35 ms instead of 273 ms and its edges 21 ms instead of 166 ms; one project's 27, 33 and 21 ms instead of 196, 424 and 207 ms.
+
 The document versions read five columns this migration adds to `events.issue_facts` (`artifact_id`, `artifact_name`, `artifact_role`, `version_number`, `version_authors`), each computed by its `DEFAULT` from the event's payload. A row stored before the migration holds them empty, so on a store whose `events.issue_facts` held rows before it, an agent runs these once; each writes the events again under their key and version, which ClickHouse keeps in place of the stored rows, and marks each issue it reaches as changed, so the next refreshes store those issues again:
 
 ```sql
@@ -3356,7 +3358,7 @@ A parameterized view (`issues`, `since`, `until`): each daemon release of one pr
 
 ### events.issue_blocker_waits
 
-A parameterized view (`issues`): each stretch an issue `issues` matches waited on another issue, of any project (LINUX-2194 R26), from `events.issue_lives`: the issue (the waiter) waits on a blocker while the blocker is in its `blocked_by` set, the waiter is not done and the blocker is not done. A blocker the store holds no issue event of is never done (`blocker_known` 0). A moment counts once for each blocker in the set, so a waiter's hours on two blockers at once count under each. A stretch that runs now runs to the read. Each read is bounded by the sort key of `events.issue_facts`: the waiters' lives and the blockers their `blocked_by` sets name by the pattern, and the blockers' own lives by those blockers' keys.
+A parameterized view (`issues`): each stretch an issue `issues` matches waited on another issue, of any project (LINUX-2194 R26), from `events.issue_lives`: the issue (the waiter) waits on a blocker while the blocker is in its `blocked_by` set, the waiter is not done and the blocker is not done. A blocker the store holds no issue event of is never done (`blocker_known` 0). A moment counts once for each blocker in the set, so a waiter's hours on two blockers at once count under each. A stretch that runs now runs to the read. It reads the newest whole snapshot of `events.issue_blocker_wait_rows` by its key, as of which it answers, an open stretch's hours computed at the read (see "The blockers' waits and the blocked-by edges are stored" above).
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -3381,6 +3383,39 @@ A parameterized view (`issues`, `since`, `until`): the hours one project's issue
 | `waiters` | `UInt64` | The issues `issues` matches that waited on it inside the window. |
 | `waiter_hours` | `Float64` | Their hours waiting on it inside the window. |
 | `waiting_now` | `UInt64` | Of those, the ones still waiting on it at the read. |
+
+### events.issue_blocker_waits_rules
+
+The rules of `events.issue_blocker_waits` for every waiter, which `events.issue_blocker_wait_rows_refresh` stores: the waiters are every issue's life, and a blocker's life is read where its project is its key's prefix, as the pattern's read reads it. A stretch that runs now runs to now. Only `legion_dispatch_reader` reads it.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.issue_blocker_waits`. |
+| `issue_key` | `String` | As `events.issue_blocker_waits`. |
+| `blocker_project` | `String` | As `events.issue_blocker_waits`. |
+| `blocker_key` | `String` | As `events.issue_blocker_waits`. |
+| `blocker_known` | `UInt8` | As `events.issue_blocker_waits`. |
+| `from_at` | `DateTime64(3, 'UTC')` | As `events.issue_blocker_waits`. |
+| `to_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.issue_blocker_waits`. |
+| `hours` | `Float64` | As `events.issue_blocker_waits`, to the read while it runs. |
+| `open` | `UInt8` | As `events.issue_blocker_waits`. |
+
+### events.issue_blocker_wait_rows
+
+The snapshots of every issue's blocker waits, which `events.issue_blocker_wait_rows_refresh` appends every minute from `events.issue_blocker_waits_rules`, one snapshot a refresh, and which `events.issue_blocker_waits` reads. Sorted by the snapshot, then by project, issue, blocker and start. Each snapshot has one header row more, with the empty project and issue key. A snapshot is dropped about an hour after it is stored (TTL with `ttl_only_drop_parts`, one partition an hour). Only `legion_dispatch_reader` reads it.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `snapshot_at` | `DateTime64(3, 'UTC')` | When the refresh that stored the snapshot started. |
+| `snapshot_id` | `LowCardinality(String)` | That refresh's query ID, the same in each row of the snapshot. |
+| `snapshot_rows` | `UInt64` | In the header row, the number of rows the snapshot holds, the header among them; 0 in every other row. A reader reads a snapshot only once it holds that many rows. |
+| `project` | `LowCardinality(String)` | The waiter's project. |
+| `issue_key` | `String` | The waiter. |
+| `blocker_key` | `String` | The blocker. |
+| `blocker_known` | `UInt8` | As `events.issue_blocker_waits`. |
+| `from_at` | `DateTime64(3, 'UTC')` | The stretch's start. |
+| `to_at` | `Nullable(DateTime64(3, 'UTC'))` | Its end; NULL where it ran at the refresh (`open` 1). |
+| `open` | `UInt8` | 1 where the stretch ran at the refresh; `events.issue_blocker_waits` runs its hours to the read. |
 
 ### events.document_versions_public
 
@@ -3581,7 +3616,7 @@ Each deploy Dispatch announced on the issue (`deploy.recorded`: a deploy of a pr
 
 ### events.issue_blocked_by_edges
 
-Each edge from an issue to an issue that blocks it, from when it started to when it ended, or to no end while it stays (LINUX-2194 R26; dependency edges with their since-when), from two kinds of Dispatch record. Migration `20261222070702_acceptance_edges` made the view from the first; `20261222075634_prerequisite_edges` makes it again with the second (see "Pull requests that wait for others" below).
+Each edge from an issue to an issue that blocks it, from when it started to when it ended, or to no end while it stays (LINUX-2194 R26; dependency edges with their since-when), from two kinds of Dispatch record. Migration `20261222070702_acceptance_edges` made the view from the first; `20261222075634_prerequisite_edges` makes it again with the second (see "Pull requests that wait for others" below). `20261223110000_blocker_waits_stored` stores both: the view reads the newest whole snapshot of `events.issue_blocked_by_edge_rows`, so an edge reaches it within a minute and the time a refresh runs (see "The blockers' waits and the blocked-by edges are stored" under "Document versions, prompts, releases and blockers").
 
 - **The issue's `blocked_by` set** (`source` `blocked_by`). Every `issue.created`, `issue.updated` and `issue.closed` carries the whole issue after its write, so an edge's history is the sets those events carry in the order Dispatch wrote them (`issued_at`, then `event_id`). Dispatch keeps such an edge as a link between two issues (its `issue_links` table, kind `blocked_by`, whose target is an issue). A stacked prerequisite recorded as a blocker keeps its edge after it is removed, with when it was added and removed and by whom.
 - **A pull request that waits for another** (`source` `waits_for_layer` or `stack_lending`), which Dispatch records apart from any `blocked_by` link: a merge bot group leaves a pull request out because it waits for the layer below it (`merge_bot_groups.left_out`, reason `waits_for_layer`, the lower layer in `behind`), and the merge window lends a ready upper layer's rank to the open lower layer it waits for (`merge_window_stack_lending`). The edge runs from the waiting pull request's issue to the issue of the pull request it waits for, each the issue its project's newest credit names (`events.pull_request_credits`), from the record that started the wait to the record that ended it (`events.pull_request_prerequisites`). A wait between two pull requests of one issue, or of a pull request credited to no issue, makes no edge.
@@ -3603,6 +3638,53 @@ Each edge from an issue to an issue that blocks it, from when it started to when
 | `repo` | `String` | For a pull request's wait, the repository, `owner/name` in lower case; empty for `blocked_by`. |
 | `pull_request` | `UInt64` | For a pull request's wait, the waiting pull request; 0 for `blocked_by`. |
 | `blocker_pull_request` | `UInt64` | For a pull request's wait, the pull request it waits for; 0 for `blocked_by`. |
+
+### events.issue_blocked_by_edges_rules
+
+The rules of `events.issue_blocked_by_edges` for every issue, as `20261222075634_prerequisite_edges` wrote them, which `events.issue_blocked_by_edge_rows_refresh` stores. Only `legion_dispatch_reader` reads it.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.issue_blocked_by_edges`. |
+| `issue_key` | `String` | As `events.issue_blocked_by_edges`. |
+| `blocker_key` | `String` | As `events.issue_blocked_by_edges`. |
+| `blocker_project` | `String` | As `events.issue_blocked_by_edges`. |
+| `from_at` | `DateTime64(3, 'UTC')` | As `events.issue_blocked_by_edges`. |
+| `to_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.issue_blocked_by_edges`. |
+| `open` | `UInt8` | As `events.issue_blocked_by_edges`. |
+| `added_event_id` | `UInt64` | As `events.issue_blocked_by_edges`. |
+| `added_by` | `String` | As `events.issue_blocked_by_edges`. |
+| `removed_event_id` | `UInt64` | As `events.issue_blocked_by_edges`. |
+| `removed_by` | `String` | As `events.issue_blocked_by_edges`. |
+| `source` | `String` | As `events.issue_blocked_by_edges`. |
+| `repo` | `String` | As `events.issue_blocked_by_edges`. |
+| `pull_request` | `UInt64` | As `events.issue_blocked_by_edges`. |
+| `blocker_pull_request` | `UInt64` | As `events.issue_blocked_by_edges`. |
+
+### events.issue_blocked_by_edge_rows
+
+The snapshots of every issue's blocked-by edges, which `events.issue_blocked_by_edge_rows_refresh` appends every minute from `events.issue_blocked_by_edges_rules`, one snapshot a refresh, and which `events.issue_blocked_by_edges` reads. Sorted by the snapshot, then by project, issue, blocker and start. Each snapshot has one header row more, with the empty project and issue key. A snapshot is dropped about an hour after it is stored (TTL with `ttl_only_drop_parts`, one partition an hour). Only `legion_dispatch_reader` reads it.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `snapshot_at` | `DateTime64(3, 'UTC')` | When the refresh that stored the snapshot started. |
+| `snapshot_id` | `LowCardinality(String)` | That refresh's query ID, the same in each row of the snapshot. |
+| `snapshot_rows` | `UInt64` | In the header row, the number of rows the snapshot holds, the header among them; 0 in every other row. A reader reads a snapshot only once it holds that many rows. |
+| `project` | `LowCardinality(String)` | As `events.issue_blocked_by_edges`. |
+| `issue_key` | `String` | As `events.issue_blocked_by_edges`. |
+| `blocker_key` | `String` | As `events.issue_blocked_by_edges`. |
+| `blocker_project` | `String` | As `events.issue_blocked_by_edges`. |
+| `from_at` | `DateTime64(3, 'UTC')` | As `events.issue_blocked_by_edges`. |
+| `to_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.issue_blocked_by_edges`. |
+| `open` | `UInt8` | As `events.issue_blocked_by_edges`. |
+| `added_event_id` | `UInt64` | As `events.issue_blocked_by_edges`. |
+| `added_by` | `String` | As `events.issue_blocked_by_edges`. |
+| `removed_event_id` | `UInt64` | As `events.issue_blocked_by_edges`. |
+| `removed_by` | `String` | As `events.issue_blocked_by_edges`. |
+| `source` | `String` | As `events.issue_blocked_by_edges`. |
+| `repo` | `String` | As `events.issue_blocked_by_edges`. |
+| `pull_request` | `UInt64` | As `events.issue_blocked_by_edges`. |
+| `blocker_pull_request` | `UInt64` | As `events.issue_blocked_by_edges`. |
 
 ### events.issue_check_results_public
 
