@@ -23,8 +23,10 @@ func newRuntimeCommand(stdout io.Writer) *cobra.Command {
 	var configPath, key, issue string
 	resolve := &cobra.Command{
 		Use:   "resolve",
-		Short: "Show the work and prompt for a runtime handle or an issue architect",
-		Args:  noArguments,
+		Short: "Render a runtime launch prompt without starting a session",
+		Long: "Use --handle HANDLE with the runtime handle from a session request. " +
+			"Use --issue KEY --architect to render the architect's prompt from the current work record.",
+		Args: noArguments,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := config.LoadForValidation(configPath, nil)
 			if err != nil {
@@ -103,7 +105,7 @@ func newRuntimeCommand(stdout io.Writer) *cobra.Command {
 	resolve.Flags().StringVar(&configPath, "config", "legion.yaml", "Legion configuration")
 	resolve.Flags().StringVar(&key, "handle", "", "Dispatch runtime handle")
 	resolve.Flags().StringVar(&issue, "issue", "", "Dispatch issue key for the architect")
-	resolve.Flags().Bool("architect", false, "Resolve the architect's start from its work record")
+	resolve.Flags().Bool("architect", false, "Read the issue selected by --issue and render its architect prompt")
 	resolve.MarkFlagsRequiredTogether("issue", "architect")
 	resolve.MarkFlagsMutuallyExclusive("handle", "issue")
 	resolve.MarkFlagsOneRequired("handle", "issue")

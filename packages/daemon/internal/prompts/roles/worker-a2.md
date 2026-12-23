@@ -11,6 +11,6 @@ If the receipt says `late: true`, Dispatch kept the report as history. It does n
 
 When the architect asks you to archive unmerged work before cancellation:
 
-1. Push the work's head and a lightweight tag named `legion-cancelled/<opaque-work-id>/<head-sha>`. Use the original request ID as the opaque work ID.
+1. Read the work's head commit. Create a lightweight tag `legion-cancelled/REQUEST/HEAD` at that commit. Use this session's `LEGION_SESSION_REQUEST_ID` for `REQUEST` and the full commit ID for `HEAD`. Push the branch head and the tag to `origin`.
 2. Run `git ls-remote origin refs/tags/TAG` with your tag in place of `TAG`. Check that the tag points to the retained commit.
-3. Record the repository, revision and tag in a `dispatch comment` on the issue. Send that evidence link to the architect with `envoy_send`. The archive is recorded when the architect can read the evidence and the remote tag.
+3. Record the repository, commit and full `refs/tags/` ref with `dispatch comment` on the issue whose architect requested the archive. Send the comment link to that architect with `envoy_send`. Finish this step when Dispatch records the comment and `origin` holds the tag. The architect checks the evidence before cancelling.
