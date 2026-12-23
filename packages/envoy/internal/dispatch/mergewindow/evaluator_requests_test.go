@@ -17,16 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// seenRequest is one HTTP request the recorder saw reach the fake GitHub: its method, the path
-// GitHub answered it at, the credential it carried, and the status GitHub answered.
 type seenRequest struct {
 	method, path, token string
 	status              int
 }
 
-// requestRecorder is the transport of the evaluator's own client. It records every request the
-// fake GitHub receives, whatever context made it, so the test reads what GitHub saw rather than
-// what the evaluator says it counted.
 type requestRecorder struct {
 	mu   sync.Mutex
 	seen []seenRequest
@@ -45,15 +40,12 @@ func (r *requestRecorder) RoundTrip(request *http.Request) (*http.Response, erro
 	return response, err
 }
 
-// requests is every request recorded so far.
 func (r *requestRecorder) requests() []seenRequest {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.seen)
 }
 
-// loggedRequestCount is one entry of a pass log's `requests` field, read back as the log carries
-// it. The evaluator and reconcile use the same fields.
 type loggedRequestCount struct {
 	Endpoint     string `json:"endpoint"`
 	Repository   string `json:"repository"`
@@ -62,7 +54,6 @@ type loggedRequestCount struct {
 	Count        int    `json:"count"`
 }
 
-// githubEndpoint names the evaluator routes the fake GitHub receives, without object names.
 func githubEndpoint(path string) (template string, installation int64) {
 	const repo = "/repos/{owner}/{repo}"
 	switch {
@@ -96,10 +87,6 @@ func githubEndpoint(path string) (template string, installation int64) {
 	return "/{other}", 0
 }
 
-// countsOf is what the pass log must hold for the requests the recorder saw: one entry per
-// endpoint, repository, App installation and answer, with the number of requests of that key, in
-// the order the evaluator writes them. A request that carries a token the fake minted is of the
-// fake's one installation, 1; one that carries the App's own JWT names none.
 func countsOf(gh *mergewindowtest.GitHub, seen []seenRequest) []loggedRequestCount {
 	totals := map[loggedRequestCount]int{}
 	for _, request := range seen {
@@ -125,22 +112,13 @@ func countsOf(gh *mergewindowtest.GitHub, seen []seenRequest) []loggedRequestCou
 	return counts
 }
 
-// Each pass counts every GitHub request it makes, by endpoint, repository, App installation and
-// answer (dispatch://INFRA-6534/spec#b-r-rate-first), and logs them on every return once it may
-// call GitHub: its token mints, the App identity read, the check-run reads and the check-run
-// writes, the one GitHub refuses among them, and the reads of a check-token mint that fails.
 func TestEvaluatorPassCountsEachRequest(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	for _, row := range []struct {
-		name string
-		// arrange readies the window before the measured pass.
-		arrange func(x *pair)
-		// kinds are the requests the measured pass must make: a count of nothing matches a log of
-		// nothing, so a pass that made none of them proves nothing.
-		kinds []string
-		// noChecksWrite is whether the measured pass's check-token mint fails because the App
-		// lacks Checks write (githubapp.ErrNoChecksWrite), which its one error line says.
+		name          string
+		arrange       func(x *pair)
+		kinds         []string
 		noChecksWrite bool
 	}{
 		{
@@ -149,17 +127,10 @@ func TestEvaluatorPassCountsEachRequest(t *testing.T) {
 				h := x.h
 				h.Approve(2, x.q)
 				h.Pass()
-				// A create whose answer is lost leaves an unresolved write, so the measured pass
-				// reads the App's identity and the head's check runs before it writes anything.
-				// That read finds the lost success by its external_id, and P is held again after
-				// it, so the measured pass still creates at P.
 				h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "success", LoseResponse: true})
 				h.Settle(2, x.q, "ci-ok")
 				h.Pass()
-				// P is read once GitHub can no longer be making a run of the lost create.
 				h.Clock.Advance(mergewindow.CreateLands)
-				// Q at a new head gives the measured pass a create GitHub takes beside the one
-				// it refuses.
 				q2 := h.Commit(x.q, "q edits s again", map[string]string{"s.txt": "q2\n"})
 				h.Push(2, q2)
 				h.Settle(2, q2)
@@ -175,8 +146,6 @@ func TestEvaluatorPassCountsEachRequest(t *testing.T) {
 				x.h.Approve(2, x.q)
 				x.h.GitHub.SetChecksPermission("read")
 			},
-			// The installation's answer carries its grant, which the client keeps
-			// (githubapp.Client.installation), so a cold mint reads the grant from there.
 			kinds:         []string{"installation read"},
 			noChecksWrite: true,
 		},
@@ -189,9 +158,6 @@ func TestEvaluatorPassCountsEachRequest(t *testing.T) {
 
 			var logged logtest.Buffer
 			recorder := &requestRecorder{}
-			// Another process's evaluator of the same window, holding none of the setup's
-			// tokens or grants, so the measured pass mints its own and the recorder sees every
-			// request that pass makes.
 			counted := replica(h.Evaluator)
 			counted.Log = slog.New(slog.NewJSONHandler(&logged, nil))
 			counted.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: recorder}))

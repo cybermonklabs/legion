@@ -16,18 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// goldenPartsFile is the per-issue parts the base's window aggregation (metrics.Compute, which
-// this branch deleted) takes from each finished issue: 8f6e8562's answers, recorded on a checkout
-// of that base head with the seeder (legion/legiontest) of 02a7b3c6 and the recorder
-// legion/metrics/golden_record_test.go of 8a78cf55, which this branch has since deleted. They were
-// 02a7b3c6's answers until the base changed its rules on purpose (8beac41a07, 687c7048d5,
-// 2eed8f979e, 22bd759ecb, e2a409a4f5, 9f994275a7), so the oracle is the base's own code over the
-// same history. A work-time row's out_of_workflow_hours is no stored part (issue_facts has no
-// column for it), so nothing here reads it.
 var goldenPartsFile = filepath.Join("..", "legion", "metrics", "testdata", "golden_issue_parts.json")
 
-// goldenParts is that file: the history it was recorded over and each finished issue's parts, in
-// the shapes the base head's report wrote them.
 type goldenParts struct {
 	Head string `json:"head"`
 	Spec struct {
@@ -45,8 +35,6 @@ type goldenParts struct {
 	} `json:"issues"`
 }
 
-// goldenWorkTime is one issue's work-time row as the golden file holds it. The hours in backlog or
-// icebox are read under the key the recorded file holds them by, which stays as it was recorded.
 type goldenWorkTime struct {
 	Root                 bool       `json:"root"`
 	StartedAt            time.Time  `json:"started_at"`
@@ -57,9 +45,6 @@ type goldenWorkTime struct {
 	QueuedHours          float64    `json:"queued_hours"`
 }
 
-// goldenBar is one bar of one issue as the golden file holds it: the bar of a population of that
-// issue alone, so its median per issue is the issue's own hours on it and its issues are one or
-// none.
 type goldenBar struct {
 	Role                string           `json:"role"`
 	Hours               float64          `json:"hours"`
@@ -68,7 +53,6 @@ type goldenBar struct {
 	Segments            metrics.Segments `json:"segments"`
 }
 
-// goldenRework is one issue's rework row as the golden file holds it.
 type goldenRework struct {
 	ReviewRounds                int     `json:"review_rounds"`
 	SentBack                    bool    `json:"sent_back"`
@@ -76,18 +60,8 @@ type goldenRework struct {
 	TestingHoursAfterFirst      float64 `json:"testing_hours_after_first_review"`
 }
 
-// goldenHoursTolerance is how far a stored hour figure may stand from the recorded one: the
-// spec's 0.1 hour. Every count, flag, key and moment is compared exactly.
 const goldenHoursTolerance = 0.1
 
-// TestEveryStoredPartEqualsTheWindowAggregationsPartAtTheBaseHead: for the history the golden
-// file was recorded over, every per-issue value the facts store, written by WriteProject and read
-// back with every column (readWhole), equals the part the base head's window aggregation took
-// from that issue: the work-time row, each of the seven bars with its five segments, the rework
-// row, the children and the tree. A part that moves when the code that computes it is split out
-// of the aggregation fails here, whichever of the stored columns it lands in, wherever the
-// recorded history holds a value other than 0 for it: a column the history holds 0 for in every
-// issue (as it does for several segments) shows only that the stored value is 0 there too.
 func TestEveryStoredPartEqualsTheWindowAggregationsPartAtTheBaseHead(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(goldenPartsFile)
@@ -174,8 +148,6 @@ func TestEveryStoredPartEqualsTheWindowAggregationsPartAtTheBaseHead(t *testing.
 		check.issues, check.values, check.differ, check.widest)
 }
 
-// goldenIssueCount is the bar's issue count for one issue: one where any of its bar spans fall
-// on the bar, which is what a bar's issue count counts for an issue alone.
 func goldenIssueCount(part metrics.BarPart) int {
 	if part.HoldsHours {
 		return 1
@@ -183,8 +155,6 @@ func goldenIssueCount(part metrics.BarPart) int {
 	return 0
 }
 
-// goldenCheck compares one issue's stored values with its recorded parts, counting what it
-// compared, what differed and the largest hour difference it saw.
 type goldenCheck struct {
 	t      *testing.T
 	issue  string
