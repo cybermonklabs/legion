@@ -786,6 +786,14 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 			}
 		}
 	}
+	// A death's relaunch ends at its turn as that death would end now, which is how the boot's
+	// replay of the same death ends it (relaunchRecordedDeath): its issue may have begun to wait on
+	// its open children while it waited.
+	if waiting.deathRelaunch {
+		if retired, err := m.retireWhileChildrenWait(ctx); retired {
+			return err
+		}
+	}
 	// The park held a launch written launching with no process for as long as its wait, which
 	// over a wave is tens of minutes, and the start it was raised for may be of work its issue has
 	// left since: such a start starts no process unless the claim holds a task of work its issue
@@ -1217,6 +1225,9 @@ func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
 	// estimates the zero time.
 	due := waiting.due()
 	m.wake = nil
+	// The launch runs for the operator's task, which is queued only after it, so it is no death's
+	// relaunch for a wait on the claim's open children to retire (retireWhileChildrenWait).
+	waiting.deathRelaunch = false
 	m.disarm(TimerWake)
 	m.log.Info("supervise: an operator's task reached a claim whose paced launch waits over the process it replaces; that launch runs now and the task goes to the process it starts",
 		"kind", waiting.kind, "due", due, "state", m.claim.State)
@@ -1251,8 +1262,9 @@ func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
 // (runParkedLaunchNow): its place is given up, the turn it would have taken going to the wake
 // behind it, and the daemon is told the launch is let out now (tellWaitEnded). Nor is it judged by the
 // workflow start it was raised for: the operator's request is judged by nothing, so the claim's
-// start is cleared (Claim.Start), and neither runWake nor the end of a later wait of the same launch
-// ends it for that start's work.
+// start is cleared (Claim.Start), the wake is no death's relaunch for a wait on the claim's open
+// children to retire (wake.deathRelaunch), and neither runWake nor the end of a later wait of the
+// same launch ends it for that start's work.
 func (m *Machine) runDroppedLaunchForRetry(ctx context.Context, ev Event, dropped *wake) (ran bool, err error) {
 	if asked, retry := ev.(RequestAskedRetry); !retry || asked.By != SuspendedByOperator || dropped == nil || m.held != nil {
 		return false, nil
@@ -1267,7 +1279,7 @@ func (m *Machine) runDroppedLaunchForRetry(ctx context.Context, ev Event, droppe
 	m.log.Info("supervise: an operator's retry reached a claim whose paced launch waits over no process; that launch runs now",
 		"kind", dropped.kind, "due", dropped.due(), "state", dropped.state)
 	dropped.leave()
-	m.claim.State, m.claim.Start = StateLaunching, StartWork{}
+	m.claim.State, m.claim.Start, dropped.deathRelaunch = StateLaunching, StartWork{}, false
 	m.tellWaitEnded(m.deps.Clock.Now())
 	return true, m.runWake(ctx, dropped, false)
 }

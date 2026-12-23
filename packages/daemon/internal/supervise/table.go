@@ -1622,9 +1622,10 @@ func fillTable(t *builder) {
 
 	// The turn the wake pacing gave a launch it held back. A claim with no process of its own
 	// waits launching; one whose process still runs waits in the state the wake found it, which
-	// is every other live state.
+	// is every other live state. A death's relaunch whose issue began to wait on its open children
+	// meanwhile is retired at its turn instead (runWake, retireWhileChildrenWait).
 	t.row(onWakeTimer, "the wake the pacing held runs its launch now, or a suspension held meanwhile ends it instead", wakeNow,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, live...)
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateRetired}, live...)
 	t.ignore(onWakeTimer, "no wake is waiting: a paced wake of a claim with no process is written launching before it waits, and a suspension, a failure, a retirement and an undecided pane each leave the claim without one",
 		processless...)
 
@@ -1632,9 +1633,10 @@ func fillTable(t *builder) {
 	// with no process of its own waits launching for it; one whose process still runs waits in
 	// the state the gate found it, which is every other live state. The stop ends the claim
 	// suspended, or holds it for a turn's deadline of now (holdSuspension); a launch whose pause
-	// has ended by then goes to the pacing instead, and may launch here (letOutHeldLaunch).
+	// has ended by then goes to the pacing instead, and may launch here, or be retired as at a
+	// wake's turn (letOutHeldLaunch, runWake).
 	t.row(onPauseTimer, "the gate held this claim's launch while the project is paused: stop the claim for the pause, or let the launch out if the pause is over", pauseStopDue,
-		[]ClaimState{StateSuspended, StateLaunching, StateFailed}, live...)
+		[]ClaimState{StateSuspended, StateLaunching, StateFailed, StateRetired}, live...)
 	t.ignore(onPauseTimer, "no launch is held by the pause's gate: a claim with no process it holds is written launching, and a suspension, a failure, a retirement and an undecided pane each leave the claim without one",
 		processless...)
 
@@ -1902,10 +1904,11 @@ func fillTable(t *builder) {
 	// The project's resume, which the daemon posts to every machine of the project (ResumePause),
 	// so every state takes it. A claim that holds nothing of the pause it names is changed by
 	// nothing but the send of the task it holds (sendPending); one whose held launch is let out
-	// launches, or fails, or is suspended by a tree whose cleanup is reserved, as a wake's turn is
-	// (runWake), and one that is sent its task can be found in a turn already (sendPending).
+	// launches, or fails, or is suspended by a tree whose cleanup is reserved, or is retired, as a
+	// wake's turn is (runWake), and one that is sent its task can be found in a turn already
+	// (sendPending).
 	t.row(onResumePause, "the project's pause is over: drop that pause's held suspension, let out the launch its gate held, and send the task that waits", resumePause,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, slices.Concat(live, processless)...)
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking, StateRetired}, slices.Concat(live, processless)...)
 
 	// A wake for a waiting Envoy message reaching the claim (MessageMarked). The mark decides nothing
 	// but the queue a paced wake of the claim waits in (WakeQueue), so every state takes the event and

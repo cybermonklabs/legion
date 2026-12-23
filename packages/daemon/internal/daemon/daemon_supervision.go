@@ -728,7 +728,7 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 	deaths := recordedDeaths(s.claims)
 	s.refreshStalePlugins(s.supervisor.ctx, slices.DeleteFunc(slices.Clone(s.claims), func(c supervise.Claim) bool { return slices.Contains(deaths, c.Token) }), "boot")
 	if len(deaths) > 0 {
-		s.log.Info("supervise: the previous daemon found these claims' processes dead and their relaunches waiting; this boot raises each relaunch again",
+		s.log.Info("supervise: the previous daemon found these claims' processes dead and their relaunches waiting; this boot raises each relaunch again, or retires a claim whose issue now waits on its open children and that works none of its running steps",
 			"claims", len(deaths))
 	}
 	if len(unfinished) > 0 || len(deaths) > 0 {

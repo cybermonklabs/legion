@@ -123,9 +123,9 @@ That is chosen: the role cannot fix a cause outside its pod, and charging such e
 Such an end ends the turn it interrupted, as a charged death does, since the agent that turn belonged to is gone and never ends it, so a later death of the relaunched agent is not charged against that turn.
 Each claim writes its own line for what it got, at info:
 `supervise: the claim's pod ended from outside it; continued in its own session and charged nothing`, with `starting`, which says whether the claim's agent was still starting when its pod ended, and the `detail` of the reading.
-While the pod's issue waits on its open children, the daemon continues only its architect and each role that holds a task of the issue's work.
+While the pod's issue waits on its open children, the daemon continues only its architect, each role that holds a task of the issue's work, and each worker of a running step of another task of the issue.
 Any other role is retired with its session instead, charged nothing, and writes no such line.
-The start that ends the wait launches that role again.
+The next start of that role launches it in its kept session; for the worker of the step the wait holds, that is the start that ends the wait.
 
 An end of neither reading is one of the pod's own, or one the daemon cannot place.
 An end of neither reading is counted as before this release, as a stop of each role's process the pod ran ([Liveness rules](liveness-rules.md#liveness-rules)):

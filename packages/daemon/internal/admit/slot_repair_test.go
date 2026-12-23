@@ -630,3 +630,38 @@ func TestTheRetryOfAStoppedWorkerKeepsTheStartItWrote(t *testing.T) {
 		t.Fatalf("the starts %s owes after the pass = %+v, want the retry's own row, task and all: %s", row.key, owed, row.why)
 	}
 }
+
+// The stop rule keeps the start the return out of awaiting_children wrote for a worker retired
+// after the row was written. The wait on the issue's open children retires its worker at the end
+// of its process (supervise's retireWhileChildrenWait), and that retirement can land inside the
+// pass that writes the return, which commits the wait's end only with all its writes, so its mark
+// is above the row's. The second pass here reads the state such a pass leaves for the stop rule.
+//
+// The negative control is stopOutlivedStart without its ReturnsFromChildren term: the second pass
+// then ends the row and takes the parent out of the waiting line.
+func TestTheReturnsStartOfAWorkerTheWaitRetiredIsKept(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := quiet(t, 1)
+	// The cap's one slot is taken, so the return's start waits for a slot and stays owed.
+	seedStarted(t, pool, spFiller, phase.Implementing, nil)
+	spWaiting(t, pool, spParent, phase.Implementing, "Continue LEGION-300. Issue: LEGION-300. Phase: implementing.", "a review asked for changes", nil)
+	seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
+	seedMirrorChild(t, pool, spChild, "done", spParent)
+	token := putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateIdle, "")
+
+	spPass(t, pool, admission)
+
+	if owed := theOwedStart(t, pool, spParent); !owed.ReturnsFromChildren || owed.Claim != token {
+		t.Fatalf("the start %s owes after the return = %+v, want the return's start of %s", spParent, owed, token)
+	}
+	if _, err := pool.Exec(context.Background(), `update claims set state = $2 where token = $1`, string(token), string(supervise.StateRetired)); err != nil {
+		t.Fatalf("retire %s: %v", token, err)
+	}
+	markStopAfterTheRow(t, pool, spParent, token)
+
+	spPass(t, pool, admission)
+
+	assertOwedAfterThePass(t, pool, owedRepairRow{key: spParent, kept: true,
+		why: "the return's start is what starts the worker the wait retired, so the stop rule keeps it"})
+}

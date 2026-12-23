@@ -857,14 +857,32 @@ func (w *workflowRuntime) phaseRole(ctx context.Context, key string) (claim.Role
 	return "", nil
 }
 
-// waitsOnChildren answers supervise's Deps.WaitsOnChildren from the issue record
-// (record.Issue.WaitsOnChildren), false for an issue the daemon does not record.
-func (w *workflowRuntime) waitsOnChildren(ctx context.Context, key string) (bool, error) {
-	issue, err := w.recordedIssue(ctx, key)
-	if err != nil {
-		return false, fmt.Errorf("read %s for its wait on its open children: %w", key, err)
+// waitsOnChildren answers supervise's Deps.WaitsOnChildren from the issue record: c's issue waits
+// on its open children (record.Issue.WaitsOnChildren) and c works none of its running steps
+// (workflow.WorksItsRolesStep), the steps of its tasks the wait does not hold. An issue the
+// daemon does not record waits on nothing.
+func (w *workflowRuntime) waitsOnChildren(ctx context.Context, c supervise.Claim) (bool, error) {
+	waits := false
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := w.records.Issue(ctx, tx, c.Issue)
+		if err != nil || issue == nil || !issue.WaitsOnChildren() {
+			return err
+		}
+		runs, err := w.records.Runs(ctx, tx, []string{issue.Key})
+		if err != nil {
+			return err
+		}
+		for _, step := range issue.Running {
+			if workflow.WorksItsRolesStep(c, *issue, step, runs) {
+				return nil
+			}
+		}
+		waits = true
+		return nil
+	}); err != nil {
+		return false, fmt.Errorf("read %s for its wait on its open children: %w", c.Issue, err)
 	}
-	return issue != nil && issue.WaitsOnChildren(), nil
+	return waits, nil
 }
 
 // reconcile takes Dispatch's bounded boot read to admission. Only admission acts on a snapshot:

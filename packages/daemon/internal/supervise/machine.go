@@ -1651,12 +1651,12 @@ type Deps struct {
 	// and read as no phase worker, so the start waits in the order of claim.Roles. nil is a daemon
 	// with no workflow, where no role is the phase worker.
 	PhaseRole func(ctx context.Context, issue string) (claim.Role, error)
-	// WaitsOnChildren says whether issue waits on its open Dispatch children, the wait in which only
-	// its architect is relaunched (retiresWhileChildrenWait). It is internal/daemon's
-	// workflowRuntime.waitsOnChildren, over record.Issue.WaitsOnChildren, false for an issue the
-	// daemon does not record; an error is logged and read as no wait. nil is a daemon with no
-	// workflow, where no issue waits.
-	WaitsOnChildren func(ctx context.Context, issue string) (bool, error)
+	// WaitsOnChildren says whether c's issue waits on its open Dispatch children and c works none
+	// of the issue's running steps, so the wait stopped c's work (retiresWhileChildrenWait). It is
+	// internal/daemon's workflowRuntime.waitsOnChildren, over record.Issue.WaitsOnChildren and
+	// workflow.WorksItsRolesStep, false for an issue the daemon does not record; an error is
+	// logged and read as no wait. nil is a daemon with no workflow, where no issue waits.
+	WaitsOnChildren func(ctx context.Context, c Claim) (bool, error)
 	// Secrets is the secrets broker's enrollment routes for the runtime's pods. nil
 	// deploys with no broker: no identity is kept, and nothing is enrolled or revoked.
 	Secrets Enroller
@@ -6744,20 +6744,18 @@ func (m *Machine) stopPrevious(ctx context.Context) error {
 	return nil
 }
 
-// retiresWhileChildrenWait is whether retireWhileChildrenWait retires the claim. While its issue
-// waits on its open children only the architect is relaunched: the wait stopped every other
-// role's work, and the start the wait's end writes launches that role again by its token. A claim
-// that holds a task of work its issue still holds is relaunched for it; its callers take the task
-// back first, so a task whose turn the end cut off counts. A held suspension ends in that
-// suspension (endHeld).
+// retiresWhileChildrenWait is whether retireWhileChildrenWait retires the claim. The next start of
+// that role launches it in its kept session; for the worker of the step the wait holds, that is
+// the start that ends the wait. Its callers take the task back first, so a task whose turn the end
+// cut off counts (pendingWorkHolds).
 func (m *Machine) retiresWhileChildrenWait(ctx context.Context) bool {
 	if m.claim.Role == claim.RoleArchitect || m.claim.Role == claim.RoleController ||
 		m.held != nil || m.deps.WaitsOnChildren == nil {
 		return false
 	}
-	waits, err := m.deps.WaitsOnChildren(ctx, m.claim.Issue)
+	waits, err := m.deps.WaitsOnChildren(ctx, m.claim)
 	if err != nil {
-		m.log.Warn("supervise: the read of whether the claim's issue waits on its open children failed; relaunching the claim", "error", err)
+		m.log.Warn("supervise: the read of whether the claim's issue waits on its open children failed; deciding the end as for an issue that does not wait", "error", err)
 		return false
 	}
 	if !waits {
@@ -6765,20 +6763,20 @@ func (m *Machine) retiresWhileChildrenWait(ctx context.Context) bool {
 	}
 	holds, err := m.pendingWorkHolds(ctx)
 	if err != nil {
-		m.log.Warn("supervise: the read of whether the task the claim holds is still its issue's work failed; relaunching the claim", "error", err)
+		m.log.Warn("supervise: the read of whether the task the claim holds is still its issue's work failed; deciding the end as for an issue that does not wait", "error", err)
 		return false
 	}
 	return !holds
 }
 
 // retireWhileChildrenWait retires the claim, charged nothing, where retiresWhileChildrenWait says
-// so, as a worker's exit retires it (exit), and answers whether it did. The retirement's write
-// carries the end's record, so it records nothing more (noEnd).
+// so, and answers whether it did. The end's record is made already, so the retirement records
+// nothing more (noEnd).
 func (m *Machine) retireWhileChildrenWait(ctx context.Context) (bool, error) {
 	if !m.retiresWhileChildrenWait(ctx) {
 		return false, nil
 	}
-	m.log.Info("supervise: the process of a claim of an issue that waits on its open children ended, and only the architect is relaunched; the claim is retired with its session, nothing charged")
+	m.log.Info("supervise: the claim's process ended while its issue waits on its open children, and the claim works none of the issue's running steps; the claim is retired with its session kept, nothing charged")
 	return true, m.retire(ctx, noEnd, releaseOwed)
 }
 
@@ -7009,9 +7007,11 @@ func (m *Machine) relaunchDeath(raise func() error) error {
 // nothing of a hold.
 //
 // It writes one line for each claim whose relaunch it raises or moves, which is what the boot's
-// count of recorded deaths is read against; endedFromOutside on that line says whether the end
-// it relaunches is one from outside the pod. The line of such an end carries no lastDeathCause:
-// the claim's last death cause is none, or an older death's, and names nothing of this end.
+// count of recorded deaths is read against, and a claim it retires instead
+// (retireWhileChildrenWait) writes the retirement's line; endedFromOutside on the relaunch's line
+// says whether the end it relaunches is one from outside the pod. The line of such an end carries
+// no lastDeathCause: the claim's last death cause is none, or an older death's, and names nothing
+// of this end.
 func relaunchRecordedDeath(m *Machine, ctx context.Context, ev Event) error {
 	recorded := ev.(RecordedDeath)
 	outside := m.claim.decidedFromOutside()

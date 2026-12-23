@@ -510,6 +510,18 @@ func queuedStartStandsSQL(row string) string {
 			` and (`+task+` = '' or r.task = `+task+`)`) + `)`
 }
 
+// queuedStartReturnsSQL is whether the queued row is a start the return out of awaiting_children
+// wrote (workflow's ReturnFromChildren): the run of the row's actual claim, at the row's generation,
+// that keeps the row's entry was raised from awaiting_children by a move back (RunEntry.From,
+// RunEntry.MovedBack). Admission projects it beside each owed row (OwedStarts).
+func queuedStartReturnsSQL(row string) string {
+	return `exists (select 1 from step_starts r where r.issue = ` + row + `.issue
+		and r.generation = coalesce((` + row + `.payload->>'generation')::bigint, 0)
+		and r.claim = ` + queuedStartClaimSQL(row) + `
+		and r.entry = coalesce((` + row + `.payload->>'entry')::bigint, 0)
+		and r.entry_from = '` + string(phase.AwaitingChildren) + `' and r.entry_moved_back)`
+}
+
 // runColumns is every column of step_starts in the order scanRun reads them, and the role that
 // works the run (runRole) last. Each statement that reads them names the table step_starts with no
 // alias, as runRole names it.

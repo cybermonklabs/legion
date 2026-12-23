@@ -1,11 +1,13 @@
 kind: Fixed
 body: >-
-  While an issue waits on its open Dispatch children, the daemon relaunches only its architect when
-  a process of the issue ends: a death, an end from outside the pod, the daemon's replacement of
-  the pod, or the boot's replay of a decided death. A claim of another role, such as the
-  implementer or the planner, that holds no task of work the issue still holds is retired with its
-  session kept and nothing charged, as a worker's exit retires it, and the start the end of the
-  wait writes launches it again in that session.
+  While an issue waits on its open Dispatch children, the daemon no longer relaunches every role
+  whose process ends: at a death, an end from outside the pod, the daemon's replacement of the pod,
+  the boot's replay of a decided death, or the wake's turn of a death's relaunch. It still
+  relaunches the architect, a claim working a running step of the issue, and a claim holding a
+  task of work the issue still holds. Any other claim is retired with its session kept and nothing
+  charged. The next start of that role launches it in its kept session; for the worker of the step
+  the wait holds, that is the start that ends the wait, which admission keeps even when the claim
+  was retired after that start was written.
 time: 2026-12-23T10:27:04Z
 custom:
     Issue: waiting-parent-relaunch
