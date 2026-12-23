@@ -316,9 +316,9 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 
 	tag, err = tx.Exec(ctx, `with moved as (
 			delete from flow_merge_observations where project=(select project from issues where key=$1) and repo=lower($2)
-			returning project, number, first_recorded_at)
-		insert into flow_merge_observations (project, repo, number, first_recorded_at)
-		select project, lower($3), number, first_recorded_at from moved
+			returning project, number, issue, first_recorded_at)
+		insert into flow_merge_observations (project, repo, number, issue, first_recorded_at)
+		select project, lower($3), number, issue, first_recorded_at from moved
 		on conflict (project, repo, number) do update set first_recorded_at =
 			least(flow_merge_observations.first_recorded_at, excluded.first_recorded_at)`, issue, from, to)
 	if err != nil {

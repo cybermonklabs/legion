@@ -130,7 +130,7 @@ func TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld(t *te
 		left := renameLeft(t, ctx, tx, "LEGION", from)
 		if want := map[RenameTable]int{RenameTableIssues: 1, RenameTablePullRequests: 1, RenameTableClearedPullRequests: 1, RenameTableProductionChecks: 1,
 			RenameTableRepoNotes: 2, RenameTableMergeSnapshot: 2, RenameTablePullRequestLinks: 0, RenameTableOutbox: 0, RenameTableReviewAssignments: 0,
-			RenameTableCloseComments: 0}; !reflect.DeepEqual(left, want) {
+			RenameTableCloseComments: 0, RenameTableFlowRuns: 0, RenameTableFlowObservations: 0, RenameTableFlowLegacyRepos: 0}; !reflect.DeepEqual(left, want) {
 			t.Fatalf("rows on %s before the write = %v, want %v", from, left, want)
 		}
 	})
@@ -169,7 +169,7 @@ func TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld(t *te
 		}
 		none := map[RenameTable]int{RenameTableIssues: 0, RenameTablePullRequests: 0, RenameTableClearedPullRequests: 0, RenameTableProductionChecks: 0,
 			RenameTableRepoNotes: 0, RenameTableMergeSnapshot: 0, RenameTablePullRequestLinks: 0, RenameTableOutbox: 0, RenameTableReviewAssignments: 0,
-			RenameTableCloseComments: 0}
+			RenameTableCloseComments: 0, RenameTableFlowRuns: 0, RenameTableFlowObservations: 0, RenameTableFlowLegacyRepos: 0}
 		if left := renameLeft(t, ctx, tx, "LEGION", from); !reflect.DeepEqual(left, none) {
 			t.Fatalf("rows on %s after the write = %v, want none", from, left)
 		}

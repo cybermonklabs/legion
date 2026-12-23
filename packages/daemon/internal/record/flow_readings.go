@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 const FlowDeliveryWindow = 24 * time.Hour
@@ -16,6 +17,9 @@ const flowVisible = `(r.began_at <= $2 and (r.ended_at is null or r.ended_at > $
 	or r.delivered_at > $3 and r.delivered_at <= $2)`
 
 func (s *Postgres) FlowRunsTx(ctx context.Context, tx pgx.Tx, project string, at time.Time) ([]FlowRun, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select r.id, r.issue, coalesce(i.repo,''), r.began_at, r.ended_at, r.delivered_at, r.delivery_repo
 		from flow_runs r left join issues i on i.project=r.project and i.key=r.issue
 		where r.project=$1 and `+flowVisible+` order by r.id`, project, at, at.Add(-FlowDeliveryWindow))
@@ -73,6 +77,9 @@ func (s *Postgres) FlowReadingsTx(ctx context.Context, tx pgx.Tx, project string
 }
 
 func FlowRepositoriesTx(ctx context.Context, tx pgx.Tx, project string, at time.Time) ([]string, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select repo from (
 		select repo from issues where project=$1 and status <> all($4::text[]) and phase<>$5
 		union select i.repo from issues i join flow_runs r on r.issue=i.key and r.project=i.project
@@ -93,6 +100,9 @@ type FlowIssueFact struct {
 }
 
 func FlowIssueFactsTx(ctx context.Context, tx pgx.Tx, project string, at time.Time) ([]FlowIssueFact, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select i.key, i.repo, u.issue is not null, i.repo_change_pending<>'',
 		exists (select 1 from own_write_askers a where a.issue=i.key and a.requester<>'' and
 			(a.landed_seq > i.last_dispatch_seq or coalesce(a.landed_seq,0)=0 and a.reading_seq >= i.last_dispatch_seq))

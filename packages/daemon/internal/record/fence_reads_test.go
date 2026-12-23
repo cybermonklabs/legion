@@ -40,6 +40,8 @@ var listedFencedReads = []string{
 	"record HeldTodoWake", "record Postgres.OpenPullRequests", "record Postgres.HolderClaims",
 	"record Postgres.AllPhases", "record Postgres.GatedIssues", "record Postgres.UnfinishedLanes",
 	"record Postgres.PendingStatusWrites", "record Postgres.Assignments", "record Postgres.TreeTold",
+	"record Postgres.InitFlowBoot", "record Postgres.FlowRunsTx", "record Postgres.FlowReadingsTx",
+	"record FlowRepositoriesTx", "record FlowIssueFactsTx",
 }
 
 // argumentCalls calls each function that is no exported method, or whose SQL a zero argument does
@@ -49,6 +51,17 @@ var listedFencedReads = []string{
 func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) map[string]readCall {
 	blockerMerges := NewStoreWithBlockerMerges(testpg.Project, time.Hour, time.Now)
 	return map[string]readCall{
+		"record Postgres.InitFlowBoot": func(ctx context.Context, tx pgx.Tx) error {
+			return records.InitFlowBoot(ctx, tx, testpg.Project, time.Now())
+		},
+		"record FlowRepositoriesTx": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := FlowRepositoriesTx(ctx, tx, testpg.Project, time.Now())
+			return err
+		},
+		"record FlowIssueFactsTx": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := FlowIssueFactsTx(ctx, tx, testpg.Project, time.Now())
+			return err
+		},
 		"record Postgres.AdmitCloseComment": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.AdmitCloseComment(ctx, tx, NewCloseComment("A-1", "acme/widgets", 1, "closed"), time.Now())
 			return err

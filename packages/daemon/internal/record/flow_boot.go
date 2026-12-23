@@ -8,9 +8,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func (s *Postgres) InitFlowBoot(ctx context.Context, tx pgx.Tx, project string, at time.Time) error {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return err
+	}
 	if project == "" {
 		return nil
 	}
@@ -21,7 +25,7 @@ func (s *Postgres) InitFlowBoot(ctx context.Context, tx pgx.Tx, project string, 
 	if tag.RowsAffected() == 0 {
 		return nil
 	}
-	noteRecordWrite(ctx)
+	// Boot seeds private flow metadata without changing the admission block.
 	if err := s.seedFlowLegacy(ctx, tx, project); err != nil {
 		return err
 	}
@@ -45,13 +49,13 @@ func (s *Postgres) InitFlowBoot(ctx context.Context, tx pgx.Tx, project string, 
 func (s *Postgres) seedFlowLegacy(ctx context.Context, tx pgx.Tx, project string) error {
 	// A cleared row no longer says whether it was merged. Treat an undated replay of it as
 	// old rather than crediting a new run without evidence.
-	if _, err := tx.Exec(ctx, `insert into flow_merge_observations (project, repo, number, first_recorded_at)
-		select $1, lower(repo), number, '-infinity' from (
-			select p.repo, p.number from pull_requests p join issues i on i.key=p.issue where i.project=$1 and p.state='merged'
+	if _, err := tx.Exec(ctx, `insert into flow_merge_observations (project, repo, number, issue, first_recorded_at)
+		select $1, lower(repo), number, issue, '-infinity' from (
+			select p.repo, p.number, p.issue from pull_requests p join issues i on i.key=p.issue where i.project=$1 and p.state='merged'
 			union all
-			select p.repo, p.number from cleared_pull_requests p join issues i on i.key=p.issue where i.project=$1
+			select p.repo, p.number, p.issue from cleared_pull_requests p join issues i on i.key=p.issue where i.project=$1
 			union all
-			select coalesce(nullif(merge_repo,''), nullif(github_repo,''), repo), merge_number from issues
+			select coalesce(nullif(merge_repo,''), nullif(github_repo,''), repo), merge_number, key from issues
 			where project=$1 and merge_number is not null
 		) old where repo <> '' on conflict do nothing`, project); err != nil {
 		return fmt.Errorf("remember the merge observations of %s before the flow record: %w", project, err)

@@ -76,8 +76,8 @@ func (s *Postgres) OpenFlowRunOf(ctx context.Context, tx pgx.Tx, issue Issue) (*
 }
 
 func (s *Postgres) ObserveFlowMerge(ctx context.Context, tx pgx.Tx, project string, pr PullRequest, at time.Time) error {
-	tag, err := tx.Exec(ctx, `insert into flow_merge_observations (project, repo, number, first_recorded_at)
-		values ($1, lower($2), $3, $4) on conflict do nothing`, project, pr.Repo, pr.Number, at)
+	tag, err := tx.Exec(ctx, `insert into flow_merge_observations (project, repo, number, issue, first_recorded_at)
+		values ($1, lower($2), $3, $4, $5) on conflict do nothing`, project, pr.Repo, pr.Number, pr.Issue, at)
 	if err != nil {
 		return fmt.Errorf("record the first merge observation of %s#%d: %w", pr.Repo, pr.Number, err)
 	}

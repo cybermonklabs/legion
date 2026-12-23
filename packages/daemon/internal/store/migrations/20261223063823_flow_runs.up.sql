@@ -38,6 +38,7 @@ create table flow_merge_observations (
     project text not null,
     repo text not null check (repo = lower(repo)),
     number integer not null,
+    issue text not null,
     first_recorded_at timestamptz not null,
     primary key (project, repo, number)
 );
@@ -58,3 +59,24 @@ create table flow_unseeded (
     issue text not null,
     primary key (project, issue)
 );
+
+create trigger flow_runs_tree_fence after insert or update or delete on flow_runs
+    for each row execute function legion_tree_fence('issue', 'issue');
+create trigger flow_runs_truncate_fence before truncate on flow_runs
+    for each statement execute function legion_tree_fence();
+create trigger flow_merge_observations_tree_fence after insert or update or delete on flow_merge_observations
+    for each row execute function legion_tree_fence('issue', 'issue');
+create trigger flow_merge_observations_truncate_fence before truncate on flow_merge_observations
+    for each statement execute function legion_tree_fence();
+create trigger flow_unseeded_tree_fence after insert or update or delete on flow_unseeded
+    for each row execute function legion_tree_fence('issue', 'issue');
+create trigger flow_unseeded_truncate_fence before truncate on flow_unseeded
+    for each statement execute function legion_tree_fence();
+create trigger flow_boots_tree_fence after insert or update or delete on flow_boots
+    for each row execute function legion_tree_fence('exclusive');
+create trigger flow_boots_truncate_fence before truncate on flow_boots
+    for each statement execute function legion_tree_fence();
+create trigger flow_legacy_repos_tree_fence after insert or update or delete on flow_legacy_repos
+    for each row execute function legion_tree_fence('exclusive');
+create trigger flow_legacy_repos_truncate_fence before truncate on flow_legacy_repos
+    for each statement execute function legion_tree_fence();
