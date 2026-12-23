@@ -224,7 +224,7 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 	adminJS, err := jetstream.New(admin)
 	require.NoError(t, err)
 	configOf := func(name string) jetstream.ConsumerConfig {
-		return jetstream.ConsumerConfig{Durable: name, FilterSubject: "notifications.protected.fixture", AckPolicy: jetstream.AckExplicitPolicy}
+		return jetstream.ConsumerConfig{Durable: name, FilterSubject: bus.DispatchTopicPrefix + "protected.fixture", AckPolicy: jetstream.AckExplicitPolicy}
 	}
 	for _, name := range []string{"legion-go-INFRA-wake-project", "delivery-events"} {
 		_, err := adminJS.CreateConsumer(t.Context(), bus.Stream, configOf(name))
@@ -273,7 +273,7 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 		require.NoError(t, err)
 		consumer, err := js.CreateOrUpdateConsumer(t.Context(), bus.Stream, configOf(durable))
 		require.NoError(t, err)
-		_, err = adminJS.Publish(t.Context(), "notifications.protected.fixture", []byte("example message"))
+		_, err = adminJS.Publish(t.Context(), bus.DispatchTopicPrefix+"protected.fixture", []byte("example message"))
 		require.NoError(t, err)
 		batch, err := consumer.Fetch(1, jetstream.FetchMaxWait(testwait.Remaining(t, time.Second)))
 		require.NoError(t, err)
@@ -301,10 +301,10 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 				defer sub.Unsubscribe()
 				succeeds(t, client.Conn, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-machine",
 					map[string]any{"stream_name": bus.Stream, "config": nats.ConsumerConfig{
-						Durable: "listener-example-machine", FilterSubject: "notifications.protected.dispatch",
+						Durable: "listener-example-machine", FilterSubject: bus.DispatchTopicPrefix + "protected.dispatch",
 						DeliverSubject: inbox, AckPolicy: nats.AckExplicitPolicy,
 					}})
-				_, err = adminJS.Publish(t.Context(), "notifications.protected.dispatch", []byte("dispatch message"))
+				_, err = adminJS.Publish(t.Context(), bus.DispatchTopicPrefix+"protected.dispatch", []byte("dispatch message"))
 				require.NoError(t, err)
 				message, err := sub.NextMsgWithContext(testnats.Context(t))
 				require.NoError(t, err)
