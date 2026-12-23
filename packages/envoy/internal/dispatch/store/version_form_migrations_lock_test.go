@@ -154,14 +154,14 @@ func TestTheVersionPassMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 // versions just below the set can be another change's migrations.
 // The lock read names the control's lock on its table, and the runner, beside the
 // same held locks, queues behind them and gives up after its last attempt, naming the lock and
-// the sessions holding it. A control's store runs under production's Timeout on a fake clock, as
-// TestMigrateBoundsTheWaitForALockAnotherTransactionHolds does: the error's lock and holders are
-// what the lock watch read during a wait, a reading that must land before Postgres ends that wait
-// (watchReadsTheWait says why that keeps production's Timeout), and the runner's pauses between
-// attempts run on the fake, which the test moves past (everyAttemptTimesOut). Each control's store
-// retries under threeAttempts, so its runner gives up after three attempts rather than go on for
-// production's three minutes (pgmigrate.LockTimeoutRetryBudget). It gives up threeAttemptCount waits
-// of LockTimeout after its first wait began, 15 s, and takes no pause on the wall clock; the control
+// the sessions holding it. A control's store runs under a lock timeout of controlLockTimeout on a
+// fake clock, as TestMigrateBoundsTheWaitForALockAnotherTransactionHolds runs under production's:
+// the error's lock and holders are what the lock watch read during a wait, a reading that must land
+// before Postgres ends that wait, and the runner's pauses between attempts run on the fake, which
+// the test moves past (everyAttemptTimesOut). Each control's store retries under threeAttempts, so
+// its runner gives up after three attempts rather than go on for production's three minutes
+// (pgmigrate.LockTimeoutRetryBudget). It gives up threeAttemptCount waits of controlLockTimeout
+// after its first wait began, 3 s, and takes no pause on the wall clock; the control
 // fails a runner that gives up sooner.
 func requireTheSetAppliesBesideThePreviousRelease(t *testing.T, set migrationLockSet) {
 	t.Helper()
@@ -213,12 +213,13 @@ func requireTheSetAppliesBesideThePreviousRelease(t *testing.T, set migrationLoc
 	})
 
 	controlVersions := freeVersionsBelow(t, migrations[0].Version, len(set.controls))
+	const controlLockTimeout = time.Second
 	for i, c := range set.controls {
 		t.Run("control: "+c.statement, func(t *testing.T) {
 			name := fmt.Sprintf("%d_control_%s.up.sql", controlVersions[i], c.name)
 			control := controlMigration(t, name, c.statement)
 			store.locking = threeAttempts
-			fake := underLocking(store, 0)
+			fake := underLocking(store, controlLockTimeout)
 
 			locks := migrationLocks(t, store, control)
 			for _, lock := range locks {
@@ -279,9 +280,9 @@ func requireTheSetAppliesBesideThePreviousRelease(t *testing.T, set migrationLoc
 					t.Errorf("the runner's error lacks %q: %v", want, err)
 				}
 			}
-			if gaveUp := threeAttemptCount * pgmigrate.LockTimeout; waited < gaveUp {
+			if gaveUp := threeAttemptCount * controlLockTimeout; waited < gaveUp {
 				t.Errorf("the runner gave up %s after its first wait for the lock began, on the database's clock, short of %d attempts of the %s lock timeout",
-					waited.Round(time.Millisecond), threeAttemptCount, pgmigrate.LockTimeout)
+					waited.Round(time.Millisecond), threeAttemptCount, controlLockTimeout)
 			}
 			if slices.Contains(recordedVersions(t, store), control.Version) {
 				t.Errorf("the runner recorded %s, which gave up", name)
@@ -357,7 +358,7 @@ func previousReleaseStore(t *testing.T, leftOut []string) *Store {
 		return slices.Contains(leftOut, migration.Name)
 	})
 	store := openMigratedTestStore(t, below)
-	applyAbove(t, store, base, below, latestVersion, nil)
+	applyAbove(t, store, base, below, latestVersion)
 	if _, err := store.Pool.Exec(ctx, `
 		with project as (
 			insert into projects (key, name, default_assignee) values ('LOCK', 'Locks', 'alice@example.com')
