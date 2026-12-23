@@ -207,9 +207,11 @@ func TestMergeBotReadyLeavesAQueuedPullRequestToTheQueue(t *testing.T) {
 	}
 }
 
-// The window and bot exclude the reserved merge-bot check from readiness to avoid a circular
-// dependency. A head whose other facts hold is admitted by mergewindow.Evaluate and enters the
-// group even when that check has no success.
+// The window and bot exclude the bot's own merge-bot from readiness to avoid a circular
+// dependency: here the rules pin merge-bot to no App, so the bot's own run satisfies it. A head
+// whose other facts hold is admitted by mergewindow.Evaluate and enters the group even when that
+// check has no success. Merge-bot that the rules take from another App holds the head
+// (TestMergeBotReadyLeavesOutAHeadWhoseMergeBotFromAnotherAppFailed).
 func TestMergeBotReadyTakesAHeadTheWindowAdmitsWithItsOwnCheckFailed(t *testing.T) {
 	t.Parallel()
 	pull := readyPull(7, 1)
