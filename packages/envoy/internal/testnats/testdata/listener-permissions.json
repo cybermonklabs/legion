@@ -114,7 +114,9 @@
       "$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
       "$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs",
       "$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
-      "$KV.envoy_consumer_repairs.>"
+      "$KV.envoy_consumer_repairs.>",
+      "envoy.private.direct_send.origin.*.*.*",
+      "envoy.private.direct_send.handled.*.*.*.*.*.*"
     ],
     "deny": [
       "notifications.dispatch.>",
