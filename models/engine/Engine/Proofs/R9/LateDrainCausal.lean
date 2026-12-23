@@ -303,4 +303,31 @@ theorem pairedFrozenLateDutyControl (merge : OpaqueMerge.State) : FrozenLateDuty
 
 #print axioms pairedFrozenLateDutyControl
 
+/-- The positive late-duty tape satisfies all admitted-drain premises
+together, at the cut just before its selected finish. -/
+theorem fixedLateAdmittedDrainWitness :
+    ∃ r : Runner Original, Boots r ∧ CausalInputs r frozenLateInputs ∧ Temporal r ∧
+      (timed (r.state 11)).current ⟨0, 0⟩ ∧
+      (fleet (r.state 11)).hasAdmittedSlot ⟨0, 0⟩ ∧ IssueDrainPhase (r.state 11) 0 .a2 .a1 := by
+  let merge := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
+  obtain ⟨p, sender, joinState, joinSender, boot, blank, prefix, owner, event, sends, durable, stored, wires⟩ :=
+    fixedLateReceiptPrefix merge
+  let tail := fixedLateTail merge sender
+  let r := p.join tail rfl joinState.symm joinSender.symm
+  have ⟨booted, causal⟩ := joinedCausal merge p tail rfl joinState.symm joinSender.symm boot blank
+    owner event sends durable (fixedTailFitsSample merge sender)
+  obtain ⟨fair, _⟩ := pairTapes tail tail rfl rfl
+    (fixedLateTailDrainsQuietly merge sender stored wires) (fixedLateTailDrainsQuietly merge sender stored wires)
+  have carry := latePrefixCarriesRelease p (fixedLatePrefix merge) prefix (by
+    intro n before
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | extra <;> first | rfl | omega)
+  have sample : r.state 11 = tail.state 0 := p.joinStateAtTail tail rfl joinState.symm joinSender.symm 0
+  refine ⟨r, booted, causal, p.temporalJoin tail rfl joinState.symm joinSender.symm carry fair, ?_⟩
+  rw [sample]
+  let res : Admission.Reservation := ⟨3, ⟨0, 0⟩, ⟨1, 0⟩, .needsGrant⟩
+  refine ⟨⟨_, rfl, rfl, Or.inl rfl⟩, ⟨res, ?_, rfl, Or.inr ⟨_, rfl⟩⟩, rfl⟩
+  exact List.mem_cons_self
+
+#print axioms fixedLateAdmittedDrainWitness
+
 end Engine.V7.Contracts.Proofs.R9
