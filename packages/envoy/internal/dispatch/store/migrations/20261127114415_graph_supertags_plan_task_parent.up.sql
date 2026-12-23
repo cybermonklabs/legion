@@ -52,10 +52,10 @@
 -- its position, since the file still declares `parent` so. 20261222135642 places `attests` at 2
 -- and moves this node from position 3 to 4, and the check holds it to 4, its place in the file
 -- now. It does not cover the type nodes this file moves to version 7: each later type migration
--- writes them again, and no test holds them to the version-7 file. So the body's comment above the
--- updates of graph_nodes, that requireEveryBlockTypeCarriesTheFilesVersion "fails naming a type
--- that does not", no longer holds for a type this file would leave out: 20261128205540 moves every
--- block type again.
+-- that moves the version writes them again, and no test holds them to the version-7 file. So the
+-- body's comment above the updates of graph_nodes, that requireEveryBlockTypeCarriesTheFilesVersion
+-- "fails naming a type that does not", no longer holds for a type this file would leave out:
+-- 20261128205540 moves every block type again.
 --
 -- The runner applies a migration in one transaction, so the commit is the one moment the schema
 -- changes: a server reads the new attribute and the new version together, or neither. The

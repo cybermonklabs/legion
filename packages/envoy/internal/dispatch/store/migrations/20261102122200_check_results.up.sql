@@ -20,7 +20,9 @@
 --                      check's branches attribute, and answers check_words_moved true where they
 --                      differ or either is not recorded (api/results_check_words.go
 --                      checkWordsMoved). A read at a cut leaves check_words_moved out.
---   role               who recorded it (implementer, tester, reviewer). This migration's check
+--   role               the role the recording session holds on the recording issue, one that
+--                      legionclaim.IsRole takes (such as implementer, tester or reviewer), or ''
+--                      for a session that holds none and for a person. This migration's check
 --                      takes at most 32 characters of [a-z-]; later migrations changed the check
 --                      (below). The pull-request body line prints a stored role as written.
 --   surface, run       where a person reaches the change and the command that proved it.
