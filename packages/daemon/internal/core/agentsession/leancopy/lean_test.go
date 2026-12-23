@@ -36,6 +36,19 @@ func TestLean_state_get_put(t *testing.T)  { wire.Check(t, "AgentSession.state_g
 func TestLean_event_get_put(t *testing.T)  { wire.Check(t, "AgentSession.event_get_put") }
 func TestLean_effect_get_put(t *testing.T) { wire.Check(t, "AgentSession.effect_get_put") }
 
+var codec = leanlink.NewTheorems("../lean", "Cores.AgentSessionCodec",
+	"Codec.decode_encode", "Codec.getCount_putCount", "Codec.getU64_putU64", "Codec.getList_put",
+	"Codec.int64_get_put", "Codec.bool_get_put", "Codec.string_get_put", "Codec.list_get_put")
+
+func TestLean_decode_encode(t *testing.T)     { codec.Check(t, "Codec.decode_encode") }
+func TestLean_getCount_putCount(t *testing.T) { codec.Check(t, "Codec.getCount_putCount") }
+func TestLean_getU64_putU64(t *testing.T)     { codec.Check(t, "Codec.getU64_putU64") }
+func TestLean_getList_put(t *testing.T)       { codec.Check(t, "Codec.getList_put") }
+func TestLean_int64_get_put(t *testing.T)     { codec.Check(t, "Codec.int64_get_put") }
+func TestLean_bool_get_put(t *testing.T)      { codec.Check(t, "Codec.bool_get_put") }
+func TestLean_string_get_put(t *testing.T)    { codec.Check(t, "Codec.string_get_put") }
+func TestLean_list_get_put(t *testing.T)      { codec.Check(t, "Codec.list_get_put") }
+
 // fault is a planted fault's module: a faulted function, the theorem that it breaks one of the
 // properties by a concrete run, and the control that the copy answers otherwise at the same point.
 func fault(module, broken string) *leanlink.Theorems {

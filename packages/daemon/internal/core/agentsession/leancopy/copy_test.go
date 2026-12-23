@@ -13,7 +13,7 @@ import (
 
 // The copy's files and its entry, from this package's directory.
 var (
-	copyDir   = filepath.Join("..", "lean", "Cores", "AgentSession")
+	copyDir   = filepath.Join("..", "lean", "Cores")
 	entryFile = filepath.Join("..", "lean", "entries", "step-agentsession.json")
 )
 
@@ -35,17 +35,19 @@ func TestRegistryListsEveryTheorem(t *testing.T) {
 		t.Fatalf("%s: %v", path, err)
 	}
 	want := []string{
-		"noSecondRun", "noEffectAfterLeaseLost", "checkpointKeepsPairs",
-		"cancelKillsRunning", "ackAfterCommit", "noStaleWrite",
-		"endsTurnAfterAllResults", "limitKillsRunning", "noLostInput",
-		"state_get_put", "event_get_put", "effect_get_put",
+		"AgentSession.noSecondRun", "AgentSession.noEffectAfterLeaseLost", "AgentSession.checkpointKeepsPairs",
+		"AgentSession.cancelKillsRunning", "AgentSession.ackAfterCommit", "AgentSession.noStaleWrite",
+		"AgentSession.endsTurnAfterAllResults", "AgentSession.limitKillsRunning", "AgentSession.noLostInput",
+		"AgentSession.state_get_put", "AgentSession.event_get_put", "AgentSession.effect_get_put",
+		"Codec.decode_encode", "Codec.getCount_putCount", "Codec.getU64_putU64", "Codec.getList_put",
+		"Codec.int64_get_put", "Codec.bool_get_put", "Codec.string_get_put", "Codec.list_get_put",
 	}
 	counts := make(map[string]int, len(entry.Theorems))
 	for _, th := range entry.Theorems {
 		counts[th.Name]++
 	}
-	for _, name := range want {
-		full := "AgentSession." + name
+	for _, full := range want {
+		name := strings.TrimPrefix(full, "AgentSession.")
 		switch counts[full] {
 		case 0:
 			t.Errorf("a listed theorem is not registered: %s", name)

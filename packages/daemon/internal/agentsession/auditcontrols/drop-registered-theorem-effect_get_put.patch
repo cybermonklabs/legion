@@ -9,6 +9,6 @@
 -      "name": "AgentSession.effect_get_put",
 -      "module": "Cores.AgentSession.Wire",
 -      "test": "TestLean_effect_get_put"
-     }
-   ],
-   "faults": [
+     },
+     {
+       "name": "Codec.decode_encode",

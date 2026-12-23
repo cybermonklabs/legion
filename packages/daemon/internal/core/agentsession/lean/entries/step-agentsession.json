@@ -94,6 +94,46 @@
       "name": "AgentSession.effect_get_put",
       "module": "Cores.AgentSession.Wire",
       "test": "TestLean_effect_get_put"
+    },
+    {
+      "name": "Codec.decode_encode",
+      "module": "Cores.AgentSessionCodec",
+      "test": "TestLean_decode_encode"
+    },
+    {
+      "name": "Codec.getCount_putCount",
+      "module": "Cores.AgentSessionCodec",
+      "test": "TestLean_getCount_putCount"
+    },
+    {
+      "name": "Codec.getU64_putU64",
+      "module": "Cores.AgentSessionCodec",
+      "test": "TestLean_getU64_putU64"
+    },
+    {
+      "name": "Codec.getList_put",
+      "module": "Cores.AgentSessionCodec",
+      "test": "TestLean_getList_put"
+    },
+    {
+      "name": "Codec.int64_get_put",
+      "module": "Cores.AgentSessionCodec",
+      "test": "TestLean_int64_get_put"
+    },
+    {
+      "name": "Codec.bool_get_put",
+      "module": "Cores.AgentSessionCodec",
+      "test": "TestLean_bool_get_put"
+    },
+    {
+      "name": "Codec.string_get_put",
+      "module": "Cores.AgentSessionCodec",
+      "test": "TestLean_string_get_put"
+    },
+    {
+      "name": "Codec.list_get_put",
+      "module": "Cores.AgentSessionCodec",
+      "test": "TestLean_list_get_put"
     }
   ],
   "faults": [
