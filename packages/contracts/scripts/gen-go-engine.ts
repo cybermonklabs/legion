@@ -116,7 +116,6 @@ function goType(node: Node, path: string, resolveRef: ResolveRef): string {
       const field = goName(key);
       let type = goType(value, `${path}.${key}`, resolveRef);
       if (optional) {
-        // An optional nullable field must distinguish explicit null from omission.
         type = nullableMember(value) || value.type === "null" ? "json.RawMessage" : `*${type}`;
       }
       return `\t${field} ${type} \`json:"${key}${optional ? ",omitempty" : ""}"\``;
@@ -156,7 +155,6 @@ function goType(node: Node, path: string, resolveRef: ResolveRef): string {
   }
 }
 
-// The TypeScript projection owns field presence, literal values and discriminated object shapes.
 const renderedPayloadKeywords = [
   "$ref",
   "type",
@@ -173,8 +171,6 @@ const renderedPayloadKeywords = [
   "then",
 ] as const;
 
-// The validator owns UUID patterns, lengths and numeric bounds. TypeScript marks all projected
-// fields readonly, regardless of the schema's readOnly annotation.
 const validatorPayloadKeywords = [
   "format",
   "readOnly",
@@ -191,8 +187,6 @@ const architectDefinitionKeywords = [
   "properties",
   "required",
   "additionalProperties",
-  // These rules can correlate payload fields with envelope fields like mode. The validator
-  // enforces them; ArchitectEngineEvent projects only the type and payload.
   "allOf",
   "if",
   "then",

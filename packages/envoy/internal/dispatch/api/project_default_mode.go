@@ -19,7 +19,6 @@ func (s *server) writeProjectDefaultMode(ctx context.Context, tx pgx.Tx, actor m
 	if scope != "" && scope != key {
 		return nil, errorf(apicode.ProjectScope, "only the project's operator can set default_mode")
 	}
-	// A person-scoped exchange proves the person, not that their agent operates this project.
 	if actor.Act != nil && actor.Act.SessionProven {
 		operator, err := queryProjectControllerMatch(ctx, tx, `
 			select 1 from project_controllers where project_key = $1 and status_session = $2`, key, actor.Act.Session)

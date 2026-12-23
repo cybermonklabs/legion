@@ -170,7 +170,6 @@ go_test(
         "window_test.go",
         "write_recipients_test.go",
     ],
-    # outbox_alone_test runs the rows that need to run alone.
     args = [
         "-test.skip",
         anchored(ALONE + EXPECTS_REPLY),

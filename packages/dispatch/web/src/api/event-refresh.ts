@@ -1310,7 +1310,6 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     }
     return targets;
   }
-  // No page reads a project's own log. Neither event belongs to a document or an issue.
   if (
     event.issue_key === null &&
     (event.type === "rank.committed" || event.type === "request.answered")

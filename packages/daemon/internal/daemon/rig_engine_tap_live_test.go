@@ -119,7 +119,7 @@ type engineTapProcess struct {
 	cmd     *exec.Cmd
 	done    chan struct{}
 	log     syncBuffer
-	err     error // Read after done closes.
+	err     error
 	reader  *bufio.Reader
 	partial []byte
 	rows    []engineTapRow

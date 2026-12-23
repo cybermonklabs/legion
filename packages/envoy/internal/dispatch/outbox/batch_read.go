@@ -122,9 +122,6 @@ const readBatchSQL = `
 	order by r.first, r.id
 `
 
-// A held row stops its owner from being selected at all. Treating it as absent
-// from the owner window would let later rows overtake it and settle its chain.
-// An ownerless row still holds only itself.
 func withTestPublishHold(query, typesArg string) string {
 	filter := strings.ReplaceAll(`
 		  and events.type <> all(HOLD_TYPES::text[])

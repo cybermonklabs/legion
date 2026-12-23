@@ -83,7 +83,6 @@ type Deps struct {
 	// renewal back.
 	Store     *store.Store
 	Publisher Publisher
-	// HoldPublishTypes pauses pending publications on test-held lanes until restart.
 	HoldPublishTypes []string
 	// Broker wakes the outbox for every event this process commits.
 	Broker *events.Broker

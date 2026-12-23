@@ -22,7 +22,6 @@ func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 }
 
 func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
-	// The engine feed is for the daemon, even when a session's stored wildcard reaches it.
 	if contracts.IsDispatchEngineTopic(msg.Subject) {
 		return frameDrops(withheldEngineFeed)
 	}

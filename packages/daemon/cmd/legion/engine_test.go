@@ -13,7 +13,6 @@ import (
 )
 
 func TestEngineEventsCommand(t *testing.T) {
-	// The command reads its machine identity from the process environment.
 	const valid = `{"event_id":"dispatch-9","event_seq":9,"type":"issue.status_changed","issue_key":"RIG-1","project":"RIG","revision":6,"run_epoch":2,"mode":"a2","mode_epoch":1,"committed_at":"2026-01-01T00:00:00Z","payload":{"old_status":"backlog","new_status":"todo","writer_kind":"person","reason":"direct","request_id":null,"previous_run_epoch":2}}`
 	for _, tc := range []struct {
 		name string

@@ -347,7 +347,6 @@ func (r *eventStreamRelay) read(ctx context.Context, g *relayGeneration, checkRe
 		relayed := make([]relayedEvent, len(committed))
 		for index, event := range committed {
 			if event.EngineIssueKey != nil {
-				// The relay advances past this outbox row without sending a legacy frame.
 				relayed[index].Event = event
 				continue
 			}
