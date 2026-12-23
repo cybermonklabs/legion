@@ -113,14 +113,14 @@ func (l *landing) step(ctx context.Context) error {
 	for i, unit := range StagingUnits(l.s.Members) {
 		// A unit's change lists are read before its pull requests, so landed's read of each pull
 		// request comes after them: a head, state or base that changes while the change lists are
-		// read stops the unit before its post. A unit whose change list cannot be read waits for a
-		// later step: no merge takes a profile its read did not decide. Drain merges nothing new, and
-		// a unit the journal confirms merged needs no profile, so neither reads one.
-		workflows := false
+		// read stops the unit before its post. Drain merges nothing new, and a unit the journal
+		// confirms merged needs no profile, so neither reads one. A change list that cannot be read
+		// holds only a new merge, which waits for a later step: no merge takes a profile its read did
+		// not decide. A merge GitHub already applied needs none, so landed still judges the unit.
+		var workflows bool
+		var profileErr error
 		if _, confirmed := confirmedIn(merges, unit); !confirmed && mode != ModeDrain {
-			if workflows, err = l.b.membersChangeWorkflows(ctx, l.s.Repo, unit); err != nil {
-				return err
-			}
+			workflows, profileErr = l.b.membersChangeWorkflows(ctx, l.s.Repo, unit)
 		}
 		done, commit, pulls, err := l.landed(ctx, merges, unit, mainAt)
 		if err != nil || done == unitStopped {
@@ -135,6 +135,9 @@ func (l *landing) step(ctx context.Context) error {
 		}
 		if mode == ModeDrain {
 			return l.end(ctx, drainReason)
+		}
+		if profileErr != nil {
+			return profileErr
 		}
 		rest := l.s.Members[slices.IndexFunc(l.s.Members, func(m Member) bool { return m.Number == unit[0].Number }):]
 		landedNow, commit, err := l.mergeUnit(ctx, seen, unit, pulls, workflows, rest, mainAt, i == 0)

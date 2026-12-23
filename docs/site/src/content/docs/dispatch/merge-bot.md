@@ -547,12 +547,13 @@ under the merge-window lease. It waits for a window evaluation that matches the 
 input, then takes the staging's units in their staged order, a stack's layers bottom first. For
 each unit not merged yet it:
 
-1. Reads the changed files of each of the unit's pull requests, which choose the merge's profile,
-   then reads each pull request from GitHub: whether it merged already (see "A merge found done"),
-   and otherwise that it is open, at its tested head and on its base: the default branch, or the
-   branch of the layer below it. The pull requests come second, so a head, state or base that
-   changes while the change lists are read stops the unit. A change list that cannot be read makes
-   the landing wait for the next step.
+1. Reads the changed files of the unit's pull requests, up to the first that changes a workflow
+   file, which choose the merge's profile, then reads each pull request from GitHub: whether it
+   merged already (see "A merge found done"), and otherwise that it is open, at its tested head and
+   on its base: the default branch, or the branch of the layer below it. The pull requests come
+   second, so a head, state or base that changes while the change lists are read stops the unit. A
+   change list that cannot be read makes the landing wait for the next step before a new merge; a
+   merge GitHub already applied is still counted.
 2. Before the step's first merge, rereads readiness, with linked issue acceptance, `before_merge`
    results and the design gate, for every member not merged yet, so no merge lands part of a group
    whose rest cannot follow. The step reads it once, not again before each later merge: the window
