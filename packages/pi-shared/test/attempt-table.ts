@@ -2023,6 +2023,9 @@ export interface AttemptModel {
   /** The Send is handed over again after an earlier offer whose write may have run unseen, so an
    *  answer that says only this offer wrote nothing does not say nothing was written. */
   earlierOfferUnknown: boolean;
+  /** A Stop's bridge removed the line of the Send while its cannot-tell reply was on its way to
+   *  Dispatch: the bridge's late withdrawal reply follows once that post's answer comes back. */
+  withdrawnLateOwed: boolean;
 }
 /** The person's one retry: attempt 2 of the message, an Aside to the same session. */
 export interface RetryModel extends AttemptModel {
@@ -2123,6 +2126,7 @@ function initialAttempt(): AttemptModel {
     waitingDeliveries: 0,
     stopCovered: false,
     earlierOfferUnknown: false,
+    withdrawnLateOwed: false,
   };
 }
 export function initialOrderState(): OrderModelState {
@@ -2692,6 +2696,10 @@ function answerRequest(
   if (variant.host === "pi" && variant.kind === "plain") attempt.frameHolds = false;
   // Reclaiming an already completed handoff lasts only through this answer's owned work.
   if (variant.host !== "pi" && attempt.hostHandoffComplete) attempt.frameHolds = false;
+  if (request.purpose === "cannot-tell" && attempt.withdrawnLateOwed) {
+    attempt.withdrawnLateOwed = false;
+    addRequest(state, attempt, "reply", "receipt", "stop-error");
+  }
 }
 /** A request of the retry's attempt, which Dispatch answers inside the step that sent it. */
 export interface RetryArrival {
@@ -3162,8 +3170,7 @@ function restartProcess(state: OrderModelState, variant: OrderVariant, withinBou
  * names each withdrawn attempt (`withdrawn_attempts`).
  */
 /** In a pane, a Stop left unknown a Send whose line its cancel could not reach, and its answer has
- *  gone: only named orders press a second Stop, whose cancel reaches that line, before the Send's
- *  cannot-tell reply is asked or once Dispatch's answer to it has come back. */
+ *  gone: only named orders press a second Stop, whose cancel reaches that line. */
 function secondStopReaches(state: OrderModelState, variant: OrderVariant): boolean {
   return (
     variant.host === "claude" &&
@@ -3173,23 +3180,30 @@ function secondStopReaches(state: OrderModelState, variant: OrderVariant): boole
     (state.restoredHanding === "marked" ||
       state.restoredHanding === "due" ||
       cannotTellStored(state)) &&
-    !state.requests.some(
-      (request) => attemptOf(state, request) === state && request.purpose === "cannot-tell"
-    ) &&
     state.lineUnreached &&
     !state.stopAnswerPending &&
     !state.savesRefused
+  );
+}
+function cannotTellPosting(state: OrderModelState, attempt: AttemptModel): boolean {
+  return state.requests.some(
+    (request) => attemptOf(state, request) === attempt && request.purpose === "cannot-tell"
   );
 }
 function cannotTellStored(attempt: AttemptModel): boolean {
   return attempt.stored === "cannot-tell";
 }
 /** The bridge removes untaken the line of a Send a Stop left unknown, which withdraws it: the Stop's
- *  answer names it, or, once its cannot-tell reply stands, which that naming would overwrite, the
- *  plugin posts the bridge's late withdrawal reply over it instead. */
+ *  answer names it, or, once its cannot-tell reply is on its way or stands, which that naming would
+ *  overwrite, the plugin posts the bridge's late withdrawal reply over it instead, after that post's
+ *  answer. */
 function removedMarkWithdrawn(state: OrderModelState): void {
   state.hostHandoffComplete = true;
   state.frameHolds = false;
+  if (cannotTellPosting(state, state)) {
+    state.withdrawnLateOwed = true;
+    return;
+  }
   if (cannotTellStored(state)) {
     addRequest(state, state, "reply", "receipt", "stop-error");
     return;

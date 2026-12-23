@@ -1601,6 +1601,9 @@ export function createChannelDelivery(input: {
               const mayTake = (key: string): boolean =>
                 input.unreadPersonMessages === undefined ||
                 routing?.router.canWithdraw(key) === true
+              // A cannot-tell reply on its way counts as posted, as one Dispatch answered does.
+              const cannotTellPosting = (key: string): boolean =>
+                routing?.router.cannotTellPosting?.(key) === true
               const unknownBy = new Set<"stop" | "tag" | "unread">()
               const candidates = new Set<string>()
               for (const entry of reservations) {
@@ -1611,6 +1614,7 @@ export function createChannelDelivery(input: {
                   !waiting.has(entry) &&
                   !entry.state.nativeWritten(entry.key) &&
                   !entry.state.receiptConfirmed(entry.key) &&
+                  !cannotTellPosting(entry.key) &&
                   mayTake(entry.key)
                 ) {
                   candidates.add(entry.key)
@@ -1629,6 +1633,7 @@ export function createChannelDelivery(input: {
                     parseAttemptKey(key)?.messageId !== id ||
                     state.nativeWritten(key) ||
                     state.receiptConfirmed(key) ||
+                    cannotTellPosting(key) ||
                     (command !== undefined && command !== "queued") ||
                     state.commandReplyPending(key) ||
                     !mayTake(key)
