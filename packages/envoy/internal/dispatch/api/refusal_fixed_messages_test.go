@@ -78,8 +78,8 @@ func brokerAnswerOf(call brokerCall, code apicode.Code) (status int, name string
 	return 0, "", false
 }
 
-// /api/v1 relays the broker's own status and code, so it answers an entry only where the broker
-// names the refusal by the entry's code: the broker's 404 NOT_FOUND is relayed as NOT_FOUND.
+// /api/v1 relays the broker's own status and code, so it answers an entry under the name the broker
+// gives it: an entry for a missing object is the broker's 404 NOT_FOUND there.
 func brokerFixedAnswer(routes []apiRoute, version apiVersion, code apicode.Code) (name, unanswered string) {
 	declaring := map[string]bool{}
 	for _, route := range servedAt(apiV2, routes) {
@@ -98,13 +98,12 @@ func brokerFixedAnswer(routes []apiRoute, version apiVersion, code apicode.Code)
 	}) {
 		return "", "no /api/v1 route relays a call of the secrets broker that answers it"
 	}
-	if !slices.ContainsFunc(brokerCalls, func(call brokerCall) bool {
-		_, named, declared := brokerAnswerOf(call, code)
-		return declared && named == code.Name()
-	}) {
-		return "", "no call of the secrets broker answers it under its own code, which /api/v1 relays"
+	for _, call := range brokerCalls {
+		if _, named, declared := brokerAnswerOf(call, code); declared {
+			return named, ""
+		}
 	}
-	return code.Name(), ""
+	return "", "no call of the secrets broker answers it"
 }
 
 func keptRefusalForm(version apiVersion) apirefusal.Form {
@@ -324,7 +323,7 @@ func brokerRefusalBody(status int, name, words string) string {
 	return "{" + strings.Join(members, ",") + "}\n"
 }
 
-func brokerFixedRequest(routes []apiRoute, version apiVersion, code apicode.Code, call *brokerCall) (brokerRelayRequest, bool) {
+func brokerFixedRequest(routes []apiRoute, version apiVersion, code apicode.Code, want string, call *brokerCall) (brokerRelayRequest, bool) {
 	for _, route := range servedAt(version, routes) {
 		if !route.BrokerRelay || (version == apiV2 && !declaresCode(route, code)) {
 			continue
@@ -334,7 +333,7 @@ func brokerFixedRequest(routes []apiRoute, version apiVersion, code apicode.Code
 			switch {
 			case request.route != route.Method+" "+route.Pattern, !declared:
 			case call != nil && !slices.Equal(call.Routes, request.call.Routes):
-			case version == apiV1 && name != code.Name():
+			case version == apiV1 && name != want:
 			default:
 				return request, true
 			}
@@ -372,10 +371,11 @@ func apiBrokerFixedMessageRows(t *testing.T, rows apiRefusalRows) {
 		var reached *brokerCall
 		for _, version := range []apiVersion{apiV2, apiV1} {
 			name := fixedMessageRowName(version, brokerFixedRows, code)
-			if _, unanswered := brokerFixedAnswer(routes, version, code); unanswered != "" {
+			want, unanswered := brokerFixedAnswer(routes, version, code)
+			if unanswered != "" {
 				continue
 			}
-			request, found := brokerFixedRequest(routes, version, code, reached)
+			request, found := brokerFixedRequest(routes, version, code, want, reached)
 			if !found {
 				t.Errorf("%s: no request of brokerRelayRequests reaches a call of the secrets broker that answers it", name)
 				continue
@@ -396,7 +396,7 @@ func apiBrokerFixedMessageRows(t *testing.T, rows apiRefusalRows) {
 			if refusalErrorOf(response) != words {
 				change = &upstreamTextReplaced
 			}
-			rows.record(t, name, code.Name(), wantStatus, response, change)
+			rows.record(t, name, want, wantStatus, response, change)
 		}
 	}
 }
