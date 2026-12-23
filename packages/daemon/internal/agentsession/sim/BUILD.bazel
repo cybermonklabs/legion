@@ -19,6 +19,12 @@ MODEL_TESTS = [
 # keep
 SWEEP_TESTS = ["sweep"]
 
+# keep
+SCHEDULE_PARTS = {
+    "saved": 4,
+    "random": 6,
+}
+
 # TestSimulation replays the agent-session model's runs with the declared Quint (bazel/tools/defs.bzl's
 # quint tool: with-tools.sh puts the pinned Quint first on PATH and sets QUINT_HOME), and runs the
 # harness's own driver under faults on a Postgres server of the target's own. block-network: Quint
@@ -38,7 +44,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        SIM_RUN + anchored(MODEL_TESTS + SWEEP_TESTS),
+        anchored(["TestSimulation"]),
     ],  # keep
     deadline = 59,  # keep
     embed = [":sim"],
@@ -76,6 +82,31 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
+
+# The 59-second runner gives the database reads about 22 seconds after service startup and
+# testwait's cleanup reserve. Use disjoint plan indices so no test process spends that entire
+# budget before it gets to its last schedule.
+# keep
+[
+    go_test_part(
+        name = "sim_%s_%d_test" % (
+            kind,
+            part + 1,
+        ),
+        size = "small",
+        of = "sim_test",
+        args = [
+            "-test.run",
+            SIM_RUN + anchored([kind]),
+            "-sim-part-index=%d" % part,
+            "-sim-part-count=%d" % count,
+        ],
+        deadline = 59,
+        shared = True,
+    )
+    for kind, count in SCHEDULE_PARTS.items()
+    for part in range(count)
+]
 
 # Replay of 200 generated traces and seven live extension schedules: 279 s combined on the pod.
 # keep

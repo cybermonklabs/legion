@@ -685,9 +685,8 @@ type front struct {
 
 var simOwner = event.Person("test-owner@example.com")
 
-func newFront(t *testing.T, log *gatewayLog, executorName, workdir string) *front {
+func newFront(t *testing.T, ctx context.Context, log *gatewayLog, executorName, workdir string) *front {
 	t.Helper()
-	ctx := testwait.Context(t)
 	g, err := gateway.New(ctx, log, gateway.Options{Agent: "sim", Executor: executorName, LocalWorkdir: workdir, Version: "sim", Logger: testLogger(t), StdioActor: simOwner})
 	if err != nil {
 		t.Fatal(err)

@@ -37,9 +37,6 @@ const (
 	simRenew = 200 * time.Millisecond
 	simStop  = 800 * time.Millisecond
 	simTick  = 25 * time.Millisecond
-	// settleBound bounds a schedule's run; one that has not settled by then fails, and its trace is
-	// still checked.
-	settleBound = 90 * time.Second
 )
 
 // plan is one fault schedule: what a client sends and when the parts of the harness fail. A count
@@ -216,6 +213,9 @@ type fakeModel struct {
 }
 
 func (m *fakeModel) call(ctx context.Context, req agentloop.CallRequest) (agentloop.CallResult, error) {
+	if err := ctx.Err(); err != nil {
+		return agentloop.CallResult{}, err
+	}
 	msgs := slices.Concat(req.History, req.Input)
 	var mayHaveRun []string
 	for _, msg := range msgs {
@@ -232,9 +232,12 @@ func (m *fakeModel) call(ctx context.Context, req agentloop.CallRequest) (agentl
 			}
 		}
 	}
-	head, err := m.w.head(m.w.ctx)
+	head, err := m.w.head(ctx)
 	if err != nil {
-		m.t.Errorf("read the log's head for a model request: %v", err)
+		if ctx.Err() == nil {
+			m.t.Errorf("read the log's head for a model request: %v", err)
+		}
+		return agentloop.CallResult{}, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -268,6 +271,19 @@ func (m *fakeModel) seen() []request {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return slices.Clone(m.requests)
+}
+
+func TestSimModelDoesNotSendCanceledRequest(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	// No world or database is needed: a canceled attempt must not start a request.
+	m := &fakeModel{t: t}
+	if _, err := m.call(ctx, agentloop.CallRequest{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the canceled model attempt returned %v", err)
+	}
+	if got := m.seen(); len(got) != 0 {
+		t.Fatalf("the simulator recorded %d requests after cancellation", len(got))
+	}
 }
 
 // simDriver is one driver process of a schedule, with the fake clock it renews by and the gates
@@ -702,7 +718,7 @@ func (w *simWorld) startDriver() *simDriver {
 		w.t.Fatal(err)
 	}
 	s.d = d
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(w.ctx)
 	s.stop = cancel
 	go func() {
 		defer close(s.done)
@@ -741,11 +757,14 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 		t: t, ctx: testwait.Context(t), plan: p, db: db, tools: newTools(t), obs: newObserved(),
 		current: map[string]*stepRun{}, fired: map[string]bool{}, dupsInTurn: map[string]bool{},
 	}
+	deadline, _ := w.ctx.Deadline()
+	budget := time.Until(deadline).Round(time.Millisecond)
+	t.Logf("schedule %s: %s left in the test context at start", p.name, budget)
 	w.agent = []byte("---\nname: sim\nmodel: [fake/m1]\n---\nYou run tools when asked.\n")
 	xl := &execLog{log: db.log, gate: newGate(), hold: func(string) bool { return false }, started: w.started}
 	w.m = newMachine(t, xl, w.tools)
 	gl := &gatewayLog{Log: db.log, gate: newGate(), hold: func(string) bool { return false }, dup: w.dup}
-	w.front = newFront(t, gl, "sim-executor", w.m.work)
+	w.front = newFront(t, w.ctx, gl, "sim-executor", w.m.work)
 	w.model = &fakeModel{t: t, w: w, plan: p}
 	w.sid = w.front.newSession(w.m.work)
 	t.Cleanup(func() {
@@ -760,19 +779,14 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 
 	released := map[string]bool{}
 	startedAt := map[string]time.Time{}
-	deadline := time.Now().Add(settleBound)
+	poll := time.NewTicker(50 * time.Millisecond)
+	defer poll.Stop()
 	fired := func(f string) bool {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		return w.fired[f]
 	}
-	for {
-		if time.Now().After(deadline) {
-			// The trace so far is still held to the properties below: a harness that wedges
-			// after it broke one shows which.
-			t.Errorf("the schedule did not settle in %s", settleBound)
-			break
-		}
+	for w.ctx.Err() == nil {
 		tokens, err := w.tools.starts()
 		if err != nil {
 			t.Fatal(err)
@@ -829,7 +843,13 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 		if w.settled(acks) {
 			break
 		}
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-w.ctx.Done():
+		case <-poll.C:
+		}
+	}
+	if err := w.ctx.Err(); err != nil {
+		t.Fatalf("schedule %s did not settle: %v (%s left at start)", p.name, err, budget)
 	}
 
 	evs, err := db.events(w.ctx, w.sid)

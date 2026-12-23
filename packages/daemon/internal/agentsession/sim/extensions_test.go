@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient/testserver"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // Quint test traces have the same ITF values as sampled traces, but do not label their actions.
@@ -256,7 +257,7 @@ func replayMCP(t *testing.T, db *database, want [][]entry, scenario string) {
 		return executorSide && !strings.HasPrefix(key, "write/")
 	}}, tls)
 	t.Cleanup(func() { exGate.letAll(errCrash) })
-	front := newFront(t, &gatewayLog{Log: db.log, gate: newGate(), hold: func(string) bool { return false }}, "sim-executor", m.work)
+	front := newFront(t, testwait.Context(t), &gatewayLog{Log: db.log, gate: newGate(), hold: func(string) bool { return false }}, "sim-executor", m.work)
 	sid := front.newSession(m.work)
 	// Cleanups run after the driver stops, so a late, unexpected turn end cannot escape.
 	t.Cleanup(func() {

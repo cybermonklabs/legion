@@ -17,6 +17,20 @@ import (
 // update writes the cores' runs of the saved schedules into the Lean comparison's testdata.
 var update = flag.Bool("update", false, "write the saved schedules' core runs to "+schedulesDir)
 
+var (
+	schedulePartIndex = flag.Int("sim-part-index", 0, "zero-based saved or random schedule partition")
+	schedulePartCount = flag.Int("sim-part-count", 1, "number of saved or random schedule partitions")
+)
+
+func schedulePart(t *testing.T, plans int) (index, count int) {
+	t.Helper()
+	index, count = *schedulePartIndex, *schedulePartCount
+	if count < 1 || count > plans || index < 0 || index >= count {
+		t.Fatalf("invalid simulation part index %d of %d for %d schedules", index, count, plans)
+	}
+	return index, count
+}
+
 // schedulesDir is where internal/core/agentsession/leancopy's TestStepAgreesWithLean reads saved
 // schedules from.
 const schedulesDir = "../../core/agentsession/leancopy/testdata/schedules"
@@ -33,8 +47,10 @@ func TestSimulation(t *testing.T) {
 	})
 	t.Run("extensions", replayExtensions)
 	t.Run("saved", func(t *testing.T) {
+		part, stride := schedulePart(t, len(savedPlans))
 		db := openDatabase(t, simLease)
-		for _, p := range savedPlans {
+		for i := part; i < len(savedPlans); i += stride {
+			p := savedPlans[i]
 			t.Run(p.name, func(t *testing.T) {
 				out := runPlan(t, db, p)
 				if *update {
@@ -45,9 +61,10 @@ func TestSimulation(t *testing.T) {
 	})
 	t.Run("sweep", func(t *testing.T) { sweep(t, openDatabase(t, simLease)) })
 	t.Run("random", func(t *testing.T) {
+		part, stride := schedulePart(t, randomSchedules)
 		db := openDatabase(t, simLease)
-		for seed := uint64(1); seed <= randomSchedules; seed++ {
-			p := randomPlan(seed)
+		for i := part; i < randomSchedules; i += stride {
+			p := randomPlan(uint64(i + 1))
 			t.Run(p.name, func(t *testing.T) { runPlan(t, db, p) })
 		}
 	})
