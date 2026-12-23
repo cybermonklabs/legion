@@ -61,6 +61,6 @@ theorem State.captureKeepsUnique {s : State} {before after : TimedFleet.State} (
 /-- An opened choice uses the canonical Dispatch work-obligation row. -/
 theorem openOwedRecordsChoice (f : TimedFleet.State) (key : EscalationKey) (owed since limit : Nat) :
     (world (openOwed f key owed since limit)).dispatch.obligations owed = some ⟨key, since, since + limit⟩ := by
-  simp [openOwed, NativeDuties.world, put]
+  simp [openOwed, put]
 
 end Engine.V7.NativeChoice
