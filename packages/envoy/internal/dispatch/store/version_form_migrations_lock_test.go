@@ -117,7 +117,9 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 		after := recordedVersions(t, store)
 		var applied []string
 		for _, migration := range shippedMigrations(t) {
-			if slices.Contains(after, migration.Version) && !slices.Contains(before, migration.Version) {
+			// The run records the baseline that covers them once they are recorded, and runs
+			// none of its statements.
+			if migration.Baseline == nil && slices.Contains(after, migration.Version) && !slices.Contains(before, migration.Version) {
 				applied = append(applied, migration.Name)
 			}
 		}
@@ -261,8 +263,9 @@ func freeVersionsBelow(t *testing.T, version, count int) []int {
 }
 
 // previousReleaseStore is a database of the test's own migrated by every embedded migration but
-// versionFormMigrations: a copy of the template migrated through the last migration below first,
-// the lowest of them (openMigratedTestStore), moved forward by the rest of that set (applyAbove).
+// versionFormMigrations and each baseline that covers one of them (coversTheVersionForm): a copy
+// of the template migrated through the last migration below first, the lowest of them
+// (openMigratedTestStore), moved forward by the rest of that set (applyAbove).
 // The previous release's set is a subset of it. It holds a version of a project document and a
 // registered server process: a row of each of the two tables the previous release reads.
 func previousReleaseStore(t *testing.T, first int) *Store {
@@ -276,7 +279,7 @@ func previousReleaseStore(t *testing.T, first int) *Store {
 		}
 	}
 	base := slices.DeleteFunc(slices.Clone(shipped), func(migration pgmigrate.Migration) bool {
-		return slices.Contains(versionFormMigrations, migration.Name)
+		return slices.Contains(versionFormMigrations, migration.Name) || coversTheVersionForm(migration)
 	})
 	store := openMigratedTestStore(t, below)
 	applyAbove(t, store, base, below, latestVersion, nil)
@@ -298,6 +301,18 @@ func previousReleaseStore(t *testing.T, first int) *Store {
 		t.Fatalf("register a server process: %v", err)
 	}
 	return store
+}
+
+// coversTheVersionForm is whether migration is a baseline that covers a file of
+// versionFormMigrations: the release before the version form never recorded it, and a run on a
+// database that lacks one of its files does not record it.
+func coversTheVersionForm(migration pgmigrate.Migration) bool {
+	if migration.Baseline == nil {
+		return false
+	}
+	return slices.ContainsFunc(migration.Baseline.Covers, func(covered pgmigrate.Covered) bool {
+		return slices.Contains(versionFormMigrations, covered.Identity.Name)
+	})
 }
 
 // relationLock is one lock a backend holds on a relation, as pg_locks gives it: the relation's
