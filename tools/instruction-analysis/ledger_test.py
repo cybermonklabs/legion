@@ -1,6 +1,7 @@
 from contextlib import nullcontext
 import hashlib
 import json
+import os
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import subprocess
@@ -243,11 +244,13 @@ class LoadedLedgerTest(unittest.TestCase):
         ledger = module(self)
         seen = []
 
+        targets = []
         class Writer(BaseHTTPRequestHandler):
             def log_message(self, *_):
                 pass
 
             def do_POST(self):
+                targets.append(self.path)
                 payload = self.rfile.read(int(self.headers['Content-Length']))
                 seen.append((parse_qs(urlsplit(self.path).query), self.headers['X-ClickHouse-User'],
                              self.headers['X-ClickHouse-Key'], self.headers.get('Content-Encoding'), payload))
@@ -281,6 +284,9 @@ class LoadedLedgerTest(unittest.TestCase):
                 compressed_path = compressed / 'passages.jsonl.gz'
                 ledger.load_passages(compressed_path, endpoint, 'fixture-writer', 'fixture-value')
                 self.assertEqual(seen[-1][-2:], ('gzip', compressed_path.read_bytes()))
+                with patch.dict(os.environ, {'http_proxy': endpoint, 'no_proxy': '', 'NO_PROXY': ''}):
+                    ledger.load_passages(path, endpoint, 'fixture-writer', 'fixture-value')
+                self.assertEqual(urlsplit(targets[-1]).netloc, '')
             finally:
                 server.shutdown()
                 worker.join()
@@ -494,6 +500,52 @@ class LoadedLedgerTest(unittest.TestCase):
             self.assertTrue(turns[0]['skill_text_observed'])
             self.assertEqual((turns[1]['skill_text_observed'], turns[1]['skill_default'],
                               turns[1]['prompt_text_observed']), (False, 'not_loaded', True))
+
+    def test_sparse_delivery_requires_positive_ancestry_for_prompt_and_skill(self):
+        ledger = module(self)
+        one = dict(next(planted()), source='transcript-store', complete=False)
+        one['events'] = [
+            event(1, 'prompt', blocks=[PROMPT], entry_id='p', parent_id=None),
+            event(2, 'prompt', blocks=['# Unlinked prompt']),
+            event(3, 'skill', file=SKILL_FILE, text=SKILL),
+            event(4, 'turn', entry_id='t', parent_id='p'),
+            event(5, 'skill', file=SKILL_FILE, text=SKILL, entry_id='s', parent_id='t'),
+            event(6, 'turn', entry_id='u', parent_id='s'),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ledger.build_ledger([one], root, start='2026-01-01', end='2026-01-02')
+            turns = rows(root / 'turns.jsonl')
+            self.assertEqual([t['skill_text_observed'] for t in turns], [False, True])
+            self.assertEqual([t['skill_default'] for t in turns], ['unknown', 'unknown'])
+            catalog = {row['passage_id']: row['text'] for row in rows(root / 'catalog.jsonl')}
+            actual = {catalog[r['passage_id']] for r in rows(root / 'observations.jsonl') if r['turn'] == 1}
+            self.assertEqual(actual, {'# Work', '- Read the actual result.'})
+
+    def test_shake_invalidates_only_the_named_skill_on_later_branches(self):
+        ledger = module(self)
+        one = next(planted())
+        one['events'] = [
+            event(1, 'prompt', blocks=[PROMPT], entry_id='p', parent_id=None),
+            event(2, 'skill', file=SKILL_FILE, text=SKILL, entry_id='a', parent_id='p'),
+            event(3, 'skill', file='skill://other', text='- Keep this.', entry_id='b', parent_id='a'),
+            event(4, 'skill', file='skill://second-patched', text='- Remove this.', entry_id='c', parent_id='b'),
+            event(5, 'turn', entry_id='before', parent_id='c'),
+            event(6, 'link', entry_id='patch', parent_id='before'),
+            event(6, 'skill_patch', target_line=2),
+            event(6, 'skill_patch', target_line=4),
+            event(7, 'turn', entry_id='after', parent_id='c'),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            exported = dict(one['events'][0], host=one['host'], session_id=one['session_id'], raw_file=one['raw_file'])
+            ledger.build_ledger([one], root, start='2026-01-01', end='2026-01-02', recorded_prompts=[exported])
+            catalog = {r['passage_id']: r['file'] for r in rows(root / 'catalog.jsonl')}
+            loaded = rows(root / 'observations.jsonl')
+            self.assertIn(SKILL_FILE, {catalog[r['passage_id']] for r in loaded if r['turn'] == 1})
+            self.assertEqual({catalog[r['passage_id']] for r in loaded if r['turn'] == 2},
+                             {PROMPT_FILE, 'skill://other'})
+            self.assertEqual(rows(root / 'turns.jsonl')[1]['skill_default'], 'unknown')
 
 
 if __name__ == '__main__':

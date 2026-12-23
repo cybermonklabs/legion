@@ -108,6 +108,8 @@ class VersionChange:
     boundary: datetime
     date_basis: str
     first_observed: datetime
+    # None when ordered observations establish the change without a window check.
+    window_witnesses: frozenset[str] | None
 
 
 def split_sessions(identities, seed):
@@ -569,28 +571,39 @@ def _observation_runs(spans):
     for observed, revision, last_turn, commit_at in sorted(spans, key=lambda span: span[:2]):
         if end is None or observed > end:
             if end is not None:
-                yield start, revisions, git_date
-            start, end, revisions, git_date = observed, last_turn, {revision}, commit_at
+                yield start, revisions, git_date, end, last_revision
+            start, end, revisions, git_date, last_revision = observed, last_turn, {revision}, commit_at, revision
         else:
-            end = max(end, last_turn)
+            if last_turn > end:
+                end, last_revision = last_turn, revision
+            elif last_turn == end and last_revision != revision:
+                last_revision = None
             revisions.add(revision)
             if observed == start and git_date != commit_at:
                 git_date = None
     if end is not None:
-        yield start, revisions, git_date
+        yield start, revisions, git_date, end, last_revision
 
 
-def _slot_changes(revisions, by_host, undated, session_switches):
+def _slot_changes(by_host, undated, session_switches):
     changes = {}
     unclear = set().union(*undated.values())
 
-    def record(previous, previous_seen, current, observed, commit_at):
+    def record(previous, previous_seen, current, observed, commit_at, *, window_witness=None):
         if commit_at is not None and previous_seen < commit_at:
             boundary, basis = commit_at, 'git_commit'
         else:
             boundary, basis = observed, DATE_BASIS
         transition = boundary, previous, current, basis
-        changes[transition] = min(changes.get(transition, observed), observed)
+        if transition not in changes:
+            changes[transition] = observed, {window_witness} if window_witness is not None else None
+        else:
+            earliest, witnesses = changes[transition]
+            if window_witness is None:
+                witnesses = None
+            elif witnesses is not None:
+                witnesses.add(window_witness)
+            changes[transition] = min(earliest, observed), witnesses
 
     # Earlier ambiguity on a host cannot erase a later switch observed in
     # one session. The comparison still checks the complete host window.
@@ -601,22 +614,31 @@ def _slot_changes(revisions, by_host, undated, session_switches):
         if host in undated:
             unclear.update(revision for _, revision, _, _ in spans)
             continue
-        previous = None
-        for observed, simultaneous, commit_at in _observation_runs(spans):
+        previous = overlap_tail = None
+        for observed, simultaneous, commit_at, end, last_revision in _observation_runs(spans):
             if len(simultaneous) != 1:
                 unclear.update(simultaneous)
                 previous = None
+                overlap_tail = (end, last_revision) if last_revision is not None else None
                 continue
             current = next(iter(simultaneous))
             if current == previous:
                 continue
             if previous is not None:
                 record(previous, previous_seen, current, observed, commit_at)
+            elif overlap_tail is not None:
+                # Earlier overlap leaves the order of exposures unclear, but
+                # its last dated turn can anchor a later clean-window switch.
+                prior_turn, prior_revision = overlap_tail
+                if current != prior_revision:
+                    record(prior_revision, prior_turn, current, observed, commit_at, window_witness=host)
+            overlap_tail = None
             previous, previous_seen = current, observed
-    ordered = [VersionChange(previous, current, boundary, basis, observed)
-               for (boundary, previous, current, basis), observed in sorted(changes.items())]
-    compared = {revision for c in ordered for revision in (c.previous, c.current)}
-    return ordered, unclear | (revisions - compared)
+    return [
+        VersionChange(previous, current, boundary, basis, observed,
+                      None if witnesses is None else frozenset(witnesses))
+        for (boundary, previous, current, basis), (observed, witnesses) in sorted(changes.items())
+    ], unclear
 
 
 def _slot_history(slots, origins, catalog, ledger):
@@ -659,7 +681,7 @@ def _slot_history(slots, origins, catalog, ledger):
                 if host not in undated:
                     session_switches.extend((left, right) for left, right in zip(observed, observed[1:])
                                             if left[1] != right[1] and left[2] < right[0])
-        changes, unclear = _slot_changes(revisions, spans, undated, session_switches)
+        changes, unclear = _slot_changes(spans, undated, session_switches)
         histories[slot] = revisions, changes, unclear
         if changes:
             covered[slot] = presence
@@ -690,11 +712,14 @@ def _version_change(cases, dated, dates, exceptions, slot, presence, pids, chang
         by_host[host][period][state] += 1
 
     by_action = defaultdict(lambda: {period: [] for period in periods})
+    undated_hosts = set()
     for case in cases:
         missing = case.turn.ts is None
         ts = case.action.ts if missing else case.turn.ts
-        if ts is not None and start <= ts < end:
-            host = case.identity[0]
+        host = case.identity[0]
+        if ts is None:
+            undated_hosts.add(host)
+        elif start <= ts < end:
             period = 'before' if ts < boundary else 'after'
             by_action[host][period].append(case)
             if missing:
@@ -704,15 +729,20 @@ def _version_change(cases, dated, dates, exceptions, slot, presence, pids, chang
     cohorts = {group: {period: [] for period in periods} for group in ('treated', 'comparison')}
     hosts = {group: [] for group in cohorts}
     exclusions = Counter()
+    window_supported = change.window_witnesses is None
     for host, observed_periods in sorted(by_host.items()):
         before, after = (versions[host][period] for period in periods)
         group = 'unclassified'
-        if not all(observed_periods.values()):
+        if host in undated_hosts:
+            exclusions['undated_action'] += 1
+        elif not all(observed_periods.values()):
             exclusions['no_observations_on_both_sides'] += 1
         elif any(rows['unknown'] or rows['not_loaded'] for rows in observed_periods.values()):
             exclusions['unknown_or_absent_slot'] += 1
         elif before == {previous} and after == {current}:
             group = 'treated'
+            if change.window_witnesses is not None and host in change.window_witnesses:
+                window_supported = True
         elif before == after and len(before) == 1:
             group = 'comparison'
         else:
@@ -731,6 +761,8 @@ def _version_change(cases, dated, dates, exceptions, slot, presence, pids, chang
         hosts[group].append(host)
         for period, rows in known.items():
             cohorts[group][period].extend(rows)
+    if not window_supported:
+        return None
     counts = {group: {period: _binary(Counter(case.outcome for case in rows)) for period, rows in values.items()}
               for group, values in cohorts.items()}
     result = {
@@ -767,11 +799,16 @@ def _versions(cases, slots, dated, dates, exceptions, covered, exposed, full_tur
         pids = {pid for pid, _ in revisions}
         if pids.isdisjoint(exposed):
             continue
+        compared = set()
         for change in changes:
             result = _version_change(cases, dated, dates, exceptions, slot, covered.get(slot, {}), pids,
                                      change, full_turn_scope)
+            if result is None:
+                continue
+            compared.update((change.previous, change.current))
             for pid in {change.previous[0], change.current[0]}:
                 comparisons[pid].append(result)
+        unclear = unclear | (revisions - compared)
         if unclear:
             scope, file, position = slot
             result = {'status': 'insufficient_chronology', 'risk_difference': None,

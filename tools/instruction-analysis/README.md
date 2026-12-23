@@ -12,11 +12,13 @@ Run `instruction_analysis.py ledger build --start <UTC time> --end <UTC time> --
 Repeat `--host` for each source. Start is included and end is not. Earlier records can establish context for a turn inside the window.
 The build reads `tq` first. To fill development-box gaps from journals, supply `--local-host <host>` and `--local-root <journal directory>` together.
 Add `--local-read-rate <bytes per second>` to stream complete inventoried local files one at a time without the default file-size cap. Read under the box's low-priority CPU and I/O settings. Skipped or unreadable entries do not prove absence.
+For store-only journals, recorded text proves loading only when the retained entries link it to the assistant turn. A detached read or snapshot does not prove that the turn received it.
 Only after a live read succeeds under an authorized read-only account, supply `--legion-services <json file>` to fill remote gaps. The object maps transcript hosts to libpq service names.
 Use `--episodes <episodes.jsonl>` to select session files from a diagnosis. Add `--episode-turns-only` to write just their recorded assistant lines.
 Set `--exposures <jsonl>` to supply verified prompt blocks from a delivered exposure or request capture. Each row needs `host`, `session_id`, `raw_file`, `raw_line` and `blocks`. The journal's base prompt does not prove the text of an overridden turn.
 Use `--recorded-prompts <jsonl>` for prompt and digest entries exported from a completed local read. These rows name the source host, session, file and physical line. `--digest-donors <jsonl>` supplies complete recorded `blocks` keyed by `digest` from compatible journal records. A matching digest supplies exact text; conflicting or missing donors do not. A base digest cannot fill an unresolved turn override.
 `--git-mappings <jsonl>` can annotate an exact observed file version. Each row maps a recorded `source_prefix` to an `origin` and a local `checkout`. Do not map dotfiles: their versions and change times come only from recorded text and its first observation.
+Context resets drop earlier skills. Compaction retains an older passage only when the retained records or the summary show it. A later patch that removes a skill's text does not restore the original from another copy.
 
 The ledger writes five files:
 

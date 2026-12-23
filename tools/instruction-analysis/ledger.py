@@ -15,7 +15,7 @@ import subprocess
 import sys
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit, urlunsplit
-from urllib.request import Request, build_opener
+from urllib.request import ProxyHandler, Request, build_opener
 
 from sources import (NoRedirect, SourceError, credential, incomplete_instruction_text, instant,
                      read_rows, redact_credentials, write_json)
@@ -254,6 +254,7 @@ def replay(session, catalog, overrides, donors, select_turn):
     skills = ()
     gaps = ()
     branch_states = {}
+    patched_skill_lines = set()
     last_entry = None
     turns = 0
     complete = session['complete']
@@ -266,12 +267,17 @@ def replay(session, catalog, overrides, donors, select_turn):
         ts = at.isoformat().replace('+00:00', 'Z') if at is not None else None
         if eid := event.get('entry_id'):
             parent = event.get('parent_id')
+            if sparse_store and 'parent_id' not in event:
+                base, prompt_since_turn, skills, gaps = None, False, (), (line,)
             if parent != last_entry and 'parent_id' in event:
                 # A missing parent could be the prompt's sibling, not its
                 # successor. Line order does not establish ancestry.
                 base, prompt_since_turn, skills, gaps = branch_states.get(
                     parent, (None, False, (), (line,) if parent else ()))
             last_entry = eid
+        elif sparse_store and kind in {'prompt', 'digest', 'skill'}:
+            # Normalized text alone does not say which turn received it.
+            continue
         if kind == 'prompt':
             base = catalog.prompt(event['blocks'], ts)
             snapshots.add(event.get('digest'), event['blocks'])
@@ -289,6 +295,8 @@ def replay(session, catalog, overrides, donors, select_turn):
                 skills = (*skills, (line, records))
             else:
                 gaps = (*gaps, line)
+        elif kind == 'skill_patch':
+            patched_skill_lines.add(event['target_line'])
         elif kind == 'skill_gap':
             gaps = (*gaps, line)
         elif kind == 'reset':
@@ -298,29 +306,34 @@ def replay(session, catalog, overrides, donors, select_turn):
                 skills, gaps = (), (line,)
             else:
                 summary = event.get('retained_instruction_text')
-                dropped = tuple(record for at, records in skills if at < kept for record in records)
+                dropped_skills = tuple(item for item in skills if item[0] < kept)
+                dropped = tuple(record for _, records in dropped_skills for record in records)
                 retained = tuple(record for record in dropped
                                  if catalog.entries[record[0]]['text'] in summary) if summary else ()
                 skills = tuple((at, records) for at, records in skills if at >= kept)
                 if retained:
                     skills = (*skills, (line, retained))
                 # Without the original text, only an empty summary proves an older gap did not survive.
-                gap_in_summary = summary != '' and any(at < kept for at in gaps)
+                gap_in_summary = summary != '' and (
+                    any(at < kept for at in gaps) or any(at < kept and at in patched_skill_lines
+                                                        for at, _ in dropped_skills))
                 gaps = tuple(at for at in gaps if at >= kept)
                 if gap_in_summary or (summary is None and dropped):
                     gaps = (*gaps, line)
         elif kind == 'turn':
+            linked_turn = not sparse_store or bool(event.get('entry_id') and 'parent_id' in event)
             turns += 1
             if select_turn(line, at):
                 if override := overrides.get((*entry_key(session), line)):
                     prompt = catalog.prompt(override['blocks'], ts)
-                elif event.get('experiment_unresolved') or (
-                        sparse_store and (not event.get('entry_id') or 'parent_id' not in event)):
+                elif event.get('experiment_unresolved') or not linked_turn:
                     prompt = None
                 else:
                     prompt = base if complete or prompt_since_turn else None
                 prompt_active, exact_prompt = prompt if prompt is not None else ((), False)
-                skill_active = [(key, origin) for _, records in skills for key, origin in records]
+                skill_active = [(key, origin) for at, records in skills if at not in patched_skill_lines
+                                for key, origin in records] if linked_turn else ()
+                skill_gap = gaps or any(at in patched_skill_lines for at, _ in skills)
                 observed = {}
                 for key, origin in chain(prompt_active, skill_active):
                     observed.setdefault(key, set()).add(origin)
@@ -329,7 +342,7 @@ def replay(session, catalog, overrides, donors, select_turn):
                             source=session['source'], ts=ts, baseline=session.get('baseline', {}),
                             prompt_text_observed=bool(prompt_active), skill_text_observed=bool(skill_active),
                             prompt_default=ABSENT if complete and exact_prompt else UNKNOWN,
-                            skill_default=ABSENT if complete and exact_prompt and not gaps else UNKNOWN)
+                            skill_default=ABSENT if complete and exact_prompt and not skill_gap else UNKNOWN)
                 yield turn, observed
             prompt_since_turn = False
             if not complete:
@@ -341,22 +354,34 @@ def replay(session, catalog, overrides, donors, select_turn):
 def _merge_recorded_prompts(session, observations):
     if not observations:
         return session
-    events = {event['line']: event for event in session['events']}
+    base_kinds = {'link', 'prompt', 'digest', 'prompt_gap'}
+    events = list(session['events'])
+    positions = {event['line']: index for index, event in enumerate(events)
+                 if event['kind'] != 'skill_patch'}
     for row in observations:
-        old = events.get(row['line'])
-        if old and (old['kind'] not in {'link', 'prompt', 'digest', 'prompt_gap'}
-                    or old.get('entry_id') and old['entry_id'] != row.get('entry_id')):
+        index = positions.get(row['line'])
+        if index is None:
+            positions[row['line']] = len(events)
+            events.append(row)
             continue
-        if old and old['kind'] == 'prompt' and row['kind'] != 'prompt':
+        old = events[index]
+        if (old['kind'] not in base_kinds
+                or old.get('entry_id') and old['entry_id'] != row.get('entry_id')
+                or old['kind'] == 'prompt' and row['kind'] != 'prompt'
+                or old['kind'] == 'prompt_gap'):
             continue
-        events[row['line']] = row
-    return {**session, 'events': sorted(events.values(), key=lambda event: event['line'])}
+        events[index] = row
+    return {**session, 'events': sorted(events, key=lambda event: event['line'])}
 
 
 def artifact_digest(path):
     with path.open('rb') as stream:
-        return {'bytes': os.fstat(stream.fileno()).st_size,
-                'sha256': hashlib.file_digest(stream, 'sha256').hexdigest()}
+        return _stream_digest(stream)
+
+
+def _stream_digest(stream):
+    return {'bytes': os.fstat(stream.fileno()).st_size,
+            'sha256': hashlib.file_digest(stream, 'sha256').hexdigest()}
 
 
 def _artifact_path(root, name, compression):
@@ -386,10 +411,15 @@ def read_artifact_rows(root, name, receipt):
     yield from _read_json_lines(_artifact_path(root, name, compression))
 
 
-def verify_artifacts(root, names):
+def _receipt_files(root):
     receipt = json.loads((root / 'receipt.json').read_text(encoding='utf-8'))
     if not isinstance(receipt.get('files'), dict):
         raise SourceError('Ledger receipt has no artifact inventory')
+    return receipt
+
+
+def verify_artifacts(root, names):
+    receipt = _receipt_files(root)
     for name in names:
         expected = receipt['files'].get(name)
         if not isinstance(expected, dict):
@@ -542,12 +572,20 @@ def load_passages(path, endpoint, username, password):
     logical_name = path.name.removesuffix('.gz')
     if logical_name != 'passages.jsonl':
         raise SourceError('Only passages.jsonl or passages.jsonl.gz can be sent to the passage writer')
-    receipt = verify_artifacts(path.parent, [logical_name])
-    compression = receipt['files'][logical_name].get('compression')
+    expected = _receipt_files(path.parent)['files'].get(logical_name)
+    if not isinstance(expected, dict):
+        raise SourceError(f'Ledger completion receipt has no entry for {logical_name}')
+    compression = expected.get('compression')
     if _artifact_path(path.parent, logical_name, compression) != path:
         raise SourceError('Passage writer path is not the file named by the completion receipt')
     with path.open('rb') as data:
-        size = os.fstat(data.fileno()).st_size
+        actual = _stream_digest(data)
+        if compression:
+            actual['compression'] = compression
+        if expected != actual:
+            raise SourceError(f'Ledger artifact does not match its completion receipt: {logical_name}')
+        data.seek(0)
+        size = actual['bytes']
         if not size:
             raise SourceError('Empty passage ledger cannot be inserted')
         headers = {'Content-Type': 'application/x-ndjson', 'Content-Length': str(size),
@@ -556,7 +594,8 @@ def load_passages(path, endpoint, username, password):
             headers['Content-Encoding'] = compression
         request = Request(urlunsplit(url._replace(query=query)), data=data, method='POST', headers=headers)
         try:
-            with build_opener(NoRedirect).open(request, timeout=120) as response:
+            handlers = (ProxyHandler({}), NoRedirect) if url.scheme == 'http' else (NoRedirect,)
+            with build_opener(*handlers).open(request, timeout=120) as response:
                 if response.headers.get('X-ClickHouse-Exception-Code') or response.read(4096):
                     raise SourceError('Passage writer did not confirm the insert')
         except HTTPError as exc:

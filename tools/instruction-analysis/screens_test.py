@@ -126,6 +126,21 @@ def fixture(hosts=('box-a',) * 4):
     return Fixture(sorted(selected), sorted(held))
 
 
+def cross_session_version_fixture():
+    f = fixture(hosts=('box-a',) * 16 + ('box-b',) * 8)
+    comparison = next(i for i, (host, _) in enumerate(f.selected) if host == 'box-b')
+    before, boundary = '2026-01-11T00:00:00Z', '2026-01-13T00:00:00Z'
+    f.catalog = [passage('a'), passage('b', text='Read every tool result.')]
+    f.case(0, ts='2026-01-01T00:00:00Z', states=[('b', 'loaded')])
+    f.case(0, turn=3, ts='2026-01-03T00:00:00Z', states=[('b', 'loaded')])
+    f.case(1, ts='2026-01-02T00:00:00Z', states=[('a', 'loaded')])
+    f.case(1, turn=3, ts=before, states=[('a', 'loaded')])
+    f.case(2, ts=boundary, outcome='no', states=[('b', 'loaded')])
+    f.case(comparison, ts=before, outcome='no', states=[('a', 'loaded')])
+    f.case(comparison, turn=3, ts=boundary, outcome='no', states=[('a', 'loaded')])
+    return f, boundary
+
+
 def result(report, passage_id='p'):
     return next(r for r in report['kinds']['mistake']['passages'] if r['passage_id'] == passage_id)
 
@@ -434,6 +449,39 @@ class ScreensTest(unittest.TestCase):
                     if c.get('boundary_at') == '2026-01-13T00:00:00Z']
         self.assertEqual([(c['previous_version'], c['current_version']) for c in observed],
                          [('hash-old', 'hash-new')])
+
+    def test_late_cross_session_switch_uses_clean_host_windows_after_overlap(self):
+        f, boundary = cross_session_version_fixture()
+
+        report, _, _ = f.run()
+        changes = result(report, 'b')['version_changes']['comparisons']
+        self.assertEqual([c['status'] for c in changes], ['estimated', 'insufficient_chronology'])
+        change, uncertain = changes
+        self.assertEqual((change['previous_version'], change['current_version']), ('hash-a', 'hash-b'))
+        self.assertEqual(change['date_basis'], 'first_discovery_exposure')
+        self.assertEqual((change['boundary_at'], change['first_observed']), (boundary, boundary))
+        self.assertEqual(change['window_start'], '2026-01-06T00:00:00Z')
+        self.assertEqual(change['window_end_exclusive'], '2026-01-20T00:00:00Z')
+        self.assertEqual(change['hosts'], {'treated': ['box-a'], 'comparison': ['box-b']})
+        self.assertEqual(change['treated'], {'before': {'yes': 1, 'no': 0}, 'after': {'yes': 0, 'no': 1}})
+        self.assertEqual(change['comparison'], {'before': {'yes': 0, 'no': 1}, 'after': {'yes': 0, 'no': 1}})
+        self.assertEqual(change['risk_difference'], -1.0)
+        self.assertEqual(uncertain['observed_versions'],
+                         [{'passage_id': 'a', 'version': 'hash-a'}, {'passage_id': 'b', 'version': 'hash-b'}])
+
+    def test_late_cross_session_switch_requires_a_clean_window_on_the_switching_host(self):
+        for extra in (
+            dict(index=3, ts='2026-01-07T00:00:00Z', states=[('b', 'loaded')]),
+            dict(index=3, ts='2026-01-13T00:00:00Z', states=[('a', 'loaded')]),
+            dict(index=2, turn=3, ts='2026-01-13T00:00:00Z', ledger=False),
+            dict(index=2, turn=3, ts=None, ledger=False),
+        ):
+            with self.subTest(extra=extra):
+                f, _ = cross_session_version_fixture()
+                f.case(**extra, outcome='UNKNOWN')
+                report, _, _ = f.run()
+                changes = result(report, 'b')['version_changes']['comparisons']
+                self.assertEqual([c['status'] for c in changes], ['insufficient_chronology'])
 
     def test_version_changes_include_return_to_an_already_observed_version(self):
         f = fixture()

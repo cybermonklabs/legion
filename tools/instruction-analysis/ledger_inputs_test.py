@@ -27,8 +27,8 @@ def turn(line, kind='assistant'):
     return row(line, kind=kind)
 
 
-def read_call(call_id, line, result_line, is_error):
-    return row(line, call_id=call_id, skill_path='skill://reviewing', result_line=result_line,
+def read_call(call_id, line, result_line, is_error, path='skill://reviewing'):
+    return row(line, call_id=call_id, skill_path=path, result_line=result_line,
                is_error=is_error)
 
 
@@ -46,14 +46,14 @@ def assistant(id, parent, **fields):
                  message=dict(role='assistant', content=[dict(type='text', text='answer')], **fields))
 
 
-def skill_call(id, call_id, parent):
+def skill_call(id, call_id, parent, path='skill://reviewing'):
     return entry('message', id, parent, message=dict(role='assistant', content=[
-        dict(type='toolCall', id=call_id, name='read', arguments={'path': 'skill://reviewing'})]))
+        dict(type='toolCall', id=call_id, name='read', arguments={'path': path})]))
 
 
-def skill_result(id, call_id, parent, content):
+def skill_result(id, call_id, parent, content, *, is_error=False):
     return entry('message', id, parent, message=dict(role='toolResult', toolName='read',
-                     toolCallId=call_id, isError=False, content=[dict(type='text', text=content)]))
+                     toolCallId=call_id, isError=is_error, content=[dict(type='text', text=content)]))
 
 
 def local_journal(root, entries):
@@ -92,7 +92,8 @@ class Store:
         if 'FROM messages' in sql:
             return iter(self.messages)
         if 'FROM calls' in sql or 'FROM tool_calls' in sql:
-            return iter(self.calls)
+            # Model the old skill-URI-only query as well as the query admitting the explicit file fixtures.
+            return (r for r in self.calls if r['skill_path'].startswith('skill://') or 'SKILL' in sql)
         raise AssertionError(f'unexpected query: {sql}')
 
     def sessions(self, **kwargs):
@@ -442,27 +443,172 @@ class LedgerInputsTest(unittest.TestCase):
             [raw] = stored.sessions(target_files={KEY}, local_host=HOST, local_root=root)
         self.assertEqual([(e['kind'], e['line']) for e in raw['events']][-2:], [('reset', 5), ('turn', 6)])
 
-    def test_direct_delivery_uses_the_recorded_skill_path_and_body(self):
+    def test_direct_delivery_uses_the_pinned_skill_templates(self):
+        # Oh My Pi v18.18.6-sami.20261221-233719: prompts/skills/{autoload,user-invocation}.md.
         path = '/fixture/example/SKILL.md'
         skill = '# Verify\n\nUse the receipt.'
-        autoload = skill + '\n\n---\nSkill: ' + path
-        invoked = '[IMPORTANT: User invoked the example skill.]\n\n' + skill + '\n\n[Skill directory: /fixture/example]\n\nUser: print this'
+        autoload = '# Verify\n\nUse the receipt.\n\n---\n\nSkill: /fixture/example/SKILL.md'
+        invoked = (
+            '[IMPORTANT: User invoked the "example" skill; follow its instructions. Full skill below.]\n\n'
+            '# Verify\n\nUse the receipt.\n\n---\n\n[Skill directory: /fixture/example]\n'
+            'Resolve relative paths in this skill (e.g. `scripts/foo.js`, `templates/config.yaml`) against '
+            'this absolute directory; read referenced assets and templates; run scripts with the terminal '
+            'tool when skill instructions call for it.'
+        )
+        for template, normalized_kind, normalized_text in (
+                (autoload, 'skill', skill), (invoked, 'skill_gap', None)):
+            for args in ('', '\nUser: print this\nand that'):
+                with self.subTest(template=normalized_kind, args=args), tempfile.TemporaryDirectory() as root:
+                    content = template + args
+                    details = {'name': 'example', 'path': path}
+                    if args:
+                        details['args'] = 'print this\nand that'
+                    local_journal(root, [header(), raw_prompt(),
+                                         entry('custom_message', 'skill', 'prompt', customType='skill-prompt',
+                                               content=content, display=False, details=details),
+                                         assistant('after', 'skill')])
+                    store = Store(messages=[row(3, kind='system', role='custom:skill-prompt', text=content),
+                                            turn(4)])
+                    [raw] = store.sessions(target_files={KEY}, local_host=HOST, local_root=root)
+                    [stored] = store.sessions(target_files={KEY})
+                    self.assertEqual([(e['kind'], e['file'], e.get('text')) for e in raw['events']
+                                      if e['kind'].startswith('skill')], [('skill', path, skill)])
+                    normalized_file = path if normalized_kind == 'skill' else 'journal://custom/skill-prompt'
+                    self.assertEqual([(e['kind'], e['file'], e.get('text')) for e in stored['events']
+                                      if e['kind'].startswith('skill')],
+                                     [(normalized_kind, normalized_file, normalized_text)])
+
+    def test_autoload_footer_needs_the_pinned_separator_and_an_absolute_path(self):
+        for text in ('Role instructions.\n\n---\nSkill: /fixture/example/SKILL.md',
+                     'Role instructions.\n\n---\n\nSkill: a topic, not a file'):
+            with self.subTest(text=text):
+                [session] = Store(messages=[row(3, kind='system', role='custom:skill-prompt', text=text),
+                                            turn(4)]).sessions(target_files={KEY})
+                self.assertEqual([(e['file'], e['text']) for e in session['events'] if e['kind'] == 'skill'],
+                                 [('journal://custom/skill-prompt', text)])
+
+    def test_successful_explicit_skill_file_reads_use_the_banner_or_leave_a_gap(self):
+        path = '/fixture/example/SKILL.md'
+        relative, selected = 'example/SKILL.md', '~/fixture/SKILL.md:raw:1-3'
+        plain = '1: # Verify\n2: Use the receipt.'
+        exact = f'[Skill file: {path}]\n# Verify\n\nUse the receipt.'
+        cases = [
+            ('plain', path, plain, False),
+            ('exact', relative, exact, False),
+            ('selected', selected, plain, False),
+            ('failed', path, 'File not found', True),
+        ]
+        entries = [header(), raw_prompt()]
+        messages, calls = [], []
+        parent = 'prompt'
+        for name, argument, text, failed in cases:
+            line = len(entries) + 1
+            entries += [skill_call('call-' + name, name, parent, argument),
+                        skill_result('result-' + name, name, 'call-' + name, text, is_error=failed)]
+            parent = 'result-' + name
+            calls.append(read_call(name, line, line + 1, failed, argument))
+            messages += [turn(line), result(name, line + 1, text)]
+        store = Store(messages=messages, calls=calls)
         with tempfile.TemporaryDirectory() as root:
-            local_journal(root, [header(), raw_prompt(),
-                                 entry('custom_message', 'auto', 'prompt', customType='skill-prompt',
-                                       content=autoload, details={'path': path}),
-                                 entry('custom_message', 'direct', 'auto', customType='skill-prompt',
-                                       content=invoked, details={'path': path}),
-                                 assistant('after', 'direct')])
-            [raw] = Store(messages=[turn(5)]).sessions(target_files={KEY}, local_host=HOST, local_root=root)
-        [stored] = Store(messages=[row(3, kind='system', role='custom:skill-prompt', text=autoload),
-                                   row(4, kind='system', role='custom:skill-prompt', text=invoked), turn(5)]
-                         ).sessions(target_files={KEY})
-        self.assertEqual([(e['file'], e['text']) for e in raw['events'] if e['kind'] == 'skill'],
-                         [(path, skill), (path, skill)])
-        self.assertEqual([(e['kind'], e.get('file'), e.get('text')) for e in stored['events']
+            local_journal(root, entries)
+            [raw] = store.sessions(target_files={KEY}, local_host=HOST, local_root=root)
+        [stored] = store.sessions(target_files={KEY})
+        for session, source in ((raw, 'local-journal'), (stored, 'transcript-store')):
+            with self.subTest(source=source):
+                self.assertEqual(session['source'], source)
+                self.assertEqual([(e['kind'], e['line'], e['file'], e.get('text')) for e in session['events']
+                                  if e['kind'].startswith('skill')],
+                                 [('skill_gap', 4, path, None),
+                                  ('skill', 6, path, '# Verify\n\nUse the receipt.'),
+                                  ('skill_gap', 8, selected, None)])
+
+    def test_entry_patch_invalidates_only_the_rewritten_skill_lines(self):
+        path = '/fixture/example/SKILL.md'
+        block = '```text\n' + 'recorded block text\n' * 420 + '```'
+        direct = '# Verify\n\n' + block + f'\n\n---\n\nSkill: {path}'
+        read = f'[Skill file: {path}]\nUse the receipt.'
+        with tempfile.TemporaryDirectory() as root:
+            local_journal(root, [
+                header(), raw_prompt(), skill_call('read', 'call', 'prompt'),
+                skill_result('result', 'call', 'read', read),
+                entry('custom_message', 'direct', 'result', customType='skill-prompt', content=direct,
+                      display=False, details={'name': 'example', 'path': path}),
+                assistant('before', 'direct'),
+                entry('custom', 'shake', 'before', customType='entry_patch', data={'patches': [
+                    {'entryId': 'direct', 'entry': {'content': direct.replace(block, '[shaken ~420 tokens]')}},
+                    {'entryId': 'result', 'message': {'content': [{'type': 'text', 'text': '[shaken ~420 tokens]'}],
+                                                     'prunedAt': 1}},
+                    {'entryId': 'before', 'message': {'contextSnapshot': {}}},
+                ]}),
+                assistant('after', 'shake'),
+                entry('custom', 'later-patch', 'after', customType='entry_patch', data={'patches': [
+                    {'entryId': 'direct', 'entry': {'content': direct}},
+                    {'entryId': 'result', 'message': {'content': [{'type': 'text', 'text': read}]}},
+                ]}),
+                assistant('after-later-patch', 'later-patch'),
+            ])
+            [raw] = Store(messages=[turn(6), turn(8), turn(10)]).sessions(
+                target_files={KEY}, local_host=HOST, local_root=root)
+        self.assertTrue(raw['complete'])
+        self.assertEqual([(e['kind'], e['line'], e.get('target_line')) for e in raw['events']
                           if e['kind'].startswith('skill')],
-                         [('skill', path, skill), ('skill_gap', 'journal://custom/skill-prompt', None)])
+                         [('skill', 4, None), ('skill', 5, None),
+                          ('skill_patch', 7, 5), ('skill_patch', 7, 4)])
+        self.assertEqual([(e['entry_id'], e['parent_id']) for e in raw['events']
+                          if e['line'] == 7 and e.get('entry_id')], [('shake', 'before')])
+
+    def test_metadata_and_unchanged_instruction_text_in_entry_patch_do_not_invalidate(self):
+        path = '/fixture/example/SKILL.md'
+        direct = f'Use the receipt.\n\n---\n\nSkill: {path}'
+        read = f'[Skill file: {path}]\nUse the receipt.'
+        with tempfile.TemporaryDirectory() as root:
+            local_journal(root, [
+                header(), raw_prompt(), skill_call('read', 'call', 'prompt'),
+                skill_result('result', 'call', 'read', read),
+                entry('custom_message', 'direct', 'result', customType='skill-prompt', content=direct,
+                      display=False, details={'name': 'example', 'path': path}),
+                entry('custom', 'other', 'direct', customType='entry_patch', data={'patches': [
+                    {'entryId': 'direct', 'entry': {'content': direct + '\nUser: new argument'}},
+                    {'entryId': 'result', 'message': {'content': [{'type': 'text', 'text': read}]}},
+                    {'entryId': 'result', 'entry': {'content': '[shaken ~420 tokens]'}},
+                    {'entryId': 'not-in-this-journal', 'entry': {'content': '[shaken ~420 tokens]'}},
+                ]}),
+                entry('custom', 'malformed', 'other', customType='entry_patch', data={'patches': [
+                    {'entryId': 'direct', 'entry': {'content': '[shaken ~420 tokens]'}},
+                    {'entryId': 'result', 'message': {'prunedAt': 'not a number'}},
+                ]}),
+                assistant('after', 'malformed'),
+            ])
+            [raw] = Store(messages=[turn(8)]).sessions(target_files={KEY}, local_host=HOST, local_root=root)
+        self.assertEqual([(e['kind'], e['line']) for e in raw['events'] if e['kind'].startswith('skill')],
+                         [('skill', 4), ('skill', 5)])
+
+    def test_tool_result_prune_requires_the_named_observed_read_entry(self):
+        notice = '[Superseded by a newer read of this file]'
+        with tempfile.TemporaryDirectory() as root:
+            local_journal(root, [
+                header(), raw_prompt(), skill_call('read', 'call', 'prompt'),
+                skill_result('result', 'call', 'read', '[Skill file: /fixture/review/SKILL.md]\nRead this.'),
+                entry('custom_message', 'direct', 'result', customType='skill-prompt',
+                      content='Role instructions.', display=False),
+                assistant('before', 'direct'),
+                entry('custom', 'malformed', 'before', customType='tool_result_prune', data={'results': [
+                    {'entryId': 'result', 'notice': notice, 'prunedAt': 1},
+                    {'entryId': 'direct', 'prunedAt': 1},
+                ]}),
+                entry('custom', 'prune', 'malformed', customType='tool_result_prune', data={'results': [
+                    {'entryId': 'call', 'notice': notice, 'prunedAt': 1},
+                    {'entryId': 'direct', 'notice': notice, 'prunedAt': 1},
+                    {'entryId': 'result', 'notice': notice, 'prunedAt': 1},
+                ]}),
+                assistant('after', 'prune'),
+            ])
+            [raw] = Store(messages=[turn(6), turn(9)]).sessions(
+                target_files={KEY}, local_host=HOST, local_root=root)
+        self.assertTrue(raw['complete'])
+        self.assertEqual([(e['kind'], e['line'], e.get('target_line')) for e in raw['events']
+                          if e['kind'].startswith('skill')],
+                         [('skill', 4, None), ('skill', 5, None), ('skill_patch', 8, 4)])
 
     def test_importer_masks_and_excerpt_elisions_stay_unknown(self):
         preview = '[Skill file: /fixture/example/SKILL.md]\n# First\n  …\n# Last'

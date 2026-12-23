@@ -2,6 +2,7 @@
 
 import io
 import json
+import math
 import os
 import re
 import stat
@@ -31,9 +32,21 @@ _STORE_LIMITS = ' SETTINGS max_execution_time = 60'
 _DIRECT_SKILL_ROLE = 'custom:skill-prompt'
 _DIRECT_SKILL_FILE = 'journal://custom/skill-prompt'
 _SKILL_HEADER = re.compile(r'\A\[Skill file: ([^\r\n]+)\]\r?\n')
-_AUTOLOAD_FOOTER = re.compile(r'\r?\n\r?\n---\r?\nSkill: ([^\r\n]+)\r?\n?\Z')
-_INVOCATION_HEADER = re.compile(r'\A\[IMPORTANT: (?:The )?User invoked[^\r\n]*\]\r?\n\r?\n', re.I)
-_INVOCATION_FOOTER = re.compile(r'\r?\n\r?\n\[Skill directory: [^\r\n]+\](?:\r?\n\r?\nUser: [\s\S]*)?\r?\n?\Z')
+_SKILL_SEPARATOR = r'\r?\n\r?\n---\r?\n\r?\n'
+_SKILL_SUFFIX = r'(?=\r?\nUser: |\r?\n?\Z)'
+_AUTOLOAD_FOOTER = re.compile(_SKILL_SEPARATOR + r'Skill: ((?:/|[A-Za-z]:[/\\]|\\\\)[^\r\n]+)' + _SKILL_SUFFIX)
+_INVOCATION_HEADER = re.compile(
+    r'\A\[IMPORTANT: User invoked the "[^"\r\n]+" skill; follow its instructions\. Full skill below\.\]\r?\n\r?\n')
+_INVOCATION_FOOTER = re.compile(
+    _SKILL_SEPARATOR + r'\[Skill directory: [^\r\n]+\]\r?\n' + re.escape(
+        'Resolve relative paths in this skill (e.g. `scripts/foo.js`, `templates/config.yaml`) against '
+        'this absolute directory; read referenced assets and templates; run scripts with the terminal '
+        'tool when skill instructions call for it.') + _SKILL_SUFFIX)
+_READ_LINE = r'(?:[Ll]?[0-9]+(?:(?:-|\.\.)(?:[Ll]?[0-9]+)?|\+[Ll]?[0-9]+)?|-[0-9]+)'
+_READ_LINES = rf'{_READ_LINE}(?:,:?{_READ_LINE})*'
+# Shared with ClickHouse's RE2 match(), so raw and stored call anchors select the same paths.
+_SKILL_FILE_READ = (rf'(?:^|[/\\])SKILL\.md'
+                    rf'(?::(?:(?i:raw)(?::{_READ_LINES})?|{_READ_LINES}(?::(?i:raw))?|(?i:conflicts|img)))?$')
 _RESET = 'reset_boundary'
 _PRUNED = re.compile(r'^\[(?:shaken\b|pruned\b|Showing lines \d+-\d+ of \d+\. Use |'
                      r'\d+ more lines in file\b)', re.I | re.M)
@@ -156,10 +169,12 @@ def _store(keys, end, query, registered):
             f"'assistant' AS kind FROM messages AS m WHERE {where} AND {_before('m.ts', end)} "
             "AND m.kind IN ('assistant','thinking','tool_call') GROUP BY host, session_id, raw_file, raw_line",
             messages, lambda row: row['kind'] in TURN_START)
+    read_path = "JSONExtractString(ifNull(command,''),'path')"
     collect(f"SELECT host, session_id, raw_file, raw_line, toString(started_at, 'UTC') AS ts, "
-            "call_id, result_line, is_error, JSONExtractString(ifNull(command,''),'path') AS skill_path "
+            f"call_id, result_line, is_error, {read_path} AS skill_path "
             f"FROM calls WHERE {where} AND {_before('started_at', end)} AND {_before('ended_at', end)} "
-            "AND tool = 'read' AND startsWith(JSONExtractString(ifNull(command,''),'path'), 'skill://') "
+            f"AND tool = 'read' AND (startsWith({read_path}, 'skill://') "
+            f"OR match({read_path}, {ch_string(_SKILL_FILE_READ)})) "
             "AND raw_line > 0", calls)
     collect("SELECT host, session_id, raw_file, raw_line, ts, role, "
             f"if(role = '{_DIRECT_SKILL_ROLE}', {_field('text')}, NULL) AS text "
@@ -268,26 +283,35 @@ def _skill_result(path, text, line, ts, record=None):
                   text=redact_credentials(text[match.end():]))
 
 
-def _direct_skill(text, line, ts, record=None, *, details=None):
+def _direct_path(details):
     path = details.get('path') if isinstance(details, dict) else None
-    path = path if isinstance(path, str) and path.strip() else None
-    if isinstance(text, str) and _SKILL_HEADER.match(text):
-        event = _skill_result(_DIRECT_SKILL_FILE, text, line, ts, record)
-    else:
-        body = text
-        if isinstance(text, str):
-            if footer := _AUTOLOAD_FOOTER.search(text):
-                path = footer[1] if path is None or path == footer[1] else None
-                body = text[:footer.start()] if path is not None else None
-            elif header := _INVOCATION_HEADER.match(text):
-                footer = _INVOCATION_FOOTER.search(text, header.end())
-                body = text[header.end():footer.start()] if path and footer else None
-        file = redact_credentials(path or _DIRECT_SKILL_FILE)
-        if not body or _PRUNED.search(body) or incomplete_instruction_text(body):
-            event = _event('skill_gap', line, ts, record, file=file)
+    return path if isinstance(path, str) and path.strip() else None
+
+
+def _direct_skill(text, line, ts, record=None, *, path=None):
+    # Match the pinned Oh My Pi autoload and user-invocation templates, not
+    # prose that merely mentions a Skill: line. User arguments may span lines.
+    body = text
+    if isinstance(text, str):
+        header = _INVOCATION_HEADER.match(text)
+        if header:
+            footers = _INVOCATION_FOOTER.finditer(text, header.end())
+            if (footer := next(footers, None)) and path and next(footers, None) is None:
+                body = text[header.end():footer.start()]
+            else:
+                body = None
         else:
-            event = _event('skill', line, ts, record, file=file, text=redact_credentials(body))
-    return {**event, 'provenance': _DIRECT_SKILL_ROLE}
+            footers = _AUTOLOAD_FOOTER.finditer(text)
+            if footer := next(footers, None):
+                if (path is None or path == footer[1]) and next(footers, None) is None:
+                    path = path or footer[1]
+                    body = text[:footer.start()]
+                else:
+                    body = None
+    file = redact_credentials(path or _DIRECT_SKILL_FILE)
+    if not body or _PRUNED.search(body) or incomplete_instruction_text(body):
+        return _event('skill_gap', line, ts, record, file=file, provenance=_DIRECT_SKILL_ROLE)
+    return _event('skill', line, ts, record, file=file, text=redact_credentials(body), provenance=_DIRECT_SKILL_ROLE)
 
 
 def _store_skills(calls, results):
@@ -419,8 +443,87 @@ def _raw_call_paths(message):
             continue
         args = part.get('arguments')
         path = args.get('path') if isinstance(args, dict) else None
-        if isinstance(path, str) and path.startswith('skill://') and _digest(part.get('id')):
+        if (isinstance(path, str) and (path.startswith('skill://') or re.search(_SKILL_FILE_READ, path))
+                and _digest(part.get('id'))):
             yield part['id'], path
+
+
+def _patch_number(value):
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _patch_content(value):
+    return isinstance(value, str) or isinstance(value, list) and all(
+        isinstance(block, dict) and isinstance(block.get('type'), str) and
+        (block['type'] != 'text' or isinstance(block.get('text'), str)) and
+        (block['type'] != 'image' or isinstance(block.get('data'), str)) for block in value)
+
+
+_COMPACTION_PATCH_FIELDS = ('warning', 'tokensAfter', 'preserveData')
+_ASSISTANT_PATCH_FIELDS = ('retryRecovery', 'continued', 'contextSnapshot', 'elidedOutputTokens')
+_ENTRY_PATCH_CHECKS = dict(warning=lambda v: isinstance(v, str), tokensAfter=_patch_number,
+                          preserveData=lambda v: isinstance(v, dict), content=_patch_content)
+_MESSAGE_PATCH_CHECKS = dict(retryRecovery=lambda v: isinstance(v, dict), continued=lambda v: v is True,
+                            contextSnapshot=lambda v: isinstance(v, dict), elidedOutputTokens=_patch_number,
+                            prunedAt=_patch_number, content=_patch_content)
+
+
+def _patch_fields(fields, checks):
+    return isinstance(fields, dict) and all(key not in fields or valid(fields[key])
+                                            for key, valid in checks.items())
+
+
+def _skill_patch_targets(kind, data, ids, observed):
+    """Find previously delivered skill text that a persisted maintenance record replaces."""
+    if not isinstance(data, dict):
+        return
+    # A malformed element makes Oh My Pi skip the entire record. A well-formed
+    # patch for the wrong entry kind is ignored without skipping its siblings.
+    if kind == 'tool_result_prune':
+        results = data.get('results')
+        if not isinstance(results, list) or not all(
+                isinstance(r, dict) and isinstance(r.get('entryId'), str) and
+                isinstance(r.get('notice'), str) and type(r.get('prunedAt')) in (int, float) for r in results):
+            return
+        for result in results:
+            entry_id = result['entryId']
+            target, _ = observed.get(entry_id, (None, None))
+            if target and ids[entry_id] == target['line'] and 'tool_call_id' in target:
+                yield entry_id
+        return
+    patches = data.get('patches')
+    if not isinstance(patches, list) or not all(
+            isinstance(p, dict) and isinstance(p.get('entryId'), str) and
+            ('entry' not in p or _patch_fields(p['entry'], _ENTRY_PATCH_CHECKS)) and
+            ('message' not in p or _patch_fields(p['message'], _MESSAGE_PATCH_CHECKS)) for p in patches):
+        return
+    replacements = {}
+    for patch in patches:
+        entry_id = patch['entryId']
+        target, _ = observed.get(entry_id, (None, None))
+        if not target or ids[entry_id] != target['line']:
+            continue
+        entry_fields, message_fields = patch.get('entry', {}), patch.get('message', {})
+        if 'tool_call_id' in target:
+            content = message_fields.get('content')
+            if (isinstance(content, list) and 'content' not in entry_fields and
+                    not any(key in entry_fields for key in _COMPACTION_PATCH_FIELDS) and
+                    not any(key in message_fields for key in _ASSISTANT_PATCH_FIELDS)):
+                replacements[entry_id] = _raw_tool_text(content)
+        elif ('content' in entry_fields and 'message' not in patch and
+              not any(key in entry_fields for key in _COMPACTION_PATCH_FIELDS)):
+            replacements[entry_id] = _raw_tool_text(entry_fields['content'])
+    for entry_id, text in replacements.items():
+        target, path = observed[entry_id]
+        if 'tool_call_id' in target:
+            patched = _skill_result(target['file'], text, target['line'], target['ts'])
+        else:
+            patched = _direct_skill(text, target['line'], target['ts'], path=path)
+        if (patched.get('file'), patched.get('text')) != (target['file'], target['text']):
+            yield entry_id
 
 
 def _raw_provider_call(message):
@@ -476,6 +579,7 @@ def _journal_lines(stream, full_read):
 def _raw_events(stream, session_id, end, anchors, turn_times, skill_attempts, full_read):
     events, ids, parents, overrides = [], {}, {}, {}
     calls = defaultdict(list)
+    observed_skills = {}
     errors, skipped = Counter(), set()
     last_line, header_line, header_seen = 0, 1, False
 
@@ -537,6 +641,7 @@ def _raw_events(stream, session_id, end, anchors, turn_times, skill_attempts, fu
             parents[entry_id] = parent_id
         active = overrides.get(parent_id, parent_id is not None and bool(skipped))
         event = None
+        skill_path = None
         if typ == 'custom':
             kind, data = entry.get('customType'), entry.get('data')
             if kind in ('system-prompt', 'system-prompt-digest'):
@@ -555,8 +660,15 @@ def _raw_events(stream, session_id, end, anchors, turn_times, skill_attempts, fu
                     event = _event('prompt_gap', line, ts, identity)
             elif kind == 'experiments':
                 active = _override(data)
+            elif kind in ('entry_patch', 'tool_result_prune') and in_history:
+                for target_id in _skill_patch_targets(kind, data, ids, observed_skills):
+                    target, _ = observed_skills.pop(target_id)
+                    # This mutation is not a second branch entry. Preserve the
+                    # record's identity via the ordinary link below.
+                    events.append(_event('skill_patch', line, ts, target_line=target['line']))
         elif typ == 'custom_message' and entry.get('customType') == 'skill-prompt':
-            event = _direct_skill(_raw_tool_text(entry.get('content')), line, ts, identity, details=entry.get('details'))
+            skill_path = _direct_path(entry.get('details'))
+            event = _direct_skill(_raw_tool_text(entry.get('content')), line, ts, identity, path=skill_path)
         elif typ == _RESET:
             event = _event('reset', line, ts, identity)
         elif typ == 'compaction':
@@ -616,6 +728,8 @@ def _raw_events(stream, session_id, end, anchors, turn_times, skill_attempts, fu
             event = None
         if event is not None:
             events.append(event)
+            if entry_id and event['kind'] == 'skill':
+                observed_skills[entry_id] = event, skill_path
             if not entry_id:
                 errors['contains an exposure or turn without entry identity'] += 1
         elif entry_id:
@@ -732,7 +846,7 @@ def _source_gaps(events):
             gaps.add('prompt')
         elif kind == 'compaction' and event.get('first_kept_line') is None:
             gaps.add('compaction')
-        elif kind == 'skill_gap':
+        elif kind in ('skill_gap', 'skill_patch'):
             gaps.add('skill')
         if kind == 'turn' and event.get('experiment_unresolved'):
             gaps.add('experiment')
