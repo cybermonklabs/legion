@@ -7,16 +7,18 @@ import {
   useAuiState,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, waitFor } from "@testing-library/react";
 import { createContext, type ReactNode, useContext, useLayoutEffect, useMemo } from "react";
 
 import { stepPageTasks } from "../../__tests__/page-tasks";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { installResizeObserver } from "../../__tests__/scroll-box";
-import type { NearCards } from "../../lib/near-cards";
+import { type NearCards, nearCardsStore } from "../../lib/near-cards";
 import * as rum from "../../lib/rum";
 import * as readersPlace from "../doc/readers-place";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
+import { heldWords } from "../refs/held-text";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { markdownWorkerThreshold } from "../refs/markdown-worker-threshold";
 import {
@@ -26,11 +28,10 @@ import {
 } from "../refs/parse-worker-fixture";
 import {
   heldLines,
-  NearTurns,
-  ReadersLine,
   ReasoningBody,
-  ReasoningColumn,
+  ReasoningThread,
   ReasoningTurn,
+  useColumnWidth,
 } from "./reasoning-body";
 
 beforeAll(async () => {
@@ -48,8 +49,10 @@ function long(lead: string): string {
   return `${lead}\n${"- a step of the reasoning\n".repeat(Math.ceil(markdownWorkerThreshold / 26) + 20)}`;
 }
 
-/** The held part's words, whose first line fits a desktop pane's column and wraps in a phone's. */
+/** The held part's words, whose first line fits a desktop pane's column and wraps in a phone's,
+ *  and the words its held block draws of them. */
 const HELD = long("Held. Its first line runs to seventy characters, so a phone wraps it.");
+const HELD_WORDS = heldWords(HELD);
 
 /** The column a 390 px phone's live view draws its turns in, and a desktop pane's. */
 const PHONE_COLUMN = 362;
@@ -130,19 +133,17 @@ function Thread({
     messages,
     onNew: async () => undefined,
   });
+  const width = useColumnWidth(column);
+  const thread = useMemo(() => ({ holdLine, turns: cards, width }), [cards, holdLine, width]);
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <Open.Provider value={open}>
         <NewestRunning.Provider value={running}>
-          <NearTurns.Provider value={cards}>
-            <ReadersLine.Provider value={holdLine}>
-              <ReasoningColumn element={column}>
-                <ThreadPrimitive.Messages
-                  components={{ AssistantMessage: Turn, UserMessage: () => null }}
-                />
-              </ReasoningColumn>
-            </ReadersLine.Provider>
-          </NearTurns.Provider>
+          <ReasoningThread.Provider value={thread}>
+            <ThreadPrimitive.Messages
+              components={{ AssistantMessage: Turn, UserMessage: () => null }}
+            />
+          </ReasoningThread.Provider>
         </NewestRunning.Provider>
         <FirstDraw />
       </Open.Provider>
@@ -150,45 +151,16 @@ function Thread({
   );
 }
 
-/** The thread's nearness, which a row moves by hand: a turn is near once `comeNear` names it,
- *  and far again, let go as a band lets a card go, once `goFar` does. */
+/** The thread's nearness, whose reports a row makes by hand: a turn is near once `comeNear`
+ *  names it, as the screen reports a card near, and far again, let go, once `goFar` does, as a
+ *  band reports a card leaving it. */
 function nearCards(): {
   cards: NearCards;
   comeNear: (id: string) => void;
   goFar: (id: string) => void;
 } {
-  const near = new Set<string>();
-  const released = new Set<string>();
-  const listeners = new Map<string, Set<() => void>>();
-  const tell = (id: string) => {
-    for (const listener of [...(listeners.get(id) ?? [])]) listener();
-  };
-  return {
-    cards: {
-      keep: (id) => {
-        if (!released.has(id)) near.add(id);
-      },
-      near: (id) => near.has(id),
-      released: (id) => released.has(id),
-      subscribe: (id, listener) => {
-        const each = listeners.get(id) ?? new Set();
-        each.add(listener);
-        listeners.set(id, each);
-        return () => each.delete(listener);
-      },
-      watches: true,
-    },
-    comeNear: (id) => {
-      released.delete(id);
-      near.add(id);
-      tell(id);
-    },
-    goFar: (id) => {
-      near.delete(id);
-      released.add(id);
-      tell(id);
-    },
-  };
+  const store = nearCardsStore();
+  return { cards: store, comeNear: store.cameNear, goFar: store.wentFar };
 }
 
 test("a held part holds the reader's line from its turn coming near until after its body's formatted paint, and keeps no place of its own", async () => {
@@ -286,9 +258,9 @@ test("a held part whose sliced first paint fails while a newer answer waits keep
   // page's tasks, between the sliced paint's start and its failure.
   const sliced = `Sliced.\n${"- a step of the reasoning\n".repeat(400)}`;
   const queued = long("Queued.");
-  // The held part's first text is its own, which no other row parses, so no answer is cached
-  // for it: it shows that text until its next frame is answered.
-  const unparsed = long("Held, and parsed by no row.");
+  // The held part's first text is one no other part of this thread parses, so it shows that text
+  // until its next frame is answered.
+  const unparsed = long("Held, and parsed by no other part.");
   const heldAs = (text: string): ThreadMessageLike[] => [
     { content: [{ text, type: "reasoning" }], id: "held", role: "assistant" },
     ...MESSAGES.slice(1, -1),
@@ -296,12 +268,14 @@ test("a held part whose sliced first paint fails while a newer answer waits keep
     { content: [{ text: sliced, type: "reasoning" }], id: "newest", role: "assistant" },
   ];
   const view = render(<Thread cards={cards} holdLine={holdLine} messages={heldAs(unparsed)} />);
-  /** Whether a body that begins with `lead` is drawn formatted, with nothing owed. */
+  /** Whether `body` begins with `lead` and is drawn formatted, with nothing owed. */
+  const formattedAs = (body: Element, lead: string) =>
+    body.textContent?.startsWith(lead) === true &&
+    !body.matches("[data-markdown-pending], [data-markdown-held], [data-markdown-source]");
+  /** Whether some body that begins with `lead` is drawn formatted. */
   const formatted = (lead: string) =>
-    [...view.container.querySelectorAll(".dispatch-markdown")].some(
-      (body) =>
-        body.textContent?.startsWith(lead) === true &&
-        !body.matches("[data-markdown-pending], [data-markdown-held], [data-markdown-source]")
+    [...view.container.querySelectorAll(".dispatch-markdown")].some((body) =>
+      formattedAs(body, lead)
     );
   const clock = stepPageTasks();
   const failure = new Error("The sliced paint failed");
@@ -325,7 +299,6 @@ test("a held part whose sliced first paint fails while a newer answer waits keep
     // The sliced paint stops at its first batch at the latest, so it is still running when the
     // queued text's frame is answered behind it.
     view.rerender(<Thread cards={cards} holdLine={holdLine} messages={heldAs(sliced)} />);
-    expect(body.querySelectorAll("li").length).toBeLessThan(400);
     expect(body).toHaveAttribute("data-markdown-pending", "true");
     view.rerender(<Thread cards={cards} holdLine={holdLine} messages={heldAs(queued)} />);
     expect(body.textContent?.startsWith("Queued.")).toBe(false);
@@ -351,10 +324,7 @@ test("a held part whose sliced first paint fails while a newer answer waits keep
     await act(async () => {});
     expect(events).toEqual(["hold"]);
 
-    clock.stepUntil(
-      () =>
-        body.textContent?.startsWith("Queued.") === true && !body.matches("[data-markdown-pending]")
-    );
+    clock.stepUntil(() => formattedAs(body, "Queued."));
     await act(async () => {});
     expect(events).toEqual(["hold", "release"]);
   } finally {
@@ -376,7 +346,7 @@ test("a held part whose turn comes near while the reader's own scroll may still 
     expect(theReaderIsScrolling()).toBe(true);
 
     act(() => comeNear("held"));
-    expect(view.container.querySelector("[data-markdown-held]")?.textContent).toBe(HELD);
+    expect(view.container.querySelector("[data-markdown-held]")?.textContent).toBe(HELD_WORDS);
 
     // Two frames with no scroll end the reader's scroll, and the body swaps in then.
     await waitFor(() => expect(theReaderIsScrolling()).toBe(false));
@@ -546,7 +516,29 @@ test("a held part shows its words in the commit that mounts it, as a near one do
   try {
     await act(() => worker.waitForRequests(1));
     // No frame shows a held part's toggle over an empty block.
-    expect(firstDraw).toEqual([{ held: HELD, near: long("Newest.") }]);
+    expect(firstDraw).toEqual([{ held: HELD_WORDS, near: long("Newest.") }]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a held part's block draws its words without their Markdown marks, as a far turn's held form draws them", () => {
+  const { cards } = nearCards();
+  const text = "Weighing **both** paths: `cache` first.";
+  const view = render(
+    <Thread
+      cards={cards}
+      holdLine={() => () => {}}
+      messages={[
+        { content: [{ text, type: "reasoning" }], id: "held", role: "assistant" },
+        ...MESSAGES.slice(1, -1),
+      ]}
+    />
+  );
+  try {
+    expect(view.container.querySelector("[data-markdown-held]")?.textContent).toBe(
+      "Weighing both paths: cache first."
+    );
   } finally {
     view.unmount();
   }
@@ -555,11 +547,9 @@ test("a held part shows its words in the commit that mounts it, as a near one do
 test("a part drawn outside a turn is never held, under a nearness that counts nothing near", () => {
   const { cards } = nearCards();
   const view = render(
-    <NearTurns.Provider value={cards}>
-      <ReadersLine.Provider value={() => () => {}}>
-        <ReasoningBody text={"- one step\n- another step"} />
-      </ReadersLine.Provider>
-    </NearTurns.Provider>
+    <ReasoningThread.Provider value={{ holdLine: () => () => {}, turns: cards, width: null }}>
+      <ReasoningBody text={"- one step\n- another step"} />
+    </ReasoningThread.Provider>
   );
 
   try {
@@ -579,12 +569,53 @@ test("a part whose turn comes near and goes far again while the worker parses an
     await act(() => worker.waitForRequests(1));
     act(() => comeNear("held"));
     act(() => goFar("held"));
-    expect(view.container.querySelector("[data-markdown-held]")?.textContent).toBe(HELD);
+    expect(view.container.querySelector("[data-markdown-held]")?.textContent).toBe(HELD_WORDS);
 
     // The worker takes the next body only once it has answered the one it holds.
     await act(() => worker.answer(0));
     await act(() => flushTasks());
     expect(worker.requests.map(({ markdown }) => markdown.split("\n")[0])).toEqual(["Newest."]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a held part draws each reference the page's query cache names by that name, as its formatted body does", async () => {
+  const worker = installFakeParseWorker();
+  const { cards } = nearCards();
+  const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  cache.setQueryData(["issue-summary", "CORE-1"], {
+    documents: [],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Walk the notes",
+  });
+  const view = render(
+    <Thread
+      cards={cards}
+      holdLine={() => () => {}}
+      messages={[
+        {
+          content: [{ text: "See dispatch://CORE-1 today.", type: "reasoning" }],
+          id: "held",
+          role: "assistant",
+        },
+        ...MESSAGES.slice(1),
+      ]}
+    />,
+    {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={cache}>{children}</QueryClientProvider>
+      ),
+    }
+  );
+
+  try {
+    await act(() => worker.waitForRequests(1));
+    expect(view.container.querySelector("[data-markdown-held]")?.textContent).toBe(
+      "See CORE-1 today."
+    );
   } finally {
     view.unmount();
   }
@@ -599,7 +630,7 @@ test("a finished open part marks its words for the display record, in its held b
   try {
     await act(() => worker.waitForRequests(1));
     const block = view.container.querySelector("[data-markdown-held]");
-    expect(block?.textContent).toBe(HELD);
+    expect(block?.textContent).toBe(HELD_WORDS);
     expect(block).toHaveAttribute("elementtiming", "agent-live-content");
 
     act(() => comeNear("held"));

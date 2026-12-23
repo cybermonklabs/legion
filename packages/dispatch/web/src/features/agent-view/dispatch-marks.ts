@@ -1,4 +1,4 @@
-import { type ThreadMessageLike, useAuiState } from "@assistant-ui/react";
+import type { ThreadMessageLike } from "@assistant-ui/react";
 
 import type { Actor } from "../../api/types";
 import type { PostDeletion } from "../refs/post-marks";
@@ -122,15 +122,6 @@ export type KeyedMessage = ThreadMessageLike & { readonly id: string };
  */
 export function turnKey(custom: Readonly<Record<string, unknown>>, id: string): string {
   return typeof custom.turn === "string" ? custom.turn : id;
-}
-
-/**
- * The key of the turn being rendered (`turnKey`), which every rendered turn carries in
- * `data-message-id` so `useLiveFollow` can find the turn a reader was on. One selector returning
- * the string, for the `Object.is` reason `AssistantMessage` (`AgentThread.tsx`) documents.
- */
-export function useTurnKey(): string {
-  return useAuiState((state) => turnKey(state.message.metadata.custom, state.message.id));
 }
 
 /** The transcript key, whether it names a streamed turn, a stored message, or a local Send. */

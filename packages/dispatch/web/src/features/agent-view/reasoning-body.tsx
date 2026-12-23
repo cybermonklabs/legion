@@ -1,7 +1,10 @@
+import { useQueryClient } from "@tanstack/react-query";
 import {
   type CSSProperties,
   createContext,
   type ReactNode,
+  type RefObject,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -11,28 +14,36 @@ import {
   useState,
 } from "react";
 
-import { type NearCards, useCardNear } from "../../lib/near-cards";
+import { type NearCards, NO_NEAR_CARDS, useCardNear } from "../../lib/near-cards";
 import { rumTracking } from "../../lib/rum";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
+import { heldWords } from "../refs/held-text";
+import { cachedReferenceNames } from "../refs/held-text-references";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { markdownClassName } from "../refs/markdown-engine";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { useFrameCoalesced } from "./useFrameCoalesced";
 
-/** The turns of the transcript near the reader (`useNearCards`); a view that watches nothing, as
- *  outside a thread, holds nothing. */
-export const NearTurns = createContext<NearCards>({
-  keep: () => {},
-  near: () => true,
-  released: () => false,
-  subscribe: () => () => {},
-  watches: false,
-});
+/** What the thread gives its reasoning parts. */
+export interface ReasoningThreadFacts {
+  /** Holds the reader's line while parts near them change height (`useLiveFollow`'s
+   *  `holdLine`), the block at the reading line for a turn's swap from its held form (`"swap"`);
+   *  null outside a thread, which holds no place. */
+  readonly holdLine: ((kind?: "swap") => () => void) | null;
+  /** The turns of the transcript near the reader (`useNearCards`); outside a thread, a view that
+   *  watches nothing and so holds nothing. */
+  readonly turns: NearCards;
+  /** The width in px of the column the thread draws its turns in, which a part's words fill
+   *  (`useColumnWidth`); null where nothing has measured one. */
+  readonly width: number | null;
+}
 
-/** Holds the reader's line while parts near them change height (`useLiveFollow`'s `holdLine`),
- *  the block at the reading line for a turn's swap from its held form (`"swap"`); null outside a
- *  thread, which holds no place. */
-export const ReadersLine = createContext<((kind?: "swap") => () => void) | null>(null);
+/** The thread a part is drawn in (`ReasoningThreadFacts`). */
+export const ReasoningThread = createContext<ReasoningThreadFacts>({
+  holdLine: null,
+  turns: NO_NEAR_CARDS,
+  width: null,
+});
 
 /** Lets a hold on the reader's line go after the paint's own mutations, which the follow hook
  *  answers in a microtask of its own. */
@@ -41,7 +52,7 @@ export function letTheLineGo(release: () => void): void {
 }
 
 /** A hold on the reader's line, which a part or a turn takes as it comes near and lets go once
- *  what it drew has formatted (`ReadersLine`). */
+ *  what it drew has formatted (`ReasoningThread`'s `holdLine`). */
 export interface LineHold {
   /** Takes a hold where none is out and the view holds the reader's line; whether it took one. */
   readonly take: () => boolean;
@@ -54,7 +65,7 @@ export interface LineHold {
 /** The hold on the reader's line of a part, or of a turn that swaps from its held form (`kind`),
  *  which goes with its holder as the holder leaves the page. */
 export function useLineHold(kind?: "swap"): LineHold {
-  const holdLine = useContext(ReadersLine);
+  const { holdLine } = useContext(ReasoningThread);
   const holding = useRef<(() => void) | undefined>(undefined);
   useLayoutEffect(() => () => holding.current?.(), []);
   return useMemo(
@@ -102,22 +113,12 @@ export const ReasoningTurn = createContext<ReasoningTurnFacts>({
   turn: "",
 });
 
-/** The width in px of the column the thread draws its turns in, which a reasoning part's words
- *  fill (`ReasoningColumn`); null where nothing has measured one. */
-export const ColumnWidth = createContext<number | null>(null);
-
 /**
- * Gives the reasoning parts under it the width of `element`, the column the thread draws its
- * turns in: read at the first draw, so no held block is laid out at a guess, and again whenever
- * its box changes. An element the browser does not draw, of no width, keeps the last width read.
+ * The width in px of `element`, the column the thread draws its turns in: read at the first draw,
+ * so no held block is laid out at a guess, and again whenever its box changes. An element the
+ * browser does not draw, of no width, keeps the last width read; null until one is read.
  */
-export function ReasoningColumn({
-  children,
-  element,
-}: {
-  children: ReactNode;
-  element: HTMLElement | null;
-}): ReactNode {
+export function useColumnWidth(element: HTMLElement | null): number | null {
   const [width, setWidth] = useState<number | null>(null);
   useLayoutEffect(() => {
     if (element === null) return;
@@ -129,7 +130,7 @@ export function ReasoningColumn({
     observer.observe(element);
     return () => observer.disconnect();
   }, [element]);
-  return <ColumnWidth.Provider value={width}>{children}</ColumnWidth.Provider>;
+  return width;
 }
 
 /** Inter's average character width over English text, in em: Capsize's `xWidthAvg` of the app's
@@ -179,11 +180,40 @@ export function holdsTheReader(element: Element): boolean {
   );
 }
 
+/** Calls `left` once the reader, who was in `element` (`readerIn`), has left it: its focus and its
+ *  selection both gone from it, or the element from the page. A focus move fires `focusout` before
+ *  the focus lands and a selection is read once it is made, so each is checked a task later. */
+export function useReaderLeaves(
+  readerIn: boolean,
+  element: RefObject<HTMLElement | null>,
+  left: (element: HTMLElement | null) => void
+): void {
+  useEffect(() => {
+    if (!readerIn) return;
+    let check: ReturnType<typeof setTimeout> | undefined;
+    const moved = () => {
+      clearTimeout(check);
+      check = setTimeout(() => {
+        const now = element.current;
+        if (now === null || !holdsTheReader(now)) left(now);
+      });
+    };
+    const moves = ["focusin", "focusout", "selectionchange"] as const;
+    for (const move of moves) document.addEventListener(move, moved);
+    return () => {
+      clearTimeout(check);
+      for (const move of moves) document.removeEventListener(move, moved);
+    };
+  }, [element, left, readerIn]);
+}
+
 /**
  * The words of an open reasoning part, which every reasoning element of the thread draws.
  *
  * A transcript opens every part it replays at once, a hundred and more, so a part draws its words
- * as plain text, line breaks kept, in a block that says its formatting is owed
+ * as plain text without their Markdown marks, each reference the page's cache names drawn by that
+ * name (`heldWords`, `cachedReferenceNames`), as a far turn's held form draws them,
+ * line breaks kept, in a block that says its formatting is owed
  * (`data-markdown-pending`, `data-markdown-held`), until its turn comes near the reader
  * (`useCardNear`) or is one of the newest screenful, drawn near where the view places a reader
  * who follows; only then does it mount its Markdown body. A held block has a fixed height, its
@@ -201,9 +231,9 @@ export function holdsTheReader(element: Element): boolean {
  * its turn comes near (`useCardNear`'s `comingNear`), before the body replaces the text, and lets
  * go at the body's first formatted paint, at a paint that fails with no newer one waiting
  * (`onPaintFailed`), as it is held again, or as it leaves the page, a fold included
- * (`ReadersLine`). The follow hook keeps what is under the middle of the viewport where
- * it stood meanwhile, and a body that formats under the hold keeps no place of its own
- * (`keepsPlace`).
+ * (`ReasoningThread`'s `holdLine`). The follow hook keeps what is under the middle of the
+ * viewport where it stood meanwhile, and a body that formats under the hold keeps no place of its
+ * own (`keepsPlace`).
  */
 export function ReasoningBody({
   id,
@@ -215,10 +245,10 @@ export function ReasoningBody({
   text: string;
 }): ReactNode {
   const { newest, running, turn } = useContext(ReasoningTurn);
-  const turns = useContext(NearTurns);
+  const { turns, width } = useContext(ReasoningThread);
   const turnHoldsTheLine = useContext(TurnHoldsTheLine);
-  const width = useContext(ColumnWidth);
   const hold = useLineHold();
+  const client = useQueryClient();
   const block = useRef<HTMLDivElement>(null);
   const [lineHeld, setLineHeld] = useState(false);
   const [drawn, setDrawn] = useState<DrawnBody | null>(null);
@@ -229,6 +259,12 @@ export function ReasoningBody({
   const drawnHeld = useRef(false);
   const draft = useFrameCoalesced(text);
   const markdown = running ? draft : text;
+  /** Keeps the height `element` draws the body at, for the text and column width it draws. */
+  const takeDrawn = useCallback(
+    (element: HTMLElement) =>
+      setDrawn({ height: element.getBoundingClientRect().height, text: markdown, width }),
+    [markdown, width]
+  );
   const near = useCardNear(
     turns,
     turn,
@@ -240,33 +276,21 @@ export function ReasoningBody({
       // Read where the browser has just laid the page out, so the read lays out nothing.
       const element = block.current;
       if (element !== null) {
-        setDrawn({ height: element.getBoundingClientRect().height, text: markdown, width });
+        takeDrawn(element);
         if (holdsTheReader(element)) setReaderIn(true);
       }
       hold.letGo();
     }
   );
-  useEffect(() => {
-    if (!readerIn) return;
-    // A focus move fires `focusout` before the focus lands and a selection is read once it is
-    // made, so each is checked a task later. The body is held at the height it draws then.
-    let check: ReturnType<typeof setTimeout> | undefined;
-    const left = () => {
-      clearTimeout(check);
-      check = setTimeout(() => {
-        const element = block.current;
-        if (element === null || holdsTheReader(element)) return;
-        setDrawn({ height: element.getBoundingClientRect().height, text: markdown, width });
-        setReaderIn(false);
-      });
-    };
-    const moves = ["focusin", "focusout", "selectionchange"] as const;
-    for (const move of moves) document.addEventListener(move, left);
-    return () => {
-      clearTimeout(check);
-      for (const move of moves) document.removeEventListener(move, left);
-    };
-  }, [markdown, readerIn, width]);
+  // The body is held at the height it draws as the reader leaves it.
+  const leave = useCallback(
+    (element: HTMLElement | null) => {
+      if (element !== null) takeDrawn(element);
+      setReaderIn(false);
+    },
+    [takeDrawn]
+  );
+  useReaderLeaves(readerIn, block, leave);
   const elementTiming = rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined;
   // A held part whose turn comes near while the reader's own scroll may still be moving the page
   // keeps its held block until that scroll ends: the follow hook writes nothing meanwhile
@@ -283,10 +307,11 @@ export function ReasoningBody({
   }, [waitsForTheScroll]);
   drawnHeld.current = (!near || waitsForTheScroll) && !readerIn && !running;
   if (drawnHeld.current) {
+    const words = heldWords(markdown, running ? undefined : cachedReferenceNames(client));
     const size =
       drawn !== null && drawn.text === markdown && drawn.width === width
         ? `${drawn.height}px`
-        : `${heldLines(markdown, width)}lh`;
+        : `${heldLines(words, width)}lh`;
     return (
       <div
         className={`${markdownClassName} h-(--held-height) max-w-none overflow-hidden whitespace-pre-wrap`}
@@ -297,7 +322,7 @@ export function ReasoningBody({
         ref={block}
         style={{ "--held-height": size, contentVisibility: "auto" } as CSSProperties}
       >
-        {markdown}
+        {words}
       </div>
     );
   }

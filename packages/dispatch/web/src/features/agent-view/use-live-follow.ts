@@ -27,9 +27,10 @@ import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scro
 import {
   type HeldLine,
   holdLineIn,
+  LineHolds,
   lineThrough,
-  lineToHold,
   measuredLine,
+  ROW_CHANGES,
   readingLineAt,
   relinedTurn,
   rememberTurn,
@@ -40,10 +41,9 @@ import {
 import type { LivePlace } from "./live-views";
 
 const END_TOLERANCE_PX = 1;
-/** The custom property AgentThread's inert spacer adds this range with, without sizing the
- *  transcript; the spacer carries `LIVE_SCROLL_FLOOR_ATTRIBUTE` and is a child of the viewport. */
+/** The custom property AgentThread's inert spacer (`useLiveFollow`'s `spacer`) adds this range
+ *  with, without sizing the transcript. */
 export const LIVE_SCROLL_FLOOR = "--live-scroll-floor";
-export const LIVE_SCROLL_FLOOR_ATTRIBUTE = "data-live-scroll-floor";
 
 interface ScrollLanding {
   readonly kind: "settled" | "anchored" | "pending";
@@ -179,6 +179,7 @@ export function useLiveFollow({
   onPlace,
   ownSendCount,
   replayCount,
+  spacer,
   storedPending = false,
   viewport,
 }: {
@@ -216,6 +217,9 @@ export function useLiveFollow({
   ownSendCount: number;
   /** Bumped once per replay merged into the transcript. */
   replayCount: number;
+  /** The inert child of `viewport` whose `LIVE_SCROLL_FLOOR` keeps a minimum scroll range while
+   *  the reader follows the live end. */
+  spacer: HTMLElement | null;
   /** A waking Send may need the first Dispatch read even after the live replay has arrived. */
   storedPending?: boolean;
   /** The scroller itself, not a ref holding it: the view renders it inside an error boundary,
@@ -246,11 +250,9 @@ export function useLiveFollow({
   // since then was moved by the reader, whose scroll event has yet to report the new place.
   const heldAt = useRef<number | null>(null);
   // The reader's line, which `holdPlace` holds in place of their turn while `holdLine` has holds
-  // out, and how many it has.
+  // out, and those holds.
   const line = useRef<HeldLine | typeof THE_TOP | null>(null);
-  const lineHolds = useRef(0);
-  // How many of those holds are for turns that swap from their held forms (`holdLine`'s `kind`).
-  const swapHolds = useRef(0);
+  const [holds] = useState(() => new LineHolds());
   // The block at the reading line of a reader away from the live end, and the viewport's width it
   // was measured at: found where their place is taken, then kept across `holdPlace`'s corrections,
   // measured where it stands, until it leaves the page, since a hit test at each of a landing's
@@ -286,21 +288,22 @@ export function useLiveFollow({
   // Where to report the place held: read from the commit that is current, never from the render
   // a listener was made in.
   const report = useRef(onPlace);
+  const floorSpacer = useRef(spacer);
   useLayoutEffect(() => {
+    floorSpacer.current = spacer;
     ids.current = contentIds;
     olderIds.current = earlierIds;
     inFront.current = front;
     report.current = onPlace;
   });
 
-  const setScrollFloor = useCallback((element: HTMLElement, extent: number) => {
+  const setScrollFloor = useCallback((extent: number) => {
     if (scrollFloor.current === extent) return;
     scrollFloor.current = extent;
-    const spacer = element.querySelector<HTMLElement>(`:scope > [${LIVE_SCROLL_FLOOR_ATTRIBUTE}]`);
     if (extent === 0) {
-      spacer?.style.removeProperty(LIVE_SCROLL_FLOOR);
+      floorSpacer.current?.style.removeProperty(LIVE_SCROLL_FLOOR);
     } else {
-      spacer?.style.setProperty(LIVE_SCROLL_FLOOR, `${extent}px`);
+      floorSpacer.current?.style.setProperty(LIVE_SCROLL_FLOOR, `${extent}px`);
     }
   }, []);
 
@@ -314,9 +317,12 @@ export function useLiveFollow({
   /** Take the reader's line where the reader's place is taken: from their own scroll, or where
    *  a rebuild put them. Never after a correction of `holdPlace`'s own, so a turn that shrinks
    *  under the line does not hand it to the turn below. */
-  const takeLine = useCallback((element: HTMLElement) => {
-    line.current = lineHolds.current === 0 ? null : lineToHold(element, swapHolds.current > 0);
-  }, []);
+  const takeLine = useCallback(
+    (element: HTMLElement) => {
+      line.current = holds.lineIn(element);
+    },
+    [holds]
+  );
 
   const takeReading = useCallback((element: HTMLElement) => {
     reading.current = readingLineAt(element);
@@ -359,7 +365,7 @@ export function useLiveFollow({
       lastScrollTop.current = top;
       const extent = inFront.current ? top : 0;
       const raised = extent > scrollFloor.current;
-      setScrollFloor(element, extent);
+      setScrollFloor(extent);
       if (raised && !reconciled) {
         // A later commit can return to the last observed size before paint. Request a callback
         // even then, so a reservation raised between observations cannot leave a blank gap.
@@ -410,7 +416,7 @@ export function useLiveFollow({
       // reservation and the position until ResizeObserver has checked for a reader's scroll.
       if (floor > 0 && scrollHeight - element.clientHeight <= Math.ceil(floor)) {
         if (reconcileShrink) {
-          setScrollFloor(element, 0);
+          setScrollFloor(0);
           scrollHeight = element.scrollHeight;
         } else if (element.scrollTop === floor) {
           follow(element, floor);
@@ -468,7 +474,7 @@ export function useLiveFollow({
       }
 
       // Drop the reservation before reading where the browser clamps the position.
-      if (wasFollowing) setScrollFloor(element, 0);
+      if (wasFollowing) setScrollFloor(0);
       const top = wasFollowing ? element.scrollTop : observedTop;
       if (current.kind !== "anchored" && atLiveEnd(element, top)) {
         if (top !== observedTop) thePageLeftIt(element);
@@ -652,31 +658,25 @@ export function useLiveFollow({
    * the correction that scroll's end makes (`holdPlace`), which then lets it go.
    *
    * A hold a turn takes to swap from its held form to its full one (`kind` "swap") holds the block
-   * at the reading line instead, a third down the viewport, while any such hold is out: the swapped
-   * turns' heights were only estimated, and what the reader reads keeps its place however the
-   * turns between it and the middle change. A line whose turn swapped is held by the turn's new
-   * element (`relinedTurn`).
+   * at the reading line instead (`LineHolds`). A line whose turn swapped is held by the same part
+   * of the turn's new element (`relinedTurn`).
    */
   const holdLine = useCallback(
     (kind?: "swap"): (() => void) => {
-      lineHolds.current += 1;
       const swap = kind === "swap";
-      if (swap) swapHolds.current += 1;
-      const first = lineHolds.current === 1 || (swap && swapHolds.current === 1);
+      const { first, only } = holds.take(swap);
       if (first && viewport !== null && inFront.current && !following.current) {
-        if (lineHolds.current === 1) holdPlace(viewport);
-        line.current = lineToHold(viewport, swapHolds.current > 0);
+        if (only) holdPlace(viewport);
+        line.current = holds.lineIn(viewport);
       }
       let held = true;
       return () => {
         if (!held) return;
         held = false;
-        lineHolds.current -= 1;
-        if (swap) swapHolds.current -= 1;
-        if (lineHolds.current === 0 && !theReaderIsScrolling()) line.current = null;
+        if (holds.release(swap) && !theReaderIsScrolling()) line.current = null;
       };
     },
-    [holdPlace, viewport]
+    [holdPlace, holds, viewport]
   );
 
   /**
@@ -720,7 +720,7 @@ export function useLiveFollow({
         restorePlace(element, place);
       }
     }
-    return () => setScrollFloor(element, 0);
+    return () => setScrollFloor(0);
   }, [moveToLiveEnd, restorePlace, setScrollFloor, settleRebuild, viewport]);
 
   // The turns are not always this hook's to await: assistant-ui applies a rebuilt transcript in a
@@ -827,16 +827,16 @@ export function useLiveFollow({
     // and never where the transcript's height comes out the same, so a task that runs before then
     // would read the reader's text moved. The place is held in the microtask after the task that
     // changed the rows instead, as `keepTheReadersPlace` (`features/doc/readers-place.ts`) holds a
-    // document's. No attributes: the hook writes styles of its own (`setScrollFloor`,
-    // `padForLanding`).
+    // document's. Of the attributes, only a held box's layout (`ROW_CHANGES`): the hook writes
+    // styles of its own (`setScrollFloor`, `padForLanding`).
     const rows = new MutationObserver(() => holdPlace(element));
-    rows.observe(element, { characterData: true, childList: true, subtree: true });
+    rows.observe(element, ROW_CHANGES);
     // A press is the reader acting on the rows, as a fold they press, which must move the rows
     // under the control they pressed and never the control: the line is taken there, until their
     // next scroll takes it afresh (`takeLine`). A press on no turn, or a key whose focus has been
     // scrolled off the screen, is no place of the reader's, and the line stays where it was.
     const pressed = (event: Event) => {
-      if (lineHolds.current === 0 || !(event.target instanceof Element)) return;
+      if (!holds.out || !(event.target instanceof Element)) return;
       const box = element.getBoundingClientRect();
       const target = event.target.getBoundingClientRect();
       if (target.bottom <= box.top || target.top >= box.bottom) return;
@@ -846,7 +846,7 @@ export function useLiveFollow({
     element.addEventListener("keydown", pressed, { capture: true, passive: true });
     const stopWatching = watchTheReadersScroll(() => {
       holdPlace(element);
-      if (lineHolds.current === 0) line.current = null;
+      takeLine(element);
     });
     return () => {
       sizes.disconnect();
@@ -856,7 +856,7 @@ export function useLiveFollow({
       stopWatching();
       resizeWatcher.current = null;
     };
-  }, [holdPlace, moveToLiveEnd, observe, settleRebuild, viewport]);
+  }, [holdPlace, holds, moveToLiveEnd, observe, settleRebuild, takeLine, viewport]);
 
   // One effect for all four inputs, for the reason `use-follow-latest.ts:72-79` documents: a
   // send's own callback and the refreshed transcript land in either order across renders, so an
@@ -888,7 +888,7 @@ export function useLiveFollow({
       // A view the reader is not looking at: whatever arrives for it is counted, and nothing
       // of its geometry is read, because the shell is laying it out over the page rather than
       // in it. It keeps its place until the reader comes back to it.
-      setScrollFloor(element, 0);
+      setScrollFloor(0);
       countUnseen();
       return;
     }
@@ -913,7 +913,7 @@ export function useLiveFollow({
       // that does not follow reserves no range.
       landing.current = { kind: "pending", padded: captured.current.padded };
       following.current = false;
-      setScrollFloor(element, 0);
+      setScrollFloor(0);
       remember(captured.place);
       setAtEnd(false);
     }

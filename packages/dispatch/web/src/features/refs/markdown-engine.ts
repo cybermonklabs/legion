@@ -172,7 +172,8 @@ const PARSE_TIME_LIMIT_MS = 10_000;
  *  body's document is large, and the renders that read one again are a page's own repaints and
  *  the agent live view's reasoning parts, which it draws again each time the reader comes back
  *  near them (`ReasoningBody`): the bodies of its band of nine screens, about 18 parts over the
- *  worker's threshold at a desktop pane's width, and the streaming turn growing among them. */
+ *  worker's threshold at a desktop pane's width, and one answer for the streaming turn growing
+ *  among them, however many of its frames the worker parses (`ParseDraft`). */
 const ANSWER_LIMIT = 32;
 
 /**
@@ -210,6 +211,19 @@ export function parsesInTheWorker(markdown: string): boolean {
 /** Creates the parse worker; `setParseWorkerFactory` replaces it for a test. */
 export type ParseWorkerFactory = () => Worker;
 
+/**
+ * One element's place in the answer cache, which a caller that hands one element text after
+ * text passes with each of its renders (`RenderWithEngineOptions.draft`), and which only the
+ * engine reads and writes. A turn streaming into the live view is such an element: each answer
+ * it is given, a stale frame's (`keepAPostedParse`) as much as the newest, stands for a frame it
+ * soon moves on from, so each takes the place of the one before, and a stream the worker parses
+ * many frames of pushes no other body's answer out.
+ */
+export interface ParseDraft {
+  /** The key of the answer this element's own ask last put in the cache. */
+  held?: string;
+}
+
 /** A body's parse: the worker's answer to it, or the page's own where no worker could give one. */
 interface ParsedAnswer {
   /** The parsed document; `undefined` for a body the parser refused. */
@@ -225,6 +239,8 @@ interface SentBody extends WorkerJob {
   /** Its entry in the answer cache, and its place in the queue: the soft-break policy, the
    *  raw-HTML policy and the source. */
   readonly key: string;
+  /** The element that asked for it, where its caller names one. */
+  readonly draft: ParseDraft | undefined;
   readonly markdown: string;
   readonly rawHtml: RawHtml;
   readonly softBreaks: SoftBreaks;
@@ -235,6 +251,17 @@ let createParseWorker: ParseWorkerFactory | undefined;
 let deadlineMs = PARSE_TIME_LIMIT_MS;
 const answers = new Map<string, ParsedAnswer>();
 
+/** Keeps `answer` as `body`'s, in place of the answer the element that asked for it put in
+ *  before (`ParseDraft`). */
+function remember(body: SentBody, answer: ParsedAnswer): void {
+  const { draft, key } = body;
+  if (draft !== undefined) {
+    if (draft.held !== undefined) answers.delete(draft.held);
+    draft.held = key;
+  }
+  rememberUpTo(answers, ANSWER_LIMIT, key, answer);
+}
+
 /** Parses `body` here, for a worker that could not: the reader waits for a parse on their own
  *  thread, and then reads the body formatted. */
 function parseOnThePage(body: SentBody): ParsedAnswer {
@@ -242,7 +269,7 @@ function parseOnThePage(body: SentBody): ParsedAnswer {
     openMermaidFence: undefined,
     parsed: body.engine.parse(body.markdown, body.softBreaks, body.rawHtml),
   };
-  rememberUpTo(answers, ANSWER_LIMIT, body.key, answer);
+  remember(body, answer);
   return answer;
 }
 
@@ -278,7 +305,7 @@ const parseQueue = new WorkerQueue<SentBody, ParsedBody, ParsedAnswer>({
     if (reply.doc === undefined) {
       // The parser refused the body: its one final failure, which reads as its literal text.
       const refused: ParsedAnswer = { openMermaidFence: undefined, parsed: undefined };
-      rememberUpTo(answers, ANSWER_LIMIT, body.key, refused);
+      remember(body, refused);
       return refused;
     }
     let answer: ParsedAnswer;
@@ -294,7 +321,7 @@ const parseQueue = new WorkerQueue<SentBody, ParsedBody, ParsedAnswer>({
       );
       return parseOnThePage(body);
     }
-    rememberUpTo(answers, ANSWER_LIMIT, body.key, answer);
+    remember(body, answer);
     return answer;
   },
   createWorker() {
@@ -360,6 +387,10 @@ export interface RenderWithEngineOptions {
    *  on from would read as the wrong one - and off is the default: a cancelled render runs no
    *  more. */
   readonly keepAPostedParse?: boolean;
+  /** The element asking, the same object on each of its renders: of the answers to the texts it
+   *  asks for, the cache keeps only the one that landed last (`ParseDraft`). Without it every
+   *  answer is kept. */
+  readonly draft?: ParseDraft;
 }
 
 /** Renders a body with a loaded engine: the server's tree drawn for a stored text; otherwise
@@ -372,7 +403,7 @@ function renderLoaded(
   softBreaks: SoftBreaks,
   rawHtml: RawHtml,
   render: (rendering: MarkdownRendering) => void,
-  { keepAPostedParse = false }: RenderWithEngineOptions
+  { draft, keepAPostedParse = false }: RenderWithEngineOptions
 ): () => void {
   if (tree !== undefined) {
     // A stored text is drawn from the tree the server read it into, however long it is: there
@@ -415,7 +446,7 @@ function renderLoaded(
   render({ engine, openMermaidFence: undefined, parsed: undefined, pending: true });
   return parseQueue.wait(
     key,
-    () => ({ engine, key, markdown, rawHtml, softBreaks }),
+    () => ({ draft, engine, key, markdown, rawHtml, softBreaks }),
     ({ openMermaidFence, parsed }) => {
       render({ engine, openMermaidFence, parsed, pending: false });
     },

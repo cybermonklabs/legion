@@ -5,7 +5,6 @@ import {
   type RefObject,
   useCallback,
   useContext,
-  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -18,9 +17,10 @@ import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scro
 import {
   holdsTheReader,
   letTheLineGo,
-  NearTurns,
+  ReasoningThread,
   TurnHoldsTheLine,
   useLineHold,
+  useReaderLeaves,
 } from "./reasoning-body";
 import { TurnRoot } from "./turn-frames";
 
@@ -146,7 +146,7 @@ export const TurnsDrawnFull = createContext<TurnsDrawn>(EVERY_TURN_FULL);
  *  included. */
 export function useTurnDrawnFull(turn: string): boolean {
   const drawn = useContext(TurnsDrawnFull);
-  const turns = useContext(NearTurns);
+  const { turns } = useContext(ReasoningThread);
   const kept = useAuiState((state) =>
     state.message.status?.type === "running"
       ? "written"
@@ -171,7 +171,7 @@ export function useTurnDrawnFull(turn: string): boolean {
  *  watched (`TurnRoot`). */
 export function FullTurn({ children, turn }: { children: ReactNode; turn: string }): ReactNode {
   const drawn = useContext(TurnsDrawnFull);
-  const turns = useContext(NearTurns);
+  const { turns } = useContext(ReasoningThread);
   const root = useRef<HTMLDivElement>(null);
   const [holds, setHolds] = useState(() => drawn.holding(turn));
   const letGo = useCallback(() => {
@@ -217,9 +217,10 @@ export function FullTurn({ children, turn }: { children: ReactNode; turn: string
 
 /** Watches the held turn `turn`, whose element is `root`, and swaps it to its full form once it
  *  comes near, under a hold on the reader's line taken as it comes near, once the reader's scroll
- *  has ended and the reader is not in it. */
+ *  has ended and the reader is not in it: a turn the reader is in stays held until they leave
+ *  it. */
 export function useSwapWhenNear(turn: string, root: RefObject<HTMLElement | null>): void {
-  const turns = useContext(NearTurns);
+  const { turns } = useContext(ReasoningThread);
   const drawn = useContext(TurnsDrawnFull);
   const hold = useLineHold("swap");
   const near = useCardNear(turns, turn, false, hold.take, hold.letGo);
@@ -241,23 +242,6 @@ export function useSwapWhenNear(turn: string, root: RefObject<HTMLElement | null
     }
     return watchTheReadersScroll(swap);
   }, [drawn, hold, near, readerIn, root, turn]);
-  useEffect(() => {
-    if (!readerIn) return;
-    // A focus move fires `focusout` before the focus lands and a selection is read once it is
-    // made, so each is checked a task later.
-    let check: ReturnType<typeof setTimeout> | undefined;
-    const left = () => {
-      clearTimeout(check);
-      check = setTimeout(() => {
-        const element = root.current;
-        if (element === null || !holdsTheReader(element)) setReaderIn(false);
-      });
-    };
-    const moves = ["focusin", "focusout", "selectionchange"] as const;
-    for (const move of moves) document.addEventListener(move, left);
-    return () => {
-      clearTimeout(check);
-      for (const move of moves) document.removeEventListener(move, left);
-    };
-  }, [readerIn, root]);
+  const left = useCallback(() => setReaderIn(false), []);
+  useReaderLeaves(readerIn, root, left);
 }

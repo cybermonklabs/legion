@@ -60,9 +60,18 @@ export interface NearCards {
   subscribe(id: string, listener: () => void): () => void;
 }
 
+/** Nearness for a view that watches nothing, as outside a list: every card near, none held. */
+export const NO_NEAR_CARDS: NearCards = {
+  keep: () => {},
+  near: () => true,
+  released: () => false,
+  subscribe: () => () => {},
+  watches: false,
+};
+
 /** Which cards a store watches, and against which screen. */
 export interface NearCardsWatch {
-  /** The attribute that names a card: `data-turn` for the Conversation's list. */
+  /** The attribute that names a card, such as the Conversation's `data-turn`. */
   readonly attribute: string;
   /** The scroller the list is drawn in, whose screen a card comes near; the page's where null. */
   readonly root: Element | null;
@@ -71,16 +80,19 @@ export interface NearCardsWatch {
   readonly release?: string;
 }
 
-const CONVERSATION_CARDS: NearCardsWatch = { attribute: "data-turn", root: null };
-
-/** `NearCards`, with the watch of a list it is handed. */
-interface NearCardsStore extends NearCards {
+/** `NearCards`, with the watch of a list it is handed and the two reports its observers make. */
+export interface NearCardsStore extends NearCards {
   /** Watches the cards of `list`, those drawn now and each drawn later, until the function it
    *  answers is called. */
   watch(list: HTMLElement, cards: NearCardsWatch): () => void;
+  /** The screen's report that the card `id` came near: near, and no longer let go. */
+  cameNear(id: string): void;
+  /** A band's report that the card `id` left it: far, and let go until the screen reports it
+   *  near again. */
+  wentFar(id: string): void;
 }
 
-function nearCardsStore(): NearCardsStore {
+export function nearCardsStore(): NearCardsStore {
   const near = new Set<string>();
   // The cards the band let go since they were last near: `keep` counts none of them near again,
   // since only the screen's report brings a card back near once the band has let it go.
@@ -89,6 +101,15 @@ function nearCardsStore(): NearCardsStore {
   const comeNear = (id: string) => {
     if (near.has(id)) return;
     near.add(id);
+    listeners.tell(id);
+  };
+  const cameNear = (id: string) => {
+    released.delete(id);
+    comeNear(id);
+  };
+  const wentFar = (id: string) => {
+    if (!near.delete(id)) return;
+    released.add(id);
     listeners.tell(id);
   };
   const watches = typeof IntersectionObserver === "function";
@@ -104,6 +125,8 @@ function nearCardsStore(): NearCardsStore {
       keptNear?.(id);
     },
     subscribe: listeners.subscribe,
+    cameNear,
+    wentFar,
     watch: (list, { attribute, release, root }) => {
       if (!watches) return () => {};
       let screen: IntersectionObserver | null = null;
@@ -137,9 +160,7 @@ function nearCardsStore(): NearCardsStore {
               nearScreen.unobserve(entry.target);
               band?.observe(entry.target);
               const id = entry.target.getAttribute(attribute);
-              if (id === null) continue;
-              released.delete(id);
-              comeNear(id);
+              if (id !== null) cameNear(id);
             }
           },
           { root, rootMargin: nearMargin }
@@ -155,9 +176,7 @@ function nearCardsStore(): NearCardsStore {
                     if (entry.isIntersecting || id === null || !near.has(id)) continue;
                     observer.unobserve(entry.target);
                     nearScreen.observe(entry.target);
-                    near.delete(id);
-                    released.add(id);
-                    listeners.tell(id);
+                    wentFar(id);
                   }
                 },
                 { root, rootMargin: releaseMargin }
@@ -205,13 +224,10 @@ function nearCardsStore(): NearCardsStore {
   };
 }
 
-/** The near cards of `list`, watched for as long as it is mounted, by default the Conversation's
- *  list of turns; one store for the list's life, so a card that came near stays near while the
- *  list is drawn again. `cards` is read when `list` changes. */
-export function useNearCards(
-  list: HTMLElement | null,
-  cards: NearCardsWatch = CONVERSATION_CARDS
-): NearCards {
+/** The near cards of `list`, watched for as long as it is mounted; one store for the list's life,
+ *  so a card that came near stays near while the list is drawn again. `cards` is read when
+ *  `list` changes. */
+export function useNearCards(list: HTMLElement | null, cards: NearCardsWatch): NearCards {
   const [store] = useState(nearCardsStore);
   const { attribute, release, root } = cards;
   useEffect(

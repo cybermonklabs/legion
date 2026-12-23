@@ -5,11 +5,11 @@ import { type ReactNode, useCallback, useState } from "react";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { thePageLeftItThere } from "../doc/readers-place";
+import { HELD_LAYOUT_ATTRIBUTE } from "./live-line";
 import type { LivePlace } from "./live-views";
 import {
   atLiveEnd,
   LIVE_SCROLL_FLOOR,
-  LIVE_SCROLL_FLOOR_ATTRIBUTE,
   type LiveFollowControl,
   restoreKeyboardLiveEnd,
   useLiveFollow,
@@ -120,7 +120,7 @@ function installGeometry(node: HTMLElement, geometry: Geometry): void {
   // none of its position - which is the whole difficulty a replaced viewport makes.
   geometry.scrollTop = 0;
   const floor = () => {
-    const spacer = node.querySelector<HTMLElement>(`[${LIVE_SCROLL_FLOOR_ATTRIBUTE}]`);
+    const spacer = node.querySelector<HTMLElement>("[data-floor-spacer]");
     return Number.parseFloat(spacer?.style.getPropertyValue(LIVE_SCROLL_FLOOR) ?? "") || 0;
   };
   const clamp = (top: number) => {
@@ -230,6 +230,7 @@ function Harness({
   // The element itself, held the way `AgentThread` holds it: a callback ref into state, so a
   // replaced node reaches the hook.
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
+  const [spacer, setSpacer] = useState<HTMLDivElement | null>(null);
   // The geometry must be on the element before the hook's own layout effects read it, and React
   // attaches a child's ref before the parent's effects run.
   const attach = useCallback(
@@ -253,6 +254,7 @@ function Harness({
     ),
     ownSendCount,
     replayCount,
+    spacer,
     storedPending,
     viewport,
   });
@@ -264,7 +266,7 @@ function Harness({
           <div data-message-id={id} key={id} />
         ))}
       </div>
-      <div {...{ [LIVE_SCROLL_FLOOR_ATTRIBUTE]: "" }} />
+      <div data-floor-spacer="" ref={setSpacer} />
     </div>
   );
 }
@@ -628,6 +630,29 @@ test("a reader inside a long pending Send keeps their line when a row above it c
 
     expect(live.position()).toBe(750);
     expect(live.atEnd()).toBe(false);
+    expect(offsetOf(live, "send:k1")).toBe(-50);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a reader keeps their line when a held box above them is laid out ahead of them, in the task it is laid out in", async () => {
+  const live = startHarness([...SIX, "send:k1"]);
+
+  try {
+    live.layout({ extraHeight: 300 });
+    live.scroll({ scrollTop: 650 });
+    expect(live.reported().at(-1)).toEqual({ id: "send:k1", top: -50 });
+
+    // A held turn above the reader is laid out ahead of them (`heldLayouts`): no element or text
+    // changes, only the mark its layout sets, and the box takes its words' height, 100 px more
+    // than its estimate. The hook holds the line in the microtask after the mark, before any
+    // resize reports it.
+    drawnTurn(live, "c").setAttribute(HELD_LAYOUT_ATTRIBUTE, "");
+    live.layout({ aboveHeight: 100 });
+    await settle();
+    expect(live.position()).toBe(750);
+    expect(thePageLeftItThere(live.viewport())).toBe(true);
     expect(offsetOf(live, "send:k1")).toBe(-50);
   } finally {
     live.stop();
