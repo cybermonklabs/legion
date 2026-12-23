@@ -1,9 +1,9 @@
--- 20261222232924_backstop_wakes_removed.up.sql — no queued start of a backstop's wake.
+-- 20261223203743_backstop_wakes_removed.up.sql — no queued start of a backstop's wake.
 --
 -- A backstop that came due queued a start of the role it woke, of wake kind `backstop`, and a
 -- project's pause held such a start until its resume. This release arms no backstop and refuses a
 -- start of that kind (record's validWakeKind), so each one still queued is deleted here, as
--- 20261222232922_idle_release_removed deletes the idle release's role stops and resumes.
+-- 20261223203741_idle_release_removed deletes the idle release's role stops and resumes.
 --
 -- The release before reads a database with no queued backstop wake as it reads one whose
 -- backstops have all run, so a rollback restores nothing. It arms backstops again while it runs,
@@ -13,6 +13,6 @@
 -- too. A second run of the delete is harmless.
 --
 -- begin;
--- delete from schema_version where version = 20261222232924;
+-- delete from schema_version where version = 20261223203743;
 -- commit;
 delete from outbox where kind = 'supervise' and payload->>'wakeKind' = 'backstop';

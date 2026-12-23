@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-const endKeptTaskVersion = 20261222232930
+const endKeptTaskVersion = 20261223203749
 
 func TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask(t *testing.T) {
 	t.Parallel()

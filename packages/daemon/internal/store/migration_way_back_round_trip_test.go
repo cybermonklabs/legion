@@ -30,9 +30,9 @@ var sliceRoundTripVersions = []int{
 const deliveryShimRecordVersion = 20261215202014
 
 const (
-	suspensionRemovedVersion    = 20261222232923
-	backstopWakesRemovedVersion = 20261222232924
-	stopRuleMarksRemovedVersion = 20261222232928
+	suspensionRemovedVersion    = 20261223203742
+	backstopWakesRemovedVersion = 20261223203743
+	stopRuleMarksRemovedVersion = 20261223203746
 )
 
 // databaseState is what a round trip of a migration must give back: the schema as schemaShape

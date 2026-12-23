@@ -2,7 +2,7 @@ kind: Removed
 body: >-
   The claim answers no longer carry `suspendedBy`, `suspensionHeld` or `suspensionHeldBy`, and the
   store no longer keeps `claims.suspended_by` or `claims.step_suspended`: migration
-  20261222232925 moves each suspended claim to queued with its session kept and drops both
+  20261223203744 moves each suspended claim to queued with its session kept and drops both
   columns. `legion claims forget-session` and its route are gone; the route, like the earlier
   suspend and resume routes, answers 410 ROUTE_REMOVED for a released caller. A fresh session
   (`legion claims retry --fresh-session`, the controller's fresh_session) is one decision of the

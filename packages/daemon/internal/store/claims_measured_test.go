@@ -264,7 +264,7 @@ func parameters(sql string) int {
 	return most
 }
 
-const claimWordsVersion = 20261222232922
+const claimWordsVersion = 20261223203741
 
 // claimsAtMeasurementBase applies the merge base's migrations in version order, including
 // claims_reads, and builds no online index. beforeClaimsReadIndexes instead serves the tests

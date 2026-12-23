@@ -7,7 +7,7 @@ body: |-
     (`record.Store.ProjectReleasedClaims`) goes through it, where a read by project would read
     every claim the project ever held; until the build ends, that read scans `claims`. A rollback
     past this release drops it with `drop index concurrently if exists claims_release_stopped`, or
-    with the column, in the way back of `20261222232931_claims_release_stopped`. No operator step
+    with the column, in the way back of `20261223203750_claims_release_stopped`. No operator step
     is needed.
 time: 2026-12-23T06:22:49Z
 custom:

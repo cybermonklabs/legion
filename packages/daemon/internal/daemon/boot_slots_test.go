@@ -194,7 +194,7 @@ const sharedReturnReportsFenceMigration = 20261222161205
 
 const workerEventsFenceMigration = 20261223023410
 
-const idleReleaseRemovedMigration = 20261222232922
+const idleReleaseRemovedMigration = 20261223203741
 
 func withheldWithTheFence(version int) bool {
 	return version == treeFenceMigration || version == sharedReturnReportsFenceMigration ||

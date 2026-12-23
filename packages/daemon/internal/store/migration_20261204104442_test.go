@@ -18,7 +18,7 @@ import (
 const taskPullRequestRows = `select row(id, kind, issue, payload, attempts, next_at, last_error)::text from outbox order by id`
 
 const (
-	idleReleaseRemovedVersion = 20261222232922
+	idleReleaseRemovedVersion = 20261223203741
 	idleReleaseRemovedRelease = "the release with no idle pod release"
 )
 

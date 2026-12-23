@@ -241,6 +241,6 @@ func TestTheUnknownOriginOfALegacyHoldLivesAsLongAsItsHold(t *testing.T) {
 const (
 	stepRunWaitsMigration           = 20261208231848
 	childrenWaitOwnerMigration      = 20261209072212
-	idleReleaseRemovedMigration     = 20261222232922
-	claimSuspensionRemovedMigration = 20261222232925
+	idleReleaseRemovedMigration     = 20261223203741
+	claimSuspensionRemovedMigration = 20261223203744
 )

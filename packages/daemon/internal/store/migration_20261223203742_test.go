@@ -8,7 +8,7 @@ import (
 
 func TestSuspensionMigrationsConvertRemovedSourcesAndRefuseThem(t *testing.T) {
 	t.Parallel()
-	const idleRemoved, suspensionRemoved = 20261222232922, 20261222232923
+	const idleRemoved, suspensionRemoved = 20261223203741, 20261223203742
 	st := emptyStore(t)
 	migrateThrough(t, st, idleRemoved-1)
 	execAll(t, st, `insert into claims (token, project, tree, issue, role, generation, state, suspended_by,

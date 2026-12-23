@@ -1,4 +1,4 @@
--- 20261222232925_claim_suspension_removed.up.sql — no claim is suspended.
+-- 20261223203744_claim_suspension_removed.up.sql — no claim is suspended.
 --
 -- No stored state keeps an agent stopped, and no row may hold a state this release's code does not
 -- have. So every claim a database holds suspended, whatever recorded it (an operator, the
@@ -18,13 +18,13 @@
 -- and its task, that the architect's own exit ended its session and this message starts it again,
 -- stays true. A claim a project release stopped (`project_release`, 20261221094715_project_release)
 -- is queued too, and its token is first copied into claims_release_stopped_from_suspension, since
--- the next boot starts such a claim again: 20261222232931_claims_release_stopped marks each of
+-- the next boot starts such a claim again: 20261223203750_claims_release_stopped marks each of
 -- them claims.release_stopped and drops the table.
 -- The way back, run with every daemon stopped before an older release boots, restores both columns
 -- with their defaults and checks, and the check of claims.state as it stood, and names a pending
 -- `end_session` row `suspend` again. A claim the table names that is queued is suspended by
 -- `project_release` again, which the release before's boot starts, and so is one the way back of
--- 20261222232929_claims_over, which runs before this one, made retired as over (its issue left the
+-- 20261223203748_claims_over, which runs before this one, made retired as over (its issue left the
 -- workflow), since the release before's boot starts such a claim too where its issue still runs
 -- it; the table is then dropped. The other claims this migration released stay queued with no
 -- process, which the release before starts by its own rules; a start whose `exitWake` this
@@ -43,7 +43,7 @@
 --   where state in ('queued', 'retired') and token in (select token from claims_release_stopped_from_suspension);
 -- drop table if exists claims_release_stopped_from_suspension;
 -- update outbox set payload = jsonb_set(payload, '{op}', '"suspend"') where kind = 'supervise' and payload->>'op' = 'end_session';
--- delete from schema_version where version = 20261222232925;
+-- delete from schema_version where version = 20261223203744;
 -- commit;
 create table claims_release_stopped_from_suspension (token text primary key);
 insert into claims_release_stopped_from_suspension (token)
