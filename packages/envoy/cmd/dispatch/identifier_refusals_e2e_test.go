@@ -4647,7 +4647,7 @@ func (s *identifierRoleStack) gateTokenExpiry(t *testing.T, authorization string
 // presentedToken is the personal token req presents to s, by the Authorization sendBuiltWitnessed
 // sends (famKeyedBuiltAuthorization), as s's database holds its row (identifierGateTokenExpiry); a
 // read that fails, or a stack with no database to read, leaves why in Unread.
-func (s *identifierRoleStack) presentedToken(req identifierBuiltRequest) identifierPresentedToken {
+func (s *identifierRoleStack) presentedToken(req identifierBuiltRequest) identifierSentToken {
 	var db r4FactReader
 	if s.Pool != nil {
 		db = s.Pool
@@ -4656,9 +4656,9 @@ func (s *identifierRoleStack) presentedToken(req identifierBuiltRequest) identif
 	defer cancel()
 	expires, err := identifierGateTokenExpiry(ctx, db, famKeyedBuiltAuthorization(s, req))
 	if err != nil {
-		return identifierPresentedToken{Unread: err.Error()}
+		return identifierSentToken{Unread: err.Error()}
 	}
-	return identifierPresentedToken{Expires: expires}
+	return identifierSentToken{Expires: expires}
 }
 
 // TestIdentifierFixtureTokenExpiryReadsTheStacksOwnMint holds the expiry a stack notes to the row

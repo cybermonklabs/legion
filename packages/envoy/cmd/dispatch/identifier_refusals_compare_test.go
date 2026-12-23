@@ -344,14 +344,14 @@ type identifierSentRequest struct {
 	IdempotencyKey                               string
 	Prefer                                       bool
 	Credential                                   identifierCredentialKind
-	Token                                        identifierPresentedToken
+	Token                                        identifierSentToken
 }
 
-// identifierPresentedToken is the personal token a request's Authorization presented, as the
-// database of the stack it was sent to holds its row (identifierGateTokenExpiry): Expires is the
-// expiry the limited-token gate names on each answer to the request, empty where the gate resolves
-// no personal token, and Unread is why that row could not be read.
-type identifierPresentedToken struct{ Expires, Unread string }
+// identifierSentToken is the personal token a request's Authorization presented, as the database of
+// the stack it was sent to holds its row (identifierGateTokenExpiry): Expires is the expiry the
+// limited-token gate names on each answer to the request, empty where the gate resolves no
+// personal token, and Unread is why that row could not be read.
+type identifierSentToken struct{ Expires, Unread string }
 
 type identifierEffectSnapshot struct {
 	Tables          map[string]string                    `json:"tables"`

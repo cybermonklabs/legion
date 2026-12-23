@@ -45,6 +45,32 @@ func wtobFxRowPaths(out *identifierWToBRules, entry, table string, rows []r4Tabl
 // api/agent_tokens.go:571 at B ccd91893).
 const wtobWB54Header = "Dispatch-Token-Expires"
 
+// wtobFxPresentedToken is B's window's row of the personal token the request presented, the one
+// the stack minted for its credential: idref-person of agent_tokens for a personal token, and
+// idref-read of agent_read_tokens for a read token.
+func wtobFxPresentedToken(c *identifierWToBCase) (identifierWindowToken, bool) {
+	name, readOnly := "", false
+	switch c.Request.Credential {
+	case credPersonalPerson:
+		name = "idref-person"
+	case credPersonalRead:
+		name, readOnly = "idref-read", true
+	default:
+		return identifierWindowToken{}, false
+	}
+	if c.B.RequestEffects == nil {
+		return identifierWindowToken{}, false
+	}
+	tokens := c.B.RequestEffects.Tokens
+	i := slices.IndexFunc(tokens, func(t identifierWindowToken) bool {
+		return t.Owner == wtobFxPersonLogin && t.Name == name && t.ReadOnly == readOnly
+	})
+	if i < 0 {
+		return identifierWindowToken{}, false
+	}
+	return tokens[i], true
+}
+
 // wtobWB54Answer permits B's Dispatch-Token-Expires on the answer to a request that presented a
 // personal token, where W's answer has none: one line, an RFC 3339 time equal to the expires_at of
 // B's row of that token, which the limited-token gate names before any answer, a refusal's too
@@ -104,7 +130,7 @@ func wtobWB54StoredRule(at, expires string) identifierWToBPathRule {
 
 // wtobWB54StoredLine holds value, the Dispatch-Token-Expires a kept row stores, to one line: the
 // expiry of B's row of the token the request presented (identifierSentRequest.Token).
-func wtobWB54StoredLine(value any, token identifierPresentedToken) error {
+func wtobWB54StoredLine(value any, token identifierSentToken) error {
 	if token.Unread != "" {
 		return fmt.Errorf("WB-54: a kept row stores a token expiry, and B's row of the token the request presented was not read: %s", token.Unread)
 	}
@@ -151,7 +177,7 @@ func wtobWB54Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 			return nil
 		}
 		key := wtobR4RowIdempotencyKey(bRow)
-		var tokens []identifierPresentedToken
+		var tokens []identifierSentToken
 		for _, name := range slices.Sorted(maps.Keys(c.B.Answers)) {
 			if sent := c.B.Answers[name].Sent; sent != nil && key != "" && sent.IdempotencyKey == key && !slices.Contains(tokens, sent.Token) {
 				tokens = append(tokens, sent.Token)
