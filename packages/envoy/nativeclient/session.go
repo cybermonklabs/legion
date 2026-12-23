@@ -132,9 +132,9 @@ func (c moduleClock) AfterFunc(d time.Duration, f func()) ClockTimer {
 }
 
 // Host is the session's host: the agent host whose durable record holds each message and gap it
-// was shown. Each method is called on a goroutine of its own, at most one Handle, ReportGap or
-// RefusalNotice at a time for the context and one for each role mailbox it holds, and must return
-// once ctx ends, which it does when the session closes.
+// was shown. Each method is called on a goroutine of its own, at most one Handle or ReportGap at a
+// time for the context and one for each role mailbox it holds, and must return once ctx ends, which
+// it does when the session closes.
 type Host interface {
 	// Handle shows the host one copy, keyed by the receiving session and c.PublicationDigest.
 	// HostApplied only once the host's durable record holds the message, HostAlreadyApplied when
@@ -161,10 +161,6 @@ type Host interface {
 	// WithheldCopies tells the host that one catch-up request of context withheld count copies
 	// its token no longer sees. An error changes nothing and is not retried.
 	WithheldCopies(ctx context.Context, session, context string, count uint64) error
-	// RefusalNotice gives the host a refusal marker's notice, as ReportGap gives a gap, with the
-	// same answers. n.MarkerID names the marker and is not the host's record key: the host keys its
-	// record by its own rule.
-	RefusalNotice(ctx context.Context, n RefusalNotice) (HostOutcome, error)
 	// WaitsForNewerReader reports a copy that blocks later work until a newer reader reads it.
 	// It is called once per Session for each mailbox stream identity, subject and sequence,
 	// including across reconnects. An error changes no position and is not retried.
@@ -830,11 +826,6 @@ func (s *Session) apply(e Effect) {
 		s.reportGap(e)
 	case AskContextIsNew:
 		s.askContextIsNew(e)
-	case ReportRefusal:
-		s.tasks.Go(func() {
-			outcome, err := s.host.RefusalNotice(s.ctx, e.Notice)
-			s.post(func() { s.hostAnswered(e.Context, e.Ticket, outcome, err) })
-		})
 	case WithheldCopies:
 		s.tasks.Go(func() {
 			_ = s.host.WithheldCopies(s.ctx, s.sid, e.Context, e.Count)

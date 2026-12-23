@@ -1176,10 +1176,9 @@ func reversedMembers(t *testing.T, raw []byte) []byte {
 	return append(out, '}')
 }
 
-// The session hands its host each withheld count and refusal notice the machine gives it, and
-// takes the notice's answer as a host answer of its ticket. Catches: a session that drops either
-// effect, names another session or context, or never hands the machine the notice's answer.
-func TestASessionHandsItsHostWithheldCountsAndRefusalNotices(t *testing.T) {
+// The session hands its host each withheld count the machine gives it. Catches: a session that
+// drops the effect, or names another session or context.
+func TestASessionHandsItsHostWithheldCounts(t *testing.T) {
 	t.Parallel()
 	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
 	r.requestOf(listenerwire.CatchupVerbTail, 1)
@@ -1194,16 +1193,5 @@ func TestASessionHandsItsHostWithheldCountsAndRefusalNotices(t *testing.T) {
 	})
 	if got != (hostWithheld{session: session, context: r.ctx, count: 2}) {
 		t.Fatalf("the host was told %+v, want 2 withheld copies of session %s's context %s", got, session, r.ctx)
-	}
-	notice := nativeclient.RefusalNotice{Context: r.ctx, MailboxSubject: r.mailbox, MarkerID: digestOf([]byte("marker")), Count: 3,
-		First: t0, Latest: t0.Add(time.Minute), Limit: "bytes"}
-	if !nativeclient.Apply(r.s, nativeclient.ReportRefusal{Context: r.ctx, Ticket: 77, Notice: notice}) {
-		t.Fatal("the session took no effect")
-	}
-	if c := r.hostCall(1); c.refusal == nil || *c.refusal != notice {
-		t.Fatalf("the host was shown %+v, want the refusal notice %+v", c, notice)
-	}
-	if c := r.countOf(nativeclient.CountStaleAnswer, 1); c.Detail != "host" {
-		t.Fatalf("count %+v, want the notice's answer handed to the machine as a host answer", c)
 	}
 }

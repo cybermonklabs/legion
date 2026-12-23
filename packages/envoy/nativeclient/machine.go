@@ -219,8 +219,6 @@ type contextState struct {
 	// or the one the bucket held, and has no MailboxStreamID while there is none.
 	pos     native.NativePosition
 	written native.NativePosition
-	// refusal is the refusal marker at mailbox_seq, where the frame passed there is one (follows).
-	refusal refusalLink
 
 	registered bool
 	// admissions counts the registrations the context admitted (admit), so a tail answer to a
@@ -268,8 +266,7 @@ type contextState struct {
 
 	notices []notice
 
-	// item is the copy, gap or refusal marker's notice with the host, hostWaiting one the host
-	// answered wait or error for.
+	// item is the copy or gap with the host, hostWaiting one the host answered wait or error for.
 	item        *item
 	hostWaiting bool
 	tickets     uint64
@@ -508,9 +505,9 @@ type notice struct {
 	reg  *listenerwire.CatchupRegisterResult
 }
 
-// item is the copy, gap or refusal marker's notice with the host, or the permanent refusal whose
-// dead letter is in progress: frame is the frame it passes, the refusal marker alone for a notice,
-// nil for a gap the machine learned from an answer and for a replay.
+// item is the copy or gap with the host, or the permanent refusal whose dead letter is in
+// progress: frame is the frame it passes, nil for a gap the machine learned from an answer and for
+// a replay.
 type item struct {
 	ticket  uint64
 	frame   *native.Frame

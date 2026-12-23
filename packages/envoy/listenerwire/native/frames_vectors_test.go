@@ -142,8 +142,6 @@ type frameVectors struct {
 		ContextCap                 int `json:"context_cap"`
 		ServiceFrameHeaderMaxBytes int `json:"service_frame_header_max_bytes"`
 	} `json:"service_frame_header_bounds"`
-	RefusalMarkerBuilds  []buildVector  `json:"refusal_marker_builds"`
-	RefusalMarkerDecodes []decodeVector `json:"refusal_marker_decodes"`
 }
 
 // frameJSON is f as a vector writes a decoded frame, byte for byte: the TypeScript twin's field
@@ -609,97 +607,5 @@ func TestWithheldGapItemVectors(t *testing.T) {
 	}
 	if size := encodedSize(t, largest); size > bound {
 		t.Errorf("the largest withheld gap's header block is %d bytes, past the service frame bound %d", size, bound)
-	}
-}
-
-// TestRefusalMarkerVectors runs the committed vectors of the refusal marker, a session mailbox's
-// alone: BuildServiceFrame writes a catch-up frame of a stored refusal marker byte for byte with
-// its four refusal headers, within ServiceFrameHeaderMaxBytes, and DecodeFrame gives the marker's
-// refusals, from which FanoutMarkerID gives the id the marker was stored under, whatever stream the
-// service read it from. Its frames decode, republished and in a session catch-up frame, while each
-// refusal header missing or malformed, a latest refusal before the first, a body,
-// Envoy-Mailbox-Predecessor, a role mailbox's frame and every other item carrying a refusal header
-// are refused. Each output is byte-equal to the TypeScript twin's.
-func TestRefusalMarkerVectors(t *testing.T) {
-	var vectors frameVectors
-	readVectors(t, "frames", &vectors)
-	atLeast(t, "refusal marker builds", len(vectors.RefusalMarkerBuilds), 6)
-	atLeast(t, "refusal marker decodes", len(vectors.RefusalMarkerDecodes), 40)
-	refusalHeaders := []string{native.HeaderRefusalCount, native.HeaderRefusalFirst, native.HeaderRefusalLast, native.HeaderRefusalLimit}
-	bound, err := native.ServiceFrameHeaderMaxBytes(1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, vector := range vectors.RefusalMarkerBuilds {
-		t.Run("build: "+vector.Name, func(t *testing.T) {
-			headers, err := native.BuildServiceFrame(vector.serviceFrame())
-			if vector.Refused != nil {
-				checkRefusal(t, err, vector.Refused)
-				return
-			}
-			if err != nil {
-				t.Fatalf("BuildServiceFrame: %v", err)
-			}
-			if got := pairsOf(headers); !slices.Equal(got, vector.Headers) {
-				t.Fatalf("headers = %q,\nwant %q", got, vector.Headers)
-			}
-			if size := encodedSize(t, headers); size > bound {
-				t.Fatalf("the refusal marker's frame is %d bytes, past the service frame bound %d", size, bound)
-			}
-			stored := headersOf(vector.Input.Stored.Headers).Map()
-			built := headers.Map()
-			for _, name := range refusalHeaders {
-				if !slices.Equal(built[name], stored[name]) {
-					t.Fatalf("%s = %q, want the stored marker's %q", name, built[name], stored[name])
-				}
-			}
-			frame, err := native.DecodeFrame(built, nil)
-			if err != nil {
-				t.Fatalf("the built frame does not decode: %v", err)
-			}
-			refused := frame.Item.Refusal
-			if frame.Item.Type != native.ItemTypeMarker || frame.Item.Marker != native.MarkerRefusal || refused == nil {
-				t.Fatalf("the built frame decodes to %+v, not a refusal marker", frame.Item)
-			}
-			// The frame alone gives the id the marker was stored under, from any stream identity.
-			id, err := native.FanoutMarkerID(native.FanoutMarker{
-				Kind:            native.MarkerRefusal,
-				MailboxSubject:  frame.Subject,
-				MailboxStreamID: frame.MailboxStreamID,
-				RefusalCount:    refused.Count,
-				RefusalFirstMs:  refused.FirstMs,
-				RefusalLastMs:   refused.LastMs,
-				RefusalLimit:    refused.Limit,
-			})
-			if want := stored[native.HeaderNatsMsgID]; err != nil || len(want) != 1 || native.FanoutMsgIDPrefix+id != want[0] {
-				t.Fatalf("FanoutMarkerID of the frame = %s (%v), want the stored %s %q", id, err, native.HeaderNatsMsgID, want)
-			}
-		})
-	}
-	for _, vector := range vectors.RefusalMarkerDecodes {
-		t.Run("decode: "+vector.Name, func(t *testing.T) {
-			checkDecodeVector(t, vector)
-		})
-	}
-	refusals := map[native.FrameError]bool{}
-	for _, vector := range vectors.RefusalMarkerDecodes {
-		if vector.Refused != nil {
-			refusals[native.FrameError{Reason: vector.Refused.Reason, Header: vector.Refused.Header}] = true
-		}
-	}
-	want := []native.FrameError{
-		{Reason: native.RefusalForbiddenHeader, Header: native.HeaderMailboxPredecessor},
-		{Reason: native.RefusalForbiddenBody, Header: native.HeaderMarker},
-		{Reason: native.RefusalInvalidHeader, Header: native.HeaderMarker},
-	}
-	for _, name := range refusalHeaders {
-		for _, reason := range []string{native.RefusalMissingHeader, native.RefusalInvalidHeader, native.RefusalForbiddenHeader} {
-			want = append(want, native.FrameError{Reason: reason, Header: name})
-		}
-	}
-	for _, refusal := range want {
-		if !refusals[refusal] {
-			t.Errorf("no refusal marker vector is refused %s %s", refusal.Reason, refusal.Header)
-		}
 	}
 }

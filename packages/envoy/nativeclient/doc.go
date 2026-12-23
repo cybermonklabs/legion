@@ -35,11 +35,7 @@
 // host answered new for that context in this run, takes no second question and no report: the
 // machine registers again at once, acknowledging it under a new change id. A context_unknown marker
 // is reported keyed by its loss. A withheld item is passed with outcome gap, and the host is told
-// how many a read held once that read ends (Host.WithheldCopies). A refusal marker of the
-// session's own mailbox, from a republished or a catch-up frame of ENVOY_MAILBOXES, goes to
-// Host.RefusalNotice as a gap report goes, with its mailbox subject, its native.FanoutMarkerID, its
-// count, first and latest times and limit; the position passes it with outcome accounted only
-// after the host answers applied or already-applied. A copy whose envelope's source
+// how many a read held once that read ends (Host.WithheldCopies). A copy whose envelope's source
 // native.PublisherSourceAllowed refuses on its Envoy-Origin-Subject is refused permanently as
 // forged_source.
 //

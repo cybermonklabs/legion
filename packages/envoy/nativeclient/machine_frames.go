@@ -341,28 +341,6 @@ func (m *Machine) chain(c *contextState, e *entry) bool {
 	return true
 }
 
-// refusalLink is a refusal marker at sequence at, 0 for none, whose Nats-Last-Sequence is last.
-// The marker is no link of its mailbox's Envoy-Mailbox-Predecessor chain, so fan-out may delete it
-// while the next frame is not yet stored: NATS names it in a republished frame's
-// Nats-Last-Sequence only while it stands, and last once it is deleted.
-type refusalLink struct {
-	at, last uint64
-}
-
-// refusalLinkOf is frame f's refusal link where f is a refusal marker, and none otherwise.
-func refusalLinkOf(f *native.Frame) refusalLink {
-	if f.Item.Marker != native.MarkerRefusal {
-		return refusalLink{}
-	}
-	return refusalLink{at: f.Sequence, last: f.LastSequence}
-}
-
-// follows says whether a republished frame whose Nats-Last-Sequence is last comes next after the
-// frame at head: last is head, or, where r is a refusal marker at head, r's own Nats-Last-Sequence.
-func follows(last, head uint64, r refusalLink) bool {
-	return last == head || (r.at != 0 && r.at == head && last == r.last)
-}
-
 // decide takes a tail answer naming identity id, sent when frame sentAt was the last to arrive. It
 // drops and counts each buffered frame of another identity that arrived before the request was
 // sent, with no use of its sequence; one that arrived later waits for a tail answer of its own. A

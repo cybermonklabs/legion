@@ -26,12 +26,6 @@ body: |-
   format without a receipt, position advance or dead letter, counting it and
   telling `Host.WaitsForNewerReader` once per stored copy in a session.
   Reconnects do not repeat that notice; a new session reports it again.
-  A refusal marker of a mailbox frame of `ENVOY_MAILBOXES`, republished or
-  from catch-up, goes to `Host.RefusalNotice` as a gap report goes, with the
-  marker's mailbox subject, its `FanoutMarkerID`, the count, the first and
-  latest refusal times and the limit; the library writes `accounted` past it
-  only after the host answers applied or already-applied, and takes the next
-  frame whose `Nats-Last-Sequence` names the marker or the marker's own.
   It delivers a held role's copies in stored order with ordered role receipts,
   and retires every context of a session that ends.
   Each context change, a registration, a follow, an unfollow or a retirement,

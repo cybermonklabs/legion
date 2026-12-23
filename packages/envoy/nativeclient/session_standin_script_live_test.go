@@ -485,11 +485,6 @@ func (h *scriptedHost) ContextIsNew(ctx context.Context, session, cid string, se
 
 func (h *scriptedHost) WithheldCopies(context.Context, string, string, uint64) error { return nil }
 
-func (h *scriptedHost) RefusalNotice(_ context.Context, n nativeclient.RefusalNotice) (nativeclient.HostOutcome, error) {
-	h.calls.add(hostCall{refusal: &n})
-	return nativeclient.HostApplied, nil
-}
-
 func (h *scriptedHost) WaitsForNewerReader(context.Context, nativeclient.NewerFormatCopy) error {
 	return nil
 }

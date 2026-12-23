@@ -104,8 +104,7 @@ type RequestFailed struct {
 	RequestID string
 }
 
-// HostAnswer is the host's answer to the Deliver, ReportGap or ReportRefusal effect of ticket
-// Ticket.
+// HostAnswer is the host's answer to the Deliver or ReportGap effect of ticket Ticket.
 type HostAnswer struct {
 	Now     time.Time
 	Context string
@@ -495,28 +494,6 @@ type WithheldCopies struct {
 	Count   uint64
 }
 
-// ReportRefusal gives the host the notice of a refusal marker, as a gap report is given. The host
-// answers with HostAnswer naming Ticket once its record holds the notice.
-type ReportRefusal struct {
-	Context string
-	Ticket  uint64
-	Notice  RefusalNotice
-}
-
-// RefusalNotice is a refusal marker as the host is given it: the session mailbox fan-out refused
-// copies in (MailboxSubject), the marker's id (native.FanoutMarkerID, never its Nats-Msg-Id), how
-// many copies it refused there, the first and latest refusal times, and the limit it hit. It names
-// no refused message. The id names the marker and is not the host's record key.
-type RefusalNotice struct {
-	Context        string
-	MailboxSubject string
-	MarkerID       string
-	Count          uint64
-	First          time.Time
-	Latest         time.Time
-	Limit          string
-}
-
 // WaitsForNewerReader tells the host that a copy cannot be read by this library. It takes no
 // HostAnswer and releases no later work.
 type WaitsForNewerReader struct {
@@ -527,7 +504,6 @@ type WaitsForNewerReader struct {
 func (WaitsForNewerReader) effect() {}
 func (AskContextIsNew) effect()     {}
 func (WithheldCopies) effect()      {}
-func (ReportRefusal) effect()       {}
 
 // WritePosition writes the context's position to envoy_session_positions, under the key subject
 // native.NativePositionKeySubject builds for its session and context, n.<pkey>, which the driver

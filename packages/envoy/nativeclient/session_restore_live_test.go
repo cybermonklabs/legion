@@ -291,11 +291,6 @@ func (s *standIn) WithheldCopies(context.Context, string, string, uint64) error 
 	return nil
 }
 
-func (s *standIn) RefusalNotice(_ context.Context, n nativeclient.RefusalNotice) (nativeclient.HostOutcome, error) {
-	s.host.calls.add(hostCall{refusal: &n})
-	return nativeclient.HostApplied, nil
-}
-
 func (s *standIn) AgentStream(_ context.Context, c nativeclient.AgentStreamControl) ([]byte, error) {
 	s.host.calls.add(hostCall{control: &c})
 	return nil, nil

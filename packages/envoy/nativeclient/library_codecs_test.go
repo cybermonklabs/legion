@@ -869,19 +869,19 @@ func vectorMachine(t *testing.T, sid, ctx string, position *native.NativePositio
 }
 
 // The library takes each frame the vectors hold that the decoder takes, live or from catch-up, of a
-// session or a role mailbox, copy, marker or gap, fan-out's markers, gap markers, withheld gaps,
-// refusal markers and the frames of an inherited and of an ordered role read among them, with no
-// refusal of its header block or body, and refuses each frame the decoder refuses; and a
-// republished copy of the session's own mailbox, its header block the vector's and its body the
-// envelope vector's, reaches the host with the vector's publication digest, origin and envelope.
-// Catches: a library that reads a frame's header block or a copy's envelope through a codec of its
-// own, or takes a frame the decoder refuses.
+// session or a role mailbox, copy, marker or gap, fan-out's markers, gap markers, withheld gaps and
+// the frames of an inherited and of an ordered role read among them, with no refusal of its header
+// block or body, and refuses each frame the decoder refuses; and a republished copy of the
+// session's own mailbox, its header block the vector's and its body the envelope vector's, reaches
+// the host with the vector's publication digest, origin and envelope. Catches: a library that
+// reads a frame's header block or a copy's envelope through a codec of its own, or takes a frame
+// the decoder refuses.
 func TestTheLibraryCodecsOfTheFramesItTakes(t *testing.T) {
 	t.Parallel()
 	ctx := contextID(t, "scope-o")
 	for _, list := range [][2]string{
 		{"frames", "decodes"}, {"frames", "fanout_markers"}, {"frames", "gap_marker_decodes"}, {"frames", "withheld_gap_decodes"},
-		{"frames", "refusal_marker_decodes"}, {"inherited-read", "frames"}, {"role-catchup", "frames"},
+		{"inherited-read", "frames"}, {"role-catchup", "frames"},
 	} {
 		for _, name := range vectorNames(t, list[0], list[1]) {
 			header, body, frame := frameVector(t, list[0], list[1], name)
@@ -944,12 +944,21 @@ func TestTheLibraryCodecsOfAMailboxPredecessorItReads(t *testing.T) {
 	ctx := contextID(t, "scope-o")
 	frames := filepath.Join(nativeVectorDir, "frames.json")
 	// The header's name is the vectors', not the library's constant, so a name swapped in
-	// listenerwire moves the library and not this test.
-	var predecessor struct {
-		Header string `json:"header"`
+	// listenerwire moves the library and not this test: the line of the largest fan-out copy header
+	// block that carries the largest predecessor value.
+	largest := vectorText(t, frames, "mailbox_predecessors", "the largest sequence at the latest write time", "value")
+	var block [][2]string
+	if err := json.Unmarshal(vectorRow(t, filepath.Join(nativeVectorDir, "budgets.json"), "header_blocks", "the largest fan-out copy header block at a context cap of 8")["headers"], &block); err != nil {
+		t.Fatalf("budgets.json's header block holds no header lines: %v", err)
 	}
-	if err := json.Unmarshal(vectorRow(t, frames, "refusal_marker_decodes", "a refusal marker carrying Envoy-Mailbox-Predecessor")["refused"], &predecessor); err != nil || predecessor.Header == "" {
-		t.Fatalf("frames.json names no refused predecessor header: %v", err)
+	var predecessor string
+	for _, line := range block {
+		if line[1] == largest {
+			predecessor = line[0]
+		}
+	}
+	if predecessor == "" {
+		t.Fatalf("budgets.json's largest fan-out copy header block carries no line of the predecessor value %q", largest)
 	}
 	header, _, frame := frameVector(t, "frames", "decodes", "a republished frame of a session copy, carrying the stored copy's Nats-TTL: 72h")
 	for _, name := range vectorNames(t, "frames", "mailbox_predecessors") {
@@ -965,7 +974,7 @@ func TestTheLibraryCodecsOfAMailboxPredecessorItReads(t *testing.T) {
 			}
 		}
 		carried := maps.Clone(header)
-		carried[predecessor.Header] = []string{value}
+		carried[predecessor] = []string{value}
 		effects := vectorMachine(t, frame["mailbox_session"].(string), ctx, nil).Step(nativeclient.LiveMessage{Now: t0, Context: ctx, Header: carried})
 		got := slices.ContainsFunc(all[nativeclient.Count](effects), func(c nativeclient.Count) bool { return c.Reason == nativeclient.CountFrameRefused })
 		if got != refused {

@@ -61,7 +61,6 @@ go_test(
         "machine_changes_test.go",
         "machine_delivery_test.go",
         "machine_inherited_test.go",
-        "machine_refusal_markers_test.go",
         "machine_refusal_test.go",
         "machine_rig_test.go",
         "machine_role_pages_test.go",
@@ -88,7 +87,6 @@ go_test(
         "session_pair_change_live_test.go",
         "session_protocol_live_test.go",
         "session_records_live_test.go",
-        "session_refusal_markers_live_test.go",
         "session_registration_standin_live_test.go",
         "session_report_live_test.go",
         "session_restore_activation_live_test.go",
@@ -105,6 +103,7 @@ go_test(
         "session_withheld_live_test.go",
     ],
     data = [
+        "//packages/contracts:fixtures/envoy-native/budgets.json",  # keep
         "//packages/contracts:fixtures/envoy-native/context-records.json",  # keep
         "//packages/contracts:fixtures/envoy-native/envelope.json",  # keep
         "//packages/contracts:fixtures/envoy-native/frames.json",  # keep

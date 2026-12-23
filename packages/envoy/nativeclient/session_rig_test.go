@@ -300,11 +300,10 @@ type published struct {
 	msg  *nats.Msg
 }
 
-// hostCall is one call of the host: a copy, a gap, a refusal notice or a control.
+// hostCall is one call of the host: a copy, a gap or a control.
 type hostCall struct {
 	copy    *nativeclient.Copy
 	gap     *nativeclient.Gap
-	refusal *nativeclient.RefusalNotice
 	control *nativeclient.AgentStreamControl
 	newer   *nativeclient.NewerFormatCopy
 }
@@ -391,11 +390,6 @@ func (h *fakeHost) ContextIsNew(ctx context.Context, session, cid string, seen *
 func (h *fakeHost) WithheldCopies(_ context.Context, session, ctx string, count uint64) error {
 	h.withheld.add(hostWithheld{session: session, context: ctx, count: count})
 	return nil
-}
-
-func (h *fakeHost) RefusalNotice(_ context.Context, n nativeclient.RefusalNotice) (nativeclient.HostOutcome, error) {
-	h.calls.add(hostCall{refusal: &n})
-	return nativeclient.HostApplied, nil
 }
 
 func (h *fakeHost) WaitsForNewerReader(_ context.Context, c nativeclient.NewerFormatCopy) error {
