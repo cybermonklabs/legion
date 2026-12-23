@@ -204,6 +204,277 @@ theorem configuredFirstWorkCommit (merge : OpaqueMerge.State) :
 
 #print axioms configuredFirstWorkCommit
 
+private def workerClock : StartClock := ⟨key, .worker, 1⟩
+private def pendingWorker : Attempt := ⟨key, .worker, .pending⟩
+
+private def sample (s : RuleRunner.State) (e : TimedFleet.Event) (f : TimedFleet.State) : RuleRunner.State :=
+  { s with fleet := f, native := s.native.captureFleet s.fleet e f }
+
+private def workerPending (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := processed merge
+  let f := fleet s
+  let w := world s
+  sample s (.worker key 4) { s.fleet with
+    fleet := { f with engine := { f.engine with world := { w with daemon := { w.daemon with
+      attempts := put w.daemon.attempts 4 (some pendingWorker) } } } }
+    starts := put s.fleet.starts 4 (some workerClock) }
+
+private def workerSent (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := workerPending merge
+  let f := fleet s
+  let w := world s
+  sample s (.send 4) { s.fleet with
+    fleet := { f with engine := { f.engine with world := { w with daemon := { w.daemon with
+      runtimeOutbox := put w.daemon.runtimeOutbox 4 (some key) } } } }
+    sent := put s.fleet.sent 4 (some ()) }
+
+private theorem workerIntentStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (processed merge) .daemon (.fleet (.worker key 4)) (workerPending merge) := by
+  let s := processed merge
+  let t := workerPending merge
+  have slot : (fleet s).hasAdmittedSlot key := ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩
+  have worker : TimedFleet.Step s.fleet .daemon (.worker key 4) t.fleet :=
+    .worker _ _ _ _ (.engine _ _ _ _ (.workerIntent _ key 4 row request work rfl rfl (Or.inl rfl)
+      (List.mem_cons_self ..) (configuredFirstWorkCommit merge).2 rfl rfl rfl) trivial ⟨⟨0, rfl⟩, slot⟩) rfl rfl
+  have guard : Original.permitsDrainFleet s (.worker key 4) t.fleet := by
+    change s.native.drain.permitsFleet s.fleet (.worker key 4) t.fleet .original
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro i ⟨kind, id⟩ effect queued
+      cases kind <;> try cases queued
+      have authorized : (decide (4 = id ∧ 0 = i ∧ s.fleet.starts id = none) &&
+          (t.fleet.starts id).any (fun ticket => decide (ticket.key = key))) = true := by
+        change (if (decide (4 = id ∧ 0 = i ∧ s.fleet.starts id = none) &&
+          (t.fleet.starts id).any (fun ticket => decide (ticket.key = key))) then _ else none) = some effect at queued
+        split at queued
+        · assumption
+        · cases queued
+      have numbered : 4 = id := by
+        by_cases same : 4 = id
+        · exact same
+        · simp [same] at authorized
+      have issue : 0 = i := by
+        by_cases same : 0 = i
+        · exact same
+        · simp [same] at authorized
+      subst id; subst i
+      cases Option.some.inj queued
+      exact ⟨rfl, rfl, row, rfl, ⟨by decide, rfl, rfl, rfl, rfl⟩⟩
+    · rintro _ ⟨kind, _⟩ impossible
+      cases kind <;> cases impossible
+  exact .fleet s (.native worker) (by intro _ impossible; cases impossible) rfl trivial (Or.inl rfl)
+    ⟨trivial, trivial, RuleRunner.Rules.permitsEpochZero _ _ _ rfl⟩ guard
+
+private theorem workerSendStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (workerPending merge) .daemon (.fleet (.send 4)) (workerSent merge) := by
+  let s := workerPending merge
+  let t := workerSent merge
+  have worker : TimedFleet.Step s.fleet .daemon (.send 4) t.fleet :=
+    .send _ _ workerClock _ ⟨rfl, rfl, rfl⟩ (.engine _ _ _ _ (.engine _ _ _ _
+      (.sendStart _ 4 pendingWorker row rfl rfl rfl rfl) rfl) trivial ⟨0, rfl⟩)
+  have guard : Original.permitsDrainFleet s (.send 4) t.fleet := by
+    change s.native.drain.permitsFleet s.fleet (.send 4) t.fleet .original
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro i ⟨kind, id⟩ effect queued
+      cases kind <;> try cases queued
+      by_cases atId : id = 4
+      · subst id
+        by_cases atIssue : i = 0
+        · subst i
+          cases Option.some.inj queued
+          exact ⟨rfl, rfl, row, rfl, ⟨by decide, rfl, rfl, rfl, rfl⟩⟩
+        · cases saved : (s.native.drain.rows i).effects (.start, 4) <;>
+            simp [NativeDrain.captureQueue, NativeDrain.world, s, workerPending, sample, put, saved,
+              pendingWorker, key, Ne.symm atIssue] at queued
+      · simp [NativeDrain.captureQueue, atId] at queued
+    · rintro i ⟨kind, id⟩ taken
+      cases kind <;> try cases taken
+      have atId : id = 4 := by
+        by_cases same : id = 4
+        · exact same
+        · simp [NativeDrain.captureCommit, Ne.symm same] at taken
+      subst id
+      have atIssue : i = 0 := by
+        change decide (0 = i ∧ some key = some key) = true at taken
+        exact (of_decide_eq_true taken).1.symm
+      subst i
+      refine ⟨?_, fun _ => rfl⟩
+      intro effect found
+      cases Option.some.inj found
+      exact ⟨row, rfl, Or.inl ⟨by decide, rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+  have native : Original.permitsNativeFleet s (.send 4) t.fleet := by
+    refine ⟨trivial, trivial, fun attempt found => ?_⟩
+    cases Option.some.inj found
+    exact ⟨Or.inl ⟨row, rfl, rfl, Or.inl rfl⟩, RuleRunner.Rules.permitsEpochZero _ _ _ rfl⟩
+  exact .fleet s (.native worker) (by intro _ impossible; cases impossible) rfl trivial (Or.inl rfl) native guard
+
+theorem configuredFirstWorkerSend (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (processed merge) .daemon (.fleet (.worker key 4)) (workerPending merge) ∧
+      RuleRunner.Step Original (workerPending merge) .daemon (.fleet (.send 4)) (workerSent merge) ∧
+      (timed (workerSent merge)).sent 4 = some () ∧ (world (workerSent merge)).daemon.runtimeOutbox 4 = some key :=
+  ⟨workerIntentStep merge, workerSendStep merge, rfl, rfl⟩
+
+#print axioms configuredFirstWorkerSend
+
+private def bufferedWorker (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := workerSent merge
+  { s with native := s.native.ingest s.fleet.now (.ready 4) }
+
+private def workerReadyWorld (s : RuleRunner.State) : World :=
+  let w := world s
+  { w with daemon := { w.daemon with
+    attempts := put w.daemon.attempts 4 (some { pendingWorker with phase := .running }) } }
+
+private def runningWorker (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := bufferedWorker merge
+  let f := NativeTiming.acceptReady s.fleet 4 workerClock (workerReadyWorld s)
+  { s with fleet := f, native := { s.native.captureFleet s.fleet (.connected 4) f with pendingInput := none } }
+
+theorem configuredFirstWorkerReady (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (workerSent merge) .daemon (.ingress (.ready 4)) (bufferedWorker merge) ∧
+      RuleRunner.Step Original (bufferedWorker merge) .daemon (.acceptReady 4) (runningWorker merge) ∧
+      (world (runningWorker merge)).daemon.attempts 4 = some ⟨key, .worker, .running⟩ := by
+  let s := bufferedWorker merge
+  let t := runningWorker merge
+  have runtime : Move (world s) .daemon (.receiveRunning 4) (workerReadyWorld s) :=
+    .receiveRunning _ 4 pendingWorker row rfl rfl rfl rfl rfl
+  have drain : Original.permitsDrainFleet s (.connected 4) t.fleet := by
+    change s.native.drain.permitsFleet s.fleet (.connected 4) t.fleet .original
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible
+      cases kind <;> cases impossible
+    · rintro i ⟨kind, id⟩ taken
+      cases kind <;> try cases taken
+      have atId : id = 4 := by
+        by_cases same : id = 4
+        · exact same
+        · simp [NativeDrain.captureCommit, Ne.symm same] at taken
+      subst id
+      have atIssue : i = 0 := by
+        change decide (0 = i ∧ some ({ pendingWorker with phase := .running }) =
+          some ({ pendingWorker with phase := .running })) = true at taken
+        exact (of_decide_eq_true taken).1.symm
+      subst i
+      refine ⟨?_, fun _ => rfl⟩
+      intro effect queued
+      cases Option.some.inj queued
+      exact ⟨row, rfl, Or.inl ⟨by decide, rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+  refine ⟨.ingress _ _ rfl, ?_, rfl⟩
+  exact .acceptReady s 4 workerClock (workerReadyWorld s) rfl ⟨rfl, rfl, rfl⟩ rfl
+    ⟨Or.inl ⟨row, rfl, rfl, Or.inl rfl⟩, Or.inr (RuleRunner.Rules.permitsEpochZero _ _ _ rfl)⟩
+    (by change 0 < 1; decide) runtime (by intro _ missing; cases missing) drain
+
+private def workerReport : AuthoredReport := ⟨key, 4, 7, .workReady, 0, request, 1⟩
+
+private def reportAuthored (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := runningWorker merge
+  let f := fleet s
+  let w := world s
+  capture s (.engine (.engine (.reportAuthored 0))) { f with engine := { f.engine with world := { w with
+    agents := { w.agents with reports := put w.agents.reports 0 (some workerReport) } } } }
+
+private def reportQueued (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := reportAuthored merge
+  let f := fleet s
+  capture s (.work (.enqueue 8 (.deliver 0))) (f.applyWork
+    { f.work with requests := put f.work.requests 8 (some (.deliver 0)) })
+
+def workerReportFork (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := reportQueued merge
+  let f := fleet s
+  let w := world s
+  capture s (.engine (.engine (.attemptEnded 4))) { f with engine := { f.engine with world := { w with
+    daemon := { w.daemon with attempts := put w.daemon.attempts 4 (some ⟨key, .worker, .ended⟩) } } } }
+
+private theorem workerReportAuthored (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (runningWorker merge) .agent (.fleet (.base (.engine (.engine (.reportAuthored 0)))))
+      (reportAuthored merge) := by
+  let s := runningWorker merge
+  let t := reportAuthored merge
+  let action : Fleet.Action := .engine (.engine (.reportAuthored 0))
+  have step : Fleet.Step s.fleet.fleet .agent action t.fleet.fleet :=
+    .engine _ _ _ _ (.engine _ _ _ _ (.authorReport _ 0 workerReport ⟨_, rfl, rfl, rfl⟩ row
+      rfl rfl rfl rfl rfl) rfl) trivial trivial
+  have drain : Original.permitsDrainFleet s (.base action) t.fleet := by
+    change s.native.drain.permitsFleet s.fleet (.base action) t.fleet .original
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro i ⟨kind, id⟩ effect queued
+      cases kind <;> try cases queued
+      have guard : (decide (0 = id ∧ (world s).agents.reports id = none) &&
+          ((world t).agents.reports id).any (fun report => decide (report.key.issue = i))) = true := by
+        change (if (decide (0 = id ∧ (world s).agents.reports id = none) &&
+          ((world t).agents.reports id).any (fun report => decide (report.key.issue = i))) then _ else none) =
+          some effect at queued
+        split at queued
+        · assumption
+        · cases queued
+      have idIsZero : 0 = id := by
+        by_cases same : 0 = id
+        · exact same
+        · simp [same] at guard
+      subst id
+      have issueIsZero : i = 0 := by
+        change decide (0 = i) = true at guard
+        exact (of_decide_eq_true guard).symm
+      subst i
+      cases Option.some.inj queued
+      exact ⟨rfl, rfl, row, rfl, ⟨by decide, rfl, rfl, rfl, rfl⟩⟩
+    · rintro _ ⟨kind, _⟩ impossible
+      cases kind <;> cases impossible
+  exact .fleet s (.native (.base _ _ _ _ step trivial trivial))
+    (by intro _ impossible; cases impossible) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
+
+private theorem workerReportEnqueued (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (reportAuthored merge) .daemon
+      (.fleet (.base (.work (.enqueue 8 (.deliver 0))))) (reportQueued merge) := by
+  let s := reportAuthored merge
+  let t := reportQueued merge
+  let action : Fleet.Action := .work (.enqueue 8 (.deliver 0))
+  have ready : (EngineDuty.deliverReport 0).ready (world s) :=
+    ⟨workerReport, row, rfl, rfl, rfl, rfl, rfl, ⟨rfl, rfl, rfl, rfl, Or.inl rfl⟩⟩
+  have step : Fleet.Step s.fleet.fleet .daemon action t.fleet.fleet :=
+    .work _ _ _ _ (.enqueue _ 8 (.deliver 0) ready rfl) trivial
+  have drain : Original.permitsDrainFleet s (.base action) t.fleet := by
+    change s.native.drain.permitsFleet s.fleet (.base action) t.fleet .original
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible
+      cases kind <;> cases impossible
+    · rintro _ ⟨kind, _⟩ impossible
+      cases kind <;> cases impossible
+  exact .fleet s (.native (.base _ _ _ _ step trivial trivial))
+    (by intro _ impossible; cases impossible) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
+
+theorem configuredLateReportCut (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (runningWorker merge) .agent (.fleet (.base (.engine (.engine (.reportAuthored 0)))))
+      (reportAuthored merge) ∧
+    RuleRunner.Step Original (reportAuthored merge) .daemon (.fleet (.base (.work (.enqueue 8 (.deliver 0)))))
+      (reportQueued merge) ∧
+    RuleRunner.Step Original (reportQueued merge) .daemon (.fleet (.base (.engine (.engine (.attemptEnded 4)))))
+      (workerReportFork merge) ∧
+    (world (workerReportFork merge)).agents.reports 0 = some workerReport ∧
+    (world (workerReportFork merge)).daemon.attempts 4 = some ⟨key, .worker, .ended⟩ := by
+  let s := reportQueued merge
+  let t := workerReportFork merge
+  let action : Fleet.Action := .engine (.engine (.attemptEnded 4))
+  let live : Attempt := ⟨key, .worker, .running⟩
+  have step : Fleet.Step s.fleet.fleet .daemon action t.fleet.fleet :=
+    .engine _ _ _ _ (.engine _ _ _ _ (.endAttempt _ 4 live rfl (by intro impossible; cases impossible)) rfl)
+      trivial trivial
+  have drain : Original.permitsDrainFleet s (.base action) t.fleet := by
+    change s.native.drain.permitsFleet s.fleet (.base action) t.fleet .original
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible
+      cases kind <;> cases impossible
+    · rintro _ ⟨kind, _⟩ impossible
+      cases kind <;> cases impossible
+  refine ⟨workerReportAuthored merge, workerReportEnqueued merge, ?_, rfl, rfl⟩
+  exact .fleet s (.native (.base _ _ _ _ step trivial ⟨live, rfl, rfl⟩))
+    (by intro _ impossible; cases impossible) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
+
+#print axioms configuredLateReportCut
+
+#print axioms configuredFirstWorkerReady
+#print axioms workerReportAuthored
+
 #print axioms firstChoiceAndIntake
 
 end Engine.V7.Contracts.Proofs.R12a

@@ -63,10 +63,7 @@ private theorem resumedFound (merge : OpaqueMerge.State) :
 
 private theorem exactGrantWorld (merge : OpaqueMerge.State) :
     (world (readmissionFork merge)).dispatch.issues 0 = some grantedRow := by
-  have found : (world (readmitReserved merge)).dispatch.issues 0 = some resumedRow := resumedFound merge
-  change ((fleet (readmitReserved merge)).admission.answer reservation).2.dispatch.issues 0 = _
-  simp [Admission.State.answer, reservation, nextKey, found, V3.grantAdmission, resumedRow,
-    Issue.withStop, V3.IssueRow.edit, priorStopped, originalRow, put, grantedRow]
+  rfl
 
 private abbrev policy (bad : Bool) : Rules := if bad then earlyEpochRules else Original
 
@@ -122,7 +119,11 @@ private theorem reserveStep (merge : OpaqueMerge.State) (bad : Bool) :
       change put (put (fun _ => none) 0 (some RuleRunner.grantLaunchVerdict.eligibility)) 0
         (some resumedVerdict.eligibility) j = some ⟨x.row.basis, true⟩ at published
       simp [put, same] at published
-  have edge : Admission.Step (fleet s).admission .daemon (.reserve 4) _ := by
+  let a := (fleet s).admission
+  have edge : Admission.Step a .daemon (.reserve 4) { a with
+      world := { a.world with daemon := { a.world.daemon with slots := 0 :: a.world.daemon.slots } }
+      occupied := reservation :: a.occupied
+      requests := put a.requests 4 (some reservation) } := by
     refine .reserve _ 0 4 resumedRow .needsGrant ⟨⟨resumedFound merge, rfl, rfl⟩, rfl, ?_⟩
       (by change 0 < 1; decide) rfl ?_
     · intro _ impossible
@@ -169,9 +170,10 @@ private theorem grantStep (merge : OpaqueMerge.State) (bad : Bool) :
       exact ⟨grantedRow, exactGrantWorld merge, rfl, rfl⟩
     · exact ⟨x, by
         change ((fleet s).admission.answer reservation).2.dispatch.issues i = some x
-        have found : (world s).dispatch.issues 0 = some resumedRow := resumedFound merge
-        simp [Admission.State.answer, reservation, nextKey, found, V3.grantAdmission, resumedRow,
-          Issue.withStop, V3.IssueRow.edit, priorStopped, originalRow, put, same, known], rfl, rfl⟩
+        have written : ((fleet s).admission.answer reservation).2 = { world s with
+          dispatch := { (world s).dispatch with issues := put (world s).dispatch.issues 0 (some grantedRow) } } := rfl
+        rw [written]
+        simpa only [put, if_neg same] using known, rfl, rfl⟩
   · rintro _ ⟨kind, _⟩ _ impossible
     cases kind <;> cases impossible
   · rintro i ⟨kind, id⟩ captured
@@ -179,7 +181,7 @@ private theorem grantStep (merge : OpaqueMerge.State) (bad : Bool) :
     have sameId : id = 4 := by
       by_cases same : id = 4
       · exact same
-      · simp [NativeDrain.captureCommit, Ne.symm same] at captured
+      · simp [NativeDrain.captureCommit, grantEdge, Ne.symm same] at captured
     subst id
     have sameIssue : i = 0 := by
       change decide (0 = i) = true at captured
