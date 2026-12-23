@@ -271,26 +271,34 @@ func (readinessWebhookSink) RecordHeld(context.Context, contracts.CIObservation)
 
 func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 	t.Parallel()
+	headSHA := strings.Repeat("7", 40)
+	mergeSHA := strings.Repeat("8", 40)
 	for _, tc := range []struct {
 		name, sha, field, context string
 		app                       int64
 		mask                      bool
 		alreadyObserved           bool
 	}{
-		{"head", "head-7", "head_checks", "pr-title", 15368, true, false},
-		{"test_merge", "test-merge", "merge_checks", "pr-title", 15368, true, false},
-		{"other_app", "head-7", "head_checks", "pr-title", 12345, false, false},
-		{"optional", "head-7", "head_checks", "not-required", 15368, false, false},
-		{"already_observed", "head-7", "head_checks", "pr-title", 15368, false, true},
+		{"head", headSHA, "head_checks", "pr-title", 15368, true, false},
+		{"test_merge", mergeSHA, "merge_checks", "pr-title", 15368, true, false},
+		{"other_app", headSHA, "head_checks", "pr-title", 12345, false, false},
+		{"optional", headSHA, "head_checks", "not-required", 15368, false, false},
+		{"already_observed", headSHA, "head_checks", "pr-title", 15368, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			r, fake := newReadinessTestReconcile(t)
 			p := readinessTestPull("MERGEABLE", "base")
-			p["readinessHead"] = readinessCheckRollup("head-7", "pr-title", "COMPLETED", "SUCCESS", 100)
-			p["potentialMergeCommit"].(map[string]any)["readinessMerge"] = readinessCheckRollup("test-merge", "pr-title", "COMPLETED", "SUCCESS", 101)
+			p["headRefOid"] = headSHA
+			reviews := p["latestOpinionatedReviews"].(map[string]any)["nodes"].([]any)
+			reviews[0].(map[string]any)["commit"] = map[string]any{"oid": headSHA}
+			p["readinessHead"] = readinessCheckRollup(headSHA, "pr-title", "COMPLETED", "SUCCESS", 100)
+			merge := p["potentialMergeCommit"].(map[string]any)
+			merge["oid"] = mergeSHA
+			merge["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": headSHA}}}
+			merge["readinessMerge"] = readinessCheckRollup(mergeSHA, "pr-title", "COMPLETED", "SUCCESS", 101)
 			if tc.alreadyObserved {
-				p["readinessHead"] = readinessCheckRollup("head-7", "pr-title", "QUEUED", "", 123)
+				p["readinessHead"] = readinessCheckRollup(headSHA, "pr-title", "QUEUED", "", 123)
 			}
 			fake.pulls = []map[string]any{p}
 			fake.readinessBranchRules = []any{readinessBranchRule("pr-title")}
@@ -344,7 +352,7 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 				t.Fatalf("invalidation = %v, %v; want one=%t", invalidated, err, tc.mask)
 			}
 			if tc.alreadyObserved {
-				p["readinessHead"] = readinessCheckRollup("head-7", "pr-title", "COMPLETED", "SUCCESS", 100)
+				p["readinessHead"] = readinessCheckRollup(headSHA, "pr-title", "COMPLETED", "SUCCESS", 100)
 				if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)[tc.field] != nil {
 					t.Fatalf("a late delivery of the observed run did not prevent a stale read from restoring success: %v", err)
 				}
@@ -360,7 +368,7 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			if tc.field == "head_checks" {
 				p["readinessHead"] = newRun
 			} else {
-				p["potentialMergeCommit"].(map[string]any)["readinessMerge"] = newRun
+				merge["readinessMerge"] = newRun
 			}
 			if err := r.sweepGitHubReadiness(ctx); err != nil {
 				t.Fatalf("GitHub answered the pending new run but the sweep did not cover it: %v", err)
