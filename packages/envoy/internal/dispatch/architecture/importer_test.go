@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -859,7 +860,7 @@ func TestCloseWaitsForTheSyncItLeftRunning(t *testing.T) {
 // The meeting is forced rather than left to chance. Process A's projection is held at the point
 // right after it took the lock (afterSourcesLocked), and process B's sync starts only then, so
 // B's projection comes to the lock while A holds it. The test waits for B to queue behind A's
-// lock (storetest.LockWaiters), and only then lets A go. With the lock, queueing is all B can do
+// lock (lockassert.LockWaiters), and only then lets A go. With the lock, queueing is all B can do
 // there: it cannot reach afterSourcesLocked until A's transaction ends. Without it, B's projection
 // has nothing to queue behind: it passes the lock and reaches afterSourcesLocked while A is held,
 // and the wait fails the test there, in every run and before either projection writes, so the
@@ -939,7 +940,7 @@ func TestSyncAcrossProcessesSerializesOnTheSourceRow(t *testing.T) {
 		if locks.Load() >= 2 {
 			t.Fatalf("process B's projection passed the lock of the source rows while A held it: the projection takes no lock")
 		}
-		waiters, err := storetest.LockWaiters(ctx, holder)
+		waiters, err := lockassert.LockWaiters(ctx, holder)
 		if err != nil {
 			t.Fatal(err)
 		}

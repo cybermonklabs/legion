@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -122,7 +123,7 @@ func backendPID(t *testing.T, ctx context.Context, tx pgx.Tx) uint32 {
 func waitForPIDQueuedBehind(t *testing.T, holder pgx.Tx, pid uint32) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("backend %d to queue behind held lock", pid), func() (bool, bool) {
-		queued, err := storetest.QueuedBehind(context.Background(), holder, pid)
+		queued, err := lockassert.QueuedBehind(context.Background(), holder, pid)
 		if err != nil {
 			t.Fatalf("QueuedBehind(%d): %v", pid, err)
 		}

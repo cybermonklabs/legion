@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/cleanupwait"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -73,7 +73,7 @@ func (h *Hub) Wake(channel string) <-chan struct{} {
 }
 
 // Start runs the hub until the test ends. Its cleanup ends the hub's context and waits for the hub
-// to return (storetest.AwaitStopped). It is registered after the store's, so it runs first: the
+// to return (cleanupwait.AwaitStopped). It is registered after the store's, so it runs first: the
 // hub's connection is closed before the pool and before the database is dropped.
 func (h *Hub) Start() {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -84,7 +84,7 @@ func (h *Hub) Start() {
 	}()
 	testcleanup.Add(h.t, func() {
 		cancel()
-		storetest.AwaitStopped(h.t, "the test's listener hub to stop", ran)
+		cleanupwait.AwaitStopped(h.t, "the test's listener hub to stop", ran)
 	})
 }
 

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -442,7 +443,7 @@ func TestTheKeywordFillPausesWhileTheAnswersReadIsSlow(t *testing.T) {
 	held := make(chan *httptest.ResponseRecorder, 1)
 	go func() { held <- dispatchRequest(t, server.handler, http.MethodGet, answers, nil, "alice") }()
 	testwait.Until(t, "the answers read to wait on message_deliveries", func() (int, bool) {
-		queued, err := storetest.LockWaiters(t.Context(), holder)
+		queued, err := lockassert.LockWaiters(t.Context(), holder)
 		if err != nil {
 			t.Fatal(err)
 		}

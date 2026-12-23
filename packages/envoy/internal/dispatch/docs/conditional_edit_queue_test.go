@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -235,7 +236,7 @@ func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnect
 	// and cannot fail it.
 	waiting := 0
 	testwait.Holds(pileUpWindow, 10*time.Millisecond, func() bool {
-		count, err := storetest.LockWaiters(context.Background(), holder)
+		count, err := lockassert.LockWaiters(context.Background(), holder)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -408,7 +409,7 @@ func TestACatchUpPassNeverReadsAgainAnEventAPassBeforeItRead(t *testing.T) {
 		default:
 		}
 		for name, hold := range holds {
-			queued, err := storetest.QueuedBehind(ctx, hold.Tx, pid)
+			queued, err := lockassert.QueuedBehind(ctx, hold.Tx, pid)
 			if err != nil {
 				t.Fatalf("read what the second pass waits on: %v", err)
 			}

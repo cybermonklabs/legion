@@ -1,4 +1,5 @@
-package storetest
+// Package lockassert checks the effects of concurrent database operations.
+package lockassert
 
 import (
 	"context"

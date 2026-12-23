@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -100,7 +101,7 @@ func TestExclusiveBoundsARecordThatGetsNoAnswer(t *testing.T) {
 	// pgx returns the deadline error before its asynchronous cancel reaches Postgres. Keep the
 	// table locked until the server has stopped waiting, or the upsert could still commit.
 	testwait.Until(t, "the canceled record to leave the duty_passes lock queue", func() (bool, bool) {
-		queued, err := storetest.QueuedBehind(ctx, holder, gatePID)
+		queued, err := lockassert.QueuedBehind(ctx, holder, gatePID)
 		if err != nil {
 			t.Fatalf("inspect the record's lock wait: %v", err)
 		}

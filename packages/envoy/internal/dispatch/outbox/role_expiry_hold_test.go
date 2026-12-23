@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -242,7 +242,7 @@ func TestAnExpiryRecordWaitingOnTheOwnerLockKeepsThePublisherHold(t *testing.T) 
 			t.Fatal("the expiry record returned before waiting on the T-1 owner lock")
 		default:
 		}
-		blocked, err := storetest.QueuedBehind(ctx, blocker, record.pid.Load())
+		blocked, err := lockassert.QueuedBehind(ctx, blocker, record.pid.Load())
 		if err != nil {
 			t.Fatalf("read the expiry record's owner-lock wait: %v", err)
 		}

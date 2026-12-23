@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -79,18 +80,6 @@ func AwaitOwnerLockWaiter[T any](t testing.TB, database *store.Store, what strin
 	return got.answer, got.early, got.holdingXid
 }
 
-// waitingBehindHolder is the recursive CTE naming, as waiting(pid), every backend queued behind a
-// lock the current transaction owns, directly or behind an earlier waiter.
-const waitingBehindHolder = `
-	with recursive waiting(pid) as (
-		select pid from pg_locks
-		where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
-		union
-		select blocked.pid from pg_locks blocked, waiting
-		where not blocked.granted and waiting.pid = any(pg_blocking_pids(blocked.pid))
-	)
-`
-
 // WaitForLockWaiters waits for want backends to queue behind a lock holder's transaction owns,
 // directly or behind an earlier waiter (a second row-lock waiter is blocked by the first, which
 // holds the tuple lock), and returns how many it saw then, at least want. It polls through
@@ -99,11 +88,11 @@ const waitingBehindHolder = `
 // exhausted. It reads pg_locks, not pg_stat_activity, whose view is frozen for the rest of a
 // transaction once read. It counts every backend behind the holder, a background document
 // settlement's among them; a test that must know the call under test is the one waiting watches
-// that call's backend instead (QueuedBehind).
+// that call's backend instead (lockassert.QueuedBehind).
 func WaitForLockWaiters(t testing.TB, holder pgx.Tx, want int) int {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("%d backends to queue behind the held lock (the count last read)", want), func() (int, bool) {
-		count, err := LockWaiters(context.Background(), holder)
+		count, err := lockassert.LockWaiters(context.Background(), holder)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -111,33 +100,8 @@ func WaitForLockWaiters(t testing.TB, holder pgx.Tx, want int) int {
 	})
 }
 
-// LockWaiters counts the backends queued behind a lock holder's transaction owns, as
-// WaitForLockWaiters counts them, through holder's own connection. It fails no test, so a
-// goroutine other than the test's can read it and hand the count to the test's goroutine.
-func LockWaiters(ctx context.Context, holder pgx.Tx) (int, error) {
-	var count int
-	if err := holder.QueryRow(ctx, waitingBehindHolder+`select count(*) from waiting`).Scan(&count); err != nil {
-		return 0, fmt.Errorf("inspect database locks: %w", err)
-	}
-	return count, nil
-}
-
-// QueuedBehind reports whether the backend pid waits on a lock holder's transaction owns,
-// directly or behind an earlier waiter, as WaitForLockWaiters counts them, and reads through
-// holder's own connection for the same reason. Watching one backend rather than counting them is
-// what tells the call under test from any other session queued on the same lock: an issue's
-// document settlement locks the issue's row too (docs/solutions/testing/a-lock-wait-test-watches-
-// the-pid-of-the-call-under-test-and-its-mutant-fires-only-on-that-call-INFRA-260.md).
-func QueuedBehind(ctx context.Context, holder pgx.Tx, pid uint32) (bool, error) {
-	var queued bool
-	if err := holder.QueryRow(ctx, waitingBehindHolder+`select exists (select 1 from waiting where pid = $1)`, pid).Scan(&queued); err != nil {
-		return false, fmt.Errorf("inspect database locks: %w", err)
-	}
-	return queued, nil
-}
-
 // WaitForQueuedBehind waits until the backend pid, the one connection a call under test runs on,
-// queues behind a lock holder's transaction owns (QueuedBehind), polling through holder's own
+// queues behind a lock holder's transaction owns (lockassert.QueuedBehind), polling through holder's own
 // connection. It returns the call's answer and true if the call answers on answered before its
 // backend has queued: such a call never waited on the lock, and the caller fails with what it
 // answered. It fails the test if neither ever happens, naming the locks the caller's backend
@@ -154,7 +118,7 @@ func WaitForQueuedBehind[T any](t testing.TB, holder pgx.Tx, pid uint32, answere
 			return "answered", true
 		default:
 		}
-		queued, err := QueuedBehind(context.Background(), holder, pid)
+		queued, err := lockassert.QueuedBehind(context.Background(), holder, pid)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -210,7 +174,7 @@ func WaitForStatementBehind(t testing.TB, database *store.Store, holder pgx.Tx, 
 			t.Fatalf("read the sessions running %q: %v", statement, err)
 		}
 		for _, pid := range pids {
-			queued, err := QueuedBehind(ctx, holder, pid)
+			queued, err := lockassert.QueuedBehind(ctx, holder, pid)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -244,7 +208,7 @@ func sessionsBehind(ctx context.Context, database *store.Store, holder pgx.Tx, a
 		return nil, nil, fmt.Errorf("read the sessions named %q running %q: %w", application, statement, err)
 	}
 	for _, pid := range candidates {
-		behind, err := QueuedBehind(ctx, holder, pid)
+		behind, err := lockassert.QueuedBehind(ctx, holder, pid)
 		if err != nil {
 			return nil, nil, err
 		}

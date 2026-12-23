@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 )
 
 // peopleLockAt is the time every write of the people lock steps test is made at.
@@ -213,7 +214,7 @@ func TestAuthoredAndReachedTakeTheStoreLockOrder(t *testing.T) {
 			SourceEvent: second, Asserted: true,
 		}, 0)
 	})
-	storetest.RequireNoMarkedCause(t, database, "QueueAuthored, QueueReached and the settles that caused them")
+	lockassert.RequireNoMarkedCause(t, database, "QueueAuthored, QueueReached and the settles that caused them")
 }
 
 // settleWrite is the settle of a delivery attempt with its receipt appended before the session's

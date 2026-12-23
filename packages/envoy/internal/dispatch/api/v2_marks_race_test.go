@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -349,7 +349,7 @@ func TestAV1SnoozeAndAV2AskMarkOfOnePersonAtOnceBothLand(t *testing.T) {
 			return seen{early: early}, true
 		default:
 		}
-		waiting, err := storetest.LockWaiters(ctx, hold.tx)
+		waiting, err := lockassert.LockWaiters(ctx, hold.tx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -395,7 +395,7 @@ func serveRequest(t *testing.T, handler http.Handler, method, target string, bod
 // transaction owns, or to answer, and answers the write's answer where that came first and nil
 // where the write queued. The write is the backend that holds login's marks lock, which such a
 // write takes first (lockPersonMarks), and it has queued once it waits on the holder directly or
-// behind an earlier waiter (storetest.QueuedBehind). Watching that backend tells the write apart
+// behind an earlier waiter (lockassert.QueuedBehind). Watching that backend tells the write apart
 // from any other session queued on the same owners. It reads pg_locks through holder's own
 // connection, as storetest's waits do.
 func awaitMarksWrite(t *testing.T, holder pgx.Tx, login string, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
@@ -421,7 +421,7 @@ func awaitMarksWrite(t *testing.T, holder pgx.Tx, login string, answered <-chan 
 		if err != nil {
 			t.Fatalf("read the backend holding %s's marks lock: %v", login, err)
 		}
-		queued, err := storetest.QueuedBehind(ctx, holder, pid)
+		queued, err := lockassert.QueuedBehind(ctx, holder, pid)
 		if err != nil {
 			t.Fatal(err)
 		}

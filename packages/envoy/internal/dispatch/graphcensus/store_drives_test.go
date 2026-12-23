@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -554,7 +555,7 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 				t.Fatalf("the seed exited before it queued behind the hold on %s; it wrote:\n%s", table, process.Output.String())
 			default:
 			}
-			waiters, err := storetest.LockWaiters(ctx, holder)
+			waiters, err := lockassert.LockWaiters(ctx, holder)
 			if err != nil {
 				t.Fatalf("count the backends queued behind the hold on %s: %v", table, err)
 			}

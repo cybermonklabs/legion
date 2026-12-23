@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -921,7 +922,7 @@ func TestCommentRouteResolutionIsVerifiedAgainstTheLockedIssue(t *testing.T) {
 		secondMoved <- err
 	}()
 	testwait.Until(t, "the second route change to queue behind the comment's first write", func() (string, bool) {
-		queued, err := storetest.QueuedBehind(ctx, first, secondPID)
+		queued, err := lockassert.QueuedBehind(ctx, first, secondPID)
 		if err != nil {
 			return err.Error(), false
 		}

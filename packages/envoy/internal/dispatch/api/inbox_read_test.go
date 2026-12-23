@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -752,7 +753,7 @@ func holdGateThread(t *testing.T, database *store.Store, gate string) gateHold {
 // each is, for the failures.
 //
 // The wait runs on the test's goroutine (testwait.Until) and reads the backends queued behind the
-// hold through the hold's own transaction (storetest.LockWaiters, as storetest.WaitForLockWaiters
+// hold through the hold's own transaction (lockassert.LockWaiters, as storetest.WaitForLockWaiters
 // reads them). It ends once two have queued, or once either request has answered: a request that
 // answers while the gate is held never queued behind it, so the round cannot cross, and the test
 // fails at once with what that request answered rather than waiting out the binary's deadline for
@@ -781,7 +782,7 @@ func raceBehindGate(
 				return gateQueue{early: which}, true
 			}
 		}
-		waiting, err := storetest.LockWaiters(context.Background(), held.tx)
+		waiting, err := lockassert.LockWaiters(context.Background(), held.tx)
 		return gateQueue{waiting: waiting, err: err, early: -1}, err != nil || waiting >= 2
 	})
 	held.release()

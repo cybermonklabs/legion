@@ -20,7 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -152,7 +152,7 @@ func (r *crossRankTrace) txBackend(name string) uint32 {
 }
 
 // awaitBehind waits for the request name's transaction to queue behind a lock holder holds
-// (storetest.QueuedBehind on that request's own backend), and fails the test at once where the
+// (lockassert.QueuedBehind on that request's own backend), and fails the test at once where the
 // request answers first: it never waited there.
 func (r *crossRankRig) awaitBehind(holder pgx.Tx, name string, answer <-chan *httptest.ResponseRecorder) uint32 {
 	r.t.Helper()
@@ -166,7 +166,7 @@ func (r *crossRankRig) awaitBehind(holder pgx.Tx, name string, answer <-chan *ht
 		if pid == 0 {
 			return 0, false
 		}
-		queued, err := storetest.QueuedBehind(context.Background(), holder, pid)
+		queued, err := lockassert.QueuedBehind(context.Background(), holder, pid)
 		if err != nil {
 			r.t.Fatal(err)
 		}

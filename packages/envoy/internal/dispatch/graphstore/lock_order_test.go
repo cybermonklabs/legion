@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -100,7 +101,7 @@ func TestEveryStoreWriteTakesOneLockOrder(t *testing.T) {
 	t.Run("two writes of one node for one run name it once, ordered by its row", func(t *testing.T) {
 		requireOneChangedByRunBehindTheNodeRow(t, ctx, fixture)
 	})
-	storetest.RequireNoMarkedCause(t, fixture.database, "every write the lock order test committed")
+	lockassert.RequireNoMarkedCause(t, fixture.database, "every write the lock order test committed")
 }
 
 // --- the fixture ------------------------------------------------------------------------
@@ -313,10 +314,10 @@ func waitForTheHolderItWaitsOn(
 		default:
 		}
 		var err error
-		if behindFirst, err = storetest.QueuedBehind(ctx, first, pid); err != nil {
+		if behindFirst, err = lockassert.QueuedBehind(ctx, first, pid); err != nil {
 			t.Fatalf("inspect the locks %s waits on: %v", what, err)
 		}
-		if behindSecond, err = storetest.QueuedBehind(ctx, second, pid); err != nil {
+		if behindSecond, err = lockassert.QueuedBehind(ctx, second, pid); err != nil {
 			t.Fatalf("inspect the locks %s waits on: %v", what, err)
 		}
 		if behindFirst || behindSecond {

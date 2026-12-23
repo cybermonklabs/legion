@@ -14,7 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -310,7 +310,7 @@ func testCrossRankContention(t *testing.T) {
 			}()
 			nextPID := next.Conn().PgConn().PID()
 			testwait.Eventually(t, "the next blocker to queue behind the held key", func() bool {
-				queued, err := storetest.QueuedBehind(context.Background(), holder, nextPID)
+				queued, err := lockassert.QueuedBehind(context.Background(), holder, nextPID)
 				if err != nil {
 					t.Fatal(err)
 				}

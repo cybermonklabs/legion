@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -230,7 +230,7 @@ func TestTheSweepPassesOverARowAHeadWriteHolds(t *testing.T) {
 			return outcome{answered: true, err: err}, true
 		default:
 		}
-		waiting, err := storetest.LockWaiters(ctx, holder)
+		waiting, err := lockassert.LockWaiters(ctx, holder)
 		if err != nil {
 			return outcome{err: err}, true
 		}

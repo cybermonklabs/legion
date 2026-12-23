@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -117,7 +118,7 @@ func databaseNow(t *testing.T, into queryer) time.Time {
 }
 
 // awaitWaitersBehind waits until want backends queue behind a lock holder's transaction owns
-// (storetest.LockWaiters, read through holder's own connection), until the shared wait gives up.
+// (lockassert.LockWaiters, read through holder's own connection), until the shared wait gives up.
 // Each reading first calls answeredEarly, which fails the test, named by what answered, when a
 // call the row holds behind that lock has already answered: a call that answers before it queues
 // is the row's red. what names the wait, and behind names the lock in the reading and the
@@ -126,7 +127,7 @@ func awaitWaitersBehind(t *testing.T, holder pgx.Tx, want int, what, behind stri
 	t.Helper()
 	testwait.Until(t, what, func() (string, bool) {
 		answeredEarly()
-		waiters, err := storetest.LockWaiters(context.Background(), holder)
+		waiters, err := lockassert.LockWaiters(context.Background(), holder)
 		if err != nil {
 			t.Fatalf("count the backends queued behind %s: %v", behind, err)
 		}

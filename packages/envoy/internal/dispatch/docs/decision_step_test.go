@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -442,7 +443,7 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	var waiting int
 	testwait.Until(t, "the boot with phase 1 owed to queue behind the held step's lock", func() (string, bool) {
 		var err error
-		if waiting, err = storetest.LockWaiters(ctx, holder); err != nil {
+		if waiting, err = lockassert.LockWaiters(ctx, holder); err != nil {
 			t.Fatalf("count the backends queued behind the step's lock: %v", err)
 		}
 		// Read after the count above, so it covers the lock statement of a boot that has queued.

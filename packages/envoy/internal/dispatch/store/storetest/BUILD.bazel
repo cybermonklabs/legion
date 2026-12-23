@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "storetest",
     srcs = [
-        "causes.go",
         "check_rows.go",
         "clones.go",
         "document_storage.go",
@@ -35,6 +34,8 @@ go_library(
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest/cleanupwait",
+        "//packages/envoy/internal/dispatch/store/storetest/lockassert",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testcleanup",

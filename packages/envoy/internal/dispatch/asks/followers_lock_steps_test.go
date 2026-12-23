@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -89,7 +90,7 @@ func TestAFollowTakesTheStoreLockOrder(t *testing.T) {
 				return err, true
 			default:
 			}
-			queued, err := storetest.QueuedBehind(ctx, holder, pid)
+			queued, err := lockassert.QueuedBehind(ctx, holder, pid)
 			if err != nil {
 				t.Fatalf("read what the follow waits on: %v", err)
 			}
@@ -103,7 +104,7 @@ func TestAFollowTakesTheStoreLockOrder(t *testing.T) {
 			t.Fatalf("the follow of a known session: %v", answer)
 		}
 		requireFollowerNode(t, database, who.ID, graphstore.NoEvent)
-		storetest.RequireNoMarkedCause(t, database, "the follow of a known session and its Caused")
+		lockassert.RequireNoMarkedCause(t, database, "the follow of a known session and its Caused")
 	})
 }
 

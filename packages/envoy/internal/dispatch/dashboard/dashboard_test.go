@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -632,7 +633,7 @@ func TestPruneReadsTheLiveBuildsUnderTheRegistryLock(t *testing.T) {
 			t.Fatalf("Prune finished without waiting for the registry lock: %v", err)
 		default:
 		}
-		waiters, err := storetest.LockWaiters(ctx, tx)
+		waiters, err := lockassert.LockWaiters(ctx, tx)
 		if err != nil {
 			t.Fatal(err)
 		}

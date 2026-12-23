@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -85,7 +86,7 @@ func (b *twoBuilds) startNamed(t *testing.T, previous bool, application string) 
 
 // queuedBackend waits up to within for a backend whose application_name is one of applications,
 // whose PID is not in except and whose current statement matches statement, to queue behind a
-// lock holder holds (storetest.QueuedBehind), and answers its process id and statement.
+// lock holder holds (lockassert.QueuedBehind), and answers its process id and statement.
 func queuedBackend(t *testing.T, database *store.Store, holder pgx.Tx, applications []string, statement *regexp.Regexp, within time.Duration, except ...uint32) (uint32, string) {
 	t.Helper()
 	ctx := context.Background()
@@ -109,7 +110,7 @@ func queuedBackend(t *testing.T, database *store.Store, holder pgx.Tx, applicati
 			if slices.Contains(except, candidate.PID) || !statement.MatchString(candidate.Query) {
 				continue
 			}
-			if queued, err := storetest.QueuedBehind(ctx, holder, candidate.PID); err != nil {
+			if queued, err := lockassert.QueuedBehind(ctx, holder, candidate.PID); err != nil {
 				t.Fatal(err)
 			} else if queued {
 				return candidate.PID, candidate.Query

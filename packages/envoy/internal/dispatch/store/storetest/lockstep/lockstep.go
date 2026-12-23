@@ -28,7 +28,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -304,7 +304,7 @@ func WaitingStatement(t testing.TB, database *store.Store, pid uint32) string {
 // holds: it lets go of each hold the writer queues behind, one at a time, reads where the writer
 // waits each time (RequireStoppedAt), and once the writer answers holds the order it queued in to
 // the store's lock order (RequireTheStoreLockOrder), fails on the writer's own error, and fails on
-// a node or tuple row the writer committed with a negative cause (storetest.RequireNoMarkedCause).
+// a node or tuple row the writer committed with a negative cause (lockassert.RequireNoMarkedCause).
 // A statement waits on one lock at a time, so a writer queued behind two holds at once is a
 // failure of the test's own reading. Each wait for the writer to queue behind a hold still held or
 // to answer goes through the shared wait (testwait.Until), so a writer that does neither, waiting
@@ -336,7 +336,7 @@ func Follow(t testing.TB, database *store.Store, run string, pid uint32, done <-
 				if hold.Released() {
 					continue
 				}
-				waits, err := storetest.QueuedBehind(ctx, hold.Tx, pid)
+				waits, err := lockassert.QueuedBehind(ctx, hold.Tx, pid)
 				if err != nil {
 					t.Fatalf("read what %s waits on: %v", run, err)
 				}
@@ -354,7 +354,7 @@ func Follow(t testing.TB, database *store.Store, run string, pid uint32, done <-
 			if answer != nil {
 				t.Fatalf("%s failed after it queued behind %s: %v", run, HoldNames(queued), answer)
 			}
-			storetest.RequireNoMarkedCause(t, database, run)
+			lockassert.RequireNoMarkedCause(t, database, run)
 			return queued
 		}
 		if len(behind) > 1 {

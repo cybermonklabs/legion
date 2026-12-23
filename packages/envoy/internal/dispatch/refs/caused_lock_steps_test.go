@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -146,7 +147,7 @@ func TestCausedTakesTheStoreLockOrder(t *testing.T) {
 			t.Fatalf("Caused after the holder let go: %v", err)
 		}
 	})
-	storetest.RequireNoMarkedCause(t, database, "the passes Caused committed")
+	lockassert.RequireNoMarkedCause(t, database, "the passes Caused committed")
 }
 
 // newCausedDocument creates one document and indexes its first version at the sentinel, as the

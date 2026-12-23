@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -138,7 +139,7 @@ func runKeyedBookkeepingCase(t *testing.T, name string, operation keyedBookkeepi
 	}
 	requireRequestKeyRow(t, database, before, name+" ended at its deadline with its key still held")
 	testwait.Until(t, fmt.Sprintf("backend %d of %s to leave the queue behind the held key", pid, name), func() (bool, bool) {
-		queued, err := storetest.QueuedBehind(ctx, holder, pid)
+		queued, err := lockassert.QueuedBehind(ctx, holder, pid)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}

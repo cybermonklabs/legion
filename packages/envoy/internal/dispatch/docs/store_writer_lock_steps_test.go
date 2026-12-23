@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -83,7 +83,7 @@ const storeStepWait = 30 * time.Second
 // the ones the steps before the fence take and the fence's own table lock
 // (requireNothingBetweenTheStepsAndTheFence). These writers run on the service's own pool, so the
 // backend a run waits on is read from the holder: the one backend queued behind it. Every run is
-// then held to leaving no node or tuple row with a negative cause (storetest.RequireNoMarkedCause).
+// then held to leaving no node or tuple row with a negative cause (lockassert.RequireNoMarkedCause).
 //
 // On a tick that owes it, the tick also runs the backfill's object pass, whose batch,
 // graphcensus's writeObjectBatch, is listed beside graphcensus's
@@ -867,7 +867,7 @@ func requireEachDocsStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig 
 		if err := testwait.Receive(t, writer.name+" to finish after being let go at "+step.name, done); err != nil {
 			t.Fatalf("%s, once let go at %s: %v", writer.name, step.name, err)
 		}
-		storetest.RequireNoMarkedCause(t, rig.database, writer.name+" let go at "+step.name)
+		lockassert.RequireNoMarkedCause(t, rig.database, writer.name+" let go at "+step.name)
 	}
 }
 

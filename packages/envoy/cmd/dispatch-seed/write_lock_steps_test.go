@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -298,7 +299,7 @@ func (f *seedLockFixture) waitForHolder(t *testing.T, holders []pgx.Tx, pid uint
 			if holder == nil {
 				continue
 			}
-			queued, err := storetest.QueuedBehind(ctx, holder, pid)
+			queued, err := lockassert.QueuedBehind(ctx, holder, pid)
 			if err != nil {
 				t.Fatalf("inspect the locks %s waits on: %v", what, err)
 			}
@@ -329,7 +330,7 @@ func (f *seedLockFixture) requireUnblocked(t *testing.T, holder pgx.Tx, pid uint
 			return
 		default:
 		}
-		queued, err := storetest.QueuedBehind(ctx, holder, pid)
+		queued, err := lockassert.QueuedBehind(ctx, holder, pid)
 		if err != nil {
 			t.Fatalf("inspect the locks the batch waits on: %v", err)
 		}

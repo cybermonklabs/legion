@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -163,7 +164,7 @@ func awaitWaiter(t *testing.T, holder pgx.Tx, waited chan error) {
 			t.Fatalf("WaitKey returned %v before it queued behind the held key", err)
 		default:
 		}
-		count, err := storetest.LockWaiters(context.Background(), holder)
+		count, err := lockassert.LockWaiters(context.Background(), holder)
 		if err != nil {
 			t.Fatal(err)
 		}

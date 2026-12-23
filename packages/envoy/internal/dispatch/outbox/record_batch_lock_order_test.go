@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -140,7 +141,7 @@ func TestRecordBatchTakesAPrefixOfTheStoreLockOrder(t *testing.T) {
 	// the order's steps, in the order, with no owner row among them, and passed.
 	t.Logf("the batch was recorded while %s were still held: recordBatch took %q, a subset of the store's lock order with no owner row, in the order", owner.name, names)
 	owner.release()
-	storetest.RequireNoMarkedCause(t, database, "recordBatch")
+	lockassert.RequireNoMarkedCause(t, database, "recordBatch")
 }
 
 // recordHold is one transaction the lock-order test holds rows in, named as a failure names it.
@@ -228,7 +229,7 @@ func holdsTheRecordWaitsOn(t *testing.T, ctx context.Context, database *store.St
 			if hold.released {
 				continue
 			}
-			queued, err := storetest.QueuedBehind(ctx, hold.tx, pid)
+			queued, err := lockassert.QueuedBehind(ctx, hold.tx, pid)
 			if err != nil {
 				t.Fatalf("read what the record waits on: %v", err)
 			}

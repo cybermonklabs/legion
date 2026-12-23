@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockassert"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -20,7 +20,7 @@ import (
 //
 // A transaction of the test's own holds the owner locks of X and of the issue above it, and the
 // create under X must answer 201 while that hold stands. A create that took either owner lock in
-// any mode would queue behind the hold, which fails the test at once (storetest.QueuedBehind).
+// any mode would queue behind the hold, which fails the test at once (lockassert.QueuedBehind).
 //
 // The test holds those owner locks alone, and starts no other write beside the create: a write
 // queued behind the hold would hold its own earlier locks, the rank lock among them, and the
@@ -54,7 +54,7 @@ func TestACreateUnderAnIssueTakesNoOwnerLockOfIt(t *testing.T) {
 			return true
 		default:
 		}
-		queued, err := storetest.QueuedBehind(ctx, hold, pid)
+		queued, err := lockassert.QueuedBehind(ctx, hold, pid)
 		if err != nil {
 			t.Fatal(err)
 		}
