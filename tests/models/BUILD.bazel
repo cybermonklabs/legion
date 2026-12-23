@@ -32,10 +32,7 @@ _MANIFEST_READS = [
 filegroup(
     name = "model_reads",
     testonly = True,
-    srcs = _MANIFEST_READS + [
-        "matrix-leg.sh",
-        "//packages/envoy/internal/mergestate:formal_model_go_srcs",
-    ],
+    srcs = _MANIFEST_READS + ["matrix-leg.sh"],
     visibility = [
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
@@ -54,10 +51,7 @@ filegroup(
 filegroup(
     name = "role_epoch_model_reads",
     testonly = True,
-    srcs = _MANIFEST_READS + [
-        "matrix-leg.sh",
-        "//packages/envoy/modelreplay/roleepoch:formal_model_go_srcs",
-    ],
+    srcs = _MANIFEST_READS + ["matrix-leg.sh"],
     visibility = ["//packages/envoy/modelreplay/roleepoch:__pkg__"],
 )
 
