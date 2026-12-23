@@ -1250,19 +1250,14 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 		}
 	}
 	target := c.base + "/graphql"
-	ctx, retainAnswer, observeQuota := c.rate.GraphQLReceiptWithQuota(ctx)
+	ctx, retainAnswer := c.rate.GraphQLBufferedReceipt(ctx)
 	body, status, header, err := c.send(ctx, installation, target, c.bearer(as), payload, limit, &times)
+	retainAnswer(body, err == nil)
 	pace := err == nil && c.limits != nil
 	var evidence graphQLLimitEvidence
-	if observeQuota || pace {
-		evidence = readGraphQLLimitEvidence(body, pace && status/100 == 2)
+	if pace {
+		evidence = readGraphQLLimitEvidence(body, status/100 == 2)
 	}
-	refusal := githubrate.NoLimit
-	if observeQuota {
-		// Pacing headers alone do not show that the current query was refused.
-		refusal = evidence.kind
-	}
-	retainAnswer(body, refusal)
 	if err != nil {
 		return body, status, header, times, err
 	}
@@ -1613,7 +1608,7 @@ func (c *Client) OwnCalls(installationID int64) (core, graphql, points, bound ma
 	if c == nil || c.rate == nil {
 		return map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}
 	}
-	return c.rate.OwnWithPoints(strconv.FormatInt(installationID, 10))
+	return c.rate.OwnWithPoints(strconv.FormatInt(installationID, 10), true)
 }
 
 // AppJWTCalls is the answered calls the App's JWT signed since the client's Counter was made, by
