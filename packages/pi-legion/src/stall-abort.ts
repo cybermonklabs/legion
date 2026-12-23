@@ -32,9 +32,6 @@ import type { StallWatchdogAborter } from "@legion/pi-shared/stall-watchdog";
  * message is what the phase check reads as a message from outside the session (`isInbound`,
  * `pi-shared/src/phase-stall.ts:208-210`), so a worker restarting itself would reset that check's
  * own count of what it has reminded about.
- *
- * The detector records a failed abort or a refused restart message. For sessions with an exit
- * step, the next sweep can still end the process if the call remains open.
  */
 
 /** The custom type the restart message carries, beside the phase reminder's

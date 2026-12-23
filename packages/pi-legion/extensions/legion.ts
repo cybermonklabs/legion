@@ -594,6 +594,7 @@ export default function legionExtension(pi: PiApi): void {
     void stallWatch?.sweep();
   };
   const armStallWatch = (session: LegionSessionKind): void => {
+    const stateDir = requiredEnvironment(process.env, "LEGION_STATE_DIR");
     stallWatch = createStallWatchdog({
       now: Date.now,
       limits,
@@ -636,13 +637,10 @@ export default function legionExtension(pi: PiApi): void {
         // `pi`'s own method, called on `pi` as every other send of this entry is.
         sendMessage: (message, options) => pi.sendMessage(message, options),
       }),
-      stopAfterAbort: session.kind === "controller",
-      exits: createStallExits({
-        stateDir: requiredEnvironment(process.env, "LEGION_STATE_DIR"),
-        session,
-        now: Date.now,
-        log: logger,
-      }),
+      exits:
+        session.kind === "controller"
+          ? undefined
+          : createStallExits({ stateDir, session, now: Date.now, log: logger }),
       exitProcess: (code) => exitProcess(code),
       log: logger,
     });
@@ -1430,7 +1428,7 @@ export default function legionExtension(pi: PiApi): void {
         handoffReport: paneHandoffReport(process.env),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
         // The file pi-envoy's session reads: Oh My Pi's rule, in the same process.
-        dispatch: () => sessionDispatchClient(),
+        dispatch: sessionDispatchClient,
       })
     );
   };

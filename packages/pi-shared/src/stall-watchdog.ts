@@ -315,8 +315,8 @@ export interface StallWatchdogDeps {
   readonly processes: StallWatchdogProcesses;
   readonly teller: StallWatchdogTeller;
   readonly aborter: StallWatchdogAborter;
-  readonly stopAfterAbort?: boolean;
-  readonly exits: StallWatchdogExits;
+  /** No counter means the ladder ends after abort without exiting the process. */
+  readonly exits: StallWatchdogExits | undefined;
   /** Ends this process (`process.exit` behind `packages/pi-legion`'s test seam). */
   readonly exitProcess: (code: number) => void;
   readonly log: StallWatchdogLog;
@@ -647,7 +647,11 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
 
   /** Step three, and only where the abort did not end the turn: end the process, so the daemon
    * reads a death and relaunches the claim on the same session with its task still owed. */
-  async function exitProcess(call: StallCall, overdue: StallOverdue): Promise<void> {
+  async function exitProcess(
+    call: StallCall,
+    overdue: StallOverdue,
+    exits: StallWatchdogExits
+  ): Promise<void> {
     /** The tail every branch that ends nothing shares: the step is recorded with why it ended
      * nothing, and the owner is told the ladder stopped short. */
     const stopShort = async (stop: StallStop): Promise<void> => {
@@ -660,7 +664,7 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
         reason: "the evidence for this call was not written, so the process was not ended",
       });
     }
-    const made = await deps.exits.read();
+    const made = await exits.read();
     if (made === undefined) {
       return stopShort({
         kind: "exit-count-unreadable",
@@ -676,7 +680,7 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
           `of ${STALL_EXIT_CAP}; the process was not ended`,
       });
     }
-    if (!(await deps.exits.write(made + 1))) {
+    if (!(await exits.write(made + 1))) {
       return stopShort({
         kind: "exit-count-unwritable",
         reason: "the stall exit count could not be written, so the process was not ended",
@@ -696,6 +700,9 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
   async function advance(toolCallId: string, now: number): Promise<void> {
     const open = calls.get(toolCallId);
     if (open === undefined) return;
+    const step = STALL_LADDER[open.step];
+    const { exits } = deps;
+    if (step === undefined || (step === "exit-process" && exits === undefined)) return;
     const overdue = callOverdue(open, now, deps.limits);
     if (overdue === undefined) return;
 
@@ -708,11 +715,9 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
       return;
     }
 
-    const step = STALL_LADDER[call.step];
-    if (step === undefined || (step === "exit-process" && deps.stopAfterAbort)) return;
     if (step === "end-processes") await endProcesses(call, overdue);
     else if (step === "abort-turn") await abortTurn(call, overdue);
-    else await exitProcess(call, overdue);
+    else if (exits !== undefined) await exitProcess(call, overdue, exits);
 
     const after = calls.get(toolCallId);
     if (after === undefined) return;

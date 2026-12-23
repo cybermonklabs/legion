@@ -1,9 +1,3 @@
-/**
- * How a `context` handler reads the provider request the host hands it: which messages the host
- * wrote, where the request ends on the session's branch, and whether it is a main-loop request at
- * all. Pi-envoy uses these helpers for answers from people and dispatch-first context.
- */
-
 /** The first line of Oh My Pi's side-turn notice (`side-channel-no-tools.md`): the `developer`
  *  message `AgentSession.runEphemeralTurn` puts after the conversation, before the side prompt. */
 export const SIDE_TURN_NOTICE = "Ephemeral side-channel turn; reuses current conversation context.";
