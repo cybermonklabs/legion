@@ -329,10 +329,11 @@
 // including a concurrent build's waits for older snapshots and a concurrent drop's waits.
 // The watch never cancels another session. A lock granted between its read and cancel
 // can let the cancel interrupt the statement's work instead; a transactional attempt
-// rolls back. Each dial the watch makes from the cut on lasts until it connects or the
-// watch stops, not one reading's bound, so a machine that dials slowly still gets the
-// cancel; each failed reading before the one that cancels adds its own bound and the dial
-// after it. Where no reading past the cut sends its query, the wait keeps its own bound.
+// rolls back. Each dial the watch makes from the cut on lasts until it connects, fails or
+// the watch stops, so a machine that dials slowly still gets the cancel; each reading that
+// fails before the one that cancels adds its own bound, the close of its connection, the
+// next interval and the dial after it. Where no reading past the cut sends its query, the
+// wait keeps its own bound.
 // A watch cancellation returns [LockTimeoutError] with RunDeadline, spends the attempt's
 // time and ends the retries. A statement timeout without a watch cancellation is not
 // retried. The budget is not a whole-boot deadline: successful attempts spend none,

@@ -3,12 +3,13 @@ body: |-
   On a machine that dialed Postgres slower than a second, the lock watch never cancelled a wait at
   the run's budget cut, where it had no connection yet: each reading gave its dial one second and
   began again from nothing, so no reading came, and the migration waited to its own lock_timeout.
-  The watch's dial at the cut now lasts until it connects or the watch stops, and the reading's
-  one-second bound covers its query alone. A stop after a migration's statement ended in a way the
-  cut cannot have caused (any end but a 57014 cancel other than statement_timeout) no longer waits
-  up to a second for the watch's reading in flight, unless the watch has named no lock wait yet:
-  that reading may be the only one that ever names the wait the error reports, and the holders it
-  diagnoses.
+  The watch's dial at the cut now lasts until it connects, fails or the watch stops, and the
+  reading's one-second bound covers its query alone. A stop after a migration's statement
+  succeeded, or failed with any error but a lock_timeout's 55P03 or a 57014 cancel other than
+  statement_timeout, no longer waits up to a second for the watch's reading in flight, whose answer
+  cannot change the error. After a 55P03 the stop still lets that reading finish: it may be the
+  reading that names the lock the statement timed out on, which the error reports and whose holders
+  it diagnoses.
 time: 2026-12-18T05:45:04Z
 custom:
   Issue: INFRA-7852
