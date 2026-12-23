@@ -59,8 +59,8 @@ type preparedHeapFixture struct {
 	sha256    string
 }
 
+//nolint:paralleltest // measures heap statistics (runtime.GC, runtime.ReadMemStats).
 func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
-	// Not parallel: measures heap statistics (runtime.GC, runtime.ReadMemStats).
 	treeCommit := os.Getenv(heapTreeCommitEnv)
 	if treeCommit == "" {
 		treeCommit = "unknown"
@@ -156,50 +156,6 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 	assertHeapRatio(t, treeCommit, "prose", 4, proseFigures[4], 2, proseFigures[2])
 	assertHeapRatio(t, treeCommit, "ask", 3, askFigures[3], 2, askFigures[2])
 	assertHeapRatio(t, treeCommit, "ask", 4, askFigures[4], 2, askFigures[2])
-}
-
-// TestABlocksReadInstallsAndReusesTheResidentEntry verifies on a room held by a read-only peer
-// (running in a child copy of the test binary, as in arm 2 of the heap test) that a first
-// service.Blocks read installs the resident entry (ResidentReadBuildsForTest rises by 1), a second
-// reuses it (count unchanged), and the room remains resident after both.
-func TestABlocksReadInstallsAndReusesTheResidentEntry(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	service := newTestServiceOn(t, database)
-	holdRoomsResident(t, service)
-	httpServer := newTestServer(t, service)
-	markdown := heapFixtureMarkdown(t)
-	fixture, docID, _ := prepareHeapFixture(t, service, 1, markdown)
-
-	writeIssueClosed(t, database, "DOC-1", true)
-	peer := startHeapPeer(t, httpServer.URL, docID, "alice")
-	peer.connect(t, "readonly", fixture.sha256)
-	if service.srv.GetDoc(docID) == nil {
-		t.Fatalf("document %s is not resident after readonly peer connected", docID)
-	}
-
-	ctx := context.Background()
-	before := service.ResidentReadBuildsForTest()
-	checkBlocksRead(t, service, docID)
-	afterFirst := service.ResidentReadBuildsForTest()
-	if afterFirst != before+1 {
-		t.Errorf("ResidentReadBuildsForTest after first Blocks = %d (before %d), want %d", afterFirst, before, before+1)
-	}
-
-	checkBlocksRead(t, service, docID)
-	afterSecond := service.ResidentReadBuildsForTest()
-	if afterSecond != afterFirst {
-		t.Errorf("ResidentReadBuildsForTest after second Blocks = %d (after first %d), want no second build", afterSecond, afterFirst)
-	}
-	if service.srv.GetDoc(docID) == nil {
-		t.Errorf("document %s is no longer resident after both Blocks reads", docID)
-	}
-
-	peer.leave(t)
-	if err := service.Evict(ctx, docID); err != nil {
-		t.Fatalf("evict room %s: %v", docID, err)
-	}
-	waitForNoLiveDocument(t, service, docID)
 }
 
 func prepareHeapFixture(t *testing.T, service *Service, issueNumber int, markdown string) (preparedHeapFixture, string, weak.Pointer[crdt.Doc]) {

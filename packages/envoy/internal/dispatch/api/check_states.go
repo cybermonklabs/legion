@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/cicase"
+	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -161,7 +162,7 @@ type checkStatesSettler struct {
 	// backlog is what run read at its start (readBacklog); nil before, and then no event is quiet.
 	backlog *checkStatesBacklog
 	// buildCommit is the commit this process serves (Deps.BuildCommit): a settle of an issue the
-	// backlog holds waits until every live process serves it (fleetServesThisBuild).
+	// backlog holds waits until every live process serves it (processes.EveryLiveServes, pass).
 	buildCommit string
 	// refused is the issues whose last settle Postgres refused for good (dropRefused).
 	refused refusedIssues
@@ -394,33 +395,18 @@ func (b *checkStatesBacklog) holds(issue string) bool {
 	return held
 }
 
-// fleetServesThisBuild reports whether every live server process (processes.Live) serves this
-// process's commit. The outbox's publisher marks an event quiet on the wire by its own build's
-// events.Quiet, and a build that withholds check.state_changed reads no Quiet of the event, so
-// while a process of another build lives, it may hold the outbox and send a backlog's quiet event
-// to every follower of its issue as a card.
-func (c *checkStatesSettler) fleetServesThisBuild(ctx context.Context) (bool, error) {
-	live, err := processes.Live(ctx, c.pool)
-	if err != nil {
-		return false, err
-	}
-	for _, process := range live {
-		if process.Commit != c.buildCommit {
-			return false, nil
-		}
-	}
-	return true, nil
-}
-
 // pass settles up to batch issues that hold a due mark or a state no event published (owedIssues),
 // each under its own lease, and answers when the loop next runs with no wake: minGap from now where
 // it skipped an issue another process held or the backlog holds, read a full batch or left a due
 // mark after an issue's last round; retry from now where a settle failed; else the earliest due
 // time of a mark it did not settle, now where one fell due while it ran; and the zero time, no next
 // pass, where no mark is held. While the backlog holds an issue and a live process serves another
-// build, it leaves that issue for a later pass (fleetServesThisBuild), its due marks with it, so a
-// rolling deploy delays such an issue's states by the deploy and sends none of its backlog as a
-// card.
+// build, it leaves that issue for a later pass, its due marks with it, so a rolling deploy delays
+// such an issue's states by the deploy and sends none of its backlog as a card. The outbox's
+// publisher marks an event quiet on the wire by its own build's events.Quiet, and a build that
+// withholds check.state_changed reads no Quiet of the event, so while a process of another build
+// lives (processes.EveryLiveServes), it may hold the outbox and send a backlog's quiet event to
+// every follower of its issue as a card.
 func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 	issues, err := c.owedIssues(ctx)
 	if err != nil {
@@ -434,7 +420,7 @@ func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 	failed := false
 	holdBacklog := false
 	if c.backlog.holds("") {
-		uniform, err := c.fleetServesThisBuild(ctx)
+		uniform, err := processes.EveryLiveServes(ctx, c.pool, c.buildCommit)
 		if err != nil {
 			if ctx.Err() != nil {
 				return time.Time{}
@@ -709,7 +695,7 @@ type checkStatesComputed struct {
 // repository and commit, and each pull request's (ciExpiry).
 type checkStateExpiry struct {
 	repo, head string
-	byPR       map[int]prExpiry
+	byPR       map[checkStatePRRow]prExpiry
 }
 
 // checkStateSubject is one head the settler computes states at: a commit (head) of a repository
@@ -734,9 +720,10 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		return computed, err
 	}
 	var checks []displaymodel.CheckBlock
+	var doc checkapply.Doc
 	if held {
 		computed.artifact = &artifact.ID
-		if checks, err = c.beforeMergeChecks(ctx, artifact); err != nil {
+		if checks, doc, err = c.beforeMergeChecks(ctx, artifact); err != nil {
 			return computed, err
 		}
 	}
@@ -748,7 +735,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	if err != nil {
 		return computed, err
 	}
-	placement := checkStatesPlacement{ownRepo: c.ownRepository(ctx, issue)}
+	placement := checkStatesPlacement{ownRepo: c.ownRepository(ctx, issue), heads: heads}
 	for _, head := range heads {
 		placement.bases = append(placement.bases, checkStateBasis{repo: strings.ToLower(head.Repo), head: head.HeadSHA})
 	}
@@ -765,9 +752,24 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	reads := make([]subjectCI, len(subjects))
 	derived := map[string]map[string][]displaymodel.CheckResult{} // check block id, then commit
 	for index, subject := range subjects {
-		scoped := placement.checksAt(subject.repo, checks)
+		applicable := make(map[string]bool, len(checks))
+		for _, pr := range subject.pullRequests {
+			for _, id := range checkapply.ChecksForPR(doc, subject.repo, pr.branch) {
+				applicable[id] = true
+			}
+		}
+		var scoped, ciChecks []displaymodel.CheckBlock
+		for _, check := range checks {
+			if !applicable[check.BlockID] {
+				continue
+			}
+			scoped = append(scoped, check)
+			if _, valid := checkapply.RepoScope(check.CIRepo); valid {
+				ciChecks = append(ciChecks, check)
+			}
+		}
 		reads[index].checks = scoped
-		cis, expiry, err := checkStatesCIAt(ctx, c.ciRecords, checkStateHead{repo: subject.repo, sha: subject.head, checks: scoped, pullRequests: subject.pullRequests})
+		cis, expiry, err := checkStatesCIAt(ctx, c.ciRecords, checkStateHead{repo: subject.repo, sha: subject.head, checks: ciChecks, pullRequests: subject.pullRequests})
 		if err != nil && !ciReadSettles(err) {
 			computed.retry = true
 		}
@@ -786,6 +788,12 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		}
 	}
 
+	var words checkWordsMemo
+	for index := range checks {
+		if err := words.annotate(ctx, c.pool, &checks[index]); err != nil {
+			return computed, err
+		}
+	}
 	open := placement.place(checks, nil)
 	for index, subject := range subjects {
 		placed := open
@@ -793,8 +801,10 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			placed = placement.place(checks, &subject)
 		}
 		head := headStates{repo: subject.repo, head: subject.head, checks: make([]string, 0, len(reads[index].checks))}
-		for _, pr := range subject.pullRequests {
-			head.pullRequests = append(head.pullRequests, pr.number)
+		for i, pr := range subject.pullRequests {
+			if i == 0 || pr.number != subject.pullRequests[i-1].number {
+				head.pullRequests = append(head.pullRequests, pr.number)
+			}
 		}
 		for _, scoped := range reads[index].checks {
 			check := placed[scoped.BlockID]
@@ -866,19 +876,18 @@ func verificationOf(ctx context.Context, q queryer, issue string) (model.Artifac
 	return artifact, true, nil
 }
 
-// beforeMergeChecks is the `before_merge` checks of artifact, in document order, each with the
-// version its words last changed in and their digest from the block index, and its results with
-// their retractions, as the results route loads them (checkBlocksOf, loadCheckResults,
-// loadCheckResultRetractions). A check of another `when` has no state.
-func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact model.Artifact) ([]displaymodel.CheckBlock, error) {
+// beforeMergeChecks also returns the applicability document, which includes checks
+// of every when because each can name a branch.
+func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact model.Artifact) ([]displaymodel.CheckBlock, checkapply.Doc, error) {
 	markdown, err := c.docs.Text(ctx, artifact.ID)
 	if err != nil {
-		return nil, fmt.Errorf("read the Verification document %s: %w", artifact.ID, err)
+		return nil, checkapply.Doc{}, fmt.Errorf("read the Verification document %s: %w", artifact.ID, err)
 	}
 	all, err := checkBlocksOfRendering(artifact.ID, markdown, nil, nil)
 	if err != nil {
-		return nil, err
+		return nil, checkapply.Doc{}, err
 	}
+	doc := checkapply.DocOf(checkapplyChecks(all))
 	type indexed struct {
 		version int
 		sha256  string
@@ -886,29 +895,29 @@ func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact mod
 	versions := map[string]indexed{}
 	rows, err := c.pool.Query(ctx, `select block_id, changed_version, text_sha256 from document_blocks where artifact_id = $1 and type = 'check'`, artifact.ID)
 	if err != nil {
-		return nil, fmt.Errorf("read the indexed checks of %s: %w", artifact.ID, err)
+		return nil, checkapply.Doc{}, fmt.Errorf("read the indexed checks of %s: %w", artifact.ID, err)
 	}
 	for rows.Next() {
 		var block string
 		var row indexed
 		if err := rows.Scan(&block, &row.version, &row.sha256); err != nil {
 			rows.Close()
-			return nil, fmt.Errorf("read the indexed checks of %s: %w", artifact.ID, err)
+			return nil, checkapply.Doc{}, fmt.Errorf("read the indexed checks of %s: %w", artifact.ID, err)
 		}
 		versions[block] = row
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the indexed checks of %s: %w", artifact.ID, err)
+		return nil, checkapply.Doc{}, fmt.Errorf("read the indexed checks of %s: %w", artifact.ID, err)
 	}
 	addressChecks(all, artifact)
 	recorded, err := loadCheckResults(ctx, c.pool, artifact.ID)
 	if err != nil {
-		return nil, err
+		return nil, checkapply.Doc{}, err
 	}
 	retracted, err := loadCheckResultRetractions(ctx, c.pool, artifact.ID)
 	if err != nil {
-		return nil, err
+		return nil, checkapply.Doc{}, err
 	}
 	checks := make([]displaymodel.CheckBlock, 0, len(all))
 	for _, check := range all {
@@ -929,7 +938,7 @@ func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact mod
 		}
 		checks = append(checks, check)
 	}
-	return checks, nil
+	return checks, doc, nil
 }
 
 // ownRepository is the repository issue resolves to, lower-cased, and "" where it resolves to none
@@ -946,16 +955,22 @@ func (c *checkStatesSettler) ownRepository(ctx context.Context, issue string) st
 
 // subjectsOf is the subjects of an issue whose stored heads are heads: the head of each open pull
 // request, and each former head of an open pull request, read across every case spelling of its
-// repository (check_states_repo_spellings) and kept only where it is of the pull request's open
-// lifetime: no row of the pull request under any spelling closed or reopened (closed_at,
+// row's repository (check_states_repo_spellings) and kept only where it is of the pull request's
+// open lifetime: no row of the pull request under any spelling closed or reopened (closed_at,
 // opened_at), or the push that left the head came after the latest of those. A pull request at a
 // head now and at the same head before (a force push back) is at it once, as its open head. The
 // subjects are in order of repository and commit.
+//
+// A subject is keyed by the repository of its commit (delivery.AttributedHead.Repo), and each pull
+// request at it carries the repository its row is keyed under (checkStatePullRequest.rowRepo): the
+// two differ for a pull request of a fork's parent, whose row is the parent's (PullRepo) while its
+// head and its former heads are the fork's commits. The former heads and the lifetime are read by
+// the row's key, and the CI record at the subject by the commit's repository (checkStatesCIAt).
 func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.AttributedHead) ([]checkStateSubject, error) {
 	type subjectKey struct{ repo, head string }
 	grouped := map[subjectKey]*checkStateSubject{}
 	var order []subjectKey
-	add := func(repo, head string, number int, isFormer bool) {
+	add := func(repo, head, branch, rowRepo string, number int, isFormer bool) {
 		key := subjectKey{strings.ToLower(repo), head}
 		subject, held := grouped[key]
 		if !held {
@@ -963,27 +978,31 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 			grouped[key] = subject
 			order = append(order, key)
 		}
-		if slices.ContainsFunc(subject.pullRequests, func(pr checkStatePullRequest) bool { return pr.number == number }) {
+		if slices.ContainsFunc(subject.pullRequests, func(pr checkStatePullRequest) bool {
+			return pr.number == number && strings.EqualFold(pr.rowRepo, rowRepo)
+		}) {
 			return
 		}
-		subject.pullRequests = append(subject.pullRequests, checkStatePullRequest{number: number, isFormer: isFormer})
+		subject.pullRequests = append(subject.pullRequests, checkStatePullRequest{number: number, branch: branch, isFormer: isFormer, rowRepo: rowRepo})
 		subject.current = subject.current || !isFormer
 	}
-	var repos []string
+	var repos, branches, rowRepos []string
 	var numbers []int
 	for _, head := range heads {
 		if head.Open {
-			add(head.Repo, head.HeadSHA, head.Number, false)
+			branch, rowRepo := head.ApplicabilityBranch(), head.RowRepo()
+			add(head.Repo, head.HeadSHA, branch, rowRepo, head.Number, false)
 			repos, numbers = append(repos, head.Repo), append(numbers, head.Number)
+			branches, rowRepos = append(branches, branch), append(rowRepos, rowRepo)
 		}
 	}
 	if len(repos) > 0 {
 		rows, err := c.pool.Query(ctx, `
 			with pulls as (
-				select p.repo, p.number, check_states_repo_spellings(p.repo) as spellings
-				from unnest($1::text[], $2::int[]) as p (repo, number)
+				select p.repo, p.number, p.branch, p.row_repo, check_states_repo_spellings(p.row_repo) as spellings
+				from unnest($1::text[], $2::int[], $3::text[], $4::text[]) as p (repo, number, branch, row_repo)
 			)
-			select p.repo, p.number, f.head_sha
+			select p.repo, p.number, f.head_sha, p.branch, p.row_repo
 			from pulls p
 			join pull_request_former_heads f on lower(f.repo) = any(p.spellings) and f.number = p.number
 			cross join lateral (
@@ -991,23 +1010,23 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 				from pull_request_heads h where lower(h.repo) = any(p.spellings) and h.number = p.number
 			) lifetime
 			where lifetime.cutoff is null or (f.event_at is not null and f.event_at > lifetime.cutoff)
-			order by p.repo, p.number, f.head_sha`, repos, numbers)
+			order by p.repo, p.number, f.head_sha`, repos, numbers, branches, rowRepos)
 		if err != nil {
 			return nil, fmt.Errorf("read the former heads of the open pull requests: %w", err)
 		}
 		type former struct {
-			repo, head string
-			number     int
+			repo, head, branch, rowRepo string
+			number                      int
 		}
 		formers, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (former, error) {
 			var f former
-			return f, row.Scan(&f.repo, &f.number, &f.head)
+			return f, row.Scan(&f.repo, &f.number, &f.head, &f.branch, &f.rowRepo)
 		})
 		if err != nil {
 			return nil, fmt.Errorf("read the former heads of the open pull requests: %w", err)
 		}
 		for _, f := range formers {
-			add(f.repo, f.head, f.number, true)
+			add(f.repo, f.head, f.branch, f.rowRepo, f.number, true)
 		}
 	}
 	slices.SortFunc(order, func(a, b subjectKey) int {
@@ -1034,8 +1053,11 @@ type checkStateBasis struct {
 // checkStatesPlacement places an issue's results by stored data alone, in two steps, as the
 // results route places them where its own reads stored what it read (results_comparison.go,
 // commitStands and resultBasisAt). ownRepo is the repository the issue resolves to, lower-cased,
-// "" where it resolves to none; bases is each open and merged head of the issue. A result's
-// repository is the one its row names (CommitRepo), lower-cased, or ownRepo where it names none.
+// "" where it resolves to none; bases is each open and merged head of the issue, and heads the
+// issue's heads as HeadsAttributedTo answers them. A result's repository is the one its row names
+// (CommitRepo), lower-cased, or ownRepo where it names none or names a fork's parent whose pull
+// request the issue holds read through ownRepo, as the results read takes it (rowRepository,
+// parentReadThroughOwn).
 //
 // For the subjects an open pull request is at now, a result stands at a basis where an open or a
 // merged head is at its commit, in its repository where ownRepo is known: a merged head is a basis
@@ -1046,11 +1068,15 @@ type checkStateBasis struct {
 type checkStatesPlacement struct {
 	ownRepo string
 	bases   []checkStateBasis
+	heads   []delivery.AttributedHead
 }
 
 // resultRepo is the repository result's commit is taken to be of.
 func (p checkStatesPlacement) resultRepo(result displaymodel.CheckResult) string {
 	if result.CommitRepo == nil {
+		return p.ownRepo
+	}
+	if p.ownRepo != "" && parentReadThroughOwn(p.heads, p.ownRepo, *result.CommitRepo) {
 		return p.ownRepo
 	}
 	return strings.ToLower(*result.CommitRepo)
@@ -1063,25 +1089,37 @@ func (p checkStatesPlacement) at(result displaymodel.CheckResult, repo, head str
 }
 
 // place is checks with each result placed, by block id: for the subjects open pull requests are
-// at where former is nil, and for the former head former alone otherwise. Each result also says
-// whether the check's words moved since it was recorded (checkWordsMoved).
+// at where former is nil, and for the former head former alone otherwise.
 func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *checkStateSubject) map[string]displaymodel.CheckBlock {
 	placed := make(map[string]displaymodel.CheckBlock, len(checks))
 	for _, check := range checks {
+		scope, valid := checkapply.RepoScope(check.CIRepo)
+		if !valid {
+			check.Results = nil
+			placed[check.BlockID] = check
+			continue
+		}
 		results := slices.Clone(check.Results)
 		for index := range results {
 			result := &results[index]
-			moved := checkWordsMoved(&check, result)
 			stands := model.CommitOtherCommit
+			inScope := true
+			if scope != "" {
+				resultRepo, _ := checkapply.RepoScope(p.resultRepo(*result))
+				inScope = scope == resultRepo
+			}
 			switch {
+			case !inScope:
 			case former != nil:
-				if p.at(*result, former.repo, former.head) {
+				if (scope == "" || scope == former.repo) && p.at(*result, former.repo, former.head) {
 					stands = model.CommitAtBasis
 				}
-			case slices.ContainsFunc(p.bases, func(basis checkStateBasis) bool { return p.at(*result, basis.repo, basis.head) }):
+			case slices.ContainsFunc(p.bases, func(basis checkStateBasis) bool {
+				return (scope == "" || scope == basis.repo) && p.at(*result, basis.repo, basis.head)
+			}):
 				stands = model.CommitAtBasis
 			}
-			result.CheckWordsMoved, result.CommitStands = &moved, &model.ResultCommitStands{Answer: stands}
+			result.CommitStands = &model.ResultCommitStands{Answer: stands}
 		}
 		check.Results = results
 		placed[check.BlockID] = check
@@ -1089,30 +1127,13 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 	return placed
 }
 
-// checksAt is the checks of checks that have a state at a subject of repo: every one but a check
-// CI proves whose `ci_repo` names another repository, whose subjects are that repository's heads
-// alone (R3, ciRepoScopeOf).
-func (p checkStatesPlacement) checksAt(repo string, checks []displaymodel.CheckBlock) []displaymodel.CheckBlock {
-	at := make([]displaymodel.CheckBlock, 0, len(checks))
-	for _, check := range checks {
-		if validCICheck(check, len(check.Results) > 0) {
-			scope := docs.CheckAttributesOfBlock(check).CIRepo
-			if parsed, ok := refs.ParseExternalRepo(scope); ok {
-				scope = parsed
-			}
-			if scope != "" && strings.ToLower(scope) != repo {
-				continue
-			}
-		}
-		at = append(at, check)
-	}
-	return at
-}
-
 // recordCIExpiry stores, before the settle's transaction opens, when the records of each current
 // head's pull request leave the CI bucket, on the pull request's row under every spelling of its
-// repository: pull_request_heads.ci_record_expires_at, moved later only (greatest), which the CI
-// reconcile pass reads to read a current head again once its record expires. It then sets
+// row's repository: pull_request_heads.ci_record_expires_at, moved later only (greatest), which the
+// CI reconcile pass reads to read a current head again once its record expires. The row is the one
+// the pull request is keyed under (checkStatePRRow.repo), which for a pull request of a fork's parent is
+// the parent's while the record is the fork's, the subject's; for every other pull request it is
+// the subject's repository. It then sets
 // computed.expiresAt to the earliest expiry of a record that no write will mark once it goes: a
 // record of a former head, which no reconcile pass reads again; one of a pull request whose
 // record is under more than one key, of which one can go while another stays; one of a pull
@@ -1121,20 +1142,20 @@ func (p checkStatesPlacement) checksAt(repo string, checks []displaymodel.CheckB
 // one. A settle at that time reads the record again, with no call to GitHub.
 func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *checkStatesComputed) error {
 	for _, subject := range computed.expiries {
-		for number, pr := range subject.byPR {
+		for row, pr := range subject.byPR {
 			givenUp := false
 			if !pr.isFormer && !pr.latest.IsZero() {
 				rows, err := c.pool.Query(ctx, `
 					update pull_request_heads
 					set ci_record_expires_at = greatest(coalesce(ci_record_expires_at, '-infinity'::timestamptz), $3)
 					where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $4 and state = 'open'
-					returning coalesce(ci_gave_up_sha = head_sha, false)`, subject.repo, number, pr.latest, subject.head)
+					returning coalesce(ci_gave_up_sha = head_sha, false)`, row.repo, row.number, pr.latest, subject.head)
 				if err != nil {
-					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", subject.repo, number, subject.head, err)
+					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", row.repo, row.number, subject.head, err)
 				}
 				answers, err := pgx.CollectRows(rows, pgx.RowTo[bool])
 				if err != nil {
-					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", subject.repo, number, subject.head, err)
+					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", row.repo, row.number, subject.head, err)
 				}
 				givenUp = slices.Contains(answers, true)
 			}

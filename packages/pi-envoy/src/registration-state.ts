@@ -10,7 +10,12 @@ import {
 } from "@legion/envoy-client/transport";
 import type { RoleRegainReason } from "@legion/pi-shared/role-claim-bridge";
 import { createHandBackLedger } from "./hand-back-ledger";
-import { createListenerReads, type InterestRead, type RoleHolderRead } from "./listener-reads";
+import {
+  createListenerReads,
+  type InterestRead,
+  type RoleHolderRead,
+  type UnregisterTopics,
+} from "./listener-reads";
 import { listenerRoleKey } from "./listener-role-name";
 import type { RoleTopicFollows } from "./role-topics";
 import type { SessionInbound } from "./session-inbound";
@@ -274,11 +279,7 @@ export interface TaskHandle {
    *  the next pass reads the registry afresh. The warning is `busUnanswered` when the listener's
    *  message bus did not answer (`isBusUnanswered`), since the listener can have written the record
    *  before that, and `failed` for any other failure. */
-  readonly unregisterTopics: (
-    sessionID: string,
-    topics: readonly string[],
-    warnings: { readonly failed: string; readonly busUnanswered: string }
-  ) => Promise<boolean>;
+  readonly unregisterTopics: UnregisterTopics;
 
   // — the inbound connection —
   /**

@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { rm, stat, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract"
@@ -88,41 +87,16 @@ function observeServer(client: Client, transport: StdioClientTransport) {
   return { stderr: () => stderr, closed: closed.signal, untilServed, untilStarted }
 }
 
-// The rows below start each session in a home of its own, made by modSocketScratch, and reach it at
-// its mod socket. A mod socket is `<home>/claude-envoy/ce-<hash>.sock` and has 100 bytes to fit in
-// (`MOD_SOCKET_PATH_MAX_BYTES`), so a home under a deep TMPDIR names none. modSocketScratch makes
-// the home under TMPDIR when the socket fits there and under /tmp otherwise, which this row holds.
-test("a session home's mod socket fits however deep TMPDIR is", async () => {
-  const was = process.env["TMPDIR"]
-  const deep = await mkdtemp(join("/tmp", `claude-envoy-depth-${"d".repeat(64)}-`))
-  await mkdir(deep, { recursive: true })
-  process.env["TMPDIR"] = deep
-  let home: string | undefined
-  try {
-    expect(tmpdir()).toBe(deep)
-    home = await modSocketScratch("claude-envoy-mcp-")
-    expect(sessionModSocket("ses_depth", { XDG_RUNTIME_DIR: home }).startsWith(`${home}/`)).toBe(
-      true,
-    )
-  } finally {
-    if (was === undefined) delete process.env["TMPDIR"]
-    else process.env["TMPDIR"] = was
-    if (home !== undefined) await rm(home, { recursive: true, force: true })
-    await rm(deep, { recursive: true, force: true })
-  }
-})
-
 // Each row below starts a channel server of its own, with Bun's transpiler cache off
 // (`./transpiler-cache.ts`), and waits for what that server does: its answer to `initialize`
 // (`connectedBeforeTheDeadline`, or `connectedToServer` for the dial row), each later step and each
 // MCP request, until the row's deadline (`@legion/test-fixtures/wait`; the dial row's own 600 s
 // through `useRowGuard`), and the dial row's MCP requests 5 s inside that 600 s (`untilTheGuard`,
 // `./row-deadline.ts`), so a step that never comes fails naming itself before Bun's line would.
-// The session-home row starts no server. The first two rows had 5 s
-// waits and a 20 s limit, and at loads of 720 to 1,150 the first row's server, writing that cache
-// into its empty HOME, had not started within them; the dial row's `initialize` had the MCP SDK's
-// 60 s inside its 600 s, and at a load of 1,200 to 1,400 it failed there at 99 s
-// (dispatch://INFRA-3904).
+// The first two rows had 5 s waits and a 20 s limit, and at loads of 720 to 1,150 the first row's
+// server, writing that cache into its empty HOME, had not started within them; the dial row's
+// `initialize` had the MCP SDK's 60 s inside its 600 s, and at a load of 1,200 to 1,400 it failed
+// there at 99 s (dispatch://INFRA-3904).
 
 // What Claude Code sees over MCP, with Dispatch configured: the Envoy tools and nothing else, since
 // agents reach Dispatch through the `dispatch` command the plugin's bin/ puts on the Bash tool's

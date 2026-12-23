@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func ghCacheBoundary(t *testing.T) *ghRelayCache {
@@ -593,7 +595,7 @@ func TestACompleteAnswerIsStoredAfterGhHangsUp(t *testing.T) {
 					capture.store()
 				}()
 			}
-			<-stored
+			testwait.Receive(t, "the capture's store to end", stored)
 			ghCacheBoundaryHit(t, cache, uri, body)
 		})
 	}
@@ -612,7 +614,7 @@ func TestConcurrentCacheStoresKeepTheirRecordedTotalAndBound(t *testing.T) {
 			ghCacheBoundaryStore(t, cache, "/parallel/"+strconv.Itoa(i/2), strings.Repeat("x", 1024))
 		}()
 	}
-	stores.Wait()
+	testwait.Returns(t, "the 20 stores to end", stores.Wait)
 	ghCacheBoundaryTotal(t, cache)
 }
 
@@ -683,8 +685,9 @@ func TestALookupKeepsAnEntryPublishedAfterItsOpen(t *testing.T) {
 // A lookup that opens an entry another call then replaces, renaming its own answer over the key
 // before the open's check reads the path, is a miss: it counts no cache error and leaves the new
 // answer at the key, as for a key another call publishes after the open found it absent.
+//
+//nolint:paralleltest // it replaces ghOpenAt to rename another answer over the entry it opens.
 func TestALookupMissesAnEntryReplacedAfterItsOpen(t *testing.T) {
-	// Not parallel: it replaces ghOpenAt to rename another answer over the entry it opens.
 	const uri = "/repos/acme/widgets/pulls"
 	const replacedBody = `{"replaced":true}`
 	cache := ghCacheBoundary(t)
