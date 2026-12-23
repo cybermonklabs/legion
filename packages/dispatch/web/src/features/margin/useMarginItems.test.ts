@@ -143,8 +143,8 @@ function renderIssueMargin(
 test("the issue margin keeps descendants of scoped comment replies", async () => {
   const at = "2026-09-09T00:00:00Z";
   const root = comment("root", "mark", at);
-  const reply = { ...comment("reply", null, at), reply_to: root.id };
-  const nested = { ...comment("nested", null, at), reply_to: reply.id };
+  const reply = { ...comment("reply", null, "2026-09-09T00:01:00Z"), reply_to: root.id };
+  const nested = { ...comment("nested", null, "2026-09-09T00:02:00Z"), reply_to: reply.id };
   const reads = spyOn(api, "listCommentThreads").mockResolvedValue({
     before: null,
     remaining: 0,

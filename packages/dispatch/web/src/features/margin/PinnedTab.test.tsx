@@ -404,7 +404,7 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
       },
     }),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
-    spyOn(api, "getComment").mockImplementation(refusing(pinnedComment)),
+    spyOn(api, "getComment").mockImplementation(refusing({ comment: pinnedComment, replies: [] })),
     spyOn(api, "getMessage").mockImplementation(refusing({ message: pinnedMessage, replies: [] })),
     spyOn(api, "getIssueEvents").mockImplementation(refusing([...events])),
   ];

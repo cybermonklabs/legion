@@ -428,7 +428,7 @@ export function useMarginItems(
             .filter(({ id, kind }) => kind === "comment" && !scopedComments.has(id))
             .map(({ id }) => commentQuery(id))
         : [],
-    combine: (reads) => reads.map(({ data }) => data),
+    combine: (reads) => reads.map(({ data }) => data?.comment),
   });
   const pinnedCards = useMemo<PinnedConversationCard[]>(() => {
     const asks = new Map(answeredAsks.all.map((ask) => [ask.id, ask]));
