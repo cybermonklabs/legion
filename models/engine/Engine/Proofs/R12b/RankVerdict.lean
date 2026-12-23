@@ -4,6 +4,8 @@ namespace Engine.V7.Proofs.R12b.RankVerdict
 
 open Engine.V6 Contracts TimedFleet
 
+noncomputable section
+
 private def base : RuleRunner.State := BlockerTrace.sample false 4
 private def todo : Issue := { row := ⟨.todo, true, ⟨1, 0⟩⟩ }
 private def delivery : NativeFinalization.DeliveryKey := ⟨1, 7, 1⟩
@@ -63,7 +65,7 @@ private theorem lowerOriginal : RuleRunner.Step Original base .dispatch (.eligib
 private theorem lowerMutant : RuleRunner.Step mutant base .dispatch (.eligibility lower) lowerPublished :=
   eligibilityStep rfl eligibleLower mutant (fun h => by cases h)
 
-private theorem writesCurrentBasis (rules : Rules) (normal : rules.permitsNativeFleet lowerPublished basisLabel stampedFleet) :
+private theorem writesCurrentBasis (rules : Rules) :
     RuleRunner.Step rules lowerPublished .dispatch (.fleet basisLabel) stamped := by
   have actual : TimedFleet.Step lowerPublished.fleet .dispatch basisLabel stampedFleet :=
     .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.recordBasis _ 1 todo selectedBasis rfl rfl) rfl)
@@ -83,16 +85,30 @@ private theorem writesCurrentBasis (rules : Rules) (normal : rules.permitsNative
         exact ⟨x, unchanged.trans found, rfl, rfl⟩
     · rintro _ ⟨kind, _⟩ _ queued; cases kind <;> cases queued
     · rintro _ ⟨kind, _⟩ queued; cases kind <;> cases queued
+  have normal : rules.permitsNativeFleet lowerPublished basisLabel stampedFleet := by
+    refine ⟨trivial, ?_⟩
+    intro x y before after
+    have sameBefore : todo = x := Option.some.inj before
+    have sameAfter : withBasis = y := Option.some.inj after
+    subst x
+    subst y
+    exact ⟨rfl, rfl⟩
   exact .fleet _ (.native actual) (noMode rfl _) rfl trivial
     (Or.inr (by cases rules.parent <;> simp [basisLabel, ParentCapacityControls.removedRule])) normal drain
 
 private theorem choosesDelivery (rules : Rules) :
-    RuleRunner.Step rules stamped .dispatch (.trainInput (.select delivery)) chosen :=
-  .trainInput _ (.accept trivial (.select _ _ delivery withBasis rfl (by intro h; cases h))) (noMode rfl _)
+    RuleRunner.Step rules stamped .dispatch (.trainInput (.select delivery)) chosen := by
+  have fresh : ¬ stamped.native.finalization.Selected delivery := by
+    intro h
+    change (none : Option Nat) = some 1 at h
+    cases h
+  exact .trainInput _ (.accept (e := .select delivery) trivial
+    (.select _ _ delivery withBasis rfl fresh)) (noMode rfl _)
 
 private theorem observesLanding (rules : Rules) :
     RuleRunner.Step rules chosen .agent (.trainInput (.outcome delivery .landedProtected)) observed :=
-  .trainInput _ (.accept trivial (.outcome _ _ delivery .landedProtected rfl)) (noMode rfl _)
+  .trainInput _ (.accept (e := .outcome delivery .landedProtected) trivial
+    (.outcome _ _ delivery .landedProtected rfl)) (noMode rfl _)
 
 private theorem recordsLanding (rules : Rules) :
     RuleRunner.Step rules observed .dispatch (.duties (.finalized delivery .landedProtected 6)) delivered :=
@@ -130,10 +146,10 @@ theorem protectedDeliveryVerdictFork :
       (by simp [publish, put, higher]) (Or.inr ⟨rfl, rfl⟩) (noMode rfl _) (permitVerdict _ _ _ _ rfl)
   refine ⟨delivered, _, _, ?_, ?_, rfl, (by intro h; cases h), rfl, applied, lost, ?_, ?_, ?_, rfl⟩
   · exact .next (.next (.next (.next (.next .initial lowerOriginal)
-      (writesCurrentBasis Original ⟨trivial, trivial⟩)) (choosesDelivery Original))
+      (writesCurrentBasis Original)) (choosesDelivery Original))
       (observesLanding Original)) (recordsLanding Original)
   · exact .next (.next (.next (.next (.next .initial lowerMutant)
-      (writesCurrentBasis mutant ⟨trivial, trivial⟩)) (choosesDelivery mutant))
+      (writesCurrentBasis mutant)) (choosesDelivery mutant))
       (observesLanding mutant)) (recordsLanding mutant)
   · exact ⟨⟨rfl, rfl, rfl⟩, rfl, fun _ absent => by cases absent⟩
   · exact ⟨⟨rfl, rfl, rfl⟩, rfl, fun _ absent => by cases absent⟩
@@ -164,8 +180,14 @@ private theorem noOtherEligible (faulty : Bool) (i : IssueId) (row : Issue)
     (notHigh : i ≠ 0) (notLow : i ≠ 1) :
     (fleet (selectedCut faulty)).eligibility i ≠ some ⟨row.row.basis, true⟩ := by
   intro found
-  cases faulty <;>
-    simp [selectedCut, after, publish, lowerPublished, lower, higher, base, BlockerTrace.sample, put, notHigh, notLow] at found
+  let blocked := put (put (fun _ : IssueId => (none : Option Admission.Eligibility)) 0
+    (some ⟨todo.row.basis, true⟩)) 0 (some ⟨todo.row.basis, false⟩)
+  let low := put blocked 1 (some ⟨todo.row.basis, true⟩)
+  cases faulty
+  · change put low 0 (some ⟨todo.row.basis, true⟩) i = some _ at found
+    simp [low, blocked, put, notHigh, notLow] at found
+  · change low i = some _ at found
+    simp [low, blocked, put, notHigh, notLow] at found
 
 private theorem firstCandidate (faulty : Bool) (i : IssueId) (row : Issue) (route : Admission.Route)
     (candidate : (fleet (selectedCut faulty)).admission.candidate i row route) :
@@ -195,8 +217,8 @@ private theorem timedReserve (faulty : Bool) :
   have ready : (fleet s).admission.candidate i row .needsGrant := by
     cases faulty <;> exact ⟨⟨rfl, rfl, rfl⟩, rfl, fun _ h => by cases h⟩
   have free : (fleet s).occupied.length < (fleet s).engine.capacity := by
-    change 0 < 1
-    omega
+    cases faulty <;> change 0 < 1
+    all_goals omega
   have fresh : (fleet s).grants 3 = none := by cases faulty <;> rfl
   have episode : (fleet s).startsOpen := by cases faulty <;> exact ⟨0, rfl⟩
   exact .base _ _ _ _ (.admission _ _ _ _ (.reserve _ i 3 row .needsGrant ready free fresh
@@ -253,11 +275,13 @@ theorem reservesAfterProtectedVerdict (faulty : Bool) :
   have noGap : s.gap = none := by cases faulty <;> rfl
   have normal : (selectedRules faulty).permitsNativeFleet s reserveLabel f := by cases faulty <;> exact ⟨trivial, trivial⟩
   have parent : (selectedRules faulty).parent.keeps reserveLabel := by cases faulty <;> exact Or.inl rfl
-  exact ⟨t, .fleet _ (.native (timedReserve faulty)) (noMode unbound _) noGap trivial parent normal
+  exact ⟨t, .fleet _ (.native (timedReserve faulty)) (RuleRunner.State.keepsModeAtOfKeepsMode (noMode unbound _)) noGap trivial parent normal
     (capturesReservation faulty), rfl, (by cases faulty <;> rfl)⟩
 
 #print axioms reservesAfterProtectedVerdict
 
 #print axioms protectedDeliveryVerdictFork
+
+end
 
 end Engine.V7.Proofs.R12b.RankVerdict
