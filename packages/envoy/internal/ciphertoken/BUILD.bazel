@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/sh:defs.bzl", "step_test")  # keep
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 go_library(
     name = "ciphertoken",
@@ -103,10 +104,19 @@ go_test_part(
     tools = ["quint"],
 )
 
+go_srcs(
+    name = "formal_model_go_srcs",
+    testonly = True,
+    visibility = ["//tests/models:__pkg__"],
+    deps = [":ciphertoken_test"],
+)
+
 # keep
-step_test(
+with_tools_test(
     name = "formal_model_revocation",
-    command = [
+    size = "small",
+    args = [
+        "--",
         "bash",
         "tests/models/matrix-leg.sh",
         "run",
@@ -114,21 +124,18 @@ step_test(
         "revocation",
     ],
     data = [
-        ":all_files",
-        ":ciphertoken_revocation_test",
-        "//.github/actions/install-model-tools:all_files",
-        "//:go_work",
-        "//packages/envoy/internal/ciphertoken/ciphertokentest:all_files",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
+        "//tests/models:revocation_model_reads",
         "//tools/models/cmd/models",
     ],
-    deadline = 1500,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "no-sandbox",
-        "requires-network",
+    deadline = 60,
+    tags = ["block-network"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "git",
+        "go",
+        "jq",
+        "quint",
+        "source_tree",
     ],
 )
 

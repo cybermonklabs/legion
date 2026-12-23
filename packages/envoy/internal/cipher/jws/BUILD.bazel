@@ -12,6 +12,7 @@ go_library(
 
 go_test(
     name = "jws_test",
+    size = "small",
     srcs = [
         "jws_test.go",
         "recordproofs_test.go",

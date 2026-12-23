@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "store",
@@ -39,7 +39,7 @@ go_library(
 
 go_test(
     name = "store_test",
-    size = "medium",
+    size = "small",
     srcs = [
         "account_writes_test.go",
         "audit_append_only_test.go",
@@ -63,6 +63,10 @@ go_test(
         "store_test.go",
         "token_issuer_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(["TestProofTablesAreLoggedAndNoTableIsUnlogged"]),
+    ],  # keep
     data = [":files_migrations_any"],  # keep
     embed = [":store"],
     services = ["postgres"],
@@ -82,6 +86,16 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "store_migrations_test",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(["TestProofTablesAreLoggedAndNoTableIsUnlogged"]),
     ],
 )
 
