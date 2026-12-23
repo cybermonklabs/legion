@@ -305,9 +305,9 @@ func (f *failingFirstRecords) Head(ctx context.Context, owner, repo, number, sha
 // TestAMergeWhoseRecordReadFailsIsHandedBackAndKeptOnRedelivery: the intake's first read of the
 // record of a merged head goes through a NATS client that is closed, the read a lost connection
 // makes, so the merge keeps nothing and is handed back with its WARN; its redelivery reads the
-// record through the intake's own client and keeps the runs. The first delivery's head write pages
-// the pull request's commits, its head being a branch of its own repository; the redelivery, whose
-// head write that delivery made, asks GitHub nothing.
+// record through the intake's own client and keeps the runs. A key found only in the body
+// leaves the first delivery's head write owing a commit read. The redelivery reuses that head
+// write and asks GitHub nothing.
 func TestAMergeWhoseRecordReadFailsIsHandedBackAndKeptOnRedelivery(t *testing.T) {
 	t.Parallel()
 	r := newRecordWatchRig(t, testnats.URL(t))
@@ -348,6 +348,8 @@ func TestAMergeWhoseRecordReadFailsIsHandedBackAndKeptOnRedelivery(t *testing.T)
 
 	merge := closeEnvelope(105, head, true)
 	merge["head_repo"] = marksRepo
+	merge["title"] = "A change"
+	merge["body"] = "Follows ACME-1."
 	publishDelivery(t, client, toolsPullRequest(105), testID(t), merge)
 	awaitAcknowledged(t, client)
 	handBacks := 0
