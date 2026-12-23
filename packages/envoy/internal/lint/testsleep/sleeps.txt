@@ -16,7 +16,7 @@ cmd/dispatch/graph_cost_test.go 1
 cmd/dispatch/keyed_kill_multiprocess_test.go 2
 cmd/dispatch/main_test.go 3
 cmd/dispatch/memory_harness_test.go 1
-cmd/dispatch/multiprocess_test.go 41
+cmd/dispatch/multiprocess_test.go 40
 cmd/dispatch/nats_unreachable_test.go 3
 cmd/dispatch/one_answer_test.go 5
 cmd/dispatch/outbox_load_steps_test.go 1
