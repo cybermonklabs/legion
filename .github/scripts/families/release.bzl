@@ -157,6 +157,7 @@ def release_targets():
             "release-bump.sh",
             "release-push.sh",
             "release-tree-check.sh",
+            "//:.github/workflows/aws-provider.yaml",
             "//:.github/workflows/ci.yaml",
             "//:.github/workflows/image-candidate.yaml",
             "//:.github/workflows/release-envoy-infra.yaml",

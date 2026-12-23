@@ -159,6 +159,7 @@ reads a role's holder generation in its Cloud Storage object
 Each release is the GitHub release tagged `envoy-infra-v<version>`. For linux and darwin, each on
 amd64 and arm64, it holds an archive of the plugin and one of the command, with `SHA256SUMS` and
 a build provenance attestation for every archive.
+The corrected AWS provider that `aws:NatsService` needs has releases of its own (see below).
 
 ### The plugin
 
@@ -210,6 +211,46 @@ TypeScript program imports `@sjawhar/envoy-infra`, which `package add` adds to `
 program imports `github.com/sjawhar/envoy/infra/sdk/go/envoyinfra/host`, `.../envoyinfra/aws` and
 `.../envoyinfra/gcp`. A Python program imports `sjawhar_envoy_infra`, the generated
 `sjawhar-envoy-infra` package.
+
+### The AWS provider for `aws:NatsService`
+
+`aws:NatsService` needs the corrected AWS provider built by [`aws-provider/build.sh`](aws-provider/build.sh).
+The component sends an empty custom-health configuration so ECS can report task health to Cloud Map without a deprecated failure threshold.
+An unpatched AWS provider drops that empty object, and a preview of an existing service then plans to replace it.
+So the component reads the version the engine recorded for the AWS provider you pass, and refuses before it registers anything when that version is missing, unreadable or not the corrected build its release requires.
+
+Each corrected build is the GitHub release tagged `envoy-infra-aws-v<aws version>`, where `<aws version>` is the `version` in `aws-provider/pins.json`.
+For linux and darwin, each on amd64 and arm64, it holds the plugin archive, with the build's corresponding source, license notices and build record, `SHA256SUMS` and a build provenance attestation.
+Verify the archive, then install it:
+
+```sh
+aws_version=<aws version>
+archive=pulumi-resource-aws-v$aws_version-<os>-<arch>.tar.gz
+gh release download "envoy-infra-aws-v$aws_version" --repo cybermonklabs/legion --pattern "$archive"
+gh attestation verify "$archive" --repo cybermonklabs/legion \
+  --cert-identity https://github.com/cybermonklabs/legion/.github/workflows/release-envoy-infra.yaml@refs/heads/main \
+  --source-ref refs/heads/main --deny-self-hosted-runners
+pulumi plugin install resource aws "$aws_version" \
+  --server 'https://github.com/cybermonklabs/legion/releases/download/envoy-infra-aws-v${VERSION}' \
+  --checksum "$(sha256sum "$archive" | cut -d' ' -f1)"
+```
+
+Keep the single quotes: Pulumi fills in `${VERSION}` with the AWS plugin's version.
+
+#### The consumer contract
+
+Set both the version and the download URL of the corrected provider on the consumer's existing explicit AWS provider registration, as the [Python example](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/README.md#python-example) of `packages/envoy/infra/README.md` shows.
+Pass that provider in the component's `providers` option.
+Installing an archive or changing the Envoy-infra SDK pin alone does not select an AWS provider for the component.
+
+To move an existing stack, make one update.
+In it, the same `aws` provider registration changes only its version and download URL, with no change to its name or configuration, and the component moves to the Envoy-infra release that requires the corrected provider.
+Run a preview of that update first, and apply it only when the preview shows no replacement of the Cloud Map service or the ECS service.
+The component refuses any other provider version, so an update that moves the component without the provider fails before it changes anything.
+
+Every other resource that uses the same registration moves to the corrected provider too, which is built on the Pulumi AWS release its version starts with.
+Nothing here proves that move for those resources: for a registration on a newer AWS provider it can be a downgrade, so read their part of the preview as well.
+A separate `aws` provider instance for the component suits a new stack only: moving an existing component's children to another provider instance is a change no proof covers.
 
 ### The command
 
@@ -4733,6 +4774,9 @@ before it registers anything:
 envoy-infra:aws:NatsService needs a "aws" provider in its providers option
 ```
 
+For `aws:NatsService`, select the [corrected AWS provider](#the-aws-provider-for-awsnatsservice) on that registration with its version and `pluginDownloadURL`.
+The component neither replaces the consumer's provider nor selects a binary for it.
+
 A component's children are registered by the plugin, not by your program. `protect` on the
 component reaches each of them, since a child inherits it, and so does a resource transform:
 `transforms` in the component's options, or one your program registers with
@@ -4819,9 +4863,14 @@ import sjawhar_envoy_infra as envoy_infra
 
 region = pulumi.Config("aws").require("region")
 
-# Configure this provider as your default aws provider is configured. The listener makes its API
-# token with the random provider.
-aws_provider = aws.Provider("envoy-aws", region=region)
+aws_provider = aws.Provider(
+    "envoy-aws",
+    region=region,
+    opts=pulumi.ResourceOptions(
+        version="<aws version>",
+        plugin_download_url="https://github.com/cybermonklabs/legion/releases/download/envoy-infra-aws-v${VERSION}",
+    ),
+)
 random_provider = random.Provider("envoy-random")
 components = pulumi.ResourceOptions(providers=[aws_provider, random_provider])
 
@@ -4881,8 +4930,14 @@ import sjawhar_envoy_infra as envoy_infra
 config = pulumi.Config()
 region = pulumi.Config("aws").require("region")
 
-# Configure this provider as your default aws provider is configured.
-aws_provider = aws.Provider("envoy-aws", region=region)
+aws_provider = aws.Provider(
+    "envoy-aws",
+    region=region,
+    opts=pulumi.ResourceOptions(
+        version="<aws version>",
+        plugin_download_url="https://github.com/cybermonklabs/legion/releases/download/envoy-infra-aws-v${VERSION}",
+    ),
+)
 components = pulumi.ResourceOptions(providers=[aws_provider])
 
 arn = f"arn:aws:secretsmanager:{region}:000000000000:secret:example/envoy/"
@@ -5511,7 +5566,14 @@ import pulumi_random as random
 import sjawhar_envoy_infra as envoy_infra
 
 region = pulumi.Config("aws").require("region")
-aws_provider = aws.Provider("envoy-aws", region=region)
+aws_provider = aws.Provider(
+    "envoy-aws",
+    region=region,
+    opts=pulumi.ResourceOptions(
+        version="<aws version>",
+        plugin_download_url="https://github.com/cybermonklabs/legion/releases/download/envoy-infra-aws-v${VERSION}",
+    ),
+)
 random_provider = random.Provider("envoy-random")
 
 # The reader's seed, made with envoy-infra seed generate --store aws-secrets-manager, which printed
@@ -5587,8 +5649,9 @@ Pulumi, such as a check that runs a real NATS server on the start script or one 
 filters' patterns against log lines. Each subcommand builds its output with the function the
 component builds it with, and a flag sets the component's input its `--help` names. A value the
 component refuses is refused, naming the flag, as `refused: --<flag>: <reason>` with exit 2; a usage
-error prints the usage and exits 2. It reads only its flags and the file `--authorization-file`
-names, and calls no API.
+error prints the usage and exits 2. A rendering stdout refuses, as a full disk does, is reported as
+`<command>: could not print the rendering: <reason>` with exit 1. It reads only its flags and the
+file `--authorization-file` names, and calls no API.
 
 An nkey seed of any type is never echoed. A flag value that holds one (`bus.HoldsSeed`: whole or
 inside it, in either case, split over `.`, `-`, `_` or whitespace, percent-encoded or not) is
@@ -5988,6 +6051,7 @@ Any other connection error ends the command immediately, and cancellation ends a
 With no bound, a member that stays down, or a hub that stays without a leader, holds `apply` until the command gets SIGINT or SIGTERM, so a caller that sets none needs a deadline of its own, such as a Kubernetes Job's `activeDeadlineSeconds`, which sends the command SIGTERM.
 `check` refuses the flag.
 
+If stdout cannot write an output line, the command reports the failure on stderr and keeps the exit status below.
 Exit `0` means apply succeeded or check found no difference.
 Exit `1` means drift, a refused change, a failed request or failed admission.
 Exit `2` means a usage error, including both credential flags, neither credential flag or an
