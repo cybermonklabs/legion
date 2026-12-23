@@ -128,8 +128,12 @@ theorem pendingTicketHistory (r : Runner Original) (boot : Boots r) (before last
     cases Option.some.inj (still.symm.trans pending.2.2.2)
     exact noPending rfl
   refine ⟨stored, unsent, fresh, ?_⟩
-  exact known.trans (congrArg (fun a : Attempt => some a)
-    (by cases a; simp only [exactKey, exactRole, phase]))
+  obtain ⟨key, role, status⟩ := a
+  change key = ticket.key at exactKey
+  change role = ticket.role at exactRole
+  change status = .pending at phase
+  rw [← exactKey, ← exactRole, ← phase]
+  exact known
 
 /-- Exact launch availability at an arbitrary pending cut forces that same
 queue entry to leave pending at or after that cut. -/
