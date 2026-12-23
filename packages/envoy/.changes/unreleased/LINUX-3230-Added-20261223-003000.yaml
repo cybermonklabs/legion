@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  After a roll forward, the block index derives again each document whose block index, windows or
+  mention excerpts an earlier build wrote without the widened content its latest version holds: one
+  pass of its own cursor marks each such document, and the next round indexes it. The
+  `dispatch: block index` line counts the documents it marked as `rederived=`.
+time: 2026-12-23T00:30:00Z
+custom:
+  Issue: LINUX-3230

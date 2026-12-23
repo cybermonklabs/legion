@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The rollback section for lists in typed blocks
+  (`docs/rollbacks/sections/rolling-back-lists-in-typed-blocks.md`) says what the build before this
+  release does with a document that holds widened content, how to stop this release before a
+  rollback, what the roll forward derives again, and how an operator finds and restores a list a
+  repair or an older page dropped.
+time: 2026-12-23T00:30:20Z
+custom:
+  Issue: LINUX-3230
