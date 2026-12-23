@@ -618,9 +618,7 @@ function toolSchema(pi: PiApi): unknown {
     role: z
       .string()
       .regex(STEP_ROLE_PATTERN)
-      .describe(
-        "For an owning architect's resume_agent, give the agent's role and issue."
-      )
+      .describe("For an owning architect's resume_agent, give the agent's role and issue.")
       .optional(),
     claim: z
       .string()
@@ -937,10 +935,6 @@ export function createLegionTool(deps: {
         "Independent tasks can run together. Leave one task that no other task needs. Only that task merges the issue's work and runs its retro. " +
         "If it has no implementation step, its owner reports the retro with `handoff_complete`, `plan_rating` and `plan_reason`.\n" +
         "  - Change only the text of a running task, or stop it first to change its steps, dependencies or roles. " +
-        "Test or review each implementation task after its last implementation step. " +
-        "The check can be in that task or in a task that depends on it and does no implementation. " +
-        "For tasks with explicit steps, Legion refuses new or changed implementation tasks without a check, or removal of their last check. " +
-        "When `steps` is omitted, the project runs its default steps. Missing checks there produce a configuration warning, not this registration refusal. " +
         "New starts read the new text. Use `running` to find the current step and its role when you need to message its worker. " +
         "The `register_plan` result lists tasks, their dependencies, which tasks the version added, and their declared `steps`. A task using the defaults shows `[]`.\n" +
         "  - Correct every cause of `PLAN_REFUSED`. The result can give examples and a count of further causes. " +
@@ -1046,7 +1040,8 @@ export function createLegionTool(deps: {
         "Give the current full 40-character lowercase head from GitHub. Assign it before asking for the review. " +
         "The assigned target takes precedence even when the reviewer's task has an open pull request. " +
         "You can assign a pull request an issue already records or links. Recording or linking it later does not clear the assignment. " +
-        "Use the named issue's repository. Legion refuses a missing or fork pull request. " +
+        "Use the named issue's repository. `REVIEW_REPOSITORY_MISMATCH` means a different repository. `ISSUE_OUTSIDE_TREE` means the issue is outside your tree. " +
+        "`PULL_REQUEST_NOT_FOUND` means GitHub could not find the pull request. `PULL_REQUEST_FROM_FORK` means its head is in a fork. These refusals record no assignment. " +
         "A reviewer already running at another head restarts at the assigned head after its turn or before its next task. " +
         "Assign the new head if a push arrives before the review. An approval GitHub still counts needs no new assignment. " +
         "If GitHub reports a different head at launch, Legion waits up to 3 hours 5 minutes for a new assignment. It then fails that launch. " +

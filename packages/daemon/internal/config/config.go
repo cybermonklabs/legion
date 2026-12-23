@@ -1116,11 +1116,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		return Config{}, err
 	}
 	cfg.Hooks = settleHooks(file.Hooks, configDir)
-	warnings, err := checkDeploymentRoleKeys(cfg)
-	if err != nil {
+	if err := checkDeploymentRoleKeys(cfg); err != nil {
 		return Config{}, err
 	}
-	cfg.Warnings = append(cfg.Warnings, warnings...)
 	if cfg.Runtime.Name == "kubernetes" {
 		if err := checkPodReachable(cfg); err != nil {
 			return Config{}, err

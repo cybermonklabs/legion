@@ -4062,6 +4062,11 @@ func (s *outboxClaimStore) refuse(err error) {
 	s.refused = err
 }
 
+// StampStop is the store's mark of a retired claim's stop, which no case here reads.
+func (s *outboxClaimStore) StampStop(context.Context, claim.Token, int64) (bool, error) {
+	return false, nil
+}
+
 func (s *outboxClaimStore) NextRetirementMark(context.Context) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
