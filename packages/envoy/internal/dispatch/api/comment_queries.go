@@ -266,9 +266,6 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, read)
 }
 
-// caller is the request's caller as actingReader read it from the caller gate: the predecessor is
-// read only for the session the request's delivery_session names, and only where the caller's
-// credential proved that session.
 func (s *server) commentDeliveryPredecessor(r *http.Request, caller model.Actor, comment shapedComment) (string, error) {
 	if r.URL.RawQuery == "" {
 		return "", nil

@@ -201,10 +201,6 @@ type resolvedCaller struct {
 	err   error
 }
 
-// one read of the caller decided before the route's caller gate, which the limited-token gate's
-// checks share (refuseLimitedToken): readOnlyCredential, approveOnlyRequest, resultsOnlyRequest,
-// delegatedRequest and signInApproveRequest. Every layer behind the caller gate reads the caller
-// the gate admitted instead (admittedCredential, delegatedCaller), which fails closed.
 func resolvedCredential(ctx context.Context) *model.Credential {
 	caller, _ := ctx.Value(resolvedCallerKey{}).(resolvedCaller)
 	if caller.err != nil {
@@ -213,8 +209,6 @@ func resolvedCredential(ctx context.Context) *model.Credential {
 	return caller.actor.Credential
 }
 
-// its credential is read-only (model.Credential.ReadOnly), and nil otherwise (resolvedCredential):
-// the read-only gate's read (refuseLimitedToken), the one the gate found decided or resolved itself.
 func readOnlyCredential(ctx context.Context) *model.Credential {
 	if credential := resolvedCredential(ctx); credential != nil && credential.ReadOnly {
 		return credential

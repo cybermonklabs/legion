@@ -50,13 +50,13 @@ func refuseIssueCreateWithNeitherScope(s *server, w http.ResponseWriter, r *http
 const issueCreateNeitherScopeText = "issue creation needs a credential that holds the " + model.ScopePerson +
 	" scope or the " + model.ScopeIssueCreate + " scope, and this request's holds neither"
 
-// refuseIssueCreateWithoutScope is the check of a create no caller rule decides whole: with
-// enforcement on, a credential that holds issue-create and not person and names one project
-// creates in that project alone; the outage route's daemon, whose rule is callerProjectDaemon,
-// opens its project's outage issue only where the deployment grants that project (granted); and a
-// command-bar run's plan, which no route's gate runs, is held to the scopes as an issue route's
-// rule holds a caller (callerIssueCreator).
-func refuseIssueCreateWithoutScope(on bool, writer issueWriter, project string, outage, granted bool) error {
+// refuseIssueCreateWithoutScope is the check of a create its caller rule does not decide whole:
+// with enforcement on, a credential that holds issue-create and not person and names one project
+// creates in that project alone. Where no callerIssueCreator gate ran (gated false), it is also
+// that rule's decision: the outage route's daemon, whose rule is callerProjectDaemon, opens its
+// project's outage issue only where the deployment grants that project (granted), and a
+// command-bar run's plan, which no route's gate runs, needs person or issue-create.
+func refuseIssueCreateWithoutScope(on bool, writer issueWriter, project string, gated, outage, granted bool) error {
 	if !on || granted || writer.credential.Holds(model.ScopePerson) {
 		return nil
 	}
@@ -64,7 +64,7 @@ func refuseIssueCreateWithoutScope(on bool, writer issueWriter, project string, 
 	case outage && !writer.credential.Holds(model.ScopeIssueCreate):
 		return issueCreateScopeRefusal("the Legion daemon's credential holds no " + model.ScopeIssueCreate + " scope, so it opens project " +
 			project + "'s outage issue only where DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS names " + project + ", and it does not")
-	case !writer.credential.Holds(model.ScopeIssueCreate):
+	case !gated && !writer.credential.Holds(model.ScopeIssueCreate):
 		return issueCreateScopeRefusal(issueCreateNeitherScopeText)
 	case writer.callerProject != "" && writer.callerProject != project:
 		return issueCreateScopeRefusal("this credential's " + model.ScopeIssueCreate + " scope is bound to project " +

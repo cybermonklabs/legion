@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/dispatch/api/route_callers.go
 +++ b/packages/envoy/internal/dispatch/api/route_callers.go
-@@ -643,7 +643,7 @@
+@@ -645,7 +645,7 @@
  		lacked := -1
  		if err == nil && !(alternative == controllerRule && provesControllerSession(actor)) {
  			lacked = slices.IndexFunc(scopes, func(scope string) bool {

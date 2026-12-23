@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// withinGoingRun runs a write route's handler for the run of the command bar its request names in
-// the same intent sent again with the header mended, or without it, runs. The caller it compares
-// with the run's author is the one the caller gate admitted (admittedCaller), which the gate
-// carries on the context to the key layer and the handler too, so it is resolved once a request.
-// (requestKeyAnswersItself, the look refuseUploadToAClosedIssue takes for its refusal too) goes on
 func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		named := r.Header.Values(contracts.GoingRunHeader)

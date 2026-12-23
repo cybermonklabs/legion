@@ -732,8 +732,6 @@ func seedTwoProjects(t *testing.T, handler http.Handler, database *store.Store) 
 		map[string]string{"state": "stopped"}, "alice"); stopped.Code != http.StatusOK {
 		t.Fatalf("stop the seeded command-bar run: status=%d body=%s", stopped.Code, stopped.Body.String())
 	}
-	// Give the traversal probe a plan to read, without running a worker in this route-table
-	// fixture.
 	seedGoingPlan(t, database, owned.goingRun, owned.issue)
 	checks := decodeBody[model.NearCopyChecksPage](t, dispatchRequest(t, handler, http.MethodGet,
 		"/api/v1/near-copy-checks?project=TEST", nil, "alice"))

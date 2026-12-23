@@ -210,12 +210,7 @@ type routeRow struct {
 	Refusals []apicode.Refusal
 	List     listBounds
 
-	// Authorities are the scopes one value of a request needs beside the scopes the caller rule
-	// implies (R1.8).
-	Authorities []authorityRule
-	// CreatesCredential marks a whole route a box sign-in with approve cannot call.
-	// CreatesCredentialStates marks only the listed states of a route that takes several.
-	// The gates refuse before the handler and the keyed layer.
+	Authorities             []authorityRule
 	CreatesCredential       bool
 	CreatesCredentialStates []string
 	Scope                   writeScope

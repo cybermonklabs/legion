@@ -9,7 +9,7 @@
 +		s.writeAuthenticationError(w, r, err)
 +		return
 +	}
-+	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, strings.TrimSpace(input.Project), false, false); err != nil {
++	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, strings.TrimSpace(input.Project), false, false, false); err != nil {
 +		s.writeHandlerError(w, r, err)
 +		return
 +	}
@@ -22,7 +22,7 @@
  	input.Project = strings.TrimSpace(input.Project)
 -	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project,
 +	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope && outage != nil, caller, input.Project,
- 		outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
+ 		outage == nil, outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
  		s.writeHandlerError(w, r, err)
  		return
 --- a/packages/envoy/internal/dispatch/api/route_api_v2_issues+post.go

@@ -57,13 +57,6 @@ func (s *server) loadAgentArtifact(ctx context.Context, q queryer, r *http.Reque
 	return bySlug(ctx, q, artifactTarget{Session: session}, r.PathValue("slug"))
 }
 
-// A caller whose credential proved a session reaches this only for its own conversation: the
-// caller gate of the route's callerOwnSession rule refuses another session's path before the
-// handler runs (refusesSessionOtherThanProved), so what is left here is the session id's own
-// shape, which a caller that does not see every row meets only for a conversation it may read:
-// the sight gate answers the 404 of a session nobody has used first, that id's shape included
-// (projectPathSession). A person's cookie proves no session and uploads into a conversation it
-// may read, which is how a person puts a file in front of an agent.
 func (s *server) uploadAgentArtifact(w http.ResponseWriter, r *http.Request) {
 	session, err := requestSessionID(r)
 	if err != nil {

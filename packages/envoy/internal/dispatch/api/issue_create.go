@@ -112,7 +112,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	input.Project = strings.TrimSpace(input.Project)
 	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project,
-		outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
+		outage == nil, outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

@@ -21,19 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-// It answers nothing itself: the route's caller gate (gateCallerScopes, socketGate) refuses a caller
-// that does not resolve, reaching this decision through optionalActor. A live socket's check
-// (whileCallerResolves) wraps this layer and reads none of its decision: at each check it resolves
-// the credential again from its own copy of the upgrade's request, and of a broker-issued token it
-// asks the broker only whether the token is still live, never checking the proof the upgrade
-// spent (callerStillResolves). A request presenting no such token passes straight through and is
-// resolved by the caller gate. The one layer that reads the decision before the caller gate
-// resolves the caller is the limited-token gate inside this one (refuseLimitedToken), which
-// verifies no broker-issued token itself. It admits every credential class on caller-introspection
-// routes. Elsewhere it refuses a read-only token outside the read class, a token that carries a cut
-// on a read that holds no past answer, a results token outside the results list, and an
-// approve-only token outside the approve list. A personal token is the limited-token gate's own to
-// resolve, and that gate carries the result, its refusal included, as this carries its decision.
 func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, presented := ciphertoken.Presented(r); !presented {

@@ -125,14 +125,6 @@ func (s *server) getProjectRepositories(w http.ResponseWriter, r *http.Request) 
 	WriteJSON(w, http.StatusOK, projectRepositories{Project: key, Repositories: repositories})
 }
 
-// whose subject and issuer (model.Credential.ServiceAccountIssuer) an entry of list names: the
-// rule of a project's repositories (Deps.ProjectRepositoryReaders, callerProjectRepositoryReader)
-// and of the access answers (Deps.AccessAccounts, callerAccessAccount), whose caller the sight
-// gate lets reach any project on a row that marks AccessAccountsReach. Every other caller is none
-// whatever service it names: a person's sign-in, a personal token, the shared agent token, a
-// session's broker token, the broker token of an account entry that names no person and no
-// project, which the covered repositories admit (provesServiceAlone) and whose service is the
-// account the entry lists, and the token of a listed subject that another trusted issuer signed.
 func listedServiceAccount(caller model.Actor, list []ServiceSubject) bool {
 	if caller.Service == nil || caller.Owner != nil || caller.Credential == nil || !caller.Credential.ServiceAccount {
 		return false

@@ -19,6 +19,6 @@
  	input.Project = strings.TrimSpace(input.Project)
 -	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project,
 +	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope && r.URL.Path != "/api/v1/issues", caller, input.Project,
- 		outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
+ 		outage == nil, outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
  		s.writeHandlerError(w, r, err)
  		return

@@ -556,10 +556,6 @@ func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 			classes[route.Sight]++
 		case response.Code == http.StatusForbidden && strings.Contains(response.Body.String(), apicode.OAuthScopeRequired.Name()),
 			response.Code == http.StatusForbidden && !route.Caller.refusalCode().IsZero() && strings.Contains(response.Body.String(), route.Caller.refusalCode().Name()):
-			// The route's caller rule is read before the sight gate: the scopes it implies, which
-			// a credential holding none cannot meet, and a rule that refuses with a code of its
-			// own a credential it does not admit, stand in front of this refusal, and run no
-			// handler either (gateCallerScopes, gateCallerRule).
 		default:
 			t.Errorf("%s (%s) at %s with a caller that carries no credential: answered %d %s, want 401 %s or the caller gate's 403 %s or its rule's own code",
 				name, route.Sight, path, response.Code, response.Body.String(), apicode.NoIdentity.Name(), apicode.OAuthScopeRequired.Name())

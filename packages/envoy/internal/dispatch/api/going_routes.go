@@ -241,8 +241,6 @@ func (s *server) goingBodies(requestID string) func(context.Context, []going.Hit
 }
 
 func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
-	// The caller the caller gate admitted: the actor is what this route compares the run's author
-	// with.
 	actor, _, ok := s.admittedCaller(w, r)
 	if !ok {
 		return

@@ -317,8 +317,6 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 	case sessionErr == nil && asTheSession.ID == r.PathValue("session_id"):
 		return asTheSession, true
 	case caller.Credential.Holds(model.ScopePerson):
-		// actingPersonOf still refuses a `session` parameter naming a session other than the one
-		// a broker-issued token proved.
 		acting, ok := actingPersonOf(w, r, caller)
 		if !ok {
 			return model.Actor{}, false

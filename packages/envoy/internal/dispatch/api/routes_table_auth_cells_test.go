@@ -114,9 +114,6 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	personOnly := token("token holding person alone", model.ScopePerson)
 	withP0 := token("token holding person, approve and p0", model.ScopePerson, model.ScopeApprove, model.ScopeP0)
 	withSettings := token("token holding person, approve and settings", model.ScopePerson, model.ScopeApprove, model.ScopeSettings)
-	// A probe ends on its route's answer, waited for through the shared wait, whose one bound is
-	// the test binary's deadline: a fixed deadline on the request ended a probe whose token read a
-	// loaded machine held past it, and the route then answered 5xx where it would have refused.
 	probe := func(t *testing.T, route apiRoute, caller authProbe) *httptest.ResponseRecorder {
 		t.Helper()
 		body := routeProbeBody(route)

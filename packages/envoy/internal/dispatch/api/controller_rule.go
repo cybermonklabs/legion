@@ -88,11 +88,6 @@ func (s *server) admitController(r *http.Request, route apiRoute, caller model.A
 	return r.WithContext(ctx), true, nil
 }
 
-// gateControllerRule is the part of a caller rule whose alternative is the controller rule
-// (callerSettingsOrController), mounted just inside the project check once it has named the
-// project the route writes: it passes the caller the gate admitted where that caller holds the
-// rule's scopes, admits the project's registered controller in their place (admitController), and
-// refuses every other caller 403 OAUTH_SCOPE_REQUIRED naming the first scope it lacks.
 func (s *server) gateControllerRule(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	if route.Caller.alternative() != controllerRule {
 		return handler

@@ -10,9 +10,9 @@
  
  // refuseIssueCreateWithNeitherScope is callerIssueCreator's refusal of a caller its test refuses
 @@ -57,7 +57,7 @@
- // command-bar run's plan, which no route's gate runs, is held to the scopes as an issue route's
- // rule holds a caller (callerIssueCreator).
- func refuseIssueCreateWithoutScope(on bool, writer issueWriter, project string, outage, granted bool) error {
+ // project's outage issue only where the deployment grants that project (granted), and a
+ // command-bar run's plan, which no route's gate runs, needs person or issue-create.
+ func refuseIssueCreateWithoutScope(on bool, writer issueWriter, project string, gated, outage, granted bool) error {
 -	if !on || granted || writer.credential.Holds(model.ScopePerson) {
 +	if !on || granted {
  		return nil

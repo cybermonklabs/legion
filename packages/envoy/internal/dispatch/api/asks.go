@@ -563,12 +563,6 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	return ask, true
 }
 
-// actsAsPerson says whether the act on another session's ask of the caller the route's caller gate
-// admitted (admittedCallerOf) is recorded as the person it acts for: a credential that is the
-// person (model.Credential.IsPerson), and not a person's pod's token, which holds the person scope
-// and acts for its person without being that person, so its act stays its session's, as
-// refusePersonPodDecision refuses it the person's own decisions. A reword of another session's ask
-// (rewordAsk) and a resolve or a retract of one (askCloser) follow it.
 func actsAsPerson(r *http.Request) bool {
 	caller, _, ok := admittedCallerOf(r)
 	return ok && caller.Credential.IsPerson()

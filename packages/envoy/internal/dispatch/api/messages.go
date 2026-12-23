@@ -858,8 +858,6 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 	return read, true
 }
 
-// threadReplacedSession applies the same listener and principal check as a reply, for actor, the
-// caller the route's caller gate admitted.
 func (s *server) threadReplacedSession(r *http.Request, read messageRead, session string, actor model.Actor) (string, error) {
 	route := messageTarget(read.Message.Target)
 	target, err := model.ParseRoute(route)

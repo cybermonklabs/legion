@@ -174,7 +174,6 @@ func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 		}
 		for _, caller := range callers {
 			refused := pressedAs(t, handler, route.Method, strings.Join(path, "/"), map[string]any{}, caller, &bob, "")
-			// A route the check let through answers whatever its handler does, which need not be JSON.
 			var refusal struct {
 				Code string `json:"code"`
 			}

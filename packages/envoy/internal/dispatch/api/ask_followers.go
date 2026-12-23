@@ -127,11 +127,6 @@ func (s *server) askFollowerActor(
 		}
 		return actSessionFromBody(w, r, acting, named)
 	}
-	// Every other credential acts as the session bearerSessionActor answers, which the follower
-	// rule of the route's caller gate has held to the path's session before the handler ran
-	// (gateCallerRuleLate), so another session here is the server's own fault. The body still has
-	// to name a session, so a bearer that names none is told that, as it always was (400
-	// ACTOR_KIND).
 	switch {
 	case sessionErr != nil:
 		s.writeHandlerError(w, r, sessionErr)

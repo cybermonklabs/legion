@@ -1,14 +1,5 @@
 package api
 
-// A request may resolve its caller at more than one place, so the series observes the sum of those
-// places and never a span from the first to the last: each resolution (optionalActor, a DPoP
-// presentation's decision in decideBrokerToken, a non-table mount's Identity.Login through
-// TimeSignIn, and the document socket's sign-in in refuseDocumentSocketCredential) and each gate
-// (refuseLimitedToken, the caller gate's scope part gateCallerScopes) adds the time it took to the
-// request's authTime, and the request is observed once, however many of them it went through. A
-// gate's time holds the resolution it makes; a span inside another span adds nothing of its own, so
-// no time is counted twice.
-
 import (
 	"context"
 	"net/http"

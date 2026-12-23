@@ -67,13 +67,6 @@ func asOfNotServedMessage(name string) string {
 	return "as_of: " + name + " holds no history; it answers the present only"
 }
 
-// query, the probe body (routeProbeBody), a valid Idempotency-Key and a caller the row's own
-// caller rule admits: the person alice by the test identity's header, whose credential holds
-// every scope a row asks for, or the shared agent token on a row whose rule refuses a person
-// (asTheRuleAdmits), or reader, a listed reader's service-account token, on the project
-// repositories' row, coveredRepositoriesReader on the covered repositories' rows, or
-// exclusionRosterReader on the exclusion roster's row, so the probe reaches the as_of gate behind
-// the caller gate.
 func asOfProbe(route apiRoute, query, reader string) *http.Request {
 	target := readOnlyProbePath(route.Pattern)
 	if query != "" {

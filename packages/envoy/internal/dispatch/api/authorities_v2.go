@@ -1,13 +1,5 @@
 package api
 
-// A write to the rows of one session the path names is held to the session the credential proved
-// by the caller gate of a callerOwnSession row (refusesSessionOtherThanProved, the row's
-// SessionPath); a callerPerson or callerPersonApprove row, a person's own write, passes whatever
-// session the credential proved. Where the path names a session only for one kind of object, or
-// the body names several, the body's type names them (sessionAddressing), and this gate holds
-// each to the session the caller's credential proved whatever the row's caller rule is
-// (refusesSessionOtherThanProved). Rows declare such a body: PATCH
-
 import (
 	"encoding/json"
 	"fmt"
@@ -51,9 +43,6 @@ func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) htt
 			s.writeHandlerError(w, r, fmt.Errorf("%s %s: the authority gate holds no decoded request", method, pattern))
 			return
 		}
-		// The caller is the one the route's caller gate admitted and carries on the request
-		// (admittedCaller), so no rule here, no layer behind this one and no handler looks a
-		// token up again.
 		for _, rule := range rules {
 			if !rule.holdsFor(decoded) {
 				continue

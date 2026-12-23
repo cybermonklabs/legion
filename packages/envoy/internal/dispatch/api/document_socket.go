@@ -75,8 +75,6 @@ func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.Handl
 	}
 }
 
-// refuseDocumentSocketCredential is the document socket's credential rule, the gate of its declared
-// rule (callerSignInOrBrokerToken, socketGate). It admits two
 func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.HandlerFunc {
 	rule := declaredSocket(documentSocketPattern).Caller
 	token := s.refuseLimitedToken(documentSocketRoute, apiRoute{}, func(w http.ResponseWriter, r *http.Request) {
@@ -111,9 +109,6 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 	}
 }
 
-// decideDocumentSocketCaller hands on a broker-issued token's caller, the one the socket's gate
-// admitted, and answers 500 for a token's request that gate did not admit; a request that presents
-// no token passes through with the sign-in's caller refuseDocumentSocketCredential handed on.
 func (s *server) decideDocumentSocketCaller(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, presented := ciphertoken.Presented(r); !presented {

@@ -19,8 +19,6 @@ import (
 const draftStreamPoll = 200 * time.Millisecond
 
 func (s *server) streamAskRewrite(w http.ResponseWriter, r *http.Request) {
-	// The caller the route's caller gate admitted, with its credential kept: the person a
-	// person-scope credential acts for is the one a press records as asked_by (actingPerson).
 	actor, _, ok := s.admittedCaller(w, r)
 	if !ok {
 		return

@@ -10,9 +10,10 @@ package api
 // of the early part, which reads the caller's credential alone (gateCallerRule, and each socket's
 // gate, socketGate); and the late part, of the rules whose refusal waits for the body, for the
 // sight gate or for the project check, each as its kind states it in callerKind.facts
-// (gateCallerRuleLate). A handler still builds the actor it records (actingPerson, requireActor,
-// bearerSessionActor, subscriptionRemover), and still makes each check that reads a value of the
-// request or a row it loaded: a scope that one value of a request needs (an authority rule of
+// (gateCallerRuleLate), with the controller gate behind the project check for a kind that states
+// an alternative to its scopes (gateControllerRule). A handler still builds the actor it records
+// (actingPerson, requireActor, bearerSessionActor, subscriptionRemover), and still makes each check
+// that reads a value of the request or a row it loaded: a scope that one value needs (an authority rule of
 // gateV2Authorities, refuseP0WithoutScope), the project an issue create or a going request names
 // in its body, an ask's kind, a delivery attempt's session, a controller binding's null session.
 
@@ -203,8 +204,8 @@ const (
 // at all: register refuses a rule of a kind the table does not hold or holds in part, and a route
 // whose path or class is not the one its kind's facts need (callerRuleRefusals). Each part of the
 // caller gate is mounted where the kind states it: the early part (gateCallerRule) where refuses
-// is set, the late part (gateCallerRuleLate) where lateRefuses or lateGate is, and a socket's
-// whole gate (socketGate) where socketGate is.
+// is set, the late part (gateCallerRuleLate) where lateRefuses or lateGate is, the controller gate
+// (gateControllerRule) where alternative is, and a socket's whole gate where socketGate is.
 type callerKindFacts struct {
 	// name is the kind's name as this file declares it (String).
 	name string
@@ -449,12 +450,12 @@ func (rule callerRule) auth() string {
 // `envoy-dispatch routes` list them. callerSubscriptionRemover names the person scope in its
 // refusal and needs it of no request: a session removes its own subscription without it.
 //
-// Two scopes decide the routes whose rule implies any: `person`, "this credential acts as its
-// person", which all of them need, and `approve`, the right to settle what a person settles, which
-// the routes that decide a credential, a sign-in, a review, a decision's Keep or a token need as
-// well. A person's browser holds both and `p0` besides, which no route needs: a write that makes
-// work P0 needs it, and the write itself checks it, since a route's declaration names a route and
-// not what a request writes. Such a write names a priority of 0 on an issue whose own priority is
+// The scoped kinds imply `person`, `person` and `approve`, or `settings`, as callerKind.facts
+// states. The settings kinds need no person scope; callerSettingsOrController also admits the
+// project's registered controller through gateControllerRule. A person's browser holds those
+// three scopes, `p0` and `issue-create`. No kind implies `p0` or `issue-create`: callerIssueCreator
+// checks the latter itself (refusesIssueCreator). A write that makes work P0 checks `p0`, since a
+// route declares no request's priority. Such a write names 0 on an issue whose own priority is
 // not 0 (refuseP0WithoutScope or decidePatchP0), moves an issue under another parent or clears its
 // own priority so that it, or an issue under it that takes its priority from it, goes to P0
 // (decidePatchP0), or files a new issue with no priority under a parent that reads P0 from a
@@ -465,11 +466,11 @@ func (rule callerRule) auth() string {
 // confirmed box sign-in's token, which holds `person` and `approve` (brokerSignInApproveScopes) and
 // is refused 403 BROWSER_SIGN_IN_REQUIRED on the routes that create or approve a credential
 // (CreatesCredential, refuseLimitedToken); and a Dispatch sign-in's token, which holds the ones of
-// `person`, `p0` and `issue-create` its person approved; beside it, only the broker token of a pod
-// BROKER_EXCHANGE_ISSUE_CREATE_PODS names holds `issue-create`, and alone (issueCreateScopes), and
-// no other broker-issued token holds `p0`. The shared token, a pod's service-account token, a
-// project-scoped session's token and a broker-issued token that names a service and no person hold
-// none of them.
+// `person`, `p0`, `settings` and `issue-create` its person approved; beside it, only the broker
+// token of a pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names holds `issue-create`, and alone
+// (issueCreateScopes), and no other broker-issued token holds `p0` or `settings`. The shared
+// token, a pod's service-account token, a project-scoped session's token and a broker-issued
+// token that names a service and no person hold none of them.
 //
 // The scope `read` a read-only token holds is never one of these: a scope here is one the caller
 // must hold, and no person holds that one. The limited-token gate (refuseLimitedToken) admits a
@@ -497,8 +498,10 @@ func (rule callerRule) alternative() scopeRule {
 // the code a callerBearer route names (Refusal), and otherwise its kind's (callerKindFacts.code).
 // It is the zero code for a kind that has none of its own: callerNone, which refuses nobody;
 // callerSignedIn, which refuses only a caller that resolves to nobody, as every rule does;
-// callerPerson and callerPersonApprove, whose refusal is the scope part's (scopes); and
-// callerOwnSession, whose refusal of another session is 403 SESSION_SCOPE
+// callerPerson, callerPersonApprove and callerSettings, whose refusal is the scope part's
+// (scopes); callerSettingsOrController, whose refusal is the scope part's or, for a credential
+// that proves a session, the controller gate's (gateControllerRule); and callerOwnSession,
+// whose refusal of another session is 403 SESSION_SCOPE
 // (refusesSessionOtherThanProved). callerSignInOrBrokerToken's is the one its socket's credential
 // rule answers a bearer with, beside the API's own answers it gives too
 // (refuseDocumentSocketCredential). callerIssueCreator's is its own with Deps.IssueCreateScope off
@@ -712,11 +715,12 @@ func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.Ha
 //     issue-create scope (refusesIssueCreator), before the body that names the project is read;
 //     with it off it holds nothing past the scope part.
 //   - callerThePerson refuses a person's pod's token, which holds person, 403 PERSON_POD_TOKEN.
-//   - callerSignedIn, callerPerson and callerPersonApprove hold nothing past the scope part, and
-//     callerResultsToken, callerFollower, callerSubscriptionRemover, callerProjectController,
-//     callerProjectDaemon, callerExclusionRosterReader, callerAccessAccount,
-//     callerPersonalCredential, callerAdmin and callerAdminApprove give their refusal in the late
-//     part alone
+//   - callerSignedIn, callerPerson, callerPersonApprove and callerSettings hold nothing past the
+//     scope part. callerSettingsOrController leaves its alternative to the controller gate behind
+//     the project check (gateControllerRule). callerResultsToken, callerFollower,
+//     callerSubscriptionRemover, callerProjectController, callerProjectDaemon,
+//     callerExclusionRosterReader, callerAccessAccount, callerPersonalCredential, callerAdmin and
+//     callerAdminApprove give their refusal in the late part alone
 //     (callerKindFacts.lateRefuses, lateGate).
 func (s *server) gateCallerRule(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule := route.Caller

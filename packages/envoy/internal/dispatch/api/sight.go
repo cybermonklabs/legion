@@ -428,9 +428,6 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 		return func(w http.ResponseWriter, r *http.Request) {
 			caller, human, _ := admittedCallerOf(r)
 			if browserLate && human {
-				// The route's rule admits no browser and refuses one behind the gate, so the gate
-				// answers a person at one no row's sight: a refusal of the gate's would tell a
-				// hidden row from a missing one.
 				next(w, r)
 				return
 			}

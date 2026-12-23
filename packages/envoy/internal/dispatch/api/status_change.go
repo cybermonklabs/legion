@@ -684,10 +684,6 @@ func claimedSessionName(id string) string {
 	return "`" + quoted + "`"
 }
 
-// writeStatusChangeRefusal answers err as every other route answers it (writeHandlerError), with
-// changed beside the refusal: the entries of the steps that committed before it, [] when changed
-// is nil. It shapes the handler's refusals and the keyed layer's (refuseStatusChangeKey); every
-// other layer's gets changed [] (addChangedToRefusals).
 func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request, err error, changed []statusChangeEntry) {
 	if changed == nil {
 		changed = []statusChangeEntry{}

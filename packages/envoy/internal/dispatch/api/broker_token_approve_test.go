@@ -355,8 +355,6 @@ func TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(
 	}
 }
 
-// assertPastBoxApproveGate checks admission to route, not the outcome of the handler's own input
-// checks.
 func assertPastBoxApproveGate(t *testing.T, route apiRoute, response *httptest.ResponseRecorder) {
 	t.Helper()
 	refused, _ := authRefusal(response, route.Caller)

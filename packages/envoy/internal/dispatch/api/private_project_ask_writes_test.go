@@ -265,8 +265,6 @@ func (rig *privateProjectRig) settleRewrite(t *testing.T, ask string) {
 	}
 }
 
-// answerRefusesWith is whether answer is code's refusal, in either version's name (refusalOf,
-// answersCode).
 func answerRefusesWith(t *testing.T, answer *httptest.ResponseRecorder, code apicode.Code) bool {
 	t.Helper()
 	if answer.Code < 400 {
