@@ -84,7 +84,11 @@ private theorem nativeSent {s t : RuleRunner.State} {p e} (move : RuleRunner.Ste
   case workerClock =>
     cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> simp only [RuleRunner.Rules.afterWorkerClock] <;> exact sameSent rfl
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact sameSent rfl
-  case drain => cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first | exact sameSent rfl | contradiction
+  case drain =>
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
+    | exact sameSent rfl
+    | contradiction
+    | (expose_names; cases successor <;> exact sameSent rfl)
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact sameSent rfl
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›

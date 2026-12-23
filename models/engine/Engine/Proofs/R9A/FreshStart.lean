@@ -172,6 +172,7 @@ private theorem nativeTracks {s t : RuleRunner.State} {p e} (step : RuleRunner.S
     cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
     | exact tracksFromFields tracked rfl rfl rfl
     | contradiction
+    | (expose_names; cases successor <;> exact tracksFromFields tracked rfl rfl rfl)
     | skip
     case cancelStart =>
       expose_names

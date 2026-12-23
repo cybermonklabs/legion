@@ -87,7 +87,10 @@ private theorem nativeFrame {s t : RuleRunner.State} {p e} (move : RuleRunner.St
   case workerDueSource =>
     cases ‹WorkerDueSource.Step _ _ _ _ _ _ _› <;> exact sameTable rfl
   case drain =>
-    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first | exact sameTable rfl | contradiction
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
+    | exact sameTable rfl
+    | contradiction
+    | (expose_names; cases successor <;> exact sameTable rfl)
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact sameTable rfl
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
