@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")  # keep
+
+go_library(
+    name = "analyzer",
+    srcs = ["testmainrun.go"],
+    importpath = "github.com/sjawhar/envoy/testwait/analyzer",
+    visibility = ["//bazel/go:__pkg__"],
+    deps = ["@org_golang_x_tools//go/analysis"],
+)
+
+go_analysis_test(
+    name = "analyzer_test",
+    size = "small",
+    srcs = ["testmainrun_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":analyzer"],
+    deps = ["@org_golang_x_tools//go/analysis/analysistest"],
+)

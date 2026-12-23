@@ -19,8 +19,6 @@ type NamedIssuer struct {
 	Name, URL string
 }
 
-// issuerNamePattern is the form of an issuer's name in a setting of named issuers: lowercase
-// letters, digits and hyphens, at most 64.
 var issuerNamePattern = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 
 // ParseNamedIssuers reads setting's issuers from value, trimmed: comma-separated <name>=<issuer
@@ -64,7 +62,6 @@ func ParseNamedIssuers(setting, value string) ([]NamedIssuer, error) {
 		if !issuerNamePattern.MatchString(name) || !httpURL(issuer) {
 			return nil, issuerForm(entry)
 		}
-		// issuers holds every entry before this one, in order, so the other's place is j+1.
 		for j, other := range issuers {
 			if other.Name == name {
 				return nil, fmt.Errorf("%s entries %d and %d give the name %s to two issuers; a name is one issuer, so give each issuer its own", setting, j+1, i+1, name)
@@ -78,8 +75,6 @@ func ParseNamedIssuers(setting, value string) ([]NamedIssuer, error) {
 	return issuers, nil
 }
 
-// issuerForm is the refusal of an entry of a setting of named issuers that is not of the form,
-// named by its place in the list (entry) and never by its text.
 func issuerForm(entry string) error {
 	return fmt.Errorf("%s must be <name>=<issuer URL>, the name lowercase letters, digits and hyphens, at most 64, and the URL absolute http(s): the setting is one issuer URL or comma-separated such entries", entry)
 }
@@ -141,7 +136,6 @@ type IssuerSet struct {
 	entries []issuerEntry
 }
 
-// issuerEntry is one issuer of a set and the discovery of its key set.
 type issuerEntry struct {
 	issuer NamedIssuer
 	keys   *discovery[*Keys]
@@ -198,8 +192,6 @@ func (s *IssuerSet) Key(ctx context.Context, issuer, kid, alg string) (crypto.Pu
 	return key, err
 }
 
-// entry is the entry of the set whose issuer's URL is url, and ErrIssuer for a URL no issuer of
-// the set names.
 func (s *IssuerSet) entry(url string) (issuerEntry, error) {
 	for _, entry := range s.entries {
 		if entry.issuer.URL == url {
@@ -264,8 +256,6 @@ type VerifierSet struct {
 	entries []verifierEntry
 }
 
-// verifierEntry is one issuer of a VerifierSet: the name a token of it is answered with, and its
-// verifier, which holds its URL.
 type verifierEntry struct {
 	name     string
 	verifier *LazyVerifier

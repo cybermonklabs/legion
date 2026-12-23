@@ -24,8 +24,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { ProjectPage } from "./ProjectPage";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -40,7 +38,6 @@ function LocationProbe() {
   );
 }
 
-/** The reader going back: the browser's Back button, or anything that calls `navigate(-1)`. */
 function GoBack(): ReactNode {
   const navigate = useNavigate();
   return (
@@ -50,14 +47,6 @@ function GoBack(): ReactNode {
   );
 }
 
-/** `path` is the address the page opens at, or the reader's history, oldest first, ending at that
- *  address: a page with history behind it draws a Go back button beside it. `blockedOnYou` is
- *  what the project's count of the asks waiting on the reader answers; the Inbox is not answered,
- *  so a read of it reaches the network, which fails the row. `sources` is what
- *  `GET /projects/CORE/architecture-sources` answers: the project's sources (a non-empty list
- *  opens it on Architecture; `[]`, the default, on Issues, as every render here expects unless it
- *  says otherwise), an `ApiError` for a failure, or `"pending"` for a lookup that never
- *  settles. */
 function renderPage(
   path: string | readonly string[],
   projects = [
@@ -75,10 +64,6 @@ function renderPage(
   sources: ArchitectureSource[] | ApiError | "pending" = [],
   memberKind: "full" | "restricted" = "full"
 ) {
-  // The project's issue list is read through `api.listIssues`, which the spy below answers -
-  // except for a fetch the last assertion of a test starts: its query function awaits the
-  // board-move gate first, so the call lands a microtask later, after this render's spies are
-  // restored. That one reaches the client, and this answers it with the same empty list.
   answerRequests(http.get("/api/v1/issues", () => Response.json([])));
   const getProjectAsksWaitingCount = spyOn(api, "getProjectAsksWaitingCount").mockResolvedValue({
     count: blockedOnYou,
@@ -114,7 +99,6 @@ function renderPage(
   } else {
     listProjectArchitectureSources.mockResolvedValue(sources);
   }
-  // The Architecture pane's own tree fetch is not under test here; it never settles.
   const getArchitecture = spyOn(api, "getArchitecture").mockImplementation(
     () => Promise.withResolvers<never>().promise
   );
@@ -434,12 +418,9 @@ test("the bare project path opens on Architecture when the project has sources, 
       "true"
     );
     expect(screen.getByRole("tab", { name: "Issues" })).toBeTruthy();
-    // The List / Board control belongs to Issues only.
     expect(screen.queryByRole("button", { name: "Board" })).not.toBeInTheDocument();
-    // `v` is inert here.
     await user.keyboard("v");
     expect(window.localStorage.getItem("dispatch.project.issue-view:alice")).toBeNull();
-    // One read of the project's source list decides it; the Architecture pane reads the tree.
     expect(page.listProjectArchitectureSources).toHaveBeenCalledTimes(1);
     expect(page.listProjectArchitectureSources).toHaveBeenCalledWith("CORE");
   } finally {
@@ -452,7 +433,6 @@ test("the bare project path with a query opens on Architecture without it when t
     coreSource,
   ]);
   try {
-    // The filter parameters are the Issues tab's; the Architecture tab carries no query.
     await waitFor(() =>
       expect(screen.getByTestId("location").textContent).toBe("/projects/CORE/architecture")
     );
@@ -496,9 +476,6 @@ test("any other failure of the source lookup is shown, never silently turned int
   }
 });
 
-// The Layout rule (`web/src/AGENTS.md`), point 6: on Issues, the Architecture tab exists only
-// once the source read says there is a source, so Navigation says the read is still out, or that
-// it failed and can be retried, rather than gaining a tab from a read the reader never saw.
 test("on Issues, Navigation says the source read is pending, or failed with a Retry that brings the Architecture tab", async () => {
   const user = userEvent.setup();
   const pending = renderPage("/projects/CORE/issues", undefined, "alice", 0, "pending");
@@ -528,9 +505,6 @@ test("on Issues, Navigation says the source read is pending, or failed with a Re
 test("/architecture renders nothing while the source lookup is pending, like the bare path, so the tab strip never shows without its active tab", async () => {
   const page = renderPage("/projects/CORE/architecture", undefined, "alice", 0, "pending");
   try {
-    // Past the projects query (the `Loading project…` placeholder), with the source lookup
-    // still open: no header, no tabs. Scoped to this render: bun runs every test file in one
-    // document, and a sibling's leftover placeholder would never go away.
     await waitForElementToBeRemoved(() =>
       within(page.view.container).queryByText("Loading project…")
     );
@@ -587,8 +561,6 @@ test("shows a compact blocker link only when asks await the viewer", async () =>
   try {
     await screen.findByRole("heading", { name: "Core" });
     await waitFor(() => expect(clear.getProjectAsksWaitingCount).toHaveBeenCalledWith("CORE"));
-    // The count has answered (zero) and the page has drawn it: a pill that drew a zero would show
-    // now.
     await waitFor(() =>
       expect(
         clear.queryClient.getQueryState(projectAsksWaitingCountQuery("CORE").queryKey)?.status
@@ -750,8 +722,6 @@ test("List table and Board control row share the URL's status, labels and search
     expect(screen.getByRole("searchbox", { name: "Search issues" })).toHaveValue("core");
     await user.click(screen.getByRole("button", { name: "Board" }));
     expect(await screen.findByRole("button", { name: "Filter · 2" })).toBeTruthy();
-    // Read in the Board's bar: its Filter panel, open while a narrowing is on, lists the same
-    // chips again at its top.
     const bar = within(controlBar("the Board", page.view.container));
     expect(bar.getByRole("button", { name: "Remove Label: frontend filter" })).toBeTruthy();
     expect(bar.getByRole("button", { name: "Remove Search: core filter" })).toBeTruthy();
@@ -772,12 +742,10 @@ test("typing v in the control row's search input never toggles the view", async 
   try {
     await screen.findByRole("heading", { name: "Core" });
     const search = await screen.findByRole("searchbox", { name: "Search issues" });
-    // The key reaches the field as a typed character, which is what a reader pressing it does.
     await user.click(search);
     await user.keyboard("v");
     expect(screen.getByRole("button", { name: "List" })).toHaveAttribute("aria-pressed", "true");
     expect(window.localStorage.getItem(viewKey)).toBeNull();
-    // Outside an editable target the same key still toggles.
     await user.click(document.body);
     await user.keyboard("v");
     expect(screen.getByRole("button", { name: "Board" })).toHaveAttribute("aria-pressed", "true");
@@ -842,7 +810,6 @@ test("the Lanes toggle lives in Board view only and persists per signed-in user"
   }
 });
 
-/** An issue in Todo, as a project's issue list answers it. */
 function todo(key: string, title: string): IssueSummary {
   return {
     advances: [],
@@ -879,9 +846,6 @@ function todo(key: string, title: string): IssueSummary {
   };
 }
 
-// Back from one project's board to another's draws the same page for the other project, and a
-// move belongs to the board it was made on: its refusal names that project's issue. The other
-// project's board is drawn with none of it.
 test("a move refused on one project's board leaves no refusal above the board the reader goes back to", async () => {
   const user = userEvent.setup();
   const viewKey = "dispatch.project.issue-view:alice";

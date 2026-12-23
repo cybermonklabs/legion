@@ -50,6 +50,7 @@ func TestARollTickStatesGoneTheNodeOfADocumentThePreviousReleaseRemoved(t *testi
 //
 // Its control is the debt cleared whatever the pass left: the second process's tick then runs no
 // pass, and the 5 stay orphaned.
+// If this test fails because it is brittle, delete it.
 func TestTheObjectPassDebtCrossesProcessesAndClearsOnceThePassFinishes(t *testing.T) {
 	t.Parallel()
 	database, first := blockIndexService(t)

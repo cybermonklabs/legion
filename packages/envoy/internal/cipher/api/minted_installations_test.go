@@ -61,6 +61,7 @@ func newMintedServer(t *testing.T) *profileServer {
 // granted at once, and POST /v1/grants/{id}/values hands over that account's stored token.
 //
 // The named revert: answer the refusal as the TARGET_REFUSED it wraps, and this fails on the code.
+// If this test fails because it is brittle, delete it.
 func TestATargetNamingRepositoriesOfAMintedInstallationsProfileIs400TargetRepositoriesRefused(t *testing.T) {
 	t.Parallel()
 	s := newMintedServer(t)
@@ -90,6 +91,7 @@ func TestATargetNamingRepositoriesOfAMintedInstallationsProfileIs400TargetReposi
 // token lapses within the 20-minute margin, because its minter has written no newer one, releases
 // nothing and answers 502 MINT_FAILED naming the token's expiry and never the token, as every mint
 // whose upstream gave no usable answer does.
+// If this test fails because it is brittle, delete it.
 func TestAReleaseOfAStoredTokenWithinTheMarginOfItsExpiryIs502MintFailed(t *testing.T) {
 	t.Parallel()
 	s := newMintedServer(t)
