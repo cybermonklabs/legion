@@ -26,31 +26,15 @@ import (
 	"github.com/sjawhar/envoy/natsconn"
 )
 
-// The simulated sessions: on NATS, each subscribes its relay subject, as the pi plugin does
-// before it registers (relay.go); on the listener, each registers, asks for consumer delivery and
-// sends its heartbeat. It subscribes nothing else: a session is delivered to by the relay of its
-// own consumer alone (INFRA-771), so a registration the listener can give no consumer is refused
-// and counted an error, and a core subscription here would credit such a session with deliveries
-// no plugin receives.
-
-// natsSessions is the sessions' NATS side: the shared connections and their subscriptions, every
-// receipt, and one sample envelope per event type.
 type natsSessions struct {
 	conns     []*nats.Conn
 	subs      int
 	receipts  *collector[receipt]
 	envelopes envelopeSamples
-	// relay is the consumer-delivery side: every session's frames, answers and resume points.
-	relay *relaySessions
-	// pulls counts the pull requests on the stream's consumers (pullSpy); nil when the spy could
-	// not subscribe.
-	pulls *pullSpy
+	relay     *relaySessions
+	pulls     *pullSpy
 }
 
-// subscribeSessions connects natsConns connections the sessions share; each session subscribes
-// its relay subject, as the pi plugin does before it registers, and nothing else: every message
-// a session gets arrives as a relay frame of its own consumer. The connections it made are
-// closed by close, also when it fails.
 func (st *step) subscribeSessions() (*natsSessions, error) {
 	ns := &natsSessions{receipts: newCollector[receipt](1 << 16), envelopes: envelopeSamples{data: map[string][]byte{}, marked: map[string]bool{}}}
 	for i := range st.cfg.natsConns {
@@ -80,9 +64,6 @@ func (st *step) subscribeSessions() (*natsSessions, error) {
 	return ns, nil
 }
 
-// envelopeEvent is the id and the type of the Dispatch event an envelope carries, as a session
-// reads them off a relay frame of its own consumer; ok is false when the bytes are no envelope,
-// or its payload is no event of Dispatch's (internal/contracts envelope.go).
 func envelopeEvent(data []byte) (id int64, typ string, ok bool) {
 	var env contracts.Envelope
 	if json.Unmarshal(data, &env) != nil {
@@ -107,15 +88,12 @@ func (ns *natsSessions) close() {
 	}
 }
 
-// envelopeSamples keeps one envelope per event type (agent topics apart), for envelope-*.json.
 type envelopeSamples struct {
 	mu     sync.Mutex
 	data   map[string][]byte
-	marked map[string]bool // whether each kept envelope carries the run's marker
+	marked map[string]bool
 }
 
-// offer keeps the first envelope of key, then replaces it once with one that carries the run's
-// marker.
 func (e *envelopeSamples) offer(key string, data []byte, nonce int64) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -131,7 +109,6 @@ func (e *envelopeSamples) offer(key string, data []byte, nonce int64) {
 	e.marked[key] = marked
 }
 
-// write saves each kept envelope as envelope-<key>.json in dir.
 func (e *envelopeSamples) write(dir string, lg *log.Logger) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -148,22 +125,14 @@ func (e *envelopeSamples) write(dir string, lg *log.Logger) {
 	}
 }
 
-// registrar registers the sessions with the listener as the pi plugin does. Each session's body
-// is the same at every heartbeat, but for its delivery field, which carries the session's current
-// resume point.
 type registrar struct {
 	listener      *listenerclient.Client
 	bodies        []listenerwire.SubscribeRequest
-	ok, errs      atomic.Int64 // the first registration of each session
+	ok, errs      atomic.Int64
 	heartbeatErrs atomic.Int64
-	// relay hears each answer's delivery mode and holds the resume point each body asks from.
-	relay *relaySessions
+	relay         *relaySessions
 }
 
-// register sends session i's registration. The listener answers every registration it takes with
-// a delivery field naming consumer; an answer that carries none, another mode or does not decode
-// is counted a session with no consumer (relaySessions.answered). A refusal is its status and what
-// the listener said.
 func (r *registrar) register(ctx context.Context, i int) error {
 	body := r.bodies[i]
 	body.Delivery = r.relay.delivery(i)
@@ -183,11 +152,6 @@ func (r *registrar) register(ctx context.Context, i int) error {
 	return nil
 }
 
-// registrationFields is one session's registration with the listener: its directory, title and
-// the topics it watches, which are the issue topics it follows in each of the step's
-// populations. With -mention-frac, it advertises the default mention delivery, so Dispatch
-// delivers a mention of the session. registrar.register adds the delivery field asking for
-// consumer delivery.
 func (st *step) registrationFields(i int) listenerwire.SubscribeRequest {
 	if p := st.cfg.listenerPopulation; p != nil {
 		// Each stable row has distinct issue topics in addition to its own inbox.
@@ -207,9 +171,6 @@ func (st *step) registrationFields(i int) listenerwire.SubscribeRequest {
 	return registrationFieldsOf(st.ids[i], topics, st.cfg.mentionFrac > 0)
 }
 
-// registrationFieldsOf is that registration for a session id and the topics it follows, which
-// the replay's roster builds one of before the session is laid out (newReplayStep). mentions
-// advertises the default mention delivery, which is what -mention-frac needs of a session.
 func registrationFieldsOf(id string, topics []string, mentions bool) listenerwire.SubscribeRequest {
 	capabilities := []string{}
 	if mentions {
@@ -219,15 +180,11 @@ func registrationFieldsOf(id string, topics []string, mentions bool) listenerwir
 		Topics: topics, SelfSubscribed: true, Capabilities: capabilities}
 }
 
-// registrationBody is registrationFieldsOf encoded, as the listener receives it.
 func registrationBody(id string, topics []string, mentions bool) []byte {
 	b, _ := json.Marshal(registrationFieldsOf(id, topics, mentions))
 	return b
 }
 
-// registerSessions registers every session, 16 at a time. Each body asks for consumer delivery
-// with the epoch of the session's NATS connection and, once the session has one, its resume point
-// (relaySessions.delivery).
 func (st *step) registerSessions(ctx context.Context, ns *natsSessions) *registrar {
 	reg := &registrar{listener: &listenerclient.Client{URL: st.cfg.ep.listener, Token: st.cfg.ep.listenerToken, HTTP: &http.Client{Timeout: 10 * time.Second}},
 		bodies: make([]listenerwire.SubscribeRequest, len(st.ids)), relay: ns.relay}
@@ -257,8 +214,6 @@ func (st *step) registerSessions(ctx context.Context, ns *natsSessions) *registr
 	return reg
 }
 
-// startHeartbeat re-registers one session at a time, so that each one's heartbeat
-// (contracts.SessionHeartbeat) is spread evenly, until ctx ends.
 func (st *step) startHeartbeat(ctx context.Context, reg *registrar) {
 	go func() {
 		t := time.NewTicker(contracts.SessionHeartbeat / time.Duration(len(st.ids)))

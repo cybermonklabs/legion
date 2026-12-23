@@ -91,8 +91,6 @@ func TestSpecLoopRouteMixParses(t *testing.T) {
 	if err := checkRouteMixSeed(mix, seed); err != nil {
 		t.Fatal(err)
 	}
-	// D1's seven route shares total 99%. Use 990 evenly spaced draws so
-	// each tenth of a percentage point in the mix has one expected draw.
 	want := map[string]int{
 		"GET /api/v1/issues/{key}/comments":                             137,
 		"GET /api/v1/search?q={search_term}&project={project}":          137,

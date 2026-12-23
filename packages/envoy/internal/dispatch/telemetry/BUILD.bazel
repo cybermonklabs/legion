@@ -118,6 +118,12 @@ CONTAINER_PARTS = {
     "telemetry_containers_timeline_figures_test": [
         "TestTheTimelinesFiguresByIssueType",
     ],
+    "telemetry_containers_linear_views_test": [
+        "TestTheLinearViewsGiveTheQuadraticViewsRows",
+    ],
+    "telemetry_containers_linear_views_claims_test": [
+        "TestTheRefreshStoresIssuesOfTenThousandClaimChanges",
+    ],
     "telemetry_containers_1_test": [
         "TestGithubUseViewsAnchorWindowOnVisibleHours",
         "TestLegionReaderReadsNoGithubUseRowOfAProjectNotMarkedPublic",
@@ -229,12 +235,23 @@ CONTAINER_PARTS = {
 
 # The parts that need more than telemetry_test's timeout: the stored timeline's case, which waits
 # out the refresh's margin at each step (274 to 462 s on a dev box), long (900 s); the timeline and
-# CI volume cases, eternal (3,600 s).
+# CI volume cases, eternal (3,600 s); the claims case, which fills 200,240 state events and runs the
+# refresh's SELECT three times, long.
 # keep
 CONTAINER_PART_TIMEOUTS = {
     "telemetry_containers_ci_wait_volume_test": "eternal",
+    "telemetry_containers_linear_views_claims_test": "long",
     "telemetry_containers_timeline_refresh_test": "long",
     "telemetry_containers_timeline_volume_test": "eternal",
+}
+
+# The parts that reserve more memory than the 1,500 MB below: the claims case's ClickHouse runs on
+# 4 GiB (linearViewsClickHouseMemory), and its controls take a query to its 2,000,000,000-byte
+# limit over the server's own 540 to 760 MiB (volumeClickHouseMemory's comment): 2.7 GiB, with a
+# tenth more 3,000 MB.
+# keep
+CONTAINER_PART_MEMORY = {
+    "telemetry_containers_linear_views_claims_test": 3000,
 }
 
 # The tests on a store of two ClickHouse replicas and one Keeper (no_loss_test.go), which
@@ -278,6 +295,7 @@ go_test(
         "github_use_instant_test.go",
         "github_use_test.go",
         "issue_facts_body_test.go",
+        "linear_views_test.go",
         "no_loss_test.go",
         "prerequisite_edges_test.go",
         "project_deploys_test.go",
@@ -411,7 +429,7 @@ filegroup(
         ],
         tags = [
             "requires-docker",
-            "resources:memory:1500",
+            "resources:memory:%d" % CONTAINER_PART_MEMORY.get(name, 1500),
         ],
     )
     for name, cases in CONTAINER_PARTS.items()

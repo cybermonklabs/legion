@@ -218,8 +218,6 @@ func main() {
 	}
 }
 
-// loadtestRoot is where the stack keeps all its state: $LOADTEST_ROOT, or
-// ${TMPDIR:-/tmp}/dispatch-loadtest as stack.sh defaults it.
 func loadtestRoot() string {
 	if root := os.Getenv("LOADTEST_ROOT"); root != "" {
 		return root
@@ -227,9 +225,6 @@ func loadtestRoot() string {
 	return filepath.Join(os.TempDir(), "dispatch-loadtest")
 }
 
-// seriesSessions is the session count of the series step at load factor f: piecewise linear
-// through the spec's three points (100 at 0.25x, 400 at 1x, 1,000 at 10x), 400·f up to 1x and
-// 400 + 600·(f−1)/9 above it.
 func seriesSessions(f float64) int {
 	if f <= 1 {
 		return int(math.Round(400 * f))

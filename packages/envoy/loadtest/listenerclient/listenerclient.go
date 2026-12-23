@@ -115,7 +115,6 @@ func (c *Client) Sessions(ctx context.Context) (int, []byte, error) {
 	return response.StatusCode, body, err
 }
 
-// SessionList reads all listed sessions, including unresponsive sessions.
 func (c *Client) SessionList(ctx context.Context) ([]listenerwire.SessionInfo, error) {
 	var rows []listenerwire.SessionInfo
 	if err := c.readList(ctx, SessionsRoute+"?include=unresponsive", &rows); err != nil {
@@ -124,7 +123,6 @@ func (c *Client) SessionList(ctx context.Context) ([]listenerwire.SessionInfo, e
 	return rows, nil
 }
 
-// InterestList reads all persisted interests, including stopped rows.
 func (c *Client) InterestList(ctx context.Context) ([]listenerwire.InterestRow, error) {
 	var rows []listenerwire.InterestRow
 	if err := c.readList(ctx, "/v1/interests/", &rows); err != nil {
@@ -141,7 +139,6 @@ func (c *Client) readList(ctx context.Context, path string, rows any) error {
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		// A refusal body is unnecessary here and can echo credentials from a request.
 		return fmt.Errorf("GET %s: HTTP %d", path, response.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, bound))
@@ -170,8 +167,6 @@ func (c *Client) get(ctx context.Context, path string) (*http.Response, error) {
 	return c.HTTP.Do(request)
 }
 
-// post sends body as JSON to path and answers what the listener said; an answer outside 2xx is a
-// Refusal. Every caller hands it a listenerwire body.
 func (c *Client) post(ctx context.Context, path string, body any) ([]byte, error) {
 	data, err := json.Marshal(body)
 	if err != nil {
@@ -195,16 +190,12 @@ func (c *Client) post(ctx context.Context, path string, body any) ([]byte, error
 	return answer, nil
 }
 
-// authorize sets the request's bearer when the client holds one, and no Authorization header when
-// it holds none: every call of the client goes through it, so each route sends the same.
 func (c *Client) authorize(request *http.Request) {
 	if c.Token != "" {
 		request.Header.Set("Authorization", "Bearer "+c.Token)
 	}
 }
 
-// truncate is b cut to its first 300 bytes, marked as cut, as the harness's log lines cut an
-// answer.
 func truncate(b []byte) string {
 	if len(b) > 300 {
 		return string(b[:300]) + "…"
