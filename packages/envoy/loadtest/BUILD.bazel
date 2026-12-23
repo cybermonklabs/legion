@@ -567,7 +567,6 @@ go_test(
     embed = [":loadtest_lib"],
 )
 
-# The restart report and backlog publisher use fixed CPU samples and synthetic frames.
 # gazelle:exclude restart_test.go
 # gazelle:exclude restartreport_test.go
 # keep
