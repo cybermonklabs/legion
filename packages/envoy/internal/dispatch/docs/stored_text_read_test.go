@@ -17,26 +17,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// storedTextReadRenders is how often a text read of a document a room holds renders it: not at
-// all. The version written from that very state stored its markdown and its document token beside
-// what they were rendered from, and the read answers them without reading the document
-// (TextWithToken, storedText). The base this measurement records was one: the read took the
-// room's tree (heldTree) and rendered it, though the version held that rendering already.
 const storedTextReadRenders = 0
 
-// storedTextReadRendersUnserved is how often a read that the stored version cannot serve
-// renders the document: not at all in these tests.
-// residentRead renders the tree only when the room holds no rendering of that version, and each
-// commit's note leaves the room the rendering of the state that commit left.
 const storedTextReadRendersUnserved = 0
 
-// seedSettledDocument seeds markdown as the document's text and settles it, so the document's
-// latest version was written from the state its room still holds, and the room holds it.
 func seedSettledDocument(t *testing.T, service *Service, artifactID, markdown string) {
 	t.Helper()
 	seedServiceText(t, service, artifactID, markdown)
-	// The settlement writes the version from the room's document, and nothing edits the room
-	// afterwards, so the room holds the state the version was written from.
 	settleCurrentGeneration(t, service, artifactID)
 	requireLatestVersionMarkdown(t, service, artifactID, markdown)
 	if tree := liveTree(t, service, artifactID); tree == nil {
@@ -68,12 +55,9 @@ func TestStoredTextReadCountsTheRendersOfAReadOfAVersionedDocument(t *testing.T)
 	if markdown != written {
 		t.Fatalf("the read answered %q, want the version's markdown %q", markdown, written)
 	}
-	// The read answers the very bytes the version stored, not a rendering that agrees with them.
 	if markdown != stored {
 		t.Fatalf("the read answered %q, want the version's stored markdown %q, byte for byte", markdown, stored)
 	}
-	// The token is the live document's own, so a guarded edit holding it means what it meant
-	// when the read rendered the document itself.
 	live, err := nodeToken(liveTree(t, service, artifactID))
 	if err != nil {
 		t.Fatalf("take the live document's token: %v", err)
@@ -155,8 +139,6 @@ func TestStoredTextReadReadsARoomHoldingAnUnstoredUpdate(t *testing.T) {
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedSettledDocument(t, service, artifactID, "The quick brown fox.\n")
-	// The peer's update is applied to the room and counted among the updates it has not stored
-	// (queueUpdateClass), and its observer is held before persistence is handed it.
 	release := holdPeerEdit(t, service, artifactID, &service.afterCreditUpdate, replaceRun("fox.", "dog."))
 	defer release()
 
@@ -199,7 +181,6 @@ func TestStoredTextReadReadsTheRoomAfterAnAnchorWriteMovedTheStamp(t *testing.T)
 	if err != nil {
 		t.Fatalf("read the document's text: %v", err)
 	}
-	// A mark renders nothing, so the text is the version's all the same; the stamp is not.
 	if markdown != written {
 		t.Fatalf("the read answered %q, want %q", markdown, written)
 	}
@@ -261,10 +242,6 @@ func TestStoredTextReadReadsTheRoomForAVersionOfAnotherRendererVersion(t *testin
 	}
 }
 
-// rendererOfTheSizeStoredForm is the renderer version that the shipped builds of block schema 16
-// to 18 stamp, such as legion-envoy-v37.0.0, each of which writes a plan task's size in its stored
-// form, its minutes and one `m` (size="90m"). A build of 19 creates size and writes the plain
-// integer (size="90").
 const rendererOfTheSizeStoredForm = 10
 
 // A plan a build of 16 to 18 last versioned holds its task's size as size="90m", stamped with that
@@ -311,8 +288,6 @@ func TestStoredTextReadReadsTheRoomForAVersionWhoseRendererWroteADirectiveLikeLi
 	service.settle = time.Hour
 	const written = "\u00a0\\:0{x}\n"
 	seedSettledDocument(t, service, artifactID, written)
-	// unescapedColonRenderer is the last renderer version that wrote such a colon as it is, and
-	// stale is what it wrote of this document.
 	const unescapedColonRenderer, stale = 5, "\u00a0:0{x}\n"
 	if _, err := pmdoc.Parse(stale); err == nil {
 		t.Fatalf("Parse(%q) read the stale rendering, want it refused as a directive", stale)
@@ -357,11 +332,8 @@ func TestStoredTextReadReadsTheRoomForAVersionWhoseRendererWroteADirectiveLikeLi
 func TestStoredTextReadReadsARoomWhoseCommitNoDrainHasClassified(t *testing.T) {
 	t.Parallel()
 	for _, moment := range []struct {
-		name string
-		// hold has the update observer of the service's one document call held at the moment
-		// the row names.
-		hold func(service *Service, held func())
-		// logged is how many commits the room's update log holds at that moment.
+		name   string
+		hold   func(service *Service, held func())
 		logged int
 	}{
 		{
@@ -374,9 +346,6 @@ func TestStoredTextReadReadsARoomWhoseCommitNoDrainHasClassified(t *testing.T) {
 		{
 			name: "a drain has taken the commit out of the log and not classified it",
 			hold: func(service *Service, held func()) {
-				// A drain holds the room's deliver from the log it empties until it has handed
-				// every entry it took to the room's classifier, and runs the delivery hook under
-				// it for each entry before it hands it over (takeEntries).
 				delivered := func(string, *roomCursor, uint64, crdt.LoggedUpdate, *commitNote) { held() }
 				service.commitHooks.afterClassDelivered.Store(&delivered)
 			},
@@ -413,8 +382,6 @@ func TestStoredTextReadReadsARoomWhoseCommitNoDrainHasClassified(t *testing.T) {
 			applied := commitAsPeer(room, update)
 			testwait.Receive(t, "the browser edit's update observer to be held where "+moment.name, reached)
 
-			// What makes this the moment under test: the room holds the edit, its log holds what
-			// the row says, and neither count knows of the edit yet.
 			if logged := rendering.log.Pending(); logged != moment.logged {
 				t.Fatalf("the room's update log holds %d commits, want %d, so the observer is not held where the row says", logged, moment.logged)
 			}
@@ -488,8 +455,6 @@ func TestStoredTextReadChecksUnstoredCountsAfterClassification(t *testing.T) {
 			releaseObserver := sync.OnceFunc(func() { close(persist) })
 			testcleanup.Add(t, releaseObserver)
 			var holding atomic.Bool
-			// Install this non-atomic observer hook before the room loads; arm it only for
-			// the browser edit, which must stay counted but not handed to persistence.
 			service.afterCreditUpdate = func(room string) {
 				if room == artifactID && holding.CompareAndSwap(true, false) {
 					close(classified)

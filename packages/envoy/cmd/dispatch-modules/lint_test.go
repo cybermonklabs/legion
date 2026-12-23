@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
-// lintStub writes a golangci-lint into a directory of the test's that prints version for version
-// --short and, for any other command line, writes its working directory and then each argument on
-// a line of the file log, copies the file that -c names to the file copied, and runs then, a shell
-// script. It returns the executable, log and copied.
 func lintStub(t *testing.T, version, then string) (exe, log, copied string) {
 	t.Helper()
 	bin := t.TempDir()
@@ -29,7 +25,6 @@ if [ "$2" = -c ]; then cp "$3" '`+copied+`'; fi
 	return exe, log, copied
 }
 
-// treeBytes gives every file under root and its bytes, by its path.
 func treeBytes(t *testing.T, root string) map[string]string {
 	t.Helper()
 	files := map[string]string{}
@@ -46,7 +41,6 @@ func treeBytes(t *testing.T, root string) map[string]string {
 	return files
 }
 
-// lintRepo is check's fixture with write's outputs written and the pin of golangci-lint.
 func lintRepo(t *testing.T) string {
 	t.Helper()
 	files := checkFiles()
@@ -63,8 +57,7 @@ func TestTheBuildHoldsThePinnedModuleToTheReleaseItPins(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, goMod string
-		// want is what the refusal holds, none where the release is the pinned one.
-		want []string
+		want        []string
 	}{
 		{"the pinned release", pinnedGoMod("\nrequire " + golangciModulePath + " v2.15.0\n"), nil},
 		{"another release", pinnedGoMod("\nrequire (\n\t" + golangciModulePath + " v2.14.0\n\tgithub.com/example/other v1.0.0\n)\n"),
@@ -95,7 +88,6 @@ func TestTheBuildHoldsThePinnedModuleToTheReleaseItPins(t *testing.T) {
 					t.Errorf("pinnedGolangci says %q; want it to hold %q", err, part)
 				}
 			}
-			// build-golangci-lint and lint, with no --golangci-lint, refuse before they build.
 			exe := filepath.Join(t.TempDir(), golangciName)
 			for _, args := range [][]string{{"build-golangci-lint", exe}, {"lint"}} {
 				status, stdout, stderr := runCommandOutput(t, root, args...)
@@ -110,6 +102,7 @@ func TestTheBuildHoldsThePinnedModuleToTheReleaseItPins(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestLintRunsGolangciLintWithTheFilledCopy(t *testing.T) {
 	t.Parallel()
 
@@ -186,8 +179,7 @@ func TestLintRunsGolangciLintWithTheFilledCopy(t *testing.T) {
 	})
 
 	for _, tc := range []struct {
-		name, then string
-		// want is the text that lint's stdout and its error each hold.
+		name, then     string
 		stdout, stderr string
 	}{
 		{"a run with a finding", "echo 'internal/dispatch/asks/asks.go:3:8: a finding (depguard)'\nexit 1\n",
@@ -236,9 +228,8 @@ func TestLintRunsGolangciLintWithTheFilledCopy(t *testing.T) {
 	type refusal struct {
 		name    string
 		version string
-		// after changes the fixture after write ran.
-		after func(t *testing.T, root string)
-		want  []string
+		after   func(t *testing.T, root string)
+		want    []string
 	}
 	refusals := []refusal{
 		{name: "another release of golangci-lint", version: "2.14.0", want: []string{"is the release 2.14.0", "pins v2.15.0"}},

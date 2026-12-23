@@ -14,6 +14,7 @@ import (
 // TestARecordNamesOnlyItsOwnFamilysConsumers runs through the creator, and a retired name that is
 // the key's fixed name. The control is a copy of check that skips the prefix test and asks only
 // for a ~<random> name: it passes another family's names, so it disagrees with the creator.
+// If this test fails because it is brittle, delete it.
 func TestNamesCheckIsTheCreatorsFence(t *testing.T) {
 	const key = "ses-1"
 	rows := []struct {

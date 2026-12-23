@@ -19,7 +19,6 @@ const { run, repo, writeRuns, writeSnapshot, decideArgs, recordArgs, allReads } 
 const DAY_DOCUMENT = fixture("owner-proxy-record-2026-12-10.md");
 
 test("each check reads its entries from a day document", async () => {
-  // The day's document as Dispatch holds it: another writer's section first, then the kind's.
   expect(readRecordEntries(DAY_DOCUMENT)).toEqual({ entries: [...SHADOW, ...DECIDE], bad: [] });
   const records = () => {
     const docs = new DispatchDocuments();
@@ -45,7 +44,6 @@ test("each check reads its entries from a day document", async () => {
   });
   expect(expected.output).toContain("expect: PASS");
   expect(expected.code).toBe(0);
-  // The day's document is read through Dispatch's API by its slug, then by its id.
   expect(expected.calls[0]).toBe(`GET /api/v1/projects/REC/artifacts/${recordSlug("2026-12-10")}`);
   expect(expected.calls[1]).toMatch(/^GET \/api\/v1\/artifacts\/[0-9a-f-]+\/text\?blocks=true$/);
 });
@@ -86,13 +84,11 @@ test("a block that cannot be parsed makes its day document unreadable, named, ne
       "m"
     )
   );
-  // The document's other entries are still read, so the report says what they show.
   expect(r.output).toContain("questions/a.md: listed 2026-12-10T00:05:00.000Z, verdict close at");
   expect(r.code).toBe(2);
 });
 
 test("a day document Dispatch cannot answer is unread, so the check reads UNKNOWN, never PASS", async () => {
-  // The window runs into 2026-12-11; that day's read fails where Dispatch would say no document.
   class FailingDay extends DispatchDocuments {
     override answer(path: string): { status: number; body: unknown } | undefined {
       if (path.includes(recordSlug("2026-12-11"))) {

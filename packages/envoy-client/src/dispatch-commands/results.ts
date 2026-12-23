@@ -16,12 +16,6 @@ export function resolvedTopic(resolved: ResolvedArtifact): OwnerTopic {
   return issueTopic(resolved.issue.key);
 }
 
-/**
- * What a write says when the session follows none of `owner`'s events: ` (not subscribed to …)`,
- * with the `envoy_subscribe` line that would. Empty when one of the session's subscriptions covers
- * the owner, and when they could not be read (`subscriptions` unset or answering null), since
- * nothing then says what the session receives.
- */
 export async function notSubscribed(
   owner: OwnerTopic,
   subscriptions: ExecuteDispatchToolInput["subscriptions"]
@@ -30,8 +24,6 @@ export async function notSubscribed(
   return ` (not subscribed to ${owner.label}; envoy_subscribe ${owner.topic} for every event on it)`;
 }
 
-/** What an ask write says the session follows, with the line that subscribes it to every event on
- *  `owner` when no subscription of its covers the owner (`ownerSubscribeLine`). */
 export async function followsAsk(
   owner: OwnerTopic,
   subscriptions: ExecuteDispatchToolInput["subscriptions"]
@@ -58,7 +50,6 @@ export function writeResultDetails(
   return { issue: resolved.issue.key, ...fields };
 }
 
-/** Owner and ask ids for a result about one ask; no claim about following. */
 export async function askOwnerDetails(
   client: DispatchClient,
   ask: Pick<Ask, "id" | "issue_key" | "artifact_id">,
@@ -74,7 +65,6 @@ export async function askOwnerDetails(
   return { ...documentResultDetails(owner), ask: ask.id };
 }
 
-/** Owner label and details for a result about one comment; the artifact is fetched when not supplied. */
 export async function commentOwnerResult(
   client: DispatchClient,
   comment: Pick<Comment, "id" | "issue_key" | "artifact_id">,
@@ -93,11 +83,6 @@ export async function commentOwnerResult(
   };
 }
 
-/**
- * Details for a write that made the calling session a follower of the ask (opened it,
- * requested approval through it, followed it): `follows.ask` tells the host to say so once.
- * Editing or resolving an ask records no follower, so those results use askOwnerDetails.
- */
 export async function followedAskDetails(
   client: DispatchClient,
   ask: Pick<Ask, "id" | "issue_key" | "artifact_id">,
@@ -124,8 +109,6 @@ function mergeRecipientAttempts(
   return attempts;
 }
 
-/** Append only audience information this server actually answered. Missing means an older
- *  server, never nobody. A failed resolution stays unknown even if its partial list is empty. */
 export function withWriteRecipients(
   result: DispatchToolResult,
   response: unknown,

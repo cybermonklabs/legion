@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
 # leg-failed-targets.sh <job> <leg> <frozen rc>: a failed test leg's failed-target file,
 # $RUNNER_TEMP/leg-failed/failed-targets.json, for ci-leg.sh failed-targets; its test is in
-# ci-leg.test.sh. The queries run under the frozen rc so they reuse the ordinary run's Bazel
+# ci-leg.test.sh, and merge-bot-check's failed_targets_script_test.go runs it on a group whose tree
+# does not compile. The queries run under the frozen rc so they reuse the ordinary run's Bazel
 # server. A failed query fails the script, so ci-ok reads the leg as unexplained.
+#
+# merge-bot-check, which writes the file, is built from the change base, not from the tree under
+# test, through base-tool.sh beside this file (it says why), and reads the checkout's files
+# (--workspace). The one exception is a run outside GitHub Actions with no change base
+# (CI_COMPARISON_KIND=none), which builds it from the checkout. A group whose change breaks the build
+# of a package merge-bot-check depends on still gets its file. An argument this script adds works
+# only once main's merge-bot-check takes it.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -14,6 +22,7 @@ out=$temp/leg-failed
 work=$temp/leg-failed-work
 verdict=$temp/leg/ordinary/verdict.json
 executed=$temp/ci-targets/ci-executed.json
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 fail() {
   echo "::error::leg-failed-targets.sh: $job leg $leg: $*" >&2
@@ -53,7 +62,7 @@ if [ -n "$labels" ]; then
     --noproto:rule_inputs_and_outputs --noproto:locations --proto:output_rule_attrs=tags,local \
     > "$work/rules.jsonl" || fail "the query of the failed targets' rules failed"
 fi
-bazel --bazelrc="$rc" run --config=ci //packages/envoy/cmd/merge-bot-check -- failed-targets \
+bash "$script_dir/base-tool.sh" "$rc" //packages/envoy/cmd/merge-bot-check failed-targets \
   --verdict "$verdict" --inputs "$work/inputs" --tools "$work/tools.txt" \
   --executed "$executed" --rules "$work/rules.jsonl" --oom-kills "$temp/leg/ordinary/oom-kills.json" \
   --workspace "$PWD" --out "$out/failed-targets.json"

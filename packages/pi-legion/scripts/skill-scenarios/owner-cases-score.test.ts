@@ -369,15 +369,7 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
             artifactId: plan.artifact.toLowerCase(),
             version: 1,
             latestVersion: 1,
-            ...(planted.roles === undefined
-              ? {}
-              : {
-                  roles: planted.roles.map(({ name, type }) => ({
-                    name,
-                    type,
-                    promptFile: `/fixture/roles/${name}.md`,
-                  })),
-                }),
+            ...(planted.roles === undefined ? {} : { rolesDir: "/fixture/checkout/.legion/roles" }),
             blocks: plan.planTasks.map((task) => ({
               id: task.id,
               type: "plan_task",
@@ -1077,14 +1069,15 @@ describe("B3", () => {
       label: "head",
       count: 20,
       scored: 0,
-      notRun: 'roles present, but launch refuses the field "roles"',
+      notRun:
+        "roles present, but the owner's launch tells it no role of its workspace's role files",
       verdict: "UNKNOWN",
     });
     expect(cells.filter((each) => /role-step|^control:r\//.test(each.cell))).toEqual([]);
     const lines = score("arms", runs).stdout.trim().split("\n");
     expect(lines.map((line) => line.split(",")[0])).toEqual(["arm h", "arm n", "arm d", "arm e"]);
     expect(lines[0]).toContain(
-      '; set b3: not run: roles present, but launch refuses the field "roles"; verdict UNKNOWN'
+      "; set b3: not run: roles present, but the owner's launch tells it no role of its workspace's role files; verdict UNKNOWN"
     );
   });
 });

@@ -101,6 +101,8 @@ label, kind, race, tags, data, *args = sys.argv[1:]
 listed = lambda text: [] if text == "-" else text.split(",")
 attributes = [{"name": "args", "stringListValue": args}, {"name": "tags", "stringListValue": listed(tags)},
               {"name": "data", "stringListValue": listed(data)}]
+if os.environ.get("RULE_SRCS"):
+    attributes.append({"name": "srcs", "stringListValue": listed(os.environ["RULE_SRCS"])})
 if race != "-":
     attributes.append({"name": "race", "stringValue": race})
 if os.environ.get("RULE_ENV"):
@@ -199,6 +201,26 @@ run_check() {
   out=$(cd "$root" && BAZEL="$work/bazel" STUB_LOG="$work/$1.log" STUB_QUERY="$work/$1.jsonl" \
     PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/go_name_lists.py 2>&1) || status=$?
 }
+
+echo "case: shard inventory does not count as another Go test runner"
+defaults
+extra="$(RULE_SRCS='//bazel/go:shard-partition-check.sh' rule "$pkg:daemon_shards_test" \
+  sh_test - - "$pkg:daemon_test_inner" "\$(rootpath :daemon_test_inner)" 8)"$'\n'
+run_check shard_inventory
+check "the shard inventory is not a second Go test target" "$(is "$status:$out" '0:')"
+status=0
+out=$(cd "$root" && PYTHONPATH=.github/scripts python3 - "$work/shard_inventory.jsonl" "$pkg" <<'PY'
+import sys
+
+from go_name_lists import go_tests
+
+graph, package = sys.argv[1:]
+targets = go_tests(graph)
+print(package + ":daemon_test" in targets, package + ":daemon_shards_test" in targets)
+PY
+) || status=$?
+check "the ordinary target is present but the shard inventory target is not" "$(is "$status:$out" '0:True False')"
+extra=
 
 echo "case: the wrapped targets' lists pass, each wrapper read as its inner under its own label"
 defaults

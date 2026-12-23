@@ -41,7 +41,7 @@ type pilotGrantDecisionError string
 
 func (e pilotGrantDecisionError) Error() string { return string(e) }
 
-func cmdGitHubSession(args []string, stderr io.Writer) int {
+func cmdGitHubSession(args []string, stderr io.Writer, ancestorOwner func(path string, uid int) int) int {
 	flags := newFlagSet(githubSessionForm, stderr)
 	dir := flags.String("runtime-dir", "", "absolute path to an empty 0700 directory owned by this user")
 	profile := flags.String("profile", "", "the launcher's read-only GitHub profile")
@@ -66,7 +66,7 @@ func cmdGitHubSession(args []string, stderr io.Writer) int {
 		report(err)
 		return exitUsageError
 	}
-	root, err := openGitHubSessionDir(*dir)
+	root, err := openGitHubSessionDir(*dir, ancestorOwner)
 	if err != nil {
 		report(err)
 		return exitUsageError
@@ -167,7 +167,7 @@ func githubSessionRelease(ctx context.Context, c *client, signer Signer, name st
 	return githubSessionGrant{id: *result.GrantID, expires: values.ExpiresAt, airlock: values.Airlock}, nil
 }
 
-func openGitHubSessionDir(dir string) (*os.Root, error) {
+func openGitHubSessionDir(dir string, ancestorOwner func(path string, uid int) int) (*os.Root, error) {
 	private := errors.New("--runtime-dir is not a private directory (absolute, canonical, owned by this user, mode 0700)")
 	canonical, err := filepath.EvalSymlinks(dir)
 	if err != nil || !filepath.IsAbs(dir) || canonical != dir {
@@ -192,6 +192,9 @@ func openGitHubSessionDir(dir string) (*os.Root, error) {
 			return nil, private
 		}
 		owner, ok := fileOwner(info)
+		if ok && ancestorOwner != nil {
+			owner = ancestorOwner(parent, owner)
+		}
 		if !ok || owner != 0 && owner != os.Geteuid() ||
 			info.Mode().Perm()&0022 != 0 && info.Mode()&os.ModeSticky == 0 {
 			return nil, errors.New("--runtime-dir is not a private directory: an ancestor can be replaced by another user")

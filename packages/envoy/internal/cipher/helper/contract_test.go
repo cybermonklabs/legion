@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/contract_test.go
 //go:build linux
 
 package helper
@@ -113,7 +112,6 @@ func startContractHelper(t *testing.T, broker *ciphertest.Rig, machineFile strin
 	cr.cancel = cancel
 	served := make(chan struct{})
 	t.Cleanup(func() {
-		// Remove closes each session's stop channel and ends watchExit, which closes the peer.
 		for _, sess := range cr.srv.Registry.List() {
 			cr.srv.Registry.Remove(sess)
 		}
@@ -248,8 +246,6 @@ func awaitLogLine(t *testing.T, buf *syncBuffer, line, what string) {
 	})
 }
 
-// --- wire-shape mirrors of the broker's HTTP API, for decoding the real broker's responses ---
-
 type contractSelfResponse struct {
 	EnrollmentID string `json:"enrollment_id"`
 	Kind         string `json:"kind"`
@@ -282,7 +278,6 @@ func TestContractLoginApprovalEnrollSignAndExpiry(t *testing.T) {
 	cr := newContractRig(t)
 	b := cr.srv.Broker
 
-	// --- Login (machine side) ---
 	code, err := b.Login(context.Background(), cr.srv.Hostname)
 	if err != nil {
 		t.Fatalf("Broker.Login: %v", err)
@@ -291,17 +286,14 @@ func TestContractLoginApprovalEnrollSignAndExpiry(t *testing.T) {
 		t.Fatal("Login returned no confirmation code")
 	}
 
-	// --- approve (human/operator side, over the rig's own UI-bearer HTTP calls), then the poll ---
 	credentialID := cr.approve(t, code)
 
-	// --- LoginStatus reaches issued ---
 	waitForIssued(t, b)
 	cred := b.cred.Load()
 	if cred == nil || cred.id != credentialID {
 		t.Fatalf("installed credential id %v, want %s", cred, credentialID)
 	}
 
-	// --- EnrollSessionKey: a live enrollment ---
 	boxKey, err := proof.NewKey()
 	if err != nil {
 		t.Fatal(err)
@@ -318,7 +310,6 @@ func TestContractLoginApprovalEnrollSignAndExpiry(t *testing.T) {
 		t.Fatal("EnrollSessionKey returned no enrollment id")
 	}
 
-	// --- a session register (the existing path) enrolls kind session ---
 	reg := cr.call(t, Request{Op: "register", WaitSeconds: 10})
 	if !reg.OK || reg.State != "enrolled" || reg.EnrollmentID == "" || reg.Operator != cr.broker.Operator {
 		t.Fatalf("register: %+v", reg)
@@ -328,7 +319,6 @@ func TestContractLoginApprovalEnrollSignAndExpiry(t *testing.T) {
 		t.Fatalf("runtime_id %q must be <hostname>:<pid>:<ticks>", reg.RuntimeID)
 	}
 
-	// --- sign produces a proof the real broker's /v1/enrollments/self accepts ---
 	signed := cr.call(t, Request{Op: "sign", Method: http.MethodGet, URL: cr.broker.URL + "/v1/enrollments/self"})
 	if !signed.OK || signed.Proof == "" || signed.EnrollmentID != reg.EnrollmentID {
 		t.Fatalf("sign: %+v", signed)
@@ -342,14 +332,11 @@ func TestContractLoginApprovalEnrollSignAndExpiry(t *testing.T) {
 		t.Fatalf("self = %+v, want enrollment_id=%s kind=session operator=%s", self, reg.EnrollmentID, cr.broker.Operator)
 	}
 
-	// --- expire the credential by direct SQL; the broker needs no restart: expiry is read from
-	// the row on every AuthenticateLauncher call, never cached in memory ---
 	if _, err := cr.broker.Store.Pool.Exec(context.Background(),
 		`update launcher_credentials set expires_at = now() - interval '1 minute' where id = $1::uuid`, credentialID); err != nil {
 		t.Fatalf("expire launcher credential: %v", err)
 	}
 
-	// --- the next EnrollSessionKey names the login command ---
 	secondKey, err := proof.NewKey()
 	if err != nil {
 		t.Fatal(err)
@@ -369,9 +356,6 @@ func TestContractLoginApprovalEnrollSignAndExpiry(t *testing.T) {
 		t.Fatalf("login-status after the broker refused the expired credential: %+v, want expired and refused", status)
 	}
 
-	// --- neither the machine key, the session key, nor any proof this test produced ever
-	// touches disk or a log line; the credential id itself is not secret, so it is never
-	// asserted absent ---
 	sess := cr.srv.Registry.Get(os.Getpid())
 	if sess == nil {
 		t.Fatal("the registered session must still be resolvable by this test's own pid")
@@ -394,10 +378,6 @@ func TestContractLoginApprovalEnrollSignAndExpiry(t *testing.T) {
 		t.Fatal("the log must never carry a bearer-shaped token (this design has none)")
 	}
 
-	// --- the persisted session-registry state file (sessions.json) must never carry key
-	// material either: Record has no key field today, but a future regression that serialized
-	// one in would land here, not just in the log. register already triggered a Save once this
-	// session enrolled; call it again for a deterministic read of the current state. ---
 	if err := cr.srv.Registry.Save(); err != nil {
 		t.Fatalf("save session state file: %v", err)
 	}
@@ -437,6 +417,7 @@ func TestContractLoginApprovalEnrollSignAndExpiry(t *testing.T) {
 // registers after it. The helper keeps serving — register, sessions and login-status all answer —
 // but says at ERROR that the broker refused the credential and that the session cannot enroll and
 // why, where a minute-by-minute stream of retry warnings once hid it for hours.
+// If this test fails because it is brittle, delete it.
 func TestContractARefusedLauncherCredentialIsAnErrorAndTheHelperKeepsServing(t *testing.T) {
 	t.Parallel()
 	cr := newContractRig(t)
@@ -506,15 +487,9 @@ func TestContractRevokingTheMachineLoginEndsItsSessionsAndTheHelperDropsIt(t *te
 	if status != http.StatusOK {
 		t.Fatalf("revoke the machine login = %d: %s", status, body)
 	}
-	// The row fires the session's first renew once the revoke has ended the session it renews.
 	before := cr.fireFirstRenew(t)
 
 	refused := `level=ERROR msg="the broker refused the launcher credential (expired or revoked, or a proof it could not verify, such as clock skew or an AGENT_SECRETS_URL mismatch); cleared: no session can enroll under this machine's credential; run: agent-secrets machine login, and have a human approve it" credential_id=` + credentialID + " code=LAUNCHER_INVALID"
-	// The refused renew sends the session to revoke its lapsed enrollment, which the broker
-	// refuses 401 LAUNCHER_INVALID. The helper logs that line as it drops the credential
-	// (clearOnInvalid) and only then arms the revoke's retry on the
-	// Server's fake (revokeLapsed's retryUntilStop), so the row expects no other wait on
-	// that fake: a renew that fails another way arms a wait nothing fires, and fails the row.
 	awaitOnFake(t, cr.clock, "the helper never logged its credential refused", before, nil, func() (string, bool) {
 		log := cr.logBuf.String()
 		return "log:\n" + log, strings.Contains(log, refused)

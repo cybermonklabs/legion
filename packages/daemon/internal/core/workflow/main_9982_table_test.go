@@ -5,15 +5,11 @@ import (
 	"testing"
 )
 
-// Row 15 of Main9982.lean on a completion: the record writes beside a read's answer the key
-// read:<task>, the digest of the inputs that read compared, and a step's completion inputs leave it
-// out, as they leave out head: and attestation: keys (record.StoredPlan.CompletionInputs). Each case
-// is field for field the Lean theorem of the same name in Cores/Workflow/Witnesses/Main9982.lean. The
-// rest of that table is in TestOwnHeadReadTable (row 2, row 5), TestUnreadReturnTable (rows 10, 8b
-// and 5), TestMergedGateTable (row 7b) and the revoke table (row 12).
+// The record writes beside a read's answer the key read:<task>, the digest of the inputs that read
+// compared. A step's completion inputs omit it as they omit head: and attestation: keys
+// (record.StoredPlan.CompletionInputs).
 
-// mergingWith is mergingTask with m's record holding inputs, and, as Main9982.lean's merging has it, no
-// compared inputs the loader names.
+// mergingWith is mergingTask with m's record holding inputs but no compared inputs from the loader.
 func mergingWith(inputs []Input) State {
 	s := mergingTask()
 	s.Tasks[0].JoinedInputs, s.Tasks[0].ReadComparedKnown = inputs, false

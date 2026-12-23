@@ -274,6 +274,10 @@ func recordTLSTimeouts() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	return runWithSessionAncestors(args, stdout, stderr, nil)
+}
+
+func runWithSessionAncestors(args []string, stdout, stderr io.Writer, ancestorOwner func(string, int) int) int {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage())
 		return exitUsageError
@@ -294,7 +298,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "result-grant":
 		return cmdResultGrant(args[1:], stdout, stderr)
 	case "github-session":
-		return cmdGitHubSession(args[1:], stderr)
+		return cmdGitHubSession(args[1:], stderr, ancestorOwner)
 	case "keygen":
 		return cmdKeygen(args[1:], stdout, stderr)
 	case "enroll":

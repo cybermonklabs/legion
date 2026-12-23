@@ -18,7 +18,6 @@ import {
   startFakeGitHubActions,
 } from "./fake-github-actions";
 
-/** These are manual probes, not the scheduled or ordinary-CI refusal suite. */
 export const PROBE_OUTCOMES = {
   standalone: { status: 201, code: null },
   nonancestor: { status: 403, code: "COMMIT_NOT_THE_CHECK_RUNS" },
@@ -35,7 +34,6 @@ const CALLED = ".github/workflows/formal-models-deep-called.yaml";
 const OTHER = ".github/workflows/formal-models-other-manual.yaml";
 const COMMIT = /^[0-9a-f]{40}$/;
 const DECIMAL = /^[1-9][0-9]*$/;
-/** A host label as Dispatch's weborigin.Parse takes one: a lowercase DNS label. */
 const ORIGIN_LABEL = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/;
 const OBSERVED =
   "Intentionally failing result-proof fixture. This is a transport probe, not model proof.";
@@ -120,7 +118,6 @@ drops its fresh database, and removes its scratch on success or failure. It star
 A failure before both checkouts and the output path are validated writes no receipt.
 `;
 
-/** Parses nonsecret configuration. Credentials are environment inputs, never command arguments. */
 export function proofOptions(args: string[]): ProofOptions | undefined {
   if (args.length === 1 && args[0] === "--help") return undefined;
   const stringOptions = [
@@ -209,11 +206,6 @@ export function proofOptions(args: string[]): ProofOptions | undefined {
   return options;
 }
 
-/**
- * audience as an http(s) origin, one trailing slash trimmed, where Dispatch's weborigin.Parse takes
- * it: no path, user, query or fragment, lowercase DNS labels, and the browser's spelling (a
- * lowercase scheme and host, no default port). Anything else is no origin.
- */
 function audienceOrigin(audience: string): string | undefined {
   const origin = audience.endsWith("/") ? audience.slice(0, -1) : audience;
   let parsed: URL;
@@ -235,12 +227,6 @@ function audienceOrigin(audience: string): string | undefined {
     : undefined;
 }
 
-/**
- * The candidate settings an explicit audience adds. A candidate that reads
- * DISPATCH_RESULTS_OIDC_AUDIENCE takes it there. A candidate that takes a token minted for its
- * DISPATCH_SERVER_URL or a served origin takes an http(s) origin through DISPATCH_SERVED_ORIGINS.
- * Without an audience the driver adds neither: the token's audience is DISPATCH_SERVER_URL.
- */
 export function audienceEnvironment(audience: string | undefined): Record<string, string> {
   if (audience === undefined) return {};
   const origin = audienceOrigin(audience);
@@ -249,15 +235,10 @@ export function audienceEnvironment(audience: string | undefined): Record<string
     : { DISPATCH_RESULTS_OIDC_AUDIENCE: origin, DISPATCH_SERVED_ORIGINS: origin };
 }
 
-/**
- * The audience the token carries: an explicit one as audienceEnvironment passes it to the
- * candidate, else serverUrl, the candidate's own DISPATCH_SERVER_URL.
- */
 export function proofAudience(audience: string | undefined, serverUrl: string): string {
   return audience === undefined ? serverUrl : (audienceOrigin(audience) ?? audience);
 }
 
-/** Only equality/presence booleans leave the token decoder. The candidate still verifies it. */
 export function claimChecks(
   options: ProofOptions,
   claims: RunClaims,
@@ -289,7 +270,6 @@ export function claimChecks(
   };
 }
 
-/** A local signature with genuine-issuer claims. This function never starts an issuer. */
 export function forgeActionsToken(claims: RunClaims, kid: string): string {
   const key = generateKeyPairSync("rsa", { modulusLength: 2048 });
   return signJwt(key.privateKey, claims, kid);
@@ -343,7 +323,6 @@ interface Receipt {
   cleanup_complete: boolean;
 }
 
-/** Compares the complete database transition, not a result listing at one commit. */
 export function requireProbeOutcome(
   context: ProbeContext,
   actual: { status: number; code: string | null },
@@ -357,7 +336,6 @@ export function requireProbeOutcome(
     throw new Error("the probe stored an unexpected total row count");
 }
 
-/** Checks the statement returned by the existing client, not just the SQL identity columns. */
 export function requireStoredProbe(
   options: ProofOptions,
   claims: RunClaims,
@@ -484,7 +462,6 @@ async function localForgedClaims(
   audience: string,
   stopped: AbortSignal
 ): Promise<{ token: string; claims: RunClaims; kid: string }> {
-  // Select a genuine published key id: signature verification, not a missing-key shortcut, must refuse it.
   let kid: string;
   try {
     const discovery = await fetch(`${GITHUB_ACTIONS_ISSUER}/.well-known/openid-configuration`, {
@@ -585,7 +562,6 @@ async function clientResults(
   }
 }
 
-/** Runs the real candidate. The sole artifact is an allow-listed, credential-free receipt. */
 export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
   const receipt: Receipt = {
     kind: "actions-result-probe",
@@ -696,8 +672,6 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
     work = mkdtempSync(path.join(tmpdir(), "actions-result-proof-"));
     const proofWork = work;
     releases.push(async () => {
-      // Cleanup must finish even when the run's signal has already aborted.
-      // The shared removal handles Go's read-only module cache without following links.
       const removal = Bun.spawn(
         [
           process.execPath,
@@ -719,7 +693,6 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
       type: "pkcs8",
       format: "pem",
     });
-    // The check-run id comes from the genuine token below. The adapter consults this value lazily.
     let checkRunId = "";
     github = startFakeGitHubActions({
       installations: { [options.repository]: 7 },
@@ -764,7 +737,6 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
     const candidate = stack;
     releases.push(() => candidate.stop());
     const audience = proofAudience(options.audience, stack.url);
-    // The build must not change either source tree. A cached binary from another checkout is never selected.
     await Promise.all([
       confirmCheckout(options.candidateCheckout, options.candidateCommit, stopped.signal),
       confirmCheckout(options.driverCheckout, options.driverCommit, stopped.signal),
@@ -838,7 +810,6 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
         if (code.success) receipt.request.actual.code = code.data.code;
       }
     } finally {
-      // Count even after a transport failure or malformed answer. Neither can satisfy a refusal.
       receipt.request.after_total_rows = await count();
     }
     if (receipt.request.actual === null) throw new Error();
@@ -914,7 +885,6 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
     receipt.outcome = "passed";
     receipt.stage = "complete";
   } catch {
-    // Never print unfiltered exceptions, response bodies, child logs or environment values.
     receipt.outcome = "failed";
   } finally {
     receipt.metadata_reads = github?.reads ?? [];
@@ -922,7 +892,6 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
       () => true,
       () => false
     );
-    // A rejected start owns its own teardown. With no returned handle, do not certify it here.
     receipt.cleanup_complete = cleanupComplete && (work === undefined || stack !== undefined);
     if (!cleanupComplete) {
       receipt.outcome = "failed";

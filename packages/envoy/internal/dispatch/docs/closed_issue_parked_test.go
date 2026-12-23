@@ -45,8 +45,6 @@ func TestParkedBytesTheClosedIssuesGateRefusesCloseTheirRoomForItsIssue(t *testi
 	service, held := closedIssueRoomService(t, database, artifactID)
 	server := newTestServer(t, service)
 
-	// decided closes once the room has failed (beforeFailedEviction) or begun its close for its
-	// issue (beforeRefusedAppendClose), whichever comes first.
 	var failed atomic.Bool
 	decided := make(chan struct{})
 	var decide sync.Once
@@ -61,9 +59,6 @@ func TestParkedBytesTheClosedIssuesGateRefusesCloseTheirRoomForItsIssue(t *testi
 			decide.Do(func() { close(decided) })
 		}
 	}
-	// Armed, the next content change the room's observer credits closes the issue in the
-	// database, as PATCH /api/v1/issues/{key} does (writeIssueClosed), before ygo hands the
-	// update on and before the peer's read loop stores what it parked.
 	var closeOnCredit atomic.Bool
 	closed := make(chan error, 1)
 	service.afterCreditUpdate = func(room string) {
@@ -84,12 +79,8 @@ func TestParkedBytesTheClosedIssuesGateRefusesCloseTheirRoomForItsIssue(t *testi
 		t.Fatalf("alice's browser loaded no room of %s that lists an instance, so nothing below is typed into one", artifactID)
 	}
 
-	// Alice's first keystroke reaches the store and is held there, so the room's persistence
-	// worker, which makes one call at a time, takes the paragraph's append only once it is let go.
 	holdOneRoomUpdate(t, held, func() { typeOver(t, alice, "before", "typed first") })
 
-	// Alice's update: a paragraph the room takes, and another client's edit that waits for a
-	// predecessor the room never received, which the room parks.
 	_, paragraph := peerEdit(t, live, appendBlocks(t, "typed while open\n"))
 	other := crdt.New(crdt.WithClientID(8))
 	otherText := other.GetText("t")
@@ -133,13 +124,8 @@ func TestParkedBytesTheClosedIssuesGateRefusesCloseTheirRoomForItsIssue(t *testi
 	connectWithScope(t, server.URL, artifactID, "alice", "readonly", stored)
 }
 
-// errParkedAppendBroke is what failingParkedStore answers an append of a commit's parked bytes
-// with: a failure of the store's own, not the closed issue's refusal (ErrIssueClosed).
 var errParkedAppendBroke = errors.New("the store broke while appending the parked bytes")
 
-// failingParkedStore stores a document's updates as the store does, but fails every append of a
-// commit's parked bytes (AppendParkedUpdate and AppendGuardedUpdate) with errParkedAppendBroke,
-// and counts those appends.
 type failingParkedStore struct {
 	VersionedStore
 	appends atomic.Int64
@@ -181,9 +167,6 @@ func TestParkedBytesAStoreErrorOtherThanTheCloseFailsTheRoom(t *testing.T) {
 	})
 	server := newTestServer(t, service)
 
-	// failure takes the room's failure as its eviction begins (beforeFailedEviction), and decided
-	// closes once the room has failed or begun its close for its issue (beforeRefusedAppendClose),
-	// whichever comes first.
 	failure := make(chan error, 1)
 	var refused atomic.Bool
 	decided := make(chan struct{})
@@ -203,8 +186,6 @@ func TestParkedBytesAStoreErrorOtherThanTheCloseFailsTheRoom(t *testing.T) {
 			decide.Do(func() { close(decided) })
 		}
 	}
-	// Armed, the room's observer of the next content change closes credited, once the drain has
-	// queued what that update parked and before the peer's read loop stores it.
 	var creditArmed atomic.Bool
 	credited := make(chan struct{})
 	service.afterCreditUpdate = func(room string) {
@@ -223,8 +204,6 @@ func TestParkedBytesAStoreErrorOtherThanTheCloseFailsTheRoom(t *testing.T) {
 		t.Fatalf("alice's browser loaded no room of %s that lists an instance, so nothing below is typed into one", artifactID)
 	}
 
-	// Alice's update: a paragraph the room takes, and another client's edit that waits for a
-	// predecessor the room never received, which the room parks.
 	_, paragraph := peerEdit(t, live, appendBlocks(t, "typed while open\n"))
 	other := crdt.New(crdt.WithClientID(8))
 	otherText := other.GetText("t")

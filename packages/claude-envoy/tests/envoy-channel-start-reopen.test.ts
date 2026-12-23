@@ -1,10 +1,3 @@
-// A connection that closes for good after the start's dial and before the start's flush reaches
-// the server: neither Claude Code nor Codex starts a channel server again, so a start that failed
-// here would leave the session without Envoy for its life. The connection is replaced instead, as
-// one lost while the session runs is, and the session starts on the new one. nats.js closes a
-// connection for good on a repeated authorization refusal under an nkey seed, which
-// `FakeNatsServer.closeClients` sends; the hub stops answering PINGs as the start reads the
-// listener's interests, the step before its flush, so the flush is waiting when the close lands.
 import { expect, test } from "bun:test"
 import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
@@ -43,7 +36,6 @@ const HOSTS: readonly Host[] = [
   },
   {
     name: "Codex",
-    // A Codex thread id, in the shape Codex gives one.
     sessionId: "019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5d",
     args: ["--host", "codex"],
     env: (stateDirectory) => ({ PLUGIN_DATA: stateDirectory }),
@@ -118,18 +110,12 @@ for (const host of HOSTS) {
         "the close taken up and a replacement dial refused",
         async () => stderr().includes(`${CLOSED}; dialing a new one`) && stderr().includes(GAVE_UP),
       )
-      // Nothing was registered. A registration with no relay subject is refused naming why,
-      // and the session is not told that it receives nothing: until the session's first
-      // accepted registration, that is the start race, held for its bound
-      // (`INBOUND_FIRST_OPEN_BOUND_MS`).
       await whileRunning(run, "a registration refused naming why", async () =>
         stderr().includes("because its relay subject could not be opened: Authorization Violation"),
       )
       expect(count(stderr(), RECEIVES_NOTHING)).toBe(0)
       expect(run.sessions).toEqual([])
 
-      // The hub admits again: the session registers with its relay on a new connection. It was
-      // told nothing of the outage, so it is told nothing of its end.
       broker.refuseConnects = false
       broker.answerPings = true
       await whileRunning(
@@ -151,12 +137,6 @@ for (const host of HOSTS) {
       expect(run.server.exitCode).toBeNull()
       expect(stderr()).not.toContain("channel server failed")
 
-      // The control of the counts above: the same outage after the session's first accepted
-      // registration is no start race. The hub closes the connection for good and refuses each
-      // dial for a while, so a registration finds no relay subject and the session is told at
-      // once: the row requires it within a quarter of the start race's bound, so a loss held as
-      // the start race fails here. The hub admits again, and the accepted registration tells the
-      // session that it receives again.
       broker.refuseConnects = true
       await broker.closeClients()
       const closed = performance.now()
@@ -188,13 +168,6 @@ for (const host of HOSTS) {
         "the close taken up and a replacement dial refused",
         async () => stderr().includes(`${CLOSED}; dialing a new one`) && stderr().includes(GAVE_UP),
       )
-      // The hub turns from refusing each dial to holding the next one. A dial it greeted while it
-      // refused can have its CONNECT on the way as it turns. Were refusals lifted first, that
-      // CONNECT would be admitted, and with PINGs unanswered (`startWithPendingFlush`) its
-      // handshake would wait out the dial's own timeout (`NATS_DIAL_TIMEOUT_MS`, 10 s) before the
-      // held dial came. So the hub holds first, and stops refusing only once no dial it greeted is
-      // left open. The row turns as the hub greets a dial, before that dial's CONNECT can arrive,
-      // so each run meets that dial.
       const greetedAt = broker.connections
       await settled(
         "a dial the hub greets while it refuses",
@@ -218,8 +191,6 @@ for (const host of HOSTS) {
       })
 
       server.kill("SIGTERM")
-      // Bounded, so a server the stop does not end fails here by name rather than at the row's
-      // timeout.
       const exited = await Promise.race([
         server.exited,
         Bun.sleep(PROCESS_WAIT_MS).then(() => "still running" as const),

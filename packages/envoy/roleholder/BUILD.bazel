@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "roleholder_test",
+    size = "small",
     srcs = ["roleholder_test.go"],
     embed = [":roleholder"],
 )

@@ -53,7 +53,6 @@ export const ROUTE_LOADERS = {
     import("./features/document/DocumentPage").then((module) => module.DocumentPage),
   settings: () => import("./features/settings/SettingsPage").then((module) => module.SettingsPage),
   delivery: () => import("./features/delivery/DeliveryPage").then((module) => module.DeliveryPage),
-  pipeline: () => import("./features/delivery/PipelinePage").then((module) => module.PipelinePage),
   person: () => import("./features/people/PersonPage").then((module) => module.PersonPage),
 } satisfies Record<LazyRouteId, () => Promise<RouteComponent>>;
 

@@ -16,11 +16,6 @@ import (
 	"time"
 )
 
-// report reduces load.sh's samples into its report (README.md, "The report"): each phase's apply and
-// park rates and batch p99, the lag curve, the 10x catch-up and the rebind, with three verdicts.
-// Histograms and counters are cumulative, so a phase's figures are its last sample less its first.
-// A missing sample, metric or snapshot is UNKNOWN, never a zero: report prints "UNKNOWN: <why>",
-// writes no report and answers 2. It answers 1 when a verdict fails and 0 when every verdict passes.
 func report(args []string, stdout io.Writer) int {
 	flags := flag.NewFlagSet("report", flag.ContinueOnError)
 	flags.SetOutput(stdout)
@@ -67,12 +62,10 @@ func report(args []string, stdout io.Writer) int {
 	return 0
 }
 
-// unknownError is a reason the report cannot judge the run.
 type unknownError string
 
 func (e unknownError) Error() string { return string(e) }
 
-// sample is one line of the sampler's output.
 type sample struct {
 	Time     string `json:"time"`
 	Phase    string `json:"phase"`
@@ -91,8 +84,6 @@ type sample struct {
 	at   time.Time
 }
 
-// liveSnapshot is load.sh's reading, after the rebind, of the live CI deliveries Dispatch has
-// neither applied nor parked: how many were sent, how many are pending, and the oldest's age.
 type liveSnapshot struct {
 	Count         int64   `json:"count"`
 	Pending       int64   `json:"pending"`
@@ -141,7 +132,6 @@ type reportResult struct {
 	Rebind             rebind                  `json:"rebind"`
 }
 
-// stampOf reads load.sh's RFC 3339 stamps, nanoseconds or fewer.
 func stampOf(s string) (time.Time, error) { return time.Parse(time.RFC3339Nano, s) }
 
 func reduce(samplesPath, phasesPath, backlogPath string, limit int64) (reportResult, error) {
@@ -233,9 +223,6 @@ func reduce(samplesPath, phasesPath, backlogPath string, limit int64) (reportRes
 	if err != nil {
 		return reportResult{}, err
 	}
-	// A sample proves the catch-up only where the intake holds dispatch-ci (bound 1) and the broker
-	// reads nothing pending and nothing awaiting an acknowledgement: an intake that loses its hold
-	// writes a lag of 0 and bound 0 with work still pending (delivery/ci_event_intake.go).
 	result.Verdicts["lag_zero_within_10m_of_10x"] = "FAIL"
 	for _, s := range samples {
 		if s.at.Before(peak) || s.at.After(peak.Add(10*time.Minute)) {
@@ -307,7 +294,6 @@ func verdict(pass bool) string {
 	return "FAIL"
 }
 
-// gapAbove reports whether two samples next to each other are further apart than limit.
 func gapAbove(in []sample, limit time.Duration) bool {
 	for i := 1; i < len(in); i++ {
 		if in[i].at.Sub(in[i-1].at) > limit {
@@ -369,7 +355,6 @@ func readMarks(path string) (map[[2]string]time.Time, error) {
 	return marks, nil
 }
 
-// metric sums every sample of name in text, any labels; false where text holds none.
 func metric(text, name string) (float64, bool) {
 	sum, found := 0.0, false
 	for _, line := range strings.Split(text, "\n") {
@@ -389,7 +374,6 @@ func metric(text, name string) (float64, bool) {
 	return sum, found
 }
 
-// counter is metric, with a counter declared (# TYPE) and not yet sampled read as 0.
 func counter(text, name string) (float64, bool) {
 	if v, ok := metric(text, name); ok {
 		return v, true
@@ -402,7 +386,6 @@ func counter(text, name string) (float64, bool) {
 
 var bucketBound = regexp.MustCompile(`le="([^"]+)"`)
 
-// buckets are the apply histogram's cumulative counts by upper bound, +Inf as math.Inf(1).
 func buckets(text string) map[float64]float64 {
 	out := map[float64]float64{}
 	for _, line := range strings.Split(text, "\n") {
@@ -424,9 +407,6 @@ func buckets(text string) map[float64]float64 {
 	return out
 }
 
-// p99 is the 99th percentile of the applies between two samples, interpolated in its bucket, or
-// {"above_seconds": b} where it falls in the +Inf bucket above b; nil where the histogram is missing,
-// went back or holds no apply.
 func p99(before, after string) map[string]any {
 	left, right := buckets(before), buckets(after)
 	inf := math.Inf(1)

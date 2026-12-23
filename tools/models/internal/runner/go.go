@@ -37,11 +37,6 @@ func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm strin
 		used   report.Usage
 		err    error
 	}
-	// Each Go check is a group of its own, so checks of one package run side by side as checks of
-	// different packages do: each go test is a process of its own, in a tree of its own, and each
-	// test binary names its own database template (testdb.RandomName). The fuzz checks are one
-	// group, run one after another, since each fuzz binary takes a worker for every CPU the process
-	// may use (CPUs).
 	groups := make([][]int, 0)
 	fuzzGroup := -1
 	for i, test := range m.GoTests {
@@ -69,25 +64,15 @@ func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm strin
 		workers.Go(func() {
 			for group := range queue {
 				for _, i := range group {
-					// An interrupt starts no later check, and the check it cut
-					// short records no row; a limit still runs each check, which
-					// records NORESULT.
 					if err := interruptErr(ctx); err != nil {
 						results[i].err = err
 						continue
 					}
-					// Workers own their event buffers and write to no lane; the
-					// ordered emitter alone hands rows, timings, events and console
-					// output to the session's lane or results.
 					local := *s
 					local.lane = nil
 					local.results = report.Run{}
 					var output bytes.Buffer
 					local.Stdout = &output
-					// A check the interrupt cut short returns the interrupt; one
-					// whose processes ran to their end keeps its row, though the
-					// interrupt lands before it returns. Each check has a meter of
-					// its own.
 					type checked struct {
 						row report.Row
 						err error
@@ -107,7 +92,7 @@ func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm strin
 		result := results[i]
 		if result.err != nil {
 			interrupted = cmp.Or(interrupted, result.err)
-			continue // Leave out the check the interrupt cut short, and each one it stopped from starting.
+			continue
 		}
 		if result.row.Model == "" {
 			continue
@@ -250,11 +235,6 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 			return row, nil
 		}
 		fmt.Fprintf(s.Stdout, "Go fuzz corpus: %s (%d entries, %d bytes)\n", cacheCorpus, count, size)
-		// A fuzz worker for every CPU this process may use (CPUs): by default Go starts one for
-		// each CPU it counts, and it counts a box's every CPU where a cgroup above the process's
-		// own grants fewer. Never the entry's subtest limit, Parallel. GOMAXPROCS goes with them,
-		// since each worker is a Go process whose scheduler and garbage collector size themselves
-		// from it; the env is this call's own (goEnv), and only the go test below reads it now.
 		argv = append(argv, "-fuzz", pattern, "-fuzztime", fuzz, "-timeout=0", "-parallel", strconv.Itoa(CPUs))
 		env["GOMAXPROCS"] = strconv.Itoa(CPUs)
 		extra, _ := time.ParseDuration(fuzz)
@@ -267,8 +247,6 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 		}
 	}
 	out := capture(append(argv, pkg), timeout, true)
-	// The process's own outcome says whether the interrupt stopped it: a test
-	// that exited on its own keeps its outcome, though the interrupt lands now.
 	if out.Problem == checker.Interrupted {
 		return report.Row{}, context.Canceled
 	}
@@ -290,18 +268,6 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	return row, nil
 }
 
-// goEnv is the environment of a model's Go test in its scratch tree at depth, the depth the
-// session's options name: the session's own, with GOWORK at the tree's own workspace, which tree()
-// writes for every tree it builds for a Go test, MODELS_DEPTH at the depth's name, the trace cache
-// under the session's work directory, the scratch paths of the depth's Go inputs, the Lean
-// executable where there is one, and the depth's seeds and cases in place of any the caller set.
-// Both the checks of run and the go test with which BuildGo fills the cache get it. BuildGo
-// always runs at deep, so with run --depth deep what they share is the tree's workspace, the
-// depth's name, its Go inputs, seeds and cases; a run at ci gets the ci depth's name, Go inputs,
-// seeds and cases instead, and its Go inputs leave out the deep-only ones (manifest.InputAt). The
-// session's own environment and the executable differ: run's adds NO_COLOR, FORCE_COLOR and a
-// Quint run's pinned tools (run.go:76-90), and run passes the Lean executable, where BuildGo
-// starts from the caller's environment and passes none.
 func (s *session) goEnv(m manifest.Model, tree, exe string, depth manifest.Depth) checker.Env {
 	env := maps.Clone(s.env)
 	env["GOWORK"] = filepath.Join(tree, "go.work")
@@ -326,28 +292,14 @@ func (s *session) goEnv(m manifest.Model, tree, exe string, depth manifest.Depth
 	return env
 }
 
-// goCommand is a go command over a Go test entry, with its build tags.
 func goCommand(test manifest.GoTest, subcommand string, args ...string) []string {
 	return append(append([]string{"go", subcommand}, selection.GoTags(test.Tags)...), args...)
 }
 
-// goTestCommand is the go test command line of an entry, built here for every caller, so a flag
-// added for one is in the other's build and both read the build cache entries the other filled.
-// Each caller adds what it does with the binary: -list to list its tests, -json and -run to run
-// them, and BuildGo -run '^$' to start it running none. Each check builds in a tree of its own, and
-// without -trimpath go keys every compiled package of the tree on its directory
-// (cmd/go/internal/work buildActionID), so no tree would reuse what another compiled, nor what
-// BuildGo compiled.
 func goTestCommand(test manifest.GoTest, args ...string) []string {
 	return append(goCommand(test, "test", "-trimpath", "-count=1"), args...)
 }
 
-// goTime splits a go test command's time at the start event it prints once the test binary is
-// built and linked and its run begins (cmd/go's runTestActor makes test2json's converter then):
-// before it go built, after it the binary ran. Nil where there is no run to report: the command
-// never started, printed no start event (as when the limit stopped it while it still built), or
-// failed to build, which go reports with a start event of its own that no binary follows. Nil
-// too for a start a clock step put outside the span the command was measured over.
 func goTime(out checker.Output) *report.GoTime {
 	if out.Started.IsZero() || out.Elapsed == nil {
 		return nil

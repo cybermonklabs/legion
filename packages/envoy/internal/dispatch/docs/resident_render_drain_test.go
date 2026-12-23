@@ -101,8 +101,6 @@ func TestConcurrentFirstReadsOfOneVersionShareOneBuild(t *testing.T) {
 	peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
 	blockID := residentTargetBlockID(t, peer)
 	peer.editTree(replaceRun(residentTarget, changed))
-	// Wait for the room's cursor to catch up before starting any reads. A read that sees a
-	// newer stored head while the append is landing bypasses the resident build.
 	waitForLandedAppends(t, service, id)
 	want := residentReadOracle(t, strings.Replace(prose, residentTarget, changed, 1), blockID)
 
@@ -182,7 +180,6 @@ func TestConcurrentFirstReadsOfOneVersionShareOneBuild(t *testing.T) {
 	}
 }
 
-// A base without the resident cache must compile this test but cannot run its counter wait.
 func requireResidentReadCounter(t *testing.T, service *Service, name string) func() int64 {
 	t.Helper()
 	read, ok := residentReadCounter(t, service, name)

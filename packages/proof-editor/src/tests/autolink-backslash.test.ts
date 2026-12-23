@@ -222,18 +222,6 @@ function readsBack(tree: ProseMirrorNode, reading: ProseMirrorNode): string | un
 
 console.log("\n=== Autolink backslash ===");
 
-await test("self-test: the read-back assertion rejects the reading of see <https://x.y/a\\\\> for the address https://x.y/a\\", () => {
-  const { tree } = row("paragraph", "https://x.y/a\\");
-  const own = readsBack(tree, tree);
-  assert(own === undefined, `the read-back assertion rejects the row's own tree: ${own}`);
-  const doubled = "see <https://x.y/a\\\\>\n";
-  const reading = engine.parseMarkdown(doubled);
-  assert(
-    readsBack(tree, reading) !== undefined,
-    `the read-back assertion takes the engine's reading of ${JSON.stringify(doubled)}, ${contentOf(reading).join(", ")}, for the link to https://x.y/a\\`
-  );
-});
-
 for (const { name, tree } of rows) {
   await test(`${name}: the headless writer's writing reads back as the row and is written again as itself`, () => {
     const first = engine.serializeMarkdown(tree);

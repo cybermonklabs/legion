@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-// scheduleSegment is one segment of a -schedule: a load factor held for a duration. The factor
-// multiplies the step's -events and -requests.
 type scheduleSegment struct {
 	Factor    float64 `json:"factor"`
 	DurationS float64 `json:"duration_s"`
@@ -112,9 +110,6 @@ type rateSegment struct {
 	rate float64
 }
 
-// ratePlan is the open loop's rate plan for a base (1x) rate: the warm-up at 1x from start, then
-// each schedule segment from the window start on at its factor. With no schedule it is the base
-// rate from start on, so the generator draws the arrivals it draws without -schedule.
 func ratePlan(base float64, start, winStart time.Time, s schedule) []rateSegment {
 	plan := []rateSegment{{from: start, rate: base}}
 	at := winStart
@@ -125,10 +120,6 @@ func ratePlan(base float64, start, winStart time.Time, s schedule) []rateSegment
 	return plan
 }
 
-// nextArrival is the arrival after t of an inhomogeneous Poisson process whose rate the plan
-// gives, from e, an exponential draw of mean 1: the time at which the plan's integrated rate from
-// t reaches e. In a single segment of rate r it is t + e/r, the homogeneous schedule's step.
-// The second result is false when no arrival comes (every rate from t on is 0).
 func nextArrival(plan []rateSegment, t time.Time, e float64) (time.Time, bool) {
 	i := 0
 	for i+1 < len(plan) && !plan[i+1].from.After(t) {

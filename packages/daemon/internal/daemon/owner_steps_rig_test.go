@@ -34,10 +34,12 @@ import (
 )
 
 // ownerStepsRig is the walk's rig over issues whose owner gives their plan before their work
-// starts, with the id of each issue's spec, its primary document, by issue.
+// starts, with the id of each issue's spec, its primary document, by issue, and the role files its
+// GitHub serves for liveRepo, by role (servingRoleFile).
 type ownerStepsRig struct {
 	*stepRecordsRig
-	specs map[string]string
+	specs     map[string]string
+	roleFiles map[claim.Role]func() string
 }
 
 // stepAnswer is how the agent of one step of a walk answers: pass, or fail, a tester's verdict

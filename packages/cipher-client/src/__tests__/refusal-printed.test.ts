@@ -7,20 +7,14 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 
 const moduleDirectory = temporaryDirectories("refusal-printed", { root: bunModuleRoot() });
 
-// The policy's own refusal prints as the broker wrote it, and a broker can echo the subject token
-// in it. A host prints the error itself, not only its reason line: pi-envoy's console.warn of the
-// error, and Bun's print of an uncaught one. The error's own text is scrubbed where it is made, so
-// neither print carries the token (#4140, S1 at cb4949936a).
 const LIBRARY =
   "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed.";
-// The broker's own audience refusal, its slot filled with the subject token it was sent.
 const refusalEchoing = (subject: string) =>
   `${LIBRARY} The subject token was refused: the subject token was not minted for ${subject}, which is the audience this broker accepts from https://kubernetes.default.svc.`;
 
 async function printRefusal(mode: "warning" | "uncaught") {
   const subject = `eyJ${randomBytes(48).toString("base64url")}`;
   const script = join(moduleDirectory(), "print.ts");
-  // Bun prints source lines around an uncaught throw. Pass the canary in the environment.
   await writeFile(
     script,
     [

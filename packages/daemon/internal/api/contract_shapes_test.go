@@ -51,10 +51,10 @@ import (
 // that field, so a record below 56 admits two values where this daemon's own admits three, and a
 // body carrying the third below 56 is red here. The other is the roles' band
 // (withoutDeploymentRoleClaims, withoutDeploymentRoles). Below deploymentRolesContract's entry it
-// drops each entry of a role of the deployment and serves an issue at `step` as `implementing`.
-// The table declares those role fields with Legion's six and the phase fields with `step` from
-// that entry (answers.go's EnumeratedFields). So a body carrying such a role, or `step` below the
-// entry, is red here too.
+// drops each entry of a role that is none of Legion's six and serves an issue at `step` as
+// `implementing`. The table declares those role fields with Legion's six and the phase fields with
+// `step` from that entry (answers.go's EnumeratedFields). So a body carrying such a role, or
+// `step` below the entry, is red here too.
 // state_caller_test.go and state_deployment_roles_test.go hold the dropping itself, entry by
 // entry.
 //
@@ -374,10 +374,9 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 			}}},
 		},
 		LastPause: &last,
-		// This fixture carries both kinds of configured role prompts. Only the built-in step
-		// roles' prompt files need to exist at load.
-		Settings: rolePromptFileSettings(t, t.TempDir(), shapeSettingsFile+
-			"roles: {checker: {type: testing, prompt_file: checker.md, model: checker-model, github_app: review}}\nrole_types: [security]\n"),
+		// This fixture carries the built-in step roles' prompt files (role_prompt_files), which
+		// need to exist at load, a type of the deployment's own and a listed model.
+		Settings: rolePromptFileSettings(t, t.TempDir(), shapeSettingsFile+"role_types: [security]\nmodels: [checker-model]\n"),
 	}
 }
 
@@ -411,9 +410,10 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 //
 // Its settings are the maximal kubernetes file with a sandbox block that sets every member but
 // `type` (sandboxSettingsBlock), which no other body carries: populatedState's and pausedState's
-// settings are that file with `dispatch_token_broker` turned on and the checker, the role their
-// issues at step name, added to `roles`, and stay so because the state golden is written from
-// them, and operatorClaimState's and
+// settings are that file with `dispatch_token_broker` turned on and the model of the checker, the
+// role of the plan their issues at step name, listed under `models` (internal/daemon's
+// populatedDeployment), and stay so because the state golden is written from them, and
+// operatorClaimState's and
 // stateCarryingTheRestOfTheShape's are a tmux file's. They carry `dispatch_token_broker` too,
 // turned on in the loaded configuration, since the file names `dispatch_token_file`, which the
 // loader refuses beside the setting.
@@ -2119,7 +2119,7 @@ func TestTheGateCatchesAShapeChangeWithNoServingDown(t *testing.T) {
 		}
 	})
 
-	t.Run("a deployment role served below the entry, its drop taken away", func(t *testing.T) {
+	t.Run("a role of an issue's plan served below the entry, its drop taken away", func(t *testing.T) {
 		// The control of the drop (shaping.go's withoutDeploymentRoleClaims): this build's own
 		// entries, with the band of deploymentRolesContract's entry keeping every stranded claim,
 		// waiting wake and pause stop, as a daemon that opened the four role rows and left the drop

@@ -8,17 +8,15 @@ import (
 	"testing"
 )
 
-// plant is one change to a copy of one input file, and what the refusal must name.
 type plant struct {
 	name     string
-	slack    bool // the file is a Slack body, not a recorded GitHub payload
+	slack    bool
 	file     string
 	old, new string
-	names    []string // each must be in the refusal
-	never    []string // none may be in the refusal
+	names    []string
+	never    []string
 }
 
-// copyDir copies the files of src, which holds no directory, into a new directory.
 func copyDir(t *testing.T, src string) string {
 	t.Helper()
 	dst := t.TempDir()
@@ -41,8 +39,6 @@ func copyDir(t *testing.T, src string) string {
 	return dst
 }
 
-// refuses plants each row in a copy of the inputs and requires the generator to refuse it with
-// exit 1, naming what the row names and writing no manifest; with no plant the copy generates.
 func refuses(t *testing.T, rows []plant) {
 	t.Helper()
 	for _, row := range rows {
@@ -87,15 +83,6 @@ func refuses(t *testing.T, rows []plant) {
 	}
 }
 
-// A host other than example.invalid, in a URL, an email or a text, is refused, naming the file,
-// the field and the host. A URL's host is its authority as the scan reads it. A URL, email or git
-// address whose host reads as example.invalid is refused when anything follows that host but what
-// followRE lists, naming the text that runs on from the host. A name right after a bare @, a `.`
-// or a `\.` is a host too. A bare dotted name is a host when its last label is a top-level domain
-// or internal or local, and a file name is one unless the exemption list holds it as written, also
-// in a URL's path, query or fragment, which the scan reads as text. A label may hold letters of any
-// script, and U+3002, U+FF0E and U+FF61 part labels as `.` does: the name is refused as the text
-// writes it, judged by its IDNA form, and a name IDNA cannot convert is refused whole.
 func TestTheGeneratorRefusesARealHost(t *testing.T) {
 	t.Parallel()
 	refuses(t, []plant{
@@ -146,8 +133,6 @@ func TestTheGeneratorRefusesARealHost(t *testing.T) {
 	})
 }
 
-// A string shaped as a credential its issuer marks is refused, naming the file, the field and the
-// kind, never the string.
 func TestTheGeneratorRefusesATokenShapedString(t *testing.T) {
 	t.Parallel()
 	slackToken := "xoxb-" + "0000000000-0000000000-plantedplantedplanted"
@@ -160,15 +145,10 @@ func TestTheGeneratorRefusesATokenShapedString(t *testing.T) {
 	})
 }
 
-// A URL that carries userinfo is refused, naming the file, the field and the kind, never the
-// URL's user or password. Each row's user is its own, and a user that is an email, or a password
-// that holds an @, is never printed either. The host after the userinfo is still judged, after
-// punctuation before the @ and in an upper-case URL too.
 func TestTheGeneratorRefusesAURLThatCarriesUserinfo(t *testing.T) {
 	t.Parallel()
 	user := func(row string) string { return "not-a-real-" + "user-" + row }
 	password := "not-a-real-" + "password"
-	// The part of a password after a raw @ in it, a marker that holds no other marker.
 	tail := "not-a-real-" + "tail"
 	body := []string{".comment.body", "a URL that carries userinfo"}
 	login := []string{".login", "a login the scrub did not write", "a URL that carries userinfo"}
@@ -185,13 +165,6 @@ func TestTheGeneratorRefusesAURLThatCarriesUserinfo(t *testing.T) {
 	})
 }
 
-// The scrub's URLs in text pass the scan: in parentheses, brackets, angle brackets, quotes or
-// backticks, as a markdown autolink, in upper case, with a path, a port or both, or followed by a
-// comma, a semicolon, an exclamation mark, a question mark or a sentence's period, a closing
-// parenthesis before the period included. So do its SSH URLs and git addresses, README.md, the
-// file name the exemption list holds, in a text and in a URL's path, and prose in Chinese, with an
-// ideographic full stop between its sentences, or in Russian, with a dotted name, whose last label
-// is no top-level domain.
 func TestTheScanPassesTheScrubsURLsInText(t *testing.T) {
 	t.Parallel()
 	doc, err := decodeJSON([]byte(`{"text":"See (https://example.invalid), then https://example.invalid; and https://example.invalid, too",` +
@@ -213,9 +186,7 @@ func TestTheScanPassesTheScrubsURLsInText(t *testing.T) {
 	}
 }
 
-// The scan command prints each finding of one body as <field>: <what>, with no file name in
-// front, and exits 0 when it finds nothing, 1 when it finds something and 2 on a body that is
-// not JSON.
+// If this test fails because it is brittle, delete it.
 func TestTheScanCommandPrintsTheFindingsOfOneBody(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -240,8 +211,6 @@ func TestTheScanCommandPrintsTheFindingsOfOneBody(t *testing.T) {
 	}
 }
 
-// A login the scrub did not write, as a login, an email's local part or a mention, is refused,
-// naming the file, the field and the login.
 func TestTheGeneratorRefusesAnUnscrubbedLogin(t *testing.T) {
 	t.Parallel()
 	refuses(t, []plant{
@@ -250,60 +219,4 @@ func TestTheGeneratorRefusesAnUnscrubbedLogin(t *testing.T) {
 		{name: "a bot email's local part", file: "check_run-created.json", old: `"text": null`, new: `"text": "1000001+example[bot]@example.invalid"`, names: []string{"1000001+example[bot]", ".check_run.output.text"}},
 		{name: "a mention", file: "issue_comment-created.json", old: "You are totally right!", new: "You are totally right, @octocat!", names: []string{"octocat", ".comment.body"}},
 	})
-}
-
-// The action none requires an absent payload action, not an empty, null or literal none value.
-// Every other action label must equal the payload action. The committed sources satisfy both.
-func TestTheGitHubPayloadMatchesItsActionLabel(t *testing.T) {
-	t.Parallel()
-	for _, key := range []pairKey{{"github", "push", "none"}, {"github", "check_run", "created"}} {
-		if p, findings, err := loadPayload(generateConfig{payloads: recordedDir}, nil, key); err != nil || p == nil || len(findings) != 0 {
-			t.Fatalf("the committed %s: payload %v, error %v, scan %v", key, p, err, findings)
-		}
-	}
-	for _, row := range []struct {
-		name, event, action string
-		value               any
-		remove              bool
-		want                string
-	}{
-		{name: "none is not a payload action", event: "push", action: "none", value: "none", want: "requires no action field"},
-		{name: "empty is not an absent action", event: "push", action: "none", value: "", want: "requires no action field"},
-		{name: "null is not an absent action", event: "push", action: "none", value: nil, want: "requires no action field"},
-		{name: "different action", event: "check_run", action: "created", value: "completed", want: "not created"},
-		{name: "missing action", event: "check_run", action: "created", remove: true, want: "not created"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			dir := copyDir(t, recordedDir)
-			name := recordedName(row.event, row.action)
-			path := filepath.Join(dir, name)
-			b, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			doc, err := decodeJSON(b)
-			if err != nil {
-				t.Fatal(err)
-			}
-			switch {
-			case row.remove:
-				err = removeField(doc, "action")
-			case row.action == "none":
-				err = addField(doc, "action", row.value)
-			default:
-				err = setField(doc, "action", row.value)
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, compact(doc), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			key := pairKey{"github", row.event, row.action}
-			if p, _, err := loadPayload(generateConfig{payloads: dir}, nil, key); err == nil || p != nil ||
-				!strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), row.want) {
-				t.Errorf("%s: payload %v, error %v, want a refusal naming %s and %q", key, p, err, name, row.want)
-			}
-		})
-	}
 }

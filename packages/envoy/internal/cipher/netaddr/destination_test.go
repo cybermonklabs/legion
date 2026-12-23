@@ -37,25 +37,18 @@ var neverRows = []struct{ addr, want string }{
 	{"255.255.255.255", neverCast}, {"::ffff:255.255.255.255", neverCast},
 	{"0.0.0.1", neverThisNet}, {"0.255.255.255", neverThisNet}, {"::ffff:0.1.2.3", neverThisNet},
 	{"fd20:ce::254", neverMetadata}, {"fd00:ec2::254", neverMetadata}, {"fd20:ce::254%eth0", neverMetadata},
-	// NAT64 (64:ff9b::/96) of 169.254.169.254, 127.0.0.1, 0.0.0.1, 224.0.0.1, 255.255.255.255, the
-	// private 10.0.0.5 and the public 8.8.8.8: whatever it carries, no Service has such an address.
 	{"64:ff9b::a9fe:a9fe", neverCarries}, {"64:ff9b::7f00:1", neverCarries}, {"64:ff9b::1", neverCarries},
 	{"64:ff9b::e000:1", neverCarries}, {"64:ff9b::ffff:ffff", neverCarries}, {"64:ff9b::a00:5", neverCarries},
 	{"64:ff9b::808:808", neverCarries},
-	// 6to4 (2002::/16).
 	{"2002:a9fe:a9fe::1", neverCarries}, {"2002:7f00:1::1", neverCarries}, {"2002:a00:5::1", neverCarries},
-	// IPv4-compatible (::/96).
 	{"::a9fe:a9fe", neverCarries}, {"::7f00:1", neverCarries}, {"::a00:5", neverCarries},
-	// Teredo (2001::/32): a server of 169.254.169.254, and a client of 169.254.169.254 (the last 32
-	// bits inverted).
 	{"2001:0:a9fe:a9fe::1", neverCarries}, {"2001:0:4136:e378::5601:5601", neverCarries},
-	// IPv4-translated (::ffff:0:0:0/96, RFC 2765) of 169.254.169.254, 127.0.0.1 and the private
-	// 10.0.0.5; and ISATAP (an interface identifier 0:5efe or 200:5efe, RFC 5214) under a public,
-	// a unique-local and a 6to4 /64, carrying 169.254.169.254, 10.0.0.5 and 8.8.8.8.
+	{"2001:0:7f00:1::", neverCarries}, {"2001:0:a00:5:0:0:80ff:fffe", neverCarries},
+	{"2001:0:5db8:d822::f5ff:fffa", neverCarries},
 	{"::ffff:0:a9fe:a9fe", neverCarries}, {"::ffff:0:7f00:1", neverCarries}, {"::ffff:0:a00:5", neverCarries},
 	{"2606:4700:4700:1:0:5efe:a9fe:a9fe", neverCarries}, {"2606:4700:4700:1:200:5efe:808:808", neverCarries},
-	{"fd12:3456::5efe:a00:5", neverCarries}, {"2002:808:808:1:0:5efe:a9fe:a9fe", neverCarries},
-	// The local-use translation prefix (64:ff9b:1::/48), whatever it seems to carry.
+	{"fd12:3456::5efe:a00:5", neverCarries}, {"fd00::5efe:a00:5", neverCarries}, {"fd00::200:5efe:a00:5", neverCarries},
+	{"2002:808:808:1:0:5efe:a9fe:a9fe", neverCarries},
 	{"64:ff9b:1::a9fe:a9fe", neverLocalUse}, {"64:ff9b:1::a00:5", neverLocalUse}, {"64:ff9b:1:ffff:ffff:ffff:ffff:ffff", neverLocalUse},
 }
 

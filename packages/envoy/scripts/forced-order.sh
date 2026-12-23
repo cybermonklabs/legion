@@ -15,8 +15,10 @@
 # where the hooked version requires a later one: 2.10.29 adds go.uber.org/automaxprocs and
 # changes no other version. A workspace that does not use the module, or that replaces a
 # module with a directory, is refused. Replacements whose targets are module versions remain in
-# the copied workspace. A module whose go.mod replaces nats-server is refused because the hooked
-# copy would take the replacement's place.
+# the copied workspace. A module whose build replaces nats-server with a directory is refused,
+# since the hooks patch a released module. One whose build replaces it with a module version (the
+# nats-server fork's release) is hooked at that version: without -server, the script copies the
+# replacement module, and the hooked copy's replace takes the replacement's place.
 # A module with no workspace builds on a copy of its go.mod with the replace added (go test
 # -modfile, which go refuses in a workspace).
 # The script reads go's JSON (go work edit -json, go list -m -json, go mod download -json) with jq. Nothing else of
@@ -25,9 +27,11 @@
 #
 #   -C <module dir>  the Go module to test, as `go -C` takes it (relative to the caller's
 #                    directory); packages/envoy by default. The packages are relative to it.
-#   -server <v>      the nats-server the tests link; by default the version the build links
-#                    (2.15.4 today, the clustered hub's), and 2.10.29 is the other hooked
-#                    version. A version testdata/hooked
+#   -server <v>      the nats-server the tests link; by default the one the build links: the
+#                    module version that replaces nats-server where the build replaces it (the
+#                    nats-server fork's release, whose VERSION is 2.15.4, today), and otherwise the
+#                    version it requires. 2.10.29, the other hooked version, is always the upstream
+#                    release. A version testdata/hooked
 #                    has no directory for is refused, so a module that moves to a new
 #                    nats-server fails here until its hooks are ported, and so is an empty one,
 #                    so a step written `-server "$V"` with V unset does not test the default.
@@ -210,15 +214,28 @@ else
 fi
 flags=(${modflags[@]+"${modflags[@]}"} -tags odatrace -race)
 # The version the build requires, and the module that replaces it, if any: for a replaced module
-# go list's .Version is the requirement, not what the build links, and the hooked copy's replace
-# below would take the replacement's place, so a module that replaces nats-server is refused.
+# go list's .Version is the requirement, and the replacement is what the build links. A replacement
+# that is a directory is refused, since the hooks patch a released module. A replacement that is a
+# module version is what the default (no -server) hooks; its server/const.go must declare the
+# required version, which the check after the copy holds it to.
 listed="$("${go_cmd[@]}" list ${modflags[@]+"${modflags[@]}"} -m \
   -f '{{.Version}}{{with .Replace}} {{.Path}}{{with .Version}}@{{.}}{{end}}{{end}}' "$nats_server")" ||
   die "go list could not read the nats-server version $build links"
 linked="${listed%% *}"
-[ "$listed" = "$linked" ] ||
-  die "$module's build replaces $nats_server with ${listed#* }: the hooks patch an upstream release, and the hooked copy would replace the replacement, so a replaced nats-server is refused"
-[ -n "$server" ] || server="${linked#v}"
+replacement=""
+if [ "$listed" != "$linked" ]; then
+  replacement="${listed#* }"
+  case "$replacement" in
+    *@*) ;;
+    *) die "$module's build replaces $nats_server with the directory $replacement: the hooks patch a released module, so a nats-server replaced by a directory is refused" ;;
+  esac
+fi
+if [ -z "$server" ]; then
+  server="${linked#v}"
+  source_module="${replacement:-$nats_server@$linked}"
+else
+  source_module="$nats_server@v$server"
+fi
 patch_dir="$hooked/v$server"
 [ -f "$patch_dir/server.patch" ] && [ -f "$patch_dir/zz_measure_write.go" ] ||
   die "no hooks for nats-server $server: $patch_dir holds no server.patch and zz_measure_write.go"
@@ -236,28 +253,29 @@ for point in ${drops[@]+"${drops[@]}"}; do
     die "-drop $point: no hook of nats-server $server reports \"$point\"; its points are $(paste -sd ' ' <<<"$points")"
 done
 
-# nats-server's tree, read where the module cache extracted it: `go list -m -json` names that
+# The source's tree ($source_module: the replacement module, or nats-server at the version),
+# read where the module cache extracted it: `go list -m -json` names that
 # directory and fetches nothing. `go mod download` fetches the module's zip whenever the cache holds
 # none (cmd/go/internal/modcmd/download.go calls DownloadZip), and the CI caches are saved without
 # their zips (.github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips), so it would fetch
 # the zip on every run. It is the fallback, for a version no cache holds (-server 2.10.29, which
-# no build links). Both run from the work directory, where no go.mod is,
+# no build links). Both run from the work directory with no workspace,
 # so the module's own go.sum is not touched.
-source_dir="$(cd "$work" && GOWORK=off go list -m -json "$nats_server@v$server" 2>/dev/null | jq -r '.Dir // empty')" ||
+source_dir="$(cd "$work" && GOWORK=off go list -m -json "$source_module" 2>/dev/null | jq -r '.Dir // empty')" ||
   source_dir=""
 if [ -z "$source_dir" ] || [ ! -d "$source_dir" ]; then
-  (cd "$work" && GOWORK=off go mod download -json "$nats_server@v$server") >"$work/download.json" ||
-    die "go mod download could not fetch $nats_server@v$server"
+  (cd "$work" && GOWORK=off go mod download -json "$source_module") >"$work/download.json" ||
+    die "go mod download could not fetch $source_module"
   source_dir="$(jq -r '.Dir // empty' "$work/download.json")" || die "jq could not read go mod download's answer"
 fi
-[ -n "$source_dir" ] && [ -d "$source_dir" ] || die "neither go list -m nor go mod download found a source for $nats_server@v$server"
+[ -n "$source_dir" ] && [ -d "$source_dir" ] || die "neither go list -m nor go mod download found a source for $source_module"
 copy="$work/nats-server"
 cp -R "$source_dir" "$copy"
 chmod -R u+w "$copy"
 grep -qF "VERSION = \"$server\"" "$copy/server/const.go" ||
-  die "$source_dir is not nats-server $server: its server/const.go declares another VERSION"
+  die "$source_dir ($source_module) is not nats-server $server: its server/const.go declares another VERSION"
 patch --batch --forward --fuzz=0 --no-backup-if-mismatch --quiet -p1 -d "$copy" <"$patch_dir/server.patch" ||
-  die "$patch_dir/server.patch does not apply to nats-server v$server's own files"
+  die "$patch_dir/server.patch does not apply to $source_module's own files"
 # The hooks' declarations, shared by every version, and the version's own state writer.
 cp "$hooked/zz_measure.go" "$copy/server/zz_measure.go"
 cp "$patch_dir/zz_measure_write.go" "$copy/server/zz_measure_write.go"
@@ -287,7 +305,7 @@ if [ -n "$in_workspace" ]; then
 else
   go mod edit -replace="$nats_server=$copy" "$work/go.mod"
 fi
-echo "forced-order.sh: nats-server v$server, hooked by $patch_dir, in $module, built in $build" >&2
+echo "forced-order.sh: nats-server v$server ($source_module), hooked by $patch_dir, in $module, built in $build" >&2
 if [ -n "$preparing" ]; then
   echo "GOWORK=$workfile"
   exit 0

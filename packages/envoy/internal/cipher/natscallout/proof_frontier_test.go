@@ -109,7 +109,7 @@ func TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable(t *test
 		require.True(t, ok, "no message: %v", batch.Error())
 		require.Equal(t, dispatchSubject, msg.Subject())
 		require.Equal(t, payload, string(msg.Data()))
-		<-msgs // Wait for the batch to finish before reading its error.
+		<-msgs
 		require.NoError(t, batch.Error())
 		require.NoError(t, msg.DoubleAck(ctx))
 	})
@@ -124,7 +124,6 @@ func TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable(t *test
 			}{
 				{"$JS.API.CONSUMER.INFO." + name, nil},
 				{"$JS.API.CONSUMER.MSG.NEXT." + name, pull},
-				// Authorization is based on the subject, including for a synthetic ACK.
 				{"$JS.ACK." + name + ".1.1.1.123.0", nil},
 			} {
 				t.Run(attempt.subject, func(t *testing.T) {

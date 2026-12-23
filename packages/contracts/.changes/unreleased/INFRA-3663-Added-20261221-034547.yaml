@@ -1,0 +1,5 @@
+kind: Added
+body: GitHub push payloads preserve the optional force-push flag as a string. Older listeners can omit it.
+time: 2026-12-21T03:45:47Z
+custom:
+  Issue: INFRA-3663

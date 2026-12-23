@@ -95,6 +95,9 @@ func (l *landing) step(ctx context.Context) error {
 	if found.waiting || !l.b.swept[l.s.Repo] {
 		return nil
 	}
+	if len(l.s.Pushes) > 0 && l.s.Pushes[len(l.s.Pushes)-1].isKeyedRetry() {
+		return l.end(ctx, "an earlier keyed retry cannot authorize this landing")
+	}
 	seen, judged := l.b.latest[l.s.Repo]
 	if !judged || seen.evaluation.InputFingerprint == "" || seen.snapshot.DefaultBranch == "" {
 		return nil

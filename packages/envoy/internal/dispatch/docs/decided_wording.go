@@ -18,21 +18,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// decidedWordingEdits finds the wording a decided ask's decision was given on, where a task of an
-// earlier release wrote a document's rewording into the row (LEGION-651): an answered or resolved
-// ask with an ask.edited after its latest ask.answered or ask.resolved not marked quiet, and no
-// ask.opened between, gets that edit's previous wording - the first such edit's - wherever its row
-// asks something else (decidedWordingDiffers). An answer changed after the edit is a decision on
-// the edited wording, so its ask is left as it is, as is a field an older event did not record. An
-// ask.resolved marked quiet (model.AskEventPayload.Quiet) decides nothing: on a closed issue it is
-// an earlier build's rewrite, at the delete or the restore of a document, of the resolution of an
-// ask the close withdrew; no route of this build writes one. Taken for the latest decision, it
-// would leave an edit written between the withdrawal and it before the decision, and the row would
-// keep that edit's wording. Of the ask.answered and ask.resolved events, only such a rewrite
-// carries the key, which is omitted when false, so every other one is distinct from 'true'. $1
-// names the asks it may restore, through their primary key; null, it reads every decided ask.
-// Either way it reads events through events_ask_payload_id (migration 0030); the condition on
-// quiet filters the rows that index returns.
 const decidedWordingEdits = `
 	with decided as (
 		select a.id,
@@ -67,17 +52,6 @@ const decidedWordingPlan = decidedWordingEdits + `
 	where ` + decidedWordingDiffers + `
 	order by a.id`
 
-// decidedWordingRestore is the statement that gives each ask $1 names back its decided wording
-// (decidedWordingEdits), returning the ids it restored. It is idempotent: a row it restored asks
-// its first edit's previous wording, so it writes it no more.
-//
-// $2 is the answer the plan read for each of $1, in the same order, and a row whose answer is no
-// longer that one is left alone. If a writer changes the answer without this transaction's
-// owner lock, Postgres re-checks the row this update waited for against this statement's
-// conditions alone: without the answer among them the restoration would go on, and
-// the parts queued behind it would write the answer the plan read, which is no longer the ask's,
-// and clear owed_at over it. A row the guard leaves alone is not returned, so the restoration is
-// refused (errDecidedWordingsMoved) and rolls back.
 const decidedWordingRestore = decidedWordingEdits + `
 	update asks a
 	set (question, options, multiple, urgency) = (` + decidedWordingColumns + `)
@@ -86,30 +60,18 @@ const decidedWordingRestore = decidedWordingEdits + `
 		and a.id = p.id and a.answer::text is not distinct from p.answer
 	returning a.id::text`
 
-// errDecidedWordingsMoved refuses a restoration whose update restored other asks than its plan
-// read: a decided ask's row or events changed in between, which only a writer holding no owner
-// lock of the asks can do, for example a task of an earlier release during a rolling deploy. The
-// ask's transaction rolls back; the leased runner retries, and the next settlement of the ask's
-// document can restore it too (restoreDocumentDecidedWordings).
 var errDecidedWordingsMoved = errors.New("the decided asks to restore changed between their plan and their restoration")
 
 type restoredWording struct {
-	ask      string
-	document *string
-	block    *string
-	wording  model.AskEditPrevious
-	// answer is the decision the restored wording was given on, which the restore leaves as it
-	// is: the restored ask's parts are read with it beside the wording (restoreWordings).
-	// answerText is that same answer as the row stores it, which the restore's update guards on
-	// so a pod that changed it meanwhile refuses the restoration (decidedWordingRestore).
+	ask        string
+	document   *string
+	block      *string
+	wording    model.AskEditPrevious
 	answer     *model.AskAnswer
 	answerText *string
-	// author is the ask's author, whom the restored texts' short ids resolve for.
-	author model.Actor
+	author     model.Actor
 }
 
-// decidedWordingRollbackTimeout bounds the rollback of a repair that did not commit, on a
-// context of its own because the pass's may have ended.
 const decidedWordingRollbackTimeout = 5 * time.Second
 
 // RestoreDecidedWordings gives every decided ask a task of an earlier release reworded its
@@ -235,12 +197,6 @@ func owedSettlementsOfRestored(ctx context.Context, tx pgx.Tx, wording restoredW
 	return owed, len(copies), nil
 }
 
-// restoreDocumentDecidedWordings runs the same restore for the decided asks loaded and locked
-// for one document, before reconcileAskBlocks compares them with their blocks. It repairs
-// changes by older processes during a roll. When a block still asks the reworded question,
-// reconcileAskBlocks copies the decided wording back and logs
-// "dispatch: wrote a decided ask's wording back into its block". It marks the restored asks'
-// copies owed in the same way as copies of asks it retracts.
 func (s *Service) restoreDocumentDecidedWordings(ctx context.Context, tx pgx.Tx, rows map[string]model.Ask) ([]model.Ask, error) {
 	var decided []string
 	blocks := map[string]string{}
@@ -250,7 +206,6 @@ func (s *Service) restoreDocumentDecidedWordings(ctx context.Context, tx pgx.Tx,
 			blocks[ask.ID] = blockID
 		}
 	}
-	// decidedWordingPlan reads a null $1 as every decided ask, so an empty list never reaches it.
 	if len(decided) == 0 {
 		return nil, nil
 	}
@@ -276,21 +231,6 @@ func (s *Service) restoreDocumentDecidedWordings(ctx context.Context, tx pgx.Tx,
 	return asks, nil
 }
 
-// restoreWordings gives the decided asks ids names, or every decided ask when ids is nil, their
-// decided wording back, and indexes each restored ask again, as every write of an ask's question
-// and options does: its own references (planAskReferences) and its parts (planAskPartIndex), the
-// parts read from the plan's row - the restored wording with the answer the decision left on it.
-// The parts are planned against what this transaction's own queued writes of the same ask leave,
-// so a settlement that restores a wording and then settles the block reads the rows this plan
-// queued. They are indexed at the time this restoration writes them, the change they record, and
-// not at the time of the edit it undoes, which the restore leaves on the row (edited_at). No
-// event carries the change, as none does for refs.RebuildAll's, so nothing counts what the
-// restoration moved. Which asks it restores, their
-// references and their parts are read and planned where it is called (decidedWordingPlan); the
-// restoration, the references and the parts go through write, queued in that order, so an ask's
-// parts are written after the update whose wording they hold. The restoration names the planned
-// asks, with the answer each was read with, and refuses to have restored any other set
-// (errDecidedWordingsMoved).
 func (s *Service) restoreWordings(ctx context.Context, tx pgx.Tx, ids []string) ([]restoredWording, error) {
 	rows, err := tx.Query(ctx, decidedWordingPlan, ids)
 	if err != nil {
@@ -324,14 +264,10 @@ func (s *Service) restoreWordings(ctx context.Context, tx pgx.Tx, ids []string) 
 	if len(restored) == 0 {
 		return nil, nil
 	}
-	// The parts are written in this transaction, so they are indexed at its time.
 	at, err := transactionNow(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
-	// The ids the restoration names and the answers it guards on go in one order, and the ids it
-	// reports back are compared sorted, so the plan's order is sorted here rather than the ids
-	// alone.
 	slices.SortFunc(restored, func(first, second restoredWording) int {
 		return cmp.Compare(first.ask, second.ask)
 	})
@@ -341,21 +277,12 @@ func (s *Service) restoreWordings(ctx context.Context, tx pgx.Tx, ids []string) 
 	for _, wording := range restored {
 		planned = append(planned, wording.ask)
 		answers = append(answers, wording.answerText)
-		// The question and the parts of the restored ask through one reader, which holds what
-		// the database answered for the first of them and resolves their short ids for the ask's
-		// author.
 		reader := refs.NewReader(ctx, tx, wording.author, "ask", wording.ask, s.origins)
 		_, step, err := planAskReferences(ctx, tx, reader, wording.ask, wording.wording.Question)
 		if err != nil {
 			return nil, fmt.Errorf("index the restored question of ask %s: %w", wording.ask, err)
 		}
 		steps = append(steps, step)
-		// The restored ask's parts are its question, its restored options and the answer the
-		// decision was given on, which the restore leaves on the row. Their write is queued
-		// after the restore's, so the trigger that marks the ask's parts owed on that update has
-		// already run when this index clears it, and after the question's, so the statement that
-		// ends the parts' index settles the ask's row of the forms queue after both deletes
-		// (refs.ItemIndexing.SettlingForms).
 		ask := model.Ask{
 			ID:       wording.ask,
 			Question: wording.wording.Question,
@@ -396,8 +323,6 @@ func (s *Service) restoreWordings(ctx context.Context, tx pgx.Tx, ids []string) 
 	return restored, nil
 }
 
-// logRestoredWordings logs each restored ask with its document and the question it asks again,
-// and nothing of the wording it no longer asks, to logger, the restoring service's (logTo).
 func logRestoredWordings(logger *slog.Logger, restored []restoredWording) {
 	for _, wording := range restored {
 		document := ""

@@ -1543,9 +1543,11 @@ func TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned(t *te
 	}
 
 	// The keyword check goes through the fixture's handler, whose store is the shared pool and
-	// not the one connection above, so the search below is still the first on that connection.
+	// not the one connection above, so the search below is still the first on that connection. The
+	// search runs past every route, so its context holds the viewer its parameters name for its
+	// transaction to read (snapshotViewerOf).
 	requireNoKeywordHit(t, handler, "q=wibbleflorp&project="+project)
-	response, err := served.runSearch(context.Background(), directSearchOrigin(),
+	response, err := served.runSearch(withHeldViewer(context.Background(), everyProjectViewer), directSearchOrigin(),
 		searchParameters{text: "wibbleflorp", project: project, limit: searchDefaultLimit, viewer: everyProjectViewer})
 	// The search's record is stored on the direct server's own background work, which no cleanup
 	// waits for.

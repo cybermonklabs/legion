@@ -1,26 +1,14 @@
-// The pieces of a driver that drives a real envoy-dispatch over HTTP, its own NATS and its own
-// database, which verification-results.ts and results-many-heads.ts share
-// (scripts/e2e/docs/lib/dispatch-results-rig.md): one request with the status checked, the dev
-// sign-in's cookie, the role holders a project's Legion daemon publishes, a pull-request envelope
-// on the bus, the wait for the delivery intake's bind, one psql statement, one run of a
-// `dispatch` command, and one indented line of the driver's report. Each takes what it acts on as
-// arguments and holds no state of its own, so a module that imports it starts nothing.
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type NatsConnection, StringCodec } from "nats";
 
-/** A JSON object as a request body takes it. */
 export type Json = Record<string, unknown>;
 
-/** Prints `line` indented under the step of the driver's report it belongs to. */
 export function note(line: string): void {
   console.log(`   ${line}`);
 }
 
-/** One request to the server at `base`, with `body` as JSON where there is one, answering the
- *  parsed answer, or undefined for an empty one. A status other than 2xx throws, naming the
- *  method, the path, the status and the answer's words. */
 export async function dispatchCall(
   base: string,
   method: string,
@@ -38,9 +26,6 @@ export async function dispatchCall(
   return text === "" ? undefined : JSON.parse(text);
 }
 
-/** The cookie `GET /auth/_dev/signin?login=<login>` sets for the person `login`, on a server run
- *  with DISPATCH_DEV_SIGNIN=1: `dsession=<value>`, ready for a Cookie header. Any answer but the
- *  redirect that sets it throws. */
 export async function devSignIn(base: string, login: string): Promise<string> {
   const path = `/auth/_dev/signin?login=${encodeURIComponent(login)}`;
   const response = await fetch(new URL(path, base), { redirect: "manual" });
@@ -54,17 +39,10 @@ export async function devSignIn(base: string, login: string): Promise<string> {
   return cookie;
 }
 
-/** The path of one issue's route: `/api/v1/issues/<key><rest>`. */
 export function issuePath(key: string, rest = ""): string {
   return `/api/v1/issues/${encodeURIComponent(key)}${rest}`;
 }
 
-/** Publishes the session that holds each Legion role of `key`, the issue's whole set, as the
- *  Legion daemon of its project publishes it: `PUT /api/v1/issues/{key}/role-holders` over the
- *  agent token, naming the session `legion-daemon:<PROJECT>`, `<PROJECT>` the key up to its first
- *  `-`. A server takes it from that token because the token names the daemon's session and its
- *  projects record no proven sessions. Dispatch stores, as a result's role, the role its recording
- *  session holds on the issue it is recorded on. */
 export async function publishRoleHolders(
   base: string,
   agentToken: string,
@@ -85,11 +63,6 @@ export async function publishRoleHolders(
 
 const codec = StringCodec();
 
-/** Publishes one normalized `pull_request` envelope of `repo`, the shape Envoy relays and the
- *  shape Dispatch's intake reads: the envelope's `payload` is the flat string map, and its subject
- *  is `notifications.github.<owner>.<repo>.pr.<number>` with each segment's dots written `_`. Its
- *  event id is `<idPrefix>-<number>-<action>-<first 7 of head_sha>` unless the caller gives one.
- *  It answers the subject. */
 export async function publishPullRequestEnvelope(
   nats: NatsConnection,
   repo: string,
@@ -119,11 +92,6 @@ export async function publishPullRequestEnvelope(
   return subject;
 }
 
-/** Waits, bounded by `waitMs` and polling every `pollMs`, for Dispatch's delivery intake to
- *  push-bind its durable `delivery-events` on ENVOY_NOTIFICATIONS. The intake binds at boot with
- *  no delivery settings saved, and its first bind starts at the stream's next message, so an
- *  envelope published before the bind is never delivered. It throws, naming what it last read,
- *  when the bound passes. */
 export async function awaitDeliveryIntake(
   nats: NatsConnection,
   waitMs: number,
@@ -147,9 +115,6 @@ export async function awaitDeliveryIntake(
   }
 }
 
-/** Runs one statement against the database `databaseUrl` names and answers what psql printed,
- *  rows bare and columns separated by `|` (`-tA`), trimmed. psql's failure throws with its own
- *  words, which never carry the URL. */
 export async function psql(databaseUrl: string, statement: string): Promise<string> {
   const child = Bun.spawn(
     ["psql", databaseUrl, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-tA", "-c", statement],
@@ -164,8 +129,6 @@ export async function psql(databaseUrl: string, statement: string): Promise<stri
   return stdout.trim();
 }
 
-/** What one run of the `dispatch` command answered: its exit code, what it printed, and how long
- *  it ran in milliseconds. */
 export interface DispatchRun {
   readonly code: number;
   readonly stdout: string;
@@ -173,13 +136,6 @@ export interface DispatchRun {
   readonly wallMs: number;
 }
 
-/** Runs the `dispatch` command `command` (its program and the arguments before the command's own,
- *  `[bun, <bin/dispatch.ts>]` or `[<package>/bin/dispatch]`) with `argv`, against the server at
- *  `url` as the session `session` with `token`, and answers its exit code and what it printed,
- *  whatever the code. The command is given a home of its own and the variables that name its host,
- *  its session and the server, so no envoy.json, token file or session state of the caller's is
- *  read. Its standard input holds `stdin`, or nothing; it runs in `cwd`, or in the caller's
- *  working directory; and where `killAfterMs` is set, a run still going after it is killed. */
 export async function runDispatchCommand(
   command: readonly string[],
   argv: readonly string[],

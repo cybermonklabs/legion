@@ -8,9 +8,8 @@
  *  too. Install it with `installDocWire` before the page's first navigation: only sockets opened
  *  afterwards are routed.
  *
- *  `DocWire` is the gate itself, written against two ends that send and close (`WireEnd`), so
- *  `e2e/__tests__/witness-gate.test.ts` drives each line of its state table against a fake
- *  socket pair. Each direction is in one of three states: forwarding (never held), holding, and
+ *  `DocWire` is the gate itself, written against two ends that send and close (`WireEnd`). Each
+ *  direction is in one of three states: forwarding (never held), holding, and
  *  released. A frame's phase is its direction's: `baseline` before any hold, `held` when the hold
  *  queued it, `released` when the release sent it, `after-merge` after the release, and `reload`
  *  on a connection opened after the harness reloaded the page. The holds are the page's, so a

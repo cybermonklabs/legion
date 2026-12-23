@@ -1,9 +1,3 @@
-// The open-asks hook's exit (`hooks/end-once-written.ts`) with the real device-login lock read
-// (cipher-client's `loginLockHeldBy`) on a lock file of this test's own. The streams and the exit
-// are the test's: each stream ends in a later task, as a pipe's does, and the exit records whether
-// this process held the lock at the moment it was called, where the real exit would end the
-// process and cut a trade that held it. The trade is a write of the lock naming this process, run
-// at a chosen point of the event loop's order, so no row is decided by a clock.
 import { expect, test } from "bun:test"
 import { writeFileSync } from "node:fs"
 import { mkdtemp, rm } from "node:fs/promises"
@@ -36,9 +30,6 @@ async function withLogin(row: (login: string, takeLock: () => void) => Promise<v
 
 test("a trade of this process that takes the device-login lock as the streams end is never cut by the exit", async () => {
   await withLogin(async (login, takeLock) => {
-    // The trade takes the lock in the first task that can run once the last stream has ended: the
-    // earliest a trade waiting for the lock gets to take it. A lock read that waited would let it
-    // run between that read and the exit.
     let traded = false
     const streams = [
       endsLater(),
@@ -62,7 +53,6 @@ test("a trade of this process that takes the device-login lock as the streams en
         `the hook exited while its own trade held the device-login lock: ${JSON.stringify(exits)}`,
       )
     }
-    // The exit came before the trade, as a real exit would end the process before it.
     expect(exits).toEqual([{ code: 0, lockHeld: false }])
   })
 })

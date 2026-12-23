@@ -62,8 +62,6 @@ function append<K, V>(map: Map<K, V[]>, key: K, value: V): void {
   else previous.push(value);
 }
 
-// Keyed replies carry no Send telemetry. Two distinct original candidates are still ambiguous.
-// The accept's message_id, not the 200 or the ID in the URL, proves a new commit.
 export function matchDeliveryRequests(
   requests: Iterable<RequestRow>,
   window: Window,
@@ -93,8 +91,6 @@ export function matchDeliveryRequests(
   return pairs;
 }
 
-// Use the first row strictly after the accept in that session, unless another accept could
-// share it. Include accepts outside the Send cohort. This estimates timing, not message identity.
 function matchTurns(accepts: readonly Accept[], transcript?: Transcript) {
   const result = new Map<number, TurnMatch>();
   if (transcript === undefined) return result;
@@ -110,7 +106,6 @@ function matchTurns(accepts: readonly Accept[], transcript?: Transcript) {
   const competing = new Map<Turn, Accept[]>();
   for (const accept of accepts) {
     const turns = bySession.get(accept.session);
-    // Find the first row strictly after the accept. A same-millisecond turn cannot prove order.
     let low = 0;
     let high = turns?.length ?? 0;
     while (low < high) {
@@ -152,7 +147,7 @@ function matchTurns(accepts: readonly Accept[], transcript?: Transcript) {
   return result;
 }
 
-export function deliveryMatches(
+function deliveryMatches(
   events: readonly JournalEvent[],
   observedThrough?: number,
   transcript?: Transcript
@@ -229,7 +224,6 @@ export function collectDeliveryLogs(
 ): ByCohort<DeliveryLogCoverage> {
   const requestWindow = input.requestWindow ?? input.window;
   const { selection } = input;
-  // A post-roll row counts every selected asset; a historical row names the asset of its Send.
   const whole = selection === undefined ? undefined : selectionLabel(selection);
   const byEnvelope = new Map<string, ListenerRow[]>();
   for (const row of input.listeners) append(byEnvelope, row.envelope, row);
@@ -259,8 +253,6 @@ export function collectDeliveryLogs(
   }
   for (const { send, accept, at } of pairs) {
     const build = whole ?? send.build ?? BUILD_UNKNOWN;
-    // The pair's window and cohort start at the Send, so the Dispatch pod that served it names
-    // the build; the accept's and the listener's lines give times.
     const server = rowServer(selection, send);
     const counts =
       send.caller === input.login ? [coverage.all, coverage.configured] : [coverage.all];
@@ -454,8 +446,6 @@ function collectSendEstimate(
     typeof turn !== "object"
   )
     return false;
-  // The request line is written on exit, and accept can finish before Send exits. Use the
-  // reconstructed Send entry and the acceptance event, not a sum of overlapping handlers.
   const start = request.at - request.elapsed;
   if (
     !inWindow(start, input.window) ||
@@ -475,8 +465,6 @@ function collectSendEstimate(
     input.sources.transcript(turn),
   ];
   const build = selectionLabel(selection);
-  // An old browser asset can reach a new server, so the parts the Send request served count
-  // for that request's Dispatch build, and only the browser's own part for its asset.
   const handler = rowServer(selection, request);
   const sample = { at: start, login: mark.login, evidence };
   const joined = { ...sample, server: handler };

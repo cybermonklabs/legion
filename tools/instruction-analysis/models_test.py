@@ -85,7 +85,6 @@ def gateway_fixture(path, reply, *, status=200):
             wire = ': keep-alive\r\n\r\n'
             for event in reply:
                 wire += f'event: {event["type"]}\r\n'
-                # One event can have several data lines; HTTP chunks need not match either.
                 wire += ''.join(f'data: {line}\r\n' for line in
                                 json.dumps(event, ensure_ascii=False, indent=2).splitlines())
                 wire += '\r\n'
@@ -99,7 +98,7 @@ def gateway_fixture(path, reply, *, status=200):
                     self.wfile.write(f'{end - start:x}\r\n'.encode() + wire[start:end] + b'\r\n')
                 self.wfile.write(b'0\r\n\r\n')
             except (BrokenPipeError, ConnectionResetError):
-                pass  # The client may close immediately after a terminal error.
+                pass
 
     with HTTPServer(('127.0.0.1', 0), Handler) as server:
         thread = Thread(target=server.serve_forever)
@@ -145,7 +144,6 @@ class MergeStreamTests(unittest.TestCase):
         self.assertNotIn(TOKEN, self.trace.read_text())
 
     def test_anthropic_max_tokens_is_retryable_with_reason_and_accounting(self):
-        # The JSON is valid on purpose: syntactic validity cannot make a capped merge complete.
         with gateway_fixture(self.trace, anthropic_events(reason='max_tokens', output_tokens=32768)) as (gateway, _):
             with self.assertRaisesRegex(sources.SourceError, 'max_tokens') as got:
                 gateway.reader('anthropic', FABLE)(MERGE, 'Merge the kinds.', {})
@@ -188,7 +186,7 @@ class MergeStreamTests(unittest.TestCase):
 
     def test_openai_uses_completed_response_and_keeps_storage_off(self):
         events = openai_events()
-        events[-1]['response']['stop_reason'] = TOKEN  # Not part of the Responses schema.
+        events[-1]['response']['stop_reason'] = TOKEN
         with gateway_fixture(self.trace, events) as (gateway, requests):
             answer = gateway.reader('openai', 'gpt-6.2-sol')(MERGE, 'Merge the kinds.', {})
         self.assertEqual(answer, {'kinds': [], '_model': 'gpt-6.2-sol'})

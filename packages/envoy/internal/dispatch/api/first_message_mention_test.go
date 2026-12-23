@@ -121,7 +121,32 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 	}
 	testcleanup.Add(t, func() { bustest.Close(t, client) })
 	listener := newKeepingListener(t, client)
-	handler, database := newTargetedMessageHandler(t, listener.URL)
+	// The one outbox of the test's database is the test's own, started before the comment: it
+	// relays the mention's delivery intent through the server (dispatch://INFRA-7343) and, holding
+	// the publisher hold, reads the kept lanes' expiry notices. A relay beside the server
+	// (testServerOptions.relay) would hold that hold itself, and this outbox would stand by and
+	// read no notice.
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	notices, err := envoybus.ConnectKeptExpiries("first-message-mention-test", []string{url}, func(string) (string, bool) { return "", false }, "")
+	if err != nil {
+		t.Fatalf("connect the expiry notices' reader: %v", err)
+	}
+	testcleanup.Add(t, notices.Close)
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	holders := roles.NewBuckets(client, roles.Windows{})
+	go func() {
+		defer close(stopped)
+		outbox.New(outbox.Deps{
+			Store: database, Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener,
+			RoleClaims: holders, Sessions: holders, KeptLanes: client, KeptExpiryNotices: notices,
+			Intents: served.background().RelayIntent,
+		}).Run(ctx)
+	}()
+	testcleanup.Add(t, func() {
+		cancel()
+		<-stopped
+	})
 	issue := createInteractionIssue(t, handler, "TEST", "A future reviewer", "before")
 	role := legionclaim.RoleToken("test", issue.Key, "reviewer")
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
@@ -159,25 +184,6 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 	}); err != nil {
 		t.Fatalf("store the expiry notice of the kept copy: %v", err)
 	}
-	notices, err := envoybus.ConnectKeptExpiries("first-message-mention-test", []string{url}, func(string) (string, bool) { return "", false }, "")
-	if err != nil {
-		t.Fatalf("connect the expiry notices' reader: %v", err)
-	}
-	testcleanup.Add(t, notices.Close)
-	ctx, cancel := context.WithCancel(context.Background())
-	stopped := make(chan struct{})
-	holders := roles.NewBuckets(client, roles.Windows{})
-	go func() {
-		defer close(stopped)
-		outbox.New(outbox.Deps{
-			Store: database, Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener,
-			RoleClaims: holders, Sessions: holders, KeptLanes: client, KeptExpiryNotices: notices,
-		}).Run(ctx)
-	}()
-	testcleanup.Add(t, func() {
-		cancel()
-		<-stopped
-	})
 	failure := model.KeptDeliveryExpiredError(false)
 	testwait.Until(t, "the outbox to settle the mention's attempt failed at its copy's expiry", func() ([]model.CommentDelivery, bool) {
 		settled := settledCommentDeliveries(t, database, comment.ID)

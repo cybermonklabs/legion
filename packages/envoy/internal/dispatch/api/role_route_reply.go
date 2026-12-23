@@ -18,6 +18,14 @@ import (
 // answer the attempt it names (lookUpRoleHolderReply says who may).
 const replyForbiddenSession = "session may reply only to its own delivery, to one sent for a role it holds while it is live, or to one the listener handed it from a session it replaced"
 
+// attemptIsFor reports whether the attempt names session. A session route alone
+// does not authorize an answer: the relay pins a resolved session before sending,
+// while a failed or not-yet-resolved attempt may name none. Role holders and
+// successors are decided separately by lookUpRoleHolderReply.
+func attemptIsFor(attemptSession, session string) bool {
+	return attemptSession != "" && attemptSession == session
+}
+
 // roleHolderReply is what a reply route learned, before its transaction opened, of whether a
 // session the attempt does not name may answer it. route is the attempt's route as its row names
 // it (a message's target, a mention's target), and named is true only when the listener named the

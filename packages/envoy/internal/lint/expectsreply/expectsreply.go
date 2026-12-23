@@ -37,14 +37,10 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	// server is the import path of the Dispatch server's tree, whose packages the rule reads.
-	server = "github.com/sjawhar/envoy/internal/dispatch"
-	// falseReply is the name of the value that marshals to false.
+	server     = "github.com/sjawhar/envoy/internal/dispatch"
 	falseReply = "ExpectsReplyNone"
 )
 
-// qualifiers are the package names a selector of falseReply is read on: listenerwire, which
-// declares it, and contracts, which names listenerwire's.
 var qualifiers = []string{"contracts", "listenerwire"}
 
 func run(pass *analysis.Pass) (any, error) {

@@ -1,4 +1,3 @@
-// Checks the destinations of the live proofs' links.
 import { expect, test } from "bun:test";
 import { readFileSync, statSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
@@ -14,7 +13,6 @@ const REPO_ROOT = resolve(import.meta.dir, "..");
 const E2E_README = "scripts/e2e/README.md";
 const E2E_DOCS = "scripts/e2e/docs";
 
-/** The text GitHub reads a heading as: its words and code spans, its link markup dropped. */
 function textOf(node: MarkdownNode): string {
   if (node.type === "text" || node.type === "inlineCode") return node.value ?? "";
   return (node.children ?? []).map(textOf).join("");
@@ -22,11 +20,9 @@ function textOf(node: MarkdownNode): string {
 
 const anchorCache = new Map<string, Set<string>>();
 
-/** The anchors a Markdown file serves: one per heading, as GitHub names them. */
 function anchorsIn(file: string): Set<string> {
   const held = anchorCache.get(file);
   if (held !== undefined) return held;
-  // GitHub gives the second heading of one text a `-1`, the third a `-2`, and so on.
   const seen = new Map<string, number>();
   const anchors = new Set(
     nodesOf(markdownTree(readFileSync(resolve(REPO_ROOT, file), "utf8")))
@@ -50,14 +46,12 @@ function kindOf(path: string): "file" | "directory" | "absent" {
   }
 }
 
-/** Every link and link definition of `file`, with the line it stands on. */
 function linksOf(file: string): { url: string; line: number }[] {
   return nodesOf(markdownTree(readFileSync(resolve(REPO_ROOT, file), "utf8")))
     .filter(({ type, url }) => (type === "link" || type === "definition") && url !== undefined)
     .map((node) => ({ url: node.url ?? "", line: node.position?.start.line ?? 0 }));
 }
 
-/** The file a link of `file` names, as a path from the repository root, or nothing for a URL. */
 function targetOf(file: string, url: string): { target: string; anchor: string } | undefined {
   if (url === "" || /^[a-z][a-z0-9+.-]*:/i.test(url) || url.startsWith("//")) return undefined;
   const hash = url.includes("#") ? url.indexOf("#") : url.length;
@@ -66,7 +60,6 @@ function targetOf(file: string, url: string): { target: string; anchor: string }
   return { target, anchor: url.slice(hash + 1) };
 }
 
-/** What stops a link of `file` from landing on `target`, or nothing when it lands. */
 function fault(target: string, anchor: string): string | undefined {
   const kind = kindOf(target);
   if (kind === "absent") return `names ${target}, which no file or directory holds`;
@@ -92,9 +85,6 @@ test("every link in the live proofs README lands", () => {
 });
 
 test("every link of the live proofs' documents into scripts/e2e lands", () => {
-  // Only the links that name a file under scripts/e2e/, which are the files this check reads:
-  // under Bazel it runs on the declared data, where a document's link into another package has
-  // no file to land on.
   const files = markdownFiles(REPO_ROOT, E2E_DOCS);
   expect(files.length).toBeGreaterThan(100);
   let read = 0;

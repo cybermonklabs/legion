@@ -28,8 +28,8 @@ const TokenTimeout = 10 * time.Second
 // tokenClient sends the code exchanges and CheckClient's discovery read and token request.
 // A redirect is answered as it stands: following a 307 or 308 would re-send the form, and with it
 // a code or the client's secret, to wherever the redirect points. Its Timeout, TokenTimeout on the
-// wall clock, bounds each of those calls. An armed client has no Timeout of its own:
-// the arm bounds each request, including the response body.
+// wall clock, bounds each of those calls. An armed client has no Timeout of its own: the arm
+// bounds each call (NewArmedTransport).
 func tokenClient(arm WaitArm) *http.Client {
 	if arm != nil {
 		return armedTokenClient(arm)
@@ -47,39 +47,51 @@ func unboundedTokenClient() *http.Client {
 	}}
 }
 
-// armedTokenClient bounds each request through arm, including an authentication
-// retry and the read of the response body. Without a test arm, refresh uses the
-// flow's clock.WithTimeout here.
+// armedTokenClient bounds each request, an authentication retry included, by arm in place of
+// TokenTimeout (NewArmedTransport). Without a test arm, refresh passes the flow's clock.WithTimeout
+// as arm.
 func armedTokenClient(arm WaitArm) *http.Client {
 	client := unboundedTokenClient()
-	client.Transport = tokenTimeoutTransport{base: http.DefaultTransport, arm: arm}
+	client.Transport = NewArmedTransport(nil, arm, TokenTimeout)
 	return client
 }
 
-type tokenTimeoutTransport struct {
-	base http.RoundTripper
-	arm  WaitArm
+// NewArmedTransport sends each request through base, http.DefaultTransport when base is nil, on
+// the context arm gives it for bound. A test's arm replaces bound; production refresh passes the
+// flow clock's WithTimeout, which applies it. arm must not be nil. The arm stays active through
+// the response body: a failed round trip releases it, and so does closing the body. The client
+// that sends through it keeps no Timeout of its own, which would end a call apart from the arm.
+func NewArmedTransport(base http.RoundTripper, arm WaitArm, bound time.Duration) http.RoundTripper {
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return armedTransport{base: base, arm: arm, bound: bound}
 }
 
-func (t tokenTimeoutTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	ctx, cancel := t.arm(req.Context(), TokenTimeout)
+type armedTransport struct {
+	base  http.RoundTripper
+	arm   WaitArm
+	bound time.Duration
+}
+
+func (t armedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	ctx, release := t.arm(req.Context(), t.bound)
 	response, err := t.base.RoundTrip(req.WithContext(ctx))
 	if err != nil {
-		cancel()
+		release()
 		return nil, err
 	}
-	// Keep the timeout active while oauth2 reads the response body.
-	response.Body = &tokenResponseBody{ReadCloser: response.Body, cancel: cancel}
+	response.Body = &armedBody{ReadCloser: response.Body, release: release}
 	return response, nil
 }
 
-type tokenResponseBody struct {
+type armedBody struct {
 	io.ReadCloser
-	cancel context.CancelFunc
+	release context.CancelFunc
 }
 
-func (b *tokenResponseBody) Close() error {
-	defer b.cancel()
+func (b *armedBody) Close() error {
+	defer b.release()
 	return b.ReadCloser.Close()
 }
 
@@ -121,7 +133,7 @@ type CodeFlow struct {
 	hostedDomain string
 	// http bounds exchanges by TokenTimeout on the wall clock, or by the test's arm.
 	http *http.Client
-	// refreshClient bounds each request through tokenArm until its body closes.
+	// refreshClient bounds each request by tokenArm (armedTokenClient).
 	refreshClient *http.Client
 	// revokeClient has no timeout of its own. Revoke bounds the request through tokenArm.
 	revokeClient *http.Client
@@ -623,9 +635,8 @@ func jsonString(value json.RawMessage) string {
 	return text
 }
 
-// tokenContext hands oauth2 the exchange client. Unarmed calls use TokenTimeout
-// on the wall clock; armed calls use the arm through response-body consumption.
-// The default HTTP client has no timeout.
+// tokenContext hands oauth2 the exchange client. Unarmed calls use TokenTimeout on the wall clock,
+// and armed calls the arm (tokenClient). The default HTTP client has no timeout.
 func (f *CodeFlow) tokenContext(ctx context.Context) context.Context {
 	return context.WithValue(ctx, oauth2.HTTPClient, f.http)
 }

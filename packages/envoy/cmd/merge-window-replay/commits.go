@@ -13,9 +13,6 @@ import (
 	"slices"
 )
 
-// runCommits writes each commit a question set names (each base, and each question's below, head
-// and protected), once and sorted, one id to a line, so that a caller can fetch by id the ones its
-// clone lacks. It logs counts only, and -h exits 0, since a caller probes the mode with it.
 func runCommits(_ context.Context, args []string, log *slog.Logger, stdout io.Writer) error {
 	fs := flag.NewFlagSet("commits", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)

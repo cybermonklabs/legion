@@ -13,15 +13,12 @@ import (
 	"github.com/bazelbuild/buildtools/build"
 )
 
-// measurementFile is one file a measurement commit changes against its base, with the class the
-// provider gives it: external-tag or other, and why a file is other.
 type measurementFile struct {
 	Path   string `json:"path"`
 	Class  string `json:"class"`
 	Reason string `json:"reason,omitempty"`
 }
 
-// otherPaths names, in diff order, the files classified other, each with its reason.
 func otherPaths(files []measurementFile) []string {
 	var paths []string
 	for _, f := range files {
@@ -32,9 +29,6 @@ func otherPaths(files []measurementFile) []string {
 	return paths
 }
 
-// measurementFiles reads every file the measurement commit changes against base, with no rename
-// or copy detection, and classifies each from its parsed contents at both commits. Only a
-// modification of a regular, non-executable BUILD file is read; any other file is other.
 func (r *sourceRepo) measurementFiles(ctx context.Context, base, commit string) ([]measurementFile, error) {
 	for _, sha := range []string{base, commit} {
 		if err := r.have(ctx, sha); err != nil {
@@ -50,9 +44,8 @@ func (r *sourceRepo) measurementFiles(ctx context.Context, base, commit string) 
 		return nil, errors.New("unexpected diff-tree output")
 	}
 	var files []measurementFile
-	var blobs [][2]string // each file's base and measured blob, where a BUILD file is read
+	var blobs [][2]string
 	for i := 0; i+1 < len(fields); i += 2 {
-		// ":<old mode> <new mode> <old blob> <new blob> <status>", then the path.
 		meta := strings.Fields(strings.TrimPrefix(fields[i], ":"))
 		if len(meta) != 5 {
 			return nil, fmt.Errorf("unexpected diff-tree record %q", fields[i])
@@ -91,9 +84,6 @@ func (r *sourceRepo) measurementFiles(ctx context.Context, base, commit string) 
 	return files, nil
 }
 
-// otherReason names why one diff-tree record of a measurement commit is other before its contents
-// are read: its status, its modes and its path. It is empty only for a modification of a regular,
-// non-executable BUILD.bazel or BUILD file, the one file classifyBuild reads.
 func otherReason(oldMode, newMode, status, p string) string {
 	switch name := path.Base(p); {
 	case status != "M":
@@ -108,14 +98,6 @@ func otherReason(oldMode, newMode, status, p string) string {
 	return ""
 }
 
-// classifyBuild compares a BUILD file's whole parsed content at both commits. It is external-tag
-// when the head file, with each allowed addition taken out, prints exactly as the base file, and
-// when every comment of the head, read from every node before anything is taken out, is the
-// base's in order plus the trailing markers of the additions. An allowed addition is the string
-// "external" added to the tags list of a test rule, or a new tags = ["external"] argument on a
-// test rule, each with at most one Gazelle `# keep` marker at the end of the tag's line; any number
-// of test rules may gain one. Both files print without buildifier's rewrite, which sorts lists
-// and shortens labels and so would hide a reordered list or a changed label.
 func classifyBuild(name string, before, after []byte) (class, reason string) {
 	b, err := build.ParseBuild(name, before)
 	if err != nil {
@@ -128,7 +110,6 @@ func classifyBuild(name string, before, after []byte) (class, reason string) {
 	if len(b.Stmt) != len(h.Stmt) {
 		return "other", "a statement is added or removed"
 	}
-	// Every comment of both files, read before anything is taken out of the head.
 	was, is := fileComments(b), fileComments(h)
 	var markers []build.Comment
 	added := 0
@@ -159,11 +140,6 @@ func classifyBuild(name string, before, after []byte) (class, reason string) {
 	return "other", "a comment outside the statements changes"
 }
 
-// takeOutExternal takes an "external" tag that the head statement adds out of it, with at most
-// one Gazelle `# keep` marker at the end of the tag's line, and reports whether it took one out.
-// The base statement at the same place is the one the head must then print as. The tag on a rule
-// that is not a test is refused with a reason. An addition with another comment, a whole-line
-// comment or a second marker stays in the head, where the whole-file comparison refuses it.
 func takeOutExternal(base, head build.Expr) (bool, []build.Comment, string) {
 	hc, ok := head.(*build.CallExpr)
 	if !ok {
@@ -195,7 +171,6 @@ func takeOutExternal(base, head build.Expr) (bool, []build.Comment, string) {
 	}
 	markers := len(el.Suffix)
 	if len(hl.List) == 1 && bt == nil {
-		// A new tags argument goes whole, so it may carry nothing but the marker at its line's end.
 		whole := len(ht.Before) + len(ht.After) + len(hl.Before) + len(hl.After) + len(hl.End.Before) + len(hl.End.Suffix) + len(hl.End.After)
 		if whole != 0 || !onlyKeep(ht.Suffix) || !onlyKeep(hl.Suffix) || markers+len(ht.Suffix)+len(hl.Suffix) > 1 {
 			return false, nil, ""
@@ -206,9 +181,6 @@ func takeOutExternal(base, head build.Expr) (bool, []build.Comment, string) {
 		}
 		return true, slices.Concat(el.Suffix, ht.Suffix, hl.Suffix), ""
 	}
-	// The tag's line may gain the marker at its end, on the argument or on the list, and the list
-	// may change its layout: the base list's layout is the one the head must keep. Whole-line
-	// comments stay for the whole-file comparison.
 	var argWas, listWas []build.Comment
 	if bt != nil {
 		argWas = bt.Suffix
@@ -228,8 +200,6 @@ func takeOutExternal(base, head build.Expr) (bool, []build.Comment, string) {
 	return true, keep, ""
 }
 
-// tagsList returns the index of a call's tags argument, the argument, and its list, which is nil
-// when the call has no tags or they are not a list.
 func tagsList(c *build.CallExpr) (int, *build.AssignExpr, *build.ListExpr) {
 	for i, a := range c.List {
 		if x, ok := a.(*build.AssignExpr); ok {
@@ -251,12 +221,10 @@ func isKeep(c build.Comment) bool {
 	return strings.TrimSpace(c.Token) == "# keep"
 }
 
-// onlyKeep reports whether every comment of a group is Gazelle's `# keep` marker.
 func onlyKeep(group []build.Comment) bool {
 	return !slices.ContainsFunc(group, func(c build.Comment) bool { return !isKeep(c) })
 }
 
-// dropKeep removes the last n `# keep` markers of a comment group and returns them.
 func dropKeep(group *[]build.Comment, n int) []build.Comment {
 	var dropped []build.Comment
 	for j := len(*group) - 1; j >= 0 && n > 0; j-- {
@@ -271,9 +239,6 @@ func dropKeep(group *[]build.Comment, n int) []build.Comment {
 
 var commentsType = reflect.TypeOf(build.Comments{})
 
-// fileComments lists every comment of a parsed file in source order. It walks the whole tree by
-// reflection, so it reaches the comments of every node, of each closing bracket and of the file
-// itself; buildtools' Walk visits expressions only, not the closing brackets' comments.
 func fileComments(f *build.File) []build.Comment {
 	var all []build.Comment
 	var walk func(v reflect.Value)
@@ -308,8 +273,6 @@ func fileComments(f *build.File) []build.Comment {
 	return all
 }
 
-// sameComments reports whether the head's comments are the base's, in order, once the trailing
-// markers the added tags brought are left out.
 func sameComments(was, is, markers []build.Comment) bool {
 	var base, rest []string
 	for _, c := range was {
@@ -333,12 +296,10 @@ func countKeep(group []build.Comment) int {
 	return n
 }
 
-// formatStatement prints one statement of a file as a file of its own, with all its comments.
 func formatStatement(f *build.File, stmt build.Expr) []byte {
 	return build.FormatWithoutRewriting(&build.File{Type: f.Type, Stmt: []build.Expr{stmt}})
 }
 
-// describeStatement names a head statement for a reason: a rule by its kind, name and line.
 func describeStatement(stmt build.Expr) string {
 	start, _ := stmt.Span()
 	if c, ok := stmt.(*build.CallExpr); ok {

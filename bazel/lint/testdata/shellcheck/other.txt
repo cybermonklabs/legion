@@ -1,1 +1,0 @@
-Input of another class, not shell source.

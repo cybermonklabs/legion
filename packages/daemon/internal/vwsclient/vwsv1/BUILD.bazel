@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+# The generated Go is checked in (doc.go), so the build needs no protoc.
+# gazelle:proto disable
+
+go_library(
+    name = "vwsv1",
+    srcs = [
+        "doc.go",
+        "vws.pb.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "@org_golang_google_protobuf//reflect/protoreflect",
+        "@org_golang_google_protobuf//runtime/protoimpl",
+    ],
+)

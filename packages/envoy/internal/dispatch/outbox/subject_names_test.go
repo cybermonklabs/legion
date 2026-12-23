@@ -209,6 +209,40 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("a copy of a comment with delivery intents is decided for the session either form names", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		database := storetest.Open(t)
+		seedIssue(t, database, "T-1", nil)
+		target := "session:" + namedSession
+		seedDelivery(t, database, comment, target, namedSession, "sent")
+		for _, form := range sessionForms {
+			send := &chainSend{dest: destination{subject: form, postIntentComment: comment, postIntentTargets: []string{target}}}
+			state, err := decideIntentCopy(ctx, Deps{Store: database}, send)
+			if err != nil {
+				t.Fatalf("decide the copy to %s: %v", form, err)
+			}
+			if state != skipped {
+				t.Errorf("the copy to %s of a comment whose mention reached %s is decided %v, want it skipped", form, namedSession, state)
+			}
+		}
+	})
+
+	t.Run("the delivery intents' copy rule reads the session either form of a lane's key names", func(t *testing.T) {
+		t.Parallel()
+		held := liveClaim(namedSession)
+		deps := Deps{RoleClaims: held, Sessions: held}
+		for _, form := range sessionForms {
+			holds := sessionHoldsRole(deps, form)
+			if holds == nil || !holds(context.Background(), namedLegion) {
+				t.Errorf("the copy rule for a lane keyed %s does not read %s as the holder of %s", form, namedSession, namedLegion)
+			}
+		}
+		if holds := sessionHoldsRole(deps, contracts.RoleTopicPrefix+namedLegion); holds != nil {
+			t.Errorf("the copy rule for a lane keyed on a role's topic reads a session")
+		}
+	})
 }
 
 // routedIn runs routedToRole in a transaction of its own, which it rolls back.
@@ -341,7 +375,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 		if owed := owedKeys(batch[1], nil, nil); !slices.Equal(owed, sessionForms[:1]) {
 			t.Errorf("an event bound for %s owes %q, want the old form %q", sessionForms[1], owed, sessionForms[0])
 		}
-		sendChains(testwait.Context(t), Deps{}, rig.client.WindowUntil(nil), chains, func(string) {})
+		sendChains(testwait.Context(t), Deps{}, unfenced{}, uuid.Nil, rig.client.WindowUntil(nil), chains, func(string) {})
 		for index, form := range sessionForms {
 			if send := batch[index].sends[0]; send.state != reached {
 				t.Fatalf("the send to %s came to %v (%v), want it reached", form, send.state, send.err)

@@ -30,17 +30,11 @@ import (
 //nolint:paralleltest // it sets the process's default logger (logtest.SetDefault), which is what it tests.
 func TestAServiceWithNoLoggerWritesWhereTheDefaultPointsAtEachLine(t *testing.T) {
 	ctx := context.Background()
-	// setDefault makes a log of the row's own the default logger's, at WARN, until the row ends.
 	setDefault := func(t *testing.T) *storetest.LockedLog {
 		logs, logger := testLogger(slog.LevelWarn)
 		logtest.SetDefault(t, logger.Handler())
 		return logs
 	}
-	// failed is the line failRoom writes for the document's room, which names the cause, an error
-	// the classifier cannot identify, by its class alone (roomFailureClass); unhashed is the
-	// warning of a review of a version the document never stored (unstored), whose content hash
-	// the review insert's trigger leaves null (migration 20261105084017), since no
-	// artifact_versions row holds the version's text.
 	const unstored = 9
 	failed := func(artifactID string) string {
 		return `level=WARN msg="dispatch: a document room failed" room=` + artifactID + ` error=unclassified`

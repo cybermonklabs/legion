@@ -25,53 +25,31 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// The benchmarks in this file measure what the page update check costs. BenchmarkPageUpdateCheck
-// times the check on a page's update; BenchmarkDurableApplies and BenchmarkMarkedLoads time the
-// applies the check leaves unjudged, which a build without the check runs as well, so that each
-// is compared with that build's time. BenchmarkDurableApplies calls only what a build without the
-// check has. BenchmarkPageUpdateCheck and BenchmarkMarkedLoads also call installPageUpdateCheck
-// and onRoomReady, which such a build lacks: on its checkout they are no-ops, which is what that
-// build does at those two points of a room's load. BenchmarkCatchUpCostProbe counts the
-// connections a room's catch-up and its load take on either build; no bound of the comparison
-// reads it.
-
 const (
-	// costBenchBlocks is the number of top-level blocks of the large document.
-	costBenchBlocks = 5000
-	// costBenchManyClients is the number of page clients that edited the document of many clients.
-	costBenchManyClients = 1000
-	// costBenchYoungRows is the number of rows stored after the history's compacted row.
-	costBenchYoungRows = 15
-	// costBenchCatchUpRows is the number of rows one catch-up of many rows applies.
-	costBenchCatchUpRows = 100
-	// costBenchRefusedRows is the number of later rows the refused page parked.
-	costBenchRefusedRows = 20
-	// costBenchRefusedBlock is the requirement the refused page put a list in.
+	costBenchBlocks       = 5000
+	costBenchManyClients  = 1000
+	costBenchYoungRows    = 15
+	costBenchCatchUpRows  = 100
+	costBenchRefusedRows  = 20
 	costBenchRefusedBlock = 1001
-	// costBenchPendingBlock is where the predecessor that no process stored put its requirement.
 	costBenchPendingBlock = 3001
 )
 
-// The Yjs clients of the benchmarks' documents, apart from the seed's.
 const (
-	costBenchClient            crdt.ClientID = 600_000_000 // the first of the history's page clients
-	costBenchYoungClient       crdt.ClientID = 700_000_001 // the page that wrote the young rows
-	costBenchWriterClient      crdt.ClientID = 700_000_002 // another process's page, or a live write
-	costBenchPageClient        crdt.ClientID = 700_000_003 // the page whose updates the check judges
-	costBenchRefusedClient     crdt.ClientID = 700_000_004 // the page whose update was refused
-	costBenchPredecessorClient crdt.ClientID = 700_000_005 // the page whose update no process stored
-	costBenchGuardedClient     crdt.ClientID = 700_000_006 // the page whose update waits for it
+	costBenchClient            crdt.ClientID = 600_000_000
+	costBenchYoungClient       crdt.ClientID = 700_000_001
+	costBenchWriterClient      crdt.ClientID = 700_000_002
+	costBenchPageClient        crdt.ClientID = 700_000_003
+	costBenchRefusedClient     crdt.ClientID = 700_000_004
+	costBenchPredecessorClient crdt.ClientID = 700_000_005
+	costBenchGuardedClient     crdt.ClientID = 700_000_006
 )
 
-// costBenchMarkerStatement stores the guarded ranges of the row at version $2 of document $1, as a
-// guarded append stores them with its row.
 const costBenchMarkerStatement = `
 	insert into doc_guarded_ranges (artifact_id, version, client, clock, length)
 	select $1::uuid, $2::bigint, client, clock, length
 	from unnest($3::bigint[], $4::bigint[], $5::bigint[]) as ranges(client, clock, length)`
 
-// pageUpdateCheckPage is the origin a page's updates apply under, as ygo applies a page's frame
-// under its peer.
 type pageUpdateCheckPage struct{ name string }
 
 // BenchmarkPageUpdateCheck measures what the page update check adds to a page's one-character
@@ -120,7 +98,6 @@ func runPageUpdateCheck(b *testing.B, service *Service, traced *store.Store, cou
 	if check {
 		service.installPageUpdateCheck(room, doc)
 	}
-	// typed is a requirement (costBenchMarkdown) and typed+1 a plain paragraph.
 	typed := blocks/10*5 + 1
 	requirement := costBenchBlock(b, writer, typed)
 	if requirement.NodeName != "requirement" {
@@ -167,7 +144,6 @@ func runPageUpdateCheck(b *testing.B, service *Service, traced *store.Store, cou
 	if queries != 0 {
 		b.Fatalf("the page updates made %d database queries, want none", queries)
 	}
-	// The counter is live: the pool it traces counts this statement.
 	if _, err := traced.Pool.Exec(context.Background(), `select 1`); err != nil {
 		b.Fatal(err)
 	}
@@ -210,7 +186,6 @@ func BenchmarkDurableApplies(b *testing.B) {
 	} {
 		b.Run(op.name, func(b *testing.B) {
 			for _, clients := range []int{1, costBenchManyClients} {
-				// The fixture is built by the sub-benchmark's first run and kept for its later one.
 				var fixture *durableFixture
 				var cleanups []func()
 				b.Run(fmt.Sprintf("clients=%d", clients), func(b *testing.B) {
@@ -308,8 +283,6 @@ func BenchmarkCatchUpCostProbe(b *testing.B) {
 	}
 }
 
-// guardedFixture makes the fixture of a probe row on history whose rows also hold
-// BenchmarkMarkedLoads' rows, stored before the room loads, its room resident when resident.
 func guardedFixture(database *store.Store, history *costBenchHistory, resident bool) func(testing.TB) *durableFixture {
 	return func(tb testing.TB) *durableFixture {
 		fixture := newDurableFixture(tb, database, history, false)
@@ -327,10 +300,6 @@ func runCostBenchCleanups(cleanups []func()) {
 	}
 }
 
-// durableFixture is one stored document and the service that reads it. other is a store of no
-// service, which stores what another process or a live write's transaction stores. For a resident
-// op, live is the document's room and writer a page of another process that types into it, in a
-// block it picks with next.
 type durableFixture struct {
 	service    *Service
 	other      *PgVersioned
@@ -355,7 +324,6 @@ func newDurableFixture(tb testing.TB, database *store.Store, history *costBenchH
 			tb.Errorf("shut down the cost benchmark's service: %v", err)
 		}
 	})
-	// A compaction would fold the rows an op reads; the queue takes no note while paused.
 	service.compactions.pause(ctx)
 	fixture := &durableFixture{
 		service:    service,
@@ -377,8 +345,6 @@ func newDurableFixture(tb testing.TB, database *store.Store, history *costBenchH
 	return fixture
 }
 
-// makeResident loads the document's room, which a resident op applies to, and makes the writer
-// from history.final, the document every row of history makes.
 func (f *durableFixture) makeResident(tb testing.TB, history *costBenchHistory) {
 	tb.Helper()
 	if err := f.service.warmLiveDocument(context.Background(), f.artifactID); err != nil {
@@ -393,7 +359,6 @@ func (f *durableFixture) makeResident(tb testing.TB, history *costBenchHistory) 
 	f.texts = costBenchTexts(tb, f.writer)
 }
 
-// edits makes count updates of the writer, each inserting text at the end of another block.
 func (f *durableFixture) edits(count int, text string) []BrowserUpdate {
 	updates := make([]BrowserUpdate, count)
 	for index := range updates {
@@ -412,11 +377,6 @@ func (f *durableFixture) loadOnce(b *testing.B) *crdt.Doc {
 	return doc
 }
 
-// loadStoredRoom runs what room's load runs before its observers exist: the persistence
-// adapter's read and fold of the stored rows, and the room's decode of the state it read into the
-// room's new document. It returns that document and the state. It is in this file, not beside
-// BenchmarkRoomLoad, because the cost comparison copies only this file onto the checkout of the
-// build without the check that it times against (0f314663).
 func loadStoredRoom(tb testing.TB, s *Service, room string) (*crdt.Doc, []byte) {
 	adapter := &servicePersistenceAdapter{store: s.persistence, service: s}
 	if _, err := adapter.LoadDoc(room); err != nil {
@@ -486,8 +446,6 @@ func (f *durableFixture) liveWrite(b *testing.B) {
 	f.requireCurrent(b)
 }
 
-// probe runs op b.N times, after prepare each time, with the timer running for op alone, and
-// reports acquires/op (BenchmarkCatchUpCostProbe).
 func (f *durableFixture) probe(b *testing.B, prepare, op func()) {
 	pool := f.service.store.Pool
 	var acquires int64
@@ -505,7 +463,6 @@ func (f *durableFixture) probe(b *testing.B, prepare, op func()) {
 	b.ReportMetric(float64(acquires)/float64(b.N), "acquires/op")
 }
 
-// probeCatchUp is catchUp of one row, counting its acquisitions (probe).
 func (f *durableFixture) probeCatchUp(b *testing.B) {
 	ctx := context.Background()
 	f.probe(b, func() {
@@ -522,7 +479,6 @@ func (f *durableFixture) probeCatchUp(b *testing.B) {
 	b.ReportMetric(1, "rows/op")
 }
 
-// probeLoad is load, counting its acquisitions (probe).
 func (f *durableFixture) probeLoad(b *testing.B) {
 	if f.service.srv.GetDoc(f.artifactID) != nil {
 		b.Fatal("the document's room is resident")
@@ -531,7 +487,6 @@ func (f *durableFixture) probeLoad(b *testing.B) {
 	b.ReportMetric(float64(f.rows), "rows/op")
 }
 
-// probeLoadGuarded is the op loadMarked times, counting its acquisitions (probe).
 func (f *durableFixture) probeLoadGuarded(b *testing.B) {
 	if f.service.srv.GetDoc(f.artifactID) != nil {
 		b.Fatal("the document's room is resident")
@@ -547,7 +502,6 @@ func (f *durableFixture) probeLoadGuarded(b *testing.B) {
 	b.ReportMetric(float64(f.rows), "rows/op")
 }
 
-// probeLiveWrite is liveWrite, counting its acquisitions (probe).
 func (f *durableFixture) probeLiveWrite(b *testing.B) {
 	ctx := context.Background()
 	var update []byte
@@ -566,8 +520,6 @@ func (f *durableFixture) probeLiveWrite(b *testing.B) {
 	f.requireCurrent(b)
 }
 
-// requireCurrent fails b unless the room an op applied to is still resident and holds every edit
-// of the writer.
 func (f *durableFixture) requireCurrent(b *testing.B) {
 	if f.service.srv.GetDoc(f.artifactID) != f.live {
 		b.Fatal("the document's room was replaced while the benchmark applied to it")
@@ -577,9 +529,6 @@ func (f *durableFixture) requireCurrent(b *testing.B) {
 	}
 }
 
-// storeMarkedRows stores the rows a page's update parked after the document's history, as each
-// build stores them: unmarked (AppendParkedUpdate), and with their guarded markers where the
-// database has the table that holds them, as a guarded append stores a row and its markers.
 func (f *durableFixture) storeMarkedRows(tb testing.TB, database *store.Store, marked *costBenchMarkedRows) {
 	tb.Helper()
 	ctx := context.Background()
@@ -636,8 +585,6 @@ func (f *durableFixture) loadMarked(b *testing.B) {
 	b.ResetTimer()
 	for range b.N {
 		doc = f.loadOnce(b)
-		// A room's load installs the check once its observers exist, and ygo then calls
-		// OnRoomReady (onLoadDocument, onRoomReady).
 		f.service.installPageUpdateCheck(f.artifactID, doc)
 		f.service.onRoomReady(f.artifactID, doc)
 	}
@@ -673,9 +620,6 @@ func (f *durableFixture) coldRead(b *testing.B) {
 	b.ReportMetric(float64(f.markers), "markers/op")
 }
 
-// costBenchMarkdown is a document of blocks top-level blocks, typed and plain: of each five, a
-// requirement and a check, each holding one paragraph, and three plain paragraphs, one of each 50
-// of which is a heading.
 func costBenchMarkdown(blocks int) string {
 	var out strings.Builder
 	for index := range blocks {
@@ -693,9 +637,6 @@ func costBenchMarkdown(blocks int) string {
 	return out.String()
 }
 
-// costBenchSeeds holds, by block count, the seed of costBenchMarkdown: the document's first
-// update, as the server encodes a new document. Benchmarks run one at a time; the mutex keeps the
-// cache sound regardless.
 var costBenchSeeds struct {
 	sync.Mutex
 	bySize map[int][]byte
@@ -731,15 +672,11 @@ func costBenchSeedOf(tb testing.TB, blocks int) []byte {
 	return seed
 }
 
-// costBenchHistory is the stored history of the 5,000-block document: rows[0] is the compacted
-// row, the seed with one edit by each page client, and each later row one edit of the young
-// client. final is the document all of them make.
 type costBenchHistory struct {
 	rows  [][]byte
 	final *crdt.Doc
 }
 
-// costBenchHistories holds, by client count, each history a benchmark built in this process.
 var costBenchHistories struct {
 	sync.Mutex
 	byClients map[int]*costBenchHistory
@@ -756,8 +693,6 @@ func costBenchHistoryOf(tb testing.TB, clients int) *costBenchHistory {
 	if err := decodeStoredState(doc, costBenchSeedOf(tb, costBenchBlocks)); err != nil {
 		tb.Fatal(err)
 	}
-	// Each client edits its own block of the seed, as a page does that typed into a document
-	// other pages typed into as well: client c is a clone of the seed under its own id.
 	edits := make([][]byte, 0, clients)
 	for client := range clients {
 		editor := doc.Clone(crdt.WithClientID(costBenchClient + crdt.ClientID(client)))
@@ -797,11 +732,6 @@ func costBenchHistoryOf(tb testing.TB, clients int) *costBenchHistory {
 	return history
 }
 
-// costBenchMarkedRows are the rows a page's update parked on the one-client history. refused are
-// the later updates of a page whose update the check refused at the socket, which put a list in a
-// requirement: each types into that list, so each waits for the refused update, which no process
-// stored. pending is a page's update that types into a requirement another page created, whose
-// update no process stored either.
 type costBenchMarkedRows struct {
 	refused [][]byte
 	pending []byte
@@ -874,7 +804,6 @@ func costBenchMarkedRowsOf(tb testing.TB) *costBenchMarkedRows {
 	return marked
 }
 
-// costBenchBlock is doc's top-level element at index.
 func costBenchBlock(tb testing.TB, doc *crdt.Doc, index int) *crdt.YXmlElement {
 	tb.Helper()
 	var found *crdt.YXmlElement
@@ -891,7 +820,6 @@ func costBenchBlock(tb testing.TB, doc *crdt.Doc, index int) *crdt.YXmlElement {
 	return found
 }
 
-// costBenchText is the first text of doc's top-level block at index.
 func costBenchText(tb testing.TB, doc *crdt.Doc, index int) *crdt.YXmlText {
 	tb.Helper()
 	text := crafted.FirstText(&costBenchBlock(tb, doc, index).YXmlFragment)
@@ -901,7 +829,6 @@ func costBenchText(tb testing.TB, doc *crdt.Doc, index int) *crdt.YXmlText {
 	return text
 }
 
-// costBenchTexts is the first text of each of doc's top-level blocks, in order.
 func costBenchTexts(tb testing.TB, doc *crdt.Doc) []*crdt.YXmlText {
 	tb.Helper()
 	var texts []*crdt.YXmlText

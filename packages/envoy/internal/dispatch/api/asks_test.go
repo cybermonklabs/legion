@@ -10,6 +10,70 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+func TestAskCreationWordingLimit(t *testing.T) {
+	t.Parallel()
+	atLimit := strings.Repeat("x", 998) + "😀"
+	for _, version := range []string{"v1", "v2"} {
+		for _, route := range []struct {
+			scope string
+			field string
+		}{
+			{"issues", "question"},
+			{"artifacts", "question"},
+			{"artifacts", "summary"},
+		} {
+			t.Run(version+"/"+route.scope+"/"+route.field, func(t *testing.T) {
+				for _, test := range []struct {
+					name    string
+					wording string
+					status  int
+				}{
+					{"at_limit", atLimit, http.StatusCreated},
+					{"over_limit", atLimit + "x", http.StatusBadRequest},
+				} {
+					t.Run(test.name, func(t *testing.T) {
+						handler := newTestHandler(t)
+						var id string
+						action := "asks"
+						switch {
+						case route.field == "summary":
+							id = createInteractionIssue(t, handler, "TEST", t.Name(), "A spec").PrimaryArtifactID
+							action = "approval-requests"
+						case route.scope == "artifacts":
+							project := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
+								map[string]string{"key": "TEST", "name": "Test"}, "alice")
+							if project.Code != http.StatusCreated {
+								t.Fatalf("create project: status=%d body=%s", project.Code, project.Body.String())
+							}
+							id = createProjectDocument(t, handler, "TEST", "Notes", "Notes").ID
+						default:
+							id = createInteractionIssue(t, handler, "TEST", t.Name(), "A spec").Key
+						}
+						path := "/api/" + version + "/" + route.scope + "/" + id + "/" + action
+						response := sessionRequest(t, handler, http.MethodPost, path, map[string]any{
+							route.field: test.wording,
+							"actor":     sessionActor(),
+						})
+						if response.Code != test.status {
+							t.Fatalf("%s: status=%d, want %d; body %.200s", path, response.Code, test.status, response.Body.String())
+						}
+						if test.status == http.StatusBadRequest {
+							body := response.Body.String()
+							if !strings.Contains(body, `"code":"CAP_EXCEEDED"`) {
+								t.Fatalf("missing CAP_EXCEEDED in refusal: %s", body)
+							}
+							if !strings.Contains(body, "Shorten the "+route.field+" to 1,000 characters or fewer") ||
+								!strings.Contains(body, "Put supporting facts in the issue or in a document it links to.") {
+								t.Fatalf("missing instructions in refusal: %s", body)
+							}
+						}
+					})
+				}
+			})
+		}
+	}
+}
+
 // A to-do handed to a human is an ordinary question whose asker chose Done / Can't; no option
 // label carries a server rule of its own.
 func TestDoneCantQuestionAnswersLikeAnyQuestion(t *testing.T) {

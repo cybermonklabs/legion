@@ -15,7 +15,6 @@
 import { IssuePrioritySchema } from "@legion/contracts/dispatch-api";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { z } from "zod";
-import { LaunchRoles } from "./deployment-roles";
 import { parsedJson } from "./json-text";
 import { RunFeatures } from "./label-features-contracts";
 import { absolutePath, commitId, issueKey, nonEmpty } from "./record-values";
@@ -620,10 +619,6 @@ export const LaunchRequest = z.strictObject({
 });
 export type LaunchRequest = z.infer<typeof LaunchRequest>;
 
-/** An owner-cases owner's launch, with the case's deployment roles where it has them. */
-export const OwnerCasesLaunchRequest = LaunchRequest.extend({ roles: LaunchRoles.optional() });
-export type OwnerCasesLaunchRequest = z.infer<typeof OwnerCasesLaunchRequest>;
-
 /** `texts/launch-answer.json`: the system prompt's file, the pane's environment, and each publish
  * to the run's Envoy listener, with its dedupe key. A controller's notice also carries the issue
  * its row was of and the notice as the publish carried it, marked as the daemon's outbox marks it,
@@ -656,12 +651,15 @@ export const blockAttributeText = z.union([
     .transform((minutes) => String(minutes)),
 ]);
 
-/** The request of `label-texts.sh plan-check`: a plan version as the run's Dispatch holds it. */
+/** The request of `label-texts.sh plan-check`: a plan version as the run's Dispatch holds it, and,
+ * for a case of B3, `rolesDir`, the directory of the case's repository's role files in its checkout
+ * (deployment-roles.ts ROLES_DIR), which the label reads a role a plan names and does not define
+ * from, as the daemon reads it from GitHub. */
 export const PlanRequest = z.strictObject({
   artifactId: nonEmpty,
   version: positive,
   latestVersion: positive,
-  roles: LaunchRoles.optional(),
+  rolesDir: absolutePath.optional(),
   blocks: z.array(
     z.strictObject({
       id: nonEmpty,

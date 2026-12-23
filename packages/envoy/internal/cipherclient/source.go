@@ -36,13 +36,12 @@ type Source interface {
 // runtime mounts, minted for the broker's exchange audience. The kubelet rewrites that file in
 // place well before the token expires, so it is read at call time and never once at start.
 //
-// The file is the one MachineTokenFileVar names, and nothing this type prints names its path: a
-// person who pasted the token itself into that variable would otherwise see it in every refusal
-// and in every log line that names the identity (Describe). A refusal names the variable, and a
-// read error the system's reason alone (redact.File).
+// Refusals name the setting, never the file path, where someone could paste the token itself.
 type ProjectedToken struct {
 	// Path is the file the token is read from.
 	Path string
+	// Setting names the file in errors. Empty means MachineTokenFileVar.
+	Setting string
 }
 
 // NewProjectedToken is the identity of a pod holding its projected service-account token at path,
@@ -62,7 +61,11 @@ func (p *ProjectedToken) Token(context.Context) (string, string, error) {
 }
 
 func (p *ProjectedToken) Describe() string {
-	return "the projected service-account token " + MachineTokenFileVar + " names"
+	setting := p.Setting
+	if setting == "" {
+		setting = MachineTokenFileVar
+	}
+	return "the projected service-account token " + setting + " names"
 }
 
 // MetadataIdentity is the identity of a machine on Google Cloud: the Google identity token its

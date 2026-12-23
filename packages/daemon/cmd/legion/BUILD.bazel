@@ -133,6 +133,8 @@ go_library(
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/supervise",
+        "//packages/daemon/internal/vwsclient",
+        "//packages/daemon/internal/vwsclient/vwsv1",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workspace",
         "//packages/daemon/internal/xdgstate",
@@ -318,6 +320,7 @@ go_test(
         "prepush_step_test.go",
         "probe_boot_test.go",
         "probe_image_test.go",
+        "probe_image_virtual_test.go",
         "project_release_move_test.go",
         "project_test.go",
         "rank_readers_test.go",
@@ -351,6 +354,7 @@ go_test(
         "workspace_init_pins_test.go",
         "workspace_init_steps_test.go",
         "workspace_init_test.go",
+        "workspace_init_virtual_test.go",
         "workspace_init_watchman_test.go",
     ],
     args = [
@@ -359,6 +363,7 @@ go_test(
         "-test.parallel=4",
     ],  # keep
     data = glob(["testdata/**"]) + [
+        "troubleshooting_refusals_extract.txt",  # keep
         "//:.github/go-release-targets.json",  # keep
         "//:.github/workflows/release.yaml",  # keep
         "//:deploy/kubernetes/daemon/legion.yaml.example",  # keep
@@ -468,6 +473,8 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/treelock",
+        "//packages/daemon/internal/vwsclient/vwstest",
+        "//packages/daemon/internal/vwsclient/vwsv1",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
         "//packages/daemon/internal/workspace",
@@ -478,6 +485,7 @@ go_test(
         "//packages/envoy/programfile",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
         "//packages/envoy/testtransport",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",

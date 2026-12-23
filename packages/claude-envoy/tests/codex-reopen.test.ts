@@ -1,10 +1,3 @@
-// The Codex plugin's server runs the same session code as the Claude Code one
-// (`startChannelSession`), so a Codex session whose NATS connection closes for good is given a new
-// one too: Codex starts no plugin server again for a thread whose server lost its connection. The
-// server is a whole process, started with `--host codex` as Codex starts it, beneath this test's
-// process, which stands in for the `codex` process: the session record names this process and
-// a stand-in `codex` binary that writes each `codex queue` it is asked for to a file, which is how
-// every line reaches an idle Codex session (`../src/codex/codex-delivery`).
 import { expect, test } from "bun:test"
 import { readdir, readFile } from "node:fs/promises"
 import { join } from "node:path"
@@ -22,7 +15,6 @@ import {
 } from "./reopen-server"
 import { rowReleases } from "./row-release"
 
-/** A Codex thread id, in the shape Codex gives one. */
 const SESSION = "019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5b"
 const CONTROL = agentStreamControlSubject(SESSION)
 const DIRECT = legacyAgentSubject(SESSION)
@@ -124,11 +116,6 @@ test(
   ROW_TIMEOUT_MS,
 )
 
-// A Codex server's start can wait on its connection: the startup flush is asked again through every
-// redial (`flushThroughRedials`). A stop meanwhile ends that wait at once, as it does the Claude
-// Code server's, and the process exits as an asked-for stop does. Here the hub stops answering
-// PINGs just as the start reads the listener's interests, the step before the flush, so the flush
-// never comes back.
 test(
   "a stop while a Codex session's start waits on its flush ends the start at once, and the server exits leaving no connection open",
   async () => {
@@ -153,8 +140,6 @@ test(
     )
     expect(run.sessions).toEqual([])
     server.kill("SIGTERM")
-    // Bounded, so a server the stop does not end fails here by name rather than at the row's
-    // timeout.
     const exited = await Promise.race([
       server.exited,
       Bun.sleep(PROCESS_WAIT_MS).then(() => "still running" as const),
@@ -179,7 +164,6 @@ test(
       prepare: codexSession,
       awaitRegistration: false,
       gateOpen: false,
-      // An address of its own (fakeHost): the count below is the one a stray client inflates.
       brokerHost: "127.86.0.4",
       releases,
     })
@@ -203,10 +187,6 @@ test(
   ROW_TIMEOUT_MS,
 )
 
-// A stop that lands while the start's first registration is out lets the start finish, and the
-// live view it then starts is stopped at once, before the session's shutdown closes the relay:
-// its control subject goes first. Left to the shutdown, it would go only at the drain, after the
-// relay.
 test(
   "a stop while a Codex session's start registers stops its live view before the session shuts down",
   async () => {
@@ -228,8 +208,6 @@ test(
     })
     releases.push(async () => held.resolve())
     const { broker, server, stderr, state } = run
-    // The server's entry among this `codex` process's servers (the test process is the session's
-    // `codex`, `codexSession`): its stop removes it, so an empty directory is the stop having run.
     const servers = join(run.stateDirectory, "codex-servers", String(process.pid))
     const entries = async () =>
       (await readdir(servers).catch(() => [] as string[])).filter((name) => name.endsWith(".json"))

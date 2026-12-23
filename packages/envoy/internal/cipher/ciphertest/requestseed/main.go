@@ -187,7 +187,6 @@ func devIssuerTokens(t *command, issuer string) func(account, podUID string) str
 			Token string `json:"token"`
 		}
 		if response.StatusCode != http.StatusOK || json.Unmarshal(answer, &minted) != nil || minted.Token == "" {
-			// The answer is printed only when it carries no token.
 			t.Fatalf("POST %s/_dev/mint for %s = %d %s, want 200 with a token", issuer, account, response.StatusCode, bytes.TrimSpace(answer))
 		}
 		return minted.Token

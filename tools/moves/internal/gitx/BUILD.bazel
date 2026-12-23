@@ -14,11 +14,12 @@ go_library(
 
 go_test(
     name = "gitx_test",
+    size = "small",  # keep
     srcs = [
         "gitx_test.go",
         "selection_test.go",
     ],
-    deadline = 900,  # keep
+    deadline = 30,  # keep
     deps = [
         ":gitx",
         "//tools/moves/internal/refuse",

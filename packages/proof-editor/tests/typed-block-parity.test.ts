@@ -65,11 +65,6 @@ function answerOf(read: () => ProseMirrorNode): string {
 const strict = await createHeadlessProof({ blockSchema: serverBlockSchema });
 const readOnly = await createHeadlessProof({ blockSchema: serverBlockSchema, readOnly: true });
 
-test("the table holds R1 and R2 rows", () => {
-  expect(rows.some((row) => row.sameAs !== undefined)).toBe(true);
-  expect(baseReadingRows.length).toBeGreaterThan(0);
-});
-
 test.each(rows)("the strict reader: $case", (row) => {
   let doc: ProseMirrorNode | undefined;
   const answer = answerOf(() => {

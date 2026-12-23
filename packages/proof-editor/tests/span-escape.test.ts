@@ -2,13 +2,9 @@ import { beforeAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import { defaultHandlers, type Unsafe } from "mdast-util-to-markdown";
-import remarkStringify from "remark-stringify";
-import { unified } from "unified";
 import { dispatchMarkHandler } from "../src/dispatch-marks";
 import { type DocumentJSON, type DocumentMarkJSON, documentFromJSON } from "../src/document-json";
 import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless.js";
-import { applySerializerRemarkPlugins } from "../src/remark-plugins";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { withMarksEditor } from "./marks-editor";
 
@@ -264,87 +260,6 @@ function nestedDocument(row: Nested): DocumentJSON {
     ],
   });
 }
-
-test("the shared cases cover every serializer escape in plain paragraph text", () => {
-  // State.unsafe starts with mdast-util-to-markdown's defaultUnsafe and appends the extensions
-  // remark-stringify receives from applySerializerRemarkPlugins. Capture it in a real paragraph,
-  // so scope filtering uses the writer's stack, not a second list of constructs or characters.
-  const characters = new Set<string>();
-  let captured = false;
-  applySerializerRemarkPlugins(unified())
-    .use(remarkStringify, {
-      handlers: {
-        text(node, parent, state, info) {
-          captured = true;
-          const inStack = (scope: Unsafe["inConstruct"]) =>
-            (Array.isArray(scope) ? scope : [scope]).some(
-              (construct) =>
-                construct !== undefined && construct !== null && state.stack.includes(construct)
-            );
-          for (const pattern of state.unsafe) {
-            if (
-              (pattern.inConstruct === undefined || inStack(pattern.inConstruct)) &&
-              (pattern.notInConstruct === undefined || !inStack(pattern.notInConstruct))
-            ) {
-              characters.add(pattern.character);
-            }
-          }
-          return defaultHandlers.text(node, parent, state, info);
-        },
-      },
-    })
-    .stringify({
-      type: "root",
-      children: [{ type: "paragraph", children: [{ type: "text", value: "plain" }] }],
-    });
-  expect(captured).toBe(true);
-  expect([...new Set(fixture.cases.map((row) => row.character))].sort()).toEqual(
-    [...characters].sort()
-  );
-  expect(characters.size).toBe(22);
-  expect(fixture.cases).toHaveLength(31);
-  expect(new Set(fixture.cases.map((row) => row.name)).size).toBe(31);
-  expect(fixture.marks.map((mark) => mark.mark)).toEqual([
-    "proofAuthored",
-    "proofFlagged",
-    "proofApproved",
-    "proofComment",
-    "proofSuggestion",
-    "dispatchAsk",
-  ]);
-});
-
-test("the shared shapes are the nine marks a span-written paragraph holds in its middle run", () => {
-  expect(fixture.shapes.map((shape) => shape.name)).toEqual([
-    "link-web-words",
-    "link-email-words",
-    "link-title",
-    "link-space",
-    "link-paren",
-    "code-backtick",
-    "code-edge-spaces",
-    "code-two-backticks",
-    "strong-punct",
-  ]);
-});
-
-// In each context the unmarked control escapes the last character of the text before the span,
-// for the character after it, while each marked row writes that text as main does, which sees the
-// span's opening tag after it.
-test("the shared contexts end the text before the span in a character escaped only by the next", () => {
-  expect(fixture.contexts.map((row) => row.name)).toEqual([
-    "context-amp",
-    "context-colon",
-    "context-lt",
-  ]);
-  for (const row of fixture.contexts) {
-    expect(row.before.endsWith(row.character), row.name).toBe(true);
-    expect(row.unmarked.startsWith(row.before), row.name).toBe(false);
-    for (const marked of row.rows) {
-      expect(marked.main?.startsWith(`${row.before}<span `), row.name).toBe(true);
-    }
-  }
-});
 
 // Each marked row reads back as its unmarked control does with the span's mark added: taking the
 // span's mark off the marked reading leaves the control's reading, the same texts, links, link

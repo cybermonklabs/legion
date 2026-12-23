@@ -24,11 +24,8 @@ import (
 // takes an argument only while one remains, and a verb with no argument remaining takes none. One
 // Printf reads the pieces of one format in their order.
 type Printf struct {
-	// next is the argument the next star or verb takes.
-	next int
-	// known is whether arguments holds the number of arguments the call passes after the format.
-	known bool
-	// arguments is the number of arguments after the format when known is true.
+	next      int
+	known     bool
 	arguments int
 }
 
@@ -47,12 +44,7 @@ func NewPrintf(arguments int) Printf {
 // though a star in it has taken one.
 func (p *Printf) Directive(text string, at int) (verb rune, end, argument int) {
 	i := at + 1
-	// good is fmt's goodArgNum: whether the directive's verb takes an argument.
 	good := true
-	// index reads an explicit index [n] at i as fmt's argNumber does: it moves the reading past
-	// it, makes argument n-1 the next where n is digits and in range (at least 1, and at most the
-	// argument count when known), marks the directive bad where it is not, and answers whether n
-	// is digits, which fmt takes as an index read.
 	index := func() bool {
 		if i >= len(text) || text[i] != '[' {
 			return false
@@ -66,8 +58,6 @@ func (p *Printf) Directive(text string, at int) (verb rune, end, argument int) {
 		}
 		return ok
 	}
-	// star reads a * width or precision at i, which takes the next argument while one remains
-	// (fmt's intFromArg), and answers whether there is one.
 	star := func() bool {
 		if i >= len(text) || text[i] != '*' {
 			return false
@@ -87,14 +77,13 @@ func (p *Printf) Directive(text string, at int) (verb rune, end, argument int) {
 	} else {
 		var width bool
 		_, width, i = number(text, i, len(text))
-		if afterIndex && width { // %[3]2d
+		if afterIndex && width {
 			good = false
 		}
 	}
-	// fmt reads a dot as a precision only where a byte follows it; a dot that ends the text is the verb.
 	if i+1 < len(text) && text[i] == '.' {
 		i++
-		if afterIndex { // %[3].2d
+		if afterIndex {
 			good = false
 		}
 		afterIndex = index()
@@ -121,10 +110,6 @@ func (p *Printf) Directive(text string, at int) (verb rune, end, argument int) {
 	return verb, i + size, argument
 }
 
-// argumentIndex reads the explicit index [n] that starts text as fmt's parseArgNumber does: the
-// argument n names, counted from 0, so -1 for [0]; how far the reading moves, through the first ]
-// where there is one, and past the [ alone where there is none or text is shorter than [n]; and
-// whether n is digits.
 func argumentIndex(text string) (index, size int, ok bool) {
 	closing := strings.IndexByte(text, ']')
 	if len(text) < 3 || closing < 0 {
@@ -137,9 +122,6 @@ func argumentIndex(text string) (index, size int, ok bool) {
 	return n - 1, closing + 1, true
 }
 
-// number reads the decimal digits of text[start:end] from start as fmt's parsenum does: their
-// value, whether there is a digit, and where the digits end. A number past fmt's bound, a
-// million, reads as no number that ends at end.
 func number(text string, start, end int) (n int, isNumber bool, after int) {
 	if start >= end {
 		return 0, false, end

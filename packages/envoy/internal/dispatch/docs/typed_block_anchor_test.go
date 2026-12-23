@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// typedBlockAnchorRepro is dispatch://INFRA-4345/artifact/typed-block-anchor-repro-md at version
-// 1: a paragraph O at the top level, then a requirement r-a holding paragraphs A and B.
 const typedBlockAnchorRepro = "# Repro: an anchor inside a typed block\n\nOutside paragraph O.\n\n:::requirement{#r-a}\nInner paragraph A.\n\nInner paragraph B.\n:::\n"
 
 // An anchor inside a typed block places the blocks there, whatever names it: an insert whose
@@ -129,9 +127,6 @@ func TestAnAnchorInsideATypedBlockPlacesTheBlocksThere(t *testing.T) {
 					t.Fatal(err)
 				}
 				_, err = applyAlone(tree, test.op(t, tree))
-				// The refusal's type is held at the route (INSERT_DOES_NOT_FIT, INVALID_OP); here it
-				// is held by what it says, so this file reads the same at main, where the op is
-				// written outside the requirement and answers no error at all.
 				if err == nil {
 					t.Fatalf("the op answered no error, want a refusal")
 				}
@@ -147,11 +142,6 @@ func TestAnAnchorInsideATypedBlockPlacesTheBlocksThere(t *testing.T) {
 	})
 
 	t.Run("an ask that already breaks its rule takes a move as it takes an insert", func(t *testing.T) {
-		// A browser edit can leave an ask with a paragraph after its options. What the ask already
-		// broke is no reason to refuse an insert in front of its question (insertDoesNotFit), nor a
-		// move there: each lands beside the question, and the ask check the route runs on the batch
-		// (finishBatch) then weighs the ask each leaves alike. The move was refused
-		// INSERT_DOES_NOT_FIT, naming that paragraph.
 		const document = "Outside paragraph O.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich database?\n\n" +
 			"- Postgres\n- SQLite\n\nPick one by Friday.\n:::\n"
 		for _, test := range []struct {
@@ -235,10 +225,6 @@ func TestEveryAnchorInsideATypedBlockLandsBesideIt(t *testing.T) {
 			if typ.CreatableSince > pmdoc.SchemaVersion() {
 				t.Skipf("this build reads %s and creates it from schema version %d, above its own %d, so no edit can write one", typ.Name, typ.CreatableSince, pmdoc.SchemaVersion())
 			}
-			// The schema marks no attribute required: each attribute a block leaves out takes its
-			// default or is absent, so the block is written with its id alone. A rule that lets the
-			// paragraphs end with a list (an ask's options) gets that list, so the anchors stand
-			// where a real block of the type holds its paragraphs.
 			list, listShape := "", []string(nil)
 			switch typ.Content {
 			case pmdoc.BlockContentParagraphs, pmdoc.BlockContentBlocks:
@@ -247,10 +233,6 @@ func TestEveryAnchorInsideATypedBlockLandsBesideIt(t *testing.T) {
 			default:
 				t.Fatalf("%s's content rule %q is one this test builds no block for: give it the blocks the rule holds", typ.Name, typ.Content)
 			}
-			// A type that names parents stands only at the end of one, after that block's own
-			// content (BlockTypeSchema.Parents): it is written as the last block of its first
-			// parent, which stands at the document's level where every other type does, so the
-			// rows read the parent there and the type inside it.
 			block := ":::" + typ.Name + "{#" + typedID + "}\n" + first + "\n\n" + last + "\n" + list + ":::\n"
 			holder, holderID := typ.Name, typedID
 			if len(typ.Parents) > 0 {
@@ -262,9 +244,7 @@ func TestEveryAnchorInsideATypedBlockLandsBesideIt(t *testing.T) {
 			movedInto := func(id string) string { return id + " paragraph: moved into " + typ.Name + " " + typedID }
 			movedAfter := func(id, previous string) string { return id + " paragraph: moved after " + previous }
 			for _, row := range []struct {
-				name string
-				// op is the operation on the document's tree, and the read-back line a move's
-				// answer names its block with ("" for an insert).
+				name       string
 				op         func(t *testing.T, tree *pmdoc.Node) (model.EditOp, string)
 				top, inner []string
 			}{
@@ -405,9 +385,6 @@ func TestEveryAnchorInsideATypedBlockLandsBesideIt(t *testing.T) {
 	}
 }
 
-// routeAnswer runs op on tree as the edit route runs a batch of one (finishBatch): the batch, the
-// block ids its tree still lacks, its verdict and, where it changed the document, its read-back.
-// It returns the tree the route would store.
 func routeAnswer(tree *pmdoc.Node, op model.EditOp) (*pmdoc.Node, EditOutcome, error) {
 	batch, err := applyBatch(newBatchTree(tree), []model.EditOp{op}, nil, "")
 	if err != nil {
@@ -428,8 +405,6 @@ func routeAnswer(tree *pmdoc.Node, op model.EditOp) (*pmdoc.Node, EditOutcome, e
 	return written.Node(), outcome, nil
 }
 
-// blockShape names each block node holds: a paragraph by its text and any other block by its
-// type.
 func blockShape(node *pmdoc.Node) []string {
 	shape := make([]string, 0, len(node.Children))
 	for _, child := range node.Children {
@@ -442,9 +417,6 @@ func blockShape(node *pmdoc.Node) []string {
 	return shape
 }
 
-// typedBlockShape is the blockShape of the one block of type name among tree's own blocks, or,
-// where none is, among the blocks of one of them: a type that stands only inside a parent, such as
-// a reading in a decision, is read there.
 func typedBlockShape(t *testing.T, tree *pmdoc.Node, name string) []string {
 	t.Helper()
 	for _, child := range tree.Children {

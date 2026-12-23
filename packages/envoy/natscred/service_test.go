@@ -68,6 +68,26 @@ func awaitRenewalOf(t *testing.T, fake *clocktest.Fake, token string) {
 	fake.AwaitArmedAt(t, "the keeper's wait for the next renewal", renewalOf(t, token))
 }
 
+func watchReconnects(count *atomic.Int64) (<-chan struct{}, nats.Option) {
+	first := make(chan struct{})
+	return first, nats.ReconnectHandler(func(*nats.Conn) {
+		if count.Add(1) == 1 {
+			close(first)
+		}
+	})
+}
+
+func awaitReconnect(t *testing.T, reconnected <-chan struct{}, within time.Duration, what string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), within)
+	defer cancel()
+	select {
+	case <-reconnected:
+	case <-ctx.Done():
+		t.Fatalf("wait for %s: %v", what, ctx.Err())
+	}
+}
+
 // A service's keeper reads the expiry of the token its connection presented and, ServiceRenewBefore
 // ahead of it, dials a throwaway connection with the later token its file holds by then, and once
 // that is admitted reconnects once with it: the auth service is presented the later token twice,
@@ -83,14 +103,21 @@ func TestServiceKeeperReconnectsBeforeExpiry(t *testing.T) {
 	require.NoError(t, os.WriteFile(file, []byte(first+"\n"), 0o600))
 
 	option, keeper := natscred.ServiceOn(natscred.ServiceFile(file, "NATS_SERVICE_TOKEN_FILE"), fake)
-	var disconnected, reconnected, laterAtCut atomic.Int64
-	nc, err := nats.Connect(rig.url, option, nats.Timeout(10*time.Second),
-		nats.DisconnectErrHandler(func(*nats.Conn, error) {
-			if disconnected.Add(1) == 1 {
-				laterAtCut.Store(int64(seen.count(later)))
+	var disconnected, reconnected, laterBeforeReconnect atomic.Int64
+	firstReconnect, onReconnect := watchReconnects(&reconnected)
+	beforeConnect := func(opts *nats.Options) error {
+		userInfo := opts.UserInfo
+		opts.UserInfo = func() (string, string) {
+			user, token := userInfo()
+			if token == later {
+				laterBeforeReconnect.Store(int64(seen.count(later)))
 			}
-		}),
-		nats.ReconnectHandler(func(*nats.Conn) { reconnected.Add(1) }))
+			return user, token
+		}
+		return nil
+	}
+	nc, err := nats.Connect(rig.url, option, beforeConnect, nats.Timeout(10*time.Second),
+		nats.DisconnectErrHandler(func(*nats.Conn, error) { disconnected.Add(1) }), onReconnect)
 	require.NoError(t, err, "the service's token was refused:\n%s", rig.log.String())
 	defer nc.Close()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -101,15 +128,13 @@ func TestServiceKeeperReconnectsBeforeExpiry(t *testing.T) {
 	renewal := renewalOf(t, first)
 	fake.AwaitArmedAt(t, "the keeper's wait for the first token's renewal", renewal)
 	fake.Set(renewal)
-	testwait.WithinPolling(t, 10*time.Second, 50*time.Millisecond, "the keeper's reconnect with the later token", func() bool {
-		return reconnected.Load() == 1 && seen.count(later) == 2
-	})
-	require.Eventually(t, nc.IsConnected, 5*time.Second, 50*time.Millisecond)
+	awaitReconnect(t, firstReconnect, 10*time.Second, "the keeper's reconnect with the later token")
+	require.True(t, nc.IsConnected())
 	awaitRenewalOf(t, fake, later)
 	require.Equal(t, 2, seen.count(later), "the keeper probed or reconnected again with a token it had already presented")
 	require.EqualValues(t, 1, reconnected.Load(), "the keeper reconnected again with a token it had already presented")
 	require.EqualValues(t, 1, disconnected.Load())
-	require.EqualValues(t, 1, laterAtCut.Load(), "the connection was cut before a probe with the later token was admitted")
+	require.EqualValues(t, 1, laterBeforeReconnect.Load(), "the reconnect tried the later token before the probe was admitted")
 	require.Equal(t, 1, seen.count(first))
 }
 
@@ -130,9 +155,9 @@ func TestServiceKeeperHoldsTheConnectionWhileTheAuthServiceIsDown(t *testing.T) 
 
 	option, keeper := natscred.ServiceOn(natscred.ServiceFile(file, "NATS_SERVICE_TOKEN_FILE"), fake)
 	var disconnected, reconnected atomic.Int64
+	firstReconnect, onReconnect := watchReconnects(&reconnected)
 	nc, err := nats.Connect(rig.url, option, nats.Name("daemon"), nats.Timeout(10*time.Second),
-		nats.DisconnectErrHandler(func(*nats.Conn, error) { disconnected.Add(1) }),
-		nats.ReconnectHandler(func(*nats.Conn) { reconnected.Add(1) }))
+		nats.DisconnectErrHandler(func(*nats.Conn, error) { disconnected.Add(1) }), onReconnect)
 	require.NoError(t, err, "the service's token was refused:\n%s", rig.log.String())
 	defer nc.Close()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -154,9 +179,8 @@ func TestServiceKeeperHoldsTheConnectionWhileTheAuthServiceIsDown(t *testing.T) 
 
 	rig.startService(t)
 	fake.Advance(natscred.ServicePoll)
-	testwait.WithinPolling(t, 15*time.Second, 50*time.Millisecond, "the keeper's cut-over once the auth service answered", func() bool {
-		return reconnected.Load() == 1 && nc.IsConnected()
-	})
+	awaitReconnect(t, firstReconnect, 15*time.Second, "the keeper's reconnect once the auth service answered")
+	require.True(t, nc.IsConnected())
 	awaitRenewalOf(t, fake, later)
 	require.EqualValues(t, 1, disconnected.Load(), "the keeper cut the connection again")
 	require.EqualValues(t, 1, reconnected.Load(), "the keeper reconnected again")
@@ -178,7 +202,8 @@ func TestTheOperatorsRenewalIsDecidedAsTheOperator(t *testing.T) {
 	seen := &presented{}
 	rig := newOperatorRig(t, seen.serviceToken)
 	file := filepath.Join(t.TempDir(), "token")
-	option, keeper := natscred.Service(natscred.ServiceFile(file, "NATS_SERVICE_TOKEN_FILE"))
+	fake := clocktest.New(time.Now())
+	option, keeper := natscred.ServiceOn(natscred.ServiceFile(file, "NATS_SERVICE_TOKEN_FILE"), fake)
 	nc := rig.renewedOnce(t, seen, keptService{
 		who:    "the operator",
 		name:   "operator",
@@ -188,8 +213,9 @@ func TestTheOperatorsRenewalIsDecidedAsTheOperator(t *testing.T) {
 		option: option,
 		keeper: keeper,
 		file:   file,
-		first:  platformToken(operatorAccount, time.Now().Add(natscred.ServiceRenewBefore+2*time.Second)),
-		later:  platformToken(operatorAccount, time.Now().Add(15*time.Minute)),
+		fake:   fake,
+		first:  platformToken(operatorAccount, fake.Now().Add(30*time.Minute)),
+		later:  platformToken(operatorAccount, fake.Now().Add(50*time.Minute)),
 	})
 
 	// Released's and prepare's grants do not publish the stream list, so its answer shows the
@@ -269,8 +295,9 @@ func TestTheStepDownKeeperProbesAndRenewsAsTheStepDownUser(t *testing.T) {
 	seen := &presented{}
 	rig := startRig(t, "stepdown/-/*="+stepdownAccount, natscallout.Deps{ServiceToken: seen.serviceToken})
 	file := filepath.Join(t.TempDir(), "token")
-	first := platformToken(stepdownAccount, time.Now().Add(natscred.ServiceRenewBefore+2*time.Second))
-	option, keeper := natscred.StepDown(natscred.ServiceFile(file, "NATS_SERVICE_TOKEN_FILE"))
+	fake := clocktest.New(time.Now())
+	first := platformToken(stepdownAccount, fake.Now().Add(30*time.Minute))
+	option, keeper := natscred.StepDownOn(natscred.ServiceFile(file, "NATS_SERVICE_TOKEN_FILE"), fake)
 	rig.renewedOnce(t, seen, keptService{
 		who:    "the step-down service",
 		name:   "stepdown",
@@ -280,8 +307,9 @@ func TestTheStepDownKeeperProbesAndRenewsAsTheStepDownUser(t *testing.T) {
 		option: option,
 		keeper: keeper,
 		file:   file,
+		fake:   fake,
 		first:  first,
-		later:  platformToken(stepdownAccount, time.Now().Add(50*time.Minute)),
+		later:  platformToken(stepdownAccount, fake.Now().Add(50*time.Minute)),
 	})
 	require.Equal(t, 1, seen.count(first))
 	require.Zero(t, rig.refused(t, "service_not_listed"), "a connection of the step-down credential asked for an entry other than its stepdown entry")
@@ -299,6 +327,7 @@ type keptService struct {
 	// the connection is made, and later once it is up.
 	option             nats.Option
 	keeper             natscred.Keeper
+	fake               *clocktest.Fake
 	file, first, later string
 }
 
@@ -314,8 +343,9 @@ func (r *rig) renewedOnce(t *testing.T, seen *presented, service keptService) *n
 	t.Helper()
 	require.NoError(t, os.WriteFile(service.file, []byte(service.first+"\n"), 0o600))
 	var reconnected atomic.Int64
+	firstReconnect, onReconnect := watchReconnects(&reconnected)
 	nc, err := nats.Connect(r.url, service.option, nats.Name(service.name), nats.CustomInboxPrefix(service.inbox),
-		nats.Timeout(10*time.Second), nats.ReconnectHandler(func(*nats.Conn) { reconnected.Add(1) }))
+		nats.Timeout(10*time.Second), onReconnect)
 	require.NoError(t, err, "%s's token was refused:\n%s", service.who, r.log.String())
 	t.Cleanup(nc.Close)
 	before, err := nc.GetClientID()
@@ -324,6 +354,9 @@ func (r *rig) renewedOnce(t *testing.T, seen *presented, service keptService) *n
 	go service.keeper.Keep(t.Context(), nc)
 
 	require.NoError(t, os.WriteFile(service.file, []byte(service.later+"\n"), 0o600))
+	renewal := renewalOf(t, service.first)
+	service.fake.AwaitArmedAt(t, "the keeper's wait for the first token's renewal", renewal)
+	service.fake.Set(renewal)
 	var refusedAs []string
 	admitted := func() bool {
 		refusedAs = refusedAs[:0]
@@ -343,9 +376,11 @@ func (r *rig) renewedOnce(t *testing.T, seen *presented, service keptService) *n
 			service.probe, service.user, len(refusedAs), refusedAs, reconnected.Load(), r.log.String())
 	}
 
-	testwait.WithinPolling(t, 10*time.Second, 50*time.Millisecond, "the keeper's reconnect with the later token", func() bool {
-		return reconnected.Load() == 1 && nc.IsConnected() && seen.count(service.later) == 2
-	})
+	awaitReconnect(t, firstReconnect, 10*time.Second, "the keeper's reconnect with the later token")
+	require.True(t, nc.IsConnected())
+	awaitRenewalOf(t, service.fake, service.later)
+	require.EqualValues(t, 1, reconnected.Load(), "the keeper reconnected more than once")
+	require.Equal(t, 2, seen.count(service.later), "only the probe and reconnect present the later token")
 	after, err := nc.GetClientID()
 	require.NoError(t, err)
 	require.NotEqual(t, before, after, "the keeper's reconnect kept the client id of the connection it replaced")

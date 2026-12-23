@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "airlockproxy.go",
         "brokeraddr.go",
+        "placeholder.go",
     ],
     importpath = "github.com/sjawhar/envoy/cipheraddr",
     visibility = ["//visibility:public"],
@@ -13,6 +14,7 @@ go_library(
 
 go_test(
     name = "cipheraddr_test",
+    size = "small",
     srcs = [
         "airlockproxy_test.go",
         "brokeraddr_test.go",

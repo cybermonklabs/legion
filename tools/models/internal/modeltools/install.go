@@ -25,7 +25,6 @@ func ToolsDir(root string) (string, error) {
 	if dir == "" {
 		dir = filepath.Join(os.TempDir(), "legion-models-tools")
 	} else if !filepath.IsAbs(dir) {
-		// Join without cleaning: a symlink followed by .. needs filesystem resolution.
 		dir = root + string(filepath.Separator) + dir
 	}
 	separator := string(filepath.Separator)

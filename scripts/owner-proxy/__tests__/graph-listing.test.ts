@@ -223,31 +223,26 @@ test("a judgement that retried three times waits for its record to change or the
     item("q/new.md", H1, "2026-11-01"),
   ];
 
-  // Inside the back-off, with the record unchanged, only the new item is listed.
   const held = list({ items: items(H1), entries: streak(hoursAgo(1)) });
   expect(held.work.map((w) => [w.item, w.reason])).toEqual([["q/new.md", "new"]]);
 
-  // A changed record lists it again, after the new items, under the same judgement.
   const changed = list({ items: items(H2), entries: streak(hoursAgo(1)) });
   expect(changed.work.map((w) => [w.item, w.reason])).toEqual([
     ["q/new.md", "new"],
     ["q/stuck.md", "resume"],
   ]);
 
-  // So does the back-off passing.
   const after = list({ items: items(H1), entries: streak(hoursAgo(7)) });
   expect(after.work.map((w) => [w.item, w.reason])).toEqual([
     ["q/new.md", "new"],
     ["q/stuck.md", "resume"],
   ]);
 
-  // Control: two retries still come first and are never held back.
   const twice = list({ items: items(H1), entries: streak(hoursAgo(1)).slice(0, 2) });
   expect(twice.work[0]).toMatchObject({ item: "q/stuck.md", reason: "resume" });
 });
 
 test("two items that never settle are judged three times, then once a back-off, in a day of five-minute wakes", () => {
-  // The day record holds one entry per judgement, so the listing is what bounds its size.
   const paths = ["q/one.md", "q/two.md"];
   const entries: GraphEntry[] = [];
   const start = Date.parse("2026-12-10T00:00:00.000Z");
@@ -270,6 +265,5 @@ test("two items that never settle are judged three times, then once a back-off, 
       );
     }
   }
-  // Each item: 00:00, 00:05 and 00:10, then 06:10, 12:10 and 18:10 after each six-hour back-off.
   expect(judged).toBe(2 * 6);
 });

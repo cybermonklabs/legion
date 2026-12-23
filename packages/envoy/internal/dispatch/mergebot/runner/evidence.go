@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // Outcome is one side's result for one required check.
@@ -135,9 +137,7 @@ type TargetResult struct {
 	Label  string
 	Arch   string
 	Status string
-	// Key is the route's complete input key of the target's test action. The GitHub legs keep no
-	// execution log in their artifacts, so a native result's Key is empty; keys are compared only
-	// within one route (the plan's Global Constraints).
+	// Native artifacts do not carry the runner's test action input key.
 	Key    string
 	Cached bool
 }
@@ -159,7 +159,7 @@ type RunnerEvidence struct {
 	ExcludedTags []string
 }
 
-// NativeEvidence is a GitHub group run of ci.yaml, read from its trimmed artifacts (LoadNative).
+// NativeEvidence is a GitHub run of ci.yaml, read from its artifacts.
 type NativeEvidence struct {
 	RunID      int64
 	Attempt    int
@@ -176,6 +176,10 @@ type NativeEvidence struct {
 	Untouched string
 	// CiOkNeeds is ci-ok's needs: list in the run's own ci.yaml, the jobs its judge reads.
 	CiOkNeeds []string
+
+	singleCI bool
+	bazel    BazelRun
+	bazelErr error
 }
 
 // NativeJob is one job, or one leg of a matrix job, of a GitHub run.
@@ -202,8 +206,9 @@ type NativeLeg struct {
 	Executed map[string]bool
 }
 
-// LoadNative reads one run's trimmed evidence under dir (testdata/native/README.md's layout). It
-// refuses a selection that is incomplete, of another route than group, or of another head.
+// LoadNative reads the run layout in testdata/native/README.md. A ci job can
+// fail before Bazel writes an artifact; that leaves the job result readable but
+// does not supply test evidence.
 func LoadNative(dir string) (NativeEvidence, error) {
 	var n NativeEvidence
 	var run struct {
@@ -226,21 +231,37 @@ func LoadNative(dir string) (NativeEvidence, error) {
 	if err != nil {
 		return n, fmt.Errorf("%s: %w", dir, err)
 	}
-	ciOk := workflow.Job("ci-ok")
-	if ciOk == nil || len(ciOk.Needs) == 0 {
-		return n, fmt.Errorf("%s: the run's ci.yaml has no ci-ok job with needs", dir)
+	ciOk := workflow.Job(contracts.CIOKJob)
+	ci := workflow.Job(contracts.CIJob)
+	switch contracts.CIVerdictJob(ciOk != nil, ci != nil) {
+	case contracts.CIOKJob:
+		if len(ciOk.Needs) == 0 {
+			return n, fmt.Errorf("%s: the run's ci.yaml has no ci-ok job with needs", dir)
+		}
+		n.CiOkNeeds = ciOk.Needs
+	case contracts.CIJob:
+		if len(workflow.Jobs) != 1 || len(ci.Needs) != 0 {
+			return n, fmt.Errorf("%s: the run's ci.yaml must have only ci when it has no ci-ok", dir)
+		}
+		n.singleCI = true
+	default:
+		return n, fmt.Errorf("%s: the run's ci.yaml has neither ci-ok nor ci", dir)
 	}
-	n.CiOkNeeds = ciOk.Needs
 	var jobs []struct {
 		Name       string `json:"name"`
+		Status     string `json:"status"`
 		Conclusion string `json:"conclusion"`
 		Steps      []struct {
 			Name       string `json:"name"`
+			Status     string `json:"status"`
 			Conclusion string `json:"conclusion"`
 		} `json:"steps"`
 	}
 	if err := readJSON(filepath.Join(dir, "jobs.json"), &jobs); err != nil {
 		return n, err
+	}
+	if n.singleCI && (len(jobs) != 1 || jobs[0].Name != contracts.CIJob) {
+		return n, fmt.Errorf("%s: jobs.json must record the single ci job", dir)
 	}
 	for _, j := range jobs {
 		key, leg := jobKey(workflow, j.Name)
@@ -248,10 +269,17 @@ func LoadNative(dir string) (NativeEvidence, error) {
 			return n, fmt.Errorf("%s: job %q is no job of the run's ci.yaml", dir, j.Name)
 		}
 		job := NativeJob{Job: key, Leg: leg, Conclusion: j.Conclusion}
+		if n.singleCI && j.Status != "" && j.Status != "completed" {
+			job.Conclusion = ""
+		}
 		var listed []NativeStep
 		for _, s := range j.Steps {
 			if !runnerStep(s.Name) {
-				listed = append(listed, NativeStep{Label: s.Name, Conclusion: s.Conclusion})
+				conclusion := s.Conclusion
+				if n.singleCI && s.Status != "" && s.Status != "completed" {
+					conclusion = ""
+				}
+				listed = append(listed, NativeStep{Label: s.Name, Conclusion: conclusion})
 			}
 		}
 		if len(listed) > 0 {
@@ -267,6 +295,10 @@ func LoadNative(dir string) (NativeEvidence, error) {
 			}
 		}
 		n.Jobs = append(n.Jobs, job)
+	}
+	if n.singleCI {
+		n.bazel, n.bazelErr = readNativeBEP(filepath.Join(dir, BazelBEPArtifact, BazelBEPFile))
+		return n, nil
 	}
 	if err := readJSON(filepath.Join(dir, "ci-targets", "selection.json"), &n.Selection); err != nil {
 		return n, err
@@ -292,6 +324,19 @@ func LoadNative(dir string) (NativeEvidence, error) {
 		n.Legs = append(n.Legs, leg)
 	}
 	return n, nil
+}
+
+func readNativeBEP(path string) (BazelRun, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return BazelRun{}, err
+	}
+	defer f.Close()
+	run, err := ReadBazelBEP(f)
+	if err != nil {
+		return BazelRun{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return run, nil
 }
 
 var legArtifact = regexp.MustCompile(`^bazel-bep-(test-[a-z0-9_]+)-([0-9]+)$`)

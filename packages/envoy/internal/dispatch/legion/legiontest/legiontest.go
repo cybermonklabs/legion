@@ -57,7 +57,7 @@ var planNamespace = uuid.MustParse("4e45026c-8936-49c3-8af1-4b6b3b661afd")
 var plannedSteps = []string{"implementer", "reviewer", "acceptance:owner"}
 
 // checkedSteps is the one task of the plan each issue of Spec.CheckedTree's tree ran: the steps of
-// plannedSteps with the step of deploymentRole, a role the deployment defines, between the
+// plannedSteps with the step of deploymentRole, a role the issue's plan defines, between the
 // implementer's and the reviewer's.
 var checkedSteps = []string{"implementer", deploymentRole, "reviewer", "acceptance:owner"}
 
@@ -164,7 +164,7 @@ type Spec struct {
 	// rather than testing. Off by default so the golden files keep their recorded rows.
 	PlannedTree bool
 	// DeploymentStep has each tree's implemented child, after its second review, stand at a step
-	// of `checker` (deploymentRole), a role the deployment defines, from hour 22 to its close at
+	// of `checker` (deploymentRole), a role the issue's plan defines, from hour 22 to its close at
 	// hour 24. The checker's session writes on the child at hour 22, and in a tree the sampler saw
 	// the sampler records phase `step` and step_role `checker` at hour 22, the checker's claim
 	// working from hour 22 to hour 24, and step_role `null` at hour 24, so the child's last 2 h
@@ -174,7 +174,7 @@ type Spec struct {
 	// CheckedTree adds one more tree the sampler never saw, older than every other tree and
 	// numbered after every other issue of the history, PlannedTree's included, whose issues ran a
 	// plan of the steps checkedSteps, which holds a step of `checker` (deploymentRole), a role the
-	// deployment defines: each issue Legion works in it carries the plan of its one run, as under
+	// issue's plan defines: each issue Legion works in it carries the plan of its one run, as under
 	// PlannedTree. Its implemented child also carries a run of the checker's step, written as the
 	// daemon writes it (workflowstore.PutStep), from its `implement` handoff at hour 12 to hour 13,
 	// where the run fails and returns the task to the implementer's step. Before observations the
@@ -755,7 +755,7 @@ func (s *seeding) tree(index int, plan treePlan) {
 	}
 	s.roleEvent(implemented, "tester", "comment.created", `{}`, at(14))
 	s.handoff(implemented, "test", "tester", at(15))
-	// Under Spec.DeploymentStep the child stands at a step of `checker`, a role the deployment
+	// Under Spec.DeploymentStep the child stands at a step of `checker`, a role the issue's plan
 	// defines, from hour 22 to its close: the checker's session writes on it as its step starts,
 	// before the merger closes it, so its events keep their time order.
 	if s.spec.DeploymentStep {
@@ -1294,7 +1294,7 @@ func (s *seeding) claim(issue, role string, started, ended time.Time) {
 	s.observe(issue, legion.ClaimFieldPrefix+role, `"idle"`, ended)
 }
 
-// deploymentRole is the role the deployment defines whose step Spec.DeploymentStep writes: a name
+// deploymentRole is the role the issue's plan defines whose step Spec.DeploymentStep writes: a name
 // of the role grammar and none of Legion's own, as a deployment's `roles` key is.
 const deploymentRole = "checker"
 

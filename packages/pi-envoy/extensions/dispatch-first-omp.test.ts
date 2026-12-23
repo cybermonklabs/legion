@@ -15,16 +15,10 @@ import {
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled } from "@legion/test-fixtures/wait";
 
-// The dispatch-first skill's insertion on the real Oh My Pi (src/dispatch-first.ts): Oh My Pi keeps
-// nothing a `context` handler returns, so what reaches the model can only be read off the requests
-// the binary sends. LEGION_TEST_OMP names the binary, as in legion-phase-stall-omp.test.ts: the
-// omp tool its target declares. A run without one skips, except on GitHub Actions.
 const omp = process.env.LEGION_TEST_OMP;
 const onActions = process.env.GITHUB_ACTIONS === "true";
-/** The Dispatch token a session with Dispatch is handed. */
 const DISPATCH_TOKEN = fixtureSecret("dsp");
 
-/** One thing the session is told over RPC, in order: a user prompt, or a manual compaction. */
 type Step = { readonly prompt: string } | { readonly compact: true };
 
 const cleanup: Cleanup = [];
@@ -32,17 +26,10 @@ afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 });
 
-/** How many times a Messages request carries the injected skill. */
 function markers(request: Request): number {
   return JSON.stringify(request.body).split(DISPATCH_FIRST_MARKER).length - 1;
 }
 
-/**
- * Runs an ordinary session (the Envoy extension from this checkout, no Legion environment) through
- * `steps` on the real Oh My Pi, against one stand-in that is the model gateway, the Envoy listener
- * and, with `dispatch`, Dispatch. Each prompt is answered `Answer N.`, each compaction summary call
- * with `summary`. Returns the conversation's Messages requests and the summary calls, in order.
- */
 async function runSession(
   binary: string,
   steps: readonly Step[],
@@ -66,13 +53,7 @@ async function runSession(
       );
     }
     if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
-    // An unavailable open-asks read arms no run-end self-check, so every Messages request is a
-    // turn of the conversation or a compaction's summary call.
     if (url.pathname === "/api/v1/asks/open") return new Response("unavailable", { status: 503 });
-    // The Envoy listener: registration and any read answer with an interest, and a registration
-    // is answered the consumer the listener gave the session (`deliveryFor`), as every stand-in
-    // listener of this repository answers one: the client refuses a registration answered no
-    // delivery, which would leave this session's Envoy inbound unavailable.
     const id = typeof body.session_id === "string" ? body.session_id : "";
     return Response.json({
       session_id: id,
@@ -84,12 +65,10 @@ async function runSession(
   });
   await writeStandinProfile(home, base, [
     "compaction:",
-    // Keep only the newest turn, so a short conversation still has something to summarize.
     "  keepRecentTokens: 1",
     "  methodOrder: [soft]",
   ]);
 
-  // A prompt has settled at its terminal agent_end, a compaction at its RPC response.
   let settle: ((frame: object) => boolean) | undefined;
   let stepSettled = Promise.withResolvers<void>();
   const rpc = spawnRpc(
@@ -142,9 +121,6 @@ async function runSession(
   };
 }
 
-// A `context` insertion lives only in the one request it was made for, so a skill inserted once
-// would reach the first turn and be gone from the second. The compaction case is the other way
-// it could drop out: the summary replaces the history the skill sat at the head of.
 test.skipIf(omp === undefined && !onActions)(
   "a session with Dispatch carries the dispatch-first skill once in every turn, after a compaction too",
   async () => {
@@ -165,8 +141,6 @@ test.skipIf(omp === undefined && !onActions)(
     expect(rest).toEqual([]);
     expect(session.summaries.length).toBeGreaterThan(0);
     for (const turn of [first, second, third]) expect(markers(turn as Request)).toBe(1);
-    // The third turn is sent over the compacted history: the summary, then the skill at the head
-    // of what follows it, then the new question.
     const third_ = JSON.stringify((third as Request).body.messages);
     expect(third_).not.toContain("First question.");
     expect(third_.indexOf(summary)).toBeGreaterThan(-1);

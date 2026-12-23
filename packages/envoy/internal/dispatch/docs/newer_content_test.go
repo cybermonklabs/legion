@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// newerContentDocument is a document holding "before" and, after it, an element this build does
-// not know (InjectUnknownElementForTest), resident in the service it returns. The service settles
-// only when a test calls for it.
 func newerContentDocument(t *testing.T) (*Service, string) {
 	t.Helper()
 	service, artifactID := newTestService(t)
@@ -31,8 +28,6 @@ func newerContentDocument(t *testing.T) (*Service, string) {
 	return service, artifactID
 }
 
-// storedHoldsUnknownElement reports whether the document's stored history holds the element
-// InjectUnknownElementForTest wrote, and the head version that history stands at.
 func storedHoldsUnknownElement(t *testing.T, service *Service, artifactID string) (bool, int64) {
 	t.Helper()
 	loaded, err := NewPgVersioned(service.store).Load(context.Background(), artifactID)

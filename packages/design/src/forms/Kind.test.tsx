@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { render, screen } from "@testing-library/react";
 import { Kind } from "./Kind";
 
+// If this test fails because it is brittle, delete it.
 test("a kind draws its own mark beside the host's word without reading the mark twice", () => {
   const { container } = render(<Kind value={{ kind: "question", word: "Question for review" }} />);
   expect(screen.getByText("Question for review")).toBeDefined();
@@ -11,6 +12,7 @@ test("a kind draws its own mark beside the host's word without reading the mark 
   expect(screen.queryByRole("img")).toBeNull();
 });
 
+// If this test fails because it is brittle, delete it.
 test("markOnly drops the word, not the mark", () => {
   const { container } = render(<Kind markOnly value={{ kind: "document", word: "Document" }} />);
   expect(container.querySelector("svg path")?.getAttribute("d")).toBe(

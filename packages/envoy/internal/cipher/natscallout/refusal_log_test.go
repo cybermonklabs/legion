@@ -163,11 +163,8 @@ func TestARefusalIsAnsweredWhileTheLogCannotBeWritten(t *testing.T) {
 	for name, row := range map[string]struct {
 		waitingBound, refusingBound int
 	}{
-		// Every request is past the waiting bound, refused on a goroutine of its own.
-		"past the waiting bound": {0, maxRefusing},
-		// A request decided in a slot and refused there.
-		"refused in a decision slot": {maxWaiting, maxRefusing},
-		// Past the waiting bound, with a refusing bound of one.
+		"past the waiting bound":                               {0, maxRefusing},
+		"refused in a decision slot":                           {maxWaiting, maxRefusing},
 		"past the waiting bound, with a refusing bound of one": {0, 1},
 	} {
 		t.Run(name, func(t *testing.T) {

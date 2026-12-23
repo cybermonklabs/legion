@@ -30,8 +30,6 @@ func TestXidWindowAnchorBlockBackfill(t *testing.T) {
 	service, database, tracer := xidService(t)
 	spec, quotes := xidwindowtest.XidSpec("DOC", 1)
 	artifactID := createIssueDocument(t, database, 1, spec)
-	// The live text the quote is resolved against: the backfill reads the document through the
-	// room, and the reads that load it run in the row's own transaction (Service.Join).
 	seedServiceText(t, service, artifactID, spec)
 	quote := quotes[len(quotes)/2]
 	askID := insertAnchoredAsk(t, service, artifactID, quote)

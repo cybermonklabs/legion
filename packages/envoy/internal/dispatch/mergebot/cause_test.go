@@ -43,7 +43,7 @@ func failureEntries(files ...[]byte) []mergebot.FailedJob {
 	}
 	entries := make([]mergebot.FailedJob, len(files))
 	for i, file := range files {
-		entries[i].TargetsFile = file
+		entries[i].Evidence = mergebot.DecodeFailedTargets(file)
 	}
 	return entries
 }

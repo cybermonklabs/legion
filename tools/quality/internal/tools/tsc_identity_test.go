@@ -170,7 +170,6 @@ func TestIntegrationTscIdentityRefusesCounterfactualInputDifferences(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			// First prove this plain-directory twin really checks and pairs at the pinned compiler.
 			identical, err := tscRunAt(ctx, compiler, twin, steps)
 			if err != nil {
 				t.Fatal(err)

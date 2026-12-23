@@ -12,6 +12,7 @@ import {
   createProject,
   getArtifactText,
   publishAgentStreamFrame,
+  seedAskWithQuestion,
 } from "./api";
 import { codeSamples as samples } from "./code-samples";
 import { documentEditor, openSpec, placeCaret } from "./editor";
@@ -123,7 +124,7 @@ async function openConversationBody(
 
 /** Asks `question` on `issueKey`, opens the ask's page and returns the ask there. */
 async function openAsk(page: Page, issueKey: string, question: string): Promise<Locator> {
-  const ask = await createAsk(issueKey, { question });
+  const ask = await seedAskWithQuestion(issueKey, { question });
   await page.goto(`/issues/${issueKey}/asks/${ask.id}`);
   return page.getByTestId("main-content").getByTestId(`ask-${ask.id}`);
 }

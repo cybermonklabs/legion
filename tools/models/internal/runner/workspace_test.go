@@ -14,7 +14,6 @@ func replacementFixture(t *testing.T) (*session, manifest.Model) {
 	file(t, s.Root, "mod/go.mod", "module example.com/checks\n\ngo 1.22\nrequire example.com/lib v0.0.0\nreplace (\n example.com/lib => ../lib\n example.com/remote => example.com/fork v1.0.0\n)\n")
 	file(t, s.Root, "lib/go.mod", "module example.com/lib\n\ngo 1.23\n")
 	file(t, s.Root, "lib/lib.go", "package lib\nfunc Value() int { return 1 }\n")
-	// A module the workspace used would stand over the replacements these tests follow.
 	file(t, s.Root, "go.work", "go 1.27.3\nuse ./mod\n")
 	file(t, s.Root, "go.work.sum", "")
 	file(t, s.Root, "mod/checks/main_test.go", `package checks

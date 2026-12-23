@@ -1,7 +1,4 @@
 #!/bin/sh
-# The cc tool's C compiler (defs.bzl): the pinned `zig cc`, for this machine's CPU and glibc 2.28,
-# so headers, glibc stubs and the linker come from the Zig archive and no host C toolchain answers.
-# with-tools.sh names this file in CC and the Zig binary in LEGION_ZIG.
 set -eu
 case $(uname -m) in
   x86_64) target=x86_64-linux-gnu.2.28 ;;

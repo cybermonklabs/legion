@@ -244,8 +244,6 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 	if declared {
 		from = handover.From
 	}
-	// holder, live and held are the name's row as its lock read it: the principal holding it,
-	// whether that hold had not run out, and whether the configuration holds it with no expiry.
 	var holder string
 	var live, held bool
 	for {
@@ -257,9 +255,6 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return SessionTake{}, fmt.Errorf("bind session name: %w", err)
 		}
-		// No row: this is the name's first claim, unless another claim inserted the row since
-		// the select read, in which case the insert writes nothing and the next pass locks and
-		// reads that claim's row.
 		inserted, err := db.Exec(ctx, `insert into oauth_session_bindings (session, principal, expires_at)
 			values ($1, $2, case when $4 then `+heldByConfiguration+` else $3 end)
 			on conflict (session) do nothing`, session, principal, until, fixed)
@@ -283,8 +278,6 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 			return SessionTake{}, err
 		}
 		if enrollment != "" {
-			// A name a fixed claim holds with no expiry is the configuration's: this update leaves
-			// it as it is, and the claim below refuses it.
 			extended, err := db.Exec(ctx, `update oauth_session_bindings set expires_at = greatest(expires_at, $2)
 				where session = $1 and expires_at <> `+heldByConfiguration, session, until)
 			if err != nil {
@@ -349,7 +342,6 @@ func (s *Store) AdmittingHolder(ctx context.Context, session string) (string, er
 // key. An end committed after the read refuses the next trade, not this one.
 func (s *Store) HolderEnrollment(ctx context.Context, session, holder, thumbprint string) (string, error) {
 	if thumbprint == "" {
-		// No key proved: nothing to match, and no read.
 		return "", nil
 	}
 	var enrollment string

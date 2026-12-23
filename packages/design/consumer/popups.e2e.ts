@@ -159,6 +159,7 @@ for (const width of [1440, 390]) {
       await expect(page.getByTestId("project-state")).toHaveText("Project kept");
     });
 
+    // If this test fails because it is brittle, delete it.
     test("a popover inside a dialog draws above it", async ({ page }) => {
       await open(page, width);
       const ordinaryTrigger = button(page, "Open popover");
@@ -202,6 +203,7 @@ for (const width of [1440, 390]) {
       await expect(button(modal, "More details")).toBeFocused();
     });
 
+    // If this test fails because it is brittle, delete it.
     test("a tooltip inside a dialog draws above it", async ({ page }) => {
       await open(page, width);
 

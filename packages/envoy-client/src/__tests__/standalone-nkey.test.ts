@@ -20,7 +20,6 @@ import { natsConnectionOptions } from "../nats-connection";
 import { registerWithRelay } from "../relay-registration";
 import { createEnvoyClient } from "../transport";
 
-// nats.js types its nkeys export as any.
 const keys: { createUser(): { getSeed(): Uint8Array; getPublicKey(): string } } = nkeys;
 const work = useEnvoyStackDirectory();
 const token = fixtureSecret("listener");
@@ -33,7 +32,6 @@ function user() {
 
 async function dial(stack: EnvoyStack, sessionID: string, seed: string | undefined) {
   const path = join(work, `${sessionID}.json`);
-  // The file and environment both leave natsAuth unset; only the file can supply a NATS seed.
   writeFileSync(
     path,
     JSON.stringify({
@@ -130,8 +128,6 @@ async function session(
   return { conn, client, delivered: delivered.promise, errors, subject: delivery.subject };
 }
 
-// Catch a listener that needs a service token, a client that stops presenting a configured seed,
-// or a session grant that can no longer receive the listener's relay or answer its probe.
 describe.skipIf(!envoyStackEnabled)("Envoy on stock NATS with per-session keys", () => {
   const listener = user();
   const aKey = user();
@@ -193,8 +189,6 @@ describe.skipIf(!envoyStackEnabled)("Envoy on stock NATS with per-session keys",
       callback: (error) => crossed.resolve(error?.code ?? "read another session's frame"),
     });
     await settled("B's subscription to A's relay to reach NATS", b.conn.flush());
-    // A really receives a message on that same subject. If B is permitted, it sees a frame
-    // instead of an explicit subscription refusal; silence is not a pass.
     await b.client.send({ sourceSessionID: "ses_b", targetSessionID: "ses_a", message: "to A" });
     expect(await settled("A's message", a.delivered)).toMatchObject({
       source_session: "ses_b",

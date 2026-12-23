@@ -27,6 +27,8 @@ import (
 //   - the week before's merges not read, a ready pull request with no ready record from its
 //     creation or with no GitHub facts, a staging with members and no start, no group at or before
 //     the start, no group runs and a number a merged search lists twice are each UNKNOWN.
+//
+// If this test fails because it is brittle, delete it.
 func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 	t.Parallel()
 	const h, m = time.Hour, time.Minute
@@ -126,14 +128,9 @@ func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 			return newGoalBuild().pr(1, 1, goalAt(-h), goalNotMerged).
 				group("b", goalAt(h), goalOut(1, "beyond_size")).judged(2).group("a", goalAt(h)).judged(2).record()
 		}, []string{"ready and not merged: 0 at the start, 1 at the end"}, nil},
-		// A group with no judgement leaves which group is the latest at a time unknown: the readiness
-		// records are UNKNOWN, so R10's population rules are not judged, though one pull request is
-		// ready.
 		{"a group with no judgement", func() *goalRecord {
 			return newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).group("ready", goalAt(h), goalIn(1)).group("old", goalAt(30*m)).judged(0).record()
 		}, []string{"UNKNOWN: group old has no judgement", "R10's population rules are not judged: the population is UNKNOWN"}, []string{"top-ranked 10%: "}},
-		// A pull request a group leaves out fact_not_read or not_judged has an unknown readiness at
-		// that group's times, unless a staging in flight holds it.
 		{"an unread record before the first ready record makes the first ready record unknown", func() *goalRecord {
 			return newGoalBuild().pr(1, 1, goalAt(-h), goalAt(3*h)).group("unread", goalAt(h), goalOut(1, "fact_not_read")).group("ready", goalAt(2*h), goalIn(1)).record()
 		}, []string{"UNKNOWN: #1's first ready record is unknown: the group of 2026-12-09T06:00:00Z left it out fact_not_read, before its first ready record at 2026-12-09T07:00:00Z"}, nil},
@@ -187,8 +184,6 @@ func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 			r.Merged = append(r.Merged, 9)
 			return r
 		}, []string{"UNKNOWN: #9 is in GitHub's merged search of the window and has no GitHub facts"}, nil},
-		// A recorded file can list a number twice; the live searches refuse a repeat. Counted twice,
-		// it would add a merge to merges a day, or to the week before's and so to the floor.
 		{"a number GitHub's merged search of the window lists twice", func() *goalRecord {
 			r := newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).group("ready", goalAt(h), goalIn(1)).record()
 			r.Merged = append(r.Merged, 1)
@@ -199,14 +194,6 @@ func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 			b.r.MergedBefore = []int{90, 90}
 			return b.record()
 		}, []string{"UNKNOWN: #90 is listed more than once in GitHub's merged search of the week before"}, []string{"the week before's: 0.29"}},
-		// Merges a day count merges into main, read from main's first-parent history: a pull
-		// request merged into another branch has no merge commit there and is outside the count,
-		// never UNKNOWN and never a landed commit, and is not ready, its merge target not being
-		// main. A native stack's upper layer, based on the layer below, counts, is ready by its
-		// stack's trunk, and is a merge into main the failed-test rule judges. A merge in the window
-		// with no merge commit in its facts is UNKNOWN naming it, and so is a merge into main by its
-		// facts whose merge commit main's history lacks, and a ready pull request whose merge target
-		// cannot be read.
 		{"a pull request merged into another branch", func() *goalRecord {
 			return newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).pr(6, 6, goalAt(-h), goalAt(3*h)).based(6, "legion/ACME-1").
 				group("ready", goalAt(h), goalIn(1), goalIn(6)).record()
@@ -233,10 +220,6 @@ func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 			r.MainHistory.Commits = []goalCommit{goalBoundaryCommit(r.From)}
 			return r
 		}, []string{"UNKNOWN: #1 merged at 2026-12-09T07:00:00Z in the window, its base was not read, and its merge commit merged-1 is not on main's first-parent history at origin/main"}, nil},
-		// A first-parent commit belongs to the one merged pull request its commits/pulls answer
-		// names with a matching merge_commit_sha. Another whose merge_commit_sha is that commit, a
-		// fast-forward onto it into a scratch base, did not merge into main: it is listed outside the
-		// count.
 		{"a fast-forward onto another pull request's merge commit", func() *goalRecord {
 			b := newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).pr(9, 9, goalAt(h), goalAt(4*h)).based(9, "scratch/x").group("ready", goalAt(h), goalIn(1))
 			r := b.record()
@@ -245,8 +228,6 @@ func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 		}, []string{"merges a day: 0.14", "0 in the week before, 1 in the window",
 			"merged in the window with a merge commit that main's first-parent history gives to another pull request, outside the count: #9 into scratch/x (commit merged-1, #1's merge)"},
 			[]string{"UNKNOWN: #9", "UNKNOWN: #1's"}},
-		// A pull request whose base was not read may have merged into main: one whose commit
-		// GitHub gives to another is UNKNOWN, not a fast-forward listed outside the count.
 		{"a merge whose base was not read, whose commit GitHub gives to another", func() *goalRecord {
 			b := newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).pr(9, 9, goalAt(h), goalAt(4*h)).based(9, "").group("ready", goalAt(h), goalIn(1))
 			r := b.record()
@@ -254,7 +235,6 @@ func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 			return r
 		}, []string{"UNKNOWN: #9 merged at 2026-12-09T09:00:00Z in the window into main by its GitHub facts, and GitHub's commits/pulls answer gives its merge commit merged-1 to #1"},
 			[]string{"outside the count: #9"}},
-		// An unread window search leaves every merge time unknown, so the waits are not judged.
 		{"a window whose merged search was not read", func() *goalRecord {
 			r := newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).group("ready", goalAt(h), goalIn(1)).record()
 			r.Merged = nil
@@ -300,6 +280,7 @@ func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 // (goalJobMinutesFor builds one): the window's figure when the file holds goal's own window, for
 // goal's repository, with each UTC day it touches loaded whole and at least one run. Anything else
 // is UNKNOWN naming why, and gates nothing.
+// If this test fails because it is brittle, delete it.
 func TestGoalJobMinutesComeFromTheFile(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

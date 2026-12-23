@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Prove a phase start waits for an earlier first message.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)

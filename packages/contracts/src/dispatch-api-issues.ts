@@ -335,7 +335,7 @@ export type IssueReleasedEventPayload = z.output<typeof IssueReleasedEventPayloa
 
 /** One pair of an issue's role holders as Dispatch stores it (`IssueRoleHolderRecord` of the
  *  route table, which `dispatch-api-owned.ts` holds this schema to): a role of an issue's claim,
- *  one of Legion's six or a role the deployment defines (`legionStepRole`), the session that holds
+ *  one of Legion's six or a role the issue's plan defines (`legionStepRole`), the session that holds
  *  it, and the time Dispatch first stored the pair. */
 export const IssueRoleHolderRecordSchema = z
   .strictObject({ role: legionStepRole, session: z.string(), recorded_at: z.iso.datetime() })
@@ -347,8 +347,8 @@ export type IssueRoleHolderRecord = z.output<typeof IssueRoleHolderRecordSchema>
  * `issue.role_holders_changed`: the Legion daemon's publication of an issue's role holders
  * (`PUT /api/v1/issues/{key}/role-holders`) changed the fold, one session per role. `holders` is
  * the fold it stored and `previous_holders` the fold it replaced, each in the route's order
- * (Legion's six in workflow order, then each other role by name, a role the deployment or the
- * issue's plan defines); the event's actor is the daemon's session and its `created_at` the time of
+ * (Legion's six in workflow order, then each other role by name, a role the issue's plan
+ * defines); the event's actor is the daemon's session and its `created_at` the time of
  * the write, so the issue's log says which session held each role at a past time. A publication
  * that leaves the fold as it stands appends none, and the log holds no change made before the
  * release that writes the event. Quiet: it wakes nobody. Strict: the Go writer

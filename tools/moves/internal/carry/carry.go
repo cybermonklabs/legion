@@ -24,9 +24,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/vcs"
 )
 
-// splitSides is what the steps after the merge read besides the merge: the entries each split of
-// T(B) and of T(H) wrote, for the settle rules; the whole shared file each map with a joiner split
-// there, for the whole-file merge; U, the target commit; and the native patch recovery inputs.
 type splitSides struct {
 	base, branch           transform.SplitEntries
 	baseJoins, branchJoins transform.SplitJoins
@@ -35,10 +32,6 @@ type splitSides struct {
 	patchBase, patchedBase string
 }
 
-// afterMerge are the steps run in this order on the one merge-tree result, after the whole-file
-// merge of a file_split map whose entry boundaries moved (whole.go) and before anything is
-// written: file_split's settle rules (settle.go). Each returns the result to write and may print
-// what it changed; a step that settles every conflicted path returns Clean true and no Stages.
 var afterMerge = []func(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, sides splitSides, merged gitx.MergeResult, stdout io.Writer) (gitx.MergeResult, error){
 	settle,
 }
@@ -172,7 +165,6 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 			return result, err
 		}
 	}
-	// Keep each unresolved patch conflict's native stages at a companion beside its real path.
 	var repaired []transform.PatchConflict
 	var companions []vcs.Companion
 	if patches != nil {
@@ -230,15 +222,8 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 	return result, nil
 }
 
-// companionPrefix begins the name of each companion path: the first .legion-carry-patch-<n> at the
-// repository root, n = 0, 1, ..., that nothing holds.
 const companionPrefix = ".legion-carry-patch-"
 
-// addCompanions keeps, for each unresolved patch conflict, its native conflict at a companion path
-// beside the real path, where merged keeps the final conflict. Each companion takes the first
-// companionPrefix name that no entry of trees or of merged's tree, no unmerged path, no index
-// entry, no earlier companion and no entry of the work tree, ignored ones included, holds, so it
-// overwrites nothing.
 func addCompanions(ctx context.Context, co vcs.Checkout, unresolved []transform.PatchConflict, trees []string, merged gitx.MergeResult) (gitx.MergeResult, []vcs.Companion, error) {
 	if len(unresolved) == 0 {
 		return merged, nil, nil
@@ -278,9 +263,6 @@ func addCompanions(ctx context.Context, co vcs.Checkout, unresolved []transform.
 	return merged, companions, nil
 }
 
-// takenNames holds the first path element of each entry of trees, of each unmerged path of stages
-// and of the unresolved conflicts, and, where the checkout has an index (git's, or a colocated jj
-// workspace's), of each index entry whose name can collide with companionPrefix.
 func takenNames(ctx context.Context, r *gitx.Repo, trees []string, stages []gitx.Stage, unresolved []transform.PatchConflict) (map[string]bool, error) {
 	taken := map[string]bool{}
 	add := func(p string) {
@@ -326,8 +308,6 @@ func takenNames(ctx context.Context, r *gitx.Repo, trees []string, stages []gitx
 	return taken, nil
 }
 
-// companionName reserves in taken and returns the first companionPrefix name that taken does not
-// hold and that has no entry in the work tree under root: a file, a directory or a symbolic link.
 func companionName(root string, taken map[string]bool) (string, error) {
 	for n := 0; ; n++ {
 		name := companionPrefix + strconv.Itoa(n)
@@ -345,18 +325,8 @@ func companionName(root string, taken map[string]bool) (string, error) {
 	}
 }
 
-// companionConflict is the patch conflict of native, in git apply's numbering (1 the preimage, 2
-// your branch's input, 3 the patch postimage), merged at its original path from native's stages
-// and placed at path. git merge-tree merges three trees that hold that original path alone, so
-// its rename detection pairs it with no other while Git reads its own attributes, not those of
-// the associated real path, which may now be a whole shared file. The preimage is the base, the
-// postimage takes the target slot and the input the branch slot, each at its own mode, and a side
-// the native conflict lacks stays missing. It returns path's entry from that merge, the marker
-// file or the side a deletion conflict keeps (none where the merge holds none), and native in
-// merge-tree's numbering at path.
 func companionConflict(ctx context.Context, r *gitx.Repo, empty, path string, native []gitx.Stage) (*gitx.Edit, []gitx.Stage, error) {
 	original := native[0].Path
-	// slot is merge-tree's stage for each of git apply's.
 	slot := [4]int{1: 1, 2: 3, 3: 2}
 	trees := [3]string{empty, empty, empty}
 	stages := make([]gitx.Stage, 0, len(native))
@@ -385,14 +355,6 @@ func companionConflict(ctx context.Context, r *gitx.Repo, empty, path string, na
 	return &gitx.Edit{Path: path, Mode: entries[i].Mode, OID: entries[i].OID}, stages, nil
 }
 
-// baseTransformRefusal identifies a refusal while transforming B as a merge-base problem and
-// gives the branch author the carry to the move's parent, P, that clears it: B cannot take a map
-// that main took at P, so carrying to P first moves the merge base to a tree the map applies to.
-// When P cannot take the map either, no tree the map applies to exists, and only a merge by hand
-// carries the branch. A refusal of the map itself (unsupported-kind, go_decl_extract's invalid-map,
-// file_split's bad-move-map) is no tree's fault, and is returned as it is, as is a refusal of the
-// machine: no Bun on PATH for the specifier pass (no-bun), or no Bazel tool for bazel_format
-// (no-bazel-tool).
 func baseTransformRefusal(ctx context.Context, co vcs.Checkout, base, head, upstream, target string, o Options, err error) error {
 	r := co.Repo()
 	var original *refuse.Refusal
@@ -452,10 +414,6 @@ func moveParent(ctx context.Context, r *gitx.Repo, base, upstream, mapID string)
 	return "", fmt.Errorf("no commit in %s..%s adds %s", gitx.Short(base), gitx.Short(upstream), mapPath)
 }
 
-// mergeBase is B: the explicit base where one is given, which must be an ancestor of H past which
-// H's first-parent history adds at least one commit (a stacked branch whose parent squash-merged
-// names the parent's last head it holds), else the one merge base of H and U. A criss-cross
-// history's several merge bases are refused: choosing one can silently drop changes.
 func mergeBase(ctx context.Context, r *gitx.Repo, explicit, head, upstream string) (string, error) {
 	if explicit != "" {
 		base, err := r.Commit(ctx, explicit)

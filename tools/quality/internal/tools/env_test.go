@@ -11,17 +11,14 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
 
-// configIn is an Env.ConfigSource that finds each configuration file in dir, as the base's copy.
 func configIn(dir string) func(string) (string, bool, error) {
 	return func(name string) (string, bool, error) { return filepath.Join(dir, name), false, nil }
 }
 
-// configAt is an Env.ConfigSource that gives path for every configuration file.
 func configAt(path string) func(string) (string, bool, error) {
 	return func(string) (string, bool, error) { return path, false, nil }
 }
 
-// classesAs is an Env.Classes that gives every path of a batch the class class.
 func classesAs(class string) func(string, []string) (map[string]string, error) {
 	return func(_ string, paths []string) (map[string]string, error) {
 		out := make(map[string]string, len(paths))
@@ -32,9 +29,6 @@ func classesAs(class string) func(string, []string) (map[string]string, error) {
 	}
 }
 
-// prepareJSPackage and prepareJSLock are the package.json and bun.lock of every JavaScript
-// fixture: TypeScript 5.9.3, as the root bun.lock resolves it. The lockfile is what
-// `bun install` (Bun 1.4.4) wrote for that package.json in an empty directory.
 const (
 	prepareJSPackage = `{
   "name": "quality-fixture",
@@ -62,9 +56,6 @@ const (
 `
 )
 
-// prepareJSFixture makes a repository whose first commit holds the JavaScript fixture's
-// package.json and bun.lock, a census of the typescript and javascript classes, a copy of
-// tools/quality/npm (which NpmTools installs from the head) and files.
 func prepareJSFixture(t *testing.T, files map[string]string) string {
 	t.Helper()
 	all := map[string]string{
@@ -86,8 +77,6 @@ func prepareJSFixture(t *testing.T, files map[string]string) string {
 	return testgit.Init(t, all)
 }
 
-// prepareJSEnv is the Env of a report on repo from base to its HEAD, with the base side in a
-// worktree of its own and the base copy of each configuration file.
 func prepareJSEnv(t *testing.T, repo, base string) run.Env {
 	t.Helper()
 	baseRoot := filepath.Join(t.TempDir(), "base")
@@ -112,8 +101,6 @@ func prepareJSFileExists(p string) bool {
 	return err == nil
 }
 
-// prepareJSNew is the head's findings less the base's, matched as a multiset on every field but
-// Line, as the report matches them.
 func prepareJSNew(base, head []diag.Finding) []diag.Finding {
 	key := func(f diag.Finding) diag.Finding { f.Line = 0; return f }
 	left := map[diag.Finding]int{}

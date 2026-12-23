@@ -19,6 +19,7 @@ go_binary(
 
 go_test(
     name = "merge-groups_test",
+    size = "small",
     srcs = ["main_test.go"],
     embed = [":merge-groups_lib"],
     deps = ["//packages/envoy/internal/dispatch/mergebot/cleangroups"],

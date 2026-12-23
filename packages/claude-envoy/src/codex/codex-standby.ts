@@ -14,25 +14,19 @@ import { dirname, join } from "node:path"
 import { mcpServers } from "../../codex/.codex-plugin/plugin.json" with { type: "json" }
 import { configuredValue } from "../claude-session"
 
-/** The most a running standby's log keeps. */
 const STANDBY_LOG_LIMIT_BYTES = 1024 * 1024
 const STANDBY_LOG_TRUNCATED = "[Codex Envoy standby log: older diagnostics removed]\n"
 
-/** The standby's log, beside the entries of the app server's plugin servers: no process reads a
- *  detached standby's stderr, so a standby that fails before it publishes says why here. */
 export function codexStandbyLogFile(serversDirectory: string): string {
   return join(serversDirectory, "standby.log")
 }
 
-/** Opens the standby's log for appending, or afresh when it has reached its limit. */
 function openStandbyLog(file: string): number {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
   let size = 0
   try {
     size = statSync(file).size
-  } catch {
-    // No log yet.
-  }
+  } catch {}
   const log = openSync(file, "a+", 0o600)
   try {
     if (size >= STANDBY_LOG_LIMIT_BYTES) ftruncateSync(log, 0)
@@ -47,11 +41,6 @@ function openStandbyLog(file: string): number {
 type WriteCallback = (error?: Error | null) => void
 type Write = (chunk: unknown, encoding?: unknown, callback?: unknown) => boolean
 
-/**
- * Installs before scrubProcessStreams, in the detached child only: the scrub still runs first.
- * Synchronous file writes keep the bound without a logger in the spawning hook or MCP process.
- * Pipes (including a directly launched standby's stderr) keep their ordinary stream behavior.
- */
 export function installCodexStandbyLog(): void {
   const fd = process.stderr.fd
   if (!fstatSync(fd).isFile()) return
@@ -70,7 +59,6 @@ export function installCodexStandbyLog(): void {
         ? Buffer.from(chunk, encoding)
         : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength)
     const recent = incoming.subarray(-room)
-    // Keep the previous half on a small overflow, so repeated warnings do not copy the whole log.
     const keep = Math.min(size, Math.floor(room / 2), room - recent.length)
     const tail = Buffer.allocUnsafe(keep)
     let read = 0
@@ -86,7 +74,6 @@ export function installCodexStandbyLog(): void {
   }
 
   process.stderr.write = (chunk: unknown, encoding?: unknown, callback?: unknown): boolean => {
-    // Let the native stream reject invalid calls and writes after end, with its usual errors.
     if (
       process.stderr.destroyed ||
       process.stderr.writableEnded ||
@@ -111,7 +98,6 @@ export function installCodexStandbyLog(): void {
     ) as WriteCallback | undefined
     try {
       append(
-        // ArrayBuffer.isView validates the view that node:fs accepts at this boundary.
         chunk as string | NodeJS.ArrayBufferView,
         typeof chunk === "string" && typeof encoding === "string" && encoding !== ""
           ? (encoding as BufferEncoding)
@@ -124,31 +110,21 @@ export function installCodexStandbyLog(): void {
       })
       return false
     }
-    // A completed synchronous file write has no pending bytes and therefore no backpressure.
     if (done !== undefined) process.nextTick(done)
     return true
   }
 }
 
-/** Who starts a standby, when that is not a plugin server running its build where Codex installed
- *  it. */
 export type CodexStandbyStarter =
-  /** The SessionStart hook, with the state directory Codex handed it. */
   | { readonly kind: "hook"; readonly stateDirectory: string }
-  /** A plugin server running a copy of its build (`./codex-runtime`), with where Codex installed
-   *  the build and the plugin's state directory. */
   | { readonly kind: "copy"; readonly installRoot: string; readonly stateDirectory: string }
 
-/** Where Codex installed the build a standby runs a copy of, as the plugin server that started it
- *  names it (`spawnCodexEnvoyStandby`), else undefined. */
 export function codexStandbyInstallRoot(
   env: Readonly<Record<string, string | undefined>>,
 ): string | undefined {
   return configuredValue(env["PLUGIN_ROOT"])
 }
 
-/** Start the same owner code outside the process group Codex may stop with its MCP child. Its
- *  stderr goes to `logFile` (`codexStandbyLogFile`). */
 export function spawnCodexEnvoyStandby(
   bundlePath: string,
   codexPid: number,
@@ -160,8 +136,6 @@ export function spawnCodexEnvoyStandby(
   let env: NodeJS.ProcessEnv | undefined
   if (starter?.kind === "hook") {
     args.push("--from-hook")
-    // A hook inherits more than an MCP server. Give its child only the plugin's MCP environment,
-    // the usual process-launch variables, and the private state directory Codex gave the hook.
     env = { PLUGIN_DATA: starter.stateDirectory }
     for (const name of [
       "HOME",
@@ -178,8 +152,6 @@ export function spawnCodexEnvoyStandby(
       if (value !== undefined) env[name] = value
     }
   } else if (starter?.kind === "copy") {
-    // The standby cannot tell these from its working directory, the copy: it is handed them under
-    // the names Codex hands a hook (`codexStandbyInstallRoot`, `pluginDataDirectory`).
     env = { ...process.env, PLUGIN_DATA: starter.stateDirectory, PLUGIN_ROOT: starter.installRoot }
   }
   const log = openStandbyLog(logFile)
@@ -193,7 +165,6 @@ export function spawnCodexEnvoyStandby(
     child.unref()
     return child
   } finally {
-    // The child holds its own copy of the descriptor.
     closeSync(log)
   }
 }

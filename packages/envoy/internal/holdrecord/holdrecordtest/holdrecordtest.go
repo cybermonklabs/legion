@@ -41,13 +41,8 @@ const (
 
 // Broker is the hold's routes on a test server, until the test ends.
 type Broker struct {
-	// URL is the server's base URL, a client's holdrecord.Config.BrokerURL.
-	URL string
-	// Pool is a pool on the test's schema, for a test that writes the hold's tables as a database
-	// writer other than the operator would (a forged row, a deleted row).
-	Pool *pgxpool.Pool
-	// SigningKey is the operator's hold signing key, and VerifyKey its public half, the one key
-	// the routes check every write against.
+	URL        string
+	Pool       *pgxpool.Pool
 	SigningKey ed25519.PrivateKey
 	VerifyKey  ed25519.PublicKey
 
@@ -71,7 +66,6 @@ func Start(t testing.TB) *Broker {
 	dsn := storetest.URL(t)
 	parsed, err := url.Parse(dsn)
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("holdrecordtest: the test schema's DSN does not parse")
 	}
 	pool, err := testpool.NewPool(context.Background(), dsn)
@@ -141,7 +135,6 @@ func (b *Broker) RestartSecond() {
 	b.replica.Store(mux)
 }
 
-// depsWith is b's routes' Deps with floor the process's floor of the hold row.
 func (b *Broker) depsWith(floor *signedrecord.Floor) api.Deps {
 	deps := b.deps
 	deps.NATSHold.RowFloor = floor
@@ -168,8 +161,6 @@ func (b *Broker) HoldView(second bool) *natscallout.HoldView {
 	return natscallout.NewHoldView(read, []ed25519.PublicKey{b.VerifyKey}, floor, nil)
 }
 
-// verifyOperatorToken is the routes' platform-token verifier: OperatorToken is the operator
-// entry's account, issued now and living ten minutes, and any other token is refused.
 func verifyOperatorToken(_ context.Context, raw string) (identity.Caller, error) {
 	if raw != OperatorToken {
 		return identity.Caller{}, errors.New("holdrecordtest: not the operator's token")
@@ -178,8 +169,6 @@ func verifyOperatorToken(_ context.Context, raw string) (identity.Caller, error)
 	return identity.Caller{Account: operatorAccount(), IssuedAt: now, Expiry: now.Add(10 * time.Minute)}, nil
 }
 
-// operatorAccount is OperatorAccount as the routes hold it, parsed as a deployment's
-// BROKER_NATS_SERVICES entry is (config.ParseAccount), so this helper names no provider package.
 func operatorAccount() identity.Account {
 	account, err := config.ParseAccount(config.NATSServicesVariable, OperatorAccount, OperatorAccount)
 	if err != nil {

@@ -9,10 +9,11 @@ import (
 
 // ReviewRootOf locates the retired clone root so other roles cannot read it.
 func ReviewRootOf(dir string) (string, error) {
-	if _, err := locationOf(dir); err != nil {
+	located, err := locationOf(dir)
+	if err != nil {
 		return "", err
 	}
-	return ReviewRoot(stateDirOf(dir)), nil
+	return ReviewRoot(stateDirOf(located.Clone)), nil
 }
 
 // RemoveReviewClone removes a retired clone when its issue workspace is removed.

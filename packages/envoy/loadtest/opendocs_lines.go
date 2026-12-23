@@ -25,16 +25,12 @@ const (
 	openDocsCloudScope         = "https://www.googleapis.com/auth/cloud-platform"
 	openDocsLoggingPageSize    = 1000
 	openDocsLoggingDefaultPace = 2 * time.Second
-	// Cloud Logging's read quota is a count a minute that every reader of the project shares, so
-	// the retries' backoff (openDocsRetryDelay: 1 s, doubling, at most 60 s) spans more than two
-	// minutes.
-	openDocsLoggingMaxRetries = 8
-	openDocsRetryDefaultBase  = time.Second
-	openDocsDocRoute          = "/ws/doc/{room}"
-	openDocsDocPathPrefix     = "/ws/doc/"
+	openDocsLoggingMaxRetries  = 8
+	openDocsRetryDefaultBase   = time.Second
+	openDocsDocRoute           = "/ws/doc/{room}"
+	openDocsDocPathPrefix      = "/ws/doc/"
 )
 
-// openDocsSocket is one parsed document-socket access line returned by every line reader.
 type openDocsSocket struct {
 	Timestamp time.Time
 	Pod       string
@@ -47,8 +43,6 @@ type openDocsSocket struct {
 	Close     time.Time
 }
 
-// openDocsExtractLine is one JSON line in the extract form (-lines, -lines-out).
-// Caller is omitted when the source did not provide one.
 type openDocsExtractLine struct {
 	Timestamp string  `json:"timestamp"`
 	Time      string  `json:"time"`
@@ -59,17 +53,11 @@ type openDocsExtractLine struct {
 	Caller    *string `json:"caller,omitempty"`
 }
 
-// openDocsLineReadResult holds the parsed sockets and raw extract lines returned by a reader.
 type openDocsLineReadResult struct {
-	// Sockets holds de-duplicated status=101 socket lines.
-	Sockets []openDocsSocket
-	// AllLines holds every socket-route line read, of any status and with copies preserved,
-	// in the order read (populated only when requested for -lines-out).
-	AllLines []openDocsExtractLine
-	// DroppedCopies is the count of exact-copy entries dropped by de-duplication.
+	Sockets       []openDocsSocket
+	AllLines      []openDocsExtractLine
 	DroppedCopies int
-	// RefusedCount is the count of distinct non-101 socket-route lines (e.g. 401, 503).
-	RefusedCount int
+	RefusedCount  int
 }
 
 func (r *openDocsLineReadResult) add(sock openDocsSocket, line openDocsExtractLine, keepLines, copied bool) {
@@ -87,8 +75,6 @@ func (r *openDocsLineReadResult) add(sock openDocsSocket, line openDocsExtractLi
 	r.Sockets = append(r.Sockets, sock)
 }
 
-// openDocsLogFilter builds a Cloud Logging filter for Dispatch document-socket lines.
-// Both open-docs-day and open-docs-series reuse it.
 type openDocsLogFilter struct {
 	Namespace string
 	Container string
@@ -115,8 +101,6 @@ func (f openDocsLogFilter) String() string {
 	return strings.Join(parts, " AND ")
 }
 
-// openDocsValidateView checks that view has the whole Cloud Logging view shape:
-// projects/<project>/locations/global/buckets/<bucket>/views/<view>.
 func openDocsValidateView(view string) error {
 	parts := strings.Split(view, "/")
 	if len(parts) != 8 ||
@@ -134,7 +118,6 @@ func openDocsValidateView(view string) error {
 	return nil
 }
 
-// openDocsParseLogfmt splits a logfmt line into key=value pairs, unquoting double-quoted values.
 func openDocsParseLogfmt(line string) map[string]string {
 	fields := make(map[string]string, 16)
 	i := 0
@@ -154,7 +137,7 @@ func openDocsParseLogfmt(line string) map[string]string {
 		if i >= n || line[i] != '=' {
 			continue
 		}
-		i++ // skip '='
+		i++
 		if i < n && line[i] == '"' {
 			valStart := i
 			i++
@@ -186,8 +169,6 @@ func openDocsParseLogfmt(line string) map[string]string {
 	return fields
 }
 
-// openDocsParseAccessLine parses one Dispatch access-log line. Lines whose route is not
-// /ws/doc/{room} return ok=false with a nil error.
 func openDocsParseAccessLine(entryTimestamp, pod, line string) (openDocsSocket, bool, error) {
 	fields := openDocsParseLogfmt(line)
 	if fields["route"] != openDocsDocRoute {
@@ -264,8 +245,6 @@ func openDocsSocketToExtract(s openDocsSocket, rawTS string) openDocsExtractLine
 	return el
 }
 
-// openDocsGoogleBaseAndToken resolves the API base URL and obtains Google default credentials
-// when api is empty (production); a non-empty api override (test servers) sends no token.
 func openDocsGoogleBaseAndToken(ctx context.Context, api, defaultAPI string) (string, oauth2.TokenSource, error) {
 	if base := strings.TrimRight(api, "/"); base != "" {
 		return base, nil, nil
@@ -277,8 +256,6 @@ func openDocsGoogleBaseAndToken(ctx context.Context, api, defaultAPI string) (st
 	return defaultAPI, ts, nil
 }
 
-// openDocsGoogleCall executes one Google API request with retries on transport errors, 429 and 5xx,
-// decoding a 200 JSON response into out.
 func openDocsGoogleCall(
 	ctx context.Context,
 	httpClient *http.Client,
@@ -335,7 +312,6 @@ func openDocsGoogleCall(
 	return nil
 }
 
-// openDocsRetryDelay computes the wait duration for a retryable HTTP response.
 func openDocsRetryDelay(resp *http.Response, attempt int) time.Duration {
 	if resp != nil {
 		if ra := strings.TrimSpace(resp.Header.Get("Retry-After")); ra != "" {
@@ -347,14 +323,12 @@ func openDocsRetryDelay(resp *http.Response, attempt int) time.Duration {
 	return min(openDocsRetryDefaultBase<<attempt, 60*time.Second)
 }
 
-// openDocsLogReadParams names the source and filter for a Cloud Logging entries:list read.
 type openDocsLogReadParams struct {
 	Project string
 	View    string
 	openDocsLogFilter
 }
 
-// openDocsLoggingClient reads Dispatch access lines from Cloud Logging's entries:list API.
 type openDocsLoggingClient struct {
 	API       string
 	Pace      time.Duration
@@ -485,8 +459,6 @@ func (c *openDocsLoggingClient) read(ctx context.Context, p openDocsLogReadParam
 	return res, nil
 }
 
-// openDocsOpenMaybeGzip opens path and transparently wraps it in gzip.Reader when the first
-// two bytes match the gzip magic header (0x1f 0x8b).
 func openDocsOpenMaybeGzip(path string) (io.Reader, func() error, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -512,7 +484,6 @@ func openDocsOpenMaybeGzip(path string) (io.Reader, func() error, error) {
 	return br, f.Close, nil
 }
 
-// openDocsReadLinesFile reads a JSONL extract file (gzip or plain) and de-duplicates identical lines.
 func openDocsReadLinesFile(path string, keepLines bool) (openDocsLineReadResult, error) {
 	r, closeFn, err := openDocsOpenMaybeGzip(path)
 	if err != nil {
@@ -576,7 +547,6 @@ func openDocsReadLinesFile(path string, keepLines bool) (openDocsLineReadResult,
 	return res, nil
 }
 
-// openDocsWriteLinesFile writes every extract line in order. If path ends in .gz, it writes gzip.
 func openDocsWriteLinesFile(path string, lines []openDocsExtractLine) error {
 	f, err := os.Create(path)
 	if err != nil {
@@ -621,7 +591,6 @@ type openDocsRawDedupKey struct {
 	line    string
 }
 
-// openDocsReadAccessLogs reads Dispatch's raw stderr logs given as <process>=<file> specs.
 func openDocsReadAccessLogs(specs []string, keepLines bool) (openDocsLineReadResult, error) {
 	seen := make(map[openDocsRawDedupKey]struct{})
 	var res openDocsLineReadResult
@@ -673,8 +642,6 @@ func openDocsReadAccessLogs(specs []string, keepLines bool) (openDocsLineReadRes
 	return res, nil
 }
 
-// openDocsFilterDaySockets keeps sockets whose close is in [from, to+closeMargin) and whose
-// open is strictly before to.
 func openDocsFilterDaySockets(sockets []openDocsSocket, from, to time.Time, closeMargin time.Duration) []openDocsSocket {
 	closeEnd := to.Add(closeMargin)
 	out := make([]openDocsSocket, 0, len(sockets))
@@ -692,7 +659,7 @@ func openDocsFilterDaySockets(sockets []openDocsSocket, from, to time.Time, clos
 
 type openDocsSweepEvent struct {
 	t     time.Time
-	delta int // -1 for close, +1 for open
+	delta int
 	room  string
 	pod   string
 }
@@ -714,14 +681,11 @@ func openDocsBuildSweepEvents(sockets []openDocsSocket) []openDocsSweepEvent {
 		)
 	}
 	slices.SortFunc(events, func(a, b openDocsSweepEvent) int {
-		// Close (-1) before open (+1) at the same instant because [open, close) is half-open.
 		return cmp.Or(a.t.Compare(b.t), cmp.Compare(a.delta, b.delta))
 	})
 	return events
 }
 
-// openDocsCountAtTimes counts distinct open documents (R1's rule: open <= t < close, once
-// across processes) at each instant in times. times need not be sorted.
 func openDocsCountAtTimes(sockets []openDocsSocket, times []time.Time) []int {
 	if len(times) == 0 {
 		return nil
@@ -761,7 +725,6 @@ func openDocsCountAtTimes(sockets []openDocsSocket, times []time.Time) []int {
 	return counts
 }
 
-// openDocsDayPeak is the peak.json summary written by open-docs-day.
 type openDocsDayPeak struct {
 	Documents    int                  `json:"documents"`
 	At           string               `json:"at"`
@@ -792,8 +755,6 @@ type openDocsPeakRoom struct {
 	Sockets int    `json:"sockets"`
 }
 
-// openDocsAnalyzeDay sweeps sockets over [from, to) at cadence (15 s for a day), producing
-// each document reading and peak.json's summary fields.
 func openDocsAnalyzeDay(sockets []openDocsSocket, from, to time.Time, cadence time.Duration) ([]openDocsDocumentReading, openDocsDayPeak) {
 	from = from.UTC()
 	to = to.UTC()
@@ -842,7 +803,6 @@ func openDocsAnalyzeDay(sockets []openDocsSocket, from, to time.Time, cadence ti
 	}
 
 	evIdx := 0
-	// Apply all events at or before from so active state matches instant from.
 	for evIdx < len(events) && !events[evIdx].t.After(from) {
 		apply(events[evIdx])
 		evIdx++
@@ -906,7 +866,6 @@ func openDocsAnalyzeDay(sockets []openDocsSocket, from, to time.Time, cadence ti
 		recordReading(i, rt)
 	}
 
-	// Process remaining events strictly before to for instant_max.
 	for evIdx < len(events) && events[evIdx].t.Before(to) {
 		evT := events[evIdx].t
 		for evIdx < len(events) && events[evIdx].t.Equal(evT) {
@@ -919,7 +878,6 @@ func openDocsAnalyzeDay(sockets []openDocsSocket, from, to time.Time, cadence ti
 		}
 	}
 
-	// Collect rooms open at peakAt with their socket counts.
 	openAtPeakMap := make(map[string]int)
 	for _, s := range sockets {
 		if !peakAt.Before(s.Open) && peakAt.Before(s.Close) {

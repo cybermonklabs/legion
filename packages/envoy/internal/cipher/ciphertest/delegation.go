@@ -97,7 +97,6 @@ func NewDelegationRig(t *testing.T, opts ...Option) *DelegationRig {
 	f := &DelegationRig{Broker: r}
 	f.Daemon = r.DelegationDaemon(t, DelegationDaemonAccount)
 	f.Subject = f.RegisterSubject(t, "acme-agent", DelegationAccount)
-	// Callers must see the real refusal on a broker that predates this grant.
 	f.Response = f.Trade(t, f.Subject.Session)
 	return f
 }
@@ -237,7 +236,7 @@ func (r *Rig) RawIntrospect(t *testing.T, token string) []byte {
 
 func (r *Rig) DelegationReplica(t *testing.T, accounts string) string {
 	t.Helper()
-	identities := newIdentities(t, r.podIssuer, nil, r.secondIssuer, map[string]string{
+	identities := newIdentities(t, r.podIssuer, nil, r.secondIssuer, testwait.BoundArm(t), map[string]string{
 		"BROKER_EXCHANGE_ACCOUNTS": accounts, "BROKER_EXCHANGE_JOB_ACCOUNTS": DelegationServiceAccount + "=ACME",
 	}).Registry
 	options := append(slices.Clone(r.providerOptions), func(c *providerConfig) { c.identities = identities })

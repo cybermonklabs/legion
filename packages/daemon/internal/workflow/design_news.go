@@ -352,7 +352,7 @@ func acceptingAnswer(subject string, back []phase.Phase) string {
 // MoveBackTargets is the phases a move back of an issue standing in accepting reaches, on line,
 // the phases its task walks (Walk.Line, LineOf): each phase that stands once before accepting, in
 // the line's order, as the walk's backward rows reach it (backwardRows). A phase that stands at
-// more than one place before it, two steps of roles the deployment defines that run as step, names
+// more than one place before it, two steps of roles the issue's plan defines that run as step, names
 // no one place, and a move back to it is refused (Walk.backwardPlace), so it is left out: the
 // answer of the news (acceptingAnswer) names no phase a move would be refused for, where the task
 // has no step for it or more than one, and leaves out none a move reaches. A task that needs other

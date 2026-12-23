@@ -13,13 +13,10 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
-// shapeDir is a captured shape, tools/bazelci/testdata/bazel/<shape>; README.md there has the
-// commands.
 func shapeDir(shape string) string {
 	return filepath.Join("..", "testdata", "bazel", shape)
 }
 
-// shapeFile returns the bytes of one file of a captured shape.
 func shapeFile(t *testing.T, shape, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(shapeDir(shape), name))
@@ -38,7 +35,6 @@ func readShape(t *testing.T, shape string) *bep.Stream {
 	return s
 }
 
-// result is what a fixture's TestResult must show.
 type result struct {
 	label               string
 	run, shard, attempt int32
@@ -77,8 +73,8 @@ func TestTestResultsOfEachFixture(t *testing.T) {
 	rows := []struct {
 		shape    string
 		results  []result
-		summary  map[string]string // label: TestSummary.overallStatus
-		exitName string            // BuildFinished's exit code name
+		summary  map[string]string
+		exitName string
 	}{
 		{shape: "cold", results: three("linux-sandbox", false), exitName: "SUCCESS"},
 		{shape: "disk-hit", results: three("disk cache hit", true), exitName: "SUCCESS"},
@@ -181,7 +177,6 @@ func TestResultIdentityKeepsConfigurationRunShardAndAttempt(t *testing.T) {
 		if a.Label != b.Label || a.Configuration != b.Configuration || a.Run != b.Run {
 			t.Errorf("%s: %+v and %+v differ in more than shard or attempt", shape, a, b)
 		}
-		// The configuration id is the one of the target's TargetCompleted, Bazel's own value.
 		completed := slices.IndexFunc(s.Completed, func(c bep.Completed) bool { return c.Label == a.Label })
 		if completed < 0 || s.Completed[completed].Configuration != a.Configuration || len(a.Configuration) != 64 {
 			t.Errorf("%s: configuration %q, and TargetCompleted's is %v", shape, a.Configuration, s.Completed)
@@ -290,7 +285,6 @@ func TestReportReferencesWithSameNameStayDistinct(t *testing.T) {
 	if !strings.Contains(first.Outputs[0].URI, "/test_attempts/attempt_1.log") {
 		t.Errorf("attempt 1's test.log is %s, want test_attempts/attempt_1.log", first.Outputs[0].URI)
 	}
-	// The retry artifact keeps each reference with its own result and its own copy.
 	a := readArtifact(t, "retry")
 	paths := map[string]bep.ResultID{}
 	for _, r := range a.Manifest.Results {
@@ -349,8 +343,6 @@ func TestCommandLineKeepsRecordedArguments(t *testing.T) {
 	if c == nil || c.Event != 2 || len(c.Args) != 35 || c.Args[0] != "test" || c.Args[34] != "//:gen" {
 		t.Fatalf("UnstructuredCommandLine %+v, want event 2 with the 35 arguments from test to //:gen", c)
 	}
-	// Four recorded arguments, in their order. Bazel's JSON writes = as \u003d, so the first,
-	// which holds two, also shows the escape decoded.
 	next := 1
 	for _, arg := range []string{"--client_env=USE_BAZEL_VERSION=8.9.0", "--nozip_undeclared_test_outputs", "--nobuild_event_json_file_path_conversion", "//:pass_test"} {
 		i := slices.Index(c.Args[next:], arg)
@@ -361,8 +353,6 @@ func TestCommandLineKeepsRecordedArguments(t *testing.T) {
 	}
 }
 
-// editColdCommandLine returns the cold capture's events with its UnstructuredCommandLine line,
-// event 2, replaced by the lines edit returns for it.
 func editColdCommandLine(t *testing.T, edit func(line string) []string) string {
 	t.Helper()
 	data := shapeFile(t, "cold", "bep.json")
@@ -413,19 +403,9 @@ func TestStreamWithoutCommandLineStillReads(t *testing.T) {
 	}
 }
 
-// capturedFailedAction and capturedFailedTarget are two events Bazel 8.9.0 wrote, verbatim, for a
-// genrule //:bad whose command printed two lines to stderr and exited 1, built through //:uses_bad,
-// which depends on it (`bazel test --keep_going --nobuild_event_json_file_path_conversion
-// --build_event_json_file=... //:uses_bad //:good` in a workspace of those genrules, on
-// 2026-12-20): the failed action's ActionExecuted, then the dependent target's TargetCompleted,
-// which announces that action as its root cause and carries its failure detail. The action's
-// stderr file held "bad.c:3:5: error: expected semicolon\nsecond line\n".
 const (
 	capturedFailedAction = `{"id":{"actionCompleted":{"primaryOutput":"bazel-out/k8-fastbuild/bin/bad.out","label":"//:bad","configuration":{"id":"e8494724f8baac23aca058d3505bda14b53b5306128c401b729b89c7aeb7b13c"}}},"action":{"exitCode":1,"stderr":{"name":"stderr","uri":"file:///mnt/scratch/sami/session-tmp/2147575-Jn48Ezvu/tmp.lJspdEwdJw/root/22d6d4208429740bfddd2eaad5b87f66/execroot/_main/bazel-out/_tmp/actions/stderr-3"},"label":"//:bad","configuration":{"id":"e8494724f8baac23aca058d3505bda14b53b5306128c401b729b89c7aeb7b13c"},"type":"Genrule","commandLine":["/bin/bash","-c","source external/bazel_tools/tools/genrule/genrule-setup.sh; echo \u0027bad.c:3:5: error: expected semicolon\u0027 \u003e\u00262; echo \u0027second line\u0027 \u003e\u00262; exit 1"],"failureDetail":{"message":"bash failed: error executing Genrule command (from target //:bad) /bin/bash -c \u0027source external/bazel_tools/tools/genrule/genrule-setup.sh; echo \u0027\\\u0027\u0027bad.c:3:5: error: expected semicolon\u0027\\\u0027\u0027 \u003e\u00262; echo \u0027\\\u0027\u0027second line\u0027\\\u0027\u0027 \u003e\u00262; exit 1\u0027\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":1}},"startTime":"2026-12-20T14:49:14.029049983Z","endTime":"2026-12-20T14:49:14.506049983Z"}}`
 	capturedFailedTarget = `{"id":{"targetCompleted":{"label":"//:uses_bad","configuration":{"id":"e8494724f8baac23aca058d3505bda14b53b5306128c401b729b89c7aeb7b13c"}}},"children":[{"actionCompleted":{"primaryOutput":"bazel-out/k8-fastbuild/bin/bad.out","label":"//:bad","configuration":{"id":"e8494724f8baac23aca058d3505bda14b53b5306128c401b729b89c7aeb7b13c"}}}],"completed":{"failureDetail":{"message":"bash failed: error executing Genrule command (from target //:bad) /bin/bash -c \u0027source external/bazel_tools/tools/genrule/genrule-setup.sh; echo \u0027\\\u0027\u0027bad.c:3:5: error: expected semicolon\u0027\\\u0027\u0027 \u003e\u00262; echo \u0027\\\u0027\u0027second line\u0027\\\u0027\u0027 \u003e\u00262; exit 1\u0027\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":1}}}}`
-	// capturedKilledTarget is the TargetCompleted Bazel 8.9.0 wrote, verbatim, under linux-sandbox
-	// on 2026-12-20, for a genrule //:killed whose command killed its own shell with SIGKILL
-	// (`kill -9 $$`): the spawn's exit status is 128 + 9.
 	capturedKilledTarget = `{"id":{"targetCompleted":{"label":"//:killed","configuration":{"id":"e8494724f8baac23aca058d3505bda14b53b5306128c401b729b89c7aeb7b13c"}}},"children":[{"actionCompleted":{"primaryOutput":"bazel-out/k8-fastbuild/bin/killed.out","label":"//:killed","configuration":{"id":"e8494724f8baac23aca058d3505bda14b53b5306128c401b729b89c7aeb7b13c"}}}],"completed":{"failureDetail":{"message":"bash failed: error executing Genrule command (from target //:killed) /bin/bash -c \u0027source external/bazel_tools/tools/genrule/genrule-setup.sh; echo \u0027\\\u0027\u0027about to be killed\u0027\\\u0027\u0027 \u003e\u00262; kill -9 $$\u0027\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":137}}}}`
 )
 

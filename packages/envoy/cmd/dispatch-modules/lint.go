@@ -13,32 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
-// golangciModule is the module that golangci-lint is built from, from the repository's root: its
-// go.mod and go.sum hold the release that GolangciVersion pins and its modules.
 const golangciModule = "tools/pinned/golangci-lint"
 
-// golangciModulePath is golangci-lint's module, whose requirement in golangciModule's go.mod is the
-// release that it builds.
 const golangciModulePath = "github.com/golangci/golangci-lint/v2"
 
-// lintInput is what lint lints with: the markers' patterns, and the lint file with its two sections
-// filled from write's model.
 type lintInput struct {
 	patterns []string
 	config   []byte
 }
 
-// runLint is lint, the one command that //.github/scripts:dispatch_boundary and a local run both
-// lint with, so that a local run sees what CI sees. It runs check, or check --exact with --exact,
-// and then, whatever else check found, golangci-lint: it writes the lint file that check filled
-// with its two sections from write's model into a temporary directory, and runs golangci-lint run
-// -c <that file> from packages/envoy over the markers' patterns that cover a package, its output
-// and errors on stdout. It runs no golangci-lint where check gives it no input: where check could
-// not read the notes, the tree or the markers, or fill the lint file, or where the notes have an
-// order problem, which write refuses. It fails where check fails, or where golangci-lint reports a
-// finding or fails. golangci-lint is the executable that --golangci-lint names, else one that
-// buildGolangci builds into the temporary directory, and findGolangci refuses one that is not the
-// pinned release. It writes nothing in the checkout.
 func runLint(dir string, args []string, stdout io.Writer) error {
 	exact, exeFlag, err := lintArgs(args)
 	if err != nil {
@@ -55,7 +38,6 @@ func runLint(dir string, args []string, stdout io.Writer) error {
 	return errors.Join(checked, golangciRun(repo, input, exeFlag, stdout))
 }
 
-// golangciRun is lint's run of golangci-lint with check's input.
 func golangciRun(repo repository, input *lintInput, exeFlag string, stdout io.Writer) error {
 	patterns, err := tables.LoadingPatterns(repo.root, input.patterns)
 	if err != nil {
@@ -102,9 +84,6 @@ func golangciRun(repo repository, input *lintInput, exeFlag string, stdout io.Wr
 	}
 }
 
-// runBuildGolangci is build-golangci-lint: it builds the pinned golangci-lint at the path its one
-// argument names, which //.github/scripts:dispatch_boundary then passes to lint and prove, and
-// refuses one that is not the pinned release.
 func runBuildGolangci(dir string, args []string, stdout io.Writer) error {
 	if len(args) != 1 || args[0] == "" {
 		return fmt.Errorf("%w: build-golangci-lint takes the path of the executable to build, and got %q", errUsage, args)
@@ -128,11 +107,6 @@ func runBuildGolangci(dir string, args []string, stdout io.Writer) error {
 	return nil
 }
 
-// buildGolangci builds golangci-lint from golangciModule at exe: outside the repository's Go
-// workspace, which does not list that module, and with none of the caller's GOFLAGS. It is the one
-// build of golangci-lint that the lint and CI's boundary check take. It first holds the module's
-// release to GolangciVersion (pinnedGolangci), so that a mismatch fails before the build, which
-// takes minutes.
 func buildGolangci(repo repository, exe string, stdout io.Writer) error {
 	if err := pinnedGolangci(repo); err != nil {
 		return err
@@ -148,9 +122,6 @@ func buildGolangci(repo repository, exe string, stdout io.Writer) error {
 	return nil
 }
 
-// pinnedGolangci refuses a golangciModule whose go.mod requires another release of golangci-lint
-// than GolangciVersion of golangciPinFile. It reads the requirement with go mod edit -json, which
-// parses go.mod and fetches nothing.
 func pinnedGolangci(repo repository) error {
 	pin, err := golangciPin(repo.root)
 	if err != nil {
@@ -183,8 +154,6 @@ func pinnedGolangci(repo repository) error {
 	return nil
 }
 
-// lintArgs reads lint's command line: --exact, and --golangci-lint <path> (also
-// --golangci-lint=<path>), each at most once and in any order.
 func lintArgs(args []string) (exact bool, exe string, err error) {
 	seenExe := false
 	for i := 0; i < len(args); i++ {
@@ -203,10 +172,6 @@ func lintArgs(args []string) (exact bool, exe string, err error) {
 	return exact, exe, nil
 }
 
-// lintConfigOf gives the committed lint file with the model's rules and exclusions printed between
-// their markers, and every other byte as committed, writing nothing. It fails where a marker line
-// is absent, repeated or out of order (fillSections), and where the filled file does not give
-// depguard and golangci-lint the model's rules and exclusions (readBack).
 func lintConfigOf(repo repository, m *model) ([]byte, error) {
 	data, err := os.ReadFile(filepath.Join(repo.envoy, lintFile))
 	if err != nil {

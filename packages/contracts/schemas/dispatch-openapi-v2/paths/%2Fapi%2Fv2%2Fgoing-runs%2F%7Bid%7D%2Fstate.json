@@ -73,7 +73,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/Run"
+              "$ref": "#/components/schemas/GoingRunWithPlan"
             }
           }
         }

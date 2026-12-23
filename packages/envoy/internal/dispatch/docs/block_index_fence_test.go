@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// highestTuple is the last sequence the tuple log holds: the mark a step's own appends are read
-// back after, and the one that says a step appended nothing.
 func highestTuple(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var highest int64
@@ -35,9 +33,6 @@ func highestTuple(t *testing.T, database *store.Store) int64 {
 	return highest
 }
 
-// tuplesSince counts what the log gained after seq out of the blocks of one document, whose
-// addresses all start with the document's ref_key: a tick writes more than one document, so a
-// count of the whole log would answer for passes this step is not watching.
 func tuplesSince(t *testing.T, database *store.Store, artifactID string, seq int64) int {
 	t.Helper()
 	var count int
@@ -51,8 +46,6 @@ func tuplesSince(t *testing.T, database *store.Store, artifactID string, seq int
 	return count
 }
 
-// parentsNow is the far end the store asserts under part_of for each block of the document, by
-// block id, read as a current relation is read (graphstore.CurrentOut).
 func parentsNow(t *testing.T, database *store.Store, artifactID string) map[string]string {
 	t.Helper()
 	ctx := context.Background()
@@ -87,7 +80,6 @@ func parentsNow(t *testing.T, database *store.Store, artifactID string) map[stri
 	return parents
 }
 
-// sameParents compares two readings of a document's parents.
 func sameParents(got, want map[string]string) bool {
 	if len(got) != len(want) {
 		return false
@@ -100,10 +92,6 @@ func sameParents(got, want map[string]string) bool {
 	return true
 }
 
-// flattenedPass is the blocks an indexing pass of the document's stored version would hand the
-// index if every block of it sat at the document's top level: one byte of the markdown each, so
-// no block's range holds another's. It is what the stale pass below would assert, and what the
-// fence must refuse.
 func flattenedPass(t *testing.T, database *store.Store, artifactID string) (string, []model.ArtifactBlock) {
 	t.Helper()
 	ctx := context.Background()
@@ -138,9 +126,6 @@ func flattenedPass(t *testing.T, database *store.Store, artifactID string) (stri
 	return markdown, blocks
 }
 
-// writeVersionThroughTheRealPath writes the document's next version the way a request writes
-// one, in a transaction of its own (writeVersion). It answers the version and its event, the
-// cause every tuple the version's index stated carries.
 func writeVersionThroughTheRealPath(t *testing.T, service *Service, artifactID, summary string) (VersionResult, int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -156,17 +141,6 @@ func writeVersionThroughTheRealPath(t *testing.T, service *Service, artifactID, 
 	return result, event
 }
 
-// writeVersion is the version write a request runs, in tx: NamedVersion in a transaction joined
-// to the document service, after ApplyOps of ops where there are any, as api's editArtifact runs
-// an edit that names its version (createNamedVersion runs NamedVersion alone); the version's own
-// event after it; and what the block index stated appended under that event, as api's
-// commitArtifactVersionEvent does; then the commit. The routes take the owner's lock before those
-// calls (requireOpenOwner, requireOpenOwnerStatus); writeVersion takes none, so the owner's lock
-// its transaction holds is the one the document service's calls take themselves: ApplyOps'
-// joinLiveWrite, or with no ops joinRead under NamedVersion's capture, and NamedVersion's own. The
-// event is appended at once (documentEvent), where the route queues it for its write phase. It
-// answers the version and that event, and an error rather than failing the test, so a write run
-// off the test's goroutine can write a version too.
 func writeVersion(ctx context.Context, service *Service, tx pgx.Tx, artifactID string, ops []model.EditOp, summary string) (VersionResult, int64, error) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	joined, ledger := service.Join(ctx, tx)
@@ -203,8 +177,6 @@ func writeVersion(ctx context.Context, service *Service, tx pgx.Tx, artifactID s
 	return result, event, nil
 }
 
-// appendDocumentEvent records one event of issue CORE-1, where the fixture's documents live, in
-// the write's own transaction (documentEvent), and fails the test where it cannot.
 func appendDocumentEvent(t *testing.T, ctx context.Context, tx pgx.Tx, kind string, payload []byte) int64 {
 	t.Helper()
 	event, err := documentEvent(ctx, tx, kind, payload)
@@ -214,20 +186,12 @@ func appendDocumentEvent(t *testing.T, ctx context.Context, tx pgx.Tx, kind stri
 	return event
 }
 
-// documentEvent records one event of issue CORE-1 by alice in the write's own transaction
-// (recordIssueEvent). It answers an error rather than failing the test, so a write run off the
-// test's goroutine can record its event too.
 func documentEvent(ctx context.Context, tx pgx.Tx, kind string, payload []byte) (int64, error) {
 	return recordIssueEvent(ctx, tx, "CORE-1", kind, aliceActor, payload)
 }
 
-// aliceActor is alice, the fixture's person, as an event row stores its actor.
 var aliceActor = []byte(`{"kind":"user","id":"alice"}`)
 
-// recordIssueEvent records one event of issue key, of kind, by actor and with payload, each JSON,
-// through q: the write's own transaction, or the pool for an event that is a write of its own.
-// The sequence comes off the issue's own counter, as events.Append takes it, so the issue's next
-// event does not collide with this one. It answers the event's id.
 func recordIssueEvent(ctx context.Context, q store.Queryer, key, kind string, actor, payload []byte) (int64, error) {
 	var event int64
 	if err := q.QueryRow(ctx, `
@@ -242,9 +206,6 @@ func recordIssueEvent(ctx context.Context, q store.Queryer, key, kind string, ac
 	return event, nil
 }
 
-// versionEventPayload is the payload of the artifact.version event an older build or the release
-// before this one records for version number of document artifactID, named name: the document,
-// its name and the version's number.
 func versionEventPayload(t *testing.T, artifactID, name string, number int) []byte {
 	t.Helper()
 	payload, err := json.Marshal(map[string]any{
@@ -256,10 +217,6 @@ func versionEventPayload(t *testing.T, artifactID, name string, number int) []by
 	return payload
 }
 
-// The fixture document's two versions. Version 1 holds two callouts side by side; version 2 moves
-// the second, mover, under the first, holder, so mover's parent is the document at version 1 and
-// holder at version 2: the parent a stale pass of version 1 would assert again, and the one the
-// fence must keep it from asserting.
 const (
 	raceVersion1 = ":::callout{#holder kind=\"note\" title=\"\"}\nThe block a newer version moves another under.\n:::\n\n" +
 		":::callout{#mover kind=\"note\" title=\"\"}\nThe block the newer version moves.\n:::\n"
@@ -267,8 +224,6 @@ const (
 		":::callout{#mover kind=\"note\" title=\"\"}\nThe block the newer version moves.\n:::\n\n::::\n"
 )
 
-// standsText is a document's stored revision as a failure prints it: the version its blocks
-// stand at, or owed where the row holds none.
 func standsText(stands *int) string {
 	if stands == nil {
 		return "owed (null)"
@@ -276,8 +231,6 @@ func standsText(stands *int) string {
 	return fmt.Sprintf("version %d", *stands)
 }
 
-// blockAddress is the node address of one block of the document, read off its row, which fails
-// the test where the document holds no block of that id.
 func blockAddress(t *testing.T, database *store.Store, artifactID, blockID string) string {
 	t.Helper()
 	var address string
@@ -288,8 +241,6 @@ func blockAddress(t *testing.T, database *store.Store, artifactID, blockID strin
 	return address
 }
 
-// currentPartOf is the one part_of tuple the store asserts for a block now, read as a current
-// relation is read (graphstore.CurrentOut), with its sequence and its cause.
 func currentPartOf(t *testing.T, database *store.Store, address string) graphstore.Tuple {
 	t.Helper()
 	held, err := graphstore.CurrentOut(context.Background(), database.Pool, refs.BlockNodeKind, address, []string{graphstore.TuplePartOf})
@@ -353,7 +304,6 @@ func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 		t.Fatalf("at version 1 block %s is part of %s/%s, want the document: the newer version must move it", mover, was.ToKind, was.ToID)
 	}
 
-	// The stale pass reads the document as it stands now and is held open before its commit.
 	staleMarkdown, staleBlocks := flattenedPass(t, database, document)
 	staleConn, err := database.Pool.Dedicated(ctx, "block-index-stale-pass")
 	if err != nil {
@@ -366,8 +316,6 @@ func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 	}
 	defer staleTx.Rollback(ctx)
 
-	// The newer edit, written through the real version write path while the stale pass is open:
-	// it moves mover under holder.
 	if _, err := joinedReplaceText(service, document, raceVersion2, model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("edit the document the newer version records: %v", err)
 	}
@@ -385,7 +333,6 @@ func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 	}
 	stated := parentsNow(t, database, document)
 
-	// The stale pass runs on to its commit, and the fence refuses it.
 	const staleVersion = 1
 	before := highestTuple(t, database)
 	_, won, write, err := refs.IndexBlocks(ctx, staleTx, versions.HeadForm, document, staleVersion, time.Now(), staleMarkdown, staleBlocks, nil, nil, text.Origins{}, refs.TypedFacts{})
@@ -419,8 +366,6 @@ func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 			staleVersion, newer.Version.Number, stated, now)
 	}
 
-	// The control: the same pass above the stored revision does state its parents, so what
-	// refused it was the fence and not a pass with nothing to say.
 	third := nextVersionRow(t, database, document, staleMarkdown)
 	controlTx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -506,7 +451,6 @@ func TestAHigherRulesMarkWrittenDuringALowerRulesPassSurvivesItsStand(t *testing
 			t.Fatalf("read %s: %v", document, err)
 		}
 
-		// The lower rule's pass, through its read phase.
 		passConn, err := database.Pool.Dedicated(ctx, "block-index-lower-rule-pass")
 		if err != nil {
 			t.Fatalf("open the pass's connection: %v", err)
@@ -541,7 +485,6 @@ func TestAHigherRulesMarkWrittenDuringALowerRulesPassSurvivesItsStand(t *testing
 			t.Fatalf("the pass of rule %d at version %d of %s lost the fence in its read phase: this test proves nothing", v, version, document)
 		}
 
-		// The higher rule's statement commits on the row between the read phase and the stand.
 		if err := between.write(document); err != nil {
 			t.Fatalf("commit %s of rule %d: %v", between.name, w, err)
 		}
@@ -573,8 +516,6 @@ func TestAHigherRulesMarkWrittenDuringALowerRulesPassSurvivesItsStand(t *testing
 	}
 }
 
-// nextVersionRow writes one more artifact_versions row holding markdown and answers its number,
-// so a pass can be run at a revision above the one the document stands at.
 func nextVersionRow(t *testing.T, database *store.Store, artifactID, markdown string) int {
 	t.Helper()
 	var number int
@@ -589,9 +530,6 @@ func nextVersionRow(t *testing.T, database *store.Store, artifactID, markdown st
 	return number
 }
 
-// statementOf is the statement backend pid is running, read through the pool, whose
-// pg_stat_activity is a fresh view on each read: once the backend has queued behind a lock, it is
-// the statement it waits at.
 func statementOf(t *testing.T, database *store.Store, pid uint32) string {
 	t.Helper()
 	var statement string
@@ -602,8 +540,6 @@ func statementOf(t *testing.T, database *store.Store, pid uint32) string {
 	return strings.Join(strings.Fields(statement), " ")
 }
 
-// holdTheOwner takes the lock the newer pass takes before the document_block_versions row.
-// Every document of these races belongs to issue CORE-1.
 func holdTheOwner(t *testing.T, ctx context.Context, holder pgx.Tx) {
 	t.Helper()
 	if err := store.LockOwner(ctx, holder, store.IssueOwner("CORE-1")); err != nil {
@@ -611,9 +547,6 @@ func holdTheOwner(t *testing.T, ctx context.Context, holder pgx.Tx) {
 	}
 }
 
-// requireWaitingAtTheOwner fails unless writer queues at the owner's lock and at no projection
-// or store write further in: the writer decides whether it wins the fence only once it holds
-// the owner, so it reaches no projection row and no tuple before.
 func requireWaitingAtTheOwner(t *testing.T, writer, running string) {
 	t.Helper()
 	t.Logf("%s waits at: %s", writer, running)
@@ -626,10 +559,6 @@ func requireWaitingAtTheOwner(t *testing.T, writer, running string) {
 	}
 }
 
-// requireWaitingAtTheOwedRow fails unless writer, queued behind the holder of a document's
-// document_block_versions row, waits at a statement of that row and at no projection write
-// further in: the fence is the first write of the backfill, so it reaches no projection row and
-// no tuple before it knows whether it won.
 func requireWaitingAtTheOwedRow(t *testing.T, writer, running string) {
 	t.Helper()
 	t.Logf("%s waits behind the held document_block_versions row at: %s", writer, running)
@@ -641,8 +570,6 @@ func requireWaitingAtTheOwedRow(t *testing.T, writer, running string) {
 	}
 }
 
-// requireNothingBelowTheRevision fails if writer committed any tuple or any block row of the
-// document after seq, which it may not do once a revision above its own is stored.
 func requireNothingBelowTheRevision(t *testing.T, database *store.Store, writer, artifactID string, seq int64, own, stored int) {
 	t.Helper()
 	if appended := tuplesSince(t, database, artifactID, seq); appended != 0 {
@@ -653,31 +580,8 @@ func requireNothingBelowTheRevision(t *testing.T, database *store.Store, writer,
 	}
 }
 
-// versionWriter is one production write of a document's next version that a race drives: it
-// runs in tx, on the race's own connection, to its commit, and answers the number of the version
-// it wrote, which it picks itself, as a request's write does.
 type versionWriter func(ctx context.Context, tx pgx.Tx, document string) (int, error)
 
-// requireTheWriteIsFenced drives one production write of a document's version (write) through the
-// race, on a connection of its own. The document stands at version 1 as a build without the block
-// index writes it (createOwedDocument): it holds no block row, and its revision row is owed
-// (null). The version the write numbers itself, the next one, is 2. The holder, standing for a
-// newer pass, takes the owner and the document_block_versions row. The write is read
-// waiting at the owner before it has planned anything: storetest.WaitForQueuedBehind sees its
-// connection queue behind the holder, and the line after it,
-// requireWaitingAtTheOwner fails unless the statement the connection waits at is the owner's
-// lock. The holder then stores revision 3, above the write's version, while the write waits.
-// Released, the write commits its version, and no tuple and no block row: it decided under the
-// owner, against the revision the holder stored.
-//
-// The revision row then reads owed (null), not the holder's 3. The write's read phase decided that
-// it lost the fence (refs' blockStand.admits: 3 is above 2), so its block index queues nothing
-// (BlockIndexing.Queue), the fence's own statement (queueStand) included. Its write phase still
-// inserts its version, and that insert fires document_block_versions_owe (migration 0122, as
-// 20261108070000 rewrote it), which sets the row's version to null for every version a build
-// inserts with markdown. Nothing records a revision over that mark afterwards, so the document is
-// left owed an index, which the reconciliation tick pays at its latest version
-// (indexOwedDocument).
 func requireTheWriteIsFenced(t *testing.T, database *store.Store, service *Service, writer, slug string, write versionWriter) {
 	t.Helper()
 	ctx := context.Background()
@@ -709,11 +613,6 @@ func requireTheWriteIsFenced(t *testing.T, database *store.Store, service *Servi
 	}
 	answered := make(chan written, 1)
 	go func() {
-		// The send is the last thing this goroutine does, and the rollback has already run by
-		// then: the caller closes writeConn as soon as it reads this channel, and a rollback
-		// still in flight on that same connection races that close (pgx answers it "BUG: slow
-		// write timer already active"). Deferring the rollback inside the inner function is
-		// what orders the two.
 		answered <- func() written {
 			tx, err := writeConn.Begin(ctx)
 			if err != nil {
@@ -729,7 +628,6 @@ func requireTheWriteIsFenced(t *testing.T, database *store.Store, service *Servi
 	}
 	requireWaitingAtTheOwner(t, writer, statementOf(t, database, pid))
 
-	// A newer pass wins the row while the write waits.
 	if _, err := holder.Exec(ctx,
 		`update document_block_versions set version = $2 where artifact_id = $1`, document, newer); err != nil {
 		t.Fatalf("store revision %d from under %s: %v", newer, writer, err)
@@ -751,18 +649,6 @@ func requireTheWriteIsFenced(t *testing.T, database *store.Store, service *Servi
 	}
 }
 
-// requireTheVersionWriteIsFenced drives the version write of a person's edit that names its
-// version through the race (requireTheWriteIsFenced): ApplyOps and then NamedVersion in one
-// joined transaction, the version's event after them, and what the version's block index stated
-// appended under that event, as api's editArtifact and commitArtifactVersionEvent run them
-// (writeVersion, which writeVersionThroughTheRealPath runs too). The route takes the owner's lock
-// before those calls (requireOpenOwnerStatus); the race takes no lock of its own in the write's
-// transaction, so the owner it reads the write waiting at, in requireTheWriteIsFenced's
-// requireWaitingAtTheOwner call, is the one the document service's calls take: ApplyOps'
-// joinLiveWrite takes it first, and NamedVersion takes it again, which a transaction that holds
-// it does without a wait. A write neither call took it for would wait first at its version's
-// insert, whose trigger (document_block_versions_owe) waits behind the holder's
-// document_block_versions row and fail that check.
 func requireTheVersionWriteIsFenced(t *testing.T, database *store.Store, service *Service) {
 	t.Helper()
 	edit := []model.EditOp{{Op: "replace", Find: "alpha", With: "gamma"}}
@@ -773,20 +659,6 @@ func requireTheVersionWriteIsFenced(t *testing.T, database *store.Store, service
 		})
 }
 
-// requireTheUploadIsFenced drives the other production write of a version through the race
-// (requireTheWriteIsFenced): an upload to a document the issue holds (api's storeArtifact). The
-// route is api's, so the race makes the route's calls that write the version and its index, in
-// the route's order: the owner's lock before any document work (requireOpenOwnerStatus, which
-// takes the lock lockArtifactOwner takes for an issue's document, taken here through
-// lockArtifactOwner), the text's replacement (ReplaceText), the version (Ledger.QueueVersion),
-// its index through reference_excerpts.go (IndexDocumentReferences), the version's event,
-// appended at once where the route queues it, and what the index stated under that event. It
-// leaves out the route's writes that touch no block index: the task counts, the approval
-// request's move and carry, and the diff. The upload is read waiting at that lock of its own, in
-// requireTheWriteIsFenced's requireWaitingAtTheOwner call, before ReplaceText's joinLiveWrite
-// takes the lock again. An upload that creates its document races nothing: no other transaction
-// can hold the revision row of a document before the transaction that creates it commits, so
-// the race drives the route's upload to a document that exists.
 func requireTheUploadIsFenced(t *testing.T, database *store.Store, service *Service) {
 	t.Helper()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -832,11 +704,6 @@ func requireTheUploadIsFenced(t *testing.T, database *store.Store, service *Serv
 		})
 }
 
-// requireTheTickIsFenced drives the block-index reconciliation through the same race: the holder,
-// standing for a newer pass, takes the owner and the document's owed row while the tick
-// runs, the tick is read waiting at the owner, the row is raised to a revision above the version
-// the tick listed from under it, and released. The tick must commit no tuple below that stored
-// revision.
 func requireTheTickIsFenced(t *testing.T, database *store.Store, service *Service) {
 	t.Helper()
 	ctx := context.Background()
@@ -867,7 +734,6 @@ func requireTheTickIsFenced(t *testing.T, database *store.Store, service *Servic
 		ticked <- tick
 	}()
 	storetest.WaitForLockWaiters(t, holder, 1)
-	// The tick runs on the pool, so its backend is the one the holder blocks.
 	var tickPID uint32
 	if err := database.Pool.QueryRow(ctx, `
 		select pid from pg_stat_activity where $1 = any(pg_blocking_pids(pid)) order by query_start limit 1
@@ -875,8 +741,6 @@ func requireTheTickIsFenced(t *testing.T, database *store.Store, service *Servic
 		t.Fatalf("find the backend the holder of the tick's owner blocks: %v", err)
 	}
 	requireWaitingAtTheOwner(t, writer, statementOf(t, database, tickPID))
-	// A newer pass won the race while the tick waited: the row stands at a revision above the
-	// version the tick listed.
 	const newer = 99
 	if _, err := holder.Exec(ctx,
 		`update document_block_versions set version = $2 where artifact_id = $1`, fenced, newer); err != nil {
@@ -886,20 +750,9 @@ func requireTheTickIsFenced(t *testing.T, database *store.Store, service *Servic
 		t.Fatalf("commit the newer pass's mark: %v", err)
 	}
 	<-ticked
-	// What the tick must not do is commit the work of a revision below the stored one: no tuple
-	// and no projection row. The stored revision itself is not read back here, because the same
-	// tick's grammar arm owes the document an index again (oweDocumentIndex) and sets it null.
 	requireNothingBelowTheRevision(t, database, writer, fenced, before, own, newer)
 }
 
-// requireTheBackfillIsFenced drives the backfill command (graphcensus.Backfill) through the
-// race R23 holds it to. Its race is a block a version deletes while the backfill waits: a
-// document whose blocks were written before the store existed stands at version 1, and a second
-// transaction - the version write that indexes version 2 and drops one of those blocks - takes
-// the document's document_block_versions row, stores version 2 there and deletes the block's
-// row. The backfill starts while that transaction is open, so its read of the batch still sees
-// the block, and it is read waiting at the owed row. Released, it must commit no node and no
-// tuple for the block version 2 deleted, and write the block version 2 kept.
 func requireTheBackfillIsFenced(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -913,7 +766,6 @@ func requireTheBackfillIsFenced(t *testing.T, database *store.Store) {
 	`).Scan(&document, &refKey); err != nil {
 		t.Fatalf("create the backfill's document: %v", err)
 	}
-	// Version 1 and its blocks as a build before the store wrote them: rows naming no node.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, markdown, authors)
 		values ($1, $2, 'Written before the store existed.', '[{"kind":"user","id":"alice"}]')
@@ -949,7 +801,6 @@ func requireTheBackfillIsFenced(t *testing.T, database *store.Store) {
 		}
 	}
 
-	// One connection, so every statement of the run is that backend's and the test can watch it.
 	backfiller := storetest.SingleConnection(t, database)
 	var pid uint32
 	if err := backfiller.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {

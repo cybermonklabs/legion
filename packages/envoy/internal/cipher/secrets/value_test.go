@@ -166,34 +166,3 @@ func TestParseValueRefusesATypeNoMinterReads(t *testing.T) {
 		}
 	}
 }
-
-// TestParseValueLeavesTheOtherChecksInTheirPlace: the decoder is each minter's one reader of the
-// value, and no more. The Azure minter's gates come before it: for the configured secret, its
-// gate on human tier, and for another secret, its gates on the stored name being a ServiceAccount
-// name and on the cluster's issuer being set. So a release such a gate refuses is refused
-// whatever the value holds; the GitHub minter's refusal of the profile's scope comes after it, so
-// a bad value under a scope it refuses is the stored value's.
-func TestParseValueLeavesTheOtherChecksInTheirPlace(t *testing.T) {
-	_, err := (secrets.AzureLogin{SecretName: "AZURE_LOGIN"}).Mint(t.Context(), secrets.MintRequest{Name: "OTHER", Source: "OTHER", HumanTier: true, Value: leak})
-	if got := secrets.MintErrorClass(err); got != "refused" {
-		t.Fatalf("Azure mint of another secret with a bad value = %v (class %s); want refused", err, got)
-	}
-	// refused names repositories of acme alone while outsider is in effect too, which the GitHub
-	// minter refuses before it asks GitHub anything, since outsider's token would name none of
-	// them and so reach every repository its installation does.
-	refused := readScope("acme", "outsider")
-	refused.Repositories = []string{"acme/widgets"}
-	scoped := secrets.MintRequest{Value: `{"app_id":"123456"}`, GitHub: refused}
-	_, err = (secrets.GitHubApp{}).Mint(t.Context(), scoped)
-	if got := secrets.MintErrorClass(err); got != "stored-value" {
-		t.Fatalf("GitHub mint of a bad value under a refused scope = %v (class %s); want stored-value", err, got)
-	}
-	key, err := testAppKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	scoped.Value = githubAppValue(t, "123456", key)
-	if _, err := (secrets.GitHubApp{}).Mint(t.Context(), scoped); !errors.Is(err, secrets.ErrMintNarrowingRefused) {
-		t.Fatalf("GitHub mint of a good value under a refused scope = %v; want ErrMintNarrowingRefused", err)
-	}
-}

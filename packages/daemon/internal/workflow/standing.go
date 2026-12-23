@@ -251,8 +251,13 @@ const workingCopyEnd = "\n"
 // process the task goes to (the daemon's workingCopy). It preserves the task's named
 // working copy and rewrites only its line. A task without that line is returned unchanged.
 func (e *Engine) WorkingCopyAtSend(task, key string, repo ghrepo.Repository) string {
+	return e.WorkingCopyAtSendIn(task, key, repo, e.cfg.WorkspaceDir)
+}
+
+// WorkingCopyAtSendIn rewrites the task using the directory of the process receiving it.
+func (e *Engine) WorkingCopyAtSendIn(task, key string, repo ghrepo.Repository, directory WorkspaceDir) string {
 	name := keptWorkingCopy(task, key)
-	line := workingCopyAt(name, repo, e.cfg.WorkspaceDir)
+	line := workingCopyAt(name, repo, directory)
 	start, end, ok := workingCopyLine(task, name)
 	if !ok || task[start:end] == line {
 		return task
@@ -1045,7 +1050,7 @@ func startsFrom(needs []string) string {
 // reportsBefore is one report line for each step of w's task before the step at place. A step of
 // Legion's own roles that runs as a phase ending with a handoff record (phase.Handoff) is
 // ` Step <j> (<step>) reported: <word> version <v>.`, the record its completion named, which
-// `dispatch handoff-read --phase <word> --version <v>` reads. A step of a role the deployment
+// `dispatch handoff-read --phase <word> --version <v>` reads. A step of a role the issue's plan
 // defines runs as step and writes no record, so its line is its verdict and summary
 // (deploymentStepReport). Each step is named as its plan writes it, its word of words (plan.Words),
 // and its role is the one that works its place (record.PlaceRole). Its report is that role's row of
@@ -1066,7 +1071,7 @@ func reportsBefore(rows []record.PhaseRow, w Walk, words []string, place int) st
 			continue
 		}
 		row, _ := record.StepRowOf(rows, role, w.Task, j)
-		if claim.IsDeploymentRole(role) {
+		if claim.IsPlanRoleName(role) {
 			if row.Verdict != "" {
 				text.WriteString(deploymentStepReport(j, words[j-1], row.Verdict, row.Summary))
 			}

@@ -36,8 +36,6 @@ func TestNativeFailureMarkersMatchPrefixVerdicts(t *testing.T) {
 		data                           []byte
 		requested                      []string
 	}
-	// Expected failures are stated independently for the captured invocations. The
-	// first failing event is their first TestResult, not a call to the live predicates.
 	var cases []markerCase
 	for _, shape := range []string{"action-cache-hit", "audit", "cold", "disk-hit", "expanded", "failure", "flaky", "remote-hit", "sharded", "timeout"} {
 		tc := markerCase{name: "captured " + shape, data: nativeFixture(t, shape)}
@@ -205,8 +203,6 @@ func TestNativeFailureMarkersMatchPrefixVerdicts(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		// A passing retry in the first configuration cannot clear its first failure
-		// or add another marker for the same target/configuration.
 		id := nativeID(event, "testResult")
 		id["configuration"], id["attempt"] = map[string]any{"id": configs[0]}, 2
 		payload := event["testResult"].(map[string]any)

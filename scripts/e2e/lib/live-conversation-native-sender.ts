@@ -23,7 +23,6 @@ import {
 } from "./live-conversation-runtime";
 import { earlierPresses, post, user } from "./live-conversation-scenarios";
 
-// Literal approved expectation, independent of the reader being tested.
 const unknownSender = "sender not recorded: a realtime delegation or an app-server input";
 
 export type NativeSenderOptions = { scratch: string; evidence: string; cli?: string };
@@ -38,13 +37,11 @@ async function kept(file: string): Promise<Fields[]> {
   return [...blocks(record.sent), ...blocks(record.items)];
 }
 
-/** The deliveries waiting in the session's inbox for the running turn's PostToolUse hook. */
 async function waitingItems(directory: string): Promise<Fields[]> {
   const items: Fields[] = [];
   for await (const name of new Bun.Glob("waiting/*.json").scan(directory)) {
     const raw = await readFile(join(directory, name), "utf8").catch(
       (error: NodeJS.ErrnoException) => {
-        // Taken by the hook or a sweep meanwhile.
         if (error.code === "ENOENT") return undefined;
         throw error;
       }
@@ -54,10 +51,6 @@ async function waitingItems(directory: string): Promise<Fields[]> {
   return items;
 }
 
-/** The real PostToolUse context after line `after`: a developer item Codex itself marks
- *  `hooks.additional_context`, which the plugin recorded as handing Codex a delivery `matches`
- *  selects. Answers its row, the id its items take (`contextEvents` and `hookEvents` in the
- *  plugin's `codex-transcript.ts`) and what the plugin recorded of it. */
 async function hookContext(
   runtime: NativeCodex,
   target: NativeCodexThread,
@@ -111,7 +104,6 @@ async function envoy(rig: Rig, target: NativeCodexThread, body: string, signal: 
   return eventId;
 }
 
-/** Observe, never construct, the native queued input and the installed plugin's delivery record. */
 async function delivery(
   runtime: NativeCodex,
   target: NativeCodexThread,
@@ -137,8 +129,6 @@ async function delivery(
           throw error;
         }
       );
-      // The pinned old plugin predates sent records. Its control still requires the actual
-      // listener/Dispatch write, native queue client id, native rollout and browser defect.
       if (oldPluginControl) return entries;
       return entries.some((entry) =>
         origin.eventId
@@ -222,7 +212,6 @@ async function evidence(runtime: NativeCodex, target: NativeCodexThread) {
   return {
     runtime: runtime.receipt,
     threadId: target.id,
-    // Complete non-secret producer envelopes, not a selection of purported sender correlations.
     producerRows: rows.filter(
       (row) =>
         userMessageOf(row) !== undefined ||
@@ -245,12 +234,6 @@ async function evidence(runtime: NativeCodex, target: NativeCodexThread) {
   };
 }
 
-/**
- * Where the rollout wrote the native row a Codex frame names: the row of the entry whose own id
- * (its payload's, else its item's) the frame's id carries, under an event's `e:` and a bundle
- * part's `:<n>`, as `fixtureRow` in `live-conversation-codex.ts` reads a fixture frame. An id's
- * first row is its place: a reply's completed item comes just before its response item.
- */
 function journalLines(rows: TranscriptRow[]): (frameId: string) => number | undefined {
   const lines = new Map<string, number>();
   for (const row of rows) {
@@ -383,7 +366,6 @@ async function terminalCases(
     );
     deliveries.push(taken);
     if (baseline) {
-      // This is the actual old plugin's browser defect, not a synthetic expected frame.
       const reports = await phase(
         view,
         runtime,
@@ -435,11 +417,6 @@ async function terminalCases(
     await runtime.terminalCompleted(target, row);
     cases.push(nativePerson(`terminal ${input.kind}`, `terminal ${input.kind}`, row, input.body));
   }
-  // Two real tool calls in one turn, each model request held. The plugin writes a delivery into
-  // the inbox only while a turn runs, and writes the next only once the hook took the one before:
-  // its notifier writes frames one behind another (`queued`, envoy-channel-server.ts), and a
-  // write into the inbox settles when the hook takes it (`deliver`, codex-delivery.ts). So each
-  // PostToolUse hook takes one delivery, the card at the first call and the person's at the next.
   const hookMarker = `CONVERSATION-ORIGIN-REAL-HOOK-${tag}`;
   const hookCard = `${hookMarker}: card taken by the real tool hook.`;
   const typed = pasted.find((input) => input.kind.startsWith("typed"));
@@ -459,9 +436,6 @@ async function terminalCases(
     );
     const hookInput = await runtime.user(target, hookMarker, hookFloor);
     const hookInputId = text(userMessageOf(hookInput)?.id);
-    // The plugin's rollout reader marks the turn running at its task_started, before it publishes
-    // any row after it (`followRollout`, codex-history.ts; codex-server.ts turnStarted), and this
-    // UserMessage follows task_started: its frame shows the delivery takes the running-turn path.
     await waitFor(
       "the plugin reading the native running turn",
       async () =>
@@ -482,7 +456,6 @@ async function terminalCases(
       60000,
       view.signal
     );
-    // The plugin accepts this Send with Dispatch now, and writes it once the hook took the card.
     const stored = await view.sendAndEndWatch(`${typed.body}\nThe native hook took this one.`);
     hookStored = stored;
     held.release(0);
@@ -698,9 +671,6 @@ async function producerCases(
       role: "user",
       text: joinedMarker,
     });
-    // Native Codex queues a realtime handoff until the held model request returns. Its
-    // handoff_request notification proves arrival during that request; the UserMessage follows
-    // only after release, and must still belong to the same turn.
     await waitFor(
       "the native realtime handoff request during the held turn",
       async () =>
@@ -817,7 +787,6 @@ async function producerCases(
   return reports;
 }
 
-/** The native producer, installed plugin and normal browser/transport path, with no synthetic rows. */
 export async function nativeSenderOrigin(
   view: ConversationPage,
   rig: Rig,
@@ -830,7 +799,6 @@ export async function nativeSenderOrigin(
   const backend = startLocalRealtimeBackend(options.evidence);
   const reports: Report[] = [];
   try {
-    // A separate native installation keeps terminal queue delivery independent of app-server turns.
     const terminal = await startNativeCodex({
       ...options,
       evidence: join(options.evidence, "terminal"),

@@ -1,5 +1,3 @@
-// The writes of run.sh's browser mode, which browser.ts beside acc.ts runs as phases around what
-// alice's Chromium shows: the dashboard's seed, a live step write, and bob's live message.
 import { iso } from "../driver/clock";
 import { asDaemon, type Json, req, signIn } from "../driver/http";
 import { lastSeq, listed, markRead } from "../driver/reads";

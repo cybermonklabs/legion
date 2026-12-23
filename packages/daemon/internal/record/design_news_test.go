@@ -284,7 +284,7 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 			}},
 		},
 		{
-			name: "a step of a role the deployment defines is held by the role of the running step, as a phase of Legion's own workers is",
+			name: "a step of a role the issue's plan defines is held by the role of the running step, as a phase of Legion's own workers is",
 			facts: NewsFacts{Steps: specOnly, Gates: newsRows(newsGate(DesignStepSpec, 5, 5)),
 				Members: []Issue{newsMember(newsRoot, phase.Implementing), checking},
 				Told: []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 5}), holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: 5}),

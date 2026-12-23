@@ -1,14 +1,3 @@
-// packages/envoy-client/src/__tests__/dispatch-token-files.test.ts
-//
-// The `dispatch` command's token files: DISPATCH_BROKER_TOKEN_FILE names a broker access token
-// traded elsewhere, and DISPATCH_BROKER_DPOP_KEY_FILE the P-256 key it is bound to. The command
-// reads both again before each request and sends the token to DISPATCH_URL alone.
-//
-// Every command here runs with only the settings it needs beside DISPATCH_URL and the two files:
-// DISPATCH_HOST, DISPATCH_SESSION_ID, an ENVOY_CONFIG_FILE naming an envoy.json that holds no
-// dispatch.token, and DISPATCH_STATE_DIR, which keeps the session's state in this test's own
-// directory rather than the user's.
-
 import { beforeEach, describe, expect, test } from "bun:test";
 import {
   createHash,
@@ -43,18 +32,15 @@ function shellQuote(value: string): string {
 }
 
 beforeEach(() => {
-  // Each command is its own process in production: nothing the library remembers carries over.
   resetAdviceMemory();
 });
 
-/** Dispatch's refusal of a write under a read-only token, worded as its gate words it. */
 const READ_ONLY_REFUSAL = {
   code: DISPATCH_READ_ONLY_TOKEN,
   error:
     "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads: nothing ran",
 };
 
-/** One request a stand-in was sent: its method and URL, and the credential it carried. */
 interface Presented {
   readonly method: string;
   readonly url: URL;
@@ -93,14 +79,11 @@ const issue = {
   due_date: null,
 };
 
-/** What the stand-in Dispatch answers each read it serves, by pathname: the project list and
- *  what `dispatch read --issue DSP-1` asks for. */
 const READS: Readonly<Record<string, unknown>> = {
   "/api/v1/projects": [
     { key: "CORE", name: "Core", open_asks: 0, created_at: "2026-09-01T00:00:00Z" },
   ],
   "/api/v1/issues/DSP-1": issue,
-  // Every read command reads whoami first (`whoami-stand-in.ts`).
   "/api/v1/whoami": WHOAMI_NO_CUT,
   "/api/v1/issues/DSP-1/events": [],
   "/api/v1/issues/DSP-1/references": { members: [], truncated: false },
@@ -114,9 +97,6 @@ const READS: Readonly<Record<string, unknown>> = {
   "/api/v1/references": { node: { kind: "issue", id: "DSP-1" }, edges: [] },
 };
 
-/** How the stand-in Dispatch answers: its reads, a posted message, and the read-only refusal for
- *  a comment. Anything else is a 404 that is no "no route" answer, which a client would ask again
- *  as a rolling release asks. */
 function dispatchAnswer(call: FakeDispatchCall): Response {
   const { pathname } = call.url;
   const read = READS[pathname];
@@ -140,12 +120,9 @@ function dispatchAnswer(call: FakeDispatchCall): Response {
   );
 }
 
-/** The stand-in Dispatch, which records each request's `Authorization` and `DPoP`. */
 function standInDispatch(): { readonly url: string; readonly presented: Presented[] } {
   const presented: Presented[] = [];
   const server = startFakeDispatch({
-    // Behind Dispatch's keyed layer: the message's 201 names the write's key back; the read-only
-    // refusal is the token check's, before the layer, and names none.
     handler: (call) => {
       presented.push(presentedOf(call));
       return keyedLayer((_url: string, _init: RequestInit) => dispatchAnswer(call))(
@@ -158,8 +135,6 @@ function standInDispatch(): { readonly url: string; readonly presented: Presente
   return { url: server.url, presented };
 }
 
-/** The stand-in Envoy listener, which records each request's `Authorization` and `DPoP` and
- *  answers that the session holds no subscription. */
 function standInListener(): { readonly url: string; readonly presented: Presented[] } {
   const presented: Presented[] = [];
   const server = Bun.serve({
@@ -189,7 +164,6 @@ function publicJwkOf(key: KeyObject): webcrypto.JsonWebKey {
   return { kty, crv, x, y };
 }
 
-/** The two files of one copy, and what they hold. */
 interface Copy {
   readonly dir: string;
   readonly tokenFile: string;
@@ -209,15 +183,12 @@ function copyFiles(): Copy {
   return { dir, tokenFile, keyFile, token, key };
 }
 
-/** Replaces `file` as a driver does: a new file beside it, renamed over it. */
 function replaceByRename(file: string, contents: string): void {
   const next = `${file}.next`;
   writeFileSync(next, contents);
   renameSync(next, file);
 }
 
-/** The environment of a command whose only Dispatch settings are DISPATCH_URL and `copy`'s two
- *  files, with `extra` over it (an undefined value unsets a variable). */
 function commandEnvironment(
   copy: Copy,
   dispatchUrl: string,
@@ -257,7 +228,6 @@ async function run(
   return { code, stdout, stderr };
 }
 
-/** A DPoP proof's public key and claims, and whether that key signed it. */
 interface Proof {
   readonly jwk: webcrypto.JsonWebKey;
   readonly claims: Readonly<Record<string, unknown>>;
@@ -277,8 +247,6 @@ function proofOf(dpop: string | null | undefined): Proof {
   return { jwk, claims: read(claims), signed };
 }
 
-/** `presented` carried `token` as `DPoP <token>` and a proof made with `key`, naming that token
- *  and the request's own method and URL on `dispatchUrl`. */
 function expectFileCredential(
   presented: Presented,
   token: string,
@@ -300,8 +268,6 @@ function expectFileCredential(
   ]);
 }
 
-/** Polls `done` until it holds, failing after five seconds. What it waits on is a file another
- *  process writes, which sends this one no event to await, so it is read every 5 ms. */
 async function until(done: () => boolean): Promise<void> {
   const deadline = Date.now() + 5_000;
   while (!done()) {
@@ -310,7 +276,6 @@ async function until(done: () => boolean): Promise<void> {
   }
 }
 
-/** The first run of eight characters of `bytes` that `text` holds, or undefined. */
 function quotedRun(text: string, bytes: string): string | undefined {
   for (let at = 0; at + 8 <= bytes.length; at += 1) {
     const run = bytes.slice(at, at + 8);
@@ -319,22 +284,17 @@ function quotedRun(text: string, bytes: string): string | undefined {
   return undefined;
 }
 
-/** What one inventory row changes about a command that would otherwise start. */
 interface RowChange {
   readonly env?: Record<string, string | undefined>;
   readonly cwd?: string;
-  /** Holds after the command when nothing the row wrote was run. */
   readonly ranNothing?: () => boolean;
 }
 
-/** What a row is given: the copy and the stand-ins the command would reach. */
 interface RowScene {
   readonly copy: Copy;
   readonly brokerUrl: string;
 }
 
-/** The inventory: each setting the token files refuse beside them, each of the two set alone, and
- *  DISPATCH_URL unset, with the words the refusal names it in. */
 const REFUSED: readonly {
   readonly row: string;
   readonly named: string;
@@ -383,7 +343,6 @@ const REFUSED: readonly {
     row: "the chosen envoy.json's dispatch.token",
     named: "dispatch.token is set in <chosen>",
     change: ({ copy }) => {
-      // A command, which the check reads by the field's presence and never runs.
       const marker = path.join(copy.dir, "command-ran");
       const chosen = path.join(copy.dir, "chosen.json");
       writeFileSync(
@@ -423,7 +382,6 @@ const REFUSED: readonly {
   },
 ];
 
-/** `named` as the refusal writes it for `copy`, its files' paths filled in. */
 function wordsOf(named: string, copy: Copy, cwd: string): string {
   return named
     .replace("<chosen>", path.join(copy.dir, "chosen.json"))
@@ -432,15 +390,9 @@ function wordsOf(named: string, copy: Copy, cwd: string): string {
 
 describe("the dispatch command's token files", () => {
   test("the token files refuse every setting beside them", async () => {
-    // The broker's address is a name only: a trade needs AGENT_SECRETS_URL and an identity
-    // beside DISPATCH_URL, and no command here sets all three ("the stand-in broker gets no
-    // request" does).
     const brokerUrl = "http://broker.test";
-    // One stand-in Dispatch and listener for every row: a row sends nothing when neither hears
-    // more than it had heard before the row ran.
     const dispatch = standInDispatch();
     const listener = standInListener();
-    // Each row's problems, so a failure names every row that fails rather than the first.
     const problems: string[] = [];
     for (const { row, named, change } of REFUSED) {
       const copy = copyFiles();
@@ -455,7 +407,6 @@ describe("the dispatch command's token files", () => {
       const sent = dispatch.presented.length + listener.presented.length - heard;
       const wrong = [
         code === 2 ? [] : [`exits ${code}`],
-        // The refusal is the token files', and names this row's setting and no other's.
         stdout.includes(TOKEN_FILE) && stdout.includes(KEY_FILE) ? [] : ["names no token file"],
         stdout.includes(wordsOf(named, copy, cwd)) ? [] : [`does not say "${named}"`],
         REFUSED.filter(
@@ -468,10 +419,6 @@ describe("the dispatch command's token files", () => {
     }
     expect(problems).toEqual([]);
 
-    // Every setting at once (each of the two files alone excludes the other): each is named. With
-    // DISPATCH_URL unset among them nothing can reach the stand-in Dispatch, so the rows above,
-    // each refused with DISPATCH_URL set but for its own, are what hold the command to sending
-    // nothing.
     const copy = copyFiles();
     const together = REFUSED.filter(({ row }) => row !== "DISPATCH_BROKER_DPOP_KEY_FILE alone");
     const changes = together.map(({ change }) => change({ copy, brokerUrl }));
@@ -485,8 +432,6 @@ describe("the dispatch command's token files", () => {
     expect(code).toBe(2);
     for (const { named } of together) expect(stdout).toContain(wordsOf(named, copy, cwd));
 
-    // A checkout's file that cannot be read is refused too: whether it sets dispatch.token
-    // cannot be told.
     const broken = path.join(copy.dir, "broken-checkout");
     mkdirSync(path.join(broken, ".envoy"), { recursive: true });
     writeFileSync(path.join(broken, ".envoy", "envoy.json"), "{ not json");
@@ -523,7 +468,6 @@ describe("the dispatch command's token files", () => {
       expectFileCredential(presented, copy.token, copy.key, dispatch.url);
     }
 
-    // The token goes to DISPATCH_URL's origin alone, whatever URL a caller names.
     const config = activeDispatchSettings(
       (
         await sessionDispatchSettings({ path: env.ENVOY_CONFIG_FILE ?? "", error: null }, env, {
@@ -548,8 +492,6 @@ describe("the dispatch command's token files", () => {
     const dispatch = standInDispatch();
     const copy = copyFiles();
     const hosted = commandEnvironment(copy, dispatch.url);
-    // With no host, as in a job no plugin runs: no DISPATCH_HOST, no envoy.json and no parent
-    // process that names one.
     const unhosted = commandEnvironment(copy, dispatch.url, {
       DISPATCH_HOST: undefined,
       ENVOY_CONFIG_FILE: undefined,
@@ -586,7 +528,6 @@ describe("the dispatch command's token files", () => {
 
     const posted = await run(["message", "--issue", "DSP-1", "--body", "hello"], env, copy.dir);
     expect(posted.code, posted.stdout).toBe(0);
-    // The result names DSP-1 as an issue the session is not subscribed to: the listener was read.
     expect(posted.stdout).toContain("not subscribed to DSP-1");
     expect(listener.presented.map(({ url }) => url.pathname)).toContain("/v1/interests/ses-1");
     for (const { authorization, dpop } of listener.presented) {
@@ -605,10 +546,6 @@ describe("the dispatch command's token files", () => {
     const projected = path.join(copy.dir, "projected");
     writeFileSync(projected, `${fixtureSecret("proj")}\n`);
 
-    // The case where a trade could happen: AGENT_SECRETS_URL and an identity the broker takes,
-    // a kubernetes identity with the projected token it presents, beside DISPATCH_URL. Its
-    // broker check is what holds a Dispatch call beside the token files to trading nothing,
-    // so it comes first: it fails if the files stop refusing.
     const refused = await run(
       ["projects"],
       commandEnvironment(copy, dispatch.url, {
@@ -636,8 +573,6 @@ describe("the dispatch command's token files", () => {
   });
 
   test("`dispatch login` refuses beside the token files", async () => {
-    // A broker that approves a device login at its first poll: beside the files the command asks
-    // it nothing, so no device grant starts and no login is kept on the copy.
     const broker = stubDeviceLoginBroker();
     servers.push(broker);
     const copy = copyFiles();
@@ -656,8 +591,6 @@ describe("the dispatch command's token files", () => {
       true,
       true,
     ]);
-    // Each setting set beside the files is named as every other command's refusal names it, and
-    // no setting that is not set.
     for (const { named } of REFUSED) {
       expect([named, login.stdout.includes(named)]).toEqual([named, beside.includes(named)]);
     }
@@ -667,18 +600,14 @@ describe("the dispatch command's token files", () => {
       [],
       [],
     ]);
-    // No login file, no lock and no copy of a login: not even the login's directory is made.
     expect(existsSync(path.dirname(loginFile))).toBe(false);
 
-    // `dispatch login --help` answers as before.
     const help = await run(["login", "--help"], env, copy.dir);
     expect(help.code, help.stdout).toBe(0);
     expect(help.stdout).toContain("Usage: dispatch login --device [--person <address>]");
   });
 
   test("a tool's dry run beside the token files prints the arguments", async () => {
-    // Beside the settings the token files refuse, a dry run that does not ask Dispatch prints the
-    // arguments, as it does with Dispatch off. It returns before any request.
     const copy = copyFiles();
     const env = commandEnvironment(copy, "http://dispatch.test", {
       AGENT_SECRETS_URL: "http://broker.test",
@@ -696,19 +625,15 @@ describe("the dispatch command's token files", () => {
   test("a loop of reads sees the renamed token", async () => {
     const dispatch = standInDispatch();
     const copy = copyFiles();
-    // Token n of the loop is `<base>-n`: the file starts at 0, and the renamer counts up from 1.
     const base = fixtureSecret("loop");
     const first = `${base}-0`;
     writeFileSync(copy.tokenFile, `${first}\n`);
     const log = path.join(copy.dir, "renamed");
     writeFileSync(log, "");
-    /** The number of the last token the renamer landed, 0 before its first. */
     const landed = (): number => Number(readFileSync(log, "utf8").trim().split("\n").at(-1) || 0);
-    /** The number of the token a request carried. */
     const carried = ({ authorization }: Presented): number =>
       Number((authorization ?? "").slice(`DPoP ${base}-`.length));
 
-    // The credential the command resolves, held for the whole loop: one process, 50 reads.
     const env = commandEnvironment(copy, dispatch.url);
     const config = activeDispatchSettings(
       (
@@ -721,8 +646,6 @@ describe("the dispatch command's token files", () => {
     if (config === null) throw new Error("Dispatch is off");
     const client = new DispatchClient(config.url, config.credential);
 
-    // Another process renames a new token over the file every 20 ms, and logs each one once it
-    // has landed.
     const renamer = Bun.spawn(
       [
         process.execPath,
@@ -749,13 +672,10 @@ describe("the dispatch command's token files", () => {
       await until(() => landed() > 0);
       for (let read = 0; read < 50; read += 1) {
         const before = landed();
-        // Every read succeeds: a failure throws here.
         await client.listProjects();
         const sent = dispatch.presented.at(-1);
         if (sent === undefined) throw new Error("the read sent nothing");
         expect([read, carried(sent) >= before]).toEqual([read, true]);
-        // Every tenth read but the last waits for the next rename, so renames land all through
-        // the loop.
         if (read % 10 === 9 && read < 49) await until(() => landed() > before);
       }
     } finally {
@@ -763,7 +683,6 @@ describe("the dispatch command's token files", () => {
       await renamer.exited;
     }
     expect(dispatch.presented).toHaveLength(50);
-    // The renames landed while the loop ran, and each request's proof names its own token.
     expect(new Set(dispatch.presented.map(carried)).size).toBeGreaterThan(2);
     for (const presented of dispatch.presented) {
       const token = (presented.authorization ?? "").slice("DPoP ".length);
@@ -843,8 +762,6 @@ describe("the dispatch command's token files", () => {
       const file = setting === TOKEN_FILE ? copy.tokenFile : copy.keyFile;
       writeFileSync(file, contents);
       if (unreadable === true) {
-        // A directory where the file was, which no process reads as a file, root included: a
-        // file's mode does not stop root, so a test run as root would read it.
         rmSync(file);
         mkdirSync(file);
       }

@@ -132,9 +132,9 @@ func (s *server) issueSummariesAtTheCut(ctx context.Context, issues []displaymod
 // empty text. It is the reconciliation's own reading of a drifted count
 // (docs.RunTaskProgressReconciliation, docs.TaskProgressDrift), read through the shadows of
 // artifacts and artifact_versions, so the version test reads the versions at the cut against the
-// version the count names (tasks_version, which the issues shadow gives as the row holds it now).
-// The predicate's stamp test reads issue_task_progress_rules as it is now (asof.MachineryTables):
-// it can only add an issue to the drift, so a count read by an earlier rule is counted again at any
+// count names (tasks_version, which the issues shadow gives as the row holds it now). The
+// predicate's stamp test reads issue_task_progress_rules as it is now (asof.MachineryTables): it
+// can only add an issue to the drift, so a count read by an earlier rule is counted again at any
 // cut, and a stamp of a later version than the cut's never makes the read trust that version's
 // count, which the version test has already counted again.
 var tasksAtTheCutStatement = `
@@ -147,12 +147,10 @@ var tasksAtTheCutStatement = `
 		from issues i
 		where i.key = any($1::text[]) and ` + docs.TaskProgressDrift
 
-// tasksAtTheCut is progress.tasks at the cut ctx carries for each of keys whose primary
-// document's newest version at the cut is not the version its stored count names (decision 9):
-// the task items of that version's markdown, counted with pmdoc.CountTasksMarkdown, as the
-// reconciliation counts them, nil for none. An issue it does not name keeps the stored count,
-// which counts the version at the cut. Markdown the reader cannot read counts as no task, as the
-// reconciliation counts it.
+// tasksAtTheCut recomputes progress.tasks for keys whose stored count fails the version or rule
+// check at the cut (tasksAtTheCutStatement). It counts the newest version's markdown using
+// pmdoc.CountTasksMarkdown. Unreadable markdown counts as no task, as in reconciliation. A key
+// not returned keeps its stored count.
 func (s *server) tasksAtTheCut(ctx context.Context, keys []string) (map[string]*model.ProgressCount, error) {
 	tasks := map[string]*model.ProgressCount{}
 	if len(keys) == 0 {

@@ -24,8 +24,6 @@ func followNativeVerdict(ctx context.Context, control io.Reader, stdout io.Write
 	if err != nil {
 		return fmt.Errorf("requested labels: %w", err)
 	}
-	// Never truncate a marker. An existing empty file permits mktemp; a nonempty
-	// regular file is not fresh and must not carry evidence between invocations.
 	sink, err := os.OpenFile(marker, os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NONBLOCK, 0o600)
 	if err != nil {
 		return err
@@ -50,36 +48,25 @@ func followNativeVerdict(ctx context.Context, control io.Reader, stdout io.Write
 	if os.SameFile(info, bepInfo) {
 		return errors.New("failure marker and BEP must be separate files")
 	}
-	// One file read for each 64 KiB of BEP, where bufio's default would read 4 KiB at a time.
 	return readNativeFollow(ctx, bufio.NewReaderSize(f, 64<<10), labels, command, sink, stdout, sink.Close)
 }
 
-// nativeFollower reads only one inode. Its inotify fd is nonblocking and registered
-// with Go's poller by os.NewFile. Drains use RawConn.Control (never a blocking read);
-// waits use os.File.Read, woken by notifications or an EOF/cancellation deadline.
-// The parent-directory watch exists because a rename over the BEP name need not
-// notify the replaced inode (under gVisor nothing reached a watch on it); only
-// directory-entry events naming the BEP are checked. Losing either watch is an
-// error even if the BEP path still names the original inode.
 type nativeFollower struct {
-	ctx        context.Context
-	file       *os.File
-	path       string
-	name       string
-	fileWatch  int32
-	dirWatch   int32
-	notify     *os.File
-	readNotify func([]byte) (int, error)
-	// producerDone is closed once control stdin reached its end of file, the producer's completion,
-	// or failed with producerErr.
+	ctx          context.Context
+	file         *os.File
+	path         string
+	name         string
+	fileWatch    int32
+	dirWatch     int32
+	notify       *os.File
+	readNotify   func([]byte) (int, error)
 	producerDone chan struct{}
-	producerErr  error // published by closing producerDone
+	producerErr  error
 	stopCancel   func() bool
 	cancelDone   chan struct{}
 	offset       int64
 	buffer       [16 * 1024]byte
-	// waiting is a test barrier at a genuine temporary EOF, not a clock or poll.
-	waiting func(int64)
+	waiting      func(int64)
 }
 
 func openNativeFollower(ctx context.Context, path string, control io.Reader) (*nativeFollower, error) {
@@ -114,8 +101,6 @@ func openNativeFollower(ctx context.Context, path string, control io.Reader) (*n
 		return fail(fmt.Errorf("watch BEP directory: %w", err))
 	}
 	f.dirWatch = int32(dirWatch)
-	// A path replacement during open/watch setup must not bind data and watches to
-	// different inodes. No file data has been read yet.
 	if err := f.checkFile(); err != nil {
 		return fail(err)
 	}
@@ -130,13 +115,10 @@ func openNativeFollower(ctx context.Context, path string, control io.Reader) (*n
 		}
 		return n, err
 	}
-	// Verify pollable deadlines during startup, rather than hang if unavailable.
 	if err := f.notify.SetReadDeadline(time.Time{}); err != nil {
 		return fail(fmt.Errorf("watch BEP deadlines: %w", err))
 	}
 	wake := func() { _ = f.notify.SetReadDeadline(time.Unix(1, 0)) }
-	// Control stdin's end of file is the producer's completion. Where the follow ends first, this
-	// goroutine stays blocked in its read until the process, about to exit, ends.
 	f.producerDone = make(chan struct{})
 	go func() {
 		if _, err := io.Copy(io.Discard, control); err != nil {
@@ -258,8 +240,6 @@ func (f *nativeFollower) Read(p []byte) (int, error) {
 		if err := f.ctx.Err(); err != nil {
 			return 0, err
 		}
-		// Sample completion BEFORE reading. Completion arriving during a temporary
-		// EOF requires another read, so its concurrently appended final chunk is kept.
 		complete := false
 		select {
 		case <-f.producerDone:
@@ -281,7 +261,7 @@ func (f *nativeFollower) Read(p []byte) (int, error) {
 		n, err := f.file.Read(p)
 		f.offset += int64(n)
 		if n != 0 && !complete && errors.Is(err, io.EOF) {
-			err = nil // only explicit producer completion can expose EOF
+			err = nil
 		}
 		if n != 0 || !errors.Is(err, io.EOF) || complete {
 			return n, err
@@ -289,11 +269,10 @@ func (f *nativeFollower) Read(p []byte) (int, error) {
 		if f.waiting != nil {
 			f.waiting(f.offset)
 		}
-		// An append between the EOF read and this wait remains queued in inotify.
 		n, err = f.notify.Read(f.buffer[:])
 		if err != nil {
 			if errors.Is(err, os.ErrDeadlineExceeded) {
-				continue // stdin EOF or cancellation; recheck both before reading.
+				continue
 			}
 			if errors.Is(err, io.EOF) {
 				return 0, errors.New("BEP notification stream closed")

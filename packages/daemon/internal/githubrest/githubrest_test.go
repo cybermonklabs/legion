@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -87,6 +88,48 @@ func TestGetRawAnswersTheBodyGitHubSentUnderTheRawMediaType(t *testing.T) {
 	var answer *Answer
 	if !errors.As(err, &answer) || answer.Status != http.StatusNotFound || answer.Path != "/contents/missing.md" {
 		t.Fatalf("GetRaw of a missing file = %v, want an *Answer for /contents/missing.md with 404", err)
+	}
+}
+
+func TestGetRawBoundedStopsAtTheFirstExcessByte(t *testing.T) {
+	const exact = "not JSON"
+	const missing = `{"message":"No commit found for the ref old"}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Accept") != rawAccept || r.Header.Get("Authorization") != "Bearer token" {
+			t.Errorf("raw request had Accept %q and Authorization %q", r.Header.Get("Accept"), r.Header.Get("Authorization"))
+		}
+		switch r.URL.Path {
+		case "/at-limit":
+			_, _ = io.WriteString(w, exact)
+		case "/over-limit", "/broken":
+			text := exact
+			if r.URL.Path == "/over-limit" {
+				text += "!"
+			}
+			_, _ = io.WriteString(w, text)
+			w.(http.Flusher).Flush()
+			panic(http.ErrAbortHandler)
+		case "/missing":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, missing)
+		}
+	}))
+	defer server.Close()
+	client := Client{Token: "token", API: server.URL}
+	ctx := context.Background()
+	if got, err := client.GetRawBounded(ctx, "/at-limit", int64(len(exact))); got != exact || err != nil {
+		t.Fatalf("raw read at the limit = %q, %v; want %q", got, err, exact)
+	}
+	if got, err := client.GetRawBounded(ctx, "/over-limit", int64(len(exact))); got != "" || !errors.Is(err, ErrRawTooLarge) {
+		t.Fatalf("raw read one byte over the limit before a broken tail = %q, %v; want a size error and no text", got, err)
+	}
+	if got, err := client.GetRawBounded(ctx, "/broken", int64(len(exact))); got != "" || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("raw read with a broken tail but no excess byte = %q, %v; want the read error and no text", got, err)
+	}
+	_, err := client.GetRawBounded(ctx, "/missing?ref=old", int64(len(exact)))
+	var answer *Answer
+	if !errors.As(err, &answer) || answer.Status != http.StatusNotFound || answer.Path != "/missing" || answer.Body != missing {
+		t.Fatalf("raw read of a missing commit = %v; want the full 404 answer", err)
 	}
 }
 

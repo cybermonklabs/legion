@@ -23,9 +23,7 @@ func TestAFindSpellingASpansMarkupInsideItWithAWithOfTheSameMarkupIsTaken(t *tes
 	)
 	for _, test := range []struct {
 		name, markdown, find, with string
-		// want is the document the replace leaves, "" where it is refused and leaves the document
-		// as it was.
-		want string
+		want                       string
 	}{
 		{name: "a bold word inside a bold span, written bold", markdown: bold, find: "**said**", with: "**X**", want: "Intro **Sami X bold** end.\n"},
 		{name: "the start of a bold span, written bold", markdown: bold, find: "**Sami said**", with: "**Bob said**", want: "Intro **Bob said bold** end.\n"},

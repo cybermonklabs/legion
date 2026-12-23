@@ -14,9 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// ciKinds are the events whose copies dispatch-ci reads, each with the effect Dispatch's build
-// claims for one in applied_deliveries (internal/dispatch/cievents: runs.go, jobs_ack.go), or ""
-// for a kind it has no handler for, which it parks with reason no_handler.
 var ciKinds = map[string]string{
 	"check_run":    "ci_check_run",
 	"workflow_job": "ci_job_ack",
@@ -25,30 +22,18 @@ var ciKinds = map[string]string{
 	"status":       "",
 }
 
-// parkedRow is a ci_event_parked row of one delivery.
 type parkedRow struct {
 	Kind, Reason string
 	Seq          uint64
 	Epoch        int64
 }
 
-// dbFacts is what Dispatch's record holds for one delivery GUID: its claims of CI effects in
-// applied_deliveries (an effect named ci_...), its ci_event_parked rows and its ci_event_held rows.
 type dbFacts struct {
 	Effects map[string]int
 	Parked  []parkedRow
 	Held    int
 }
 
-// judge compares each CI delivery of sent with its copies and the record, and answers one line
-// for each mismatch; none means every delivery matched. A delivery answered 2xx must have exactly
-// one copy on the stream, a copy whose kind is its event and whose payload is the body sent, and
-// exactly one outcome: for check_run one ci_check_run claim and the run's ci_check_runs row
-// (runs, by check-run id), for workflow_job one ci_job_ack claim, and for the other kinds one
-// ci_event_parked row with reason no_handler at the copy's stream epoch and sequence; no other CI
-// claim, no other parked row and no held row. A delivery not answered 2xx is a mismatch itself,
-// and so is any copy or row of it. No CI delivery, or no copy at all, is a mismatch: an empty
-// reading is never a pass.
 func judge(sent []sentLine, copies []copyLine, facts map[string]dbFacts, runs map[int64]bool) []string {
 	var problems []string
 	byGUID := map[string]sentLine{}
@@ -142,14 +127,6 @@ func judge(sent []sentLine, copies []copyLine, facts map[string]dbFacts, runs ma
 	return problems
 }
 
-// verifyCmd judges a run's CI deliveries against the copies observe saw and Dispatch's record:
-//
-//	ci-webhook-replay verify -sent <sent.jsonl> -copies <copies.jsonl> -database <url>
-//
-// It reads the record by each delivery's GUID, the source_event_id Dispatch claims and parks a
-// copy under, in one repeatable-read, read-only transaction, so every table is read at one moment.
-// It prints a MISMATCH line for each mismatch judge finds, then a summary line, and fails when
-// there is any mismatch or a read fails.
 func verifyCmd(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
 	sentPath := fs.String("sent", "", "the sent.jsonl the replay wrote")
@@ -208,13 +185,10 @@ func verifyCmd(ctx context.Context, args []string) error {
 	return printVerdict(os.Stdout, sent, copies, read, problems)
 }
 
-// recordRead counts the rows readRecord read from each table.
 type recordRead struct {
 	Claims, Parked, Held, Runs int
 }
 
-// readRecord reads, by delivery GUID, the CI claims, parked rows and held rows of ids, and which
-// check runs of runIDs have a ci_check_runs row, in one repeatable-read, read-only transaction.
 func readRecord(ctx context.Context, conn *pgx.Conn, ids []string, runIDs []int64) (map[string]dbFacts, map[int64]bool, recordRead, error) {
 	facts := map[string]dbFacts{}
 	runs := map[int64]bool{}
@@ -293,8 +267,6 @@ func readRecord(ctx context.Context, conn *pgx.Conn, ids []string, runIDs []int6
 	return facts, runs, read, nil
 }
 
-// printVerdict prints each problem as a MISMATCH line, then a summary of what was read, to w,
-// and answers an error when there is any problem.
 func printVerdict(w io.Writer, sent []sentLine, copies []copyLine, read recordRead, problems []string) error {
 	byKind := map[string]int{}
 	background := 0

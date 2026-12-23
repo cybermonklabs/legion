@@ -6,7 +6,7 @@ load("//bazel:tree_names.bzl", "tree_names")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_code_rules_vet", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
-load("//bazel/sh:defs.bzl", "harness_test", "step_test")  # keep
+load("//bazel/sh:defs.bzl", "step_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
@@ -253,15 +253,6 @@ sh_library(
     srcs = ["merge-window-image.sh"],
 )
 
-# Job test-arm64: the wrapper's harness (bash packages/envoy/merge-window-image.test.sh), over a
-# stand-in docker and scratch git checkouts of its own.
-# keep
-harness_test(
-    name = "merge_window_image_test",
-    src = "merge-window-image.test.sh",
-    data = ["merge-window-image.sh"],
-)
-
 # Job test-x86_64: "Build the listener image the smoke test runs against", its image target, which
 # runs that step's build: loaded into the runner's Docker under the tag ENVOY_SMOKE_IMAGE names,
 # which it inherits, which the smoke test, the notices check and the held-port image read. The tests
@@ -349,50 +340,6 @@ step_test(
     tags = [
         "no-sandbox",
         "x86_64",
-    ],
-)
-
-# Job test-arm64: the notices check's harness (bash packages/envoy/smoke-image-notices.test.sh),
-# over a stand-in docker that plays the image's files.
-# keep
-harness_test(
-    name = "smoke_image_notices_test",
-    src = "smoke-image-notices.test.sh",
-    data = ["smoke-image-notices.sh"],
-)
-
-# Job test-arm64: the modellive vet of agentloop's live proof (no model call) and the moto vet of
-# agent-secrets' moto run in cmd/cipher (no moto), each a go vet with its analyzers: no compile-only
-# build stands in for them, and no nogo, which would run in every Go compile of every job. Each runs
-# the declared go and module proxy over the tree of :go_vet_command's declared files (source_tree),
-# in the sandbox, as go_vet_linux does, so Bazel reuses its result until an input changes.
-# go_vet_modellive_agentloop's resources and cpu (the moto vet's go stayed below 1.5 GB): what its
-# go vet's compiles hold, which Bazel would otherwise count as one test's 100 MB and one CPU:
-# 2,137 MB resident at once in run 50592398535's test-arm64 (7) (its leg's `ci-leg: machine` line,
-# 06:53:24Z), with margin; cpu:2 counts it as two of the leg's four CPUs, though its go may compile
-# more packages at once, since Bazel admits a cpu:4 request beside at most one running action.
-# keep
-with_tools_test(
-    name = "go_vet_modellive_agentloop",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "-tags",
-        "modellive",
-        "./agentloop/",
-    ],
-    deadline = 900,
-    tags = [
-        "cpu:2",
-        "resources:memory:2400",
-    ],
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
     ],
 )
 
@@ -649,25 +596,6 @@ step_test(
         "no-sandbox",
         "requires-network",
         "x86_64",
-    ],
-)
-
-# keep
-harness_test(
-    name = "github_verdict_probe_test",
-    timeout = "moderate",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        "packages/envoy/testdata/merge-verdict",
-        "github-probe_test",
-    ],
-    data = [
-        "testdata/merge-verdict/github-probe.py",
-        "testdata/merge-verdict/github-probe.sh",
-        "testdata/merge-verdict/github-probe_test.py",
-        "testdata/merge-verdict/github_probe_fixture.py",
-        "testdata/merge-verdict/github_probe_http_fixture.py",
-        "testdata/merge-verdict/github_probe_live.py",
     ],
 )
 

@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 )
 
-// A comparison has only the registry directory and changed-path facts the immutability check
-// reads. A new directory also needs the two complete trees and the raw Git map-ordering logs.
 type comparison struct {
 	Base     string
 	Head     string

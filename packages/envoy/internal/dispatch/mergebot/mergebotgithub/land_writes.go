@@ -203,6 +203,7 @@ func (w LandWrites) write(ctx context.Context, repo, profile string) (grantCall,
 		expires = time.Now().Add(placeholderLife)
 	}
 	w.client.RegisterInstallationToken(grant.Placeholder, brokertokens.WriterInstallationID, expires)
+	w.client.SeeInstallation(brokertokens.WriterAppID, brokertokens.WriterInstallationID, owner)
 	return grantCall{ctx: brokertokens.WithGrant(ctx, grant), owner: owner, name: name, grant: grant}, nil
 }
 

@@ -44,7 +44,8 @@ const ownWriteAskersRows = `select row(issue, reading_seq, status, requester, pe
 // fails nothing, prints the first and the third list empty and the kept requests again, which it
 // keeps, and the server's notices that the table and the column are gone. The store then matches
 // the schema without the request-asker migration, its dependent tree fence, and the tables whose
-// triggers call the fence: shared_return_reports' fence and the blocker merge tables.
+// triggers call the fence: shared_return_reports' fence, the blocker merge tables and the fence on
+// the worker events' tables.
 //
 // The negative controls are the migration absent, where the check's refusals are taken and the
 // test fails there, the way back without its delete of the merge reads, where the outbox still
@@ -61,7 +62,8 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 		t.Helper()
 		for _, migration := range all {
 			if migration.Version == requestAskerVersion || migration.Version == treeFenceVersion ||
-				migration.Version == sharedReturnReportsFenceVersion || migration.Version == blockerMergeReadsVersion {
+				migration.Version == sharedReturnReportsFenceVersion || migration.Version == blockerMergeReadsVersion ||
+				migration.Version == workerEventsFenceVersion {
 				continue
 			}
 			if _, err := store.apply(t.Context(), migration); err != nil {
@@ -139,7 +141,8 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 		}
 		// A release rollback removes the fence, after the triggers that call it, before dropping
 		// the table it protects.
-		execAll(t, store, wayBackOf(t, blockerMergeReadsVersion, "the release that ends code waits after all planned merges"),
+		execAll(t, store, wayBackOf(t, workerEventsFenceVersion, workerEventsFenceRelease),
+			wayBackOf(t, blockerMergeReadsVersion, "the release that ends code waits after all planned merges"),
 			wayBackOf(t, sharedReturnReportsFenceVersion, "the write fence on shared_return_reports"),
 			wayBackOf(t, treeFenceVersion, "the tree write fence"))
 		notice := func(kind, noticeKind string) string {

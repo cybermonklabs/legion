@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
 
-// shellcheckTestdata reads a captured output of testdata/shellcheck.
 func shellcheckTestdata(t *testing.T, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "shellcheck", name))
@@ -29,9 +28,6 @@ func shellcheckTestdata(t *testing.T, name string) []byte {
 const shellcheckSC2086 = "Double quote to prevent globbing and word splitting."
 
 func TestShellCheckParsesJSON1(t *testing.T) {
-	// testdata/shellcheck/sc2086.stdout is what
-	//   docker run --rm -v <dir>:/repo -w /repo --entrypoint shellcheck <ShellCheckImage> --norc --severity=style --format=json1 -- scripts/greet.sh 'scripts/a[1] b.sh'
-	// printed, where each of the two files is `#!/bin/sh` and `echo $1`. It exited 1.
 	findings, err := shellcheckParse(output{Stdout: shellcheckTestdata(t, "sc2086.stdout"), Exit: 1})
 	if err != nil {
 		t.Fatal(err)
@@ -46,8 +42,6 @@ func TestShellCheckParsesJSON1(t *testing.T) {
 }
 
 func TestShellCheckExit3IsUnreadable(t *testing.T) {
-	// testdata/shellcheck/unknown-option.stderr is what the command of TestShellCheckParsesJSON1
-	// printed on standard error with --no-such-option added before the files. It exited 3.
 	_, err := shellcheckParse(output{Stderr: shellcheckTestdata(t, "unknown-option.stderr"), Exit: 3})
 	var unreadable *run.Unreadable
 	if !errors.As(err, &unreadable) {
@@ -71,9 +65,6 @@ func TestShellCheckOutputThatDoesNotParseIsUnreadable(t *testing.T) {
 }
 
 func TestShellCheckVersionIsItsVersionLine(t *testing.T) {
-	// testdata/shellcheck/version.stdout is what
-	//   docker run --rm --entrypoint shellcheck <ShellCheckImage> --version
-	// printed.
 	version, err := shellcheckVersionOf(shellcheckTestdata(t, "version.stdout"))
 	if err != nil {
 		t.Fatal(err)
@@ -183,8 +174,6 @@ func TestShellCheckWithoutDockerRefusesAShellCheckOffItsPin(t *testing.T) {
 
 func TestIntegrationShellCheck(t *testing.T) {
 	requireNativeLint(t, "shellcheck")
-	// The planted file's name holds glob characters and a space, and the file its glob would
-	// match is clean: a path that a shell expanded would lint that file and miss the finding.
 	const planted = "scripts/a[1] b.sh"
 	repo := testgit.Init(t, map[string]string{
 		".gitattributes":  "*.sh quality-class=shell\n",

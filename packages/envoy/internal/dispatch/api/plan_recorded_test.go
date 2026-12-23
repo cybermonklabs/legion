@@ -105,10 +105,10 @@ func TestAPlanWriteAppendsItsEvent(t *testing.T) {
 	ownedByNoIssue(t, issue, planEventsOf(t, database, issue))
 }
 
-// A plan written with no attesters and then at the same version with them is filled (#11138's rule
-// for a plan whose tasks carried none): that write sets the plan's fact again, so it appends one
-// more plan.recorded, carrying the attesters as the project's plans read lists them and naming
-// the fact's four fields changed. The attesters write sent again sets nothing and appends nothing.
+// A plan written with no attesters and then at the same version with them is filled: that write
+// sets the plan's version and tasks again (workflowstore.PutPlan), so it appends one more
+// plan.recorded, carrying the attesters as the project's plans read lists them and naming version
+// and tasks changed. The attesters write sent again sets nothing and appends nothing.
 func TestAPlanWriteThatFillsItsAttestersAppendsItsEvent(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -134,7 +134,7 @@ func TestAPlanWriteThatFillsItsAttestersAppendsItsEvent(t *testing.T) {
 	if tasks := filled.PlanRecord.Tasks; len(tasks) != 1 || tasks[0].Attesters == nil || !slices.Equal(*tasks[0].Attesters, want) {
 		t.Fatalf("the fill's event carries the tasks %+v, want the one task attested by %+v", tasks, want)
 	}
-	if changed := []string{"source", "artifact_id", "version", "tasks"}; !slices.Equal(filled.Changed, changed) {
+	if changed := []string{"version", "tasks"}; !slices.Equal(filled.Changed, changed) {
 		t.Fatalf("the fill's event names %v changed, want %v", filled.Changed, changed)
 	}
 

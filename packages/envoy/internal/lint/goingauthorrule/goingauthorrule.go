@@ -40,23 +40,18 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	// apiPackage is the package of the going routes, and routesFile their file.
-	apiPackage = routes.APIPackage
-	routesFile = "going_routes.go"
-	// copyOfTheRule is the function a copy of the author rule in the going routes is declared as.
+	apiPackage    = routes.APIPackage
+	routesFile    = "going_routes.go"
 	copyOfTheRule = "goingActorNamesSomebody"
-	// graphstore is the name the routes call the store's tests through.
-	graphstore = "graphstore"
+	graphstore    = "graphstore"
 )
 
-// test is one of graphstore's tests the routes call exactly once, and the function that calls it.
 type test struct {
 	name   string
 	holder string
 	why    string
 }
 
-// tests are the two tests of graphstore the going routes ask, each once.
 var tests = []test{
 	{name: "ProvesAuthor", holder: "goingAsker", why: "the asker's test alone"},
 	{name: "NamesCredential", holder: "goingRunIsTheCallers", why: "the run's owner test alone"},

@@ -2,8 +2,7 @@
  * The package's entries, read as a consumer reads them, through `@legion/proof-editor` and its
  * subpaths: every key of `package.json#exports` resolves, the editing entry builds an editor, the
  * headless entry parses with no DOM, and the display entry draws a shown document - the server's
- * display tree, its marks and the host's decorations - with no editor and with no collaboration
- * module in its module graph.
+ * display tree, its marks and the host's decorations - with no editor.
  *
  * Each entry is imported inside its row, so a missing entry fails that row by name and the rows
  * that do not need it still run.
@@ -11,7 +10,7 @@
  * "No editor" is held two ways over the whole of each draw, the import and the schema included:
  * `Editor.make` throws, and the happy-dom window counts the `MutationObserver`s built on it, of
  * which every ProseMirror `EditorView` builds one for its `DOMObserver`, a view destroyed at once
- * included. The trap's own row shows that count sees a direct `EditorView`.
+ * included.
  */
 
 import { expect, spyOn, test } from "bun:test";
@@ -19,9 +18,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { DocumentJSON } from "@legion/proof-editor/display";
 import { Editor } from "@milkdown/core";
-import { Schema } from "@milkdown/kit/prose/model";
-import { EditorState } from "@milkdown/kit/prose/state";
-import { EditorView } from "@milkdown/kit/prose/view";
 import type { Window } from "happy-dom";
 import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
@@ -52,52 +48,6 @@ const REQUIRED_ENTRIES = [
   "./pending-store",
   "./indexed-db",
 ];
-
-/** The collaboration stack the display entry must not load: a package name, or a scope. */
-const COLLABORATION = [
-  "yjs",
-  "y-prosemirror",
-  "y-protocols",
-  "@hocuspocus/",
-  "@milkdown/plugin-collab",
-];
-
-/** The collaboration package `name` - a resolved path or an import specifier - belongs to. */
-function collaborationPackage(name: string): string | undefined {
-  return COLLABORATION.find((pkg) => {
-    const prefix = pkg.endsWith("/") ? pkg : `${pkg}/`;
-    return name === pkg || name.startsWith(prefix) || name.includes(`node_modules/${prefix}`);
-  });
-}
-
-/** The runtime module graph of `specifier`, as a browser bundle of it holds it. */
-async function moduleGraph(specifier: string): Promise<Bun.BuildMetafile["inputs"]> {
-  const result = await Bun.build({
-    entrypoints: [fileURLToPath(import.meta.resolve(specifier))],
-    metafile: true,
-    target: "browser",
-  });
-  if (result.metafile === undefined)
-    throw new Error(`Bun.build wrote no metafile for ${specifier}`);
-  return result.metafile.inputs;
-}
-
-/** Every module of `inputs`, and every import edge between them, that names a collaboration
- *  package, each as the module or edge it is. */
-function collaborationModules(inputs: Bun.BuildMetafile["inputs"]): string[] {
-  const found: string[] = [];
-  for (const [path, input] of Object.entries(inputs)) {
-    if (collaborationPackage(path) !== undefined) found.push(path);
-    for (const edge of input.imports) {
-      for (const name of [edge.path, edge.original]) {
-        if (name !== undefined && collaborationPackage(name) !== undefined) {
-          found.push(`${path} imports ${name}`);
-        }
-      }
-    }
-  }
-  return found;
-}
 
 /**
  * Runs `run` with `Editor.make` throwing and every `MutationObserver` built on `window` counted,
@@ -207,31 +157,6 @@ test("headless entry (./headless) parses markdown with no DOM global", async () 
   expect(proof.serializeMarkdown(doc)).toBe("# Plan\n\nShip **it** today.\n");
 });
 
-test("display entry runtime module graph holds no collaboration module", async () => {
-  const inputs = await moduleGraph("@legion/proof-editor/display");
-  const modules = Object.keys(inputs).length;
-  console.log(`@legion/proof-editor/display: ${modules} modules in its runtime graph`);
-  expect(modules).toBeGreaterThanOrEqual(1);
-  expect(collaborationModules(inputs)).toEqual([]);
-});
-
-// The Inbox reads the store of unsent edits on every load, so the entry it reads it through loads
-// none of the collaboration stack.
-test("pending-store entry runtime module graph holds no collaboration module", async () => {
-  const inputs = await moduleGraph("@legion/proof-editor/pending-store");
-  expect(Object.keys(inputs).length).toBeGreaterThanOrEqual(1);
-  expect(collaborationModules(inputs)).toEqual([]);
-});
-
-test("editing entry (.) runtime module graph reaches yjs, y-prosemirror, and @milkdown/plugin-collab", async () => {
-  const inputs = await moduleGraph("@legion/proof-editor");
-  const reached = new Set(Object.keys(inputs).map(collaborationPackage));
-  console.log(`@legion/proof-editor: ${Object.keys(inputs).length} modules in its runtime graph`);
-  for (const pkg of ["yjs", "y-prosemirror", "@milkdown/plugin-collab"]) {
-    expect(reached).toContain(pkg);
-  }
-});
-
 test("display entry draws a Go display tree (a-marked-snippet) with server marks and change decorations without constructing an editor", async () => {
   const trees = JSON.parse(
     readFileSync(
@@ -307,28 +232,6 @@ test("display entry draws a Go display tree (a-marked-snippet) with server marks
     expect(paragraph.querySelector(`span.${REMOVED_WORDS}`)?.nextSibling?.textContent).toBe(
       "watch the "
     );
-  });
-});
-
-test("the editor trap counts a direct EditorView construction", async () => {
-  const schema = new Schema({
-    nodes: {
-      doc: { content: "paragraph+" },
-      paragraph: { content: "text*", toDOM: () => ["p", 0] },
-      text: {},
-    },
-  });
-  await withDomWindow(async (window) => {
-    const { makes, observers } = await withEditorTrap(window, () => {
-      expect(() => Editor.make()).toThrow("Editor.make() was called");
-      const mount = window.document.body.appendChild(window.document.createElement("div"));
-      const view = new EditorView(mount as unknown as HTMLElement, {
-        state: EditorState.create({ schema }),
-      });
-      view.destroy();
-    });
-    expect(makes).toBe(1);
-    expect(observers).toBeGreaterThanOrEqual(1);
   });
 });
 

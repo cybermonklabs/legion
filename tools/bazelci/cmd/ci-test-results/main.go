@@ -102,7 +102,6 @@ func command(ctx context.Context, args []string) (int, error) {
 			Bun       []readerPin          `json:"bun_pins"`
 		}{supportedProfiles, readerPins, racePins, readingPins, bunPins})
 	case "replay-call", "record-call":
-		// A reading's gh or dispatch shim runs these; nobody runs them by hand.
 		if len(args) < 2 {
 			return 2, fmt.Errorf("%s needs a tool", args[0])
 		}
@@ -141,7 +140,6 @@ func command(ctx context.Context, args []string) (int, error) {
 		return 2, err
 	}
 	if *session != "" {
-		// The reading's shims run in its own directory, so they need the session's whole path.
 		if *session, err = filepath.Abs(*session); err != nil {
 			return 2, err
 		}
@@ -302,7 +300,6 @@ func execute(ctx context.Context, mode, manifestPath, capturesPath, sessionPath,
 	return status, nil
 }
 
-// runSourceProfile reads a profile's bound sources and reports and runs its pinned reader.
 func runSourceProfile(ctx context.Context, mode string, m *proofManifest, capturesPath, sourceRepository, scratch string, r *invocation) (status int, err error) {
 	var captures map[string]string
 	if mode == "diagnose" {
@@ -340,7 +337,6 @@ func runSourceProfile(ctx context.Context, mode string, m *proofManifest, captur
 		return 1, err
 	}
 	var reports []preparedReport
-	// The Bun profile checks its own reports: a refused one is an UNSUPPORTED row of its result.
 	if m.Profile != "kept-bun-v1" {
 		if reports, err = prepareReports(ctx, m, files, src, scratch, r); err != nil {
 			return 1, err

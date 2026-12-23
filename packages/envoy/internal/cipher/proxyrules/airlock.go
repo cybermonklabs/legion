@@ -760,9 +760,6 @@ func check(rules Rules, g Grant, value string, r *Request) (*Kind, string) {
 	if k == nil {
 		return nil, why
 	}
-	// A request that already carries the real value learnt it somewhere other than this
-	// swap, so the airlock refuses it rather than forwarding it. The scan reads every
-	// header, not only the ones the kind names, and no way is exempt.
 	for _, h := range r.Headers {
 		if Carries(value, h[1]) {
 			return nil, "request already carries the value"

@@ -109,9 +109,6 @@ describe("formatZodIssues", () => {
     ]);
   });
 
-  // The allowed keys of a nested object are its own, not the tool's: a model told its mistyped
-  // `replace` could be `issue, project, artifact, ref, ops, precondition, summary` would retry
-  // the same op.
   test("names the operation's own keys for an unknown key inside a document edit op", () => {
     expect(
       problemsFor("dispatch_doc_edit", {
@@ -125,8 +122,6 @@ describe("formatZodIssues", () => {
     ]);
   });
 
-  // An empty with is how a caller deletes a replace's match on purpose; only a replace that names
-  // no with at all is refused.
   test("passes a replace whose with is empty", () => {
     const schema = dispatchToolSchema(specFor("dispatch_doc_edit"), zodSchemaApi(z), {
       strict: true,
@@ -157,8 +152,6 @@ describe("formatZodIssues", () => {
     ).toEqual(["--option has 9 items; the limit is 8"]);
   });
 
-  // No tool carries a bound on a question: a long one parses here and goes to Dispatch, which
-  // refuses it in its own words when it is longer than the server's bound.
   test("a question longer than the server's bound passes the schema", () => {
     const schema = dispatchToolSchema(specFor("dispatch_ask"), zodSchemaApi(z), { strict: true });
 
@@ -182,8 +175,6 @@ describe("formatZodIssues", () => {
       "Give at most one of path and content. A call with neither makes an empty document under " +
         "the name, which a person or an agent writes in afterwards with dispatch doc-edit.",
     ]);
-    // A call with neither makes an empty document, and its name is a document's name, so the
-    // Markdown-name rule refuses rows.jsonl here as it refuses it for inline content.
     expect(problemsFor("dispatch_artifact", { issue: "DSP-42", name: "rows.jsonl" })).toEqual([
       "a document holds Markdown, which rewrites other text " +
         "(a JSONL file's lines come back joined into one paragraph), and " +

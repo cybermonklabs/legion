@@ -59,10 +59,14 @@ func (s *server) resolveIssueRef(ctx context.Context, ref string) (string, error
 // /api/v1/issues/resolve answers the one key it names (resolveIssueRef), and GET
 // /api/v2/issues?ref= lists each of them.
 func (s *server) issueRefKeys(ctx context.Context, ref string) ([]string, error) {
+	return issueRefKeysOn(ctx, s.deps.Store.Pool, ref)
+}
+
+func issueRefKeysOn(ctx context.Context, q queryer, ref string) ([]string, error) {
 	ref = strings.TrimSpace(ref)
 	if text.IsIssueKey(ref) {
 		var key string
-		err := s.deps.Store.Pool.QueryRow(ctx, `select key from issues where key = $1`, ref).Scan(&key)
+		err := q.QueryRow(ctx, `select key from issues where key = $1`, ref).Scan(&key)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return []string{}, nil
 		}
@@ -75,7 +79,7 @@ func (s *server) issueRefKeys(ctx context.Context, ref string) ([]string, error)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		select distinct issue_key from issue_external_links where url = any($1) order by issue_key
 	`, externalURLs(repo, number))
 	if err != nil {

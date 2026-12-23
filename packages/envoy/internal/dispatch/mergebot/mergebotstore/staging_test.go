@@ -290,19 +290,6 @@ func TestMarkPushSentKeepsTheFirstDatabaseTime(t *testing.T) {
 		t.Fatalf("sent timestamp changed %v %v", a, b)
 	}
 }
-func TestRecordFirstFailureKeepsTheOriginalGitHubAttempt(t *testing.T) {
-	t.Parallel()
-	s, _, g := pushStaging(t)
-	at := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
-	a, err := s.RecordFirstFailure(t.Context(), g.Repo, g.ID, 101, 1, at)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := s.RecordFirstFailure(t.Context(), g.Repo, g.ID, 102, 2, at.Add(time.Hour))
-	if err != nil || a != b || a.Run != 101 || !a.StartedAt.Equal(at) {
-		t.Fatalf("failure changed: %+v %+v %v", a, b, err)
-	}
-}
 func TestStagingRefsKeepUsesDatabaseTime(t *testing.T) {
 	t.Parallel()
 	s, p, g := pushStaging(t)

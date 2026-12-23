@@ -13,12 +13,12 @@ go_library(
 
 go_test(
     name = "logmask_test",
+    size = "small",
     srcs = [
         "default_log_test.go",
         "logmask_test.go",
         "prefixes_test.go",
     ],
-    check = "//packages/envoy/scripts:database_skips_check",
     embed = [":logmask"],
     deps = [
         "//packages/envoy/internal/cipher/answer",

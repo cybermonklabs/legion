@@ -67,7 +67,6 @@ func (p *Provider) CallerVerifier(audiences []string) identity.CallerVerifier {
 	if p.config.Issuer == "" || len(audiences) == 0 {
 		return nil
 	}
-	// NewWithKeysFor refuses only an empty list, which is checked above.
 	verifier, _ := oidc.NewWithKeysFor(p.config.Issuer, audiences, p.config.Keys)
 	return callerVerifier{issuer: p.config.Issuer, tokens: tokens{verifier: verifier}}
 }

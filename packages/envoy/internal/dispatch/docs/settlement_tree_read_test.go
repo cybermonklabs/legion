@@ -14,16 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// The settlement's read of a room reads an owned tree inside one live-document read
-// (Service.treePoint, pmdoc.ReadOwnedInView) and validates it after. These tests hold that read to
-// the read point's state decoded and read (Service.readPoint, stateTree) on the same room at the
-// same moment: the same tree, the same commit position and the same error.
-
-// settlementTreeReads takes both reads of the room at one point - the read point's state decoded
-// and read, and the tree read - and fails the test where their trees, their commit positions or
-// their errors differ. Nothing commits between the two: the first read classifies everything the
-// room's log has handed over, so the second drains nothing and stands where the first did. It
-// returns the error both gave, which a room outside the schema holds to the refusal it expects.
 func settlementTreeReads(t *testing.T, at corpusRoom) error {
 	t.Helper()
 	state, point, _, err := at.service.readPoint(at.room, at.live)
@@ -44,9 +34,6 @@ func settlementTreeReads(t *testing.T, at corpusRoom) error {
 	return gotErr
 }
 
-// describeError names an error by its type and its text, so two errors stand for each other only
-// where a caller that classifies them (documentSchemaError's OutsideSchemaError) and one that
-// reads them both see the same thing.
 func describeError(err error) string {
 	if err == nil {
 		return "no error"
@@ -105,7 +92,6 @@ func TestTheSettlementTreeReadOfARoomOutsideTheSchemaRefusesItAsTheReadPointDoes
 				t.Fatalf("load the room: %v", err)
 			}
 			rendering := benchmarkRendering(t, service, "room", live)
-			// The fragment is taken before the transaction, which holds the document's lock.
 			fragment := live.GetXmlFragment(fragmentName)
 			live.Transact(func(txn *crdt.Transaction) {
 				fragment.InsertElement(txn, 0, crdt.NewYXmlElement(row.element))
@@ -127,8 +113,6 @@ func TestTheSettlementTreeReadOfARoomOutsideTheSchemaRefusesItAsTheReadPointDoes
 	}
 }
 
-// editRoomDocument writes edit's tree into live in one transaction, as a browser's edit reaches
-// the room (editLiveTree), on a room held outside the service.
 func editRoomDocument(t *testing.T, live *crdt.Doc, edit func(*pmdoc.Node) *pmdoc.Node) {
 	t.Helper()
 	fragment := live.GetXmlFragment(fragmentName)
@@ -144,15 +128,12 @@ func editRoomDocument(t *testing.T, live *crdt.Doc, edit func(*pmdoc.Node) *pmdo
 	})
 }
 
-// typeIntoLastParagraph types text at the start of the room's last top-level paragraph, the way a
-// browser's keystroke reaches the room: into the Yjs text itself, outside any tree write.
 func typeIntoLastParagraph(t *testing.T, live *crdt.Doc, text string) {
 	t.Helper()
 	target := lastParagraphText(t, live)
 	live.Transact(func(txn *crdt.Transaction) { target.Insert(txn, 0, text, nil) })
 }
 
-// deleteFromLastParagraph deletes the first character of the room's last top-level paragraph.
 func deleteFromLastParagraph(t *testing.T, live *crdt.Doc) {
 	t.Helper()
 	target := lastParagraphText(t, live)
@@ -192,8 +173,6 @@ func TestTheSettlementTreeReadOfAResidentRoomMatchesTheReadPointsTree(t *testing
 	if live == nil {
 		t.Fatal("the room is not resident")
 	}
-	// The read point without the arming readPoint does, so the comparison arms no settlement of
-	// the room and moves no room generation, as the settlement's own read arms none.
 	var encoded []byte
 	point, _, _, err := service.atPoint(artifactID, live, func(_ roomPoint, view *crdt.ApplyView) {
 		encoded = view.EncodeStateAsUpdateV1()
@@ -226,7 +205,6 @@ func TestTheSettlementTreeReadOfAResidentRoomMatchesTheReadPointsTree(t *testing
 	}
 }
 
-// marksOfType counts the text nodes of tree carrying a mark of type name.
 func marksOfType(tree *pmdoc.Node, name string) int {
 	if tree == nil {
 		return 0

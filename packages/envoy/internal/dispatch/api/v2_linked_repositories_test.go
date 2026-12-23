@@ -249,7 +249,7 @@ func TestV2CommentMentionsAreHeldToTheRulesTheCommentToolQuotes(t *testing.T) {
 		mentions []map[string]any
 		words    string
 	}{
-		{"a target of another form", []map[string]any{{"target": "architect"}}, "mention target must be role:<name> or session:<id>"},
+		{"a target of another form", []map[string]any{{"target": "architect"}}, "mention target must be role:<name>, session:<id>, or person:<login>"},
 		{"a target named twice", []map[string]any{{"target": "role:architect"}, {"target": "role:architect"}}, "mentions must not repeat a target"},
 		{"an eleventh target", eleven, "mentions allow at most 10 targets"},
 	} {

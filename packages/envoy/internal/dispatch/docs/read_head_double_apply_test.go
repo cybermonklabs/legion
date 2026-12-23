@@ -33,8 +33,6 @@ func TestApplyingACommittedUpdateTwiceOntoAStoredDocumentChangesNothing(t *testi
 	stored := documentOf(t, "First.\n\nSecond.\n\nThird.\n")
 	storedState := crdt.EncodeStateAsUpdateV1(stored, nil)
 
-	// A browser's edit on a fork of the stored document: it deletes a paragraph, adds another and
-	// marks a run, so the committed update carries insertions, deletions and formatting.
 	const edited = "First.\n\n**Second**, edited.\n\nFourth.\n"
 	fork := copyOf(t, storedState)
 	before := fork.StateVector()
@@ -58,8 +56,6 @@ func TestApplyingACommittedUpdateTwiceOntoAStoredDocumentChangesNothing(t *testi
 		t.Errorf("two applies leave the state vector %v, one leaves %v", twiceVector, onceVector)
 	}
 
-	// The control: the same edit from a client the stored document knows nothing of is content of
-	// its own, which the rendering shows. So the comparison above is one duplicated content fails.
 	other := copyOf(t, storedState)
 	otherBefore := other.StateVector()
 	writeMarkdown(t, other, edited)
@@ -71,7 +67,6 @@ func TestApplyingACommittedUpdateTwiceOntoAStoredDocumentChangesNothing(t *testi
 	}
 }
 
-// copyOf is a fresh document holding state, as storedWithUpdates builds the copy it merges into.
 func copyOf(t *testing.T, state []byte) *crdt.Doc {
 	t.Helper()
 	doc := newDocumentCopy()
@@ -81,8 +76,6 @@ func copyOf(t *testing.T, state []byte) *crdt.Doc {
 	return doc
 }
 
-// writeMarkdown writes markdown into doc's fragment in one transaction, as a browser's keystroke
-// does.
 func writeMarkdown(t *testing.T, doc *crdt.Doc, markdown string) {
 	t.Helper()
 	tree, err := pmdoc.Parse(markdown)
@@ -97,7 +90,6 @@ func writeMarkdown(t *testing.T, doc *crdt.Doc, markdown string) {
 	}
 }
 
-// applyCommitted applies one committed update to doc, as storedWithUpdates applies a room's share.
 func applyCommitted(t *testing.T, doc *crdt.Doc, update []byte) {
 	t.Helper()
 	if err := crdt.ApplyUpdateV1(doc, update, nil); err != nil {

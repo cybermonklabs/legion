@@ -7,10 +7,9 @@ import (
 )
 
 // The rejoin enters its step, so it clears the step's round as an entry does, but for the completion's
-// time and verdict, which only the settle's rejoin of a waiting task reads. The copy's
-// Faults/ApprovalAfterRejoin.lean holds the same states.
+// time and verdict, which only the settle's rejoin of a waiting task reads.
 //
-// beforeRejoin is the copy's beforeRejoin: a implements and passed again at a1 after the review returned it;
+// beforeRejoin sets up a task a that implements and passed again at a1 after the review returned it;
 // c reviews a and implements nothing, and waits for its attestation at its reviewer's place, its join of a
 // current at a1; its reviewer's row is completed at c1 (record c-review) and holds the maintainer's request
 // for changes at c1, with which the review returned a. linked adds a linked pull request whose decision the
@@ -76,10 +75,8 @@ func TestTheRejoinClearsItsStepsRound(t *testing.T) {
 }
 
 // The settle reads a kept completion on a reviewer's row alone: a tester's row with a completion and no
-// Commit or Record is no kept completion, so the settle does not rejoin its task. The copy's
-// Witnesses/GateUnreadable.lean readable_close_reads holds the same state (m, a merge task at its test,
-// waiting at its merge's gate, its tester's row completed with a pass and no report): the settle asks the
-// read of m's head and leaves it waiting there. A Go whose unreported reads any role's row joins m again.
+// Commit or Record is no kept completion. Task m waits at its merge gate with such a tester row.
+// The settle asks for a read of m's head and leaves it waiting rather than rejoining it.
 func TestAnUnreportedTesterRowIsNotRejoined(t *testing.T) {
 	t.Parallel()
 	test := LineStep{Phase: Testing, Role: Tester, Claim: "t"}

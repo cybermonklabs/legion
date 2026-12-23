@@ -75,11 +75,6 @@ var defaultServiceAccountPattern = regexp.MustCompile(`^([0-9]+-compute@develope
 // literally.
 var instancePatternChars = regexp.MustCompile(`^[a-z0-9*?\[\]^-]+$`)
 
-// The two settings this provider reads that no field of Config holds, documented here because
-// broker-refgen takes a setting's description from the comment that opens with its name, in the
-// package that reads it: each pins the machines of an account BROKER_VM_SERVICES lists, and the
-// entry it pins is the only thing that reads it.
-
 // BROKER_VM_PROJECTS: the Google Cloud project each pinned account's machines run in,
 // whitespace-separated <service account email>=<project id> entries, at most one per account
 // BROKER_VM_SERVICES lists and none for any other account. An account named here is named in
@@ -192,19 +187,12 @@ func loadConfig(getenv func(string) string, bindings func() (ServiceBindings, er
 		if _, listed := c.ServicesByAccount[grant.Account]; !listed {
 			return Config{}, fmt.Errorf("BROKER_VM_EXCHANGE_JOB_ACCOUNTS names %s, got %q, but BROKER_VM_SERVICES does not list it; a job's projects are given to a listed VM account", grant.Account, grant.Text)
 		}
-		// One account has one answer: named in both settings, its machines would act for a
-		// person and be a job that names none. New refuses the entry too, but only this refusal
-		// can name both settings.
 		if person, named := granted[grant.Account]; named {
 			return Config{}, fmt.Errorf("BROKER_VM_EXCHANGE_JOB_ACCOUNTS and BROKER_VM_EXCHANGE_ACCOUNTS both name the service account %s, got %q and %q; one account has one answer, a token that acts for its person or a job's that names none, so name it in one of them", grant.Account, grant.Text, person.text)
 		}
 		jobGranted[grant.Account] = grant
 	}
 	for _, entry := range services {
-		// Each pin is optional and the two go together: an account pinned to a project but no
-		// instance name, or the other way round, says nothing clear about which machines it
-		// means, so it is refused here rather than read as either "every instance of that
-		// project" or "that name in any project".
 		project, pinnedProject := pinnedProjects[entry.account]
 		instance, pinnedInstance := pinnedInstances[entry.account]
 		if pinnedProject != pinnedInstance {
@@ -452,8 +440,6 @@ func (c Config) Open(_ context.Context, keys identity.Keys) (identity.Opened, er
 	if err != nil {
 		return identity.Opened{}, err
 	}
-	// The provider's own field of GET /v1/settings, google_exchange_audience, documented on its
-	// SettingsFields struct, which cipher-refgen reads.
 	built := identity.Opened{Provider: p, Callers: map[identity.Use]identity.CallerVerifier{}, Settings: settingsfields.Of(p.Settings())}
 	if c.Audience != "" {
 		built.Callers[identity.UseAPI] = p.CallerVerifier([]string{c.Audience})

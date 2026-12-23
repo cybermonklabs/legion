@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// dropBlock returns a live edit that removes the block whose text starts with prefix, as a
-// browser does when it selects a paragraph and hits delete. A deletion creates no new Yjs
-// structs, so the update it produces leaves the room's state vector exactly where it was.
-// That is what makes it the case a clock-only signal cannot see.
 func dropBlock(t *testing.T, prefix string) func(*pmdoc.Node) *pmdoc.Node {
 	t.Helper()
 	return func(tree *pmdoc.Node) *pmdoc.Node {
@@ -132,8 +128,6 @@ func TestAnAnchorWhoseQuoteTheRoomDeletedIsOrphanedByTheVersionWrite(t *testing.
 	if anchor := anchorOf(tx); anchor.Orphaned {
 		t.Fatalf("anchor = %#v after the write's version, want it anchored: that version still holds the quote", anchor)
 	}
-	// The version's anchor refresh is a write, which the transaction's write phase runs at Commit,
-	// and the Commit that runs it ends the transaction, so every read after it goes to the pool.
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the joined edit: %v", err)
 	}
@@ -170,7 +164,6 @@ func TestARoomChangeAfterAWritesReadCostsItsVersionNoRender(t *testing.T) {
 		t.Fatalf("first joined edit: %v", err)
 	}
 	editLiveTree(t, service, artifactID, appendBlocks(t, "gained in the room"))
-	// The next operation runs on the transaction's fork, which takes in nothing the room gained.
 	if _, err := service.ApplyOps(joinedCtx, artifactID, []model.EditOp{{
 		Op: "replace", Find: "after", With: "AFTER",
 	}}, alice, nil); err != nil {
@@ -218,8 +211,6 @@ func TestACaptureNeverReusesARenderingTheForkHasMovedPast(t *testing.T) {
 		"Paragraph two of the specification body with enough words to be realistic prose.",
 		"DOOMED under the browser's cursor",
 	}, "\n\n"))
-	// The room the browser deletes from, and the room the write's fork is read from, are one
-	// document: this edit loads it.
 	editLiveTree(t, service, artifactID, appendBlocks(t, "Paragraph four of the specification body."))
 	live := service.srv.GetDoc(artifactID)
 	if live == nil {
@@ -227,8 +218,6 @@ func TestACaptureNeverReusesARenderingTheForkHasMovedPast(t *testing.T) {
 	}
 	_, deletion := peerEdit(t, live, dropBlock(t, "DOOMED"))
 
-	// Run inside the fork read, on the test's goroutine: it fails nothing itself, since that read
-	// holds the document's lock until the hook returns.
 	var once sync.Once
 	started := false
 	var parkErr error

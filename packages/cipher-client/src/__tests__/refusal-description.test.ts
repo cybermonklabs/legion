@@ -1,9 +1,3 @@
-// packages/cipher-client/src/__tests__/refusal-description.test.ts
-//
-// A broker's `error_description` is a peer's choice of value, and the OAuth library checks only
-// that `error` is a string (oauth4webapi's `parseOAuthResponseErrorBody`). A description that is
-// not a string is a refusal with no text, never a TypeError out of the client's own reading of it.
-
 import { expect, test } from "bun:test";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { newDpopKey } from "../dpop";

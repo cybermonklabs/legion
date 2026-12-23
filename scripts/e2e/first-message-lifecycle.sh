@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Prove a closed or lingering tree does not start a future role for a kept message.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 export LEGION_E2E_REPO_ROOT="$root"

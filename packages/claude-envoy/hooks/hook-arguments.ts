@@ -1,7 +1,3 @@
-/**
- * `session-hook.js`'s arguments: `<mode> [arguments…] [--host <claude|codex>]`. Claude Code's
- * hooks.json names no host, so it is `claude`; the Codex plugin's names `--host codex`.
- */
 export function parseHookArguments(argv: readonly string[]): {
   readonly host: "claude" | "codex"
   readonly mode: string | undefined

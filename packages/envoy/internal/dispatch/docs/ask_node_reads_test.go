@@ -37,8 +37,6 @@ func TestACopysIDResolvesThroughItsNodesCopiedFromWhateverItsLineHolds(t *testin
 	if !strings.Contains(latest, provenance) {
 		t.Fatalf("the copy's settled version reads:\n%s\nwant its opener naming its source,%s", latest, provenance)
 	}
-	// The version an upload of the copy writes before the settlement after it: the copy's opener
-	// holds no provenance.
 	number := latestVersionNumber(t, service, copied) + 1
 	if _, err := service.store.Pool.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, markdown, authors)

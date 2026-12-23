@@ -48,7 +48,6 @@ test("a gh api run that exited non-zero is never a 2xx answer, whatever status l
     expect(ghAnswer('HTTP/2.0 200 OK\n\n{"state":"open"}', code).status).toBe(500);
     expect(ghAnswer("HTTP/2.0 204 No Content\n\n", code).status).toBe(500);
   }
-  // Control: the same output from a run that exited 0 is read as its 2xx answer.
   expect(ghAnswer('HTTP/2.0 200 OK\n\n{"state":"open"}', 0)).toEqual({
     status: 200,
     body: { state: "open" },
@@ -67,7 +66,6 @@ test("a read times out while an acknowledged descendant still holds its output o
       data() {},
     },
   });
-  // A real-process watchdog only bounds fixture failure; the socket controls the descendant.
   const stalled = Promise.withResolvers<never>();
   const watchdog = setTimeout(
     () => stalled.reject(new Error("capture or descendant did not complete")),
@@ -84,7 +82,6 @@ wait
 `
     );
     chmodSync(bin, 0o755);
-    // The descendant inherits stdout and stderr and exits only when the test closes its socket.
     const holder = `
       const closed = Promise.withResolvers();
       await Bun.connect({
@@ -112,7 +109,6 @@ test("a command that is not installed is a failed read, never a crash", async ()
   expect(result.stderr).toContain("could not start");
 });
 
-/** A stand-in `dispatch` that prints `out` on stdout and `err` on stderr and exits `code`. */
 function dispatchThat(name: string, out: string, err: string, code: number): string {
   const bin = join(dir, name);
   writeFileSync(

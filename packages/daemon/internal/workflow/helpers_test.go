@@ -104,16 +104,13 @@ func mergingEngine() *Engine {
 	return mergingEngineAt(time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC))
 }
 
-// mergingEngineAt is mergingEngine with its clock at now. Its deployment defines the roles these
-// tests' plans name (deploymentRoles), as the settings of a deployment that defines them give the
-// engine, so a step of one of them is no role the deployment lost.
+// mergingEngineAt is mergingEngine with its clock at now.
 func mergingEngineAt(now time.Time) *Engine {
 	return New(record.NewStore(), Config{
 		Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
 		// The project opens its production check with the tester, the role a project that names
 		// no production_check gets (INFRA-809); an engine with no role opens no check at all.
 		ProductionCheckRole: claim.RoleTester,
-		Deployment:          deploymentRoles(),
 		Clock:               func() time.Time { return now },
 	}, nil, testCore)
 }
@@ -263,7 +260,7 @@ func routed(fact intake.HandoffComplete, issue *record.Issue, stored *record.Sto
 }
 
 // writesRecord says role's completion is of a phase whose handoff record it writes
-// (phase.Handoff): a role of the deployment or of the plan writes none, nor does the implementer
+// (phase.Handoff): a plan-defined role writes none, nor does the implementer
 // of a retro, the implementer's completion while issue stands in retro or merging.
 func writesRecord(role claim.Role, issue *record.Issue) bool {
 	for _, p := range []phase.Phase{phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing} {

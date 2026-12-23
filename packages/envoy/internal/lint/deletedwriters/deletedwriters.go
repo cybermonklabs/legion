@@ -39,20 +39,14 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	// docsPackage and pmdocPackage are the two packages the rule reads; docs imports pmdoc.
 	docsPackage  = "github.com/sjawhar/envoy/internal/dispatch/docs"
 	pmdocPackage = "github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	// rollWindow is the kept roll-window helper, which opens with its fleet guard, and
-	// approvedText the other kept function.
 	rollWindow   = "rollWindowAskAttributes"
 	approvedText = "restoresApprovedText"
 )
 
-// deleted are the two writers of an ask's answer that docs and pmdoc no longer declare.
 var deleted = []string{"setAskServerAttributes", "IsAnswerAttribute"}
 
-// keptFunctions is the fact package pmdoc exports when it declares a kept function: their names,
-// sorted.
 type keptFunctions struct {
 	Names []string
 }
@@ -116,7 +110,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// opensWithFleetGuard is whether function's first statement is `if !<ident> { return nil }`.
 func opensWithFleetGuard(function *ast.FuncDecl) bool {
 	if function.Body == nil || len(function.Body.List) == 0 {
 		return false

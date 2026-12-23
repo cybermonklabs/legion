@@ -15,16 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// roomLoadComments is how many anchored comments a benchmark document of 30 or more versions
-// carries: the production median per spec.
 const roomLoadComments = 25
 
-// roomLoadYoung is how many versions the compacted+15young layout appends after compaction and
-// leaves as rows of their own.
 const roomLoadYoung = 15
 
-// roomLoadCommentCreatedAt is the time every benchmark comment's projection carries: the
-// projection stores it, and nothing reads it against a clock.
 const roomLoadCommentCreatedAt = "2026-10-28T00:00:00Z"
 
 var roomLoadActor = model.Actor{Kind: "user", ID: "alice"}
@@ -42,9 +36,6 @@ func BenchmarkRoomLoad(b *testing.B) {
 			if young > 0 {
 				name = fmt.Sprintf("versions=%d/compacted+%dyoung", versions, young)
 			}
-			// The fixture is built once, by the sub-benchmark's first run, and kept for its later
-			// runs: the framework calls the sub-benchmark again for the requested iteration count,
-			// and a 240-version history takes minutes to write.
 			var fixture *roomLoadFixture
 			var cleanups []func()
 			b.Run(name, func(b *testing.B) {
@@ -60,9 +51,6 @@ func BenchmarkRoomLoad(b *testing.B) {
 	}
 }
 
-// roomLoadFixtureTB defers the cleanups a fixture registers to the end of its sub-benchmark's
-// last run rather than the end of each run, so the fixture outlives the framework's first,
-// one-iteration call.
 type roomLoadFixtureTB struct {
 	testing.TB
 	cleanups *[]func()
@@ -78,8 +66,6 @@ type roomLoadFixture struct {
 	rows       int
 }
 
-// newRoomLoadFixture writes a document of versions versions, compacts its history to one row,
-// appends young more versions, and evicts its room.
 func newRoomLoadFixture(tb testing.TB, versions, young int) *roomLoadFixture {
 	tb.Helper()
 	database := storetest.Open(tb)
@@ -100,11 +86,9 @@ func newRoomLoadFixture(tb testing.TB, versions, young int) *roomLoadFixture {
 	if versions >= 30 {
 		comments = roomLoadComments
 	}
-	next := 0 // the next comment to write
+	next := 0
 	for version := 1; version <= versions; version++ {
 		writeRoomLoadVersion(tb, service, artifactID, version)
-		// Comment i follows version 1 + i*(versions-1)/comments, spreading the comments over
-		// the history as well as over the document.
 		for next < comments && 1+next*(versions-1)/comments == version {
 			writeRoomLoadComment(tb, service, artifactID, next)
 			next++
@@ -155,8 +139,6 @@ func (fixture *roomLoadFixture) run(b *testing.B) {
 	b.ReportMetric(float64(stateBytes), "state-bytes/op")
 }
 
-// roomLoadMarkdown is version of a ~98 KB spec: 400 paragraphs in 20 sections, of which version
-// rewrites the 5% where (paragraph+version)%20 == 0.
 func roomLoadMarkdown(version int) string {
 	var b strings.Builder
 	b.WriteString("# Spec\n\n")
@@ -173,7 +155,6 @@ func roomLoadMarkdown(version int) string {
 	return b.String()
 }
 
-// writeRoomLoadVersion writes version through the upload write path.
 func writeRoomLoadVersion(tb testing.TB, service *Service, artifactID string, version int) {
 	tb.Helper()
 	if _, err := joinedReplaceText(service, artifactID, roomLoadMarkdown(version), roomLoadActor); err != nil {
@@ -181,8 +162,6 @@ func writeRoomLoadVersion(tb testing.TB, service *Service, artifactID string, ve
 	}
 }
 
-// writeRoomLoadComment anchors comment index on its own paragraph's opening words, as the comment
-// route does: the quote's mark and the comment's projection in one transaction.
 func writeRoomLoadComment(tb testing.TB, service *Service, artifactID string, index int) {
 	tb.Helper()
 	markID := fmt.Sprintf("comment-%02d", index)
@@ -204,14 +183,6 @@ func writeRoomLoadComment(tb testing.TB, service *Service, artifactID string, in
 	}
 }
 
-// evictRoomLoadRoom closes the document's room, which the write path leaves resident, and checks
-// none is. The room's persistence worker compacts the history as it exits
-// (servicePersistenceAdapter.Compact), which would fold the versions the benchmark lays out once
-// they are old; it leaves a room whose advisory lock another holder has for a later compaction,
-// so the eviction runs while this holds that lock (holdDocumentLock). The eviction appends nothing
-// that would wait for it: the write path made every update durable. Evict's context bounds only
-// its retries and cannot interrupt ygo's close, so the call runs through testwait.Returns, and a
-// close that never returns fails the benchmark naming the eviction rather than hanging the binary.
 func evictRoomLoadRoom(tb testing.TB, service *Service, artifactID string) {
 	tb.Helper()
 	unlock := holdDocumentLock(tb, service.store, artifactID)

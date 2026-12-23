@@ -1,8 +1,6 @@
 import type { ArchitectureSource } from "@legion/contracts";
-import { commandLine } from "../dispatch-command";
 import { type CommandContext, type DispatchToolResult, stringArg } from "./context";
 import { refusalWithCode } from "./failures";
-import { withWriteRecipients } from "./results";
 
 function sourceLine(source: ArchitectureSource): string {
   const commit =
@@ -12,65 +10,32 @@ function sourceLine(source: ArchitectureSource): string {
   return `${source.repo}@${source.branch}: ${commit}, ${components}${error}`;
 }
 
-/** `dispatch architecture-source`: add, list or remove the repositories whose
- *  `.dispatch/architecture/` files make a project's component model. An add imports nothing:
- *  the server's schedule, or `dispatch architecture-sync`, does. */
 export async function architectureSourceCommand(
   context: CommandContext
 ): Promise<DispatchToolResult> {
-  const { args, client, actor } = context;
+  const { args, client } = context;
   const project = stringArg(args, "project");
-  const action = stringArg(args, "action");
   try {
-    if (action === "list") {
-      const sources = await client.listArchitectureSources(project);
-      return {
-        text:
-          sources.length === 0
-            ? `${project} has no architecture source.`
-            : [
-                `Architecture sources of ${project}:`,
-                ...sources.map((source) => `- ${sourceLine(source)}`),
-              ].join("\n"),
-        details: {
-          project,
-          sources: sources.map((source) => ({
-            repo: source.repo,
-            branch: source.branch,
-            commit: source.last_commit,
-            error: source.last_error,
-            components: source.components,
-          })),
-        },
-      };
-    }
-    const repo = stringArg(args, "repo");
-    if (action === "remove") {
-      const answer = await client.deleteArchitectureSource(project, repo, actor);
-      return withWriteRecipients(
-        {
-          text: `Removed ${repo} from the architecture sources of ${project}, with the components it projected.`,
-          details: { project, repo, removed: true },
-        },
-        answer
-      );
-    }
-    const source = await client.putArchitectureSource(
-      project,
-      repo,
-      stringArg(args, "branch"),
-      actor
-    );
-    return withWriteRecipients(
-      {
-        text:
-          `${project} takes ${source.repo}@${source.branch} as an architecture source. ` +
-          "Dispatch imports it on its five-minute schedule; " +
-          `${commandLine("dispatch_architecture_sync", { project, repo: source.repo })} imports it now.`,
-        details: { project, repo: source.repo, branch: source.branch, enabled: source.enabled },
+    const sources = await client.listArchitectureSources(project);
+    return {
+      text:
+        sources.length === 0
+          ? `${project} has no architecture source.`
+          : [
+              `Architecture sources of ${project}:`,
+              ...sources.map((source) => `- ${sourceLine(source)}`),
+            ].join("\n"),
+      details: {
+        project,
+        sources: sources.map((source) => ({
+          repo: source.repo,
+          branch: source.branch,
+          commit: source.last_commit,
+          error: source.last_error,
+          components: source.components,
+        })),
       },
-      source
-    );
+    };
   } catch (error) {
     throw refusalWithCode(error);
   }

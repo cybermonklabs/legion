@@ -1,11 +1,3 @@
-/**
- * The worker side of `src/envoy-session.test.ts`: a thread of its own, as each subagent host
- * worker of Oh My Pi is, so its `globalThis` holds none of what the test's main thread records.
- * A `resolve` message names a subagent, by its transcript and its host session id, and the reply
- * is the session `resolveEnvoySession` answers for it on this thread. A `record` message makes the
- * record call an extension instance on this thread can make, and `reset` clears what it left.
- * Each reply carries its message's `id`, so a late reply is never taken for a later message's.
- */
 import { parentPort } from "node:worker_threads";
 import {
   createWorkerDirectReplyLink,
@@ -15,7 +7,6 @@ import {
   type WorkerDirectReplyLink,
 } from "../src/envoy-session";
 
-/** What the worker is asked to do. */
 export type WorkerTask =
   | { readonly kind: "resolve"; readonly transcript: string; readonly sessionID: string }
   | { readonly kind: "direct-start"; readonly transcript: string; readonly sessionID: string }
@@ -34,7 +25,6 @@ export type WorkerReply = { readonly id: number } & (
   | { readonly error: string }
 );
 
-/** The extension instance this thread's record calls stand for. */
 const instance = {};
 let directLink: WorkerDirectReplyLink | undefined;
 let received = Promise.withResolvers<string>();

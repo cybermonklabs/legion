@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 )
 
-// gitCheckout is a git checkout: a clone or a linked worktree.
 type gitCheckout struct {
 	root string
 	repo *gitx.Repo
@@ -22,23 +21,16 @@ func (g *gitCheckout) Root() string          { return g.root }
 func (g *gitCheckout) Repo() *gitx.Repo      { return g.repo }
 func (g *gitCheckout) DefaultTarget() string { return "origin/main" }
 
-// git runs git in the checkout as the person would, with their configuration: a write of the
-// work tree runs their filters, and a commit their identity, signing and hooks.
 func (g *gitCheckout) git(ctx context.Context, args ...string) (string, error) {
 	return run(ctx, g.root, "git", append([]string{"-C", g.root}, args...)...)
 }
 
 func (g *gitCheckout) quotedRoot() string { return ShellQuoted(g.root) }
 
-// undo is how to return the tree after a failure once the carry began writing: it began from a
-// tree with no change at all (Refuse), so a hard reset drops only what it wrote, the merge state
-// included.
 func (g *gitCheckout) undo() string {
 	return fmt.Sprintf("`git -C %s reset --hard HEAD`: the carry began from a tree with no changes, so this drops only what it wrote", g.quotedRoot())
 }
 
-// gitPath is the absolute path of name in the checkout's git directory (git rev-parse
-// --git-path), which for a linked worktree is the worktree's own where name is per worktree.
 func (g *gitCheckout) gitPath(ctx context.Context, name string) (string, error) {
 	out, err := g.git(ctx, "rev-parse", "--git-path", name)
 	if err != nil {
@@ -51,8 +43,6 @@ func (g *gitCheckout) gitPath(ctx context.Context, name string) (string, error) 
 	return p, nil
 }
 
-// statusSummary reads porcelain -z records and formats only their paths for diagnostics. The
-// original names stay untouched in every Git operation.
 func statusSummary(status string) (string, error) {
 	var summary strings.Builder
 	for len(status) > 0 {
@@ -168,14 +158,11 @@ func (g *gitCheckout) Heads(ctx context.Context, target string) (string, string,
 	return head, upstream, nil
 }
 
-// checkout moves the index and the work tree from HEAD's tree to tree (git read-tree -u -m), as
-// the person's own checkout would, filters included.
 func (g *gitCheckout) checkout(ctx context.Context, tree string) error {
 	_, err := g.git(ctx, "read-tree", "-u", "-m", "HEAD", tree)
 	return err
 }
 
-// sameHead refuses a write where HEAD is no longer the head the carry computed from.
 func (g *gitCheckout) sameHead(ctx context.Context, head string) error {
 	current, err := g.Head(ctx)
 	if err != nil {
@@ -187,13 +174,6 @@ func (g *gitCheckout) sameHead(ctx context.Context, head string) error {
 	return nil
 }
 
-// mergeState records m's merge for git commit to finish: MERGE_HEAD, so the commit's parents are
-// HEAD then m.Upstream; MERGE_MODE holding no-ff, as `git merge --no-ff` writes it, so git commit
-// keeps both parents where HEAD is an ancestor of m.Upstream (without it, git commit drops HEAD
-// and makes a commit whose one parent is m.Upstream); and MERGE_MSG, its message. MERGE_HEAD is
-// written as the file git merge writes: git 2.45 and later refuse `git update-ref MERGE_HEAD`
-// ("refusing to update pseudoref"). git commit, `git merge --abort` and `git reset --hard` remove
-// all three.
 func (g *gitCheckout) mergeState(ctx context.Context, m Merge, conflicted []string) error {
 	head, err := g.gitPath(ctx, "MERGE_HEAD")
 	if err != nil {
@@ -319,7 +299,6 @@ func (g *gitCheckout) Next(o Outcome, m Merge) string {
 			for _, c := range m.Companions {
 				remove = append(remove, ShellQuoted(c.Path))
 			}
-			// Companion names are carry-made and shell-quoted in the command; real paths are escaped with refuse.Path.
 			fmt.Fprintf(&next, "; each companion holds the original conflict of a patch (%s): there the first side and stage 3 hold the patch postimage, not %s, the middle and stage 1 the patch preimage, and the last side and stage 2 your branch's input; resolve any other listed paths and %s, `git -C %s add` each resolved path (`git -C %s rm` one you intend to delete), remove only the companions with `git -C %s rm -q -- %s`, then `git -C %s commit --no-edit%s`%s", companionSummary(m.Companions), m.Target, companionReconcile(m.Companions, ""), root, root, root, strings.Join(remove, " "), root, split, note)
 		}
 		fmt.Fprintf(&next, "; to drop the carry, `git -C %s merge --abort`", root)

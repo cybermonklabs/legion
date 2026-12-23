@@ -1,5 +1,3 @@
-// Dispatch over HTTP: a request as a signed-in person (a dsession cookie from the dev sign-in) or
-// as the Legion daemon of the run's project (the agent token).
 import { options } from "./options";
 
 // biome-ignore lint/suspicious/noExplicitAny: each check reads Dispatch's JSON answers field by field, by the names the routes document

@@ -1,22 +1,10 @@
 import { asObject } from "@legion/envoy-client/dispatch-execute";
 
-/** The count a write's advice reports under key, 0 when it reports none. */
 function adviceCount(details: unknown, key: "decision_blocks" | "decision_blocks_added"): number {
   const count = asObject(asObject(details)?.advice)?.[key];
   return typeof count === "number" ? count : 0;
 }
 
-/**
- * Whether a successful Dispatch call opened the ask itself, so the run-end nudge has nothing to
- * say: `dispatch ask`, `dispatch request-approval`, a `dispatch issue` or `dispatch artifact` whose
- * stored document holds an ask block (`advice.decision_blocks`), or a `dispatch doc-edit` that
- * added one (`advice.decision_blocks_added`). `toolName` is the call's spec name, as the CLI's
- * ledger records it. Both counts are the server's own reading of the
- * document, so an opener quoted in code counts nothing and one in a blockquote or a list item
- * counts. Both count answered blocks too - every block in a stored document, and a block an edit
- * writes back under an answered ask's id - so re-uploading a document whose blocks are all answered
- * reads as opening one and that stop goes without a reminder: no result tells the two apart.
- */
 export function opensAsk({
   toolName,
   details,

@@ -76,7 +76,6 @@ def _turn(row):
             message = {'role': 'tool', 'content': text, 'tool_call_id': call_id,
                        'function': raw.get('toolName') or row.get('role')}
             if raw.get('isError') is True:
-                # Inspect's viewer shows a failed call's error message in place of its output.
                 message['error'] = {'type': 'unknown', 'message': text}
             return message
         marker = 'Background tool result' if kind == 'async_result' else 'Unlinked tool result'
@@ -94,10 +93,6 @@ RESULT_KINDS = {'tool_result', 'async_result'}
 
 
 def _grouped(rows):
-    # The episode builder writes one row per part of an assistant message, each on that message's
-    # source line, a tool call sometimes before the text after it. All calls of one source line go
-    # onto that line's last part, so a result that follows the line follows its call. Texts are not
-    # joined: each part stays within the credential scanner's limit as it was.
     out, group = [], []
 
     def flush():
@@ -127,15 +122,6 @@ def _grouped(rows):
 
 
 def _viewable(pairs):
-    # Inspect's viewer groups the tool results that follow a message under that message, finds each
-    # call's result by ID among them, and takes the first call of an ID and the first result of a
-    # call. A repeated call ID gets a numbered copy, unused by any call of the sample, for each later
-    # call. A result goes under a call only when the transcript leaves one call that can have given
-    # it: among all calls of its ID so far, those that ran the tool the result's own record names
-    # (`toolName`), or all of them when the record names no tool. That one call must be in the
-    # group's message and have no result there yet. Any other result is shown after its group as
-    # text that names its call ID and any tool it names, so no result is placed under a call the
-    # transcript does not tie it to, and the group's other results keep their calls.
     used = {call['id'] for message, _ in pairs for call in message.get('tool_calls', [])}
     copies, tool, open_calls, answered, out, late = {}, {}, set(), set(), [], []
     for message, row in pairs:

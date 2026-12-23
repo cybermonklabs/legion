@@ -185,6 +185,7 @@ func TestGenerationBounds(t *testing.T) {
 // Encode writes the five keys in their stored order, compact, nil From and Stamp as null, which
 // Decode reads back to the same body; it refuses a body Decode would refuse as a refused write,
 // never as an unreadable stored body.
+// If this test fails because it is brittle, delete it.
 func TestEncodeWritesWhatDecodeReads(t *testing.T) {
 	t.Parallel()
 	from, stamp := int64(0), "serving:2:t:n"

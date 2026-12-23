@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/contract_restart_test.go
 //go:build linux
 
 package helper
@@ -73,8 +72,6 @@ func TestContractALostRefreshAnswerIsRetriedInsideTheGrace(t *testing.T) {
 	}
 	first.cancel()
 	lossy := &losingTokenTransport{}
-	// The retry after a lost answer is the refresh loop's own wait, armed on this broker's
-	// clock at the production retry, and fired here rather than shortened.
 	fake := clocktest.New(time.Now())
 	b := &Broker{URL: cipheraddr.New(first.broker.URL), OperatorFile: first.broker.OperatorFile, MachineFile: first.machineFile,
 		HTTP: &http.Client{Transport: lossy}, Clock: fake}
@@ -210,9 +207,6 @@ func TestContractAnUnrefreshedLoginDropsAtItsExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The expiry watch arms its drop on the broker's own clock, for the expiry the login
-	// kept: the row reads that it is armed for exactly that moment and fires it, so the drop
-	// cannot come before the expiry and nothing waits an hour.
 	fake := clocktest.New(time.Now())
 	second := startContractHelper(t, first.broker, first.machineFile, &http.Client{Transport: failingTokenTransport{}}, func(s *Server) { s.Broker.Clock = fake })
 	if !second.srv.Broker.HasCredential() {
@@ -279,12 +273,7 @@ func TestContractAReLoginRetiresTheCredentialItReplaces(t *testing.T) {
 	if err := cr.broker.Store.Pool.QueryRow(context.Background(), `select lease_expires_at from enrollments where id = $1`, reg.EnrollmentID).Scan(&lease); err != nil {
 		t.Fatal(err)
 	}
-	// The row fires the session's first renew once the retire is done and the lease it replaces
-	// is read.
 	before := cr.fireFirstRenew(t)
-	// The session renews its enrollment with its own proof after its login retired. A renew that
-	// fails keeps the lease and waits again on the Server's fake (renewLoop),
-	// a wait nothing in the row fires, and fails the row at once.
 	awaitOnFake(t, cr.clock, fmt.Sprintf("the session's enrollment %s never renewed after its login retired", reg.EnrollmentID), before, nil, func() (string, bool) {
 		var live bool
 		var now time.Time
@@ -326,7 +315,6 @@ func TestContractALostRefreshAnswerIsRedeemableUntilTheGraceEnds(t *testing.T) {
 			first.login(t)
 			first.cancel()
 			lossy := &losingTokenTransport{}
-			// A retry an hour out, so the only refresh after Start's is the row's own call.
 			b := &Broker{URL: cipheraddr.New(first.broker.URL), OperatorFile: first.broker.OperatorFile, MachineFile: first.machineFile,
 				HTTP: &http.Client{Transport: lossy}, refreshRetry: time.Hour}
 			t.Cleanup(b.Close)

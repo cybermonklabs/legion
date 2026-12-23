@@ -62,8 +62,6 @@ func TestTheBinaryRecordsARefusalAndCountsEveryAnswer(t *testing.T) {
 	if status != http.StatusAccepted || body["accepted"] != true || body["reason"] != api.RereadAcceptedReason || len(body) != 2 || len(absent) != 32 {
 		t.Fatalf("POST /v1/secrets/NO_SUCH_SECRET/reread = %d %v with answer id %q; want 202, accepted and the fixed reason and nothing else, and an id", status, body, absent)
 	}
-	// A refusal sent after it is recorded after it, so once that record is in the log a record
-	// of the absent reread would be too.
 	_, after, _ := post(t, "http://"+broker.Addr+"/v1/nowhere")
 	broker.AwaitRecord(t, answer.RefusalMessage, map[string]any{"answer_id": after.Get(answer.Header), "code": "HTTP_404"})
 	if found := recordsWith(broker.Log(), answer.RefusalMessage, map[string]any{"answer_id": absent}); len(found) != 0 {

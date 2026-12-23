@@ -1,10 +1,14 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { mkdtemp, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { recordTimers } from "@legion/test-fixtures/timer-record";
 import { connect, Events, type NatsConnection } from "nats";
 import { startAuthHub } from "./__tests__/fake-nats-server";
+import { NATS_ROOT, natsUtilTimer } from "./__tests__/held-nats-timers";
 import { brokerCredential, brokerRouteConfigured } from "./broker-credential";
 import { unhostedDispatch } from "./dispatch-commands/host-session";
 import { readEnvoyConfig } from "./envoy-config";
@@ -264,15 +268,31 @@ test("a token file invalidated after readiness sends no NATS CONNECT; a fresh fi
     }
   }));
 
+const FILE_REDIAL_GUARD_MS = 15_000;
+
 test(
   "an admitted NATS connection retries local file refusals without sending CONNECT",
-  () =>
-    withTokenFile(async (env, replace) => {
+  () => {
+    useRowGuard(FILE_REDIAL_GUARD_MS);
+    return withTokenFile(async (env, replace) => {
+      const redialTimer = natsUtilTimer("delay");
       const credential = sessionNatsCredential(env, "session-one");
       const hub = startAuthHub();
       let connection: NatsConnection | undefined;
       let stopKeeping: (() => void) | undefined;
+      let stopRecording: (() => void) | undefined;
+      let sleepingRedial: number | undefined;
+      const whileRedialSleeps = {
+        each: () => {
+          if (sleepingRedial !== undefined) jest.advanceTimersToNextTimer();
+        },
+      };
+      jest.useFakeTimers();
       try {
+        stopRecording = recordTimers([NATS_ROOT], (step) => {
+          if ("timer" in step && step.from === redialTimer) sleepingRedial = step.timer;
+          if ("fired" in step && step.fired === sleepingRedial) sleepingRedial = undefined;
+        });
         await replace("first-token");
         await credential.ready();
         connection = await connect({
@@ -288,7 +308,7 @@ test(
           warnings.push(warning)
         );
         const statuses = connection.status();
-        let failures = 0;
+        const connectsAtRefusal: number[] = [];
         let recovered = false;
         const resumed = (async () => {
           for await (const status of statuses) {
@@ -296,9 +316,7 @@ test(
               status.type === Events.Error &&
               String(status.data).includes("NATS_TOKEN_FILE_UNAVAILABLE")
             ) {
-              failures += 1;
-              expect(hub.connects()).toBe(1);
-              if (failures === 2) await replace("fresh-token");
+              connectsAtRefusal.push(hub.connects());
             }
             if (status.type === Events.Reconnect) {
               recovered = true;
@@ -309,21 +327,36 @@ test(
         await replace("foreign-token", "session-two");
         hub.refuseAndDrop();
         hub.admit();
+        for (const refusal of [1, 2]) {
+          await turnsUntil(
+            `local file refusal ${refusal}`,
+            () => connectsAtRefusal.length >= refusal,
+            whileRedialSleeps
+          );
+        }
+        await replace("fresh-token");
+        await turnsUntil("the connection to recover", () => recovered, whileRedialSleeps);
         await resumed;
         expect(recovered).toBe(true);
-        expect(failures).toBe(2);
+        expect(connectsAtRefusal).toEqual([1, 1]);
         expect(connection.isClosed()).toBe(false);
         expect(hub.connects()).toBe(2);
         expect(hub.answered.map((answer) => answer.token)).toEqual([1, 2]);
         expect(warnings).toEqual([expect.stringContaining("CIPHER_TOKEN_FILE")]);
         expect(warnings[0]).not.toContain(env.CIPHER_TOKEN_FILE ?? "");
       } finally {
-        stopKeeping?.();
-        await connection?.close();
-        hub.stop();
+        try {
+          stopKeeping?.();
+          await connection?.close();
+        } finally {
+          hub.stop();
+          stopRecording?.();
+          jest.useRealTimers();
+        }
       }
-    }),
-  15000
+    });
+  },
+  FILE_REDIAL_GUARD_MS
 );
 
 test("token-file NATS keeps a nonce-free server refusal fatal and sends no CONNECT", () =>

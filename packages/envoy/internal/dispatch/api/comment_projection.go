@@ -135,7 +135,8 @@ type commentEventThread struct {
 // (commentEventThread.AskWaitingOn, under the same name the comment's event carries it).
 type commentWriteResponse struct {
 	shapedComment
-	AskWaitingOn string `json:"ask_waiting_on,omitempty"`
+	AskWaitingOn string   `json:"ask_waiting_on,omitempty"`
+	People       []string `json:"people,omitempty"`
 }
 
 // commentEventPayload builds the payload of every comment.* event. It takes what the write moved

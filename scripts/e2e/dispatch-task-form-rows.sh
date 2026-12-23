@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Runs the task-form and drawing rows, progress-rule fixtures, writer comparisons and Go
-# excerpt rows that the production check repeats, from this checkout, never a deployed server.
-# Needs a Linux build Job or Linux host with go, bun/bunx, git, jq, tar, GNU coreutils/findutils,
-# PostgreSQL 18 binaries with vector and pg_textsearch, Chromium's system libraries, network
-# access to the public origin and package/browser downloads, and disk for the checkout, caches
-# and builds; --rows writers or all requires --writers-base: main at the pull request's
-# merge base for a pull request run, the merge's first parent for a production rerun.
-# The Job only checks out the tested commit and invokes this driver; deployment values stay
-# outside this repository. See docs/dispatch-task-form-rows.md for inputs and evidence.
 set -euo pipefail
 
 dispatch_task_form_usage() {
@@ -141,16 +132,11 @@ if dispatch_task_form_selected drawing; then
 fi
 if dispatch_task_form_selected writers; then dispatch_task_form_check history dispatch_driver_fetch_history; fi
 if dispatch_task_form_selected drawing; then
-  # Both processes serve this tree: the multiprocess file holds the head to itself.
   unset DISPATCH_E2E_BINARY_B DISPATCH_E2E_WEB_DIST_B
   export DISPATCH_E2E_PROCESSES=2
   dispatch_task_form_check drawing-two dispatch_task_form_playwright drawing-two chromium e2e/task-comment-drawing.multiprocess.e2e.ts
   dispatch_task_form_check results-drawing-two dispatch_task_form_keep_results drawing-two
   unset DISPATCH_E2E_PROCESSES
-  # A --grep-narrowed run may select no excerpt row, so it requires none. Of the whole-run
-  # reports, drawing-one's rows owe server events; drawing-two does not: it is the multiprocess
-  # run (#10993) in which both processes serve the head tree, and its excerpt-owing rows belong to
-  # the one-process run, so it reads its server log without requiring events.
   for report in drawing-one drawing-two; do
     require_events=()
     if [[ -z $pattern && $report == drawing-one ]]; then require_events=(--require-events); fi
@@ -176,14 +162,14 @@ if dispatch_task_form_selected task-form || dispatch_task_form_selected go-excer
   if dispatch_task_form_selected task-form; then
     dispatch_task_form_go_rows progress-rules ./internal/dispatch/docs \
       TestTaskProgressRecountsAnAlreadyCountedVersion \
-      TestTaskProgressRunsNoRoundAfterItsBootRound \
+      TestTaskProgressCountsALateOldCountOnItsWake \
       TestTaskProgressCountsAndRuleCommitTogether \
       TestTaskProgressCancellationReleasesItsWait \
       TestTaskProgressParsingHoldsNoTransaction \
       TestTaskProgressDiscardsACountForAChangedVersion \
       TestTaskProgressTransactionEndsBeforeFiveSeconds \
       TestTaskProgressLargeVersionsUseBoundedTransactions \
-      TestTaskProgressLockedThroughTheBootPassIsCountedByARetry
+      TestAnOwedIssueAWriterHoldsIsCountedOnceItsLockFrees
     dispatch_task_form_go_rows progress-cut ./internal/dispatch/api \
       TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays
     dispatch_task_form_go_rows progress-seed ./cmd/dispatch-seed \
@@ -200,7 +186,6 @@ if dispatch_task_form_selected task-form || dispatch_task_form_selected go-excer
       TestADefinitionOfTheBoxAfterATaskReadsAsNoLink
   fi
 fi
-# Stop before computing the verdict so teardown failures also fail the run.
 dispatch_task_form_stop_pg || failed=1
 pg_started=0
 trap - EXIT

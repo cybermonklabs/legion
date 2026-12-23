@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// uploadedReadBackText is what the upload below stores: a document of several blocks, so the
-// read-back its parse makes is a tree with children to find at the other end.
 const uploadedReadBackText = `# Uploaded
 
 The first paragraph of the upload.
@@ -66,13 +64,8 @@ func TestAnUploadsReadBackTreeGoesWhenItsRequestEnds(t *testing.T) {
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the upload: %v", err)
 	}
-	// The request ends here, as every caller of Join ends one.
 	ledger.Discard()
 
-	// What production keeps is kept here: the context the request ran on, which the pooled
-	// connection holds, and through it the ledger. Nothing else holds the read-back - the tree
-	// the write itself recorded is the one it parsed from the request's markdown, not this
-	// reading of what it stored - so the collector must take it.
 	for range 5 {
 		runtime.GC()
 		if tree.Value() == nil {
@@ -117,8 +110,6 @@ func TestTheDocumentAnUploadReplacedGoesWhenItsRequestEnds(t *testing.T) {
 			if err != nil {
 				t.Fatalf("begin the upload's transaction: %v", err)
 			}
-			// The commit and the explicit rollback below report their errors; this one only ends a
-			// transaction a failure left open.
 			defer func() { _ = tx.Rollback(ctx) }()
 			joined, ledger := service.Join(ctx, tx)
 			if _, err := service.ReplaceText(joined, artifactID, uploadedReadBackText, model.Actor{Kind: "user", ID: "alice"}, liveDocumentToken(t, service, artifactID)); err != nil {
@@ -137,8 +128,6 @@ func TestTheDocumentAnUploadReplacedGoesWhenItsRequestEnds(t *testing.T) {
 					t.Fatalf("commit the upload: %v", err)
 				}
 			}
-			// The request ends here, as every caller of Join ends one: it discards the ledger, and
-			// then rolls back a transaction that did not commit.
 			ledger.Discard()
 			if !ending.commit {
 				if err := tx.Rollback(ctx); err != nil {
@@ -146,10 +135,6 @@ func TestTheDocumentAnUploadReplacedGoesWhenItsRequestEnds(t *testing.T) {
 				}
 			}
 
-			// What production keeps is kept here: the context the request ran on, and through it
-			// the ledger and the write it holds. Nothing else holds the tree the upload read - the
-			// tree the write left is the one it parsed from the request's markdown - so the
-			// collector must take it.
 			for range 5 {
 				runtime.GC()
 				if replaced.Value() == nil {

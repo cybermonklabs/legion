@@ -12,8 +12,7 @@ import { httpsTarget, plainHttpHost, plainHttpSkipReason } from "./plain-http-or
 
 // Runs only in the `chromium-plain-http` project, whose host name Chromium maps to loopback: the
 // proxy that stands in for a plain-HTTP origin (e2e/plain-http-proxy.ts) must not hold a live
-// socket open upstream after its page goes. Its host fence, which no browser varies, is
-// e2e/__tests__/plain-http-proxy.test.ts.
+// socket open upstream after its page goes.
 const proxyModule = fileURLToPath(new URL("./plain-http-proxy.ts", import.meta.url));
 
 test.skip(httpsTarget, plainHttpSkipReason);

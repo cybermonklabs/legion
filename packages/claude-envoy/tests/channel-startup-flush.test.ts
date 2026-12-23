@@ -1,6 +1,3 @@
-// The startup flush outlasts a redial: nats.js rejects every pending flush with DISCONNECT each
-// time the connection redials, and a channel server whose hub was restarting as it started must
-// come up once the connection is back, not end the Claude Code session's channel for good.
 import { expect, test } from "bun:test"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { settled } from "@legion/test-fixtures/wait"
@@ -69,7 +66,6 @@ async function startOutcome(nats: FakeNats, signal: AbortSignal, calls: string[]
       startSignal: signal,
     }),
   )
-  // A start that never ends fails at the row's deadline, naming this wait.
   const outcome = await settled(
     "the start's outcome",
     started.then(
@@ -120,7 +116,6 @@ test("a stop while the startup flush waits to ask again ends the start", async (
 })
 
 test("a connection closed for good while the startup flush is pending ends the start", async () => {
-  // nats.js's close does not reject a pending flush, so the start watches the connection itself.
   const calls: string[] = []
   const nats = new FakeNats(calls)
   nats.stallFlush = true
@@ -133,9 +128,6 @@ test("a connection closed for good while the startup flush is pending ends the s
   })
 })
 
-// The channel servers give every session a way to replace its connection, since neither Claude
-// Code nor Codex starts a channel server again: a start whose connection closed for good before
-// its flush goes on, and the session registers with its relay once the new connection is there.
 test("with a way to replace it, a connection closed for good while the startup flush is pending is replaced, and the session registers with its relay on the new one", async () => {
   const calls: string[] = []
   const nats = new FakeNats(calls)

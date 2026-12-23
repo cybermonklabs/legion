@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var errSearchWithoutViewer = errors.New("search: caller's viewer was not resolved")
@@ -182,6 +183,44 @@ func (s *server) viewerAt(ctx context.Context, caller model.Actor) (model.Viewer
 	return s.requestViewer(withRequestViewer(ctx, caller))
 }
 
+// snapshotViewerOf is what the caller ctx carries (withRequestViewer) sees, read on q, the
+// snapshot a handler reads its rows in, and ctx carrying that read for every read behind it on
+// the context (requestViewer, viewerAt, viewerFrom). The rows the snapshot reads are then held to
+// the grants of that same snapshot, so a project the caller lost after the sight gate's read, which
+// judged the request before its body was read, holds back every row of it, whenever written. It
+// reads on q, the snapshot's own connection, and never on a second one from the pool, which would
+// read outside the snapshot. It resolves exactly the caller the carried read is of
+// (requestViewerOf). The viewer it answers is that person's own read, as requestViewer answers it;
+// a project-scoped credential's write keeps on the context the project its token lists, as the
+// carried read did (holdListedProject, R-35), so a hold behind it (viewerFrom) reads that project
+// as before. A viewer held for no credential (withHeldViewer, held) is no caller's read: it is
+// answered as it stands. Every other carried caller, the anonymous one included, is read again.
+// It reads the present grants even at a cut: a cut's own transaction binds the read to its cut
+// whatever the context names (store's cutTx), and VisibleProjectsSQL names public.projects, which no
+// cut's shadow replaces, and access tables a cut does not shadow. A context that carries no read
+// fails closed (errNoRequestViewer), and so does a carried read that failed.
+func snapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, model.Viewer, error) {
+	lazy, ok := ctx.Value(requestViewerKey{}).(*lazyViewer)
+	if !ok {
+		return ctx, model.Viewer{}, errNoRequestViewer
+	}
+	if lazy.read.Load() && lazy.err != nil {
+		return ctx, model.Viewer{}, lazy.err
+	}
+	if lazy.held {
+		return ctx, lazy.viewer, nil
+	}
+	read, err := access.Resolve(asof.WithoutCut(ctx), q, lazy.caller)
+	if err != nil {
+		return ctx, model.Viewer{}, err
+	}
+	next := &lazyViewer{caller: lazy.caller, viewer: read}
+	if listed := lazy.listed.Load(); listed != nil {
+		holdListed(next, read, *listed)
+	}
+	return withReadViewer(ctx, next), read, nil
+}
+
 // requestViewerKey is the request-context key of the projects the request's caller reads
 // (withRequestViewer). It is the one carrier of what a request's caller sees: the sight gate puts
 // it on the request and reads it (requestViewerOf), and every layer and handler behind reads that
@@ -193,13 +232,18 @@ type requestViewerKey struct{}
 // err hold that read (viewerFrom). hold, where the sight gate set it on a project-scoped
 // credential's write (holdListedProject), is that viewer seeing the project the token names as
 // well, which the handler's holds read in its place (viewerFrom); requestViewer answers viewer.
+// listed is the project that hold adds, set whether or not that read needed it, so a later read
+// of the same caller's grants in a snapshot holds it again (snapshotViewerOf). held marks a viewer
+// held for no credential (withHeldViewer), which no later read resolves again.
 type lazyViewer struct {
 	caller model.Actor
+	held   bool
 	once   sync.Once
 	read   atomic.Bool
 	viewer model.Viewer
 	err    error
 	hold   atomic.Pointer[model.Viewer]
+	listed atomic.Pointer[string]
 }
 
 // errNoRequestViewer means the context lacks the viewer (requestViewer) or the authenticated
@@ -235,7 +279,7 @@ func withRequestViewer(ctx context.Context, caller model.Actor) context.Context 
 // (heldToAskReaders), and a test's viewer. A later withRequestViewer on it for a credential is
 // a second caller, and fails (errViewerCallerMismatch).
 func withHeldViewer(ctx context.Context, viewer model.Viewer) context.Context {
-	return withReadViewer(ctx, &lazyViewer{viewer: viewer})
+	return withReadViewer(ctx, &lazyViewer{viewer: viewer, held: true})
 }
 
 // withReadViewer is ctx carrying held, marked read without a read of its own.

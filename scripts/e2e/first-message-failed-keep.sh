@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Prove a refused kept-lane write cannot start a future role.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 export LEGION_E2E_REPO_ROOT="$root"

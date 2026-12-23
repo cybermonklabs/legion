@@ -65,8 +65,7 @@ The script uses the following setup:
   psql is libpq, and Dispatch reads that rebuilt string with pgx (`pgxpool.ParseConfig`), which reads the keyword/value form as libpq does: the pgx version pinned in `packages/envoy/go.mod` carries a port of libpq's parser, and `lib/loopback-dsn.sh` says what a raise of that pin moves.
   In a pod, start one without root as `docs/solutions/testing/the-real-dispatch-stack-runs-inside-a-legion-pod-with-no-postgres-no-docker-and-no-root-INFRA-42.md` says.
 
-- **NATS is a pinned `nats-server`**: `LEGION_E2E_NATS_BIN`, or v2.15.4, the version `packages/envoy` pins, which the rig builds once.
-  In an issue pod it builds into `/legion/scratch/bin`, on the issue's volume, and otherwise into the run's own directory.
+- **NATS is a pinned `nats-server`**: `LEGION_E2E_NATS_BIN`, or the one `packages/envoy` links, v2.15.4, which the rig builds on every run into the run's own directory.
   The server starts with JetStream on a port the kernel picks, as `child-adoption.sh` starts it.
 
 - **No variable of the caller's shell named `DISPATCH_*`, `ENVOY_*`, `NATS_*`, `OMP*`, `PI_*`, `PGHOSTADDR`, `PGSERVICE` or `PGSERVICEFILE` reaches any process of the run.**

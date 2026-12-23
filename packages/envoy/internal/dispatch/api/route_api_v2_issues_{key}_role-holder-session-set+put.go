@@ -13,7 +13,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Sight: sightPath,
 		Description: fmt.Sprintf("Publish the session that holds each role of this issue by session, two "+
 			"sessions of one role among them, a bearer naming its session in actor: role one of architect, planner, "+
-			"implementer, tester, reviewer and merger, a role the deployment defines or a role the issue's plan defines "+
+			"implementer, tester, reviewer and merger or a role the issue's plan defines "+
 			"(a name of the role grammar, ^[a-z][a-z0-9-]{0,31}$, other than controller), session a session id of at most %d bytes, claim the "+
 			"Legion claim token of an agent of the issue it holds the role by (named at most once, left out for a "+
 			"holder with none) and works_step whether that claim works the role's step, or [] for an issue where no "+

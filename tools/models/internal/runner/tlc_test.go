@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
-// tlcRun is what one TLC run was given: its wrapper module with the run's own name taken out,
-// its config, the directory of the transpiled module it extends, and its command line.
 type tlcRun struct {
 	wrapper, config, dir string
 	args                 []string
@@ -320,8 +318,6 @@ func TestTranspileTimeCountsOnceInTheCheckThatRanIt(t *testing.T) {
 		}
 		rows = append(rows, *row.Elapsed)
 	}
-	// The combined hold run transpiles main, the violate run reuses it, and the temporal run
-	// transpiles live.
 	if want := []time.Duration{11 * time.Second, time.Second, 11 * time.Second}; transpiles != 2 || !slices.Equal(rows, want) {
 		t.Fatalf("transpiles=%d row times %v, want 2 and %v", transpiles, rows, want)
 	}
@@ -339,8 +335,6 @@ func TestTranspileTimeCountsOnceInTheCheckThatRanIt(t *testing.T) {
 // verdict: a check with a bound shorter than the transpile passes either way, and the transpile
 // is charged to the check that ran it.
 func TestSharedTranspileHasItsOwnBoundWhicheverCheckRunsIt(t *testing.T) {
-	// The pool runs the combined hold check first, so each case runs the short-bound check in a
-	// different place in the order.
 	for _, tc := range []struct{ name, hold, violate string }{
 		{"short check first", "1s", "10s"},
 		{"long check first", "10s", "1s"},
@@ -376,7 +370,6 @@ func TestSharedTranspileHasItsOwnBoundWhicheverCheckRunsIt(t *testing.T) {
 				t.Fatalf("commands %q, want %q", commands, want)
 			}
 			rows := s.results.Rows
-			// The combined hold run transpiled the entry, so it carries that command's time.
 			if len(rows) != 2 || rows[0].Verdict.Status != verdict.Pass || rows[1].Verdict.Status != verdict.Pass ||
 				*rows[0].Elapsed != 2500*time.Millisecond || *rows[1].Elapsed != 500*time.Millisecond {
 				t.Fatalf("rows: %+v", rows)
