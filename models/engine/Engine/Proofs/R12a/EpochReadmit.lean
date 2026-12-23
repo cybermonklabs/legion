@@ -1,5 +1,7 @@
 import Engine.Proofs.R12a.EpochPrefix
 import Engine.Proofs.FairContinuation.All
+import Engine.Proofs.R12a.StopContinuation
+import Engine.Proofs.R12a.SenderReceipt
 
 namespace Engine.V7.Contracts.Proofs.R12a
 
@@ -429,5 +431,286 @@ theorem earlyReadmissionCuts (merge : OpaqueMerge.State) :
 #print axioms earlyReadmissionCuts
 
 #print axioms configuredEarlyReadmissionFork
+
+private def secondStopRequest : TerminalRequest := .stop nextKey (.person 0) 0 4
+private def secondStopFeed : StopReceipt := ⟨nextKey, .person 0, 2⟩
+
+private noncomputable def readmissionStopSubmitted (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  StopContinuation.submit (readmissionState merge bad 17) 5 secondStopRequest
+
+private noncomputable def readmissionStopCommitted (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  StopContinuation.commit (readmissionStopSubmitted merge bad) 5 nextKey grantedRow (.person 0)
+
+private noncomputable def readmissionStopBuffered (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  let s := readmissionStopCommitted merge bad
+  { s with native := s.native.ingest s.fleet.now (.stopFeed secondStopFeed) }
+
+private noncomputable def readmissionStopApplied (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  let s := readmissionStopBuffered merge bad
+  { s with fleet := NativeTiming.applyStop s.fleet ((policy bad).stopFromView s secondStopFeed)
+           gap := (policy bad).stopGap s
+           native := { s.native with pendingInput := none } }
+
+noncomputable def readmissionReleased (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  StopContinuation.releaseReservation (readmissionStopApplied merge bad) reservation
+
+theorem readmissionStopsAndReleases (merge : OpaqueMerge.State) (bad : Bool) :
+    RuleRunner.Step (policy bad) (readmissionState merge bad 17) .agent
+      (.fleet (.base (.terminal (.submit 5)))) (readmissionStopSubmitted merge bad) ∧
+    RuleRunner.Step (policy bad) (readmissionStopSubmitted merge bad) .dispatch
+      (.fleet (.base (.terminal (.answer 5)))) (readmissionStopCommitted merge bad) ∧
+    RuleRunner.Step (policy bad) (readmissionStopCommitted merge bad) .daemon (.ingress (.stopFeed secondStopFeed))
+      (readmissionStopBuffered merge bad) ∧
+    RuleRunner.Step (policy bad) (readmissionStopBuffered merge bad) .daemon (.applyStop secondStopFeed)
+      (readmissionStopApplied merge bad) ∧
+    RuleRunner.Step (policy bad) (readmissionStopApplied merge bad) .daemon (.fleet (.base (.admission (.release 4))))
+      (readmissionReleased merge bad) ∧
+    (fleet (readmissionReleased merge bad)).occupied = [] := by
+  let s := readmissionState merge bad 17
+  have found : (world s).dispatch.issues 0 = some grantedRow := by cases bad <;> exact exactGrantWorld merge
+  have phase : StopContinuation.phaseRow s 5 nextKey 0 := by
+    cases bad <;> exact ⟨rfl, rfl, rfl, rfl, grantedRow, found, rfl, rfl⟩
+  have stop := StopContinuation.terminalStopEdges (policy bad) s 5 nextKey grantedRow (.person 0) 4 {}
+    found rfl (Or.inl rfl) rfl (by intro _ denied; cases denied)
+    (by cases bad <;> rfl) (by cases bad <;> rfl) phase
+    (by cases bad <;> rfl) (by cases bad <;> rfl) (by cases bad <;> rfl) (by cases bad <;> rfl)
+    (by cases bad <;> rfl) (by cases bad <;> trivial)
+  let t := readmissionStopApplied merge bad
+  have released := StopContinuation.releaseStoppedReservation (policy bad) t reservation
+    (by cases bad <;> exact List.mem_cons_self ..)
+    ⟨grantedRow.withStop nextKey (.person 0), by cases bad <;> rfl, by decide⟩
+    (by cases bad <;> rfl) (by cases bad <;> rfl) (by cases bad <;> rfl)
+    {} (by cases bad <;> rfl) (by cases bad <;> trivial)
+  exact ⟨stop.1, stop.2.1, .ingress _ _ (by cases bad <;> rfl), .applyStop _ _ rfl,
+    released, by cases bad <;> rfl⟩
+
+#print axioms readmissionStopsAndReleases
+
+private def firstGrantPayload : RuleRunner.ReplyPayload := .grant (.committed ⟨0, 2⟩)
+private def nextGrantPayload (merge : OpaqueMerge.State) : RuleRunner.ReplyPayload :=
+  .grant (((fleet (readmitReserved merge)).admission.answer reservation).1)
+private def terminalPayload : RuleRunner.ReplyPayload := .terminal .committed
+
+private def oldRepliesDone : RuleRunner.SenderState := grantAndStop firstGrantPayload 6
+private def nextGrantDone (merge : OpaqueMerge.State) : RuleRunner.SenderState :=
+  replySettled oldRepliesDone (.grant 4) (nextGrantPayload merge)
+
+private def epochSender (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.SenderState :=
+  if n ≤ 28 then grantAndStop firstGrantPayload (n - 22)
+  else if n ≤ 31 then settleOne oldRepliesDone (.grant 4) (nextGrantPayload merge) (n - 28)
+  else settleOne (nextGrantDone merge) (.terminal 5) terminalPayload (n - 31)
+
+private def epochTag (n : Nat) : Option RuleRunner.SenderAction :=
+  if n < 22 then none
+  else if n < 28 then grantAndStopTag (n - 22)
+  else if n < 31 then settleOneTag (.grant 4) (n - 28)
+  else settleOneTag (.terminal 5) (n - 31)
+
+private def epochSenderPart (n : Nat) : Part :=
+  match epochTag n with
+  | some (.offer _) => .dispatch
+  | some (.arrive req) | some (.receive req) => RuleRunner.SenderOwner req
+  | _ => .daemon
+
+private noncomputable def epochServiceState (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) : RuleRunner.State :=
+  if n ≤ 17 then readmissionState merge bad n else
+  match n with
+  | 18 => readmissionStopSubmitted merge bad
+  | 19 => readmissionStopCommitted merge bad
+  | 20 => readmissionStopBuffered merge bad
+  | 21 => readmissionStopApplied merge bad
+  | _ => readmissionReleased merge bad
+
+private def epochServiceEvent (bad : Bool) (n : Nat) : RuleRunner.Event :=
+  if n < 17 then readmissionEvent bad n else
+  match n with
+  | 17 => .fleet (.base (.terminal (.submit 5)))
+  | 18 => .fleet (.base (.terminal (.answer 5)))
+  | 19 => .ingress (.stopFeed secondStopFeed)
+  | 20 => .applyStop secondStopFeed
+  | 21 => .fleet (.base (.admission (.release 4)))
+  | _ => (epochTag n).elim (.fleet .tick) .sender
+
+private def epochServiceOwner (n : Nat) : Part :=
+  if n < 17 then readmissionOwner n else
+  match n with
+  | 17 => .agent
+  | 18 => .dispatch
+  | 19 | 20 | 21 => .daemon
+  | _ => epochSenderPart n
+
+private theorem epochServiceCleanup (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (late : 17 ≤ n)
+    (bound : n < 22) :
+    ComposedStep (policy bad) (epochServiceState merge bad n) {} (epochServiceOwner n) (epochServiceEvent bad n)
+      none (epochServiceState merge bad (n + 1)) {} := by
+  have sample : n = 17 ∨ n = 18 ∨ n = 19 ∨ n = 20 ∨ n = 21 := by omega
+  have built := readmissionStopsAndReleases merge bad
+  rcases sample with i | i | i | i | i <;> subst n
+  · exact ⟨built.1, rfl, afterResumeUnbuffered bad (by cases bad <;> rfl)⟩
+  · exact ⟨built.2.1, rfl, afterResumeUnbuffered bad (by cases bad <;> rfl)⟩
+  · exact ⟨built.2.2.1, rfl, afterResumeUnbuffered bad (by cases bad <;> rfl)⟩
+  · cases bad <;> exact ⟨built.2.2.2.1, rfl, Or.inr (Or.inr ⟨.stopFeed secondStopFeed, rfl, rfl⟩)⟩
+  · exact ⟨built.2.2.2.2.1, rfl, afterResumeUnbuffered bad rfl⟩
+
+private theorem epochServiceFirst (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (early : n < 17) :
+    ComposedStep (policy bad) (epochServiceState merge bad n) {} (epochServiceOwner n) (epochServiceEvent bad n)
+      none (epochServiceState merge bad (n + 1)) {} := by
+  have first : epochServiceState merge bad n = readmissionState merge bad n := ite_eq_left (by omega)
+  have next : epochServiceState merge bad (n + 1) = readmissionState merge bad (n + 1) := ite_eq_left (by omega)
+  have part : epochServiceOwner n = readmissionOwner n := ite_eq_left early
+  have label : epochServiceEvent bad n = readmissionEvent bad n := ite_eq_left early
+  rw [first, next, part, label]
+  exact readmissionPrefixStep merge bad n early
+
+noncomputable def stoppedReadmissionPrefix (merge : OpaqueMerge.State) (bad : Bool) :
+    FairContinuation.Prefix (policy bad) 22 where
+  state := epochServiceState merge bad
+  sender _ := {}
+  owner := epochServiceOwner
+  event := epochServiceEvent bad
+  senderEvent _ := none
+  valid n within :=
+    if early : n < 17 then epochServiceFirst merge bad n early
+    else epochServiceCleanup merge bad n (by omega) within
+
+#print axioms stoppedReadmissionPrefix
+
+private theorem readmissionReceiptsPresent (merge : OpaqueMerge.State) (bad : Bool) :
+    let s := readmissionReleased merge bad
+    RuleRunner.DurableReply s (.grant 3) = some firstGrantPayload ∧
+    RuleRunner.DurableReply s (.terminal 2) = some terminalPayload ∧
+    RuleRunner.DurableReply s (.grant 4) = some (nextGrantPayload merge) ∧
+    RuleRunner.DurableReply s (.terminal 5) = some terminalPayload ∧
+    RuleRunner.RequestRecorded s (.grant 3) ∧ RuleRunner.RequestRecorded s (.terminal 2) ∧
+    RuleRunner.RequestRecorded s (.grant 4) ∧ RuleRunner.RequestRecorded s (.terminal 5) := by
+  let s := readmissionReleased merge bad
+  have oldGrant : (fleet s).grants 3 = some oldReservation := by cases bad <;> rfl
+  have oldStop : (fleet s).finalRequests 2 = some (.stop oldKey (.person 0) 0 3) := by cases bad <;> rfl
+  have newGrant : (fleet s).grants 4 = some reservation := by cases bad <;> rfl
+  have newStop : (fleet s).finalRequests 5 = some secondStopRequest := by cases bad <;> rfl
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · cases bad <;> rfl
+  · cases bad <;> rfl
+  · cases bad <;> rfl
+  · cases bad <;> rfl
+  · intro absent; cases oldGrant.symm.trans absent
+  · intro absent; cases oldStop.symm.trans absent
+  · intro absent; cases newGrant.symm.trans absent
+  · intro absent; cases newStop.symm.trans absent
+
+private theorem readmissionSettledSample (merge : OpaqueMerge.State) (bad : Bool) (n : Nat)
+    (first : 22 ≤ n) (last : n < 34) :
+    ComposedStep (policy bad) (readmissionReleased merge bad) (epochSender merge n) (epochSenderPart n)
+      ((epochTag n).elim (.fleet .tick) .sender) (epochTag n)
+      (readmissionReleased merge bad) (epochSender merge (n + 1)) := by
+  let s := readmissionReleased merge bad
+  obtain ⟨firstGrant, firstStop, secondGrant, secondStop, oldGrantSeen, oldStopSeen, newGrantSeen, newStopSeen⟩ :=
+    readmissionReceiptsPresent merge bad
+  have clear : s.native.pendingInput = none := by cases bad <;> rfl
+  if old : n < 28 then
+    have owned : epochSenderPart n = grantAndStopOwner (n - 22) := by
+      simp only [epochSenderPart, epochTag, show ¬ n < 22 by omega, old, ite_false, ite_true, grantAndStopOwner]
+    rw [owned]
+    simpa only [epochSender, epochTag, show n ≤ 28 by omega, show n + 1 ≤ 28 by omega,
+      show ¬ n < 22 by omega, old, ite_false, ite_true, show n + 1 - 22 = (n - 22) + 1 by omega,
+      grantAndStopEvent] using grantAndStopEdges (policy bad) s firstGrantPayload clear
+      oldGrantSeen oldStopSeen firstGrant firstStop (n - 22) (by omega)
+  else if new : n < 31 then
+    have current : epochSender merge n = settleOne oldRepliesDone (.grant 4) (nextGrantPayload merge) (n - 28) := by
+      by_cases boundary : n = 28
+      · subst n; rfl
+      · simp only [epochSender, show ¬ n ≤ 28 by omega, show n ≤ 31 by omega, ite_false, ite_true]
+    have next : epochSender merge (n + 1) =
+        settleOne oldRepliesDone (.grant 4) (nextGrantPayload merge) ((n - 28) + 1) := by
+      simp only [epochSender, show ¬ n + 1 ≤ 28 by omega, show n + 1 ≤ 31 by omega,
+        show n + 1 - 28 = (n - 28) + 1 by omega, ite_false, ite_true]
+    have tagged : epochTag n = settleOneTag (.grant 4) (n - 28) := by
+      simp only [epochTag, show ¬ n < 22 by omega, old, new, ite_false, ite_true]
+    have part : epochSenderPart n = settleOnePart (.grant 4) (n - 28) := by
+      unfold epochSenderPart
+      rw [tagged]
+      have below : n - 28 < 3 := by omega
+      generalize n - 28 = k at *
+      rcases k with _ | _ | _ | k <;> first | rfl | omega
+    rw [current, next, part, tagged]
+    exact settleOneEdge (policy bad) s oldRepliesDone (.grant 4) (nextGrantPayload merge) clear
+      (by intro _ h; cases h) newGrantSeen secondGrant rfl rfl rfl (n - 28) (by omega)
+  else
+    have current : epochSender merge n = settleOne (nextGrantDone merge) (.terminal 5) terminalPayload (n - 31) := by
+      by_cases boundary : n = 31
+      · subst n; rfl
+      · simp only [epochSender, show ¬ n ≤ 28 by omega, show ¬ n ≤ 31 by omega, ite_false]
+    have next : epochSender merge (n + 1) =
+        settleOne (nextGrantDone merge) (.terminal 5) terminalPayload ((n - 31) + 1) := by
+      simp only [epochSender, show ¬ n + 1 ≤ 28 by omega, show ¬ n + 1 ≤ 31 by omega,
+        show n + 1 - 31 = (n - 31) + 1 by omega, ite_false]
+    have tagged : epochTag n = settleOneTag (.terminal 5) (n - 31) := by
+      simp only [epochTag, show ¬ n < 22 by omega, old, new, ite_false]
+    have part : epochSenderPart n = settleOnePart (.terminal 5) (n - 31) := by
+      unfold epochSenderPart
+      rw [tagged]
+      have below : n - 31 < 3 := by omega
+      generalize n - 31 = k at *
+      rcases k with _ | _ | _ | k <;> first | rfl | omega
+    rw [current, next, part, tagged]
+    exact settleOneEdge (policy bad) s (nextGrantDone merge) (.terminal 5) terminalPayload clear
+      (by intro _ h; cases h) newStopSeen secondStop rfl rfl rfl (n - 31) (by omega)
+
+#print axioms readmissionSettledSample
+
+private theorem epochServiceReleasedFrame (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (late : 22 ≤ n) :
+    epochServiceState merge bad n = readmissionReleased merge bad := by
+  unfold epochServiceState
+  rw [ite_eq_right (by omega)]
+  split <;> first | rfl | omega
+
+private theorem epochFullStep (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (within : n < 34) :
+    ComposedStep (policy bad) (epochServiceState merge bad n) (epochSender merge n)
+      (epochServiceOwner n) (epochServiceEvent bad n) (epochTag n)
+      (epochServiceState merge bad (n + 1)) (epochSender merge (n + 1)) := by
+  if early : n < 22 then
+    have move : ComposedStep (policy bad) (epochServiceState merge bad n) {} (epochServiceOwner n)
+        (epochServiceEvent bad n) none (epochServiceState merge bad (n + 1)) {} :=
+      (stoppedReadmissionPrefix merge bad).valid n early
+    have left : epochSender merge n = {} := by
+      simp only [epochSender, show n ≤ 28 by omega, show n - 22 = 0 by omega, ite_true, grantAndStop]
+    have right : epochSender merge (n + 1) = {} := by
+      simp only [epochSender, show n + 1 ≤ 28 by omega, show n + 1 - 22 = 0 by omega, ite_true, grantAndStop]
+    have silent : epochTag n = none := ite_eq_left early
+    rw [left, right, silent]
+    exact move
+  else
+    have s := epochServiceReleasedFrame merge bad n (by omega)
+    have t := epochServiceReleasedFrame merge bad (n + 1) (by omega)
+    have owner : epochServiceOwner n = epochSenderPart n := by
+      unfold epochServiceOwner
+      rw [ite_eq_right (by omega)]
+      split <;> first | rfl | omega
+    have event : epochServiceEvent bad n = (epochTag n).elim (.fleet .tick) .sender := by
+      unfold epochServiceEvent
+      rw [ite_eq_right (by omega)]
+      split <;> first | rfl | omega
+    rw [s, t, owner, event]
+    exact readmissionSettledSample merge bad n (by omega) within
+
+noncomputable def settledReadmissionPrefix (merge : OpaqueMerge.State) (bad : Bool) :
+    FairContinuation.Prefix (policy bad) 34 where
+  state := epochServiceState merge bad
+  sender := epochSender merge
+  owner := epochServiceOwner
+  event := epochServiceEvent bad
+  senderEvent := epochTag
+  valid := epochFullStep merge bad
+
+def settledReadmissionScript : Nat → Option Input
+  | 17 => some (.agent (.base (.terminal (.submit 5))))
+  | 19 => some (.stopFeed secondStopFeed)
+  | 23 => some (.senderAccepted (.grant 3))
+  | 26 => some (.senderAccepted (.terminal 2))
+  | 29 => some (.senderAccepted (.grant 4))
+  | 32 => some (.senderAccepted (.terminal 5))
+  | n => readmissionPrefixScript n
+
+#print axioms settledReadmissionPrefix
 
 end Engine.V7.Contracts.Proofs.R12a

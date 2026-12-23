@@ -534,7 +534,7 @@ theorem replayReleasedAttempts (merge : OpaqueMerge.State) (bad : Bool) (id : Se
   cases bad
   · change (incoming id).map (fun a => if NativeTiming.retires firstStopReceipt a then { a with phase := .ended } else a) = _
     rw [initial]
-    by_cases same : id = 3 <;> simp [same, NativeTiming.retires, firstStopReceipt]
+    by_cases same : id = 3 <;> simp [same, NativeTiming.retires, firstStopReceipt] <;> rfl
   · change (if id = 3 then some (⟨⟨0, 0⟩, .architect, .ended⟩ : Attempt)
       else (incoming id).map (fun a =>
         if NativeTiming.retires ((policy true).stopFromView (buffered merge) firstStopReceipt) a then
