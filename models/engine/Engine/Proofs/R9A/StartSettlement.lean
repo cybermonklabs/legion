@@ -76,6 +76,27 @@ theorem readyReceiptSettlesSent (r : Runner Original) (input : InputTrace) (n id
   have seen : Seen r n (.connected id) := by change timedEvent (r.event n) = _; rw [taken]; rfl
   exact ⟨ticket, pending, Or.inl ⟨seen, sent, pending.2.1, running⟩⟩
 
+private theorem recoveredSettlesExactly {rules : Rules} {s t : RuleRunner.State} {p id}
+    (move : RuleRunner.Step rules s p (.recoverReady id) t) :
+    ∃ ticket, (timed s).pending id ticket ∧ (timed s).sent id = some () ∧
+      (world t).daemon.attempts id = some ⟨ticket.key, ticket.role, .running⟩ := by
+  cases move
+  expose_names
+  refine ⟨frame.ticket, live.1, live.2.1, ?_⟩
+  have exactAttempt := receivedAttempt receives live.1.2.2
+  by_cases worker : frame.ticket.role = .worker <;> simpa [NativeTiming.acceptReady, worker] using exactAttempt
+
+/-- Boot recovery applies the original saved ready frame to its exact sent
+ticket, even if the clock passed the first-turn deadline while crashed. -/
+theorem recoveredReadySettlesSent (r : Runner Original) (input : InputTrace) (n id : Nat)
+    (taken : r.event n = .recoverReady id) :
+    ∃ ticket, (timed (r.state n)).pending id ticket ∧ StartSettled r (project r input) n id ticket := by
+  obtain ⟨ticket, pending, sent, running⟩ :=
+    recoveredSettlesExactly (r.nativeStepAt n _ taken (by intro a impossible; cases impossible))
+  have seen : Seen r n (.connected id) := by change timedEvent (r.event n) = _; rw [taken]; rfl
+  exact ⟨ticket, pending, Or.inl ⟨seen, sent, pending.2.1, running⟩⟩
+
+#print axioms recoveredReadySettlesSent
 #print axioms readyReceiptSettlesSent
 
 #print axioms queueExpirySettlesUnsent

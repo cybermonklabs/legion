@@ -150,6 +150,9 @@ private theorem nativeTracks {s t : RuleRunner.State} {p e} (step : RuleRunner.S
     · exact timedTrack m tracked
     · exact observationTracks o tracked
   case acceptReady => exact keepsReady (by assumption) (by assumption) tracked
+  case recoverReady =>
+    have ready := ‹RuleRunner.State.validReady s _ _›
+    exact keepsReady (by assumption) ready.1 tracked
   case applyStop => exact stopsKeepTracks tracked _
   case expireQueue =>
     expose_names

@@ -100,6 +100,10 @@ private theorem nativeAtomic {s t : RuleRunner.State} {p e} (step : RuleRunner.S
     cases ‹Move _ .daemon (.receiveRunning _) _›
     simp only [world, NativeTiming.acceptReady]
     split <;> exact unchanged rfl
+  case recoverReady =>
+    cases ‹Move _ .daemon (.receiveRunning _) _›
+    simp only [world, NativeTiming.acceptReady]
+    split <;> exact unchanged rfl
   case workerClock =>
     cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;>
       simp only [RuleRunner.Rules.afterWorkerClock] <;> try exact unchanged rfl
