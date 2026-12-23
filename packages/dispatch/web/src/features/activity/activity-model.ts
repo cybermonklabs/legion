@@ -1,3 +1,4 @@
+import type { ArchitectEngineEvent } from "@legion/contracts/dispatch-api";
 import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
 
 import type { Actor, DispatchEvent } from "../../api/types";
@@ -401,6 +402,7 @@ function describe(
     case "plan.recorded":
       return `recorded event ${event.type}`;
   }
+  return `recorded event ${(event satisfies ArchitectEngineEvent).type}`;
 }
 
 /** One event of the issue's history as the Activity tab lists it, with the dividers that break

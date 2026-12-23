@@ -258,6 +258,7 @@ import { engineGoOutputs } from "./gen-go-engine";
 import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
 import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
+import { renderArchitectEvents } from "./gen-ts-engine-events";
 import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
 import { renderDispatchTools } from "./gen-go-tools";
 import { goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
@@ -2245,6 +2246,11 @@ const outputs = [
     language: "go",
   },
   ...(await engineGoOutputs()),
+  {
+    path: resolve(import.meta.dir, "../src/dispatch-engine-events.generated.ts"),
+    rendered: await renderArchitectEvents(),
+    language: "ts",
+  },
 ] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" }[];
 
 // Removed tools and the old aggregate must not survive a regeneration.

@@ -19,6 +19,20 @@ Run each from this directory.
   a default developer `bun install` at the repository root runs it through the root `package.json`'s postinstall.
   CI installs pass `--ignore-scripts` and use explicit producers.
 
+## Engine event schema
+
+Edit `schemas/engine-events.schema.json` by hand. `EngineSubjectEvent` selects the forms
+allowed on `notifications.dispatch.engine.*.>` for live delivery and replay. An empty
+`.engine` definition does not publish on that subject; only its `.architect` form is sent.
+
+The payload parity test compares the full ask answer and check state payloads with
+`AskAnsweredEventPayloadSchema` and `CheckStateChangedEventPayloadSchema`. If the test
+fails after a source schema changes, use its expected payload to update the JSON Schema.
+
+`bun run gen:go` writes the shared Go types to `packages/envoy/engineevent` and the
+TypeScript architect payload types to `src/dispatch-engine-events.generated.ts`. Both Go
+consumers round-trip the examples in `fixtures/engine-events/`.
+
 ## Generated files
 
 Change the source and regenerate; never edit these by hand.
@@ -39,15 +53,6 @@ Change the source and regenerate; never edit these by hand.
   `listenerwire/native/subjects_generated.go`, `records_generated.go` and `frames_generated.go`
   (the words and bounds of `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`),
   and here `src/block-schema.generated.ts` and `src/envelope.generated.ts`.
-
-- `schemas/engine-events.schema.json` defines two forms of each event. `EngineSubjectEvent`
-  selects the forms allowed on `notifications.dispatch.engine.*.>` for live delivery and replay.
-  An empty `.engine` definition does not publish on that subject; only its `.architect` form is sent.
-  Tests compare the full ask answer and check state payloads with `AskAnsweredEventPayloadSchema`
-  and `CheckStateChangedEventPayloadSchema`. The Go generator reads but does not rewrite this schema.
-  `gen-go.ts` writes one file per `schemas/engine-*.schema.json` into the public
-  `packages/envoy/engineevent` package, which both Dispatch and the daemon import. The package
-  and the daemon's intake tests round-trip the examples in `fixtures/engine-events/`.
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.

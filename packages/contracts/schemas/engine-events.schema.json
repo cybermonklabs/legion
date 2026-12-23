@@ -2708,7 +2708,20 @@
               "properties": {
                 "session": { "anyOf": [{ "$ref": "#/$defs/SessionKey" }, { "type": "null" }] },
                 "agent_key": { "anyOf": [{ "$ref": "#/$defs/AgentKey" }, { "type": "null" }] }
-              }
+              },
+              "oneOf": [
+                {
+                  "properties": {
+                    "session": { "$ref": "#/$defs/SessionKey" },
+                    "agent_key": { "$ref": "#/$defs/AgentKey" }
+                  },
+                  "required": ["session", "agent_key"]
+                },
+                {
+                  "properties": { "session": { "type": "null" }, "agent_key": { "type": "null" } },
+                  "required": ["session", "agent_key"]
+                }
+              ]
             },
             "summary": { "type": "string" },
             "evidence_link": { "type": "string", "format": "uri" },
@@ -2804,7 +2817,20 @@
               "properties": {
                 "session": { "anyOf": [{ "$ref": "#/$defs/SessionKey" }, { "type": "null" }] },
                 "agent_key": { "anyOf": [{ "$ref": "#/$defs/AgentKey" }, { "type": "null" }] }
-              }
+              },
+              "oneOf": [
+                {
+                  "properties": {
+                    "session": { "$ref": "#/$defs/SessionKey" },
+                    "agent_key": { "$ref": "#/$defs/AgentKey" }
+                  },
+                  "required": ["session", "agent_key"]
+                },
+                {
+                  "properties": { "session": { "type": "null" }, "agent_key": { "type": "null" } },
+                  "required": ["session", "agent_key"]
+                }
+              ]
             },
             "summary": { "type": "string" },
             "evidence_link": { "type": "string", "format": "uri" },

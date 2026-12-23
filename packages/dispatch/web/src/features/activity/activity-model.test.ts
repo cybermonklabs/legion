@@ -456,16 +456,19 @@ test("a thread follower change says who followed or left the thread", () => {
 // The Activity tab reads the issue's events with no check of the type, so an event a later build
 // of Dispatch added reaches its list too. It reads as its type, as the server wrote it, and the
 // list holds its line beside every other.
-test("an event of a type this build does not know reads as its type", () => {
-  const event = {
-    ...projectEvent,
-    issue_key: "CORE-1",
-    payload: { artifact: { id: "artifact-3", name: "Launch notes" } },
-    type: "artifact.archived",
-  } as unknown as DispatchEvent;
-  expect(activityDescription(event)).toEqual(["recorded event artifact.archived"]);
-  const items = buildActivityItems({ events: [event], lastReadSeq: 1, today: "2026-10-25" });
-  expect(items.flatMap((item) => (item.kind === "event" ? [item.description] : []))).toEqual([
-    ["recorded event artifact.archived"],
-  ]);
-});
+test.each(["artifact.archived", "work.report_recorded"])(
+  "%s reads as its type without a custom description",
+  (type) => {
+    const event = {
+      ...projectEvent,
+      issue_key: "CORE-1",
+      payload: { artifact: { id: "artifact-3", name: "Launch notes" } },
+      type,
+    } as unknown as DispatchEvent;
+    expect(activityDescription(event)).toEqual([`recorded event ${type}`]);
+    const items = buildActivityItems({ events: [event], lastReadSeq: 1, today: "2026-10-25" });
+    expect(items.flatMap((item) => (item.kind === "event" ? [item.description] : []))).toEqual([
+      [`recorded event ${type}`],
+    ]);
+  }
+);

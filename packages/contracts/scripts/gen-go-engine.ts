@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 
-interface Node {
+export interface Node {
   readonly $ref?: string;
   readonly type?: string;
   readonly format?: string;
@@ -14,7 +14,7 @@ interface Node {
   readonly oneOf?: readonly Node[];
 }
 
-type Definitions = Record<string, Node>;
+export type Definitions = Record<string, Node>;
 const schemaDir = resolve(import.meta.dir, "../schemas");
 const outputDir = resolve(import.meta.dir, "../../envoy/engineevent");
 

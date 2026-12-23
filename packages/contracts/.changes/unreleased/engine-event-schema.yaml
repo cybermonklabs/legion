@@ -1,5 +1,5 @@
 kind: Added
-body: One schema defines Dispatch's engine events and their full issue copies. Dispatch and the daemon import the same generated Go package. A null model in an architect's session request means the runtime selects the model at checkout.
+body: One schema defines Dispatch's engine events and their full issue copies. Dispatch and the daemon import the same generated Go package. A null model in an architect's session request means the runtime selects the model at checkout. Dispatch recognizes architect events in its event types and classifies them for text-version search before producers publish them.
 time: 2026-12-23T03:23:07Z
 custom:
     Issue: INFRA-3570

@@ -40,6 +40,7 @@ const generated = [
   output,
   envelopeOutput,
   resolve(import.meta.dir, "../src/envelope.generated.ts"),
+  resolve(import.meta.dir, "../src/dispatch-engine-events.generated.ts"),
   resolve(import.meta.dir, "../../envoy/listenerwire/native/envelope_generated.go"),
   ...dispatchToolsOutput,
   blockSchemaOutput,

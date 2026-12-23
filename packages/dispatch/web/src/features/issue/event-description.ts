@@ -6,6 +6,7 @@ import type {
   IssuePullRequestClosedEventPayload,
   MessageDeliveryEventPayload,
 } from "@legion/contracts";
+import type { ArchitectEngineEvent } from "@legion/contracts/dispatch-api";
 import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
 import type { DispatchEvent } from "../../api/types";
 import {
@@ -449,5 +450,5 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "plan.recorded":
       return `Event recorded: ${event.type}`;
   }
-  return event satisfies never;
+  return `Event recorded: ${(event satisfies ArchitectEngineEvent).type}`;
 }
