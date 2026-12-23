@@ -21,11 +21,14 @@
 -- One new table: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes it, so it rolls beside this one (internal/dispatch/store/README.md,
 -- "Rolling releases"). A release that brings the recorded runs to a cancel already on applies this
--- migration at its boot. While it rolls, a process of the build before records no run, so a run
+-- migration before any of its processes serves: at each process's boot or, where that release has
+-- `envoy-dispatch migrate` and the deployment runs it before the rollout (DISPATCH_MIGRATE_STEP
+-- on), in that run. While it rolls, a process of the build before records no run, so a run
 -- whose deliveries such a process took has no row: an event lists the runs from GitHub where that
 -- run is its asking run, or the run of a destroyed head no other row names, and otherwise leaves
 -- that run to CI, as for a lost delivery. A rollback to that build leaves the table, which that
 -- build neither reads nor writes.
+-- replaces: 20261216092429_merge_group_cancel_runs.up.sql sha256:77cc8fa1d8179faf024c825bdff9dc56dd5668877b708df18adbd8553f489e34
 create table merge_group_cancel_runs (
     repo text not null,
     workflow text not null,

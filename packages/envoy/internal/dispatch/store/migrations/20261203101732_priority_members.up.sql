@@ -77,9 +77,11 @@
 -- 20261206010102 is done too, then with the fields the table stores (`priorityReadQuery`,
 -- `prioritySummaryQuery`), all in `internal/dispatch/api/priority_queries.go`. Before `done` is
 -- true, and at a cut (`as_of`) for reads that support it, they use the walking statements.
--- `TestThePrioritiesReadAnswersAsTheMergeBaseAnswers` in `internal/dispatch/api` compares the three
--- paths byte for byte. Each process reads the record on its first live priority read, at most once
--- a second thereafter while not done, and caches a done result for its life.
+-- `TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns` and
+-- `TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill` in
+-- `internal/dispatch/api` hold the three paths to one answer, byte for byte. Each process reads the
+-- record on its first live priority read, at most once a second thereafter while not done, and
+-- caches a done result for its life.
 --
 -- `graphcensus.CensusPriorityMembers` compares the table with the read's own
 -- `prioritystore.AdvancesMemberWalk`, and, since the fields of 20261206010100, each row's stored

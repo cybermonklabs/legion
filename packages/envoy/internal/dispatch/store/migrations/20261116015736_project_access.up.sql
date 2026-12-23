@@ -8,9 +8,12 @@
 -- A Dispatch project can be private, so that only its people and its agents see it. This
 -- migration stores what that rule reads (internal/dispatch/access, access.go):
 --
--- - projects.owner, a non-empty lowercase login (its check): the person who changes the project's
--- access list and its visibility once a route serves those changes, which none does yet
--- (model.ProjectAccess). No foreign key holds it: a project is never left without one by a write
+-- - projects.owner, a non-empty lowercase login (its check): the person who, beside a deployment
+-- administrator (DISPATCH_ADMINS), changes the project's visibility and owner through
+-- PUT /api/v2/projects/{key}/access (a switch to private is refused, 409
+-- PRIVATE_SWITCH_UNAVAILABLE), and the persons on its access list through PUT and DELETE
+-- /api/v2/projects/{key}/access/persons/{email} (model.ProjectAccess). No foreign key holds it: a
+-- project is never left without one by a write
 -- (projects_owner_kept, below), and a project the fill cannot give one is named at boot by
 -- projectowners.EnsureProjectOwners, which DISPATCH_PROJECT_OWNER_FALLBACK or `envoy-dispatch
 -- project-owner` repairs (`docs/site/src/content/docs/dispatch/server/project-ownership.md`). -
