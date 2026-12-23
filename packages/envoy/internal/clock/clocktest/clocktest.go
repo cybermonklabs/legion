@@ -740,20 +740,56 @@ func (t *timer) drainLocked() {
 
 // withDeadline is a deadline context on the fake at the moment due names, which ends there with
 // context.DeadlineExceeded as its error and cause as its cause.
+//
+// A deadline context of the same fake above it (aboveOf) whose deadline comes at that moment or
+// before ends it first, so it arms no timer, as context.WithDeadline arms none under a parent
+// whose deadline is earlier: its end is that deadline's, with that deadline's cause, however far
+// one move goes past both. Its due is then the one above, which a deadline context made under it
+// reads in turn.
 func (c *Fake) withDeadline(parent context.Context, due func(now time.Time) time.Time, cause error) (context.Context, context.CancelFunc) {
 	inner, cancelInner := context.WithCancelCause(parent)
-	ctx := &deadlineContext{Context: inner, cancelInner: cancelInner, done: make(chan struct{})}
-	ctx.timer = &timer{fake: c, f: func() { ctx.end(context.DeadlineExceeded, cause) }}
+	ctx := &deadlineContext{Context: inner, cancelInner: cancelInner, above: aboveOf(parent, c), done: make(chan struct{})}
+	ctx.timer = &timer{fake: c, f: func() {
+		// An end that came above it first, also in the move that reached this deadline, is
+		// its end, as the context package orders the two.
+		ctx.settle()
+		ctx.end(context.DeadlineExceeded, cause)
+	}}
 	cancel := func() { ctx.end(context.Canceled, context.Canceled) }
 	// A parent already ended ends the context with its own error, before a deadline already
 	// reached could, as context.WithDeadline orders the two.
-	if err := inner.Err(); err != nil {
-		ctx.end(err, context.Cause(inner))
+	if ctx.settle(); ctx.ended() {
 		return ctx, cancel
 	}
-	c.arm(ctx.timer, due)
+	c.mu.Lock()
+	ctx.due = due(c.nowLocked())
+	fire := func() {}
+	if ctx.above != nil && !ctx.above.due.After(ctx.due) {
+		ctx.due = ctx.above.due
+	} else {
+		fire = c.placeLocked(ctx.timer, ctx.due)
+	}
+	c.mu.Unlock()
+	fire()
 	context.AfterFunc(inner, func() { ctx.end(inner.Err(), context.Cause(inner)) })
 	return ctx, cancel
+}
+
+// fakeDeadlineKey is the key a deadline context of a fake answers with itself (Value), so one made
+// under it finds it (aboveOf).
+type fakeDeadlineKey struct{}
+
+// aboveOf is the nearest deadline context of c above parent, parent included, nil where none is:
+// one of another fake, whose moments are not c's, is passed over.
+func aboveOf(parent context.Context, c *Fake) *deadlineContext {
+	for v := parent.Value(fakeDeadlineKey{}); v != nil; {
+		above := v.(*deadlineContext)
+		if above.timer.fake == c {
+			return above
+		}
+		v = above.Context.Value(fakeDeadlineKey{})
+	}
+	return nil
 }
 
 // deadlineContext is a context that ends at a deadline on a Fake. inner, the embedded context,
@@ -765,11 +801,20 @@ func (c *Fake) withDeadline(parent context.Context, due func(now time.Time) time
 // caller that looks after the parent's cancel returned sees this context ended too, as it would
 // a context.WithDeadline's: the end context.AfterFunc runs comes on a goroutine of its own, and
 // a publish that read Err before that goroutine ran would send what its cancel meant to stop.
+// The end of above, the nearest deadline context of the same fake above it, reaches inner only
+// through the context package's watch of above's Done, a goroutine too, so Done, Err and its timer
+// read above's end as well (settle): an end above it is its end before its own deadline's, as the
+// context package's synchronous cancel of a child makes it.
 type deadlineContext struct {
 	context.Context
 	cancelInner context.CancelCauseFunc
 	timer       *timer
+	above       *deadlineContext
 	done        chan struct{}
+	// due is the moment, of the fake's own, at which it ends by a deadline: its own, or the
+	// earlier one of above, where its timer is never armed. Set under the fake's lock before the
+	// context is returned, and read under it by a deadline context made under this one.
+	due time.Time
 
 	mu     sync.Mutex
 	ending bool
@@ -777,22 +822,59 @@ type deadlineContext struct {
 }
 
 func (ctx *deadlineContext) Done() <-chan struct{} {
-	ctx.endWithParent()
+	ctx.settle()
 	return ctx.done
 }
 
 func (ctx *deadlineContext) Err() error {
-	ctx.endWithParent()
+	ctx.settle()
 	ctx.mu.Lock()
 	defer ctx.mu.Unlock()
 	return ctx.err
 }
 
-// endWithParent ends the context with its parent's error once the parent has ended.
-func (ctx *deadlineContext) endWithParent() {
+// Value answers fakeDeadlineKey with the context itself, and every other key as inner does.
+func (ctx *deadlineContext) Value(key any) any {
+	if key == (fakeDeadlineKey{}) {
+		return ctx
+	}
+	return ctx.Context.Value(key)
+}
+
+// settle ends the context with an end that already came above it: its parent's, which reaches
+// inner at once from a context of the context package's, or else that of above, settled first so
+// an end further up reaches it, with above's error and cause.
+func (ctx *deadlineContext) settle() {
 	if err := ctx.Context.Err(); err != nil {
 		ctx.end(err, context.Cause(ctx.Context))
+		return
 	}
+	if ctx.above == nil {
+		return
+	}
+	ctx.above.settle()
+	if err, ended := ctx.above.result(); ended {
+		ctx.end(err, context.Cause(ctx.above))
+	}
+}
+
+// ended is whether the context's end has begun.
+func (ctx *deadlineContext) ended() bool {
+	ctx.mu.Lock()
+	defer ctx.mu.Unlock()
+	return ctx.ending
+}
+
+// result is the context's error and true once its end has begun, read once that end closed Done,
+// and false while it has not begun.
+func (ctx *deadlineContext) result() (error, bool) {
+	if !ctx.ended() {
+		return nil, false
+	}
+	<-ctx.done
+	ctx.mu.Lock()
+	defer ctx.mu.Unlock()
+	return ctx.err, true
 }
 
 // end ends the context once, with err as its error and cause as its cause: the cause is set on

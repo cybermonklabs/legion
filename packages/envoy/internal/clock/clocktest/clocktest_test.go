@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -172,9 +173,9 @@ func TestWithTimeoutCauseEndsAsTheContextPackagesDoes(t *testing.T) {
 // its deadline with context.DeadlineExceeded as its error and the cause it was given, or
 // context.DeadlineExceeded as its cause too when that cause is nil; with context.Canceled as both
 // once its cancel runs first; and with its parent's error and cause where the parent's earlier
-// deadline ends it, also once its own deadline has passed, which is how mergewindow's ask tells
-// the pass's deadline from a parent's. The real clock's deadlines here are a millisecond or two,
-// each waited for on its own Done.
+// deadline ends it, though one move of the fake goes past both deadlines, which is how
+// mergewindow's ask tells the pass's deadline from a parent's. The real clock's deadlines here
+// are a millisecond or two, each waited for on its own Done.
 func TestWithDeadlineCauseEndsAsTheContextPackagesDoes(t *testing.T) {
 	cause := errors.New("the pass's deadline")
 	type ending = contextEnding
@@ -236,9 +237,8 @@ func TestWithDeadlineCauseEndsAsTheContextPackagesDoes(t *testing.T) {
 	defer cancel()
 	fakeChild, cancel := fake.WithDeadlineCause(fakeParent, fake.Now().Add(2*time.Minute), cause)
 	defer cancel()
-	fake.Advance(time.Minute)
+	fake.Advance(3 * time.Minute)
 	testwait.Receive(t, "the fake's context under a parent's earlier deadline", fakeChild.Done())
-	fake.Advance(time.Minute)
 	want = ending{context.DeadlineExceeded, context.DeadlineExceeded}
 	if got := ended(realChild); got != want {
 		t.Errorf("the real clock's context under a parent's earlier deadline ended %+v past its own, want the parent's %+v", got, want)
@@ -246,6 +246,104 @@ func TestWithDeadlineCauseEndsAsTheContextPackagesDoes(t *testing.T) {
 	if got := ended(fakeChild); got != want {
 		t.Errorf("the fake's context under a parent's earlier deadline ended %+v past its own, want the parent's %+v, as the real clock's does", got, want)
 	}
+}
+
+// One move of the fake past a parent's earlier deadline and its child's later one gives the child
+// the parent's end, its error and its cause, as context.WithDeadlineCause's child under an earlier
+// parent has, on each fake (New, Held, and WithNow over a New): the deep review's seed of #12464
+// (its run daemon-go-20261223T101107Z-5864f0d6a035-6c68f3ad66dd148f, where the child took its own
+// later cause at the first try on each of the three). It runs on one processor, where the context
+// package's watch of the parent, a goroutine, cannot run inside the move. Each case also holds:
+//   - deadlines at the same moment: the parent's end wins.
+//   - a context of the context package's between them: the child still takes the parent's.
+//   - a grandparent's deadline before a parent's and a child's later than it: the grandparent's.
+//   - a parent cancelled before the move: the child ends cancelled, not at its deadline.
+//   - control: a child whose own deadline is the earlier one ends with its own cause.
+func TestAParentsEarlierDeadlineEndsItsChildAcrossOneMove(t *testing.T) {
+	defer runtimeGOMAXPROCS(1)()
+	parentCause, childCause := errors.New("the parent's earlier deadline"), errors.New("the child's later deadline")
+	type ending = contextEnding
+	// betweenKey names a value of a context of the context package's between parent and child.
+	type betweenKey struct{}
+	ended := func(ctx context.Context) ending { return ending{ctx.Err(), context.Cause(ctx)} }
+	for _, fakes := range []struct {
+		name string
+		make func() (*clocktest.Fake, clock.Clock)
+	}{
+		{"New", func() (*clocktest.Fake, clock.Clock) { f := clocktest.New(epoch); return f, f }},
+		{"Held", func() (*clocktest.Fake, clock.Clock) { f := clocktest.Held(); return f, f }},
+		{"WithNow", func() (*clocktest.Fake, clock.Clock) {
+			f := clocktest.New(epoch)
+			return f, clocktest.WithNow(f, f.Now)
+		}},
+	} {
+		t.Run(fakes.name, func(t *testing.T) {
+			f, c := fakes.make()
+			for _, row := range []struct {
+				name string
+				// child makes the child under the parent, whose deadline is at parentAt.
+				child    func(parent context.Context, start time.Time) (context.Context, context.CancelFunc)
+				parentAt time.Duration
+				// cancelParent cancels the parent before the move.
+				cancelParent bool
+				want         ending
+			}{
+				{name: "the deep review's seed: the parent at 1m, the child at 2m", parentAt: time.Minute,
+					child: func(p context.Context, s time.Time) (context.Context, context.CancelFunc) {
+						return c.WithDeadlineCause(p, s.Add(2*time.Minute), childCause)
+					}, want: ending{context.DeadlineExceeded, parentCause}},
+				{name: "both at 1m", parentAt: time.Minute,
+					child: func(p context.Context, s time.Time) (context.Context, context.CancelFunc) {
+						return c.WithDeadlineCause(p, s.Add(time.Minute), childCause)
+					}, want: ending{context.DeadlineExceeded, parentCause}},
+				{name: "a context of the context package's between them", parentAt: time.Minute,
+					child: func(p context.Context, s time.Time) (context.Context, context.CancelFunc) {
+						between, cancelBetween := context.WithCancel(context.WithValue(p, betweenKey{}, "between"))
+						child, cancelChild := c.WithDeadlineCause(between, s.Add(2*time.Minute), childCause)
+						return child, func() { cancelChild(); cancelBetween() }
+					}, want: ending{context.DeadlineExceeded, parentCause}},
+				{name: "the grandparent at 1m, the parent at 3m, the child at 2m", parentAt: time.Minute,
+					child: func(p context.Context, s time.Time) (context.Context, context.CancelFunc) {
+						parent, cancelParent := c.WithDeadlineCause(p, s.Add(3*time.Minute), errors.New("the middle deadline"))
+						child, cancelChild := c.WithDeadlineCause(parent, s.Add(2*time.Minute), childCause)
+						return child, func() { cancelChild(); cancelParent() }
+					}, want: ending{context.DeadlineExceeded, parentCause}},
+				{name: "the parent cancelled before the move", parentAt: time.Hour, cancelParent: true,
+					child: func(p context.Context, s time.Time) (context.Context, context.CancelFunc) {
+						return c.WithDeadlineCause(p, s.Add(2*time.Minute), childCause)
+					}, want: ending{context.Canceled, context.Canceled}},
+				{name: "control: the child at 1m, the parent at 2m", parentAt: 2 * time.Minute,
+					child: func(p context.Context, s time.Time) (context.Context, context.CancelFunc) {
+						return c.WithDeadlineCause(p, s.Add(time.Minute), childCause)
+					}, want: ending{context.DeadlineExceeded, childCause}},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					for try := range 30 {
+						start := c.Now()
+						parent, cancelParent := c.WithDeadlineCause(t.Context(), start.Add(row.parentAt), parentCause)
+						child, cancelChild := row.child(parent, start)
+						if row.cancelParent {
+							cancelParent()
+						}
+						f.Advance(3 * time.Minute)
+						testwait.Receive(t, "the child's end", child.Done())
+						got := ended(child)
+						cancelChild()
+						cancelParent()
+						if got != row.want {
+							t.Fatalf("try %d: one move past both deadlines ended the child %v, want %v", try, got, row.want)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+// runtimeGOMAXPROCS sets runtime.GOMAXPROCS to n and returns the call that sets it back.
+func runtimeGOMAXPROCS(n int) func() {
+	old := runtime.GOMAXPROCS(n)
+	return func() { runtime.GOMAXPROCS(old) }
 }
 
 // TestAMoveWhoseFunctionNeverReturnsChild is the child of
