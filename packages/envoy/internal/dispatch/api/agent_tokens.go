@@ -556,6 +556,16 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 	if standing.Held {
 		return model.Actor{}, heldRefusal(token.Person, standing)
 	}
+	if err := token.Use.Record(ctx, func(ctx context.Context) error {
+		recordUse := `update agent_tokens ` + agentTokenUse
+		if token.ReadOnly {
+			recordUse = `update agent_read_tokens ` + agentTokenUse
+		}
+		_, err := s.deps.Store.Pool.Exec(ctx, recordUse, hash[:])
+		return err
+	}); err != nil {
+		return model.Actor{}, fmt.Errorf("record agent token use: %w", err)
+	}
 	// The token's own row says what it may do, and it names the credential that acted: the
 	// person's token, not the person at a browser. Its expiry rides on the credential to every
 	// answer the request gets (nameTokenExpiry). The scopes and the list are the cache entry's,
@@ -580,11 +590,9 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 // that time, cut to identity.IdentityCacheTTL. A revoked or expired token's stands
 // IdentityCacheTTL, since neither changes back.
 //
-// The statement also says whether the token's use is due: none written yet, or the last more than a
-// minute ago. Only then does the process write it (agentTokenUse), before it keeps the answer, so a
-// busy agent costs its row one write a minute rather than one a request, and each refill of the
-// entry reads last_used_at again, which keeps that bound across refills; a burst of first requests,
-// which share one lookup, writes it once.
+// The statement also says whether the token's use is due: none written yet, or the last more than
+// a minute ago. The lookup shares that work with the cache entry; the first admitted caller
+// records it after checking the hold, even when the lookup ran for an earlier request.
 func (s *server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte, read identity.Read) (identity.KeptToken, bool, error) {
 	var token identity.KeptToken
 	var left time.Duration
@@ -619,14 +627,7 @@ func (s *server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte
 	if !token.Revoked && !token.Expired {
 		stands = left
 		if useDue {
-			// Each statement names its table in its own text (agentTokenUse).
-			recordUse := `update agent_tokens ` + agentTokenUse
-			if token.ReadOnly {
-				recordUse = `update agent_read_tokens ` + agentTokenUse
-			}
-			if _, err := s.deps.Store.Pool.Exec(ctx, recordUse, hash[:]); err != nil {
-				return identity.KeptToken{}, false, fmt.Errorf("record agent token use: %w", err)
-			}
+			token.Use = new(identity.TokenUse)
 		}
 	}
 	s.deps.IdentityCache.KeepToken(hash, token, read, stands)

@@ -7,6 +7,7 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"io"
 	"net/http"
@@ -392,6 +393,80 @@ func TestATokenWhoseHoldCannotBeReadIsRefusedUnavailable(t *testing.T) {
 	confirm("0 seconds")
 	if response := agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token); response.Code != http.StatusOK {
 		t.Fatalf("alice's token, confirmed now, which the row decides without Standing: GET /api/v1/whoami = %d %s, want 200", response.Code, response.Body.String())
+	}
+}
+
+func TestARefusedPersonalTokenRecordsNoUseUntilAdmitted(t *testing.T) {
+	t.Parallel()
+	requireHoldDatabase(t)
+	for _, row := range []struct {
+		name   string
+		cached bool
+	}{
+		{"recorded hold released at sign-in", false},
+		{"standing released on a cache hit", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			const person = "alice"
+			standing := standingAnswers{person: {Held: true}}
+			cache := identity.NewCache(clocktest.New(time.Now()))
+			handler, database, _ := newTestServer(t, testServerOptions{standing: standing, identityCache: cache})
+			token := personalTokenOwnedBy(t, database, person, model.ScopePerson)
+			hash := sha256.Sum256([]byte(token))
+			ctx := t.Context()
+			if _, err := database.Pool.Exec(ctx, `insert into people (email, signed_in_at) values ($1, now() - interval '3 hours')
+				on conflict (email) do update set signed_in_at = excluded.signed_in_at`, person); err != nil {
+				t.Fatal(err)
+			}
+			if row.cached {
+				if _, err := database.Pool.Exec(ctx, `update people set refresh_token = 'sealed',
+					confirmed_at = now() - interval '2 hours' where email = $1`, person); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				holdPerson(t, database, person, "")
+			}
+			used := func() *time.Time {
+				t.Helper()
+				var at *time.Time
+				if err := database.Pool.QueryRow(ctx, `select last_used_at from agent_tokens where token_hash = $1`, hash[:]).Scan(&at); err != nil {
+					t.Fatal(err)
+				}
+				return at
+			}
+			get := func() *httptest.ResponseRecorder {
+				return agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
+			}
+			if at := used(); at != nil {
+				t.Fatalf("the newly minted token was already used at %v", at)
+			}
+			requireHeldRefusal(t, get(), "the never-used token during the hold")
+			if at := used(); at != nil {
+				t.Fatalf("the refused request wrote last_used_at %v, want null", at)
+			}
+			if row.cached {
+				if _, kept := cache.Token(hash); !kept {
+					t.Fatal("the refused request left no cached token for the release check")
+				}
+				standing[person] = identity.Standing{}
+			} else {
+				releasePerson(t, database, person)
+				cache.ForgetLogin(person)
+			}
+			if got := get(); got.Code != http.StatusOK {
+				t.Fatalf("the same token after release: %d %s, want 200", got.Code, got.Body)
+			}
+			first := used()
+			if first == nil {
+				t.Fatal("the first admitted request after release wrote no last_used_at")
+			}
+			if got := get(); got.Code != http.StatusOK {
+				t.Fatalf("the next admitted request: %d %s, want 200", got.Code, got.Body)
+			}
+			if at := used(); at == nil || !at.Equal(*first) {
+				t.Fatalf("the next admitted request changed last_used_at from %v to %v inside one minute", first, at)
+			}
+		})
 	}
 }
 

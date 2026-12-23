@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -56,6 +57,27 @@ type KeptToken struct {
 	Expired         bool
 	Person          string
 	Hold            RowFacts
+	Use             *TokenUse
+}
+
+// TokenUse lets one admitted caller record a due use of the token. It is
+// shared by the lookup's callers and the cache entry, and absent when the
+// database says no use is due.
+type TokenUse struct{ claimed atomic.Bool }
+
+// Record writes a due use without making other admitted requests wait for the write.
+// If the write fails, a later admitted request can try again.
+func (u *TokenUse) Record(ctx context.Context, write func(context.Context) error) error {
+	if u == nil || !u.claimed.CompareAndSwap(false, true) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, identityReadTimeout)
+	defer cancel()
+	if err := write(ctx); err != nil {
+		u.claimed.Store(false)
+		return err
+	}
+	return nil
 }
 
 // Cache is a server process's identity cache: the answer each credential resolved to, kept for at
