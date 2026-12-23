@@ -95,6 +95,8 @@ type delivery struct {
 	message string // Dispatch message id; empty for agent and phase deliveries
 	content string
 	blocks  []json.RawMessage
+	// carried is the delivery id of an answered task whose text this line is (InboxDelivery.Carried).
+	carried string
 	answer  chan<- InboxAnswer
 }
 
@@ -159,6 +161,11 @@ type bridge struct {
 	// its task's. A prompt that never ran is refused busy before any queued Send or agent_end
 	// (finishStep).
 	promptRun string
+	// turnCarried is the delivery id of an answered task a line of the running turn carried
+	// (delivery.carried), set when that line starts the turn or becomes its step, and cleared when a
+	// turn begins (beginRun). The turn's report names it (turnReports.turnEnded), so a refusal of
+	// that turn alone takes the task back at the daemon (supervise's askTakeBack).
+	turnCarried string
 	// turnOwn is the last own result of this turn (valid when hasTurnOwn). Each own step's result
 	// replaces it, so a step that ran clears what an earlier failed step left; each turn begins
 	// with none (beginRun). The turn's report, when it has one, comes from it, never from another
@@ -595,9 +602,12 @@ func (b *bridge) sendQueued() {
 	b.taking = append(b.taking, d)
 	if b.turn != "" {
 		b.step(d.content, d.blocks, d.uuid)
-		return
+	} else {
+		b.startRun(d.content, d.blocks, "", d.uuid)
 	}
-	b.startRun(d.content, d.blocks, "", d.uuid)
+	if d.carried != "" {
+		b.turnCarried = d.carried
+	}
 }
 
 // beginRun marks a turn running and tells the daemon it began. prompt is the request id of the
@@ -608,7 +618,7 @@ func (b *bridge) sendQueued() {
 func (b *bridge) beginRun(prompt string) {
 	var id [16]byte
 	_, _ = rand.Read(id[:]) // crypto/rand.Read always fills its buffer
-	b.turn, b.promptRun, b.turnOwn, b.hasTurnOwn = hex.EncodeToString(id[:]), prompt, ownResult{}, false
+	b.turn, b.promptRun, b.turnOwn, b.hasTurnOwn, b.turnCarried = hex.EncodeToString(id[:]), prompt, ownResult{}, false, ""
 	b.emit(shimwire.AgentStart{})
 	b.publishTurn()
 }
@@ -1019,7 +1029,7 @@ func (b *bridge) anotherTurnsResult(res resultLine) {
 	if b.hasTurnOwn && b.turnOwn.sequence == 0 {
 		b.turnOwn.sequence = b.reports.reserve()
 	}
-	b.reports.turnEnded(0, refusal, res.httpStatus, false)
+	b.reports.turnEnded(0, refusal, res.httpStatus, false, "")
 	b.foreignTurn = false
 	if !b.native.hasDeferred {
 		b.native.deferred, b.native.hasDeferred = res, true
@@ -1095,7 +1105,11 @@ func (b *bridge) finishStep(res resultLine, reported bool) {
 	// what the daemon judges it by (turnReports).
 	var sequence uint64
 	if ran {
-		sequence = b.reports.turnEnded(own.sequence, own.refusal, own.res.httpStatus, b.promptRun != "")
+		carried := ""
+		if b.promptRun == "" {
+			carried = b.turnCarried
+		}
+		sequence = b.reports.turnEnded(own.sequence, own.refusal, own.res.httpStatus, b.promptRun != "", carried)
 	}
 	if prompt := b.promptRun; prompt != "" {
 		b.promptRun = ""

@@ -408,7 +408,8 @@ func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *
 	server := NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: sup, BootTokens: tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: st,
-		Log:  slog.New(slog.NewTextHandler(serverLog, nil)),
+		// Debug too: claimTask's D6 receipt is written at Debug, and its tests read it.
+		Log:  slog.New(slog.NewTextHandler(serverLog, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Pool: st.Pool(), Record: record.NewStore(), Releaser: rt, Trees: st, ReleaseRecords: st, ClaimActivity: st,
 		PluginRelaunchable: relaunchable, Deployment: deployment,
 		ClaimReady:      func(c supervise.Claim) { *readied = append(*readied, c) },

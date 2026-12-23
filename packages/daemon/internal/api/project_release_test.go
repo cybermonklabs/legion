@@ -381,6 +381,7 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"POST /legion/v1/claims/turn-outcome":                      rolesOwn,
 		"POST /legion/v1/claims/activity":                          rolesOwn,
 		"POST /legion/v1/claims/owed":                              reads,
+		"POST /legion/v1/claims/task":                              "it reads the record and the claim's machine and starts or prompts no role: the plugin puts what it answers in front of its own agent, as a turn of that agent",
 		"POST /legion/v1/claims/release-records":                   reads,
 		"POST /legion/v1/claims/wait":                              rolesOwn,
 		"POST /legion/v1/claims/wait-news":                         rolesOwn,
