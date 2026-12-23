@@ -2165,19 +2165,22 @@ func TestADefineAnswersBeforeItsModelCall(t *testing.T) {
 	}
 }
 
-func TestADefineStoppedAfterCommitIsRecoveredByItsKey(t *testing.T) {
+func TestADefineStoppedDuringTheModelCallIsRecoveredByItsKey(t *testing.T) {
 	t.Parallel()
-	rig := newRewriteRig(t, nil)
+	hold, release := heldReply(t)
+	rig := newRewriteRig(t, nil, modeltest.Rule{Contains: defineMarker, Once: true, Reply: modeltest.Reply{
+		Text: `{"definitions":[{"words":"store","meaning":"The stale answer.","links":[]}]}`,
+		Hold: hold,
+	}})
 	ask := rig.ask("The store keeps the deploy record.")
 	body := map[string]any{"ask_id": ask, "words": []string{"store"}}
 	const route = "/api/v1/definitions"
-	const key = "define-stopped-after-commit"
-	rig.served.detached.Stop()
+	const key = "define-stopped-during-model"
 	created := keyedRequest(t, rig.handler, http.MethodPost, route, body, "alice", key)
-	if created.Code != http.StatusCreated || rig.defineCalls() != 0 {
-		t.Fatalf("the first process answered %d with %d model calls, want 201 without a model call",
-			created.Code, rig.defineCalls())
+	if created.Code != http.StatusCreated {
+		t.Fatalf("the first process answered %d %s, want 201", created.Code, created.Body)
 	}
+	pollUntil(t, 10*time.Second, "the first process calls the held model", func() bool { return rig.defineCalls() == 1 })
 	id := decodeBody[definitionRead](t, created).ID
 	if _, err := rig.database.Pool.Exec(t.Context(),
 		`update definitions set heartbeat_at = now() - interval '20 seconds',
@@ -2195,8 +2198,14 @@ func TestADefineStoppedAfterCommitIsRecoveredByItsKey(t *testing.T) {
 		read := dispatchRequest(t, mux, http.MethodGet, route+"/"+id, nil, "alice")
 		return read.Code == http.StatusOK && len(decodeBody[definitionRead](t, read).Definitions) == 1
 	})
-	if calls, uses := rig.defineCalls(), countRows(t, rig.database, `select count(*) from word_questions where source = 'define'`); calls != 1 || uses != 1 {
-		t.Fatalf("recovery made %d model calls and left %d uses, want one of each", calls, uses)
+	release()
+	rig.served.detached.Wait()
+	final := decodeBody[definitionRead](t, dispatchRequest(t, mux, http.MethodGet, route+"/"+id, nil, "alice"))
+	if len(final.Definitions) != 1 || final.Definitions[0].Meaning == "The stale answer." {
+		t.Fatalf("the old attempt changed the saved definition: %+v", final)
+	}
+	if calls, uses := rig.defineCalls(), countRows(t, rig.database, `select count(*) from word_questions where source = 'define'`); calls != 2 || uses != 1 {
+		t.Fatalf("recovery made %d model calls and left %d uses, want two calls and one use", calls, uses)
 	}
 }
 

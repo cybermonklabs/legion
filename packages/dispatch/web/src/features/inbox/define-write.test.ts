@@ -45,8 +45,10 @@ test("a pending Define reads its completion after the draft stream ends", async 
   const pending = { ...definition, definitions: [], state: "defining" as const };
   const post = spyOn(api, "defineWords").mockResolvedValue(pending);
   const stream = spyOn(api, "readStream").mockResolvedValue(
-    new Response('event: draft\ndata: {"definitions":[{"words":"lease","meaning":"A timed"}]}\n\n' +
-      "event: end\ndata: {}\n\n")
+    new Response(
+      'event: draft\ndata: {"definitions":[{"words":"lease","meaning":"A timed"}]}\n\n' +
+        "event: end\ndata: {}\n\n"
+    )
   );
   const get = spyOn(api, "getDefinition").mockResolvedValue(definition);
   restores.push(post, stream, get);

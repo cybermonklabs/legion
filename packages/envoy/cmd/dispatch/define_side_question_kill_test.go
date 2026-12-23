@@ -196,6 +196,9 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 	if committed.writer != writer || committed.question == "" {
 		t.Fatalf("the definition before SIGKILL = %+v, want the writer %q and a non-empty side question", committed, writer)
 	}
+	if n := len(stand.Requests()); n != 0 {
+		t.Fatalf("the stopped process already made %d model calls, want none while the side question's send is held", n)
+	}
 	wantKey := "definition:" + committed.id
 	if err := killed.Cmd.Process.Kill(); err != nil {
 		t.Fatalf("SIGKILL Dispatch: %v", err)
@@ -211,7 +214,8 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 	// ages the row past the window instead of waiting it out.
 	const agedBy = dispatchenvoy.CallWindow + time.Second
 	if err := database.Pool.QueryRow(ctx, `
-		update definitions set created_at = created_at - make_interval(secs => $2)
+		update definitions set created_at = created_at - make_interval(secs => $2),
+			heartbeat_at = now() - interval '20 seconds', started_at = now() - interval '20 seconds'
 		where id = $1::uuid
 		returning created_at`, committed.id, agedBy.Seconds()).Scan(&committed.createdAt); err != nil {
 		t.Fatalf("age definition %s by %s, past the listener client's window: %v", committed.id, agedBy, err)
@@ -296,6 +300,18 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 		t.Fatalf("the successor neither sent the side question once nor cleared it after its wait: frames=%+v; GET=%s decoded=%+v request_error=%v decode_error=%v; row=%+v row_error=%v; created_at=%s successor_healthy=%s qualifying_due=%s wait_until=%s",
 			received, read, defined, readErr, decodeErr, row, rowErr,
 			committed.createdAt.Format(time.RFC3339Nano), healthyAt.Format(time.RFC3339Nano), qualifying.Format(time.RFC3339Nano), until.Format(time.RFC3339Nano))
+	}
+	testwait.Until(t, "the successor defines the words", func() (string, bool) {
+		var meaning string
+		err := database.Pool.QueryRow(ctx, `
+			select coalesce(definitions->0->>'meaning', '') from definitions where id = $1::uuid`, committed.id).Scan(&meaning)
+		if err != nil {
+			t.Fatalf("read the recovered definition: %v", err)
+		}
+		return meaning, meaning == "The table that keeps the drafts."
+	})
+	if n := len(stand.Requests()); n != 1 {
+		t.Fatalf("the successor made %d model calls, want one", n)
 	}
 	t.Logf("the successor's side question was %s: created_at=%s successor_healthy=%s qualifying_due=%s wait_until=%s",
 		branch, committed.createdAt.Format(time.RFC3339Nano), healthyAt.Format(time.RFC3339Nano), qualifying.Format(time.RFC3339Nano), until.Format(time.RFC3339Nano))
