@@ -88,7 +88,7 @@ private theorem scopedEndWrite {s t : RuleRunner.State} {p event}
       · exact (impossible rfl (by simpa [RuleRunner.Rules.afterWorkerClock, put, same] using ended)).elim
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _› <;> exact (impossible rfl ended).elim
   case drain =>
-    cases ‹NativeDrain.Step _ _ _ _ _ _ _› <;> try solve | exact (impossible rfl ended).elim | contradiction
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try solve | exact (impossible rfl ended).elim | contradiction
     case cancelStart =>
       expose_names
       by_cases same : id = id_1
