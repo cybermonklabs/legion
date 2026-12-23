@@ -46,9 +46,11 @@
 -- same of the indexes that replaced these two. Postgres evaluated the regexes at each insert and
 -- update of a row, not at each read, so the blank test stayed exact.
 --
--- What it costs at boot. Dispatch applies migrations before this process serves. Under a
--- Kubernetes Deployment's `strategy: Recreate`, old pods stop before new ones start, so the
--- build's time is downtime. During a rolling update, earlier pods can keep serving; strategy
+-- What the build costs. With DISPATCH_MIGRATE_STEP off, the default, the server applies
+-- migrations at boot, before it serves. Under a Kubernetes Deployment's `strategy: Recreate`, old
+-- pods stop before new ones start, so the build's time is then downtime; during a rolling update,
+-- earlier pods can keep serving. With the step on, `envoy-dispatch migrate` builds the index, and
+-- where that step runs as a Job before the rollout, the old pods serve during the build. Strategy
 -- selection is in packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go.
 -- TestCoverageStatementScale (embedqueue) dropped both indexes and built them again with these
 -- files' own statements at each scale it measured, and logged each build's time: in two runs of
@@ -79,13 +81,13 @@
 -- index was built.
 --
 -- Nothing has to be repaired by hand. The version is recorded only after a build that finished,
--- so the next boot runs this migration again, and the runner drops an invalid index of this
--- name on this table with DROP INDEX CONCURRENTLY and builds it again
--- (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). IF NOT EXISTS alone
--- would not cure it: Postgres skips the statement for any relation of that name, an invalid
--- index included, and a boot that skipped it that way would record the version over a
--- half-built index for good. A build that keeps failing is a lock or an old snapshot the boot's
--- log names, not an index to drop by hand.
+-- so the next boot with DISPATCH_MIGRATE_STEP off, or the next `envoy-dispatch migrate` with it
+-- on, runs this migration again, and the runner drops an invalid index of this name on this table
+-- with DROP INDEX CONCURRENTLY and builds it again (pgmigrate/nontransactional.go,
+-- ExecNonTransactional and dropOwnLeftover). IF NOT EXISTS alone would not cure it: Postgres skips
+-- the statement for any relation of that name, an invalid index included, and a run that skipped
+-- it that way would record the version over a half-built index for good. A build that keeps
+-- failing is a lock or an old snapshot the runner's log names, not an index to drop by hand.
 create index concurrently if not exists embeddings_window_unembedded
     on embeddings (kind)
     where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and (embedding is null or embedded_hash is distinct from content_hash);

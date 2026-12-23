@@ -3,7 +3,9 @@
 --
 -- The role an issue's document plays, beside is_primary, which keeps naming the spec. A document
 -- an issue holds under one of two reserved names is the issue's Verification document or its
--- Plan, and the tabs that show each find it by this column rather than by reading names back:
+-- Plan, and the tabs that show each find it by this column, or, for an issue's unretired document
+-- that a rolling deploy left with no role, by its reserved slug (api's documentPlays,
+-- inboxsql.DocumentRolePredicate):
 --   role  'verification' for the document created as verification.md, 'plan' for the one created
 --         as plan.md, null for every other document this release writes (20261105232931 later
 --         admitted 'decisions', which a later release wrote on an issue's decisions document).

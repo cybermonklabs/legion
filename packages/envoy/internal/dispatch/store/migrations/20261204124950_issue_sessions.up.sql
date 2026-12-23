@@ -11,16 +11,18 @@
 --   first_at        the earliest events.created_at of a session event for this pair.
 --
 -- Migration 20261204124951's triggers keep this table in step with events from that migration's
--- commit on, and store.FillIssueSessions (progress row in 20261204124952) fills it at boot for
--- events stored before the triggers. Expected size on production (2026-12-04): about 90,000 pairs
--- (about 21 session events a pair over INFRA's 10 largest trees), about 15 MB with its primary
--- key.
+-- commit on, and store.FillIssueSessions (progress row in 20261204124952) fills it for events
+-- stored before the triggers, as a release pass after the migrations, in `envoy-dispatch migrate`
+-- or a boot with DISPATCH_MIGRATE_STEP off (cmd/dispatch/release_passes.go). Expected size on
+-- production (2026-12-04): about 90,000 pairs (about 21 session events a pair over INFRA's 10
+-- largest trees), about 15 MB with its primary key.
 --
 -- One new table with no foreign key.
 -- The release before this one neither reads nor writes it, so the two builds run over it together
 -- (internal/dispatch/store/README.md), and rolling back past it is an image rollback
 -- alone.
 -- replaces: 20261204124950_issue_sessions.up.sql sha256:0ef87d57b33c3310a40086f1d52f8a13805870bb5196b4794aa1e57a27458c20
+-- replaces: 20261204124950_issue_sessions.up.sql sha256:162ab3c4abbd92bdcb315b747592817063a8a10837450776d8f824b44e1eed78
 
 create table issue_sessions (
     issue_key text not null,

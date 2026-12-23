@@ -77,8 +77,8 @@
 -- row: it writes one pg_attribute row and takes embeddings' ACCESS EXCLUSIVE lock for as long as
 -- that takes, which is microseconds once the lock is granted. pgmigrate.LockTimeout bounds each
 -- wait for the lock itself; the runner rolls the attempt back and retries within the run's
--- pgmigrate.LockTimeoutRetryBudget, and fails the boot once that budget is spent, rather than
--- holding every reader of embeddings behind a queued ALTER.
+-- pgmigrate.LockTimeoutRetryBudget, and fails the migration run once that budget is spent, rather
+-- than holding every reader of embeddings behind a queued ALTER.
 --
 -- The index the scoped arms read is not here. A text of this migration from before it merged
 -- built the index inside this transaction and under that same ACCESS EXCLUSIVE lock, which made

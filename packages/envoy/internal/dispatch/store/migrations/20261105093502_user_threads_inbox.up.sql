@@ -6,8 +6,9 @@
 -- only their unread rows, so without this index that read takes every one of the person's rows
 -- through user_threads_pkey (login, thread_id), a row per thread that person wrote in (0095),
 -- and sorts the ones it keeps. The column order is the read's own: the login it narrows to, then
--- the order it answers in (api/replies.go, myRepliesInbox), and the predicate is the read's own
--- filter, so one index scan answers it with no sort.
+-- the order it answers in (api/replies.go, myRepliesPageCut), and the predicate is the read's own
+-- filter (inboxsql.MyRepliesInbox, in inbox/inboxsql/threads.go), so one index scan answers it
+-- with no sort.
 --
 -- Building the index takes SHARE on user_threads, which blocks every writer of that table and no
 -- reader. The triggers of 0095-0097 write it, so every comment, answer and issue message and a

@@ -182,8 +182,11 @@ What the two processes share, and what each keeps to itself:
   A GraphQL secondary limit is held under `installation:<id>`, as GitHub shares it with that installation's REST calls.
   A query made with a person's user access token is held only by that user's scopes: its primary limit goes under `graphql:user:<id>` and its secondary limit under `user:<id>`.
   A limit met with a token that names no installation and no user is held under `graphql`, which holds every query but a user token's (`githubapp.Client.GraphQL`).
+  For the same reason a REST call's primary limit under `installation:<id>` holds that installation's REST calls and not its GraphQL queries: each row keeps beside its end (`until`) the end that holds every transport (`shared_until`, migration `20261222194400`), and a query waits for that one alone.
+  A secondary limit moves both ends by its own wait.
+  A write by a release before that migration sets only `until`, and the migration's trigger then makes the whole hold hold every transport, since nothing says which limit it is.
   When a query with an installation token meets a secondary limit, Dispatch also records the limit under `graphql` and pauses every installation's GraphQL queries for the wait GitHub gave, as a precaution.
-  A call under an active hold fails without asking GitHub, except for the rate reading's `ReadPastHold`.
+  A call under an active hold fails without asking GitHub, except for the rate reading's `ReadPastHold`, which is sent past a REST call's primary limit alone and held by the part of a hold that holds every transport.
   The proxy can use a kept answer for a held read, or answers `503 GITHUB_RATE_LIMITED` with `Retry-After` (see `internal/dispatch/githubapi` package documentation).
   A delivery intake read fails and is acknowledged as any failure is, and the five-minute reconcile catches up once the limit ends.
   The [webhook redelivery sweep](/legion/dispatch/server/webhook-redelivery/) stops.

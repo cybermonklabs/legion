@@ -22,9 +22,11 @@
 --                      checkWordsMoved). A read at a cut leaves check_words_moved out.
 --   role               the role the recording session holds on the recording issue, one that
 --                      legionclaim.IsRole takes (such as implementer, tester or reviewer), or ''
---                      for a session that holds none, for a person, and for a session whose
---                      credential does not prove it where the recording issue's project records
---                      proven sessions. This migration's check takes at most 32 characters of
+--                      for a session that holds none and for a person. Where the recording
+--                      issue's project records proven sessions, it is also '' for a session
+--                      whose credential does not prove it, and for a session whose role-holder
+--                      row the daemon did not publish with its own proof (api's
+--                      readIssueActorRole). This migration's check takes at most 32 characters of
 --                      [a-z-]; later migrations changed the check (below). The pull-request body
 --                      line prints a stored role as written.
 --   surface, run       where a person reaches the change and the command that proved it.

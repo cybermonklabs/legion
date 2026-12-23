@@ -43,9 +43,9 @@
 --
 -- Locks: `alter table` adds nullable columns with no default, writing only the catalog and
 -- reading and rewriting no row; the remaining statements are a `set` and the creation of
--- functions. It holds `priority_members` ACCESS EXCLUSIVE for the catalog write alone, under a
--- 500ms `lock_timeout` shorter than
--- `deadlock_timeout`, and locks no other existing table: a write of `issues` or `priority_tuples`
+-- functions. It takes `priority_members` ACCESS EXCLUSIVE under a 500ms `lock_timeout` shorter
+-- than `deadlock_timeout` and holds it until the migration's transaction commits with its version
+-- record, and locks no other existing table: a write of `issues` or `priority_tuples`
 -- reaches `priority_members` only at its commit, after the locks of its own table, so a migration
 -- that also locked `issues` would wait for a writer that waits for it. The triggers are therefore
 -- 20261206010101's, a migration of its own.

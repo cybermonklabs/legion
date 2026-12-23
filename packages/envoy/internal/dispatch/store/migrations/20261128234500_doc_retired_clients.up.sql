@@ -24,7 +24,8 @@
 -- The way back is an image rollback alone. By hand, with no process of this release serving, the
 -- block below also takes the schema back: it loses every document's retired clients, so a browser
 -- that held a rebuilt document's replaced history can hand it back again, and its last statement
--- makes the next boot of this release apply this migration again.
+-- makes this release apply this migration again at its next boot with DISPATCH_MIGRATE_STEP off,
+-- or its next `envoy-dispatch migrate` with it on.
 --
 -- drop table doc_retired_clients;
 -- delete from schema_migrations where version = 20261128234500;

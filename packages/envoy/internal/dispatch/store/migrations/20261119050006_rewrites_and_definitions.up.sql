@@ -13,11 +13,13 @@
 -- (kept as a message to that session, on its own conversation, and linked to the ask), null where
 -- none was sent. calls holds each model call the run made, in the shape a definition's calls have
 -- ({purpose, deployment, attempts, served, input_tokens, output_tokens, cache_write_tokens,
--- cache_read_tokens, fault}; attempts only for a call that asked again after a malformed reply,
--- fault only for a call that ended on one), written once its model call ends; [] for a run that
--- made none. The rewritten wording's own record is the ask.edited event, whose previous wording is
--- the original; a run a stopped process left rewriting reads as failed once its time bound has
--- passed, and the next request starts a new run.
+-- cache_read_tokens, queued_ms, elapsed_ms, fault}; attempts only for a call that made more than
+-- one try, fault only for a call whose last try ended on a fault), written once its model call
+-- ends; [] for a run that made none. The rewritten wording's own record is the ask.edited event,
+-- whose previous wording is the original. A run a stopped process left rewriting reads as failed
+-- once its heartbeat has lapsed (inboxsql.RewriteHeartbeatLapse; 20261222175200 added
+-- heartbeat_at), or, for a row with no heartbeat of its run, once its time bound has passed, and
+-- the next request starts a new run.
 --
 -- definitions holds each definition a person asked for (api/definitions.go): the words they
 -- selected, where they were (an ask, or a document at a version), the parts of Dispatch's record
@@ -35,7 +37,8 @@
 -- Its identifier is a UTC timestamp; `migrationid` requires one, not an order:
 -- migrations main took since sort after it, and the runner applies every version
 -- schema_migrations does not record, so a database that ran those first applies this one at its
--- next boot (internal/dispatch/store/migrate_out_of_order_test.go).
+-- next boot with DISPATCH_MIGRATE_STEP off, or at its next `envoy-dispatch migrate` with it on
+-- (internal/dispatch/store/migrate_out_of_order_test.go).
 create table ask_rewrites (
   ask_id uuid primary key references asks (id) on delete cascade,
   run uuid not null,

@@ -25,9 +25,11 @@
 -- predicate that drifts costs. Postgres evaluates the regexes at each insert and update of a row,
 -- not at each read, so the blank test stays exact.
 --
--- What it costs at boot. Dispatch applies migrations before this process serves. Under a
--- Kubernetes Deployment's `strategy: Recreate`, old pods stop before new ones start, so the
--- build's time is downtime. During a rolling update, earlier pods can keep serving; strategy
+-- What the build costs. With DISPATCH_MIGRATE_STEP off, the default, the server applies
+-- migrations at boot, before it serves. Under a Kubernetes Deployment's `strategy: Recreate`, old
+-- pods stop before new ones start, so the build's time is then downtime; during a rolling update,
+-- earlier pods can keep serving. With the step on, `envoy-dispatch migrate` builds the index, and
+-- where that step runs as a Job before the rollout, the old pods serve during the build. Strategy
 -- selection is in packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go.
 -- The build reads the rows 20261118011258's
 -- read, which took 7.5 to 10.6 s on a synthetic corpus of production's size on the builds Job
@@ -49,8 +51,9 @@
 -- so a build that fails, is cancelled or is killed leaves an index of this name marked invalid,
 -- which the planner ignores and Postgres still maintains on each write once the build reached its
 -- second phase. Nothing has to be repaired by hand: the version is recorded only after a build
--- that finished, so the next boot runs this migration again, and the runner drops an invalid index
--- of this name on this table with DROP INDEX CONCURRENTLY and builds it again
+-- that finished, so the next boot with DISPATCH_MIGRATE_STEP off, or the next `envoy-dispatch
+-- migrate` with it on, runs this migration again, and the runner drops an invalid index of this
+-- name on this table with DROP INDEX CONCURRENTLY and builds it again
 -- (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). While it is invalid,
 -- the probe reads the half's rows another way and answers the same age, slower.
 --

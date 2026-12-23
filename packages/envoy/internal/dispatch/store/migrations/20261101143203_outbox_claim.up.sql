@@ -2,8 +2,11 @@
 --
 -- The outbox reads its batch through three partial indexes and writes an event once,
 -- when it records what the event came to (outbox.readBatch, outbox.recordBatch). One process
--- publishes at a time (the dispatch-outbox hold, migration 20261101143201_duty_holds), so no row is claimed any more:
--- next_attempt_at is only a back-off, or the back-off of the earlier event a later one waits on.
+-- publishes at a time (the dispatch-outbox hold, migration 20261101143201_duty_holds), so no row
+-- is claimed any more: next_attempt_at is a back-off or a hold-back. A held-back event falls due
+-- when the earliest earlier event of its owner that it waits on does, and, while a copy of it
+-- waits on a mention still being sent, at most mentionPendingDelay after its record (outbox's
+-- holdBack and settleEvent).
 --
 -- Every predicate spells "not a pending subscription command" the one way the outbox's queries
 -- spell it, (payload ->> 'pending') is distinct from 'true', because Postgres uses a partial index
@@ -11,8 +14,10 @@
 -- like this one only from the same expression. A pending command (api/subscribers.go) is never
 -- published, so none of these indexes holds one.
 --
--- events_outbox_fresh: the unpublished events never tried, in id order.
--- events_outbox_retry: the unpublished events waiting on a back-off, by when it falls due.
+-- events_outbox_fresh: the unpublished events with no back-off or hold-back set, in id order: the
+-- events never tried and the events released to be tried again at once.
+-- events_outbox_retry: the unpublished events with a back-off or a hold-back set, by when it
+-- falls due.
 -- events_outbox_owner: each owner's unpublished events in id order, the owner being the issue,
 -- the document or the project an event belongs to, as the outbox orders their sends.
 --
@@ -30,9 +35,11 @@
 -- read the two dropped indexes, still runs without them, at a cost: its predicate
 -- coalesce(payload ->> 'pending', 'false') <> 'true' proves none of these indexes' predicates, so
 -- each of its scans reads all of events in a sequential scan (125 ms on 1,000,000 rows, against
--- 3.4 ms through events_unpublished). It pays that while it serves beside this release in a
--- rolling update, one more reason to deploy this release with `strategy: Recreate`
--- (`internal/dispatch/store/README.md`).
+-- 3.4 ms through events_unpublished). It paid that while it served beside this release in a
+-- rolling update, one more reason this release was deployed with `strategy: Recreate` (below).
+-- The store's README (`internal/dispatch/store/README.md`, "Rolling releases") holds the rolling
+-- rule; it names `0113`, `0117` and `20261111210103`, not this migration, as the migrations with
+-- stop-the-world upgrade requirements.
 --
 -- The three index keys are `(id)`, `(next_attempt_at, id)`, and `(coalesce(issue_key,
 -- artifact_id::text, project_key), id)`, respectively. None holds a published event.

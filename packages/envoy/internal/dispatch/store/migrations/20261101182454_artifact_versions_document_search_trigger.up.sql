@@ -45,10 +45,11 @@
 -- `internal/pgmigrate` bounds the runner's first lock with `pgmigrate.FirstLockTimeout` and the
 -- trigger statement's wait with `pgmigrate.LockTimeout`. Lock timeouts retry within the run's
 -- shared budget, with capped doubling pauses and no migration lock held between attempts
--- (`internal/pgmigrate/doc.go`). A blocker that outlasts that budget fails the boot: old pods
--- keep serving during a roll, while
--- the new pod never serves and restarts. The failed transaction left no version record, so another
--- boot can apply the migration from the same state.
+-- (`internal/pgmigrate/doc.go`). A blocker that outlasts that budget fails the migration run. At a
+-- boot with DISPATCH_MIGRATE_STEP off, old pods keep serving during a roll, while the new pod
+-- never serves and restarts; with the step on, `envoy-dispatch migrate` fails. The failed
+-- transaction left no version record, so the next boot with the step off, or the next
+-- `envoy-dispatch migrate` with it on, can apply the migration from the same state.
 create or replace function artifact_versions_document_search() returns trigger language plpgsql as $$
 begin
   insert into document_search (artifact_id, number, created_at, search)

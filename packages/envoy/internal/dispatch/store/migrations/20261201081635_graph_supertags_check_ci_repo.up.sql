@@ -18,7 +18,9 @@
 -- the whole attributes 20261201075933 left on it. Run before that migration, it would leave the
 -- store at version 14 only for 20261201075933 to write 13 over it, a version below the file's,
 -- and no node `plan_role` would exist for it to move. It sorts above 20261201075933, so the runner,
--- which applies the pending migrations in ascending order, runs it after that one on every store.
+-- which applies the pending migrations in ascending order, runs it after that one on every store
+-- that applies the files one by one. A store whose schema_migrations records no version runs
+-- neither file: it runs the baseline 20261222175100, which covers both.
 --
 -- The raise keeps uncreatable the elements version 14 stages: the type `plan_role`, which
 -- 20261201075933 adds, read from version 13, and the elements

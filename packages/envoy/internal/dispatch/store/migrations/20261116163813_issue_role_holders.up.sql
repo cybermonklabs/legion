@@ -11,9 +11,9 @@
 -- release of 20261128161114_check_results_no_role began to read this table in the write
 -- transaction of a result, so that the stored role of a result is the role that its session holds
 -- and not a role that its caller named. Since 20261203183106 the results route reads
--- issue_role_session_holders instead (api/results.go, resultRoleOf), so the body's comment "The
--- results route of a later release reads the role of one session on one issue" above the unique
--- index describes the route before that change.
+-- issue_role_session_holders instead (api/results.go, through readIssueActorRole), so the body's
+-- comment "The results route of a later release reads the role of one session on one issue" above
+-- the unique index describes the route before that change.
 --
 -- The key is (issue_key, role): the table holds one session per role of an issue. When this was
 -- written the daemon kept one claim per issue and role; since 20261203183106 two sessions can hold
@@ -26,10 +26,12 @@
 -- where it was written; 20261124122030_issue_role_holders_any_role replaced it with a check of the
 -- role grammar other than `controller`, the names the route takes (legionclaim.IsRole).
 --
--- The row is the daemon's own fact, not a person's. Only that daemon writes here. In the release
--- that added this table a write appended no issue event. Since a later release, each write that
--- changes the fold appends issue.role_holders_changed (api/issue_role_holders.go says why), so
--- the issue's event log, not this table, says which session held each role at a past time.
+-- The row is the daemon's own fact, not a person's. Of the server's routes, only the daemon's
+-- publication writes here; going/eval's WriteSeed also writes the holders of the seed it loads into
+-- a migrated database. In the release that added this table a write appended no issue event.
+-- Since a later release, each publication that changes the fold appends
+-- issue.role_holders_changed (api/issue_role_holders.go says why), so the issue's event log, not
+-- this table, says which session held each role at a past time.
 --
 -- A new table that no earlier release names: nothing existing is read or rewritten, and the
 -- release before this one neither reads nor writes it, so it rolls

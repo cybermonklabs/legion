@@ -2,12 +2,13 @@
 --
 -- 20261126005333_agent_token_scopes_p0.up.sql — a personal agent token may hold `p0`.
 --
--- INFRA-5637: a write that makes an issue's own priority 0 (P0) needs the scope `p0`. A person's
--- own sign-in holds it, and a personal token holds it only where its maker gave it, at the mint
--- or at a later change of its scopes (api/agent_tokens.go). The token's set lives in
--- agent_tokens.scopes (20261103070013_agent_token_scopes), whose check admits `person` and
--- `approve` alone, so the check gains `p0`. A token may hold `p0` alone, or beside the others;
--- `approve` still needs `person`.
+-- INFRA-5637: a write that makes an issue's own priority 0 (P0) needs the scope `p0`, or a broker
+-- credential that proves the controller session of the issue's project. A person's own sign-in
+-- holds `p0`, and a personal token holds it only where its maker gave it, at the mint or at a
+-- later change of its scopes (api/agent_tokens.go). The token's set lives in agent_tokens.scopes
+-- (20261103070013_agent_token_scopes), whose check admits `person` and `approve` alone, so the
+-- check gains `p0`. A token may hold `p0` alone, or beside the others; `approve` still needs
+-- `person`.
 --
 -- The check is dropped and added again in one statement, so no moment passes with the column
 -- unchecked, and the new one admits everything the old one did. Its name stays
@@ -31,11 +32,12 @@
 -- rule for a constraint a migration adds to a table that already has rows
 -- (`internal/dispatch/store/README.md`): both subcommands are
 -- catalog-only (`drop constraint` without `cascade`, `add constraint … check … not valid`), so
--- the statement takes ACCESS EXCLUSIVE on agent_tokens for the catalog write alone, under the
--- runner's lock_timeout, and its hold does not grow with the table. The check still refuses every
--- row written or updated after it. No release validates it: the prior check is narrower, so every row
--- the table holds already satisfies the new one. Its identifier is the UTC moment it was written,
--- as `migrationid` requires of every migration past the numbered series, which closed at 0161
+-- the statement's hold of ACCESS EXCLUSIVE on agent_tokens does not grow with the table: it takes
+-- the lock under the runner's lock_timeout and holds it until the migration's transaction commits
+-- with its version record. The check still refuses every row written or updated after it. No
+-- release validates it: the prior check is narrower, so every row the table holds already
+-- satisfies the new one. Its identifier is the UTC moment it was written, as `migrationid`
+-- requires of every migration past the numbered series, which closed at 0161
 -- (`internal/dispatch/store/README.md`).
 -- replaces: 20261126005333_agent_token_scopes_p0.up.sql sha256:b080a74f44ca1ba556b876be323426163241940155a0fa73e64d4220d694f793
 -- replaces: 20261126005333_agent_token_scopes_p0.up.sql sha256:9b6cd0a963af4be9f96818e2ddda638012674d4c227c30aed6e465e4fe699b73

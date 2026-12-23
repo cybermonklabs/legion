@@ -36,6 +36,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { goOutput } from "@legion/test-fixtures/go-command";
 
 import { buildStallLibrary, diskStallDir, stallEnvironment } from "./disk-stall";
 import { Interrupted } from "./local-instance-support";
@@ -89,10 +90,10 @@ async function readMaxConnections(env: NodeJS.ProcessEnv): Promise<number> {
   const named = `\`go ${connectionsArgs.join(" ")}\` in ${envoyDirectory}`;
   let stdout: string;
   try {
-    ({ stdout } = await execFileAsync("go", connectionsArgs, { cwd: envoyDirectory }));
+    stdout = await goOutput(connectionsArgs, { cwd: envoyDirectory });
   } catch (error) {
     throw new Error(
-      `The Dispatch e2e harness cannot start: ${named} failed: ` +
+      "The Dispatch e2e harness cannot start: " +
         `${error instanceof Error ? error.message : String(error)}`
     );
   }
@@ -131,9 +132,10 @@ const settings = [
   "shared_preload_libraries=pg_textsearch",
   // pg_textsearch's segment compression, off as the database flags of Dispatch's Cloud SQL
   // instances set it (production's, and each one the gcp:Dispatch component creates). The
-  // harness sets it for every stack even when an image's sample leaves it on: 1.5.1 cannot read
-  // a compressed posting block near a segment's end, and an index holding one refuses every
-  // search that reads it until REINDEX (timescale/pg_textsearch#584).
+  // harness sets it on each server it starts, even where an image's sample leaves it on; a run
+  // against a DATABASE_URL starts none, so that server must set it off itself. pg_textsearch
+  // 1.5.1 cannot read a compressed posting block near a segment's end, and every search that
+  // reads an index holding one fails until a REINDEX (timescale/pg_textsearch#584).
   "pg_textsearch.compress_segments=off",
   // Crash safety. Nothing here survives the run, so a cluster that dies loses nothing anyone
   // reads: a real database would lose committed transactions (`synchronous_commit`) or the

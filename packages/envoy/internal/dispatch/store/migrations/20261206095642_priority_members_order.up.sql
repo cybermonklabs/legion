@@ -14,14 +14,15 @@
 -- order with no sort (api/priority_page.go, priorityPageQuery). A row holds its issue's two values,
 -- the same on every row of the issue.
 --
--- `priority_members_recompute`, the table's one writer of rows, writes the two with each row it
--- inserts, from the issue as it reads it under the table's advisory lock, so every row a trigger or
--- a fill writes from now on carries them. `created_at` is written when an issue is made and never
--- again, so the recompute and the fill write it and no trigger keeps it. `rank` moves with a write
--- of the board's order, which `issues_priority_members_rank` (20261206095643) writes onto the
--- issue's rows in place. A row written before this migration holds both null until the fill whose
--- progress row 20261206095644 creates writes them, and the listing reads them only once that fill
--- has recorded itself done (api/priority_queries.go, priorityMembersOrderFilled).
+-- `priority_members_recompute`, the table's one inserter of rows, writes the two with each row it
+-- inserts, from the issue as it reads it under the table's advisory lock, so every row it inserts
+-- from now on, whether a trigger or a fill calls it, carries them. `created_at` is written when an
+-- issue is made and never again, so the recompute and the fill write it and no trigger keeps it.
+-- `rank` moves with a write of the board's order, which `issues_priority_members_rank`
+-- (20261206095643) writes onto the issue's rows in place. A row written before this migration
+-- holds both null until the fill whose progress row 20261206095644 creates writes them, and the
+-- listing reads them only once that fill has recorded itself done (api/priority_queries.go,
+-- priorityMembersOrderFilled).
 --
 -- `issues_priority_members_rank`, the function of 20261206095643's trigger, takes the table's lock
 -- shared, as the triggers of 20261206010101 take it, through `priority_members_trigger_lock`: it
@@ -35,10 +36,11 @@
 -- rollback to it leaves them, and its writes still fire the triggers, which keep them.
 --
 -- Locks: the `alter table` adds nullable columns with no default, which writes the catalog alone
--- and reads and rewrites no row; the rest are a `set` and `create or replace function`. It holds
--- `priority_members` ACCESS EXCLUSIVE for the catalog write alone, under this migration's
--- `lock_timeout`, shorter than `deadlock_timeout`, and locks no other existing table, for the
--- reason 20261206010100 gives: the trigger is therefore 20261206095643's, a migration of its own.
+-- and reads and rewrites no row; the rest are a `set` and `create or replace function`. It takes
+-- `priority_members` ACCESS EXCLUSIVE under this migration's `lock_timeout`, shorter than
+-- `deadlock_timeout`, holds it until the migration's transaction commits with its version record,
+-- and locks no other existing table, for the reason 20261206010100 gives: the trigger is therefore
+-- 20261206095643's, a migration of its own.
 set local lock_timeout = '500ms';
 
 alter table priority_members

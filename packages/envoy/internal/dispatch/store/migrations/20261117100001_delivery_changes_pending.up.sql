@@ -3,9 +3,11 @@
 --
 -- The delivery change log admits five more kinds, two of the Legion tables and three reserved for
 -- eval tables, and gains the outbox the Legion tables' triggers record their changes in
--- (dispatch://INFRA-2915, dispatch://INFRA-2916, R10, R12, R19). Each Legion kind
--- is logged by its table's trigger, so every view built on those rows wakes the way a
--- delivery row's write wakes the Delivery and Pipeline pages (0100):
+-- (dispatch://INFRA-2915, dispatch://INFRA-2916, R10, R12, R19). Each Legion kind is logged by its
+-- table's trigger into that outbox, and the drain moves the row into the change log, where 0100's
+-- trigger logs a delivery row's write. An issue_facts change marks its project's Legion board for
+-- a recompute, though the board reads none of those rows, and an issue_filings change marks no view
+-- (api's deliveryView.touchedBy). The kinds:
 --   issue_facts     a write of the stored per-issue Legion facts (20261117100000; its trigger is
 --                   20261117100002's).
 --   eval_readings, eval_versions and eval_days
@@ -36,10 +38,11 @@
 -- delivery_changes_pending instead, taking no lock, and only the drain takes 6900 for them, in one
 -- short transaction of its own.
 --
--- delivery_changes_pending holds exactly the columns a delivery_changes row takes: kind, run_kind,
--- repo, ref, t_old, t_new and at, set by clock_timestamp() when the pending row is written. This
--- migration's move kept that at; 20261127133240's drain, which replaced it, inserts no at, so each
--- moved row takes delivery_changes' own clock_timestamp() default after the drain takes 6900. The
+-- delivery_changes_pending holds its own id, a bigserial primary key, and the columns a
+-- delivery_changes row takes besides its seq: kind, run_kind, repo, ref, t_old, t_new and at, set
+-- by clock_timestamp() when the pending row is written. This migration's move kept that at;
+-- 20261127133240's drain, which replaced it, inserts no at, so each moved row takes
+-- delivery_changes' own clock_timestamp() default after the drain takes 6900. The
 -- pending table's kinds are the five above: the two the Legion tables' triggers write and the
 -- three reserved ones. Every other change
 -- of the delivery intake is written into delivery_changes directly: pull_request, run, run_job and

@@ -40,8 +40,9 @@
 -- replaces: 20261114081434_delivery_queued_state.up.sql sha256:beeef3679bc6d6b1f6f6b9f1f8b22c05ce38973a96acac2af18c84cdac9bb825
 -- replaces: 20261114081434_delivery_queued_state.up.sql sha256:44698c468c8a69a7787aa54f6a7be2d6783363e2e0e664a53b865f71083c7b4b
 -- Every statement changes only the catalog: drop a constraint without CASCADE, add a NOT VALID
--- check, or add a nullable text column without a default. Each holds its table ACCESS EXCLUSIVE
--- for the catalog write alone, under the runner's lock timeout, and refuses and rewrites no row.
+-- check, or add a nullable text column without a default. Each ALTER takes ACCESS EXCLUSIVE on its
+-- table under the runner's lock timeout and holds it until the migration's transaction commits
+-- with its version record, and refuses and rewrites no row.
 -- Rolling back past this migration is an image rollback alone, which leaves the widened checks
 -- and the column in place. Restoring 0039's and 0046's narrower checks by hand needs nothing more
 -- while no row carries 'queued'; once one does, every 'queued' row has to be rewritten by hand

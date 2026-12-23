@@ -49,8 +49,8 @@
 -- at. A transaction of state events (the intake's recordEvents) writes a row for each field it
 -- names whose value differs from that newest row. When this shipped, a sampler made a whole read
 -- every minute and wrote every row. The fields are an issue's `phase`, `slot`,
--- `waiting_on`, `step_role`, `tree` and `claim.<role>`, and the project's own `admission` and
--- `settings` (internal/dispatch/legion/state.go).
+-- `waiting_on`, `step_role`, `tree`, `generation` and `claim.<role>`, and the project's own
+-- `admission` and `settings` (internal/dispatch/legion/state.go).
 --
 -- - issue_key is the daemon's own issue key and no foreign key: the daemon records issues of its
 --   project, and Dispatch records what the daemon says whether or not it holds that issue itself.

@@ -45,14 +45,14 @@
 --     `block_refs` row of the pair carries the block's node; no such row names a finding, so no
 --     relation is answered twice.
 --
--- The two changes are one migration because a migrate pass applies each file in a transaction of
--- its own, in version order, and applies every file the database does not hold, one below a
--- version it already holds too. A migration of this child that stated the view from an arm list
--- without 20261125163553's, applied to a database that already holds 20261125163553, would leave
--- the view without the ask arms a build of that release reads, from that migration's commit until
--- a later one put them back. This child states the view here and in 20261126050007, and each of
--- the two holds every arm of 20261125163553's list, so no migration of this child leaves the view
--- without an arm a live build reads.
+-- The two changes are one migration because, on a database that records versions, a migrate pass
+-- applies in version order every file the database does not hold, one below a version it already
+-- holds too, and each unmarked file in a transaction of its own. A migration of this child that
+-- stated the view from an arm list without 20261125163553's, applied to a database that already
+-- holds 20261125163553, would leave the view without the ask arms a build of that release reads,
+-- from that migration's commit until a later one put them back. This child states the view here
+-- and in 20261126050007, and each of the two holds every arm of 20261125163553's list, so no
+-- migration of this child leaves the view without an arm a live build reads.
 --
 -- It drops no arm of 20261125163553 and changes no row an arm answered before: the rows it adds
 -- are tuples of the class `store` and relations out of a finding, which only this child writes -

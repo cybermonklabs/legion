@@ -1,4 +1,5 @@
 -- replaces: 20261217042125_handoffs_step_session.up.sql sha256:e5b8b6d6d5eaf862839a0e09d53c5ab8f581873b67a422eaf777a2814ce69b57
+-- replaces: 20261217042125_handoffs_step_session.up.sql sha256:f58e60382cc308385a52a3ead1f43e3b5c41931ae3aaf478bbbd538a8d832e7f
 -- 20261217042125_handoffs_step_session.up.sql
 --
 -- Gives a handoff the session of the step it reports. The Legion daemon of an issue's own project
@@ -23,7 +24,8 @@
 --   alter table handoffs drop column step_session;
 --   delete from schema_migrations where version = 20261217042125;
 -- That loses which session each daemon-written handoff reports, which nothing else holds. With the
--- version row deleted, the next boot of a release that carries this migration adds the column
--- again, empty, so those handoffs then read as written by the daemon for no named step.
+-- version row deleted, a release that carries this migration adds the column again, empty, at its
+-- next boot with DISPATCH_MIGRATE_STEP off or its next `envoy-dispatch migrate` with it on, so
+-- those handoffs then read as written by the daemon for no named step.
 alter table handoffs add column step_session text;
 alter table handoffs add constraint handoffs_step_session_check check (step_session is null or btrim(step_session) <> '') not valid;

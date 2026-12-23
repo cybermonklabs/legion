@@ -11,11 +11,6 @@ import (
 	"strings"
 )
 
-// sourceRepo reads commits of this repository with native Git: trees and the few BUILD files a
-// profile names, never a checkout. A proof fetches each commit's tree alone from the public
-// repository and fetches a named blob only when it reads it. A diagnostic reads a local
-// repository and never fetches: commit, tree and blob ids are content hashes, so a local object
-// answers as GitHub's would.
 type sourceRepo struct {
 	dir     string
 	live    bool
@@ -84,7 +79,6 @@ func (r *sourceRepo) git(ctx context.Context, args ...string) ([]byte, error) {
 	return out, nil
 }
 
-// have makes the commit and its tree readable: a proof fetches them, a diagnostic requires them.
 func (r *sourceRepo) have(ctx context.Context, sha string) error {
 	if !commitPattern.MatchString(sha) {
 		return fmt.Errorf("source commit %q is not 40 lowercase hexadecimal characters", sha)
@@ -133,7 +127,6 @@ func (r *sourceRepo) commit(ctx context.Context, sha string) (commitInfo, error)
 	return c, nil
 }
 
-// entries lists the directory's own entries at the commit; a directory the commit lacks has none.
 func (r *sourceRepo) entries(ctx context.Context, sha, directory string) ([]treeEntry, error) {
 	if err := r.have(ctx, sha); err != nil {
 		return nil, err
@@ -164,8 +157,6 @@ func (r *sourceRepo) blob(ctx context.Context, oid string) ([]byte, error) {
 	return r.git(ctx, "--git-dir="+r.dir, "cat-file", "blob", oid)
 }
 
-// prefetch fetches the blobs a proof is about to read in one request, the request Git's lazy fetch
-// of a partial clone makes for one object at a time. A diagnostic reads only local objects.
 func (r *sourceRepo) prefetch(ctx context.Context, oids []string) error {
 	if !r.live || len(oids) == 0 {
 		return nil
@@ -186,7 +177,6 @@ type buildFile struct {
 	content []byte
 }
 
-// buildFiles reads the BUILD.bazel and BUILD files of a directory's entries, in tree order.
 func (r *sourceRepo) buildFiles(ctx context.Context, entries []treeEntry) ([]buildFile, error) {
 	var files []buildFile
 	for _, e := range entries {
@@ -201,9 +191,6 @@ func (r *sourceRepo) buildFiles(ctx context.Context, entries []treeEntry) ([]bui
 	return files, nil
 }
 
-// testTargetEvidence names what makes the directory hold a Go test at the commit: a _test.go file
-// of the directory itself, or a BUILD file of it that names a go_test rule or macro. No evidence
-// is the provider's own reading that the package has no test target at that commit.
 func (r *sourceRepo) testTargetEvidence(ctx context.Context, sha, directory string) ([]string, error) {
 	entries, err := r.entries(ctx, sha, directory)
 	if err != nil {
@@ -227,12 +214,8 @@ func (r *sourceRepo) testTargetEvidence(ctx context.Context, sha, directory stri
 	return evidence, nil
 }
 
-// goAttribute is a race or gotags attribute of a rule in a BUILD file, which the canonical
-// command line does not show.
 var goAttribute = regexp.MustCompile(`(?m)^\s*(race|gotags)\s*=`)
 
-// targetAttributes refuses a target package whose BUILD file sets race or gotags on a rule: the
-// provider reads the race detector and tags from the command line alone.
 func (r *sourceRepo) targetAttributes(ctx context.Context, sha, directory string) error {
 	entries, err := r.entries(ctx, sha, directory)
 	if err != nil {
@@ -253,7 +236,6 @@ func (r *sourceRepo) targetAttributes(ctx context.Context, sha, directory string
 	return nil
 }
 
-// fileAt reads the file at a path of the commit's tree.
 func (r *sourceRepo) fileAt(ctx context.Context, sha, file string) ([]byte, error) {
 	entries, err := r.entries(ctx, sha, path.Dir(file))
 	if err != nil {
@@ -267,8 +249,6 @@ func (r *sourceRepo) fileAt(ctx context.Context, sha, file string) ([]byte, erro
 	return nil, fmt.Errorf("commit %s has no file %s", sha, file)
 }
 
-// localCandidate reads, in a diagnostic, the pull request's head and its merge base from the local
-// repository: refs/pull/<number>/head and refs/remotes/origin/<baseRef>, as a fetch left them.
 func (r *sourceRepo) localCandidate(ctx context.Context, number int64, baseRef string) (head, mergeBase string, err error) {
 	if r.live || r.dir == "" {
 		return "", "", fmt.Errorf("diagnose needs --source-repository to read the pull request's head and merge base")

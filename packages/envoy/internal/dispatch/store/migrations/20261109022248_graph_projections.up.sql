@@ -44,8 +44,8 @@
 -- (api/comment_actions.go's lockedComment) and then writes document_blocks through
 -- AcceptSuggestion's version. Under the runner's lock bound (pgmigrate.LockTimeout)
 -- either side can lose that race, and the runner retries only 55P03 (store/store.go
--- RetryLockTimeouts), so a 40P01 deadlock either answers a request 500 or fails the boot. Half a
--- second, shorter than deadlock_timeout (1 s by default), makes this migration give up first
+-- RetryLockTimeouts), so a 40P01 deadlock either answers a request 500 or fails the migration run.
+-- Half a second, shorter than deadlock_timeout (1 s by default), makes this migration give up first
 -- instead, before either deadlock check runs: it fails with 55P03 having applied nothing, the
 -- comment write finishes, and the runner retries within the run's shared budget
 -- (internal/pgmigrate/doc.go). This is what 0066 and 20261101182522 do, for the same kind of
@@ -53,7 +53,7 @@
 -- on the tables pgmigrate.FirstLockTables names runs before them under its own bound, and once it
 -- is held no autovacuum holds up those statements, so this lock_timeout adds no autovacuum cost.
 -- An autovacuum that holds one of those tables through every attempt at the first lock fails the
--- boot whatever lock_timeout this migration sets; pgmigrate.FirstLockTimeout says which
+-- migration run whatever lock_timeout this migration sets; pgmigrate.FirstLockTimeout says which
 -- autovacuums Postgres cancels for that lock.
 -- replaces: 20261109022248_graph_projections.up.sql sha256:870edb5a8acea23e0b455493dd6dc3ce1bdf4c4f2782d1f8caef9512e72afacf
 -- replaces: 20261109022248_graph_projections.up.sql sha256:ad10b6d521cad177bce4f98e7f04c200a834faef5c534986d8575d5d6f492711

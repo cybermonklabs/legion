@@ -3,12 +3,12 @@
 --
 -- No person's write waits on search_items. So a write of an item does not write that table: the
 -- trigger on the item's table writes at most one row here, inside the person's transaction, and
--- the worker (store.DrainSearchItemsQueue, which the server runs every second) takes the rows in
--- its own transaction, reads each item's current row from the live tables, and writes the item's
--- row of search_items, or deletes it where the item is gone or no longer searched. The fill
--- (store.FillSearchItems) reads every item once; a write made while it runs is queued here like
--- any other, so the worker writes it after the fill has passed the item, and no write of the
--- fill's time is lost.
+-- the worker (store.DrainSearchItemsQueue, which api.RunSearchItemsWorker runs in every server
+-- process) takes the rows in its own transaction, reads each item's current row from the live
+-- tables, and writes the item's row of search_items, or deletes it where the item is gone or no
+-- longer searched. The fill (store.FillSearchItems) reads every item once; a write made while it
+-- runs is queued here like any other, so the worker writes it after the fill has passed the item,
+-- and no write of the fill's time is lost.
 --
 -- Each trigger as this migration creates it is at most one insert of one row and reads no row:
 -- the item's kind and id are in the row the trigger was handed. An issue's update queues the key
@@ -19,9 +19,13 @@
 -- where the old row had an issue, an insert where the new row has one, and an update where either
 -- has one, so a message moved off its issue queues the row the worker deletes. Since 20261203165018
 -- the messages trigger's function also runs question_owner_bump on a message's delete or move
--- between issues, which reads and writes question_owner_revisions. No trigger notifies anyone:
--- inside a person's transaction a trigger writes at most its queue row and, for the messages
--- trigger, those owner revisions, and the worker finds the queue row by its own poll.
+-- between issues, which reads and writes question_owner_revisions. No trigger this migration
+-- creates notifies anyone: inside a person's transaction a trigger writes at most its queue row
+-- and, for the messages trigger, those owner revisions, so at this release the worker found the
+-- queue row by its own poll each second. Since 20261222175301_search_items_queue_notify, a
+-- statement that queues a row notifies dispatch_events at its commit through a statement trigger
+-- on search_items_queue, and the worker waits on that channel between its passes, at most one
+-- pass each api's searchItemsWorkerGap (api.RunSearchItemsWorker).
 --
 -- No foreign key, as 20261101182508's queue has none: a key to an item would refuse
 -- the row the item's delete queues, which is the row that takes the item out of search_items.
