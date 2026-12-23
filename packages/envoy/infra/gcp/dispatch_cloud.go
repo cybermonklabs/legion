@@ -124,10 +124,11 @@ type dispatchDatabase struct {
 	// callerOwnsNetworkAdmissionAndSeedIam, where the consumer's other program grants it.
 	seedAccessor         *secretmanager.SecretIamMember
 	listenerSeedAccessor *secretmanager.SecretIamMember
-	// azureKeyAccessor is set only with azureEmbedKeySecret: the per-secret grant that the embedder's
-	// mounted key needs. legionStateTokenAccessors are the grants of legionStateTokens' secrets, one
-	// each, in its order.
+	// azureKeyAccessor is set only with azureEmbedKeySecret, and chatTokenAccessor only with
+	// chatTokenSecret: each is the per-secret grant that one feature's mounted secret needs.
+	// legionStateTokenAccessors are the grants of legionStateTokens' secrets, one each, in its order.
 	azureKeyAccessor          *secretmanager.SecretIamMember
+	chatTokenAccessor         *secretmanager.SecretIamMember
 	legionStateTokenAccessors []*secretmanager.SecretIamMember
 }
 
@@ -552,6 +553,15 @@ func newDispatchDatabase(ctx *pulumi.Context, comp *Dispatch, name string, args 
 			return nil, err
 		}
 	}
+	var chatTokenAccessor *secretmanager.SecretIamMember
+	if s.answerer.place == dispatchAnswererEndpoint {
+		// The endpoint answerer's bearer token is read by the app on every call through the CSI
+		// driver, so the pods' principal needs the same per-secret accessor grant.
+		chatTokenAccessor, err = secretmanager.NewSecretIamMember(ctx, s.hostname+"-chat-token-accessor", &secretmanager.SecretIamMemberArgs{SecretId: refuseDispatchSeed(args.ChatTokenSecret, dispatch, "chatTokenSecret"), Role: pulumi.String("roles/secretmanager.secretAccessor"), Member: principal}, child, pulumi.DependsOn(cloud.waitFor))
+		if err != nil {
+			return nil, err
+		}
+	}
 	// Each Legion state reader token is read by the app at each whole read through the CSI driver,
 	// so the pods' principal needs a per-secret accessor grant on each, named by its project key.
 	var legionStateTokenAccessors []*secretmanager.SecretIamMember
@@ -566,7 +576,7 @@ func newDispatchDatabase(ctx *pulumi.Context, comp *Dispatch, name string, args 
 		connectionName: connectionName, waitFor: waitFor, migrateWaitFor: migrateWaitFor, password: password, signing: signing,
 		agentToken: agentToken, listenerToken: listenerToken,
 		principal: principal, poolRoot: poolRoot, seedAccessor: seedAccessor, listenerSeedAccessor: listenerSeedAccessor,
-		azureKeyAccessor: azureKeyAccessor, legionStateTokenAccessors: legionStateTokenAccessors,
+		azureKeyAccessor: azureKeyAccessor, chatTokenAccessor: chatTokenAccessor, legionStateTokenAccessors: legionStateTokenAccessors,
 	}, nil
 }
 
