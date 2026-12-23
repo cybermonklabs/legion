@@ -1,0 +1,17 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "key": {
+      "type": "string"
+    },
+    "linked_at": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "linked_at"
+  ],
+  "type": "object"
+}
