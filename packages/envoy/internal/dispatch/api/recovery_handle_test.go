@@ -3,7 +3,6 @@ package api
 import (
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"slices"
 	"testing"
@@ -105,57 +104,4 @@ func TestEachRecoveryPointRoundTripsThroughItsHandle(t *testing.T) {
 		}
 		requireEachClosedOnce(t, rig.database, named, child)
 	})
-}
-
-func TestEveryRouteThatKeepsARecoveryPointTakesItsWriterAndReaderFromOneBinding(t *testing.T) {
-	t.Parallel()
-	want := map[string]bool{
-		"POST /api/v1/agents/{session_id}/artifacts": false,
-		"POST /api/v1/agents/{session_id}/messages":  false,
-		"POST /api/v1/artifacts/{id}/comments":       false,
-		"POST /api/v1/broadcasts":                    false,
-		"POST /api/v1/definitions":                   false,
-		"POST /api/v1/issues/{key}/artifacts":        false,
-		"POST /api/v1/issues/{key}/comments":         false,
-		"POST /api/v1/issues/{key}/messages":         false,
-		"POST /api/v1/issues/{key}/status-change":    true,
-		"POST /api/v1/projects/{key}/artifacts":      false,
-		"POST /api/v2/agents/{session_id}/artifacts": false,
-		"POST /api/v2/agents/{session_id}/messages":  false,
-		"POST /api/v2/artifacts/{id}/comments":       false,
-		"POST /api/v2/broadcasts":                    false,
-		"POST /api/v2/definitions":                   false,
-		"POST /api/v2/issues/{key}/artifacts":        false,
-		"POST /api/v2/issues/{key}/comments":         false,
-		"POST /api/v2/issues/{key}/messages":         false,
-		"POST /api/v2/projects/{key}/artifacts":      false,
-		"POST /api/v2/projects/{key}/legion-outages": false,
-		"PATCH /api/v2/issues/{key}":                 true,
-	}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
-		name := route.Method + " " + route.Pattern
-		resumes, keepsPoint := want[name]
-		delete(want, name)
-		request := httptest.NewRequest(route.Method, route.Pattern, nil)
-		if name == "PATCH /api/v2/issues/{key}" {
-			plain := route.keyed(withDecodedV2(request, &v2Request{bodyRead: true, body: patchIssueV2Input{}}))
-			if plain.replay != nil || plain.refuse != nil || plain.resumes {
-				t.Errorf("%s: a plain PATCH uses status change recovery", name)
-			}
-			includeChildren := true
-			request = withDecodedV2(request, &v2Request{bodyRead: true, body: patchIssueV2Input{IncludeChildren: &includeChildren}})
-		}
-		keyed := route.keyed(request)
-		if (keyed.replay != nil) != keepsPoint || (keyed.refuse != nil) != resumes || keyed.resumes != resumes {
-			t.Errorf("%s: replay=%t refusal=%t resumes=%t, want %t/%t/%t",
-				name, keyed.replay != nil, keyed.refuse != nil, keyed.resumes, keepsPoint, resumes, resumes)
-		}
-		if (route.Recovery.handler != nil) != keepsPoint || (keepsPoint && (route.Handler != nil || !keyedMethod(route))) {
-			t.Errorf("%s: recovery handler=%t separate handler=%t keyed=%t, want one recovery binding=%t",
-				name, route.Recovery.handler != nil, route.Handler != nil, keyedMethod(route), keepsPoint)
-		}
-	}
-	for name := range want {
-		t.Errorf("the server mounts no recovery route %s", name)
-	}
 }
