@@ -1,6 +1,7 @@
 package natscred
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -30,7 +31,7 @@ const (
 // credential beside any other credential it takes is an error naming both. Neither set is no
 // credential.
 func FromEnvironment(lookup func(string) (string, bool)) (nats.Option, Keeper, error) {
-	credentials := Credentials(lookup, os.ReadFile)
+	credentials := Credentials(lookup)
 	for _, credential := range credentials {
 		if credential.Err != nil {
 			return nil, nil, credential.Err
@@ -57,14 +58,19 @@ type Credential struct {
 	build func() (nats.Option, Keeper)
 }
 
+// ErrEmptyFile is the refusal of a seed file that was read and holds nothing, so a caller can
+// class it as an empty file.
+var ErrEmptyFile = errors.New("empty")
+
 // Credentials is each NATS credential the environment sets, judged on its own value, in the
 // order FromEnvironment names them: the service token file, the Google audience, then the nkey
 // seed, which NkeySeedFileEnvVar names or else NkeySeedEnvVar holds (nkeyCredential). Beside a
 // refused seed file, whose fix to unset leaves NkeySeedEnvVar's own value, that value is judged as
-// a credential of its own. Two or more whose own values are taken are a conflict, since a service
+// a credential of its own where it is taken; a refused one is not named, since a seed file that
+// is fixed wins over it. Two or more whose own values are taken are a conflict, since a service
 // credential is one identity of its own and the seed variables name one user. It reads the token
-// file, and the seed file through readFile, each once, and builds nothing.
-func Credentials(lookup func(string) (string, bool), readFile func(string) ([]byte, error)) []Credential {
+// file and the seed file each once, and builds nothing.
+func Credentials(lookup func(string) (string, bool)) []Credential {
 	var credentials []Credential
 	if file, ok := lookup(ServiceTokenFileEnvVar); ok {
 		credential := Credential{Variables: []string{ServiceTokenFileEnvVar}}
@@ -95,7 +101,7 @@ func Credentials(lookup func(string) (string, bool), readFile func(string) ([]by
 		}
 	}
 	if len(seeds) > 0 {
-		option, err := nkeyCredential(lookup, readFile)
+		option, err := nkeyCredential(lookup)
 		if err != nil && len(seeds) == 2 {
 			credentials = append(credentials, Credential{Variables: seeds[:1], Err: err})
 			withoutFile := func(name string) (string, bool) {
@@ -104,7 +110,9 @@ func Credentials(lookup func(string) (string, bool), readFile func(string) ([]by
 				}
 				return lookup(name)
 			}
-			option, err = nkeyCredential(withoutFile, readFile)
+			if option, err = nkeyCredential(withoutFile); err != nil {
+				return credentials
+			}
 			seeds = seeds[1:]
 		}
 		credentials = append(credentials, Credential{Variables: seeds, Err: err, build: func() (nats.Option, Keeper) { return option, nil }})
@@ -125,19 +133,19 @@ func Credentials(lookup func(string) (string, bool), readFile func(string) ([]by
 // Deploy order: a process gets a seed only after its server has nkey users (the SRE's stage 1, with
 // the no_auth_user fallback); a server with no users sends no nonce, and nats.go then refuses the
 // nkey ("nats: nkeys not supported by the server") rather than connecting without it.
-func nkeyCredential(lookup func(string) (string, bool), readFile func(string) ([]byte, error)) (nats.Option, error) {
+func nkeyCredential(lookup func(string) (string, bool)) (nats.Option, error) {
 	var seed, source string
 	if file, set := lookup(NkeySeedFileEnvVar); set {
 		if file == "" {
 			return nil, fmt.Errorf("%s is set but empty", NkeySeedFileEnvVar)
 		}
-		contents, err := readFile(file)
+		contents, err := os.ReadFile(file)
 		if err != nil {
 			return nil, fmt.Errorf("%s names a file that could not be read: %w", NkeySeedFileEnvVar, redact.File(err))
 		}
 		seed = strings.TrimSpace(string(contents))
 		if seed == "" {
-			return nil, fmt.Errorf("%s names %s, which is empty", NkeySeedFileEnvVar, file)
+			return nil, fmt.Errorf("%s names %s, which is %w", NkeySeedFileEnvVar, file, ErrEmptyFile)
 		}
 		source = fmt.Sprintf("%s (%s)", NkeySeedFileEnvVar, file)
 	} else if value, set := lookup(NkeySeedEnvVar); set {

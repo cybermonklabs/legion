@@ -76,6 +76,7 @@ build the same app twice on every change to it.
 """
 
 load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "service_runner_test", "test_tags")
+load("//packages/envoy/cmd/dispatch:checkout_builds.bzl", "checkout_builds_resources")
 
 # The one build a scenario prepares from git history (dispatch-build-prepare.sh): the newest release
 # in main's history, which no pin names.
@@ -453,11 +454,6 @@ for set in "$@"; do
 done
 """
 
-# checkout_builds.bzl's reservation (packages/envoy/cmd/dispatch), whose action also runs go builds
-# of envoy-dispatch.
-def _next_release_build_resources(_os, _inputs_size):
-    return {"cpu": 2, "memory": 5800}
-
 def _dispatch_next_release_build_impl(ctx):
     if not _is_commit(ctx.attr.stamp):
         fail("%s: stamp must be 40 lower-case hex, not %r" % (ctx.label, ctx.attr.stamp))
@@ -489,7 +485,7 @@ def _dispatch_next_release_build_impl(ctx):
         # No requires-network: the modules come from the declared tree alone.
         env = {"PATH": "/usr/bin:/bin"},
         mnemonic = "DispatchNextReleaseBuild",
-        resource_set = _next_release_build_resources,
+        resource_set = checkout_builds_resources,
         progress_message = "Building release N+1 of this tree for %{label}",
     )
     return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out]))]

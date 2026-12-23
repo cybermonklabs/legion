@@ -410,18 +410,51 @@ func mergeWindowApprovalCheckWithoutRepos(env settingValues) error {
 	return nil
 }
 
-// mergeWindowWorkerURL is DISPATCH_MERGE_WINDOW_WORKER_URL as the boot takes it, with no trailing
-// slash: required when repos names a repository, since the window's verdicts need the worker's
-// answers, and an absolute http(s) URL naming no credential whenever it is set.
-func mergeWindowWorkerURL(env settingValues, repos []string) (string, error) {
-	raw := strings.TrimSpace(env.get("DISPATCH_MERGE_WINDOW_WORKER_URL"))
-	if raw == "" {
-		if len(repos) > 0 {
-			return "", fmt.Errorf("DISPATCH_MERGE_WINDOW_WORKER_URL is required beside DISPATCH_MERGE_WINDOW_REPOS: the merge window asks its conflict worker")
-		}
-		return "", nil
+// mergeWindowApprovalProblems files the approval check's two settings, which are set together
+// (setTogether), in problems. Each set one is judged on its own value
+// (mergewindow.ApprovalCheckValueRefusals), and refused where the window serves no repository
+// (servesNone), which reads neither; err, the pair's refusal, says why an unset one is required.
+func mergeWindowApprovalProblems(env settingValues, err error, servesNone bool, problems *settingProblems) {
+	members := []togetherMember{
+		{name: "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"},
+		{name: "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"},
 	}
-	return httpURLSetting("DISPATCH_MERGE_WINDOW_WORKER_URL", "the merge window's conflict worker", raw)
+	name, id := strings.TrimSpace(env.get(members[0].name)), strings.TrimSpace(env.get(members[1].name))
+	nameErr, idErr := mergewindow.ApprovalCheckValueRefusals(name, id)
+	for i, judged := range []struct {
+		value string
+		own   error
+	}{{name, nameErr}, {id, idErr}} {
+		member := &members[i]
+		member.set = judged.value != ""
+		own := judged.own
+		if member.set && own == nil && servesNone {
+			own = errors.New("set while the merge window serves no repository")
+		}
+		if member.set && own != nil {
+			problems.invalid(member.name, fmt.Errorf("%s: %w", member.name, own))
+		}
+		member.taken = member.set && own == nil
+	}
+	problems.setTogether(members, false, func([]string) error { return err })
+}
+
+// mergeWindowWorkerURL is DISPATCH_MERGE_WINDOW_WORKER_URL as the boot takes it, with no trailing
+// slash: an absolute http(s) URL naming no credential whenever it is set, and required where repos
+// names a repository, since the window's verdicts need the worker's answers.
+func mergeWindowWorkerURL(env settingValues, repos []string, problems *settingProblems) string {
+	const name = "DISPATCH_MERGE_WINDOW_WORKER_URL"
+	raw := strings.TrimSpace(env.get(name))
+	var workerURL string
+	var err error
+	if raw != "" {
+		workerURL, err = httpURLSetting(name, "the merge window's conflict worker", raw)
+		problems.invalid(name, err)
+	}
+	problems.setTogether([]togetherMember{{name, raw != "", raw != "" && err == nil}}, len(repos) > 0, func([]string) error {
+		return fmt.Errorf("%s is required beside DISPATCH_MERGE_WINDOW_REPOS: the merge window asks its conflict worker", name)
+	})
+	return workerURL
 }
 
 // workflowFile is a workflow's file name as GitHub's Actions API names a workflow by it: a name
@@ -468,32 +501,14 @@ func mergeGroupCancels(env settingValues, natsDisabled bool) ([]mergecancel.Entr
 	return cancels, nil
 }
 
-// cancelAppSettings are the merge-group cancel App's settings, every one of which its App needs.
-var cancelAppSettings = []string{"DISPATCH_CANCEL_APP_CLIENT_ID", "DISPATCH_CANCEL_APP_ID", "DISPATCH_CANCEL_APP_PEM_B64"}
-
 // cancelApp is the merge-group cancel's own App as the boot takes it from the DISPATCH_CANCEL_APP_*
-// settings: nil where none is set, and nil beside each refusal it files in problems. A list that
-// names an entry beside none of them is refused under DISPATCH_MERGE_GROUP_CANCELS, and a partial
-// set under each setting left unset, beside a set one whose own value is taken: beside set ones
-// that are all refused, the fix that unsets them leaves no App, which needs none of the others. The
-// ID must be a positive decimal number: it names the scope the shared rate limits hold the App's
-// own calls under (githubapp.AppIDScope). The key is read as DISPATCH_APP_PEM_B64's is
-// (auth.AppKey), a refusal naming the variable and never the value. The ID and the key are each
-// judged whenever set, in a partial set as well, so config check names every one that is wrong; a
-// partial set's refusal comes first, so the boot names it.
+// settings: nil where none is set, and nil beside each refusal it files in problems. The settings
+// are set together (setTogether), and a DISPATCH_MERGE_GROUP_CANCELS list that names an entry
+// requires them. The ID must be a positive decimal number: it names the scope the shared rate
+// limits hold the App's own calls under (githubapp.AppIDScope). The key is read as
+// DISPATCH_APP_PEM_B64's is (auth.AppKey), a refusal naming the variable and never the value.
 func cancelApp(env settingValues, cancels []mergecancel.Entry, problems *settingProblems) *auth.AppConfig {
-	var unset []string
-	for _, name := range cancelAppSettings {
-		if strings.TrimSpace(env.get(name)) == "" {
-			unset = append(unset, name)
-		}
-	}
-	if len(unset) == len(cancelAppSettings) {
-		if len(cancels) > 0 {
-			problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS needs the merge-group cancel's own App: set %s", strings.Join(cancelAppSettings, ", ")))
-		}
-		return nil
-	}
+	clientID := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_CLIENT_ID"))
 	var id int64
 	var idErr error
 	rawID := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_ID"))
@@ -504,23 +519,27 @@ func cancelApp(env settingValues, cancels []mergecancel.Entry, problems *setting
 	}
 	var pem string
 	var pemErr error
-	rawPEM := env.get("DISPATCH_CANCEL_APP_PEM_B64")
-	if strings.TrimSpace(rawPEM) != "" {
-		pem, pemErr = auth.AppKey("DISPATCH_CANCEL_APP_PEM_B64", rawPEM)
-	}
-	taken := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_CLIENT_ID")) != "" || (rawID != "" && idErr == nil) || (strings.TrimSpace(rawPEM) != "" && pemErr == nil)
-	if taken && len(unset) > 0 {
-		err := fmt.Errorf("the merge-group cancel's App is set only in part: set %s too, or unset every DISPATCH_CANCEL_APP_* setting", strings.Join(unset, " and "))
-		for _, name := range unset {
-			problems.invalid(name, err)
-		}
+	rawPEM := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_PEM_B64"))
+	if rawPEM != "" {
+		pem, pemErr = auth.AppKey("DISPATCH_CANCEL_APP_PEM_B64", env.get("DISPATCH_CANCEL_APP_PEM_B64"))
 	}
 	problems.invalid("DISPATCH_CANCEL_APP_ID", idErr)
 	problems.invalid("DISPATCH_CANCEL_APP_PEM_B64", pemErr)
-	if len(unset) > 0 || idErr != nil || pemErr != nil {
+	members := []togetherMember{
+		{"DISPATCH_CANCEL_APP_CLIENT_ID", clientID != "", clientID != ""},
+		{"DISPATCH_CANCEL_APP_ID", rawID != "", rawID != "" && idErr == nil},
+		{"DISPATCH_CANCEL_APP_PEM_B64", rawPEM != "", rawPEM != "" && pemErr == nil},
+	}
+	problems.setTogether(members, len(cancels) > 0, func(unset []string) error {
+		if len(cancels) > 0 {
+			return fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS needs the merge-group cancel's own App: set %s", strings.Join(unset, ", "))
+		}
+		return fmt.Errorf("the merge-group cancel's App is set only in part: set %s too, or unset every DISPATCH_CANCEL_APP_* setting", strings.Join(unset, " and "))
+	})
+	if clientID == "" || rawID == "" || rawPEM == "" || idErr != nil || pemErr != nil {
 		return nil
 	}
-	return &auth.AppConfig{ID: id, ClientID: strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_CLIENT_ID")), PEM: pem}
+	return &auth.AppConfig{ID: id, ClientID: clientID, PEM: pem}
 }
 
 // httpURLSetting checks the shape of an absolute HTTP(S) URL with no credential.

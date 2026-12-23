@@ -77,8 +77,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	boot.MergeWindowRepos, err = mergeWindowRepos(env, boot.NATSDisabled)
 	problems.invalid("DISPATCH_MERGE_WINDOW_REPOS", err)
 	mergeWindowReposValid := err == nil
-	boot.MergeWindowWorkerURL, err = mergeWindowWorkerURL(env, boot.MergeWindowRepos)
-	problems.invalid("DISPATCH_MERGE_WINDOW_WORKER_URL", err)
+	boot.MergeWindowWorkerURL = mergeWindowWorkerURL(env, boot.MergeWindowRepos, problems)
 	// A refused repository list withholds membership checks, not the settings' own syntax,
 	// values or uniqueness rules.
 	if mergeWindowReposValid {
@@ -100,14 +99,22 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	} else {
 		err = mergeBotGroupSizesWithoutRepos(env)
 	}
-	problems.invalid("DISPATCH_MERGE_BOT_GROUP_SIZES", err)
+	// Unset, the sizes are refused only beside a repository whose bot records, which needs them.
+	sizesSet := strings.TrimSpace(env.get("DISPATCH_MERGE_BOT_GROUP_SIZES")) != ""
+	if sizesSet {
+		problems.invalid("DISPATCH_MERGE_BOT_GROUP_SIZES", err)
+	}
+	problems.setTogether([]togetherMember{{"DISPATCH_MERGE_BOT_GROUP_SIZES", sizesSet, sizesSet && err == nil}}, !sizesSet && err != nil,
+		func([]string) error { return err })
 	if mergeWindowReposValid {
 		boot.MergeBotStacks, err = mergeBotStacks(env, boot.MergeWindowRepos)
 	} else {
 		err = mergeBotStacksWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_BOT_STACKS", err)
-	boot.MergeBotBroker = mergeBotBroker(env, boot.TestHooksEnabled, problems)
+	boot.MergeBotBroker = mergeBotBroker(env, boot.TestHooksEnabled, slices.ContainsFunc(boot.MergeWindowRepos, func(repo string) bool {
+		return mergeBotModeProfiles(boot.MergeBotModes.Of(repo)) != nil
+	}), problems)
 	boot.MergeGroupCancels, err = mergeGroupCancels(env, boot.NATSDisabled)
 	problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", err)
 	boot.CancelApp = cancelApp(env, boot.MergeGroupCancels, problems)
@@ -116,7 +123,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	} else {
 		err = mergeWindowApprovalCheckWithoutRepos(env)
 	}
-	problems.group("invalid", err, "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")
+	mergeWindowApprovalProblems(env, err, mergeWindowReposValid && len(boot.MergeWindowRepos) == 0, problems)
 	if value, set := env.lookup("DISPATCH_CLOSE_PULL_REQUESTS"); set {
 		if value != "on" {
 			problems.invalid("DISPATCH_CLOSE_PULL_REQUESTS", errors.New(`DISPATCH_CLOSE_PULL_REQUESTS must be unset or set to "on"`))
@@ -182,26 +189,21 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	// The pair's both-or-neither rule lives in internal/oidc so the listener applies the same one,
 	// and the list's form is the broker's BROKER_K8S_OIDC_ISSUER's (oidc.ParseNamedIssuers); no
 	// verifier is built here, since this function reads the environment and returns errors and
-	// nothing else.
-	issuers, audience, err := oidc.PairFromEnv(env.get, "DISPATCH_OIDC_ISSUER", "DISPATCH_OIDC_AUDIENCE")
-	issuerRequired := false
-	if err != nil {
-		if strings.TrimSpace(env.get("DISPATCH_OIDC_ISSUER")) == "" {
-			problems.add("DISPATCH_OIDC_ISSUER", "required", err)
-			issuerRequired = true
-		} else {
-			// The issuers are still judged beside the missing audience.
-			problems.add("DISPATCH_OIDC_AUDIENCE", "required", err)
-			issuers = strings.TrimSpace(env.get("DISPATCH_OIDC_ISSUER"))
-		}
-	}
+	// nothing else. The two are set together (setTogether).
+	_, audience, pairErr := oidc.PairFromEnv(env.get, "DISPATCH_OIDC_ISSUER", "DISPATCH_OIDC_AUDIENCE")
+	issuers := strings.TrimSpace(env.get("DISPATCH_OIDC_ISSUER"))
 	boot.OIDCIssuers, err = oidc.ParseNamedIssuers("DISPATCH_OIDC_ISSUER", issuers)
 	problems.invalid("DISPATCH_OIDC_ISSUER", err)
+	audienceSet := strings.TrimSpace(env.get("DISPATCH_OIDC_AUDIENCE")) != ""
+	problems.setTogether([]togetherMember{
+		{"DISPATCH_OIDC_ISSUER", issuers != "", issuers != "" && err == nil},
+		{"DISPATCH_OIDC_AUDIENCE", audienceSet, audienceSet},
+	}, false, func([]string) error { return pairErr })
 	boot.OIDCAudience = audience
 	// The readers' and the access accounts' issuer names are judged against the issuers, so a
 	// refused or missing issuer setting withholds that judgment, and only an entry with no subject
 	// is named beside it.
-	issuersJudged := err == nil && !issuerRequired
+	issuersJudged := err == nil && (issuers != "" || !audienceSet)
 	readers := strings.Fields(env.get("DISPATCH_PROJECT_REPOSITORY_READERS"))
 	if issuersJudged {
 		boot.ProjectRepositoryReaders, err = serviceSubjects("DISPATCH_PROJECT_REPOSITORY_READERS", readers, boot.OIDCIssuers)
@@ -324,11 +326,9 @@ func clickHouseConfig(env settingValues, problems *settingProblems) telemetry.Co
 	}
 	base, urlErr := httpURLSetting("DISPATCH_CLICKHOUSE_URL", "ClickHouse's HTTP interface", raw)
 	problems.invalid("DISPATCH_CLICKHOUSE_URL", urlErr)
-	var userErr error
-	if user == "" && urlErr == nil {
-		userErr = errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is required beside DISPATCH_CLICKHOUSE_URL: the event store's migrations run as that user")
-		problems.add("DISPATCH_CLICKHOUSE_SCHEMA_USER", "required", userErr)
-	}
+	problems.setTogether([]togetherMember{{"DISPATCH_CLICKHOUSE_SCHEMA_USER", user != "", user != ""}}, urlErr == nil, func([]string) error {
+		return errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is required beside DISPATCH_CLICKHOUSE_URL: the event store's migrations run as that user")
+	})
 	password, passwordErr := fileSetting(env, "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD")
 	if passwordErr != nil {
 		problems.file(passwordErr)
@@ -340,7 +340,7 @@ func clickHouseConfig(env settingValues, problems *settingProblems) telemetry.Co
 			problems.file(readPasswordErr)
 		}
 	}
-	if urlErr != nil || userErr != nil || passwordErr != nil || readerErr != nil || readPasswordErr != nil {
+	if urlErr != nil || user == "" || passwordErr != nil || readerErr != nil || readPasswordErr != nil {
 		return telemetry.Config{}
 	}
 	config := telemetry.Config{URL: base, Schema: telemetry.Login{User: user, Password: password}}

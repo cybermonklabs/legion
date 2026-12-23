@@ -187,6 +187,9 @@ func TestCancelSettingsRefusePartialCredentials(t *testing.T) {
 			refusal: []string{"DISPATCH_CANCEL_APP_ID"}},
 		{name: "a key that is not base64", values: cancelEnvironment("not base64!", nil),
 			refusal: []string{"DISPATCH_CANCEL_APP_PEM_B64"}, unnamed: []string{"not base64!"}},
+		// The key's own refusal comes before the requirement its taken client ID files for the ID.
+		{name: "a client ID beside a key that is not base64", values: map[string]string{"DISPATCH_CANCEL_APP_CLIENT_ID": "Iv1.cancel", "DISPATCH_CANCEL_APP_PEM_B64": "not base64!"},
+			refusal: []string{"DISPATCH_CANCEL_APP_PEM_B64"}, unnamed: []string{"DISPATCH_CANCEL_APP_ID", "not base64!"}},
 		{name: "base64 of no key", values: cancelEnvironment(base64.StdEncoding.EncodeToString([]byte("app private key")), nil),
 			refusal: []string{"DISPATCH_CANCEL_APP_PEM_B64", "base64 of a PEM"}, unnamed: []string{"app private key"}},
 		{name: "PEM armour around garbage", values: cancelEnvironment(garbageArmour, nil),

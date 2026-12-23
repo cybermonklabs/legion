@@ -583,8 +583,8 @@ func TestATokensUseIsWrittenAtMostOnceAMinuteAcrossRefills(t *testing.T) {
 // routes.New), signing in the people of example.com through a fake issuer in Google's place, with
 // one identity cache that its cookie identity, its membership, its API and its sign-in routes
 // share, on a clock that stands still: every entry stands for the whole row, so only a drop ends
-// one. membership is the cookie identity's, whose sign-in rule a row may wrap before its first
-// request.
+// one. membership is the cookie identity's, whose sign-in rule a row may wrap once the person has
+// signed in (heldRefresh).
 type revocationProcess struct {
 	*cacheProcess
 	issuer     *oidctest.Issuer
@@ -769,9 +769,8 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 				answered <- p.serve(request(cookie))
 			}()
 			after := testwait.Receive(t, "the request after the retirement to start", ids)
-			testwait.Until(t, "the request after the retirement to be answered or to wait on the held refresh", func() (bool, bool) {
-				settled := len(answered) > 0 || waitsOnARefresh(after)
-				return settled, settled
+			api.WaitUntil(t, "the request after the retirement to be answered or to wait on the held refresh", func() bool {
+				return len(answered) > 0 || waitsOnARefresh(after)
 			})
 			release()
 			refused(t, "the cookie's request that began after the retirement", testwait.Receive(t, "the request after the retirement to be answered", answered), "NO_IDENTITY")
@@ -932,18 +931,14 @@ var refreshWait = []string{
 // state the row can read shows that wait: the request's last statement before it is its read of
 // the membership, which comes before the join.
 func waitsOnARefresh(parent uint64) bool {
-	createdIn := fmt.Sprintf(" in goroutine %d\n", parent)
-	for _, trace := range goroutinetest.Traces() {
+	for _, trace := range api.GoroutinesStartedBy(parent) {
 		var functions []string
-		started := false
 		for line := range strings.Lines(trace) {
-			if strings.HasPrefix(line, "created by ") {
-				started = strings.HasSuffix(line, createdIn)
-			} else if open := strings.LastIndex(line, "("); open > 0 && !strings.HasPrefix(line, "\t") {
+			if open := strings.LastIndex(line, "("); open > 0 && !strings.HasPrefix(line, "\t") && !strings.HasPrefix(line, "created by ") {
 				functions = append(functions, line[:open])
 			}
 		}
-		for i := 0; started && i+len(refreshWait) <= len(functions); i++ {
+		for i := 0; i+len(refreshWait) <= len(functions); i++ {
 			if slices.Equal(functions[i:i+len(refreshWait)], refreshWait) {
 				return true
 			}

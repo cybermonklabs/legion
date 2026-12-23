@@ -290,8 +290,9 @@ func TestResolveBootConfigRefusesAPartialSignIn(t *testing.T) {
 }
 
 // Each sign-in setting the server cannot use refuses the boot with its own text, and an input that
-// trips two checks gets the first: both set, a partial set, a domain under another issuer, a
-// malformed domain, a group under Google's issuer.
+// trips two checks gets the first, as config check orders them: a set one's own refusal (a
+// malformed domain), both set, a partial set, a domain under another issuer, a group under Google's
+// issuer.
 func TestResolveBootConfigRefusesSignInSettingsItCannotUse(t *testing.T) {
 	t.Parallel()
 	const lead = "the Google sign-in needs DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET and one of DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN: "
@@ -339,7 +340,9 @@ func TestResolveBootConfigRefusesSignInSettingsItCannotUse(t *testing.T) {
 		{"a domain under an issuer with an encoded token in its path", googleSignInEnvironment(map[string]string{"DISPATCH_SIGNIN_ISSUER": encodedPathIssuer}),
 			"DISPATCH_SIGNIN_DOMAIN needs DISPATCH_SIGNIN_ISSUER https://accounts.google.com, since only Google's tokens carry hd; DISPATCH_SIGNIN_ISSUER is " + redact.URL(encodedPathIssuer)},
 		{"a malformed domain under another issuer", googleSignInEnvironment(map[string]string{"DISPATCH_SIGNIN_ISSUER": "https://issuer.example/pool", "DISPATCH_SIGNIN_DOMAIN": "Example.com"}),
-			"DISPATCH_SIGNIN_DOMAIN needs DISPATCH_SIGNIN_ISSUER https://accounts.google.com, since only Google's tokens carry hd; DISPATCH_SIGNIN_ISSUER is https://issuer.example/pool"},
+			"DISPATCH_SIGNIN_DOMAIN must be a lowercase domain name such as example.com; got a value of 11 characters"},
+		{"a malformed domain alone", with(noSignIn, map[string]string{"DISPATCH_SIGNIN_DOMAIN": "Example.COM"}),
+			"DISPATCH_SIGNIN_DOMAIN must be a lowercase domain name such as example.com; got a value of 11 characters"},
 		{"a group under Google's issuer", signInEnvironment(map[string]string{"DISPATCH_SIGNIN_ISSUER": "https://accounts.google.com"}),
 			"DISPATCH_SIGNIN_GROUP is a Cognito pool's group, and a token from https://accounts.google.com carries none; set DISPATCH_SIGNIN_DOMAIN instead"},
 		// A made-up user name and password in either issuer: refused naming the setting alone.

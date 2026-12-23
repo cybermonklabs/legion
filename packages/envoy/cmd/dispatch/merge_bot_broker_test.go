@@ -328,12 +328,12 @@ func TestAWritingMergeBotModeRefusesToStartWithoutTheAppKey(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
 			_, natsURL := testnats.Start(t)
-			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: map[string]string{
+			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: withOverrides(mergeBotBrokerEnvironment(t), map[string]string{
 				"DISPATCH_MERGE_WINDOW_REPOS":      brokerBotRepo,
 				"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
 				"DISPATCH_MERGE_BOT_MODES":         brokerBotRepo + "=" + mode,
 				"DISPATCH_MERGE_BOT_GROUP_SIZES":   brokerBotRepo + "=4",
-			}})
+			})})
 			if mode == mergebot.ModePrint {
 				process.waitHealthy(t)
 				if !process.logged(`msg="dispatch: merge window off`) {
@@ -363,6 +363,7 @@ func TestAStepOnServerThatRefusesItsMergeBotLeavesNoRegistryRow(t *testing.T) {
 	env["DISPATCH_MERGE_WINDOW_WORKER_URL"] = "http://merge-window.example:8780"
 	env["DISPATCH_MERGE_BOT_MODES"] = brokerBotRepo + "=" + mergebot.ModeDrain
 	env["DISPATCH_MERGE_BOT_GROUP_SIZES"] = brokerBotRepo + "=4"
+	maps.Copy(env, mergeBotBrokerEnvironment(t))
 	process := startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, WebDist: env["DISPATCH_WEB_DIST"], Env: env})
 	process.WaitExit(t, "its step-on boot in drain mode with no App key")
 	if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.logged(`msg="dispatch: start the merge bot"`, "private key") {

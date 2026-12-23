@@ -23,7 +23,8 @@ type decisionConfig struct {
 	TokenFile string
 }
 
-// The endpoint and bearer file must be configured together. Boot does not open the file or contact the provider.
+// The endpoint and bearer file are set together (setTogether). Boot does not open the file or
+// contact the provider.
 func resolveDecisionModel(env settingValues, problems *settingProblems) decisionConfig {
 	cfg := decisionConfig{
 		Model:     strings.TrimSpace(env.get("DISPATCH_DECISION_MODEL")),
@@ -32,23 +33,23 @@ func resolveDecisionModel(env settingValues, problems *settingProblems) decision
 	}
 	const endpoint = "DISPATCH_DECISION_MODEL_ENDPOINT"
 	const tokenFile = "DISPATCH_DECISION_MODEL_TOKEN_FILE"
-	switch {
-	case cfg.Endpoint != "" && cfg.TokenFile == "":
-		problems.add(tokenFile, "required", errors.New("DISPATCH_DECISION_MODEL_TOKEN_FILE is required when DISPATCH_DECISION_MODEL_ENDPOINT is set: the file holding the bearer token every decision call presents"))
-	case cfg.Endpoint == "" && cfg.TokenFile != "":
-		problems.add(endpoint, "required", errors.New("DISPATCH_DECISION_MODEL_ENDPOINT is required when DISPATCH_DECISION_MODEL_TOKEN_FILE is set: the base URL of the System One endpoint the token file's bearer is presented to"))
+	var endpointErr error
+	if cfg.Endpoint != "" {
+		endpointErr = credentialURLRefusal(endpoint, "an endpoint's URL", cfg.Endpoint)
+		if parsed, err := url.Parse(cfg.Endpoint); endpointErr == nil && (err != nil || parsed.Scheme != "https" || parsed.Hostname() == "") {
+			endpointErr = fmt.Errorf("%s=%q (expected an absolute https URL with a host and no query or fragment, the base URL the System One route is appended to)", endpoint, redact.URL(cfg.Endpoint))
+		}
+		problems.invalid(endpoint, endpointErr)
 	}
-	if cfg.Endpoint == "" || problems.stop() {
-		return cfg
-	}
-	if err := credentialURLRefusal(endpoint, "an endpoint's URL", cfg.Endpoint); err != nil {
-		problems.invalid(endpoint, err)
-		return cfg
-	}
-	parsed, err := url.Parse(cfg.Endpoint)
-	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" {
-		problems.invalid(endpoint, fmt.Errorf("%s=%q (expected an absolute https URL with a host and no query or fragment, the base URL the System One route is appended to)", endpoint, redact.URL(cfg.Endpoint)))
-	}
+	problems.setTogether([]togetherMember{
+		{endpoint, cfg.Endpoint != "", cfg.Endpoint != "" && endpointErr == nil},
+		{tokenFile, cfg.TokenFile != "", cfg.TokenFile != ""},
+	}, false, func(unset []string) error {
+		if unset[0] == tokenFile {
+			return errors.New("DISPATCH_DECISION_MODEL_TOKEN_FILE is required when DISPATCH_DECISION_MODEL_ENDPOINT is set: the file holding the bearer token every decision call presents")
+		}
+		return errors.New("DISPATCH_DECISION_MODEL_ENDPOINT is required when DISPATCH_DECISION_MODEL_TOKEN_FILE is set: the base URL of the System One endpoint the token file's bearer is presented to")
+	})
 	return cfg
 }
 

@@ -64,14 +64,15 @@ func signInSettingNames() string {
 
 // checkSignInSettings refuses the sign-in settings identityMode (DISPATCH_IDENTITY) cannot take.
 // Any of them beside header identity, which is only for tests and local harnesses, is refused
-// first. IAP identity takes DISPATCH_SIGNIN_DOMAIN alone (checkIAPSignInSettings). Then the first
-// of these refuses: a group and a domain both set; some of the settings, one of them taken on its
-// own value, but not the issuer, client ID, client secret and one of the group or domain; a domain
-// under an issuer other than Google's, whose tokens carry no `hd`; a domain that is not a lowercase
-// DNS name; a group under Google's issuer, whose tokens carry no `cognito:groups`. A deployment
-// with the issuer, client ID, client secret and group of a Cognito pool reaches none of them.
-// Beside an identityMode resolveIdentity refuses, which a fix may make any identity, it refuses
-// only what every identity refuses (checkSignInSettingsBesideRefusedIdentity).
+// first. IAP identity takes DISPATCH_SIGNIN_DOMAIN alone (checkIAPSignInSettings). Otherwise each
+// set one is judged on its own value first, the issuer's and the domain's, and the issuer, client
+// ID, client secret and one of the group or domain are set together (setTogether); then these are
+// refused among the ones taken: a group and a domain both set; a domain under an issuer other than
+// Google's, whose tokens carry no `hd`; a group under Google's issuer, whose tokens carry no
+// `cognito:groups`. A deployment with the issuer, client ID, client secret and group of a Cognito
+// pool reaches none of them. Beside an identityMode resolveIdentity refuses, which a fix may make
+// any identity, it refuses only what every identity refuses
+// (checkSignInSettingsBesideRefusedIdentity).
 func checkSignInSettings(boot bootConfig, identityMode string, problems *settingProblems) {
 	const issuer = "DISPATCH_SIGNIN_ISSUER"
 	const group = "DISPATCH_SIGNIN_GROUP"
@@ -82,18 +83,11 @@ func checkSignInSettings(boot bootConfig, identityMode string, problems *setting
 		checkSignInSettingsBesideRefusedIdentity(boot, problems)
 		return
 	}
-	// A set setting whose own value is refused counts toward no partial set: its fix to unset may
-	// leave no sign-in setting set, which needs none of the others.
-	var set, taken []string
+	var set []string
 	for _, setting := range signInSettings(boot) {
-		if setting.value == "" {
-			continue
+		if setting.value != "" {
+			set = append(set, setting.name)
 		}
-		set = append(set, setting.name)
-		if setting.name == issuer && issuerRefusal != nil || setting.name == domain && checkDomainShape(setting.value) != nil {
-			continue
-		}
-		taken = append(taken, setting.name)
 	}
 	if strings.HasPrefix(identityMode, "header:") && len(set) > 0 {
 		problems.group("conflict", fmt.Errorf("%s must be unset because header identity and Google sign-in cannot share a deployment: header identity is only for tests and local harnesses", strings.Join(set, ", ")), set...)
@@ -103,43 +97,43 @@ func checkSignInSettings(boot bootConfig, identityMode string, problems *setting
 		checkIAPSignInSettings(boot, problems)
 		return
 	}
-	if boot.SignInGroup != "" && boot.SignInDomain != "" {
+	var domainRefusal error
+	if boot.SignInDomain != "" {
+		domainRefusal = checkDomainShape(boot.SignInDomain)
+		problems.invalid(domain, domainRefusal)
+	}
+	issuerTaken := boot.SignInIssuer != "" && issuerRefusal == nil
+	domainTaken := boot.SignInDomain != "" && domainRefusal == nil
+	if boot.SignInGroup != "" && domainTaken {
 		err := errors.New("DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN are both set; set one: a Cognito pool's group, or a Google Workspace domain")
-		// A domain that is no lowercase DNS name is refused itself, and its fix to unset leaves
-		// the group alone, which cookie identity takes, so the group is named only beside a
-		// domain that is one.
-		if checkDomainShape(boot.SignInDomain) == nil {
-			problems.add(group, "conflict", err)
-		}
+		problems.add(group, "conflict", err)
 		problems.add(domain, "conflict", err)
 	}
-	if len(taken) > 0 {
-		var missing []string
-		for _, setting := range signInClientSettings(boot) {
-			if setting.value == "" {
-				missing = append(missing, setting.name)
-			}
-		}
-		ruleMissing := boot.SignInGroup == "" && boot.SignInDomain == ""
-		var err error
+	var members []togetherMember
+	for _, setting := range signInClientSettings(boot) {
+		members = append(members, togetherMember{setting.name, setting.value != "", setting.value != "" && (setting.name != issuer || issuerTaken)})
+	}
+	// The group and the domain are one choice: either one set is the rule, and both unset are two
+	// unset members.
+	ruleMissing := boot.SignInGroup == "" && boot.SignInDomain == ""
+	if boot.SignInGroup != "" || ruleMissing {
+		members = append(members, togetherMember{group, boot.SignInGroup != "", boot.SignInGroup != ""})
+	}
+	if boot.SignInDomain != "" || ruleMissing {
+		members = append(members, togetherMember{domain, boot.SignInDomain != "", domainTaken})
+	}
+	problems.setTogether(members, false, func(unset []string) error {
+		missing := slices.DeleteFunc(slices.Clone(unset), func(name string) bool { return name == group || name == domain })
 		switch {
 		case ruleMissing && len(missing) == 0:
-			err = fmt.Errorf("the Google sign-in needs %s: %s set, DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN missing", signInSettingNames(), strings.Join(set, ", "))
+			return fmt.Errorf("the Google sign-in needs %s: %s set, DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN missing", signInSettingNames(), strings.Join(set, ", "))
 		case ruleMissing:
-			err = fmt.Errorf("the Google sign-in needs %s: %s set, %s, %s missing", signInSettingNames(), strings.Join(set, ", "), strings.Join(missing, ", "), signInRuleChoice)
-		case len(missing) > 0:
-			err = fmt.Errorf("the Google sign-in needs %s: %s set, %s missing", signInSettingNames(), strings.Join(set, ", "), strings.Join(missing, ", "))
+			return fmt.Errorf("the Google sign-in needs %s: %s set, %s, %s missing", signInSettingNames(), strings.Join(set, ", "), strings.Join(missing, ", "), signInRuleChoice)
 		}
-		problems.group("required", err, missing...)
-		if ruleMissing {
-			problems.group("required", err, group, domain)
-		}
-	}
-	if boot.SignInDomain != "" {
-		if !problems.has(issuer) && boot.SignInIssuer != googleIssuer {
-			problems.add(domain, "conflict", fmt.Errorf("DISPATCH_SIGNIN_DOMAIN needs DISPATCH_SIGNIN_ISSUER %s, since only Google's tokens carry hd; DISPATCH_SIGNIN_ISSUER is %s", googleIssuer, redact.URL(boot.SignInIssuer)))
-		}
-		problems.invalid(domain, checkDomainShape(boot.SignInDomain))
+		return fmt.Errorf("the Google sign-in needs %s: %s set, %s missing", signInSettingNames(), strings.Join(set, ", "), strings.Join(missing, ", "))
+	})
+	if domainTaken && issuerTaken && boot.SignInIssuer != googleIssuer {
+		problems.add(domain, "conflict", fmt.Errorf("DISPATCH_SIGNIN_DOMAIN needs DISPATCH_SIGNIN_ISSUER %s, since only Google's tokens carry hd; DISPATCH_SIGNIN_ISSUER is %s", googleIssuer, redact.URL(boot.SignInIssuer)))
 	}
 	if boot.SignInGroup != "" && boot.SignInIssuer == googleIssuer {
 		problems.add(group, "conflict", fmt.Errorf("DISPATCH_SIGNIN_GROUP is a Cognito pool's group, and a token from %s carries none; set DISPATCH_SIGNIN_DOMAIN instead", googleIssuer))

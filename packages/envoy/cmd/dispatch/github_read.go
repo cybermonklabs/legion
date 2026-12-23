@@ -11,6 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 )
 
+// collectResultsGitHub reads the broker-backed GitHub comparison reader: its profile, repository
+// and service, which are set together (setTogether), then the broker it reads through.
 func collectResultsGitHub(env settingValues, boot *bootConfig, problems *settingProblems) {
 	if problems.stop() {
 		return
@@ -18,28 +20,27 @@ func collectResultsGitHub(env settingValues, boot *bootConfig, problems *setting
 	profile := strings.TrimSpace(env.get(gitHubReadProfileSetting))
 	repo := strings.TrimSpace(env.get(gitHubReadRepositorySetting))
 	service := strings.TrimSpace(env.get(gitHubReadServiceSetting))
-	if profile == "" && repo == "" && service == "" {
-		return
-	}
-	for _, setting := range []struct{ name, value string }{
-		{gitHubReadProfileSetting, profile}, {gitHubReadRepositorySetting, repo}, {gitHubReadServiceSetting, service},
-	} {
-		if setting.value == "" {
-			problems.add(setting.name, "required", fmt.Errorf("%s is required for broker-backed GitHub comparison reads", setting.name))
-		}
-	}
 	var target cipherclient.GitHubRepositoryTarget
+	var repoErr, serviceErr error
 	if repo != "" {
 		var err error
-		target, err = cipherclient.NewGitHubRepositoryTarget(repo)
-		if err != nil {
-			problems.invalid(gitHubReadRepositorySetting, fmt.Errorf("%s: invalid GitHub comparison repository: %w", gitHubReadRepositorySetting, err))
+		if target, err = cipherclient.NewGitHubRepositoryTarget(repo); err != nil {
+			repoErr = fmt.Errorf("%s: invalid GitHub comparison repository: %w", gitHubReadRepositorySetting, err)
+			problems.invalid(gitHubReadRepositorySetting, repoErr)
 		}
 	}
 	if service != "" && !record.ValidService(service) {
-		problems.invalid(gitHubReadServiceSetting, fmt.Errorf("%s: %w", gitHubReadServiceSetting, cipherclient.ErrInvalidPodService))
+		serviceErr = fmt.Errorf("%s: %w", gitHubReadServiceSetting, cipherclient.ErrInvalidPodService)
+		problems.invalid(gitHubReadServiceSetting, serviceErr)
 	}
-	if problems.has(gitHubReadProfileSetting, gitHubReadRepositorySetting, gitHubReadServiceSetting) {
+	problems.setTogether([]togetherMember{
+		{gitHubReadProfileSetting, profile != "", profile != ""},
+		{gitHubReadRepositorySetting, repo != "", repo != "" && repoErr == nil},
+		{gitHubReadServiceSetting, service != "", service != "" && serviceErr == nil},
+	}, false, func(unset []string) error {
+		return fmt.Errorf("%s %s required for broker-backed GitHub comparison reads", strings.Join(unset, " and "), pluralIs(len(unset)))
+	})
+	if profile == "" || repo == "" || service == "" || problems.has(gitHubReadProfileSetting, gitHubReadRepositorySetting, gitHubReadServiceSetting) {
 		return
 	}
 

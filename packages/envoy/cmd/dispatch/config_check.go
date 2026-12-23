@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
@@ -53,6 +54,38 @@ func (p *settingProblems) add(name, class string, err error) {
 }
 
 func (p *settingProblems) invalid(name string, err error) { p.add(name, "invalid", err) }
+
+// togetherMember is one setting of a group set together, or of the settings an enabling setting
+// requires: whether it is set and, set, whether it is taken, which nothing in the run refuses:
+// neither its own reader nor any check of it against a setting outside the group.
+type togetherMember struct {
+	name       string
+	set, taken bool
+}
+
+// setTogether is the set-together rule every such group follows. The group is needed where a set
+// member is taken, or where enabled says an enabling setting that is itself taken requires it.
+// A needed group names each unset member required, for why(unset); a group that is not needed
+// names none, since the fix of each refused member may unset it. The caller files each refused
+// member's own refusal first, so the boot, which refuses with the first problem, names it before
+// any requirement, and files what rests on an unset member only where setTogether reports the
+// group needed, and a conflict between members only among taken ones.
+func (p *settingProblems) setTogether(members []togetherMember, enabled bool, why func(unset []string) error) bool {
+	needed := enabled
+	var unset []string
+	for _, member := range members {
+		switch {
+		case !member.set:
+			unset = append(unset, member.name)
+		case member.taken:
+			needed = true
+		}
+	}
+	if needed && len(unset) > 0 {
+		p.group("required", why(unset), unset...)
+	}
+	return needed
+}
 
 func (p *settingProblems) group(class string, err error, names ...string) {
 	for _, name := range names {
@@ -322,16 +355,9 @@ func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, problems *s
 	// A credential whose own value is refused is named alone: unsetting it may leave one
 	// credential. The conflict names the credentials whose own values are taken, when two or more
 	// remain. Credentials reads the credential files but builds nothing, and no description holding
-	// a path is printed. The seed file is read here alone (collectConfig leaves it to this read),
+	// a path is printed. The seed file is read there alone (collectConfig leaves it to that read),
 	// and a file that cannot be read or is empty is classed as fileSetting classes a file row's.
-	var seedRead []byte
-	var seedReadErr error
-	seedFileRead := false
-	credentials := natscred.Credentials(env.lookup, func(path string) ([]byte, error) {
-		seedFileRead = true
-		seedRead, seedReadErr = os.ReadFile(path)
-		return seedRead, seedReadErr
-	})
+	credentials := natscred.Credentials(env.lookup)
 	var taken []string
 	takenCredentials := 0
 	for _, credential := range credentials {
@@ -345,13 +371,13 @@ func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, problems *s
 			continue
 		}
 		class := "invalid"
-		if name == natscred.NkeySeedFileEnvVar && seedFileRead {
-			switch {
-			case seedReadErr != nil:
-				class = fileerr.Class(seedReadErr)
-			case strings.TrimSpace(string(seedRead)) == "":
-				class = "empty"
-			}
+		var unread *fs.PathError
+		switch {
+		case name != natscred.NkeySeedFileEnvVar:
+		case errors.As(credential.Err, &unread):
+			class = fileerr.Class(credential.Err)
+		case errors.Is(credential.Err, natscred.ErrEmptyFile):
+			class = "empty"
 		}
 		problems.add(name, class, errors.New("unusable NATS credential"))
 	}

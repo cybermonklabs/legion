@@ -106,6 +106,19 @@ func TestMergeBotBrokerSettings(t *testing.T) {
 	}
 }
 
+// mergeBotBrokerEnvironment is a whole broker, which a merge bot whose mode writes needs, beside a
+// certificate file the test writes.
+func mergeBotBrokerEnvironment(t *testing.T) map[string]string {
+	t.Helper()
+	ca := filepath.Join(t.TempDir(), "ca.crt")
+	if err := os.WriteFile(ca, testAuthorityPEM(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return map[string]string{
+		"DISPATCH_BROKER_URL": "https://secrets.internal.example", "DISPATCH_BROKER_PROXY_URL": "http://secrets.internal.example:3128", "DISPATCH_BROKER_CA_FILE": ca,
+	}
+}
+
 // testAuthorityPEM is a PEM certificate of an authority of the test's own.
 func testAuthorityPEM(t *testing.T) []byte {
 	t.Helper()

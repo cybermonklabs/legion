@@ -426,6 +426,16 @@ var configCheckTogetherUnnamed = map[string]configCheckException{
 		"a remote server is refused only without ENVOY_ALLOW_REMOTE_NATS=1, which the run holds as a companion of ENVOY_NATS_SOCKS5_PROXY's case"},
 	"DISPATCH_CANCEL_APP_CLIENT_ID": {[]string{"DISPATCH_CANCEL_APP_ID"}, map[string]string{"DISPATCH_CANCEL_APP_ID": ""},
 		"unset, it is needed only beside a set setting of the cancel App whose own value is taken, as its own case's ID is, and the run's ID and key are both refused"},
+	"DISPATCH_OIDC_AUDIENCE": {[]string{"DISPATCH_OIDC_ISSUER"}, map[string]string{"DISPATCH_OIDC_ISSUER": ""},
+		"unset, it is needed only beside an issuer whose own value is taken, as in its own case, and the run's issuer is refused"},
+	"DISPATCH_DECISION_MODEL_TOKEN_FILE": {[]string{"DISPATCH_DECISION_MODEL_ENDPOINT"}, map[string]string{"DISPATCH_DECISION_MODEL_ENDPOINT": ""},
+		"unset, it is needed only beside an endpoint whose own value is taken, as in its own case, and the run's endpoint is refused"},
+	"DISPATCH_GITHUB_READ_BROKER_PROFILE": {[]string{"DISPATCH_GITHUB_READ_REPOSITORY", "DISPATCH_GITHUB_READ_BROKER_SERVICE"},
+		map[string]string{"DISPATCH_GITHUB_READ_REPOSITORY": "", "DISPATCH_GITHUB_READ_BROKER_SERVICE": ""},
+		"unset, it is needed only beside a set setting of the reader whose own value is taken, as in its own case, and the run's repository and service are both refused"},
+	"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK": {[]string{"DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"},
+		map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "acme/widgets", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": "123456"},
+		"refused set alone only where the window serves no repository, as in its own case; beside the run's refused repository list it is judged on its own value, which it takes"},
 	"DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT": {[]string{"DISPATCH_COMMAND_BAR_MODEL_KIND", "DISPATCH_COMMAND_BAR_MODEL_ENDPOINT", "DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE"},
 		map[string]string{"DISPATCH_COMMAND_BAR_MODEL_KIND": "", "DISPATCH_COMMAND_BAR_MODEL_ENDPOINT": "", "DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE": ""},
 		"unset, it is needed only beside a set setting of the group whose own value is taken, as in its own case, and the run sets only refused ones"},
@@ -947,7 +957,8 @@ func TestConfigCheckNamesAWrongBrokerSettingBesideTheUnsetOnes(t *testing.T) {
 // A NATS credential whose own value is refused is named alone, since unsetting it may leave one
 // credential; two credentials whose own values are taken, one of them a service's, are each named
 // as a conflict. Beside a refused seed file, whose fix to unset leaves NATS_NKEY_SEED, the seed's
-// own value is a credential of its own. The commands refuse each before they connect to anything.
+// own value is a credential of its own where it is taken; a seed of no form is not named, since a
+// seed file that is fixed wins over it. The commands refuse each before they connect to anything.
 func TestConfigCheckNamesANATSCredentialConflictOnlyBetweenTakenCredentials(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -973,6 +984,9 @@ func TestConfigCheckNamesANATSCredentialConflictOnlyBetweenTakenCredentials(t *t
 		{"a seed file that is not there beside a seed and an audience",
 			map[string]string{"NATS_NKEY_SEED_FILE": missing, "NATS_NKEY_SEED": seed, "NATS_SERVICE_GOOGLE_AUDIENCE": "audience"},
 			[]string{"NATS_NKEY_SEED: conflict", "NATS_NKEY_SEED_FILE: it does not exist", "NATS_SERVICE_GOOGLE_AUDIENCE: conflict"}},
+		{"a seed file that is not there beside a seed of no form",
+			map[string]string{"NATS_NKEY_SEED_FILE": missing, "NATS_NKEY_SEED": "not-a-seed"},
+			[]string{"NATS_NKEY_SEED_FILE: it does not exist"}},
 		{"a blank audience beside a token file",
 			map[string]string{"NATS_SERVICE_TOKEN_FILE": token, "NATS_SERVICE_GOOGLE_AUDIENCE": " "},
 			[]string{"NATS_SERVICE_GOOGLE_AUDIENCE: invalid"}},
@@ -1115,7 +1129,9 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 			[]string{"DISPATCH_CANCEL_APP_ID: invalid", "DISPATCH_CANCEL_APP_PEM_B64: invalid"}},
 		{"a cancel App set in part, with its ID and a key of no form",
 			map[string]string{"DISPATCH_CANCEL_APP_ID": "12345", "DISPATCH_CANCEL_APP_PEM_B64": "not base64!"},
-			[]string{"DISPATCH_CANCEL_APP_CLIENT_ID: invalid", "DISPATCH_CANCEL_APP_PEM_B64: invalid"}},
+			[]string{"DISPATCH_CANCEL_APP_CLIENT_ID: required", "DISPATCH_CANCEL_APP_PEM_B64: invalid"}},
+		{"a cancel App's ID alone", map[string]string{"DISPATCH_CANCEL_APP_ID": "12345"},
+			[]string{"DISPATCH_CANCEL_APP_CLIENT_ID: required", "DISPATCH_CANCEL_APP_PEM_B64: required"}},
 		{"a whole cancel App with an ID and a key of no form",
 			map[string]string{"DISPATCH_CANCEL_APP_CLIENT_ID": "Iv1.cancel", "DISPATCH_CANCEL_APP_ID": "0", "DISPATCH_CANCEL_APP_PEM_B64": "not base64!"},
 			[]string{"DISPATCH_CANCEL_APP_ID: invalid", "DISPATCH_CANCEL_APP_PEM_B64: invalid"}},
@@ -1301,6 +1317,158 @@ func TestConfigCheckClassesAMissingClickHouseSchemaUserAsRequired(t *testing.T) 
 	}
 }
 
+// A merge setting that another set one needs, left unset, is classed required as other missing
+// settings are: the conflict worker beside the window's repositories, the group sizes beside a
+// repository whose bot records, the other half of the approval check beside one whose own value
+// is taken, each cancel App setting beside a cancels list, and each broker setting beside a merge
+// bot whose mode writes, even beside a refused member of the group, since the setting that needs
+// it is taken. A set value the rule refuses stays invalid, and so does one half of the approval
+// check set alone where every fix of it leaves the other unread: a value of no form, or a window
+// that serves no repository. The commands refuse each before they connect to anything.
+func TestConfigCheckClassesAMissingMergeSettingAsRequired(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, false)
+	window := map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "acme/widgets", "DISPATCH_MERGE_WINDOW_WORKER_URL": "https://worker.example"}
+	for _, row := range []struct {
+		name string
+		set  map[string]string
+		want string
+	}{
+		{"the window's repositories alone", map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "acme/widgets"},
+			"DISPATCH_MERGE_WINDOW_WORKER_URL: required\n"},
+		{"a repository in print mode with no group sizes", withOverrides(window, map[string]string{"DISPATCH_MERGE_BOT_MODES": "acme/widgets=print"}),
+			"DISPATCH_MERGE_BOT_GROUP_SIZES: required\n"},
+		{"a repository in print mode with a group size of no form", withOverrides(window, map[string]string{
+			"DISPATCH_MERGE_BOT_MODES": "acme/widgets=print", "DISPATCH_MERGE_BOT_GROUP_SIZES": "acme/widgets=0",
+		}), "DISPATCH_MERGE_BOT_GROUP_SIZES: invalid\n"},
+		{"an approval check's name alone", withOverrides(window, map[string]string{"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK": "dispatch-approval"}),
+			"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: required\n"},
+		{"an approval check's App id alone", withOverrides(window, map[string]string{"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": "123456"}),
+			"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK: required\n"},
+		{"an approval check's App id of no form alone", withOverrides(window, map[string]string{"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": "the-app"}),
+			"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: invalid\n"},
+		{"an approval check's name alone where the window serves no repository", map[string]string{"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK": "dispatch-approval"},
+			"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK: invalid\n"},
+		{"a cancels list with no cancel App", map[string]string{"DISPATCH_MERGE_GROUP_CANCELS": "acme/widgets/ci.yaml"},
+			"DISPATCH_CANCEL_APP_CLIENT_ID: required\nDISPATCH_CANCEL_APP_ID: required\nDISPATCH_CANCEL_APP_PEM_B64: required\n"},
+		{"a cancels list beside a cancel App's key of no form", map[string]string{
+			"DISPATCH_MERGE_GROUP_CANCELS": "acme/widgets/ci.yaml", "DISPATCH_CANCEL_APP_PEM_B64": "not base64!",
+		}, "DISPATCH_CANCEL_APP_CLIENT_ID: required\nDISPATCH_CANCEL_APP_ID: required\nDISPATCH_CANCEL_APP_PEM_B64: invalid\n"},
+		{"a cancels list beside a cancel App ID of no form", map[string]string{
+			"DISPATCH_MERGE_GROUP_CANCELS": "acme/widgets/ci.yaml", "DISPATCH_CANCEL_APP_ID": "0",
+		}, "DISPATCH_CANCEL_APP_CLIENT_ID: required\nDISPATCH_CANCEL_APP_ID: invalid\nDISPATCH_CANCEL_APP_PEM_B64: required\n"},
+		{"a merge bot in stage mode with no broker", withOverrides(window, map[string]string{
+			"DISPATCH_MERGE_BOT_MODES": "acme/widgets=stage", "DISPATCH_MERGE_BOT_GROUP_SIZES": "acme/widgets=4",
+		}), "DISPATCH_BROKER_CA_FILE: required\nDISPATCH_BROKER_PROXY_URL: required\nDISPATCH_BROKER_URL: required\n"},
+		{"a merge bot in stage mode beside a certificate file that is not there", withOverrides(window, map[string]string{
+			"DISPATCH_MERGE_BOT_MODES": "acme/widgets=stage", "DISPATCH_MERGE_BOT_GROUP_SIZES": "acme/widgets=4", "DISPATCH_BROKER_CA_FILE": "/nonexistent/ca.pem",
+		}), "DISPATCH_BROKER_CA_FILE: invalid\nDISPATCH_BROKER_PROXY_URL: required\nDISPATCH_BROKER_URL: required\n"},
+		{"a merge bot in print mode beside a certificate file that is not there", withOverrides(window, map[string]string{
+			"DISPATCH_MERGE_BOT_MODES": "acme/widgets=print", "DISPATCH_MERGE_BOT_GROUP_SIZES": "acme/widgets=4", "DISPATCH_BROKER_CA_FILE": "/nonexistent/ca.pem",
+		}), "DISPATCH_BROKER_CA_FILE: invalid\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}
+			maps.Copy(env, row.set)
+			requireReleaseCommandRefusal(t, env, row.want)
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("commands refusing a missing merge setting made %d connections, want none", n)
+	}
+}
+
+// A setting set together with another, whose own value is refused, needs none of the others,
+// since its fix to unset may leave the group unset; beside one whose own value is taken, each left
+// unset is required: the service-account issuer and audience, the decision model's endpoint and
+// token file, and the GitHub comparison reader's profile, repository and service. The commands
+// refuse each before they connect to anything.
+func TestConfigCheckNamesACompanionOnlyBesideATakenSetting(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, false)
+	for _, row := range []struct {
+		name string
+		set  map[string]string
+		want string
+	}{
+		{"a service-account issuer of no form alone", map[string]string{"DISPATCH_OIDC_ISSUER": "https://issuer.example/?tenant=dispatch"},
+			"DISPATCH_OIDC_ISSUER: invalid\n"},
+		{"a service-account issuer alone", map[string]string{"DISPATCH_OIDC_ISSUER": "https://issuer.example"},
+			"DISPATCH_OIDC_AUDIENCE: required\n"},
+		{"a decision endpoint of no form alone", map[string]string{"DISPATCH_DECISION_MODEL_ENDPOINT": "http://decide.example"},
+			"DISPATCH_DECISION_MODEL_ENDPOINT: invalid\n"},
+		{"a decision endpoint alone", map[string]string{"DISPATCH_DECISION_MODEL_ENDPOINT": "https://decide.example"},
+			"DISPATCH_DECISION_MODEL_TOKEN_FILE: required\n"},
+		{"a comparison repository of no form alone", map[string]string{"DISPATCH_GITHUB_READ_REPOSITORY": "not-a-repository"},
+			"DISPATCH_GITHUB_READ_REPOSITORY: invalid\n"},
+		{"a comparison repository alone", map[string]string{"DISPATCH_GITHUB_READ_REPOSITORY": comparisonTestRepo},
+			"DISPATCH_GITHUB_READ_BROKER_PROFILE: required\nDISPATCH_GITHUB_READ_BROKER_SERVICE: required\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}
+			maps.Copy(env, row.set)
+			requireReleaseCommandRefusal(t, env, row.want)
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("commands refusing a companion setting made %d connections, want none", n)
+	}
+}
+
+// A model group's ceiling counts toward its partial set only where it is more than the least the
+// group's calls are charged, since the same run refuses a ceiling at or under it. Beside a
+// stand-in model the run refuses, which a fix may set, the group's endpoint and key file count
+// toward none, since a set stand-in refuses each. The commands refuse each before they connect to
+// anything.
+func TestConfigCheckTakesAModelSettingOnlyWhereTheRunTakesIt(t *testing.T) {
+	t.Parallel()
+	keyFile := filepath.Join(t.TempDir(), "model-key")
+	if err := os.WriteFile(keyFile, []byte("model-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, false)
+	type modelRow struct {
+		name string
+		set  map[string]string
+		want string
+	}
+	refusedStandIn := map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODEL_URL": "ftp://outside.example"}
+	var rows []modelRow
+	for _, spec := range []modelGroupSpec{rewriteDefineModelSpec, commandBarModelSpec} {
+		least, err := spec.leastCharge(reviewer.DefaultRules)
+		if err != nil {
+			t.Fatal(err)
+		}
+		missing := spec.prefix + "DEPLOYMENT: required\n" + spec.prefix + "ENDPOINT: required\n"
+		if spec.soleKind == modelKindAnthropic {
+			missing += spec.prefix + "KEY_FILE: required\n"
+		}
+		missing += spec.prefix + "KIND: required\n"
+		rows = append(rows,
+			modelRow{spec.whose + " ceiling at the least its calls are charged", map[string]string{spec.prefix + "TOKENS_PER_MINUTE": strconv.Itoa(least)},
+				spec.prefix + "TOKENS_PER_MINUTE: invalid\n"},
+			modelRow{spec.whose + " ceiling one token above it", map[string]string{spec.prefix + "TOKENS_PER_MINUTE": strconv.Itoa(least + 1)}, missing},
+			modelRow{spec.whose + " endpoint beside a refused stand-in", withOverrides(refusedStandIn, map[string]string{spec.prefix + "ENDPOINT": "https://models.example"}),
+				"DISPATCH_TEST_MODEL_URL: invalid\n"},
+		)
+	}
+	rows = append(rows, modelRow{"the command bar's key file beside a refused stand-in",
+		withOverrides(refusedStandIn, map[string]string{commandBarModelSpec.prefix + "KEY_FILE": keyFile}), "DISPATCH_TEST_MODEL_URL: invalid\n"})
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}
+			maps.Copy(env, row.set)
+			requireReleaseCommandRefusal(t, env, row.want)
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("commands refusing a model setting made %d connections, want none", n)
+	}
+}
+
 // The command bar's model group takes anthropic alone, so a group set in part with no kind needs,
 // beside its kind, what every fix of that kind needs: an anthropic group's key file. Config check
 // and migrate name both as required in one run. Beside the stand-in model, which takes the place of
@@ -1377,8 +1545,9 @@ func TestConfigCheckNamesOnlyTheInvalidMergeWindowSetting(t *testing.T) {
 // While DISPATCH_MERGE_WINDOW_REPOS is refused, config check and migrate still judge the queue
 // caps, the approval pair and the merge bot's modes, group sizes and stacks by the rules that need no
 // repository list: an entry's shape, its cap, mode or size, a repository that is no GitHub
-// owner/name and a repository named twice, wherever the entry stands in the list, and a pair with
-// one half set or an App id that is no number. A print mode with no size names only the list,
+// owner/name and a repository named twice, wherever the entry stands in the list, an App id that
+// is no number, and the other half of a pair with one half set, as required. A print mode with no
+// size names only the list,
 // since which repositories need a size is judged against it. Each command names the repository
 // list and each setting so refused, by its name alone, names no valid setting beside them, and
 // connects to nothing.
@@ -1398,22 +1567,22 @@ func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		env  map[string]string
-		want []string // the names config check prints, in its order
+		want []string // the lines config check prints, in its order
 	}{
-		{"an approval check alone", map[string]string{caps: "acme/widgets=3", check: "dispatch-approval"}, []string{appID, check, repos}},
-		{"an approval App id that is no number", map[string]string{caps: "acme/widgets=3", check: "dispatch-approval", appID: "app-1"}, []string{appID, check, repos}},
-		{"a malformed queue cap", map[string]string{caps: configCheckCases[caps].value, check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"an entry with no cap after a valid one", map[string]string{caps: "acme/widgets=3,acme/gadgets", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"a cap of zero after a valid one", map[string]string{caps: "acme/widgets=3,acme/gadgets=0", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"a repository capped twice", map[string]string{caps: "acme/widgets=3,ACME/Widgets=4", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"a repository that is no owner/name", map[string]string{caps: "widgets=3", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"a repository of three parts after a valid one", map[string]string{caps: "acme/widgets=3,a/b/c=3", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"an approval check alone beside a list refused for NATS", map[string]string{repos: "acme/widgets", "DISPATCH_NATS_DISABLED": "1", caps: "acme/widgets=3", check: "dispatch-approval"}, []string{appID, check, repos}},
-		{"a merge bot mode the bot does not have", map[string]string{modes: "acme/widgets=act"}, []string{modes, repos}},
-		{"a merge bot group size of zero", map[string]string{sizes: "acme/widgets=0"}, []string{sizes, repos}},
-		{"a print mode with no group size", map[string]string{modes: "acme/widgets=print", sizes: ""}, []string{repos}},
-		{"a merge bot stack named twice", map[string]string{stack: "acme/widgets,ACME/Widgets"}, []string{stack, repos}},
-		{"a merge bot stack that is no owner/name", map[string]string{stack: "widgets"}, []string{stack, repos}},
+		{"an approval check alone", map[string]string{caps: "acme/widgets=3", check: "dispatch-approval"}, []string{appID + ": required", repos + ": invalid"}},
+		{"an approval App id that is no number", map[string]string{caps: "acme/widgets=3", check: "dispatch-approval", appID: "app-1"}, []string{appID + ": invalid", repos + ": invalid"}},
+		{"a malformed queue cap", map[string]string{caps: configCheckCases[caps].value, check: "dispatch-approval", appID: "123456"}, []string{caps + ": invalid", repos + ": invalid"}},
+		{"an entry with no cap after a valid one", map[string]string{caps: "acme/widgets=3,acme/gadgets", check: "dispatch-approval", appID: "123456"}, []string{caps + ": invalid", repos + ": invalid"}},
+		{"a cap of zero after a valid one", map[string]string{caps: "acme/widgets=3,acme/gadgets=0", check: "dispatch-approval", appID: "123456"}, []string{caps + ": invalid", repos + ": invalid"}},
+		{"a repository capped twice", map[string]string{caps: "acme/widgets=3,ACME/Widgets=4", check: "dispatch-approval", appID: "123456"}, []string{caps + ": invalid", repos + ": invalid"}},
+		{"a repository that is no owner/name", map[string]string{caps: "widgets=3", check: "dispatch-approval", appID: "123456"}, []string{caps + ": invalid", repos + ": invalid"}},
+		{"a repository of three parts after a valid one", map[string]string{caps: "acme/widgets=3,a/b/c=3", check: "dispatch-approval", appID: "123456"}, []string{caps + ": invalid", repos + ": invalid"}},
+		{"an approval check alone beside a list refused for NATS", map[string]string{repos: "acme/widgets", "DISPATCH_NATS_DISABLED": "1", caps: "acme/widgets=3", check: "dispatch-approval"}, []string{appID + ": required", repos + ": invalid"}},
+		{"a merge bot mode the bot does not have", map[string]string{modes: "acme/widgets=act"}, []string{modes + ": invalid", repos + ": invalid"}},
+		{"a merge bot group size of zero", map[string]string{sizes: "acme/widgets=0"}, []string{sizes + ": invalid", repos + ": invalid"}},
+		{"a print mode with no group size", map[string]string{modes: "acme/widgets=print", sizes: ""}, []string{repos + ": invalid"}},
+		{"a merge bot stack named twice", map[string]string{stack: "acme/widgets,ACME/Widgets"}, []string{stack + ": invalid", repos + ": invalid"}},
+		{"a merge bot stack that is no owner/name", map[string]string{stack: "widgets"}, []string{stack + ": invalid", repos + ": invalid"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			env := map[string]string{
@@ -1422,11 +1591,7 @@ func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 				"DISPATCH_MERGE_WINDOW_WORKER_URL": peer.URL,
 			}
 			maps.Copy(env, row.env)
-			want := ""
-			for _, name := range row.want {
-				want += name + ": invalid\n"
-			}
-			requireReleaseCommandRefusal(t, env, want)
+			requireReleaseCommandRefusal(t, env, strings.Join(row.want, "\n")+"\n")
 		})
 	}
 	if n := calls.Load(); n != 0 {
@@ -1640,7 +1805,7 @@ func TestConfigCheckCancelRefusalsStopMigrateBeforeAnyConnection(t *testing.T) {
 	peer := releaseNetworkRecorder(t, &calls, false)
 	for name, want := range map[string]string{
 		"DISPATCH_MERGE_GROUP_CANCELS":  "DISPATCH_MERGE_GROUP_CANCELS: invalid\n",
-		"DISPATCH_CANCEL_APP_CLIENT_ID": "DISPATCH_CANCEL_APP_CLIENT_ID: invalid\nDISPATCH_CANCEL_APP_PEM_B64: invalid\n",
+		"DISPATCH_CANCEL_APP_CLIENT_ID": "DISPATCH_CANCEL_APP_CLIENT_ID: required\nDISPATCH_CANCEL_APP_PEM_B64: invalid\n",
 		"DISPATCH_CANCEL_APP_ID":        "DISPATCH_CANCEL_APP_ID: invalid\nDISPATCH_CANCEL_APP_PEM_B64: invalid\n",
 		"DISPATCH_CANCEL_APP_PEM_B64":   "DISPATCH_CANCEL_APP_PEM_B64: invalid\n",
 	} {

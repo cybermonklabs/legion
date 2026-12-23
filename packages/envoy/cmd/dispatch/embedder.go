@@ -255,11 +255,24 @@ func readAzureSignIn(env settingValues) azureSignIn {
 	return signIn
 }
 
-// refusePartial is the one refusal of a sign-in set in part, which the embedder and an azure model
-// group both write: the keyless form is all three rows or none, and an operator is told which of
-// them it has and which it is missing.
-func (s azureSignIn) refusePartial() error {
-	return fmt.Errorf("the keyless Azure sign-in needs %s: %s set, %s missing", azureKeylessNames, strings.Join(s.set, ", "), strings.Join(s.missing, ", "))
+// require files the keyless sign-in's three rows, which are set together (setTogether) and which
+// the embedder and an azure model group both read, in problems. Set in part, each unset row is
+// required, and an operator is told which rows it has and which it is missing; none set, each is
+// required for unsetWhole where enabled, a setting that needs the sign-in, says so.
+func (s azureSignIn) require(problems *settingProblems, enabled bool, unsetWhole error) {
+	var members []togetherMember
+	for _, name := range s.set {
+		members = append(members, togetherMember{name, true, true})
+	}
+	for _, name := range s.missing {
+		members = append(members, togetherMember{name: name})
+	}
+	problems.setTogether(members, enabled, func([]string) error {
+		if len(s.set) == 0 {
+			return unsetWhole
+		}
+		return fmt.Errorf("the keyless Azure sign-in needs %s: %s set, %s missing", azureKeylessNames, strings.Join(s.set, ", "), strings.Join(s.missing, ", "))
+	})
 }
 
 func collectAzureEmbedder(env settingValues, problems *settingProblems) embedderConfig {
@@ -313,8 +326,8 @@ func collectAzureEmbedder(env settingValues, problems *settingProblems) embedder
 		problems.group("conflict", err, signIn.set...)
 	case cfg.AzureKey == "" && len(signIn.set) == 0:
 		problems.add(keySetting, "required", fmt.Errorf("DISPATCH_EMBEDDER=azure needs a credential: the key (%s), or the keyless sign-in (%s)", azureKeyNames, azureKeylessNames))
-	case len(signIn.set) > 0 && len(signIn.missing) > 0:
-		problems.group("required", signIn.refusePartial(), signIn.missing...)
+	default:
+		signIn.require(problems, false, nil)
 	}
 	return cfg
 }

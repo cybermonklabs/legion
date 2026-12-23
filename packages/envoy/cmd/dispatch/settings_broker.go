@@ -17,9 +17,9 @@ var _ = declareSettingGroup(settingGroup{
 	Settings: []setting{
 		{Name: "DISPATCH_BROKER_URL", Required: "when a repository's merge bot is in stage, drain or land mode",
 			Description: "Base URL of the secrets broker the merge bot takes its GitHub profiles from: an https URL, or http on a loopback host, since Dispatch sends its identity token there. Dispatch mints the identity token of its purpose account at IAM Credentials, trades it for a session the broker serves as `dispatch-writer`, and asks that session for each profile's grant (`internal/dispatch/brokertokens`). Set with `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` or not at all. While a repository is in stage, drain or land mode, the boot asks for each of the broker's profiles and reads each such repository through each, one repository at a time, logs `merge bot profile served` or `merge bot profile refused` for each repository and profile, and refuses to start when a profile a repository's mode needs failed for that repository, or no broker is set: stage needs `GITHUB_MERGE_BOT_STAGE` and its `_WORKFLOWS` profile, drain and land also `GITHUB_MERGE_BOT_LAND`, its `_WORKFLOWS` profile and `GITHUB_DISPATCH_CHECKS`. A user name, a password, an `@` after its host, a query, a fragment or a path is refused, naming the setting alone: Dispatch builds every broker request on it."},
-		{Name: "DISPATCH_BROKER_PROXY_URL", Required: "when DISPATCH_BROKER_URL is set",
+		{Name: "DISPATCH_BROKER_PROXY_URL", Required: "when DISPATCH_BROKER_URL is set, or a repository's merge bot is in stage, drain or land mode",
 			Description: "URL of the broker's airlock proxy, an absolute http(s) URL with no credential. Every GitHub call and git push of the merge bot goes through it with the grant's placeholder, which the proxy swaps for the token it holds; the conflict worker's pushes and fetches for the bot go through it too."},
-		{Name: "DISPATCH_BROKER_CA_FILE", Required: "when DISPATCH_BROKER_URL is set",
+		{Name: "DISPATCH_BROKER_CA_FILE", Required: "when DISPATCH_BROKER_URL is set, or a repository's merge bot is in stage, drain or land mode",
 			Description: "File holding the PEM certificate of the airlock's authority, which the proxy's certificate for each GitHub host chains to, and the one root the merge bot's GitHub calls and pushes trust. Read at startup: a file that cannot be read or holds no certificate refuses startup, naming the setting and not the path."},
 		{Name: "DISPATCH_TEST_BROKER_IAM_URL", Required: "no",
 			Description: "Origin of a stand-in for Google's IAM Credentials, where a test process mints its purpose account's identity token for the broker in place of `https://iamcredentials.googleapis.com`, for an end-to-end test only and never a real deployment: an absolute http(s) URL with a host and no query or fragment. Read only beside `DISPATCH_BROKER_URL`. Set only with `DISPATCH_TEST_HOOKS=1`."},
@@ -32,23 +32,14 @@ var brokerSettings = []string{"DISPATCH_BROKER_URL", "DISPATCH_BROKER_PROXY_URL"
 // mergeBotBroker is the three broker settings as the boot takes them: none set is no broker, and
 // all three set the broker whose profiles the merge bot writes with. A URL that is no absolute
 // http(s) URL, or carries a credential, and a certificate file that cannot be read or holds no
-// certificate, are each refused under their own setting and never print its value. A partial set
-// is refused under each setting left unset, as required, beside a set one whose own value is
-// taken: beside set ones that are all refused, the fix that unsets them leaves no broker, which
-// needs none of the others. Under the test hooks, DISPATCH_TEST_BROKER_IAM_URL names where the
-// broker's identity token is minted; beside no broker it would configure nothing, and is refused.
-// Each broker setting that is set, and DISPATCH_TEST_BROKER_IAM_URL beside any of them, is judged
-// on its own, in a partial set as well, so config check names every one that is wrong.
-func mergeBotBroker(env settingValues, testHooksEnabled bool, problems *settingProblems) brokertokens.Config {
+// certificate, are each refused under their own setting and never print its value. The three are
+// set together (setTogether), and writes, a repository whose merge bot is in a mode that writes,
+// requires them. Under the test hooks, DISPATCH_TEST_BROKER_IAM_URL names where the broker's
+// identity token is minted; beside no broker it would configure nothing, and is refused.
+func mergeBotBroker(env settingValues, testHooksEnabled, writes bool, problems *settingProblems) brokertokens.Config {
 	values := make([]string, len(brokerSettings))
 	for i, name := range brokerSettings {
 		values[i] = strings.TrimSpace(env.get(name))
-	}
-	if !slices.ContainsFunc(values, func(value string) bool { return value != "" }) {
-		if strings.TrimSpace(env.get("DISPATCH_TEST_BROKER_IAM_URL")) != "" {
-			problems.invalid("DISPATCH_TEST_BROKER_IAM_URL", errors.New("DISPATCH_TEST_BROKER_IAM_URL is read only beside DISPATCH_BROKER_URL"))
-		}
-		return brokertokens.Config{}
 	}
 	var broker, proxy string
 	refusals := make([]error, len(brokerSettings))
@@ -61,27 +52,28 @@ func mergeBotBroker(env settingValues, testHooksEnabled bool, problems *settingP
 	if values[2] != "" {
 		refusals[2] = brokerCAFileRefusal(values[2])
 	}
-	var unset []string
-	taken := false
-	for i, name := range brokerSettings {
-		switch {
-		case values[i] == "":
-			unset = append(unset, name)
-		case refusals[i] == nil:
-			taken = true
-		}
-	}
-	if taken && len(unset) > 0 {
-		problems.group("required", fmt.Errorf("DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE are set together or not at all: %s %s unset",
-			strings.Join(unset, " and "), pluralIs(len(unset))), unset...)
-	}
+	members := make([]togetherMember, len(brokerSettings))
 	for i, name := range brokerSettings {
 		problems.invalid(name, refusals[i])
+		members[i] = togetherMember{name, values[i] != "", values[i] != "" && refusals[i] == nil}
+	}
+	problems.setTogether(members, writes, func(unset []string) error {
+		if writes {
+			return fmt.Errorf("a merge bot in stage, drain or land mode writes to GitHub with the secrets broker's profiles: set %s", strings.Join(unset, ", "))
+		}
+		return fmt.Errorf("DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE are set together or not at all: %s %s unset",
+			strings.Join(unset, " and "), pluralIs(len(unset)))
+	})
+	if !slices.ContainsFunc(values, func(value string) bool { return value != "" }) {
+		if strings.TrimSpace(env.get("DISPATCH_TEST_BROKER_IAM_URL")) != "" {
+			problems.invalid("DISPATCH_TEST_BROKER_IAM_URL", errors.New("DISPATCH_TEST_BROKER_IAM_URL is read only beside DISPATCH_BROKER_URL"))
+		}
+		return brokertokens.Config{}
 	}
 	cfg := brokertokens.Config{BrokerURL: broker, ProxyURL: proxy, CAFile: values[2]}
 	iamErr := testHookURL(env, "DISPATCH_TEST_BROKER_IAM_URL", testHooksEnabled, &cfg.IAMCredentialsURL)
 	problems.invalid("DISPATCH_TEST_BROKER_IAM_URL", iamErr)
-	if len(unset) > 0 || slices.ContainsFunc(refusals, func(err error) bool { return err != nil }) || iamErr != nil {
+	if slices.Contains(values, "") || slices.ContainsFunc(refusals, func(err error) bool { return err != nil }) || iamErr != nil {
 		return brokertokens.Config{}
 	}
 	return cfg
