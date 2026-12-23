@@ -2,6 +2,7 @@ import Engine.Proofs.R12a.GrantTape
 import Engine.Proofs.R12a.StopClock
 import Engine.Proofs.R12a.StopContinuation
 import Engine.Proofs.R12a.SenderReceipt
+import Engine.Proofs.R12a.FiniteInputs
 import Engine.Proofs.FairContinuation.All
 
 namespace Engine.V7.Contracts.Proofs.R12a.StartFork
@@ -456,8 +457,8 @@ private theorem releasedAttemptsEnded (merge : OpaqueMerge.State) {id : SessionI
   let s := startStopBuffered merge
   have attempts : (world s).daemon.attempts id =
       if id = 3 then some ⟨key, .architect, .running⟩ else none := by
-    change put (put (fun _ => none) 3 (some ⟨key, .architect, .pending⟩)) 3
-      (some ⟨key, .architect, .running⟩) id = _
+    change put (put (fun _ => none) 3 (some (⟨key, .architect, .pending⟩ : Attempt))) 3
+      (some (⟨key, .architect, .running⟩ : Attempt)) id = _
     by_cases same : id = 3 <;> simp [put, same]
   change (world (startStopApplied merge)).daemon.attempts id = some a at found
   by_cases same : id = 3
@@ -479,9 +480,11 @@ noncomputable def recoveringTail (merge : OpaqueMerge.State) : Runner Original w
   owner _ := .daemon
   event _ := .fleet .tick
   senderEvent _ := none
-  valid n :=
-    StopContinuation.unstampedClockTick Original (startReleased merge) n rfl rfl rfl {} rfl rfl rfl
-      (fun _ _ found _ running => by cases running.symm.trans (releasedAttemptsEnded merge found)) _
+  valid n := by
+    simpa only [ite_self] using
+      StopContinuation.unstampedClockTick Original (startReleased merge) n rfl rfl rfl {} rfl rfl rfl
+        (fun _ _ found _ running => by cases running.symm.trans (releasedAttemptsEnded merge found))
+        (grantAndStop grantPayload 6)
 
 private def finalMissedSender : SenderState := settleOne {} (.grant 3) grantPayload 3
 
@@ -507,8 +510,9 @@ noncomputable def missedRun (merge : OpaqueMerge.State) : Runner fault :=
 
 theorem missedClockFrame (merge : OpaqueMerge.State) (n : Nat) (after : 4 ≤ n) :
     ∃ clock, (missedRun merge).state n = idleAt merge clock := by
-  by_cases prefix : n ≤ 16
-  · rw [((missedPrefix merge).joinBefore (missedTail merge) rfl rfl rfl).1 n prefix |>.1]
+  by_cases early : n ≤ 16
+  · unfold missedRun
+    rw [(((missedPrefix merge).joinBefore (missedTail merge) rfl rfl rfl).1 n early).1]
     by_cases loop : n ≤ 13
     · exact ⟨(n - 4) / 2, missedLoopState merge n after loop⟩
     · exact ⟨4, by
@@ -531,12 +535,14 @@ theorem recoveringMatched (merge : OpaqueMerge.State) :
   · intro n early
     obtain ⟨left, leftSender⟩ := good.1 n (by omega)
     obtain ⟨right, rightSender⟩ := bad.1 n (by omega)
+    unfold recoveringRun missedRun
     rw [left, leftSender, right, rightSender]
     simp only [recoveringPrefix, recoveringState, missedPrefix, missedState, architectTapeState, early,
       show n ≤ 8 by omega, show n ≤ 6 by omega, show n - 13 = 0 by omega, ite_true, grantAndStop, settleOne]
   · intro n early
     obtain ⟨left, leftEvent, leftSender⟩ := good.2 n (by omega)
     obtain ⟨right, rightEvent, rightSender⟩ := bad.2 n (by omega)
+    unfold recoveringRun missedRun
     rw [left, leftEvent, leftSender, right, rightEvent, rightSender]
     simp only [recoveringPrefix, missedPrefix, recoveringOwner, recoveringEvent, recoveringTag, missedOwner,
       missedEvent, missedTag, architectTapeOwner, architectTapeEvent, early, show n < 6 by omega,
@@ -546,5 +552,355 @@ theorem recoveringMatched (merge : OpaqueMerge.State) :
 #print axioms missedRun
 #print axioms missedClockFrame
 #print axioms recoveringMatched
+
+private def missedAt (n : Nat) : Option Input := if missedTakes n then recoveryScript n else none
+
+def recoveringInput : InputTrace := FiniteInputs.input recoveryScript {}
+def missedInput : InputTrace := FairContinuation.sampleScript recoveryScript missedTakes {}
+
+private theorem keepsMandatory (n : Nat) (entry : Input) (listed : recoveryScript n = some entry)
+    (mandatory : ¬ ResponseInput entry) : missedTakes n = true := by
+  by_cases omit : n = 6 ∨ n = 10 ∨ n = 17
+  · rcases omit with rfl | rfl | rfl <;> cases listed <;> exact (mandatory trivial).elim
+  · simp [missedTakes, show n ≠ 6 by omega, show n ≠ 10 by omega, show n ≠ 17 by omega]
+
+local macro "check_start_wire_fields" : tactic =>
+  `(tactic| simp [nativeInputAt, timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent,
+    Input.isNativeIntake, DispatchCommand, recoveryScript, missedAt, missedTakes, FiniteInputs.launchVerdictLabel])
+
+private def RecoveringPoint (n : Nat) : Prop :=
+  FiniteInputs.WirePoint recoveryScript n (recoveringOwner n) (recoveringEvent n) (recoveringTag n)
+
+local macro "check_recovering_wire" : tactic =>
+  `(tactic| (simp [RecoveringPoint, recoveringOwner, recoveringEvent, recoveringTag, architectTapeOwner,
+    architectTapeEvent, grantLaunchOwner, FiniteInputs.launchEventEq, grantAndStopOwner, grantAndStopEvent,
+    grantAndStopTag, SenderOwner]; constructor <;> check_start_wire_fields))
+
+set_option linter.unusedSimpArgs false in
+private theorem recoveringLaunchWire (n : Nat) (early : n < 8) : RecoveringPoint n := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
+  all_goals try omega
+  all_goals check_recovering_wire
+
+set_option linter.unusedSimpArgs false in
+private theorem recoveringStopWire (n : Nat) (early : n < 5) : RecoveringPoint (n + 8) := by
+  rcases n with _ | _ | _ | _ | _ | n
+  all_goals try omega
+  all_goals check_recovering_wire
+
+set_option linter.unusedSimpArgs false in
+private theorem recoveringReplyWire (n : Nat) (early : n < 6) : RecoveringPoint (n + 13) := by
+  rcases n with _ | _ | _ | _ | _ | _ | n
+  all_goals try omega
+  all_goals check_recovering_wire
+
+private theorem recoveringWire (n : Nat) (early : n < 19) : RecoveringPoint n := by
+  by_cases launch : n < 8
+  · exact recoveringLaunchWire n launch
+  by_cases stop : n < 13
+  · have atN : n = n - 8 + 8 := by omega
+    rw [atN]
+    exact recoveringStopWire _ (by omega)
+  · have atN : n = n - 13 + 13 := by omega
+    rw [atN]
+    exact recoveringReplyWire _ (by omega)
+
+private def MissedPoint (n : Nat) : Prop :=
+  FiniteInputs.WirePoint missedAt n (missedOwner n) (missedEvent n) (missedTag n)
+
+local macro "check_missed_wire" : tactic =>
+  `(tactic| (simp [MissedPoint, missedOwner, missedEvent, missedTag, startRoundLabel, grantLaunchOwner,
+    FiniteInputs.launchEventEq, settleOnePart, settleOneEvent, settleOneTag, SenderOwner];
+    constructor <;> check_start_wire_fields))
+
+set_option linter.unusedSimpArgs false in
+private theorem missedEarlyWire (n : Nat) (early : n < 8) : MissedPoint n := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
+  all_goals try omega
+  all_goals check_missed_wire
+
+set_option linter.unusedSimpArgs false in
+private theorem missedLateWire (n : Nat) (early : n < 8) : MissedPoint (n + 8) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
+  all_goals try omega
+  all_goals check_missed_wire
+
+private theorem missedWire (n : Nat) (early : n < 16) : MissedPoint n := by
+  by_cases near : n < 8
+  · exact missedEarlyWire n near
+  · have atN : n = n - 8 + 8 := by omega
+    rw [atN]
+    exact missedLateWire _ (by omega)
+
+private theorem recoveryScriptLate {n : Nat} (late : 18 ≤ n) : recoveryScript n = none := by
+  rw [show n = (n - 18) + 18 by omega]
+  rfl
+
+private theorem missedAtLate {n : Nat} (late : 16 ≤ n) : missedAt n = none := by
+  by_cases silent : 18 ≤ n
+  · simp [missedAt, recoveryScriptLate silent]
+  · have left : n = 16 ∨ n = 17 := by omega
+    rcases left with rfl | rfl <;> rfl
+
+theorem recoveringFits (merge : OpaqueMerge.State) : FitsInputs (recoveringRun merge) recoveringInput := by
+  apply FiniteInputs.wireFits _ _ _ rfl
+  intro n
+  by_cases early : n < 19
+  · obtain ⟨part, label, sender⟩ := ((recoveringPrefix merge).joinBefore (recoveringTail merge) rfl rfl rfl).2 n early
+    unfold recoveringRun
+    rw [part, label, sender]
+    exact recoveringWire n early
+  · obtain ⟨k, rfl⟩ : ∃ k, n = 19 + k := ⟨n - 19, by omega⟩
+    simpa [recoveringRun, recoveringTail] using
+      FiniteInputs.tickPoint recoveryScript (n := 19 + k) (recoveryScriptLate (by omega))
+
+theorem missedFits (merge : OpaqueMerge.State) : FitsInputs (missedRun merge) missedInput := by
+  apply FiniteInputs.maskedWireFits _ _ _ _ rfl keepsMandatory
+  intro n
+  change FiniteInputs.WirePoint missedAt _ _ _ _
+  by_cases early : n < 16
+  · obtain ⟨part, label, sender⟩ := ((missedPrefix merge).joinBefore (missedTail merge) rfl rfl rfl).2 n early
+    unfold missedRun
+    rw [part, label, sender]
+    exact missedWire n early
+  · obtain ⟨k, rfl⟩ : ∃ k, n = 16 + k := ⟨n - 16, by omega⟩
+    have silent : missedAt (16 + k) = none := missedAtLate (by omega)
+    by_cases even : k % 2 = 0
+    · have point : FiniteInputs.WirePoint missedAt (16 + k) .daemon (.fleet (.start key 3)) none := by
+        constructor <;> simp [silent, nativeInputAt, timedEvent, RuleRunner.Event.capturedFleet]
+      simpa [missedRun, missedTail, startRoundLabel, even] using point
+    · simpa [missedRun, missedTail, startRoundLabel, even] using FiniteInputs.tickPoint missedAt silent
+
+#print axioms recoveringFits
+#print axioms missedFits
+
+private theorem offeredOn {rules : Rules} (r : Runner rules) (b : Boundary) (merge : OpaqueMerge.State)
+    {n clock : Nat} (frame : r.state n = idleAt merge clock) : OfferedStart r b n key := by
+  unfold OfferedStart
+  rw [frame]
+  have noWait : ¬ (world (idleAt merge clock)).openPersonWait key := by
+    rintro ⟨_, _, missing, _⟩
+    cases missing
+  refine ⟨⟨⟨issue, startSlot, List.mem_cons_self .., rfl, rfl, rfl, Or.inl rfl, noWait,
+      Or.inr ⟨_, rfl⟩⟩, noArchitect merge, ⟨issue, rfl, rfl, rfl, rfl, rfl⟩⟩,
+    ⟨0, rfl⟩, Nat.zero_le _, issue, rfl, rfl, ?_⟩
+  intro id a missing
+  cases missing
+
+theorem recoveringOffered (merge : OpaqueMerge.State) (b : Boundary) :
+    OfferedStart (recoveringRun merge) b 4 key :=
+  offeredOn _ b merge (clock := 0) rfl
+
+theorem missedOffered (merge : OpaqueMerge.State) (b : Boundary) :
+    OfferedStart (missedRun merge) b 4 key :=
+  offeredOn _ b merge (clock := 0) rfl
+
+theorem recoveringSent (merge : OpaqueMerge.State) : StartSent (recoveringRun merge) 5 3 key :=
+  ⟨rfl, rfl, rfl⟩
+
+theorem recoveringOutcome (merge : OpaqueMerge.State) (b : Boundary) : SentArchitect (recoveringRun merge) b 4 key :=
+  ⟨4, Nat.le_refl _, 3, ticket, rfl, rfl,
+    ⟨⟨rfl, rfl, rfl⟩, Or.inl ⟨rfl, recoveringOffered merge b⟩⟩,
+    5, by decide, recoveringSent merge⟩
+
+theorem missedOutcome (merge : OpaqueMerge.State) (b : Boundary) : MissedOwedStart (missedRun merge) b 4 key := by
+  refine ⟨missedOffered merge b, ?_⟩
+  intro m after
+  obtain ⟨clock, frame⟩ := missedClockFrame merge m after
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · rw [frame]; exact ⟨0, rfl⟩
+  · rintro ⟨row, found, replaced⟩
+    rw [frame] at found
+    have same : issue = row := Option.some.inj found
+    subst row
+    rcases replaced with closed | ⟨stop, stopped, _⟩ | changed
+    · cases closed
+    · cases stopped
+    · exact changed rfl
+  · rintro ⟨id, ask, absent, _⟩
+    rw [frame] at absent
+    cases absent
+  · intro x y first current
+    rw [frame] at current
+    have xIs : issue = x := Option.some.inj first
+    have yIs : issue = y := Option.some.inj current
+    exact congrArg Issue.modeEpoch (xIs.symm.trans yIs)
+  · rintro ⟨id, wrote, _, _, submitted⟩
+    have written := submitted.1.2.1
+    obtain ⟨_, frameAfter⟩ := missedClockFrame merge (m + 1) (by omega)
+    rw [frameAfter] at written
+    cases written
+
+private theorem missedAvailability (merge : OpaqueMerge.State) (b : Boundary) :
+    JointLaunchAvailability (missedRun merge) b (.architect key) := by
+  intro first recurrent k late
+  obtain ⟨m, past, runnable⟩ := recurrent (max k 4) (by omega)
+  obtain ⟨_, frame⟩ := missedClockFrame merge m (by omega)
+  refine ⟨m, by omega, runnable, ?_, ?_⟩
+  · intro cursor found; rw [frame] at found; cases found
+  · rw [frame]; intro crashed; cases crashed
+
+theorem missedBreaksR9A (merge : OpaqueMerge.State) (b : Boundary) : ¬ r9A (missedRun merge) b := by
+  intro progress
+  have missed := missedOutcome merge b
+  obtain ⟨m, after, arrived⟩ := progress.1.1 4 key missed.1 (missedAvailability merge b)
+  obtain ⟨_, unchanged, noWait, sameEpoch, noStart⟩ := missed.2 m after
+  rcases arrived with started | replaced | waiting | paused | ⟨x, y, first, later, different⟩
+  · exact noStart started
+  · exact unchanged replaced
+  · obtain ⟨_, frame⟩ := missedClockFrame merge m after
+    obtain ⟨_, _, absent, _⟩ := waiting
+    rw [frame] at absent
+    cases absent
+  · obtain ⟨episode, active⟩ := paused
+    have impossible := (active m (Nat.le_refl _)).1
+    obtain ⟨_, frame⟩ := missedClockFrame merge m after
+    rw [frame] at impossible
+    cases impossible
+  · exact different (sameEpoch x y first later)
+
+#print axioms recoveringOutcome
+#print axioms missedOutcome
+#print axioms missedBreaksR9A
+
+private theorem recoveryReadyIndex {n id : Nat} (listed : recoveryScript n = some (.ready id)) :
+    n = 6 ∧ id = 3 := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+    cases listed <;> exact ⟨rfl, rfl⟩
+
+private theorem recoveryStopIndex {n : Nat} {stop : StopReceipt}
+    (listed : recoveryScript n = some (.stopFeed stop)) : n = 10 ∧ stop = architectStopFeed := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+    cases listed <;> exact ⟨rfl, rfl⟩
+
+private theorem recoveryReplyIndex {n : Nat} {req : RequestRef}
+    (listed : recoveryScript n = some (.senderAccepted req)) :
+    (n = 14 ∧ req = .grant 3) ∨ (n = 17 ∧ req = .terminal 2) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+    cases listed <;> first | exact Or.inl ⟨rfl, rfl⟩ | exact Or.inr ⟨rfl, rfl⟩
+
+private theorem recoveryNoDuty {n : Nat} {duty : DutyId} {attempt : SessionId} :
+    recoveryScript n ≠ some (.dutyTaken duty attempt) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+    intro arrived <;> cases arrived
+
+private theorem recoveryStopCommitted (merge : OpaqueMerge.State) :
+    NewStop (recoveringRun merge) 9 architectStopFeed :=
+  ⟨rfl, issue, issue.withStop key (.architect 0), rfl, rfl, rfl, (by intro impossible; cases impossible), rfl, rfl⟩
+
+private theorem recoveringAt (n : Nat) : recoveringInput.at n = recoveryScript n :=
+  FiniteInputs.atInput _ _ _
+
+private theorem missedInputAt (n : Nat) : missedInput.at n = missedAt n :=
+  FairContinuation.atSampleScript _ _ _ _
+
+private theorem missedReadsScript {n : Nat} {entry : Input} (read : missedInput.at n = some entry) :
+    recoveryScript n = some entry := by
+  rw [missedInputAt] at read
+  unfold missedAt at read
+  split at read
+  · exact read
+  · cases read
+
+private theorem readIfTaken (n : Nat) (takes : missedTakes n = true) : missedInput.at n = recoveringInput.at n := by
+  rw [missedInputAt, recoveringAt]
+  simp only [missedAt, takes, ite_true]
+
+theorem recoveringCausal (merge : OpaqueMerge.State) : CausalInputs (recoveringRun merge) recoveringInput := by
+  have fit := recoveringFits merge
+  refine ⟨fit, ?_, ?_, ?_⟩
+  · intro n id received
+    have listed := (recoveringAt n).symm.trans ((fit.2.1 n id).mpr received)
+    obtain ⟨rfl, rfl⟩ := recoveryReadyIndex listed
+    exact ⟨5, by decide, key, recoveringSent merge⟩
+  · intro n stop received
+    have listed := (recoveringAt n).symm.trans ((fit.2.2.1 n stop).mpr received)
+    obtain ⟨rfl, rfl⟩ := recoveryStopIndex listed
+    exact ⟨9, by decide, recoveryStopCommitted merge⟩
+  · intro n req arrived
+    rcases recoveryReplyIndex ((recoveringAt n).symm.trans arrived) with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+    · exact ⟨4, by decide, by intro absent; cases absent⟩
+    · exact ⟨10, by decide, by intro absent; cases absent⟩
+
+theorem missedCausal (merge : OpaqueMerge.State) : CausalInputs (missedRun merge) missedInput := by
+  have fit := missedFits merge
+  refine ⟨fit, ?_, ?_, ?_⟩
+  · intro n id received
+    have arrived := (fit.2.1 n id).mpr received
+    obtain ⟨rfl, rfl⟩ := recoveryReadyIndex (missedReadsScript arrived)
+    cases arrived
+  · intro n stop received
+    have arrived := (fit.2.2.1 n stop).mpr received
+    obtain ⟨rfl, rfl⟩ := recoveryStopIndex (missedReadsScript arrived)
+    cases arrived
+  · intro n req arrived
+    rcases recoveryReplyIndex (missedReadsScript arrived) with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+    · exact ⟨4, by decide, by intro absent; cases absent⟩
+    · cases arrived
+
+private theorem missedNeverSent (merge : OpaqueMerge.State) {n id : Nat} {k : EscalationKey}
+    (sent : StartSent (missedRun merge) n id k) : False := by
+  have receipt := sent.2.1
+  by_cases after : 4 ≤ n + 1
+  · obtain ⟨_, frame⟩ := missedClockFrame merge (n + 1) after
+    rw [frame] at receipt
+    cases receipt
+  · rcases n with _ | _ | _ | n
+    all_goals first | cases receipt | omega
+
+private theorem missedNeverStopped (merge : OpaqueMerge.State) {n : Nat}
+    (stop : NewStop (missedRun merge) n architectStopFeed) : False := by
+  obtain ⟨_, _, row, _, found, _, _, stopped, _⟩ := stop
+  by_cases after : 4 ≤ n + 1
+  · obtain ⟨_, frame⟩ := missedClockFrame merge (n + 1) after
+    rw [frame] at found
+    cases Option.some.inj (show some issue = some row from found)
+    cases stopped
+  · rcases n with _ | _ | _ | n
+    all_goals first | omega | (cases Option.some.inj found; cases stopped)
+
+private theorem missedNeverTerminalReply (merge : OpaqueMerge.State) (n : Nat) :
+    DurableReply ((missedRun merge).state n) (.terminal 2) = none := by
+  by_cases after : 4 ≤ n
+  · obtain ⟨_, frame⟩ := missedClockFrame merge n after
+    rw [frame]
+    rfl
+  · rcases n with _ | _ | _ | _ | n <;> first | rfl | omega
+
+theorem recoveryCausalArrivals (merge : OpaqueMerge.State) :
+    CausalArrivals (recoveringRun merge) (missedRun merge) recoveringInput missedInput := by
+  have reply {n : Nat} {req : RequestRef} (arrived : recoveringInput.at n = some (.senderAccepted req)) :
+      (∃ m ≤ n, DurableReply ((missedRun merge).state m) req ≠ none) →
+      missedInput.at n = recoveringInput.at n := by
+    intro ⟨m, _, recorded⟩
+    rcases recoveryReplyIndex ((recoveringAt n).symm.trans arrived) with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+    · exact readIfTaken 14 rfl
+    · exact (recorded (missedNeverTerminalReply merge m)).elim
+  have back {n : Nat} {entry : Input} (arrived : missedInput.at n = some entry) :
+      recoveringInput.at n = missedInput.at n :=
+    (recoveringAt n).trans ((missedReadsScript arrived).trans arrived.symm)
+  refine ⟨?_, ?_, fun _ _ => reply, ?_, ?_, ?_, ?_, ?_⟩
+  · rintro n id _ ⟨m, _, k, sent⟩
+    exact (missedNeverSent merge sent).elim
+  · exact fun _ _ arrived _ => back arrived
+  · exact fun _ _ arrived _ => back arrived
+  · rintro n stop arrived ⟨m, _, recorded⟩
+    obtain ⟨rfl, rfl⟩ := recoveryStopIndex ((recoveringAt n).symm.trans arrived)
+    exact (missedNeverStopped merge recorded).elim
+  · exact fun _ _ arrived _ => back arrived
+  · exact fun n _ _ arrived _ => (recoveryNoDuty ((recoveringAt n).symm.trans arrived)).elim
+  · exact fun _ _ _ arrived _ => back arrived
+
+theorem recoveringMatchedArrivals : MatchedArrivals recoveringInput missedInput 4 true := by
+  apply FairContinuation.sampleScriptMatches
+  · intro n early
+    simp [missedTakes, show n ≠ 6 by omega, show n ≠ 10 by omega, show n ≠ 17 by omega]
+  · intro n entry listed required
+    exact (keepsMandatory n entry listed required).symm
+
+#print axioms recoveringCausal
+#print axioms missedCausal
+#print axioms recoveryCausalArrivals
+#print axioms recoveringMatchedArrivals
 
 end Engine.V7.Contracts.Proofs.R12a.StartFork
