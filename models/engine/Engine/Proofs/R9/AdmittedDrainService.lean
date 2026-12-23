@@ -314,4 +314,30 @@ private theorem survivingAdmittedDrainCovered (r : Runner Original) (input : Inp
   exact ⟨max n (max ordinary k), Nat.le_max_left .., fun j later =>
     ⟨ordinaryProof j (by omega), typedProof j (by omega)⟩⟩
 
+private theorem noConclusionThroughRetirement (r : Runner Original) (boot : Boots r)
+    (limits : Limits) (config : ∀ j, (r.state j).native.limits = some limits)
+    (n m epoch : Nat) (key : EscalationKey) (res : Admission.Reservation) (old target : Mode)
+    (window : ∀ j, n ≤ j → j ≤ m → CutoverRunAt (r.state j) key epoch res ∧
+      IssueDrainPhase (r.state j) key.issue old target ∧
+      ((r.state j).native.drain.ledger (timed (r.state j)) key.issue).epoch = epoch)
+    (retired : ∃ row, (world (r.state (m+1))).dispatch.issues key.issue = some row ∧ key.epoch < (row.key key.issue).epoch) :
+    ∀ j, n ≤ j → j ≤ m → ¬ Outbox.DrainExitLabel (r.state j) (r.event j) key.issue := by
+  intro j later within chosen
+  obtain ⟨run, phase, generation⟩ := window j later within
+  obtain ⟨abort, concludes⟩ := R9BSilent.actualDrainExitConcludes r boot j key.issue epoch old target limits
+    (config j) (R9BSilent.drainExitFromDispatch r j key.issue chosen) chosen phase generation
+  by_cases earlier : j < m
+  · have still := (window (j+1) (by omega) (by omega)).2.1
+    exact OpaqueModeDrain.Phase.noConfusion (concludes.2.2.2.2.2.1.symm.trans still)
+  · have same : j = m := by omega
+    subst j
+    obtain ⟨⟨row, seen, sameKey, _⟩, _⟩ :=
+      R9BSilent.cutoverKeepsRunAndReservation r m epoch key res old target abort run concludes
+    obtain ⟨other, found, laterRun⟩ := retired
+    have sameRow := Option.some.inj (found.symm.trans seen)
+    subst other
+    rw [sameKey] at laterRun
+    exact (Nat.lt_irrefl _ laterRun)
+
 end Engine.V7.Contracts.Proofs.R9
+
