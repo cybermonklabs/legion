@@ -70,7 +70,7 @@ private def authors (f t : TimedFleet.State) (e : TimedFleet.Event)
   | .start k sid, .start | .worker k sid, .start =>
       decide (sid = id ∧ k.issue = i ∧ f.starts id = none) &&
         ((t.starts id).any fun ticket => decide (ticket.key = k))
-  | .base (.admission (.reserve rid)), .executionGrant =>
+  | .base (.admission (.reserve rid)), .admissionGrant =>
       decide (rid = id ∧ f.fleet.grants id = none) &&
         ((t.fleet.grants id).any fun r => decide (r.key.issue = i))
   | .base (.engine (.engine (.reportAuthored rid))), .reportAcceptance =>
@@ -137,7 +137,7 @@ def captureCommit (f t : TimedFleet.State) (e : TimedFleet.Event)
         ((b.daemon.attempts id).any fun attempt =>
           decide (attempt.key.issue = i ∧
             c.daemon.attempts id = some { attempt with phase := .running }))
-  | .base (.admission (.reply rid)), .executionGrant =>
+  | .base (.admission (.reply rid)), .admissionGrant =>
       decide (rid = id ∧ f.fleet.grantReplies id = none) &&
         (match t.fleet.grantReplies id with | some (.committed _) => true | _ => false) &&
         ((f.fleet.grants id).any fun r => decide (r.key.issue = i))

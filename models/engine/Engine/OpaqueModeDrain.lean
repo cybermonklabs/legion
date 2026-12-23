@@ -18,13 +18,17 @@ inductive Process where
   deriving DecidableEq, Repr
 
 inductive Kind where
-  | start | executionGrant | reportAcceptance | request | mergeAuthorization
+  | start | admissionGrant | executionGrant | reportAcceptance | request | mergeAuthorization
   | wait (deadline : Nat)
   deriving DecidableEq, Repr
 
 def Kind.consumer : Kind → Part
   | .start | .executionGrant | .wait _ => .daemon
-  | .reportAcceptance | .request | .mergeAuthorization => .dispatch
+  | .admissionGrant | .reportAcceptance | .request | .mergeAuthorization => .dispatch
+
+def Kind.producer : Kind → Part
+  | .admissionGrant => .daemon
+  | kind => kind.consumer
 
 structure Effect where
   id : Nat
@@ -95,7 +99,7 @@ inductive Step (v : Variant) : State → Part → Event → State → Prop where
   | queue (s : State) (effect : Effect) (live : s.available)
       (active : s.phase = .active effect.mode) (epoch : effect.epoch = s.epoch)
       (fresh : s.effects effect.id = none) :
-      Step v s effect.kind.consumer (.queue effect) (s.enqueue effect)
+      Step v s effect.kind.producer (.queue effect) (s.enqueue effect)
   | fence (s : State) (old target : Mode) (live : s.available)
       (active : s.phase = .active old) (different : target ≠ old) :
       Step v s .dispatch (.fence target) (s.fence old target)

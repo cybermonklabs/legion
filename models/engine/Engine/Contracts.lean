@@ -732,7 +732,7 @@ def singleOwnership {rules : Rules} (r : Runner rules) : Prop :=
     (p ≠ .dispatch → t.mode.phase = s.mode.phase ∧ t.mode.epoch = s.mode.epoch ∧
       t.mode.dispositions = s.mode.dispositions ∧ t.mode.process = s.mode.process) ∧
     (∀ id effect, t.mode.effects id = some effect → s.mode.effects id ≠ some effect →
-      p = effect.kind.consumer) ∧
+      p = effect.kind.producer) ∧
     (∀ id effect, s.mode.effects id = some effect → t.mode.receipts id ≠ s.mode.receipts id →
       p = effect.kind.consumer) ∧
     (p ≠ .daemon → (t.gap.map fun c => (c.observed, c.connected, c.acknowledged)) =
@@ -1040,9 +1040,10 @@ def AppliedFleetEffect {rules : Rules} (r : Runner rules) (n : Nat) (issue : Iss
   let t := r.state (n + 1)
   (kind = .start ∧ ∃ a, (world s).daemon.attempts id = some a ∧ a.key.issue = issue ∧ Seen r n (.send id)) ∨
   (kind = .executionGrant ∧
-    ((∃ a, (world s).daemon.attempts id = some a ∧ a.key.issue = issue ∧ Seen r n (.connected id)) ∨
-     (∃ res grant, (fleet s).grants id = some res ∧ res.key.issue = issue ∧
-      (fleet s).grantReplies id = none ∧ (fleet t).grantReplies id = some (.committed grant)))) ∨
+    ∃ a, (world s).daemon.attempts id = some a ∧ a.key.issue = issue ∧ Seen r n (.connected id)) ∨
+  (kind = .admissionGrant ∧
+    ∃ res grant, (fleet s).grants id = some res ∧ res.key.issue = issue ∧
+      (fleet s).grantReplies id = none ∧ (fleet t).grantReplies id = some (.committed grant)) ∨
   (kind = .reportAcceptance ∧ ∃ report, (world s).dispatch.recordedReports id = none ∧
     (world t).dispatch.recordedReports id = some report ∧ report.key.issue = issue) ∨
   (kind = .request ∧
@@ -1346,13 +1347,14 @@ def NativeModeQueue {rules : Rules} (r : Runner rules) (n : Nat) (issue : IssueI
     (match effect.kind with
      | .start => effect.epoch = x.modeEpoch ∧
          ∃ ticket, StartWritten r n id ticket ∧ ticket.key.issue = issue
+     | .admissionGrant =>
+         effect.epoch = x.modeEpoch ∧ ∃ res, (fleet s).grants id = none ∧
+           (fleet t).grants id = some res ∧ res.key.issue = issue
      | .executionGrant =>
-         (effect.epoch = x.modeEpoch ∧ ∃ res, (fleet s).grants id = none ∧
-           (fleet t).grants id = some res ∧ res.key.issue = issue) ∨
-         (∃ a before ticket, (world s).daemon.attempts id = some a ∧ a.key.issue = issue ∧
+         ∃ a before ticket, (world s).daemon.attempts id = some a ∧ a.key.issue = issue ∧
            StartSent r n id a.key ∧ before < n ∧ StartWritten r before id ticket ∧
            ∃ author, (world (r.state before)).dispatch.issues issue = some author ∧
-             effect.mode = IssueMode author ∧ effect.epoch = author.modeEpoch)
+             effect.mode = IssueMode author ∧ effect.epoch = author.modeEpoch
      | .reportAcceptance => ∃ a, (world s).agents.reports id = none ∧ (world t).agents.reports id = some a ∧
          a.key.issue = issue ∧ effect.epoch = a.modeEpoch
      | .request =>
