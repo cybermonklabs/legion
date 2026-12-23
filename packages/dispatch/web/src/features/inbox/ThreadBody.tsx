@@ -278,7 +278,8 @@ function ThreadTurns({
   useEffect(() => {
     if (openAt === undefined) return;
     const unreadFrom = firstUnread.current;
-    if (unreadFrom !== null) placeInView(unreadFrom, { block: "start" });
+    // Opening the next thread must not move the Inbox list, even if the whole thread fits.
+    if (unreadFrom !== null) placeInView(unreadFrom, { block: "start", nearestBox: true });
   }, [openAt]);
   /** The first message of the thread, in drawn order, that the reader has not read. */
   const firstUnreadId = [...(root === undefined ? [] : [root]), ...shown].find((turn) =>

@@ -58,7 +58,9 @@ export function PhoneInboxBar({
   const inbox = useDrawnInboxCount();
   const count = inbox.count ?? 0;
   return (
-    <header className="flex h-11 min-w-0 items-center gap-1" data-inbox-phone-bar="">
+    // Compact row checkboxes extend their touch target beyond their row. The bar takes
+    // precedence where those targets reach into its own 44px line.
+    <header className="relative z-20 flex h-11 min-w-0 items-center gap-1" data-inbox-phone-bar="">
       <ShellNavigationButton className={`-ml-2.5 ${phoneControl}`} />
       {searching ? (
         <>
