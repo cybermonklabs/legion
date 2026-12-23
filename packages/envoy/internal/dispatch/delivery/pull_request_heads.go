@@ -2709,13 +2709,14 @@ type payloadAttribution struct {
 
 // payloadRead is payload's attribution's inputs (payloadAttribution) for a pull request of pullRepo
 // held to heldTo (attributePayload): delivery, a read with no request's memo, writes its line of
-// calls to logger, and writer is its history read's fills option (historyOptions.fills).
+// calls to logger, writer is its history read's fills option (historyOptions.fills), and the read's
+// token is heldTo's (historyOptions.tokenRepo), as attributePayload mints it.
 func payloadRead(heldTo, pullRepo string, payload pullRequestPayload, stored *commitKeys, delivery, writer bool, logger *slog.Logger) payloadAttribution {
 	read := payloadAttribution{
 		facts: heldFacts(heldTo, pullRepo, payload), headRepo: heldHeadRepository(payload, heldTo, pullRepo), pullRepo: pullRepo,
 	}
 	read.facts.historyKeys = stored
-	read.history = historyOptions{head: payload.Head.SHA, base: payload.Base.SHA, fills: writer}
+	read.history = historyOptions{head: payload.Head.SHA, base: payload.Base.SHA, fills: writer, tokenRepo: heldTo}
 	if payload.Commits != nil {
 		pull := historyOf(payload)
 		read.history.pull = &pull

@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"container/list"
 	"context"
 	"errors"
@@ -152,6 +153,11 @@ type historyOptions struct {
 	// logger, where set, is where the read writes one line of the pages it counts
 	// (historyReadMessage; fetchCommitMessagesWithToken says what it counts).
 	logger *slog.Logger
+	// tokenRepo is the repository, owner/name, the caller's token is of, "" for the pull request's
+	// own: a parent's pull request is read with a token of the fork Dispatch reads it through
+	// (readPullRequestHead's read_via). A load of the history at GitHub's cap, which outlives the
+	// caller's token, mints one for that repository (comparisonRead.tokenRepo).
+	tokenRepo string
 }
 
 // historyReadMessage is the line a history read writes where its caller gives it a logger
@@ -432,7 +438,7 @@ func comparePagesWide(ctx context.Context) int {
 //
 // A count at GitHub's cap is the process's to read, not this read's: the history is answered by
 // the memo, a hold or a load of it (CommitHistories.historyAtCap), which reads it with the same
-// rules and its gap (readWholeAtCap). Where options.fills is set, the read hands the memo each
+// rule and its gap (comparisonRead.whole). Where options.fills is set, the read hands the memo each
 // history it validates through a comparison of its own (CommitHistories.keep).
 //
 // The process's memo of whole histories (options.memo) is asked twice: before any page, at the
@@ -543,15 +549,16 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 	if remembered, held := options.memo.at(repoFull, pull.base, pull.head); held {
 		return remembered, calls, nil
 	}
+	listed := make([]string, len(list))
+	for i, commit := range list {
+		listed[i] = commit.SHA
+	}
+	read := comparisonRead{
+		client: client, waits: waits, owner: owner, repo: repo, tokenRepo: cmp.Or(options.tokenRepo, repoFull), number: number,
+		base: pull.base, head: pull.head, want: want, listed: listed, open: pull.open,
+	}
 	if want >= githubCommitCap {
-		listed := make([]string, len(list))
-		for i, commit := range list {
-			listed[i] = commit.SHA
-		}
-		messages, loadID, err = options.memo.historyAtCap(ctx, capRead{
-			client: client, waits: waits, owner: owner, repo: repo, number: number,
-			base: pull.base, head: pull.head, want: want, listed: listed, open: pull.open,
-		}, options.fills)
+		messages, loadID, err = options.memo.historyAtCap(ctx, read, options.fills)
 		return messages, calls, err
 	}
 	retry := pageRetry(waits)
@@ -562,42 +569,101 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 		}
 		return body, status, header, err
 	}
-	commits, pages, err := client.CompareCommitList(ctx, owner, repo, pull.base, pull.head, comparePageSize, maxHistoryCommits, comparePagesWide(ctx), commitPageLimit,
-		token, countedRetry, func(first githubapp.ComparisonHead, pagesLeft int) error {
-			if _, err := comparisonPastCap(first); err != nil {
-				return fmt.Errorf("the history of PR #%d at %s...%s may be cut: %w", number, pull.base, pull.head, err)
-			}
-			if first.Total != want {
-				return incomplete(first.Total, "the comparison counts another number of commits")
-			}
-			firstLeft = pagesLeft
-			if options.reserve != nil {
-				return options.reserve(pagesLeft)
-			}
-			return nil
-		}, nil)
+	messages, pages, err := read.whole(ctx, token, countedRetry, func(pagesLeft int) error {
+		firstLeft = pagesLeft
+		if options.reserve != nil {
+			return options.reserve(pagesLeft)
+		}
+		return nil
+	}, nil)
 	calls += pages
 	if err != nil {
 		return nil, calls, err
 	}
-	if len(commits) == 0 || commits[len(commits)-1].SHA != pull.head {
+	if options.fills {
+		options.memo.keep(repoFull, pull.base, pull.head, messages)
+	}
+	return messages, calls, nil
+}
+
+// comparisonRead is what a history read holds of a pull request whose history it reads through
+// the comparison of its base and head (comparisonRead.whole), which a load of a history at GitHub's
+// cap it starts reads with too: the client and the clock its pages wait on, the repository, the
+// repository the reader's token is of (historyOptions.tokenRepo), the pull request's number, its
+// base and head commits, its count of commits (want), the commits its commit list named, each of
+// which the history holds, and whether it is open.
+type comparisonRead struct {
+	client      *githubapp.Client
+	waits       pageClock
+	owner, repo string
+	tokenRepo   string
+	number      int
+	base, head  string
+	want        int
+	listed      []string
+	open        bool
+}
+
+// whole reads r's history whole on ctx through the comparison of r.base...r.head, its pages asked
+// under token with retry, and answers its messages, oldest first, and the calls it made, its
+// comparisons' pages and its queries of dates, none for a page or date kept holds
+// (historyProgress; nil holds none). Page 1 must count the pull request's commits (r.want), checked
+// before any other page is asked, after which afterFirst, where set, is told the pages left and an
+// error it answers ends the read. The comparison's commits must end at the head; where page 1 is at
+// GitHub's cap (comparisonPastCap) the commits it leaves out are read through its gap
+// (readPastCap); and the whole history must hold each commit the pull request's list named. A miss
+// is a *commitListIncompleteError: Final where the pull request is not open, and always for the
+// gap's own counts, since the comparisons of that merge base and head do not change.
+func (r comparisonRead) whole(ctx context.Context, token func() (string, error), retry githubapp.PageRetry, afterFirst func(pagesLeft int) error, kept *historyProgress) ([]string, int, error) {
+	incomplete := func(got int, reason string) error {
+		return &commitListIncompleteError{Number: r.number, Want: r.want, Got: got, Base: r.base, Head: r.head, Final: !r.open, Reason: reason}
+	}
+	var first githubapp.ComparisonHead
+	pastCap := false
+	commits, calls, err := r.client.CompareCommitList(ctx, r.owner, r.repo, r.base, r.head, comparePageSize, maxHistoryCommits, comparePagesWide(ctx), commitPageLimit,
+		token, retry, func(page1 githubapp.ComparisonHead, pagesLeft int) error {
+			first = page1
+			var err error
+			if pastCap, err = comparisonPastCap(first); err != nil {
+				return fmt.Errorf("the history of PR #%d at %s...%s may be cut: %w", r.number, r.base, r.head, err)
+			}
+			if first.Total != r.want {
+				return incomplete(first.Total, "the comparison counts another number of commits")
+			}
+			if afterFirst != nil {
+				return afterFirst(pagesLeft)
+			}
+			return nil
+		}, kept.comparisonPages())
+	if err != nil {
+		return nil, calls, err
+	}
+	if len(commits) == 0 || commits[len(commits)-1].SHA != r.head {
 		return nil, calls, incomplete(len(commits), "the comparison does not end at the head")
+	}
+	if pastCap {
+		lasting := func(got int, reason string) error {
+			return &commitListIncompleteError{Number: r.number, Want: r.want, Got: got, Base: r.base, Head: r.head, Final: true, Reason: reason}
+		}
+		var gap int
+		commits, gap, err = readPastCap(ctx, r.waits, r.client, token, retry, r.owner, r.repo, first, commits, lasting, kept)
+		calls += gap
+		if err != nil {
+			return nil, calls, err
+		}
 	}
 	held := make(map[string]struct{}, len(commits))
 	for _, commit := range commits {
 		held[commit.SHA] = struct{}{}
 	}
-	for _, commit := range list {
-		if _, ok := held[commit.SHA]; !ok {
-			return nil, calls, incomplete(len(commits), "the comparison lacks the listed commit "+commit.SHA)
+	for _, sha := range r.listed {
+		if _, ok := held[sha]; !ok {
+			return nil, calls, incomplete(len(commits), "the comparison lacks the listed commit "+sha)
 		}
 	}
-	messages = make([]string, len(commits))
+	messages := make([]string, len(commits))
 	for i, commit := range commits {
 		messages[i] = commit.Message
-	}
-	if options.fills {
-		options.memo.keep(repoFull, pull.base, pull.head, messages)
 	}
 	return messages, calls, nil
 }

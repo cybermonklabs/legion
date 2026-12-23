@@ -13,9 +13,11 @@ body: |-
   load of it at a time across histories, which a writer's results read starts and every results
   read of that history joins within its own deadline, so a reader whose caller leaves or whose
   deadline passes leaves the load reading. A load keeps each page and date GitHub answered it, so a
-  load its own 40 s deadline ends holds nothing, and the next load of that history asks GitHub only
-  for the rest. Any other failure of a load the process holds for an hour, a history whose gap
-  comparisons never add up among them: until the hour is up, the process's reads of that history
+  load its own 40 s deadline ends holds nothing, a 502 whose retry that deadline cut among them,
+  and the next load of that history asks GitHub only for the rest. A load of a parent's pull
+  request reads with tokens of the fork Dispatch reads that pull request through. A lasting failure
+  of a load, a rate limit, and any other failure met before the load's deadline the process holds
+  for an hour, a history whose gap comparisons never add up among them: until the hour is up, the process's reads of that history
   answer that failure and ask GitHub nothing for it. A read-only caller's read starts no load. A
   reader with no results read's deadline starts none and joins none: the reconcile's pass over
   stale heads stamps the row read and incomplete, with no refusal a results read waits out, and
