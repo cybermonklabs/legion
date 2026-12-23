@@ -3232,7 +3232,10 @@ const wtobWB50Pattern = "/api/v1/asks/{id}/agreement"
 // ccd91893): its answer is wtobWB50BAnswer's, its Vary WB-9d's two lines, a 200's window adds
 // exactly the one answer_agreements row of the ask and answer the request names and a 403's none,
 // and a broker token spends its one DPoP proof and introspection (wtobFxBrokerProof). Only those
-// are taken out of B's side; every other B row, call, counter and header stays compared.
+// are taken out of B's side; every other B row, call, counter and header stays compared. W's schema
+// lacks the table (20261206012053_answer_agreements.up.sql, 119e7ee128), so W's snapshot reads none
+// (captureEffectTables): where B's window holds the table and W's does not, B's table goes whole,
+// once its rows are those.
 func wtobWB50Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !identifierWToBRoute(c, http.MethodPut, wtobWB50Pattern) {
 		return nil
@@ -3269,20 +3272,29 @@ func wtobWB50Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if err != nil {
 		return fmt.Errorf("WB-50: %w", err)
 	}
-	switch rows := b.Tables["answer_agreements"]; {
-	case c.B.Status != http.StatusOK && len(rows) > 0:
-		return fmt.Errorf("WB-50: B's refusal changed answer_agreements row %s", rows[0].Key)
+	marks, bHas := b.Tables["answer_agreements"]
+	_, wHas := w.Tables["answer_agreements"]
+	whole := bHas && !wHas
+	switch {
+	case c.B.Status != http.StatusOK && len(marks) > 0:
+		return fmt.Errorf("WB-50: B's refusal changed answer_agreements row %s", marks[0].Key)
 	case c.B.Status == http.StatusOK:
 		added := wtobFxAdded(b, "answer_agreements")
-		if len(added) != 1 || len(rows) != 1 {
-			return fmt.Errorf("WB-50: B's window changed %d answer_agreements rows, where its agreement adds one", len(rows))
+		if len(added) != 1 || len(marks) != 1 {
+			return fmt.Errorf("WB-50: B's window changed %d answer_agreements rows, where its agreement adds one", len(marks))
 		}
 		image := wtobFxImage(added[0], "after")
 		mark, _ := want.(map[string]any)
 		if wtobFxText(image["ask_id"]) != wtobFxText(mark["ask_id"]) || wtobFxText(image["answer_event_id"]) != wtobFxText(mark["answer_event_id"]) {
 			return fmt.Errorf("WB-50: B's answer_agreements row marks ask %v answer %v, not the ask and answer the request names", image["ask_id"], image["answer_event_id"])
 		}
-		out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-50", Source: "B's agreement mark", Side: 1, Table: "answer_agreements", Rows: []string{added[0].Key}})
+		if !whole {
+			out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-50", Source: "B's agreement mark", Side: 1, Table: "answer_agreements", Rows: []string{added[0].Key}})
+		}
+	}
+	if whole {
+		out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-50", Source: "WB-50: W's schema lacks the table (119e7ee128, 20261206012053_answer_agreements.up.sql)",
+			Side: 1, Table: "answer_agreements", WholeTable: true})
 	}
 	if c.Request.Credential == credBrokerPerson {
 		if err := wtobFxBrokerProof("WB-50", c, b, out); err != nil {

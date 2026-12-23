@@ -3036,10 +3036,11 @@ func wtobV3TestWB50(t *testing.T) {
 		return h
 	}
 	// Both stacks capture the same call logs, so W's holds the broker's introspection log with no
-	// call, as the census recorded it.
+	// call, as the census recorded it. W's snapshot reads no table its schema lacks, so W's window
+	// holds no answer_agreements table.
 	wDelta := func(tables map[string][]r4TableRow, calls map[string][]map[string]any) *identifierRequestEffectDelta {
 		if tables == nil {
-			tables = map[string][]r4TableRow{"answer_agreements": {}, "dpop_proofs": {}}
+			tables = map[string][]r4TableRow{"dpop_proofs": {}}
 		}
 		if calls == nil {
 			calls = map[string][]map[string]any{"broker-introspection": {}}
@@ -3078,6 +3079,8 @@ func wtobV3TestWB50(t *testing.T) {
 	wtobFxExpect(t, "W's router 404 beside B's agreement", true, wtobFxAnswers(compareWToB, recorded, wtobWB50Answer))
 	wtobFxExpect(t, "W's router 404 beside B's session refusal", true,
 		wtobFxAnswers(compareWToB, build(other, http.StatusNotFound, routerBody, routerHeader(), wDelta(nil, nil), http.StatusForbidden, mismatch, vary, bDelta(nil, nil)), wtobWB50Answer))
+	wtobFxExpect(t, "a W window that holds the table, empty, beside B's agreement", true, wtobFxAnswers(compareWToB,
+		build(own, http.StatusNotFound, routerBody, routerHeader(), wDelta(map[string][]r4TableRow{"answer_agreements": {}, "dpop_proofs": {}}, nil), http.StatusOK, mine, vary, bDelta(marks, nil)), wtobWB50Answer))
 	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, recorded, wtobWB50Answer))
 	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, recorded))
 	withVary := routerHeader()
