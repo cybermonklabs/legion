@@ -59,7 +59,9 @@
 //     doubling wait while it stays so (cistore's read requests), and the verify loop reads such a
 //     head whole.
 //   - A head whose settlement the listener holds until a GitHub read (Verify, verify requests,
-//     ENVOY_CI_VERIFY on): the verify loop reads it whole and stamps the record's VerifiedRev.
+//     ENVOY_CI_VERIFY on): the verify loop reads it whole, at the head's newest request as the
+//     loop's watch holds it just before that read, and stamps the record's VerifiedRev with that
+//     request's revision.
 //
 // No pass lists a repository's open pull requests: the open heads are Dispatch's own rows, kept
 // by the `pull_request` events, and a head is read only for one of the three reasons above. So two
@@ -95,7 +97,11 @@
 // on average, within a share of the pass of its own (RollupShare states that share and when the
 // read ends). No later pass sends a GraphQL query. Once an hour a pass also compares the
 // repositories projects default to with the App's installations, and names at WARN each one the
-// App is missing from (checkApp).
+// App is missing from (checkApp). The verify loop's answers to verify requests are the one
+// exception to reading serially: a listener holds a settlement on each, so a verify pass answers
+// up to verifyAnswerConcurrency of them at once, each head's own read still one request after
+// another, and the loop starts its REST requests for heads VerifyRequestPace apart across all of
+// them (Verify, paceVerify).
 //
 // After the heads, a pass reads each CI-results run an event missed (readCIResultsRuns): for each
 // repository a project defaults to, it lists the runs of the two CI-results workflows
@@ -132,6 +138,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -217,6 +224,10 @@ type Reconciler struct {
 	// Pace is the pause a pass leaves between two requests to GitHub (RequestPace). Zero waits for
 	// nothing.
 	Pace time.Duration
+	// VerifyPace is the least time between the starts of two of the verify loop's REST requests for
+	// heads, across every answer it runs at once (VerifyRequestPace says which, paceVerify). Zero
+	// waits for nothing.
+	VerifyPace time.Duration
 	// PassTimeout is how long one pass may run, which its caller sets to the interval its loop
 	// runs the pass on, and that loop's period (serve). A pass that has not taken up every head it
 	// set out to take up by then ends where it stands, logs its one line and leaves the rest for the
@@ -259,8 +270,13 @@ type Reconciler struct {
 	// of a rate-limit stop (stopAt) included. A pass's deadline and pacing gaps are passClock's, and
 	// a pass's duration (Pass) and Verify's next answer read time.Now.
 	now func() time.Time
-	// passClock owns pass deadlines and pacing gaps. Nil uses clock.Real.
+	// passClock owns pass deadlines and pacing gaps, the verify loop's starts among them
+	// (paceVerify). Nil uses clock.Real.
 	passClock clock.Clock
+	// verifyStartAt is the earliest moment the verify loop's next request to GitHub may start
+	// (paceVerify), read and moved under verifyPaceMu by every answer the loop runs at once.
+	verifyPaceMu  sync.Mutex
+	verifyStartAt time.Time
 	// hooks are a test's pauses inside a pass and a verify read (passHooks), nil in every
 	// Reconciler but a test's.
 	hooks *passHooks
@@ -275,12 +291,17 @@ type Reconciler struct {
 	// suite that had not completed at the head's last whole read, which the next read compares
 	// its own with and which outlive the episode (judgeSuites); readFailed is the same of the read
 	// requests, whose episode is always zero and which keep no run ids. Only Verify touches them,
-	// never a pass, and a head is forgotten verifyForget after its last failure.
+	// never a pass, and a head is forgotten verifyForget after its last failure. A verify pass
+	// answers up to verifyAnswerConcurrency verify requests at once, each of a head of its own, so
+	// verifyFailed is read and written under verifyMu; the read requests are answered one at a time
+	// after them.
+	verifyMu     sync.Mutex
 	verifyFailed map[string]verifyFailure
 	readFailed   map[string]verifyFailure
 	// verifyCurrentness remembers the last named-pull read of an exact verify request, and whether
 	// its episode was retired, so a failed delete can be retried without another read or stop.
-	// Only Verify touches it. Each listing drops entries whose requests it no longer holds.
+	// Only Verify touches it, under verifyMu. Each listing drops entries whose requests it no
+	// longer holds.
 	verifyCurrentness map[verifyCurrentnessKey]verifyCurrentness
 	// headWaits is the heads the pass left to read again on purpose: a head whose read failed,
 	// one whose records do not carry it after its read (CarriesHead's effective answer), and,

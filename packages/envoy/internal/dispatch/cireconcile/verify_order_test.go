@@ -3,14 +3,17 @@ package cireconcile
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"strconv"
-	"strings"
+	"sync"
 	"testing"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // ciHeadOf is the head of pull in the harness's repository as a verify request names it: the
@@ -36,15 +39,24 @@ func (h *harness) askVerify(kv nats.KeyValue, pulls ...fakePull) []uint64 {
 	return revisions
 }
 
-// readOrder is the numbers of the pull requests among pulls in the order GitHub was first asked for
-// each one's check runs since from, a count read before the pass: the order the verify loop read
-// their heads in, since it reads one head whole before it begins the next.
-func (h *harness) readOrder(from int, pulls ...fakePull) []int64 {
+// takeUps is the heads the verify passes took requests of up, in the order they took them up: a
+// pass looks each request it takes up again before it starts the request's answer
+// (cistore.Writer.VerifyRequest), one after another on the pass's own goroutine, whichever of the
+// answers running at once reads GitHub first.
+type takeUps struct {
+	mu    sync.Mutex
+	heads []contracts.CIHead
+}
+
+// order is the numbers of the pull requests among pulls in the order a pass first took each one's
+// request up.
+func (u *takeUps) order(pulls ...fakePull) []int64 {
+	u.mu.Lock()
+	defer u.mu.Unlock()
 	var order []int64
-	for _, request := range h.github.received()[from:] {
-		path, _, _ := strings.Cut(request.url, "?")
+	for _, head := range u.heads {
 		for _, pull := range pulls {
-			if path == runsOf(pull) && !slices.Contains(order, pull.number) {
+			if head == ciHeadOf(pull) && !slices.Contains(order, pull.number) {
 				order = append(order, pull.number)
 			}
 		}
@@ -52,14 +64,42 @@ func (h *harness) readOrder(from int, pulls ...fakePull) []int64 {
 	return order
 }
 
+// takeUpWriter is the CI writer a verify pass binds, which notes in taken each head whose request
+// the pass takes up.
+type takeUpWriter struct {
+	Writer
+	taken *takeUps
+}
+
+func (w takeUpWriter) VerifyRequest(head contracts.CIHead) (contracts.CIVerifyRequest, bool, error) {
+	w.taken.mu.Lock()
+	w.taken.heads = append(w.taken.heads, head)
+	w.taken.mu.Unlock()
+	return w.Writer.VerifyRequest(head)
+}
+
+// noteTakeUps has every writer the verify passes bind from now on note the heads they take up.
+func (h *harness) noteTakeUps() *takeUps {
+	taken := &takeUps{}
+	opened := h.reconciler.Open
+	h.reconciler.Open = func() (Writer, error) {
+		writer, err := opened()
+		if err != nil {
+			return nil, err
+		}
+		return takeUpWriter{Writer: writer, taken: taken}, nil
+	}
+	return taken
+}
+
 // A listener that restarts asks about every head of every record it holds, and most of them are
-// heads no one waits on any more, so the verify loop answers the requests of the current heads of
+// heads no one waits on any more, so the verify loop takes up the requests of the current heads of
 // open pull requests before the rest, oldest first within each group. The pass lists five
 // requests, oldest first: a head its pull request moved past (the row is open at another commit),
 // a head of a merged pull request, the current head of an open pull request, a head of a closed
-// pull request, and a head Dispatch holds no row of, which counts as open. It reads the open head
-// first and the head with no row second, then the other three oldest first; and it reads each of
-// the five whole, once, and answers it.
+// pull request, and a head Dispatch holds no row of, which counts as open. It takes the open head
+// up first and the head with no row second, then the other three oldest first; and it reads each
+// of the five whole, once, and answers it.
 func TestVerifyAnswersOpenHeadsFirst(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
@@ -70,12 +110,13 @@ func TestVerifyAnswersOpenHeadsFirst(t *testing.T) {
 	h.seedHead(gitHubRepository, closed.number, closed.sha, "closed", longAgo)
 	pulls := []fakePull{moved, merged, open, closed, unknown}
 	revisions := h.askVerify(h.ciBucket(), pulls...)
+	taken := h.noteTakeUps()
 	before := h.github.count()
 
 	h.verifyPass()
 
 	// What the pass did is read here, on the test's own goroutine, and judged in the subtests.
-	order := h.readOrder(before, pulls...)
+	order := taken.order(pulls...)
 	type answered struct {
 		runs, suites int
 		recorded     bool
@@ -92,10 +133,10 @@ func TestVerifyAnswersOpenHeadsFirst(t *testing.T) {
 		_, answers[i].requestErr = h.ci.Get(verifyRequestKey(ciHeadOf(pull)))
 	}
 
-	t.Run("the open heads are read first, then the rest, oldest first within each", func(t *testing.T) {
+	t.Run("the open heads are taken up first, then the rest, oldest first within each", func(t *testing.T) {
 		want := []int64{open.number, unknown.number, moved.number, merged.number, closed.number}
 		if !slices.Equal(order, want) {
-			t.Fatalf("the verify pass read the heads of pull requests %v in that order, want %v: the open head #%d, the head with no row #%d, then the moved #%d, merged #%d and closed #%d",
+			t.Fatalf("the verify pass took up the heads of pull requests %v in that order, want %v: the open head #%d, the head with no row #%d, then the moved #%d, merged #%d and closed #%d",
 				order, want, open.number, unknown.number, moved.number, merged.number, closed.number)
 		}
 	})
@@ -131,21 +172,60 @@ func (w answerHook) MarkVerified(ctx context.Context, head contracts.CIHead, rev
 	return w.Writer.MarkVerified(ctx, head, revision, stream)
 }
 
+// gatedReads is a transport in front of the GitHub stand-in that holds each request to one of
+// paths until gate closes, within the request's context, and passes every other request through.
+type gatedReads struct {
+	base  http.RoundTripper
+	paths map[string]bool
+	gate  <-chan struct{}
+}
+
+func (g *gatedReads) RoundTrip(r *http.Request) (*http.Response, error) {
+	if g.paths[githubtest.Path(r.URL.Path)] {
+		select {
+		case <-g.gate:
+		case <-r.Context().Done():
+			if r.Body != nil {
+				_ = r.Body.Close()
+			}
+			return nil, r.Context().Err()
+		}
+	}
+	return g.base.RoundTrip(r)
+}
+
 // A request of an open head written while the verify pass answers the requests of heads that are
-// not open is answered before the rest of those: before each GitHub read of that group the pass
-// lists the requests again, and answers first the requests of open heads it has not taken up. The
-// pass lists the requests of two merged pull requests' heads; the request of an open pull request's
-// head is written while the pass answers the first of them, and a listing holds it before that
-// answer is written. The pass reads the first merged head, then the open one, then the second.
+// not open is taken up before the rest of those: before it takes up each request of that group,
+// once an answer has read GitHub since the pass last listed, the pass lists the requests again,
+// and takes up first the requests of open heads it has not taken up. The pass lists the requests
+// of one merged pull request's head more than it answers at once, so the last waits for a place.
+// GitHub holds the check-runs reads of every merged head but the first until the request of an
+// open pull request's head is written, which happens while the pass answers the first, and a
+// listing holds it before that answer is written. The pass takes the open head up before the last
+// merged head, and answers it.
 func TestAnOpenHeadAskedWhileTheVerifyPassAnswersTheOthersIsAnsweredBeforeTheRestOfThem(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
-	first, second, open := head(71), head(72), head(73)
-	h.seedHead(gitHubRepository, first.number, first.sha, "merged", longAgo)
-	h.seedHead(gitHubRepository, second.number, second.sha, "merged", longAgo)
+	merged := make([]fakePull, verifyAnswerConcurrency+1)
+	for i := range merged {
+		merged[i] = head(int64(71 + i))
+		h.seedHead(gitHubRepository, merged[i].number, merged[i].sha, "merged", longAgo)
+	}
+	first, last, open := merged[0], merged[len(merged)-1], head(89)
 	h.seedHead(gitHubRepository, open.number, open.sha, "open", longAgo)
 	kv := h.ciBucket()
-	h.askVerify(kv, first, second)
+	revisions := h.askVerify(kv, merged...)
+	// The client's transport is its own, so no other test's server's Close reaches its
+	// connections (http.DefaultTransport's idle connections).
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	t.Cleanup(transport.CloseIdleConnections)
+	gate := make(chan struct{})
+	held := map[string]bool{}
+	for _, pull := range merged[1:] {
+		held[runsOf(pull)] = true
+	}
+	h.reconciler.GitHub = h.github.client(h.reconciler.Limits, githubapp.WithHTTPClient(&http.Client{Transport: &gatedReads{base: transport, paths: held, gate: gate}}))
+	taken := h.noteTakeUps()
 	var asked []uint64
 	opened := h.reconciler.Open
 	h.reconciler.Open = func() (Writer, error) {
@@ -153,19 +233,21 @@ func TestAnOpenHeadAskedWhileTheVerifyPassAnswersTheOthersIsAnsweredBeforeTheRes
 		if err != nil {
 			return nil, err
 		}
-		return answerHook{Writer: writer, head: ciHeadOf(first), during: func() { asked = h.askVerify(kv, open) }}, nil
+		return answerHook{Writer: writer, head: ciHeadOf(first), during: func() {
+			asked = h.askVerify(kv, open)
+			close(gate)
+		}}, nil
 	}
-	before := h.github.count()
 
 	h.verifyPass()
 
 	if len(asked) != 1 {
 		t.Fatal("the verify pass wrote no answer to the first merged head's request, so the open head was never asked for")
 	}
-	want := []int64{first.number, open.number, second.number}
-	if got := h.readOrder(before, first, second, open); !slices.Equal(got, want) {
-		t.Fatalf("the verify pass read the heads of pull requests %v in that order, want %v: the open head #%d, asked for during the pass, before the second merged head #%d",
-			got, want, open.number, second.number)
+	order := taken.order(append(slices.Clone(merged), open)...)
+	if at, lastAt := slices.Index(order, open.number), slices.Index(order, last.number); at < 0 || lastAt < 0 || at > lastAt {
+		t.Fatalf("the verify pass took up the heads of pull requests %v in that order, want the open head #%d, asked for during the pass, before the last merged head #%d",
+			order, open.number, last.number)
 	}
 	var verified uint64
 	if state := h.stateAt(gitHubRepository, open.number, open.sha); state != nil {
@@ -173,5 +255,10 @@ func TestAnOpenHeadAskedWhileTheVerifyPassAnswersTheOthersIsAnsweredBeforeTheRes
 	}
 	if verified != asked[0] {
 		t.Fatalf("the open head's record has VerifiedRev %d, want its request's revision %d", verified, asked[0])
+	}
+	for i, pull := range merged {
+		if state := h.stateAt(gitHubRepository, pull.number, pull.sha); state == nil || state.VerifiedRev != revisions[i] {
+			t.Fatalf("the record of the merged #%d is %+v, want VerifiedRev at its request's %d", pull.number, state, revisions[i])
+		}
 	}
 }
