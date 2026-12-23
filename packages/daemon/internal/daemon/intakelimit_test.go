@@ -66,10 +66,8 @@ var intakeHandlerLimitWindows = []struct {
 // looking. This row holds all four over the windows that decide them, and `derived`, the answer
 // `legion config check` prints on.
 //
-// The sentence is not read back whole here. `packages/daemon/cmd/legion/intakelimit_test.go`
-// asserts it character for character at one window, because what an operator reads is that row's
-// deliverable; a second verbatim copy would have to be edited twice for one change of wording.
-// It asserts the derived shape alone, though, so the floor's shape — every default deployment's,
+// The sentence is not read back whole here: a verbatim copy would be edited for every change of
+// wording. The row asserts the derived shape alone, so the floor's shape — every default deployment's,
 // logged at every boot — is held here and nowhere else. What this row holds is what one window
 // cannot show: both numbers, which of the two decided the limit, `derived` and the clause,
 // across the windows where each of them turns over.

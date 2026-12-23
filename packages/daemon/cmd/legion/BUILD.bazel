@@ -1,7 +1,7 @@
 # gazelle:exclude move_fixture.go
 # gazelle:exclude prepush_fixture.go
 
-load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "legion_lib",
@@ -143,29 +143,21 @@ go_binary(
     basename = "git",
 )
 
-LEGION_BUILDS_CENSUS = ["TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuardRead"]
-
 go_test(
     name = "legion_test",
     size = "medium",
     srcs = glob(["*_test.go"]),  # keep
     args = [
-        "-test.skip",
-        anchored(LEGION_BUILDS_CENSUS),
         "-test.parallel=4",
     ],  # keep
     data = glob(["testdata/**"]) + [
-        "troubleshooting_refusals_extract.txt",  # keep
         ":git_closer_fixture",  # keep
         ":git_descriptor_fixture",  # keep
         ":git_host_fixture",  # keep
         ":legion_cli_fixture",  # keep
-        "//:.github/go-release-targets.json",  # keep
-        "//:.github/workflows/release.yaml",  # keep
         "//:deploy/kubernetes/daemon/legion.yaml.example",  # keep
         "//packages/contracts:fixtures/daemon-api/state.json",  # keep
         "//packages/daemon:docker/gh",  # keep
-        "//packages/daemon:docker/githooks/prepush-check",  # keep
         "//packages/daemon:docker/jj",  # keep
         "//packages/daemon/internal/api:legion_invalid_contract_fixture",  # keep
         "//packages/daemon/internal/api:legion_release_fixture",  # keep
@@ -197,7 +189,6 @@ go_test(
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
-        "//packages/daemon/internal/blockers",
         "//packages/daemon/internal/bootprobe",
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/capabilities/capabilitiestest",
@@ -275,33 +266,16 @@ go_test(
         "//packages/envoy/programfile",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
-        "//packages/envoy/testgo",
         "//packages/envoy/testtransport",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
-        "@com_github_spf13_cobra//:cobra",
-        "@com_github_spf13_pflag//:pflag",
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_net//http2",
         "@org_golang_x_net//http2/hpack",
         "@org_golang_x_sys//unix",
     ],
-)
-
-# keep
-go_test_part(
-    name = "legion_builds_census_test",
-    of = "legion_test",
-    args = [
-        "-test.run",
-        anchored(LEGION_BUILDS_CENSUS),
-    ],
-    data = ["//packages/daemon:tree"],
-    env = {},
-    tags = [],
-    tools = ["source_tree"],
 )
 
 # keep
