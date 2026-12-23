@@ -94,6 +94,11 @@ func (socket *relaySocket) frameVerdict(subject string, msg *nats.Msg) (frameVer
 //     it, which only a frame past a known max payload has (canonicalNotice); any other is held
 //     (withheldNoticeNotCanonical).
 //
+// A message the stream holds on one of the session's lanes that the lanes' rule refuses
+// (bus.LaneMessageRefusal) is withheld under the rule's reason before any of the last three, its
+// verdict naming the subject it is stored under: the relay refuses such a message before it builds
+// a notice, so a notice of one is no notice the relay sent.
+//
 // A hold is answered nak (withhold), so the message stays unacknowledged and the relay sends it
 // again: a notice that could not be shown to be the message's is never answered done for it.
 func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
@@ -121,6 +126,9 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
 	}
 	if err != nil {
 		return noticeHold(withheldNoticeUnread), err
+	}
+	if reason := bus.LaneMessageRefusal(original); reason != "" {
+		return frameVerdict{action: frameDrop, reason: reason, storedSubject: original.Subject}, nil
 	}
 	if bytes.Equal(msg.Data, original.Data) {
 		return edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, original.Subject, msg.Data), nil

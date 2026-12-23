@@ -4162,6 +4162,8 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 		messagesNAKed:     met.NewCounter("test_messages_naked", "test"),
 		deliveryDuration:  met.NewHistogram("test_delivery_duration", "test", metrics.DefaultBuckets),
 		roleKeptExpired:   met.NewCounter("test_role_kept_expired", "test"),
+		// The lanes' rule's refusals, which the run of c-lane-rule reads by reason and path.
+		laneRefused: newLaneRefusedCounter(met),
 		// The walk's other counts, and its dead letters stored as main.go stores them, on the
 		// sender's agent subject of this test's own stream.
 		roleDeadLetters:       met.NewCounter("test_role_dead_letters", "test"),

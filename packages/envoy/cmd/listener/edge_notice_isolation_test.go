@@ -90,9 +90,10 @@ type noticeIsolationRig struct {
 	window noticeAckWindow
 }
 
-func newNoticeIsolationRig(t *testing.T, limit int64, bare bool) *noticeIsolationRig {
+// newNoticeIsolationRig is the rig on the server at url: the test's shared one (testnats.URL), or
+// one the test started itself, whose admin URL it hands over.
+func newNoticeIsolationRig(t *testing.T, url string, limit int64, bare bool) *noticeIsolationRig {
 	t.Helper()
-	url := testnats.URL(t)
 	grant, err := newEdgeGrant("test-machine", []string{"PRIV"}, metrics.New())
 	if err != nil {
 		t.Fatalf("the owner's edge grant: %v", err)
@@ -404,7 +405,7 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 	} {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newNoticeIsolationRig(t, form.limit, form.bare)
+			rig := newNoticeIsolationRig(t, testnats.URL(t), form.limit, form.bare)
 			// begin opens session's socket under a token of project and registers the session at
 			// the owner, following the repository's topics for a GitHub row and the row's subject
 			// for a row that follows one, after a pass of the owner's repository refresh for a row

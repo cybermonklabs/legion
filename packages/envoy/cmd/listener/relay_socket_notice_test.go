@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // A relay socket judges a frame that claims to be a too-large notice by the message the stream
@@ -39,7 +40,11 @@ import (
 // the relay's notice of a copy on the session's own Dispatch form passes, and a notice at the
 // sequence of another session's form copy, or of a copy on the session's agent subject of a
 // project, which the relay shows under that subject itself, is held. A frame that shows a form's
-// subject is no frame the relay sends, and is withheld, its notice among them.
+// subject is no frame the relay sends, and is withheld, its notice among them. On a stream that
+// captures the notice lane, a notice under the session's agent subject at the sequence of a direct
+// get's answer aimed at the session's notice lane is withheld as lane_direct_get, naming the
+// subject the answer is stored under, and one at the sequence of the listener's notice stored there
+// under its writer's id passes (bus.LaneMessageRefusal).
 // The holds a socket answers are logged once for the run, which a verified notice ends with a line
 // of its own.
 func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T) {
@@ -50,6 +55,7 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 		t.Fatalf("connect bus: %v", err)
 	}
 	t.Cleanup(client.Close)
+	addStreamSubject(t, client.JS(), native.NoticePrefix+">")
 	if held := client.PayloadLimit(); held != limit {
 		t.Fatalf("UNKNOWN: the socket's connection holds sends to %d bytes, want the cap's %d", held, limit)
 	}
@@ -134,6 +140,31 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 	otherFormSeq, otherFormData := store("notifications.dispatch.agent.PRIV."+other, tooLarge(contracts.AgentSubject("PRIV", other)))
 	projectSeq, projectData := store(contracts.AgentSubject("PRIV", session), tooLarge(contracts.AgentSubject("PRIV", session)))
 	shownForm := bus.RelayFrameHeader(ownForm, formSeq, streamID, 1, time.Unix(1, 0), false, bus.RelayGapRetention)
+	// The aimed answer is a direct get of a key of a bucket of the test's own, whose value is past
+	// the max payload, with its reply on the session's notice lane: ENVOY_NOTIFICATIONS allows no
+	// direct get, and the in-process bus holds no grant that refuses the reply.
+	lane := noticeLaneOf(t, "PRIV", session)
+	bucket, err := client.JS().CreateKeyValue(&natsgo.KeyValueConfig{Bucket: "notice_lane_answers"})
+	if err != nil {
+		t.Fatalf("create the answered bucket: %v", err)
+	}
+	if _, err := bucket.Put("aimed", marshalListenerEnvelope(t, tooLarge(agent))); err != nil {
+		t.Fatalf("write the answered key: %v", err)
+	}
+	if err := client.Conn.PublishRequest("$JS.API.DIRECT.GET.KV_notice_lane_answers.$KV.notice_lane_answers.aimed", lane, nil); err != nil {
+		t.Fatalf("send the direct get aimed at %s: %v", lane, err)
+	}
+	answer := testwait.Until(t, "the stream to store the direct get's answer on "+lane, func() (bus.StoredMessage, bool) {
+		stored, err := client.NextStoredMessage(testwait.Context(t), lane, 1)
+		return stored, err == nil
+	})
+	keptMsg := natsgo.NewMsg(lane)
+	keptMsg.Header.Set(natsgo.MsgIdHdr, writersID(t, native.NoticeKeptMessageID))
+	keptMsg.Data = marshalListenerEnvelope(t, tooLarge(agent))
+	kept, err := client.JS().PublishMsg(keptMsg)
+	if err != nil {
+		t.Fatalf("store the listener's notice on %s: %v", lane, err)
+	}
 	doubled := []byte(`{"source":"envoy","source":"agent","dedupe_key":"` + relayNoticeDedupePrefix + `x","topic":"` + agent + `"}`)
 	logs := &cmdtest.LockedBuffer{}
 	socket := &relaySocket{sockets: &relaySockets{client: client, logger: logging.NewWithWriter("test", logs)}, session: session,
@@ -164,11 +195,14 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 		{"a notice under the session's agent subject at the sequence of another session's form copy", headerOf(otherFormSeq), noticeOf(otherFormSeq, otherFormData, headerOf(otherFormSeq)), unread},
 		{"a notice under the session's agent subject at the sequence of a copy on its agent subject of a project", headerOf(projectSeq), noticeOf(projectSeq, projectData, headerOf(projectSeq)), unread},
 		{"a notice of the session's own form copy framed under that form", shownForm, noticeOf(formSeq, formData, shownForm), frameDrops(withheldShownFormSubject)},
+		{"a notice under the session's agent subject at the sequence of a direct get's answer aimed at its notice lane", headerOf(answer.Sequence), noticeOf(answer.Sequence, answer.Data, headerOf(answer.Sequence)),
+			frameVerdict{action: frameDrop, reason: bus.LaneRefusedDirectGet, storedSubject: lane}},
+		{"a notice under the session's agent subject at the sequence of the listener's notice on its notice lane", headerOf(kept.Sequence), noticeOf(kept.Sequence, keptMsg.Data, headerOf(kept.Sequence)), framePasses()},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			msg := &natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: relayFrameReceipt(session), Header: row.header, Data: row.data}
 			if verdict, cause := socket.frameVerdict(row.header.Get(bus.RelayHeaderSubject), msg); verdict != row.want {
-				t.Fatalf("the socket's verdict = {action %d, reason %q} (%v), want {action %d, reason %q}", verdict.action, verdict.reason, cause, row.want.action, row.want.reason)
+				t.Fatalf("the socket's verdict = {action %d, reason %q, stored subject %q} (%v), want {action %d, reason %q, stored subject %q}", verdict.action, verdict.reason, verdict.storedSubject, cause, row.want.action, row.want.reason, row.want.storedSubject)
 			}
 		})
 	}

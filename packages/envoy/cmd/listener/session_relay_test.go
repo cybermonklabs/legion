@@ -99,12 +99,23 @@ func newRelayRigOnFakeClock(t *testing.T, configureRelay ...func(*sessionRelays)
 	return rig, fake
 }
 
+// newRelayRigOnFakeClockWith is newRelayRigOnFakeClock with options on the listener's client
+// (newRelayRigUnownedAsWith): a row that cuts the stream's duplicate window holds the client's
+// keeper off with bus.WithKeepInterval, since the keeper, which ticks on the real clock, sets the
+// window back.
+func newRelayRigOnFakeClockWith(t *testing.T, options ...bus.ConnectOption) (*relayRig, *clocktest.Fake) {
+	t.Helper()
+	rig, fake := newRelayRigUnownedOnFakeClock(t, options...)
+	rig.relays.setOwned(true)
+	return rig, fake
+}
+
 // newRelayRigUnownedOnFakeClock is newRelayRigOnFakeClock for a task that does not hold its
 // machine's durable binding yet (newRelayRigUnowned): no relay starts until the test calls
-// rig.relays.setOwned(true).
-func newRelayRigUnownedOnFakeClock(t *testing.T) (*relayRig, *clocktest.Fake) {
+// rig.relays.setOwned(true). options are on the listener's client (newRelayRigUnownedAsWith).
+func newRelayRigUnownedOnFakeClock(t *testing.T, options ...bus.ConnectOption) (*relayRig, *clocktest.Fake) {
 	t.Helper()
-	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	rig := newRelayRigUnownedAsWith(t, relayPauseFirst, relayPauseMax, nil, options...)
 	fake := clocktest.New(time.Unix(0, 0))
 	rig.relays.clock = fake
 	holdRouteBounds(rig.deps)

@@ -25,13 +25,16 @@ const storedMessageWait = 10 * time.Second
 // subject it was published on, when the stream stored it, its body, and the Nats-Msg-Id it was
 // published under (empty for one published under none). Keep holds the requested keep time
 // and the send's dedupe key (KeepOf). Readers use the default window when Keep is zero.
+// HeaderBlock is its raw header block as the stream returned it, empty for a message stored with
+// none, which the lanes' rule judges as stored (LaneMessageRefusal).
 type StoredMessage struct {
-	Sequence uint64
-	Subject  string
-	Time     time.Time
-	Data     []byte
-	MsgID    string
-	Keep     Keep
+	Sequence    uint64
+	Subject     string
+	Time        time.Time
+	Data        []byte
+	MsgID       string
+	Keep        Keep
+	HeaderBlock []byte
 }
 
 // NextStoredMessage reads the first message the notification stream holds at or after sequence seq
@@ -307,10 +310,11 @@ func (c *Client) storedMessage(ctx context.Context, request any) (StoredMessage,
 		return StoredMessage{}, err
 	}
 	stored := StoredMessage{
-		Sequence: message.Sequence,
-		Subject:  message.Subject,
-		Time:     message.Time,
-		Data:     message.Data,
+		Sequence:    message.Sequence,
+		Subject:     message.Subject,
+		Time:        message.Time,
+		Data:        message.Data,
+		HeaderBlock: message.Header,
 	}
 	// A header that does not decode leaves the message id empty, as a message published under
 	// none has it. The id of a takeover's copy names the key of the frame it was taken from, and

@@ -83,6 +83,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -226,7 +227,11 @@ type relaySockets struct {
 	// sets the relay's, one reader for the whole listener, and it is nil until then and on every
 	// other listener.
 	repositories *edgeRepositories
-	upgrader     websocket.Upgrader
+	// laneRefused is the listener's count of the lane messages the lanes' rule refused
+	// (newLaneRefusedCounter), on which a socket counts a notice of one it withholds (withhold);
+	// main sets it where it sets repositories, and nil counts nothing.
+	laneRefused *metrics.Counter
+	upgrader    websocket.Upgrader
 	// relaySocketCheckEvery is how often an open socket pings its client and asks the broker
 	// about its token: relaySocketCheckDefault, which only a test lowers.
 	relaySocketCheckEvery time.Duration
@@ -748,7 +753,13 @@ func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frame
 	case verdict.action == frameAnswerUnknown, verdict.action == frameHold, msg.Header.Get(bus.RelayHeaderGap) == "true":
 		answer = relayReplyNak
 	default:
-		if socket.repositories != nil {
+		switch {
+		case laneRefusal(verdict.reason):
+			// A notice of a message the lanes' rule refuses is logged by the subject the message
+			// is stored under, which the notice's own Envoy-Subject does not name.
+			socket.sockets.laneRefused.Inc([2]string{"reason", verdict.reason}, [2]string{"path", laneRefusedSocketNotice})
+			subject = verdict.storedSubject
+		case socket.repositories != nil:
 			socket.repositories.withheld.Inc([2]string{"reason", verdict.reason})
 		}
 	}

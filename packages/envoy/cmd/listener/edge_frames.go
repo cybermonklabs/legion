@@ -100,7 +100,9 @@ const (
 	frameAnswerUnknown
 	// frameGiveBack hands the frame back with the relay's nak delay, uncounted, to be judged again
 	// at its redelivery: a frame of a private project a listener that is not an edge cannot yet
-	// place for its session (privateWithholds). Only that relay reaches it.
+	// place for its session (privateWithholds), and on every listener a frame on one of the
+	// session's lanes whose read by its sequence failed (sessionRelays.judgeFrame). Only the relay
+	// loop reaches it.
 	frameGiveBack
 )
 
@@ -110,11 +112,14 @@ const (
 // answer of the session's projects is fresh and none names it (relayVerdict). Only such a verdict
 // ends a run of GitHub frames given back for want of an answer (sessionRelays.endGiveBacks,
 // relaySocket.endUnknownNaks); a drop of an event that names no repository, or of an envelope that
-// is no GitHub event, says nothing of the answer.
+// is no GitHub event, says nothing of the answer. storedSubject is the subject a message the lanes'
+// rule refused is stored under, which a relay socket logs its notice's refusal by
+// (relaySocket.withhold), and empty for every other verdict.
 type frameVerdict struct {
-	action   frameAction
-	reason   string
-	answered bool
+	action        frameAction
+	reason        string
+	answered      bool
+	storedSubject string
 }
 
 func framePasses() frameVerdict             { return frameVerdict{action: framePass} }

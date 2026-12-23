@@ -65,6 +65,40 @@ func TestNextStoredMessageReadsByFilterAfterASequence(t *testing.T) {
 	}
 }
 
+// A stored-message read keeps the message's raw header block as the stream returns it
+// (StoredMessage.HeaderBlock): of the answer of a direct get the stream stored, the block holds the
+// four headers the direct get added, which the lanes' rule reads (LaneMessageRefusal).
+func TestAStoredMessageKeepsItsDirectGetHeaders(t *testing.T) {
+	t.Parallel()
+	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	const bucket, key, reply = "stored_header_reads", "answered", "notifications.agent.ses_direct_get_answer"
+	kv, err := client.JS().CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket})
+	if err != nil {
+		t.Fatalf("create the bucket: %v", err)
+	}
+	if _, err := kv.Put(key, []byte(`{"topic":"notifications.agent.ses_direct_get_answer"}`)); err != nil {
+		t.Fatalf("write the key: %v", err)
+	}
+	directGetAnswerOnto(t, client.Conn, bucket, key, reply)
+	stored := storedAnswerOn(t, client, reply)
+	decoded, err := nats.DecodeHeadersMsg(stored.HeaderBlock)
+	if err != nil {
+		t.Fatalf("decode the stored header block %q: %v", stored.HeaderBlock, err)
+	}
+	for header, want := range map[string]string{nats.JSStream: "KV_" + bucket, nats.JSSubject: "$KV." + bucket + "." + key, nats.JSSequence: "1"} {
+		if got := decoded.Get(header); got != want {
+			t.Errorf("the stored block %q holds %s %q, want %q", stored.HeaderBlock, header, got, want)
+		}
+	}
+	if stamp := decoded.Get(nats.JSTimeStamp); stamp == "" {
+		t.Errorf("the stored block %q holds no %s", stored.HeaderBlock, nats.JSTimeStamp)
+	}
+}
+
 // probeHeader is the header the listener's connection probe carries (cmd/listener).
 var probeHeader = nats.Header{"Envoy-Probe": []string{"1"}}
 

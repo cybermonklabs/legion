@@ -78,6 +78,15 @@ func shouldNAKFanoutDelivery(sessionLive bool, err error) bool {
 
 type listenerDeliveryHandlerConfig struct {
 	client *bus.Client
+	// storedReader is the read the relay loop and the durable path read a lane message again by
+	// its sequence through (laneReadAt), for the raw header block the lanes' rule judges, which a
+	// consumer's delivery does not keep; nil reads through client, as main.go's does. A test
+	// stands in for a read that fails or that answers another sequence.
+	storedReader storedReader
+	// laneRefused counts the lane messages the lanes' rule refused (newLaneRefusedCounter):
+	// main.go's one counter, which every copy of this configuration counts on, the relays' among
+	// them; nil counts nothing.
+	laneRefused *metrics.Counter
 	// edge is the edge listener's own grant (edgeGrant, edge_nats.go), nil on every other
 	// listener. The grant publishes no kept role lane (natsgrant.Edge), so an edge listener keeps
 	// no role message for a role's next holder and hands no kept lane over (keepForNextHolder,
@@ -508,7 +517,10 @@ func (message deliveryMessage) finalizeAfter(delay time.Duration) {
 // (durableNeedsDelivery) is acknowledged before it is decoded, each session that takes it another
 // way counted as a skipped delivery, as the delivery paths count it. A copy a session's own
 // consumer holds is decoded and decided by the hold alone (durableHoldForConsumer,
-// consumer_hold.go), never by a delivery path.
+// consumer_hold.go), never by a delivery path. A message on one of a session's lanes is first
+// judged by the lanes' rule on the message read again by its sequence (durableLaneRefused): a
+// refused one is acknowledged before any hold, wake or hand-off, and one whose read failed is
+// given back for the stream to deliver again.
 //
 // Right after the metadata is read, every delivery gives back the slot its message took when this
 // listener held it back, before any path decides the message or takes a slot:
@@ -531,6 +543,9 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler
 		if metadata, err := msg.Metadata(); err == nil {
 			message.metadata = metadata
 			message.heldForConsumer = cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
+		}
+		if durableLaneRefused(cfg, message) {
+			return
 		}
 		verdict, skipped := durableNeedsDelivery(cfg, msg.Subject, message.storedSeq(), message.heldForConsumer)
 		switch verdict {
