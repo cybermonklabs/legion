@@ -648,9 +648,8 @@ type outcome struct {
 	state outcomeState
 	// reached is every destination the batch reached, in the order of the event's destinations,
 	// and refused every permanent refusal, including invalid direct addresses, with its reason.
-	reached          []string
-	refused          []refusedDestination
-	logDirectRefusal bool
+	reached []string
+	refused []refusedDestination
 	// attempts and failure are the backed-off event's attempt count and why it failed.
 	attempts int
 	failure  string
@@ -756,15 +755,6 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 	for subject := range event.directRefusals {
 		if event.refused[subject] != invalidDirectSubject {
 			result.refused = append(result.refused, refusedDestination{subject: subject, err: invalidDirectSubject})
-		}
-	}
-	if len(result.refused) != 0 {
-		result.logDirectRefusal = true
-		for _, reason := range event.refused {
-			if reason == invalidDirectSubject {
-				result.logDirectRefusal = false
-				break
-			}
 		}
 	}
 	var failures []error
@@ -1000,7 +990,6 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	var owed []string
 	var refusedIDs []int64
 	var refusedSubjects, refusedErrors []string
-	var warnIDs []int64
 	for _, result := range outcomes {
 		ids = append(ids, result.id)
 		states = append(states, string(result.state))
@@ -1032,16 +1021,13 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			refusedSubjects = append(refusedSubjects, destination.subject)
 			refusedErrors = append(refusedErrors, destination.err)
 		}
-		if result.logDirectRefusal {
-			warnIDs = append(warnIDs, result.id)
-		}
 	}
 	// The store's arms are numbered after this statement's own parameters and bound after
 	// them, so the first arm's number is read off the list rather than written out: a column
 	// added to or dropped from the record statement would otherwise misnumber every $n the
 	// arms bind. A batch that reached no node of the store adds neither text nor parameter.
 	args := []any{publisherHold, holder, ids, states, attempts, delays, until, failures, reachedIDs, reachedTopics,
-		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, warnIDs}
+		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject}
 	arms, stored, err := graphstore.WriteArms(len(args)+1, reached.nodes, reached.tuples, reached.claims)
 	if err != nil {
 		return false, fmt.Errorf("record the batch's outcome: %w", err)
@@ -1054,6 +1040,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	var recordedWarnings []int64
 	if err := deps.lanes.statement(func() error {
 		return deps.Store.Pool.QueryRow(ctx, `
+		/* dispatch outbox event record */
 		with hold as (
 			select exists (
 				select 1 from duty_holds where name = $1 and holder = $2 and expires_at > now()
@@ -1070,9 +1057,21 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			from unnest($12::bigint[], $13::text[]) with ordinality as w(id, key, position)
 			group by id
 		), refused as (
-			select id, jsonb_object_agg(subject, reason) as subjects
+			select id, jsonb_object_agg(subject, reason) as subjects, bool_or(reason = $18) as direct
 			from unnest($15::bigint[], $16::text[], $17::text[]) as f(id, subject, reason)
 			group by id
+		), first_direct_refusal as (
+			-- A former holder can still record its refusals. Recheck the reason on the
+			-- locked row so only the first committed refusal produces a warning.
+			select e.id
+			from refused f join events e on e.id = f.id
+			where f.direct and e.published_at is null
+			  and not exists (
+				select 1 from jsonb_each_text(e.refused_destinations) as previous(subject, reason)
+				where previous.reason = $18
+			  )
+			order by e.id
+			for no key update of e
 		), recorded as (
 			update events e set
 				published_destinations = e.published_destinations || array(
@@ -1106,12 +1105,13 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			left join reached r on r.id = o.id
 			left join owed w on w.id = o.id
 			left join refused f on f.id = o.id
+			left join first_direct_refusal d on d.id = o.id
 			where e.id = o.id and e.published_at is null
 			  and (o.state = 'published' or h.mine or r.id is not null or f.id is not null)
 			  and (o.state <> 'owed_again' or e.owed_keys is distinct from coalesce(w.keys, '{}') or e.owed_seq is distinct from o.owed_seq)
-			returning e.id
+			returning d.id as warning_id
 		)`+arms+`
-		select mine, (select array_agg(id) from recorded where id = any($18::bigint[])) from hold
+		select mine, (select array_agg(warning_id) from recorded where warning_id is not null) from hold
 	`, args...).Scan(&holds, &recordedWarnings)
 	}); err != nil {
 		return false, fmt.Errorf("record the batch's outcome: %w", err)

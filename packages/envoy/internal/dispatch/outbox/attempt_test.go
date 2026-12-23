@@ -187,6 +187,45 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	}
 }
 
+func TestAStaleBatchDoesNotLogAnAlreadyRecordedSessionRefusal(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	event := seedRoutedCommentReply(t, database, broker)
+	var logs lockedBuffer
+	deps := Deps{Store: database, Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+	former := holding(t, deps).instance
+	current := holding(t, deps).instance
+	const subject = "notifications.agent.TT.victim"
+	first := deps.settleEvent(&batchEvent{
+		pendingEvent:   pendingEvent{event: event},
+		directRefusals: map[string]struct{}{subject: {}},
+		resolveErr:     errors.New("another destination needs to retry"),
+	}, false)
+	stale := first
+	if held, err := recordBatch(t.Context(), deps, []outcome{first}, current, graphWrite{}); err != nil || !held {
+		t.Fatalf("record under the current holder: held=%t, err=%v", held, err)
+	}
+	if held, err := recordBatch(t.Context(), deps, []outcome{stale}, former, graphWrite{}); err != nil || held {
+		t.Fatalf("record under the former holder: held=%t, err=%v", held, err)
+	}
+	var refused map[string]string
+	var attempts int
+	var pending bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select refused_destinations, attempt_count, published_at is null from events where id = $1
+	`, event.ID).Scan(&refused, &attempts, &pending); err != nil {
+		t.Fatal(err)
+	}
+	if refused[subject] != invalidDirectSubject || attempts != 1 || !pending {
+		t.Fatalf("refusals = %v, attempts = %d, pending = %t; want the refusal and one backed-off attempt", refused, attempts, pending)
+	}
+	const warning = `msg="dispatch outbox: invalid direct session destination"`
+	if count := strings.Count(logs.String(), warning); count != 1 {
+		t.Fatalf("current and former holders logged %d warnings for the refusal, want one", count)
+	}
+}
+
 // publishOnce runs one publish of event, routed to role:reviewer, as the scan would: with its
 // payload decoded from JSON, as the scan decodes it from the row.
 func publishOnce(t *testing.T, database *store.Store, publisher Publisher, event model.Event) error {
