@@ -200,7 +200,8 @@ const (
 // (accesslog recorder.write), found by the request's User-Agent, and each other line naming the
 // request's mounted route, as an identifier warning (api/line_feeds.go, at W and B) and a handler
 // fault (api/handler_errors.go logHandlerError) do. It keeps what the harness sent and read, which
-// the access line's request-scoped fields name on its own side.
+// the access line's request-scoped fields name on its own side, and, where the identity cache keeps
+// the request's credential (cached), what its send settled of the identity statements it ran.
 type r4OutputsRequestLog struct {
 	access    r4LogEntry
 	route     []r4LogEntry
@@ -209,10 +210,12 @@ type r4OutputsRequestLog struct {
 	loneCR    bool
 	status    int
 	bytes     int
+	cached    bool
+	identity  identifierIdentityRead
 }
 
 // r4OutputsRequestLogOf is the request log of req, which ans answered within win, among lines, the
-// lines its process wrote while the request ran (sendBuilt).
+// lines its process wrote while the request ran (sendBuiltWitnessed).
 func r4OutputsRequestLogOf(t *testing.T, role string, req identifierBuiltRequest, ans httpAnswer, win identifierTimeWindow, lines []string) r4OutputsRequestLog {
 	t.Helper()
 	path, _, _ := strings.Cut(req.Path, "?")
@@ -220,7 +223,8 @@ func r4OutputsRequestLogOf(t *testing.T, role string, req identifierBuiltRequest
 	if err != nil {
 		t.Fatalf("%s %s: decode the sent path: %v", role, req.UserAgent, err)
 	}
-	out := r4OutputsRequestLog{userAgent: req.UserAgent, path: path, loneCR: r4NativeHoldsLoneCR(decoded), status: ans.status, bytes: len(ans.body)}
+	out := r4OutputsRequestLog{userAgent: req.UserAgent, path: path, loneCR: r4NativeHoldsLoneCR(decoded), status: ans.status, bytes: len(ans.body),
+		cached: identifierIdentityCached[req.Credential], identity: identifierIdentityReads.of(req.UserAgent, win.Start)}
 	var access []string
 	for _, line := range lines {
 		if fields := parseSlogTextLine(line); fields["msg"] == identifierAccessLogMessage && fields["user_agent"] == req.UserAgent {
@@ -244,11 +248,93 @@ func r4OutputsRequestLogOf(t *testing.T, role string, req identifierBuiltRequest
 	return out
 }
 
-// r4OutputsSendLogged sends req as r4NativeSendRouted does, with the request's log.
+// r4OutputsSendLogged sends req as r4NativeSendRouted does, its identity reads settled, with the
+// request's log.
 func r4OutputsSendLogged(t *testing.T, s *identifierRoleStack, req identifierBuiltRequest, pattern string) (httpAnswer, identifierObservedAnswer, []string, r4OutputsRequestLog) {
 	t.Helper()
+	req.SettleIdentity = true
 	ans, observed, lines := r4NativeSendRouted(t, s, req, pattern)
 	return ans, observed, lines, r4OutputsRequestLogOf(t, s.Role, req, ans, observed.Window, lines)
+}
+
+// r4OutputsStatements binds the statement counts (db_calls) of two access lines, left's and
+// right's, from B to the head, where either request presented a credential the identity cache keeps:
+// each send must have settled its identity reads, so each request read its credential afresh, and
+// the two counts, each less its own token-use write, must be equal. A send that did not settle them
+// fails by name, since a cached answer runs no identity statement.
+func r4OutputsStatements(left, right r4OutputsRequestLog) func(lv, rv string) error {
+	return func(lv, rv string) error {
+		counts := [2]int64{}
+		for i, side := range []struct {
+			name  string
+			value string
+			log   r4OutputsRequestLog
+		}{{"left", lv, left}, {"right", rv, right}} {
+			n, err := strconv.ParseInt(side.value, 10, 64)
+			switch {
+			case err != nil || n < 0:
+				return fmt.Errorf("%s db_calls %q is no non-negative count", side.name, side.value)
+			case side.log.cached && !side.log.identity.Settled:
+				return fmt.Errorf("%s request was sent within the identity cache's bound of its credential's last request, so its identity statements are unknown", side.name)
+			case side.log.identity.UseWritten:
+				n--
+			}
+			counts[i] = n
+		}
+		if counts[0] != counts[1] {
+			return fmt.Errorf("db_calls left=%s right=%s differ beyond each side's own token-use write (left %t, right %t)", lv, rv, left.identity.UseWritten, right.identity.UseWritten)
+		}
+		return nil
+	}
+}
+
+// TestR4OutputsStatementsBindThroughSettledIdentityReads holds the B-to-H binding of an access
+// line's db_calls where the request presented a credential the identity cache keeps
+// (r4OutputsStatements), whose gap run 20261223T060900Z-3d1195491db5-69e4 recorded in
+// r4/delivery-title/receipt/all-producers/literal (B 50, H 48; then B 47, H 49): each settled
+// request's count, less its own token-use write, binds exactly. A request whose send did not wait
+// out the cache's bound, and counts that differ beyond the use writes, each fail by name.
+func TestR4OutputsStatementsBindThroughSettledIdentityReads(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 23, 7, 26, 6, 0, time.UTC)
+	win := identifierTimeWindow{Start: start, End: start.Add(time.Second)}
+	settled, used := identifierIdentityRead{Settled: true}, identifierIdentityRead{Settled: true, UseWritten: true}
+	log := func(calls string, read identifierIdentityRead) r4OutputsRequestLog {
+		return r4OutputsRequestLog{access: r4LogEntry{Attrs: map[string]any{"msg": identifierAccessLogMessage, "db_calls": calls}, Window: win}, cached: true, identity: read}
+	}
+	compare := func(l, r r4OutputsRequestLog) identifierComparisonResult {
+		left, right := map[string]r4OutputsRequestLog{"create": l}, map[string]r4OutputsRequestLog{"create": r}
+		cfg := r4ComparisonConfig{Mode: compareBToH}
+		r4OutputsRequestLogConfig(&cfg, left, right, true)
+		bObs, hObs := r4Observation{Role: "B"}, r4Observation{Role: "H"}
+		r4OutputsObserveRequestLogs(&bObs, left)
+		r4OutputsObserveRequestLogs(&hObs, right)
+		return compareR4BToH(bObs, hObs, cfg)
+	}
+	const path = "log:access|create[0].db_calls"
+	for name, pair := range map[string][2]r4OutputsRequestLog{
+		"both-read-afresh":                {log("48", settled), log("48", settled)},
+		"a-token-use-written-on-one-side": {log("50", used), log("49", settled)},
+	} {
+		if res := compare(pair[0], pair[1]); !res.Equal || !slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool { return b.Path == path }) {
+			t.Errorf("%s: %s must bind: %v", name, path, res.Differences)
+		}
+	}
+	for _, c := range []struct {
+		name, want string
+		l, r       r4OutputsRequestLog
+	}{
+		{"the-wait-removed", "identity statements are unknown", log("50", identifierIdentityRead{}), log("48", settled)},
+		{"a-gap-beyond-the-use-writes", "differ beyond each side's own token-use write", log("50", used), log("48", settled)},
+		{"a-count-that-is-no-count", "is no non-negative count", log("-1", settled), log("48", settled)},
+	} {
+		res := compare(c.l, c.r)
+		if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, path+" ") && strings.Contains(d, c.want) }) {
+			t.Errorf("%s must fail at %s naming %q: %v", c.name, path, c.want, res.Differences)
+			continue
+		}
+		t.Logf("must-fail control %s: %v", c.name, res.Differences)
+	}
 }
 
 // r4OutputsObserveRequestLogs records each request log in obs, by name, as the stream
@@ -312,10 +398,11 @@ func r4OutputsSamePath(left, right string, binder *identifierIDBinder) error {
 // bytes: each line's time to its request's window; the access line's request-scoped fields to each
 // side's own request (checkOwn), its two paths differing only by IDs cfg.IDBinder binds, and the
 // message and envelope IDs a send names (accesslog NoteDirectSend, NoteDirectMessage) through that
-// binder; db_calls exact from B to H (toHead) and any count from W to B, whose releases run
-// different numbers of statements for one request; every other attribute exact. From B to H, an
-// access path whose decoded form holds a lone CR takes D13's mounted route pattern, or '-' for a
-// request no route matched.
+// binder; db_calls any count from W to B, whose releases run different numbers of statements for
+// one request, and from B to H exact, less each side's own token-use write where the identity
+// cache keeps the request's credential (r4OutputsStatements); every other attribute exact. From B
+// to H, an access path whose decoded form holds a lone CR takes D13's mounted route pattern, or '-'
+// for a request no route matched.
 func r4OutputsRequestLogConfig(cfg *r4ComparisonConfig, left, right map[string]r4OutputsRequestLog, toHead bool) {
 	if cfg.IDBinder == nil {
 		cfg.IDBinder = newIdentifierIDBinder()
@@ -357,6 +444,8 @@ func r4OutputsRequestLogConfig(cfg *r4ComparisonConfig, left, right map[string]r
 		}
 		if !toHead {
 			cfg.LogRunScopedAttrs[access+".db_calls"] = r4APIHostNonNegativeIntAttr
+		} else if l.cached || r.cached {
+			cfg.LogRunScopedAttrs[access+".db_calls"] = r4OutputsStatements(l, r)
 		}
 		if toHead && r.loneCR {
 			want, _ := r.access.Attrs["route"].(string)
@@ -2617,13 +2706,15 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 // r4OutputsAccessObservation is one side's two reads of the accesslog case: the observation that
 // holds each read's whole answer on its window and its access line, the side's log lines, each
 // read's window, the access fields each read's request source fixes, the requests the side sent,
-// the issue and document the reads name, and the decoded path of the read no route matches.
+// what each read's send settled of its identity statements, the issue and document the reads name,
+// and the decoded path of the read no route matches.
 type r4OutputsAccessObservation struct {
 	obs             r4Observation
 	logs            []string
 	windows         map[string]identifierTimeWindow
 	expected        map[string]map[string]string
 	reqs            []identifierBuiltRequest
+	statements      map[string]r4OutputsRequestLog
 	issue, artifact string
 	unmatched       string
 }
@@ -2631,9 +2722,10 @@ type r4OutputsAccessObservation struct {
 // r4OutputsAccessConfig binds the matched and unmatched reads of left and right: each answer's
 // issue and document to the other side's through the binder, and each window's own bindings
 // (r4BindWindows); each access line's time to its request's window; host, address, peer and bytes
-// to what each side's request source fixes; the timings to each side's own window; db_calls exact
-// to the head (toHead) and, from W to B, whose releases run different numbers of statements for
-// one request, to a non-negative count on each side; and, where protect holds, D13's mounted route
+// to what each side's request source fixes; the timings to each side's own window; db_calls to the
+// head (toHead) through each read's settled identity statements (r4OutputsStatements) and, from W
+// to B, whose releases run different numbers of statements for one request, to a non-negative
+// count on each side; and, where protect holds, D13's mounted route
 // pattern, or '-' for the read no route matched, as the right side's access path, and D13's path
 // words for the lone-CR path in the answer to that read (r4OutputsUnmatchedWords).
 func r4OutputsAccessConfig(left, right r4OutputsAccessObservation, protect, toHead bool) r4ComparisonConfig {
@@ -2651,6 +2743,9 @@ func r4OutputsAccessConfig(left, right r4OutputsAccessObservation, protect, toHe
 	}
 	for _, label := range []string{"matched", "unmatched"} {
 		cfg.LogTimestampAttrs[label+".time"] = identifierTimestampBinding{}
+		if l, r := left.statements[label], right.statements[label]; toHead && (l.cached || r.cached) {
+			cfg.LogRunScopedAttrs[label+".db_calls"] = r4OutputsStatements(l, r)
+		}
 		for _, key := range keys {
 			cfg.LogRunScopedAttrs[label+"."+key] = func(lv, rv string) error {
 				for _, side := range []struct {
@@ -2735,12 +2830,13 @@ func r4NativeCaseOutputsAccessLog(t *testing.T, h *identifierRefusalsHarness) {
 					t.Fatalf("%s seed exact legacy filename: %v", role, err)
 				}
 				out := r4OutputsAccessObservation{
-					obs:       r4Observation{Role: role, Logs: map[string][]r4LogEntry{}, Answers: map[string]identifierObservedAnswer{"setup:upload": uploadObs}},
-					windows:   map[string]identifierTimeWindow{},
-					expected:  map[string]map[string]string{},
-					issue:     issue,
-					artifact:  uploaded.Artifact.ID,
-					unmatched: "/api/v1/no-such-route/" + form.value,
+					obs:        r4Observation{Role: role, Logs: map[string][]r4LogEntry{}, Answers: map[string]identifierObservedAnswer{"setup:upload": uploadObs}},
+					windows:    map[string]identifierTimeWindow{},
+					expected:   map[string]map[string]string{},
+					statements: map[string]r4OutputsRequestLog{},
+					issue:      issue,
+					artifact:   uploaded.Artifact.ID,
+					unmatched:  "/api/v1/no-such-route/" + form.value,
 				}
 				for _, route := range []struct{ label, path, pattern string }{
 					{"matched", "/api/v1/issues/" + issue + "/artifacts/" + url.PathEscape(name), "/api/v1/issues/{key}/artifacts/{slug}"},
@@ -2748,7 +2844,7 @@ func r4NativeCaseOutputsAccessLog(t *testing.T, h *identifierRefusalsHarness) {
 				} {
 					ua := "r4-d13-" + route.label + "-" + form.name
 					req := identifierBuiltRequest{
-						Method: http.MethodGet, Path: route.path, Credential: credPersonalPerson, UserAgent: ua,
+						Method: http.MethodGet, Path: route.path, Credential: credPersonalPerson, UserAgent: ua, SettleIdentity: true,
 					}
 					out.reqs = append(out.reqs, req)
 					ans, observed, logs := r4NativeSendRouted(t, s, req, route.pattern)
@@ -2762,6 +2858,7 @@ func r4NativeCaseOutputsAccessLog(t *testing.T, h *identifierRefusalsHarness) {
 					}
 					out.obs.Logs[route.label] = []r4LogEntry{{Attrs: attrs, Window: win}}
 					out.windows[route.label] = win
+					out.statements[route.label] = r4OutputsRequestLog{cached: identifierIdentityCached[req.Credential], identity: identifierIdentityReads.of(ua, win.Start)}
 					out.logs = append(out.logs, logs...)
 					out.expected[route.label] = map[string]string{
 						"host": idRefCanonicalHost, "address": "127.0.0.1", "peer": "127.0.0.1", "bytes": strconv.Itoa(len(ans.body)),
@@ -6522,7 +6619,7 @@ func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness
 		issueRow := r4OutputsReadIssue(t, s, issue)
 		change := identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issue + "/status-change", Body: `{"status":"in_progress"}`,
-			Credential: credPersonCookie, IdempotencyKey: idem, UserAgent: "r4-d38-status-change-" + role,
+			Credential: credPersonCookie, IdempotencyKey: idem, UserAgent: "r4-d38-status-change-" + role, SettleIdentity: true,
 		}
 		eventsBefore := r4NativeEventsHighWater(t, s)
 		_, firstObs := r4OutputsSetupSend(t, s, "keyed status change", http.StatusOK, "/api/v1/issues/{key}/status-change", change)

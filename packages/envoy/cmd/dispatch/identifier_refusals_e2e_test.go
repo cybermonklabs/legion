@@ -255,6 +255,11 @@ type identifierBuiltRequest struct {
 	// database, read while the request's capture holds the sweep, for the writer window that closes
 	// after it (famMiscWriterLog.recordClosed).
 	writerTerms *identifierWriterTerms
+	// SettleIdentity, on a request whose statement count a comparison binds exactly, settles the
+	// identity reads its credential costs (identifierIdentityRead): where the identity cache keeps
+	// that credential, the send first waits out the cache's bound since the stack's last request
+	// presenting it, and reads a personal token's last use before and after the exchange.
+	SettleIdentity bool
 }
 
 // identifierExchangeMoment is when sendBuiltWitnessed calls a request's exchange hook.
@@ -2785,10 +2790,12 @@ type identifierRoleStack struct {
 	natsDisabled       bool
 	listenerSessionsMu sync.Mutex
 	listenerSessions   identifierListenerRegistrations
-	// fixtureRenewedAt is when renewFixtureSessions last finished and lastSentAt when
-	// sendBuiltWitnessed last sent a request; listenerSessionsMu guards both.
+	// fixtureRenewedAt is when renewFixtureSessions last finished, lastSentAt when
+	// sendBuiltWitnessed last sent a request, and identitySentAt, by credential the identity cache
+	// keeps, when a request presenting it last ended; listenerSessionsMu guards all three.
 	fixtureRenewedAt   time.Time
 	lastSentAt         time.Time
+	identitySentAt     map[identifierCredentialKind]time.Time
 	stopped            bool
 	startupDur         time.Duration
 	dutyLeaseConn      *pgx.Conn
@@ -10197,6 +10204,13 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 		})
 		at = phases.since("clearance", at)
 	}
+	settle := req.SettleIdentity && identifierIdentityCached[req.Credential]
+	var usedBefore *string
+	if settle {
+		s.settleIdentity(t, req.Credential)
+		usedBefore = s.tokenLastUse(t, req.Credential)
+		at = phases.since("identity-settle", at)
+	}
 	s.readAroundExchange(t, req, identifierBeforeExchange)
 	at = phases.since("exchange-read", at)
 	beforeLogLen := len(s.Process.Output.String())
@@ -10215,7 +10229,17 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 	at = phases.since("request", at)
 	s.listenerSessionsMu.Lock()
 	s.lastSentAt = time.Now()
+	if identifierIdentityCached[req.Credential] {
+		if s.identitySentAt == nil {
+			s.identitySentAt = map[identifierCredentialKind]time.Time{}
+		}
+		s.identitySentAt[req.Credential] = s.lastSentAt
+	}
 	s.listenerSessionsMu.Unlock()
+	if settle {
+		usedAfter := s.tokenLastUse(t, req.Credential)
+		identifierIdentityReads.note(req.UserAgent, winStart, identifierIdentityRead{Settled: true, UseWritten: (usedBefore == nil) != (usedAfter == nil) || usedBefore != nil && *usedBefore != *usedAfter})
+	}
 	s.readAroundExchange(t, req, identifierAfterExchange)
 	if req.UserAgent != "" {
 		identifierAwait(identifierAccessLineBound, func() bool {
@@ -10234,6 +10258,85 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 		t.Fatalf("%s parse request logs: %v", s.Role, err)
 	}
 	return ans, te, identifierTimeWindow{Start: winStart, End: winEnd}, parsed.AllLines, clocks
+}
+
+// identifierIdentityCacheTTL is the longest the identity cache keeps a credential's answer from
+// the read that produced it, so a request presenting the credential reads it again once this long
+// has passed since the last request presenting it ended (identity.IdentityCacheTTL,
+// identity/cache.go:24 at B ccd91893 and H; 0a7b3bc00a, #6834). W keeps no such cache.
+const identifierIdentityCacheTTL = 5 * time.Second
+
+// identifierIdentityCached are the credentials the identity cache keeps an answer for: the
+// person's sign-in cookie, by login, and each personal token, by its hash (identity/cache.go:61-69
+// at B ccd91893).
+var identifierIdentityCached = map[identifierCredentialKind]bool{credPersonCookie: true, credPersonalPerson: true, credPersonalRead: true}
+
+// identifierIdentityRead is what a settled send (identifierBuiltRequest.SettleIdentity) knows of
+// the identity statements its request ran: Settled, that the cache held no answer for its
+// credential, so the request read it; and UseWritten, that a personal token's last use moved
+// across the exchange, the write a read that finds the use due makes (lookUpPersonalToken,
+// api/agent_tokens.go:520-560 at B ccd91893).
+type identifierIdentityRead struct{ Settled, UseWritten bool }
+
+// identifierIdentityReads holds each settled send's identifierIdentityRead by the request's
+// User-Agent and window start, from which its request log reads it (r4OutputsRequestLogOf).
+var identifierIdentityReads = &identifierIdentityReadRegistry{byRequest: map[string]identifierIdentityRead{}}
+
+type identifierIdentityReadRegistry struct {
+	mu        sync.Mutex
+	byRequest map[string]identifierIdentityRead
+}
+
+func (r *identifierIdentityReadRegistry) note(userAgent string, windowStart time.Time, read identifierIdentityRead) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.byRequest[userAgent+"\x00"+windowStart.Format(time.RFC3339Nano)] = read
+}
+
+// of is the identifierIdentityRead of the request sent with userAgent in the window that starts at
+// windowStart, the zero value where no settled send noted one.
+func (r *identifierIdentityReadRegistry) of(userAgent string, windowStart time.Time) identifierIdentityRead {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.byRequest[userAgent+"\x00"+windowStart.Format(time.RFC3339Nano)]
+}
+
+// settleIdentity waits, where the identity cache keeps kind, until identifierIdentityCacheTTL has
+// passed since the last request presenting kind on s ended, so the next such request reads its
+// credential afresh: the cache's answer was read inside that request and stands no longer than
+// the bound from its read. A caller that opens a window of its own settles before it opens, so the
+// wait falls outside it; sendBuiltWitnessed settles again and then finds the bound passed.
+func (s *identifierRoleStack) settleIdentity(t *testing.T, kind identifierCredentialKind) {
+	t.Helper()
+	if !identifierIdentityCached[kind] {
+		return
+	}
+	s.listenerSessionsMu.Lock()
+	last := s.identitySentAt[kind]
+	s.listenerSessionsMu.Unlock()
+	testwait.Until(t, "the identity cache's answer for "+string(kind)+" to end", func() (time.Duration, bool) {
+		left := time.Until(last.Add(identifierIdentityCacheTTL))
+		return left, left < 0
+	})
+}
+
+// tokenLastUse is the last_used_at, as text, of the personal token a request presenting kind
+// carries on s; nil for a credential that is no personal token, and for a token never used.
+func (s *identifierRoleStack) tokenLastUse(t *testing.T, kind identifierCredentialKind) *string {
+	t.Helper()
+	secret := map[identifierCredentialKind]string{credPersonalPerson: s.Creds.PersonalPersonToken, credPersonalRead: s.Creds.PersonalReadToken}[kind]
+	if secret == "" {
+		return nil
+	}
+	sum := sha256.Sum256([]byte(secret))
+	var used *string
+	if err := s.Pool.QueryRow(context.Background(), `
+		SELECT last_used_at::text FROM agent_tokens WHERE token_hash = $1
+		UNION ALL
+		SELECT last_used_at::text FROM agent_read_tokens WHERE token_hash = $1`, sum[:]).Scan(&used); err != nil {
+		t.Fatalf("%s read the last use of its %s token: %v", s.Role, kind, err)
+	}
+	return used
 }
 
 // sentRequest is req as s sent it (sendBuiltWitnessed), for the inventory entry whose route pattern

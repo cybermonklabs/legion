@@ -554,6 +554,9 @@ func r4NativeListenerCallObserved(t *testing.T, pool *pgxpool.Pool, client *http
 
 func r4NativeSendObserved(t *testing.T, s *identifierRoleStack, req identifierBuiltRequest) (httpAnswer, identifierObservedAnswer, []string) {
 	t.Helper()
+	if req.SettleIdentity {
+		s.settleIdentity(t, req.Credential)
+	}
 	window := beginR4Window(t, s.Pool, s.Role+" "+req.Method)
 	ans, te, win, logs, clocks := s.sendBuiltWitnessed(t, req)
 	observed := r4NativeObservedFromAnswer(req.Method, ans, te, win, s.Health.Commit)
