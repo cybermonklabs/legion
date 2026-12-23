@@ -28,11 +28,7 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 # version, expanded unquoted on purpose; release-bump.sh reads a --patch-path only when it is also
 # one of the paths after --. The two Oh My Pi plugins seed their first version from
 # @sjawhar/pi-legion-envoy, whose version line they continue: their own names hold only npm's
-# 0.0.0 placeholder until their first publish. LEGION_VERSION_ARGS is written by hand: its envoy
-# packages are what `go list -deps ./cmd/legion` reaches for each target of
-# .github/go-release-targets.json, which packages/daemon/cmd/legion/release_list_test.go and
-# //.github/scripts:check_legion_release_paths hold it to, and its tools/moves paths are what
-# the worker image builds legion-carry from, which no check holds it to.
+# 0.0.0 placeholder until their first publish.
 #
 # GOPROXY's `|` falls through to direct after any error, where `,` does only after a 404 or a 410,
 # and go.sum still checks what direct serves.

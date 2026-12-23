@@ -112,7 +112,7 @@ root=$(fixture green)
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says what it compared" \
-  "$(contains "$out" "covers every tracked file that the 6 packages of this repository go list -deps ./cmd/legion prints for the 2 legion targets of .github/go-release-targets.json compile or embed, and the go.mod and go.sum of the 2 modules the build uses")"
+  "$(contains "$out" "covers every tracked file that the 6 packages of this repository go list -deps finds for legion, legion-harness and legion-toolwrap across the 2 targets in .github/go-release-targets.json compile or embed, and the go.mod and go.sum of the 2 modules the build uses")"
 
 echo "case: a package the binary links that the list does not name"
 root=$(fixture planted)
@@ -627,7 +627,7 @@ printf 'package helper\n\nimport "github.com/example/daemon/internal/gone"\n\nfu
   > "$root/packages/daemon/internal/helper/helper.go"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "says the packages are unknown" "$(contains "$out" 'go list -deps ./cmd/legion failed in packages/daemon, so the packages the legion binary links are unknown')"
+check "says the packages are unknown" "$(contains "$out" 'release-build-legion.sh list failed, so the packages linked by legion, legion-harness and legion-toolwrap are unknown')"
 check "names the target it failed for" "$(contains "$out" 'are unknown (target linux/amd64)')"
 
 echo "case: go list printed no package of this repository"

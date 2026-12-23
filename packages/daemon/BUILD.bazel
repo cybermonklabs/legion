@@ -432,14 +432,14 @@ exports_files(
 )
 
 # Sources for the three Legion release commands (legion, legion-harness and legion-toolwrap).
-# The release path check lists their dependencies for every release target; the textcheck parts
-# list Legion's dependencies by release target and type-check the module packages Legion and the
-# harness link. These checks run go on the sources, not on binaries built by Bazel.
+# The release path check lists their dependencies for every release target; the Legion dependency
+# tests read the same source tree to check the CLI alone, without compiling those binaries.
 # keep
 go_srcs(
     name = "legion_go_srcs",
     visibility = [
         "//.github/scripts:__pkg__",
+        "//packages/daemon/cmd/legion:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
     ],
     deps = [

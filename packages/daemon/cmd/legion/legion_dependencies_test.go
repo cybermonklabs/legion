@@ -1,4 +1,4 @@
-package textcheck
+package main
 
 import (
 	"context"
@@ -11,13 +11,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestLegionDoesNotLinkTheHarness(t *testing.T) {
 	t.Parallel()
-	dir := moduleDir(t)
+	const modulePath = "github.com/sjawhar/legion/daemon"
+	dir := testcheckout.In(t, filepath.Join("..", ".."))
 	path := filepath.Join(dir, "..", "..", ".github", "go-release-targets.json")
 	raw, err := os.ReadFile(path)
 	if err != nil {

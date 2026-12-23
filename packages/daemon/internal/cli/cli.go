@@ -38,7 +38,8 @@ type usageError struct{ error }
 
 func (e usageError) Unwrap() error { return e.error }
 
-// UsageError marks an invalid invocation. Execute prints the error and exits 2.
+// UsageError marks a command the CLI cannot run as written, such as one with
+// an unknown flag or command name. Execute prints it through Refuse and exits 2.
 func UsageError(err error) error { return usageError{err} }
 
 // Refuse prints a usage error of cmd, as one line naming the command and one naming its help,
@@ -63,10 +64,13 @@ func Runs(do Action) func(*cobra.Command, []string) error {
 	}
 }
 
-// Group makes cmd a group of commands. With no command name it prints usage and exits 2.
-// An unknown name is a usage error with Cobra's suggestions.
+// Group makes cmd take a child command. With no name it prints usage on stderr
+// and exits 2; an unknown name is a usage error with suggestions. Without
+// these handlers Cobra can print help and exit 0 instead.
 func Group(cmd *cobra.Command, children ...*cobra.Command) *cobra.Command {
 	WordFirst(cmd)
+	// Cobra sets this default when it looks up a name itself, not when
+	// commandNamed calls SuggestionsFor directly.
 	cmd.SuggestionsMinimumDistance = 2
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 		fmt.Fprint(cmd.ErrOrStderr(), cmd.UsageString())
@@ -76,8 +80,11 @@ func Group(cmd *cobra.Command, children ...*cobra.Command) *cobra.Command {
 	return cmd
 }
 
-// WordFirst makes cmd refuse an unknown command name before an unrecognized flag that
-// follows it. Every other flag error from cmd or a child that inherits its handler is a usage error.
+// WordFirst refuses an unknown command name before a flag that follows it.
+// Cobra parses flags before validating arguments, so `legion launcher role-inix
+// --generation 1` would otherwise report an unknown flag, not the mistyped
+// command. All other flag errors in cmd or a child that inherits the handler
+// are also usage errors.
 func WordFirst(cmd *cobra.Command) {
 	cmd.Args = commandNamed
 	cmd.SetFlagErrorFunc(func(failed *cobra.Command, err error) error {
@@ -109,8 +116,10 @@ func NoArguments(_ *cobra.Command, args []string) error {
 	return nil
 }
 
-// NewHelpCommand implements legion help [command]. Unknown topics are usage errors,
-// not successful requests for the nearest command's help.
+// NewHelpCommand implements `legion help [command]`. Cobra's lookup can return
+// the nearest command with an Args validator and leave the unmatched words
+// unconsumed. Reject those words so `legion help nope` does not print root
+// help and exit 0.
 func NewHelpCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "help [command]",
