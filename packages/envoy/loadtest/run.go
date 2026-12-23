@@ -554,33 +554,33 @@ type sessionsSummary struct {
 }
 
 type summary struct {
-	Config          summaryConfig        `json:"config"`
-	Events          eventsSummary        `json:"events"`
-	Requests        requestsSummary      `json:"requests"`
-	Populations     []populationSummary  `json:"populations,omitempty"`
-	Resources       *resourcesSummary    `json:"resources"`
-	CommitOrderLock lockSummary          `json:"commit_order_lock"`
-	XIDHolds        *xactSummary         `json:"xid_holds"`
-	UngrantedLocks  ungrantedSummary     `json:"ungranted_locks"`
-	Sessions        sessionsSummary      `json:"sessions"`
-	BoxBusyBefore   *float64             `json:"box_busy_before"`
-	BoxBusyGate     *float64             `json:"box_busy_gate"`
-	LoopSessions    *loopSessionsSummary `json:"loop_sessions,omitempty"`
-	Live            liveSummary          `json:"live"`
-	LiveBytes       int64                `json:"live_bytes"`
-	Metrics         metricsSummary       `json:"metrics"`
-	Recovery        *recoverySummary     `json:"recovery,omitempty"`
-	LiveReconnects  *reconnectSummary    `json:"live_reconnects"`
-	Restart         *restartSummary      `json:"restart"`
-	CommentMentions *mentionSummary      `json:"comment_mentions"`
-	Editors         *editorsSummary      `json:"editors"`
-	Rooms           *roomsSummary        `json:"rooms"`
-	StackExits      []stackExit          `json:"stack_exits,omitempty"`
-	Pacing          *pacingSummary       `json:"pacing"`
-	SetAside        *setAsideSummary     `json:"set_aside,omitempty"`
-	Accept          *acceptSummary       `json:"accept"`
-	Replay          *replayRecord        `json:"replay,omitempty"`
-	Loop            *loopRun             `json:"loop,omitempty"`
+	Config          summaryConfig                `json:"config"`
+	Events          eventsSummary                `json:"events"`
+	Requests        requestsSummary              `json:"requests"`
+	Populations     []populationSummary          `json:"populations,omitempty"`
+	Resources       *resourcesSummary            `json:"resources"`
+	AdvisoryLocks   map[string]advisoryLockTimes `json:"advisory_locks,omitempty"`
+	XIDHolds        *xactSummary                 `json:"xid_holds"`
+	UngrantedLocks  ungrantedSummary             `json:"ungranted_locks"`
+	Sessions        sessionsSummary              `json:"sessions"`
+	BoxBusyBefore   *float64                     `json:"box_busy_before"`
+	BoxBusyGate     *float64                     `json:"box_busy_gate"`
+	LoopSessions    *loopSessionsSummary         `json:"loop_sessions,omitempty"`
+	Live            liveSummary                  `json:"live"`
+	LiveBytes       int64                        `json:"live_bytes"`
+	Metrics         metricsSummary               `json:"metrics"`
+	Recovery        *recoverySummary             `json:"recovery,omitempty"`
+	LiveReconnects  *reconnectSummary            `json:"live_reconnects"`
+	Restart         *restartSummary              `json:"restart"`
+	CommentMentions *mentionSummary              `json:"comment_mentions"`
+	Editors         *editorsSummary              `json:"editors"`
+	Rooms           *roomsSummary                `json:"rooms"`
+	StackExits      []stackExit                  `json:"stack_exits,omitempty"`
+	Pacing          *pacingSummary               `json:"pacing"`
+	SetAside        *setAsideSummary             `json:"set_aside,omitempty"`
+	Accept          *acceptSummary               `json:"accept"`
+	Replay          *replayRecord                `json:"replay,omitempty"`
+	Loop            *loopRun                     `json:"loop,omitempty"`
 }
 
 type populationSummary struct {
@@ -1120,7 +1120,6 @@ func (st *step) requestPath(p *population, r *rand.Rand) (*route, string) {
 type probes struct {
 	smp                        *sampler
 	smpDone                    chan struct{}
-	lp                         *lockProbe
 	ls                         *lockSampler
 	acc                        *acceptSampler
 	xs                         *xactSampler
@@ -1133,7 +1132,7 @@ type probes struct {
 }
 
 func (st *step) startProbes(ctx context.Context, pulls *pullSpy) *probes {
-	p := &probes{smp: newSampler(st.cfg.ep), smpDone: make(chan struct{}), lp: &lockProbe{}, ls: &lockSampler{},
+	p := &probes{smp: newSampler(st.cfg.ep), smpDone: make(chan struct{}), ls: &lockSampler{},
 		acc: newAcceptSampler(st.cfg.ep.dispatch), xs: &xactSampler{tr: newXactTracker(st.cfg.xactInterval)}}
 	p.smp.pulls = pulls
 	p.smp.heapSamples = st.cfg.heapSamples
@@ -1147,7 +1146,6 @@ func (st *step) startProbes(ctx context.Context, pulls *pullSpy) *probes {
 		lockFrom = st.winStart
 	}
 	pg := st.cfg.ep.pg
-	p.wg.Go(func() { p.lp.loop(ctx, pg, lockFrom, st.winEnd, st.lg) })
 	p.wg.Go(func() { p.ls.loop(ctx, pg, lockFrom, st.winEnd, st.lg) })
 	if st.cfg.xactInterval > 0 {
 		p.wg.Go(func() { p.xs.loop(ctx, pg, "dispatch", st.winStart, st.winEnd, st.lg) })
@@ -1263,10 +1261,9 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 			Registered: int(reg.ok.Load()), RegisterErrors: int(reg.errs.Load()), HeartbeatErrors: reg.heartbeatErrs.Load(),
 			NATSSubscriptions: ns.subs, NATSConnections: len(ns.conns), StreamConsumers: st.consumers,
 		},
-		CommitOrderLock: summarizeLock(pr.lp.samples, pr.lp.errors),
-		UngrantedLocks:  summarizeUngranted(pr.ls.samples, pr.ls.errors),
-		Live:            summarizeLive(frames, ws, commits),
-		LiveBytes:       live.sockets.bytes.Load(),
+		UngrantedLocks: summarizeUngranted(pr.ls.samples, pr.ls.errors),
+		Live:           summarizeLive(frames, ws, commits),
+		LiveBytes:      live.sockets.bytes.Load(),
 	}
 	if cfg.liveResume {
 		recs := live.sockets.reconnects()
@@ -1328,6 +1325,7 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 		}
 	}
 	sum.Metrics = summarizeMetrics(ss, sum.Requests.Answered+sum.Events.Answered)
+	sum.AdvisoryLocks = summarizeAdvisoryLocks(pr.smp.advisoryLocks())
 	if len(cfg.schedule) >= 2 {
 		sum.Recovery = computeRecovery(cfg.schedule, st.winStart, st.winEnd, reqs, ws, commits, cfg.recoveryRefP99)
 	}

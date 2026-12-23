@@ -95,6 +95,7 @@ type resultRequest struct {
 	repo             *string
 	linkedCommitRepo *string
 	words            lineWords
+	callerProject    string
 }
 
 func (s *server) recordCheckResult(w http.ResponseWriter, r *http.Request) {
@@ -112,7 +113,7 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	written, err := s.recordResultWithFreshWords(
-		r.Context(), request.issueKey, request.check, request.input, request.linkedCommitRepo, request.actor)
+		r.Context(), request.issueKey, request.check, request.input, request.linkedCommitRepo, request.actor, request.callerProject)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -271,7 +272,7 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	}
 	return resultRequest{
 		issueKey: issueKey, input: input, actor: actor, check: check,
-		repo: checkRepo, linkedCommitRepo: linkedCommitRepo, words: words,
+		repo: checkRepo, linkedCommitRepo: linkedCommitRepo, words: words, callerProject: callerProject,
 	}, true
 }
 
@@ -302,7 +303,7 @@ type recordedCheckResult struct {
 // repository refuseUnknownCommit answered, or nil. A redo writes the same one, since it is the
 func (s *server) recordResultWithFreshWords(
 	ctx context.Context, issueKey string, check resolvedCheck, input checkResultInput,
-	linkedCommitRepo *string, actor model.Actor,
+	linkedCommitRepo *string, actor model.Actor, caller string,
 ) (recordedCheckResult, error) {
 	refusal := errorf(apicode.CheckContended,
 		"check %s was reworded at each of %d attempts while this request waited to lock its issues, so nothing was recorded: read the check and retry",
@@ -325,7 +326,7 @@ func (s *server) recordResultWithFreshWords(
 		},
 		func(ctx context.Context, resolution checkResolution) (recordedCheckResult, error) {
 			written, found, err := s.recordResultUnderOwnerLocks(
-				ctx, issueKey, check.checkBlockRef, resolution, input, linkedCommitRepo, actor)
+				ctx, issueKey, check.checkBlockRef, resolution, input, linkedCommitRepo, actor, caller)
 			locked = found
 			return written, err
 		},
@@ -334,7 +335,7 @@ func (s *server) recordResultWithFreshWords(
 
 func (s *server) recordResultUnderOwnerLocks(
 	ctx context.Context, issueKey string, check checkBlockRef, resolved checkResolution,
-	input checkResultInput, linkedCommitRepo *string, actor model.Actor,
+	input checkResultInput, linkedCommitRepo *string, actor model.Actor, caller string,
 ) (recordedCheckResult, indexedCheck, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -343,6 +344,9 @@ func (s *server) recordResultUnderOwnerLocks(
 	defer tx.Rollback(ctx)
 
 	if _, err := lockIssueOwners(ctx, tx, issueKey, check.IssueKey); err != nil {
+		return recordedCheckResult{}, indexedCheck{}, err
+	}
+	if err := refuseUncoveredCheck(ctx, tx, caller, check.IssueKey, input.Check); err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
 	recordingOpen, checkOpen, err := issuesOpenForResult(ctx, tx, issueKey, check.IssueKey)

@@ -234,7 +234,7 @@ var ItemRowWriters = map[string]map[string]string{
 	},
 	"internal/dispatch/graphcensus/backfill_asks.go": {
 		"writeAskBatch": "the owner locks of the batch's asks, taken first in the transaction it " +
-			"opens (lockAskOwners, events.LockOwnerRows)",
+			"opens (lockAskOwners, store.LockOwnerRows)",
 	},
 	"internal/dispatch/outbox/intents_adoption.go": {
 		"adoptAttempt": relayClaimException,

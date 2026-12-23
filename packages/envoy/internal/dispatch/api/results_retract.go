@@ -76,11 +76,11 @@ func (s *server) retractCheckResultAs(
 		s.writeHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
-	if err := refuseRetractionOfUncoveredCheck(r.Context(), tx, callerProject, result.CheckIssueKey); err != nil {
+	if err := store.LockOwner(r.Context(), tx, store.IssueOwner(result.CheckIssueKey)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
-	if err := store.LockOwner(r.Context(), tx, store.IssueOwner(result.CheckIssueKey)); err != nil {
+	if err := refuseRetractionOfUncoveredCheck(r.Context(), tx, callerProject, result.CheckIssueKey); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}

@@ -4,6 +4,7 @@ Each name is the Analyzer exported by the package of that name under internal/li
 """
 
 CODE_RULES = [
+    "advisorylocks",
     "appendonly",
     "approvalreaders",
     "askedofexpr",

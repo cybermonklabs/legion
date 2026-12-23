@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -43,7 +42,7 @@ func lockIssueOwner(ctx context.Context, tx pgx.Tx, key string) (string, error) 
 }
 
 func lockReasoningOwners(ctx context.Context, tx pgx.Tx, issue string, checks []string) error {
-	owners := events.OwnerRows{}
+	owners := store.OwnerRows{}
 	owners.Add(issue, "")
 	documents := make(map[string]struct{}, len(checks))
 	for _, check := range checks {
@@ -70,7 +69,7 @@ func lockReasoningOwners(ctx context.Context, tx pgx.Tx, issue string, checks []
 			return fmt.Errorf("read the documents of the checks the write names: %w", err)
 		}
 	}
-	return events.LockOwnerRows(ctx, tx, owners)
+	return store.LockOwnerRows(ctx, tx, owners)
 }
 
 // each node's parent again and refuses one the store holds gone (refuseGoneParents), 409

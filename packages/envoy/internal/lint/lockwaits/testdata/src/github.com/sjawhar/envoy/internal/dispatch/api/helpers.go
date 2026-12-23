@@ -36,8 +36,12 @@ func queueByHand(b *pgx.Batch) {
 	restore := store.QueueLiftDefaultStatementTimeout(b)
 	b.Queue(`select pg_advisory_xact_lock(9)`) // allowed: a Queue after a lift of the default
 	restore()
+}
+
+// liftByHand queues the lift's statement itself before it queues its lock.
+func liftByHand(b *pgx.Batch) {
 	b.Queue(store.LiftDefaultStatementTimeout)
-	b.Queue(`select pg_advisory_xact_lock(11)`) // allowed: a Queue after a Queue of the lift
+	b.Queue(`select pg_advisory_xact_lock(11)`) // want `^lockwaits: internal/dispatch/api/helpers\.go liftByHand runs select pg_advisory_xact_lock\(11\) through b\.Queue, which is not a lock-wait helper$`
 }
 
 // lockThingsSQL builds a lock, which each caller hands a lock-wait helper.

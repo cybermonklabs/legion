@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -214,13 +213,13 @@ func earlierBuildRemoval(ctx context.Context, database *store.Store, artifactID 
 		if err != nil {
 			return fmt.Errorf("read document %s: %w", artifactID, err)
 		}
-		owners := events.OwnerRows{}
+		owners := store.OwnerRows{}
 		var issue string
 		if artifact.IssueKey != nil {
 			issue = *artifact.IssueKey
 		}
 		owners.Add(issue, artifact.ID)
-		if err := events.LockOwnerRows(ctx, tx, owners); err != nil {
+		if err := store.LockOwnerRows(ctx, tx, owners); err != nil {
 			return err
 		}
 		return deleteArtifactRows(ctx, tx, artifact)

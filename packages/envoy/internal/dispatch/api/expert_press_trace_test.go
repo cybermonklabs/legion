@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -51,17 +52,22 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	replyToAskAs(t, rig.handler, issueKey, askID, "s2", unshownText("I **checked** it too."))
 
 	const timeoutBookkeepingStatements = 3
+	// Each batch that holds an advisory-lock registry take opens with one select clock_timestamp(),
+	// the server time advisorystore.Batch.Send times its takes from. It goes in the same batch, so it
+	// adds a statement and no client call. The answer, the comment post and the ask's reply each send
+	// two such batches, and each answer to the ask block sends four.
+	const registryClockStatements = 1
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             13 + timeoutBookkeepingStatements,
 		"bearer-get-ask":             11 + timeoutBookkeepingStatements,
 		expertPressColdComments:      6,
 		expertPressKeptComments:      9,
-		"cookie-post-answer":         36 + 4*timeoutBookkeepingStatements,
-		"cookie-post-comment":        35 + 4*timeoutBookkeepingStatements,
+		"cookie-post-answer":         36 + 4*timeoutBookkeepingStatements + 2*registryClockStatements,
+		"cookie-post-comment":        35 + 4*timeoutBookkeepingStatements + 2*registryClockStatements,
 		expertPressSendName:          26 + 2*timeoutBookkeepingStatements,
-		expertPressBlockAnswer:       50 + 6*timeoutBookkeepingStatements,
-		expertPressBlockAnswerChange: 56 + 6*timeoutBookkeepingStatements,
-		expertPressAskReply:          37 + 4*timeoutBookkeepingStatements,
+		expertPressBlockAnswer:       50 + 6*timeoutBookkeepingStatements + 4*registryClockStatements,
+		expertPressBlockAnswerChange: 56 + 6*timeoutBookkeepingStatements + 4*registryClockStatements,
+		expertPressAskReply:          37 + 4*timeoutBookkeepingStatements + 2*registryClockStatements,
 		meInboxCookieList:            10,
 		meInboxCookieListNoTrees:     10,
 		meInboxCookieCounts:          4,

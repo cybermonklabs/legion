@@ -272,6 +272,26 @@ with_tools_test(
 )
 
 # keep
+step_test(
+    name = "dispatch_lock_order",
+    timeout = "long",
+    command = [
+        "bash",
+        "../../.github/scripts/dispatch-lock-order.sh",
+    ],
+    data = [
+        ":tree",
+        "//.github/scripts:dispatch-lock-order.sh",
+        "//:go_work",
+    ],
+    deadline = 2400,
+    directory = "packages/envoy",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+# keep
 tree_files(
     name = "go_list_files",
     srcs = [":tree"],

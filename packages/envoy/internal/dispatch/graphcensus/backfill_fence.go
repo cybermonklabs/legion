@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -39,11 +38,11 @@ func lockDocumentOwners(ctx context.Context, tx pgx.Tx, where string, documents 
 	if err != nil {
 		return fmt.Errorf("load the owners of a batch's documents: %w", err)
 	}
-	owners := events.OwnerRows{}
+	owners := store.OwnerRows{}
 	for _, document := range owned {
 		owners.Add(document[1], document[0])
 	}
-	return events.LockOwnerRows(ctx, tx, owners)
+	return store.LockOwnerRows(ctx, tx, owners)
 }
 
 func lockBlockIndexRow(ctx context.Context, tx pgx.Tx, document string) error {
