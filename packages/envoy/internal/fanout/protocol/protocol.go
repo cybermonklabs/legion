@@ -11,8 +11,9 @@
 // after it; since the change in force at that position is not among them, the first record of each
 // change after it takes effect, except a collection record and a registration's head whose
 // registration_seq is at or before the position, which repeat the change in force there.
-// Authority records use listenerwire's shared codecs, and every scope decision calls
-// Config.ScopePermits; the core reads no store and keeps no private scope rule.
+// Authority records use listenerwire's shared codecs, every scope decision calls
+// Config.ScopePermits, and every publisher-source decision Config.PublisherSourceAllowed; the core
+// reads no store and keeps no private scope rule or lane.
 package protocol
 
 import (
@@ -94,6 +95,13 @@ type Config struct {
 	// Visibility reads each origin project's visibility, which the core passes to ScopePermits;
 	// required.
 	Visibility VisibilityReader
+	// SourceCheck is the program's ENVOY_FANOUT_SOURCE_CHECK: on, the core judges the publisher an
+	// envelope names by PublisherSourceAllowed before it writes any copy or marker of a source; off,
+	// it judges none.
+	SourceCheck bool
+	// PublisherSourceAllowed is the contracts' lane table, native.PublisherSourceAllowed, which
+	// production binds; required while SourceCheck is on.
+	PublisherSourceAllowed PublisherSourceAllowed
 	// FreshnessWindow is how long before a GitHub source a pass record decides its authority, zero
 	// for the spec's FreshnessWindow. A model replay sets a shorter one, so the gaps between its
 	// server's stored times stand for the model's epochs of the clock.
@@ -147,7 +155,8 @@ type Write struct {
 	Projects []string
 }
 
-// WithheldReason is why a GitHub source was copied to no context that follows its subject.
+// WithheldReason is why a source was withheld from a context it would reach: a GitHub source by the
+// repository authority rule, and any source by the publisher-source check.
 type WithheldReason string
 
 const (
@@ -170,9 +179,15 @@ const (
 	// WithheldAuthorityNotRetained is a backfilled source whose authority at its own position needs a
 	// record the stream no longer keeps; it owes a repository_withheld marker.
 	WithheldAuthorityNotRetained WithheldReason = "authority_not_retained"
+	// WithheldForgedSource is a source whose envelope names a publisher the lane table refuses on
+	// the subject it was first published on (native.ForgedSourceReason): withheld from every
+	// context at once, with no marker. A source decided at its own position or at an earlier one
+	// names it once, by no context; a backfill names it by the context it backfills.
+	WithheldForgedSource WithheldReason = native.ForgedSourceReason
 )
 
-// Withheld is one context a GitHub source was withheld from.
+// Withheld is one context a source was withheld from, or, for a forged source, the one withholding
+// that names no context.
 type Withheld struct {
 	// Source is the withheld source: the source decided, or one source of a registration's backfill.
 	Source           Position
@@ -401,6 +416,9 @@ func New(cfg Config, state State) (*Partition, error) {
 	}
 	if cfg.ScopePermits == nil || cfg.Visibility == nil {
 		return nil, errors.New("protocol: a core takes the contracts' ScopePermits predicate and a project visibility reader, and one was not given")
+	}
+	if cfg.SourceCheck && cfg.PublisherSourceAllowed == nil {
+		return nil, errors.New("protocol: a core whose source check is on takes the contracts' PublisherSourceAllowed table, and none was given")
 	}
 	if cfg.FreshnessWindow < 0 {
 		return nil, fmt.Errorf("protocol: a freshness window of %s is negative", cfg.FreshnessWindow)

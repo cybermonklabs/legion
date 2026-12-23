@@ -32,11 +32,14 @@ const (
 	ClassServiceRecord Class = "service_record"
 	// ClassCILane is the dedicated CI lane, never copied.
 	ClassCILane Class = "ci_lane"
-	// ClassDirect is direct mail of one session under a project, notifications.agent.<project>.<sid>:
-	// every registered context of the session whose scope sees the project.
+	// ClassDirect is direct mail of one session under a project, notifications.agent.<project>.<sid>
+	// or the listener's notice notifications.envoy.notice.<project>.<sid>: every registered context
+	// of the session whose scope sees the project.
 	ClassDirect Class = "direct"
-	// ClassProjectlessDirect is a project-less direct message, notifications.agent._.<sid>: every
-	// registered context of the session, whatever its scope, with no origin project.
+	// ClassProjectlessDirect is a project-less direct message, notifications.agent._.<sid>, the
+	// listener's notice notifications.envoy.notice._.<sid> or the secrets broker's wake
+	// notifications.envoy.brokerwake.<sid>: every registered context of the session whose scope
+	// permits project-less mail, with no origin project.
 	ClassProjectlessDirect Class = "projectless_direct"
 	// ClassAgentInput is the daemon's agent-input family: direct mail of the session it addresses,
 	// above the cut, in each context whose scope sees the token's project.
@@ -50,6 +53,10 @@ const (
 	ClassSenderNotice Class = "sender_notice"
 	// ClassGitHub is a repository's event, decided by the repository authority rule.
 	ClassGitHub Class = "github"
+	// ClassMergeState is the merge-state copy of a pull request that names one session,
+	// notifications.github.<owner>.<repo>.pr.<n>.merge_state.<sid>: decided by the repository
+	// authority rule for each registered context of that session, and never by a follow.
+	ClassMergeState Class = "merge_state"
 	// ClassTopic is every other notification: each registered context whose scope sees its project
 	// and whose accepted topics hold it.
 	ClassTopic Class = "topic"
@@ -63,7 +70,8 @@ type Classification struct {
 	Class Class
 	// Family is the row that named the subject, as the pattern naming all of its family.
 	Family string
-	// Session is the session a context record, direct mail, agent input or sender notice names.
+	// Session is the session a context record, direct mail, agent input, a sender notice or a
+	// merge-state copy names.
 	Session string
 	// Context is the context a context record names.
 	Context string
@@ -158,6 +166,25 @@ var classRows = []classRow{
 		}
 		return Classification{Class: ClassSenderNotice, Project: rest[1], Session: rest[2]}
 	}},
+	// The listener's notice to a session and the secrets broker's wake of one, each direct mail of
+	// the session its subject names and never a topic, read by native's parsers.
+	{native.NoticePrefix + ">", func(subject string, _ []string) Classification {
+		project, sid, ok := native.ParseNoticeSubject(subject)
+		switch {
+		case !ok:
+			return unroutable("a notice is notifications.envoy.notice.<project>.<sid>")
+		case project == contracts.NoProject:
+			return Classification{Class: ClassProjectlessDirect, Session: sid}
+		}
+		return Classification{Class: ClassDirect, Session: sid, Project: project}
+	}},
+	{native.BrokerWakePrefix + ">", func(subject string, _ []string) Classification {
+		sid, ok := native.ParseBrokerWakeSubject(subject)
+		if !ok {
+			return unroutable("the broker's wake is notifications.envoy.brokerwake.<sid>")
+		}
+		return Classification{Class: ClassProjectlessDirect, Session: sid}
+	}},
 	{bus.ExceptionTopicPrefix + ">", classOnly(ClassServiceRecord)},
 	{bus.SessionResumeSubjectPrefix + ">", classOnly(ClassServiceRecord)},
 	{bus.TakeoverSubjectPrefix + ">", classOnly(ClassServiceRecord)},
@@ -191,15 +218,21 @@ var classRows = []classRow{
 	}},
 	// A private project's wake lane, which fan-out publishes.
 	{"private.*.notifications.legion.*.wake", classOnly(ClassOwnRecord)},
-	{"notifications.github.>", func(_ string, rest []string) Classification {
+	// A repository's events, and among them the merge-state copy that names one session, which
+	// native's parser tells apart before any follow could match it.
+	{"notifications.github.>", func(subject string, rest []string) Classification {
 		if len(rest) < 2 {
 			return unroutable("a repository's event names its owner and repository")
 		}
-		subject, err := native.RepositoryAuthoritySubject(rest[0], rest[1])
+		authority, err := native.RepositoryAuthoritySubject(rest[0], rest[1])
 		if err != nil {
 			return unroutable(err.Error())
 		}
-		return Classification{Class: ClassGitHub, Key: strings.TrimPrefix(subject, native.AuthorityRecordPrefix)}
+		cls := Classification{Class: ClassGitHub, Key: strings.TrimPrefix(authority, native.AuthorityRecordPrefix)}
+		if _, _, _, sid, ok := native.ParseMergeStateSubject(subject); ok {
+			cls.Class, cls.Session = ClassMergeState, sid
+		}
+		return cls
 	}},
 	{bus.DispatchTopicPrefix + ">", topicOf},
 	// A role's lane, which the stream does not carry: role mail travels through the role service.

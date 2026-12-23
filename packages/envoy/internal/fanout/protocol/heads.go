@@ -273,12 +273,13 @@ var ErrDecidedByAuthority = errors.New("protocol: a repository's event at an ear
 // each context its class reaches whose state at src copies it and whose scope permits it, naming
 // the contexts of its session it goes to, and owes no wake; each context whose state at src is
 // unknown for src takes no copy and is named in Result.ContextLost, counted context_lost. A
-// context, authority or own record copies nothing; a repository's event is refused with
+// context, authority or own record copies nothing; a forged source is withheld once, naming no
+// context; a repository's event, the merge-state copy among them, is refused with
 // ErrDecidedByAuthority.
 func (p *Partition) DecideAt(src Source, later []Source) (Result, error) {
 	cls := Classify(src.Subject)
 	result := Result{Source: src.Position(), Class: cls.Class}
-	if cls.Class == ClassGitHub {
+	if cls.Class == ClassGitHub || cls.Class == ClassMergeState {
 		return Result{}, ErrDecidedByAuthority
 	}
 	if cls.Class == ClassSenderNotice && p.sessionPartition(cls.Session) {
@@ -351,6 +352,10 @@ func (p *Partition) DecideAt(src Source, later []Source) (Result, error) {
 			copied, unknown := f.Takes(src.Subject)
 			take(key, f, copied, unknown, cls.Project, false)
 		}
+	}
+	if len(recipients) > 0 && p.forged(src) {
+		result.Withheld = append(result.Withheld, forgedWithheld(src))
+		recipients = nil
 	}
 	stamps := map[string][]string{}
 	for _, r := range recipients {

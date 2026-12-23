@@ -44,6 +44,11 @@ type ProjectVisibility struct {
 // project the set in force names.
 type ScopePermits func(scope string, readOnly bool, approveOnly bool, projects []string, originProject string, originSubject string, originVisibility native.ProjectVisibility) bool
 
+// PublisherSourceAllowed is the contracts' lane table, native.PublisherSourceAllowed, which
+// production binds: whether an envelope naming source, "" for none, may stand on originSubject, the
+// subject on which it was first published. The core names no lane of its own.
+type PublisherSourceAllowed func(source, originSubject string) bool
+
 // ContextRecord is one record of a context's head subject, notifications.envoy.context.<sid>.<ctx>,
 // as the head-record adapter took it: a value of the context's head key that the bucket's source
 // stored, its epoch and its revision in the bucket, and what the adapter read beside it from the

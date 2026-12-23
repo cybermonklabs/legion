@@ -2,17 +2,24 @@
 
 // Eligibility: the head in force on a context's head subject, applied at its sequence, as the
 // store's head-record adapter reads it; the follow state at an earlier position; direct mail by
-// subject; and the session contexts each copy names.
+// subject, the broker's wake lane, the listener's notice and the merge-state copy among it; the
+// session contexts each copy names; and the publisher-source check before any copy.
 
 package protocol_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -698,4 +705,386 @@ func sessionsOfOtherPartition(t *testing.T, partition, partitions uint32) string
 			return sid
 		}
 	}
+}
+
+// publisherSourceVector is one vector of the shared publisher-source table,
+// packages/contracts/fixtures/envoy-native/publisher-source.json.
+type publisherSourceVector struct {
+	Source        string `json:"source"`
+	OriginSubject string `json:"origin_subject"`
+	Allowed       bool   `json:"allowed"`
+}
+
+// publisherSourceVectors are the shared table's vectors, which native's vector test runs against
+// the table itself.
+func publisherSourceVectors(t *testing.T) []publisherSourceVector {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "envoy-native", "publisher-source.json"))
+	if err != nil {
+		t.Fatalf("read the shared publisher-source vectors: %v", err)
+	}
+	var vectors struct {
+		Vectors []publisherSourceVector `json:"vectors"`
+	}
+	if err := json.Unmarshal(raw, &vectors); err != nil {
+		t.Fatalf("decode the shared publisher-source vectors: %v", err)
+	}
+	return vectors.Vectors
+}
+
+// publishedBy is a stored body whose envelope names source as its publisher, or names none where
+// source is empty, and carries payload.
+func publishedBy(t *testing.T, source, payload string) []byte {
+	t.Helper()
+	fields := map[string]string{"payload": payload}
+	if source != "" {
+		fields["source"] = source
+	}
+	data, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// checkedCore is a core of one partition with the source check on or off under allowed, and one
+// context, ses_a's c1, of scope INFRA, following every notification, which every subject the core
+// routes into mailboxes among the shared vectors reaches: an issue of INFRA, ses_a's direct mail,
+// and acme/widget's events, whose set in force is INFRA, read by a pass 3 s before seq 4.
+func checkedCore(t *testing.T, check bool, allowed protocol.PublisherSourceAllowed) *protocol.Partition {
+	t.Helper()
+	p := onePartition(t, protocol.Config{SourceCheck: check, PublisherSourceAllowed: allowed})
+	step(t, p, registration(t, 1, "ses_a", ctxID(1), scope("INFRA"), "notifications.>"))
+	step(t, p, authorityChange(t, 2, at(0), "acme", "widget", "INFRA"))
+	step(t, p, passRecord(t, 3, at(0), []string{"INFRA"}, nil))
+	return p
+}
+
+// decideSource is what a checkedCore owes for publisher's envelope on subject at seq 4, carrying
+// acme/widget's event as its payload.
+func decideSource(t *testing.T, check bool, allowed protocol.PublisherSourceAllowed, publisher, subject string) protocol.Result {
+	t.Helper()
+	src := source(4, subject, at(3))
+	src.Data = publishedBy(t, publisher, fanouttest.RepositoryPayload("acme/widget"))
+	return step(t, checkedCore(t, check, allowed), src)
+}
+
+// forgedOnce reports whether result withholds its source as forged and does nothing else for it: no
+// copy, no marker, no wake, and one withholding under forged_source naming no context.
+func forgedOnce(result protocol.Result) bool {
+	return len(result.Writes) == 0 && slices.Equal(result.Withheld, []protocol.Withheld{{Source: result.Source, Reason: protocol.WithheldForgedSource}})
+}
+
+// forgedCount is how many withholdings of result are under forged_source.
+func forgedCount(result protocol.Result) int {
+	n := 0
+	for _, w := range result.Withheld {
+		if w.Reason == protocol.WithheldForgedSource {
+			n++
+		}
+	}
+	return n
+}
+
+// With the check on, every source of the shared vectors is decided as the table says on its
+// origin subject, against the same core with the check off. On a subject the core routes into a
+// mailbox, to a context whose scope and topics take it, a source the table refuses is withheld,
+// with no copy or marker in any mailbox and one count under forged_source, and one it allows is
+// copied as before; at least one refused github vector stands on such a subject. On a subject the
+// core never routes, among them the role send endpoints, a role's lane and the CI lane, a source
+// makes no copy and no forged_source count, allowed or refused, since the check runs only before a
+// copy.
+func TestEveryPublisherSourceVectorIsCopiedOrWithheldAsTheTableSays(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		names := map[string]string{ctxID(1): "c1"}
+		routed, refusedGitHub := 0, 0
+		for _, v := range publisherSourceVectors(t) {
+			before := decideSource(t, false, nil, v.Source, v.OriginSubject)
+			checked := decideSource(t, true, native.PublisherSourceAllowed, v.Source, v.OriginSubject)
+			copiedBefore := copiedTo(before.Writes, names)
+			for _, never := range []string{"envoy.roles.v1.send.", "notifications.role.", "notifications.ci."} {
+				if strings.HasPrefix(v.OriginSubject, never) && len(copiedBefore) != 0 {
+					t.Errorf("%s on %s is copied to %q with the check off, want no copy: the core never routes %s", v.Source, v.OriginSubject, copiedBefore, never)
+				}
+			}
+			switch {
+			case len(copiedBefore) == 0:
+				if got := copiedTo(checked.Writes, names); len(got) != 0 || forgedCount(checked) != 0 {
+					t.Errorf("%q on %s, which the core never routes, is copied to %q and counted forged %d times, want neither", v.Source, v.OriginSubject, got, forgedCount(checked))
+				}
+			case v.Allowed:
+				routed++
+				if got := copiedTo(checked.Writes, names); !slices.Equal(got, copiedBefore) || forgedCount(checked) != 0 {
+					t.Errorf("%q on %s, which the table allows, is copied to %q and counted forged %d times, want %q as before and no count", v.Source, v.OriginSubject, got, forgedCount(checked), copiedBefore)
+				}
+			default:
+				routed++
+				if v.Source == "github" {
+					refusedGitHub++
+				}
+				if !forgedOnce(checked) {
+					t.Errorf("%q on %s, which the table refuses, owes %+v and withholds %+v, want nothing but one withholding under forged_source", v.Source, v.OriginSubject, checked.Writes, checked.Withheld)
+				}
+			}
+		}
+		if routed < 15 {
+			t.Errorf("%d vectors stand on a subject the core routes into a mailbox, want at least the 15 there when this was written", routed)
+		}
+		if refusedGitHub == 0 {
+			t.Error("no refused github vector stands on a subject the core routes into a mailbox")
+		}
+	})
+}
+
+// The core follows the table it is given, not lanes of its own: under a test-local table that
+// moves the dispatch row onto notifications.team. and the github row onto notifications.dispatch.,
+// dispatch is withheld as forged on Dispatch's issue subject and copied on a team topic, and github
+// is withheld on acme/widget's push and copied on Dispatch's issue subject.
+func TestTheCoreFollowsAMutantTableThatMovesEachFixedLane(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mutant := func(source, subject string) bool {
+			lanes := map[string]string{"dispatch": "notifications.team.", "github": "notifications.dispatch."}
+			if source == "" || source == "agent" {
+				return true
+			}
+			lane, ok := lanes[source]
+			return ok && strings.HasPrefix(subject, lane)
+		}
+		names := map[string]string{ctxID(1): "c1"}
+		for _, row := range []struct {
+			source, subject string
+			copied          bool
+		}{
+			{"dispatch", "notifications.dispatch.issue.INFRA.INFRA-12.updated", false},
+			{"dispatch", "notifications.team.alpha", true},
+			{"github", "notifications.github.acme.widget.push", false},
+			{"github", "notifications.dispatch.issue.INFRA.INFRA-12.updated", true},
+		} {
+			result := decideSource(t, true, mutant, row.source, row.subject)
+			switch got := copiedTo(result.Writes, names); {
+			case row.copied && !slices.Equal(got, []string{"ses_a/c1"}):
+				t.Errorf("%s on %s under the mutant table is copied to %q and withheld %+v, want a copy in c1", row.source, row.subject, got, result.Withheld)
+			case !row.copied && !forgedOnce(result):
+				t.Errorf("%s on %s under the mutant table owes %+v and withholds %+v, want one withholding under forged_source", row.source, row.subject, result.Writes, result.Withheld)
+			}
+		}
+	})
+}
+
+// While the check is off the core judges no source by the table: github on ses_a's direct mail,
+// which the table refuses there, is copied as before, under a table that refuses every source and
+// is never asked.
+func TestASourceTheTableRefusesIsCopiedWhileTheCheckIsOff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		asked := 0
+		refuseAll := func(string, string) bool {
+			asked++
+			return false
+		}
+		result := decideSource(t, false, refuseAll, "github", contracts.AgentSubject("INFRA", "ses_a"))
+		if got := copiedTo(result.Writes, map[string]string{ctxID(1): "c1"}); !slices.Equal(got, []string{"ses_a/c1"}) || len(result.Withheld) != 0 {
+			t.Fatalf("github on ses_a's direct mail with the check off is copied to %q and withheld %+v, want a copy in c1", got, result.Withheld)
+		}
+		if asked != 0 {
+			t.Fatalf("the table was asked %d times with the check off, want never", asked)
+		}
+	})
+}
+
+// A core whose check is on takes the table it judges by, and one without it is refused.
+func TestACoreWhoseCheckIsOnTakesItsTable(t *testing.T) {
+	if _, err := protocol.New(config(protocol.Config{SourceCheck: true}, 0, 1), protocol.State{}); err == nil {
+		t.Fatal("a core with the check on and no table was made")
+	}
+}
+
+// An envelope whose source key its readers disagree on names no publisher every reader reads: one
+// that names source twice, one that names it beside a key differing only in case, and one that
+// holds a "__proto__" key, each on ses_a's direct mail, is withheld as forged while the check is
+// on, and copied as before while it is off.
+func TestAnEnvelopeWhoseSourceKeyReadersDisagreeOnIsForged(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		subject := contracts.AgentSubject("INFRA", "ses_a")
+		for _, body := range []string{
+			`{"source":"agent","source":"github"}`,
+			`{"source":"agent","Source":"github"}`,
+			`{"source":"agent","__proto__":{"source":"github"}}`,
+		} {
+			src := source(4, subject, at(3))
+			src.Data = []byte(body)
+			if on := step(t, checkedCore(t, true, native.PublisherSourceAllowed), src); !forgedOnce(on) {
+				t.Errorf("%s with the check on owes %+v and withholds %+v, want one withholding under forged_source", body, on.Writes, on.Withheld)
+			}
+			if got := copiedTo(step(t, checkedCore(t, false, nil), src).Writes, map[string]string{ctxID(1): "c1"}); !slices.Equal(got, []string{"ses_a/c1"}) {
+				t.Errorf("%s with the check off is copied to %q, want c1", body, got)
+			}
+		}
+	})
+}
+
+// With the check on, a forged source is withheld wherever the core would copy it: from a moved
+// session's backfill, a team topic and acme/widget's push among its sources, with no authority read
+// for the push and no marker, and from a rebuild's decision at an earlier position, while a source
+// the table allows beside each is copied.
+func TestAForgedSourceIsWithheldFromABackfillAndARebuild(t *testing.T) {
+	const sid, topic = "ses_a", "notifications.team.alpha"
+	sourced := func(seq uint64, subject, publisher string) protocol.Source {
+		src := source(seq, subject, at(int(seq)))
+		src.Data = publishedBy(t, publisher, fanouttest.RepositoryPayload("acme/widget"))
+		return src
+	}
+	t.Run("backfill", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := onePartition(t, protocol.Config{SourceCheck: true, PublisherSourceAllowed: native.PublisherSourceAllowed})
+			step(t, p, source(1, "notifications.team.start", at(1)))
+			transfer := listenerwire.CatchupHeadTransfer{ID: fmt.Sprintf("%032x", 1), Start: 10}
+			step(t, p, newContext(t, sid, ctxID(1), scope("INFRA")).registerAt(20, at(20), &transfer, "notifications.team.>", "notifications.github.>"))
+			result, err := p.Resume(protocol.Read{Sources: []protocol.Source{
+				sourced(11, topic, "github"), sourced(12, "notifications.github.acme.widget.push", "dispatch"), sourced(13, topic, "agent"),
+			}, FirstSeq: 1})
+			if err != nil {
+				t.Fatalf("Resume: %v", err)
+			}
+			if result.Pending != nil {
+				t.Fatalf("the backfill holds %+v, want no authority read for a forged push", result.Pending)
+			}
+			var copied []uint64
+			for _, w := range writesOf(result.Writes, protocol.WriteCopy) {
+				copied = append(copied, w.Source.Seq)
+			}
+			if !slices.Equal(copied, []uint64{13}) || len(markersIn(result.Writes, nil)) != 1 {
+				t.Fatalf("the backfill copies %v with markers %q, want 13 alone and the registration marker", copied, markersIn(result.Writes, nil))
+			}
+			want := []protocol.Withheld{
+				{Source: protocol.Position{StreamID: streamA, Seq: 11}, Session: sid, Context: ctxID(1), Reason: protocol.WithheldForgedSource},
+				{Source: protocol.Position{StreamID: streamA, Seq: 12}, Session: sid, Context: ctxID(1), Reason: protocol.WithheldForgedSource},
+			}
+			if !slices.Equal(result.Withheld, want) {
+				t.Fatalf("the backfill withholds %+v, want %+v", result.Withheld, want)
+			}
+		})
+	})
+	t.Run("rebuild", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := onePartition(t, protocol.Config{SourceCheck: true, PublisherSourceAllowed: native.PublisherSourceAllowed})
+			step(t, p, registration(t, 1, sid, ctxID(1), scope("INFRA"), topic))
+			step(t, p, source(9, "notifications.team.later", at(9)))
+			forged, err := p.DecideAt(sourced(5, topic, "github"), nil)
+			if err != nil {
+				t.Fatalf("DecideAt: %v", err)
+			}
+			if !forgedOnce(forged) {
+				t.Fatalf("a rebuild of github on a team topic owes %+v and withholds %+v, want one withholding under forged_source", forged.Writes, forged.Withheld)
+			}
+			allowed, err := p.DecideAt(sourced(6, topic, "agent"), nil)
+			if err != nil {
+				t.Fatalf("DecideAt: %v", err)
+			}
+			if got := copiedTo(allowed.Writes, map[string]string{ctxID(1): "c1"}); !slices.Equal(got, []string{sid + "/c1"}) {
+				t.Fatalf("a rebuild of agent on a team topic is copied to %q, want c1", got)
+			}
+		})
+	})
+}
+
+// envoyLanes is a test-local table that adds an envoy row on the broker's wake lane and the
+// listener's notice to the shared table, as INFRA-9529 adds its rows.
+func envoyLanes(source, subject string) bool {
+	if source == "envoy" {
+		return strings.HasPrefix(subject, native.BrokerWakePrefix) || strings.HasPrefix(subject, native.NoticePrefix)
+	}
+	return native.PublisherSourceAllowed(source, subject)
+}
+
+// With the check on, the merge-state copy that names one session reaches only that session's
+// contexts whose authority admits its repository, and the listener's notice only that session's
+// contexts whose scope permits its project, each from its subject alone and never by a follow.
+// ses_a has c1, of scope INFRA, which acme/widget's set in force names, and c2, consented to LEGION,
+// whose scope permits project-less mail but not INFRA; ses_b follows acme/widget's events and
+// Envoy's lanes. The merge-state copy reaches c1 and is withheld from c2 under the authority rule,
+// the INFRA notice reaches c1, the project-less notice reaches c1 and c2 with no origin project,
+// and ses_b gets none of them.
+func TestTheMergeStateCopyAndTheNoticeReachOnlyTheirSessionsAdmittedContexts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := onePartition(t, protocol.Config{SourceCheck: true, PublisherSourceAllowed: envoyLanes})
+		names := map[string]string{ctxID(1): "c1", ctxID(2): "c2", ctxID(3): "c3"}
+		step(t, p, registration(t, 1, "ses_a", ctxID(1), scope("INFRA")))
+		step(t, p, registration(t, 2, "ses_a", ctxID(2), protocol.Scope{Scope: native.ProjectScopeConsented, Projects: []string{"LEGION"}}))
+		step(t, p, registration(t, 3, "ses_b", ctxID(3), scope("INFRA"), "notifications.github.acme.widget.>", "notifications.envoy.>"))
+		step(t, p, authorityChange(t, 4, at(0), "acme", "widget", "INFRA"))
+		step(t, p, passRecord(t, 5, at(0), []string{"INFRA", "LEGION"}, nil))
+
+		mergeState, err := native.MergeStateSubject("acme", "widget", "7", "ses_a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		merged := source(6, mergeState, at(3))
+		merged.Data = fanouttest.GitHubEvent(t, mergeState, fanouttest.RepositoryPayload("acme/widget"))
+		result := step(t, p, merged)
+		if got := copiedTo(result.Writes, names); !slices.Equal(got, []string{"ses_a/c1"}) {
+			t.Errorf("the merge-state copy for ses_a is copied to %q, want c1 alone", got)
+		}
+		withheld := []protocol.Withheld{{Source: result.Source, Session: "ses_a", Context: ctxID(2), Reason: protocol.WithheldOutsideProjects}}
+		if !slices.Equal(result.Withheld, withheld) {
+			t.Errorf("the merge-state copy is withheld from %+v, want %+v", result.Withheld, withheld)
+		}
+
+		for i, c := range []struct {
+			project string
+			want    []string
+		}{
+			{"INFRA", []string{"ses_a/c1"}},
+			{contracts.NoProject, []string{"ses_a/c1", "ses_a/c2"}},
+		} {
+			subject, err := native.NoticeSubject(c.project, "ses_a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			notice := source(uint64(7+i), subject, at(4+i))
+			notice.Data = publishedBy(t, "envoy", "a notice")
+			result := step(t, p, notice)
+			if got := copiedTo(result.Writes, names); !slices.Equal(got, c.want) {
+				t.Errorf("the notice on %s is copied to %q, want %q", subject, got, c.want)
+			}
+			origin := c.project
+			if origin == contracts.NoProject {
+				origin = ""
+			}
+			for _, w := range writesOf(result.Writes, protocol.WriteCopy) {
+				if w.OriginProject != origin {
+					t.Errorf("the notice's copy to %s names origin project %q, want %q", names[w.Context], w.OriginProject, origin)
+				}
+			}
+		}
+	})
+}
+
+// With the check on, the broker's wake of ses_a, published by envoy on
+// notifications.envoy.brokerwake.ses_a, reaches every registered context of ses_a whose scope
+// permits project-less mail, with no origin project, from its subject alone: not ses_a's context
+// of the none scope, and not ses_b, which follows Envoy's lanes.
+func TestTheBrokersWakeReachesOnlyItsSession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := onePartition(t, protocol.Config{SourceCheck: true, PublisherSourceAllowed: envoyLanes})
+		names := map[string]string{ctxID(1): "c1", ctxID(2): "c2", ctxID(3): "c3", ctxID(4): "c4"}
+		step(t, p, registration(t, 1, "ses_a", ctxID(1), scope("INFRA")))
+		step(t, p, registration(t, 2, "ses_a", ctxID(2), scope("LEGION")))
+		step(t, p, registration(t, 3, "ses_a", ctxID(3), protocol.Scope{Scope: native.ProjectScopeNone}))
+		step(t, p, registration(t, 4, "ses_b", ctxID(4), scope("INFRA"), "notifications.envoy.>"))
+		subject, err := native.BrokerWakeSubject("ses_a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		wake := source(5, subject, at(5))
+		wake.Data = publishedBy(t, "envoy", "")
+		result := step(t, p, wake)
+		if got := copiedTo(result.Writes, names); !slices.Equal(got, []string{"ses_a/c1", "ses_a/c2"}) {
+			t.Fatalf("the broker's wake of ses_a is copied to %q, want c1 and c2", got)
+		}
+		for _, w := range writesOf(result.Writes, protocol.WriteCopy) {
+			if w.OriginProject != "" {
+				t.Errorf("the wake's copy to %s names origin project %q, want none", names[w.Context], w.OriginProject)
+			}
+		}
+	})
 }

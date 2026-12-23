@@ -22,8 +22,9 @@ import (
 // authority records keep back from a pass record after the source, under the live path's rule.
 
 // backfillItem is one retained source a backfill owes: a copy of origin project, or a repository's
-// event that the authority at its position decides for the repository the event names, or that
-// event withholds, under withheld, whatever the authority (eventRepository).
+// event that the authority at its position decides for the repository the event names; or a source
+// withheld, under withheld, whatever the authority: a forged source, or a repository's event whose
+// repository its readers disagree on (eventRepository).
 type backfillItem struct {
 	src        Source
 	cls        Classification
@@ -116,6 +117,10 @@ func (p *Partition) resumeBackfill(read Read) (Result, error) {
 			}
 		case cls.Class == ClassGitHub:
 			item.github = true
+			if p.forged(src) {
+				item.withheld = WithheldForgedSource
+				break
+			}
 			if item.repository, item.withheld = eventRepository(src, cls); item.withheld != "" {
 				break
 			}
@@ -129,6 +134,9 @@ func (p *Partition) resumeBackfill(read Read) (Result, error) {
 			keys = append(keys, item.repository.key())
 		default:
 			continue
+		}
+		if !item.github && p.forged(src) {
+			item.withheld = WithheldForgedSource
 		}
 		items = append(items, item)
 	}
@@ -257,7 +265,7 @@ func (p *Partition) finishBackfill(decisions map[uint64]githubDecision) (Result,
 	var wake []string
 	for _, item := range h.items {
 		projects := wakeProjects(item.project, st)
-		if item.github {
+		if item.github || item.withheld != "" {
 			decision := decisions[item.src.Seq]
 			if item.withheld != "" {
 				decision = githubDecision{reason: item.withheld}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/githubevent"
 	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -29,7 +30,7 @@ func (p *Partition) step(src Source) (Result, error) {
 	switch cls.Class {
 	case ClassContextRecord:
 		return p.applyContext(src, cls, result)
-	case ClassGitHub:
+	case ClassGitHub, ClassMergeState:
 		return p.github(src, cls, result)
 	case ClassAuthorityChange:
 		result.Unreadable = p.applyChange(src)
@@ -56,6 +57,10 @@ func (p *Partition) step(src Source) (Result, error) {
 		recipients = p.sessionRecipients(src, cls, true)
 	case ClassTopic:
 		recipients = p.topicRecipients(src, cls)
+	}
+	if len(recipients) > 0 && p.forged(src) {
+		result.Withheld = append(result.Withheld, forgedWithheld(src))
+		recipients = nil
 	}
 	writes, err := p.copies(src, recipients, nil)
 	if err != nil {
@@ -121,6 +126,23 @@ func (p *Partition) permitsScope(scope Scope, project, subject string) bool {
 		}
 	}
 	return p.cfg.ScopePermits(scope.Scope, scope.ReadOnly, scope.ApproveOnly, scope.Projects, project, subject, visibility)
+}
+
+// forged reports whether the source check is on and src is a forged source: the lane table refuses
+// the publisher its envelope names on its subject, the one on which it was first published. An
+// envelope whose source key its readers disagree on (githubevent.ErrAmbiguousKey,
+// githubevent.ErrPrototypeKey) names no publisher every reader reads, so it is forged too.
+func (p *Partition) forged(src Source) bool {
+	if !p.cfg.SourceCheck {
+		return false
+	}
+	source, _, err := githubevent.ExactField(src.Data, "source")
+	return err != nil || !p.cfg.PublisherSourceAllowed(source, src.Subject)
+}
+
+// forgedWithheld is the one withholding of forged source src, which names no context.
+func forgedWithheld(src Source) Withheld {
+	return Withheld{Source: src.Position(), Reason: WithheldForgedSource}
 }
 
 // sessionContexts are the keys of session sid's contexts, in ascending order.
