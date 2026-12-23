@@ -491,8 +491,8 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
             args = ["$(rootpath :%s)" % inner, str(shards)],
             data = merge_data([":" + inner], data),
             env = attrs.get("env") or {},
-            # List the same architecture's race binary that the shards run.
-            tags = [tag for tag in tags if tag == "x86_64"],
+            # List the same architecture's race binary that the shards run, four shards at once.
+            tags = ["cpu:4"] + [tag for tag in tags if tag == "x86_64"],
             target_compatible_with = attrs.get("target_compatible_with"),
         )
 

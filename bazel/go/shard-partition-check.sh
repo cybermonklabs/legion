@@ -31,13 +31,14 @@ fi
 runnable='^(Test|Fuzz|Example)'
 work=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/shard-partition.XXXXXX")
 trap 'rm -rf "$work"' EXIT
+listers=4
 
 # list <file> [<index>]: the names -test.list gives for $runnable, into file, as shard <index>
 # where one is given.
 list() {
   local file=$1
   if [ "$#" -gt 1 ]; then
-    GO_TEST_WRAP=0 TEST_TOTAL_SHARDS=$shards TEST_SHARD_INDEX=$2 TEST_SHARD_STATUS_FILE=$work/status \
+    GO_TEST_WRAP=0 TEST_TOTAL_SHARDS=$shards TEST_SHARD_INDEX=$2 TEST_SHARD_STATUS_FILE=$work/status.$2 \
       "$inner" -test.list "$runnable" > "$file"
   else
     GO_TEST_WRAP=0 env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX "$inner" -test.list "$runnable" > "$file"
@@ -58,9 +59,21 @@ if [ -n "$dupes" ]; then
   failed=1
 fi
 
+pids=()
+for ((index = 0; index < shards; index++)); do
+  list "$work/shard.$index" "$index" &
+  pids+=("$!")
+  if [ "${#pids[@]}" -ge "$listers" ]; then
+    wait "${pids[0]}"
+    pids=("${pids[@]:1}")
+  fi
+done
+for pid in "${pids[@]}"; do
+  wait "$pid"
+done
+
 : > "$work/dealt"
 for ((index = 0; index < shards; index++)); do
-  list "$work/shard.$index" "$index"
   count=$(wc -l < "$work/shard.$index")
   say "shard $((index + 1)) of $shards (TEST_SHARD_INDEX=$index): $count tests"
   if [ "$count" -eq "$total" ] && [ "$total" -gt 1 ]; then
