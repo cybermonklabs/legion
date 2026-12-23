@@ -1902,6 +1902,7 @@ harness_test(
         "e2e/acceptance/fixtures/writes-production-lines.txt",
         "e2e/acceptance/lib.sh",
         "e2e/acceptance/writes-production.sh",
+        "//scripts/e2e/lib:reads_dispatch",
     ],
 )
 
@@ -1911,6 +1912,7 @@ harness_test(
     data = [
         "e2e/acceptance/lib.sh",
         "e2e/acceptance/near-copy-production.sh",
+        "//scripts/e2e/lib:reads_dispatch",
     ],
 )
 

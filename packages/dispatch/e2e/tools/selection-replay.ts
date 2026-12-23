@@ -1,7 +1,7 @@
 /** `bun e2e/tools/selection-replay.ts --base <sha> --changes <json> [--via job|local]
  *     [--suite <label>] [--population <json>] [--control-spec <spec>] [--set <name>]...
  *     [--first <n>] [--parallel <n>] [--deadline <seconds>] [--change-deadline <seconds>]
- *     [--out <dir>]`
+ *     [--out <dir>] [--git <path>]`
  *
  *  What CI's own selection and Bazel's test cache would execute of the browser lane for each
  *  change of `changes.json` (BrowserSelect's `replay/changes.json`: the commits of a day and the
@@ -52,8 +52,9 @@
  *  figures are diagnostic only: a set is complete when every one of its changes resolved and the
  *  lane is known. `--set` keeps only the named sets and `--first` the first n changes, for a
  *  diagnostic run. The run's records stay under `--out` (default a new directory under TMPDIR),
- *  with summary.json. A SIGINT or SIGTERM stops every browser-job.sh run it started, whose own
- *  traps delete their Jobs, before it exits.
+ *  with summary.json. Each git command it runs is `--git`, the git binary the caller names
+ *  (default the first `git` on PATH). A SIGINT or SIGTERM stops every browser-job.sh run it
+ *  started, whose own traps delete their Jobs, before it exits.
  *
  *  Exit 0: the controls passed, every planned change resolved and the lane is known. 1: the fill
  *  or a control failed, a change or the lane is UNKNOWN, or the run stopped. 2: a bad command line
@@ -527,12 +528,13 @@ interface GitRun {
 }
 type Git = (args: readonly string[], stdin?: string) => GitRun;
 
-/** git in `dir`, with an identity of the tool's own for the commands that need one. */
-function gitIn(dir: string, env: Environment): Git {
+/** git in `dir`, run as `program`, with an identity of the tool's own for the commands that need
+ *  one. */
+function gitIn(dir: string, program: string, env: Environment): Git {
   return (args, stdin) => {
     const run = Bun.spawnSync(
       [
-        "git",
+        program,
         "-c",
         "user.name=selection-replay",
         "-c",
@@ -567,15 +569,17 @@ function resetTo(git: Git, base: string): void {
   }
 }
 
-/** The change's patch against `base`, made in `worktree` (a private worktree, left at `base`):
- *  its revert where `base` holds it, its own diff applied forward where it does not. */
+/** The change's patch against `base`, made in `worktree` (a private worktree, left at `base`) with
+ *  `program` as git: its revert where `base` holds it, its own diff applied forward where it does
+ *  not. */
 export function prepareChange(
   worktree: string,
   base: string,
   change: Change,
+  program: string,
   env: Environment = process.env
 ): PreparedChange {
-  const git = gitIn(worktree, env);
+  const git = gitIn(worktree, program, env);
   resetTo(git, base);
   const parent = change.parents[0];
   const mode =
@@ -635,14 +639,16 @@ export function prepareChange(
 
 const controlLine = "// selection-replay control: a one-line edit\n";
 
-/** The patch of a control: one line appended to `path` (from the repository's root) at `base`. */
+/** The patch of a control: one line appended to `path` (from the repository's root) at `base`,
+ *  made with `program` as git. */
 export function controlEdit(
   worktree: string,
   base: string,
   path: string,
+  program: string,
   env: Environment = process.env
 ): string {
-  const git = gitIn(worktree, env);
+  const git = gitIn(worktree, program, env);
   resetTo(git, base);
   const file = join(worktree, path);
   writeFileSync(file, readFileSync(file, "utf8") + controlLine);
@@ -654,7 +660,7 @@ export function controlEdit(
 const usage =
   "usage: bun e2e/tools/selection-replay.ts --base <sha> --changes <json> [--via job|local] [--suite <label>]\n" +
   "  [--population <json>] [--control-spec <spec>] [--set <name>]... [--first <n>] [--parallel <n>]\n" +
-  "  [--deadline <seconds>] [--change-deadline <seconds>] [--out <dir>]";
+  "  [--deadline <seconds>] [--change-deadline <seconds>] [--out <dir>] [--git <path>]";
 
 /** The browser-job.sh runs going, and the signal that stopped this tool, if one did. */
 interface Runs {
@@ -778,6 +784,7 @@ async function main(argv: readonly string[]): Promise<number> {
         "change-deadline": { type: "string" },
         deadline: { type: "string" },
         first: { type: "string" },
+        git: { type: "string" },
         out: { type: "string" },
         parallel: { type: "string" },
         population: { type: "string" },
@@ -837,7 +844,8 @@ async function main(argv: readonly string[]): Promise<number> {
 
   const tools = dirname(new URL(import.meta.url).pathname);
   const script = join(tools, "browser-job.sh");
-  const repo = Bun.spawnSync(["git", "-C", tools, "rev-parse", "--show-toplevel"], {
+  const gitProgram = option("git") ?? "git";
+  const repo = Bun.spawnSync([gitProgram, "-C", tools, "rev-parse", "--show-toplevel"], {
     stdout: "pipe",
   })
     .stdout.toString()
@@ -848,7 +856,7 @@ async function main(argv: readonly string[]): Promise<number> {
   const scratch = mkdtempSync(join(tmpdir(), "selection-replay-worktree-"));
   const worktree = join(scratch, "base");
   const added = Bun.spawnSync(
-    ["git", "-C", repo, "worktree", "add", "-q", "--detach", worktree, base],
+    [gitProgram, "-C", repo, "worktree", "add", "-q", "--detach", worktree, base],
     { stderr: "pipe" }
   );
   if (!added.success)
@@ -950,7 +958,10 @@ async function main(argv: readonly string[]): Promise<number> {
         const dir = join(out, "controls", control.name);
         mkdirSync(dir, { recursive: true });
         const patch = join(dir, "patch.diff");
-        writeFileSync(patch, controlEdit(worktree, base, `packages/dispatch/${control.path}`));
+        writeFileSync(
+          patch,
+          controlEdit(worktree, base, `packages/dispatch/${control.path}`, gitProgram)
+        );
         const ran = await browserJob(
           script,
           [
@@ -1084,7 +1095,7 @@ async function main(argv: readonly string[]): Promise<number> {
         );
         mkdirSync(dir, { recursive: true });
         const heading = `change ${index + 1}/${planned.length} ${change.set} ${change.number === undefined ? "" : `#${change.number} `}${change.sha.slice(0, 12)}`;
-        const prepared = prepareChange(worktree, base, change);
+        const prepared = prepareChange(worktree, base, change, gitProgram);
         let result: ChangeResult;
         if (prepared.patch === undefined) {
           result = resolveChange({
@@ -1171,7 +1182,7 @@ async function main(argv: readonly string[]): Promise<number> {
       ? 0
       : 1;
   } finally {
-    Bun.spawnSync(["git", "-C", repo, "worktree", "remove", "--force", worktree]);
+    Bun.spawnSync([gitProgram, "-C", repo, "worktree", "remove", "--force", worktree]);
     rmSync(scratch, { force: true, recursive: true });
   }
 }

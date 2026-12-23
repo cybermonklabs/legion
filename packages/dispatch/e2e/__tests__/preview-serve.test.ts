@@ -5,9 +5,10 @@
  *  issuer (theorem-labs/agent-infra's root/dispatchpreviewtailnet.go). No Tailscale API key is
  *  read, minted or put in the Job. */
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
 
 const preview = `${import.meta.dir}/../preview`;
 const audience = "theorem.dev/tailnet/dispatch-preview-serve";
@@ -19,6 +20,9 @@ const dispatchClient = "kDispatchServeClient1";
 const centralClient = "kCentralServeClient2";
 /** A key of Tailscale's API-key shape, put together here so the file holds none. */
 const apiKey = ["tskey", "api", "kAbCdEfGh1CNTRL", "0123456789abcdef"].join("-");
+/** jq itself, linked beside the stand-ins: serve.sh and tailnet-join.sh read JSON with jq under
+ *  HOME=dir, where a version manager's shim of jq finds no version and exits before jq runs. */
+const realJq = hostTool("jq");
 
 let dir: string;
 
@@ -38,6 +42,7 @@ async function readOr(path: string, otherwise: string): Promise<string> {
 }
 
 async function run(argv: string[], env: Record<string, string>) {
+  requireHostTools("jq");
   const child = Bun.spawn(argv, {
     env: { PATH: `${dir}/bin:${process.env.PATH}`, HOME: dir, TMPDIR: dir, STUB_DIR: dir, ...env },
     stderr: "pipe",
@@ -54,6 +59,7 @@ async function run(argv: string[], env: Record<string, string>) {
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "preview-serve-"));
   await mkdir(join(dir, "bin"));
+  if (realJq !== null) await symlink(realJq, join(dir, "bin", "jq"));
   await mkdir(join(dir, "logs"));
   // The manager is the current context and one worker runs the Job. Each create's manifest is
   // kept, since serve.sh removes its own copy.

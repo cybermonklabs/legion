@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import { copyFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import { rowLimit, runBounded } from "./bounded-subprocess";
@@ -15,10 +16,16 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 const script = fileURLToPath(new URL("../acceptance/page-weight-rum.sh", import.meta.url));
 const fixtures = fileURLToPath(new URL("../acceptance/page-weight-rum.fixture", import.meta.url));
 const scratch = temporaryDirectories("page-weight-rum");
+/** jq itself, linked first on the script's PATH: the script runs with no HOME, where a version
+ *  manager's shim of jq finds no version and exits before jq runs. */
+const realJq = hostTool("jq");
 
 /** The script over the fixture `name` (or the directory `name` names), asking for no Margin file
  *  under `--expect-none`: its exit status and the lines it printed. */
 async function rum(name: string): Promise<{ code: number; lines: string[] }> {
+  requireHostTools("jq");
+  const bin = scratch();
+  if (realJq !== null) symlinkSync(realJq, join(bin, "jq"));
   const { code, stdout } = await runBounded({
     argv: ["bash", script, "--expect-none"],
     bound: "short",
@@ -26,7 +33,7 @@ async function rum(name: string): Promise<{ code: number; lines: string[] }> {
       DISPATCH_RUM_APPLICATION_ID: "example-app",
       FILES: "^Margin-",
       FIXTURE: name.startsWith("/") ? name : `${fixtures}/${name}`,
-      PATH: process.env.PATH,
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
       VIEWS: "/settings",
     },
     from: import.meta.url,

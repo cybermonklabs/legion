@@ -20,6 +20,14 @@ readonly look="$here/writes-production.sh" lines="$here/fixtures/writes-producti
 scratch="$(mktemp -d)"
 readonly scratch
 trap 'rm -rf "$scratch"' EXIT
+# The look runs under env -i, with no HOME, where a version manager's shim of jq finds no version
+# and exits before jq runs: each case's PATH carries jq itself, read here while HOME is still the
+# caller's.
+# shellcheck source-path=SCRIPTDIR source=../../../../scripts/e2e/lib/host-tools.sh
+. "$here/../../../../scripts/e2e/lib/host-tools.sh"
+host_bin=$(host_tools "$scratch/host-bin" jq) ||
+  { echo "writes-production.test.sh: no jq of its own to give the look; host_tools said why above" >&2; exit 1; }
+readonly host_bin
 readonly window='from=2026-12-12T00:00:00Z to=2026-12-13T00:00:00Z'
 readonly comments='POST /api/v1/issues/{key}/comments' read_mark='PUT /api/v1/me/documents/{id}/read'
 failed=0
@@ -30,7 +38,7 @@ failed=0
 case_() {
   local name="$1" want_code="$2" want="$3" code=0
   shift 3
-  env -i PATH="$PATH" TMPDIR="$scratch" FROM=2026-12-12T00:00:00Z TO=2026-12-13T00:00:00Z \
+  env -i PATH="$host_bin:$PATH" TMPDIR="$scratch" FROM=2026-12-12T00:00:00Z TO=2026-12-13T00:00:00Z \
     "$@" bash "$look" >"$scratch/out" 2>"$scratch/err" || code=$?
   if [[ "$code" == "$want_code" && "$(<"$scratch/out")" == "$want" ]]; then
     printf 'PASS: %s\n' "$name"
@@ -45,7 +53,7 @@ case_() {
 refused() {
   local name="$1" want="$2" code=0
   shift 2
-  env -i PATH="$PATH" TMPDIR="$scratch" "$@" bash "$look" >"$scratch/out" 2>"$scratch/err" || code=$?
+  env -i PATH="$host_bin:$PATH" TMPDIR="$scratch" "$@" bash "$look" >"$scratch/out" 2>"$scratch/err" || code=$?
   if [[ "$code" == 2 && "$(<"$scratch/err")" == *"$want"* ]]; then
     printf 'PASS: %s\n' "$name"
     return
@@ -198,7 +206,7 @@ production() {
 merge_case() {
   local name="$1" dir="$scratch/$2" want_code="$3" want="$4" code=0
   shift 4
-  env -i PATH="$scratch/bin:$PATH" TMPDIR="$scratch" STAND_IN="$dir" LOGGING_PROJECT=example-project \
+  env -i PATH="$scratch/bin:$host_bin:$PATH" TMPDIR="$scratch" STAND_IN="$dir" LOGGING_PROJECT=example-project \
     DISPATCH_URL=https://dispatch.example MERGE_SHA="$merge" ROUTES="$read_mark" CALLER=user MIN_N=3 \
     "$@" bash "$look" >"$scratch/out" 2>"$scratch/err" || code=$?
   if [[ "$code" == "$want_code" && "$(<"$scratch/out")" == "$want" ]]; then

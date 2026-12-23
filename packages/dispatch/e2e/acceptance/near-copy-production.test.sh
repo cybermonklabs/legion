@@ -13,6 +13,14 @@ readonly look="$here/near-copy-production.sh"
 scratch="$(mktemp -d)"
 readonly scratch
 trap 'rm -rf "$scratch"' EXIT
+# The look runs under env -i, with no HOME, where a version manager's shim of jq finds no version
+# and exits before jq runs: each case's PATH carries jq itself, read here while HOME is still the
+# caller's.
+# shellcheck source-path=SCRIPTDIR source=../../../../scripts/e2e/lib/host-tools.sh
+. "$here/../../../../scripts/e2e/lib/host-tools.sh"
+host_bin=$(host_tools "$scratch/host-bin" jq) ||
+  { echo "near-copy-production.test.sh: no jq of its own to give the look; host_tools said why above" >&2; exit 1; }
+readonly host_bin
 readonly window='from=2026-12-12T00:00:00Z to=2026-12-13T00:00:00Z'
 failed=0
 
@@ -52,7 +60,7 @@ check() { printf '{"project":"A","outcome":"not_made","reason":%s,"read_ms":%s,"
 case_() {
   local name="$1" dir="$2" want_code="$3" want="$4" code=0
   shift 4
-  env -i PATH="$scratch/bin:$PATH" TMPDIR="$scratch" STAND_IN="$scratch/$dir" \
+  env -i PATH="$scratch/bin:$host_bin:$PATH" TMPDIR="$scratch" STAND_IN="$scratch/$dir" \
     FROM=2026-12-12T00:00:00Z TO=2026-12-13T00:00:00Z "$@" bash "$look" \
     >"$scratch/out" 2>"$scratch/err" || code=$?
   if [[ "$code" == "$want_code" && "$(<"$scratch/out")" == "$want" ]]; then

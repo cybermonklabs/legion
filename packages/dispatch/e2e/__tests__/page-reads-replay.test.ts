@@ -1,9 +1,13 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
 
 const replay = join(import.meta.dir, "../acceptance/page-reads-replay.sh");
+/** jq itself, linked first on the replay's PATH: the replay runs with no HOME, where a version
+ *  manager's shim of jq finds no version and exits before jq runs. */
+const realJq = hostTool("jq");
 
 /** A stand-in Dispatch: the issue read, a 3,000,015-byte read, a 20-byte read and a 404, each
  *  path it was asked for kept in `asked`. */
@@ -26,6 +30,8 @@ beforeAll(() => {
   });
   scratch = mkdtempSync(join(tmpdir(), "page-reads-replay-"));
   writeFileSync(join(scratch, "token"), "replay-test-bearer");
+  mkdirSync(join(scratch, "bin"));
+  if (realJq !== null) symlinkSync(realJq, join(scratch, "bin", "jq"));
 });
 
 afterAll(() => {
@@ -36,6 +42,7 @@ afterAll(() => {
 /** Runs the replay over `lists` (view name to the list file's text) and answers its exit code and
  *  output. */
 async function run(lists: Record<string, string>): Promise<{ code: number; output: string }> {
+  requireHostTools("jq");
   const reads = mkdtempSync(join(scratch, "reads-"));
   for (const [view, text] of Object.entries(lists))
     writeFileSync(join(reads, `${view}.json`), text);
@@ -45,7 +52,7 @@ async function run(lists: Record<string, string>): Promise<{ code: number; outpu
       DISPATCH_TOKEN_FILE: join(scratch, "token"),
       DISPATCH_URL: `http://127.0.0.1:${server.port}`,
       ISSUE: "CORE-1",
-      PATH: process.env.PATH ?? "",
+      PATH: `${join(scratch, "bin")}:${process.env.PATH ?? ""}`,
       PROJECT: "CORE",
       READS_DIR: reads,
     },

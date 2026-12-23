@@ -5,7 +5,7 @@
  *  implementation fails in the same file: an all-cached BEP read as executed, a change that does
  *  not apply read as zero, and an empty selection read as zero rows when the selection failed. */
 
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 
 import * as selectionReplay from "../tools/selection-replay";
 import {
@@ -52,6 +53,15 @@ const scratch = () => {
   mkdirSync(dir, { recursive: true });
   return dir;
 };
+
+/** The git binary `git` on PATH runs (`gitBinary`), read under this process's HOME. Each
+ *  repository below runs git under a HOME of the row's, and so does the replay, which runs on this
+ *  process's own Bun (`process.execPath`) and takes this git as `--git`: under such a HOME a
+ *  version manager's shim of either finds no version and exits before the program runs. */
+let realGit = "";
+beforeAll(async () => {
+  realGit = await gitBinary(root);
+});
 
 const shard11 = "//packages/dispatch:e2e_pull_request_shard_11";
 const shard12 = "//packages/dispatch:e2e_pull_request_shard_12";
@@ -539,7 +549,7 @@ describe("each change's patch, against the base", () => {
     const git = (...args: string[]) => {
       const run = Bun.spawnSync(
         [
-          "git",
+          realGit,
           "-c",
           "user.name=Legion Test",
           "-c",
@@ -588,7 +598,7 @@ describe("each change's patch, against the base", () => {
         { "a.txt": "two\n" },
         { "b.txt": "later\n" }
       );
-      const prepared = prepareChange(repo, shas[2], changeAt(shas, 1), env);
+      const prepared = prepareChange(repo, shas[2], changeAt(shas, 1), realGit, env);
       expect(prepared.mode).toBe("revert");
       expect(prepared.error).toBeUndefined();
       expect(prepared.patch).toContain("-two\n+one\n");
@@ -605,7 +615,7 @@ describe("each change's patch, against the base", () => {
         { "a.txt": "head\nchanged\ntail\n" },
         { "a.txt": "head\nchanged again\ntail\n" }
       );
-      const prepared = prepareChange(repo, shas[2], changeAt(shas, 1), env);
+      const prepared = prepareChange(repo, shas[2], changeAt(shas, 1), realGit, env);
       expect(prepared).toMatchObject({ mode: "revert" });
       expect(prepared.patch).toContain("-changed again\n+middle\n");
     },
@@ -620,7 +630,7 @@ describe("each change's patch, against the base", () => {
         { "new.txt": "added\n" },
         { "new.txt": "added\nand edited\n" }
       );
-      const prepared = prepareChange(repo, shas[2], changeAt(shas, 1), env);
+      const prepared = prepareChange(repo, shas[2], changeAt(shas, 1), realGit, env);
       expect(prepared).toMatchObject({ mode: "revert" });
       expect(prepared.patch).toContain("deleted file mode");
       expect(prepared.patch).toContain("new.txt");
@@ -638,7 +648,7 @@ describe("each change's patch, against the base", () => {
         { "a.txt": "two\n", "spec.e2e.ts": "one\ntwo\n" },
         { "spec.e2e.ts": null }
       );
-      const prepared = prepareChange(repo, shas[2], changeAt(shas, 1), env);
+      const prepared = prepareChange(repo, shas[2], changeAt(shas, 1), realGit, env);
       expect(prepared).toMatchObject({ mode: "revert" });
       expect(prepared.error).toBeUndefined();
       expect(prepared.patch).toContain("-two\n+one\n");
@@ -664,6 +674,7 @@ describe("each change's patch, against the base", () => {
         repo,
         shas[0],
         { number: undefined, parents: [shas[0]], set: "x", sha: clean, subject: "clean" },
+        realGit,
         env
       );
       expect(forward).toMatchObject({ mode: "forward" });
@@ -672,6 +683,7 @@ describe("each change's patch, against the base", () => {
         repo,
         shas[1],
         { number: undefined, parents: [shas[0]], set: "x", sha: side, subject: "side" },
+        realGit,
         env
       );
       expect(conflict.mode).toBe("forward");
@@ -687,7 +699,7 @@ describe("each change's patch, against the base", () => {
       const { env, repo, shas } = history({
         "packages/dispatch/e2e/test.ts": "export const x = 1;\n",
       });
-      const patch = controlEdit(repo, shas[0], "packages/dispatch/e2e/test.ts", env);
+      const patch = controlEdit(repo, shas[0], "packages/dispatch/e2e/test.ts", realGit, env);
       expect(patch).toContain("+// selection-replay control: a one-line edit\n");
       expect(readFileSync(join(repo, "packages/dispatch/e2e/test.ts"), "utf8")).toBe(
         "export const x = 1;\n"
@@ -758,7 +770,7 @@ describe("a whole replay, with a stand-in for browser-job.sh", () => {
     const git = (...args: string[]) => {
       const run = Bun.spawnSync(
         [
-          "git",
+          realGit,
           "-c",
           "user.name=Legion Test",
           "-c",
@@ -822,7 +834,7 @@ describe("a whole replay, with a stand-in for browser-job.sh", () => {
   const replay = (made: ReplayRepository, extra: Record<string, string> = {}) =>
     runBounded({
       argv: [
-        "bun",
+        process.execPath,
         made.replay,
         "--base",
         made.head,
@@ -832,6 +844,8 @@ describe("a whole replay, with a stand-in for browser-job.sh", () => {
         "1",
         "--out",
         join(made.dir, "out"),
+        "--git",
+        realGit,
       ],
       bound: "generation",
       env: {

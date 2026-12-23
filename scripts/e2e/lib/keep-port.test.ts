@@ -1,8 +1,9 @@
-import { describe, expect, test } from "bun:test";
-import { mkdirSync } from "node:fs";
+import { beforeAll, describe, expect, test } from "bun:test";
+import { mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { requireHostTools } from "@legion/test-fixtures/host-tools";
+import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { shellQuote } from "./script-functions";
 
 // lib/rig.sh's keep_port and start_kept, driven as a proof drives them, from a work directory
 // whose path is long: a unix socket path holds at most 107 bytes, and a keeper's socket under such
@@ -11,6 +12,14 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 // port, and once the keeper is stopped its socket and the directory made for it must be gone.
 const root = join(import.meta.dir, "..", "..", "..");
 const scratch = temporaryDirectory("keep-port");
+// python3 itself, linked first on the child's PATH, where rig.sh starts held-port.py (keep_port,
+// start_kept) as `python3`, and run by its path in the body: the child's HOME is the scratch, where
+// a version manager's shim of python3 finds no version and exits before Python runs.
+const python3 = hostTool("python3");
+const pythonBin = temporaryDirectory("keep-port-python");
+beforeAll(() => {
+  if (python3 !== null) symlinkSync(python3, join(pythonBin, "python3"));
+});
 
 function run(body: string) {
   requireHostTools("bash", "python3");
@@ -33,7 +42,11 @@ trap 'stop_pid "\${kept_pid:-}"; stop_pid "\${server_pid:-}"' EXIT
 ${body}`,
     ],
     {
-      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: scratch, TMPDIR: scratch },
+      env: {
+        PATH: `${pythonBin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+        HOME: scratch,
+        TMPDIR: scratch,
+      },
       timeout: 60_000,
     }
   );
@@ -42,6 +55,7 @@ ${body}`,
 
 describe("keep_port under a long work directory", () => {
   test("the keeper holds its port, a kept server serves it, and stopping the keeper removes its socket directory", () => {
+    const python = shellQuote(python3 ?? "python3");
     const ran = run(`
 keep_port kept port
 echo "work ${"$"}{#work} bytes"
@@ -49,13 +63,13 @@ echo "port $port"
 socket=${"$"}{rig_keeper_socket[kept]}
 echo "socket ${"$"}{#socket} bytes"
 [ -S "$socket" ] && echo "socket present"
-start_kept server kept DISPATCH_LISTEN_FD -- python3 -c '
+start_kept server kept DISPATCH_LISTEN_FD -- ${python} -c '
 import os, socket
 s = socket.socket(fileno=int(os.environ["DISPATCH_LISTEN_FD"]))
 c, _ = s.accept()
 c.sendall(b"served\\n")
 c.close()'
-answer=$(python3 -c 'import socket,sys; c=socket.create_connection(("127.0.0.1", int(sys.argv[1])), 5); print(c.recv(64).decode().strip())' "$port")
+answer=$(${python} -c 'import socket,sys; c=socket.create_connection(("127.0.0.1", int(sys.argv[1])), 5); print(c.recv(64).decode().strip())' "$port")
 echo "answer $answer"
 wait "$server_pid" 2>/dev/null || true
 stop_pid "$kept_pid"
