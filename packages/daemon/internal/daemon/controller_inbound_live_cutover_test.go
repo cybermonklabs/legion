@@ -596,5 +596,11 @@ func cutoverAwaitWithdrawal(t *testing.T, r *controllerInboundRig, observer cont
 		}
 		return acknowledged
 	})
+	if matched := r.daemon.firstAfter(0, func(entry loggedRecord) bool {
+		return entry.Message == "controller delivery report matched a retired notice" &&
+			entry.Attrs["key"] == stamped.key && entry.Attrs["kind"] == "tick"
+	}); matched == nil {
+		t.Fatalf("published-tick: daemon acknowledged the report for %q without applying its typed withdrawal", stamped.key)
+	}
 	t.Logf("published-tick: daemon acknowledged report at stream sequence %d for original key %q", reportSeq, stamped.key)
 }

@@ -488,7 +488,7 @@ func TestANoticeHeldForAnAbsentArchitectArrivesInOrderOnceItReturns(t *testing.T
 
 func TestARootArchitectDeathNoticeWaitsForTheSameRunsRecovery(t *testing.T) {
 	t.Parallel()
-	for _, outcome := range []string{"recovered", "recheck spent", "no slot", "new tree run", "reused row", "legacy recovered", "another project"} {
+	for _, outcome := range []string{"recovered", "waiting on a person", "recheck spent", "no slot", "new tree run", "reused row", "legacy recovered", "another project"} {
 		t.Run(outcome, func(t *testing.T) {
 			ctx := t.Context()
 			runner, sup, _, root := podWaitRunner(t, nil)
@@ -500,6 +500,15 @@ func TestARootArchitectDeathNoticeWaitsForTheSameRunsRecovery(t *testing.T) {
 			runner.now = func() time.Time { return now }
 			if _, err := runner.pool.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 1, $2)`, root.Key, now); err != nil {
 				t.Fatal(err)
+			}
+			if outcome == "waiting on a person" {
+				root.Phase = phase.AwaitingPerson
+				root.Awaiting = &record.Awaiting{Ask: "ask-parked-root"}
+				root.ReleasedForWaitAt = &now
+				putOutboxIssue(t, runner.pool, runner.records, root)
+				if _, err := runner.pool.Exec(ctx, `delete from slots where issue = $1`, root.Key); err != nil {
+					t.Fatal(err)
+				}
 			}
 			const death = "the architect's process exited"
 			failed := supervise.Claim{
@@ -526,6 +535,13 @@ func TestARootArchitectDeathNoticeWaitsForTheSameRunsRecovery(t *testing.T) {
 			}
 			if _, delivered := publisher.snapshot(); len(delivered) != 0 || outboxRows(t, runner.pool) != 1 {
 				t.Fatalf("before the sweep can recheck the failed claim: delivered %+v, %d pending; want the original notice held", delivered, outboxRows(t, runner.pool))
+			}
+			if outcome == "waiting on a person" {
+				saved := readIssue(t, runner.pool, root.Key)
+				if !saved.AwaitingPerson() || saved.Awaiting.Ask != root.Awaiting.Ask ||
+					saved.Status != root.Status || saved.ReleasedForWaitAt == nil {
+					t.Fatalf("holding the death card changed the parked root: %+v", saved)
+				}
 			}
 
 			switch outcome {
@@ -582,7 +598,7 @@ func TestARootArchitectDeathNoticeWaitsForTheSameRunsRecovery(t *testing.T) {
 				t.Fatalf("after %s the notice left %d pending rows; want none", outcome, got)
 			}
 			_, delivered := publisher.snapshot()
-			if outcome != "recovered" && outcome != "legacy recovered" {
+			if outcome != "recovered" && outcome != "legacy recovered" && outcome != "waiting on a person" {
 				if len(delivered) != 0 {
 					t.Fatalf("after %s delivered %+v; want none", outcome, delivered)
 				}

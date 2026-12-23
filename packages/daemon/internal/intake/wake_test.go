@@ -305,3 +305,33 @@ func TestTheWakeConsumerReadsOnlyItsProjectsControllerDeadLetters(t *testing.T) 
 		t.Fatalf("delivered IDs = %v, want %v", ids, want)
 	}
 }
+
+func TestAWithdrawalReportNamesTheControllersOriginalPublication(t *testing.T) {
+	t.Parallel()
+	const own = "notifications.legion.CAPTURE.reports"
+	const key = "legion-outbox:12:1796011200000000"
+	const dedupe = "envoy.dead-letter.withdrawn.d1b4c7f6e0f92377dffaa9e53687cbe510f00da0190d4a771b82c4c3da308b38"
+	for _, row := range []struct {
+		name, project, original, report string
+		want                            Fact
+		rejected                        bool
+	}{
+		{"exact", "CAPTURE", key, dedupe, ControllerNoticeDeadLetter{Key: key}, false},
+		{"different key", "CAPTURE", "legion-outbox:13:1796011200000000", dedupe, nil, false},
+		{"wrong project", "OTHER", key, dedupe, nil, true},
+		{"wrong digest", "CAPTURE", key, dedupe + "0", nil, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			body, err := json.Marshal(envoyEnvelope{EventID: "report", Source: "envoy", SourceEventID: "original",
+				SourceDedupeKey: row.original, Topic: own, DedupeKey: row.report, IssuedAt: time.Now().UnixMilli(),
+				PayloadSummary: "Withdrawal report", Payload: `{"report":"withdrawn"}`, TraceID: "trace"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := decodeMessage(own, row.project, nil, nil, body, nil)
+			if (err != nil) != row.rejected || got.Fact != row.want {
+				t.Fatalf("decoded fact = %#v, err = %v; want %#v, rejected=%v", got.Fact, err, row.want, row.rejected)
+			}
+		})
+	}
+}
