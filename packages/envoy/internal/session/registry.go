@@ -1672,7 +1672,8 @@ func (r *SessionRegistry) Refresh(ctx context.Context, sessionID string) (Sessio
 }
 
 // RefreshFromLeader is Refresh with the leader of the session bucket's stream answering the read
-// (bus.KeyValue.GetFromLeader) instead of whichever copy of the bucket a direct get reaches: it
+// (RefreshNewestFromLeader, through bus.KeyValue.NewestFromLeader) instead of whichever copy of the
+// bucket a direct get reaches, with a delete or purge marker answered as a key with no record: it
 // applies what it read to the cache as Refresh does, answers as Get would for that row, and maps
 // every error the same way, ctx's end included. It is bounded as Refresh is (bus.BoundedOn):
 // nats.go fails no request its connection drops, so a leader read lost with its connection ends
