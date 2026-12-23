@@ -32,8 +32,8 @@ export function jsonLogFields(line: string): Readonly<Record<string, unknown>> |
  *  that opens with `time=`, `level=` and `msg=`, each value a string, with its `msg` as `message`
  *  and its `level` as `severity`, named as Cloud Logging names it (slog's WARN is WARNING).
  *  Undefined for a line of no form, another program's line that holds a `key=value`, a text line
- *  with a field slog does not write and a line of slog's forms without a string level or message
- *  among them. */
+ *  with a field slog does not write or a key written twice, and a line of slog's forms without a
+ *  string level or message among them. */
 export function logFields(line: string): Readonly<Record<string, unknown>> | undefined {
   if (line.startsWith("{")) {
     const fields = jsonObject(line);
@@ -43,9 +43,12 @@ export function logFields(line: string): Readonly<Record<string, unknown>> | und
       : slogFields(fields);
   }
   if (!SLOG_TEXT_LINE.test(line)) return undefined;
-  const fields: Record<string, string> = {};
+  // Go's dispatchlog.TextLine refuses a key written twice, so an attribute named msg cannot stand
+  // in for the message; a null prototype keeps `__proto__` an ordinary key that this check sees.
+  const fields: Record<string, string> = Object.create(null);
   for (const [, key, value] of line.matchAll(SLOG_TEXT_FIELD)) {
     if (key === undefined || value === undefined) continue;
+    if (Object.hasOwn(fields, key)) return undefined;
     fields[key] = value.startsWith('"') ? goQuoted(value) : value;
   }
   return slogFields(fields);

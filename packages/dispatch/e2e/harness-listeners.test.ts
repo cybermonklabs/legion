@@ -31,10 +31,14 @@ describe("the Dispatch server's listening report", () => {
       (line) => reportedPort([line]) !== undefined
     );
     expect(listening).toHaveLength(2);
-    const nearMisses = listening.flatMap((line) => [
-      line.replace("dispatch: listening", "dispatch: listening soon"),
-      line.replace("127.0.0.1:", "127.0.0.2:"),
-    ]);
+    const nearMisses = [
+      ...listening.flatMap((line) => [
+        line.replace("dispatch: listening", "dispatch: listening soon"),
+        line.replace("127.0.0.1:", "127.0.0.2:"),
+      ]),
+      'time=2026-12-18T17:51:17Z level=INFO msg=other addr=127.0.0.1:1 msg="dispatch: listening"',
+      'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening" addr=127.0.0.1:1 trace_id=first trace_id=second',
+    ];
     expect(nearMisses.filter((line) => reportedPort([line]) !== undefined)).toEqual([]);
   });
 

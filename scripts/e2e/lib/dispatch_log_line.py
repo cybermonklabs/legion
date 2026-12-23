@@ -35,7 +35,8 @@ def line_fields(line):
     with a string severity and message as it is, or a line of slog's forms, a JSON object with a
     string level and msg or a text line that opens with time=, level= and msg=. None for a line of
     no form, another program's line that holds a key=value, a text line with a field slog does not
-    write, a JSON value that is no object and a line still being written among them."""
+    write, a text line that writes a key twice, a JSON value that is no object and a line still
+    being written among them."""
     if line.startswith("{"):
         try:
             fields = json.loads(line)
@@ -48,7 +49,13 @@ def line_fields(line):
         return slog_fields(fields)
     if not TEXT_LINE.fullmatch(line):
         return None
-    fields = {key: go_quoted(value) if value.startswith('"') else value for key, value in TEXT_FIELD.findall(line)}
+    # Go's dispatchlog.TextLine refuses a key written twice, so an attribute named msg cannot stand
+    # in for the message.
+    fields = {}
+    for key, value in TEXT_FIELD.findall(line):
+        if key in fields:
+            return None
+        fields[key] = go_quoted(value) if value.startswith('"') else value
     return slog_fields(fields)
 
 
