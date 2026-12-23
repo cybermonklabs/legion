@@ -9,7 +9,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/natsconn"
-	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -322,10 +321,10 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 	return group.Wait()
 }
 
-// reconnectPollInterval is reconnectWatchdog's poll period.
-const reconnectPollInterval = 10 * time.Second
+// defaultReconnectPollInterval is reconnectWatchdog's ticker period.
+const defaultReconnectPollInterval = 10 * time.Second
 
-// reconnectWarnEvery bounds how often reconnectWatchdog logs while NATS has not
+// defaultReconnectWarnEvery bounds how often reconnectWatchdog logs while NATS has not
 // reconnected. natsauth.ReconnectForever never gives up, and natsauth.LogEvents logs a
 // disconnect and a reconnect once each, so a non-auth failure that keeps repeating — a server
 // that accepts the TCP connection but never completes the protocol handshake, say — retries
@@ -339,7 +338,7 @@ const reconnectPollInterval = 10 * time.Second
 // refusal report, at most once a minute, to say so. This watchdog covers the case
 // ReconnectForever otherwise leaves silent, forever retrying, never closing, never reconnecting,
 // and reports the token's refused reconnects while they last as well.
-const reconnectWarnEvery = 3 * time.Minute
+const defaultReconnectWarnEvery = 3 * time.Minute
 
 // connStatus is reconnectWatchdog's only dependency on *nats.Conn: a test substitutes a fake that
 // reports disconnected, with a LastError, on demand.
@@ -367,35 +366,41 @@ func (w *workflowRuntime) reconnectWatchdog(ctx context.Context) {
 }
 
 func (w *workflowRuntime) reconnectWatchdogWith(ctx context.Context, conn connStatus, name string) {
-	clock := w.reconnectClock
-	if clock == nil {
-		clock = legionclock.Real()
+	interval := w.reconnectPollInterval
+	if interval <= 0 {
+		interval = defaultReconnectPollInterval
 	}
-	poll := clock.NewTimer(reconnectPollInterval)
-	defer poll.Stop()
+	warnEvery := w.reconnectWarnEvery
+	if warnEvery <= 0 {
+		warnEvery = defaultReconnectWarnEvery
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
 	var disconnectedSince, warnedAt time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-poll.C():
+		case <-ticker.C:
 		}
 		if conn.IsClosed() {
 			return
 		}
-		now := clock.Now()
-		switch {
-		case conn.IsConnected():
+		if conn.IsConnected() {
 			disconnectedSince, warnedAt = time.Time{}, time.Time{}
-		case disconnectedSince.IsZero():
-			disconnectedSince = now
-		case now.Sub(disconnectedSince) >= reconnectWarnEvery && (warnedAt.IsZero() || now.Sub(warnedAt) >= reconnectWarnEvery):
-			// The last error by its class (natsconn.ConnectionClass): a failed redial's names the server
-			// by its host and port.
-			w.log.Warn("NATS has not reconnected", "connection", name, "downtime", now.Sub(disconnectedSince).Round(time.Second).String(), "error", natsconn.ConnectionClass(conn.LastError()))
-			warnedAt = now
+			continue
 		}
-		poll.Reset(reconnectPollInterval)
+		if disconnectedSince.IsZero() {
+			disconnectedSince = time.Now()
+		}
+		downtime := time.Since(disconnectedSince)
+		if downtime < warnEvery || (!warnedAt.IsZero() && time.Since(warnedAt) < warnEvery) {
+			continue
+		}
+		// The last error by its class (natsconn.ConnectionClass): a failed redial's names the server
+		// by its host and port.
+		w.log.Warn("NATS has not reconnected", "connection", name, "downtime", downtime.Round(time.Second).String(), "error", natsconn.ConnectionClass(conn.LastError()))
+		warnedAt = time.Now()
 	}
 }
 

@@ -25,15 +25,15 @@ import (
 // own completion route and its runner (openWorkflow). The implementer's starts, the rows that tell
 // the core the task reached its claim (the outbox's owedDelivered), are held (overrides.holdOutbox),
 // so the obligation stays open as it does when a start cannot deliver. The daemon's clock is an
-// hourClock, which the test moves past the work point, or a heldClock, whose timer of the point's
-// lane the test fires at the work point; the points are due on the runner's time, which is that
-// clock, and the outbox's core-point lane reads the same clock and arms its timer on it
-// (workflowRuntime.newOutbox, attach).
+// hourClock, which the test moves past the work point, or a heldClock, which is told each timer's
+// kind (supervise.KindClock), so the point's lane arms its timer on it and the test fires that
+// timer at the work point; the points are due on the runner's time, which is that clock, and the
+// outbox's core-point lane reads the same clock (workflowRuntime.newOutbox, attach).
 
 // obligationOutboxSweep is how often the daemon of a case that moves its clock past a work point
 // sweeps its outbox lanes (overrides.outboxSweep, outboxLease in production): the point's lane
-// timer waits on the daemon's clock, which fires none of its timers, so the row runs at the next
-// sweep, which wakes the lane of every row the outbox holds.
+// timer waits on the wall clock, so the row runs at the next sweep, which wakes the lane of every
+// row the outbox holds.
 const obligationOutboxSweep = time.Second
 
 // obligationSweepWait is how long a running daemon has to deliver a work point once a moved clock
@@ -230,9 +230,8 @@ func TestADueWorkPointTellsTheOwnerInARunningDaemon(t *testing.T) {
 // A work point that comes due while the daemon is stopped is delivered at the restarted daemon's
 // first outbox sweep: that sweep wakes the lane of every row the outbox holds, the point's among
 // them, and the lane runs the row now due. Nothing else of the restarted daemon wakes the point's
-// lane: its later sweeps wait an hour, the point's lane timer waits on the daemon's clock, which
-// fires none of its timers, and the entry sweep's tick waits a day (bootOnlySweepPeriod), so no
-// fact of that tick stands in for the delivery.
+// lane: its later sweeps wait an hour, and the entry sweep's tick waits a day (bootOnlySweepPeriod),
+// so no fact of that tick stands in for the delivery.
 func TestAWorkPointDueAcrossARestartTellsTheOwnerWithinRAfterTheOutboxsFirstSweep(t *testing.T) {
 	t.Parallel()
 	r := newObligationSweepRig(t, bootOnlySweepPeriod, &hourClock{}, func(o *overrides) { o.outboxSweep = time.Hour })
@@ -262,7 +261,7 @@ func TestADueWorkPointTellsTheOwnerWithinTheRunnersAllowance(t *testing.T) {
 	clock := &heldClock{}
 	r := newObligationSweepRig(t, bootOnlySweepPeriod, clock, func(o *overrides) { o.outboxSweep = time.Hour })
 	point := implementerWorkPoint(r.stepRecordsRig)
-	testwait.Eventually(t, "the point's lane to arm its timer on the daemon's clock for the work point", func() bool { return clock.liveAt(point.due) == 1 })
+	testwait.Eventually(t, "the point's lane to arm its timer on the daemon's clock for the work point", func() bool { return clock.liveAt(corePointLaneTimer, point.due) == 1 })
 	clock.advance(0)
 	ahead := point.due.Add(-time.Second).Sub(clock.Now())
 	if ahead <= 0 {
@@ -273,19 +272,19 @@ func TestADueWorkPointTellsTheOwnerWithinTheRunnersAllowance(t *testing.T) {
 		t.Fatalf("owner notices a second before the work point of %+v (%s) = %+v, want none", point.ref, point.due, notices)
 	}
 	clock.advance(time.Second)
-	if fired := clock.fireAt(point.due); fired != 1 {
+	if fired := clock.fireKind(corePointLaneTimer); fired != 1 {
 		t.Fatalf("the daemon's clock fired %d timers armed for the work point of %+v (%s), want the point's lane's one", fired, point.ref, point.due)
 	}
 	testwait.Eventually(t, "the point's lane to tell the owner once its timer fired", func() bool { return len(r.ownerNotices()) > 0 })
 	r.requireOwnerTold(point, r.ownerNotices())
 }
 
-func (c *heldClock) liveAt(at time.Time) int {
+func (c *heldClock) liveAt(kind supervise.TimerKind, at time.Time) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	live := 0
 	for _, timer := range c.timers {
-		if !timer.done && timer.moment.Equal(at) {
+		if !timer.done && timer.kind == kind && timer.moment.Equal(at) {
 			live++
 		}
 	}

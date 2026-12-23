@@ -733,6 +733,9 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 			if row.foreignWaits {
 				taken = awaitProjectKey(t, observer, foreign, cfg.Project)
 			}
+			if armed := clock.AwaitArmed(t, "the hold's check to tick on its clock while the daemon serves", 1); len(armed) != 1 || !armed[0].Equal(clock.Now().Add(projectLockCheck)) {
+				t.Fatalf("the hold's clock has %v armed while the daemon serves, want the check's one tick at %s", armed, clock.Now().Add(projectLockCheck))
+			}
 
 			var stopped error
 			if row.servesEnd {

@@ -130,18 +130,17 @@ func takeProjectHold(ctx context.Context, st *store.Store, project string, o ove
 // outside the pool, so the check takes no hold mark of the pool's.
 func (h *projectHold) watch(ctx context.Context) {
 	defer close(h.done)
-	tick := h.clock.NewTimer(h.every)
-	defer tick.Stop()
+	ticker := h.clock.NewTicker(h.every)
+	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-tick.C():
+		case <-ticker.C():
 		}
 		if !h.check(context.WithoutCancel(ctx)) {
 			return
 		}
-		tick.Reset(h.every)
 	}
 }
 
