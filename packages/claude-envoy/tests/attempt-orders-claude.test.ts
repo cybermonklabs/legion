@@ -290,6 +290,57 @@ for (const [mode, labels] of [
   })
 }
 
+// A Stop after a restart withdraws a restored reservation no frame has answered by its record, and
+// that record's save fails: the withdrawal stays in memory while the save goes again, so the frame
+// that comes back reads it and hands nothing over, and the Stop names the Send once a save lands.
+// Control: a save that fails takes the withdrawal back (`UserTurnState.withdraw`).
+for (const mode of ["bridge", "mod-prompt"] as const) {
+  test(`a Stop whose save fails keeps the withdrawal of a restored Send, which its returning frame reads, and names it once a save lands (${mode})`, async () => {
+    const variant = { kind: "plain", mode } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "restart@0.1",
+      "stop-save-fails@1.1",
+      "redeliver@1.1",
+      "recover(1/recover/1)",
+      "saves-land@1.1",
+      "stop-answer@1.1",
+    ])
+    const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+    expect(result.observed).toMatchObject({
+      written: 0,
+      replyPosts: 0,
+      dispatch: { stored: "withdrawn" },
+    })
+  })
+}
+
+// Beside the mod, a Stop covers a prompt the mod still writes, and that cover's save fails: the
+// Stop answers only once a save lands, naming nothing. A restart then leaves the Send unknown, a
+// redelivery hands nothing over, and the cannot-tell reply posts once the bound has passed.
+// Control: a Stop that answers while its cover is unsaved.
+test("beside the mod, a Stop whose save fails covers a prompt in flight, answers once a save lands, and after a restart the Send gets the cannot-tell reply at its bound", async () => {
+  const variant = { kind: "plain", mode: "mod-prompt" } as const
+  const order = labelledOrder({ host: "claude", ...variant }, [
+    "frame@0.1",
+    "accept(0/accept/1)",
+    "answer(0/accept/1)",
+    "stop-save-fails@0.1",
+    "saves-land@0.1",
+    "stop-answer@0.1",
+    "restart-within-bound@0.1",
+    "redeliver@1.1",
+    "clock@1.1",
+  ])
+  const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+  expect(result.observed).toMatchObject({
+    written: 0,
+    replyPosts: 1,
+    dispatch: { writeReceipt: "none" },
+  })
+})
+
 for (const variant of CLAUDE_ORDER_VARIANTS) {
   test(`a Stop before any restarted frame withdraws the restored Send (${variant.kind}/${variant.mode})`, async () => {
     const order = labelledOrder({ host: "claude", ...variant }, [

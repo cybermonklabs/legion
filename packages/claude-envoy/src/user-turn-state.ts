@@ -612,7 +612,7 @@ export interface UnreadNativeRows {
   readonly read: () => Promise<ReadonlySet<string>>
 }
 
-const STOP_SAVE_RETRY_MS = 250
+export const STOP_SAVE_RETRY_MS = 250
 
 function stopRecordsSave(
   afterWrites: (persist: () => Promise<void>) => Promise<void>,

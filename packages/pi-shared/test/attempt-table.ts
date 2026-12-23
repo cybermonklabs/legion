@@ -217,6 +217,10 @@ export const ATTEMPT_EVENTS = {
     "The host's clock moves past the bound of every Send handed over so far: each wait for a Send's bound ends.",
   "write-unanswered":
     "The host's write of the plain Send it was handed ends with no answer: the connection to the bridge ends before the bridge answers the line, or the mod's answer to the prompt is late and never comes; the host may still hold the Send.",
+  "stop-save-fails":
+    "The disk refuses every save of the session's turn file, and the person presses Stop: the save of the Stop's records fails, and goes again after a wait, as often as it takes, while the records stay in memory.",
+  "saves-land":
+    "The disk takes the turn file's saves again, and the next save of a Stop's records lands.",
 } as const;
 
 export type AttemptState = keyof typeof ATTEMPT_STATES;
@@ -1692,6 +1696,8 @@ export const ORDER_EVENTS = [
   "restart-within-bound",
   "clock",
   "write-unanswered",
+  "stop-save-fails",
+  "saves-land",
 ] as const satisfies readonly AttemptEvent[];
 export type OrderEvent = (typeof ORDER_EVENTS)[number];
 /**
@@ -1746,7 +1752,13 @@ export const ORDER_DRIVERS = {
       "retry",
       "agent-reply",
     ],
-    namedEvents: ["restart-within-bound", "clock", "write-unanswered"],
+    namedEvents: [
+      "restart-within-bound",
+      "clock",
+      "write-unanswered",
+      "stop-save-fails",
+      "saves-land",
+    ],
     stops: 1,
     redeliveriesPerGeneration: [1, 1],
     recoveryPassesPerGeneration: [1, 2],
@@ -1997,6 +2009,9 @@ export interface OrderModelState extends AttemptModel {
   boundPassed: boolean;
   /** The writes of attempt 1 that ended unanswered (`write-unanswered`). */
   unansweredWrites: number;
+  /** The disk refuses the turn file's saves (`stop-save-fails`): the Stop answers only once a save
+   *  of its records lands (`saves-land`). */
+  savesRefused: boolean;
   commandRuns: 0 | 1;
   replyPosts: number;
   requests: ModelRequest[];
@@ -2050,6 +2065,7 @@ export function initialOrderState(): OrderModelState {
     stopAnswerPending: false,
     boundPassed: false,
     unansweredWrites: 0,
+    savesRefused: false,
     commandRuns: 0,
     replyPosts: 0,
     requests: [],
@@ -2777,7 +2793,8 @@ export function nextOrderSteps(
   const driver: OrderDriver = ORDER_DRIVERS[variant.host];
   const generation = state.generation;
   const candidates: OrderStep[] = [];
-  if (generation === 0) {
+  // A process that dies while its disk refuses saves leaves no turn file to restore.
+  if (generation === 0 && !state.savesRefused) {
     candidates.push({ event: "restart", generation, occurrence: 1 });
     candidates.push({ event: "restart-within-bound", generation, occurrence: 1 });
   }
@@ -2807,8 +2824,11 @@ export function nextOrderSteps(
     candidates.push({ event: "redeliver", generation, occurrence: 1 });
   if (state.passes[generation] < driver.recoveryPassesPerGeneration[generation])
     candidates.push({ event: "pass", generation, occurrence: state.passes[generation] + 1 });
-  if (state.stops.length < driver.stops)
+  if (state.stops.length < driver.stops) {
     candidates.push({ event: "stop", generation, occurrence: state.stops.length + 1 });
+    candidates.push({ event: "stop-save-fails", generation, occurrence: state.stops.length + 1 });
+  }
+  if (state.savesRefused) candidates.push({ event: "saves-land", generation, occurrence: 1 });
   for (const event of ["write", "command-start", "command-result"] as const) {
     if ((state.used & gateBits[event]) === 0) candidates.push({ event, generation, occurrence: 1 });
   }
@@ -2820,7 +2840,7 @@ export function nextOrderSteps(
     candidates.push({ event: "unsaved-write", generation, occurrence: 1 });
   if (state.handoffs[generation] < driver.handoffCompletionsPerGeneration[generation])
     candidates.push({ event: "handoff-complete", generation, occurrence: 1 });
-  if (state.stopAnswerPending && state.stopGeneration === generation)
+  if (state.stopAnswerPending && state.stopGeneration === generation && !state.savesRefused)
     candidates.push({ event: "stop-answer", generation, occurrence: 1 });
   // Dispatch takes the person's retry at any point after the first frame: `retryMessageDelivery`
   // refuses only a deleted message. The agent's own reply is a bound: a plain Send's, once
@@ -3126,6 +3146,15 @@ export function advanceOrderState(
     case "stop":
       stopSession(state, variant);
       break;
+    case "stop-save-fails":
+      // The records are in memory at once, where every frame and pass reads them; only the
+      // Stop's answer waits for their save.
+      stopSession(state, variant);
+      state.savesRefused = true;
+      break;
+    case "saves-land":
+      state.savesRefused = false;
+      break;
     case "stop-answer":
       // Dispatch withdraws each attempt the answer names, skipping one the session answered with a
       // reply or a command outcome (`recordWithdrawals`).
@@ -3250,7 +3279,10 @@ export function orderArrivals(state: OrderModelState): string[] {
   if (state.agentReply !== null) arrived.push(`${state.agentReply}/agent-reply/1`);
   for (const generation of [0, 1] as const) {
     const pressed = state.stops.filter((stop) => stop === generation).length;
-    for (let ordinal = 1; ordinal <= pressed; ordinal++)
+    // The latest Stop answers only once a save of its records lands.
+    const answered =
+      state.savesRefused && generation === state.stopGeneration ? pressed - 1 : pressed;
+    for (let ordinal = 1; ordinal <= answered; ordinal++)
       arrived.push(`${generation}/stop-answer/${ordinal}`);
   }
   return arrived.sort();
@@ -3731,6 +3763,9 @@ const effects: Record<OrderEvent, string> = {
     "Pass the bound of every Send handed over: no frame hands a Send whose write may have run unseen over again, and it gets the cannot-tell reply.",
   "write-unanswered":
     "Save the record handed with its write unknown, and fail the frame that handed it over; hand the Send over again only within its bound, beside the mod only under the event id that handed it over, and past the bound post the cannot-tell reply.",
+  "stop-save-fails":
+    "Keep the Stop's records in memory, where every frame and pass reads them, while their save fails and goes again, and send the Stop's answer only once a save lands.",
+  "saves-land": "Land the next save of the Stop's records, and send the Stop's answer then.",
 };
 /** An `/order` cell's state and event, `state/event`, as `modelStateEvents` pairs them. */
 type OrderCellKey = {
