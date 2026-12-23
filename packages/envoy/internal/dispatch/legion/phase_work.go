@@ -13,12 +13,14 @@ package legion
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -152,11 +154,16 @@ func readSessionIssues(ctx context.Context, pool *store.Pool, issues []string) (
 	if issues == nil {
 		read, cancel := context.WithTimeout(ctx, sessionPairsDeadline)
 		defer cancel()
+		started := time.Now()
 		err = pool.RunReadOnly(read, pgx.TxOptions{BeginQuery: sessionPairsBegin}, func(tx pgx.Tx) error {
 			var err error
 			pairs, err = scanSessionIssues(tx.Query(read, everySessionPair))
 			return err
 		})
+		if err != nil {
+			err = fmt.Errorf("read every session pair of issue_sessions: ended after %s %s: %w",
+				time.Since(started).Round(time.Millisecond), sessionPairsEnd(read, err), err)
+		}
 	} else {
 		pairs, err = scanSessionIssues(pool.Query(ctx, `select issue_key, session_id from issue_sessions where issue_key = any($1::text[])`, issues))
 	}
@@ -191,6 +198,26 @@ func scanSessionIssues(rows pgx.Rows, err error) ([]sessionIssue, error) {
 		pairs = append(pairs, one)
 	}
 	return pairs, rows.Err()
+}
+
+// sessionPairsEnd names what ended a whole-log read of the pairs that failed: the client's
+// deadline or its caller, its own statement bound (57014), a transaction bound (25P04), or none of
+// them. The Legion facts pass logs a failed read's error as its one line (legionfacts.runPass),
+// and a pass that retries a read past its bound every PassRetry shows there only by this.
+func sessionPairsEnd(read context.Context, err error) string {
+	var pgErr *pgconn.PgError
+	switch {
+	case errors.Is(read.Err(), context.DeadlineExceeded):
+		return "at the client's deadline"
+	case read.Err() != nil:
+		return "by its caller"
+	case errors.As(err, &pgErr) && pgErr.Code == "57014":
+		return "at its statement bound (SQLSTATE 57014)"
+	case errors.As(err, &pgErr) && pgErr.Code == "25P04":
+		return "at a transaction bound (SQLSTATE 25P04)"
+	default:
+		return "at no bound"
+	}
 }
 
 // SessionEvent is the earliest event a session wrote on an issue: the issue key, the session id,
