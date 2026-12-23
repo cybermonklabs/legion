@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { allowModelInvocation, parseRoleSkills, ROLE_SKILL_ROWS, roleSkills } from "./role-skills";
 
 // R3 of the specification: only the architect sees brainstorming.
@@ -7,6 +9,15 @@ test("only the architect's row holds brainstorming", () => {
     roleSkills(row).superpowers.includes("brainstorming")
   );
   expect(holders).toEqual(["architect"]);
+});
+
+test("only the architect role names a resolvable goal-check skill", () => {
+  const skill = "legion-goal-check";
+  const holders = ROLE_SKILL_ROWS.filter((row) => roleSkills(row).legion.includes(skill));
+  expect(holders).toEqual(["architect"]);
+  const file = path.resolve(import.meta.dir, "../../../skills", skill, "SKILL.md");
+  const metadata = /^---\n([\s\S]*?)\n---\n/.exec(readFileSync(file, "utf8"));
+  expect(Bun.YAML.parse(metadata?.[1] ?? "")).toHaveProperty("name", skill);
 });
 
 test("a table the module cannot read is refused, naming what is wrong", () => {
