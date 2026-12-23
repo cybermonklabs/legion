@@ -5,7 +5,7 @@
  * Each of those rows records every check it completes as a tuple: the surface, its size, the state
  * or act it read, and the check. When the row ends it attaches its tuples as one JSON record named
  * `table-controls coverage` (`CoverageRecord`), with the row, the project and the title it ran
- * under. The base inventory, `__tests__/fixtures/table-controls-base-inventory.tsv`, lists the
+ * under. The base inventory, `fixtures/table-controls-base-inventory.tsv`, lists the
  * tuples the code at its source commit ran, read from that code row by row and project by project,
  * and `compareCoverage` names each one a record lacks. Where that code read a page in two passes,
  * the row reads it once and makes the checks of both: a base check of the second pass that reads
@@ -297,7 +297,7 @@ function parseInventory(text: string): BaseInventory {
 }
 
 const BASE_INVENTORY_FILE = new URL(
-  "./__tests__/fixtures/table-controls-base-inventory.tsv",
+  "./fixtures/table-controls-base-inventory.tsv",
   import.meta.url
 );
 

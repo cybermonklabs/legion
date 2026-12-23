@@ -28,10 +28,10 @@ const leakCheckReadBound = 2 * time.Minute
 // the cause sentence quotes, and GitHub's refusals are a line of JSON.
 const refusalBodyBytes = 64 << 10
 
-// leakCheckCaller is one of the daemon's caller kinds (githubrate.WithCaller, internal/daemon's
-// rate reading): the read of the shared leak check, its token's mint included, which the reading
-// counts its calls on the installation the token is of by.
-const leakCheckCaller = "leak_check"
+// CheckCaller is one of the daemon's caller kinds (githubrate.WithCaller, internal/daemon's rate
+// reading and github_rate messages): the read of the shared leak check, which the reading counts
+// its calls on the installation the token is of by.
+const CheckCaller = "leak_check"
 
 // Source is the daemon's reader of the shared public leak check: it reads the check's repository
 // (Repository, the deployment's Setting.Repository) at the tag a pod's launcher names, with a
@@ -197,9 +197,9 @@ func (s *Source) fill(ctx context.Context, tag string, r *tagRead) {
 // read mints the token, fetches GitHub's tarball of the check's repository at tag, packs its
 // leak-check directory and slices it into the sequence that carries it. ctx carries the read's
 // bound, which a refusal names where it ended the read. A 401 drops the token (Forget) before the
-// read is refused. Its calls, the mint's among them, count as leakCheckCaller's.
+// read is refused. Its calls count as CheckCaller's; its token's request counts as token_mint.
 func (s *Source) read(ctx context.Context, tag string, bound time.Duration) (Served, error) {
-	ctx = githubrate.WithCaller(ctx, leakCheckCaller)
+	ctx = githubrate.WithCaller(ctx, CheckCaller)
 	token, err := s.Token(ctx)
 	if err != nil {
 		return Served{}, refused(Cause(err.Error(), nil), err)

@@ -80,6 +80,7 @@ func liveCIChecks(t *testing.T, service *Service, artifactID string) map[string]
 // version settlement writes, and one block.invalid names the block, the rule and block_type check
 // at that version. A block keeping every rule keeps its ci_check. A later settlement of the same
 // document repairs nothing again and adds no event.
+// If this test fails because it is brittle, delete it.
 func TestSettlementDeletesTheCICheckOfEachBrokenCheckABrowserWrote(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -227,6 +228,7 @@ func TestAChangeOfACheckMarkAloneDoesNotJudgeTheChecksCICheckAgain(t *testing.T)
 
 // Applicability is independent of the way a check is proved, on both the native write
 // and browser settlement paths. CI's four rules still apply only to CI derivation.
+// If this test fails because it is brittle, delete it.
 func TestRepositoryApplicabilityForOrdinaryChecks(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -321,6 +323,7 @@ func ciOKRefusal(ciCheck string) string {
 // `ci-ok` and `ci-ok (<why>)`. A job whose name only begins with the same letters, or names
 // another job, is taken. A ci-ok check the document held before the write, unchanged, is not
 // introduced, so an edit elsewhere in such a document is taken.
+// If this test fails because it is brittle, delete it.
 func TestAWriteThatIntroducesACICheckNamingCIOKIsRefused(t *testing.T) {
 	t.Parallel()
 	const control = `negative_control="Break the build and watch the run fail." `

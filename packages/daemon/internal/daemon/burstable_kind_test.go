@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,14 +40,31 @@ import (
 // kubectl to read and nothing dials a model, Dispatch or NATS.
 var burstableLiveStub = []string{"/bin/sh", "-c", "exec sleep infinity", "burstable-stub"}
 
+// kindLivePlacement is where a kind proof's daemon launches: its controller launch and the
+// runtime namespace of its pods.
+type kindLivePlacement struct {
+	controller config.ControllerLaunch
+	namespace  string
+}
+
 // writeBurstableLiveConfig writes the case's legion.yaml, and the token files it names, under
 // dir: the worker stream bound at streamHost, the worker image, the cluster as kubeconfig's
 // kubeContext, and extra appended to its runtime.kubernetes block (a `resources` block here, the
 // share proof's `pod` block in share_volumes_kind_test.go). Its project names no repository in the
 // file, which the loader refuses; the repository the proof launches on is the runtime's cache set
-// (burstableLiveRuntime). The hosts no stub dials are documentation placeholders.
-func writeBurstableLiveConfig(t *testing.T, dir, project, streamHost, image, kubeconfig, kubeContext, extra string) string {
+// (burstableLiveRuntime). The hosts no stub dials are documentation placeholders. A placement,
+// when given, sets the `controller:` launch line and the runtime namespace in place of `legion`.
+func writeBurstableLiveConfig(t *testing.T, dir, project, streamHost, image, kubeconfig, kubeContext, extra string, placement ...kindLivePlacement) string {
 	t.Helper()
+	namespace, controllerLine := "legion", ""
+	if len(placement) != 0 {
+		if placement[0].namespace != "" {
+			namespace = placement[0].namespace
+		}
+		if placement[0].controller != "" {
+			controllerLine = "controller: " + string(placement[0].controller) + "\n"
+		}
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +74,7 @@ func writeBurstableLiveConfig(t *testing.T, dir, project, streamHost, image, kub
 		}
 	}
 	body := fmt.Sprintf(`project: %[1]s
-postgres_dsn: postgres://legion:legion@127.0.0.1:1/legion
+%[8]spostgres_dsn: postgres://legion:legion@127.0.0.1:1/legion
 state_dir: %[2]s
 bind: %[3]s
 daemon_url: http://%[3]s:13370
@@ -76,14 +92,14 @@ github_apps:
   review: { app_id: "2", private_key_command: "exit 1" }
 runtime:
   kubernetes:
-    namespace: legion
+    namespace: %[9]s
     image: %[4]s
     storage_class: standard
     kubeconfig: %[5]s
     context: %[6]s
     session_store: postgres
     session_dsn_secret: SESSION_DSN
-%[7]s`, project, filepath.Join(dir, "state"), streamHost, image, kubeconfig, kubeContext, extra)
+%[7]s`, project, filepath.Join(dir, "state"), streamHost, image, kubeconfig, kubeContext, extra, controllerLine, namespace)
 	path := filepath.Join(dir, "legion.yaml")
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -257,27 +273,6 @@ func liveProvidersSecret(cfg config.Config, log *slog.Logger) (*corev1.Secret, e
 	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: sandbox.ProvidersSecretName(project), Namespace: k.Namespace}, Data: data}, nil
 }
 
-// requireLiveProvidersSecret holds liveProvidersSecret of cfg to the Secret every pod of cfg's
-// runtime mounts: the project's providers Secret, in cfg's namespace, holding the session
-// database's URL under the key the file names and nothing else.
-func requireLiveProvidersSecret(t *testing.T, cfg config.Config) {
-	t.Helper()
-	secret, err := liveProvidersSecret(cfg, quietLogger())
-	if err != nil {
-		t.Fatalf("the proof's providers Secret: %v", err)
-	}
-	project, err := claim.ProjectToken(cfg.Project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	k := cfg.Runtime.Kubernetes
-	key := k.SessionStore.DSNSecretKey()
-	if secret.Name != sandbox.ProvidersSecretName(project) || secret.Namespace != k.Namespace || len(secret.Data) != 1 || string(secret.Data[key]) != liveSessionDSN {
-		t.Fatalf("the proof's providers Secret is %s/%s holding %d keys, want %s/%s holding %s alone",
-			secret.Namespace, secret.Name, len(secret.Data), k.Namespace, sandbox.ProvidersSecretName(project), key)
-	}
-}
-
 // liveRootSpec is the root architect's launch of issue on repo, whose default branch is
 // defaultBranch, with prompt as its role prompt. It carries the answer the architect's machine
 // gives its launch of whether it commits in its phase (builtinCommits).
@@ -295,66 +290,6 @@ func liveRootSpec(project, issue string, token claim.Token, bootToken, prompt st
 // of its own: that of Legion's built-in roles (stepplan.Deployment.CommitsInPhase).
 func builtinCommits(role claim.Role) runtime.PhaseCommits {
 	return runtime.PhaseCommits{Known: true, Commits: stepplan.Deployment{Roles: stepplan.BuiltinRoles()}.CommitsInPhase(role, nil)}
-}
-
-// kindProofOptions builds a one-repository kind proof's Sandbox runtime as the proof's driver does
-// before it reaches the cluster, and returns the options the runtime was built from, which hold
-// the pods' reservations as sandboxOptions translated them, for the proof's own test to check. The
-// proof's legion.yaml for project, written under the directory slug of a scratch directory with
-// resources appended to its runtime.kubernetes block (writeBurstableLiveConfig), passes the
-// daemon's loader and builds the runtime, with repo as the cache set, through sandboxOptions and
-// sandbox.New against an API server standing in for the kind cluster (burstableLiveRuntime). The
-// providers Secret the driver creates holds the key the file names (requireLiveProvidersSecret),
-// the runtime's reader of the leak check serves a check a pod's launcher installs
-// (requireLiveLeakCheckInstalls), and the root launch of each of issues, on repo at defaultBranch,
-// passes the spawn-spec checks. shared_clone_kind_test.go and issue_pod_start_kind_test.go use it.
-func kindProofOptions(t *testing.T, project, slug string, repo ghrepo.Repository, defaultBranch, resources string, issues ...string) sandbox.Options {
-	t.Helper()
-	return kindProofOptionsWith(t, project, slug, repo, defaultBranch, resources, nil, issues...)
-}
-
-// kindProofOptionsWith checks the configured runtime with the supplied option overrides.
-func kindProofOptionsWith(t *testing.T, project, slug string, repo ghrepo.Repository, defaultBranch, resources string, options []burstableLiveRuntimeOption, issues ...string) sandbox.Options {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	server := httptest.NewServer(newIssueSandboxAPI())
-	t.Cleanup(func() { cancel(); server.Close() })
-	dir := t.TempDir()
-	path := writeBurstableLiveConfig(t, filepath.Join(dir, slug), project, "192.0.2.10",
-		"ghcr.io/cybermonklabs/legion-worker@sha256:"+strings.Repeat("a", 64), writeKubeconfig(t, server.URL, ""), "test", resources)
-	cfg, err := config.LoadForValidation(path, nil)
-	if err != nil {
-		t.Fatalf("load %s: %v", path, err)
-	}
-	rc, err := kubeClient(*cfg.Runtime.Kubernetes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	refuse := func(string) (claim.Token, uint64, bool, bool, error) { return "", 0, false, false, nil }
-	listener, err := stream.Listen(ctx, "tcp://127.0.0.1:0", refuse, stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: quietLogger()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, opts, err := burstableLiveRuntime(ctx, cfg, rc, listener, serveLiveLeakCheck(t), quietLogger(), repo, options...)
-	if err != nil {
-		t.Fatalf("the proof's runtime: %v", err)
-	}
-	requireLiveProvidersSecret(t, cfg)
-	requireLiveLeakCheckInstalls(t, opts.LeakCheck)
-	projectToken, err := claim.ProjectToken(cfg.Project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, issue := range issues {
-		token, err := claim.NewToken(projectToken, issue, claim.RoleArchitect)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := runtime.ValidateSpawnSpec(liveRootSpec(projectToken, issue, token, "boot-token", filepath.Join(dir, "role.md"), repo, defaultBranch), nil); err != nil {
-			t.Fatalf("the proof's launch of %s: %v", issue, err)
-		}
-	}
-	return opts
 }
 
 // firstLaunchStore answers the runtime as the daemon's store does for an issue's first launch:
@@ -406,23 +341,16 @@ func (publicCloneTokens) Token(context.Context, ghrepo.Repository) (string, erro
 	return "public-repository-needs-no-token", nil
 }
 
-// requireLiveLeakCheckInstalls holds reader, a kind proof's runtime's reader of the shared public
-// leak check, to the check a pod's launcher installs: reader answers the check at the image's pin
-// (ghroute.ReadsProvenCheckTag), the launcher's own install verifies and unpacks what it served,
-// and a role told the proofs' manifest digest
-// (liveLeakCheckSetting, under leakguard.CheckerVar) finds that install as its check
-// (leakguard.Installed). A runtime with no reader, or a change to the read, the install or the
-// digest that the stand-in check no longer meets, fails on every `go test`, not the next time a
-// kind cluster runs the proofs.
-func requireLiveLeakCheckInstalls(t *testing.T, reader sandbox.LeakCheckReader) {
-	t.Helper()
-	if reader == nil {
-		t.Fatal("the proof's runtime has no reader of the shared public leak check, so every launch whose launcher names the image's pin is refused")
-	}
+// TestBurstableKindLeakCheckInstalls exercises the shared fixture without a kind cluster.
+// It reads the stand-in archive at the worker image's checker pin and checks that a role
+// accepts the resulting install under the fixture's manifest digest.
+func TestBurstableKindLeakCheckInstalls(t *testing.T) {
+	t.Parallel()
 	setting, err := liveLeakCheckSetting()
 	if err != nil {
 		t.Fatal(err)
 	}
+	reader := leakCheckSource(outboxTokens{}, serveLiveLeakCheck(t), setting)
 	ctx := context.Background()
 	served, err := reader.Get(ctx, ghroute.ReadsProvenCheckTag)
 	if err != nil {
