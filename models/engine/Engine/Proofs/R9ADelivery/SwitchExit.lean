@@ -177,6 +177,35 @@ private theorem conclusionWritesExactDuties (r : Runner Original) {whereAt issue
     simp [RuleRunner.Rules.afterAttachedDutyDrain, RuleRunner.Rules.afterDutyDrain,
       ← agree.1, ← agree.2.1, phase, stamp, configured]
 
+private theorem nativeInstallKeepsSource {d d' : NativeDrain.State} {f g : TimedFleet.State} {p e}
+    (step : NativeDrain.Step d f p e d' g)
+    (install : match e with | .finishSwitch .. | .abortSwitch .. => True | _ => False)
+    (duty : NativeDuties.Duty) : NativeDutyDrain.source g duty = NativeDutyDrain.source f duty := by
+  cases step <;> try contradiction
+  all_goals cases duty <;> rfl
+
+private theorem attachedInstallKeepsSource {rules : Rules} {s t : RuleRunner.State} {p e}
+    (step : RuleRunner.Step rules s p (.mode e) t) (duty : NativeDuties.Duty) :
+    NativeDutyDrain.source (timed t) duty = NativeDutyDrain.source (timed s) duty := by
+  cases step
+  cases duty <;> rfl
+
+/-- Neither installing compare-and-set rewrites the original source or
+its clock. The worker nudge ledger is separate from the fleet source. -/
+theorem conclusionKeepsDutySource {rules : Rules} (r : Runner rules) {m issue generation : Nat}
+    {owner target : OpaqueModeDrain.Mode} {abort : Bool}
+    (cutover : CutoverConclusion r m issue generation owner target abort) (duty : NativeDuties.Duty) :
+    NativeDutyDrain.source (timed (r.state (m + 1))) duty =
+      NativeDutyDrain.source (timed (r.state m)) duty := by
+  have label := cutover.2.1
+  cases abort <;> rcases label with taken | ⟨_, taken⟩
+  · exact nativeInstallKeepsSource (r.nativeStepAt m _ taken (by intro _ h; cases h)).drainEffect trivial duty
+  · exact attachedInstallKeepsSource (r.nativeStepAt m _ taken (by intro _ h; cases h)) duty
+  · exact nativeInstallKeepsSource (r.nativeStepAt m _ taken (by intro _ h; cases h)).drainEffect trivial duty
+  · exact attachedInstallKeepsSource (r.nativeStepAt m _ taken (by intro _ h; cases h)) duty
+
+#print axioms conclusionKeepsDutySource
+
 /-- A carry proposal is credited only when a covered switch from the
 same drain records the final disposition and installs the same debt. -/
 theorem nativeCarrySettlesAtExactConclusion (r : Runner Original) {n fence proposed settled old : Nat}
