@@ -75,7 +75,8 @@ scripts name schema_creatable, pageSendsCreatable), and a second web build stamp
 build the same app twice on every change to it.
 """
 
-load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "service_runner_test", "test_tags")
+load("//bazel/go:services.bzl", "go_program_inherit")
+load("//bazel/sh:defs.bzl", "service_runner_test")
 
 # The one build a scenario prepares from git history (dispatch-build-prepare.sh): the newest release
 # in main's history, which no pin names.
@@ -139,7 +140,7 @@ def dispatch_build_test(
       env_inherit: variables the tests read from the leg, beyond the ones the preparation of a
         build from git history reads (LEGION_BASE_SHA, DISPATCH_BUILD_CACHE, and
         TWO_BUILDS_PREVIOUS for the previous release).
-      services: the servers the target starts before the tests (bazel/go/services.bzl).
+      services: required; the servers the target starts before the tests (bazel/go/services.bzl).
       tags: the target's tags; no-sandbox among them where the runner prepares a build.
       **kwargs: passed to sh_test (timeout, size and env among them).
     """
@@ -147,6 +148,8 @@ def dispatch_build_test(
         fail("%s: give tag (the tag's tests) or test (one named test), exactly one" % name)
     if not builds and not base:
         fail("%s: a two-build scenario runs at least one earlier build (builds, base)" % name)
+    if not services:
+        fail("%s: a two-build scenario reads Postgres, so it names its server in services" % name)
     if base != None and not _is_label(base):
         fail("%s: base is the label of a base release the target holds, not %r" % (name, base))
     prepared = []
@@ -189,7 +192,7 @@ def dispatch_build_test(
         inner_args.append("-test.v=test2json")
     runner_args += ["$(rootpath %s)" % inner] + inner_args + list(args)
 
-    inherited = list(env_inherit)
+    inherited = list(go_program_inherit(name, env_inherit))
     if prepared:
         if "LEGION_BASE_SHA" not in inherited:
             inherited.append("LEGION_BASE_SHA")
@@ -204,22 +207,8 @@ def dispatch_build_test(
         if label not in files:
             files.append(label)
     env = dict(kwargs.pop("env", None) or {}, GO_TEST_RUN_FROM_BAZEL = "1")
-    if not services:
-        deadline_test(
-            name = name,
-            src = _RUNNER,
-            deadline = deadline,
-            args = runner_args,
-            data = files,
-            env = env,
-            env_inherit = job_url_inherit(inherited, test_tags(tags)),
-            tags = test_tags(tags),
-            **kwargs
-        )
-        return
-
-    # The servers start inside the sandbox under block-network, through the composition every
-    # shell service owner shares (service_runner_test): the target reads no job's server.
+    # The target starts its own servers through the shared service owner. A test that prepares
+    # a release from git history keeps no-sandbox; otherwise the service owner blocks network.
     service_runner_test(
         name = name,
         runner = _RUNNER,
