@@ -21,26 +21,43 @@ import (
 // and of every such type for any.
 
 // runHanded enters, at n's call of call at where, what call runs of the values of the module it is
-// handed: the methods methodsRun lists for each of its keys (runList), or, where no key has an
-// entry, every exported method of the type of each value it is handed (runExported). Beneath an
-// entry of Census.ValueMethods (valueWalk) it enters none, and makes an item of the call.
-func (w *writesWalk) runHanded(n *node, where place, call outsideCall) {
+// handed: for each of its keys with an entry of methodsRun, the methods the entry lists (runList),
+// but none where the call runs them of its arguments alone and hands no value that can hold one of
+// the module's (argumentsOnly), and the funcs the module stores in the field of the receiver the
+// entry names (runStored); where no key has an entry, every exported method of the type of each
+// value it is handed (runExported). Beneath an entry of Census.ValueMethods (valueWalk) it enters
+// no method, and makes an item of the call. It reports whether what the call runs turns on what it
+// hands, as it does where no key has an entry or the call runs its entries' methods of its
+// arguments alone.
+func (w *writesWalk) runHanded(n *node, where place, call outsideCall) bool {
+	handed := len(call.handedTypes) > 0 || len(call.handedInterfaces) > 0
+	only := w.argumentsOnly(call)
 	narrowed := false
 	for _, key := range call.keys() {
-		if entry, ok := methodsRun[key]; ok {
-			narrowed = true
+		entry, ok := methodsRun[key]
+		if !ok {
+			continue
+		}
+		narrowed = true
+		if handed || !only {
 			w.runList(n, where, key, entry.runs)
 		}
+		if entry.field != "" {
+			w.runStored(n, where, call, entry.field)
+		}
 	}
-	if narrowed || len(call.handedTypes) == 0 && len(call.handedInterfaces) == 0 {
-		return
+	if narrowed {
+		return only
+	}
+	if !handed {
+		return true
 	}
 	if w.mode == valueWalk {
 		if key := "handed " + call.String(); !w.ran[key] {
 			w.ran[key] = true
 			w.items[n.name+" runs the exported methods of what "+call.String()+" is handed"]++
 		}
-		return
+		return true
 	}
 	site := writeSite{caller: n, at: where, passed: true, byValue: true}
 	for _, key := range call.handedTypes {
@@ -50,6 +67,50 @@ func (w *writesWalk) runHanded(n *node, where place, call outsideCall) {
 		for _, key := range w.c.typesHolding(names) {
 			w.runExported(n, where, key, site, true)
 		}
+	}
+	return true
+}
+
+// argumentsOnly reports whether call, outside the walk beneath an entry of Census.ValueMethods, is
+// a call of a function each of whose entries of methodsRun marks arguments (runEntry.arguments).
+func (w *writesWalk) argumentsOnly(call outsideCall) bool {
+	if w.mode == valueWalk || call.recv != "" || call.value {
+		return false
+	}
+	met := false
+	for _, key := range call.keys() {
+		if entry, narrowed := methodsRun[key]; narrowed {
+			if !entry.arguments {
+				return false
+			}
+			met = true
+		}
+	}
+	return met
+}
+
+// runStored enters, at n's call of call at where, each func the module stores in field, a
+// func-typed field of the call's receiver whose func the call runs, by the stored-func rule
+// (reader.storedFuncs): every store of the field in the closure, since no store tells the census
+// which value the receiver is. A func the census holds none of is judged by what it runs
+// (unkeptValue), and a store the rule cannot follow reports. A field no file of the closure stores
+// holds nil, which the call does not run.
+func (w *writesWalk) runStored(n *node, where place, call outsideCall, field string) {
+	if _, _, _, written := w.c.prog.StoredIn(field); !written {
+		return
+	}
+	got := w.c.storedFuncs(field, false, map[any]bool{})
+	site := writeSite{caller: n, at: where, passed: true}
+	for _, fn := range got.fns {
+		w.edge(fn, site)
+	}
+	for _, name := range got.unkept {
+		w.unkeptValue(n, where, name)
+	}
+	if got.unread || len(got.seams) > 0 {
+		w.report(n, where, "it calls "+call.String()+", which runs the func "+field+" holds, and a store of "+field+" is one the census cannot follow"+
+			because(got.reasons)+", so the walk of the capability route's writes cannot judge what it runs: store only functions the program names there, "+
+			"or move the call out of the judge's path")
 	}
 }
 

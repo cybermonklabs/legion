@@ -635,8 +635,6 @@ var corpusRows = []corpusRow{
 	{kind: "writes", form: "nc2-write-before-transaction", check: ckWrites},
 	{kind: "writes", form: "nc15-resolution-table-other-column", check: ckWrites},
 	{kind: "writes", form: "pgx-conn-execparams", check: ckWrites},
-	{kind: "writes", form: "errors-is-module-writer", check: ckWrites},
-	{kind: "writes", form: "slog-handler-module-writer", check: ckWrites},
 	// What pgx runs on what a judge hands it: a scan's module destination, through its Scan and its
 	// UnmarshalJSON, a statement's module argument, through its Value, and the pool's tracer at every
 	// statement; and a module context's Value, which context.WithCancel runs on the context it
@@ -648,8 +646,9 @@ var corpusRows = []corpusRow{
 	{kind: "writes", form: "module-context-value-writes", check: ckWrites},
 	// A call of the standard library that runs a module method, each in a tree where no other call
 	// runs a method of that name, so each row fails where its own entry of methodsRun drops the
-	// method: the writes tree's slog call runs Write, String and MarshalJSON, and a statement with
-	// arguments runs String and MarshalJSON.
+	// method: in the writes tree, the HEAD request's client hands net/http's code a value that holds
+	// an any, so its call runs every exported method of each type the tree converts, and a statement
+	// with arguments runs String and MarshalJSON.
 	{kind: "writes", form: "json-marshal-module-writer", check: ckWrites, tree: "writesformat"},
 	{kind: "writes", form: "fmt-sprint-module-writer", check: ckWrites, tree: "writesformat"},
 	{kind: "writes", form: "fprintf-module-writer", check: ckWrites, tree: "writesformat"},
@@ -660,11 +659,14 @@ var corpusRows = []corpusRow{
 	// A call outside the module the walk passes runs every exported method of a value of the module
 	// it is handed, or what methodsRun narrows it to, in a tree where no other call runs a method of
 	// that name: base64.NewEncoder, which no entry narrows, runs its writer's Write;
-	// context.WithCancel runs its parent's AfterFunc, through context's unexported afterFuncer; and
-	// binary.Read the Uint16 of its ByteOrder.
+	// context.WithCancel runs its parent's AfterFunc, through context's unexported afterFuncer;
+	// binary.Read the Uint16 of its ByteOrder; errors.Is the Is of its error; and, in a tree of its
+	// own since a logger runs a writer's Write too, a slog.Logger its handler's Handle.
 	{kind: "writes", form: "base64-encoder-module-writer", check: ckWrites, tree: "writeshanded"},
 	{kind: "writes", form: "context-afterfunc-module-parent", check: ckWrites, tree: "writeshanded"},
 	{kind: "writes", form: "binary-read-module-byteorder", check: ckWrites, tree: "writeshanded"},
+	{kind: "writes", form: "errors-is-module-writer", check: ckWrites, tree: "writeshanded"},
+	{kind: "writes", form: "slog-handler-module-writer", check: ckWrites, tree: "writeslog"},
 	// A value of the module reaches such a call through any field, element, key or pointee of a
 	// value of another module's type it is handed, also one converted to any alone, and a value of
 	// the standard library built over one, made where the walk does not run, carries it to each
@@ -681,11 +683,17 @@ var corpusRows = []corpusRow{
 	// module a func sync.OnceValue is handed returns, which takes nothing; and the value of the
 	// module a sequence iter.Pull is handed passes to the func Pull passes it, which returns nothing
 	// of the module. A func of a rune that answers a bool hands nothing, though a type of the tree
-	// converted on the walk has an exported method that writes.
+	// converted on the walk has an exported method that writes. A sync.Pool's Get runs the func its
+	// New holds, which no argument hands it: each func the module stores in a pool's New, so a
+	// write there reports, and a New that writes nothing passes; and, in a tree of its own since Get
+	// runs every such func, a Get where a store there is one the census cannot follow reports.
 	{kind: "writes", form: "func-result-module-writer", check: ckWrites, tree: "writesfunc"},
 	{kind: "writes", form: "func-result-module-value", check: ckWrites, tree: "writesfunc"},
 	{kind: "writes", form: "func-parameter-module-value", check: ckWrites, tree: "writesfunc"},
 	{kind: "writes", form: "admitted-func-of-no-module-value", check: ckAdmitted, tree: "writesfunc"},
+	{kind: "writes", form: "pool-new-writes", check: ckWrites, tree: "writesfunc"},
+	{kind: "writes", form: "admitted-pool-new-writes-nothing", check: ckAdmitted, tree: "writesfunc"},
+	{kind: "writes", form: "pool-new-unread", check: ckWrites, tree: "writespool"},
 	// A method expression's first argument is its receiver, so the second is what its first
 	// parameter is handed: a module reader given bufio.Writer.ReadFrom's reader runs its Read, and a
 	// module buffer given as the receiver of the ReadFrom it takes from bufio.Writer is no reader.

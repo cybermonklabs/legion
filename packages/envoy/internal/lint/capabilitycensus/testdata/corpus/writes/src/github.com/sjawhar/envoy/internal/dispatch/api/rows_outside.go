@@ -2,8 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
-	"log/slog"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -131,27 +129,6 @@ func (s *server) putStepFile(ctx context.Context, step ruleStep) error {
 	return serverDeps.Files.Put(ctx, step.key, "text/plain", []byte(step.key))
 }
 
-// errStepMissing is the error a step's read answers where no step is held.
-var errStepMissing = errors.New("step missing")
-
-// stepGone is a step's absence, which errors.Is matches through its Is.
-type stepGone struct{ key string }
-
-func (gone stepGone) Error() string { return "step " + gone.key + " is gone" }
-
-// A write on the pool in the Is of a module error that a judge's errors.Is runs.
-// corpus: writes/errors-is-module-writer
-func (gone stepGone) Is(target error) bool {
-	_, _ = sharedPool.Exec(context.Background(), `insert into step_gone_checks (key) values ($1)`, gone.key)
-	return target == errStepMissing
-}
-
-// stepIsGone hands errors.Is a stepGone, whose Is errors runs.
-// corpus+: writes/errors-is-module-writer
-func (s *server) stepIsGone(step ruleStep) bool {
-	return errors.Is(stepGone{key: step.key}, errStepMissing)
-}
-
 // stepRepair repairs a step's row.
 type stepRepair struct{ key string }
 
@@ -174,26 +151,4 @@ func (log *stepDraftLog) Write(draft []byte) (int, error) {
 		return 0, err
 	}
 	return len(draft), nil
-}
-
-// stepLogHandler is the log handler a judge's logger hands each record.
-type stepLogHandler struct{ key string }
-
-func (handler *stepLogHandler) Enabled(context.Context, slog.Level) bool { return true }
-
-// A write on the pool in the Handle of a module log handler that a judge's slog.Logger runs.
-// corpus: writes/slog-handler-module-writer
-func (handler *stepLogHandler) Handle(ctx context.Context, record slog.Record) error {
-	_, err := sharedPool.Exec(ctx, `insert into step_logs (key, message) values ($1, $2)`, handler.key, record.Message)
-	return err
-}
-
-func (handler *stepLogHandler) WithAttrs([]slog.Attr) slog.Handler { return handler }
-
-func (handler *stepLogHandler) WithGroup(string) slog.Handler { return handler }
-
-// logStepJudged logs through a logger over a stepLogHandler, whose Handle slog runs.
-// corpus+: writes/slog-handler-module-writer
-func (s *server) logStepJudged(step ruleStep) {
-	slog.New(&stepLogHandler{key: step.key}).Info("step judged")
 }

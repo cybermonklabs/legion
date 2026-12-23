@@ -306,14 +306,12 @@ func (s *server) judgeSteps(ctx context.Context, q queryer, step ruleStep) (*rul
 	if err := lockStepSession(ctx, q, step.key); err != nil {
 		return nil, err
 	}
-	_ = s.stepIsGone(step)
 	if err := s.echoStep(step); err != nil {
 		return nil, err
 	}
 	if err := s.tapStep(step); err != nil {
 		return nil, err
 	}
-	s.logStepJudged(step)
 	if err := readStepCursor(ctx, q, step); err != nil {
 		return nil, err
 	}

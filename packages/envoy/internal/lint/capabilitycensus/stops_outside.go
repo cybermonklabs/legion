@@ -160,6 +160,8 @@ var resultOnly = map[string]string{
 	"time.NewTimer":                     inProcessReason,
 	"time.Ticker.Stop":                  inProcessReason,
 	"time.Timer.Stop":                   inProcessReason,
+	"compress/flate.NewWriter":          "it builds a compressor in memory that keeps the writer it is handed and writes nothing to it (compressor.init, deflate.go)",
+	"compress/gzip.NewWriterLevel":      "it builds a gzip writer in memory that keeps the writer it is handed and writes nothing to it (Writer.init, gzip.go)",
 	"crypto/hmac.New":                   "it builds a keyed hash in memory",
 	"crypto/hmac.Equal":                 "it compares two MACs in constant time",
 	"crypto/cipher.AEAD.Open":           "it decrypts and authenticates its argument into its result",
