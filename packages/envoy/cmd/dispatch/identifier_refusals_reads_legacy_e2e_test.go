@@ -261,7 +261,7 @@ func actRowSeedLegacyReaders(t *testing.T, w *identifierRoleStack) {
 
 	daemonTok := "actrow-daemon-" + actRowLegacyProject
 	daemonSess := ciphertoken.LegionDaemonSessionPrefix + actRowLegacyProject
-	w.Rig.broker.Says(daemonTok, ciphertoken.Introspection{
+	identifierBrokerSays(w.Rig.broker, daemonTok, ciphertoken.Introspection{
 		Active:       true,
 		Session:      daemonSess,
 		Person:       idRefPersonEmail,

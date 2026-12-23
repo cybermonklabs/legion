@@ -25,6 +25,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -1049,6 +1052,7 @@ var identifierJudgedTables = map[string]string{
 	"agent_tokens":              "r.id::text",
 	"agent_read_tokens":         "r.id::text",
 	"people":                    "r.email",
+	"session_owners":            "r.ctid::text",
 }
 
 // identifierOwnRowTables are the tables a Dispatch process's own background loops write on a
@@ -1063,10 +1067,41 @@ var identifierOwnRowTables = map[string]bool{"duty_holds": true, "duty_passes": 
 // compared set, by the credential's own value: the proof a DPoP request spends (dpop_proofs,
 // CheckAndSetDPoPProofUsed, the one writer, in store/dpop_proofs.go at W 6cece6d2 and
 // store/dpopreplay/dpop_proofs.go at B 222d669e and H), the last use a personal token
-// stamps (agent_tokens and agent_read_tokens, api/agent_tokens.go agentTokenUse) and the
+// stamps (agent_tokens and agent_read_tokens, api/agent_tokens.go agentTokenUse), the
 // confirmation a session cookie's sign-in renews once it has lapsed (people,
-// identifierSignInRefreshColumns).
-var identifierOwnRequestTables = map[string]bool{"dpop_proofs": true, "agent_tokens": true, "agent_read_tokens": true, "people": true}
+// identifierSignInRefreshColumns) and the tie of the session a broker token proves to the person it
+// names (session_owners, identifierSessionTieChanges). session_owners has no key, so its image
+// names a row by where it stands, which no write moves: the tie is written once and never changed.
+var identifierOwnRequestTables = map[string]bool{"dpop_proofs": true, "agent_tokens": true, "agent_read_tokens": true, "people": true, "session_owners": true}
+
+// identifierBrokerTie is what the verification of one broker token ties: the session the token
+// proves and the canonical login (model.CanonicalLogin) of the person it names, the pair
+// recordSessionToken writes to session_owners once no row holds it (api/broker_token.go:404 and
+// :624-649, access.TieSession at access/store.go:706-723, at B ccd91893 and H; W 6cece6d2 writes no
+// tie). Login is empty for a token that names no person or is a results token, which ties nothing
+// (:625).
+type identifierBrokerTie struct{ Session, Login string }
+
+// identifierBrokerTies is, by the SHA-256 of each token the stub broker answers, the tie its
+// verification writes (identifierBrokerSays).
+var (
+	identifierBrokerTiesMu sync.Mutex
+	identifierBrokerTies   = map[string]identifierBrokerTie{}
+)
+
+// identifierBrokerSays has broker answer token with answer and records the tie a process that
+// verifies the token writes, so the guard can tell the one row a presented token owes from any other
+// (identifierSessionTieChanges).
+func identifierBrokerSays(broker *ciphertokentest.StubBroker, token string, answer ciphertoken.Introspection) {
+	broker.Says(token, answer)
+	tie := identifierBrokerTie{Session: answer.Session}
+	if answer.Person != "" && answer.ProjectScope != ciphertoken.ProjectScopeResults {
+		tie.Login = model.CanonicalLogin(answer.Person)
+	}
+	identifierBrokerTiesMu.Lock()
+	defer identifierBrokerTiesMu.Unlock()
+	identifierBrokerTies[sha256HexString(token)] = tie
+}
 
 // identifierSignInRefreshColumns are the columns of people a session cookie's request writes, in
 // order. Its sign-in (identity.CookieIdentity.Login) confirms the person's membership
@@ -1420,9 +1455,13 @@ const (
 // token table (caseCompares), only last_used_at is judged here, the one column a token's use writes
 // (agentTokenUse, api/agent_tokens.go:45-48 at W 6cece6d2, B 222d669e and H): the comparison
 // judges every other column and every row the case's request added or deleted. A people row may
-// only take a sign-in refresh (identifierSignInRefreshProblems). Any other insert, delete or column
-// fails.
+// only take a sign-in refresh (identifierSignInRefreshProblems). A session_owners row is judged
+// whole by identifierSessionTieChanges, in or out of the compared set. Any other insert, delete or
+// column fails.
 func identifierOwnRequestRowChanges(table string, before, after map[string]map[string]any, span identifierAccessSpan, window identifierTimeWindow, caseCompares bool) []string {
+	if table == "session_owners" {
+		return identifierSessionTieChanges(before, after, span)
+	}
 	var violations []string
 	refuse := func(key, format string, args ...any) {
 		violations = append(violations, fmt.Sprintf("%s row %s ", table, key)+fmt.Sprintf(format, args...))
@@ -1513,6 +1552,63 @@ func identifierOwnRequestRowChanges(table string, before, after map[string]map[s
 				refuse(key, "last_used_at went backwards (before=%v after=%v)", old["last_used_at"], next["last_used_at"])
 			case !window.contains(used):
 				refuse(key, "last_used_at=%s outside the window %s..%s", used.Format(time.RFC3339Nano), window.Start.Format(time.RFC3339Nano), window.End.Format(time.RFC3339Nano))
+			}
+		}
+	}
+	return violations
+}
+
+// identifierSessionTieChanges is each write to session_owners between its rows before and after a
+// window that is not the tie a broker token presented in the window (span.Window) owes: the
+// verification of a token that names a person ties the session it proves to that person's
+// canonical login once, where no row holds the pair (identifierBrokerTie), on whatever route the
+// request takes and whether or not that route refuses it. So the window may add one row of a pair a
+// presented token ties, where no row before it held that pair. A second row of that pair, a row of
+// any other pair, a row of a token that names no person, a change and a delete each fail, named
+// by the row's key, never by its session or login.
+func identifierSessionTieChanges(before, after map[string]map[string]any, span identifierAccessSpan) []string {
+	owed := map[identifierBrokerTie]bool{}
+	identifierBrokerTiesMu.Lock()
+	for _, p := range span.Window {
+		if tie, ok := identifierBrokerTies[p.TokenSHA256]; ok && p.TokenSHA256 != "" && tie.Login != "" {
+			owed[tie] = true
+		}
+	}
+	identifierBrokerTiesMu.Unlock()
+	pair := func(row map[string]any) identifierBrokerTie {
+		session, _ := row["session_id"].(string)
+		login, _ := row["login"].(string)
+		return identifierBrokerTie{Session: session, Login: login}
+	}
+	held := map[identifierBrokerTie]bool{}
+	for _, row := range before {
+		held[pair(row)] = true
+	}
+	var violations []string
+	refuse := func(key, why string) {
+		violations = append(violations, fmt.Sprintf("session_owners row %s %s", key, why))
+	}
+	added := map[identifierBrokerTie]int{}
+	for _, key := range sortedMapKeys(before, after) {
+		old, had := before[key]
+		next, has := after[key]
+		switch {
+		case had && !has:
+			refuse(key, "deleted: a session's tie to its person is never taken back")
+		case had:
+			if !jsonEqualExact(old, next) {
+				refuse(key, "changed: a session's tie to its person is written once")
+			}
+		default:
+			tie := pair(next)
+			added[tie]++
+			switch {
+			case !owed[tie]:
+				refuse(key, "inserted, but no broker token naming a person that a request in the window presented ties that session to that login")
+			case held[tie]:
+				refuse(key, "inserted, though a row before the window already tied that session to that login")
+			case added[tie] > 1:
+				refuse(key, "inserted a second tie of one session to one login in the window")
 			}
 		}
 	}
@@ -4501,6 +4597,65 @@ func TestIdentifierEventHorizonRuleHoldsEachSideToItsOwnLog(t *testing.T) {
 			t.Error("a safe past the largest event id before the refusal passed")
 		}
 	})
+}
+
+// TestIdentifierSessionTieIsTheProvedSessionsOneRow holds identifierSessionTieChanges to the one
+// row a presented broker token's verification owes: a token naming a person ties its proved session
+// to that person's canonical login, so that one row added where none stood passes, through the
+// own-request rule as the guard calls it. A second row of that pair, a row of another pair, the row
+// of a token that names no person, a row of a pair a row before the window already held, a row no
+// presented token owes, a changed row and a deleted row each fail, named by the row's key alone.
+func TestIdentifierSessionTieIsTheProvedSessionsOneRow(t *testing.T) {
+	t.Parallel()
+	broker := ciphertokentest.NewStubBroker(t)
+	const person, service = "tie-control-person-token", "tie-control-service-token"
+	identifierBrokerSays(broker, person, ciphertoken.Introspection{Active: true, Session: "tie-control-session", Person: "Tie.Person@Example.com"})
+	identifierBrokerSays(broker, service, ciphertoken.Introspection{Active: true, Session: "tie-control-service-session", Service: "tie-control-service"})
+	presented := func(tokens ...string) identifierAccessSpan {
+		var span identifierAccessSpan
+		for _, token := range tokens {
+			span.Window = append(span.Window, identifierPresentation{TokenSHA256: sha256HexString(token)})
+		}
+		return span
+	}
+	tie := func(session, login string) map[string]any {
+		return map[string]any{"session_id": session, "login": login, "first_at": "2026-12-23T03:00:00Z"}
+	}
+	owed := tie("tie-control-session", "tie.person@example.com")
+	other := map[string]any{"session_id": "other-session", "login": "someone@example.com", "first_at": "2026-12-22T03:00:00Z"}
+	for _, c := range []struct {
+		name          string
+		before, after map[string]map[string]any
+		span          identifierAccessSpan
+		want          string
+	}{
+		{"the owed tie", map[string]map[string]any{"a": other}, map[string]map[string]any{"a": other, "b": owed}, presented(person), ""},
+		{"a second row of the owed pair", nil, map[string]map[string]any{"b": owed, "c": tie("tie-control-session", "tie.person@example.com")}, presented(person), "inserted a second tie"},
+		{"a row of another pair", nil, map[string]map[string]any{"b": tie("tie-control-session", "else@example.com")}, presented(person), "no broker token"},
+		{"a personless token's row", nil, map[string]map[string]any{"b": tie("tie-control-service-session", "tie-control-service")}, presented(service), "no broker token"},
+		{"a pair a row already held", map[string]map[string]any{"a": owed}, map[string]map[string]any{"a": owed, "b": tie("tie-control-session", "tie.person@example.com")}, presented(person), "already tied"},
+		{"a tie no request presented a token for", nil, map[string]map[string]any{"b": owed}, presented(), "no broker token"},
+		{"a changed row", map[string]map[string]any{"a": other}, map[string]map[string]any{"a": tie("other-session", "someone@example.com")}, presented(person), "changed"},
+		{"a deleted row", map[string]map[string]any{"a": other}, nil, presented(person), "deleted"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := identifierOwnRequestRowChanges("session_owners", c.before, c.after, c.span, identifierTimeWindow{}, true)
+			if c.want == "" {
+				if len(got) != 0 {
+					t.Fatalf("the owed tie must pass: %q", got)
+				}
+				return
+			}
+			if len(got) != 1 || !strings.HasPrefix(got[0], "session_owners row ") || !strings.Contains(got[0], c.want) {
+				t.Fatalf("want one violation naming the row and %q, got %q", c.want, got)
+			}
+			for _, value := range []string{"tie-control-session", "tie.person@example.com", "else@example.com"} {
+				if strings.Contains(got[0], value) {
+					t.Errorf("the violation names a session or a login: %q", got[0])
+				}
+			}
+		})
+	}
 }
 
 // TestIdentifierOwnRequestRuleBindsEachWriteToItsPresentation holds identifierOwnRequestRowChanges
