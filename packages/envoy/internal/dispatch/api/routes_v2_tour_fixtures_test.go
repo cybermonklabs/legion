@@ -117,7 +117,7 @@ func newRouteTour(t *testing.T) *routeTour {
 			routes[route.Method+" "+route.Pattern] = route
 		}
 	}
-	return &routeTour{
+	tour := &routeTour{
 		handler: handler, database: database, served: served, routes: routes,
 		listener: listener, github: github, secrets: secrets, brokerTokens: brokerTokens,
 		serviceTokens:  serviceTokens,
@@ -127,6 +127,10 @@ func newRouteTour(t *testing.T) *routeTour {
 		rewriteModel:   stand,
 		statements:     statements,
 	}
+	if _, err := database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now() + make_interval(secs => $2) where owner = $1`, "alice", runLeft(t).Seconds()); err != nil {
+		t.Fatalf("set the last use of the tour's personal tokens: %v", err)
+	}
+	return tour
 }
 
 type stampedCIStamps struct{}
