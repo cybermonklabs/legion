@@ -55,17 +55,23 @@ function acceptedTypedBlock(blockSchema: BlockSchema | undefined, written = fals
  * content fits their content rule: Milkdown drops a node whose content breaks its rule, silently
  * and with all its text, so checked against the ProseMirror `schema` the parse builds with, a
  * typed block whose content would not fit (a heading in a `paragraph+` block, or a drawn
- * directive's paragraphs after its list) is drawn as text too. Blocks are decided innermost first,
- * so a drawn block's lines are checked against its parent's rule in turn. Directives nest at most
- * `maxDirectiveNesting` (32) deep: an opener inside that many open directive containers is
- * already text from the tokenizer (./directive-container), so it reaches this transform as a line
- * of the paragraph it stands in and is drawn as that line. A typed block kept typed loses its
- * server attributes (`dropServerAttributes` says why). The lines are cut from the file without
- * one leading U+FEFF, which micromark drops before it counts the offsets the tree carries.
+ * directive's paragraphs after its list) is drawn as text too. A typed block whose type names its
+ * parents (a reading) stays typed only where a block of one of them holds it, and is drawn as
+ * text anywhere else, where Milkdown would refuse the whole body at its top or drop the quote,
+ * the list item or the footnote holding it with every word in it (`placed`). Blocks are decided
+ * innermost first, so a drawn block's lines are checked against its parent's rule in turn.
+ * Directives nest at most `maxDirectiveNesting` (32) deep: an opener inside that many open
+ * directive containers is already text from the tokenizer (./directive-container), so it reaches
+ * this transform as a line of the paragraph it stands in and is drawn as that line. A typed block
+ * kept typed loses its server attributes (`dropServerAttributes` says why). The lines are cut
+ * from the file without one leading U+FEFF, which micromark drops before it counts the offsets
+ * the tree carries.
  */
 export function remarkReadOnlyDirectives(blockSchema: BlockSchema | undefined, schema: Schema) {
   if (blockSchema !== undefined) validateBlockSchema(blockSchema);
-  const decide = remarkDecideTypedBlocks(schema, acceptedTypedBlock(blockSchema));
+  const decide = remarkDecideTypedBlocks(schema, acceptedTypedBlock(blockSchema), {
+    placed: true,
+  });
   return (tree: MdastNode, file: { toString(): string }): void => {
     decide(tree, file);
     if (blockSchema !== undefined && tree.children !== undefined) {

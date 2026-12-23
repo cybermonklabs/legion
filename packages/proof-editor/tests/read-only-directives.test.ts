@@ -493,3 +493,85 @@ test("a typed block's content rule as data takes exactly the children the schema
   }
   expect(disagreements).toEqual([]);
 });
+
+/** `node` as its block types and their words: a text block as its type and text, any other as
+ *  its type and its children's. */
+function shape(node: ProseMirrorNode): unknown[] {
+  if (node.isTextblock) return [node.type.name, node.textContent];
+  const children: unknown[] = [];
+  node.forEach((child) => {
+    children.push(shape(child));
+  });
+  return [node.type.name, ...children];
+}
+
+test("read-only draws a reading that no decision or ask holds as its lines, keeping the quote, the list item or the typed block it stands in and every word in it", async () => {
+  const proof = await createHeadlessProof({ blockSchema: serverBlockSchema, readOnly: true });
+  const lines = (...texts: string[]) => texts.map((text) => ["paragraph", text]);
+  const cases: [string, unknown[]][] = [
+    [
+      "Lead.\n\n> ::::decision{#d-1}\n> The decision.\n>\n> :::reading{#r-1}\n> The reading.\n> :::\n>\n> After.\n> ::::\n\nTail.",
+      [
+        "doc",
+        ["paragraph", "Lead."],
+        [
+          "blockquote",
+          ...lines(
+            "::::decision{#d-1}",
+            "The decision.",
+            ":::reading{#r-1}",
+            "The reading.",
+            ":::",
+            "After.",
+            "::::"
+          ),
+        ],
+        ["paragraph", "Tail."],
+      ],
+    ],
+    [
+      "Lead.\n\n- :::reading{#r-1}\n  The reading.\n  :::\n\nTail.",
+      [
+        "doc",
+        ["paragraph", "Lead."],
+        ["bullet_list", ["list_item", ...lines(":::reading{#r-1}", "The reading.", ":::")]],
+        ["paragraph", "Tail."],
+      ],
+    ],
+    [
+      ":::reading{#r-1}\nThe reading.\n:::\n\nTail.",
+      ["doc", ...lines(":::reading{#r-1}", "The reading.", ":::", "Tail.")],
+    ],
+    [
+      "::::check\nRan.\n\n:::reading{#r-1}\nThe reading.\n:::\n::::",
+      ["doc", ["check", ...lines("Ran.", ":::reading{#r-1}", "The reading.", ":::")]],
+    ],
+    [
+      ":::::decision{#d-1}\nThe decision.\n\n::::callout\n:::reading{#r-1}\nThe reading.\n:::\n::::\n:::::",
+      [
+        "doc",
+        [
+          "decision",
+          ["paragraph", "The decision."],
+          ["callout", ...lines(":::reading{#r-1}", "The reading.", ":::")],
+        ],
+      ],
+    ],
+    [
+      "::::decision{#d-1}\nThe decision.\n\n:::reading{#r-1}\nThe reading.\n:::\n::::",
+      [
+        "doc",
+        ["decision", ["paragraph", "The decision."], ["reading", ["paragraph", "The reading."]]],
+      ],
+    ],
+  ];
+  for (const [markdown, drawn] of cases) {
+    let parsed: unknown;
+    try {
+      parsed = shape(proof.parseMarkdown(markdown));
+    } catch (error) {
+      parsed = `refused: ${(error as Error).message}`;
+    }
+    expect({ markdown, parsed }).toEqual({ markdown, parsed: drawn });
+  }
+});

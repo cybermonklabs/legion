@@ -30,7 +30,7 @@ export function inlineWords(
 /** `text`, outside code and a link's words, with each reference in it drawn by its name. Only an
  *  address (`://`) can draw as other words than its own: a bare key names its issue by the key
  *  itself, so a run with no address is read for none, which a page of runs would pay for each. */
-export function namedText(text: string, naming: ReferenceNaming): string {
+function namedText(text: string, naming: ReferenceNaming): string {
   if (!text.includes("://")) return text;
   return nameReferences(text, naming, { addresses: [], named: [] }).words;
 }

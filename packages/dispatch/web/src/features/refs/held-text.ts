@@ -6,7 +6,7 @@ import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
 import { compiledBlockSchema } from "../doc/schema";
 import { NAMED_BY_IDENTITY, pointerWords } from "../doc/typed-block-drawing";
 import { CLOSE_TAG, characterReference, labelKey, OPEN_TAG } from "./held-text-characters";
-import { inlineWords, namedText } from "./held-text-inline";
+import { inlineWords } from "./held-text-inline";
 import type { ReferenceNameLookup, ReferenceNaming } from "./markdown-engine";
 import { isMermaidLanguage, MERMAID_SOURCE_SUMMARY } from "./mermaid-diagrams";
 
@@ -27,9 +27,7 @@ import { isMermaidLanguage, MERMAID_SOURCE_SUMMARY } from "./mermaid-diagrams";
  * closed one; a footnote draws its label where it is called and beside its note; a table's cells
  * stand a space apart; a typed block the renderer draws typed draws its header in place of its
  * fence lines, and any other directive's block its fence lines as written. A mark that opens
- * nothing stays, as the formatted body draws it. A text the renderer's parse refuses whole, as it
- * does one where a typed block that names its parents comes to stand at the text's top, draws as
- * its own characters, as the formatted body then draws it (`useRenderedMarkdown`'s fallback).
+ * nothing stays, as the formatted body draws it.
  *
  * `names` names the references the text holds, as a settled turn's full form names them once
  * their reads answer (`cachedReferenceNames`): a reference it names draws as that name, and every
@@ -47,9 +45,7 @@ export function heldWords(markdown: string, names?: ReferenceNameLookup): string
   const blocks = new HeldBlocks(naming, containers);
   for (let at = 0; at <= matterEnd; at += 1) blocks.push(lines[at], "written");
   for (let at = matterEnd + 1; at < lines.length; at += 1) blocks.read(withoutTabs(lines[at]));
-  const words = blocks.words();
-  if (words !== undefined) return words;
-  return naming === undefined ? markdown : namedText(markdown, naming);
+  return blocks.words();
 }
 
 const LINE_END = /\r\n?|\n/;
@@ -85,10 +81,10 @@ function withoutTabs(line: string): string {
  *  An item opened with nothing after its marker is `bare` until a line goes on in it, and `ended`
  *  once a blank line follows it so: no line after that is its own. A directive is `drawn` where
  *  the renderer may draw its block typed, its fence lines no words, which it does once its
- *  `children` fit its type's content rule; it keeps its `opening` line as written and the index
- *  of the held line that stands for it (`line`), the node types of the blocks it holds directly,
- *  in order, as the renderer's parse makes them (`children`), and the marker of the list they end
- *  with (`list`), whose next item is no child of its own. */
+ *  `children` fit its type's content rule and it stands where its type may (`placed`); it keeps
+ *  its `opening` line as written and the index of the held line that stands for it (`line`), the
+ *  blocks it holds directly, in order, as the renderer's parse makes them (`children`), and the
+ *  marker of the list they end with (`list`), whose next item is no child of its own. */
 type Container =
   | { kind: "quote" }
   | { kind: "item"; indent: number; bare: boolean; ended: boolean }
@@ -101,9 +97,29 @@ type Container =
       drawn: boolean;
       opening: string;
       line: number;
-      children: string[];
+      children: Child[];
       list: string | undefined;
     };
+
+/** A block a directive's block holds: its node type, or a typed block the renderer keeps typed
+ *  there, with the held lines of its header (`line`) and closing fence (`close`, none where the
+ *  text leaves it open), the lines as written they stand for (`opening`, `fence`) and the blocks
+ *  it holds, so that where it comes to stand in a block its type does not name it can draw as
+ *  text after all (`placed`). */
+type Child = string | TypedChild;
+
+type TypedChild = {
+  name: string;
+  line: number;
+  opening: string;
+  close: number | undefined;
+  fence: string;
+  children: Child[];
+};
+
+function childType(child: Child): string {
+  return typeof child === "string" ? child : child.name;
+}
 
 const NOTE_INDENT = 4;
 
@@ -220,9 +236,6 @@ class HeldBlocks {
   /** Whether the last line opened an item with nothing after its marker, so this line may hold
    *  the item's first words. */
   private bareItem = false;
-  /** Whether the renderer's parse refuses the whole text, as it does where a typed block that
-   *  names its parents comes to stand at the text's top (`endDirective`). */
-  private refused = false;
 
   constructor(
     private readonly naming: ReferenceNaming | undefined,
@@ -252,6 +265,8 @@ class HeldBlocks {
         return;
       }
       this.closeParagraph();
+      for (let at = this.containers.length - 1; at >= matched; at -= 1)
+        this.endDirective(at, undefined);
       this.containers.length = matched;
     }
     if (blank) {
@@ -513,10 +528,8 @@ class HeldBlocks {
    *  drawn as a typed block, by its header, or none for an ask, whose card draws only its words,
    *  where the schema takes its opener (`typedBlockRefusal`), until its content proves to break
    *  its rule (`endDirective`); otherwise as its fence lines around its words, as the renderer
-   *  draws a block the schema refuses. Where it stands decides nothing here, as it decides
-   *  nothing in the renderer's decision: a block whose type names parents and that no block of
-   *  them holds breaks the content rule of the block that holds it. A label is a paragraph the
-   *  block holds first. */
+   *  draws a block the schema refuses. Where it stands is decided as it ends (`endDirective`).
+   *  A label is a paragraph the block holds first. */
   private openDirective(open: RegExpExecArray, indent: number, opening: string): void {
     this.closeParagraph();
     const name = open[2];
@@ -554,33 +567,56 @@ class HeldBlocks {
   /** Ends the directive block at `index` in the containers, on its closing fence `fence` or with
    *  none, as one the text leaves open ends: one drawn as a typed block stays so where the blocks
    *  it holds fit its type's content rule (`contentFits`), as the renderer checks a block before
-   *  it builds it, and draws its fence lines as written otherwise, its opening line in place of
-   *  its header, as the renderer draws such a block. A directive block it stands in directly then
-   *  holds it, or the paragraphs of its fence lines around the blocks it held. Where it stands at
-   *  the text's top, a typed block whose type names parents, itself or one it held, leaves the
-   *  renderer's parse no top it can build, so the parse refuses the whole text. */
+   *  it builds it, and draws its fence lines as written otherwise (`drawnAsText`). Where it
+   *  stands then decides it, and the typed blocks it held where it draws as text (`placed`): a
+   *  directive block it stands in directly, or none. Such a block then holds it, or the
+   *  paragraphs of its fence lines around the blocks it held. */
   private endDirective(index: number, fence: string | undefined): void {
     const directive = this.containers[index];
     if (directive.kind !== "directive") return;
+    const block: TypedChild = {
+      children: directive.children,
+      close: fence === undefined ? undefined : this.lines.length,
+      fence: fence ?? "",
+      line: directive.line,
+      name: directive.name,
+      opening: directive.opening,
+    };
+    if (fence !== undefined) this.push("", "written");
     const typed =
-      directive.drawn && contentFits(compiledBlockSchema, directive.name, directive.children);
-    if (directive.drawn && !typed) this.lines[directive.line] = directive.opening;
-    if (fence !== undefined) this.push(typed ? "" : fence, "written");
-    if (index === 0) {
-      const standing = typed ? [directive.name] : directive.children;
-      if (standing.some((name) => BLOCK_TYPES.get(name)?.parents !== undefined)) {
-        this.refused = true;
-      }
-      return;
-    }
+      directive.drawn &&
+      contentFits(compiledBlockSchema, directive.name, directive.children.map(childType));
     const parent = this.containers[index - 1];
-    if (parent.kind !== "directive") return;
+    const holder = parent?.kind === "directive" ? parent.name : undefined;
+    const standing = this.placed(typed ? [block] : this.drawnAsText(block), holder);
+    if (parent?.kind !== "directive") return;
     parent.list = undefined;
-    if (typed) parent.children.push(directive.name);
-    else {
-      parent.children.push("paragraph", ...directive.children);
-      if (fence !== undefined) parent.children.push("paragraph");
-    }
+    parent.children.push(...standing);
+  }
+
+  /** `children`, standing directly in a directive block named `holder` (undefined for anything
+   *  else), each typed block among them whose type names its parents and not `holder` drawn as
+   *  text, as the renderer's read-only parse draws one: it can build such a block nowhere else.
+   *  The blocks one drawn so held then stand where it stood, so they are placed there in turn. */
+  private placed(children: Child[], holder: string | undefined): Child[] {
+    return children.flatMap((child) => {
+      if (typeof child === "string") return [child];
+      const parents = BLOCK_TYPES.get(child.name)?.parents ?? [];
+      if (parents.length === 0 || (holder !== undefined && parents.includes(holder))) {
+        return [child];
+      }
+      return this.placed(this.drawnAsText(child), holder);
+    });
+  }
+
+  /** Draws the directive block `block` as its fence lines as written, its opening line in place
+   *  of its header, as the renderer draws a block it does not build, and gives the blocks that
+   *  then stand in its place: the paragraphs of its fence lines around the blocks it held. */
+  private drawnAsText(block: TypedChild): Child[] {
+    this.lines[block.line] = block.opening;
+    if (block.close === undefined) return ["paragraph", ...block.children];
+    this.lines[block.close] = block.fence;
+    return ["paragraph", ...block.children, "paragraph"];
   }
 
   /** Notes a block of the node type `type` as the next the directive block it stands in directly
@@ -742,13 +778,12 @@ class HeldBlocks {
     }
   }
 
-  /** The held text's words, or undefined where the renderer's parse refuses the whole text. */
-  words(): string | undefined {
+  /** The held text's words. */
+  words(): string {
     const leaf = this.leaf;
     if (leaf.kind === "html") this.endHtml(leaf);
     this.closeParagraph();
     for (let at = this.containers.length - 1; at >= 0; at -= 1) this.endDirective(at, undefined);
-    if (this.refused) return undefined;
     const { kinds, lines } = this;
     if (leaf.kind === "fence" && leaf.summary >= 0) {
       lines.splice(leaf.summary, 1);

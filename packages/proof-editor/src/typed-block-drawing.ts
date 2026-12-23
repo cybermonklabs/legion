@@ -24,6 +24,9 @@ type TypedBlockDecision = {
   source: string;
   /** Whether `node` may stay a typed block; a refused one is drawn as text. */
   accepts(node: MdastNode): boolean;
+  /** Whether a typed block whose type names its parents stays typed only in a block of one of
+   *  them (`placedIn`). */
+  placed: boolean;
 };
 
 type ParseRule = { parseMarkdown?: { match(node: MdastNode): boolean } };
@@ -179,10 +182,11 @@ function drawDirective(node: MdastNode, children: MdastNode[], source: string): 
 /**
  * A container directive, its content first: a nested directive drawn as text may leave content
  * this block's rule refuses, so the block is kept typed only when `accepts` takes it and its
- * processed content fits, and drawn otherwise.
+ * processed content fits, and drawn otherwise. Its content is decided as standing in it, so a
+ * block whose type names this one as a parent stays typed there.
  */
 function decideDirective(node: MdastNode, decision: TypedBlockDecision): MdastNode[] {
-  const children = decideTypedBlocks(node.children ?? [], decision);
+  const children = decideTypedBlocks(node.children ?? [], decision, node.name);
   if (decision.accepts(node) && fitsContentRule(decision.schema, node.name ?? "", children)) {
     return [{ ...node, children }];
   }
@@ -193,26 +197,64 @@ function decideDirective(node: MdastNode, decision: TypedBlockDecision): MdastNo
  * `nodes` with each container directive, at any depth, decided innermost first: kept a typed
  * block when `accepts` takes it and its processed content fits its ProseMirror content rule, or
  * drawn in place as its literal fence lines around its formatted content, so a drawn block's
- * lines are checked against its parent's rule in turn. The parse's nodes are left as they are,
- * so a directive drawn later reads its own children rather than the paragraphs drawn in their
- * place.
+ * lines are checked against its parent's rule in turn. `holder` is the typed block the nodes
+ * stand in directly, undefined for the document and for any other block, where the decision
+ * places blocks by it (`placedIn`). The parse's nodes are left as they are, so a directive drawn
+ * later reads its own children rather than the paragraphs drawn in their place.
  */
-function decideTypedBlocks(nodes: MdastNode[], decision: TypedBlockDecision): MdastNode[] {
+function decideTypedBlocks(
+  nodes: MdastNode[],
+  decision: TypedBlockDecision,
+  holder: string | undefined
+): MdastNode[] {
   return nodes.flatMap((node) => {
-    if (node.type === "containerDirective") return decideDirective(node, decision);
+    if (node.type === "containerDirective") {
+      return placedIn(decideDirective(node, decision), holder, decision);
+    }
     if (node.children === undefined) return [node];
-    return [{ ...node, children: decideTypedBlocks(node.children, decision) }];
+    return [{ ...node, children: decideTypedBlocks(node.children, decision, undefined) }];
   });
 }
 
-export function remarkDecideTypedBlocks(schema: Schema, accepts: (node: MdastNode) => boolean) {
+/**
+ * `nodes`, standing directly in a directive block named `holder` (undefined for anything else),
+ * each typed block among them whose type names its parents and not `holder` drawn as text, where
+ * the decision places such blocks (`placed`). Milkdown can build such a block nowhere else: at
+ * the document's top the parse refuses the whole body, and in a quote, a list item or a footnote
+ * it drops the block that holds it with every word in it. A block drawn so leaves the blocks it
+ * held to stand where it stood, so they are placed again there.
+ */
+function placedIn(
+  nodes: MdastNode[],
+  holder: string | undefined,
+  decision: TypedBlockDecision
+): MdastNode[] {
+  if (!decision.placed) return nodes;
+  return nodes.flatMap((node) => {
+    if (node.type !== "containerDirective") return [node];
+    const parents = decision.schema.nodes[node.name ?? ""]?.spec.parents as
+      | readonly string[]
+      | undefined;
+    if (parents === undefined || (holder !== undefined && parents.includes(holder))) return [node];
+    return placedIn(drawDirective(node, node.children ?? [], decision.source), holder, decision);
+  });
+}
+
+/** The parse step that decides each container directive (`decideTypedBlocks`), `accepts` being
+ *  the block schema's take on one; with `placed`, a typed block whose type names its parents
+ *  stays typed only in a block of one of them (`placedIn`). */
+export function remarkDecideTypedBlocks(
+  schema: Schema,
+  accepts: (node: MdastNode) => boolean,
+  { placed = false }: { readonly placed?: boolean } = {}
+) {
   return (tree: MdastNode, file: { toString(): string }): void => {
     if (tree.children !== undefined) {
-      tree.children = decideTypedBlocks(tree.children, {
-        schema,
-        source: markdownSource(file),
-        accepts,
-      });
+      tree.children = decideTypedBlocks(
+        tree.children,
+        { accepts, placed, schema, source: markdownSource(file) },
+        undefined
+      );
     }
   };
 }

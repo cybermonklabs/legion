@@ -67,18 +67,13 @@ function wordsOf(text: string): string[] {
 }
 
 /** The words the full form shows for `markdown`: Dispatch's renderer with a turn's text props
- *  (`MarkdownText`), once it has drawn `figures` Mermaid figures, formatted, or as its own
- *  characters where `source` says its parse refuses it. Without `cache` its references are unread
- *  (`resolveReferences: false`), so a reference reads as its written words, as it does in the
- *  held text with no lookup; with `cache` they resolve against what it holds, as a settled turn's
- *  do. */
+ *  (`MarkdownText`), formatted, once it has drawn `figures` Mermaid figures. Without `cache` its
+ *  references are unread (`resolveReferences: false`), so a reference reads as its written words,
+ *  as it does in the held text with no lookup; with `cache` they resolve against what it holds,
+ *  as a settled turn's do. */
 async function fullWords(
   markdown: string,
-  {
-    cache,
-    figures = 0,
-    source = false,
-  }: { cache?: QueryClient; figures?: number; source?: boolean } = {}
+  { cache, figures = 0 }: { cache?: QueryClient; figures?: number } = {}
 ): Promise<string[]> {
   const view = renderWithQueries(
     createElement(MarkdownBody, {
@@ -106,7 +101,7 @@ async function fullWords(
       expect(body.hasAttribute("data-markdown-pending")).toBe(false);
       expect(body.querySelectorAll("figure.dispatch-mermaid")).toHaveLength(figures);
     });
-    expect(body.hasAttribute("data-markdown-source")).toBe(source);
+    expect(body.hasAttribute("data-markdown-source")).toBe(false);
     return wordsOf(drawnText(body));
   } finally {
     view.unmount();
@@ -334,6 +329,38 @@ const CASES: readonly (readonly [string, string])[] = [
     "a typed block whose content breaks its rule draws its fence lines, and the block holding it stays typed",
     "::::callout\n:::check\n# Ran\n:::\n::::",
   ],
+  [
+    "a decision whose content breaks its rule draws the reading it holds as its lines",
+    "::::decision{#d-1}\nThe **decision**.\n\n:::reading{#r-1}\nThe reading.\n:::\n\nAfter.\n::::",
+  ],
+  [
+    "a reading in a block whose type it does not name draws as its lines, that block kept typed",
+    "::::check\nRan **now**.\n\n:::reading{#r-1}\nThe reading.\n:::\n::::\n\nTail.",
+  ],
+  [
+    "a reading in a callout inside a decision draws as its lines, the callout and the decision kept typed",
+    ":::::decision{#d-1}\nThe decision.\n\n::::callout\n:::reading{#r-1}\nThe **reading**.\n:::\n::::\n:::::",
+  ],
+  [
+    "a reading at the text's top draws as its lines",
+    ":::reading{#r-1}\nThe **reading**.\n:::\n\nTail.",
+  ],
+  [
+    "a decision whose content breaks its rule in a quote draws the reading it holds as its lines, the quote and its words kept",
+    "Lead.\n\n> ::::decision{#d-1}\n> The **decision**.\n>\n> :::reading{#r-1}\n> The reading.\n> :::\n>\n> After.\n> ::::\n\nTail.",
+  ],
+  [
+    "a reading a quote's end leaves open draws as its lines",
+    "Lead.\n\n> :::reading{#r-1}\n> The **reading**.\n\nTail.",
+  ],
+  [
+    "a typed block whose content breaks its rule, left open by a list item's end, draws its opening line",
+    "- :::check\n  # Ran **now**\n\nTail.",
+  ],
+  [
+    "a reading in a list item draws as its lines, the list item and its words kept",
+    "Lead.\n\n- :::reading{#r-1}\n  The **reading**.\n  :::\n\nTail.",
+  ],
   ["CRLF line ends are line ends", "a\r\n**b**\r\n\r\n- c\r\n```\r\n**d**\r\n```"],
   ["tabs indent code and part words", "\tcode **tab**\n\npara\twith **tab**\n-\titem"],
   [
@@ -384,26 +411,6 @@ const CASES: readonly (readonly [string, string])[] = [
 for (const [name, markdown] of CASES) {
   test(`held text shows the words of the full form: ${name}`, async () => {
     expect(wordsOf(heldWords(markdown))).toEqual(await fullWords(markdown));
-  });
-}
-
-/** Texts the renderer's parse refuses whole, which the full form draws as their own characters:
- *  each leaves a reading, whose type names its parents, at the text's top. */
-const REFUSED_TEXT: readonly (readonly [string, string])[] = [
-  [
-    "a decision whose content breaks its rule leaves the reading it holds at the text's top",
-    "::::decision{#d-1}\nThe **decision**.\n\n:::reading{#r-1}\nThe reading.\n:::\n\nAfter.\n::::",
-  ],
-  [
-    "a reading breaks the rule of a block whose type it does not name, which leaves it at the top",
-    "::::check\nRan **now**.\n\n:::reading{#r-1}\nThe reading.\n:::\n::::\n\nTail.",
-  ],
-  ["a reading stands at the text's top", ":::reading{#r-1}\nThe **reading**.\n:::\n\nTail."],
-];
-
-for (const [name, markdown] of REFUSED_TEXT) {
-  test(`held text shows the words of the full form, as its own characters where the renderer refuses it: ${name}`, async () => {
-    expect(wordsOf(heldWords(markdown))).toEqual(await fullWords(markdown, { source: true }));
   });
 }
 
