@@ -44,3 +44,6 @@ import Engine.Proofs.R9.WakeReplayRound
 import Engine.Proofs.R9.WakeService
 import Engine.Proofs.R9.DrainQueueSupport
 import Engine.Proofs.R9.WakeReplayCarry
+import Engine.Proofs.R9.WakeReplaySender
+import Engine.Proofs.R9.WakeReplayScope
+import Engine.Proofs.R9.WakeTrackedPrefix

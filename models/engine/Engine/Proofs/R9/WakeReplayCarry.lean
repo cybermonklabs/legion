@@ -52,14 +52,16 @@ theorem answerCarryCoversFrozenCut (d : NativeDutyDrain.State) (before after : T
     · rintro (invalid | impossible)
       · exact notInvalidated invalid
       · cases impossible
-  refine ⟨.carry debt debt (by simpa using cut (.work answerOwed)) openNow
+  refine ⟨.carry debt debt (by
+    change carried.cut after i .a2 epoch (.work answerOwed) = some debt
+    rw [cut, ite_eq_left rfl]) openNow
     ⟨rfl, rfl, rfl, fun _ same => same⟩, ⟨?_, ?_⟩, resolved⟩
   · intro duty stored found
     by_cases same : duty = .work answerOwed
     · subst duty
       rw [resolved]
       rfl
-    · rw [cut, if_neg same] at found
+    · rw [cut, ite_eq_right same] at found
       cases found
   · intro duty record found
     by_cases same : duty = .work answerOwed
