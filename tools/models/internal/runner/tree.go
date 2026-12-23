@@ -88,7 +88,12 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 		}
 		paths = append(paths, manifest.Path, ".bazelversion", "go.work", "go.work.sum")
 		if manifest.RegularFile(filepath.Join(s.Root, manifest.Path)) {
-			inputs, err := manifest.ValidationInputs(ctx, s.Root)
+			var inputs []string
+			if s.options.DeclaredInputLeg != nil {
+				inputs, err = manifest.ValidationInputsForModel(ctx, s.Root, model.ID)
+			} else {
+				inputs, err = manifest.ValidationInputs(ctx, s.Root)
+			}
 			if err != nil {
 				return "", err
 			}

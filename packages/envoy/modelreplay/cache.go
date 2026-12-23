@@ -159,6 +159,17 @@ func (q QuintRunner) resolvedSources(t testing.TB, cache, main string) ([]source
 		if remembered, ok := q.rememberedSources(memo); ok {
 			return remembered, nil
 		}
+		lock, err := os.OpenFile(memo+".lock", os.O_CREATE|os.O_RDWR, 0o644)
+		if err != nil {
+			return nil, err
+		}
+		defer lock.Close()
+		if err := lockTraceCache(t, lock); err != nil {
+			return nil, fmt.Errorf("lock Quint source memo: %w", err)
+		}
+		if remembered, ok := q.rememberedSources(memo); ok {
+			return remembered, nil
+		}
 	}
 	files, err := q.quintSources(t, path)
 	if err != nil {

@@ -34,9 +34,7 @@ func TestMergeStateAgreesWithTheModel(t *testing.T) {
 	}
 	t.Logf("Quint replay seed=%s, traces=%d, samples=%d, steps=%d", opts.Seed, opts.Traces, opts.Samples, opts.Steps)
 	runner := modelreplay.Quint(t)
-	replayed, decided := 0, 0
-	taken := map[string]int{}
-	for _, fixture := range []struct {
+	fixtures := []struct {
 		options modelreplay.RunOptions
 		states  int
 	}{
@@ -45,27 +43,52 @@ func TestMergeStateAgreesWithTheModel(t *testing.T) {
 		{modelreplay.RunOptions{Main: opts.Main, Module: "stall_notice_envoy_compacted_confirmation_replay", Seed: opts.Seed, Traces: 1, Samples: 1, Steps: 23}, 24},
 		{modelreplay.RunOptions{Main: opts.Main, Module: "stall_notice_envoy_unread_expiry_replay", Seed: opts.Seed, Traces: 1, Samples: 1, Steps: 17}, 18},
 		{opts, 0},
-	} {
-		traces := runner.Run(t, fixture.options)
-		if len(traces) != fixture.options.Traces {
-			t.Fatalf("%s returned %d traces, want %d", fixture.options.Module, len(traces), fixture.options.Traces)
+	}
+	type replayResult struct {
+		replayed, decided int
+		taken             map[string]int
+	}
+	results := make([]replayResult, len(fixtures))
+	if !t.Run("fixtures", func(t *testing.T) {
+		for i, fixture := range fixtures {
+			t.Run(fixture.options.Module, func(t *testing.T) {
+				t.Parallel()
+				traces := runner.Run(t, fixture.options)
+				if len(traces) != fixture.options.Traces {
+					t.Fatalf("%s returned %d traces, want %d", fixture.options.Module, len(traces), fixture.options.Traces)
+				}
+				result := &results[i]
+				result.taken = make(map[string]int)
+				for _, trace := range traces {
+					if fixture.states != 0 && len(trace.States) != fixture.states {
+						t.Fatalf("%s stopped early: states=%d, want %d", fixture.options.Module, len(trace.States), fixture.states)
+					}
+					for _, state := range trace.States {
+						result.taken[state.Action]++
+					}
+					if !t.Run(trace.Name, func(t *testing.T) {
+						w := newWorld(t)
+						modelreplay.Replay(t, trace, func(state modelreplay.State) error {
+							return w.step(t.Context(), state)
+						})
+						result.decided += w.published
+					}) {
+						return
+					}
+					result.replayed++
+				}
+			})
 		}
-		for _, trace := range traces {
-			if fixture.states != 0 && len(trace.States) != fixture.states {
-				t.Fatalf("%s stopped early: states=%d, want %d", fixture.options.Module, len(trace.States), fixture.states)
-			}
-			for _, state := range trace.States {
-				taken[state.Action]++
-			}
-			var w *world
-			if !t.Run(trace.Name, func(t *testing.T) {
-				w = newWorld(t)
-				modelreplay.Replay(t, trace, w.step)
-			}) {
-				return
-			}
-			replayed++
-			decided += w.published
+	}) {
+		return
+	}
+	replayed, decided := 0, 0
+	taken := map[string]int{}
+	for _, result := range results {
+		replayed += result.replayed
+		decided += result.decided
+		for action, count := range result.taken {
+			taken[action] += count
 		}
 	}
 	for _, action := range []string{"publish", "crashOnPublish", "copyToLateSubscriber", "applyBaseEvent", "scan", "tick", "readPass", "applyPass", "deliver", "merge", "closedRetentionPasses", "prune"} {
@@ -211,10 +234,9 @@ func (w *world) MergeStates(ctx context.Context, owner, repo string, numbers []s
 	return ParseAnswer(owner, repo, numbers, body)
 }
 
-func (w *world) step(state modelreplay.State) error {
+func (w *world) step(ctx context.Context, state modelreplay.State) error {
 	defer func() { w.prev = state.Vars }()
 	name, _ := pick(state.NondetPicks, "i")
-	ctx := context.Background()
 	switch state.Action {
 	case "init", "pushHead", "pushHeadWith", "returnHead", "pushBase", "compute", "sameHeadEvent", "close", "merge", "reopen",
 		"offline", "online", "leave", "subscribe", "stutter":

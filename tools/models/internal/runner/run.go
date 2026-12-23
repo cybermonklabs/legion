@@ -33,6 +33,7 @@ type Options struct {
 	Seed                   string
 	RunNumber              uint64
 	EnforceLimit           bool
+	DeclaredInputLeg       *selection.Leg
 }
 
 type Runner struct {
@@ -72,6 +73,15 @@ func (r Runner) Run(ctx context.Context, models []selection.Model, options Optio
 		s.work = work
 		defer s.server.stop()
 		s.env = checker.Environment()
+		if leg := options.DeclaredInputLeg; leg != nil {
+			s.env["MODELS_JAVA"] = "0"
+			if leg.Java {
+				s.env["MODELS_JAVA"] = "1"
+			}
+			if !leg.Postgres {
+				s.env["LEGION_TEST_PG_DSN"], s.env["DISPATCH_TEST_DATABASE_URL"] = "", ""
+			}
+		}
 		s.env["NO_COLOR"], s.env["FORCE_COLOR"] = "1", "0"
 		if slices.ContainsFunc(models, func(m selection.Model) bool { return m.Kind == "quint" }) {
 			var settings map[string]string
