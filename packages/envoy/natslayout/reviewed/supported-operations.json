@@ -379,6 +379,12 @@
   {
     "kind": "webhook-listener",
     "operation": "stored-publish",
+    "subject": "notifications.github.acme.repo.ci.receipt",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
     "subject": "notifications.ci.acme.repo.workflow_run",
     "crosses": true
   },

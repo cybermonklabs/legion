@@ -66,9 +66,13 @@ envoy_packages=(
   listenerwire
   listenfd
   mergegroupcancel
+  natscensus
   natsconn
   natscred
   natsgrant
+  natslayout
+  natslayout/reviewed
+  natslayout/verify
   natsurl
   natsversion
   natsversion/cmd/natsfloor
@@ -82,6 +86,7 @@ envoy_packages=(
 infra_packages=(
   aws
   aws/rendering
+  barrierread
   buckets
   cmd/envoy-infra
   cmd/pulumi-resource-envoy-infra
