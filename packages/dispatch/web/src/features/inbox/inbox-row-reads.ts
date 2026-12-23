@@ -152,12 +152,7 @@ function startDecisionDocumentReads(
   open?: InboxOpenTiming
 ): void {
   const issueKey = ask.issue_key;
-  if (issueKey !== null) {
-    startPressRead(client, {
-      ...issueQuery(issueKey),
-      queryFn: ({ signal }) => api.getIssue(issueKey, signal),
-    });
-  }
+  if (issueKey !== null) startPressRead(client, issueQuery(issueKey, false, { cancelable: true }));
   let queryHash: string;
   const options = client.defaultQueryOptions(
     decisionReadinessQuery(ask.block_artifact.id, ask.block_id, (request) =>

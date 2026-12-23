@@ -2342,6 +2342,9 @@ test("a column j from one decision question to another of the same issue keeps t
       }
       const landed = visit.lastPress();
       expect(issueReads()).toBe(1);
+      const issueRead = issues.mock.calls.find(([key]) => key === "CORE-7");
+      expect(issueRead?.[1]).toEqual({ artifacts: "documents", versions: "latest" });
+      expect(issueRead?.[2]?.aborted).toBe(false);
       expect(queryClient.getQueryState(issueQuery("CORE-7").queryKey)?.fetchStatus).toBe(
         "fetching"
       );

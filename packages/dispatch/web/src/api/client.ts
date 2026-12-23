@@ -1405,8 +1405,8 @@ export class DispatchApiClient {
     return this.post("/api/v1/issues", {}, input, bounds);
   }
 
-  getIssue(key: string, signal?: AbortSignal) {
-    return this.read("/api/v1/issues/{key}", { key }, undefined, { signal });
+  getIssue(key: string, query?: Query<"/api/v1/issues/{key}", "get">, signal?: AbortSignal) {
+    return this.read("/api/v1/issues/{key}", { key }, query, { signal });
   }
 
   getIssueMap(key: string) {
@@ -1842,6 +1842,18 @@ export class DispatchApiClient {
 
   listArtifacts(key: string, query?: Query<"/api/v1/issues/{key}/artifacts", "get">) {
     return this.read("/api/v1/issues/{key}/artifacts", { key }, query);
+  }
+
+  getIssueArtifact(key: string, slug: string) {
+    return this.read("/api/v1/issues/{key}/artifacts/{slug}", { key, slug });
+  }
+
+  listArtifactVersions(id: string, offset: number) {
+    return this.read(
+      "/api/v2/artifacts/{id}/versions",
+      { id },
+      { limit: 50, offset, sort: "-number" }
+    );
   }
 
   listProjectArtifacts(key: string, query?: Query<"/api/v1/projects/{key}/artifacts", "get">) {
