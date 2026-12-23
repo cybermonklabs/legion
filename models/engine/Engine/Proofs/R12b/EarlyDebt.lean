@@ -141,4 +141,164 @@ theorem wakeDebtCanBeDecided (merge : OpaqueMerge.State) (faulty : Bool) :
 #print axioms wakeDebtDecided
 #print axioms wakeDebtCanBeDecided
 
+private def workerStart : TimedFleet.Event := .worker debtKey 9
+private def pendingWorker : Attempt := ⟨debtKey, .worker, .pending⟩
+private def liveWorker : Attempt := ⟨debtKey, .worker, .running⟩
+private def workerTicket : StartClock := ⟨debtKey, .worker, 1⟩
+
+private def wakeWorkerPending (merge : OpaqueMerge.State) (faulty : Bool) :=
+  let s := wakeDebtDecided merge faulty
+  let f := updateWorld s { (world s) with daemon := { (world s).daemon with
+    attempts := put (world s).daemon.attempts 9 (some pendingWorker) } }
+  capture s workerStart { f with starts := put f.starts 9 (some workerTicket) }
+
+private theorem workerStaged (merge : OpaqueMerge.State) (faulty : Bool) :
+    RuleRunner.Step (rules faulty) (wakeDebtDecided merge faulty) .daemon (.fleet workerStart)
+      (wakeWorkerPending merge faulty) := by
+  let s := wakeDebtDecided merge faulty
+  let t := (wakeWorkerPending merge faulty).fleet
+  have core : TimedFleet.Step s.fleet .daemon workerStart t := by
+    cases faulty <;>
+      exact .worker _ debtKey 9 _ (.engine _ _ _ _ (.workerIntent _ debtKey 9 parent workerRequest work
+        rfl rfl (Or.inl rfl) (List.mem_cons_self ..) rfl rfl rfl rfl) trivial
+        ⟨⟨0, rfl⟩, ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩⟩) rfl rfl
+  have source : RuleRunner.currentWorkerAuthorization s.native.drain s.fleet debtKey 9 := by
+    cases faulty <;> exact ⟨workerRequest, work, rfl, rfl, rfl, parent, 4, decision,
+      rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  have drain : (rules faulty).permitsDrainFleet s workerStart t := by
+    cases faulty <;> refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    all_goals rintro i ⟨kind, id⟩
+    all_goals first
+      | (intro wrote
+         change NativeDrain.captureCommit s.fleet t workerStart i (kind, id) = true at wrote
+         cases kind <;> cases wrote)
+      | (intro effect captured; cases kind <;> try cases captured
+         change (if decide (9 = id ∧ 0 = i ∧ s.fleet.starts id = none) &&
+           (t.starts id).any (fun ticket => decide (ticket.key = debtKey)) then _ else none) = some effect at captured
+         by_cases atId : id = 9
+         · subst id
+           by_cases atIssue : i = 0
+           · subst i
+             have exactEffect : (⟨9, .start, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj captured
+             subst effect
+             exact ⟨rfl, rfl, parent, rfl, (by intro h; cases h), rfl, rfl, rfl, rfl⟩
+           · simp [Ne.symm atIssue] at captured
+         · simp [Ne.symm atId] at captured)
+  cases faulty <;> exact .fleet _ (.native core) (by intro _ h; cases h) rfl trivial (Or.inl rfl)
+    ⟨trivial, trivial, (rules _).permitsEpochZero _ _ rfl,
+      Or.inl ⟨parent, rfl, rfl, rfl, rfl, rfl⟩, Or.inl source⟩ drain
+
+private def wakeWorkerSent (merge : OpaqueMerge.State) (faulty : Bool) :=
+  let s := wakeWorkerPending merge faulty
+  let f := updateWorld s { (world s) with daemon := { (world s).daemon with
+    runtimeOutbox := put (world s).daemon.runtimeOutbox 9 (some debtKey) } }
+  capture s (.send 9) { f with sent := put f.sent 9 (some ()) }
+
+private theorem workerSent (merge : OpaqueMerge.State) (faulty : Bool) :
+    RuleRunner.Step (rules faulty) (wakeWorkerPending merge faulty) .daemon (.fleet (.send 9))
+      (wakeWorkerSent merge faulty) := by
+  let s := wakeWorkerPending merge faulty
+  let t := (wakeWorkerSent merge faulty).fleet
+  have core : TimedFleet.Step s.fleet .daemon (.send 9) t := by
+    cases faulty <;> exact .send _ _ workerTicket _ ⟨rfl, rfl, rfl⟩
+      (.engine _ _ _ _ (.engine _ _ _ _ (.sendStart _ 9 pendingWorker parent rfl rfl rfl rfl) rfl)
+        trivial ⟨0, rfl⟩)
+  have drain : (rules faulty).permitsDrainFleet s (.send 9) t := by
+    cases faulty <;> refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    all_goals rintro i ⟨kind, id⟩
+    all_goals first
+      | (intro effect queued; cases kind <;> try cases queued
+         by_cases atId : id = 9
+         · subst id
+           by_cases atIssue : i = 0
+           · subst i
+             have exactEffect : (⟨9, .executionGrant, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect :=
+               Option.some.inj queued
+             subst effect
+             exact ⟨rfl, rfl, parent, rfl, (by intro h; cases h), rfl, rfl, rfl, rfl⟩
+           · have pending : (NativeDrain.world s.fleet).daemon.attempts 9 = some pendingWorker := rfl
+             simp only [NativeDrain.captureQueue, pending] at queued
+             cases old : (s.native.drain.rows i).effects (.start, 9) <;>
+               simp [old, debtKey, pendingWorker, Ne.symm atIssue] at queued
+         · simp [NativeDrain.captureQueue, atId] at queued)
+      | (intro wrote; cases kind <;> try cases wrote
+         by_cases atId : id = 9
+         · subst id
+           have atIssue : i = 0 := by
+             change decide (0 = i ∧ some debtKey = some debtKey) = true at wrote
+             simpa [eq_comm] using wrote
+           subst i
+           refine ⟨?_, fun _ => rfl⟩
+           intro effect found
+           have exactEffect : (⟨9, .start, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj found
+           subst effect
+           exact ⟨parent, rfl, Or.inl ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+         · simp [NativeDrain.captureCommit, Ne.symm atId] at wrote)
+  cases faulty <;> refine .fleet _ (.native core) (by intro _ h; cases h) rfl (Or.inl rfl) (Or.inl rfl)
+    ⟨trivial, trivial, ?_⟩ drain
+  all_goals
+    intro a found
+    have same : pendingWorker = a := Option.some.inj found
+    subst a
+    exact ⟨Or.inl ⟨parent, rfl, rfl, Or.inl rfl⟩, (rules _).permitsEpochZero _ _ rfl⟩
+
+private def wakeWorkerBuffered (merge : OpaqueMerge.State) (faulty : Bool) :=
+  let s := wakeWorkerSent merge faulty
+  { s with native := s.native.ingest s.fleet.now (.ready 9) }
+
+private def wakeWorkerWorld (merge : OpaqueMerge.State) (faulty : Bool) : World :=
+  let w := world (wakeWorkerBuffered merge faulty)
+  { w with daemon := { w.daemon with
+    attempts := put w.daemon.attempts 9 (some liveWorker)
+    workerOutbox := w.daemon.emitWorkerTurn 9 .worker } }
+
+def wakeWorkerRunning (merge : OpaqueMerge.State) (faulty : Bool) : RuleRunner.State :=
+  let s := wakeWorkerBuffered merge faulty
+  let f := NativeTiming.acceptReady s.fleet 9 workerTicket (wakeWorkerWorld merge faulty)
+  { s with fleet := f, native := { s.native.captureFleet s.fleet (.connected 9) f with pendingInput := none } }
+
+private theorem workerReady (merge : OpaqueMerge.State) (faulty : Bool) :
+    RuleRunner.Step (rules faulty) (wakeWorkerBuffered merge faulty) .daemon (.acceptReady 9)
+      (wakeWorkerRunning merge faulty) := by
+  let s := wakeWorkerBuffered merge faulty
+  let f := (wakeWorkerRunning merge faulty).fleet
+  have actual : Move (world s) .daemon (.receiveRunning 9) (wakeWorkerWorld merge faulty) := by
+    cases faulty <;> exact .receiveRunning _ _ pendingWorker parent rfl rfl rfl rfl rfl
+  have drain : (rules faulty).permitsDrainFleet s (.connected 9) f := by
+    cases faulty <;> refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    all_goals rintro i ⟨kind, id⟩
+    all_goals first
+      | (intro _ queued; cases kind <;> cases queued)
+      | (intro wrote; cases kind <;> try cases wrote
+         by_cases atId : id = 9
+         · subst id
+           have atIssue : i = 0 := by
+             change decide (0 = i ∧ some liveWorker = some liveWorker) = true at wrote
+             simpa [eq_comm] using wrote
+           subst i
+           refine ⟨?_, fun _ => rfl⟩
+           intro effect found
+           have exactEffect : (⟨9, .executionGrant, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect :=
+             Option.some.inj found
+           subst effect
+           exact ⟨parent, rfl, Or.inl ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+         · simp [NativeDrain.captureCommit, Ne.symm atId] at wrote)
+  cases faulty <;> exact .acceptReady _ _ _ _ rfl ⟨rfl, rfl, rfl⟩ rfl
+    ⟨Or.inl ⟨parent, rfl, rfl, Or.inl rfl⟩, Or.inr ((rules _).permitsEpochZero _ _ rfl)⟩
+    (by decide) actual (by intro _ h; cases h) drain
+
+def wakeWorkerFinished (merge : OpaqueMerge.State) (faulty : Bool) : RuleRunner.State :=
+  AttemptEnd.state (wakeWorkerRunning merge faulty) 9 liveWorker
+
+theorem wakeWorkerLifecycle (merge : OpaqueMerge.State) (faulty : Bool) :
+    RuleRunner.Path (rules faulty) (wakeDebtDecided merge faulty) (wakeWorkerFinished merge faulty) ∧
+    (world (wakeWorkerRunning merge faulty)).daemon.attempts 9 = some liveWorker ∧
+    (world (wakeWorkerFinished merge faulty)).daemon.attempts 9 = some { liveWorker with phase := .ended } := by
+  cases faulty <;> exact ⟨.next (.next (.next (.next (.next .initial (workerStaged merge _)) (workerSent merge _))
+    (.ingress _ _ rfl)) (workerReady merge _)) (AttemptEnd.step rfl rfl rfl rfl rfl (Or.inl rfl)), rfl, rfl⟩
+
+#print axioms wakeWorkerRunning
+#print axioms wakeWorkerFinished
+#print axioms wakeWorkerLifecycle
+
 end Engine.V7.Proofs.R12b.EarlyAnswerTrace
