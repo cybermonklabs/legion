@@ -39,7 +39,6 @@ const (
 	warmLeaseStale     = 60 * time.Second
 )
 
-// The worker image's CodeGraph plugin and roles/claude-mechanics.md read this name.
 const warmLeaseName = "legion-warm.lock"
 
 var warming sync.Map

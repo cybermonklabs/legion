@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# the owner's, whose parts are owner-cases.ts parts. For a historical label that launches a
-# task sub-owner (subOwners.launch), include every Markdown part under that label's
-# packages/daemon/internal/prompts/roles and prompts/go. `rig.sh profile ctl-a
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 rig=${SKILL_SCENARIOS_RIG:-$here/rig.sh}

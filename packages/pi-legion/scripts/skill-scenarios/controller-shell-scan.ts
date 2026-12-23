@@ -11,10 +11,6 @@ export interface ShellWord {
   dynamic?: true;
   glob?: true;
   split?: true;
-  // instead. Each part is then one of these: an unquoted expansion that can give no text, which
-  // no process substitution, arithmetic expansion that bash cannot run as commands
-  // (mayRunAsCommands), count (COUNT_PARAMETER), `$#`, `$?` or `$$` is; a double-quoted part,
-  // also `$"..."`, that holds one or more list expansions
   expansionsOnly?: true;
   alternatives?: readonly WordAlternative[];
   expansions?: readonly ShellExpansion[];
@@ -236,7 +232,6 @@ interface Copy {
   spellings?: Map<number, ShellExpansion>;
 }
 
-// (`null{glob,}`).
 const OPTION_EXPANSION = /[$`]|\{[^\s;&|()<>]*(?:,|\.\.)/;
 
 const NULLGLOB = new RegExp(String.raw`nullglob|\bshopt\b[^\n;&|]*(?:${OPTION_EXPANSION.source})`);
@@ -508,8 +503,6 @@ class Scanner {
     return taken ? { text, spellings } : undefined;
   }
 
-  // `}` at the top level closing only after a comma or a sequence's `..`, within the word.
-  // Past the nesting bound, the scanner steps over a substitution to the `)` that balances
   #braceAlternatives(
     at: number,
     depth: number
@@ -575,7 +568,6 @@ class Scanner {
     return decided;
   }
 
-  // decided once per scan (ScanState's vanishing).
   #vanishingText(text: string, depth: number): boolean {
     const vanishing = this.state.vanishing ?? new Map<string, boolean>();
     this.state.vanishing = vanishing;
@@ -630,9 +622,7 @@ class Scanner {
     };
     const substitute = (close: ")" | "`", start: number, process?: Substitution["process"]) => {
       const from = this.#spellingSpans?.length ?? 0;
-      // The escapes bash takes off a backtick substitution's text here (BACKTICK_COPIES).
       const quoting = quote !== '"' ? "plain" : globQuoted ? "either" : "quoted";
-      // The object reads #at for its end after the read has moved it past the close.
       const substitution: Substitution = {
         script: close === ")" ? this.read(depth + 1, close) : this.#backtick(depth, quoting),
         ...(process !== undefined && { process }),

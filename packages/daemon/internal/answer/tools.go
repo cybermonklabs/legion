@@ -64,7 +64,6 @@ func hostTools(req Request) []omprpc.HostTool {
 
 const replyDescription = "Answer through this tool with `kind`, `text` and `needs`. Legion takes the first valid reply."
 
-// ghDescription shares its repository selectors, command list and example with the tool's refusals.
 func ghDescription(req Request) string {
 	return "Read code at a commit, pull requests, reviews, checks and runs on GitHub. Write only when the message asks and you judge the write appropriate. " +
 		"The tool uses your role's GitHub App. " +
@@ -100,7 +99,6 @@ type argsProperty struct {
 	Description string `json:"description"`
 }
 
-// dispatchDescription gives a read example only. A write example is itself a usable tool call.
 func dispatchDescription(req Request) string {
 	read, _ := json.Marshal(dispatchInput{Args: []string{"read", req.Agent.Issue}})
 	return "Read Dispatch as session " + req.Agent.Session + ", with that session's access. " +
@@ -142,7 +140,6 @@ type dispatchArgsSchema struct {
 	AdditionalProperties bool     `json:"additionalProperties"`
 }
 
-// webSearchDescription tells the model when to search and how to use the results.
 func webSearchDescription(Request) string {
 	return "Search the web for facts your conversation and other tools do not provide. " +
 		"Cite the URL of each source you use. " +

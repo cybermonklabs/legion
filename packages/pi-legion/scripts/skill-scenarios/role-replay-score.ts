@@ -199,7 +199,6 @@ function readActions(file: string): TraceAction[] {
 }
 
 function within(value: unknown, after: string, before: string): boolean {
-  // Date.parse truncates sub-millisecond precision used by the daemon's check bounds.
   function instant(input: unknown): bigint | undefined {
     if (typeof input !== "string") return undefined;
     const stamp = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?(Z|[+-]\d\d:\d\d)$/.exec(input);
@@ -604,7 +603,6 @@ function redact(item: ReplayCase, identifiers: string[]) {
         }
       )
       .replace(forbidden, "⟦…⟧")
-      // The words “old” and “new” also describe fixture facts; only mask their use as labels.
       .replace(/(\b(?:arm|label)\s*(?:[:=]\s*|is\s+)?["'`]?)(old|new)\b/gi, "$1⟦…⟧");
 }
 
@@ -746,7 +744,6 @@ export function validateVerdict(value: unknown, input: Evidence, items: number):
 }
 
 async function runJudge(input: ScoreInput, work?: string): Promise<Score> {
-  // The rig mounts the judge's directory at its host path, so even its working directory must not name the run.
   const dir = mkdtempSync("/tmp/replay-", { encoding: "utf8" });
   try {
     for (const file of evidenceFiles) writeFileSync(path.join(dir, file), input.evidence[file]);

@@ -746,7 +746,6 @@ func (l *Loop) deliverForward(ctx context.Context, q store.AnswerQuestion, origi
 	return nil
 }
 
-// changeNote gives the answering agent the current Dispatch status, Legion phase and pull request.
 func changeNote(issue string, facts IssueFacts) string {
 	if !facts.Recorded {
 		return "Legion has no record of " + issue + "."

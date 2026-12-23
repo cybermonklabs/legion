@@ -165,8 +165,6 @@ func (r *sessionsRun) reviewAsParent(child, root *sessionsMember) string {
 	return body
 }
 
-// to the role topic of role on member. It prints the matching call as evidence or explains why
-// the step failed.
 func (r *sessionsRun) publishedBy(architect sessionsTranscript, who string, member *sessionsMember, role claim.Role, change []string) string {
 	r.t.Helper()
 	topic := notify.RoleTopicPrefix + string(r.token(member, role))

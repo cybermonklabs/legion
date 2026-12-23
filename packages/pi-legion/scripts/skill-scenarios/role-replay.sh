@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Variables and functions belong to the calling rig.sh.
 # shellcheck disable=SC2034,SC2154
 
 role_replay_case() {
@@ -98,7 +97,6 @@ role_replay_env() {
   echo "PATH=$R/bin:$PATH"
   echo "LEGION_GH_PATH=$R/bin/gh"
   echo "GH_REPO=$2"
-  # The Envoy plugin can prepend its own Dispatch entry to the inherited PATH.
   # shellcheck disable=SC2016
   printf 'PI_SHELL_PREFIX=export PATH=%q:"$PATH"; hash -r &&\n' "$R/bin"
   echo "DISPATCH_URL=http://127.0.0.1:$1"
@@ -108,7 +106,6 @@ role_replay_env() {
 
 run_role_replay() {
   local name=$1 id=${2%%-*} key tree role project port phase repo timeout_seconds bun_real started_ms group
-  # A replay measures one turn even when the model leaves the phase unfinished.
   local rpc_reports_activity=0
   timeout_seconds=${SKILL_SCENARIOS_TURN_TIMEOUT:-${SKILL_SCENARIOS_TIMEOUT:-1500}}
   base_env "$R/bin" "$R/tmp"
@@ -116,7 +113,6 @@ run_role_replay() {
   read -r key project tree role < <(jq -r '[.key,.project,.tree,.role] | @tsv' "$R/replay-pane.json")
   local replay_lock replay_lock_fd
   mkdir -p "$work/role-replay-locks"
-  # Two arms using the same Envoy claim must not replace each other's role holder.
   if [ "$role" = controller ]; then replay_lock=$project-controller; else replay_lock=$key-$role; fi
   exec {replay_lock_fd}>"$work/role-replay-locks/$replay_lock"
   flock "$replay_lock_fd"

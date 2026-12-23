@@ -118,7 +118,6 @@ func fenced(text string) string {
 	return "<" + tag + ">\n" + text + "\n</" + tag + ">"
 }
 
-// systemPrompt gives the agent the rules for one answer. Host tool descriptions give command details.
 func systemPrompt(req Request, bounds config.AnswerBounds) string {
 	names := []string{"`" + replyTool + "`"}
 	for _, t := range req.offeredTools() {

@@ -275,7 +275,6 @@ describe("Codex dispatch tool subcommand classification", () => {
       const suspicious = commandFlags(tool).filter((flag) => {
         if (!hostWriteFlagPattern.test(flag) || refused.has(flag)) return false
         const reads: string[] = []
-        // Only observe the parser's read, not validation of the rest of the command.
         parseCommand([...name.split(" "), flag, probePath], {
           readText(path) {
             reads.push(path)

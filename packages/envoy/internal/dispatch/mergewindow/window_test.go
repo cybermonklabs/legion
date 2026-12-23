@@ -1449,7 +1449,6 @@ func TestUnreadRankPostsNoSuccess(t *testing.T) {
 	})
 }
 
-// gaveWayPrefix marks a success that lets the merger proceed when the window could not judge the head.
 const gaveWayPrefix = "Could not judge, holds nothing: "
 
 // The window gives way when the last completed repository read's start time is over 15 minutes
@@ -1976,8 +1975,8 @@ func TestAHolderSettledNotReadyByAReadFactHoldsNothing(t *testing.T) {
 		holder   []func(*mergewindow.PullRequest)
 		own      string // #2's own title, which names its own unread fact
 		other    string
-		free     bool   // #1 is free; else Not judged on #2's fact (own)
-		heldBy   int    // #1 is held by this pull request
+		free     bool // #1 is free; else Not judged on #2's fact (own)
+		heldBy   int  // #1 is held by this pull request
 	}{
 		{name: "its reviews unread, ci-ok failed at its head", holder: []func(*mergewindow.PullRequest){unread(mergewindow.UnreadReviews), failed},
 			own: "Not judged: the reviews of #2", free: true},

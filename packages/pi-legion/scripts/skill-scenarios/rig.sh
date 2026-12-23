@@ -2645,12 +2645,6 @@ route_scored_model() {
   fi
 }
 
-# $R/texts/world-request.json on the label's own texts (see "An owner-walk run" above): the world
-# read with the recorded answer where the run holds one ($R/plans-answer.json); the pane;
-# the launch of the request's role on its subject, with the plan guidance file GUIDANCE where
-# one is given; and the turns: each start task the world queued for that role on that subject,
-# then each THEN file's text. The map holds the label's built-from for NAME
-# (<work>/maps/built-from/NAME).
 scored_session() {
   local name=$1 texts=$R/texts guidance='' subject role project tree_root port file i plans=() phase=()
   shift
@@ -3217,11 +3211,6 @@ label_tree_text() {
   ' "$1" "$2" "$3"
 }
 
-# against form A's tree, since both take the plan reference's plans-read lines out. The numstat is
-# PATCH's own reversed, and PATCH, put back on the tree's index in a scratch index, gives the
-# compared tree exactly. It compares trees, not diff text: a diff runs the other way from the
-# patch, and git can lay out the same change differently in each direction. A difference fails,
-# naming what differs.
 cmd_unpatch_holds() {
   [ $# = 2 ] || [ $# = 3 ] || fail "usage: rig.sh unpatch-holds <name> [<base>] <patch>"
   local dir=$work/label-trees/$1 base patch from want got staged index why differ against
@@ -3882,9 +3871,6 @@ cmd_check_stored() {
     [ "$cell_command" != - ] || continue
     key=$label$'\t'$kase
     seen[$key]=$((${seen[$key]:-0} + 1))
-    # A scenario whose row counts scored outcomes counts them here, just as its batches do.
-    # A stored rig error fills no quota: a count-1 Job whose first run is a rig error can
-    # honestly store two runs.
     if [ "$quota" = scored ]; then
       outcome=$(jq -r '.outcome // empty' "$dir/checked/$run/row.json" 2>/dev/null)
       [ "$outcome" != scored ] || scored[$key]=$((${scored[$key]:-0} + 1))
@@ -3948,9 +3934,6 @@ cmd_source_features() {
     "the original source head's features could not be read"
 }
 
-# for each label, of the case the scenario's case reader prints (scored_scenario's case_reader),
-# one run at a time. A forward scenario's case is its SKILL_SCENARIOS_FORWARD_WORLD. A scenario
-# that is no scored scenario is refused, naming the scored scenarios.
 cmd_batch_scored() {
   [ $# -ge 3 ] || fail "usage: rig.sh batch-scored <scored scenario> <count> <label>..."
   local scenario=$1 count=$2 label case case_var case_reader run_command cell_command quota arms gateway_429 label_features
@@ -4029,8 +4012,6 @@ cmd_rows() {
   jq -r '.run as $run | .reach[]? | "reach \($run): \(.tool) names \(.host) (session \(.session), message \(.message))"' "${rows[@]}"
 }
 
-# scenario's cell command (scored_scenario). A scenario that is no scored scenario is refused,
-# naming the scored scenarios.
 cmd_cell() {
   [ $# = 4 ] || fail "usage: rig.sh cell <scenario> <label> <case> <count>"
   local case_var case_reader run_command cell_command quota arms gateway_429 label_features

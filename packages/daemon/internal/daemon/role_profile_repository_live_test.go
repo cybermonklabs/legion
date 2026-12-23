@@ -359,8 +359,6 @@ func (l *roleProfileLeg) replaces(w *roleProfileClaim) bool {
 	return held && l.spec.copy == roleProfileCopyReplace
 }
 
-// roleProfileSharedParts lists what replace must keep, independently of the composer's choice.
-// Both architects keep the root goal-check part. The controller in this proof runs headlessly.
 func roleProfileSharedParts(role claim.Role) []string {
 	if role == claim.RoleController {
 		return []string{"controller-headless.md"}
@@ -383,8 +381,6 @@ func replacedText(composer *prompts.Composer, role claim.Role) (string, error) {
 	return strings.Join(texts, "\n\n") + "\n", nil
 }
 
-// launchPaths gets the composition for the prompt placement checks. replaceHoldsItsFile checks the
-// choice of kept parts independently, so a dropped part fails that check and not placement.
 func (l *roleProfileLeg) launchPaths(w *roleProfileClaim) []string {
 	t := l.run.t
 	paths := l.rolePaths(w, l.expected)

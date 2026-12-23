@@ -1,5 +1,3 @@
-// What seed.ts and the scenario seeds (owner-walk-seed.ts, forward-seed.ts) share of a run's
-// scratch Dispatch: the person who files a run's issues and answers its asks,
 import type { Handoff, HandoffSummary } from "@legion/contracts";
 import {
   answerAsk,

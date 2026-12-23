@@ -484,8 +484,6 @@ export function scoreControllerP0Run(
   return score;
 }
 
-/** A label's cell (C7): its name, count, runs with their numbers, and, for a control, the
- * clause it counts, its pass threshold, and how many runs it takes per case. */
 interface CellGroup {
   label: string;
   cell: string;
@@ -534,8 +532,6 @@ function scoredOf(group: CellGroup): ScoredRow[] {
   });
 }
 
-/** A case's cell holds when each of its runs passes. A control's cell holds when fewer than
- * its threshold pass the clause it counts. A pending clause of the control counts as pending. */
 function cellLine(scenario: string, group: CellGroup, scored = scoredOf(group)): CellLine {
   const verdicts = scored.map((row) => {
     if (group.control === undefined) return row.pass;

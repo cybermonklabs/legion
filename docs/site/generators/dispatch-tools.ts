@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-// `dispatch proxy`, `dispatch login` and `dispatch envoy-credential`): its shell help.
 import { dispatchToolSpecs } from "../../../packages/contracts/src/dispatch-tools.ts";
 import {
   COMMANDS_OUTSIDE_THE_SPECS,

@@ -20,7 +20,6 @@ type composeRow struct {
 	parts  []string
 }
 
-// then the part for its place in the tree and the architect operations.
 var composeRows = []composeRow{
 	{"architect of a root", claim.RoleArchitect, true, []string{"architect.md", "architect-root.md", "architect-operations.md", "pod.md", "common.md"}},
 	{"architect of a child", claim.RoleArchitect, false, []string{"architect.md", "architect-child.md", "architect-operations.md", "pod.md", "common.md"}},
@@ -31,7 +30,6 @@ var composeRows = []composeRow{
 	{"merger", claim.RoleMerger, false, []string{"merger.md", "pod.md", "common.md"}},
 }
 
-// controllerRows are the controller's own part and the part for how it was launched.
 var controllerRows = []struct {
 	name     string
 	headless bool

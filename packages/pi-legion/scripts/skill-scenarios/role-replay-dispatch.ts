@@ -452,7 +452,6 @@ async function main(args: string[]): Promise<Reply> {
     reply: "",
     network_calls: 0,
   };
-  // Some of the CLI's dry runs ask Dispatch to validate text or preview a result.
   const fetchImpl = Object.assign(
     () => {
       row.network_calls++;

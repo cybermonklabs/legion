@@ -68,7 +68,6 @@ export function reminderText(lastAssistantText: string, work: string): string {
   return TOOL_CALL_SHAPED.test(lastAssistantText) ? TEXT_TOOL_CALL + reminder : reminder;
 }
 
-/** Prompts about tool-shaped text during a declared wait, without asking for completion. */
 export function quietReminderText(lastAssistantText: string): string | undefined {
   return TOOL_CALL_SHAPED.test(lastAssistantText) ? TEXT_TOOL_CALL.trimEnd() : undefined;
 }

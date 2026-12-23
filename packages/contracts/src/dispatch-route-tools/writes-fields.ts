@@ -253,7 +253,6 @@ export const issueFieldWrites = ({
             "Route to role:<name> or session:<id>. Pass an empty string to clear the route."
           )
           .optional(),
-        // As for `priority`, describe the field after `.nullable().optional()`.
         parent: z
           .string()
           .nullable()
@@ -294,7 +293,6 @@ export const issueFieldWrites = ({
             "Target repository as owner/name. An empty string restores inheritance from a same-project ancestor or the project's default."
           )
           .optional(),
-        // As for `priority`, describe the field after `.nullable().optional()`.
         due_date: z
           .string()
           .nullable()

@@ -1,18 +1,4 @@
 #!/usr/bin/env bun
-//     owner-cases-<case>-<arm>-<family>-<label>-<n> or
-//     run's score.json and its judges' inputs. Run it again once judgment.json (owner-walk
-//     and controller-p0) or each panel's judgment-<n>.json and each item's judge's
-//     judgment-<item>.json (owner-cases, each in its judge's directory: `panels`) is written:
-//     it reads the verdicts. Exit 0 for either row; 2 for a name of no scored scenario's
-//     from each run's row.json (and world.json for owner-walk); stderr names each run that is
-//     in no cell. The counts are an object of `<label>\t<case>` to the count that batch ran that
-//     cell to; an owner-walk control form's cell keeps its own. owner-cases' cells are each arm's,
-//     over the run cases the counts name at their counts, or with no counts every run case at the runs
-//     The one line of the cell of <case> under <label> (scored-runs.ts ownerWalkCaseCell
-//     or controllerP0CaseCell), which rig.sh's owner_walk_cell and controller_p0_cell print: a
-//     case form's at <count>, and an owner-walk control form's at its own count over every owner,
-//     with the verdict cells gives it. Exit 2 for a count that is no whole number above 0; exit 1
-//     for a scenario whose cells are each arm's
 import {
   existsSync,
   readdirSync,

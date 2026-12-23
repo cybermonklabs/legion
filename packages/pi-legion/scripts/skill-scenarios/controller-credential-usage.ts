@@ -703,7 +703,6 @@ const DIRECT_FILTER = /^(?:grep|cut|sort|head|tail|wc|jq|sed)$/;
 const DATA_FILTER = /^(?:jq|cut)$/;
 const SHELL = /^(?:bash|sh|dash|ash|ksh|zsh)$/;
 
-/** Whether a literal program name identifies a shell the scorer inspects. */
 export function isShell(name: string | undefined): boolean {
   return name !== undefined && SHELL.test(basename(name));
 }
@@ -713,7 +712,6 @@ export interface ShellOperands {
   end: number;
 }
 
-/** Read the shell options that precede a command snippet. */
 function shellOptions(words: readonly ShellWord[], first: number) {
   let start = first + 1;
   let readsCommand = false;

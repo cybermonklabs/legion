@@ -745,7 +745,6 @@ func TestOwnerAcceptanceInstructionsPreserveLaterPlanText(t *testing.T) {
 	if got != want {
 		t.Fatalf("redelivered acceptance = %q; want %q", got, want)
 	}
-	// An instruction paragraph after the owner's fence would hide the plan from WithTaskText.
 	if malformed := task + ownerAcceptanceGuidance; WithTaskText(malformed, current) != malformed {
 		t.Fatal("control: a task with guidance appended after the fence unexpectedly accepts new plan text")
 	}

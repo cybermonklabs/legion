@@ -14,7 +14,6 @@ type composition struct {
 	compose func(*Composer) ([]string, error)
 }
 
-// everyComposition covers both architects, each phase worker, and both controller launches.
 func everyComposition() []composition {
 	compose := func(role claim.Role, isRoot bool) func(*Composer) ([]string, error) {
 		return func(c *Composer) ([]string, error) {

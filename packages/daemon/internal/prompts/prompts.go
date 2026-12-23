@@ -21,10 +21,8 @@ var roleParts embed.FS
 const partsDir = "roles"
 
 const (
-	// commonPart is the guidance shared by roles that work inside issues.
-	commonPart = "common.md"
-	podPart    = "pod.md"
-	// architectPart is shared by the root and child architects.
+	commonPart              = "common.md"
+	podPart                 = "pod.md"
 	architectPart           = "architect.md"
 	architectOperationsPart = "architect-operations.md"
 	controllerPart          = "controller.md"
@@ -245,9 +243,6 @@ func (c *Composer) Part(name string) string {
 	return filepath.Join(c.dir, name)
 }
 
-// compositions are the parts Compose joins before the shared issue guidance, so a prompt opens
-// with the role's job. isRoot changes the architect's own parts.
-// ComposedRoles lists the roles in this map.
 var compositions = map[claim.Role]func(isRoot bool) []string{
 	claim.RoleArchitect: func(isRoot bool) []string {
 		if isRoot {
@@ -262,7 +257,6 @@ var compositions = map[claim.Role]func(isRoot bool) []string{
 	claim.RoleMerger:      ownPart(claim.RoleMerger),
 }
 
-// guidance.
 var issueParts = []string{podPart, commonPart}
 
 func ownPart(role claim.Role) func(bool) []string {

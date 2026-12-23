@@ -546,7 +546,6 @@ function userMessages(request: Request): { role: "user"; content?: unknown }[] {
   )
 }
 
-/** The provider-visible text of user messages, without JSON escaping or tool metadata. */
 function userText(request: Request): string {
   const texts: string[] = []
   for (const { content } of userMessages(request)) {

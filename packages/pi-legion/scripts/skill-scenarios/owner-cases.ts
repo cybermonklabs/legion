@@ -88,7 +88,6 @@ const OWNER_PROMPT_PARTS = [
   "packages/daemon/internal/prompts/roles/architect.md",
   "packages/daemon/internal/prompts/roles/architect-root.md",
 ] as const;
-/** The owner prompt parts the label supplies to an arm's case checkout. */
 export const OWNER_TEXTS = OWNER_PROMPT_PARTS;
 
 export const QUESTION =

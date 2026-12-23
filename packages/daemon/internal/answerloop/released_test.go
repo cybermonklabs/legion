@@ -304,7 +304,6 @@ func (f *failCallsAfterAppended) AnswerToolCalls(ctx context.Context, question s
 	return f.Store.AnswerToolCalls(ctx, question)
 }
 
-// assertWakeNamesWrites checks the wake's write evidence without requiring a specific wording.
 func assertWakeNamesWrites(t *testing.T, r *rig, asked string) {
 	t.Helper()
 	calls, err := r.st.AnswerToolCalls(r.ctx, r.only().ID)

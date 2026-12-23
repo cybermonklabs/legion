@@ -21,8 +21,6 @@ const neutralCleanupGuidance = "\n\n**Verify neutral cleanup.** Check the origin
 	"Record the earlier pass, cleanup commit, report and negative control. Read CI at the new head. " +
 	"The next deciding role that did not make the new head decides which results still apply."
 
-// stepGuidance applies to an assigned phase task, so a saved task gets the same instructions as
-// a new one. A parallel or post-close retro has its own run, not a phase assignment.
 func (d Delivery) stepGuidance() string {
 	if d.RetroRun > 0 {
 		return workerTaskGuidance

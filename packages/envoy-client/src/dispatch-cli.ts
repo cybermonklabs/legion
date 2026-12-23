@@ -129,7 +129,6 @@ function stateWriteFailed(problem: string): string {
   return `${STATE_WRITE_FAILED} could not be written: ${problem}`;
 }
 
-// Workflow guidance belongs in CLI help, not in the generated Dispatch action catalog.
 const PLAN_WRITE_HELP =
   "For a Legion plan, set `size` on each `plan_task` you write, including a new `default` block.";
 

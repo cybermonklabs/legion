@@ -193,7 +193,6 @@ func WithOwnerAcceptanceGuidance(task string) string {
 	return before + ownerAcceptanceGuidance + task[len(before):]
 }
 
-// Keep step mechanics out of generic wakes, which also reach workers with no active step.
 func phaseTaskGuidance(at phase.Phase) string {
 	switch at {
 	case phase.Planning:

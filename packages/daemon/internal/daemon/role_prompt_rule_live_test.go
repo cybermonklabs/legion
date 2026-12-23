@@ -48,8 +48,6 @@ const ruleControllerProvider = "controllerpane"
 
 const architectAboveYou = "the architect above you is `"
 
-// rolePromptRuleLive holds the daemon, its seeded tree, and the prompts read from the running
-// role processes.
 type rolePromptRuleLive struct {
 	liveAgentProof
 	issue         string
@@ -73,8 +71,6 @@ type ruleRole struct {
 	composition string
 }
 
-// launchedPrompt is the prompt read from the process's command line, with its pid and the pid
-// of the process that started it.
 type launchedPrompt struct {
 	pid    int
 	shim   int
@@ -88,7 +84,6 @@ type composedSize struct {
 	by       string
 }
 
-// What started a composition's process (composedSize.by).
 const (
 	startedByDaemon     = "the daemon's launch"
 	startedByController = "legion controller start"
@@ -539,10 +534,6 @@ func descendantCarrying(root int, word string) int {
 	return 0
 }
 
-// everyCompositionPrintsItsSize prints the size of each launched composition. Every built-in
-// issue role must have a measured launch, with one architect at a root and one at a child.
-// Separate steps check both controller launches. Repository replacement and plan-defined roles
-// are outside this run.
 func (r *rolePromptRuleLive) everyCompositionPrintsItsSize() {
 	r.t.Helper()
 	ran := func(composition string) bool {
