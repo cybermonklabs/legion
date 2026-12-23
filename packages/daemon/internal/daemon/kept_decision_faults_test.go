@@ -774,7 +774,7 @@ func (r *keptRun) seekTheDrop() keptSeekPlan {
 			return plan
 		}
 		reaches, _ := r.reachesItsPublish(armed)
-		if !reaches || !due.lists(armed.row.ID) || !r.dropRaceable(armed) {
+		if !reaches || !due.lists(armed.row.ID) || !r.dropRaceable(armed, due) {
 			return plan
 		}
 		plan.steps, plan.race = []func(){r.raceRow}, armed.row.ID
@@ -791,7 +791,7 @@ func (r *keptRun) seekTheDrop() keptSeekPlan {
 		if !runs {
 			continue
 		}
-		if !r.dropRaceable(c) {
+		if !r.dropRaceable(c, due) {
 			if tree := c.tree; r.launchComing(tree) && r.runner.supervisedClaim(tree.token).Claim.Generation == c.notice.CatchUp.Launch {
 				return keptSeekPlan{steps: []func(){func() { r.ready(tree) }}}
 			}
@@ -818,9 +818,9 @@ func (r *keptRun) armedDrop() (keptSoughtCatchUp, bool) {
 }
 
 // dropRaceable is whether an operation that drops the queued catch-ups of c's tree can run inside
-// c's publish now (dropOpRank).
-func (r *keptRun) dropRaceable(c keptSoughtCatchUp) bool {
-	return slices.ContainsFunc(r.raceOps(c.row.ID), func(op keptRaceOp) bool { return r.dropOpRank(c.tree, op) >= 0 })
+// c's publish now (dropOpRank), among the rows the plan reads as claimable.
+func (r *keptRun) dropRaceable(c keptSoughtCatchUp, due *keptPlanRows) bool {
+	return slices.ContainsFunc(r.raceOps(c.row.ID, due.claimable()), func(op keptRaceOp) bool { return r.dropOpRank(c.tree, op) >= 0 })
 }
 
 // dropOpRank ranks an operation for the race of seed 427's state by whether, run inside a
@@ -916,7 +916,7 @@ func (r *keptRun) seekTheSpentRehold() keptSeekPlan {
 		if fence != nil {
 			return *fence
 		}
-		if !reaches || c.leased(now) || !slices.ContainsFunc(r.raceOps(c.row.ID), func(op keptRaceOp) bool { return r.spentReholdOpRank(c.tree, op) >= 0 }) {
+		if !reaches || c.leased(now) || !slices.ContainsFunc(r.raceOps(c.row.ID, due.claimable()), func(op keptRaceOp) bool { return r.spentReholdOpRank(c.tree, op) >= 0 }) {
 			continue
 		}
 		id := c.row.ID
