@@ -59,8 +59,6 @@ func TestMetadataWritesStoreLineFeeds(t *testing.T) {
 		t.Helper()
 		return storedText(t, database, what, query, args...)
 	}
-	// origin is an actor's origin with a lone carriage return in each member, and requireOrigin
-	// fails unless held, the origin a row stores, holds each with a line feed there.
 	origin := map[string]string{
 		"host": "host " + sent, "machine": "machine " + sent, "cwd": "/work " + sent,
 		"tmux": "tmux " + sent, "pane": "pane " + sent, "session_title": "title " + sent,

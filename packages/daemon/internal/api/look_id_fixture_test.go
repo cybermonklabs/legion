@@ -27,16 +27,12 @@ import (
 )
 
 const (
-	hiddenLookID     = "LOOKIDSECRET77777777777777"
-	hiddenCheckRoot  = "LEGION-208"
-	hiddenCheckChild = "LEGION-209"
-	// hiddenLookTaskFmt is a look's task as workflow's checkTask writes it: the issue, the check's
-	// opening time twice and, on a line of its own, the look-id line (intake.LookIDLine).
+	hiddenLookID      = "LOOKIDSECRET77777777777777"
+	hiddenCheckRoot   = "LEGION-208"
+	hiddenCheckChild  = "LEGION-209"
 	hiddenLookTaskFmt = "Production check of %s: child.\nRepository acme/widgets, pull request acme/widgets#42, merge commit merge-42. Look 1, woken by the merge. The check opened at `%s`: your report names it with check_opened_at `%s`.\n%s\nDo what the deployment instructions say to reach production."
 )
 
-// lookIDFixture is a live API server backed by a real Postgres store whose production check on
-// LEGION-209 and tester claim's pending delivery both carry hiddenLookID.
 type lookIDFixture struct {
 	h        *harness
 	openedAt time.Time
@@ -46,12 +42,6 @@ type lookIDFixture struct {
 	task     string
 }
 
-// projectedLookState builds State directly from the store's real production check and claims, so
-// GET /legion/v1/state (both default and ?view=observed) and GET /legion/v1/issues/{key}/record
-// exercise ClaimViewOf and PendingTaskViewOf over the fixture's stored records. Its CheckView is
-// the test's own copy of the projection's check view (projection's checkView), since api cannot
-// import projection; internal/projection's TestTheProjectedCheckHoldsNoLookID holds the real one
-// to the same search.
 type projectedLookState struct {
 	st      *store.Store
 	records record.Store
@@ -126,11 +116,6 @@ func (p projectedLookState) Claim(ctx context.Context, tx pgx.Tx, token claim.To
 	return p.st.ClaimOfProjectTx(ctx, tx, testProject, token)
 }
 
-// newLookIDFixture builds a fixture with an open production check carrying hiddenLookID and a
-// pending look task whose Delivery.LookID and Delivery.Task both hold hiddenLookID.
-// When sent is false, the claim is launching with the task queued and unsent (DeliveredAt zero).
-// When sent is true, the claim has registered, connected and readied so the task has been sent
-// onto its fake connection (DeliveredAt non-zero, still pending until a turn ends).
 func newLookIDFixture(t *testing.T, sent bool) *lookIDFixture {
 	t.Helper()
 	h := newHarness(t)
@@ -234,7 +219,6 @@ func newLookIDFixture(t *testing.T, sent bool) *lookIDFixture {
 		return f
 	}
 
-	// Register, connect and ready so the pending look task is sent over the fake connection.
 	conn := fake.NewConn()
 	h.conns.Register(token, conn)
 	if err := machine.Handle(ctx, supervise.StreamHello{Claim: token, Generation: machine.Claim().Generation}); err != nil {

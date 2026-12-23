@@ -21,8 +21,6 @@ import (
 func TestAFarEndTakenGoneWhileAWriteWaitsAnswersNotFound(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
-	// requireNothingAt fails unless no tuple of kind points at the node the store keys by toKind
-	// and toID.
 	requireNothingAt := func(kind, toKind, toID string) {
 		t.Helper()
 		if pointed := countRows(t, rig.database, `select count(*) from graph_tuples where kind = $1 and to_kind = $2 and to_id = $3`,

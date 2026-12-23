@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// waitsForIssueOwnerLock reports whether the backend pid waits for issue's owner lock: pg_locks
-// holds its request of that lock's two keys (issueOwnerLockKey), not granted.
 func waitsForIssueOwnerLock(t *testing.T, database *store.Store, issue string, pid uint32) bool {
 	t.Helper()
 	var waiting bool
@@ -51,9 +49,6 @@ func TestARoleHolderWriteThatWaitedForTheOwnerLockRecordsItsPairAfterTheWriteBef
 			map[string]any{"holders": holders, "actor": daemonSessionOf(legionProjectOf(issue))})
 	}
 
-	// The first write's routes run on a store of one connection, as oneConnectionHandler's do, and
-	// the test takes the issue's owner lock at session level on that connection's backend before
-	// either write begins.
 	firstStore, firstPID := oneConnectionStore(t, deps)
 	firstDeps := deps
 	firstDeps.Store = firstStore
@@ -69,8 +64,6 @@ func TestARoleHolderWriteThatWaitedForTheOwnerLockRecordsItsPairAfterTheWriteBef
 		t.Fatalf("hold %s at session level on backend %d: %v", owner.LockKey(), firstPID, err)
 	}
 	held := true
-	// release lets go of the session's lock; a failed row's deferred call frees the second write,
-	// so its one-connection pool closes.
 	release := func() bool {
 		if !held {
 			return true
@@ -138,8 +131,6 @@ func TestARoleHolderWriteThatWaitedForTheOwnerLockRecordsItsPairAfterTheWriteBef
 	}
 }
 
-// recordedAtBySession is the recorded_at of each session table, issue_role_holders or
-// issue_role_session_holders, stores for issue.
 func recordedAtBySession(t *testing.T, database *store.Store, table, issue string) map[string]time.Time {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select session, recorded_at from `+table+` where issue_key = $1`, issue)

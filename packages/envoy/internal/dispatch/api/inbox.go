@@ -29,11 +29,6 @@ type inboxDocument struct {
 	Name    string `json:"name"`
 }
 
-// askThread is the initial data a card renders beside an ask: its reply chain, the rewordings
-// the question went through, its answers, and the sessions it reaches. The Inbox and an issue's
-// ask list asked for a thread both carry one per ask, so a client renders a thread without a
-// fetch per ask. `answers` is empty on an Inbox row, which is an open ask; the issue ask list
-// fills it for the answered asks on the page.
 type askThread struct {
 	Replies   []shapedComment                  `json:"replies"`
 	Edits     []askEditRead                    `json:"edits"`
@@ -42,17 +37,6 @@ type askThread struct {
 	askReach
 }
 
-// askReach is who besides the followers a person's answer and replies on an ask reach: the
-// session holding the claim on the ask's issue (the outbox's claimant route) and the issue's
-// route, a session or a role holder. The embedded model.IssueRouteReach is that route's reach
-// right now (routeRoster.reach, the same the issue reads carry): RouteStatus says whether the
-// route reaches anyone (live, no_holder, or unknown when the listener did not answer), and
-// RouteHolder is the session it reaches while live, so a reader can count a session that is both
-// claimant and route holder once and tell an unreachable route from one it cannot see.
-// Claimant is null while nobody or a person holds the claim; Route, RouteStatus and RouteHolder
-// while the issue has no route; RouteHolder whenever RouteStatus is not live; and all four on a
-// project document's ask, which has no issue. The single-ask read and every askThread carry it
-// at the same keys.
 type askReach struct {
 	Claimant *string `json:"claimant"`
 	Route    *string `json:"route"`
@@ -61,27 +45,17 @@ type askReach struct {
 
 type inboxAsk struct {
 	shapedAsk
-	Issue    *inboxIssue    `json:"issue,omitempty"`
-	Document *inboxDocument `json:"document,omitempty"`
-	Priority *int           `json:"priority"`
-	// ResolvedPriority and PriorityFrom are the ask's issue's (model.Issue's), null on a project
-	// document's ask, which has no issue.
-	ResolvedPriority *int                `json:"resolved_priority"`
-	PriorityFrom     *string             `json:"priority_from"`
-	LastReply        *model.AskLastReply `json:"last_reply"`
-	// A project document's ask has no issue and no gate.
-	ApprovalGate []displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`
-	// SnoozedUntil is the caller's own snooze on this row, null when they have not snoozed it.
-	// It is surfaced, never filtered: the row stays in everyone's inbox including its snoozer's,
-	// who folds it away while this moment is still ahead and sees it again once it passes.
-	SnoozedUntil *string   `json:"snoozed_until"`
-	Thread       askThread `json:"thread"`
+	Issue            *inboxIssue                     `json:"issue,omitempty"`
+	Document         *inboxDocument                  `json:"document,omitempty"`
+	Priority         *int                            `json:"priority"`
+	ResolvedPriority *int                            `json:"resolved_priority"`
+	PriorityFrom     *string                         `json:"priority_from"`
+	LastReply        *model.AskLastReply             `json:"last_reply"`
+	ApprovalGate     []displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`
+	SnoozedUntil     *string                         `json:"snoozed_until"`
+	Thread           askThread                       `json:"thread"`
 }
 
-// inboxAssigneeFilter turns ?assignee= into the SQL mode and email the inbox query binds:
-// "" (no filter), "unassigned", or "login" with the canonical email of a person who has signed
-// in. `me` is the caller; a named person is canonicalised first so a shared `?assignee=Alice@…`
-// link never 400s.
 func (s *server) inboxAssigneeFilter(ctx context.Context, raw string, caller model.Actor) (mode, login string, err error) {
 	switch value := strings.TrimSpace(raw); value {
 	case "":
@@ -117,7 +91,6 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The ask threads and approval reasons share one lookup of stored display trees.
 	trees := wantsDisplayTrees(r)
 	reader := s.readDisplayTrees(r.Context(), trees)
 	reads, err := s.readInboxAsks(r.Context(), caller, credential, project, assigneeMode, assigneeLogin, reader)
@@ -125,7 +98,14 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	asks := shapeInboxAsks(reads, s.askRouteReachReader(r.Context()), reader)
+	resolveRoute := s.askRouteReachReader(r.Context(), func(yield func(*string) bool) {
+		for i := range reads {
+			if !yield(reads[i].thread.reach.Route) {
+				return
+			}
+		}
+	})
+	asks := shapeInboxAsks(reads, resolveRoute, reader)
 	reader.resolve()
 	if err := s.inboxAtTheCut(r.Context(), asks, trees); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -138,24 +118,15 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	accesslog.NoteInboxGated(r.Context(), gated)
-	// The route answers open asks alone, and no ask is a comment, so none quotes document text.
 	accesslog.NoteInboxQuoted(r.Context(), 0)
 	WriteJSON(w, http.StatusOK, asks)
 }
 
-// inboxAskRead is what listInbox's shape takes of one ask (shapeInboxAsks): its row with the
-// details a read of asks a person is shown carries applied (queueAskReadDetails) and its issue's
-// approval gate set, and the parts its card's thread is shaped from.
 type inboxAskRead struct {
 	ask    inboxAsk
 	thread askThreadParts
 }
 
-// shapeInboxAsks is listInbox's shape half, which GET /api/v2/me/inbox's ask entries share
-// (listMyInboxV2): each ask's card thread from its parts (shapeAskThread), then each row's shape
-// over the request's reader, which the caller resolves. It sends no statement. The row's shape is
-// taken once the ask is final: the read half has written the part ids of its options and of its
-// answer into the row these fields stand in front of.
 func shapeInboxAsks(reads []inboxAskRead, resolveRoute func(*askReach), reader *displayTreeReader) []inboxAsk {
 	asks := make([]inboxAsk, len(reads))
 	for index := range reads {
@@ -169,42 +140,7 @@ func shapeInboxAsks(reads []inboxAskRead, resolveRoute func(*askReach), reader *
 	return asks
 }
 
-// readInboxAsks is listInbox's read half: the asks the Inbox lists for project (every project
-// where it is empty) under the assignee filter inboxAssigneeFilter read, in the Inbox's order, each
-// with its details, its approval gate and its card thread's parts.
 func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credential []byte, project, assigneeMode, assigneeLogin string, reader *displayTreeReader) ([]inboxAskRead, error) {
-	// waiting_on is askReadColumns' alias for the turn rule, 'human' or 'agent' on an open ask, so
-	// sorting it descending puts the human's turn first. ORDER BY can name an output column only
-	// bare, never inside an expression such as `waiting_on = 'agent'`, so the rule runs once a row.
-	//
-	// ?assignee= filters on the person the ask waits on (askedOfPersonExpression), not on the
-	// issue's assignee: an ask with an explicit recipient is in that person's list, while an ask
-	// with no explicit recipient on an unassigned issue follows the project default.
-	// askReadFrom joins all three tables that expression reads - the ask's issue as
-	// i, its own document as ar and their project as p - so this read joins none of them itself
-	// and reads the document's columns off the shared join. `unassigned` is left standing for
-	// the caller that sends it: every question reaches a person now, so it answers nothing.
-	//
-	// An ask is open here while its row and its node both say so (askOpenOf): the row's state
-	// lets the partial index asks_open (0001) pick the candidates out of every ask of the
-	// instance, and the node, the state every row here shows (scanAskRead), decides (R3). An
-	// owner's lists by state read one owner's asks through that owner's own index and pick by the
-	// node alone (listIssueAsksQueryOpen); the Inbox reads every owner's, which without the row's
-	// test would probe the node of every ask stored. At a cut the asks shadow names no node, so
-	// the shadow's state decides.
-	//
-	// The rows are ordered by the priority each ask's issue resolves to (refs.IssuePriorityTerms:
-	// its own, else the nearest issue's above it), so an ask on a child that takes P0 from a parent
-	// stands with the P0 asks. `subjects` is the issues of the asks this read can list
-	// (inboxListedAsks), so the walk climbs once for the page rather than once per row, and from no
-	// issue the read cannot answer.
-	//
-	// At a cut the inbox applies the same rule to the records at the cut (decision 10 of
-	// INFRA-4620's plan). The caller's snoozes keep no history, so the read joins none and each
-	// row leaves its snooze out (inboxAtTheCut). An ask whose person rests on a project default
-	// that the records at the cut do not give has no person at the cut, which is neither the
-	// filter's person nor nobody, so it is in no ?assignee= answer.
-	// Bind no snooze login for an as-of read, because it has no snooze join.
 	_, atCut := asof.CutFrom(ctx)
 	args := []any{project, assigneeMode, assigneeLogin, credential}
 	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
@@ -267,7 +203,6 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 			issueKeys = append(issueKeys, issue.Key)
 		}
 	}
-	// Read gates for the same issues the Inbox listed, in its ask-details batch.
 	batch := &pgx.Batch{}
 	applyAskDetails := queueAskReadDetails(ctx, batch, caller, askPointers)
 	gates := queueApprovalGates(ctx, batch, issueKeys)
@@ -283,7 +218,6 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 	if err != nil {
 		return nil, err
 	}
-	// The rows of one issue share its gate, so each gate's reasons are registered once.
 	for _, gate := range gates {
 		registerApprovalGateTrees(reader, gate)
 	}
@@ -300,10 +234,6 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 	return reads, nil
 }
 
-// scanInboxAsk reads one row of the Inbox's ask read (readInboxAsks): the ask, its newest reply,
-// its issue's key, title, assignee and priorities, its document's project, slug and name, and the
-// caller's snooze; extra receives the columns after them, as GET /api/v2/me/inbox's ask records
-// carry its identity event and its priority rank.
 func scanInboxAsk(scanned pgx.Row, extra ...any) (inboxAsk, error) {
 	var ask inboxAsk
 	var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName *string

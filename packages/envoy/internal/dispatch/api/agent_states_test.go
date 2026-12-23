@@ -25,8 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// tmuxPlaceWire is a whole ten-member place object as the listener sends it: the agents list
-// carries it, and the states read leaves it out.
 const tmuxPlaceWire = `{` +
 	`"socket":"/tmp/tmux-1000/default",` +
 	`"server_pid":"4242",` +
@@ -400,8 +398,35 @@ func TestPublicIssueKeepsClaimWithoutPrivateRosterState(t *testing.T) {
 	}
 }
 
-// statesRig uses the stored roster rather than bypassing it. A listener change expires that
-// roster so the next read observes the change without waiting for routeRosterTTL.
+func TestRouteReachAuthorizesOnlyTheSelectedHolders(t *testing.T) {
+	t.Parallel()
+	rosterRow := func(id string, roles ...string) map[string]any {
+		row := statesSession(id, statesSeen, roles...)
+		row["projects"] = []string{"OPEN"}
+		return row
+	}
+	rig := newStatesRig(t, rosterRow("routed", "reviewer"), rosterRow("claimant"), rosterRow("unrelated"))
+	createTestProject(t, rig.handler, "OPEN")
+	ctx := withHeldViewer(context.Background(), model.Viewer{Open: true, Sees: []string{"OPEN"}})
+	const role = "role:reviewer"
+	roleRoute := role
+	claim := model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "claimant"}}
+	detail := rig.served.issueRouteRoster(ctx, &roleRoute, &claim)
+	if !detail.answered || len(detail.fieldsVisible) != 2 ||
+		!detail.fieldsVisible["routed"] || !detail.fieldsVisible["claimant"] {
+		t.Fatalf("issue detail authorized %v; want only its route and claim holders", detail.fieldsVisible)
+	}
+	directRoute, missingRoute := "session:routed", "session:missing"
+	page, err := rig.served.readRouteRosterForViewer(ctx, &routeSelection{routes: slices.Values([]*string{&roleRoute, &directRoute, &missingRoute})})
+	if err != nil || !page.answered || len(page.fieldsVisible) != 1 || !page.fieldsVisible["routed"] {
+		t.Fatalf("the selected page authorized %v, error %v; want one distinct listed holder", page.fieldsVisible, err)
+	}
+	all, err := rig.served.readRouteRosterForViewer(ctx, nil)
+	if err != nil || !all.answered || len(all.fieldsVisible) != 3 || !all.fieldsVisible["unrelated"] {
+		t.Fatalf("the pre-pagination read authorized %v, error %v; want all three holders", all.fieldsVisible, err)
+	}
+}
+
 type statesRig struct {
 	handler  http.Handler
 	served   *server
@@ -428,8 +453,6 @@ func (rig *statesRig) read(t *testing.T, target, ifNoneMatch string) *httptest.R
 	return listRead(t, rig.handler, target, listReadOptions{etag: ifNoneMatch})
 }
 
-// statesSeen is the moment the states tests' sessions last registered, fixed, so two reads of the
-// listener's list find the same rows.
 const statesSeen = int64(1_764_972_000_000)
 
 const statesRole = "role-states-t"
@@ -463,8 +486,6 @@ func sessionSet(id, key string, value any) func([]map[string]any) []map[string]a
 	}
 }
 
-// statesAnswer is a list envelope as a client reads it: GET /api/v1/agents/states's answer, and
-// GET /api/v2/agents's.
 type statesAnswer struct {
 	Items  []map[string]any `json:"items"`
 	Total  int              `json:"total"`
@@ -567,9 +588,8 @@ func TestTheStatesReadChangesOnlyWithItsSessions(t *testing.T) {
 		target string
 		seed   func() []map[string]any
 		change func([]map[string]any) []map[string]any
-		// moves is whether the change reaches the answer; shows, where set, holds the new answer.
-		moves bool
-		shows func(*testing.T, statesAnswer)
+		moves  bool
+		shows  func(*testing.T, statesAnswer)
 	}{
 		{name: "a named session joins", target: named, seed: seeds(a),
 			change: sessionsWith(b()), moves: true, shows: lists("ses-named-a", "ses-named-b")},
@@ -655,7 +675,6 @@ func TestTheStatesReadChangesOnlyWithItsSessions(t *testing.T) {
 // the listener names none.
 func TestTheStatesReadOrdersBySessionID(t *testing.T) {
 	t.Parallel()
-	// Newest heartbeat first would answer ses-order-1, ses-order-3, ses-order-2.
 	one := statesSession("ses-order-1", statesSeen+300_000)
 	one["tmux_place"] = json.RawMessage(tmuxPlaceWire)
 	two := statesSession("ses-order-2", statesSeen+100_000, statesRole)

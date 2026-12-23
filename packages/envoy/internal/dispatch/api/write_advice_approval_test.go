@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// approveAdviceDocument approves a document from its header, as a person does, and answers the
-// version the review pinned.
 func approveAdviceDocument(t *testing.T, handler http.Handler, artifactID string) int {
 	t.Helper()
 	return reviewAdviceDocument(t, handler, artifactID, map[string]any{"state": "approved"})
@@ -28,8 +26,6 @@ func reviewAdviceDocument(t *testing.T, handler http.Handler, artifactID string,
 	return review.Version
 }
 
-// editAdviceDocument runs one insert at the document's end as a session, the way an agent's
-// `dispatch doc-edit` reaches this route, and answers the advice the write came back with.
 func editAdviceDocument(t *testing.T, handler http.Handler, artifactID, markdown string) *testWriteAdvice {
 	t.Helper()
 	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
@@ -189,9 +185,6 @@ func TestNewestReviewAsApprovalReadsTheOrderTheReviewsCommittedIn(t *testing.T) 
 	issue := createAdviceIssue(t, handler, "ORDER", "Commit order", &spec)
 	approved := approveAdviceDocument(t, handler, issue.PrimaryArtifactID)
 
-	// The carry's approval of the version this write stored: appended after the approval above,
-	// so its event sequence is higher, and stamped a second before it, as a transaction that was
-	// already open when that approval committed would stamp it.
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into artifact_reviews (artifact_id, version, state, actor, event_seq, created_at)
 		select $1, $2, 'approved', '{"kind":"user","id":"alice"}'::jsonb,

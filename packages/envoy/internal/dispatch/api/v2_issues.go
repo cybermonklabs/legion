@@ -1,11 +1,5 @@
 package api
 
-// v2_issues.go is the issues of /api/v2 (R1 of dispatch://INFRA-4071/spec).
-// A route runs the work its /api/v1 route runs,
-// the patch's status-change
-// form running POST /api/v1/issues/{key}/status-change's; a {session_id} keeps the answer /api/v1
-// gives it (R7).
-
 import (
 	"context"
 	"crypto/sha256"
@@ -33,15 +27,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// resultMissingRefusal is the refusal of a result id no check result has
-// (dispatch://INFRA-4071/spec R7).
 var resultMissingRefusal = apicode.Refusal{Condition: apicode.ResultMissing, Code: apicode.ResultNotFound}
 
-// stepMissingRefusal is the refusal of a step record id no record holds, under a write that does
-// not name the run's identity and so cannot make one (dispatch://INFRA-4071/spec R7).
 var stepMissingRefusal = apicode.Refusal{Condition: apicode.StepMissing, Code: apicode.StepNotFound}
 
-// stepRecordText is what a step route's description says of the record it answers.
 const stepRecordText = "attempt its place among the issue's runs of the same task, step and kind from 1, rating and " +
 	"rating_reason a retro's alone, experiment and variant the experiment a draw put the issue in and the " +
 	"variant it drew there, start_commit, end_commit and fix_check the commits the run's task's head was at " +
@@ -49,15 +38,12 @@ const stepRecordText = "attempt its place among the issue's runs of the same tas
 	"pull_request the pull request the run worked on, its repository as owner/name and its number, each null " +
 	"where the run holds none"
 
-// stepEventText is what every route that writes a step record says of the event that write
-// appends, written once because the four rows that write one append the same event.
 const stepEventText = "A closed issue takes a write too, and a write that sets a field appends one step.recorded, " +
 	"carrying the record as this route answers it and changed, the fields that write set; a write that sets no " +
 	"field appends none. The event is published on notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded, " +
 	"with issue_key and project in the event: no issue owns it, so no issue event list holds it and the write never " +
 	"moves the issue's sequence. It is quiet and notifies nobody."
 
-// planEventText is stepEventText for the two rows that write a plan, which append plan.recorded.
 const planEventText = "A closed issue takes a write too, and a write that sets a field appends one plan.recorded, " +
 	"carrying the plan as this route answers it and changed, the fields that write set. A write at the version the " +
 	"plan holds that fills missing attesters or block identities sets version and tasks. A write that sets no " +
@@ -66,25 +52,17 @@ const planEventText = "A closed issue takes a write too, and a write that sets a
 	"owns it, so no issue event list holds it and the write never moves the issue's sequence. It is quiet and " +
 	"notifies nobody."
 
-// The refusals of a parent or blocked_by write that would make a loop, which /api/v2 answers with
-// one code, 409 ISSUE_CYCLE, where /api/v1 answers PARENT_INPUT and DEPENDENCY_CYCLE (R7).
 var (
 	parentLoopRefusal     = apicode.Refusal{Condition: apicode.ParentLoop, Code: apicode.ParentCycle}
 	dependencyLoopRefusal = apicode.Refusal{Condition: apicode.DependencyLoop, Code: apicode.DependencyCycle}
 )
 
-// The refusals of the members an issue's create and its patch both read (createIssueFrom,
-// answerIssueWrite), and of the filters the lists of issues read (answerIssueListV2),
-// and of an owner/repo#n reference of another shape (externalRef), which POST
-// /api/v2/issues (external) and GET /api/v2/issues (ref=) read.
 var (
 	priorityInvalidRefusal = apicode.Refusal{Condition: apicode.PriorityInvalid, Code: apicode.InvalidPriority}
 	labelsInvalidRefusal   = apicode.Refusal{Condition: apicode.LabelsInvalid, Code: apicode.LabelsInput}
 	issueRefInvalidRefusal = apicode.Refusal{Condition: apicode.IssueRefInvalid, Code: apicode.InvalidIssueRef}
 )
 
-// issueFieldRefusals are the refusals of the members an issue's create and its patch both take,
-// with more, the route's own, after them.
 func issueFieldRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{
 		undeclaredKeyRefusal, valuePastBoundRefusal, assigneeNotSignedInRefusal, priorityInvalidRefusal,
@@ -101,8 +79,6 @@ func issueFieldRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	}, more...)
 }
 
-// issueListRefusals are the refusals of the lists of issues (answerIssueListV2), with more, the
-// route's own, after them.
 func issueListRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return listRefusals(append(envoyListenerRefusals(
 		priorityInvalidRefusal, labelsInvalidRefusal, actingSessionMismatchRefusal,
@@ -111,14 +87,11 @@ func issueListRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	), more...)...)
 }
 
-// The refusals of an issue's claim (claimCycle).
 var (
 	claimHolderMovedRefusal   = apicode.Refusal{Condition: apicode.ClaimHolderMoved, Code: apicode.ClaimContended}
 	issueHeldByAnotherRefusal = apicode.Refusal{Condition: apicode.IssueHeldByAnother, Code: apicode.IssueClaimed}
 )
 
-// claimCycleRefusals are the refusals of the claim routes (claimCycle), with more, the route's
-// own, after them.
 func claimCycleRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{
 		undeclaredKeyRefusal, issueMissingRefusal, claimHolderMovedRefusal, issueHeldByAnotherRefusal,
@@ -126,11 +99,7 @@ func claimCycleRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	}, more...)
 }
 
-// checkResultRefusals are the refusals a result's record and its dry run both answer before the
 // record writes (readResultRequest, checkResultInput.refusal, refuseMissingNegativeControl), with
-// more, the route's own, after them, and those of a document the document service could not serve,
-// since both read the check's attributes out of the live document (resolveCheck,
-// checkBlockAttributes).
 func checkResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(documentRefusals([]apicode.Refusal{
 		undeclaredKeyRefusal, issueMissingRefusal, gitHubReadFailedRefusal, resultInputInvalidRefusal,
@@ -143,8 +112,6 @@ func checkResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	}...), more...)
 }
 
-// The refusals of a result's input, and of a step's, a rating's and a plan's write
-// (writeIssueStep, putIssuePlanFrom).
 var (
 	resultInputInvalidRefusal = apicode.Refusal{Condition: apicode.ResultInputInvalid, Code: apicode.ResultInput}
 	stepInputInvalidRefusal   = apicode.Refusal{Condition: apicode.StepInputInvalid, Code: apicode.StepInput}
@@ -152,8 +119,6 @@ var (
 	stepWriterRefusal         = apicode.Refusal{Condition: apicode.StepWriterNotTheDaemon, Code: apicode.StepWriter}
 )
 
-// stepWriteRefusals are the refusals of the step write routes
-// (requireIssueDaemon, writeIssueStep).
 func stepWriteRefusals() []apicode.Refusal {
 	return []apicode.Refusal{
 		undeclaredKeyRefusal, issueMissingRefusal, stepMissingRefusal, stepInputInvalidRefusal,
@@ -161,29 +126,19 @@ func stepWriteRefusals() []apicode.Refusal {
 	}
 }
 
-// attestationWriteRefusals are the refusals of the attestation write (requireIssueDaemon,
-// putIssueAttestation): a value outside its form under a step write's code, and its writer.
 func attestationWriteRefusals() []apicode.Refusal {
 	return []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, stepInputInvalidRefusal, stepWriterRefusal}
 }
 
-// issuePinnedAuthority is the authority of GET /api/v2/issues's pinned=true (authorities_v2.go):
-// the pins are one person's, so reading them needs the person scope.
 var issuePinnedAuthority = authorityRule{
 	Where: authorityWhere{In: partQuery, Name: "pinned"}, Value: "true", Scopes: routeScopeSet{model.ScopePerson},
 }
 
-// The reasons a check that compared with nothing names on /api/v2 in place of /api/v1's one,
-// model.ReasonNoPullRequestOrBranch (R10 of dispatch://INFRA-4071/spec): the check's issue
-// resolves to a repository and holds no pull request, or it resolves to no repository at all.
-// /api/v1 keeps the one reason for both, since the deployed `dispatch` command keys a record by it.
 const (
 	reasonNoPullRequest = "no_pull_request"
 	reasonNoRepository  = "no_repository"
 )
 
-// issueListText is what the descriptions of the lists of issues say of the filters, the order,
-// the row and the bounds alike.
 var issueListText = fmt.Sprintf("status=, repeatable, keeps the issues standing in any of those statuses (a "+
 	"blank value names none, and a value is matched as written, so a status the lifecycle does not hold matches no "+
 	"issue); parent=<key> an issue's children; label=, repeatable, the issues carrying every label named; priority=, "+
@@ -210,7 +165,6 @@ var issueListText = fmt.Sprintf("status=, repeatable, keeps the issues standing 
 	"offset; total counting every issue the filters match.",
 	issuePriorityFields, contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit)
 
-// issueClaimText is what the claim routes' descriptions say of their answer.
 const issueClaimText = "The status does not move. Answers the issue with legion_managed_status beside it: true when " +
 	"the issue carries the legion label in any case, or sits under one that does, which means the Legion daemon owns " +
 	"the status and a status another writer sets is undone. 409 CLAIM_CONTENDED means the holder changed twice while " +
@@ -224,139 +178,70 @@ var (
 	v2ClaimRefusals = []routeAnswer{{Status: http.StatusConflict, Body: issueClaimedError{}}}
 )
 
-// issueFiltersV2 are the filters the lists of issues take:
-// GET /api/v1/issues's, with each time window `<field>_from` and
-// `<field>_to` (R1.5; the route map's D6).
 type issueFiltersV2 struct {
 	pageQuery
-	// Sort is status, the default, or rank, the one board order across every project
-	// (issuelist.SortRank); -status and -rank read each backwards.
-	Sort   querySort `query:"sort" enum:"status,rank" default:"status"`
-	Status []string  `query:"status"`
-	Parent string    `query:"parent"`
-	Label  []string  `query:"label"`
-	// Priority lists issues whose resolved priority is one of these, 0-3: their own, else that of
-	// the nearest issue above them that has one. `none` lists the issues that resolve none.
-	Priority []string `query:"priority"`
-	Advances []string `query:"advances"`
-	// Own keeps, of the issues the Advances values answer, those whose own row names a matched
-	// priority no issue above them carries, as GET /api/v1/issues's own=true does
-	// (advancesOriginTerms); without an Advances value it filters nothing.
-	Own bool `query:"own"`
-	// RouteStatus keeps the open issues whose route stands so.
-	RouteStatus string `query:"route_status" enum:"live,holder_unresponsive,no_holder,unknown"`
-	Open        bool   `query:"open"`
-	Moved       bool   `query:"moved"`
-	// Pinned keeps the issues the caller pinned, which needs the person scope.
-	Pinned bool `query:"pinned"`
-	// UpdatedFrom and UpdatedTo window updated_at, ClosedFrom and ClosedTo closed_at, each from
-	// inclusive and to exclusive.
+	Sort        querySort  `query:"sort" enum:"status,rank" default:"status"`
+	Status      []string   `query:"status"`
+	Parent      string     `query:"parent"`
+	Label       []string   `query:"label"`
+	Priority    []string   `query:"priority"`
+	Advances    []string   `query:"advances"`
+	Own         bool       `query:"own"`
+	RouteStatus string     `query:"route_status" enum:"live,holder_unresponsive,no_holder,unknown"`
+	Open        bool       `query:"open"`
+	Moved       bool       `query:"moved"`
+	Pinned      bool       `query:"pinned"`
 	UpdatedFrom *time.Time `query:"updated_from"`
 	UpdatedTo   *time.Time `query:"updated_to"`
 	ClosedFrom  *time.Time `query:"closed_from"`
 	ClosedTo    *time.Time `query:"closed_to"`
 }
 
-// issueListV2Query is GET /api/v2/issues's query.
 type issueListV2Query struct {
 	issueFiltersV2
-	// Project keeps the issues of these projects; none is every project.
 	Project []string `query:"project"`
-	// Ref keeps the issues an issue reference names (issueRefKeys), which GET
-	// /api/v1/issues/resolve answered the one key of.
-	Ref *string `query:"ref"`
+	Ref     *string  `query:"ref"`
 }
 
-// projectIssuesV2Query is GET /api/v2/projects/{key}/issues's query.
 type projectIssuesV2Query struct {
 	issueFiltersV2
 }
 
-// issueReadV2Query is GET /api/v2/issues/{key}'s query.
 type issueReadV2Query struct {
 	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence"`
-	// Exclude leaves out a member the read answers unasked: artifacts, whose statements the read
-	// then does not run, so exclude=artifacts with no include reads the issue's row alone, but for
-	// the one read every query of this route makes: a request that asks for display trees
-	// (Dispatch-Trees: 1), of an issue whose components attachment gives a reason for touching
-	// none, also reads that reason's stored display tree (getIssueV2).
 	Exclude []string `query:"exclude,comma" enum:"artifacts"`
 }
 
-// issueReadV2 is GET /api/v2/issues/{key}'s answer (the route map's J3): the issue's own fields,
-// its artifacts as a /api/v2 read of artifacts answers them unless exclude= names them,
-// and each member include= names.
-// It is a type of its own, so no /api/v1 shape's tags
-// change (dispatch://INFRA-4071/spec R3).
 type issueReadV2 struct {
 	model.Issue
-	// Blocks is the keys of the issues whose blocked_by names this one, sorted, [] when none, with
-	// include=blocks: the issue_links rows blocked_by reads, read by their target
-	// (issueBlocksStatement). It comes before the lists below, so a reader that keeps only the start
-	// of a long read still has it.
-	Blocks *[]string `json:"blocks,omitempty"`
-	// CommentCount is how many comments GET /api/v2/issues/{key}/comments lists with no artifact=,
-	// with include=comment_count (issueCommentCountStatement). It comes before the lists below, as
-	// Blocks does.
-	CommentCount *int `json:"comment_count,omitempty"`
-	// Artifacts are the issue's artifacts, [] when it holds none. Only exclude=artifacts leaves
-	// them out, which omitzero makes optional in the document: every other read writes the member,
-	// since artifactRowsV2 answers a list that is never nil.
-	Artifacts []artifactV2 `json:"artifacts,omitzero"`
-	// Progress is the spec's task-list items and the direct children, with include=progress.
-	Progress *model.IssueProgress `json:"progress,omitempty"`
-	// OpenAsks are the issue's open asks, oldest first, with include=open_asks.
-	OpenAsks *[]askV2 `json:"open_asks,omitempty"`
-	// Children are the issue's direct children, with include=children.
-	Children *[]model.IssueChild `json:"children,omitempty"`
-	// DesignGates are the documents its design-gate steps record, with include=design_gates.
-	DesignGates *[]issueDesignGate `json:"design_gates,omitempty"`
-	// Reach is where its route reaches and the state of its claim's session, with include=reach.
-	Reach *issueReachV2 `json:"reach,omitempty"`
-	// ReferencedByCount is how many references to the issue stand, with include=referenced_by_count.
-	ReferencedByCount *int `json:"referenced_by_count,omitempty"`
-	// Legion is the issue's Legion state, with include=legion: the body GET
-	// /api/v1/issues/{key}/legion answers and a legion_issue live view carries (readLegionIssue),
-	// so its runs_revision is the one that view moves on.
-	Legion *legionIssueResponse `json:"legion,omitempty"`
-	// StartWait names what holds a Todo child that has not been observed starting, with include=legion.
-	// It depends on this issue read's status, not only on the daemon state in the Legion live view.
-	StartWait string `json:"start_wait,omitempty" enum:"daemon_not_configured,daemon_unreachable,dependency,capacity,approval,held,awaiting_daemon"`
-	// StartHoldReason is the daemon's reason word for a held Todo child, if the daemon reported one.
-	StartHoldReason string                `json:"start_hold_reason,omitempty"`
-	BlockerEvidence *issueBlockerEvidence `json:"blocker_evidence,omitempty"`
-	// ComponentsReasonTree is the tree of the reason the issue's attachment gives for touching no
-	// component (Components.Reason, of mode `none`), for a caller that sent Dispatch-Trees: 1, as
-	// GET /api/v1/issues/{key} answers it (issueDetail).
+	Blocks               *[]string                `json:"blocks,omitempty"`
+	CommentCount         *int                     `json:"comment_count,omitempty"`
+	Artifacts            []artifactV2             `json:"artifacts,omitzero"`
+	Progress             *model.IssueProgress     `json:"progress,omitempty"`
+	OpenAsks             *[]askV2                 `json:"open_asks,omitempty"`
+	Children             *[]model.IssueChild      `json:"children,omitempty"`
+	DesignGates          *[]issueDesignGate       `json:"design_gates,omitempty"`
+	Reach                *issueReachV2            `json:"reach,omitempty"`
+	ReferencedByCount    *int                     `json:"referenced_by_count,omitempty"`
+	Legion               *legionIssueResponse     `json:"legion,omitempty"`
+	StartWait            string                   `json:"start_wait,omitempty" enum:"daemon_not_configured,daemon_unreachable,dependency,capacity,approval,held,awaiting_daemon"`
+	StartHoldReason      string                   `json:"start_hold_reason,omitempty"`
+	BlockerEvidence      *issueBlockerEvidence    `json:"blocker_evidence,omitempty"`
 	ComponentsReasonTree displaymodel.DisplayTree `json:"components_reason_tree,omitempty"`
 }
 
-// issueReachV2 is what the Envoy listener says of an issue (include=reach): where its route reaches
-// now, and what state the session holding its claim is in, each member null where there is none
-// or the listener did not answer.
 type issueReachV2 struct {
 	model.IssueRouteReach
 	model.IssueClaimLiveness
 }
 
-// patchIssueV2Input is PATCH /api/v2/issues/{key}'s body: updateIssueInput's members, and the
-// issue's design gates, which PUT /api/v1/issues/{key}/design-gates wrote (the route map's J16).
 type patchIssueV2Input struct {
 	updateIssueInput
-	// DesignGates is the whole set of the documents the issue's design-gate steps record, [] for
-	// none; absent leaves the set as it stands. Each entry is the one PUT
-	// /api/v1/issues/{key}/design-gates takes, holds left out or null stored as null.
-	DesignGates *[]issueDesignGateInput `json:"design_gates"`
-	// A status option or dry_run set to true selects the multi-issue status-change form. One set
-	// to false asks for nothing, as issueStatusOptionsOf (packages/contracts/src/dispatch-tools.ts)
-	// reads the options: with none true, the plain PATCH runs on updateIssueInput,
-	// so a false one is taken as absent.
-	IncludeChildren *bool `json:"include_children,omitempty"`
-	UnlinkChildren  *bool `json:"unlink_children,omitempty"`
-	DryRun          *bool `json:"dry_run,omitempty"`
-	// Keep the resuming route for a key an earlier server may already hold. This field
-	// selects that route but does not enter its status-change plan.
-	IncludeParent *bool `json:"include_parent,omitempty"`
+	DesignGates     *[]issueDesignGateInput `json:"design_gates"`
+	IncludeChildren *bool                   `json:"include_children,omitempty"`
+	UnlinkChildren  *bool                   `json:"unlink_children,omitempty"`
+	DryRun          *bool                   `json:"dry_run,omitempty"`
+	IncludeParent   *bool                   `json:"include_parent,omitempty"`
 }
 
 func (body patchIssueV2Input) isStatusChange() bool {
@@ -375,8 +260,6 @@ func (s *server) patchIssueKeyedRoute(r *http.Request) (keyedRoute, bool) {
 	return s.statusChangeKeyedRoute(), true
 }
 
-// statusChangeInput rejects other PATCH fields before any step runs; they would otherwise
-// disappear from a write whose plan governs status and parent moves alone.
 func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
 	fields := body.updateIssueInput
 	if body.DesignGates != nil || fields.Title != nil || fields.Rank != nil || fields.Labels != nil ||
@@ -397,89 +280,53 @@ func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
 	return input, nil
 }
 
-// issueCollaboratorsV2Query is GET /api/v2/issues/{key}/collaborators's query: one page.
 type issueCollaboratorsV2Query struct {
 	pageQuery
 }
 
-// collaboratorV2 is one row of GET /api/v2/issues/{key}/collaborators: a person (kind user) or an
-// agent session (kind session), each with the members of its kind, as GET /api/v1's people and
-// agents list them apart.
 type collaboratorV2 struct {
-	Kind string `json:"kind" enum:"user,session"`
-	// Login is a person's canonical login.
-	Login string `json:"login,omitempty"`
-	// SessionID is a session's id, and Title the newest title the session stamped on what it wrote.
-	SessionID string   `json:"session_id,omitempty"`
-	Title     *string  `json:"title,omitempty"`
-	Reasons   []string `json:"reasons" enum:"assignee,claimed,posted,answered"`
-	// LastAt is the newest event that made them a collaborator; null for an assignee who did
-	// nothing else on the issue, and for a session that holds or held a role of the issue and
-	// wrote no such event on it.
-	LastAt *string `json:"last_at"`
-	// Legion is the role of the issue a session holds or held, as the issue's role holders record
-	// it (collaboratorLegion).
-	Legion *collaboratorLegion `json:"legion,omitempty"`
+	Kind      string              `json:"kind" enum:"user,session"`
+	Login     string              `json:"login,omitempty"`
+	SessionID string              `json:"session_id,omitempty"`
+	Title     *string             `json:"title,omitempty"`
+	Reasons   []string            `json:"reasons" enum:"assignee,claimed,posted,answered"`
+	LastAt    *string             `json:"last_at"`
+	Legion    *collaboratorLegion `json:"legion,omitempty"`
 }
 
-// issueCollaboratorsV2 is GET /api/v2/issues/{key}/collaborators's answer: one envelope of people
-// and sessions, the issue and legion_registry beside it (issueCollaborators.LegionRegistry).
 type issueCollaboratorsV2 struct {
 	page[collaboratorV2]
 	IssueKey       string `json:"issue_key"`
 	LegionRegistry string `json:"legion_registry" enum:"ok,unavailable"`
 }
 
-// issueDecisionsV2Query is GET /api/v2/issues/{key}/decisions's query.
 type issueDecisionsV2Query struct {
 	pageQuery
 	Include []string `query:"include,comma" enum:"open_questions"`
 }
 
-// issueDecisionsV2 is GET /api/v2/issues/{key}/decisions's answer: the envelope of decisions, the
-// address of the issue's decisions document beside it while one an earlier release stored still
-// stands, and the spec's open questions with include=open_questions.
 type issueDecisionsV2 struct {
 	page[displaymodel.Decision]
 	Document      *string  `json:"document"`
 	OpenQuestions *[]askV2 `json:"open_questions,omitempty"`
 }
 
-// keepDecisionStateInput is the kept arm of PUT /api/v2/issues/{key}/decisions/{block_id}/state:
-// the decision's text_sha256 as the caller read it.
 type keepDecisionStateInput struct {
 	State      string `json:"state"`
 	TextSHA256 string `json:"text_sha256" required:"true"`
 }
 
-// issueReferencesV2Query is GET /api/v2/issues/{key}/references's query: which list of the
-// issue's references read the page is of, and the page. It takes no versions= as /api/v1's does,
-// since a row carries no versions.
 type issueReferencesV2Query struct {
 	pageQuery
-	// Relation is the list the page is of: members, the rows of links whose node is a document,
-	// links or linked_from.
 	Relation string `query:"relation" enum:"members,links,linked_from" default:"members"`
 }
 
-// referenceRowV2 is one row of an issue's references read as GET /api/v2/issues/{key}/references
-// answers it: the row /api/v1 answers in links or linked_from (model.ReferenceLink), with
-// Artifact, the document's row (artifactV2, in place of /api/v1's member with its versions,
-// dispatch://INFRA-4071/spec R3), on a row of members and on a row of links whose node is a
-// document, and null on every other row. NameTree is the tree of the row's name for a caller that
-// sent Dispatch-Trees: 1, read where it stands as /api/v1's row reads it (referenceLinkReads).
 type referenceRowV2 struct {
 	model.ReferenceLink
 	Artifact *artifactV2              `json:"artifact"`
 	NameTree displaymodel.DisplayTree `json:"name_tree,omitempty"`
 }
 
-// referenceRowsV2Statement reads the documents whose id is in $1 as rows, each with its newest
-// version's number, time and size (versions.SizeOf) and the count of its versions, in one
-// statement that answers no version but the newest: each document's newest version is read over
-// the (artifact_id, number) index of artifact_versions, and its count is the one it keeps
-// (model.KeptVersionCount). A document with no version is absent, as it is from
-// GET /api/v1/issues/{key}/references (loadArtifactsByRefKey).
 var referenceRowsV2Statement = `
 	select ` + docs.ArtifactColumns + `, latest.number, latest.written_at, latest.size, ` + model.KeptVersionCount + `
 	from artifacts` + docs.ArtifactDeletionJoin + `
@@ -489,7 +336,6 @@ var referenceRowsV2Statement = `
 	) latest on true
 	where artifacts.id = any($1::uuid[])`
 
-// loadReferenceRowsV2 reads the documents ids name as referenceRowsV2Statement does, keyed by id.
 func loadReferenceRowsV2(ctx context.Context, q queryer, ids []string) (map[string]artifactV2, error) {
 	documents := make(map[string]artifactV2, len(ids))
 	if len(ids) == 0 {
@@ -511,13 +357,6 @@ func loadReferenceRowsV2(ctx context.Context, q queryer, ids []string) (map[stri
 	return documents, rows.Err()
 }
 
-// issueReferenceRowsV2 is the list relation names of the references read of the issue key names,
-// as GET /api/v2/issues/{key}/references pages it: the read one hop in each direction GET
-// /api/v1/issues/{key}/references makes (issueReferenceMembers), under the same bound
-// (issueClosure), its links or its linked_from, or members, the rows of links whose node is a
-// document, which are the documents /api/v1 answers as members. Each list is in the order of the
-// node's kind, then its id. The route has answered a key no issue carries 404 before this runs
-// (requireIssueV2).
 func (s *server) issueReferenceRowsV2(ctx context.Context, who model.Actor, key, relation string) ([]model.ReferenceLink, error) {
 	closure, err := s.issueClosure(ctx, who, key)
 	if err != nil {
@@ -538,11 +377,6 @@ func (s *server) issueReferenceRowsV2(ctx context.Context, who model.Actor, key,
 	return members, nil
 }
 
-// referenceRowsV2 is the page's rows of the list relation names, each a document of links
-// carrying its row (loadReferenceRowsV2): every row of members, and a row of links whose node is
-// a document. A document of links the read named and whose row is gone since is the server's
-// fault: /api/v2 answers it 500, as /api/v1 does. With trees, each row's name carries its tree,
-// read where it stands as newIssueReferencesRead reads /api/v1's.
 func referenceRowsV2(ctx context.Context, q queryer, relation string, links []model.ReferenceLink, trees bool) ([]referenceRowV2, error) {
 	rows := make([]referenceRowV2, len(links))
 	var documentRows []int
@@ -573,57 +407,40 @@ func referenceRowsV2(ctx context.Context, q queryer, relation string, links []mo
 	return rows, nil
 }
 
-// issueChecksV2Query is GET /api/v2/issues/{key}/checks's query.
 type issueChecksV2Query struct {
 	pageQuery
-	// At compares every check with this one commit.
 	At string `query:"at"`
 }
 
-// checkV2 is one check as GET /api/v2/issues/{key}/checks answers it: displaymodel.CheckBlock, its
-// compared_nothing naming which of the kinds of nothing stopped a check that compared with
-// nothing because there was nothing to compare with (R10 of dispatch://INFRA-4071/spec), where
-// /api/v1 names one reason for both. It is a type of its own, so no /api/v1 shape's tags change
-// (R3).
 type checkV2 struct {
 	displaymodel.CheckBlock
 	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches"`
 }
 
-// issueChecksV2 is GET /api/v2/issues/{key}/checks's answer: the envelope of checks, the issue and
-// its Verification document beside it.
 type issueChecksV2 struct {
 	page[checkV2]
 	Issue                  string `json:"issue"`
 	VerificationArtifactID string `json:"verification_artifact_id"`
 }
 
-// issueSubscribersV2Query is GET /api/v2/issues/{key}/subscribers's query: one page.
 type issueSubscribersV2Query struct {
 	pageQuery
 }
 
-// issueStepsV2Query is GET /api/v2/issues/{key}/steps's query: one page.
 type issueStepsV2Query struct {
 	pageQuery
 }
 
-// issueStepTasksV2Query is GET /api/v2/issues/{key}/step-tasks's query: one page.
 type issueStepTasksV2Query struct {
 	pageQuery
 }
 
-// retractResultStateInput is the retracted arm of PUT /api/v2/results/{id}/state: the reason the
-// result is wrong.
 type retractResultStateInput struct {
 	State  string       `json:"state"`
 	Reason string       `json:"reason" required:"true"`
 	Actor  *model.Actor `json:"actor"`
 }
 
-// listIssuesV2 answers GET /api/v2/issues: the listing GET /api/v1/issues reads (readIssueListing),
-// across the projects named, or every project, and the issues an issue reference names where ref=
-// gives one.
 func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -645,8 +462,6 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 	s.answerIssueListV2(w, r, projects, keys, query.issueFiltersV2)
 }
 
-// listProjectIssuesV2 answers GET /api/v2/projects/{key}/issues: the rows GET
-// /api/v2/issues?project={key} answers for the same filters, the project held to exist first.
 func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -659,10 +474,6 @@ func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 	s.answerIssueListV2(w, r, []string{key}, nil, v2Query[projectIssuesV2Query](r).issueFiltersV2)
 }
 
-// answerIssueListV2 answers one page of the issues of projects - every project where it names
-// none - that filters keep, and of keys alone where keys is not nil (ref=), through the statement
-// /api/v1 runs with the filters of /api/v2 (issueListFiltersV2). The caller has already been held
-// to a credential that resolves.
 func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, projects, keys []string, filters issueFiltersV2) {
 	login := ""
 	if filters.Pinned {
@@ -682,8 +493,6 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		labels[index] = labelKey(label)
 	}
 	labelsFrom, labelsTo := labelFoldMap(labels)
-	// Each window is judged as the caller wrote it, before rounding, as GET /api/v1/issues judges
-	// its closed window (store.MicrosecondCeiling).
 	if filters.UpdatedFrom != nil && filters.UpdatedTo != nil && !filters.UpdatedFrom.Before(*filters.UpdatedTo) {
 		writeError(w, r, apicode.InvalidQuery, "updated_from must be before updated_to")
 		return
@@ -702,8 +511,6 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// A route matters only while there is work to reach, so route_status reads open issues
-	// alone, as GET /api/v1/issues reads them.
 	routeStatus := filters.RouteStatus
 	open := filters.Open || routeStatus != ""
 	arguments := []any{projects, parseStatusFilter(filters.Status), strings.TrimSpace(filters.Parent),
@@ -713,12 +520,8 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	if filters.Pinned {
 		arguments = append(arguments, login)
 	}
-	// SQL cuts the page only when no route_status filter runs after the read, as on /api/v1.
 	inSQL := routeStatus == ""
-	// The project route carries its project in the path, and ref= supplies keys outside the
-	// query's membership filter. Neither can use the single-priority statement.
 	if inSQL && len(projects) == 0 && keys == nil && len(advances) == 1 && !noAdvances && !anyAdvances {
-		// The decoder records only the keys the request gave, including false and empty values.
 		decoded, _ := decodedV2(r)
 		if priority, onePriority := priorityPageRequest(decoded.values, advances, noAdvances, anyAdvances); onePriority {
 			if source, served := s.priorityPageSource(r.Context()); served {
@@ -745,7 +548,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		if listQuery, listed, argument, ok = s.rankListing(w, r, rankListingsV2[filters.Sort.Descending][scope], filters.Pinned, true, source, routeStatus); !ok {
 			return
 		}
-		if listed != nil { // the page is cut in SQL with the filter (rankListing)
+		if listed != nil {
 			inSQL, routeStatus = true, ""
 		}
 	case filters.Sort.Descending:
@@ -771,8 +574,6 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// createIssueV2 answers POST /api/v2/issues: the create POST /api/v1/issues makes
-// (createIssueFrom).
 func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -780,17 +581,6 @@ func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {
 	s.createIssueFrom(w, r, v2Body[createIssueInput](r), nil)
 }
 
-// getIssueV2 answers GET /api/v2/issues/{key}: the issue's row, read as GET /api/v1/issues/{key}
-// reads it (readIssueParts) but with its progress, which counts the issue's children, only where
-// include= names progress, its artifacts unless exclude= names them, and each member include=
-// names, each read only where it is answered. exclude=artifacts with no include reads the row
-// alone, in one round trip of the row's statement and its external links', but for the one read
-// every query of this route makes: a request that asks for display trees (Dispatch-Trees: 1), of
-// an issue whose components attachment gives a reason for touching none
-// (Components.Mode == "none"), also reads that reason's stored display tree
-// (components_reason_tree, readDisplayTrees). Its access line names its exclude= and include=
-// members (readShape), so the boot read, exclude=artifacts alone, is told apart from the other
-// reads of the route.
 func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -854,11 +644,9 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		answer.OpenAsks = &asks
 	}
 	if wants("reach") {
-		// One roster read serves both, as GET /api/v1/issues/{key} reads it, and an issue with
-		// neither a route nor a session's claim costs no listener call.
 		reach := issueReachV2{}
 		if parts.issue.Route != nil || issueClaimSession(parts.issue.Claim) != "" {
-			roster := s.routeRosterOrUnknown(r.Context())
+			roster := s.issueRouteRoster(r.Context(), parts.issue.Route, parts.issue.Claim)
 			reach.IssueRouteReach = roster.reach(parts.issue.Route)
 			reach.IssueClaimLiveness = roster.claimLiveness(parts.issue.Claim, time.Now())
 		}
@@ -889,9 +677,6 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// openIssueAsksV2 is every open ask of the issue key, oldest first, each as a /api/v2 read of
-// asks answers it (askV2), those whose block is in the document inDocument alone where it is not
-// "".
 func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDocument string) ([]askV2, error) {
 	read := askV2Read{order: "a.created_at, a.id"}
 	read.where("a.issue_key = " + read.argument(key))
@@ -909,11 +694,6 @@ func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 	return rows, nil
 }
 
-// patchIssueV2 answers PATCH /api/v2/issues/{key}: the write PATCH /api/v1/issues/{key} makes
-// (answerIssueWrite), with the design gates PUT /api/v1/issues/{key}/design-gates wrote stored in
-// the same transaction where the body names them; a body setting a status option or dry_run to
-// true makes the status change POST /api/v1/issues/{key}/status-change makes
-// (changeIssueStatusFrom) instead.
 func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
@@ -940,8 +720,6 @@ func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 	s.answerIssueWrite(w, r, issueWriteCall{fields: body.updateIssueInput, gates: gates})
 }
 
-// releaseIssueClaimV2 answers DELETE /api/v2/issues/{key}/claim: the release DELETE
-// /api/v1/issues/{key}/claim makes (releaseIssueClaimAs), a bearer naming its session in actor.
 func (s *server) releaseIssueClaimV2(w http.ResponseWriter, r *http.Request) {
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
@@ -960,8 +738,6 @@ func (s *server) releaseIssueClaimV2(w http.ResponseWriter, r *http.Request) {
 	s.releaseIssueClaimAs(w, r, actor)
 }
 
-// claimIssueV2 answers PUT /api/v2/issues/{key}/claim: the claim POST /api/v1/issues/{key}/claim
-// makes (claimIssueAs), which keeps the holder's own claim as it stands.
 func (s *server) claimIssueV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
@@ -969,9 +745,6 @@ func (s *server) claimIssueV2(w http.ResponseWriter, r *http.Request) {
 	s.claimIssueAs(w, r, v2Body[claimIssueInput](r))
 }
 
-// listIssueCollaboratorsV2 answers GET /api/v2/issues/{key}/collaborators: one page of the people
-// and the sessions GET /api/v1/issues/{key}/collaborators reads (issueCollaboratorsOf), the people
-// first.
 func (s *server) listIssueCollaboratorsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -1002,9 +775,6 @@ func (s *server) listIssueCollaboratorsV2(w http.ResponseWriter, r *http.Request
 	})
 }
 
-// getIssueCoverageV2 answers GET /api/v2/issues/{key}/coverage: the report GET
-// /api/v1/issues/{key}/coverage answers (issueCoverage), each requirement's text_tree with
-// Dispatch-Trees: 1 as there.
 func (s *server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -1023,12 +793,6 @@ func (s *server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, coverage)
 }
 
-// listIssueDecisionsV2 answers GET /api/v2/issues/{key}/decisions: one page of the decisions GET
-// /api/v1/issues/{key}/decisions answers in its decisions member, read from the store
-// (decisionEntries), its document member beside them (standingDecisionsDocument), and with
-// include=open_questions the spec's open asks as ask rows. The page is of displaymodel.Decision, which
-// the /api/v1 read keeps for one release (compat-objects): that read's removal of it leaves this
-// route its reader.
 func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -1069,13 +833,6 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// putDecisionStateV2 answers PUT /api/v2/issues/{key}/decisions/{block_id}/state: the keep POST
-// /api/v1/artifacts/{id}/blocks/{block_id}/keep records (writeDecisionKeep), of the decision at
-// that block of one of the issue's documents (issueDecisionOf), once the no-op rule of
-// dispatch://INFRA-4071/spec R8 has found the body is a change: a keep of the same text_sha256 by
-// the person who kept it answers the keep as it stands and writes nothing (putChangesNothing).
-// A document its delete marked is refused 410 ARTIFACT_DELETED (artifactDeletedError), as the
-// /api/v1 keep refuses it by its id.
 func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -1121,11 +878,6 @@ func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, keep)
 }
 
-// issueReferencesV2ETag is the validator of one page of an issue's /api/v2 references: the page
-// whole, as its JSON encoding, under lines naming the version and the relation, so no validator
-// one version or one list gave matches another's answer. A row carries its node's name, last change
-// and parent, and a document's newest version, and another node's new link to the issue adds a
-// row: none of that moves the issue's own last_seq, so the page is hashed whole.
 func issueReferencesV2ETag(relation string, answer page[referenceRowV2]) (string, error) {
 	encoded, err := json.Marshal(answer)
 	if err != nil {
@@ -1137,9 +889,6 @@ func issueReferencesV2ETag(relation string, answer page[referenceRowV2]) (string
 	return `"` + hex.EncodeToString(hash.Sum(nil)) + `"`, nil
 }
 
-// listIssueReferencesV2 answers GET /api/v2/issues/{key}/references: one page of the list the
-// relation names of the read GET /api/v1/issues/{key}/references makes (issueReferenceRowsV2),
-// each document of links carrying its row (referenceRowsV2), under a validator of its own.
 func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -1172,10 +921,6 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// listIssueChecksV2 answers GET /api/v2/issues/{key}/checks: one page of the checks GET
-// /api/v1/issues/{key}/results reads (readIssueChecks), each check that compared with nothing for
-// want of anything to compare with naming which of the cases stopped it
-// (comparedNothingV2), and no result answering /api/v1's compatibility currency.
 func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -1195,8 +940,6 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// Each check's tree is filled in the row the read registered it in, so the rows are copied
-	// into the page's shape only once it is.
 	trees.resolve()
 	checks := make([]checkV2, len(read.Checks))
 	for index, check := range read.Checks {
@@ -1207,12 +950,6 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// comparedNothingV2 is the reason /api/v2 names for a check that compared with nothing: the one
-// the read named, but for model.ReasonNoPullRequestOrBranch, which /api/v2 parts into
-// reasonNoRepository, the check's issue resolving to no repository, and reasonNoPullRequest, an
-// issue that resolves to one and holds no pull request. Which it is the reader that compared the
-// check already holds (comparisonReader.repositoryOf, read once per issue), so the parting reads
-// nothing more.
 func comparedNothingV2(ctx context.Context, reader *comparisonReader, check displaymodel.CheckBlock) string {
 	if check.ComparedNothing != model.ReasonNoPullRequestOrBranch {
 		return check.ComparedNothing
@@ -1223,8 +960,6 @@ func comparedNothingV2(ctx context.Context, reader *comparisonReader, check disp
 	return reasonNoPullRequest
 }
 
-// recordIssueResultV2 answers POST /api/v2/issues/{key}/results: the record POST
-// /api/v1/issues/{key}/results makes (recordCheckResultFrom).
 func (s *server) recordIssueResultV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
@@ -1232,8 +967,6 @@ func (s *server) recordIssueResultV2(w http.ResponseWriter, r *http.Request) {
 	s.recordCheckResultFrom(w, r, v2Body[checkResultInput](r))
 }
 
-// dryRunIssueResultV2 answers POST /api/v2/issues/{key}/results/dry-run: the dry run POST
-// /api/v1/issues/{key}/results/dry-run makes (dryRunCheckResultFrom).
 func (s *server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
@@ -1241,9 +974,6 @@ func (s *server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 	s.dryRunCheckResultFrom(w, r, v2Body[checkResultInput](r))
 }
 
-// listIssueSubscribersV2 answers GET /api/v2/issues/{key}/subscribers: one page of the sessions GET
-// /api/v1/issues/{key}/subscribers lists (subscribersOf), the issue held first to exist and to be of
-// a project the caller sees (requireSeenIssue).
 func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	project, ok := s.requireSeenIssue(w, r, key)
@@ -1257,12 +987,6 @@ func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 	WriteJSON(w, http.StatusOK, pageOf(subscribers, v2Query[issueSubscribersV2Query](r).pageQuery))
 }
 
-// unsubscribeIssueSessionV2 answers DELETE /api/v2/issues/{key}/subscribers/{session_id}: the
-// removal DELETE /api/v1/issues/{key}/subscribers/{session_id} makes (unsubscribeSession), the
-// issue held first to exist for a caller that removes as a person (subscriberIssueProject), and
-// to exist and be of a project the caller sees for every other caller (requireSeenIssue), by the
-// writer subscriptionRemover resolves from the body the decoder read, a
-// body the request may leave out. The caller is resolved once, for each step.
 func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Request) {
 	r = s.withResolvedCaller(r)
 	key := r.PathValue("key")
@@ -1290,19 +1014,11 @@ func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Reques
 	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBases(project, key)...)
 }
 
-// requireResultV2 answers whether the check result id names exists, and where it does not writes
-// 404 RESULT_NOT_FOUND (requireHeldV2).
 func (s *server) requireResultV2(w http.ResponseWriter, r *http.Request, id string) bool {
 	return s.requireHeldV2(w, r, id, "check result", `select exists (select 1 from check_results where id = $1)`,
 		errorf(apicode.ResultNotFound, "no check result has the id %s", id))
 }
 
-// putResultStateV2 answers PUT /api/v2/results/{id}/state: the retraction POST
-// /api/v1/results/{id}/retract records (retractCheckResultAs), answered as the result with its
-// retraction rather than the retraction alone (the route map's row 173). A retraction already
-// standing by the caller, with the same reason, answers the result and writes nothing
-// (dispatch://INFRA-4071/spec R8, putChangesNothing); every other retraction of a retracted result
-// stays 409 RESULT_RETRACTED.
 func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -1316,8 +1032,6 @@ func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// The reason is stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores
-	// is, read so before it is trimmed, as POST /api/v1/results/{id}/retract reads it.
 	body.Reason = strings.TrimSpace(pmdoc.LineFeeds(body.Reason))
 	if body.Reason == "" {
 		writeError(w, r, apicode.RetractionInput,
@@ -1325,9 +1039,6 @@ func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	unchanged := func(standing model.CheckResultRetracted) bool {
-		// The standing reason is compared with line feeds alone too, as every reader of it reads
-		// it, so a reason an earlier write stored with its carriage returns is still the reason
-		// sent again.
 		present := body
 		present.Reason = pmdoc.LineFeeds(standing.Reason)
 		return putChangesNothing(body, present, setBy(actorIdentity(standing.Actor)), actorIdentity(actor))
@@ -1350,10 +1061,6 @@ func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, result)
 }
 
-// readIssueStepTasksV2 is the read GET /api/v2/issues/{key}/steps and GET
-// /api/v2/issues/{key}/step-tasks page: the tasks GET /api/v1/issues/{key}/steps answers
-// (issueStepTasks), the caller authenticated and the issue held to exist first. ok is false once
-// it has answered the request with a refusal or an error.
 func (s *server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (tasks []model.StepTask, ok bool) {
 	if !s.requireAuthenticated(w, r) {
 		return nil, false
@@ -1375,9 +1082,6 @@ func (s *server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (t
 	return issueStepTasks(key, plans[key].Versions, steps).Tasks, true
 }
 
-// listIssueStepsV2 answers GET /api/v2/issues/{key}/steps: one page of the runs GET
-// /api/v1/issues/{key}/steps lists (readIssueStepTasksV2), task after task in its order. Its access
-// line names its page size (readShape).
 func (s *server) listIssueStepsV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[issueStepsV2Query](r)
 	var shape readShape
@@ -1398,9 +1102,6 @@ func (s *server) listIssueStepsV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, pageOf(records, query.pageQuery))
 }
 
-// listIssueStepTasksV2 answers GET /api/v2/issues/{key}/step-tasks: one page of the tasks GET
-// /api/v1/issues/{key}/steps answers (readIssueStepTasksV2), each with its needs, its planned
-// steps and its runs, in its order.
 func (s *server) listIssueStepTasksV2(w http.ResponseWriter, r *http.Request) {
 	tasks, ok := s.readIssueStepTasksV2(w, r)
 	if !ok {
@@ -1409,12 +1110,6 @@ func (s *server) listIssueStepTasksV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, pageOf(tasks, v2Query[issueStepTasksV2Query](r).pageQuery))
 }
 
-// putIssueStepV2 answers PUT /api/v2/issues/{key}/steps/{id}: the write PUT
-// /api/v1/issues/{key}/steps/{id} makes (putIssueStepFrom), the issue held to exist first, once the
-// no-op rule of dispatch://INFRA-4071/spec R8 has found the body is a change; a write that names no
-// identity to an id no record has is 404 STEP_NOT_FOUND (R7).
-// A body every member of which
-// the record holds as sent answers the record and writes nothing (noSetterRecorded).
 func (s *server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
@@ -1427,15 +1122,6 @@ func (s *server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// stepHeld is the record stored in the body's own type, for the members sent states alone: a
-// member sent leaves out, or sends null or "", states nothing (stepRecordInput), and stands as
-// sent, and so does its actor, which is no field of the record. answers sent, [] included, stands
-// as the record's answers, null where the record holds none, since [] states a run whose agent
-// made no call. A body that states either half of the pull request stands as the record's pair,
-// both null where the record holds none, since the two are one value (stepRecordInput.write). The
-// step write's end_commit is no member of the shared body: its no-op rule asks only of the daemon's
-// write, which takes no end_commit (putIssueStepFrom), so it stands as sent there, and a person's
-// write never takes the rule (writeIssueStep).
 func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInput {
 	held := sent
 	held.stepIdentityInput = identityHeld(sent.stepIdentityInput, stored)
@@ -1473,9 +1159,6 @@ func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInp
 	return held
 }
 
-// identityHeld is the run's identity stored, in the type every step body names it in, for the
-// members sent states alone (stepHeld, commitsHeld): a member sent leaves out, or sends null or
-// "", states nothing and stands as sent, and so does its actor, which is no field of the record.
 func identityHeld(sent stepIdentityInput, stored workflowstore.StepRead) stepIdentityInput {
 	held := sent
 	held.Task = heldText(sent.Task, stored.Task)
@@ -1492,9 +1175,6 @@ func identityHeld(sent stepIdentityInput, stored workflowstore.StepRead) stepIde
 	return held
 }
 
-// heldText is a text member of a step body as the record stored holds it (identityHeld, stepHeld,
-// commitsHeld): a member the body leaves out, or sends null or "", states nothing and stands as
-// sent, and any other stands as value, the record's.
 func heldText(member *string, value string) *string {
 	if member == nil || *member == "" {
 		return member
@@ -1502,29 +1182,17 @@ func heldText(member *string, value string) *string {
 	return &value
 }
 
-// putIssueStepRatingV2 answers PUT /api/v2/issues/{key}/steps/{id}/rating: the write PUT
-// /api/v1/issues/{key}/steps/{id}/rating makes (putIssueStepRatingFrom), the issue held to exist
-// first, once the no-op rule of dispatch://INFRA-4071/spec R8 has found the body is a change; a
-// write that names no identity to an id no record has is 404 STEP_NOT_FOUND (R7), as the step
-// write's is (putIssueStepV2).
 func (s *server) putIssueStepRatingV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	body := v2Body[stepRatingInput](r)
-	// The reason is compared as the write stores it, with line feeds alone
-	// (putIssueStepRatingFrom), with the record's reason read the same way (ratingHeld).
 	body.RatingReason = lineFeedsOf(body.RatingReason)
 	s.putIssueStepRatingFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
 		return putChangesNothing(body, ratingHeld(body, stored), noSetterRecorded, "")
 	})
 }
 
-// ratingHeld is the record stored in the rating body's own type, as stepHeld writes a step body:
-// the run's fields as stepHeld holds them, and the rating and its reason, which the body always
-// sends, as the record holds them, none where it holds no rating. The reason is read with line
-// feeds alone (pmdoc.LineFeeds), as the write stores it, so a reason an earlier write stored with
-// its carriage returns is still the reason sent again.
 func ratingHeld(sent stepRatingInput, stored workflowstore.StepRead) stepRatingInput {
 	held := sent
 	held.stepRecordInput = stepHeld(sent.stepRecordInput, stored)
@@ -1536,11 +1204,6 @@ func ratingHeld(sent stepRatingInput, stored workflowstore.StepRead) stepRatingI
 	return held
 }
 
-// putIssueStepExperimentV2 answers PUT /api/v2/issues/{key}/steps/{id}/experiment: the write PUT
-// /api/v1/issues/{key}/steps/{id}/experiment makes (putIssueStepExperimentFrom), the issue held to
-// exist first, once the no-op rule of dispatch://INFRA-4071/spec R8 has found the body is a
-// change; a write that names no identity to an id no record has is 404 STEP_NOT_FOUND (R7), as the
-// step write's is (putIssueStepV2).
 func (s *server) putIssueStepExperimentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
@@ -1551,9 +1214,6 @@ func (s *server) putIssueStepExperimentV2(w http.ResponseWriter, r *http.Request
 	})
 }
 
-// experimentHeld is the record stored in the experiment body's own type, as stepHeld writes a step
-// body: the run's fields as stepHeld holds them, and the experiment and its variant, which the body
-// always sends, as the record holds them, none where it holds no experiment.
 func experimentHeld(sent stepExperimentInput, stored workflowstore.StepRead) stepExperimentInput {
 	held := sent
 	held.stepRecordInput = stepHeld(sent.stepRecordInput, stored)
@@ -1564,10 +1224,6 @@ func experimentHeld(sent stepExperimentInput, stored workflowstore.StepRead) ste
 	return held
 }
 
-// commitsHeld is the record stored in the commits body's own type, as stepHeld writes a step body,
-// for the no-op rule of the commits row at both its paths (putIssueStepCommits): the run's
-// identity as identityHeld holds it, and each of the commits and the fix_check sent states as the
-// record holds it.
 func commitsHeld(sent stepCommitsInput, stored workflowstore.StepRead) stepCommitsInput {
 	held := sent
 	held.stepIdentityInput = identityHeld(sent.stepIdentityInput, stored)
@@ -1577,11 +1233,6 @@ func commitsHeld(sent stepCommitsInput, stored workflowstore.StepRead) stepCommi
 	return held
 }
 
-// putIssuePlanV2 answers PUT /api/v2/issues/{key}/plans/{id}: the write PUT
-// /api/v1/issues/{key}/plans/{id} makes (putIssuePlanFrom), the issue held to exist first, once the
-// no-op rule of dispatch://INFRA-4071/spec R8 has found the body is a change.
-// A body every
-// member of which the plan holds as sent answers the plan and writes nothing (noSetterRecorded).
 func (s *server) putIssuePlanV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
@@ -1592,10 +1243,6 @@ func (s *server) putIssuePlanV2(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// planHeld is the plan stored in the body's own type, for the members sent states alone: a
-// document half the body leaves out, or sends null, "" or 0, states nothing
-// (planRecordInput.document) and stands as sent, and so does its actor, which is no field of the
-// plan.
 func planHeld(sent planRecordInput, stored workflowstore.Plan) planRecordInput {
 	held := sent
 	if sent.Generation != nil {

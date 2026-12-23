@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// requireEmptySelected fails unless the raw answer object sends `"selected":[]`: an answer that
-// chose no option is an empty list on the wire, never null, so a client can read its length.
 func requireEmptySelected(t *testing.T, where string, raw json.RawMessage) {
 	t.Helper()
 	var fields map[string]json.RawMessage
@@ -20,9 +18,6 @@ func requireEmptySelected(t *testing.T, where string, raw json.RawMessage) {
 	}
 }
 
-// requireAskReadsEmptySelected reads askID, answered once by alice with text and no selected
-// option, through every route that sends its answer, and requires each to send an empty
-// selected list.
 func requireAskReadsEmptySelected(t *testing.T, handler http.Handler, issueKey, askID string) {
 	t.Helper()
 
@@ -96,7 +91,6 @@ func TestAskAnswerWithoutSelectedReadsAsEmptyList(t *testing.T) {
 		requireAskReadsEmptySelected(t, handler, issue.Key, askID)
 	})
 
-	// A row and an event stored before answers wrote an empty list hold null; the reads fix it.
 	t.Run("stored null", func(t *testing.T) {
 		handler, database := newTestHandlerWithStore(t)
 		issue := createInteractionIssue(t, handler, "TEST", "Stored null answer", "A spec")

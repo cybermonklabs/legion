@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// v2NameClashes names each v2 name two of codes answer at two statuses.
 func v2NameClashes(codes []Code) []string {
 	var clashes []string
 	first := map[string]Code{}

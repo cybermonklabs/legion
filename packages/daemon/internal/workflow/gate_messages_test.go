@@ -35,7 +35,6 @@ func TestEveryPhaseHolderAndTheRootArchitectAreToldTheGateClosedAndOpened(t *tes
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "a child under test", Parent: new("LEGION-208"), Phase: phase.Testing,
 		Generation: 4, Status: "testing", Rank: "V"}, phase.Testing)
-	// A member waiting before its first phase holds none, so nobody is addressed for it.
 	seedIssue(t, pool, record.Issue{Key: "LEGION-210", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "a child not started", Parent: new("LEGION-208"), Phase: phase.Admitted,
 		Generation: 4, Status: "todo", Rank: "W"})
@@ -218,8 +217,6 @@ func TestADecisionOnlyCarryFromOpenToOpenSendsNothing(t *testing.T) {
 	seedTold(t, pool, gatedRoot, record.AudienceArchitect, took4)
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
-	// Dispatch's carry onto version 5 of the person's approval of version 4, told by its
-	// carries_version and keeping the person's actor and kind.
 	applyMirrored(t, pool, engine, "carried-5", intake.DispatchArtifact{Key: gatedRoot, ArtifactID: "artifact-208",
 		Kind: intake.DispatchArtifactApproved, Version: 5, Reason: "Carried forward from the approval of version 4.", Mark: record.EventMark{Seq: 11},
 		Actor: askPerson, ReviewKind: new("person"), CarriesVersion: new(4), CarryKnown: true})
@@ -315,9 +312,6 @@ func TestTheGateMessageIsOfEveryGatedStepAndNotTheOneTheEventNames(t *testing.T)
 	seedTold(t, pool, gatedRoot, record.AudienceArchitect, took)
 	engine := stepsEngine(twoSteps(), nil)
 
-	// The spec's new version closes the standing gate; the Verification document's own new
-	// version finds it closed already, and the approval of that document leaves the spec closed.
-	// One message for the move, and none for the two events that move nothing.
 	applyMirrored(t, pool, engine, "spec-4", intake.DispatchArtifact{
 		Key: gatedRoot, ArtifactID: "artifact-208", Kind: intake.DispatchArtifactVersion, Version: 4})
 	applyMirrored(t, pool, engine, "criteria-2", intake.DispatchArtifact{
@@ -327,7 +321,6 @@ func TestTheGateMessageIsOfEveryGatedStepAndNotTheOneTheEventNames(t *testing.T)
 	assertCloseLetsTheMergerGoOn(t, pool, closed)
 	assertOpeningsOwed(t, pool, gatedRoot)
 
-	// The spec's own approval is the one that opens every gated step, so it is the one told.
 	applyMirrored(t, pool, engine, "spec-approved-4", stepApproval(gatedRoot, "artifact-208", 4, record.EventMark{Seq: 12}))
 	assertCloseLetsTheMergerGoOn(t, pool, closed)
 	assertOpeningsOwed(t, pool, gatedRoot, gatedRoot+"/architect", gatedRoot+"/holder")
@@ -342,8 +335,6 @@ func TestAnUnregisteredGatedStepLeavesTheMessageAndTheHoldAgreed(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedMergingRoot(t, pool)
-	// The criteria step is gated and registered by nothing; the spec step is approved, so the
-	// merger's hold lets it go and the tree's work stands released.
 	seedGate(t, pool, record.DesignGate{Issue: gatedRoot, Step: record.DesignStepSpec, ArtifactID: "artifact-208",
 		LatestVersion: 3, ApprovedVersion: new(3)})
 	seedTreeLifecycle(t, pool, gatedRoot)
@@ -389,7 +380,6 @@ func TestARegistrationThatOpensTheStandingGateTellsTheMerger(t *testing.T) {
 	seedMergingRoot(t, pool)
 	seedGate(t, pool, record.DesignGate{Issue: gatedRoot, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc,
 		LatestVersion: 1, ApprovedVersion: new(1)})
-	// The spec step stands at a version with its reviewer, so the merger's hold holds it.
 	seedGate(t, pool, record.DesignGate{Issue: gatedRoot, Step: record.DesignStepSpec, ArtifactID: "artifact-208",
 		LatestVersion: 4})
 	seedTreeLifecycle(t, pool, gatedRoot)
@@ -410,17 +400,12 @@ func TestARegistrationThatOpensTheStandingGateTellsTheMerger(t *testing.T) {
 	assertOpeningsOwed(t, pool, gatedRoot)
 }
 
-// seedMergingRoot records the gated tree's root in merging, where its merger holds the phase: a
-// merger at work, which merges a head while a new version of the design is with its reviewer,
-// since the design gate holds only a merger that has not started.
 func seedMergingRoot(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedAt(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: gatedRoot, Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 4, Status: "retro", Rank: "U"}, phase.Merging)
 }
 
-// gateMovedBody is the whole message a role but a merger at work is sent for one move of
-// LEGION-208's design gate (workflow's tellGateMoved).
 func gateMovedBody(step record.DesignStep, document string, version int, open bool) string {
 	if open {
 		return fmt.Sprintf("The design gate of LEGION-208 opened: a person approved version %d of its %s document (%s), "+
@@ -432,11 +417,6 @@ func gateMovedBody(step record.DesignStep, document string, version int, open bo
 		"every gated step stands open again.", version, step, document)
 }
 
-// assertCloseLetsTheMergerGoOn holds the close's role messages of gatedRoot: one to its merger,
-// then one to its architect, which is closed, the close every holder but a merger at work is
-// told. The merger's opens with the same sentence of the closed gate and tells it to wait for
-// nothing: the merger the close reaches is at work, and the gate holds only a merger that has not
-// started.
 func assertCloseLetsTheMergerGoOn(t *testing.T, pool *pgxpool.Pool, closed string) {
 	t.Helper()
 	got := roleMessagesOf(t, pool, gatedRoot)
@@ -453,7 +433,6 @@ func assertCloseLetsTheMergerGoOn(t *testing.T, pool *pgxpool.Pool, closed strin
 	}
 }
 
-// treeRoleToken is the Envoy role token of one issue's role, the address a role message carries.
 func treeRoleToken(t *testing.T, issue string, role claim.Role) string {
 	t.Helper()
 	token, err := claim.NewToken("legion", issue, role)
@@ -463,28 +442,19 @@ func treeRoleToken(t *testing.T, issue string, role claim.Role) string {
 	return string(token)
 }
 
-// nothingChangedClause is the clause the opened message carries to a holder owed no news, whose
-// phase took version of the step's document (openingDelivery).
 func nothingChangedClause(version int) string {
 	return fmt.Sprintf("Nothing your issue holds changed since version %d, which your phase took.", version)
 }
 
-// treeNothingChangedClause is the same clause in the words the root architect is sent, which took
-// version for the tree.
 func treeNothingChangedClause(version int) string {
 	return fmt.Sprintf("Nothing the tree holds changed since version %d, which you took.", version)
 }
 
-// seedTold records what issue's audience took of its tree's approved design: each step of versions
-// raised to its version from whatever the row took. For the holder audience the row is the issue's
-// own record (agent ""), which an agent with no record of its own reads.
 func seedTold(t *testing.T, pool *pgxpool.Pool, issue string, audience record.DesignAudience, versions map[record.DesignStep]int) {
 	t.Helper()
 	seedAgentTold(t, pool, issue, audience, "", versions)
 }
 
-// seedAgentTold is seedTold on the record of agent (record.Store.RaiseTold): the agent's own
-// record where it has one, and the issue's own where it has none (design_news_recipient).
 func seedAgentTold(t *testing.T, pool *pgxpool.Pool, issue string, audience record.DesignAudience, agent claim.Agent,
 	versions map[record.DesignStep]int) {
 	t.Helper()
@@ -497,8 +467,6 @@ func seedAgentTold(t *testing.T, pool *pgxpool.Pool, issue string, audience reco
 	})
 }
 
-// assertOpeningsOwed holds the told rows of tree that owe the opening, each `<issue>/<audience>`,
-// to want, in any order.
 func assertOpeningsOwed(t *testing.T, pool *pgxpool.Pool, tree string, want ...string) {
 	t.Helper()
 	var owed []string

@@ -1,8 +1,5 @@
 package api
 
-// main's #2780 added the guard that holds internal/api's reachable claim states to the ones
-// internal/supervise declares, which it reads by parsing that package's own sources.
-
 import (
 	"io"
 	"log/slog"
@@ -24,30 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// What the two recoveries reach, checked against the predicates that decide it rather than
-// against a copy of the sentences. The other two ways this package pins a refusal are each
-// blind to half of that: a want constant copied off a route by hand sees a sentence change and
-// not a sentence that was never true (wantFreshSessionReaches), and an expectation composed
-// from the very constants the route splices sees neither, which is how 377 cases asserted a
-// broken sentence against itself (heldSuspensionRefusal, round 25's controllerKeeperName).
-// Both faults the suite shipped were of this kind: a reach clause short by `registered`, and a
-// clause spliced mid-sentence.
-//
-// So nothing here is copied from a route. The states are read from the supervise package's
-// source, the words for them are built from agentRunning, startsAgain and the machine's own
-// onCompact rows (supervise.TakesCompaction), and the refusals are held to those words. One
-// test is the exception and says why: it asserts three rendered sentences whole, as literals,
-// which is what catches a constant that stopped being a noun phrase.
-
-// supervisePackage is where the states are declared, from this package's directory, which is
-// where `go test` runs.
 const supervisePackage = "../supervise"
 
-// claimStates is every state a claim can be in, read from the supervise package's source so a
-// state added there is a state these tests cover with nothing added here. It is the same set
-// by the same means as the table's own cover test (supervise's sealed), and it fails on a
-// constant it cannot read rather than passing over it: a state this scan skipped would be a
-// state no refusal below is held to.
 func claimStates(t *testing.T) []supervise.ClaimState {
 	t.Helper()
 	entries, err := os.ReadDir(supervisePackage)
@@ -83,9 +58,6 @@ func claimStates(t *testing.T) []supervise.ClaimState {
 	return states
 }
 
-// claimStatesOf is the states one const block declares. A spec that carries neither a type nor
-// a value repeats the one above it, so a ClaimState written that way is one this scan would
-// not read, and it fails here instead.
 func claimStatesOf(t *testing.T, file string, declared *ast.GenDecl) []supervise.ClaimState {
 	t.Helper()
 	var states []supervise.ClaimState
@@ -120,8 +92,6 @@ func claimStatesOf(t *testing.T, file string, declared *ast.GenDecl) []supervise
 	return states
 }
 
-// statesTaken is every state a predicate admits, in the order the states are declared, which
-// is the order a refusal spells them in.
 func statesTaken(all []supervise.ClaimState, takes func(supervise.ClaimState) bool) []supervise.ClaimState {
 	var taken []supervise.ClaimState
 	for _, state := range all {
@@ -132,8 +102,6 @@ func statesTaken(all []supervise.ClaimState, takes func(supervise.ClaimState) bo
 	return taken
 }
 
-// statesNamed is every state the text spells as a word of its own, in the order the states are
-// declared. The match is on word boundaries, so "already" names no state.
 func statesNamed(text string, all []supervise.ClaimState) []supervise.ClaimState {
 	var named []supervise.ClaimState
 	for _, state := range all {
@@ -144,8 +112,6 @@ func statesNamed(text string, all []supervise.ClaimState) []supervise.ClaimState
 	return named
 }
 
-// sentenceNaming is the one sentence of a refusal that names the needle, which is how the
-// clause under test is found without reading the rest of the wording.
 func sentenceNaming(t *testing.T, refusal, needle string) string {
 	t.Helper()
 	var found []string
@@ -160,16 +126,6 @@ func sentenceNaming(t *testing.T, refusal, needle string) string {
 	return found[0]
 }
 
-// reachDoor is one of the two recoveries as the sentences are checked against it: the words it
-// writes, and the predicates that decide what it reaches. live is the agent it acts on where
-// one runs — three states for the fresh session, which suspends a registered agent too, and
-// the machine's own two for the compaction, which has no session to ask until the agent is
-// ready (agentRunning, supervise.TakesCompaction). stopped is the claim it starts where no
-// process runs, which only the fresh session reaches (startsAgain). overADeadProcess is the
-// state a door reaches by reading the claim's process at the request rather than from the
-// record alone: a claim stored working that no process stands behind, which the fresh session
-// suspends where the request arrives and starts again, and which the compaction refuses, since
-// it has no agent to ask for a compaction at all.
 type reachDoor struct {
 	op               agentAction
 	live             func(supervise.ClaimState) bool
@@ -184,8 +140,6 @@ func reachDoors() []reachDoor {
 	}
 }
 
-// reaches is every state a door reaches: an agent that runs, a stopped claim it starts, and one
-// stored working whose process it reads and finds gone.
 func (d reachDoor) reaches(state supervise.ClaimState) bool {
 	return d.live(state) || (d.stopped != nil && d.stopped(state)) ||
 		(d.overADeadProcess != nil && d.overADeadProcess(state))
@@ -205,9 +159,6 @@ func TestTheHeldSuspensionRefusalNamesEachDoorsOwnLiveStates(t *testing.T) {
 	stopped := statesTaken(all, startsAgain)
 	for _, door := range reachDoors() {
 		for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleController} {
-			// The fresh session refuses the project's own controller at its door, so no
-			// controller claim ever reads its held-suspension refusal (freshSession's
-			// NOT_THE_CONTROLLER).
 			if role == claim.RoleController && door.op.name == freshSessionOp.name {
 				continue
 			}
@@ -317,9 +268,6 @@ func TestTheHeldSuspensionRefusalReadsWholeAtEachDoor(t *testing.T) {
 	}
 }
 
-// refusalServer and refusalRequest are what a refusal written on its own needs: a server that
-// places no caller in a pod and a request that states no contract, so the answer takes this
-// daemon's own shape and the refusal's own sentence is all there is to read (contractsFor).
 func refusalServer() *server {
 	return &server{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 }

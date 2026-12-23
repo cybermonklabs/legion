@@ -24,21 +24,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// hashFill is Dispatch's fill, which gives each verdict (artifact.digest). The root's architect
-// writes each version of the facts below (askArchitect), and the person reviews (askPerson).
 var hashFill = dispatch.Actor{Kind: "system", ID: "digest-fill"}
 
-// hashMark is the mark mN of the plan's state table: sequence seq in the issue's Dispatch event
-// log, at the matching time tN.
 func hashMark(seq int64) record.EventMark {
 	return record.EventMark{Seq: seq, At: time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC).Add(time.Duration(seq) * time.Minute)}
 }
 
-// hashGateFact is the fact intake decodes (intake.DecodeDispatchEvent) from one event file of
-// packages/contracts/fixtures/hash-gate, the wire contract of Dispatch's hash gate (R1 of
-// dispatch://INFRA-6065), with its payload changed by change: the file holds the event's type and
-// payload alone, which this wraps in the envelope Dispatch's event log serves, as an event of key
-// at seq (hashMark) made by actor.
 func hashGateFact(t *testing.T, key, name string, seq int64, actor dispatch.Actor, change func(payload map[string]any)) intake.DispatchArtifact {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "hash-gate", name))
@@ -72,17 +63,11 @@ func hashGateFact(t *testing.T, key, name string, seq int64, actor dispatch.Acto
 	return artifact
 }
 
-// The version event fixtures versionOf reads: owedVersion (artifact-version.json) is a version
-// that owes its digest (digest_owed true), and filledVersion (artifact-version-filled.json) one
-// whose event says digest_owed false, which owes its digest all the same until the
-// artifact.digest of it arrives (B10 of the plan of dispatch://INFRA-6065).
 const (
 	owedVersion   = "artifact-version.json"
 	filledVersion = "artifact-version-filled.json"
 )
 
-// versionOf is the version event fixture file (owedVersion or filledVersion) as version of
-// document, an event of key at seq.
 func versionOf(t *testing.T, file, key, document string, version int, seq int64) intake.DispatchArtifact {
 	t.Helper()
 	return hashGateFact(t, key, file, seq, askArchitect, func(payload map[string]any) {
@@ -90,9 +75,6 @@ func versionOf(t *testing.T, file, key, document string, version int, seq int64)
 	})
 }
 
-// digestOf is artifact-digest.json as Dispatch's verdict on version of document, an event of key
-// at seq: current says whether the approval stands for it, and a verdict that it stands names
-// approved as its approved_version; one that it does not names no approved version.
 func digestOf(t *testing.T, key, document string, version int, seq int64, current bool, approved int) intake.DispatchArtifact {
 	t.Helper()
 	return hashGateFact(t, key, "artifact-digest.json", seq, hashFill, func(payload map[string]any) {
@@ -106,15 +88,10 @@ func digestOf(t *testing.T, key, document string, version int, seq int64, curren
 	})
 }
 
-// hashReview is a person's review of kind of version of document, an event of key at seq.
 func hashReview(key, document string, kind intake.DispatchArtifactKind, version int, seq int64, reason string) intake.DispatchArtifact {
 	return intake.DispatchArtifact{Key: key, ArtifactID: document, Kind: kind, Version: version, Mark: hashMark(seq), Actor: askPerson, Reason: reason}
 }
 
-// gateSeedRead is the gate seed's read of document of key as the outbox's seed builds it (W8 of
-// the plan): the approval Dispatch shows, of version at the review's mark (review), with the
-// read's latest version, its digest_owed and, where no digest is owed, its verdict at the latest
-// version (dispatch.Approval.Stands) at the read's own mark (read).
 func gateSeedRead(key, document string, version, latest int, review record.EventMark, owed, stands bool, read record.EventMark) intake.DispatchArtifact {
 	fact := intake.DispatchArtifact{Key: key, ArtifactID: document, Kind: intake.DispatchArtifactApproved, Version: version, Mark: review,
 		Actor: askPerson, Latest: latest, DigestOwed: new(owed), VerdictMark: read}
@@ -124,9 +101,6 @@ func gateSeedRead(key, document string, version, latest int, review record.Event
 	return fact
 }
 
-// hashTree records LEGION-208 at work in planning and its child LEGION-209 under test, each
-// phase's holder and the root's architect having taken version took of the spec: a planner, a
-// tester and the root's architect are each told a move of the root's gate.
 func hashTree(t *testing.T, pool *pgxpool.Pool, took int) {
 	t.Helper()
 	seedAt(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -141,8 +115,6 @@ func hashTree(t *testing.T, pool *pgxpool.Pool, took int) {
 	seedTold(t, pool, gatedRoot, record.AudienceArchitect, versions)
 }
 
-// hashWaitingRoot records LEGION-208 waiting on a person's review of version waited of its spec,
-// from the hand-back at since, as askRoot.
 func hashWaitingRoot(t *testing.T, pool *pgxpool.Pool, waited int, since int64) {
 	t.Helper()
 	root := askRoot()
@@ -151,23 +123,16 @@ func hashWaitingRoot(t *testing.T, pool *pgxpool.Pool, waited int, since int64) 
 	seedAt(t, pool, root, root.Phase)
 }
 
-// editClosed is the row of LEGION-208's spec closed by a requirement edit: in hash mode, the person's
-// approval of version 5 (m10) and Dispatch's verdict false at latest, given by the digest at
-// verdictSeq, told closed.
 func editClosed(latest int, verdictSeq int64) record.DesignGate {
 	return record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: latest, ApprovedVersion: new(5), ApprovedMark: hashMark(10),
 		Verdict: &record.GateVerdict{Version: latest, Current: false, Mark: hashMark(verdictSeq)}, ToldOpen: new(false), EverOpened: true}
 }
 
-// openAt is the row of LEGION-208's spec in hash mode open on the person's approval of approved
-// (at approvedSeq), Dispatch's verdict true at latest at verdictSeq, told open.
 func openAt(latest, approved int, approvedSeq, verdictSeq int64) record.DesignGate {
 	return record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: latest, ApprovedVersion: new(approved), ApprovedMark: hashMark(approvedSeq),
 		Verdict: &record.GateVerdict{Version: latest, Current: true, Mark: hashMark(verdictSeq)}, ToldOpen: new(true), EverOpened: true}
 }
 
-// onBasisAt is LEGION-208's spec step standing open on a person's approval of version basisVersion
-// of LEGION-100's document, registered at version root of its own, in version mode.
 func onBasisAt(root, basisVersion int) record.DesignGate {
 	basis := approvedBasis()
 	basis.Version, basis.RegisteredAt, basis.RootVersion = basisVersion, basisEngineNow, root
@@ -175,17 +140,12 @@ func onBasisAt(root, basisVersion int) record.DesignGate {
 		RestsOn: []string{basisAncestor}, EverOpened: true}
 }
 
-// pendingAt is LEGION-208's spec step at version 3 waiting, closed, on ask-100, the request of
-// version 4 of LEGION-100's document, registered at version rootVersion of its own (0 for a row
-// written before the column that records it).
 func pendingAt(rootVersion int) record.DesignGate {
 	basis := pendingBasis()
 	basis.RegisteredAt, basis.RootVersion = basisEngineNow, rootVersion
 	return record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 3, Basis: basis}
 }
 
-// assertHashGate holds issue's spec row to open (record.GateOpen), told (record.ToldStanding) and
-// the approved version (approved, 0 for none), and returns it.
 func assertHashGate(t *testing.T, pool *pgxpool.Pool, issue string, open, told bool, approved int) record.DesignGate {
 	t.Helper()
 	gate := gateState(t, pool, issue)
@@ -200,7 +160,6 @@ func assertHashGate(t *testing.T, pool *pgxpool.Pool, issue string, open, told b
 	return gate
 }
 
-// assertNoticeCount holds the outbox's notices of kind, for every issue, to want.
 func assertNoticeCount(t *testing.T, pool *pgxpool.Pool, kind record.NoticeKind, want int) {
 	t.Helper()
 	var got int
@@ -212,7 +171,6 @@ func assertNoticeCount(t *testing.T, pool *pgxpool.Pool, kind record.NoticeKind,
 	}
 }
 
-// assertNothingSent holds the outbox to no role message, notice, news reconcile or gate seed.
 func assertNothingSent(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	for _, kind := range []record.OutboxKind{record.OutboxKindRoleMessage, record.OutboxKindNotice, record.OutboxKindDesignChanges, record.OutboxKindGateSeed} {
@@ -220,8 +178,6 @@ func assertNothingSent(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// assertTreeTold holds the role messages of LEGION-208's tree (hashTree) to bodies, in order: each
-// is the move told to its planner, its architect and the tester of LEGION-209, in that order.
 func assertTreeTold(t *testing.T, pool *pgxpool.Pool, bodies ...[3]string) {
 	t.Helper()
 	var root, child []record.RoleMessage
@@ -234,11 +190,8 @@ func assertTreeTold(t *testing.T, pool *pgxpool.Pool, bodies ...[3]string) {
 	assertRoleMessages(t, pool, "LEGION-209", child)
 }
 
-// toEveryone is body as told alike to the planner, the architect and the tester (assertTreeTold).
 func toEveryone(body string) [3]string { return [3]string{body, body, body} }
 
-// assertWait holds LEGION-208's wait to its gate version waited, answered by by ("" for
-// unanswered), with detail and the version reviewed (0 for none) where answered.
 func assertWait(t *testing.T, pool *pgxpool.Pool, waited int, by record.Answer, detail string, reviewed int) {
 	t.Helper()
 	waiting := recordedRoot(t, pool).Awaiting
@@ -258,10 +211,6 @@ func assertWait(t *testing.T, pool *pgxpool.Pool, waited int, by record.Answer, 
 	}
 }
 
-// relayOfParked is what the outbox's relay of notice, queued for issue, comes to on a tree parked
-// on the backlog (the daemon's parkDecision): the notice is asked first whether its decision is
-// still the person's word, as the relay asks it, which it must be, and then handed to
-// record.RelayParkedDecision as nobody in its tree hears it.
 func relayOfParked(t *testing.T, pool *pgxpool.Pool, steps []record.DesignStep, issue string, notice record.Notice) record.RelayOutcome {
 	t.Helper()
 	decision, ok := record.SpecDecision(notice.Kind)
@@ -288,9 +237,6 @@ func relayOfParked(t *testing.T, pool *pgxpool.Pool, steps []record.DesignStep, 
 	return outcome
 }
 
-// openedWithVerdict is the opened message of LEGION-208's spec, the role message tellGateMoved
-// sends and gateAtSend writes, where a person approved version approved and Dispatch reports that
-// approval current for version current.
 func openedWithVerdict(approved, current int) string {
 	return fmt.Sprintf("The design gate of LEGION-208 opened: a person approved version %d of its spec document (artifact-208), "+
 		"which Dispatch reports current for version %d, and every step the deployment gates now stands open, "+
@@ -316,7 +262,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 	t.Parallel()
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	steps := config.DesignGateRootIssues.Steps()
-	// rig is a migrated database and the facts applied to it through engine.
 	rig := func(t *testing.T) (*pgxpool.Pool, func(string, intake.Fact)) {
 		t.Helper()
 		pool := migratedPool(t)
@@ -329,9 +274,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		}
 	}
 
-	// A prose edit: the version owes its digest, which then reports the approval current. The
-	// gate reads closed to the work while the digest is owed (the merger's start hold) and tells
-	// nobody; once the digest settles it, it reads open again, and nobody was told anything.
 	t.Run("W1", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := rig(t)
@@ -356,8 +298,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		assertNothingSent(t, pool)
 	})
 
-	// A requirement edit: the digest reports the approval not current. The gate closes, and the
-	// close is told once, at the digest: nothing at the version.
 	t.Run("W2", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := rig(t)
@@ -374,14 +314,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		assertOutboxCount(t, pool, string(record.OutboxKindDesignChanges), 0)
 	})
 
-	// A restore of the approved text: after a requirement edit closed the gate, a version whose
-	// digest reports the approval of version 5 current again opens it with no artifact.approved.
-	// The opening is told with today's kinds, naming the approval the row holds and no actor
-	// (Departure D6), and the opened message names the version Dispatch reports it current for.
-	// ApprovedVersion did not rise, and every holder took 5, so no news is queued. A root waiting
-	// on that gate is answered as an approval answers it. On a row that records no person's
-	// approval the notice would name a version no person approved: the predicate finds it is not
-	// the person's word (SupersedingApproval), and no architect is sent it.
 	t.Run("W3", func(t *testing.T) {
 		t.Parallel()
 		t.Run("the tree is told the opening", func(t *testing.T) {
@@ -415,12 +347,8 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 			pool, apply := rig(t)
 			hashWaitingRoot(t, pool, 6, 25)
 			seedGate(t, pool, editClosed(6, 21))
-			// The root's architect took version 5, the approval the opening names, so it is owed
-			// no news.
 			seedTold(t, pool, gatedRoot, record.AudienceArchitect, map[record.DesignStep]int{record.DesignStepSpec: 5})
 
-			// Version 7 was written before the hand-back, and its event arrived late: the wait
-			// moves to it with no answer, as today's rule moves it.
 			apply("version-7", versionOf(t, owedVersion, gatedRoot, gateDoc, 7, 24))
 			assertWait(t, pool, 7, "", "", 0)
 			apply("digest-7", digestOf(t, gatedRoot, gateDoc, 7, 31, true, 5))
@@ -434,7 +362,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 			t.Parallel()
 			pool, apply := rig(t)
 			hashTree(t, pool, 5)
-			// Closed at 6 by Dispatch's verdict, with no person's approval recorded.
 			seedGate(t, pool, record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 6,
 				Verdict: &record.GateVerdict{Version: 6, Current: false, Mark: hashMark(21)}, ToldOpen: new(false)})
 
@@ -446,8 +373,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		})
 	})
 
-	// A person's approval of the requirement edit opens the gate: today's design-approved, and the
-	// news its rise of the approved version owes.
 	t.Run("W4", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := rig(t)
@@ -463,13 +388,10 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		}
 		assertOutboxCount(t, pool, string(record.OutboxKindNotice), 1)
 		assertOutboxCount(t, pool, string(record.OutboxKindDesignChanges), 1)
-		// Every holder took 5 and is owed 6, so each is told the opening by the task of its news.
 		assertOutboxCount(t, pool, string(record.OutboxKindRoleMessage), 0)
 		assertOpeningsOwed(t, pool, gatedRoot, gatedRoot+"/architect", gatedRoot+"/holder", "LEGION-209/holder")
 	})
 
-	// A person's changes request at the latest version of an open tree in hash mode closes it, as
-	// today: the changes request is told, and so is the close.
 	t.Run("W4b", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := rig(t)
@@ -490,9 +412,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		assertOutboxCount(t, pool, string(record.OutboxKindDesignChanges), 0)
 	})
 
-	// A review of a version older than the latest gives no verdict in hash mode and moves no gate:
-	// only a read of Dispatch can say whether that approval covers the latest version, so the gate
-	// seed is queued.
 	t.Run("W5", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := rig(t)
@@ -510,8 +429,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		}
 	})
 
-	// A version placed after a root's wait on its gate began answers the wait only when its
-	// digest settles it, whichever way the verdict goes: as a newer version answers it today.
 	t.Run("W6", func(t *testing.T) {
 		t.Parallel()
 		for _, current := range []bool{true, false} {
@@ -532,9 +449,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		}
 	})
 
-	// A person's approval of the latest version while its digest is owed gives the verdict and
-	// answers the wait once, as the approval it is: by the approval of 6 and not also by version 6,
-	// and an approval leaves the version the wait recorded as it was, as today.
 	t.Run("W6b", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := rig(t)
@@ -549,8 +463,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		assertWait(t, pool, 5, record.AnsweredByApproval, "version 6", 6)
 	})
 
-	// A version placed before the wait began moves the wait to it with no answer at once (today's
-	// rule), so its digest answers nothing.
 	t.Run("W7", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := rig(t)
@@ -565,9 +477,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		assertWait(t, pool, 6, "", "", 0)
 	})
 
-	// A step open on an ancestor's approval stays open on a verdict of the root's own document:
-	// Dispatch's verdict there is on an approval of the root's own document, which the step does
-	// not have.
 	t.Run("W8", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := rig(t)
@@ -582,8 +491,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		assertNothingSent(t, pool)
 	})
 
-	// A prose edit of the ancestor's document, and its digest that reports the ancestor's approval
-	// current, change nothing for a step open on that approval.
 	t.Run("W9", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := rig(t)
@@ -600,11 +507,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		assertOutboxCount(t, pool, string(record.OutboxKindPendingBasisSeed), 0)
 	})
 
-	// A step open on an ancestor's approval closes on Dispatch's verdict that the approval no
-	// longer stands: a digest of the basis version or a later one that reports it not current, or
-	// a read of the ancestor's document that shows it not standing, each marked after the approval
-	// the basis rests on (m40 in the ancestor's log). The end is told to the root's architect as
-	// basis-ended, naming the version and the verdict, and the close to the tree.
 	t.Run("W10", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
@@ -643,12 +545,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		}
 	})
 
-	// W10b: Dispatch fills a version before a person approves it, so the fill's digest of the basis
-	// version that reports the ancestor's approval not current (m30) comes before the approval the
-	// basis rests on (m40). Delivered late or again, by the intake's lag, a replay or the boot
-	// catch-up, or read by a seed before the approval and applied after the registration, it is
-	// older than that approval, and the step stays open on its basis with nothing told (R3: a fact
-	// delivered late changes nothing a newer fact decided).
 	t.Run("W10b", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
@@ -679,11 +575,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		}
 	})
 
-	// W10c: the step open on the basis at version 4 of the root's own document, which no person
-	// approved, enters hash mode on a replayed artifact.version of 4 with digest_owed false, which
-	// raises nothing: it stays open on the basis, and nothing is told. Its entry verdict is the
-	// root's own approval's, which it does not have, so the ancestor's digest that reports the
-	// ancestor's approval not current for 4 ends the basis and the step reads closed, as in W10.
 	t.Run("W10c", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := rig(t)
@@ -712,10 +603,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		assertTreeTold(t, pool, toEveryone(gateMovedBody(record.DesignStepSpec, gateDoc, 4, false)))
 	})
 
-	// A newer version of the root's own document ends the basis of a step open on an ancestor's
-	// approval once its digest settles it, as today's newer version ends it, and not while it is
-	// owed. A version whose event says digest_owed false owes its digest all the same until the
-	// digest arrives. The verdict is false, so nothing else opens the gate.
 	t.Run("W11", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := rig(t)
@@ -736,8 +623,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		assertNoticeCount(t, pool, "basis-ended", 0)
 	})
 
-	// A step waiting on an ancestor's request, registered at root version 3 while that version owed
-	// its digest: the digest of 3 is no newer version (Departure D2), so a false one ends nothing.
 	t.Run("W12", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := rig(t)
@@ -755,9 +640,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		assertNothingSent(t, pool)
 	})
 
-	// The same row, whose own verdict is true: the root's own approval stands at the version
-	// registered, which ends the wait open, as a person's approval of the root's own document ends
-	// it. The end is told as basis-ended, and the opening as design-approved with no actor (D6).
 	t.Run("W12b", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := rig(t)
@@ -783,9 +665,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		}
 	})
 
-	// A pending-basis row written before the column that records its root version: it falls back
-	// to the verdict's version before the fact (3), so the root's version 4 ends the wait once, at
-	// its digest and not while it is owed.
 	t.Run("W12c", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := rig(t)
@@ -808,8 +687,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		}
 	})
 
-	// carriedRig is LEGION-209, carried out of LEGION-208's tree as a root of its own, holding a
-	// copy of LEGION-208's spec gate (copy), and the facts applied to it.
 	carriedRig := func(t *testing.T, copy record.DesignGate) (*pgxpool.Pool, func(string, intake.Fact)) {
 		t.Helper()
 		pool, apply := rig(t)
@@ -823,9 +700,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		return pool, apply
 	}
 
-	// A carried copy opens on the old root's digest that reports the approval current for the
-	// copy's version: carried-gate-opened, with no actor and a reason that names the verdict,
-	// which nobody relays on a parked tree, since no person made it (D6).
 	t.Run("W13", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := carriedRig(t, record.DesignGate{Issue: "LEGION-209", ArtifactID: gateDoc, LatestVersion: 4, ApprovedVersion: new(3),
@@ -846,8 +720,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		}
 	})
 
-	// Nothing on the old root's document closes a carried copy: a digest that reports the approval
-	// not current is not taken (copyTakes).
 	t.Run("W14", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := carriedRig(t, record.DesignGate{Issue: "LEGION-209", ArtifactID: gateDoc, LatestVersion: 4, ApprovedVersion: new(4),
@@ -861,10 +733,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		assertNothingSent(t, pool)
 	})
 
-	// standing is Dispatch's approval of version 4 of LEGION-100's document, the version a step of
-	// LEGION-208 waits on (registeredPending), by a person at m60, with version 5 the latest: in
-	// state, owing the digest of the latest version or not (owed, nil for a Dispatch that sends no
-	// digest_owed).
 	standing := func(state string, owed *bool) dispatch.Approval {
 		approval := dispatch.Approval{IssueKey: basisAncestor, State: state, Version: new(4), LatestVersion: 5, DigestOwed: owed,
 			By: askPerson, Seq: 60, At: hashMark(60).At}
@@ -874,8 +742,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		return approval
 	}
 
-	// The pending-basis judge opens a step on a person's approval of the basis version that
-	// Dispatch reports standing, whatever the latest version: today's opening of a pending step.
 	t.Run("W15", func(t *testing.T) {
 		t.Parallel()
 		pool, _, apply := registeredPending(t)
@@ -894,7 +760,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		assertNoticeCount(t, pool, "basis-ended", 0)
 	})
 
-	// A newer version ends the wait where no approval of the basis version stands.
 	t.Run("W15b", func(t *testing.T) {
 		t.Parallel()
 		pool, _, apply := registeredPending(t)
@@ -911,7 +776,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		assertNoticeCount(t, pool, "design-approved", 0)
 	})
 
-	// A read made while the digest is owed decides nothing.
 	t.Run("W16", func(t *testing.T) {
 		t.Parallel()
 		pool, _, apply := registeredPending(t)
@@ -927,8 +791,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		}
 	})
 
-	// Dispatch's verdict on a version of the basis document is a cue: it queues the pending-basis
-	// seed, whose read decides, and changes nothing itself.
 	t.Run("W17", func(t *testing.T) {
 		t.Parallel()
 		pool, _, apply := registeredPending(t)
@@ -947,9 +809,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		}
 	})
 
-	// Under two gated steps, the standing told is the tree's: while the spec's version owes its
-	// digest, the Verification document's version settling open on its own digest tells nothing,
-	// and nothing is told until the spec's row settles, which leaves the standing as it was.
 	t.Run("W18", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
@@ -986,10 +845,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		assertNothingSent(t, pool)
 	})
 
-	// The texts that say how a gate stands read the standing told, and name a person's approval
-	// below the latest version with the version Dispatch reports it current for: the resume task of
-	// a root answered while its gate stood open there, the architect's start and the catch-up. None
-	// says "which is not approved" of a version whose approval Dispatch reports current.
 	t.Run("W19", func(t *testing.T) {
 		t.Parallel()
 		answered := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
@@ -1035,10 +890,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		})
 	})
 
-	// The same facts with no digest field, from a Dispatch that sends none, keep today's results:
-	// each row in version mode, a version closing the gate and telling it at once, a version
-	// answering or moving a wait at once, a newer version of the root's own document ending a basis
-	// at once, and a read deciding a pending basis by its version.
 	t.Run("W20", func(t *testing.T) {
 		t.Parallel()
 		version := func(key, document string, number int, seq int64) intake.DispatchArtifact {
@@ -1190,9 +1041,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		})
 	})
 
-	// A registration whose read shows a newer version owing its digest, with the approval request
-	// on the agent's turn, answers no wait for a person: the answer comes when the digest settles
-	// that version, as the newer version it is (the architect's addition, W21).
 	t.Run("W21", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := rig(t)
@@ -1211,11 +1059,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		assertWait(t, pool, 6, record.AnsweredByVersion, "version 6", 0)
 	})
 
-	// The gate is open and told open at the approval of 7, and every holder took 7. The person's
-	// approval of 8 reaches the row by the gate seed's read while version 9 owes its digest, and
-	// queues no news; version 9's digest keeps the gate open, so its standing does not move, but
-	// the approved version rose from 7 to 8, and the settlement queues the one reconcile of the
-	// news that rise owes, and tells no gate message (dispatch://INFRA-6065/comment/5ac0aafb).
 	t.Run("W22", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := rig(t)
@@ -1236,17 +1079,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		}
 	})
 
-	// W23: a step open on an ancestor's basis that its architect registers again on the same
-	// basis keeps the basis. The told standing the row holds is the basis's, which says nothing of
-	// a person's approval of the root's own document, so record.OpenOnBasis does not read it: the
-	// row the registration rebuilds with no basis (registeredVerdict) is held by no approval of the
-	// person's own (its verdict is false), so the basis is opened again over it, at the root
-	// version registered; the told standing is set after that move. So the digest of that root
-	// version, false, since the root has no approval of its own, ends nothing, and nothing is
-	// told. Two sequences: the registration while the root's version 4 owes its digest, as
-	// ROOT_VERSION_NOT_LATEST tells the architect to register, and a registration whose read's
-	// verdict floor equals the sequence of the verdict the row holds (the root's last event is the
-	// digest that gave it), which the row does not take.
 	t.Run("W23", func(t *testing.T) {
 		t.Parallel()
 		registered := func(t *testing.T, pool *pgxpool.Pool) {
@@ -1301,13 +1133,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		})
 	})
 
-	// W24: the first registration of a step on an ancestor's basis over a row whose own version 4
-	// owes its digest (its verdict at 3, told closed) opens the step at 4, and a step open on a
-	// basis at its latest version reads no verdict (record.GateOpen), so the work it releases
-	// starts at once: the opening is told at once too, as design-approved naming the basis and the
-	// opened message to the tree, gatedSteps reads open_on_basis (api.GatedStepViewsOf reads a step
-	// open on its basis by its told standing), and the write that first tells the tree's gate open
-	// takes the baseline of the root architect's row (record.Store.BaselineTold).
 	t.Run("W24", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := rig(t)
@@ -1341,12 +1166,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		}
 	})
 
-	// W25: a step pending on an ancestor's request, registered at root version 3. The root's own
-	// version 4 owes its digest, and inside that window a person approves the ancestor's request.
-	// The step does not open (openPendingBasis): it would open at version 3 and read closed, and the
-	// digest of 4 would end that basis with nobody told. It stays pending, so no design-approved, no
-	// basis message and no resting-root is sent at the approval, and the digest of 4 ends the wait
-	// as a newer version ends it today, with one basis-ended and the step closed.
 	t.Run("W25", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := rig(t)
@@ -1374,10 +1193,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		assertNoticeCount(t, pool, "design-approved", 0)
 	})
 
-	// stoodWhileOwed is where W26 and W27 start: LEGION-208's spec step open on LEGION-100's
-	// approval of version 3, registered at its own version 3, in hash mode with its own verdict
-	// false at 3 (no person approved it) and told open; then its own version 4, which owes its
-	// digest, so the step stays open on its basis.
 	stoodWhileOwed := func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact)) {
 		t.Helper()
 		seedLiveAncestor(t, pool)
@@ -1390,16 +1205,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		}
 	}
 
-	// W26: the step open on its basis while its own version 4 owes its digest (stoodWhileOwed).
-	// The ancestor's digest that reports its approval not current for its version 4, marked after
-	// that approval, ends the basis (endOpenBasis), and the owed digest leaves the standing told
-	// as it was, open, on the row that now holds no basis: the architect is told basis-ended, the
-	// tree nothing. Before the root's digest comes, the architect registers the step on a new
-	// basis, the person's approval of LEGION-100's version 4 given since. The standing the old
-	// basis told says nothing of a person's approval, and the root's own verdict is false, so no
-	// approval of the person's own holds the step (record.OpenOnBasis): the new basis stands,
-	// opening the step at version 4, told open, so the tree is told nothing still, and the digest
-	// of 4, false, ends nothing.
 	t.Run("W26", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := rig(t)
@@ -1433,15 +1238,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		assertOutboxCount(t, pool, string(record.OutboxKindRoleMessage), 0)
 	})
 
-	// W27: the step open on its basis while its own version 4 owes its digest (stoodWhileOwed).
-	// Its architect registers it pending on LEGION-100's request ask-100 of version 4, at its own
-	// version 4, and the owed digest leaves the standing told as it was, open, on the pending row.
-	// A person approves the request before the root's digest comes. The step was registered at the
-	// version that owes its digest, so the fill window holds nothing back (openPendingBasis); the
-	// standing the old basis told says nothing of a person's approval, and the root's own verdict
-	// is false, so no approval of the person's own holds the step (record.OpenOnBasis): the
-	// approval opens the step on its basis at version 4, told open, with design-approved naming
-	// the basis, and the digest of 4, false, ends nothing.
 	t.Run("W27", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := rig(t)
@@ -1475,15 +1271,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		assertNoticeCount(t, pool, "basis-ended", 0)
 	})
 
-	// W28: a step pending on LEGION-100's request ask-100, registered at its own version 3 while
-	// versions 2 and 3 owe their digests (its own verdict is false at 1). The digest of 2 reports
-	// the approval current for 2 while 3 still owes its digest, and a person then approves the
-	// ancestor's request: the person's own approval at the verdict's version holds the step
-	// (record.OpenOnBasis), so it stays pending and nobody is told anything. The digest of 3,
-	// false, settles the row and leaves the step pending, since 3 is the version registered; like
-	// a digest of the basis document (R5) it is a cue that reads again, so it queues the step's
-	// pending-basis seed, and the seed's read of the ancestor's standing approval opens the step on
-	// its basis at version 3, told open, with design-approved naming the basis.
 	t.Run("W28", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := rig(t)
@@ -1496,8 +1283,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		fact := onBasis(pendingBasis(), 22)
 		fact.Version, fact.DispatchVersion, fact.DigestOwed = 3, 3, new(true)
 		apply("register-pending", fact)
-		// stillPending holds the step pending on ask-100 at root version 3, closed and told closed,
-		// owing its digest as owed says, with nothing opened on the basis.
 		stillPending := func(owed bool) {
 			t.Helper()
 			if gate := assertHashGate(t, pool, gatedRoot, false, false, 0); !gate.PendingOnBasis() || gate.Basis.RootVersion != 3 || record.DigestOwed(gate) != owed {
@@ -1535,21 +1320,10 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		}
 	})
 
-	// W29: an earlier release booted on this project since this release's last boot, so the boot
-	// puts the project's rows in version mode in the transaction that records the boot, before it
-	// applies any fact (record.ResetGatesAfterEarlierRelease), and tells nothing: the columns
-	// cannot show what the earlier release did, and the standing version mode reads is the one the
-	// earlier release left. The gate seed the reset queues then reads Dispatch, and its verdict
-	// tells the change from that standing, as any seed's verdict does. The reset answers the spec
-	// step's move from open to closed (record.GateReset.Moved), which the boot publishes after its
-	// boot event. The earlier release's boot is a daemon_boot row with no row of
-	// design_gate_verdict_boots.
 	t.Run("W29", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := rig(t)
 		hashTree(t, pool, 4)
-		// Open on the person's approval of version 4, which Dispatch reported current for the
-		// latest version 5, told open.
 		seedGate(t, pool, openAt(5, 4, 10, 30))
 		var earlier int64
 		if err := pool.QueryRow(t.Context(), `insert into daemon_boot (project, started_at) values ('LEGION', $1) returning id`, basisEngineNow).Scan(&earlier); err != nil {
@@ -1568,8 +1342,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		if !reflect.DeepEqual(reset, want) {
 			t.Fatalf("the reset answered %+v, want %+v: the spec row put in version mode, its move from open to closed, and its seed queued", reset, want)
 		}
-		// Version mode reads no approval of the latest version 5, so the row reads closed, and so
-		// does the standing it was last told, and the reset told nobody anything.
 		if gate := assertHashGate(t, pool, gatedRoot, false, false, 4); gate.Verdict != nil || gate.ToldOpen != nil {
 			t.Fatalf("the spec row = %+v (verdict %+v), want it in version mode", gate, gate.Verdict)
 		}
@@ -1578,9 +1350,6 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		}
 		assertOutboxCount(t, pool, string(record.OutboxKindGateSeed), 1)
 
-		// The seed reads Dispatch: the person's approval of 4 stands for the latest version 5. The
-		// gate opens from the closed standing version mode read, and the opening is told: the tree's
-		// opened message, and design-approved naming the person's approval of 4 the read shows.
 		apply("seed-read", gateSeedRead(gatedRoot, gateDoc, 4, 5, hashMark(10), false, true, hashMark(40)))
 
 		assertHashGate(t, pool, gatedRoot, true, true, 4)

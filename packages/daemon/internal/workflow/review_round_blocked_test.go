@@ -14,36 +14,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// githubFake is GitHub as the real engine reaches it for LEGION-208's pull request #42 through the
-// one call the daemon makes on the commit of a fact for it here: a read of the head's merge state
-// (Config.ReadMergeState). The engine asks for it on the commit, and the fake answers once the
-// fact's transaction is over, as the daemon's reader runs after it (serve), each answer applied as
-// the daemon's read applies GitHub's answer (intake.PullRequestMergeability).
 type githubFake struct {
-	t      *testing.T
-	pool   *pgxpool.Pool
-	engine *Engine
-	// mergeable, state, requested and checks are GitHub's answer for the head the branch stands
-	// at: requested is how many review requests it holds open on the pull request, and checks is
-	// the head's rollup, whether a check or a status of it still runs.
+	t         *testing.T
+	pool      *pgxpool.Pool
+	engine    *Engine
 	mergeable record.Mergeability
 	state     record.MergeState
 	requested int
 	checks    record.HeadChecks
-	// reads is how many reads the engine has asked for that GitHub has not answered.
-	reads int
-	// answered is each state GitHub answered a read with, in order, and at the moment of the last
-	// answer: each read is step after the one before (a minute unless a test sets it), so the
-	// record takes every one of them (StateReadAt), and the engine's clock stands at that moment
-	// as the fact is applied, as the daemon's does at a read it has just made.
-	answered []record.MergeState
-	at       time.Time
-	step     time.Duration
+	reads     int
+	answered  []record.MergeState
+	at        time.Time
+	step      time.Duration
 }
 
-// newGitHubFake is the fake GitHub of pool's LEGION-208, wired into engine as its reader of the
-// merge state. GitHub answers MERGEABLE and state, no review requested and nothing of the head
-// running, until a test says otherwise.
 func newGitHubFake(t *testing.T, pool *pgxpool.Pool, engine *Engine, state record.MergeState) *githubFake {
 	g := &githubFake{t: t, pool: pool, engine: engine, mergeable: record.MergeabilityMergeable, state: state,
 		checks: record.HeadChecksConcluded, at: time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC), step: conflictConfirmWait}
@@ -51,8 +35,6 @@ func newGitHubFake(t *testing.T, pool *pgxpool.Pool, engine *Engine, state recor
 	return g
 }
 
-// apply applies fact through the engine, fails the test on a refusal, and then serves the reads
-// the fact's commit asked GitHub for.
 func (g *githubFake) apply(id string, fact intake.Fact) {
 	g.t.Helper()
 	if result := applyFacts(g.t, g.pool, g.engine)(id, fact); result.Refusal != nil {
@@ -61,8 +43,6 @@ func (g *githubFake) apply(id string, fact intake.Fact) {
 	g.serve()
 }
 
-// serve answers each read asked for, until nothing the engine asked is left: a read that GitHub
-// answers is a fact of its own, which can ask again.
 func (g *githubFake) serve() {
 	g.t.Helper()
 	for g.reads > 0 {
@@ -71,8 +51,6 @@ func (g *githubFake) serve() {
 	}
 }
 
-// read is one read of #42 answered by GitHub, step after the read before it, about the head the
-// branch stands at, applied as the daemon applies its read at the moment it was made.
 func (g *githubFake) read() {
 	g.t.Helper()
 	head := recordedPR(g.t, g.pool, "LEGION-208").HeadSHA
@@ -86,10 +64,6 @@ func (g *githubFake) read() {
 	}
 }
 
-// waitsOnGitHub is whether LEGION-208's round waits on GitHub's answer for its head as the record
-// holds it now: the rule the state build reads for the issue's mergeWait
-// (classify.RoundWaitsOnMergeState, projection's mergeWaitView), so it is what `legion state`
-// shows.
 func waitsOnGitHub(t *testing.T, pool *pgxpool.Pool) bool {
 	t.Helper()
 	pr := recordedPR(t, pool, "LEGION-208")
@@ -97,8 +71,6 @@ func waitsOnGitHub(t *testing.T, pool *pgxpool.Pool) bool {
 	return classify.RoundWaitsOnMergeState(issue.Phase, issue.ReviewRoundOpen(), reviewerRow(t, pool), &pr)
 }
 
-// standsUntold fails the test unless LEGION-208 stands in want and no review-stuck notice has gone
-// out.
 func standsUntold(t *testing.T, pool *pgxpool.Pool, want phase.Phase, why string) {
 	t.Helper()
 	if got := issuePhase(t, pool); got != want {
@@ -109,8 +81,6 @@ func standsUntold(t *testing.T, pool *pgxpool.Pool, want phase.Phase, why string
 	}
 }
 
-// waits fails the test unless LEGION-208's round waits in reviewing on GitHub, untold, and the
-// issue's view would carry the wait.
 func waits(t *testing.T, pool *pgxpool.Pool, why string) {
 	t.Helper()
 	standsUntold(t, pool, phase.Reviewing, why)
@@ -135,8 +105,6 @@ func waits(t *testing.T, pool *pgxpool.Pool, why string) {
 // once.
 func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing.T) {
 	t.Parallel()
-	// rig is LEGION-208 in reviewing, its pull request #42 at headOne with CI settled there and no
-	// merge state read (seedMergeStateRound), applied through the real engine and the fake GitHub.
 	rig := func(t *testing.T, state record.MergeState) (*pgxpool.Pool, *githubFake) {
 		t.Helper()
 		pool := migratedPool(t)
@@ -155,11 +123,6 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		standsUntold(t, pool, phase.Accepting, "the approval stands on a blocked, mergeable head whose checks concluded")
 	})
 
-	// A head approved at the head, MERGEABLE, with no review request, whose every check run
-	// concluded, a cancelled run and a failed one of another pull request's check suite on the
-	// same commit among them: GitHub answers `blocked` to every writer and refuses the enqueue with
-	// `Required status check "gate" is expected`, though the head's own required check passed.
-	// Its round ends, and the merger meets that refusal.
 	t.Run("a blocked head whose runs concluded, cancelled and failed among them, with no review asked for", func(t *testing.T) {
 		pool := migratedPool(t)
 		seedMergeStateRound(t, pool, record.MergeStateUnread)
@@ -202,13 +165,10 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		if stuck := stuckRoleMessages(t, pool); len(stuck) != 1 {
 			t.Fatalf("the reviewer was told %d times %+v, want once", len(stuck), stuck)
 		}
-		// A second read with the request still open tells nobody again.
 		github.read()
 		if again := reviewStuckNotices(t, pool); len(again) != 1 || issuePhase(t, pool) != phase.Reviewing {
 			t.Fatalf("after a second read the notices are %+v in %s, want the one notice and reviewing", again, issuePhase(t, pool))
 		}
-		// The requested review is given and GitHub holds no request open: the next read ends the
-		// round on the same `blocked`.
 		github.requested = 0
 		github.read()
 		if got := issuePhase(t, pool); got != phase.Accepting {
@@ -244,10 +204,6 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		standsUntold(t, pool, phase.Accepting, "the read after unknown answered blocked")
 	})
 
-	// A check re-run on the same head leaves the head's settlement standing, every run of it
-	// concluded, while GitHub holds the head `blocked` for the run again under way. The read's own
-	// rollup says so (record.HeadChecksRunning), and the round waits on it quietly rather than
-	// ending on the settlement it has outlived; the read after the re-run ends it.
 	t.Run("a check re-run on the head the settlement already concluded", func(t *testing.T) {
 		pool, github := rig(t, record.MergeStateBlocked)
 		github.checks = record.HeadChecksRunning
@@ -258,11 +214,6 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		standsUntold(t, pool, phase.Accepting, "the read after the re-run found nothing of the head running")
 	})
 
-	// GitHub answers `blocked` with `mergeable` null while a background job computes whether the
-	// head merges cleanly, routinely on the first read after a push. A second null read sooner than
-	// classify.NullMergeableFloor after the first tells nobody; one at the floor tells the architect
-	// and the reviewer once, naming the reads; and the read that finds the head MERGEABLE ends the
-	// round.
 	t.Run("GitHub answers blocked before it computed whether the head merges", func(t *testing.T) {
 		pool, github := rig(t, record.MergeStateBlocked)
 		github.mergeable, github.checks = record.MergeabilityUnknown, record.HeadChecksUnread
@@ -290,12 +241,6 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		}
 	})
 
-	// After a push to the base every waiting round's climb reads GitHub every 30 seconds, and
-	// GitHub answers `unknown`/null until it has computed the head again, within 15 s as measured
-	// (classify.NullMergeableFloor). Null reads of the climb below the floor - at 0, 30 and 60 s -
-	// are that routine recompute, not a head stuck: they tell nobody, and the read that finds the
-	// head MERGEABLE ends the round. A head still null at the climb's fourth read, 90 s on, is told
-	// (the classify rows at the floor).
 	t.Run("a climb's null reads 30 seconds apart after a push to the base", func(t *testing.T) {
 		pool, github := rig(t, record.MergeStateUnknown)
 		github.mergeable, github.checks, github.step = record.MergeabilityUnknown, record.HeadChecksUnread, 30*time.Second
@@ -308,9 +253,6 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		standsUntold(t, pool, phase.Accepting, "the recompute answered MERGEABLE")
 	})
 
-	// The bound is time, not a count: a first null read whose next reads all fail is told once
-	// classify.NullMergeableTellAfter has passed since it, by the fact the reader applies after a
-	// failed read (intake.PullRequestMergeStateUnread), and not a second before.
 	t.Run("a null mergeable whose next reads fail is told at the time bound", func(t *testing.T) {
 		pool, github := rig(t, record.MergeStateBlocked)
 		github.mergeable, github.checks = record.MergeabilityUnknown, record.HeadChecksUnread
@@ -331,12 +273,6 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		}
 	})
 
-	// Evidence the round must not decide on: a row an earlier release wrote holds `blocked` and
-	// MERGEABLE beside no count of review requests and no rollup (migration 20261124130001); a row a
-	// rollback left holds the count and rollup of an older read beside the read time an earlier
-	// release wrote when it read the same head again (record.PullRequest.EvidenceReadAt). The
-	// approval ends the round on neither: the round waits quietly for the read the approval asks,
-	// which writes both from one read.
 	for _, tc := range []struct{ name, set string }{
 		{"a row recorded blocked before the count and the rollup were read",
 			"reviews_requested = null, head_checks = '', evidence_read_at = '0001-01-01 00:00:00+00', state_read_at = '2026-09-22 00:00:00+00'"},
@@ -360,11 +296,6 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		})
 	}
 
-	// GitHub answers `mergeable` null beside `blocked` on one read and beside `unknown` on the next
-	// while it computes. Every null read counts, whatever the state beside it, so the second read
-	// tells: a count that the `unknown` read set back would let the alternation walk past both of
-	// the round's conditions and never tell. The finding is the null `mergeable`, whatever state
-	// is beside it, so the reads that go on alternating tell nothing more.
 	t.Run("null reads alternating blocked and unknown", func(t *testing.T) {
 		pool, github := rig(t, record.MergeStateBlocked)
 		github.mergeable, github.checks, github.step = record.MergeabilityUnknown, record.HeadChecksUnread, classify.NullMergeableFloor
@@ -385,9 +316,6 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		}
 	})
 
-	// A head GitHub answers only `unknown` with `mergeable` null is bounded as `blocked` is: told on
-	// the second null read in a row at the floor. Found while fixing the alternation hole: `unknown`
-	// was waited on quietly before the count was read at all.
 	t.Run("null reads beside unknown alone", func(t *testing.T) {
 		pool, github := rig(t, record.MergeStateUnknown)
 		github.mergeable, github.checks, github.step = record.MergeabilityUnknown, record.HeadChecksUnread, classify.NullMergeableFloor
@@ -401,10 +329,6 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		}
 	})
 
-	// What holds a `blocked` head is part of the notice's key, and the mark keeps every finding told
-	// for the head: told once for a null `mergeable`, the same head is told again when a review
-	// request holds it next, and findings that then take turns - a push to the base holding it on a
-	// null `mergeable` past the floor, then the review request again - tell nothing more.
 	t.Run("findings of one head that take turns are each told once", func(t *testing.T) {
 		pool, github := rig(t, record.MergeStateBlocked)
 		github.mergeable, github.checks, github.step = record.MergeabilityUnknown, record.HeadChecksUnread, classify.NullMergeableFloor
@@ -431,9 +355,6 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		}
 	})
 
-	// A head GitHub answers `behind`, then `unknown` with `mergeable` null past the floor while it
-	// recomputes, then `behind` again: `behind` is told once, the null `mergeable` is a finding of
-	// its own told once, and `behind` again tells nothing.
 	t.Run("behind, a null mergeable, then behind again", func(t *testing.T) {
 		pool, github := rig(t, record.MergeStateBehind)
 		github.step = classify.NullMergeableFloor
@@ -454,10 +375,6 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		}
 	})
 
-	// A decision an earlier release marked holds the finding it told as ToldStuckState and no list
-	// (record.ReviewDecision.ToldStuck). Its finding is kept when the next one is told: `behind` told
-	// by that release, a null `mergeable` past the floor told now, and `behind` again tells nothing.
-	// A writer that appended to the empty list would forget `behind` and tell it a second time.
 	t.Run("a decision an earlier release marked keeps its finding", func(t *testing.T) {
 		pool, github := rig(t, record.MergeStateBehind)
 		github.step = classify.NullMergeableFloor
@@ -465,7 +382,6 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		if told := reviewStuckNotices(t, pool); len(told) != 1 {
 			t.Fatalf("review-stuck notices %+v, want the one of behind", told)
 		}
-		// The mark as an earlier release wrote it: the head and the state, no list.
 		if _, err := pool.Exec(t.Context(), `update phases set decision = decision - 'toldStuck'
 			where issue = 'LEGION-208' and role = 'reviewer'`); err != nil {
 			t.Fatalf("leave the mark as an earlier release wrote it: %v", err)
@@ -487,9 +403,6 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		}
 	})
 
-	// GitHub sends `review_request_removed` when a requested review is withdrawn, and no other
-	// event says so. The fact asks a read, which counts the requests again, and the read that finds
-	// none open ends the round.
 	t.Run("a review request withdrawn", func(t *testing.T) {
 		pool, github := rig(t, record.MergeStateBlocked)
 		github.requested = 1
@@ -511,8 +424,6 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 	t.Run("a check run of the head is still running", func(t *testing.T) {
 		pool := migratedPool(t)
 		seedMergeStateRound(t, pool, record.MergeStateUnread)
-		// CI settled the head before the reviewer's push; the head the approval stands on has no
-		// settlement of its own, which is what a CI run still going there leaves.
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 			Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, Failing: []string{}, Cancelled: []string{},
 			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateBlocked,
@@ -523,7 +434,6 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 			t.Fatalf("GitHub answered %v, want the one read the approval asked for", github.answered)
 		}
 		waits(t, pool, "GitHub answers blocked while a check run of the head runs")
-		// The last check concludes: the settlement asks for a read, and GitHub still answers blocked.
 		github.apply("settled", intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne, Generation: 1, Snapshot: "settled",
 			CheckRuns: []record.AttemptRun{{Name: "unit tests", ID: 2}}, Failing: []string{}, Cancelled: []string{}})
 		if len(github.answered) != 2 || github.answered[1] != record.MergeStateBlocked {

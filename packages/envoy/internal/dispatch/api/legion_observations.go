@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// legionObservationsQuery is the query the row declares for the OpenAPI documents; the handler
-// reads the same keys itself (readLegionObservationsQuery). It does not embed pageQuery, whose
-// bounds belong to a row the decoder reads.
 type legionObservationsQuery struct {
 	From        time.Time  `query:"from" required:"true"`
 	To          time.Time  `query:"to" required:"true"`
@@ -34,9 +31,6 @@ type legionObservationsQuery struct {
 	Offset      int        `query:"offset" min:"0" default:"0"`
 }
 
-// legionObservationItem is one recorded change: its issue key (empty for the project's own
-// fields), its field, the JSON value the daemon reported (null for a field that left), and when
-// Dispatch recorded it. The internal id that breaks ties between equal times is not part of it.
 type legionObservationItem struct {
 	Issue      string          `json:"issue"`
 	Field      string          `json:"field"`
@@ -46,10 +40,6 @@ type legionObservationItem struct {
 
 const legionObservationsMaxLimit = 1000
 
-// legionObservationsFrom selects the union of two half-open windows with one disjunction, so a
-// row in both is read once. A second window left out binds NULL, which makes its arm false.
-// Both arms are bounded by the project and the time of the existing (project, observed_at)
-// index. There is no issue join: a key Dispatch does not hold is still recorded history.
 const legionObservationsFrom = `
   from legion_observations
  where project = $1
@@ -67,15 +57,10 @@ const LegionObservationsPageQuery = `select issue_key, field, value, observed_at
  order by observed_at, id
  limit $8 offset $9`
 
-// listLegionObservations answers both mounts of the row. It reads stored history only: no
-// daemon is called and nothing is written. Its two statements are read-committed statements of
-// their own, so the page and the total are not one snapshot.
 func (s *server) listLegionObservations(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	// Ahead of the project check, which reads the pool too: a server with no store is answered
-	// DATABASE_UNAVAILABLE rather than a read of a pool it does not have.
 	pool, err := s.readyPool()
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -114,10 +99,6 @@ func (s *server) listLegionObservations(w http.ResponseWriter, r *http.Request) 
 	WriteJSON(w, http.StatusOK, newPage(items, total, pageQuery{Limit: query.Limit, Offset: query.Offset}))
 }
 
-// readLegionObservationsQuery reads the query as the /api/v2 decoder reads it: a query string
-// that does not parse is 400 INVALID_QUERY, a single-valued key given twice is refused under its
-// own code. A key the row does not declare is ignored, as on the other both-version Legion
-// rows. The windows are required; issue and field are exact when present, an empty value included.
 func readLegionObservationsQuery(r *http.Request) (legionObservationsQuery, error) {
 	query := legionObservationsQuery{Limit: legionObservationsMaxLimit}
 	given, err := url.ParseQuery(r.URL.RawQuery)
@@ -209,22 +190,15 @@ func readLegionObservationsQuery(r *http.Request) (legionObservationsQuery, erro
 	return query, nil
 }
 
-// legionObservationBound is one RFC3339 bound with every fractional digit it was written with.
-// time.Time keeps nanoseconds only, and PostgreSQL stores microseconds, so a bound is compared
-// at the exact moment it names and then rounded up to the next stored microsecond.
 type legionObservationBound struct {
 	whole    time.Time
 	fraction string
 }
 
-// time.Parse also reads comma fractions, one-digit hours and out-of-range zone offsets.
-// Check the RFC3339 shape first, without limiting the number of fractional digits.
 var legionObservationBoundRFC3339 = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$`)
 
 var errLegionObservationBoundShape = errors.New("the bound does not have the RFC3339 shape")
 
-// parseLegionObservationBound reads an RFC3339 time, with or without fractional seconds of any
-// length. Its fraction has no trailing zeros, so 0.5 and 0.500000000 are one moment.
 func parseLegionObservationBound(raw string) (legionObservationBound, error) {
 	if !legionObservationBoundRFC3339.MatchString(raw) {
 		return legionObservationBound{}, errLegionObservationBoundShape
@@ -244,19 +218,13 @@ func parseLegionObservationBound(raw string) (legionObservationBound, error) {
 	return legionObservationBound{whole: parsed.UTC().Truncate(time.Second), fraction: fraction}, nil
 }
 
-// after reports whether the bound names a later moment than other.
 func (b legionObservationBound) after(other legionObservationBound) bool {
 	if !b.whole.Equal(other.whole) {
 		return b.whole.After(other.whole)
 	}
-	// With trailing zeros removed, lexicographic digit order is fractional numeric order;
-	// a strict prefix is the smaller fraction.
 	return b.fraction > other.fraction
 }
 
-// ceilToMicrosecond is the least stored microsecond at or after the bound: the bound itself when
-// it has no digit past the sixth, else the next microsecond. The driver truncates a finer time
-// down, which would admit a row stamped before a lower bound and refuse one before an upper bound.
 func (b legionObservationBound) ceilToMicrosecond() time.Time {
 	count := 0
 	for index := range 6 {

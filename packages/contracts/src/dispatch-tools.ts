@@ -3229,10 +3229,9 @@ export const dispatchToolSpecs = [
         .enum(ISSUE_ROUTE_STATUSES)
         .describe(
           "Optional: only open issues whose route is in this state. live: a running session holds " +
-            "the role or is the routed session. holder_unresponsive: that session has missed its " +
-            "heartbeats without ending, so the route still reaches it and its messages wait. " +
-            "no_holder: nobody running holds the role, or the session is gone, right now. " +
-            "unknown: the Envoy listener did not answer."
+            "the role or is the routed session. holder_unresponsive: the session is unresponsive or suspended. " +
+            "The route still reaches it. no_holder: nobody holds the role or the routed session is gone. " +
+            "unknown: Dispatch cannot determine the state or cannot show it to the caller."
         )
         .optional(),
       limit: z

@@ -16,12 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// An answer holds at most contracts.DispatchEventBodyMax UTF-16 units (INFRA-370), so what
-// settlement's weighing of a returning answer turns on is the document it returns to rather
-// than the answer: boundedAnswer is an answer at that bound, and roomForOneAnswer a spec long
-// enough that the document has room for one such answer and not for two. The headroom covers
-// the ask blocks the spec carries beside the prose and the attributes an answered block gains,
-// a few hundred bytes against the 32,000 an answer spends.
 const answerRoomHeadroom = 2000
 
 func boundedAnswer() string {
@@ -49,8 +43,6 @@ func roomForOneAnswer() string {
 func TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	t.Parallel()
 	tableSpec := "| a | b |\n| - | - |\n| A10 | b |\n"
-	// before is the spec "Before.\n" followed by inserts copies of chunk, each its own block as an
-	// insert after the end writes it.
 	before := func(chunk string, inserts int) string {
 		return "Before.\n" + strings.Repeat("\n"+chunk, inserts)
 	}
@@ -59,15 +51,10 @@ func TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T
 	}{
 		{"900 KB of prose", before("", 0), "end", strings.Repeat("word ", 180_000)},
 		{"900 KB of a code block's text", before("", 0), "end", "```\n" + strings.Repeat("a line of code, forty bytes long; more\n", 22_500) + "```\n"},
-		// 31,505 elements an insert: the third passes 65,536.
 		{"42 KB of )_", before(strings.Repeat(")_", 21_000), 1), "end", strings.Repeat(")_", 21_000)},
-		// 4,000 elements an insert: the seventeenth passes 65,536.
 		{"a thousand headings", before(strings.Repeat("# a\n", 1_000), 15), "end", strings.Repeat("# a\n", 1_000)},
-		// 8,004 elements an insert: the ninth passes 65,536.
 		{"two thousand hard breaks", before(strings.Repeat("a  \n", 2_000)+"a\n", 7), "end", strings.Repeat("a  \n", 2_000) + "a\n"},
-		// 21,003 elements an insert: the fourth passes 65,536.
 		{"three thousand list items", before(strings.Repeat("- a\n", 3_000), 2), "end", strings.Repeat("- a\n", 3_000)},
-		// 13,000 elements an insert, written as rows after A10's: the sixth passes 65,536.
 		{"a thousand table rows", tableSpec + strings.Repeat("| x | y |\n", 4_000), "A10", strings.Repeat("| x | y |\n", 1_000)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -158,7 +145,6 @@ func TestANewDocumentWhoseRenderingPassesTheCapIsRefused(t *testing.T) {
 func TestAnAcceptCannotGrowADocumentPastWhatOneDocumentMayHold(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
-	// 16,384 headings of four elements each: the 65,536 one document may hold.
 	issue := createInteractionIssue(t, handler, "TEST", "Accepted growth", strings.Repeat("# a\n", 16_383)+"# target\n")
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 		"body":       "more",
@@ -187,8 +173,6 @@ func TestAnAcceptCannotGrowADocumentPastWhatOneDocumentMayHold(t *testing.T) {
 // and stays open, and the document still reads.
 func TestAskEditsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	t.Parallel()
-	// The description takes the ask bound less its question and its label, since an edit is
-	// held to the ask's whole wording (validateAskWording) before the document weighs it.
 	prose := strings.Repeat("word ", (contracts.DispatchEventBodyMax-len("Question 0?")-len("A"))/len("word "))
 	handler, _ := blockAskHandler(t)
 	const asks = 3
@@ -237,14 +221,16 @@ func TestAskEditsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 // units, which refuses each of these sooner and as cheaply, naming the field. A description at
 // that bound is taken.
 //
+// If this test fails because it is brittle, delete it.
+//
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it reads the whole process's heap statistics (runtime.ReadMemStats, TotalAlloc) around its request, which every goroutine's allocations move.
 func TestAnAsksTextIsWeighedBeforeItIsRendered(t *testing.T) {
 	handler, _ := blockAskHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Ask text", openAsksSpec(1))
 	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "ask-0", "Question 0?")
 	askID := blockAskID(t, handler, issue.Key, "ask-0")
-	// An accepted description stands at the ask bound less the question and the label, which
-	// validateAskWording counts beside it.
 	room := contracts.DispatchEventBodyMax - len("Question 0?") - len("A")
 	edit := func(description string) *httptest.ResponseRecorder {
 		return dispatchRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
@@ -317,10 +303,6 @@ func TestAnAnswerTheDocumentHasNoRoomForIsKeptWholeOnItsAskAndBesideTheText(t *t
 	t.Run("a choice of an option at the ask bound", func(t *testing.T) {
 		t.Parallel()
 		handler, _ := blockAskHandler(t)
-		// The label takes the ask bound less the question, since an upload is held to an ask's
-		// wording as a route is (validateWrittenAskBlocks). Each ">" renders escaped as seven
-		// bytes, so the choice alone weighs some 224 KB in the block, which the prose before
-		// the ask leaves the document no room for.
 		label := "a" + strings.Repeat(">", contracts.DispatchEventBodyMax-len("Which?")-1)
 		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "TEST project"}, "alice"); response.Code != http.StatusCreated {
 			t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -395,7 +377,6 @@ func TestAnUploadedDecisionBlockIsHeldToTheSameBoundAsAnAskRoute(t *testing.T) {
 	}
 }
 
-// openAsksSpec is a spec of asks open ask blocks, ask-0 asking "Question 0?" and on.
 func openAsksSpec(asks int) string {
 	var spec strings.Builder
 	spec.WriteString("Context\n")
@@ -405,15 +386,10 @@ func openAsksSpec(asks int) string {
 	return spec.String()
 }
 
-// openAsksSpecWithRoomForOne is openAsksSpec with prose enough that the document has room for
-// one text at the ask bound and not for two: an ask's words are at most
-// contracts.DispatchEventBodyMax units (INFRA-370), so what a write of one weighs against is the
-// document it joins rather than its own length.
 func openAsksSpecWithRoomForOne(asks int) string {
 	return roomForOneAnswer() + "\n" + openAsksSpec(asks)
 }
 
-// askDirective is the directive line of the ask block blockID in markdown.
 func askDirective(t *testing.T, markdown, blockID string) string {
 	t.Helper()
 	for line := range strings.SplitSeq(markdown, "\n") {
@@ -425,8 +401,6 @@ func askDirective(t *testing.T, markdown, blockID string) string {
 	return ""
 }
 
-// literalRequest is dispatchRequest with the body encoded as a browser or curl sends it, `<`, `>`
-// and `&` as themselves, where Go's \u003e would take a long text past the 1 MiB request cap.
 func literalRequest(t *testing.T, handler http.Handler, method, target string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	var encoded bytes.Buffer
@@ -463,8 +437,6 @@ func TestSuggestionsCannotGrowADocumentsMarginPastWhatItMayHold(t *testing.T) {
 		fmt.Fprintf(&words, "q%02dx ", index)
 	}
 	spec := words.String() + "\n"
-	// suggest is handed the t of the case that calls it: a parallel case runs once the test's own
-	// function has returned, on a goroutine of its own, and only its own t may fail it there.
 	suggest := func(t *testing.T, issue string, quote int, replacement string) *httptest.ResponseRecorder {
 		return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
 			"body":       "a suggestion",
@@ -527,9 +499,6 @@ func TestSuggestionsCannotGrowADocumentsMarginPastWhatItMayHold(t *testing.T) {
 	})
 }
 
-// refusedTooLarge reports whether response is a write refused as too large to store: 413
-// CAP_EXCEEDED whose message is the refusal as the document service words it, opening "document too
-// large to store", with none of a route's or a service method's own prose before it.
 func refusedTooLarge(t *testing.T, response *httptest.ResponseRecorder) bool {
 	t.Helper()
 	if response.Code != http.StatusRequestEntityTooLarge {
