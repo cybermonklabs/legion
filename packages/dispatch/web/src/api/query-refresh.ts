@@ -318,23 +318,20 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
     scheduleInboxRefresh(state, queryClient);
     return;
   }
-  const wait = refreshIntervalLeft(state.started.get(hash), Date.now());
+  const started = state.started.get(hash);
+  // Clamped to the interval, so a wall clock stepped backwards never holds a refresh longer.
+  const wait =
+    started === undefined
+      ? 0
+      : Math.min(
+          MIN_REFETCH_INTERVAL_MS,
+          Math.max(0, started + MIN_REFETCH_INTERVAL_MS - Date.now())
+        );
   if (wait > 0) {
     driveAfter(state, queryClient, hash, wait);
     return;
   }
-  startRefresh(state, query);
-}
-
-function refreshIntervalLeft(started: number | undefined, now: number): number {
-  // Clamped to the interval, so a wall clock stepped backwards never holds a refresh longer.
-  return started === undefined
-    ? 0
-    : Math.min(MIN_REFETCH_INTERVAL_MS, Math.max(0, started + MIN_REFETCH_INTERVAL_MS - now));
-}
-
-function startRefresh(state: SchedulerState, query: Query): void {
-  forgive(state, query.queryHash);
+  forgive(state, hash);
   void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
 }
 
@@ -349,22 +346,26 @@ function scheduleInboxRefresh(state: SchedulerState, queryClient: QueryClient, d
       return;
     }
     const cache = queryClient.getQueryCache();
-    const now = Date.now();
     const ready: Query[] = [];
-    let wait = 0;
+    let latestStart = -Infinity;
     for (const hash of state.owed.keys()) {
       const query = cache.get(hash);
       if (query?.meta?.inboxListHalf !== true || !canRefresh(state, query)) continue;
       ready.push(query);
-      wait = Math.max(wait, refreshIntervalLeft(state.started.get(hash), now));
+      latestStart = Math.max(latestStart, state.started.get(hash) ?? -Infinity);
     }
+    const wait = Math.min(
+      MIN_REFETCH_INTERVAL_MS,
+      Math.max(0, latestStart + MIN_REFETCH_INTERVAL_MS - Date.now())
+    );
     if (wait > 0) {
       scheduleInboxRefresh(state, queryClient, wait);
       return;
     }
     for (const query of ready) {
       if (cache.get(query.queryHash) === query && canRefresh(state, query)) {
-        startRefresh(state, query);
+        forgive(state, query.queryHash);
+        void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
       }
     }
   }, delay);
