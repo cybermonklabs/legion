@@ -399,6 +399,10 @@ grep -qF "$pg_address" "$work/refusal.log" || {
   echo "the refusal does not name the host that refused the password"
   exit 1
 }
+grep -qF '(SQLSTATE 28P01)' "$work/refusal.log" || {
+  echo "the refusal does not report invalid_password (SQLSTATE 28P01)"
+  exit 1
+}
 # `! grep …` would be read as a negation set -e ignores (shellcheck SC2251): the assertion could
 # never fail. The password must fail the run, so the run says so itself.
 grep -q 'hunter2' "$work/refusal.log" && {

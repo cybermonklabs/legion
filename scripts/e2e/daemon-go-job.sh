@@ -70,21 +70,31 @@ root=$(cd "$here/../.." && pwd)
 # ../ci-tools.yaml from its own directory, resolves. lib/daemon-go-job.test.ts stages its runner
 # and checkout with this function.
 daemon_go_tools_tar() {
-  tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh report-port.sh \
+  tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-job-auth.go report-port.sh \
     -C "$root" .github/scripts/fetch-ci-tool.sh .github/scripts/ci-tools.sh \
     -C "${2:-$root}" .github/ci-tools.yaml
 }
-# daemon_go_pg_stat_tests: the tests that the go_test_part targets of the BUILD.bazel text on stdin
-# run on //bazel/postgres:server_pg_stat, one a line: a target that sets
-# DISPATCH_TEST_DATABASE_URL_FROM to DISPATCH_PG_STAT_DATABASE_URL, as api_pg_stat_test does, and
-# names its tests in its -test.run list. It exits 1, naming the target, where such a target names
-# no list it can read, since its tests would then run on the other server with nothing to say so.
-daemon_go_pg_stat_tests() {
-  python3 -c 'import ast, re, sys
+# daemon_go_database_metadata reads the tested BUILD.bazel files from stdin. A pg_stat
+# go_test_part must name its tests in a literal -test.run list. A literal postgres_bun service
+# selects the Bun-compatible login for the tests on the primary server.
+daemon_go_database_metadata() {
+  python3 -c 'import ast, json, re, sys
+
+def uses_bun_service(tree):
+    for kw in ast.walk(tree):
+        if not (isinstance(kw, ast.keyword) and kw.arg == "services" and isinstance(kw.value, ast.List)):
+            continue
+        items = kw.value.elts
+        if all(isinstance(item, ast.Constant) and isinstance(item.value, str) for item in items):
+            if any(item.value == "postgres_bun" for item in items):
+                return True
+    return False
+
 tree = ast.parse(sys.stdin.read())
 markers = {"DISPATCH_PG_STAT_DATABASE_URL", "postgres_pg_stat"}
 unread = {id(node) for node in ast.walk(tree)
           if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in markers}
+pg_stat = []
 for part in tree.body:
     call = part.value if isinstance(part, ast.Expr) else None
     if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "go_test_part"):
@@ -109,9 +119,10 @@ for part in tree.body:
     if not isinstance(tests, list) or not tests or not all(isinstance(test, str) and re.fullmatch(r"Test\w*", test) for test in tests):
         name = kwargs.get("name")
         sys.exit("cannot read the tests of %s, which runs on the pg_stat server" % (name.value if isinstance(name, ast.Constant) else "a go_test_part"))
-    print("\n".join(tests))
+    pg_stat.extend(tests)
 if unread:
-    sys.exit("pg_stat routing outside a supported go_test_part")'
+    sys.exit("pg_stat routing outside a supported go_test_part")
+print(json.dumps({"pg_stat": pg_stat, "postgres_bun": uses_bun_service(tree)}))'
 }
 ref=$(git -C "$root" rev-parse --verify "$ref^{commit}" 2>/dev/null) || refuse 'ref is not a commit'
 mkdir -p "${TMPDIR:-$HOME/.cache}"
@@ -141,33 +152,48 @@ for step in "${steps[@]}"; do
   fi
   # CI runs a test on //bazel/postgres:server, a server of CI's service settings, unless a target
   # of its package's BUILD.bazel runs it on server_pg_stat, which also preloads pg_stat_statements
-  # (daemon_go_pg_stat_tests). The Job runs both (daemon-go-job.yaml), and each step on the server
+  # (daemon_go_database_metadata). The Job runs both (daemon-go-job.yaml), and each step on the server
   # CI runs its tests on: a step that names tests of both is split in two, the pg_stat tests
   # second, since one test binary reads one server. A package is read by its directory, with or
   # without a trailing slash, `.` being the module's own; a pattern names no one BUILD.bazel to read.
+  # A postgres_bun target keeps the primary server but needs a login Bun's SQL client accepts.
   for name in "${package_list[@]}"; do
     [[ $name != *...* ]] || refuse "invalid package in $step: $name is a pattern, so no BUILD.bazel says which server CI runs its tests on; name the packages"
   done
-  pg_stat_tests=$(for name in "${package_list[@]}"; do
+  databases=$(for name in "${package_list[@]}"; do
     build=$dir/${name#./}
     build=${build%/}
     [ "$name" != . ] || build=$dir
-    if GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files --error-unmatch -- "$build/BUILD.bazel" >/dev/null 2>&1; then
-      GIT_INDEX_FILE="$work/tree.index" git -C "$root" show ":$build/BUILD.bazel" || exit 1
-    fi
-  done | daemon_go_pg_stat_tests) || refuse "cannot tell which server CI runs $step on"
-  pg_stat_tests=$(jq -Rsc '[splits("\n") | select(length > 0)]' <<<"$pg_stat_tests")
+    {
+      if GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files --error-unmatch -- "$build/BUILD.bazel" >/dev/null 2>&1; then
+        GIT_INDEX_FILE="$work/tree.index" git -C "$root" show ":$build/BUILD.bazel" || exit 1
+      fi
+    } | daemon_go_database_metadata | jq -c --arg package "$name" '. + {package:$package}' || exit 1
+  done | jq -cs '.') || refuse "cannot tell which server CI runs $step on"
   # Linux caps one argument or environment string at 128 KiB (MAX_ARG_STRLEN), and the step list
   # of a whole package's tests passes it, so the list travels on stdin and in files, never as one.
-  step_json=$(printf '%s' "$tests" | jq -c -R --arg dir "$dir" --arg pkgs "$pkgs" --argjson pg_stat "$pg_stat_tests" --slurpfile list <(printf '%s' "$step_json") '
+  step_json=$(printf '%s' "$tests" | jq -c -R --arg dir "$dir" --arg pkgs "$pkgs" --argjson databases "$databases" --slurpfile list <(printf '%s' "$step_json") '
     {dir:$dir, packages:($pkgs|split(","))} as $step | split(",") as $tests |
+    def requested($stat; $on_stat): $tests | map(select((. as $t | $stat | index($t) != null) == $on_stat));
+    $databases[0] as $first |
+    $first.pg_stat as $pg_stat |
+    ($step + (if $first.postgres_bun then {database:"postgres_bun"} else {} end)) as $primary |
     $list[0] + (if $tests == ["*"] then
-      [$step + {whole_package:true, tests:[], pg_stat_tests:$pg_stat}]
-    else
-      ($tests | map(select(. as $t | $pg_stat | index($t) == null))) as $service |
-      ($tests | map(select(. as $t | $pg_stat | index($t) != null))) as $stat |
-      [if ($service | length) > 0 then $step + {tests:$service} else empty end,
+      [$primary + {whole_package:true, tests:[], pg_stat_tests:$pg_stat}]
+    elif ($databases | map(del(.package)) | unique | length) == 1 then
+      (requested($pg_stat; false)) as $service |
+      (requested($pg_stat; true)) as $stat |
+      [if ($service | length) > 0 then $primary + {tests:$service} else empty end,
         if ($stat | length) > 0 then $step + {tests:$stat, database:"pg_stat"} else empty end]
+    else
+      # Judge the named tests over all packages, as for a single Go invocation. Splitting the
+      # receipt would report a test missing in every run except the one whose package owns it.
+      [$step + {tests:$tests, runs:[
+        (false, true) as $on_stat | $databases[] |
+        {packages:[.package], tests:requested(.pg_stat; $on_stat),
+         database:(if $on_stat then "pg_stat" elif .postgres_bun then "postgres_bun" else "postgres" end)}
+        | select(.tests | length > 0)
+      ]}]
     end)')
 done
 # The Job's steps, which a split step (above) makes more than the --step flags.

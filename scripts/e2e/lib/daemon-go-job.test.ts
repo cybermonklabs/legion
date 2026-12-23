@@ -71,8 +71,6 @@ if (!ciPostgres || !ciDatabaseURL) throw new Error("could not read ci.yaml's Pos
 const ciPostgresImage = ciPostgres[1].replace("ghcr.io:443/", "ghcr.io/");
 const ciPostgresPassword = ciPostgres[2];
 const ciDatabase = ciDatabaseURL[1];
-// The SCRAM iterations //bazel/postgres:server's initdb stores the password verifier at: the
-// default of postgres_server's scram_iterations, which the Job's sidecars are held to.
 const bazelScram = /def postgres_server\([^)]*scram_iterations = (\d+)/.exec(
   readFileSync(join(root, "bazel/postgres/defs.bzl"), "utf8")
 );
@@ -164,6 +162,7 @@ function checkout(
     "lib/daemon-go-job-run.sh",
     "lib/daemon-go-job-checkout.sh",
     "lib/daemon-go-job-shared.sh",
+    "lib/daemon-go-job-auth.go",
     "lib/report-port.sh",
   ]) {
     copyFileSync(join(root, "scripts/e2e", file), join(e2e, file));
@@ -238,11 +237,28 @@ while [ $# -gt 0 ]; do
     case "$2" in
       "show "*) printf '%s\\n' "\${shown[\${2#show }]-}";;
       *rolsuper*) printf '%s|en_US.utf8|en_US.utf8|c\\n' "\${PG_SUPER:-t}";;
+      *"CREATE ROLE postgres_bun"*) if [ -n "\${FAKE_PG_BUN_ROLE_FILE:-}" ]; then : > "$FAKE_PG_BUN_ROLE_FILE"; fi;;
     esac
     shift
   fi
   shift
 done
+`,
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    join(bin, "daemon-go-job-auth"),
+    `#!/bin/bash
+endpoint=\${LEGION_PG_AUTH_DSN##*@}
+endpoint=\${endpoint%%/*}
+if [ "\${endpoint##*:}" = "\${FAKE_PG_AUTH_PORT:-}" ]; then
+  case "$FAKE_PG_AUTH" in
+    accepted) echo "invalid PostgreSQL settings: $endpoint accepted a wrong password" >&2; exit 1;;
+    unreachable) echo "invalid PostgreSQL settings: $endpoint did not report password authentication failure (no SQLSTATE)" >&2; exit 1;;
+    wrong-code) echo "invalid PostgreSQL settings: $endpoint did not report password authentication failure (SQLSTATE 3D000)" >&2; exit 1;;
+  esac
+fi
+echo "PostgreSQL at $endpoint: wrong password refused (SQLSTATE 28P01)"
 `,
     { mode: 0o755 }
   );
@@ -2383,6 +2399,9 @@ esac
 set -eu
 [[ "$FIXTURE_POD_NUMBER" == 2 ]] || exit 99
 case "$*" in
+  "build -o "*/bin/daemon-go-job-auth" "*/daemon-go-job-auth.go)
+    test -f "$4"
+    cp "$(command -v daemon-go-job-auth)" "$3";;
   *"mod edit -json") printf '%s\\n' '{"Module":{"Path":"example.test/daemon"}}';;
   *"test -json "*)
     test "$(cat "$GOMODCACHE/cache/download/example.test/fixture/@v/v1.0.0.mod")" = 'module example.test/fixture'
@@ -3411,7 +3430,28 @@ go_test_part(
 test("dry-run carries steps, environment and race into its Job", () => {
   const dir = scratch();
   const repo = checkout(dir, {
-    "packages/daemon/internal/admit/BUILD.bazel": pgStatBuild,
+    "packages/daemon/internal/admit/BUILD.bazel": `${pgStatBuild}
+go_test(
+    name = "admit_test",
+    services = [  # Use the default login, not "postgres_bun".
+        "postgres",
+    ],
+)
+`,
+    "packages/daemon/internal/answer/BUILD.bazel": `go_test(
+    name = "answer_test",
+    services = [
+        "postgres_bun",
+    ],
+)
+go_test_part(
+    name = "answer_pg_stat_test",
+    of = "answer_test",
+    args = ["-test.run", anchored(["TestBunStat"])],
+    env = dict(DISPATCH_TEST_DATABASE_URL_FROM = "DISPATCH_PG_STAT_DATABASE_URL"),
+    services = ["postgres_pg_stat"],
+)
+`,
   });
   const bin = join(dir, "bin");
   mkdirSync(bin);
@@ -3438,6 +3478,12 @@ test("dry-run carries steps, environment and race into its Job", () => {
       "HEAD",
       "--step",
       "packages/daemon:./internal/admit:TestFirst,TestSecond",
+      "--step",
+      "packages/daemon:./internal/answer:TestBun,TestBunStat",
+      "--step",
+      "packages/daemon:./internal/answer:*",
+      "--step",
+      "packages/daemon:./internal/admit,./internal/answer:TestFirst,TestBun,TestSecond,TestBunStat",
       "--timeout",
       "1h30m",
       "--env",
@@ -3544,6 +3590,45 @@ test("dry-run carries steps, environment and race into its Job", () => {
       tests: ["TestSecond"],
       database: "pg_stat",
     },
+    {
+      dir: "packages/daemon",
+      packages: ["./internal/answer"],
+      tests: ["TestBun"],
+      database: "postgres_bun",
+    },
+    {
+      dir: "packages/daemon",
+      packages: ["./internal/answer"],
+      tests: ["TestBunStat"],
+      database: "pg_stat",
+    },
+    {
+      dir: "packages/daemon",
+      packages: ["./internal/answer"],
+      tests: [],
+      whole_package: true,
+      pg_stat_tests: ["TestBunStat"],
+      database: "postgres_bun",
+    },
+    {
+      dir: "packages/daemon",
+      packages: ["./internal/admit", "./internal/answer"],
+      tests: ["TestFirst", "TestBun", "TestSecond", "TestBunStat"],
+      runs: [
+        {
+          database: "postgres",
+          packages: ["./internal/admit"],
+          tests: ["TestFirst", "TestBun", "TestBunStat"],
+        },
+        {
+          database: "postgres_bun",
+          packages: ["./internal/answer"],
+          tests: ["TestFirst", "TestBun", "TestSecond"],
+        },
+        { database: "pg_stat", packages: ["./internal/admit"], tests: ["TestSecond"] },
+        { database: "pg_stat", packages: ["./internal/answer"], tests: ["TestBunStat"] },
+      ],
+    },
   ]);
   expect(config.postgres_settings).toEqual(postgresSettings);
   expect(config.postgres_pg_stat_settings).toEqual(pgStatSettings);
@@ -3562,10 +3647,13 @@ test("dry-run carries steps, environment and race into its Job", () => {
     expect(server?.restartPolicy).toBe("Always");
     expect(server?.args).toEqual([...args]);
     expect(server?.env).toContainEqual({ name: "POSTGRES_PASSWORD", value: ciPostgresPassword });
-    expect(server?.env).toContainEqual({
-      name: "POSTGRES_INITDB_ARGS",
-      value: `-c scram_iterations=${bazelScramIterations}`,
-    });
+    const initdbArgs =
+      server?.env.find((entry) => entry.name === "POSTGRES_INITDB_ARGS")?.value?.split(/\s+/) ?? [];
+    expect(
+      initdbArgs.filter(
+        (arg, index) => initdbArgs[index - 1] === "-c" && arg.startsWith("scram_iterations=")
+      )
+    ).toEqual([`scram_iterations=${bazelScramIterations}`]);
     expect(server?.securityContext).toEqual(pod.containers[0]?.securityContext);
     const shm = server?.volumeMounts.find((mount) => mount.mountPath === "/dev/shm");
     expect(pod.volumes.find((volume) => volume.name === shm?.name)?.emptyDir).toEqual({
@@ -4837,7 +4925,7 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/daemon","Test":"T
   }
 });
 
-test("the runner exports CI's database URLs, and a pg_stat step reads the pg_stat server", () => {
+test.each([false, true])("the runner routes pg_stat and Bun (mixed-only: %s)", (mixedOnly) => {
   const dir = scratch();
   const bin = join(dir, "bin");
   const out = join(dir, "out");
@@ -4849,8 +4937,19 @@ test("the runner exports CI's database URLs, and a pg_stat step reads the pg_sta
     join(bin, "go"),
     `#!/bin/bash
 if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
+if [[ "\${LEGION_TEST_PG_DSN-}" == postgres://postgres_bun:* && ! -f "$FAKE_PG_BUN_ROLE_FILE" ]]; then
+  echo "Bun tests ran before the PostgreSQL role was created" >&2
+  exit 1
+fi
 printf '%s\\n' "\${LEGION_TEST_PG_DSN-}" "\${DISPATCH_TEST_DATABASE_URL-}" "\${BROKER_TEST_DATABASE_URL-}" "\${LEGION_E2E_PG_DSN-}" "\${DISPATCH_PG_STAT_DATABASE_URL-}" "from=\${DISPATCH_TEST_DATABASE_URL_FROM-}" >> "$LEGION_GO_JOB_ARTIFACTS/database-env.txt"
-echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"TestFake"}'
+case "\${*: -1}" in
+  ./internal/admit) echo '{"Action":"pass","Package":"example.test/daemon/internal/admit","Test":"TestPlain"}' ;;
+  ./internal/answer)
+    if [[ "$*" == *TestStats* ]]; then test=TestStats; else test=TestBun; fi
+    printf '{"Action":"pass","Package":"example.test/daemon/internal/answer","Test":"%s"}\\n' "$test"
+    ;;
+  *) echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"TestFake"}' ;;
+esac
 `,
     { mode: 0o755 }
   );
@@ -4869,12 +4968,32 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"T
       timeout: "60m",
       ...postgresConfig,
       steps: [
-        { dir: "packages/daemon", packages: ["./internal/intake"], tests: ["TestFake"] },
+        ...(!mixedOnly
+          ? [
+              { dir: "packages/daemon", packages: ["./internal/intake"], tests: ["TestFake"] },
+              {
+                dir: "packages/daemon",
+                packages: ["./internal/intake"],
+                tests: ["TestFake"],
+                database: "postgres_bun",
+              },
+              {
+                dir: "packages/daemon",
+                packages: ["./internal/intake"],
+                tests: ["TestFake"],
+                database: "pg_stat",
+              },
+            ]
+          : []),
         {
           dir: "packages/daemon",
-          packages: ["./internal/intake"],
-          tests: ["TestFake"],
-          database: "pg_stat",
+          packages: ["./internal/admit", "./internal/answer"],
+          tests: ["TestPlain", "TestBun", "TestStats"],
+          runs: [
+            { database: "postgres", packages: ["./internal/admit"], tests: ["TestPlain"] },
+            { database: "postgres_bun", packages: ["./internal/answer"], tests: ["TestBun"] },
+            { database: "pg_stat", packages: ["./internal/answer"], tests: ["TestStats"] },
+          ],
         },
       ],
     })
@@ -4885,6 +5004,7 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"T
       ...process.env,
       DISPATCH_TEST_DATABASE_URL: "",
       BROKER_TEST_DATABASE_URL: "",
+      FAKE_PG_BUN_ROLE_FILE: join(dir, "bun-role-created"),
       PATH: `${bin}:${process.env.PATH}`,
     },
     stdout: "pipe",
@@ -4893,9 +5013,23 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"T
   expect(result.exitCode).toBe(0);
   const pgStatDatabase = ciDatabase.replace(":5432/", ":5433/");
   const exported = `${ciDatabase}\n${ciDatabase}\n${ciDatabase}\n${ciDatabase}\n${pgStatDatabase}\n`;
+  const bunDatabase = ciDatabase.replace("postgres://postgres:", "postgres://postgres_bun:");
+  const bunExported = `${bunDatabase}\n${bunDatabase}\n${bunDatabase}\n${ciDatabase}\n${pgStatDatabase}\n`;
+  const expected = `${exported}from=\n${bunExported}from=\n${exported}from=DISPATCH_PG_STAT_DATABASE_URL\n`;
   expect(readFileSync(join(remote, "artifacts/database-env.txt"), "utf8")).toBe(
-    `${exported}from=\n${exported}from=DISPATCH_PG_STAT_DATABASE_URL\n`
+    expected.repeat(mixedOnly ? 1 : 2)
   );
+  const n = mixedOnly ? 1 : 4;
+  expect(
+    readFileSync(join(out, "verdict.tsv"), "utf8")
+      .split("\n")
+      .slice(n - 1)
+  ).toEqual([
+    `${n}\tTestPlain\tPASS\t./internal/admit`,
+    `${n}\tTestBun\tPASS\t./internal/answer`,
+    `${n}\tTestStats\tPASS\t./internal/answer`,
+    "",
+  ]);
 });
 
 test.each([
@@ -5184,6 +5318,21 @@ test("a server off CI's settings, a role that is no superuser, or no settings li
       "connections",
       { FAKE_PG_SHOW: "max_connections=1015" },
       `max_connections=1015, not ${maxConnections}`,
+    ],
+    [
+      "wrong-password-accepted",
+      { FAKE_PG_AUTH_PORT: "5433", FAKE_PG_AUTH: "accepted" },
+      "localhost:5433 accepted a wrong password",
+    ],
+    [
+      "wrong-password-unreachable",
+      { FAKE_PG_AUTH_PORT: "5432", FAKE_PG_AUTH: "unreachable" },
+      "localhost:5432 did not report password authentication failure (no SQLSTATE)",
+    ],
+    [
+      "wrong-password-unexpected-code",
+      { FAKE_PG_AUTH_PORT: "5432", FAKE_PG_AUTH: "wrong-code" },
+      "localhost:5432 did not report password authentication failure (SQLSTATE 3D000)",
     ],
   ] as const) {
     const out = join(dir, `out-${name}`);
