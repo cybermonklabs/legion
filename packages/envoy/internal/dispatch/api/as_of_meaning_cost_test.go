@@ -301,8 +301,9 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the synthetic corpus's database: %v", err)
 	}
-	// Migration 0072 builds the all-kind graph, which a server of this release drops once it
-	// serves (store.RetireIndexes), so the corpus is timed without it, as production runs.
+	// The newest baseline, which covers migration 0072, builds the all-kind graph on an empty
+	// database, as 0072 does on one that ran it; a server of this release drops it once it serves
+	// (store.RetireIndexes), so the corpus is timed without it, as production runs.
 	if _, err := database.RetireIndexes(ctx); err != nil {
 		t.Fatalf("retire the retired indexes of the synthetic corpus's database: %v", err)
 	}

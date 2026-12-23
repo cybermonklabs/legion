@@ -89,6 +89,7 @@ The intake is `legion.Intake`.
 ## [Database migrations](../../internal/pgmigrate/doc.go)
 
 The runner's rules are `pgmigrate`'s documentation, and a migration's note, if it has one, is [in its own file](../../internal/dispatch/store/README.md) under `store/migrations`.
+A baseline replaces the files it names for an empty database only, and those files stay in the set ([An empty database starts from the baseline](../../internal/dispatch/store/README.md)).
 
 ### [Giving a project to another owner](../../../../docs/site/src/content/docs/dispatch/server/project-ownership.md)
 

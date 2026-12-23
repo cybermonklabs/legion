@@ -100,10 +100,12 @@ func hnswIndexesOfEmbeddings(t *testing.T, database *store.Store) []string {
 
 // Every registration schema, storetest's fresh head (Open) and the upgraded databases
 // processestest builds, ends without the indexes this release retires, as a booted server leaves a
-// database once it serves: migration 0072 builds embeddings_cosine on each, and the harness drops
-// it after its migrations (store.Store.RetireIndexes). The HNSW indexes of embeddings are the three
-// per-kind graphs alone. The control rebuilds the graph on another copy of the same template, as a
-// rollback's rebuild does, and reads it there, so a reading that could not see the graph fails.
+// database once it serves: the newest baseline, which covers migration 0072, builds
+// embeddings_cosine on the fresh head, migration 0072 builds it on each upgraded database, and the
+// harness drops it after its migrations (store.Store.RetireIndexes). The HNSW indexes of embeddings
+// are the three per-kind graphs alone. The control rebuilds the graph on another copy of the same
+// template, as a rollback's rebuild does, and reads it there, so a reading that could not see the
+// graph fails.
 func TestEveryRegistrationSchemaHoldsNoRetiredIndex(t *testing.T) {
 	t.Parallel()
 	perKind := []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}

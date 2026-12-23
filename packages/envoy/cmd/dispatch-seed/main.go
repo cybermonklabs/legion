@@ -222,8 +222,9 @@ func Seed(ctx context.Context, options Options) error {
 			return fmt.Errorf("build the search indexes: %w", err)
 		}
 		// The indexes this release retires (store.RetireIndexes), as a server drops them once it
-		// serves: migration 0072 builds the all-kind graph on an empty database too, and the seed's
-		// vectors would otherwise go into a graph no statement of this release reads.
+		// serves: the newest baseline, which covers migration 0072, builds the all-kind graph on an
+		// empty database too, and the seed's vectors would otherwise go into a graph no statement of
+		// this release reads.
 		if _, err := database.RetireIndexes(ctx); err != nil {
 			return fmt.Errorf("retire the retired indexes: %w", err)
 		}

@@ -31,9 +31,10 @@ import (
 // The drop runs after the process serves, in the background (RetireIndexes), and never in a
 // migration: a DROP INDEX CONCURRENTLY waits for every transaction that holds a lock on the table,
 // and for a SHARE UPDATE EXCLUSIVE lock that a vacuum or a concurrent rebuild of the table holds
-// for hours, so in a migration it could hold a boot past its rollout. Migration 0072 still builds
-// the graph on a new database, so the test harnesses and the seed retire it after their
-// migrations, as a booted server does.
+// for hours, so in a migration it could hold a boot past its rollout. The newest baseline, which
+// covers migration 0072, still builds the graph on an empty database, and 0072 builds it on a
+// database that ran it, so the test harnesses and the seed retire it after their migrations, as a
+// booted server does.
 
 // retiredIndex is one index a release retires: its table, its name, and the definition by which
 // RetireIndexes knows a leftover of a concurrent rebuild of it.
