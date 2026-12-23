@@ -5,7 +5,7 @@
 # direct read, as the cap fix alone has no load route).
 set -u
 C=$1; N=$2; L=$3
-D=$TMPDIR/i8661; S=$D/src; O=$D/out; mkdir -p "$O"
+D=$TMPDIR/tester-i8661; S=$D/src; O=$D/out; mkdir -p "$O"
 info=$(cd / && gh api "repos/cybermonklabs/legion/pulls/$N" --jq '"\(.base.sha) \(.head.sha) \(.commits)"') || exit 2
 read -r BASE HEAD COUNT <<< "$info"
 echo "PR #$N base=$BASE head=$HEAD commits=$COUNT (GitHub's count; 10000 is its cap)" | tee "$O/$L.pr.txt"

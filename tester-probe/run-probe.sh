@@ -4,7 +4,7 @@
 # state. Prints the probe's report and compares the commit set it read with git's.
 set -u
 C=$1; N=$2; L=$3
-D=$TMPDIR/i8661; S=$D/src; O=$D/out; mkdir -p "$O"
+D=$TMPDIR/tester-i8661; S=$D/src; O=$D/out; mkdir -p "$O"
 cd "$S" && git -c advice.detachedHead=false checkout -q "$C" || exit 2
 cp "$D/probe/zz_tester_live_probe_test.go" packages/envoy/internal/dispatch/delivery/
 token=$(cd / && gh auth token) || exit 2

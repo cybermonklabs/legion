@@ -32,6 +32,8 @@ import (
 
 type loadProbeRecorder struct {
 	mu       sync.Mutex
+	phase    string
+	all      []string
 	shas     map[string]struct{}
 	compares []string
 	other    []string
@@ -58,6 +60,7 @@ func (r *loadProbeRecorder) RoundTrip(req *http.Request) (*http.Response, error)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.all = append(r.all, fmt.Sprintf("%s %s %s?%s %d", r.phase, req.Method, req.URL.Path, req.URL.RawQuery, resp.StatusCode))
 	if req.URL.Path == "/graphql" {
 		r.graphql++
 		return resp, nil
@@ -138,6 +141,9 @@ func TestTesterLiveProbeOfTheLoadRoute(t *testing.T) {
 		ctx := WithHistoryDeadline(context.Background(), stop, loads, func(s HistoryStop) {
 			fmt.Fprintf(&report, "PROBE %s stop %+v\n", label, s)
 		})
+		recorder.mu.Lock()
+		recorder.phase = label
+		recorder.mu.Unlock()
 		rest0, graphql0, compares0 := recorder.counts()
 		started := time.Now()
 		messages, calls, err := fetchCommitMessagesWithToken(ctx, clock.Real(), client, tokenFn, "cybermonklabs", "legion", number,
@@ -182,6 +188,9 @@ func TestTesterLiveProbeOfTheLoadRoute(t *testing.T) {
 	recorder.mu.Unlock()
 	t.Log(report.String())
 	if err := os.WriteFile(out+".report.txt", []byte(report.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(out+".requests.txt", []byte(strings.Join(recorder.all, "\n")+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(out+".shas.txt", []byte(strings.Join(shas, "\n")+"\n"), 0o644); err != nil {

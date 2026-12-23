@@ -1,0 +1,10 @@
+Not for merge. LINUX-2760's tester's probes and control scripts for cybermonklabs/legion#12476 (INFRA-8661), kept here so that nothing lives only in a pod.
+
+- `zz_tester_live_load_probe_test.go`, `run-load-probe.sh`: the live probe of the load route. It reads a pull request's history the way a writer's results read does, with the process memo, `fills` and a history deadline shaped like the server's (40 s, a pool of 64, width 32), against real GitHub. It counts every request, reads a second time, and compares the commits with `git rev-list base..head`. It runs in a clone with the head checked out, and copies the test into `packages/envoy/internal/dispatch/delivery/`. It reads the token from `gh auth token`, so it needs a GitHub token; a builds-linux Job has none. Usage: `run-load-probe.sh <commit> <pull request number> <label>`.
+- `zz_tester_live_probe_test.go`, `run-probe.sh`: the earlier direct-read probe (no load route), used as the control at `98018bb4`.
+- `zz_tester_reconcile_probe_test.go`, `recon-job.sh`: a probe that counts every request a reconcile pass's second pass sends for a history at GitHub's cap. `recon-job.sh` is the builds-linux Job script: the probe at the head, then under the control "a refusal at the cap taken for that read alone".
+- `controls/tester-mutants.py`, `tester-mutants2.py`, `tester-mutants3.py`: the tester's control runs. Each applies one edit, runs the named rows in a builds-linux Job, and restores the source. `tester-mutants2.py` is the implementer's list of controls, run at `4d91ef97`; `tester-mutants3.py` holds the three named controls run at `2952d8f3`.
+- `controls/controls-job-5c73546b.sh`: the Job script at `5c73546b`. It runs the memo row and its three controls, the reconcile row and its control, the replaced-load row, and the implementer's note controls.
+- `controls/sim_gap.py`: the git replay of the gap walk, used at `244cc38e`.
+
+The runs' logs and results are in the evidence files on INFRA-8661 (`tester-12476-<head>-evidence-tar-gz`).
