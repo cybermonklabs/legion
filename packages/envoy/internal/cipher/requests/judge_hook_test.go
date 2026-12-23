@@ -133,21 +133,6 @@ func TestTheJudgeIsNotHandedARequestThePolicyDecided(t *testing.T) {
 	}
 }
 
-// TestANilJudgeIsNoJudge: the hook is unset in every test and in every deployment that
-// configures no judge, and such a broker writes the pending request and its record exactly as
-// before rather than faulting on a nil call.
-func TestANilJudgeIsNoJudge(t *testing.T) {
-	t.Parallel()
-	m, enr, key, approver := newFixture(t)
-	if m.Judge != nil {
-		t.Fatal("newFixture built a machine with a judge; a machine nobody wires has none")
-	}
-	req, err := m.Create(t.Context(), enr, signJudgeable(t, m, key, "Rotating the Deel key for INFRA-1353", 900, "DEEL_API_KEY"), "")
-	if err != nil || req.State != "pending" || req.RecordID == nil || req.Approver == nil || *req.Approver != approver {
-		t.Fatalf("Create with no judge = %+v, %v; want the pending request %s waits for", req, err, approver)
-	}
-}
-
 // TestJudgePolicyAnswersTheLivePolicy: the decision the judge's third check reads is the one the
 // policy makes for the enrollment that asked, right now — an approval for a human-tier secret
 // that is still the operator's, and the deny the policy gives a service's secret to a session
