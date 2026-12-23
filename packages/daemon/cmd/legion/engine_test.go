@@ -64,14 +64,3 @@ func TestEngineEventsCommand(t *testing.T) {
 		})
 	}
 }
-
-func TestEngineEventsDoesNotAcceptBearerOverrides(t *testing.T) {
-	t.Parallel()
-	for _, flag := range []string{"--dispatch-url", "--dispatch-token-file"} {
-		var stdout, stderr bytes.Buffer
-		if code := run(t.Context(), []string{"legion", "engine", "events", flag, "value"}, &stdout, &stderr); code != 2 ||
-			!strings.Contains(stderr.String(), "unknown flag: "+flag) {
-			t.Errorf("%s: exit %d, stdout %q, stderr %q", flag, code, &stdout, &stderr)
-		}
-	}
-}

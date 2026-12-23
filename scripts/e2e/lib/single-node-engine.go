@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -54,7 +55,10 @@ func main() {
 func render(dir string) error {
 	daemon := natsgrant.Daemon()
 	grant := &permissions{rules{daemon.Publish, daemon.PublishDeny}, rules{daemon.Subscribe, daemon.SubscribeDeny}}
-	withoutEngine := &permissions{grant.Publish, rules{grant.Subscribe.Allow, append([]string{engine + ">"}, grant.Subscribe.Deny...)}}
+	withoutEngine := &permissions{grant.Publish, rules{
+		Allow: slices.DeleteFunc(slices.Clone(daemon.Subscribe), func(subject string) bool { return subject == engine+">" }),
+		Deny:  daemon.SubscribeDeny,
+	}}
 	monitor := &permissions{rules{Deny: []string{">"}}, rules{Allow: []string{engine + ">"}}}
 	users := make([]user, 0, 4)
 	for _, entry := range []struct {
@@ -131,29 +135,40 @@ func observe(url, dir, project, issue string) error {
 	}
 	fmt.Println("the daemon credential without the engine grant was refused")
 
-	var feeds []*nats.Subscription
+	type feed struct {
+		role     string
+		messages <-chan *nats.Msg
+		problems <-chan error
+	}
+	var feeds []feed
 	for _, role := range []string{"daemon", "engine-monitor"} {
-		nc, _, err := connect(role)
+		nc, problems, err := connect(role)
 		if err != nil {
 			return err
 		}
 		defer nc.Close()
-		sub, err := nc.SubscribeSync(subject)
-		if err != nil {
-			return err
+		messages := make(chan *nats.Msg, 32)
+		if _, err := nc.ChanSubscribe(subject, messages); err != nil {
+			return fmt.Errorf("%s engine subscription: %w", role, err)
 		}
 		if err := nc.FlushTimeout(5 * time.Second); err != nil {
 			return err
 		}
-		feeds = append(feeds, sub)
+		feeds = append(feeds, feed{role, messages, problems})
 	}
 	fmt.Println("engine subscriptions ready")
-	until := time.Now().Add(45 * time.Second)
-	for _, sub := range feeds {
+	deadline := time.NewTimer(45 * time.Second)
+	defer deadline.Stop()
+	var eventID string
+	for _, feed := range feeds {
 		for {
-			msg, err := sub.NextMsg(time.Until(until))
-			if err != nil {
-				return fmt.Errorf("no Dispatch status fact for %s: %w", issue, err)
+			var msg *nats.Msg
+			select {
+			case err := <-feed.problems:
+				return fmt.Errorf("%s engine subscription: %w", feed.role, err)
+			case <-deadline.C:
+				return fmt.Errorf("%s received no Dispatch status fact for %s before the deadline", feed.role, issue)
+			case msg = <-feed.messages:
 			}
 			body := msg.Data
 			var outer struct {
@@ -165,7 +180,11 @@ func observe(url, dir, project, issue string) error {
 			}
 			var fact engineevent.IssueStatusChangedEngine
 			if json.Unmarshal(body, &fact) == nil && fact.Type == "issue.status_changed" && fact.IssueKey == issue &&
-				fact.Payload.NewStatus == "todo" && fact.Revision > 0 && fact.RunEpoch > 0 {
+				fact.Payload.NewStatus == "todo" && fact.EventID != "" && fact.Revision > 0 && fact.RunEpoch > 0 {
+				if eventID != "" && fact.EventID != eventID {
+					return fmt.Errorf("%s received status event %s, want %s", feed.role, fact.EventID, eventID)
+				}
+				eventID = fact.EventID
 				fmt.Println(string(body))
 				break
 			}

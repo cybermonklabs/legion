@@ -1050,7 +1050,7 @@
   "elsewhere": [
     {
       "script": "engine-cases.sh",
-      "needs": "a single-node rig with the operator session, services and test repository for live daemon cases; for the Dispatch tier, Go, Git, Bun, awk and Python 3, loopback PostgreSQL with the Dispatch extensions, and either network access for the pinned listener and grants or LIVE_RIG_PREBUILT"
+      "needs": "Go and a single-node rig with the operator session, services and test repository for live daemon cases; for the Dispatch tier, Go, Git, Bun, awk and Python 3, loopback PostgreSQL with the Dispatch extensions, and either network access for the pinned listener and grants or LIVE_RIG_PREBUILT"
     },
     {
       "script": "admission-pass-load.sh",

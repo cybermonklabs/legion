@@ -66,10 +66,12 @@ func engineReadClient(configPath string) (*dispatch.HTTPClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	endpoint, err := url.Parse(cfg.DispatchURL)
-	if err != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.Host == "" ||
-		endpoint.User != nil || endpoint.RawQuery != "" || endpoint.ForceQuery || endpoint.Fragment != "" {
-		return nil, errors.New("Dispatch address must be an HTTP or HTTPS URL without credentials, a query or a fragment")
+	if cfg.DispatchURL == "" {
+		return nil, errors.New("dispatch_url is required to read engine events")
+	}
+	endpoint, _ := url.Parse(cfg.DispatchURL) // LoadForValidation checked the URL.
+	if endpoint.User != nil {
+		return nil, errors.New("dispatch_url must not contain credentials")
 	}
 	return daemon.EngineReadClient(cfg, os.Getenv, slog.New(slog.DiscardHandler))
 }

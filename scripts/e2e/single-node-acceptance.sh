@@ -122,10 +122,9 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 unset DISPATCH_TOKEN
 # The operator's own session is in this shell's environment, and the daemon would pass it to every
 # pane: an agent would then take the operator's session file, settings, Envoy identity or GitHub
-# credential for its own (session_environment_names), and a NATS_AUTH=broker has each agent's plugin
-# trade a machine identity the rig's broker does not prove, and exit; the rig's NATS takes no
-# credential. The driver keeps them, since its gh is the proof human; the daemon starts without
-# them.
+# credential for its own (session_environment_names), and NATS_AUTH=broker would try a machine
+# identity this rig does not issue to panes. The driver keeps its own environment for its gh calls;
+# the daemon starts without it. Only engine-events supplies the rig daemon's own NATS seed.
 session_unsets=()
 while IFS= read -r name; do session_unsets+=(-u "$name"); done < <(session_environment_names)
 for name in $(compgen -e); do
@@ -415,7 +414,7 @@ build_envoy_image() {
 # overview's limits. The token and the webhook secret reach compose through its environment, never
 # its arguments.
 start_envoy() {
-  local monitor
+  local monitor config_arg='' config_mount=''
   envoy_compose_file=$source_root/packages/envoy/deploy/compose/single-node.compose.yml
   [ -f "$envoy_compose_file" ] || fail "--source holds no packages/envoy/deploy/compose/single-node.compose.yml"
   build_envoy_image
@@ -424,17 +423,20 @@ start_envoy() {
   port_listener=$(free_port)
   [ "$port_nats" != "$monitor" ] && [ "$port_nats" != "$port_listener" ] && [ "$monitor" != "$port_listener" ] ||
     fail "the kernel gave the same free port twice ($port_nats, $monitor, $port_listener); run again"
-  (cd "$source_root/packages/envoy" && go build -o "$work/single-node-engine" "$root/scripts/e2e/lib/single-node-engine.go")
-  "$work/single-node-engine" render "$work" >"$work/engine-nats.json"
+  if [ "$scenario" = engine-events ]; then
+    (cd "$source_root/packages/envoy" && go build -o "$work/single-node-engine" "$root/scripts/e2e/lib/single-node-engine.go")
+    "$work/single-node-engine" render "$work" >"$work/engine-nats.json"
+    config_arg=', --config=/etc/nats/engine-nats.json'
+    printf -v config_mount '    volumes:\n      - "%s:/etc/nats/engine-nats.json:ro"' "$work/engine-nats.json"
+  fi
   cat >"$work/envoy.compose.yml" <<EOF
 services:
   nats:
     container_name: legion-sna-nats-$run_word-$$
     cpus: 1
     mem_limit: 512m
-    command: [--name=envoy-nats, "--addr=$nats_host", "--port=$port_nats", "--http_port=$monitor", --jetstream, --store_dir=/data, --config=/etc/nats/engine-nats.json]
-    volumes:
-      - "$work/engine-nats.json:/etc/nats/engine-nats.json:ro"
+    command: [--name=envoy-nats, "--addr=$nats_host", "--port=$port_nats", "--http_port=$monitor", --jetstream, --store_dir=/data$config_arg]
+$config_mount
     healthcheck:
       test: [CMD, wget, -q, -O, /dev/null, "http://$nats_host:$monitor/healthz?js-enabled-only=true"]
   buckets:
@@ -478,13 +480,13 @@ role_app_entry() {
     "$(printf '%s%s' "$dispatch_broker_client_preamble" "$(app_token_command "$3")" | jq -Rs .)"
 }
 
-# Both role Apps are broker secrets. The review App is another App than the implement App, since
-# GitHub refuses an App's approval of a pull request that App opened.
+# The merge scenarios use distinct Apps because GitHub refuses an App's approval of a pull
+# request that App opened. The engine-events scenario reads facts and does not approve a PR.
 write_role_apps() {
   {
     printf 'github_apps:\n'
     role_app_entry implement "$implement_app_id" "$implement_app_secret"
-    if [ "$scenario" = engine-events ]; then
+    if [ "$one_app" = yes ]; then
       printf '  one_app_for_both_roles: true\n'
     else
       role_app_entry review "$review_app_id" "$review_app_secret"
@@ -505,12 +507,17 @@ write_legion_config() {
 start_daemon() {
   keep_port daemon_keeper port_daemon
   write_legion_config
+  local -a seed_unsets=(-u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u NATS_DAEMON_NKEY_SEED) daemon_seed=()
+  if [ "$scenario" = engine-events ]; then
+    daemon_seed=("NATS_DAEMON_NKEY_SEED_FILE=$work/nats-daemon.seed")
+  else
+    seed_unsets+=(-u NATS_DAEMON_NKEY_SEED_FILE)
+  fi
   start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
-    env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u NATS_DAEMON_NKEY_SEED -u NATS_DAEMON_NKEY_SEED_FILE \
+    env "${seed_unsets[@]}" \
     -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" "${session_unsets[@]}" -u ANTHROPIC_API_KEY \
     HOME="$omp_home" OMP_PROFILE="$profile" PATH="$(legion_path "$state" "$realbin:$rig_path")" \
-    NATS_DAEMON_NKEY_SEED_FILE="$work/nats-daemon.seed" \
-    "${dispatch_broker_daemon_env[@]}" "$kit/legion" start --config "$work/legion.yaml"
+    "${daemon_seed[@]}" "${dispatch_broker_daemon_env[@]}" "$kit/legion" start --config "$work/legion.yaml"
   await_start daemon "$daemon_pid" 180 "the Go daemon to answer /healthz" \
     curl -fsS --max-time 5 "http://127.0.0.1:$port_daemon/healthz"
 }
@@ -718,9 +725,11 @@ review_app_id=${SINGLE_NODE_REVIEW_APP_ID:-}
 review_app_secret=${SINGLE_NODE_REVIEW_APP_SECRET:-}
 [[ $implement_app_id =~ ^[1-9][0-9]*$ ]] && [[ $implement_app_secret =~ ^[A-Z][A-Z0-9_]*$ ]] ||
   fail "SINGLE_NODE_IMPLEMENT_APP_ID and SINGLE_NODE_IMPLEMENT_APP_SECRET must name the implement App and its broker github-app secret"
+one_app=no
 if [ "$scenario" = engine-events ]; then
   review_app_id=$implement_app_id
   review_app_secret=$implement_app_secret
+  one_app=yes
 else
   [[ $review_app_id =~ ^[1-9][0-9]*$ ]] && [[ $review_app_secret =~ ^[A-Z][A-Z0-9_]*$ ]] ||
     fail "SINGLE_NODE_REVIEW_APP_ID and SINGLE_NODE_REVIEW_APP_SECRET must name the review App and its broker github-app secret"
@@ -739,7 +748,7 @@ if [ "$model_route" = key-file ]; then
   rm -f "$work/agent-model-key"
 fi
 write_role_apps
-if [ "$scenario" = engine-events ]; then
+if [ "$one_app" = yes ]; then
   check_github_apps implement
 else
   read_app_logins

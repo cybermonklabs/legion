@@ -18,4 +18,4 @@ An old Legion build that lacks `legion engine view` therefore cannot give a pass
 Use the last printed event's `event_seq` to read the next page.
 The command prints one event per line and exits non-zero without printing the page if an event cannot be decoded.
 
-Use `scripts/e2e/engine-cases.sh engine-events --source <checkout>` with the [single-node rig inputs](single-node-acceptance.md) to check that path. The rig sets its own daemon identity for the command; it does not use the driver's identity. The evidence directory retains the command's JSON Lines and the NATS control: the daemon and monitor receive the same status event, while the equivalent daemon user without the engine subscription grant gets a permission error.
+Use `scripts/e2e/engine-cases.sh engine-events --source <checkout>` with Go and the [single-node rig inputs](single-node-acceptance.md). The command uses the rig daemon's broker identity, not the driver's. The evidence directory retains the command's JSON Lines and the NATS control: the daemon's NATS user and the monitor receive the same event ID, while the equivalent daemon user without the engine subscription grant gets a permission error.
