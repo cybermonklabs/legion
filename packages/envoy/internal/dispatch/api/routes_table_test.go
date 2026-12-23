@@ -359,7 +359,7 @@ func TestEveryIDRouteIsNamed(t *testing.T) {
 				t.Errorf("%s leaves its {block_id} unresolved", name)
 			}
 			for column, code := range map[string]apicode.Code{"NotFound": entry.NotFound, "BlockNotFound": entry.BlockNotFound} {
-				if spelled, _, _ := apirefusal.VersionPair(route.Version.form(), code); !code.IsZero() && !strings.HasSuffix(spelled, "NOT_FOUND") {
+				if spelled, _, _ := apirefusal.VersionPair(route.refusalForm(), code); !code.IsZero() && !strings.HasSuffix(spelled, "NOT_FOUND") {
 					t.Errorf("%s states the %s code %q, which is no not-found code", name, column, spelled)
 				}
 			}
@@ -453,7 +453,7 @@ func refusedWithItsOwnCode(route apiRoute, response *httptest.ResponseRecorder) 
 	if !own || response.Code != http.StatusForbidden {
 		return false
 	}
-	want, _, _ := apirefusal.VersionPair(route.Version.form(), code)
+	want, _, _ := apirefusal.VersionPair(route.refusalForm(), code)
 	return refusalCode(response.Body.Bytes()) == want
 }
 

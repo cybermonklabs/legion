@@ -660,7 +660,7 @@ func threeBadRequests(t *testing.T) {
 			answered++
 		}
 		if route.decoded() {
-			code, _, _ := apirefusal.VersionPair(route.Version.form(), apicode.QueryKeyUnknown)
+			code, _, _ := apirefusal.VersionPair(route.refusalForm(), apicode.QueryKeyUnknown)
 			sent, _ := url.ParseQuery(walk)
 			var refusal queryKeyUnknownBody
 			_ = json.Unmarshal(walked.Body.Bytes(), &refusal)

@@ -155,7 +155,7 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 					continue
 				}
 				refused++
-				if want, _, _ := apirefusal.VersionPair(route.Version.form(), apicode.Unauthorized); response.Code != http.StatusUnauthorized || code != want {
+				if want, _, _ := apirefusal.VersionPair(route.refusalForm(), apicode.Unauthorized); response.Code != http.StatusUnauthorized || code != want {
 					t.Errorf("%s at %s answered %d %s, want 401 %s", name, target, response.Code, firstLine(response.Body.String()), want)
 				}
 			}

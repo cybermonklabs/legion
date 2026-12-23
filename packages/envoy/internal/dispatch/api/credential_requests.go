@@ -116,10 +116,8 @@ func relayBrokerResponse(w http.ResponseWriter, r *http.Request, body json.RawMe
 				message = brokerUndeclaredMessage(brokerErr.Status, brokerErr.Code)
 			}
 			kept := keptBrokerMembers(brokerErr.Body)
-			// A broker's body that is no JSON object names no order.
-			order, _ := apirefusal.ObjectMembers(brokerErr.Body)
 			apirefusal.WriteBody(w, r, apirefusal.V1, apicode.Relayed(brokerErr.Code, brokerErr.Status), 0, func(name string) any {
-				return brokerRefusalV1{refusal: kept.refusal(name, message), order: order}
+				return brokerRefusalV1{refusal: kept.refusal(name, message), order: brokerMemberNames(brokerErr.Body)}
 			})
 			return
 		}
@@ -136,8 +134,8 @@ func relayBrokerResponse(w http.ResponseWriter, r *http.Request, body json.RawMe
 // broker's body does not name follows, in brokerRefusalV2's order.
 type brokerRefusalV1 struct {
 	refusal brokerRefusalV2
-	// order is the members of the broker's body, in its order; only their names are read.
-	order []apirefusal.Member
+	// order is the names of the members of the broker's body, in its order.
+	order []string
 }
 
 func (body brokerRefusalV1) MarshalJSON() ([]byte, error) {
@@ -150,13 +148,24 @@ func (body brokerRefusalV1) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 	ordered := make([]apirefusal.Member, 0, len(members))
-	for _, named := range body.order {
-		if at := slices.IndexFunc(members, func(member apirefusal.Member) bool { return member.Name == named.Name }); at >= 0 {
+	for _, name := range body.order {
+		if at := slices.IndexFunc(members, func(member apirefusal.Member) bool { return member.Name == name }); at >= 0 {
 			ordered = append(ordered, members[at])
 			members = slices.Delete(members, at, at+1)
 		}
 	}
 	return apirefusal.JoinMembers(append(ordered, members...)), nil
+}
+
+// brokerMemberNames is the names of the members of the broker's JSON object body, in its order,
+// and none for a body that is no JSON object.
+func brokerMemberNames(body []byte) []string {
+	members, _ := apirefusal.ObjectMembers(body)
+	names := make([]string, len(members))
+	for i, member := range members {
+		names[i] = member.Name
+	}
+	return names
 }
 
 // writeBrokerUnanswered answers, in both versions, a call of the broker that failed before the

@@ -2072,7 +2072,7 @@ func (e *apiError) Error() string { return e.message }
 
 // statusFor is the status e answers r with, in the version r's route serves.
 func (e *apiError) statusFor(r *http.Request) int {
-	_, status, _ := apirefusal.VersionPair(requestAPIVersion(r).form(), e.code)
+	_, status, _ := apirefusal.VersionPair(requestRefusalForm(r), e.code)
 	return status
 }
 

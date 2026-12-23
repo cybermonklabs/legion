@@ -191,7 +191,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		}
 		writeError(w, r, apiErr.code, apiErr.message)
 		// A 500 the handler named is a server fault like any other, so the operator's log shows it.
-		if name, status, _ := apirefusal.VersionPair(requestAPIVersion(r).form(), apiErr.code); status == http.StatusInternalServerError && !closed {
+		if name, status, _ := apirefusal.VersionPair(requestRefusalForm(r), apiErr.code); status == http.StatusInternalServerError && !closed {
 			s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err, "code", name)
 		}
 		return

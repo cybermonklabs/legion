@@ -36,7 +36,7 @@ func refusedByTheGate(route apiRoute, response *httptest.ResponseRecorder) bool 
 		notFound, noun := sightNotFound(route)
 		code, message = notFound, noun+" not found"
 	}
-	name, status, _ := apirefusal.VersionPair(route.Version.form(), code)
+	name, status, _ := apirefusal.VersionPair(route.refusalForm(), code)
 	refusal := gateRefusalOf(response)
 	return response.Code == status && refusal.Code == name && (message == "" || refusal.Error == message)
 }
