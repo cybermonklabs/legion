@@ -2927,7 +2927,7 @@ st_preflight() {
   st_stage_legion_inputs "$copy" "$copy_admin" "$preflight_ranks"
   st_admin_psql -c "alter database \"$copy\" with allow_connections true" || st_die "could not open $copy"
   st_log "preflight: the inputs' transaction committed in $copy"
-  st_head_facts "$copy" observed preflight-facts-server
+  st_head_facts "$copy" observed preflight-facts
   st_log "preflight: the head's consumer wrote the facts row of every observed issue in $copy"
   st_drop_database "$copy"
   st_log "preflight passed"
