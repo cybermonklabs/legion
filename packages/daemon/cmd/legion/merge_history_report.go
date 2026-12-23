@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const unknownCount = "UNKNOWN"
@@ -128,7 +127,7 @@ func readMergeCandidates(ctx context.Context, cfg config.Config, project string,
 	report := mergeCandidateReport{}
 	for _, row := range rows {
 		if row.Class != record.MergeHistoryAnswered {
-			report.issues = append(report.issues, daemon.CensusIssue{Key: row.Key, Repo: row.Repo, DefaultBranch: row.DefaultBranch, Class: row.Class,
+			report.issues = append(report.issues, daemon.CensusIssue{Key: row.Key, Repo: row.Repo, Class: row.Class,
 				Evidence: row.Evidence})
 		}
 	}
@@ -160,7 +159,6 @@ func readMergeCandidates(ctx context.Context, cfg config.Config, project string,
 		Tokens:    appauth.New(apps, appauth.Options{BaseURL: flags.githubAPI}),
 		GitHubAPI: flags.githubAPI,
 		Pool:      pool,
-		Engine:    workflow.New(daemon.ProjectRecords(project), workflow.Config{Project: project, RepositoryRenames: cfg.RepositoryRenames}, nil, daemon.CensusCore(pool)),
 		Now:       mergeHistoryNow,
 		MaxGets:   flags.maxGets,
 		Save: func(progress daemon.CensusProgress) error {
@@ -182,7 +180,10 @@ type censusHeader struct {
 	Repos   []string `json:"repos"`
 }
 
+const censusProgressVersion = 1
+
 type censusProgressFile struct {
+	Version  int                   `json:"version"`
 	Header   censusHeader          `json:"header"`
 	Progress daemon.CensusProgress `json:"progress"`
 }
@@ -231,11 +232,31 @@ func loadCensusProgress(path string, want censusHeader) (daemon.CensusProgress, 
 	if names := want.diff(file.Header); names != "" {
 		return daemon.CensusProgress{}, fmt.Errorf("the census's progress file %s belongs to another run: %s; resume it with the run it names, or start a new file", path, names)
 	}
+	switch file.Version {
+	case censusProgressVersion:
+	case 0:
+		for key, progress := range file.Progress.Issues {
+			reopened := false
+			for i := range progress.Candidates {
+				candidate := &progress.Candidates[i]
+				if candidate.Answer != nil && candidate.Answer.Merged && !candidate.Answer.Names {
+					candidate.Answer = nil
+					reopened = true
+				}
+			}
+			if reopened {
+				progress.State, progress.Failures, progress.Cause, progress.RetryAt = "", 0, "", time.Time{}
+				file.Progress.Issues[key] = progress
+			}
+		}
+	default:
+		return daemon.CensusProgress{}, nil
+	}
 	return file.Progress, nil
 }
 
 func saveCensusProgress(path string, header censusHeader, progress daemon.CensusProgress) error {
-	data, err := json.Marshal(censusProgressFile{Header: header, Progress: progress})
+	data, err := json.Marshal(censusProgressFile{Version: censusProgressVersion, Header: header, Progress: progress})
 	if err != nil {
 		return err
 	}

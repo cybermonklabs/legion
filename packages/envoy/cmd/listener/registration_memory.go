@@ -107,6 +107,7 @@ const (
 
 var subscribeFieldClasses = map[string]subscribeFieldClass{
 	"session_id":                fieldNoChange,
+	"registration_proof":        fieldNoChange,
 	"dir":                       fieldFullPathCause,
 	"topics":                    fieldFullPathCause,
 	"role_topics":               fieldFullPathCause,

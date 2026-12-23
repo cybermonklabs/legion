@@ -628,6 +628,7 @@ go_test(
         "registration_causes_rig_test.go",
         "registration_causes_test.go",
         "registration_causes_wire_test.go",
+        "registration_key_test.go",
         "registration_known_record_test.go",
         "registration_leaderless_test.go",
         "registration_left_out_log_test.go",

@@ -274,15 +274,3 @@ type PullRequestBranchRead struct {
 }
 
 func (PullRequestBranchRead) OutboxKind() OutboxKind { return OutboxKindPullRequestBranchRead }
-
-type StackedCarryRead struct {
-	Repo   string    `json:"repo"`
-	Branch string    `json:"branch"`
-	Base   string    `json:"base"`
-	After  time.Time `json:"after"`
-	Commit string    `json:"commit"`
-	Number int       `json:"number"`
-	Head   string    `json:"head"`
-}
-
-func (StackedCarryRead) OutboxKind() OutboxKind { return OutboxKindStackedCarryRead }

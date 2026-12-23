@@ -277,8 +277,7 @@ func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string, ro
 	err = store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		pr, reviews, assigned = nil, false, false
-		if pr, reviews, err = w.runReviewPR(ctx, tx, issue, role, token); err != nil || role != claim.RoleReviewer || !reviews ||
-			(pr != nil && pr.State == record.PullRequestOpen) {
+		if pr, reviews, err = w.runReviewPR(ctx, tx, issue, role, token); err != nil || role != claim.RoleReviewer || !reviews {
 			return err
 		}
 		pr, assigned, err = w.assignedReviewPR(ctx, tx, issue, pr)
@@ -335,20 +334,9 @@ func (w *workflowRuntime) runReviewPR(ctx context.Context, tx pgx.Tx, issue stri
 }
 
 func (w *workflowRuntime) assignedReviewPR(ctx context.Context, tx pgx.Tx, issue string, selected *record.PullRequest) (pr *record.PullRequest, assigned bool, err error) {
-	own, err := w.records.MergePullRequestRow(ctx, tx, issue)
-	if err != nil || (own != nil && own.State == record.PullRequestOpen) {
-		return selected, false, err
-	}
-	assignment, err := w.records.ReviewAssignmentOf(ctx, tx, issue)
+	assignment, err := record.ActiveReviewAssignment(ctx, w.records, tx, issue)
 	if err != nil || assignment == nil {
 		return selected, false, err
-	}
-	ownNumber := 0
-	if own != nil {
-		ownNumber = own.Number
-	}
-	if assignment.OwnPullRequest != ownNumber {
-		return selected, false, nil
 	}
 	assignedPR := assignment.PullRequest()
 	return &assignedPR, true, nil

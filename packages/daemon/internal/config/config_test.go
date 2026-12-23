@@ -227,7 +227,7 @@ func defaultsFor(port int) Config {
 		LaunchFailureLimit:                      3,
 		PromptFailureLimit:                      3,
 		PromptRetireLimit:                       2,
-		WorkerWakesPerMinute:                    8,
+		WorkerWakesPerMinute:                    0,
 		FactScope:                               FactScopeTree,
 		WorkerWakeBurst:                         1,
 		GitHubGraphQLShare:                      0.5,
@@ -2571,7 +2571,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		},
 		{
 			key: "role_prompt_files", line: "role_prompt_files: {planner: planner.md}", class: warned,
-			want: "setting role_prompt_files changes nothing: the daemon reads no value from it and no file it names; remove role_prompt_files from legion.yaml, and give a role your own text in its repository's .legion/roles/<role>.md, whose front matter's mode, overlay or replace, says how the file applies to Legion's text",
+			want: "setting role_prompt_files changes nothing: Legion ignores the setting and opens no listed files. Remove role_prompt_files from legion.yaml. Put instructions in the issue's repository: .legion/roles/<role>.md, such as .legion/roles/reviewer.md. https://github.com/cybermonklabs/legion/blob/main/docs/deployment.md#roles-beyond-legions-own",
 		},
 		{
 			key: "github_session_rest_budget", line: "github_session_rest_budget: 0", class: warned,

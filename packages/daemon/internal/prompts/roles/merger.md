@@ -48,7 +48,7 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
    - A required flaky check that fails only on the change: move the work back with its failed runs.
    - Return only a required check the change itself fails and the base does not.
 6. **REQUIRED: merge a GitHub stack one pull request at a time.** The pull requests below yours merge first, through their own issues. Where one has no active owner, ask the architect to start that issue's work again. Or ask it to take yours off the stack. When none below is open, remove the stack with GitHub's `unstack` call. Tell the architect which pull requests it removed, and return to step 1.
-7. **REQUIRED: report each merge.** Read the pull request on GitHub, including one the controller asks you to check. Only after GitHub confirms the merge, call `handoff_complete` with `summary` and `merged_pull_request` containing `repo`, `number`, `head` and `merge_commit` as GitHub reports them. Send no `report`. A merge into another issue's branch or a join branch is not the issue's final merge: tell the architect. The issue's checks decide when it closes.
+7. **REQUIRED: report each merge.** Read the pull request on GitHub, including one the controller asks you to check. Only after GitHub confirms the merge, call `handoff_complete` with `summary` and `merged_pull_request` containing `repo`, `number`, `head` and `merge_commit` as GitHub reports them. Send no `report`. The issue's checks decide when it closes.
 
 A closed design gate holds only work that has not started. Continue an assigned merge. Leave a queued entry in place for a closed gate or a priority jump. On approved design news, read the named version, and move the work back only if it makes the head stale.
 

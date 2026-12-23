@@ -10,11 +10,18 @@ export const legionStepRole = z.string().refine(isStepRole, {
 
 export const LegionClaimRequest = z.strictObject({
   grantId: nonEmptyString,
-  issue: nonEmptyString,
-  role: legionStepRole,
-  claim: nonEmptyString.optional(),
-  planTask: nonEmptyString.optional(),
+  claim: nonEmptyString,
 });
+
+export const LegionResumeAgentRequest = z.union([
+  LegionClaimRequest,
+  z.strictObject({
+    grantId: nonEmptyString,
+    issue: nonEmptyString,
+    role: legionStepRole,
+    claim: nonEmptyString.optional(),
+  }),
+]);
 
 export const LegionFreshSessionResponse = z.object({
   phaseNotRestarted: nonEmptyString.optional(),

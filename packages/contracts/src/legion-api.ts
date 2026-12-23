@@ -16,6 +16,7 @@ export {
   LegionClaimRequest,
   LegionCompactResponse,
   LegionFreshSessionResponse,
+  LegionResumeAgentRequest,
 } from "./legion-claim-recovery";
 
 const nonEmptyString = z.string().min(1);
@@ -802,6 +803,29 @@ const legionAdmission = z.object({
   cap: z.number().int().nonnegative().optional(),
   p0Holders: z.number().int().nonnegative().optional(),
   p0Bound: legionP0Bound.optional(),
+  flow: z
+    .object({
+      repositories: z.array(
+        z.object({
+          repo: nonEmptyString,
+          inFlight: z.number().int().nonnegative(),
+          delivered: z.number().int().nonnegative(),
+          reasons: z.array(nonEmptyString),
+        })
+      ),
+      runs: z.array(
+        z.object({
+          id: z.number().int().positive(),
+          issue: issueKey,
+          repo: z.string(),
+          admittedAt: timestamp,
+          endedAt: timestamp.nullable(),
+          deliveredAt: timestamp.nullable(),
+          deliveryRepo: z.string().nullable(),
+        })
+      ),
+    })
+    .optional(),
   active: z.array(nonEmptyString).optional(),
   waiting: z.array(nonEmptyString).optional(),
   trees: z.array(issueKey).optional(),

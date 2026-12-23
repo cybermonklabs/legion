@@ -742,20 +742,37 @@ const twoProjectsWithDeploys = "projects:\n" +
 //nolint:paralleltest // it sets environment variables of the whole process (legionState); it runs `legion start` in this process, which replaces the process's default logger.
 func TestStartLogsEachConfigurationWarningOnceAsItBoots(t *testing.T) {
 	legions := legionState(t)
-	config := projectsConfig(t, twoProjectsWithDeploys)
 	claim(t, legions, registry.Entry{
 		Team: "DEMO", ConfigPath: "/srv/legion.yaml", PID: runningLegion(t), Port: 13370,
 		Bind: "127.0.0.1", StartedAt: time.Now().UTC(),
 	})
 
-	var errb bytes.Buffer
-	if code := start(context.Background(), config, &errb); code != 1 {
-		t.Fatalf("exit code = %d, want 1 (the team is held); stderr %q", code, errb.String())
-	}
-	for _, key := range []string{"DEMO", "OTHER"} {
-		line := strings.TrimSuffix(deploysIgnoredLine(key), "\n")
-		if count := strings.Count(errb.String(), line); count != 1 {
-			t.Errorf("the boot log carries %s's warning %d times, want once: %s", key, count, errb.String())
+	for _, retired := range []string{"", "role_prompt_files: {planner: ./planner.md}\n"} {
+		var errb bytes.Buffer
+		if code := start(context.Background(), projectsConfig(t, twoProjectsWithDeploys+retired), &errb); code != 1 {
+			t.Fatalf("exit code = %d, want 1 (the team is held); stderr %q", code, errb.String())
+		}
+		for _, key := range []string{"DEMO", "OTHER"} {
+			line := strings.TrimSuffix(deploysIgnoredLine(key), "\n")
+			if count := strings.Count(errb.String(), line); count != 1 {
+				t.Errorf("the boot log carries %s's warning %d times, want once: %s", key, count, errb.String())
+			}
+		}
+		var notices []string
+		for line := range strings.Lines(errb.String()) {
+			var record struct{ Level, Msg string }
+			if json.Unmarshal([]byte(line), &record) == nil && record.Level == "WARN" && strings.Contains(record.Msg, "role_prompt_files") {
+				notices = append(notices, record.Msg)
+			}
+		}
+		if retired == "" {
+			if len(notices) != 0 {
+				t.Errorf("the boot of a file without role_prompt_files warned %q, want no warning naming it", notices)
+			}
+			continue
+		}
+		if len(notices) != 1 {
+			t.Fatalf("the boot log carries %d warnings naming role_prompt_files, want one: %s", len(notices), errb.String())
 		}
 	}
 }
@@ -938,6 +955,7 @@ func TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero(t *testing.T) {
 	for _, key := range []struct{ name, line string }{
 		{"max_fix_attempts", "max_fix_attempts: 3\n"},
 		{"controller_only_exchange", "controller_only_exchange: true\n"},
+		{"role_prompt_files", "role_prompt_files: {planner: ./planner.md}\n"},
 	} {
 		config, marker := workflowConfig(t, 13370, key.line)
 

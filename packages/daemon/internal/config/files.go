@@ -282,26 +282,20 @@ func ReadHookPrompt(index int, hook Hook) (string, error) {
 	if !nameShape(hook.Name) {
 		key = fmt.Sprintf("%s[%d].prompt_file", hooksKey, index)
 	}
-	words, err := readPromptFile(key, hook.PromptFile, hook.promptUnshaped)
-	return string(words), err
-}
-
-func readPromptFile(key, path string, unshaped bool) ([]byte, error) {
-	contents, err := os.ReadFile(path)
-	switch {
-	case err != nil && unshaped:
-		return nil, unreadable(key, err)
-	case err != nil:
-		return nil, fmt.Errorf("%s %s could not be read: %w", key, path, err)
+	contents, err := os.ReadFile(hook.PromptFile)
+	if err != nil {
+		if hook.promptUnshaped {
+			return "", unreadable(key, err)
+		}
+		return "", fmt.Errorf("%s %s could not be read: %w", key, hook.PromptFile, err)
 	}
-	words := bytes.TrimSpace(contents)
-	switch {
-	case len(words) != 0:
-		return words, nil
-	case unshaped:
-		return nil, fmt.Errorf("%s names a file that is empty", key)
+	if words := bytes.TrimSpace(contents); len(words) != 0 {
+		return string(words), nil
 	}
-	return nil, fmt.Errorf("%s %s is empty", key, path)
+	if hook.promptUnshaped {
+		return "", fmt.Errorf("%s names a file that is empty", key)
+	}
+	return "", fmt.Errorf("%s %s is empty", key, hook.PromptFile)
 }
 
 func WriteVariantInstructions(contents []byte, stateDir, legionID, experiment string, variant Variant) error {
