@@ -21,6 +21,7 @@ import {
 const { binary, dispose, runSession, skipped } = createSessionAnswersFixture();
 afterEach(dispose);
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skipped)(
   "(a) a person's answer that appears after turn 1 is in turn 2, word for word",
   async () => {
@@ -87,6 +88,7 @@ test.skipIf(skipped)("(c) a task subagent does not receive its parent's answers"
   expect(JSON.stringify(messagesOf(first))).not.toContain(item.text);
 });
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skipped)(
   "(d) an answer, a reply to its comment, a comment on its document and a message to it are each in the list word for word",
   async () => {
@@ -139,6 +141,7 @@ test.skipIf(skipped)(
   }
 );
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skipped)(
   "(e) twelve items past 8,000 characters: the newest prefix and the left-out line with its count",
   async () => {

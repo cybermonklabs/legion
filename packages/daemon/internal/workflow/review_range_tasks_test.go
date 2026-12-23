@@ -240,6 +240,7 @@ func (r *rangeRig) decides(task, state, head string) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A review step is given the commit the newest deciding review of its own task read, among every
 // review step of that task, at any place, and a review of another task never changes it
 // (record.PhaseRow.ReviewedHead, which the raise of a review step's entry writes on the row it

@@ -60,6 +60,7 @@ func ownersBacklog(t *testing.T, h *harness, handlers []intake.Handler, statuses
 }
 
 func TestRerunTakesAChildBeforeItsSignedOffRootMerges(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		at   phase.Phase
@@ -98,6 +99,7 @@ func TestRerunTakesAChildBeforeItsSignedOffRootMerges(t *testing.T) {
 }
 
 func TestTheRoleWorkingASignedOffRootCanMoveItBack(t *testing.T) {
+	t.Parallel()
 	steps := []struct {
 		role, key string
 		typ       plan.Type
@@ -181,6 +183,7 @@ func TestTheRoleWorkingASignedOffRootCanMoveItBack(t *testing.T) {
 }
 
 func TestWaveReleaseTakesAGrandchildBeforeItsSignedOffRootMerges(t *testing.T) {
+	t.Parallel()
 	h, _, statuses := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 	acceptPhase(t, h, statusRoot, phase.Merging)
