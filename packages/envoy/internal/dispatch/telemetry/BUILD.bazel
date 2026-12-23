@@ -77,10 +77,14 @@ CONTAINER_PARTS = {
         "TestAStageEndedWithNoExitCodeEndsItsVisit",
         "TestAStepRunAndItsOverlappingLaunchAreOneVisit",
     ],
+    # Two parts: as one part, its 5 cases took 212 to 302 s in CI and timed out at 300 s in run
+    # 51270336998 (job 158389988840), every case passing.
     "telemetry_containers_check_attempts_test": [
         "TestACheckResultIsItsRecordingIssuesOwn",
         "TestAPrivateChecksResultReachesNoPublicVisit",
         "TestAVisitLinksTheNextComparableCheck",
+    ],
+    "telemetry_containers_check_attempts_2_test": [
         "TestCheckResultsKeepTheRowIssueFactsKeeps",
         "TestEveryCheckRunHasItsStageRecord",
     ],
