@@ -2972,8 +2972,6 @@ const keptDrivenRows = `select id, kind, issue, payload from outbox where issue 
 
 var keptDrivenKinds = []string{string(record.OutboxKindSupervise), string(record.OutboxKindNotice)}
 
-// The payload is scanned as the bytes PostgreSQL sends, which a jsonb column holds valid: scanned
-// into a json.RawMessage, pgx would parse each payload only to copy it.
 func (r *keptRun) listRows(query string, args ...any) []record.OutboxRow {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.ctx, query, args...)
