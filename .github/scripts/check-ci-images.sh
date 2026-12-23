@@ -240,11 +240,12 @@
 #     one IMAGE_FROM lists with where its value comes from and why that source is already checked.
 #     A command naming neither is refused, because an image this check cannot read is an image no
 #     rule holds to the package;
-#   * an `oci.pull` of MODULE.bazel, read as `<image>@<digest>`, the reference rules_oci fetches.
-#     MODULE.bazel is Starlark, which Python's own parser reads, as check-bun-version.sh reads
-#     the same file. An oci.pull is a `pull` call on a name bound to rules_oci's `oci`
-#     extension, and its `name`, `image` and `digest` (or `tag`, which rule 5 refuses) must be
-#     string literals. A problem names the line the call starts on;
+#   * an `oci.pull` of MODULE.bazel or of a file its include() calls name (each one in CI's reach,
+#     and gone when it is not a file git tracks), read as `<image>@<digest>`, the reference
+#     rules_oci fetches. Those files are Starlark, which Python's own parser reads, as
+#     check-bun-version.sh reads them. An oci.pull is a `pull` call on a name the same file binds
+#     to rules_oci's `oci` extension, and its `name`, `image` and `digest` (or `tag`, which rule 5
+#     refuses) must be string literals. A problem names the file and the line the call starts on;
 #   * a string of a Go or a TypeScript source, or a shell assignment, whose value reads as a
 #     reference. Every string, not only a `const`: reads_as_reference says which values are read
 #     as one and which written-alike things (a Go import path, a TypeScript module specifier, a
@@ -1238,6 +1239,38 @@ for name in REACH:
         )
         continue
     reach.append(path)
+
+
+def module_includes(text: str) -> list[str]:
+    """The files MODULE.bazel's include() calls name, each `//<package>:<file>` label as the path
+    `<package>/<file>`."""
+    try:
+        module = ast.parse(text)
+    except SyntaxError:
+        return []
+    names = []
+    for node in ast.walk(module):
+        if (
+            isinstance(node, ast.Call)
+            and getattr(node.func, "id", None) == "include"
+            and len(node.args) == 1
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+        ):
+            package, _, file = node.args[0].value.lstrip("@").removeprefix("//").partition(":")
+            names.append(f"{package}/{file}" if package else file)
+    return names
+
+
+if MODULE in reach:
+    for name in module_includes(read_text(MODULE) or ""):
+        if (MODE != PACKAGE and name not in tracked_set) or not Path(name).is_file():
+            unread_reach.append(
+                f"{name}:1: {MODULE} includes this file, and it is gone. Delete its include() "
+                f"line, or restore the file."
+            )
+            continue
+        reach.append(Path(name))
 if not workflows:
     unread_reach.append(
         ".github/workflows:1: this tree holds no .github/workflows/*.yaml, so no workflow's "
@@ -1611,12 +1644,14 @@ def scan_workflow(path: Path, lines: list[str]) -> None:
 
 
 class Pull(NamedTuple):
-    """One oci.pull of MODULE.bazel: the name its repositories and its loader of LOADERS share,
-    the line the call starts on, and the digest it fetches ("" where it names none)."""
+    """One oci.pull of MODULE.bazel or a file it includes: the name its repositories and its
+    loader of LOADERS share, the line the call starts on, the digest it fetches ("" where it names
+    none), and the file the call is in."""
 
     name: str
     line: int
     digest: str
+    path: Path
 
 
 def scan_module(path: Path, text: str) -> list[Pull] | None:
@@ -1680,11 +1715,11 @@ def scan_module(path: Path, text: str) -> list[Pull] | None:
         name, image, digest, tag = (strings.get(key, "") for key in ("name", "image", "digest", "tag"))
         reference = f"{image}@{digest}" if digest else f"{image}:{tag}" if tag else image
         note(path, call.lineno, reference, f"the oci.pull {name}")
-        pulls.append(Pull(name, call.lineno, digest))
+        pulls.append(Pull(name, call.lineno, digest, path))
     return pulls
 
 
-pulls: list[Pull] | None = None
+module_pulls: dict[Path, list[Pull] | None] = {}
 for path in reach:
     text = read_text(path)
     if text is None:
@@ -1700,13 +1735,18 @@ for path in reach:
         scan_source(path, lines)
     elif path.suffix == ".sh":
         scan_shell(path, text, 1, lines)
-    elif path == MODULE:
-        pulls = scan_module(path, text)
+    elif path == MODULE or path.name.endswith(".MODULE.bazel"):
+        module_pulls[path] = scan_module(path, text)
     else:
         problems.append(
             f"{path}:1: CI's reach names this file, and this check reads no references out of a "
             f"{path.suffix or 'suffixless'} file. Teach it how, or drop the file from REACH."
         )
+pulls = (
+    None
+    if not module_pulls or None in module_pulls.values()
+    else [pull for found in module_pulls.values() for pull in found or []]
+)
 
 
 def base_digests() -> tuple[dict[str, set[str]], str]:
@@ -2065,7 +2105,7 @@ if pulls is not None:
         if row is not None and tag != row.tag:
             problems.append(
                 f"{IMAGE_TAGS_FILE}:{line}: {label} is tagged {tag}, and the oci.pull {name} on "
-                f"line {pull.line} of {MODULE} fetches {pull.digest}, whose row on line "
+                f"line {pull.line} of {pull.path} fetches {pull.digest}, whose row on line "
                 f"{row.line} of {CI_IMAGES} is tagged {row.tag}. A requires-docker test starts "
                 f"the image by this tag, so a tag that is not its row's names other bytes than "
                 f"the ones the loader loads. Write {wanted}."
@@ -2076,13 +2116,13 @@ if pulls is not None:
         # row to hold a loader's tag to.
         if pull.digest and pull.digest not in by_digest:
             problems.append(
-                f"{MODULE}:{pull.line}: the oci.pull {pull.name} names a digest no row of "
+                f"{pull.path}:{pull.line}: the oci.pull {pull.name} names a digest no row of "
                 f"{CI_IMAGES} holds, so nothing copies it into the package and no row tag holds "
                 f"its loader's tag. Add its row to that file, and {MIRROR_JOB} publishes it."
             )
         if pull.name not in loaders:
             problems.append(
-                f"{MODULE}:{pull.line}: the oci.pull {pull.name} has no entry in "
+                f"{pull.path}:{pull.line}: the oci.pull {pull.name} has no entry in "
                 f"{IMAGE_TAGS_FILE}'s IMAGE_TAGS, so no loader of {LOADERS} loads it and no test "
                 f"can start the image it fetches. A loader is added with the first test that "
                 f"starts its image: add the loader and its entry with that test, or delete this "

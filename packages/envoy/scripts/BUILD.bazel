@@ -91,16 +91,6 @@ static_binaries(
 )
 
 filegroup(
-    name = "reads_dispatch",
-    srcs = [
-        "fixtures/pg-url.json",
-        "fixtures/shell-quote.json",
-        "lib/pg-url.sh",
-    ],
-    visibility = ["//packages/dispatch:__pkg__"],
-)
-
-filegroup(
     name = "reads_pi_legion",
     srcs = [
         "lib/nats-host.sh",
