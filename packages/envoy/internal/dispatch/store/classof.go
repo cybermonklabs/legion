@@ -2,8 +2,6 @@ package store
 
 import (
 	"fmt"
-	"maps"
-	"slices"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -133,6 +131,3 @@ func MigrationFunctionClass(name string) Class {
 	}
 	return Read
 }
-
-// WritingSQLFunctions gives the unqualified names of the migrations' writing functions.
-func WritingSQLFunctions() []string { return slices.Sorted(maps.Keys(writingSQLFunctions)) }

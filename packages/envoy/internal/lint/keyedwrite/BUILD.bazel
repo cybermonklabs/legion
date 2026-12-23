@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
 
 go_library(
     name = "keyedwrite",
-    srcs = ["keyedwrite.go"],
+    srcs = [
+        "keyedwrite.go",
+        "writing_functions_generated.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/lint/keyedwrite",
     visibility = [
         "//bazel/go:__pkg__",
@@ -30,4 +33,10 @@ go_analysis_test(
         "//packages/envoy/internal/lint/internal/linttest",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
+)
+
+# keep
+exports_files(
+    ["writing_functions_generated.go"],
+    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )

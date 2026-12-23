@@ -120,7 +120,7 @@ var envoySupportList = []supportListEntry{
 	{
 		kind:   entryTestSupport,
 		entry:  "internal/lint/copylockorder",
-		reason: "Part of the code-rule analyzers, which cmd/code-rules links, and of api's test binary through keyedwrite: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+		reason: "Part of the code-rule analyzers, which in this module only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
 	},
 	{
 		kind:   entryTestSupport,
@@ -145,17 +145,17 @@ var envoySupportList = []supportListEntry{
 	{
 		kind:   entryTestSupport,
 		entry:  "internal/lint/internal/program",
-		reason: "Part of the code-rule analyzers, which cmd/code-rules links, and of api's test binary through keyedwrite and projectionwrites: the program summary its analyzers share, which reads the test-support censuses graphstoretest.WriteFunctions and censustest.ProjectedColumns.",
+		reason: "Part of the code-rule analyzers, which in this module only cmd/code-rules links: the program summary its analyzers share, which reads the test-support censuses graphstoretest.WriteFunctions and censustest.ProjectedColumns.",
 	},
 	{
 		kind:   entryTestSupport,
 		entry:  "internal/lint/keyedwrite",
-		reason: "Part of the code-rule analyzers, which cmd/code-rules links, and of api's test binary, whose census test reads keyedwrite.WritingSQLFunctions: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+		reason: "Part of the code-rule analyzers, which in this module only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
 	},
 	{
 		kind:   entryTestSupport,
 		entry:  "internal/lint/projectionwrites",
-		reason: "Part of the code-rule analyzers, which cmd/code-rules links, and of api's test binary, whose tests import it: an analyzer that reads the projected columns, the test-support census censustest.ProjectedColumns.",
+		reason: "Part of the code-rule analyzers, which in this module only cmd/code-rules links: an analyzer that reads the projected columns, the test-support census censustest.ProjectedColumns.",
 	},
 	{
 		kind:   entryTestSupport,

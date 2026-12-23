@@ -269,8 +269,8 @@ See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up
 `ClassOf` uses the same tokenizer as past-time reads, without sending anything to PostgreSQL.
 The `BEGIN ATOMIC … END` body of `CREATE FUNCTION` or `CREATE PROCEDURE` stays inside one schema write, and transaction-control SQL after that definition is refused.
 A write confined to `request_keys`, `request_key_steps` and `doc_conditional_edit_queue` is bookkeeping unless it calls a writing function.
-After editing a migration that creates, replaces or drops a SQL function, run `go generate ./internal/dispatch/store` from `packages/envoy` and include the generated file.
-The generated list uses the migrations' apply order and treats a call as writing if any overload writes; in a PL/pgSQL body it reads each command, a string run by `EXECUTE` and a cursor's query (after `OPEN <cursor> FOR`, or in a bound cursor's declaration) included, and a row lock's `FOR UPDATE` starts none.
+After editing a migration that creates, replaces or drops a SQL function, run `go generate ./internal/dispatch/store` from `packages/envoy` and include both files it writes: the store's `sqlfunctions_generated.go` and the keyed-write rule's list, `internal/lint/keyedwrite/writing_functions_generated.go`.
+The generated lists use the migrations' apply order and treat a call as writing if any overload writes; in a PL/pgSQL body the generator reads each command, a string run by `EXECUTE` and a cursor's query (after `OPEN <cursor> FOR`, or in a bound cursor's declaration) included, and a row lock's `FOR UPDATE` starts none.
 A trigger on one of those three tables runs only a function that the migrations define and that does not write (a built-in or an extension's function counts as writing), and no other table's foreign key to them writes on their update or delete, so a bookkeeping write changes no other table.
 
 `Pool.Begin`, `Pool.BeginTx` and `BeginOn` return the same `pgx.Tx` wrapper.
