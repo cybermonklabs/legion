@@ -10,14 +10,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// Omitting the holds migration leaves both terminal tasks held even after the native terminal
-// wait schema is in place. The migration releases each at its place, the retro before its merge
-// and the merge whose retro walks beside it, with an ordinary start: the core's start for its
-// agent (plan_tasks.agent_wait_effect, the open start obligation <issue>/<task>/<place>/<role>/agent-wait
-// and its three points), dated from the issue's hold where one stands. It writes no wait on the
-// children, creates no run, entry or delivery, moves neither historical fence (moved_at,
-// children_waited_at) and leaves a real child wait as it stands. Before, it wrote a wait on the
-// children for each terminal place in place of its start.
+// Omitting the holds migration leaves both terminal tasks held. The migration releases each at
+// its place, the retro before its merge and the merge whose retro walks beside it, with an
+// ordinary start: the core's start for its agent (plan_tasks.agent_wait_effect, the open start
+// obligation <issue>/<task>/<place>/<role>/agent-wait and its three points), dated from the
+// issue's hold where one stands. It writes no wait on the children, creates no run, entry or
+// delivery, moves neither historical fence (moved_at, children_waited_at) and leaves a real child
+// wait as it stands.
 func TestObsoleteHoldMigrationStartsUnenteredTerminalPlaces(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -26,17 +25,15 @@ func TestObsoleteHoldMigrationStartsUnenteredTerminalPlaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	terminal := slices.IndexFunc(all, func(m migrations.Migration) bool {
-		return strings.HasSuffix(m.Name, "_terminal_children_wait.up.sql")
-	})
 	holds := slices.IndexFunc(all, func(m migrations.Migration) bool {
 		return strings.HasSuffix(m.Name, "_obsolete_holds.up.sql")
 	})
-	if terminal < 0 || holds <= terminal {
-		t.Fatalf("need the real terminal child wait schema before obsolete holds: migration indices %d and %d", terminal, holds)
+	if holds < 1 {
+		t.Fatalf("the obsolete holds migration stands at index %d of %d migrations, want one after the others", holds, len(all))
 	}
-	if _, err := st.migrate(ctx, all[:terminal]); err != nil {
-		t.Fatalf("migrate to the schema that still holds the terminal work: %v", err)
+	// The rows below are seeded on the schema every migration but the holds migration leaves.
+	if n, err := st.migrate(ctx, all[:holds]); err != nil || n < 1 {
+		t.Fatalf("migrate to the schema before the holds migration: %d, %v", n, err)
 	}
 
 	execAll(t, st,
@@ -126,11 +123,8 @@ func TestObsoleteHoldMigrationStartsUnenteredTerminalPlaces(t *testing.T) {
 		}
 	}
 
-	// Apply the actual schema relaxation, omitting only the holds conversion. Both held tasks
-	// must still be visible so the conversion assertions cannot pass on an empty fixture.
-	if n, err := st.migrate(ctx, all[:holds]); err != nil || n < 1 {
-		t.Fatalf("apply ordered migrations through the terminal wait schema: %d, %v", n, err)
-	}
+	// With the holds migration omitted, both held tasks are still visible, so the conversion
+	// assertions cannot pass on an empty fixture.
 	check("with the holds migration omitted", places, wantHeld)
 	wantRetained := rowsAsText(t, st, retained)
 	if got := rowsAsText(t, st, `select key from issues where children_wait_owner='verify' and children_wait_start='testing'`); !slices.Equal(got, []string{"LEGION-803"}) {
