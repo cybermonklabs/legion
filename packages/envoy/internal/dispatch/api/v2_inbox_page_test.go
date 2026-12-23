@@ -88,13 +88,13 @@ func requireV2InboxPageReads(t *testing.T, trips []storetest.RoundTrip, names ma
 	wantStages := slices.Concat(sightGateStages, v2InboxStages(filter))
 	counts := "askV2Read.countsQuery(" + filter + ")"
 	reads := map[string]int{
-		counts:                     0,
-		"inboxAskReplyChainsQuery": 0,
-		"askEditsStatement":        0,
-		"askAnswersStatement":      0,
-		"askRewritesStatement":     0,
-		"inboxAskFollowersQuery":   0,
-		"askReachQuery":            0,
+		counts:                    0,
+		"inboxsql.AskReplyChains": 0,
+		"inboxsql.AskEdits":       0,
+		"askAnswersStatement":     0,
+		"inboxsql.AskRewrites":    0,
+		"inboxsql.AskFollowers":   0,
+		"inboxsql.AskReaches":     0,
 	}
 	sortedPage := slices.Clone(pageIDs)
 	slices.Sort(sortedPage)

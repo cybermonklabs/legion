@@ -436,7 +436,7 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 // runDisplayTreeRow reads row again at when with Dispatch-Trees: 1, twice: cold, with the process
 // holding no display tree (pmdoc.ForgetDisplayTreesForTest, safe here since the round-trip tests
 // run alone), then warm. A read with the header resolves the trees of the stored texts it answers
-// after its own stages, in one read of the stored trees (texttrees.ReadKeysQuery) for every text
+// after its own stages, in one read of the stored trees (texttrees.ReadStatement) for every text
 // this process holds no tree of, whatever the number of texts. So the cold read sends the row's
 // stages and then that one statement as a last stage of its own, in a read-only transaction of its
 // own at a cut, and none for a row that registers no stored text (routesThatReadNoStoredTree) or
@@ -451,7 +451,7 @@ func runDisplayTreeRow(t *testing.T, rig readWireRig, table *strings.Builder, ro
 		if cache == "cold" {
 			pmdoc.ForgetDisplayTreesForTest()
 			if status == http.StatusOK && !routesThatReadNoStoredTree[row.pattern] {
-				want = append(slices.Clone(stages), readStage{"texttrees.ReadKeysQuery"})
+				want = append(slices.Clone(stages), readStage{"texttrees.ReadStatement"})
 			}
 		}
 		response, trips := rig.request(t, target, true)

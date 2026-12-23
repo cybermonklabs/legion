@@ -29,8 +29,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
 const (
@@ -49,7 +49,7 @@ const (
 	// replayDiffCap is the length at which production cut an artifact.version diff.
 	replayDiffCap = 4094
 	// replayDaemonPrefix starts the actor id of the Legion daemon's writes.
-	replayDaemonPrefix = oauthwire.LegionDaemonSessionPrefix
+	replayDaemonPrefix = cipheroauth.LegionDaemonSessionPrefix
 )
 
 // Action kinds: the write kinds (summary.json replay.writes) and the read kinds. Each request's

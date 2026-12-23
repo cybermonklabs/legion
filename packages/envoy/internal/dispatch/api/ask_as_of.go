@@ -102,6 +102,49 @@ func openAsksAtTheCut(ctx context.Context, asks []openAsk) {
 	}
 }
 
+// inboxAtTheCutUnder names what GET /api/v2/me/inbox's ask entries, each at at(index) in the
+// answer (/items/<position>/ask), leave out at a cut (decision 10): the caller's snooze, which
+// keeps no history, the fields of askFieldsAtTheCut, and of the row's thread what threadsAtTheCut
+// names. trees is whether the rows carry display trees.
+func (s *server) inboxAtTheCutUnder(ctx context.Context, rows []inboxAsk, trees bool, at func(int) string) error {
+	if _, atCut := asof.CutFrom(ctx); !atCut {
+		return nil
+	}
+	asks := make([]model.Ask, len(rows))
+	threads := make([]*askThread, len(rows))
+	places := make([]string, len(rows))
+	for index := range rows {
+		asks[index] = rows[index].Ask
+		leaveOut(ctx, at(index)+"/snoozed_until")
+		approvalGateAtTheCut(ctx, rows[index].ApprovalGate, at(index))
+		threads[index], places[index] = &rows[index].Thread, at(index)+"/thread"
+	}
+	if err := s.threadsAtTheCut(ctx, threads, places, trees); err != nil {
+		return err
+	}
+	_, err := s.askFieldsAtTheCut(ctx, asks, at, trees)
+	return err
+}
+
+// threadsAtTheCut names what a past-time answer leaves out of each of threads, the thread at
+// places[index]: the reach of the ask's route, and of each reply what commentsAtTheCut names.
+// trees is whether the answer carries display trees. One call of commentsAtTheCut reads the
+// replies of every thread, as messagesAtTheCut reads every message of its threads, so a list of
+// threads costs the statements of one.
+func (s *server) threadsAtTheCut(ctx context.Context, threads []*askThread, places []string, trees bool) error {
+	var replies []model.Comment
+	var at []string
+	for index, thread := range threads {
+		leaveOutRouteReach(ctx, thread.Route, places[index])
+		reply := elementsOf(places[index] + "/replies")
+		for number := range thread.Replies {
+			replies, at = append(replies, thread.Replies[number].Comment), append(at, reply(number))
+		}
+	}
+	_, err := s.commentsAtTheCut(ctx, replies, func(index int) string { return at[index] }, trees)
+	return err
+}
+
 // sessionAnswersAtTheCut names what an agent's answers at a cut leave out of each of items, the
 // answer's items in its order: the question of the ask that an item is on (an answer, a decline,
 // or a reply in the ask's thread), and the tree of that question where the answer carries display

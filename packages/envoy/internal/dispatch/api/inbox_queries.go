@@ -12,30 +12,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // Every read behind an ask card's initial data: the orchestrator, its reply chain, and the
 // per-ask edits, followers and reach (claimant, route and route holder). An Inbox card and an
 // issue's ask list render from the same reads, each batched over every ask on the page.
-// `inboxAskReplyChainsQuery` stays in comment_queries.go with `replyChainQuery`, the other
+// `inboxsql.AskReplyChains` stays beside `inboxsql.CommentThreadColumns`, the columns of the other
 // recursion over `comments`, so the two can be read against each other; query_plan_test.go pins
-// both from there.
+// both.
 
-// askEditsStatement reads every rewording of the asks whose ids $1 holds (text[]) from their
-// ask.edited events, oldest first by ask, from the events askEventsSource gives at the time ctx
-// carries, so a read at a cut reads each ask's events through that ask's own index.
-func askEditsStatement(ctx context.Context) string {
-	from, filter := askEventsSource(ctx)
-	return `
-		select e.payload->>'id', e.payload->'previous', e.payload->'edited_by', e.created_at
-		from ` + from + `
-		where e.type = 'ask.edited' and ` + filter + `
-		order by e.payload->>'id', e.id
-	`
-}
-
-// scanListedAskEdits reads askEditsStatement's rows keyed by ask id; an ask never edited gets an
+// scanListedAskEdits reads inboxsql.AskEdits' rows keyed by ask id; an ask never edited gets an
 // empty slice.
 func scanListedAskEdits(rows pgx.Rows, askIDs []string) (map[string][]model.AskEdit, error) {
 	edits := make(map[string][]model.AskEdit, len(askIDs))
@@ -43,13 +31,7 @@ func scanListedAskEdits(rows pgx.Rows, askIDs []string) (map[string][]model.AskE
 		edits[askID] = []model.AskEdit{}
 	}
 	for rows.Next() {
-		var askID string
-		var previous, editedBy []byte
-		var at time.Time
-		if err := rows.Scan(&askID, &previous, &editedBy, &at); err != nil {
-			return nil, fmt.Errorf("scan ask edit: %w", err)
-		}
-		edit, err := askEditOf(previous, editedBy, at)
+		askID, edit, err := scanAskEdit(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -59,6 +41,18 @@ func scanListedAskEdits(rows pgx.Rows, askIDs []string) (map[string][]model.AskE
 		return nil, fmt.Errorf("load ask edits: %w", err)
 	}
 	return edits, nil
+}
+
+// scanAskEdit reads one row of inboxsql.AskEdits: the ask it rewords and the rewording.
+func scanAskEdit(row pgx.Row) (string, model.AskEdit, error) {
+	var askID string
+	var previous, editedBy []byte
+	var at time.Time
+	if err := row.Scan(&askID, &previous, &editedBy, &at); err != nil {
+		return "", model.AskEdit{}, fmt.Errorf("scan ask edit: %w", err)
+	}
+	edit, err := askEditOf(previous, editedBy, at)
+	return askID, edit, err
 }
 
 // askEditOf decodes one rewording of an ask from its ask.edited event: the wording the edit
@@ -75,23 +69,17 @@ func askEditOf(previous, editedBy []byte, at time.Time) (model.AskEdit, error) {
 	return edit, nil
 }
 
-const inboxAskFollowersQuery = `
-		select ask_id::text, session_id, since
-		from ask_followers
-		where ask_id = any($1::uuid[])
-		order by ask_id, since, session_id
-	`
-
+// scanListedAskFollowers reads inboxsql.AskFollowers' rows keyed by ask id; an ask nobody follows
+// gets an empty slice.
 func scanListedAskFollowers(rows pgx.Rows, askIDs []string) (map[string][]model.AskFollower, error) {
 	followers := make(map[string][]model.AskFollower, len(askIDs))
 	for _, askID := range askIDs {
 		followers[askID] = []model.AskFollower{}
 	}
 	for rows.Next() {
-		var askID string
-		var follower model.AskFollower
-		if err := rows.Scan(&askID, &follower.SessionID, &follower.Since); err != nil {
-			return nil, fmt.Errorf("scan inbox ask follower: %w", err)
+		askID, follower, err := scanAskFollower(rows)
+		if err != nil {
+			return nil, err
 		}
 		followers[askID] = append(followers[askID], follower)
 	}
@@ -101,6 +89,43 @@ func scanListedAskFollowers(rows pgx.Rows, askIDs []string) (map[string][]model.
 	return followers, nil
 }
 
+// scanAskFollower reads one row of inboxsql.AskFollowers: the ask and one session following it.
+func scanAskFollower(row pgx.Row) (string, model.AskFollower, error) {
+	var askID string
+	var follower model.AskFollower
+	if err := row.Scan(&askID, &follower.SessionID, &follower.Since); err != nil {
+		return "", model.AskFollower{}, fmt.Errorf("scan inbox ask follower: %w", err)
+	}
+	return askID, follower, nil
+}
+
+// askThreadParts is what an ask card's thread is shaped from (shapeAskThread): its reply chain,
+// each reply with its mentions, attempts and block, its rewordings, its followers, and its claimant
+// and route, with no route's reach yet.
+type askThreadParts struct {
+	replies   []model.Comment
+	edits     []model.AskEdit
+	followers []model.AskFollower
+	reach     askReach
+}
+
+// shapeAskThread is an ask card's thread from its parts: the replies and the rewordings shaped over
+// the request's reader, so their texts ride in that one read of the table, no answers (an Inbox row
+// is an open ask), the followers, and the claimant and route with no live reach yet.
+func shapeAskThread(parts askThreadParts, reader *displayTreeReader) askThread {
+	return askThread{
+		Replies:   shapedComments(parts.replies, reader),
+		Edits:     askEditReads(parts.edits, reader),
+		Answers:   []displaymodel.AskAnswerWithTree{},
+		Followers: parts.followers,
+		askReach:  parts.reach,
+	}
+}
+
+// listedAskThreadRows holds the threads of a page of asks, read in two stages: its first stage
+// (queueListedAskThreads) reads every thread's replies, rewordings, followers and reach, and the
+// answers where the list carries them, and its second the replies' side tables
+// (completeListedAskThreads).
 type listedAskThreadRows struct {
 	includeAnswers bool
 	replies        []model.Comment
@@ -114,13 +139,13 @@ type listedAskThreadRows struct {
 // queueListedAskThreads reads all threads on a page together. The Inbox does not
 // read answers: it lists open asks and has always given them an empty answer list.
 func queueListedAskThreads(ctx context.Context, b *pgx.Batch, ids []string, thread *listedAskThreadRows) {
-	b.Queue(inboxAskReplyChainsQuery, ids).Query(thread.scanReplies)
-	b.Queue(askEditsStatement(ctx), ids).Query(func(rows pgx.Rows) error {
+	b.Queue(inboxsql.AskReplyChains, ids).Query(thread.scanReplies)
+	b.Queue(inboxsql.AskEdits(ctx), ids).Query(func(rows pgx.Rows) error {
 		var err error
 		thread.edits, err = scanListedAskEdits(rows, ids)
 		return err
 	})
-	b.Queue(inboxAskFollowersQuery, ids).Query(func(rows pgx.Rows) error {
+	b.Queue(inboxsql.AskFollowers, ids).Query(func(rows pgx.Rows) error {
 		var err error
 		thread.followers, err = scanListedAskFollowers(rows, ids)
 		return err
@@ -163,23 +188,28 @@ func (rows *listedAskThreadRows) resolveRoutes(resolve func(*askReach)) {
 	}
 }
 
-func (rows *listedAskThreadRows) shape(id string, reader *displayTreeReader) askThread {
+// parts is the parts the thread of the ask id is shaped from (shapeAskThread).
+func (rows *listedAskThreadRows) parts(id string) askThreadParts {
 	span := rows.spans[id]
-	replies := []shapedComment{}
+	replies := []model.Comment{}
 	if span[0] != span[1] {
-		replies = shapedComments(rows.replies[span[0]:span[1]], reader)
+		replies = rows.replies[span[0]:span[1]:span[1]]
 	}
-	answers := []displaymodel.AskAnswerWithTree{}
+	return askThreadParts{
+		replies:   replies,
+		edits:     rows.edits[id],
+		followers: rows.followers[id],
+		reach:     rows.reaches[id],
+	}
+}
+
+// shape is the thread of the ask id, with its answers where the list read them.
+func (rows *listedAskThreadRows) shape(id string, reader *displayTreeReader) askThread {
+	thread := shapeAskThread(rows.parts(id), reader)
 	if rows.answers != nil {
-		answers = askAnswerReads(rows.answers[id], reader)
+		thread.Answers = askAnswerReads(rows.answers[id], reader)
 	}
-	return askThread{
-		Replies:   replies,
-		Edits:     askEditReads(rows.edits[id], reader),
-		Answers:   answers,
-		Followers: rows.followers[id],
-		askReach:  rows.reaches[id],
-	}
+	return thread
 }
 
 // singleAskThreadRows holds the data from the two stages of a single-ask thread, and the ask's
@@ -290,30 +320,23 @@ func (rows *singleAskThreadRows) shape(id string, reader *displayTreeReader) ask
 	}
 }
 
-const askReachQuery = `
-		select a.id::text,
-			case when i.claimed_by->>'kind' = 'session' then nullif(i.claimed_by->>'id', '') end,
-			nullif(i.route, '')
-		from asks a
-		left join issues i on i.key = a.issue_key
-		where a.id = any($1::uuid[])
-	`
-
+// queueAskReaches queues inboxsql.AskReaches for askIDs, its rows read into reaches.
 func queueAskReaches(b *pgx.Batch, askIDs []string, reaches *map[string]askReach) {
-	b.Queue(askReachQuery, askIDs).Query(func(rows pgx.Rows) error {
+	b.Queue(inboxsql.AskReaches, askIDs).Query(func(rows pgx.Rows) error {
 		var err error
 		*reaches, err = readAskReaches(rows, askIDs)
 		return err
 	})
 }
 
+// readAskReaches reads inboxsql.AskReaches' rows keyed by ask id; an ask the statement does not
+// find keeps the zero askReach.
 func readAskReaches(rows pgx.Rows, askIDs []string) (map[string]askReach, error) {
 	reaches := make(map[string]askReach, len(askIDs))
 	for rows.Next() {
-		var askID string
-		var reach askReach
-		if err := rows.Scan(&askID, &reach.Claimant, &reach.Route); err != nil {
-			return nil, fmt.Errorf("scan ask reach: %w", err)
+		askID, reach, err := scanAskReach(rows)
+		if err != nil {
+			return nil, err
 		}
 		reaches[askID] = reach
 	}
@@ -323,8 +346,18 @@ func readAskReaches(rows pgx.Rows, askIDs []string) (map[string]askReach, error)
 	return reaches, nil
 }
 
-// The chain statement groups replies by ask, then sorts them oldest first.
-// Keep its rows in one slice so the next stage can hydrate them in place.
+// scanAskReach reads one row of inboxsql.AskReaches: the ask, its claimant and its route.
+func scanAskReach(row pgx.Row) (string, askReach, error) {
+	var askID string
+	var reach askReach
+	if err := row.Scan(&askID, &reach.Claimant, &reach.Route); err != nil {
+		return "", askReach{}, fmt.Errorf("scan ask reach: %w", err)
+	}
+	return askID, reach, nil
+}
+
+// scanReplies reads inboxsql.AskReplyChains' rows, which group replies by ask, oldest first in
+// each, into one slice, so the next stage can hydrate them in place.
 func (thread *listedAskThreadRows) scanReplies(rows pgx.Rows) error {
 	thread.spans = map[string][2]int{}
 	var previous string

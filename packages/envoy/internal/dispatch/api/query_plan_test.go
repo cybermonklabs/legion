@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -70,7 +71,7 @@ func TestAskEventQueriesAvoidSequentialEventsScan(t *testing.T) {
 		},
 		{
 			name: "load ask edits",
-			// askEditsStatement at the present.
+			// inboxsql.AskEdits at the present.
 			sql: `select e.payload->>'id', e.payload->'previous', e.payload->'edited_by', e.created_at
 				from events e
 				where e.type = 'ask.edited' and e.payload->>'id' = any($1::text[])
@@ -106,7 +107,7 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 	}{
 		{
 			name: "load issue owner comments",
-			sql: `select ` + commentColumns + `
+			sql: `select ` + inboxsql.CommentColumns + `
 				from comments
 				where issue_key = $1 and ($2 = '' or anchor->>'artifact_id' = $2)
 				order by created_at, id`,
@@ -129,7 +130,7 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 		},
 		{
 			name: "load inbox ask reply chains",
-			sql:  inboxAskReplyChainsQuery,
+			sql:  inboxsql.AskReplyChains,
 			args: []any{[]string{"20000000-0000-0000-0000-000000000002"}},
 		},
 	} {

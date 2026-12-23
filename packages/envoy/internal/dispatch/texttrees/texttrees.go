@@ -177,8 +177,9 @@ func appendStoredTree(trees []ModeTree, text string, mode pmdoc.DisplayMode) []M
 //
 // text_trees is partitioned by version, and a row no partition covers is refused, so the insert
 // runs through store.InsertTextTrees, which makes the version's partition before the pool's first
-// store at it - in production the boot has made it, so that is one catalog read per database - and
-// makes it again and inserts once more where retention dropped it since.
+// store at it - in production envoy-dispatch migrate or a step-off boot has made it, so that is one
+// catalog read per database - and makes it again and inserts once more where retention dropped it
+// since.
 func (t Table) StoreModeTrees(ctx context.Context, trees []ModeTree) error {
 	if t.pool == nil {
 		return errNoPool
@@ -220,7 +221,7 @@ func (t Table) storeTrees(ctx context.Context, version int, sums [][]byte, modes
 }
 
 // storeTreesQuery inserts the trees $2, $3 and $4 hold at version $1, in the order of their keys,
-// keeping a row already stored. The version is bound, as ReadKeysQuery's is: an INSERT ... ON
+// keeping a row already stored. The version is bound, as ReadStatement's is: an INSERT ... ON
 // CONFLICT DO NOTHING locks only the partition it routes to, whether the version is bound or
 // written out.
 const storeTreesQuery = `
@@ -230,19 +231,19 @@ const storeTreesQuery = `
 	order by stored.sum, stored.mode
 	on conflict do nothing`
 
-// ReadKeysQuery is ReadKeys' statement: it reads the trees of the keys $2 and $3 name at version
-// $1. The version is bound, not written out: text_trees is partitioned by version
-// (store.EnsureTextTreePartition). ReadKeys sends it unnamed (store.Pool.SendBatchInOneTrip), so
-// each run is planned with $1's value and locks only $1's partition. Under a generic plan, which
-// plan_cache_mode = force_generic_plan forces or a connection that prepares the statement may
-// settle on, it locks every attached partition and prunes at run time; once a retention's detach
-// of a partition has taken its first step, such a plan locks only the attached partitions, so no
-// read waits on the partition being dropped
+// ReadStatement reads the trees of the keys $2 and $3 name at version $1. ReadKeys sends it,
+// and the Inbox splices it in over the texts of its page. The version is bound, not written out:
+// text_trees is partitioned by version (store.EnsureTextTreePartition). ReadKeys sends it unnamed
+// (store.Pool.SendBatchInOneTrip), so each run is planned with $1's value and locks only $1's
+// partition. Under a generic plan, which plan_cache_mode = force_generic_plan forces or a
+// connection that prepares the statement may settle on, it locks every attached partition and
+// prunes at run time; once a retention's detach of a partition has taken its first step, such a
+// plan locks only the attached partitions, so no read waits on the partition being dropped
 // (TestAGenericReadLocksOnlyAttachedPartitionsOnceADetachsFirstStepCommits).
 //
 // OFFSET 0 keeps the scalar-array scan separate from the exact pair match, so PostgreSQL can use a
 // bitmap scan rather than probing the table once per requested key.
-const ReadKeysQuery = `
+const ReadStatement = `
 	select candidate.sum, candidate.mode, candidate.tree
 	from (
 		select sum, mode, tree
@@ -285,7 +286,7 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 	}
 	var batch pgx.Batch
 	var stored map[Key]json.RawMessage
-	batch.Queue(ReadKeysQuery, pmdoc.DisplayTreeVersionNow(), sums, modes).Query(func(rows pgx.Rows) error {
+	batch.Queue(ReadStatement, pmdoc.DisplayTreeVersionNow(), sums, modes).Query(func(rows pgx.Rows) error {
 		var err error
 		stored, err = scanReadKeys(rows, len(seen))
 		return err

@@ -12,8 +12,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -75,10 +77,10 @@ func TestAskReadsAtProductionSize(t *testing.T) {
 		select id::text from (select 0 as cohort, id from heavy union all select 1, id from sampled) s
 		order by cohort, md5(id::text), id`)
 	const inboxSize = 158
-	open := b.ids("open Inbox asks", `select a.id::text `+askReadFrom+`
+	open := b.ids("open Inbox asks", `select a.id::text `+inboxsql.AskReadFrom+`
 		where `+askStateCondition("open", true)+` order by md5(a.id::text), a.id limit $1`, inboxSize)
 	var project string
-	if err := b.conn.QueryRow(t.Context(), `select coalesce(i.project_key, ar.project_key) `+askReadFrom+`
+	if err := b.conn.QueryRow(t.Context(), `select coalesce(i.project_key, ar.project_key) `+inboxsql.AskReadFrom+`
 		where `+askStateCondition("open", true)+` and coalesce(i.project_key, ar.project_key) is not null
 		group by 1 order by abs(count(*) - $1::bigint), 1 limit 1`, inboxSize).Scan(&project); err != nil {
 		t.Fatalf("find the Inbox project nearest %d open asks: %v", inboxSize, err)
@@ -145,7 +147,7 @@ func (b *readSize) singleAsk(call askSizeCall) {
 	asks.QueueFollowers(&followers, id, nil)
 	q := followers.QueuedQueries[0]
 	b.stage(call, "asks.FollowersQuery", q.SQL, q.Arguments...)
-	b.stage(call, "askReachQuery", askReachQuery, ids)
+	b.stage(call, "inboxsql.AskReaches", inboxsql.AskReaches, ids)
 	b.replySides(call, b.replyRows(sql, false, id))
 
 	call.route = v2AskRoute
@@ -226,7 +228,7 @@ func (b *readSize) askDetails(call askSizeCall, ids []string) {
 	q := batch.QueuedQueries[0]
 	b.stage(call, "openedEventIDsStatement", q.SQL, q.Arguments...)
 	b.askCountsAndParts(call, ids)
-	b.stage(call, "askRewritesStatement", askRewritesStatement, ids, intervalOf(askRewriteBound()))
+	b.stage(call, "inboxsql.AskRewrites", inboxsql.AskRewrites, ids, intervalOf(askRewriteBound()))
 }
 
 func (b *readSize) askCountsAndParts(call askSizeCall, ids []string) {
@@ -235,7 +237,7 @@ func (b *readSize) askCountsAndParts(call askSizeCall, ids []string) {
 		b.t.Fatal(err)
 	}
 	refs.QueueAskPartRows(&batch, ids)
-	for i, name := range []string{"refs.QueueAskBacklinkCounts", "askPartRowsStatement"} {
+	for i, name := range []string{"refs.QueueAskBacklinkCounts", "refs.AskPartRowsStatement"} {
 		q := batch.QueuedQueries[i]
 		b.stage(call, name, q.SQL, q.Arguments...)
 	}
@@ -246,14 +248,14 @@ func (b *readSize) listedAskThreads(call askSizeCall, ids []string, answers bool
 		return
 	}
 	ctx := b.t.Context()
-	b.stage(call, "inboxAskReplyChainsQuery", inboxAskReplyChainsQuery, ids)
-	b.stage(call, "askEditsStatement", askEditsStatement(ctx), ids)
-	b.stage(call, "inboxAskFollowersQuery", inboxAskFollowersQuery, ids)
-	b.stage(call, "askReachQuery", askReachQuery, ids)
+	b.stage(call, "inboxsql.AskReplyChains", inboxsql.AskReplyChains, ids)
+	b.stage(call, "inboxsql.AskEdits", inboxsql.AskEdits(ctx), ids)
+	b.stage(call, "inboxsql.AskFollowers", inboxsql.AskFollowers, ids)
+	b.stage(call, "inboxsql.AskReaches", inboxsql.AskReaches, ids)
 	if answers {
 		b.stage(call, "askAnswersStatement", askAnswersStatement(ctx), ids)
 	}
-	b.replySides(call, b.replyRows(inboxAskReplyChainsQuery, true, ids))
+	b.replySides(call, b.replyRows(inboxsql.AskReplyChains, true, ids))
 }
 
 func (b *readSize) replyRows(sql string, listed bool, arg any) []model.Comment {
@@ -288,14 +290,14 @@ func (b *readSize) replySides(call askSizeCall, replies []model.Comment) {
 			blocks[owner] = append(blocks[owner], reply.ID)
 		}
 	}
-	b.stage(call, "commentSideTablesQuery", commentSideTablesQuery, ids)
+	b.stage(call, "inboxsql.CommentSideTables", inboxsql.CommentSideTables, ids)
 	var batch pgx.Batch
 	for _, kind := range []refs.ItemKind{refs.ItemAsk, refs.ItemComment} {
 		if err := refs.QueueReplyBlocks(&batch, call.who, kind, blocks[kind], nil); err != nil {
 			b.t.Fatal(err)
 		}
 		q := batch.QueuedQueries[batch.Len()-1]
-		b.stage(call, "refs.ReplyBlocksQuery("+string(kind)+")", q.SQL, q.Arguments...)
+		b.stage(call, "refs.ReplyBlocksStatement("+string(kind)+")", q.SQL, q.Arguments...)
 	}
 }
 
@@ -331,7 +333,7 @@ func (b *readSize) inboxReads(call askSizeCall, open []string) {
 		`select distinct issue_key from asks where id = any($1::uuid[]) and issue_key is not null`, open)
 	var gates pgx.Batch
 	queueApprovalGates(b.t.Context(), &gates, keys)
-	for i, name := range []string{"gateReviewsStatement", "gateOpenAsksStatement", "gateVersionsStatement"} {
+	for i, name := range []string{"inboxsql.GateReviews", "inboxsql.GateOpenAsks", "inboxsql.GateVersions"} {
 		if i < gates.Len() {
 			q := gates.QueuedQueries[i]
 			b.stage(call, name, q.SQL, q.Arguments...)
@@ -350,9 +352,9 @@ func (b *readSize) inboxReads(call askSizeCall, open []string) {
 		read.where(askStateCondition("open", true))
 		if mode == "me" {
 			call.route += "&waiting_on=me"
-			read.where(askedOfPersonExpression + " = " + read.argument(call.who.ID))
+			read.where(inboxsql.AskedOfPersonExpression + " = " + read.argument(call.who.ID))
 		}
-		read.where(askProjectVisible(access.ResolveArgumentSQL(read.argument(string(credential)))))
+		read.where(inboxsql.InboxAskVisible(access.ResolveArgumentSQL(read.argument(string(credential)))))
 		b.stage(call, "askSnapshotV2Query", askSnapshotV2Query)
 		b.stage(call, "askV2Read.countsQuery("+mode+")", read.countsQuery(), read.arguments...)
 		ids := b.v2AskPage(call, mode, read, includedPageDefault(v2AskList))
@@ -435,13 +437,20 @@ func (b *readSize) personalReplies(call askSizeCall) {
 		return cmp.Or(right.Reply.CreatedAt.Compare(left.Reply.CreatedAt), cmp.Compare(right.ThreadID, left.ThreadID))
 	})
 	page := rows[:min(reach, len(rows))]
-	if ids, _ := myReplyAnswerTargets(page, answered); len(ids) != 0 {
-		b.stage(call, "myReplyAnswersQuery", myReplyAnswersQuery, ids)
-	}
 	var batch pgx.Batch
-	queueAgentSessionNames(&batch, page)
-	if batch.Len() != 0 {
-		q := batch.QueuedQueries[0]
+	queueMyReplyAnswers(&batch, page, answered, s.deps.Origins)
+	if answers := batch.QueuedQueries[0]; len(answers.Arguments[0].([]string)) != 0 {
+		b.stage(call, "inboxsql.MyReplyAnswers", answers.SQL, answers.Arguments...)
+	}
+	var sessions []string
+	for index := range page {
+		if session := page[index].Session; session != nil {
+			sessions = append(sessions, session.ID)
+		}
+	}
+	delivery.QueueSessionTitles(&batch, sessions)
+	if batch.Len() > 1 {
+		q := batch.QueuedQueries[1]
 		b.stage(call, "resolveSessionTitlesQuery", q.SQL, q.Arguments...)
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -90,13 +91,13 @@ func (r roundTripRoute) target(c threadCorpus) string {
 var sightGateStages = []readStage{{"access.VisibleProjectsSQL"}}
 
 var (
-	askCountsStage         = readStage{"refs.QueueAskBacklinkCounts", "askPartRowsStatement"}
+	askCountsStage         = readStage{"refs.QueueAskBacklinkCounts", "refs.AskPartRowsStatement"}
 	askDetailsStage        = slices.Concat(readStage{"openedEventIDsStatement"}, askCountsStage)
-	askListDetailsStage    = slices.Concat(askDetailsStage, readStage{"askRewritesStatement"})
-	singleAskThreadStage   = readStage{"replyChainQuery(ask_id)", "askEditsAndRewriteStatement", "askAnswersStatement", "asks.FollowersQuery", "askReachQuery"}
-	listedAskThreadStage   = readStage{"inboxAskReplyChainsQuery", "askEditsStatement", "inboxAskFollowersQuery", "askReachQuery"}
-	approvalGateStage      = readStage{"gateReviewsStatement", "gateOpenAsksStatement", "gateVersionsStatement"}
-	readReplySides         = readStage{"commentSideTablesQuery", "refs.ReplyBlocksQuery(ask)", "refs.ReplyBlocksQuery(comment)"}
+	askListDetailsStage    = slices.Concat(askDetailsStage, readStage{"inboxsql.AskRewrites"})
+	singleAskThreadStage   = readStage{"replyChainQuery(ask_id)", "askEditsAndRewriteStatement", "askAnswersStatement", "asks.FollowersQuery", "inboxsql.AskReaches"}
+	listedAskThreadStage   = readStage{"inboxsql.AskReplyChains", "inboxsql.AskEdits", "inboxsql.AskFollowers", "inboxsql.AskReaches"}
+	approvalGateStage      = readStage{"inboxsql.GateReviews", "inboxsql.GateOpenAsks", "inboxsql.GateVersions"}
+	readReplySides         = readStage{"inboxsql.CommentSideTables", "refs.ReplyBlocksStatement(ask)", "refs.ReplyBlocksStatement(comment)"}
 	readDocumentStage      = readStage{"artifactByIDStatement"}
 	readCommentStage       = readStage{"commentRowQuery", "commentThreadRepliesQuery"}
 	readCommentBlocksStage = readStage{"itemBlockRowsQueries(comment)", "refs.loadCommentNodes"}
@@ -105,7 +106,7 @@ var (
 
 var roundTripRoutes = []roundTripRoute{
 	{http.MethodGet, singleAskRoute, "", true, []readStage{slices.Concat(readStage{"askRowStatement"}, askCountsStage, singleAskThreadStage), readReplySides}},
-	{http.MethodGet, v2AskRoute, "", true, []readStage{slices.Concat(readStage{"askV2RowsQuery(by id)"}, askDetailsStage, readStage{"askRewritesStatement"})}},
+	{http.MethodGet, v2AskRoute, "", true, []readStage{slices.Concat(readStage{"askV2RowsQuery(by id)"}, askDetailsStage, readStage{"inboxsql.AskRewrites"})}},
 	{http.MethodGet, v2AskRoute, "include=thread", true, []readStage{slices.Concat(readStage{"askV2RowsQuery(by id)"}, askDetailsStage, singleAskThreadStage), readReplySides}},
 	{http.MethodGet, issueAsksRoute, "", true, []readStage{{"listIssueAsksQueryAll"}, askListDetailsStage}},
 	{http.MethodGet, issueAsksRoute, "thread=1", true, []readStage{{"listIssueAsksQueryAll"}, slices.Concat(askListDetailsStage, listedAskThreadStage, readStage{"askAnswersStatement"}), readReplySides}},
@@ -142,7 +143,7 @@ func myRepliesStages(count, agent bool) []readStage {
 	if agent {
 		page = append(page, "myAgentPageQuery")
 	}
-	return []readStage{{beginSnapshot}, {"access.VisibleProjectsSQL"}, page, {"myReplyAnswersQuery", "resolveSessionTitlesQuery"}, {commitRead}}
+	return []readStage{{beginSnapshot}, {"access.VisibleProjectsSQL"}, page, {"inboxsql.MyReplyAnswers", "resolveSessionTitlesQuery"}, {commitRead}}
 }
 
 func v2InboxStages(filter string) []readStage {
@@ -243,30 +244,30 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 		}
 	}
 	for name, sql := range map[string]string{
-		"askEditsAndRewriteStatement": askEditsAndRewriteStatement, "askRewritesStatement": askRewritesStatement,
-		"askReachQuery":            askReachQuery,
-		"inboxAskFollowersQuery":   inboxAskFollowersQuery,
-		"inboxAskReplyChainsQuery": inboxAskReplyChainsQuery, "routeRosterQuery": routeRosterQuery,
-		"replyChainQuery(ask_id)":   fmt.Sprintf(replyChainQuery, "ask_id"),
-		"commentThreadRepliesQuery": commentThreadRepliesQuery,
-		"commentRowQuery":           commentRowQuery,
-		"commentSideTablesQuery":    commentSideTablesQuery,
-		"gateReviewsStatement":      gateReviewsStatement, "gateVersionsStatement": gateVersionsStatement,
-		"gateOpenAsksStatement": gateOpenAsksStatement, "gateOpenAsksAtCutStatement": gateOpenAsksAtCutStatement,
+		"askEditsAndRewriteStatement": askEditsAndRewriteStatement, "inboxsql.AskRewrites": inboxsql.AskRewrites,
+		"inboxsql.AskReaches":     inboxsql.AskReaches,
+		"inboxsql.AskFollowers":   inboxsql.AskFollowers,
+		"inboxsql.AskReplyChains": inboxsql.AskReplyChains, "routeRosterQuery": routeRosterQuery,
+		"replyChainQuery(ask_id)":    fmt.Sprintf(replyChainQuery, "ask_id"),
+		"commentThreadRepliesQuery":  commentThreadRepliesQuery,
+		"commentRowQuery":            commentRowQuery,
+		"inboxsql.CommentSideTables": inboxsql.CommentSideTables,
+		"inboxsql.GateReviews":       inboxsql.GateReviews, "inboxsql.GateVersions": inboxsql.GateVersions,
+		"inboxsql.GateOpenAsks": inboxsql.GateOpenAsks, "inboxsql.GateOpenAsksAtCut": inboxsql.GateOpenAsksAtCut,
 		"itemBlockRowsQueries(comment)": itemBlockRowsQueries[refs.ItemComment],
 		"listIssueAsksQueryAll":         listIssueAsksQueryAll, "listArtifactAsksQueryAll": listArtifactAsksQueryAll,
 		"askThreadPageQueryAll": askThreadPageQueryAll, "askThreadRowsQuery": askThreadRowsQuery,
 		"issueHeldV2Query":    issueHeldV2Query,
 		"askSnapshotV2Query":  askSnapshotV2Query,
 		"myRepliesCountQuery": myRepliesCountQuery, "myRepliesPageQuery": myRepliesPageQuery,
-		"myAgentPageQuery": myAgentPageQuery(myRepliesStateUnread, nil, true), "myReplyAnswersQuery": myReplyAnswersQuery,
+		"myAgentPageQuery": myAgentPageQuery(myRepliesStateUnread, nil, true), "inboxsql.MyReplyAnswers": inboxsql.MyReplyAnswers,
 		"artifactByIDStatement":                        artifactByIDStatement,
 		"asof.AsksWordingUnknownStatement":             asof.AsksWordingUnknownStatement,
 		"asof.AskAnchorBlocksNotGivenStatement":        asof.AskAnchorBlocksNotGivenStatement,
 		"asof.CommentBodiesNotGivenStatement":          asof.CommentBodiesNotGivenStatement,
 		"asof.CommentAnchorsOrphanedNotGivenStatement": asof.CommentAnchorsOrphanedNotGivenStatement,
 		"asof.CommentAnchorBlocksNotGivenStatement":    asof.CommentAnchorBlocksNotGivenStatement,
-		"texttrees.ReadKeysQuery":                      texttrees.ReadKeysQuery,
+		"texttrees.ReadStatement":                      texttrees.ReadStatement,
 	} {
 		add(name, sql)
 	}
@@ -290,7 +291,7 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 		if err := refs.QueueReplyBlocks(&batch, model.Actor{}, kind, nil, nil); err != nil {
 			t.Fatal(err)
 		}
-		add("refs.ReplyBlocksQuery("+string(kind)+")", batch.QueuedQueries[batch.Len()-1].SQL)
+		add("refs.ReplyBlocksStatement("+string(kind)+")", batch.QueuedQueries[batch.Len()-1].SQL)
 	}
 	ids := []string{missingReadID}
 	asks.QueueFollowers(&batch, missingReadID, nil)
@@ -304,13 +305,13 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	}
 	for _, ctx := range ctxs {
 		add("askRowStatement", askRowStatement(ctx))
-		add("askEditsStatement", askEditsStatement(ctx))
+		add("inboxsql.AskEdits", inboxsql.AskEdits(ctx))
 		add("askAnswersStatement", askAnswersStatement(ctx))
 		events.QueueOpenedEventIDs(ctx, &batch, ids, nil)
 		add("openedEventIDsStatement", batch.QueuedQueries[batch.Len()-1].SQL)
 	}
 	refs.QueueAskPartRows(&batch, ids)
-	add("askPartRowsStatement", batch.QueuedQueries[batch.Len()-1].SQL)
+	add("refs.AskPartRowsStatement", batch.QueuedQueries[batch.Len()-1].SQL)
 	for _, ids := range [][]string{ids, {missingReadID, missingReadID}} {
 		if err := refs.QueueAskBacklinkCounts(t.Context(), &batch, model.Actor{}, ids, nil); err != nil {
 			t.Fatal(err)
@@ -337,10 +338,10 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	for _, filter := range []string{"all", "me"} {
 		read := askV2Read{order: askListOrder(querySort{}), conditions: []string{askStateCondition("open", true)}}
 		if filter == "me" {
-			read.where(askedOfPersonExpression + " = " + read.argument("alice"))
+			read.where(inboxsql.AskedOfPersonExpression + " = " + read.argument("alice"))
 		}
 		// listAsksV2 adds the caller's visibility after every filter.
-		read.where(askProjectVisible(access.ResolveArgumentSQL(read.argument(""))))
+		read.where(inboxsql.InboxAskVisible(access.ResolveArgumentSQL(read.argument(""))))
 		sql, _ := askV2RowsQuery(read, &pageQuery{})
 		add("askV2RowsQuery("+filter+")", sql)
 		add("askV2Read.countsQuery("+filter+")", read.countsQuery())
@@ -549,16 +550,16 @@ func (r roundTripRoute) atCut() (status int, code string, stages []readStage) {
 	for i, stage := range r.stages {
 		for _, statement := range stage {
 			switch statement {
-			case "refs.QueueAskBacklinkCounts", "askPartRowsStatement", "askRewritesStatement":
+			case "refs.QueueAskBacklinkCounts", "refs.AskPartRowsStatement", "inboxsql.AskRewrites":
 				continue
 			case "askEditsAndRewriteStatement":
-				statement = "askEditsStatement"
-			case "gateOpenAsksStatement":
-				statement = "gateOpenAsksAtCutStatement"
+				statement = "inboxsql.AskEdits"
+			case "inboxsql.GateOpenAsks":
+				statement = "inboxsql.GateOpenAsksAtCut"
 			}
 			stages[i] = append(stages[i], statement)
 		}
-		if slices.Contains(stage, "commentSideTablesQuery") {
+		if slices.Contains(stage, "inboxsql.CommentSideTables") {
 			stages[i] = append(stages[i], commentAbsenceStage...)
 		}
 	}
@@ -847,7 +848,7 @@ func requireDetailReadIDs(t *testing.T, route roundTripRoute, n int, when string
 		}
 	case when == "present" && (route.pattern == myRepliesRoute || route.pattern == myThreadsRoute) &&
 		strings.Contains(route.query, "kind=reply,agent") && !strings.Contains(route.query, "offset="):
-		wantIDs["myReplyAnswersQuery"] = n > 1
+		wantIDs["inboxsql.MyReplyAnswers"] = n > 1
 		wantIDs["resolveSessionTitlesQuery"] = n > 1
 	default:
 		return
@@ -882,7 +883,7 @@ func requireInboxDeliveryIDs(t *testing.T, trips []storetest.RoundTrip, names ma
 	count := 0
 	for _, trip := range trips {
 		for _, statement := range trip.Statements {
-			if names[statement.SQL] != "commentSideTablesQuery" {
+			if names[statement.SQL] != "inboxsql.CommentSideTables" {
 				continue
 			}
 			ids, ok := statement.Strings(0)
