@@ -5129,7 +5129,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		var fanoutStreamReads map[string]FanoutStreamRead
 		if w.native != nil {
 			readCtx, readCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			fanoutStreamReads = w.native.readFanoutStreams(readCtx)
+			fanoutStreamReads = readFanoutStreams(readCtx, w.native.storeConnection)
 			readCancel()
 		}
 		profileAxes := map[string]float64{}
@@ -5160,8 +5160,16 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		if ended.After(rampEnd) {
 			w.tracker.RecordGaugeSample(ended.Add(-time.Nanosecond), live, held)
 		}
+		margin := w.marginOf(phase)
+		var spans []answerSpan
+		if margin != nil {
+			// A step that failed before its ladder stopped ends the climb first.
+			margin.stop()
+			<-margin.done
+			spans = margin.ladder.publishSpans()
+		}
 		answerCtx, answerCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		answers, answerParts, answerErr := w.writeAnswers(answerCtx, &answerWindow{scope, started, rampEnd, ended})
+		answers, answerParts, answerErr := w.writeAnswers(answerCtx, &answerWindow{scope, started, rampEnd, ended}, spans...)
 		answerCancel()
 		stepErr = errors.Join(stepErr, answerErr)
 		eventCtx, eventCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
@@ -5204,10 +5212,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			requests := w.native.trace.closeTally(apiTally)
 			apiRequests = &requests
 		}
-		if margin := w.marginOf(phase); margin != nil {
-			// A step that failed before its ladder stopped ends the climb first.
-			margin.stop()
-			<-margin.done
+		if margin != nil {
 			finishCtx, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), storedKindsReadBound)
 			stepErr = errors.Join(stepErr, w.finishMargin(finishCtx, margin, counts, accounting, frames, absent, index))
 			finishCancel()

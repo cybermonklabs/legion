@@ -2739,6 +2739,18 @@
             "per_s": { "type": "number", "minimum": 0 },
             "by_family": { "$ref": "#/$defs/counts_by_name" }
           }
+        },
+        "publish": { "$comment": "The sender latency of the rung's window: the answer times of the harness's publishes answered in it, as the step's answers.publish holds its steady window's; optional.", "$ref": "#/$defs/answer_summary" },
+        "fanout_streams": {
+          "$comment": "Each stream fan-out writes, ENVOY_CONTROL, ENVOY_MAILBOXES and ENVOY_NOTIFICATIONS, as its leader answered STREAM.INFO at the rung's window's end (fanout_stream_read), as the step's fanout_streams holds them at its end; optional.",
+          "type": "object",
+          "required": ["ENVOY_CONTROL", "ENVOY_MAILBOXES", "ENVOY_NOTIFICATIONS"],
+          "additionalProperties": false,
+          "properties": {
+            "ENVOY_CONTROL": { "$ref": "#/$defs/fanout_stream_read" },
+            "ENVOY_MAILBOXES": { "$ref": "#/$defs/fanout_stream_read" },
+            "ENVOY_NOTIFICATIONS": { "$ref": "#/$defs/fanout_stream_read" }
+          }
         }
       }
     },

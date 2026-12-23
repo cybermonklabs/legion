@@ -161,30 +161,34 @@ func mailboxCopies(conn *nats.Conn, partitions uint32) func(ctx context.Context,
 // under 90% of the copies it was offered. Bytes offered are copies times rung 0's mean stored copy
 // size, since a copy's stored size is fan-out's rebuild, not the driver's. Its window's steady
 // measures, read after the ladder's drain, are the copy lag of its window's sources, their receipt
-// latency, each replica's and each NATS server's container window, and the JetStream API requests
-// the replicas' proxies read in it.
+// latency, each replica's and each NATS server's container window, the JetStream API requests the
+// replicas' proxies read in it, and the sender latency, the answer times of the harness's publishes
+// answered in it (publishSpans); and fan-out's streams as their leaders answered STREAM.INFO, read
+// as its window ends.
 type MarginRung struct {
-	Rung                 int                      `json:"rung"`
-	From                 time.Time                `json:"window_from"`
-	To                   time.Time                `json:"window_to"`
-	IntendedCopiesPerS   float64                  `json:"intended_copies_per_s"`
-	IntendedBytesPerS    float64                  `json:"intended_bytes_per_s"`
-	OfferedCopiesPerS    float64                  `json:"offered_copies_per_s"`
-	OfferedBytesPerS     float64                  `json:"offered_bytes_per_s"`
-	StoredCopiesPerS     float64                  `json:"stored_copies_per_s"`
-	StoredBytesPerS      float64                  `json:"stored_bytes_per_s"`
-	AllOfferedCopiesPerS float64                  `json:"all_offered_copies_per_s"`
-	AllStoredCopiesPerS  float64                  `json:"all_stored_copies_per_s"`
-	AllStoredBytesPerS   float64                  `json:"all_stored_bytes_per_s"`
-	AddedSources         int                      `json:"added_sources"`
-	CappedSources        int                      `json:"capped_sources"`
-	DriverLimited        bool                     `json:"driver_limited"`
-	Behind               bool                     `json:"behind"`
-	CopyLag              *LatencySummary          `json:"copy_lag,omitempty"`
-	ReceiptLatency       *LatencySummary          `json:"receipt_latency,omitempty"`
-	ReplicaWindows       map[string]ReplicaWindow `json:"replica_windows,omitempty"`
-	NATSWindows          map[string]ReplicaWindow `json:"nats_windows,omitempty"`
-	APIRequests          *PhaseAPIRequests        `json:"jetstream_api_requests,omitempty"`
+	Rung                 int                         `json:"rung"`
+	From                 time.Time                   `json:"window_from"`
+	To                   time.Time                   `json:"window_to"`
+	IntendedCopiesPerS   float64                     `json:"intended_copies_per_s"`
+	IntendedBytesPerS    float64                     `json:"intended_bytes_per_s"`
+	OfferedCopiesPerS    float64                     `json:"offered_copies_per_s"`
+	OfferedBytesPerS     float64                     `json:"offered_bytes_per_s"`
+	StoredCopiesPerS     float64                     `json:"stored_copies_per_s"`
+	StoredBytesPerS      float64                     `json:"stored_bytes_per_s"`
+	AllOfferedCopiesPerS float64                     `json:"all_offered_copies_per_s"`
+	AllStoredCopiesPerS  float64                     `json:"all_stored_copies_per_s"`
+	AllStoredBytesPerS   float64                     `json:"all_stored_bytes_per_s"`
+	AddedSources         int                         `json:"added_sources"`
+	CappedSources        int                         `json:"capped_sources"`
+	DriverLimited        bool                        `json:"driver_limited"`
+	Behind               bool                        `json:"behind"`
+	CopyLag              *LatencySummary             `json:"copy_lag,omitempty"`
+	ReceiptLatency       *LatencySummary             `json:"receipt_latency,omitempty"`
+	ReplicaWindows       map[string]ReplicaWindow    `json:"replica_windows,omitempty"`
+	NATSWindows          map[string]ReplicaWindow    `json:"nats_windows,omitempty"`
+	APIRequests          *PhaseAPIRequests           `json:"jetstream_api_requests,omitempty"`
+	Publish              *AnswerSummary              `json:"publish,omitempty"`
+	FanoutStreams        map[string]FanoutStreamRead `json:"fanout_streams,omitempty"`
 }
 
 // MarginCorrectness is the whole ladder's correctness, read once after its drain over every source
@@ -395,6 +399,7 @@ func (l *marginLadder) end(ctx context.Context, k int, from, to time.Time) (bool
 	rung := l.next
 	l.mu.Unlock()
 	rung.Rung, rung.From, rung.To = k, from, to
+	rung.FanoutStreams = readFanoutStreams(ctx, l.conn)
 	messages, err := l.log(ctx, from, to)
 	if err != nil {
 		return false, fmt.Errorf("raise_partition: rung %d's offered copies: %w", k, err)
@@ -533,6 +538,18 @@ func (l *marginLadder) rungLags(ctx context.Context) error {
 		r.CopyLag = new(latencySummary(lags))
 	}
 	return nil
+}
+
+// publishSpans gives each rung an empty publish summary and answers the spans that writeAnswers
+// fills them from: each rung's measured window.
+func (l *marginLadder) publishSpans() []answerSpan {
+	spans := make([]answerSpan, len(l.record.Rungs))
+	for i := range l.record.Rungs {
+		r := &l.record.Rungs[i]
+		r.Publish = &AnswerSummary{ByStatus: map[string]int{}}
+		spans[i] = answerSpan{from: r.From, to: r.To, publish: r.Publish}
+	}
+	return spans
 }
 
 // marginSpec is a raise_partition event's parameters: each rung's span, its measured last part, the

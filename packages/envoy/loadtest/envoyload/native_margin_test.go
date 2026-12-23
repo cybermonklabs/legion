@@ -3,17 +3,21 @@ package envoyload
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // The margin ladder's added sources, over a draw of every source of a 10-minute step of the
@@ -175,6 +179,7 @@ func TestTheMarginLadderSetsOAtRungZeroAndStopsAtItsFirstFailingRung(t *testing.
 					}
 					return copies, nil
 				},
+				conn:       func(string) *nats.Conn { return nil },
 				partitions: 2, rung: 3 * time.Second, window: 2 * time.Second, ceiling: 2, drainBound: time.Minute,
 			})
 			l.record.Phase = "margin"
@@ -211,6 +216,92 @@ func TestTheMarginLadderSetsOAtRungZeroAndStopsAtItsFirstFailingRung(t *testing.
 			}
 			if err := schema.Validate(value); err != nil {
 				t.Errorf("the ladder's record is no margin record: %v\n%s", err, workloadRaw(l.record))
+			}
+		})
+	}
+}
+
+// A margin step's publishes, of its phase and step, answered at 10 ms and refused at 30 ms in rung
+// 0's window, at 50 ms in the first part of rung 1 that its window leaves out, and at 20, 40 and
+// 60 ms in rung 1's window, beside a direct send and another step's publish there. Each rung's
+// publish summary, its sender latency, holds its own window's publishes alone, as the step's holds
+// its steady window's.
+func TestEachRungsPublishHoldsTheSenderAnswersOfItsOwnWindow(t *testing.T) {
+	t.Parallel()
+	w, _ := timingTestWorkload(t)
+	start := time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
+	l := newMarginLadder(marginLadderConfig{partitions: 2, rung: 7 * time.Second, window: 5 * time.Second, ceiling: 1, drainBound: time.Second})
+	l.record.Rungs = []MarginRung{{Rung: 0, From: start.Add(2 * time.Second), To: start.Add(7 * time.Second)}, {Rung: 1, From: start.Add(9 * time.Second), To: start.Add(14 * time.Second)}}
+	answer := func(at time.Duration, ms float64, kind, status string, step int) {
+		a := workloadAnswer{Kind: kind, Status: status, Phase: new("margin"), Step: new(step)}
+		a.answered(start.Add(at-time.Duration(ms*float64(time.Millisecond))), start.Add(at))
+		w.recordAnswer(a)
+	}
+	answer(3*time.Second, 10, "publish", answerPubAck, 3)
+	answer(6*time.Second, 30, "publish", answerPublishError, 3)
+	answer(8*time.Second, 50, "publish", answerPubAck, 3)
+	answer(10*time.Second, 20, "publish", answerPubAck, 3)
+	answer(11*time.Second, 40, "publish", answerPubAck, 3)
+	answer(13*time.Second, 60, "publish", answerPubAck, 3)
+	answer(12*time.Second, 70, "send_direct", "202", 3)
+	answer(12*time.Second, 80, "publish", answerPubAck, 4)
+	if _, _, err := w.writeAnswers(context.Background(), &answerWindow{answerScope{"margin", 3}, start, start, start.Add(20 * time.Second)}, l.publishSpans()...); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		rung          int
+		count         int
+		p50, p99, max float64
+		byStatus      map[string]int
+	}{
+		{0, 2, 10, 30, 30, map[string]int{answerPubAck: 1, answerPublishError: 1}},
+		{1, 3, 40, 60, 60, map[string]int{answerPubAck: 3}},
+	} {
+		got := l.record.Rungs[row.rung].Publish
+		if got == nil || got.Count != row.count || got.P50MS == nil || *got.P50MS != row.p50 || got.P99MS == nil || *got.P99MS != row.p99 ||
+			got.MaxMS == nil || *got.MaxMS != row.max || !maps.Equal(got.ByStatus, row.byStatus) {
+			t.Errorf("rung %d's publish is %s, want %d answers, p50 %g, p99 %g and max %g ms by status %v", row.rung, workloadRaw(got), row.count, row.p50, row.p99, row.max, row.byStatus)
+		}
+	}
+}
+
+// The schema types a rung's sender latency and stream reads: a rung with its window's publish
+// summary and each stream fan-out writes as its leader answered STREAM.INFO at the window's end
+// validates, and one whose publish has no by_status, whose reads leave ENVOY_MAILBOXES out, or
+// whose read has no read_at, is refused.
+func TestTheSchemaTypesEachRungsSenderLatencyAndStreamReads(t *testing.T) {
+	t.Parallel()
+	schema := resultsSchema(t, "#/$defs/margin_rung")
+	at := time.Date(2026, 12, 23, 0, 0, 7, 0, time.UTC)
+	read := FanoutStreamRead{Bytes: new(uint64(2048)), Messages: new(uint64(4)), MaxBytes: new(int64(1 << 20)), ReadAt: at}
+	rung := MarginRung{Rung: 1, From: at.Add(-5 * time.Second), To: at,
+		Publish:       &AnswerSummary{LatencySummary: latencySummary([]float64{10, 30}), ByStatus: map[string]int{answerPubAck: 2}},
+		FanoutStreams: map[string]FanoutStreamRead{topology.ControlStream: read, native.MailboxStream: read, bus.Stream: read}}
+	for _, row := range []struct {
+		name  string
+		edit  func(r map[string]any)
+		valid bool
+	}{
+		{"a rung with its publish and stream reads", func(map[string]any) {}, true},
+		{"a publish with no by_status", func(r map[string]any) { delete(r["publish"].(map[string]any), "by_status") }, false},
+		{"stream reads that leave ENVOY_MAILBOXES out", func(r map[string]any) { delete(r["fanout_streams"].(map[string]any), native.MailboxStream) }, false},
+		{"a stream read with no read_at", func(r map[string]any) {
+			delete(r["fanout_streams"].(map[string]any)[topology.ControlStream].(map[string]any), "read_at")
+		}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var value map[string]any
+			if err := json.Unmarshal(workloadRaw(rung), &value); err != nil {
+				t.Fatal(err)
+			}
+			row.edit(value)
+			doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(workloadRaw(value)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := schema.Validate(doc); (err == nil) != row.valid {
+				t.Errorf("the schema's verdict on %s is %v, want valid %t", workloadRaw(value), err, row.valid)
 			}
 		})
 	}

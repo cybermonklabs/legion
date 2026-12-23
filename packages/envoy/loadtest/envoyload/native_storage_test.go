@@ -150,7 +150,7 @@ func TestEachNativeStepRecordsFanoutsStreamsAtTheirLeaders(t *testing.T) {
 	for _, account := range nativeaccounts.StoreAccounts {
 		n.storeConns[account] = conn
 	}
-	reads := n.readFanoutStreams(ctx)
+	reads := readFanoutStreams(ctx, n.storeConnection)
 	if len(reads) != 3 {
 		t.Fatalf("the step read %d streams, want ENVOY_CONTROL, ENVOY_MAILBOXES and ENVOY_NOTIFICATIONS: %s", len(reads), workloadRaw(reads))
 	}

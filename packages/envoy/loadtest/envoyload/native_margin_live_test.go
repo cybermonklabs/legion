@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // The raise_partition ladder on a three-server cluster running fanoutproto, on each arm at 2
@@ -36,14 +37,17 @@ import (
 // second topic, each of whose eligible recipients is a session of partition 0, no other partition
 // stores a copy of one, the recorded o is rung 0's copies over both partitions by the count and
 // that rate times rung 0's mean stored copy size, each later rung offers partition 0 within 5% of
-// o × 1.25^k, and the ladder ends with ceiling. With fanoutproto's proxies adding 2 seconds from
-// rung 2 on, partition 0 stores under 90% of its offered copies there, the ladder ends after rung
-// 2 with behind, and a drain its bound ends owes the backlog, none lost, which fails the whole
-// ladder. With the proxies holding back every copy fanoutproto writes from just before rung 1's end
-// until rung 2's window has begun, rung 1 keeps up, copies of sources rung 1 offered are stored in
-// rung 2's window, and that window stores more copies of partition 0 than it offered.
-// With the ladder's publishes capped below its added rate, rung 1 reads driver-limited, stored
-// against what it offered, and the ladder ends with driver_limited, not behind.
+// o × 1.25^k, and the ladder ends with ceiling; each rung carries its window's sender latency, the
+// answer times of the publishes answered in it, and fan-out's three streams as their leaders
+// answered STREAM.INFO after its window's end and before the next window's start, ENVOY_MAILBOXES
+// holding more messages at each than at the one before. With fanoutproto's proxies adding 2
+// seconds from rung 2 on, partition 0 stores under 90% of its offered copies there, the ladder
+// ends after rung 2 with behind, and a drain its bound ends owes the backlog, none lost, which
+// fails the whole ladder. With the proxies holding back every copy fanoutproto writes from just
+// before rung 1's end until rung 2's window has begun, rung 1 keeps up, copies of sources rung 1
+// offered are stored in rung 2's window, and that window stores more copies of partition 0 than it
+// offered. With the ladder's publishes capped below its added rate, rung 1 reads driver-limited,
+// stored against what it offered, and the ladder ends with driver_limited, not behind.
 func TestTheRaisedPartitionLadderRaisesOnlyItsPartitionAndStopsWhereItsOwnerFallsBehind(t *testing.T) {
 	for _, layout := range []string{NativeLayoutScan, NativeLayoutRouter} {
 		t.Run(layout, func(t *testing.T) { marginLadderRows(t, NativeSetup{Layout: layout, Partitions: 2}) })
@@ -149,17 +153,22 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 
 	var storedMu sync.Mutex
 	var stored []StoredMessage
-	js := operators.JetStream(bus.Stream)
+	// answers is a workload's answer ledger, which times each publish as a run's step times its
+	// own: every publish of the test is one of the margin step's.
+	answers, _ := timingTestWorkload(t)
+	answers.js = operators.JetStream(bus.Stream)
+	scope := answerScope{"margin", 0}
 	publish := func(ctx context.Context, subject string) (uint64, error) {
 		id := fmt.Sprintf("margin-%d", time.Now().UnixNano())
-		ack, err := js.Publish(ctx, subject, workloadRaw(listenerwire.Envelope{EventID: id, TraceID: id, Source: "agent", SourceEventID: id, Topic: subject, DedupeKey: id, IssuedAt: time.Now().UnixMilli()}))
+		envelope := listenerwire.Envelope{EventID: id, TraceID: id, Source: "agent", SourceEventID: id, Topic: subject, DedupeKey: id, IssuedAt: time.Now().UnixMilli()}
+		seq, err := answers.publishOfferedSeq(context.WithValue(ctx, answerScopeKey{}, scope), subject, envelope)
 		if err != nil {
 			return 0, err
 		}
 		storedMu.Lock()
-		stored = append(stored, StoredMessage{StreamSeq: ack.Sequence, Subject: subject, StoredAt: time.Now().UTC()})
+		stored = append(stored, StoredMessage{StreamSeq: seq, Subject: subject, StoredAt: time.Now().UTC()})
 		storedMu.Unlock()
-		return ack.Sequence, nil
+		return seq, nil
 	}
 	storedSince := func(mark int) []StoredMessage {
 		storedMu.Lock()
@@ -184,11 +193,17 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 		return len(framed) == len(follows)
 	})
 	// The base topic's load runs beside every rung, as the ten-times load runs beside the ladder.
+	// It holds paused for reading across each publish, and a drain of the answer ledger holds it for
+	// writing, since the ledger's drain must not run beside a publish's record of its answer.
 	loadCtx, stopLoad := context.WithCancel(ctx)
 	var load sync.WaitGroup
+	var paused sync.RWMutex
 	load.Go(func() {
 		for loadCtx.Err() == nil {
-			if _, err := publish(loadCtx, base); err != nil && loadCtx.Err() == nil {
+			paused.RLock()
+			_, err := publish(loadCtx, base)
+			paused.RUnlock()
+			if err != nil && loadCtx.Err() == nil {
 				t.Errorf("the base load: %v", err)
 				return
 			}
@@ -341,6 +356,41 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 			}
 			if math.Abs(offered-want) > 0.05*want {
 				t.Errorf("rung %d offers partition 0 %g copies a second, more than 5%% from its intended %g", r.Rung, offered, want)
+			}
+		}
+	})
+	t.Run("each rung carries the sender latency and stream reads of its own window", func(t *testing.T) {
+		paused.Lock()
+		_, _, err := answers.writeAnswers(ctx, &answerWindow{scope, time.Time{}, time.Time{}, time.Now()}, open.publishSpans()...)
+		paused.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		log := storedSince(0)
+		for i, r := range open.record.Rungs {
+			published := 0
+			for _, m := range log {
+				if !m.StoredAt.Before(r.From) && m.StoredAt.Before(r.To) {
+					published++
+				}
+			}
+			// A publish is logged just after its answer, so a window's edge can fall between them.
+			if p := r.Publish; p == nil || p.Count < published-2 || p.Count > published+2 || p.ByStatus[answerPubAck] != p.Count || p.P99MS == nil {
+				t.Errorf("rung %d's publish is %s, want the %d acknowledged publishes of its window", r.Rung, workloadRaw(p), published)
+			}
+			nextWindow := r.To.Add(marginTestRung - marginTestWindow)
+			for _, stream := range []string{topology.ControlStream, native.MailboxStream, bus.Stream} {
+				read, ok := r.FanoutStreams[stream]
+				if !ok || read.Error != nil || read.Messages == nil || read.Bytes == nil || read.ReadAt.Before(r.To) || !read.ReadAt.Before(nextWindow) {
+					t.Errorf("rung %d's read of %s is %s, want one answered from its window's end %s to the next window's start %s", r.Rung, stream, workloadRaw(read), r.To, nextWindow)
+				}
+			}
+			if i == 0 {
+				continue
+			}
+			before, now := open.record.Rungs[i-1].FanoutStreams[native.MailboxStream], r.FanoutStreams[native.MailboxStream]
+			if before.Messages == nil || now.Messages == nil || *now.Messages <= *before.Messages {
+				t.Errorf("ENVOY_MAILBOXES held %s at rung %d's end and %s at rung %d's, want more messages at the later", workloadRaw(before), i-1, workloadRaw(now), i)
 			}
 		}
 	})
