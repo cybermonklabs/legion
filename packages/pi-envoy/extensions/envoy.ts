@@ -7476,10 +7476,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // Settling it there would leave a role the session's row names on its lane alone claimed by
     // nobody in this process, since `desiredRole` reads no rows once a host is settled.
     let roleSettled = true;
+    const wakeWasOmitted = omitsBrokerWake(host);
     try {
       const claimed = await handle.claimRole(
         desired,
-        launched ? {} : { soft: true, previousSessionID: supersedes }
+        launched
+          ? {}
+          : {
+              soft: true,
+              previousSessionID: supersedes,
+              controllerClaim: desired === controllerRole,
+            }
       );
       if (unsettledPredecessor?.host === host && unsettledPredecessor.role === desired) {
         unsettledPredecessor = undefined;
@@ -7503,7 +7510,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         error: messageFor(error),
       });
     }
-    await registerRoleTopics(handle, host);
+    await registerRoleTopics(handle, host, wakeWasOmitted !== omitsBrokerWake(host));
     if (roleSettled) handle.markRoleSettled(host);
     return { decided: true, role: desired };
   };

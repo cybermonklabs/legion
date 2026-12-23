@@ -544,6 +544,94 @@ test(
   })
 );
 
+for (const { name, role, allowed } of [
+  { name: "fresh restored controller", role: ROLE, allowed: true },
+  { name: "refused controller replay", role: ROLE, allowed: false },
+  { name: "fresh worker replay", role: "legion-demo-demo-9-reviewer", allowed: true },
+]) {
+  test(
+    `${name} registers only confirmed controller receipt preferences`,
+    inRow(async () => {
+      const restore = captureEnvironment(["LEGION_PROJECT"]);
+      process.env.LEGION_PROJECT = "demo";
+      const preference = "no-secret-request-wake";
+      const wire: { kind: string; capabilities?: string[] }[] = [];
+      try {
+        const session = await bootConsumer(`broker-wake-${name}`, {
+          beforeStart: () => {
+            expect(envoyPluginInterface().controllerSession).toBeUndefined();
+            expect(envoyPluginInterface().roleClaim.controllerProcess).toBe(false);
+          },
+          entries: [
+            {
+              type: "custom",
+              customType: "envoy-role-claim",
+              data: {
+                role,
+                session_id: SESSION,
+                client_instance_id: "11111111111111111111111111111111",
+              },
+            },
+          ],
+          respond: (url, init) => {
+            if (url.pathname === "/v1/interests/subscribe") {
+              const body = JSON.parse(String(init?.body));
+              expect(body.session_id).toBe(SESSION);
+              wire.push({ kind: "registration", capabilities: body.capabilities });
+            }
+            if (url.pathname === "/v1/roles/set") {
+              expect(JSON.parse(String(init?.body))).toMatchObject({
+                role,
+                session_id: SESSION,
+                soft: true,
+              });
+              wire.push({ kind: "claim" });
+              return allowed
+                ? response({ session_id: SESSION, machine_id: "test", dir: "/tmp", topics: [] })
+                : Response.json(
+                    { error: "role held by another session", role, holder: OTHER },
+                    { status: 409 }
+                  );
+            }
+            return undefined;
+          },
+        });
+        const claim = wire.findIndex(({ kind }) => kind === "claim");
+        expect(claim).toBeGreaterThan(0);
+        for (const row of wire.slice(0, claim)) {
+          expect(row.capabilities).toContain("aside");
+          expect(row.capabilities).not.toContain(preference);
+        }
+        const context = session.fixture.handlers.get("context");
+        if (context === undefined) throw new Error("Envoy did not register the context hook");
+        const reply = await context(
+          {
+            messages: [
+              { role: "user", timestamp: 1, content: [{ type: "text", text: "Addressed input" }] },
+            ],
+          },
+          session.context
+        );
+        if (allowed && role === ROLE) {
+          expect(wire.slice(claim + 1)).toContainEqual({
+            kind: "registration",
+            capabilities: expect.arrayContaining([preference, "aside"]),
+          });
+          expect(envoyPluginInterface().controllerSession).toBe(SESSION);
+          expect(JSON.stringify(reply ?? {})).not.toContain("<dispatch-first-skill>");
+        } else {
+          expect(wire.every((row) => !row.capabilities?.includes(preference))).toBe(true);
+          expect(envoyPluginInterface().controllerSession).toBeUndefined();
+          expect(JSON.stringify(reply ?? {})).toContain("<dispatch-first-skill>");
+        }
+        await session.stop();
+      } finally {
+        restore();
+      }
+    })
+  );
+}
+
 test(
   "a controller leaves its retired topic out of restored interests",
   inRow(async () => {

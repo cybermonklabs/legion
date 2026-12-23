@@ -1773,8 +1773,6 @@ func TestControllerStartRefusesLocallyBeforeTheRequest(t *testing.T) {
 		c.wantNothingLaunchedOrWritten(c.defaultDir)
 	})
 	t.Run("the paired v11 plugins cannot replace the incumbent", func(t *testing.T) {
-		// The silent-start preview 527363da used this same manifest number
-		// as the old launcher that supplied LEGION_CONTROLLER_START_MESSAGE.
 		const beforeSilentStart = 397
 		const incumbent = "incumbent-controller"
 		d := newControllerDaemon(t)

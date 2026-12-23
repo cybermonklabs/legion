@@ -45,7 +45,8 @@ claude-envoy is the same design for Claude Code.
 - Transport diagnostics go to the live controller's host notification and log. Gap notices, failed-delivery cards, and shell results remain in its conversation.
   The controller's requests omit Dispatch-first, automatic session answers, and the retired tagged startup turn.
   The broker omits automatic receipts at the source. Addressed messages with the same format still reach the model.
-  A hand-started controller advertises the broker receipt preference only after its role claim is confirmed.
+  A hand-started controller advertises the broker receipt preference after the listener confirms
+  its explicit or restored role claim.
   The listener keeps the last registration after shutdown. If the session claims a worker role or
   starts again as a worker, its registration no longer advertises the preference.
 
