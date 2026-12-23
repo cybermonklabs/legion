@@ -9,6 +9,4 @@ the Envoy tools, delivery of the session's messages from the Envoy listener, the
 
 - After each await, a reconcile pass, and any branch that spends a person's delivery attempt, reads `sessionOpen` again (`src/registration-state.ts`): the session can change at any await.
 
-- Run the suite with `bun run test`, one file with `bun run test:main <file>`, and an `extensions/*-omp.test.ts` file with `bun test --timeout 266000 <file>`: Bun 1.4.4 reads no test timeout from `bunfig.toml`, so a bare `bun test` gives each row 5000 ms, not the scripts' 266000.
-
 - Do not alter `~/.omp` from this package.

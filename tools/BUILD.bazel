@@ -26,7 +26,6 @@ exports_files(
         "//:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/daemon/internal/platform/pg:__pkg__",
-        "//packages/daemon/internal/textcheck:__pkg__",
     ],
 )
 
