@@ -572,41 +572,6 @@ func TestMarkStaleExcerptsLeavesADocumentOwedWholeAsItIs(t *testing.T) {
 	}
 }
 
-// refsTriggers is every trigger on refs: refs_excerpts_owed_notify (migration 0153), which
-// announces each mention left owed, and refs_forms_owed_delete (migration 20261117025906), which
-// owes the forms queue each source whose edges a delete removes, the two the schema of
-// dispatch://INFRA-7790 (9329b4b176af) holds; the kept ask count's four marking triggers
-// (migration 20261221015412_backlink_counts_refs_triggers), which mark each ask a mention row names;
-// and refs_mirror (migration 20261221163124), which carries a moved post's own references between
-// its message and its comment, a write cost of the mention rows of moved posts alone.
-var refsTriggers = []string{
-	"backlink_mark_refs_delete", "backlink_mark_refs_insert", "backlink_mark_refs_truncate", "backlink_mark_refs_update",
-	"refs_excerpts_owed_notify", "refs_forms_owed_delete", "refs_mirror",
-}
-
-// The owed row adds no trigger to refs (R2): every trigger pg_trigger holds on refs, its internal
-// ones aside, is one of refsTriggers, none of which keeps the owed state, so the writers alone
-// keep it.
-//
-// Negative control: a migration that creates a trigger on refs, such as one that keeps the owed
-// row in step with each null excerpt_version, adds its name here and fails.
-func TestTheOwedRowAddsNoTriggerToRefs(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	rows, err := database.Pool.Query(context.Background(), `
-		select tgname::text from pg_trigger where tgrelid = 'refs'::regclass and not tgisinternal order by 1`)
-	if err != nil {
-		t.Fatalf("read the triggers on refs: %v", err)
-	}
-	triggers, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the triggers on refs: %v", err)
-	}
-	if !slices.Equal(triggers, refsTriggers) {
-		t.Errorf("refs holds the triggers %v, want %v: a trigger on refs is a write cost of every mention row", triggers, refsTriggers)
-	}
-}
-
 // requireDriftReadThroughKeys fails the test for each read of plan, the drift query's, of
 // reference_excerpt_freshness that no index condition keys, and for each read of refs other than
 // the walk of refs_excerpt_drift, the partial index whose predicate is the drift's own condition

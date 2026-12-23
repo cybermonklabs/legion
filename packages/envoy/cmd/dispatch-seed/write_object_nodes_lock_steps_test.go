@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
-// The statements the steps of an object batch are read by, lower-cased with their whitespace
-// collapsed, as lockstep reads the statement a writer waits at: graphstore.Write's insert of the
-// node rows (queueNodes), and its append of the base attributes those nodes carry (queueAppend).
 const (
 	seedNodeWrite   = "insert into graph_nodes ("
 	seedTupleAppend = "with written as ("
@@ -59,8 +56,6 @@ func TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder(t *testing.T) {
 	f := newSeedLockFixture(t)
 
 	t.Run("the issue batch writes its issues' nodes before their rows", func(t *testing.T) {
-		// writeIssues writes every issue of the plan, so the plan holds the batch's two issues
-		// alone while it runs; the item batches below read the fixture's issue from it.
 		issues := f.run.plan.issues
 		t.Cleanup(func() { f.run.plan.issues = issues })
 		issue := func(number int) issuePlan {
@@ -70,13 +65,6 @@ func TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder(t *testing.T) {
 				CreatedAt: baseTime.Add(time.Duration(number) * time.Hour), Primary: -1,
 			}
 		}
-		// The batch is the first write of graphstore's statements on the run's one connection, and
-		// pgx prepares a statement that connection has not cached in a round trip of its own before
-		// the batch runs (QueryExecModeCacheStatement): parsing the tuple append takes its row
-		// exclusive lock on graph_tuples then, before the node insert runs, which no writer's
-		// statement waits on but the tuple hold's share lock does. So an unheld batch of two other
-		// issues writes first, and the batch followed below runs its statements as a deployment's
-		// warm connection does.
 		f.run.plan.issues = []issuePlan{issue(5), issue(4)}
 		if err := f.run.writeIssues(context.Background()); err != nil {
 			t.Fatalf("write two issues to cache the batch's statements: %v", err)
@@ -140,7 +128,6 @@ func TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder(t *testing.T) {
 			}
 		}
 		f.run.plan.messages = []messagePlan{post(2), post(1)}
-		// The first batch of thread posts writes the one mention of a session (writeSessionMention).
 		f.run.plan.sessions = []string{"seed-lock-session"}
 		nodes := make([]graphstore.Node, len(f.run.plan.messages))
 		for index, planned := range f.run.plan.messages {
@@ -164,24 +151,14 @@ func TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder(t *testing.T) {
 	})
 }
 
-// ownerLock is the owner whose lock a batch is held to: how a failure names it, the owner, and
-// whether the batch takes it, first, or must never queue behind it.
 type ownerLock struct {
 	name  string
 	owner store.Owner
 	taken bool
 }
 
-// issueOwnerLock is the fixture's issue, the owner of every ask and thread post the item batches
-// write and of the opening event the ask batch appends for each ask, which those batches lock first.
 var issueOwnerLock = ownerLock{name: "the issue's owner lock", owner: store.IssueOwner(seedLockIssue), taken: true}
 
-// objectBatch is one batch of the seed whose nodes graphstore.Write writes before the batch writes
-// the rows that name them: the batch as a failure names it and the table of its rows, the owner
-// whose lock it must not take, its two nodes, listed in the plan with upper first, how the
-// statement that writes its first row starts, that row as a failure names it and the statement
-// that holds its key, and the write that runs the batch. keyColumn is the column of table holding
-// the id of the row's node.
 type objectBatch struct {
 	run, table   string
 	owner        ownerLock
@@ -194,11 +171,6 @@ type objectBatch struct {
 	keyColumn    string
 }
 
-// followObjectBatch holds each step of batch, runs it, and follows it through the holds
-// (lockstep.Follow): the owner lock where the batch takes one, the node rows in ascending (kind,
-// id), the tuple append, then the first row, which names the upper node. It then reads back that
-// every row of the batch names a node of the store in the fixture's project with the project the
-// node write stated of it.
 func (f *seedLockFixture) followObjectBatch(t *testing.T, batch objectBatch) {
 	t.Helper()
 	ctx := context.Background()
@@ -268,8 +240,6 @@ func (f *seedLockFixture) followObjectBatch(t *testing.T, batch objectBatch) {
 	}
 }
 
-// startWrite runs write on the run's one connection and answers that connection's backend and
-// the channel the write's result arrives on.
 func (f *seedLockFixture) startWrite(t *testing.T, write func(context.Context) error) (uint32, chan error) {
 	t.Helper()
 	ctx := context.Background()

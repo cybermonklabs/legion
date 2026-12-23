@@ -18,45 +18,21 @@ import {
   waitFor,
 } from "./live-conversation-runtime";
 
-/** The page's binding a row watch reports each change of the thread through (`watchRows`). */
 const rowWatchBinding = "__liveConversationRowWatch";
 
 const require = createRequire(new URL("../../../packages/dispatch/package.json", import.meta.url));
 const { chromium }: { chromium: BrowserType } = require("@playwright/test");
-/** `DISPATCH_AGENT_HISTORY_PROBE_HEADER` as `Request.headers()` names it: lower-cased. */
 const probeHeader = DISPATCH_AGENT_HISTORY_PROBE_HEADER.toLowerCase();
 
-/** A frame the page's socket carried live (`frame`) or in a replay, or one a history page held. */
 export type Wire = { frame: Fields; mode: "frame" | "replay" | "page" };
-/** A history page the thread read: its HTTP status, its frames, and whether it names an older one. */
 export type HistoryRead = { status: number; frames: number; earlier: boolean };
-/**
- * An answer to the page's history support probe: its address, its HTTP status, and whether the
- * probe's request sent `DISPATCH_AGENT_HISTORY_PROBE_HEADER` as exactly `true`, the header that
- * asks Dispatch to answer a session with no history reply 200 `supported: false` rather than 409.
- */
 export type HistoryProbeResponse = { url: string; status: number; probeHeader: boolean };
-/** The delivery mode the composer sends in: a Send, or an Aside. */
 export type SendMode = "steer" | "aside";
-/**
- * A Send whose POST answer the page is not given (`ConversationPage.holdSendAnswer`): Dispatch
- * stores the message and delivers it, while the page's write stays out, as one whose answer is
- * lost on its way back. `stored` is Dispatch's answer as the driver read it.
- */
 export type HeldAnswer = {
   readonly stored: Promise<{ status: number; request: Fields; answer: Fields }>;
-  /** Stops holding: a later POST of the body goes through, as the reloaded page's resend does. */
   readonly stop: () => Promise<void>;
-  /** Answers nothing to the requests it held, which belonged to a document since replaced. */
   readonly drop: () => Promise<void>;
 };
-/**
- * The pending Send when a poll first found the stored read had drawn its message
- * (`data-dispatch-turn`), with no write of it still out unless `held` was asked: whether the
- * element was the one drawn at the press, where it stood among the thread's rows at that poll, and
- * whether the focus stayed in the composer or the Send row. Rows can come after the record that
- * bound it and before that poll, so where the Send stood when it bound is `SendOrder.turn`'s.
- */
 export type SendBinding = {
   sendId: string;
   sameElement: boolean;
@@ -65,16 +41,7 @@ export type SendBinding = {
   focusKept: boolean;
   held: boolean;
 };
-/**
- * Where a Send watch puts the reader: on a row a few rows above the pending Send, in older history,
- * or inside the pending Send itself, with its top above the viewport's top edge.
- */
 export type ReaderTarget = "history" | "inside-send";
-/**
- * The place the reader settled into in one window, read a frame after the driver's scroll.
- * `anchorTop` and `anchorBottom` are the anchor row's edges as offsets from the viewport's top
- * edge, and `fromEnd` is the reader's distance from the live end.
- */
 export type ReaderPlace = {
   anchorId: string;
   anchorTop: number;
@@ -86,36 +53,15 @@ type SendWindow = "before-land" | "after-land";
 type Insertion = {
   id: string;
   aboveSend: boolean;
-  /** Read when the row was drawn, as `focusKept` is. */
   sameSend: boolean;
   focusKept: boolean;
-  /**
-   * The window whose baseline the row is checked against, or null: that window had no baseline
-   * when the row was drawn, or Dispatch accepted the Send before the row's place was read.
-   * `anchorTop` (the anchor's offset) and `scrollTop` are read in a task after the layout and
-   * resize observers of the second frame after the row was drawn.
-   */
   window: SendWindow | null;
   anchorTop: number | null;
   scrollTop: number | null;
-  /**
-   * The number of the record that first added the row in its batch (`SendOrder`), that batch's
-   * number, and whether that record came before or after `SendOrder.turn`, or null where no record
-   * set the Send's `data-dispatch-turn` before the watch ended.
-   */
   record?: number;
   batch?: number;
   turnOrder?: "before" | "after" | null;
 };
-/**
- * The first record that set the watched Send's `data-dispatch-turn` to a `dispatch:` identity: the
- * row it changed, by `data-message-id`, whether that row is the element drawn for the Send, the
- * value it replaced and the value it set, the row's index among the thread's rows and their count,
- * and the key of each of those rows top to bottom (`ids`: its `data-dispatch-turn`, else its
- * `data-message-id`), read once its batch had applied. A record holds the replaced value alone:
- * the value set is the replaced value of the row's next record in the batch, or, for its last, the
- * row's value when the batch is read.
- */
 type TurnChange = {
   record: number;
   batch: number;
@@ -127,29 +73,11 @@ type TurnChange = {
   rows: number;
   ids: string[];
 };
-/**
- * The order of the MutationRecords a Send watch's observer was handed, both row insertions and
- * changes of a row's `data-dispatch-turn`. A record's number is its place in that one sequence,
- * and a batch's its place among the observer's callbacks and the stop's `takeRecords`, each from
- * 0. Records keep their order within a batch, so the numbers order an insertion against an
- * attribute change of the same batch. No record carries a time. `shown`, `drawn` and `turn` place
- * the Send at the record that bound it (`bindingProblems`, live-conversation-check.ts).
- */
 export type SendOrder = {
   records: number;
   batches: number;
-  /**
-   * The key of each row the thread drew when the watch began, before the press, top to bottom,
-   * as `TurnChange.ids` keys them.
-   */
   shown: string[];
-  /**
-   * The batch that first drew the watched Send, the number of its record of the Send (null where
-   * an earlier batch added it), and the Send's index among the thread's rows and their count, read
-   * once that batch had applied.
-   */
   drawn: { record: number | null; batch: number; index: number; rows: number } | null;
-  /** Null where no record set the Send's `data-dispatch-turn` before the watch ended. */
   turn: TurnChange | null;
 };
 export type SendWatch = {
@@ -158,19 +86,15 @@ export type SendWatch = {
   canScroll: boolean;
   baselines: Record<SendWindow, ReaderPlace | null>;
   insertions: Insertion[];
-  /** The reader's place once the last insertion's resize and frame work has run. */
   finalPlace: { window: SendWindow | null; anchorTop: number | null; scrollTop: number | null };
   order: SendOrder;
 };
 type SendWatchWindow = Window & {
   __liveConversationSendWatch?: {
     record: Omit<SendWatch, "finalPlace">;
-    /** The reads of recorded rows' places that have not run yet. */
     samples: Set<Promise<void>>;
-    /** Resolves in a task after the layout and resize observers of the second frame from now. */
     afterLayout: () => Promise<void>;
     place: () => SendWatch["finalPlace"];
-    /** The watched Send once its row names stored message `id` (`SendBinding`), else null. */
     binding: (id: string, held: boolean) => SendBinding | null;
     stop: () => void;
   };
@@ -189,36 +113,18 @@ export type Row = {
   tools: { name: string; args: string; output: string }[];
 };
 
-/** Observe the socket used by the page, not an auxiliary replay subscription. */
 export class ConversationPage {
   readonly frames: Wire[] = [];
   readonly replies: { session: string; responding: boolean }[] = [];
   readonly errors: string[] = [];
-  /**
-   * The address of each console error that came from the history support probe's own address
-   * (`/stream/history?before=probe` for the session the page shows), also counted in `errors`.
-   * The address says where an error came from, not what answered: `historyProbeResponses` holds
-   * each HTTP status, and `historyProbeFailures` records failed probes. Only a reference
-   * run of the merge base's own Dispatch and web may hold such errors and still record its rows,
-   * and only where every one of them is a 409 and no probe failed: that web sends the probe that
-   * answers 409 for a session with no history responder.
-   */
   readonly historyProbeErrors: string[] = [];
-  /** Each answer to the history support probe for the session the page shows, as it came. */
   readonly historyProbeResponses: HistoryProbeResponse[] = [];
-  /**
-   * The address of each history probe Playwright reports as failed, even if response headers
-   * arrived before the transfer failed. No other request data is kept.
-   */
   readonly historyProbeFailures: string[] = [];
-  /** Each history probe the page sent with no answer and no failure yet, and its document. */
   private readonly probesInFlight = new Map<Request, number>();
-  /** The history pages this document's thread read for its session, in the order they came. */
   readonly pages: HistoryRead[] = [];
   readonly page: Page;
   readonly url: string;
   session = "";
-  /** The Dispatch and web under test predate event rows (`--older-dispatch`). */
   olderDispatch = false;
   private document = 0;
   private readonly foldedBodies = new Map<string, string>();
@@ -270,10 +176,6 @@ export class ConversationPage {
     page.on("request", (request) => {
       if (this.isHistoryProbe(request.url())) this.probesInFlight.set(request, this.document);
     });
-    // A history page the thread read (`/stream/history?before=<cursor>`): its frames join the
-    // capture, so a row drawn from a page is checked against the frame that drew it. The support
-    // probe reads no frames: its answer's status, and whether its request sent the probe header,
-    // join `historyProbeResponses`, and none of the request's other headers is kept.
     page.on("response", (response) => {
       if (this.isHistoryProbe(response.url())) {
         this.probesInFlight.delete(response.request());
@@ -308,13 +210,6 @@ export class ConversationPage {
     });
   }
 
-  /**
-   * What the page has not yet recorded of its history probes (`historyProbesOwed`): each one its
-   * document sent that is still in flight, and the console error of each answer of 400 or more.
-   * A probe an earlier document sent, which the page's own navigation abandoned, is owed no
-   * answer, since the page may get neither an answer nor a failure of it; an answer that does come
-   * is recorded all the same, and one of 400 or more still owes its console error.
-   */
   historyProbesOwed(): string[] {
     const inFlight = [...this.probesInFlight]
       .filter(([, document]) => document === this.document)
@@ -322,9 +217,6 @@ export class ConversationPage {
     return historyProbesOwed(inFlight, this);
   }
 
-  /** Whether `address` is this page's history support probe for the session it shows: the web
-   *  app's own `before=probe` read of `/stream/history`, the one that answers 409 for a session
-   *  with no history responder. */
   private isHistoryProbe(address: string): boolean {
     let url: URL;
     try {
@@ -381,7 +273,6 @@ export class ConversationPage {
     await this.replayed();
   }
 
-  /** Wait for this document's first replay with at least one frame. */
   async replayed(): Promise<void> {
     await waitFor(
       "the page's nonempty replay",
@@ -397,11 +288,6 @@ export class ConversationPage {
     this.pages.length = 0;
   }
 
-  /**
-   * Press the thread's own "Load earlier turns" once the thread enables it, then wait for the
-   * history page that press read and for the thread to draw more rows. Answers whether the page
-   * names an older one, or `undefined` where the thread shows no enabled control within 15 s.
-   */
   async loadEarlier(): Promise<boolean | undefined> {
     const thread = this.page.getByTestId("agent-thread");
     const button = thread.getByRole("button", { exact: true, name: "Load earlier turns" });
@@ -427,7 +313,6 @@ export class ConversationPage {
     );
     if (page.status !== 200) throw new Error(`Load earlier turns: HTTP ${page.status}`);
     if (page.frames > 0) {
-      // A page whose turns the thread already holds draws no new row: the wait then just ends.
       await waitFor(
         "the thread to draw the history page",
         async () => ((await shown.count()) > before ? true : undefined),
@@ -440,12 +325,6 @@ export class ConversationPage {
     return page.earlier;
   }
 
-  /**
-   * Send `message` from the composer, in Dispatch's Send mode or as an Aside (`mode`), and watch
-   * the rows drawn while it is pending. The watch puts the reader in older history by default, or
-   * inside the pending Send itself (`inside-send`). With `held`, the page is given no answer
-   * (`holdSendAnswer`), and Dispatch's answer is the one the driver read.
-   */
   async send(
     message: string,
     reader: ReaderTarget = "history",
@@ -459,17 +338,13 @@ export class ConversationPage {
       (viewport, { url, reader }) => {
         const host = window as SendWatchWindow;
         host.__liveConversationSendWatch?.stop();
-        // Earlier Sends keep their local keys after the session takes them.
         const existing = new Set(
           Array.from(viewport.querySelectorAll('[data-message-id^="send:"]'), (row) =>
             row.getAttribute("data-message-id")
           )
         );
-        // The key a row names its message by: a Send's stored message once known, else its own id.
         const keyOf = (row: Element) =>
           row.getAttribute("data-dispatch-turn") ?? row.getAttribute("data-message-id") ?? "";
-        // The observer's records numbered as it is handed them (`SendOrder`), after the rows the
-        // thread drew before the press.
         const order: SendOrder = {
           records: 0,
           batches: 0,
@@ -494,7 +369,6 @@ export class ConversationPage {
         let landed = false;
         let stopped = false;
         const windowNow = (): SendWindow => (landed ? "after-land" : "before-land");
-        // The viewport reserves old scroll range outside the transcript's content wrapper.
         const end = () =>
           (viewport.firstElementChild?.getBoundingClientRect().height ?? 0) -
           viewport.getBoundingClientRect().height;
@@ -505,8 +379,6 @@ export class ConversationPage {
           if (last <= 0 || sendRow === null || !sendRow.isConnected) return;
           const top = viewport.getBoundingClientRect().top;
           if (reader === "inside-send") {
-            // The Send's top in the scroller's own coordinates, and how far below it the reader
-            // can stand before the Send's bottom or the live end. Stand halfway there.
             const send = sendRow.getBoundingClientRect();
             const sendTop = viewport.scrollTop + send.top - top;
             const room = Math.min(send.height, last - sendTop);
@@ -517,7 +389,6 @@ export class ConversationPage {
             const sendIndex = shown.indexOf(sendRow);
             if (sendIndex < 0) return;
             let index = Math.max(0, sendIndex - 3);
-            // A short tail can clamp a near-Send target to the live end rather than scroll up.
             while (
               index > 0 &&
               viewport.scrollTop + (shown[index]?.getBoundingClientRect().top ?? top) - top >=
@@ -529,12 +400,9 @@ export class ConversationPage {
             if (!target) return;
             viewport.scrollTop += target.getBoundingClientRect().top - top;
           }
-          // Read the place a frame later, after the page has handled the scroll.
           requestAnimationFrame(() => {
-            // A window that ended before this frame gets no baseline.
             if (stopped || windowNow() !== at) return;
             const fromEnd = end() - viewport.scrollTop;
-            // A reader within 1px of the live end is not scrolled up.
             if (fromEnd <= 1) return;
             const viewportTop = viewport.getBoundingClientRect().top;
             const anchor =
@@ -558,7 +426,6 @@ export class ConversationPage {
             };
           });
         };
-        // The reader's place in the current window, or nulls before its baseline is set.
         const place = () => {
           const at = windowNow();
           const anchor = anchors[at];
@@ -570,8 +437,6 @@ export class ConversationPage {
             scrollTop: anchor === null ? null : viewport.scrollTop,
           };
         };
-        // A frame callback runs before that frame's layout and resize observers. A task posted from
-        // the second frame's callback runs once that frame's rendering update has finished.
         const afterLayout = () => {
           const laidOut = Promise.withResolvers<void>();
           requestAnimationFrame(() =>
@@ -587,7 +452,6 @@ export class ConversationPage {
           );
           return laidOut.promise;
         };
-        // The rows one batch added, each with the number of the record that first added it.
         const onInserted = (added: Map<Element, number>, batch: number) => {
           if (added.size === 0) return;
           const shown =
@@ -626,9 +490,6 @@ export class ConversationPage {
             record.insertions.push(insertion);
             rows.push(insertion);
           }
-          // Checked only against a place the reader had settled into before these rows came. This
-          // callback runs before the page's resize observer can hold the reader's place, so read
-          // the place after the second frame's layout, and only in the window the rows came in.
           if (rows.length > 0 && anchors[at] !== null) {
             const sample = afterLayout().then(() => {
               if (windowNow() !== at) return;
@@ -638,12 +499,8 @@ export class ConversationPage {
             samples.add(sample);
             void sample.then(() => samples.delete(sample));
           }
-          // The rows drawn with the Send were recorded before the reader moved.
           if (drawn) placeReader("before-land");
         };
-        // Once the batch's rows were handled as above: the batch that first drew the Send, and the
-        // first record that set its `data-dispatch-turn` to a stored message (`SendOrder`). It
-        // reads the DOM and moves nothing.
         const noteOrder = (
           added: Map<Element, number>,
           changes: [MutationRecord, number][],
@@ -669,8 +526,6 @@ export class ConversationPage {
                 ? id.startsWith("send:") && !existing.has(id)
                 : id === record.sendId);
             if (!watched) continue;
-            // A record holds the replaced value alone: the value it set is the one the row's next
-            // record in this batch replaced, or, for its last, the row's value now.
             let next: MutationRecord | undefined;
             for (let later = index + 1; later < changes.length && next === undefined; later++) {
               const candidate = changes[later]?.[0];
@@ -693,8 +548,6 @@ export class ConversationPage {
             return;
           }
         };
-        // Every record gets its number before the rows' handling, which ends at once for a batch
-        // that adds no row, such as one of `data-dispatch-turn` changes alone.
         const onRows = (mutations: MutationRecord[]) => {
           if (mutations.length === 0) return;
           const batch = order.batches++;
@@ -715,7 +568,6 @@ export class ConversationPage {
           noteOrder(added, changes, batch);
         };
         const observer = new MutationObserver(onRows);
-        // After the land the page takes the reader to the live end by design; place them again.
         const onScroll = () => {
           if (!landed || end() - viewport.scrollTop > 1) return;
           viewport.removeEventListener("scroll", onScroll);
@@ -729,7 +581,6 @@ export class ConversationPage {
             (init?.method ?? request?.method)?.toUpperCase() === "POST" &&
             new URL(request?.url ?? String(input), location.href).href === url
           ) {
-            // Registered before the page's own continuation, so the land is marked first.
             void answer.then(
               () => {
                 landed = true;
@@ -750,7 +601,6 @@ export class ConversationPage {
               `[data-message-id="${CSS.escape(record.sendId)}"]`
             );
             if (shown?.getAttribute("data-dispatch-turn") !== `dispatch:${id}`) return null;
-            // A write still out keeps the row's controls (`data-send-held`): no binding yet.
             const stillHeld = shown.hasAttribute("data-send-held");
             if (stillHeld && !held) return null;
             const rows = Array.from(viewport.querySelectorAll("[data-message-id]"));
@@ -769,7 +619,6 @@ export class ConversationPage {
           },
           stop: () => {
             stopped = true;
-            // Rows drawn before the stop whose callback has not run yet are recorded too.
             onRows(observer.takeRecords());
             observer.disconnect();
             viewport.removeEventListener("scroll", onScroll);
@@ -777,7 +626,6 @@ export class ConversationPage {
           },
         };
         host.__liveConversationSendWatch = state;
-        // `data-dispatch-turn` changes, with the value each replaced, feed only `SendOrder`.
         observer.observe(viewport, {
           subtree: true,
           childList: true,
@@ -792,7 +640,6 @@ export class ConversationPage {
     try {
       const answered = async (): Promise<{ status: number; request: Fields; answer: Fields }> => {
         if (held !== undefined) return held.stored;
-        // An earlier Send's POST to this session, retried, must not stand for this one.
         const response = await this.page.waitForResponse(
           (response) =>
             response.url() === url &&
@@ -820,25 +667,17 @@ export class ConversationPage {
       }
       return { body, id };
     } catch (error) {
-      // The scenario ends only a stored Send's watch. A failed cleanup must not hide this error.
       await this.endSendWatch().catch(() => {});
       throw error;
     }
   }
 
-  /** Send `message` as `send` does by default, and end its watch once Dispatch stored it, for a
-   *  Send whose watch no check reads. */
   async sendAndEndWatch(message: string): Promise<StoredSend> {
     const stored = await this.send(message);
     await this.endSendWatch();
     return stored;
   }
 
-  /**
-   * Holds the page's next POST of a Send whose body is `body`: the driver makes the request to
-   * Dispatch itself and keeps the answer from the page, and any retry of it under its key is held
-   * unsent, so the write stays out while the session takes the message.
-   */
   async holdSendAnswer(body: string): Promise<HeldAnswer> {
     const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/comments`;
     const stored = Promise.withResolvers<{ status: number; request: Fields; answer: Fields }>();
@@ -876,11 +715,6 @@ export class ConversationPage {
     };
   }
 
-  /**
-   * Waits for the running Send watch's Send to bind to stored message `id` (`SendBinding`): its
-   * row names the message, and, unless `held`, no write of it is still out. The watch keeps
-   * running.
-   */
   async waitBound(id: string, held = false): Promise<SendBinding> {
     return waitFor(
       "the pending Send's binding to its stored message",
@@ -898,8 +732,6 @@ export class ConversationPage {
     );
   }
 
-  /** The keys of the takes this page keeps for session `session` (`sendTakes` in the web app):
-   *  the stored messages it saw the session take, by their Dispatch ids. */
   async keptTakes(session: string): Promise<string[]> {
     return this.page.evaluate((session) => {
       const ids: string[] = [];
@@ -914,9 +746,7 @@ export class ConversationPage {
             for (const take of kept.takes ?? []) {
               if (typeof take.messageId === "string") ids.push(take.messageId);
             }
-          } catch {
-            // Not a record of takes.
-          }
+          } catch {}
         }
       }
       return ids;
@@ -928,13 +758,10 @@ export class ConversationPage {
       const host = window as SendWatchWindow;
       const state = host.__liveConversationSendWatch;
       if (!state) throw new Error("Dispatch Send watch was not started");
-      // Record no more rows, then let every recorded row's place be read.
       state.stop();
       await Promise.all(state.samples);
-      // A resize or frame callback queued after the last insertion can still move the reader.
       await state.afterLayout();
       const finalPlace = state.place();
-      // Where each recorded row's record stands against `SendOrder.turn`.
       const turn = state.record.order.turn;
       for (const insertion of state.record.insertions) {
         if (insertion.record === undefined) continue;
@@ -947,11 +774,6 @@ export class ConversationPage {
     });
   }
 
-  /**
-   * The running Send watch: how many rows it has recorded, whether the reader settled into a place
-   * after Dispatch accepted the Send, and whether a row recorded from index `from` on was drawn
-   * above the Send and checked against the reader's place. The watch keeps running.
-   */
   async readSendWatch(
     from = 0
   ): Promise<{ count: number; afterLand: boolean; checkedAbove: boolean }> {
@@ -967,12 +789,6 @@ export class ConversationPage {
     }, from);
   }
 
-  /**
-   * Watch the thread's rows from now until this document ends: at each change of them (a row
-   * added, removed or renamed, or its words changed), the page reads every drawn row's id and
-   * words in the same task and hands them over, and the watch records which rows held each of
-   * `markers` then (`noteWatchedRows`). `endRowWatch` answers what the watch saw.
-   */
   async watchRows(markers: readonly string[]): Promise<void> {
     if (!this.rowWatchBound) {
       await this.page.exposeBinding(rowWatchBinding, (_source, reported: unknown) => {
@@ -1008,17 +824,12 @@ export class ConversationPage {
     }, rowWatchBinding);
   }
 
-  /** The watch `watchRows` started, which it ends here, or undefined where none ran. */
   endRowWatch(): RowWatch | undefined {
     const watch = this.rowWatch;
     this.rowWatch = undefined;
     return watch;
   }
 
-  /**
-   * Press the live view's own Stop on the running turn, the turn frame of the highest `seq` the
-   * page's socket carried, and wait for the page to say that turn stopped.
-   */
   async stop(): Promise<void> {
     const button = this.page.getByRole("button", { exact: true, name: "Stop" });
     await button.waitFor({ timeout: 60000 });
@@ -1046,11 +857,6 @@ export class ConversationPage {
     await this.page.getByText("The turn stopped.", { exact: true }).waitFor({ timeout: 15000 });
   }
 
-  /**
-   * Pick another model in the live view's own model picker, a Haiku where it offers one, and wait
-   * for Dispatch to store the `/model` line the pick sends. False where the page shows no picker,
-   * or one with no other model, within 15 s.
-   */
   async pickModel(): Promise<boolean> {
     const picker = this.page.getByRole("combobox", { exact: true, name: "Model" });
     const shown = await picker.waitFor({ timeout: 15000 }).then(
@@ -1090,7 +896,6 @@ export class ConversationPage {
   }
 
   async rows(budget: Budget, expandTools: boolean, eventIds: ReadonlySet<string>): Promise<Row[]> {
-    // Open only collapsed cards. Use the same deadline for all the clicks and the DOM read.
     const thread = this.page.getByTestId("agent-thread");
     if (expandTools) {
       const collapsed = thread
@@ -1119,8 +924,6 @@ export class ConversationPage {
         await row.getByTestId("agent-event-toggle").click({ timeout: budget.remaining() });
       }
     }
-    // A finished reasoning part draws its words only while its toggle is open. A web that never
-    // folds one draws no toggle, so there is none to open.
     const foldedReasoning = thread
       .getByTestId("agent-reasoning-toggle")
       .and(thread.locator('[aria-expanded="false"]'));
@@ -1188,15 +991,12 @@ export async function withBrowser<T>(
   try {
     const context = await browser.newContext({ extraHTTPHeaders: { "X-Dispatch-User": person } });
     context.setDefaultTimeout(15000);
-    // Allow only this proof's Dispatch origin. The test sessions talk to their model separately.
     await context.route("**/*", async (route) => {
       if (new URL(route.request().url()).origin === url) await route.continue();
       else await route.abort();
     });
-    // DOM snapshots preserve what Chromium drew without the screencast's large JPEGs.
     await context.tracing.start({ snapshots: true, sources: false });
     const page = await context.newPage();
-    // Closing the page also cancels an in-flight Playwright wait.
     const stop = () => {
       void page.close().catch(() => {});
     };

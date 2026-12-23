@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The five children of the parent change whose writes the sizing sums (R4), each with the kinds
@@ -27,9 +28,8 @@ const (
 	movedWithBlocks = "blocks-child"
 )
 
-// StoreKind is one term of the projection: one kind of write the five children of
-// the parent change move, the child that moves it, how many nodes and how many tuples one such
-// write appends, and how many such writes the database's own history holds inside the window.
+// StoreKind is one term of the projection: a kind of graph write, the change that projects it,
+// how many nodes and tuples one such write appends, and how many such writes the window holds.
 // Rows a day is the sum over the terms of writes a day times tuples a write (R4).
 //
 // Every term a table can count reads tables that exist before this branch's first migration, so
@@ -489,6 +489,11 @@ func storeKinds() []StoreKind {
 		Driver: "assumed at 50 for each assumed run, 500 a day, since a run's going_events rows go with its" +
 			" going_requests row an hour after it was asked: one frame value each",
 	}, {
+		Name: "command_bar_run", MovedBy: "command-bar", Nodes: 1, Tuples: 7, Assumed: 10 * sizingWindowDays,
+		Driver: "assumed at 10 command-bar runs a day, using the short-answer rate as a separate planning assumption" +
+			" because going_runs keeps no full window: each run's interaction node, visibility, state, optional project," +
+			" source, conversation, authored_by and the gone state on expiry",
+	}, {
 		// Counted off api's invokeLens and writeReasoningNodes: graphstore.Write's visibility, state
 		// and project, the issue's; the part_of, the has_kind and, where the body names them, the
 		// verdict value and the triggered_by; the artifact_id value of a lens placed on a document or
@@ -672,8 +677,9 @@ var sizingWritesWith = `
 
 // readStoreKinds reads how many writes of each term the window holds: every term a statement
 // counts in one statement over sizingWritesWith, so each set of rows it names is read once, the
-// moved parents by replayParents, and an assumed term from the writes it is assumed at.
-func readStoreKinds(ctx context.Context, tx pgx.Tx) ([]StoreKind, error) {
+// moved parents by replayParents, over a database of form, and an assumed term from the writes it
+// is assumed at.
+func readStoreKinds(ctx context.Context, tx pgx.Tx, form versions.Form) ([]StoreKind, error) {
 	if err := installStoreBlockSchema(ctx, tx); err != nil {
 		return nil, err
 	}
@@ -694,7 +700,7 @@ func readStoreKinds(ctx context.Context, tx pgx.Tx) ([]StoreKind, error) {
 		kind := &kinds[index]
 		switch {
 		case kind.Name == movedParents:
-			replayed, err := replayParents(ctx, tx)
+			replayed, err := replayParents(ctx, tx, form)
 			if err != nil {
 				return nil, err
 			}

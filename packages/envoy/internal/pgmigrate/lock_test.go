@@ -284,15 +284,16 @@ func TestALockingOfAnyTimeoutBoundsTheMigrationsLockWaits(t *testing.T) {
 	}
 }
 
-// RetryLockTimeouts and RetryVersionTableLockTimeouts pause on their Locking's Clock between
-// attempts, doubling from LockTimeoutRetryPause up to LockTimeoutRetryPauseMax (2 s, 4 s, 8 s,
-// then 10 s), and go on trying while what the timed-out attempts and pauses have spent, plus the
-// next pause, fits within the Locking's RetryBudget, as that clock reads it, whatever the
-// attempt's number: after each timed-out attempt but the last, the fake holds a pause armed for
-// its span past the moment the attempt ended, and the next attempt runs only once the test moves
-// the fake past it. The error that comes back names the attempts made and still holds the
-// attempt's timeout. The version table's retry also takes Postgres's own SQLSTATE 55P03, which a
-// runner's step on that table meets outside Exec.
+// RetryLockTimeouts, RetryVersionTableLockTimeouts and RetryTableLockTimeouts pause on their
+// Locking's Clock between attempts, doubling from LockTimeoutRetryPause up to
+// LockTimeoutRetryPauseMax (2 s, 4 s, 8 s, then 10 s), and go on trying while what the timed-out
+// attempts and pauses have spent, plus the next pause, fits within the Locking's RetryBudget, as
+// that clock reads it, whatever the attempt's number: after each timed-out attempt but the last,
+// the fake holds a pause armed for its span past the moment the attempt ended, and the next
+// attempt runs only once the test moves the fake past it. The error that comes back names the
+// attempts made and still holds the attempt's timeout. The retries of a runner's step on a table,
+// its version table or another, also take Postgres's own SQLSTATE 55P03, which such a step meets
+// outside Exec.
 //
 // The rows read the budget five ways. Production's, three minutes, holds 20 attempts that each
 // return at once: the pauses before them spend 174 s, and a 21st would begin with 184 s spent. A
@@ -324,6 +325,7 @@ func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
 		{"RetryLockTimeouts of a *LockTimeoutError", Locking.RetryLockTimeouts, lockTimeout, isLockTimeout},
 		{"RetryVersionTableLockTimeouts of a *LockTimeoutError", Locking.RetryVersionTableLockTimeouts, lockTimeout, isLockTimeout},
 		{"RetryVersionTableLockTimeouts of SQLSTATE 55P03", Locking.RetryVersionTableLockTimeouts, pgTimeout, isPgTimeout},
+		{"RetryTableLockTimeouts of SQLSTATE 55P03", retryTable, pgTimeout, isPgTimeout},
 	} {
 		for _, budget := range []struct {
 			name   string
@@ -430,26 +432,26 @@ func TestARetryThatAlwaysTimesOutMakesTheAttemptsItsBudgetHolds(t *testing.T) {
 }
 
 // A Locking started with ForRun shares one RetryBudget across every step of one migration run
-// (RetryVersionTableLockTimeouts and each RetryLockTimeouts), and only the attempts that end in a
-// lock timeout and the pauses between attempts spend it: an attempt that succeeds spends none,
-// however long it runs. Step 1 meets a holder under a budget of 24 s, timing out at once on each
-// attempt before its last, which succeeds; step 2 then times out on every attempt. After step 1's
-// pauses of 2 s, 4 s and 8 s, step 2 runs as a step does within what is left of the budget: it
-// makes three attempts, with pauses of 2 s and 4 s. After step 1's pauses of 2 s, 4 s, 8 s and
-// 10 s, which spend the budget exactly, step 2 makes its first attempt alone, as a next attempt
-// due exactly at the budget still runs. Where step 1's last pause wakes a second late, as a pause
-// on the wall clock wakes after its moment, that pause spends the second too and takes the run
-// past the end of its budget: step 1 returns its fourth attempt's lock timeout, after 4 attempts,
-// and makes no fifth, so the start fails there and no step 2 begins. The test wakes it late by
-// setting the retry's clock a second ahead of the fake (clocktest.WithNow) and then moving the
-// fake to the pause's moment. A move of the fake alone a second past that moment does not do it:
-// the move fires the pause at its moment, and the retry can read the fake there before the move
+// (RetryVersionTableLockTimeouts, RetryTableLockTimeouts and each RetryLockTimeouts), and only the
+// attempts that end in a lock timeout and the pauses between attempts spend it: an attempt that
+// succeeds spends none, however long it runs. Step 1 meets a holder under a budget of 24 s, timing
+// out at once on each attempt before its last, which succeeds; step 2 then times out on every
+// attempt. After step 1's pauses of 2 s, 4 s and 8 s, step 2 runs as a step does within what is
+// left of the budget: it makes three attempts, with pauses of 2 s and 4 s. After step 1's pauses of
+// 2 s, 4 s, 8 s and 10 s, which spend the budget exactly, step 2 makes its first attempt alone, as
+// a next attempt due exactly at the budget still runs. Where step 1's last pause wakes a second
+// late, as a pause on the wall clock wakes after its moment, that pause spends the second too and
+// takes the run past the end of its budget: step 1 returns its fourth attempt's lock timeout, after
+// 4 attempts, and makes no fifth, so the start fails there and no step 2 begins. The test wakes it
+// late by setting the retry's clock a second ahead of the fake (clocktest.WithNow) and then moving
+// the fake to the pause's moment. A move of the fake alone a second past that moment does not do
+// it: the move fires the pause at its moment, and the retry can read the fake there before the move
 // goes on, so on a loaded machine the pause spends the budget exactly. Where step 1's one attempt
 // succeeds after 10 min on the clock, as a long index build does, it spends nothing, and step 2
 // makes the five attempts of a whole budget, with pauses of 2 s, 4 s, 8 s and 10 s; a budget that
-// counted the time since the run began fails that row, since step 2 would then make none. The
-// last row is the exact budget's two steps under a budget for each step, a Locking without ForRun:
-// the second step then makes five attempts.
+// counted the time since the run began fails that row, since step 2 would then make none. The last
+// row is the exact budget's two steps under a budget for each step, a Locking without ForRun: the
+// second step then makes five attempts.
 //
 // Control: let the retry start one more attempt after a pause that woke past the end of the
 // budget, and the late wake's row fails, since step 1's fifth attempt then runs and succeeds.
@@ -623,15 +625,16 @@ func TestATimedOutAttemptsDiagnosisSpendsTheRunsBudget(t *testing.T) {
 	}
 }
 
-// A Locking whose RetryBudget is negative is refused by RetryLockTimeouts and
-// RetryVersionTableLockTimeouts before the first attempt, rather than read as a budget already
-// spent. The control is the same retry under a RetryBudget of a nanosecond, the shortest a Locking
-// takes, which runs the attempt.
+// A Locking whose RetryBudget is negative is refused by RetryLockTimeouts,
+// RetryVersionTableLockTimeouts and RetryTableLockTimeouts before the first attempt, rather than
+// read as a budget already spent. The control is the same retry under a RetryBudget of a
+// nanosecond, the shortest a Locking takes, which runs the attempt.
 func TestALockingRefusesANegativeRetryBudget(t *testing.T) {
 	t.Parallel()
 	for name, retry := range map[string]func(Locking, context.Context, string, func(context.Context) error) error{
 		"RetryLockTimeouts":             Locking.RetryLockTimeouts,
 		"RetryVersionTableLockTimeouts": Locking.RetryVersionTableLockTimeouts,
+		"RetryTableLockTimeouts":        retryTable,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -659,6 +662,12 @@ func TestALockingRefusesANegativeRetryBudget(t *testing.T) {
 			}
 		}
 	})
+}
+
+// retryTable is Locking.RetryTableLockTimeouts in the shape of the other retries, for the tables
+// that run each of them.
+func retryTable(l Locking, ctx context.Context, table string, attempt func(context.Context) error) error {
+	return l.RetryTableLockTimeouts(ctx, "a vacuum", table, attempt)
 }
 
 // awaitRetryPause waits until fake holds a timer due at at: the pause that a retry, run on a
@@ -2348,8 +2357,7 @@ func TestHolderDiagnosisSaysAQueryItMayNotSeeIsNotVisible(t *testing.T) {
 // migration's statements, which never reads the wait on b, and the error names no lock and
 // carries no diagnosis.
 //
-// Not parallel: the 1.3 s bounds are read on the wall clock, and the package's parallel tests
-// would load Postgres and this process beside it.
+//nolint:paralleltest // the 1.3 s bounds are read on the wall clock, and the package's parallel tests would load Postgres and this process beside it.
 func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 	const (
 		lockWait            = 1 * time.Second

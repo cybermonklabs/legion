@@ -503,7 +503,7 @@ export function fixtureAccessFilters(from: string, to: string) {
   );
   const supplement = [
     match(
-      [ROUTES.ask, ROUTES.issueComments, ROUTES.artifactComments].map(route),
+      [ROUTES.ask, ROUTES.comment, ROUTES.issueComments, ROUTES.artifactComments].map(route),
       "GET",
       "user",
       200

@@ -24,6 +24,7 @@ var madeLines = []string{
 	"made stream KV_envoy_listener",
 	"made stream ENVOY_MEASURE",
 	"made stream KV_legion_tasks",
+	"made stream KV_envoy_private_projects",
 	"made stream ENVOY_CI_EVENTS",
 	"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS",
 	"made stream ENVOY_INTAKE_DELIVERIES",
@@ -34,8 +35,8 @@ var madeLines = []string{
 
 const owedLine = "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch"
 
+//nolint:paralleltest // the ordered cases share cluster state.
 func TestTopologyCommandsOnARealHub(t *testing.T) {
-	// Not parallel: the ordered cases share cluster state.
 	bin := binaries{
 		server:  bazelBinary(t, "nats-server", *serverPath),
 		infra:   bazelBinary(t, "envoy-infra", *infraPath),
@@ -229,6 +230,11 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
 			require.LessOrEqual(t, got.MaxBytes, int64(0), "byte limit")
 		}},
+		{"KV_envoy_private_projects", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_private_projects.>"}, got.Subjects, "subjects")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Zero(t, got.MaxAge, "age")
+		}},
 		{"ENVOY_CI_EVENTS", func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"notifications.ci.>"}, got.Subjects, "subjects")
 			require.Equal(t, nats.LimitsPolicy, got.Retention, "retention")
@@ -369,7 +375,11 @@ func stepRevisions(t *testing.T, h *hub) {
 	inbox := revisionsInbox + ".pull"
 	sub, err := writer.conn.SubscribeSync(inbox)
 	require.NoError(t, err)
-	defer sub.Unsubscribe()
+	defer func() {
+		if err := sub.Unsubscribe(); err != nil {
+			t.Errorf("unsubscribe the revision pull's inbox %s: %v", inbox, err)
+		}
+	}()
 	require.NoError(t, writer.conn.FlushWithContext(testnats.Context(t)))
 	writer.publish(t, pullSubject, body(t, map[string]any{"batch": 10, "expires": int64(time.Minute)}), inbox)
 	for range 10 {

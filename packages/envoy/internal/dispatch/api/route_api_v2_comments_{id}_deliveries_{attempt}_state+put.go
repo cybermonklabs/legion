@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/comments/{id}/deliveries/{attempt}/state", Auth: authBearer,
+		Sight: sightPath,
 		Description: "The attempt's session records that it took a direct post as its user's own turn, under a bearer " +
 			"credential, the session naming itself in actor, with the plugin's timing fields envoy_stored_at and " +
 			"plugin_receipt_to_accept_ms where it has them: a cookie caller and another session's attempt are 403 " +

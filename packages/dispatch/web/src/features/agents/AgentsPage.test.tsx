@@ -3468,15 +3468,6 @@ test("a broadcast with no leading command goes as Send, and a leading /aside bot
   }
 });
 
-test("a broadcast composer labels a mode-mismatched recipient", () => {
-  const [, reviewer] = agents;
-  const composer = broadcastPlan(new Set([reviewer.session_id]), currentList([reviewer]), "btw");
-
-  // `MODE_LABELS` (`features/conversation/delivery.ts`) names the mode in this composer-facing
-  // label; the server's stored diagnostic keeps the wire name.
-  expect(composer.excluded[0]?.reason).toBe("does not advertise BTW");
-});
-
 // Restore draft gives back the refused message with its mode's command in front, and the request
 // stays as Dispatch refused it until an edit: the Reviewer took no BTW when the send was refused
 // and takes it now, so the composer's own plan would reach it, but the re-send names the Planner

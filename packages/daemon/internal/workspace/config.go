@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
 )
 
 // CommandTimeout is the slow-command budget both runtimes' provisioning gives every command it
@@ -188,6 +189,11 @@ type Request struct {
 	// provision sets it, and logs its lines through its own log; the tmux runtime leaves it
 	// unset, and nothing is timed or logged, so a pane's provision gains no step line.
 	Steps Steps
+	// WorkspaceRoot is the directory ProvisionVirtual mounts the issue's workspace under (LocationIn),
+	// VirtualRoot when empty; Listing is how vwsd lists the mounted commit's tree, WHOLE when
+	// unspecified. Provision reads neither.
+	WorkspaceRoot string
+	Listing       vwsv1.Listing
 }
 
 // checkoutPlace waits for one of request's checkout places (CheckoutSlot) and returns its release;
@@ -281,10 +287,11 @@ var transportEnvironment = []string{"GIT_ALLOW_PROTOCOL=https"}
 
 type execRunner struct {
 	// start starts each command (procgroup.Starter, never nil), which every caller names: the
-	// daemon's and `legion workspace-init`'s is procgroup.NoReaper, and a shim's is its own guard's
-	// (internal/shim's adoptionDir), which holds the child out of the reaper of the shim's orphans.
-	// This package names none itself, so the start that reaps nothing never flows into a shim's
-	// program (internal/startwalk, which is not told one caller of a function from another).
+	// daemon's, `legion workspace-init`'s and `legion working-copy`'s is procgroup.NoReaper, and
+	// role-init's is its own (internal/launcher's roleSetupStarter), whose every command ends before
+	// role-init's first reap. This package names none itself, so the start that reaps nothing never
+	// flows into a shim's program (internal/startwalk, which is not told one caller of a function
+	// from another).
 	start   procgroup.Starter
 	timeout time.Duration
 	// tools maps each command's name to the executable boot resolved for it.
@@ -1143,7 +1150,7 @@ func ensureFetchConfiguration(ctx context.Context, run Runner, cloneDir string, 
 		if source.issue.fetched {
 			return nil
 		}
-		bytes, refs, defaults, err := fetchIssuePod(ctx, run, cloneDir, source, false)
+		bytes, refs, defaults, err := fetchIssuePod(ctx, run, cloneDir, source, false, 0)
 		if err != nil {
 			return err
 		}

@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -58,6 +59,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -94,7 +96,8 @@ const apiTestParallelism = 8
 // built for the binary (mergewindowtest.Run). The contract rows' broker databases are each a
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
 // run. Once the tests end it removes the counted test binary that the walks of the list of terms
-// share (removeCountedWalkBuild).
+// share if they built it under go test (removeCountedWalkBuild). Under Bazel the tests run the
+// binary their target declares and leave it in place.
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
@@ -199,6 +202,9 @@ type testServerOptions struct {
 	// ciStamps is the reader of the listener's CI record bucket the CI verification read is given
 	// (Deps.CIStamps); nil is a Dispatch with no NATS, whose CI verification read fails.
 	ciStamps CIStamps
+	// telemetry is the reader of the telemetry store's views (Deps.Telemetry); nil is a Dispatch
+	// with no ClickHouse, whose reads say telemetry not configured.
+	telemetry *telemetry.Reader
 	// mergeWindowRepos is the repositories the merge window runs for (DepsInput.MergeWindowRepos);
 	// nil is the window off, as every test but the merge window's runs.
 	mergeWindowRepos []string
@@ -212,8 +218,9 @@ type testServerOptions struct {
 	// app and githubAPIBase wire the GitHub App access-check client at a fake
 	// GitHub; both nil/empty leaves the client in its "no app credentials"
 	// state (every check answers ErrNoAppKey).
-	app           *auth.AppConfig
-	githubAPIBase string
+	app                      *auth.AppConfig
+	githubAPIBase            string
+	resultsGitHubTokenSource githubapp.RepositoryTokenSource
 	// githubOAuth is the GitHub App's OAuth client of the account link (DepsInput.GitHubOAuth); nil
 	// is the deployment with none, which refreshes no linked account's token and revokes none.
 	githubOAuth *githuboauth.Client
@@ -240,6 +247,12 @@ type testServerOptions struct {
 	// oidc is the service-account token verifier; nil is the unconfigured
 	// deployment, whose bearer handling is untouched by that feature.
 	oidc ServiceTokenVerifier
+	// admins and accessAccounts are DepsInput.Admins and DepsInput.AccessAccounts: the people the
+	// member routes and every project's access record admit, and the service-account tokens, each a
+	// subject of its issuer, the access answers admit. Nil names none, as a deployment that sets
+	// neither.
+	admins         []string
+	accessAccounts []ServiceSubject
 	// brokerTokens decides a caller presenting an access token the secrets broker issued, under
 	// the DPoP scheme. It is built from the test's own database, as the persistence seam below
 	// is, because the verifier's DPoP replay store is a table of it (dpopreplay.NewDPoPProofs); nil
@@ -255,6 +268,13 @@ type testServerOptions struct {
 	// identity resolves a cookie caller; nil is headerIdentity, which names the person the
 	// X-Dispatch-User header names.
 	identity identity.Identity
+	// identityCache is the server's identity cache (DepsInput.IdentityCache); nil is the one
+	// NewDeps builds on clock. A test that moves a personal token's row with SQL, or needs each
+	// request to read its token again, passes one on a fake it moves past the entry
+	// (identity.IdentityCacheTTL), as the time the move stands for would.
+	identityCache *identity.Cache
+	// identityCacheOff turns the server's identity cache off (DepsInput.IdentityCacheOff).
+	identityCacheOff bool
 	// envoyURL points the Envoy listener client at a fake listener; empty leaves the client
 	// unconfigured, which is every test that never asks whether a session is live.
 	envoyURL string
@@ -317,14 +337,15 @@ type testServerOptions struct {
 	// a timer, or sets the moment a route judges against or a row is dated at, passes a
 	// clocktest.Fake.
 	clock clock.Clock
+	// credentialCheck replaces the sockets' one-second check of their caller
+	// (Deps.CredentialCheck).
+	credentialCheck time.Duration
 	// pageWaits is the clock the Attributor's own reads wait on between a GitHub page's tries
 	// (delivery.Attributor.WithPageWaits): nil keeps the real clock NewAttributor gives it, and a
 	// test whose GitHub answers a page 502 on purpose passes a clocktest.Fake it moves.
 	pageWaits interface {
 		Sleep(ctx context.Context, d time.Duration) error
 	}
-	// streamHeartbeat replaces the sockets' fifteen-second heartbeat.
-	streamHeartbeat time.Duration
 	// takeoverWindow replaces the listener take-over window (Deps.ListenerTakeoverWindow); zero is
 	// testTakeoverWindow. A test proving the window itself passes its own, listenerTakeoverWindow
 	// for the production twelve seconds.
@@ -464,12 +485,16 @@ type testServerOptions struct {
 	metrics *metrics.Registry
 	// issueCreateScope is Deps.IssueCreateScope; false keeps the default create behavior.
 	issueCreateScope bool
+	// outageIssueProjects is Deps.OutageIssueProjects; none grants no daemon its outage issue
+	// while issueCreateScope is on.
+	outageIssueProjects []string
 	// projectRepositoryReaders is Deps.ProjectRepositoryReaders; none refuses every caller of the
 	// project repositories read.
 	projectRepositoryReaders []ServiceSubject
 	exclusionRosterReaders   map[string]string
-	// parentStatusRule turns DISPATCH_PARENT_STATUS_RULE on for the server (Deps.ParentStatusRule).
-	parentStatusRule bool
+	// parentStatusRuleProjects is DISPATCH_PARENT_STATUS_RULE_PROJECTS: the projects the parent
+	// status rule holds in.
+	parentStatusRuleProjects []string
 	// listenerRosterUncached is Deps.ListenerRosterUncached: every read of the listener's session
 	// list asks the listener and stores no copy, as the browser suite's server runs
 	// (DISPATCH_TEST_ROSTER_UNCACHED=1, e2e/run-server.sh). False is the deployment's stored copy.
@@ -496,7 +521,7 @@ type testServerOptions struct {
 	// per-server cache counters. Nil keeps the one register gives every server,
 	// refs.DefaultQuestionBlocksCache().
 	questionBlocksCache *refs.QuestionBlocksCache
-	// questionMapHooks installs synchronization hooks inside readSourceQuestionMap for snapshot tests.
+	// questionMapHooks installs synchronization hooks inside sourceQuestionMapIn for snapshot tests.
 	questionMapHooks *questionMapReadHooks
 	// graphExcerptLogs is where the reference graph's read logs its excerpts' task-form comments
 	// (server.graphExcerptLogs); nil is testServerLogger's. A test that counts a read's events
@@ -714,28 +739,32 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		questionMapKeys = testSigningKey.Derive(QuestionMapETagKeyInfo)
 	}
 	deps, err := NewDeps(DepsInput{
-		Store:            database,
-		Identity:         people,
-		AgentTokens:      sharedAgentTokens(t, "agent-token"),
-		CIStamps:         options.ciStamps,
-		NewIssueLabel:    options.newIssueLabel,
-		NewIssueSession:  options.newIssueSession,
-		SpecForm:         specFormOn(t, options.specRoots, origins, documentService),
-		ServerURL:        testServerURL,
-		ServedOrigins:    options.servedOrigins,
-		FormerOrigins:    options.formerOrigins,
-		Docs:             documentService,
-		Events:           broker,
-		MergeWindowRepos: options.mergeWindowRepos,
-		ConflictWorker:   options.conflictWorker,
-		App:              options.app,
-		GitHubAPIBase:    options.githubAPIBase,
-		GitHubTokenKeys:  testSigningKey,
-		GitHubOAuth:      options.githubOAuth,
-		TestHooksEnabled: options.testHooks,
-		StreamHeartbeat:  options.streamHeartbeat,
-		EnvoyURL:         options.envoyURL,
-		EnvoyTimeout:     options.envoyTimeout,
+		Store:                    database,
+		Identity:                 people,
+		IdentityCache:            options.identityCache,
+		IdentityCacheOff:         options.identityCacheOff,
+		AgentTokens:              sharedAgentTokens(t, "agent-token"),
+		CIStamps:                 options.ciStamps,
+		Telemetry:                options.telemetry,
+		NewIssueLabel:            options.newIssueLabel,
+		NewIssueSession:          options.newIssueSession,
+		SpecForm:                 specFormOn(t, options.specRoots, origins, documentService),
+		ServerURL:                testServerURL,
+		ServedOrigins:            options.servedOrigins,
+		FormerOrigins:            options.formerOrigins,
+		Docs:                     documentService,
+		Events:                   broker,
+		MergeWindowRepos:         options.mergeWindowRepos,
+		ConflictWorker:           options.conflictWorker,
+		App:                      options.app,
+		GitHubAPIBase:            options.githubAPIBase,
+		ResultsGitHubTokenSource: options.resultsGitHubTokenSource,
+		GitHubTokenKeys:          testSigningKey,
+		GitHubOAuth:              options.githubOAuth,
+		TestHooksEnabled:         options.testHooks,
+		CredentialCheck:          options.credentialCheck,
+		EnvoyURL:                 options.envoyURL,
+		EnvoyTimeout:             options.envoyTimeout,
 		// Dispatch presents an identity of its own to the listener, as a deployment does: without
 		// one it refuses every send (envoy.ErrNoListenerIdentity). The tests' stand-in listeners
 		// check no bearer.
@@ -749,6 +778,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		HorizonStallAfter:        horizontest.StallWarning,
 		HorizonWarnEvery:         horizontest.StallWarning,
 		OIDC:                     options.oidc,
+		Admins:                   options.admins,
+		AccessAccounts:           options.accessAccounts,
 		BrokerTokens:             brokerTokens,
 		AgentSecretsURL:          options.agentSecretsURL,
 		AgentSecretsTokenFile:    agentSecretsTokenFile,
@@ -768,10 +799,11 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		DashboardAssets:          options.dashboardAssets,
 		Metrics:                  options.metrics,
 		IssueCreateScope:         options.issueCreateScope,
+		OutageIssueProjects:      options.outageIssueProjects,
 		ProjectRepositoryReaders: options.projectRepositoryReaders,
 		ExclusionRosterReaders:   options.exclusionRosterReaders,
 		SearchHedgeAfter:         options.searchHedgeAfter,
-		ParentStatusRule:         ParentStatusRule{on: options.parentStatusRule},
+		ParentStatusRule:         ParentStatusRule{projects: slices.Sorted(slices.Values(options.parentStatusRuleProjects))},
 		ListenerRosterUncached:   options.listenerRosterUncached,
 		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,
 		Clock:                    options.clock,
@@ -985,7 +1017,10 @@ func waitBackgroundOf(t testing.TB, served *server) {
 // lifetime is context.Background(): a related-item check it runs starts a statistics refresh and
 // may retry its record on that lifetime, which nothing here cancels.
 func directServer(deps Deps) *server {
-	return &server{deps: deps, lifetime: context.Background()}
+	served := &server{deps: deps, lifetime: context.Background(), telemetry: deps.Telemetry}
+	// The one broker-token check of both sockets' checks, as register sets it.
+	served.brokerTokenCheck = served.brokerTokenStillLive
+	return served
 }
 
 // awaitArmedAt waits until a timer for at is pending on fake, the server's clock, and fails naming
@@ -2817,9 +2852,10 @@ func newCookieServer(t *testing.T) (http.Handler, *peoplestore.PgSessionStore, *
 	return handler, sessions, cookie, request
 }
 
-// newCookieServerOn is newCookieServer on database, with heartbeat as the API's StreamHeartbeat
-// (zero leaves it unset), also returning the server's document service.
-func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Duration) (http.Handler, *peoplestore.PgSessionStore, *http.Cookie, cookieRequest, *docs.Service) {
+// newCookieServerOn is newCookieServer on database, with check as the API's CredentialCheck, how
+// often its sockets resolve their caller again (zero leaves it unset), also returning the server's
+// document service.
+func newCookieServerOn(t *testing.T, database *store.Store, check time.Duration) (http.Handler, *peoplestore.PgSessionStore, *http.Cookie, cookieRequest, *docs.Service) {
 	t.Helper()
 	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	cookieIdentity := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}
@@ -2830,7 +2866,7 @@ func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Durat
 	testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: cookieIdentity, AgentTokens: sharedAgentTokens(t, "agent-token"),
-		Docs: documentService, Events: broker, StreamHeartbeat: heartbeat,
+		Docs: documentService, Events: broker, CredentialCheck: check,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
@@ -2911,10 +2947,11 @@ func TestRevokedCookieIsRejectedAcrossDispatchSurfaces(t *testing.T) {
 	}
 }
 
-// The document socket takes a signed-in person's cookie and nothing else (INFRA-264). The shared
-// agent token the HTTP API accepts is no credential for it: the handshake is refused, where the
-// same room admits the cookie. A bearer once named its own session in a header the socket read,
-// which made it a second, weaker door into Dispatch.
+// The document socket takes a sign-in or an access token the secrets broker issued under DPoP, and
+// the shared agent token the HTTP API accepts is no credential for it: the handshake is
+// refused 401 DOC_SOCKET_CREDENTIAL_REFUSED, as JSON, where the same room admits the cookie. A
+// bearer beside a cookie that resolves is not read at all: the cookie's person is who the
+// connection is.
 func TestTheDocumentSocketTakesACookieAndNotTheSharedAgentToken(t *testing.T) {
 	t.Parallel()
 	handler, _, cookie, request := newCookieServer(t)
@@ -2945,11 +2982,17 @@ func TestTheDocumentSocketTakesACookieAndNotTheSharedAgentToken(t *testing.T) {
 	if connection != nil {
 		_ = connection.Close()
 	}
-	if err == nil || response == nil || response.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("the document socket with the shared agent token: response=%#v err=%v, want a refused handshake (401)", response, err)
+	if response == nil {
+		t.Fatalf("the document socket with the shared agent token got no answer: %v", err)
+	}
+	var refusal refusalAnswer
+	if decodeErr := json.NewDecoder(response.Body).Decode(&refusal); err == nil || decodeErr != nil ||
+		response.StatusCode != http.StatusUnauthorized || refusal.Code != "DOC_SOCKET_CREDENTIAL_REFUSED" {
+		t.Fatalf("the document socket with the shared agent token: status=%d code=%q (%v, %v), want a refused handshake, 401 DOC_SOCKET_CREDENTIAL_REFUSED as JSON",
+			response.StatusCode, refusal.Code, err, decodeErr)
 	}
 	// The same room admits the person the browser signs in as, and a bearer beside that cookie is
-	// no second credential: the person is who the connection is.
+	// not read: the person is who the connection is.
 	for name, header := range map[string]http.Header{
 		"the signed-in person's cookie":             {"Cookie": []string{cookie.Name + "=" + cookie.Value}},
 		"that cookie beside the shared agent token": {"Cookie": []string{cookie.Name + "=" + cookie.Value}, "Authorization": []string{"Bearer agent-token"}},
@@ -3068,28 +3111,9 @@ func awaitSettledDocuments(t *testing.T, database *store.Store) {
 // the work that runs on it.
 func awaitQuietDatabase(t *testing.T, database *store.Store, settled bool) {
 	t.Helper()
-	awaitQuiet(t, database, settled, nil)
-}
-
-// quietRead is what a read of the quiet wait tells the one hearing it (awaitQuiet): joining names a
-// writer the read is about to join, before a join that blocks for as long as that writer runs, and
-// busy is what the read found busy, told as the read ends and empty for a read that found nothing.
-type quietRead struct {
-	joining string
-	busy    string
-}
-
-// awaitQuiet is awaitQuietDatabase on any testing.TB, telling heard, when it is set, of each join
-// a read is about to block on and of each read's end: the quiet wait's state table
-// (quiet_wait_test.go) reads that the wait found its held writer busy through it.
-func awaitQuiet(t testing.TB, database *store.Store, settled bool, heard func(quietRead)) {
-	t.Helper()
 	name := database.Pool.Config().ConnConfig.Database
 	if len(quietServersOn(name)) == 0 {
 		t.Fatalf("awaitQuietDatabase: no test server is registered on database %s, so nothing tells the wait what runs there past a request (newRegisteredTestServer and newRepairFixtureOn register theirs)", name)
-	}
-	if heard == nil {
-		heard = func(quietRead) {}
 	}
 	ctx := testwait.Context(t)
 	what := "the work the servers on database " + name + " run past their requests to end and no other backend to hold an xid (busy at the last read)"
@@ -3097,8 +3121,7 @@ func awaitQuiet(t testing.TB, database *store.Store, settled bool, heard func(qu
 		what = "every document to settle, " + what
 	}
 	testwait.Until(t, what, func() (string, bool) {
-		busy := quietBusy(t, ctx, database, name, settled, heard)
-		heard(quietRead{busy: busy})
+		busy := quietBusy(t, ctx, database, name, settled)
 		return busy, busy == ""
 	})
 }
@@ -3107,7 +3130,7 @@ func awaitQuiet(t testing.TB, database *store.Store, settled bool, heard func(qu
 // what it found busy, the first in the wait's order, or "" when it found nothing. A join of a
 // statistics refresh that found one running reads busy too, once that refresh has ended, so the
 // next read asks every server again.
-func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name string, settled bool, heard func(quietRead)) string {
+func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name string, settled bool) string {
 	t.Helper()
 	servers := quietServersOn(name)
 	for index, quiet := range servers {
@@ -3132,7 +3155,6 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 		served, at := quiet.served, fmt.Sprintf("server %d", index+1)
 		for _, project := range projects {
 			refresh := fmt.Sprintf("%s: the refresh of project %s's statistics", at, project)
-			heard(quietRead{joining: refresh})
 			select {
 			case result := <-served.termStats.DoChan(project, func() (any, error) { return nil, nil }):
 				if result.Shared {
@@ -3146,7 +3168,6 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 			continue
 		}
 		joined[quiet.documents] = true
-		heard(quietRead{joining: at + ": its document service's work"})
 		if err := quiet.documents.IdleForTest(ctx); err != nil {
 			return at + ": its document service: " + err.Error()
 		}
@@ -3360,4 +3381,11 @@ func warningLine(logged, marker string) string {
 		}
 	}
 	return ""
+}
+
+func listedForTest(enabled bool, projects ...string) []string {
+	if !enabled {
+		return nil
+	}
+	return projects
 }

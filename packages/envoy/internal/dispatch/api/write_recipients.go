@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
@@ -326,11 +327,11 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 	return answer
 }
 
-var inboxRecipientPersonQuery = `select ` + askedOfPersonExpression + ` from asks a` + askedOfPersonJoins + `
-	where a.id = $1 and ` + inboxOpenAsk
+var inboxRecipientPersonQuery = `select ` + inboxsql.AskedOfPersonExpression + ` from asks a` + inboxsql.AskedOfPersonJoins + `
+	where a.id = $1 and ` + inboxsql.InboxOpenAsk
 
-var inboxRecipientVisibleQuery = `select exists (select 1 from asks a` + askedOfPersonJoins + `
-	where a.id = $2 and ` + inboxListedAsks("$3") + ` and ` + askedOfPersonExpression + ` = $4)`
+var inboxRecipientVisibleQuery = `select exists (select 1 from asks a` + inboxsql.AskedOfPersonJoins + `
+	where a.id = $2 and ` + inboxsql.InboxListedAsks("$1", "$3") + ` and ` + inboxsql.AskedOfPersonExpression + ` = $4)`
 
 // addRecordedWriteRecipients adds the recipients event's own records name: a post's attempts, the
 // people whose Inbox its thread is in, and the person an ask waits on. A message.* event, which a
@@ -643,10 +644,10 @@ func (s *server) addHumanWriteRecipients(ctx context.Context, event model.Event,
 		}
 	}
 	// A session's write in a direct conversation reaches the Inbox of the person who began it, as
-	// the Agent row of that conversation (myAgentRootFilter).
+	// the Agent row of that conversation (inboxsql.MyAgentRootFilter).
 	posted := message || event.Type == "comment.created" || event.Type == "comment.answered"
 	if event.IssueKey == nil && event.ArtifactID == nil && event.Actor.Kind == "session" && posted {
-		rootFilter := strings.NewReplacer("$1", "lower(root.author->>'id')", "$3", "null").Replace(myAgentRootFilter("root"))
+		rootFilter := strings.NewReplacer("$1", "lower(root.author->>'id')", "$3", "null").Replace(inboxsql.MyAgentRootFilter("root"))
 		rows, err := s.deps.Store.Pool.Query(ctx, `
 			select lower(root.author->>'id') from comments post
 			join comments root on root.id = coalesce(post.reply_to, post.id)

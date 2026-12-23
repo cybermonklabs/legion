@@ -40,8 +40,6 @@ import (
 // site, and each listed site that makes no write.
 var Analyzer = newAnalyzer(Sites)
 
-// newAnalyzer is the rule over sites, the census of the sites that write into a thread: the
-// module's own (Sites), or a test's.
 func newAnalyzer(sites []string) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name: "threadwrites",
@@ -65,6 +63,7 @@ var Sites = []string{
 	"api/reviews.go#openApprovalAsk insert asks",
 	"api/reviews.go#recordReview closeAskTx",
 	"asks/settle.go#Queue set asks.answer",
+	"cmd/dispatch-seed/inbox_reader.go#writeReaderConversations insert messages",
 	"cmd/dispatch-seed/write_deliveries.go#transitionAsk asks.Answered",
 	"cmd/dispatch-seed/write_deliveries.go#transitionAsk asks.Resolved",
 	"cmd/dispatch-seed/write_items.go#askStoreWrite asks.AnswerFacts",
@@ -85,12 +84,9 @@ var Sites = []string{
 }
 
 const (
-	// dispatchDirectory is the directory, within the module, a site's file is named from, and
-	// seedDirectory the one whose files a site names from the module.
 	dispatchDirectory = "internal/dispatch/"
 	seedDirectory     = "cmd/dispatch-seed/"
-	// packageLevel is the function of a site outside any function.
-	packageLevel = "(package level)"
+	packageLevel      = "(package level)"
 )
 
 var (
@@ -98,11 +94,9 @@ var (
 	askAnswer    = regexp.MustCompile(`(?is)\bupdate\s+asks\s+set\b[^;]*?\banswer\s*=`)
 )
 
-// askCalls are the functions of package asks that write an ask's answer state, by their names.
 var askCalls = []string{"Answered", "Restored", "Recorded", "Resolved", "Reopened", "AnswerFacts"}
 
 func run(pass *analysis.Pass, sites []string) error {
-	// first is where each site of the pass writes first, so a second write at it is reported.
 	first := map[string]token.Pos{}
 	files := map[string]*ast.File{}
 	directory := ""
@@ -164,8 +158,6 @@ func run(pass *analysis.Pass, sites []string) error {
 	return nil
 }
 
-// siteFile is a file of the module, by its path from the module, as a site names it, and false for
-// a file outside internal/dispatch and cmd/dispatch-seed.
 func siteFile(module string) (string, bool) {
 	if name, ok := strings.CutPrefix(module, dispatchDirectory); ok {
 		return name, true
@@ -176,7 +168,6 @@ func siteFile(module string) (string, bool) {
 	return "", false
 }
 
-// writesAt is each write into a thread that node makes by itself, as a site names it.
 func writesAt(node ast.Node) []string {
 	switch node := node.(type) {
 	case *ast.BasicLit:

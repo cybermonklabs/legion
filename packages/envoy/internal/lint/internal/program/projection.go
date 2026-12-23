@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// The writes of a projected table a function's body holds: each string literal that writes one of
-// the tables censustest.ProjectedColumns names, and each write whose table is built at run time,
-// the part of a + chain after a literal ending at a write's head or the argument of a fmt.Sprintf
-// verb at one. What such a write sets, and whether a store write must cover it, is the rule's
-// (projectionwrites) to read from the text kept here.
-
 // ProjectionWriteHead matches the head of every statement that writes a projected table: an
 // insert or a delete, which makes or unmakes a row, and an update, which changes columns of a row
 // that is already there. The table may be qualified by schema public, as a trigger function names
@@ -27,7 +21,6 @@ import (
 var ProjectionWriteHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(?:public\.)?(` +
 	literalAlternation(slices.Sorted(maps.Keys(censustest.ProjectedColumns))) + `)\b`)
 
-// literalAlternation is a regular expression matching any one of words, each read literally.
 func literalAlternation(words []string) string {
 	quoted := make([]string, len(words))
 	for index, word := range words {
@@ -36,9 +29,6 @@ func literalAlternation(words []string) string {
 	return strings.Join(quoted, "|")
 }
 
-// runtimeTableHead matches text that ends where a write's table begins: a literal of a
-// concatenation, the expression after it naming that table, or the text of a format before the
-// verb whose argument names it. The schema public may stand before the table.
 var runtimeTableHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(?:public\.)?$`)
 
 // How a statement's text goes on past its table, by its verb's first word: an update's alias and
@@ -51,7 +41,6 @@ var (
 	insertGoesOn = regexp.MustCompile(`(?is)^(?:\s+as\s+\w+)?\s*(?:\(|\b(?:select|values|default\s+values|overriding|with)\b)`)
 )
 
-// goesOn is whether rest, the text after a write's table, goes on as a statement of verb does.
 func goesOn(verb, rest string) bool {
 	switch strings.Fields(verb)[0] {
 	case "update":
@@ -69,7 +58,6 @@ func VerbOf(text string) string {
 	return strings.ToLower(strings.Join(strings.Fields(text), " "))
 }
 
-// concatenation flattens the + chain at expression into its parts, marking each inner + of it.
 func concatenation(expression ast.Expr, inner map[*ast.BinaryExpr]bool) []ast.Expr {
 	binary, ok := expression.(*ast.BinaryExpr)
 	if !ok || binary.Op != token.ADD {
@@ -79,7 +67,6 @@ func concatenation(expression ast.Expr, inner map[*ast.BinaryExpr]bool) []ast.Ex
 	return append(concatenation(binary.X, inner), concatenation(binary.Y, inner)...)
 }
 
-// stringLiteral is a string literal and its text, and false for any other expression.
 func stringLiteral(expression ast.Expr) (*ast.BasicLit, string, bool) {
 	literal, ok := expression.(*ast.BasicLit)
 	if !ok || literal.Kind != token.STRING {
@@ -92,8 +79,6 @@ func stringLiteral(expression ast.Expr) (*ast.BasicLit, string, bool) {
 	return literal, text, true
 }
 
-// literalAt is the place of the text at offset in literal: the literal's own place, or, for a raw
-// literal that spans lines and offset on one after its first, that line and offset's column in it.
 func (b *builder) literalAt(literal *ast.BasicLit, text string, offset int) Pos {
 	at := b.pos(literal.Pos())
 	if !strings.HasPrefix(literal.Value, "`") {
@@ -106,8 +91,6 @@ func (b *builder) literalAt(literal *ast.BasicLit, text string, offset int) Pos 
 	return at
 }
 
-// concatenatedTableWrites finds each write in a concatenation whose table is the part after a
-// literal ending at a write's head: `update ` + tables.state + ` set ...`.
 func (b *builder) concatenatedTableWrites(parts []ast.Expr) []RuntimeWrite {
 	var found []RuntimeWrite
 	for index := range len(parts) - 1 {
@@ -138,9 +121,6 @@ func (b *builder) concatenatedTableWrites(parts []ast.Expr) []RuntimeWrite {
 	return found
 }
 
-// formattedTableWrites finds each write in a fmt.Sprintf format whose table one of the format's
-// %s or %v verbs names: `update %s set ...` or `update %[2]s set ...`, the table being the argument
-// that verb takes as fmt reads the format (sqltext.Printf).
 func (b *builder) formattedTableWrites(call *ast.CallExpr) []RuntimeWrite {
 	if len(call.Args) == 0 {
 		return nil

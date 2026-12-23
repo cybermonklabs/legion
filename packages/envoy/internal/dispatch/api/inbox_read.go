@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -89,10 +90,10 @@ func inboxReplyMatchQuery(source, mark string) string {
 			offset 0
 		) owner on true
 		where m.` + mark + ` <= least($4::text::timestamptz, now())
-		  and ` + access.ProjectClause("owner.project_key", "(select arg from reply_visibility)") + `
+		  and ` + inboxsql.ThreadVisible("owner.project_key", "(select arg from reply_visibility)") + `
 		  and ($7::text[] is null or owner.project_key = any($7::text[]))
 		  and ($8::text[] is null or case owner.kind
-			when 'ask' then (select ` + askThreadTypeOf("a") + ` from asks a where a.id = m.thread_id)
+			when 'ask' then (select ` + inboxsql.AskThreadTypeOf("a") + ` from asks a where a.id = m.thread_id)
 			when 'message' then 'comment'
 			else owner.kind end = any($8::text[]))
 	), subjects as (
@@ -111,7 +112,7 @@ func inboxReplyMatchQuery(source, mark string) string {
 // inboxReadReplyThreads reads the Reply threads one request marks: the caller's unread rows
 // whose newest reply is at or before the read mark. The selector uses user_threads_unread_covering
 // or the narrower user_threads_unread while both indexes are kept.
-var inboxReadReplyThreads = inboxReplyMatchQuery(myRepliesUnread, "replied_at")
+var inboxReadReplyThreads = inboxReplyMatchQuery(inboxsql.MyRepliesUnread, "replied_at")
 
 // inboxAgentRootsQuery builds the Agent read both write routes make over one state's roots: each
 // root the request changes, its session - which one event names - the replies a write that
@@ -127,7 +128,7 @@ var inboxReadReplyThreads = inboxReplyMatchQuery(myRepliesUnread, "replied_at")
 func inboxAgentRootsQuery(roots, replies, match string) string {
 	return roots + `
 	select r.root_id::text, agent.session_id, ` + replies + `, ` + inboxAgentNewestReply +
-		myAgentRootsWithFacts + `
+		inboxsql.MyAgentRootsWithFacts + `
 	where ` + match + `
 	order by r.root_id`
 }
@@ -151,7 +152,7 @@ const (
 // myAgentRootsWithFacts, the constants myAgentRowsQuery is built from (api/replies_agent.go), so a
 // change to either moves the list and this button together.
 var inboxReadAgentThreads = inboxAgentRootsQuery(
-	myAgentUnreadRoots, inboxAgentUnreadReplies, inboxAgentRepliedThrough)
+	inboxsql.MyAgentUnreadRoots, inboxAgentUnreadReplies, inboxAgentRepliedThrough)
 
 // The lock statements of this transaction, which it takes in the order markInboxReadThreads
 // writes down: the owners of the threads it marks, in shared mode (lockInboxReadOwners,
@@ -469,8 +470,7 @@ func (s *server) markInboxReadUnder(
 // updates or deletes a tuple, so where the append falls in a writer's sequence moves no lock,
 // and invariant 3 is about which rows exist, not about which are held. A writer owning no
 // issue and no document - an operator's own write, a session-addressed event - takes no owner
-// lock at all, and invariant 1 says nothing about it. The code rule lockorderdoc
-// (internal/lint/lockorderdoc) reads this list and fails if these five are not in it.
+// lock at all, and invariant 1 says nothing about it.
 //
 // The pointer type rules (graphstore's pointerRules) add one row lock to a write's node step. A
 // write that asserts or retracts a lens's has_kind tuple without writing that lens's node itself

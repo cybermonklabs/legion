@@ -3,6 +3,8 @@ import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client
 import { parseFrameJSON } from "@legion/envoy-client/frame-json";
 import type { UserInputResult } from "@legion/pi-shared/pi-types";
 import { z } from "zod";
+import { customData } from "./custom-entry";
+import { grownFold } from "./grown-fold";
 
 /**
  * A person's direct message or post from Dispatch's Agents page, delivered as the session's own
@@ -112,36 +114,39 @@ export function handledAttemptKey(messageId: string, attempt: number): string {
   return `${messageId}#${attempt}`;
 }
 
-/** The `{ message_id, attempt }` record each `HANDLED_ATTEMPT_ENTRY` among a session's entries
- *  holds, in the order written. */
-function handledRecords(
-  entries: readonly unknown[]
-): { readonly messageId: string; readonly attempt: number }[] {
-  const records: { readonly messageId: string; readonly attempt: number }[] = [];
-  for (const entry of entries) {
-    if (typeof entry !== "object" || entry === null) continue;
-    if (!("type" in entry) || entry.type !== "custom") continue;
-    if (!("customType" in entry) || entry.customType !== HANDLED_ATTEMPT_ENTRY) continue;
-    if (!("data" in entry) || typeof entry.data !== "object" || entry.data === null) continue;
-    const { data } = entry;
-    if (!("message_id" in data) || typeof data.message_id !== "string") continue;
-    if (!("attempt" in data) || typeof data.attempt !== "number") continue;
-    records.push({ attempt: data.attempt, messageId: data.message_id });
-  }
-  return records;
+/** The `{ message_id, attempt }` record `entry` holds when it is a `HANDLED_ATTEMPT_ENTRY`. */
+function handledRecord(
+  entry: unknown
+): { readonly messageId: string; readonly attempt: number } | undefined {
+  const data = customData(entry, HANDLED_ATTEMPT_ENTRY);
+  if (typeof data !== "object" || data === null) return undefined;
+  if (!("message_id" in data) || typeof data.message_id !== "string") return undefined;
+  if (!("attempt" in data) || typeof data.attempt !== "number") return undefined;
+  return { attempt: data.attempt, messageId: data.message_id };
 }
 
-/** The attempts a session's entries record it handled (`HANDLED_ATTEMPT_ENTRY`), by key. */
+/** What a session's entries record it handled (`handledRecord`), folded once as they grow: each
+ *  attempt, by key, and each Dispatch message it is an attempt of. */
+const handled = grownFold(
+  () => ({ attempts: new Set<string>(), messages: new Set<string>() }),
+  (state, entry) => {
+    const record = handledRecord(entry);
+    if (record === undefined) return;
+    state.attempts.add(handledAttemptKey(record.messageId, record.attempt));
+    state.messages.add(record.messageId);
+  }
+);
+
+/** The attempts a session's entries record it handled (`HANDLED_ATTEMPT_ENTRY`), by key: a copy
+ *  the caller may add to. */
 export function handledAttempts(entries: readonly unknown[]): Set<string> {
-  return new Set(
-    handledRecords(entries).map(({ attempt, messageId }) => handledAttemptKey(messageId, attempt))
-  );
+  return new Set(handled(entries).attempts);
 }
 
 /** The Dispatch messages a session's entries record it handled an attempt of: among them, every
  *  message the session took as its typed turn, which the host tags with that message's id. */
-export function handledMessages(entries: readonly unknown[]): Set<string> {
-  return new Set(handledRecords(entries).map(({ messageId }) => messageId));
+export function handledMessages(entries: readonly unknown[]): ReadonlySet<string> {
+  return handled(entries).messages;
 }
 
 /** What became of a person's text sent to `pi.sendUserInput`: the host's answer, the error it

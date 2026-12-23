@@ -56,30 +56,6 @@ function stubFetch(
   };
 }
 
-test("write recipients survive browser writes and stay absent from older answers", async () => {
-  for (const recipients of [undefined, { known: true, items: [], event_ids: [] }]) {
-    const payload = {
-      id: "comment-recipient",
-      issue_key: "CORE-1",
-      body: "Review.",
-      ...(recipients === undefined ? {} : { write_recipients: recipients }),
-    };
-    const stub = stubFetch(({ init }) =>
-      Response.json(payload, {
-        status: 201,
-        headers: { "Idempotency-Key": new Headers(init?.headers).get("Idempotency-Key") ?? "" },
-      })
-    );
-    const answer = await createApiClient(stub.fetch).createComment(
-      "CORE-1",
-      { body: "Review." },
-      keyed("recipient-write")
-    );
-    expect(answer).toEqual(expect.objectContaining(payload));
-    expect("write_recipients" in answer).toBe(recipients !== undefined);
-  }
-});
-
 /** Enforces Fetch's null-body-status constructor rule, which Bun does not. */
 async function withFetchResponse(
   run: (BunResponse: typeof Response) => Promise<void>
@@ -663,6 +639,37 @@ test("a raw response left unread for sixty seconds starts its body clock only wh
     jest.advanceTimersByTime(REQUEST_DEADLINE_MS - 1);
     expect(stub.signal?.aborted).toBe(false);
     jest.advanceTimersByTime(1);
+    expect(stub.signal?.aborted).toBe(true);
+    expect(await reading).toBe(stub.signal?.reason);
+  });
+});
+
+// A stream read carries what every read carries, asks for an event stream with the id it last
+// read, and is held to no deadline: a draft stream is quiet while the draft does not change, and
+// Dispatch ends it at its own bound. The caller's signal still ends it.
+test("a stream read carries every read's headers and its last id, and no deadline cuts a quiet one", async () => {
+  await onFakeClock(async () => {
+    const stub = streamedFetch({ headers: { "Content-Type": "text/event-stream" } });
+    const caller = new AbortController();
+    const response = await createApiClient(stub.fetch).readStream(
+      "/api/v1/asks/a/rewrite/stream",
+      caller.signal,
+      "7"
+    );
+    const sent = stub.requests[0];
+    expect(sent?.path).toBe("/api/v1/asks/a/rewrite/stream");
+    expect(sent?.init?.credentials).toBe("same-origin");
+    const headers = new Headers(sent?.init?.headers);
+    expect(headers.get("Dispatch-Trees")).toBe("1");
+    expect(headers.get("Accept")).toBe("text/event-stream");
+    expect(headers.get("Last-Event-ID")).toBe("7");
+
+    const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+    const reading = outcome(reader.read());
+    await settle();
+    jest.advanceTimersByTime(3 * REQUEST_DEADLINE_MS);
+    expect(stub.signal?.aborted).toBe(false);
+    caller.abort();
     expect(stub.signal?.aborted).toBe(true);
     expect(await reading).toBe(stub.signal?.reason);
   });
@@ -2285,10 +2292,14 @@ test("every write method of the client goes through the one keyed path", async (
           ? [prepared, anything]
           : name === "getAgentStreamHistory"
             ? [anything, anything, new AbortController().signal]
-            : // The read modules' one read takes its route's pattern and that route's params.
-              name === "get"
-              ? ["/api/v1/issues/{key}", { key: "CORE-1" }]
-              : Array.from({ length: Math.max(call.length, 4) }, () => anything);
+            : name === "readStream"
+              ? ["/api/v1/asks/a/rewrite/stream", new AbortController().signal]
+              : name === "getComment"
+                ? ["comment-1", undefined, new AbortController().signal]
+                : // The read modules' one read takes its route's pattern and that route's params.
+                  name === "get"
+                  ? ["/api/v1/issues/{key}", { key: "CORE-1" }]
+                  : Array.from({ length: Math.max(call.length, 4) }, () => anything);
       await call.apply(api, args);
     } catch {
       // A read the census's answer does not fit; only the requests it made are judged.

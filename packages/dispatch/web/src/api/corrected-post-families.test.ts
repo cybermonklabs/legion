@@ -33,12 +33,7 @@ import { saveCommentEdit } from "../features/conversation/send-request";
 import { useMarginItems } from "../features/margin/useMarginItems";
 import { replyRow } from "../features/threads/replies-fixture";
 import { ApiError, ambiguousItems, api } from "./client";
-import {
-  CORRECTED_POST_FAMILIES,
-  markCorrectedPost,
-  NO_POST_FAMILIES,
-  REFUSAL_FAMILIES,
-} from "./corrected-post";
+import { CORRECTED_POST_FAMILIES, markCorrectedPost, NO_POST_FAMILIES } from "./corrected-post";
 import { useEventFeed } from "./event-feed";
 import { referenceTargetsQuery, whoAmIQuery } from "./queries";
 import { DispatchQueryClient, hearLiveEvent } from "./query-client";
@@ -1256,22 +1251,6 @@ test("every family a correction writes has a row that proves the write", () => {
   for (const [family, { file, test: name }] of Object.entries(WRITTEN_ELSEWHERE)) {
     expect(readFileSync(join(SOURCE_ROOT, file), "utf8"), family).toContain(name);
   }
-});
-
-// A family whose refusal a correction writes (`REFUSAL_FAMILIES`) is one whose answers it writes
-// too, and its refusal's write is proved below by tests named after it (`<family>: …`); every
-// family those tests name is in the table.
-test("every family whose refusal a correction writes has its answers written too, and tests here of the refusal's write", () => {
-  const named = new Set(
-    [...readFileSync(import.meta.path, "utf8").matchAll(/^test\("([a-z -]+): /gmu)].map(
-      (match) => match[1]
-    )
-  );
-  const refused = Object.keys(REFUSAL_FAMILIES);
-  expect({
-    answersUnwritten: refused.filter((family) => !Object.hasOwn(CORRECTED_POST_FAMILIES, family)),
-    tested: [...named].sort(),
-  }).toEqual({ answersUnwritten: [], tested: [...refused].sort() });
 });
 
 for (const row of ROWS) {

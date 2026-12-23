@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/agents/{session_id}/comments", Auth: authAny,
+		Sight: sightUntilPrivate,
 		Description: "Post to one session's direct conversation, which needs the person scope: a comment the session " +
 			"owns, whose direct_session_id names it, and, with reply_to, the person's next post in that conversation, " +
 			"which keeps the thread's head in reply_to and the post it answers in answers. delivery is btw, aside or " +

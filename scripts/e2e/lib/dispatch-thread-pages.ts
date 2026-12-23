@@ -1,17 +1,3 @@
-// The production check of an issue's thread pages (scripts/e2e/docs/lib/dispatch-thread-pages.md):
-// under order=activity, GET /api/v1/issues/{key}/comments and /asks answer the threads the issue's lists select, newest last activity first;
-// All's first pages hold the lists' rows; the first pages of Threads answer within 200 ms at the
-// 90th percentile; and a reply to a block keeps the words it quotes.
-//
-//   bun scripts/e2e/lib/dispatch-thread-pages.ts --url <dispatch> --bearer-file <file>
-//     --issue <scratch KEY> --walk <KEY>... --weigh <KEY>... --time-comments <KEY>
-//     --time-asks <KEY> [--session <id>]
-//
-// It names no issue of its own: every key comes from a flag, since this repository is public. It
-// prints one JSON line per read it judges, then {"ok":true} and exits 0; a step that fails prints
-// {"ok":false,"step":"<step>","read":"<method and path>","why":"<why>"} and exits 1, and a usage
-// error exits 2. --issue names a scratch issue: the check leaves a comment there, with a reply,
-// written as the bearer's session (--session, thread-pages-check-<uuid> by default).
 import { type ParseArgsOptionsConfig, parseArgs } from "node:util";
 import type { CommentWithTrees, CreateCommentInput, IssueAskRow } from "@legion/contracts";
 import { issueProject } from "../../../packages/contracts/src/subject-project";
@@ -19,20 +5,13 @@ import { issueProject } from "../../../packages/contracts/src/subject-project";
 const USAGE =
   "usage: bun scripts/e2e/lib/dispatch-thread-pages.ts --url <dispatch> --bearer-file <file> --issue <scratch KEY> --walk <KEY> [--walk <KEY>...] --weigh <KEY> [--weigh <KEY>...] --time-comments <KEY> --time-asks <KEY> [--session <id>]";
 
-/** A busy issue gets writes while the probe reads it, so a read judged against its lists is made
- *  again until two reads of the lists around it agree, this many times at most. */
 const TRIES = 3;
 const WARM_UP_READS = 5;
 const TIMED_READS = 30;
-/** R7: each first page of Threads answers within this, at the 90th percentile. */
 const BOUND_MS = 200;
-/** R7: All's three first pages of one issue together; a measurement here, which fails nothing. */
 const ALL_FIRST_PAGES_BYTES = 630_000;
-/** R7 reads with the display trees the web client asks for. */
 const TREES_HEADER = "Dispatch-Trees";
-/** The only block of a body of one paragraph: an item's blocks are named b1, b2, … in order. */
 const FIRST_BLOCK = "b1";
-/** The word the quote step's block holds twice; no uuid and no time spells it. */
 const QUOTED_WORD = "quokka";
 const OPTIONS = {
   "bearer-file": { type: "string" },
@@ -73,7 +52,6 @@ interface Options {
   readonly weigh: readonly string[];
 }
 
-/** The run: the step it is in and its last read, so a failure no step names still names both. */
 interface Probe {
   readonly options: Options;
   step: Step;
@@ -102,8 +80,6 @@ const LIST_QUERY: Record<ListKind, string> = {
   comments: "comments",
 };
 
-/** A thread as a page of R1 orders it. `either` marks a comment thread R4 cannot be read for from
- *  the list (commentOnPersonPage), which the page may hold or not. */
 interface Selected {
   readonly at: string;
   readonly either: boolean;
@@ -115,7 +91,6 @@ interface PageRead {
   readonly list: ListKind;
   readonly idOf: (row: Record<string, unknown>) => unknown;
   readonly rows: (lists: Lists) => Map<string, unknown>;
-  /** The threads the page holds, newest last activity first, the larger id first at a tie. */
   readonly select: (lists: Lists, issue: string) => Selected[];
 }
 
@@ -304,8 +279,6 @@ function listOf<Kind extends ListKind>(lists: Lists, kind: Kind): ListRows[Kind]
   return rows;
 }
 
-/** A time of an answer as R2 sorts it: in UTC, cut (never rounded) to whole microseconds, and
- *  written as `last_activity_at` is, `2026-11-23T22:34:52.010780Z`. */
 function microsecondsOf(time: string): string {
   const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/.exec(time);
   if (match === null) throw new Error(`${time} is no RFC 3339 time`);
@@ -334,9 +307,6 @@ interface CommentRow {
   readonly replies: CommentWithTrees[];
 }
 
-/** R2's comment threads of the issue's comment list: each comment with no reply_to and no ask_id,
- *  with the comments whose reply_to names it, in the list's order, oldest first. A comment with an
- *  ask_id is its ask's entry. */
 function commentThreads(comments: readonly CommentWithTrees[]): Map<string, CommentRow> {
   const threads = new Map<string, CommentRow>();
   for (const comment of comments) {
@@ -352,10 +322,6 @@ function commentThreads(comments: readonly CommentWithTrees[]): Map<string, Comm
   return threads;
 }
 
-/** R4 read from the list: a thread with a person's entry, an anchored root, or a reply that shows
- *  its stored quote is on `person=in`. A reply whose answered post is deleted shows no quote, since
- *  every answer leaves it out then (R8), though the page still reads it from the store: such a
- *  thread, with nothing else that puts it on, is `either`. */
 function commentOnPersonPage(row: CommentRow): "on" | "off" | "either" {
   const entries = [row.comment, ...row.replies];
   if (
@@ -410,7 +376,6 @@ const ASKS_THREADS: PageRead = {
       .sort(byActivity),
 };
 
-/** The pages walked, which are All's pages too, the ones R7 weighs. */
 const THREAD_PAGES = [COMMENTS_PERSON_IN, ASKS_THREADS];
 
 function pageOf(answer: Answer, page: PageRead): Page {
@@ -448,15 +413,10 @@ function pageOf(answer: Answer, page: PageRead): Page {
 interface Bracket<Result, View, Line> {
   readonly page: PageRead;
   readonly read: () => Promise<Result>;
-  /** What of the lists the read is judged on: two reads of the lists agree where this is equal. */
   readonly view: (lists: Lists, result: Result) => View;
   readonly judge: (view: View, result: Result) => Line;
 }
 
-/** Reads the lists the reads are judged on, then each read, then the lists again, up to TRIES
- *  times; the lists read after one try's reads are the lists read before the next try's. A read is
- *  judged in the first try whose two reads of its list agree, so a write between them is never
- *  read as the page's fault; the step fails where no try agrees. */
 async function bracketed<Result, View, Line>(
   probe: Probe,
   issue: string,
@@ -771,7 +731,6 @@ async function time(probe: Probe): Promise<void> {
   let slow: { read: string; p90: number } | undefined;
   for (const { issue, page, query, view } of reads) {
     const path = issuePath(issue, query);
-    // The first warm-up read is read whole, so a build without the pages fails here, not later.
     pageOf(await send(probe, path, { trees: true }), page);
     for (let read = 1; read < WARM_UP_READS; read += 1) await timeToFirstByte(probe, path);
     const samples: number[] = [];

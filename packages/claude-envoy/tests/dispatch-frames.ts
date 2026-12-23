@@ -1,21 +1,7 @@
-/**
- * Dispatch frames as Envoy carries them to one session, for the tests that follow a person's
- * message from its frame to the row the live view draws: a person's direct Send, which names
- * its delivery to the session, its comment twin, a person's post to the session's direct
- * conversation, and a person's message on an issue, as the issue's owner topic carries it, with
- * the same words and author and no delivery at all. Each is rendered by the real renderer
- * (`renderInbound`) into the card the session is handed.
- */
 import { legacyAgentSubject } from "@legion/contracts"
 
-/** The owner topic a person's message on issue CORE-1 is published on. */
 export const ISSUE_MESSAGE_TOPIC = "notifications.dispatch.issue.CORE-1.message"
 
-/**
- * A person's direct Send of `body` to `session`, one attempt as the listener publishes it
- * (`listenerSend` in `./envoy-channel-server.test.ts`): a `message.created` event on no issue,
- * and the delivery that names the attempt and its mode.
- */
 export function personSendFrame(send: {
   readonly session: string
   readonly eventId: string
@@ -53,21 +39,12 @@ export function personSendFrame(send: {
   })
 }
 
-/** The members of a comment that name what owns it. */
 export interface CommentOwner {
   readonly direct_session_id: string | null
   readonly issue_key: string | null
   readonly artifact_id: string | null
 }
 
-/**
- * The comment twin of `personSendFrame`: a person's post of `body` to `session`'s direct
- * conversation, one attempt as a direct post's sender builds its frame, a targeted
- * `comment.created` whose payload names the session as its owner (`direct_session_id`) and whose
- * one mention and attempt are `session:<session>`. `owner` and `target` make it any other comment
- * with an attempt to the session: an issue comment's mention, or a carried post to a role, whose
- * header the sender builds from its row and which names no owner while no session owns it.
- */
 export function personPostFrame(post: {
   readonly session: string
   readonly eventId: string
@@ -131,11 +108,6 @@ export function personPostFrame(post: {
   })
 }
 
-/**
- * The `message.created` event of a person's message on issue CORE-1, as its owner topic carries
- * it (`ISSUE_MESSAGE_TOPIC`): its card carries `body` as a Send's does, under the same author,
- * and the frame names no delivery of it to any session.
- */
 export function issueMessageFrame(message: {
   readonly eventId: string
   readonly messageId: string

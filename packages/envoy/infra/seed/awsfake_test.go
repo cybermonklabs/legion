@@ -344,14 +344,15 @@ func (f *fakeAWS) sts(w http.ResponseWriter, body []byte) {
 	}
 	f.calls = append(f.calls, call)
 	w.Header().Set("Content-Type", "text/xml")
+	// A write that fails reaches the SDK as a cut answer, which fails the call the test makes.
 	if failure, ok := f.failures[call]; ok {
 		w.WriteHeader(http.StatusForbidden)
-		fmt.Fprintf(w, `<ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><Error><Type>Sender</Type>`+
+		_, _ = fmt.Fprintf(w, `<ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><Error><Type>Sender</Type>`+
 			`<Code>%s</Code><Message>%s</Message></Error><RequestId>00000000-0000-0000-0000-000000000000</RequestId></ErrorResponse>`,
 			failure.code, failure.message)
 		return
 	}
-	fmt.Fprintf(w, `<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult>`+
+	_, _ = fmt.Fprintf(w, `<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult>`+
 		`<Arn>arn:aws:iam::%[1]s:user/example</Arn><UserId>AIDAEXAMPLE</UserId><Account>%[1]s</Account>`+
 		`</GetCallerIdentityResult><ResponseMetadata><RequestId>00000000-0000-0000-0000-000000000000</RequestId>`+
 		`</ResponseMetadata></GetCallerIdentityResponse>`, f.account)

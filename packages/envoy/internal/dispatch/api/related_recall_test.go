@@ -309,7 +309,8 @@ func recallOldSearch(ctx context.Context, srv *server, project, text string) ([]
 // recallOldKeywordSearch is the old query's search with no preparation: nothing for a text with no
 // word or a query of stopwords alone, else search's own keyword search (runKeywordSearch) under
 // the normal statement bound. It ranks by BM25 over search_items, which the database measured must
-// hold filled, not by the weighted statement runFusedSearch ran.
+// hold filled, not by the weighted statement runFusedSearch ran. It runs past every route, so its
+// context is given the viewer its transaction reads (snapshotViewerOf), as its parameters name it.
 func recallOldKeywordSearch(ctx context.Context, srv *server, project, text string) ([]displaymodel.SearchResult, error) {
 	query := recallOldQuery(text)
 	if query == "" {
@@ -322,7 +323,7 @@ func recallOldKeywordSearch(ctx context.Context, srv *server, project, text stri
 	if nodes == 0 {
 		return nil, nil
 	}
-	response, err := srv.runKeywordSearch(ctx, searchParameters{text: query, project: project, limit: suggestionSearchDepth, viewer: everyProjectViewer}, searchStatementBound)
+	response, err := srv.runKeywordSearch(withHeldViewer(ctx, everyProjectViewer), searchParameters{text: query, project: project, limit: suggestionSearchDepth, viewer: everyProjectViewer}, searchStatementBound)
 	return response.Results, err
 }
 
@@ -365,7 +366,7 @@ func recallNewSearch(ctx context.Context, srv *server, project string, picked re
 	if picked.NoLexemes || len(picked.Terms) == 0 {
 		return nil, nil
 	}
-	response, err := srv.relatedSearch(ctx, srv.deps.Store.Pool, relatedKeywordStatement, project, everyProjectViewer, picked, nil, nil)
+	response, err := srv.relatedSearch(ctx, srv.deps.Store.Pool, relatedKeywordStatement, project, everyProjectViewer, picked, nil, false, nil)
 	return response.Results, err
 }
 
@@ -396,7 +397,7 @@ func (item recallItem) String() string { return item.owner + "(" + item.kind + "
 // one item per owner, open issues first, then other items on open owners, then everything a
 // done issue owns, and the best three of those.
 func recallListed(ctx context.Context, srv *server, project, query string, results []displaymodel.SearchResult) []recallItem {
-	suggestions := &model.Suggestions{}
+	suggestions := &displaymodel.Suggestions{}
 	srv.fillRelatedItems(ctx, relatedInput{project: project, source: suggestionSource{kind: "issue", issueKey: query}}, results, suggestions)
 	listed := make([]recallItem, 0, len(suggestions.Related))
 	for _, item := range suggestions.Related {

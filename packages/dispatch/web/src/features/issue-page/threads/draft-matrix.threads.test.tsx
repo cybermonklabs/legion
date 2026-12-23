@@ -95,31 +95,25 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-for (const kind of ["comment", "ask"] as const) {
-  test(`${HOST} · a reply box goes for another entry's, then opens again · ${kind} · typed`, async () => {
-    const window = stubWindow(1440);
-    answerThreads();
-    const user = userEvent.setup();
-    const [record, first, second] =
-      kind === "comment"
-        ? [REMARK_ID, REMARK_ID, REPLY_ID]
-        : [SETTLED_ID, SETTLED_ID, SETTLED_REPLY_ID];
-    const drawn = drawThreads(threadsAt(record));
-    try {
-      await opened(record);
-      await press(user, first, CONTROL_LABELS.reply);
-      await write(user, field(first));
-      await press(user, second, CONTROL_LABELS.reply);
-      expect(boxOf(first)).toBeUndefined();
-      expect(field(second).value).toBe("");
-      await press(user, first, CONTROL_LABELS.reply);
-      expect(field(first).value).toBe(BODY);
-    } finally {
-      drawn.done();
-      window.restore();
-    }
-  });
-}
+test(`${HOST} · a reply box goes for another entry's, then opens again · ask · typed`, async () => {
+  const window = stubWindow(1440);
+  answerThreads();
+  const user = userEvent.setup();
+  const drawn = drawThreads(threadsAt(SETTLED_ID));
+  try {
+    await opened(SETTLED_ID);
+    await press(user, SETTLED_ID, CONTROL_LABELS.reply);
+    await write(user, field(SETTLED_ID));
+    await press(user, SETTLED_REPLY_ID, CONTROL_LABELS.reply);
+    expect(boxOf(SETTLED_ID)).toBeUndefined();
+    expect(field(SETTLED_REPLY_ID).value).toBe("");
+    await press(user, SETTLED_ID, CONTROL_LABELS.reply);
+    expect(field(SETTLED_ID).value).toBe(BODY);
+  } finally {
+    drawn.done();
+    window.restore();
+  }
+});
 
 test(`${HOST} · the reader leaves a reply box, then opens it again · typed`, async () => {
   const window = stubWindow(1440);

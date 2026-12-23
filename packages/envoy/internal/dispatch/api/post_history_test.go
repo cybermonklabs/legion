@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -271,7 +272,7 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 			read: func(t *testing.T, id string) pendingAttemptsRead {
 				t.Helper()
 				rows, err := database.Pool.Query(ctx, `
-					select `+commentDeliveryColumns+` from comment_deliveries where comment_id = $1 and state = 'pending'
+					select `+inboxsql.CommentDeliveryColumns+` from comment_deliveries where comment_id = $1 and state = 'pending'
 				`, id)
 				if err != nil {
 					t.Fatalf("read the pending attempts of comment %s: %v", id, err)

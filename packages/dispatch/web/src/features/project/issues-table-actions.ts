@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import {
   ApiError,
@@ -13,7 +13,7 @@ import { mergeIssue } from "../../api/issue-cache";
 import { everyAdvancesIssue, issueListingQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
-import type { IssueSummary, UpdateIssueInput } from "../../api/types";
+import type { IssueSummary, StatusChangeInput, UpdateIssueInput } from "../../api/types";
 import {
   actionWriteBegins,
   holdHandOff,
@@ -24,14 +24,12 @@ import { issueProject } from "../../lib/issue-key";
 import { newSendKey } from "../../lib/send-key";
 import { settledWithLimit } from "../../lib/settled";
 import {
-  cardHasOpenChild,
   dryRunStatusChange,
   isParentStatusConflict,
-  optionInput,
 } from "../issue/parent-status/useParentStatusMove";
 import { retriesUnderItsKey, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { plainWrite, useWrites } from "../writes/write-store";
-import { IN_WORK_STATUSES, statusText } from "./board-model";
+import { statusText } from "./board-model";
 import type { TableAction } from "./issues-table-action-storage";
 import { type IssueListing, listingName } from "./issues-table-data";
 import { WRITES_IN_FLIGHT } from "./issues-table-limits";
@@ -58,8 +56,6 @@ interface DuplicateEpic {
   keys: readonly string[];
   title: string;
   message: string;
-  /** The reader said yes to the new epic's move into work before its first create. */
-  intoWork?: true;
 }
 /** An action waiting on the reader's yes, with everything the dialog says and does. */
 interface Confirmation {
@@ -69,20 +65,16 @@ interface Confirmation {
   changes?: readonly string[];
   confirmLabel: string;
   run: () => void;
-  /** Told of a Cancel, an Escape or a press on the backdrop, beside the dialog closing: what a
-   *  Finish that waits on the answer hears. */
-  cancel?: () => void;
   /** Which press opened the question, where the List's confirm of it arms a hand-off there too
    *  (`IssuesTable`), so the going of what the action takes away is the reader's doing. `"bar"`:
-   *  a press on the selection bar's own actions - its Move to epic (`askTarget`), its Start next
-   *  over a selection larger than the page, and its New epic from these, through the name dialog -
-   *  whose confirm arms the bar's hand-off at the bar's root. `"merge"`: an epic group's Merge…
-   *  (`askMerge`), whose confirm arms it at the group's Epic actions. A Finish's question
-   *  (`askOnFinish`) has none. */
+   *  a press on the selection bar's own actions - its Move to epic (`askTarget`) and its Start
+   *  next over a selection larger than the page - whose confirm arms the bar's hand-off at the
+   *  bar's root. `"merge"`: an epic group's Merge… (`askMerge`), whose confirm arms it at the
+   *  group's Epic actions. */
   origin?: "bar" | "merge";
 }
-/** What a question says, before the page knows what its yes and its Cancel do. */
-type Question = Omit<Confirmation, "cancel" | "origin" | "run">;
+/** What a question says, before the page knows what its yes does. */
+type Question = Omit<Confirmation, "origin" | "run">;
 /** What an action that moves issues under an epic is, as the question it asks says it: what the
  *  action does (`lead`), said before the question's own sentences, and its name; and which press
  *  began it (`origin`), which the question it asks carries (`Confirmation`'s `origin`). */
@@ -106,34 +98,31 @@ export const ISSUES_NOT_LOADED = "Could not load issues.";
 const mergeReason = (into: string, title: string) =>
   `Merged into ${into} (“${title}”) from the issues table.`;
 
-/** The status change that takes an epic into work with each parent above it that is not in work
- *  (`include_parent`): what an action sends before it moves issues under an epic the rule needs in
- *  work (D12). */
-const INTO_WORK = optionInput("in_progress", "include_parent");
+/** The status change that reopens an epic: the epic to In progress. Dispatch moves each closed
+ *  issue above it, in a project that `DISPATCH_PARENT_STATUS_RULE_PROJECTS` lists, to In progress
+ *  in the same write, so the body names no option. What an action sends before it moves an open
+ *  issue under a done epic, which Dispatch refuses. */
+const REOPEN: StatusChangeInput = { status: "in_progress" };
 
-/** Whether moving `moving` under `target` needs `target` in work first: an issue in work under an
- *  epic that is not in work, or any open issue under a done epic. A new epic, which is no issue
- *  yet, is `undefined`: it is not in work. */
-function targetMustMove(
-  target: Pick<IssueSummary, "status"> | undefined,
+/** Whether moving `moving`, open issues, under `target` needs `target` reopened first: the epic
+ *  is done and at least one issue moves under it. Dispatch refuses an open issue under a closed
+ *  one, and an epic at any open status takes any open issue. */
+function mustReopen(
+  target: Pick<IssueSummary, "status">,
   moving: readonly Pick<IssueSummary, "status">[]
 ): boolean {
-  if (target?.status === "done") return moving.length > 0;
-  return (
-    (target === undefined || !IN_WORK_STATUSES.has(target.status)) &&
-    moving.some((issue) => IN_WORK_STATUSES.has(issue.status))
-  );
+  return target.status === "done" && moving.length > 0;
 }
 
 /** The steps of an interrupted action that Finish decides afresh rather than sending again: the
- *  move of its epic into work, which the guard makes or finds it need not (`intoWorkOnFinish`),
- *  and a merge's close of its source, which `closeMerge` sends only once no issue is open under
- *  the source (`refuseHeldClose`). Every other step is a write Finish sends again once the kind's
- *  guard, where it has one, lets it through (`resendsStep`). */
+ *  reopen of its epic, which Finish never sends again (its guard refuses a done epic instead,
+ *  `mergeGuard`), and a merge's close of its source, which `closeMerge` sends only once no issue
+ *  is open under the source (`refuseHeldClose`). Every other step is a write Finish sends again
+ *  once the kind's guard, where it has one, lets it through (`resendsStep`). */
 function afreshSteps(record: TableAction): readonly string[] {
   return record.kind === "merge" && record.source !== undefined
-    ? ["intoWork", record.source]
-    : ["intoWork"];
+    ? ["reopen", record.source]
+    : ["reopen"];
 }
 
 /** Whether Finish sends the refused write of a step of `record` again: every step but those it
@@ -154,14 +143,12 @@ function sourceClosed(current: readonly IssueSummary[], source: string): boolean
 interface ResumableAction {
   describe: (record: TableAction) => string;
   /**
-   * The one guard of every parent write and every move into work that Finish and `resume` make
-   * (D12: the table asks whatever the setting). From the listing `current`, and the dry run of the
-   * epic's move into work where the listing shows the epic out of work, it decides whether the
-   * moves the action still makes need its epic in work. Where they do, it asks the action's own
-   * question, and on a yes makes that move into work. It refuses an epic the kind refuses, and
-   * answers false for a Cancel, or for the table going away while it asks, with nothing written
-   * and the action left to finish. Answering true, it has dropped the refused writes of the steps
-   * Finish decides afresh (`afreshSteps`) from Pending changes.
+   * The one guard of every parent write that Finish and `resume` make. From the listing
+   * `current`, it refuses an epic the kind refuses - one gone or done while the action still moves
+   * an open issue under it, since Dispatch refuses an open issue under a closed one and Finish
+   * never reopens an epic unasked - and else goes on at once, asking nothing. Going on, it drops
+   * the refused writes of the steps Finish decides afresh (`afreshSteps`) from Pending changes and
+   * answers true; it answers false, with nothing written, for an action no longer in hand.
    *
    * Its callers, each before the writes it guards:
    * - `finish`, before it sends any refused write of the action again (`recovery.settle`);
@@ -169,12 +156,13 @@ interface ResumableAction {
    * - New epic's `resume`, before it adopts the issues.
    * Start next's rank writes change no parent and no status, so it has no guard (`null`): Finish
    * reads no listing for it and sends its refused writes again unasked. No other path of this file
-   * finishes an action, and the table has no undo: the first runs (`moveTo`, `askMerge`,
-   * `newEpic`) ask before their own first write.
+   * finishes an action, and the table has no undo: the first runs of Move to epic and Merge
+   * (`moveTo`, `askMerge`) ask to reopen a done epic before their own first write, and New epic
+   * (`newEpic`) makes its epic in triage, which holds any open issue.
    */
-  guard: ((record: TableAction, current: readonly IssueSummary[]) => Promise<boolean>) | null;
-  /** Finishes the action, and answers whether it did: false where the reader cancelled the
-   *  question its guard asks, which wrote nothing, so the action stays to be finished. */
+  guard: ((record: TableAction, current: readonly IssueSummary[]) => boolean) | null;
+  /** Finishes the action, and answers whether it did: false where its guard found the action no
+   *  longer in hand, with nothing written. */
   resume: (record: TableAction, current: readonly IssueSummary[]) => Promise<boolean>;
 }
 
@@ -217,11 +205,6 @@ export function useIssueTableActions({
   const [unansweredEpic, setUnansweredEpic] = useState<string>();
   const [naming, setNaming] = useState<EpicNaming>();
   const [confirming, setConfirming] = useState<Confirmation>();
-  /** Answers the question a Finish waits on (`askOnFinish`) while it is open. */
-  const answering = useRef<((yes: boolean) => void) | undefined>(undefined);
-  // The table going away ends the question a Finish waits on, as a Cancel does: the Finish ends,
-  // with nothing more written, rather than wait on a dialog nobody can see.
-  useEffect(() => () => answering.current?.(false), []);
   // The press the action in hand began under (`perform`), else null: each write the action
   // begins counts that press's bound from there (`actionWriteBegins`), so the press stays live
   // while its action writes, however many writes it makes.
@@ -452,39 +435,32 @@ export function useIssueTableActions({
   };
   /** The table's rows of `keys`, as it last read them. */
   const listed = (keys: readonly string[]) => issues.filter((issue) => keys.includes(issue.key));
-  /** Which of `rows` are in work, as the question says it: `CORE-1 “…” is in work`. */
-  const inWorkOf = (rows: readonly IssueSummary[]) => {
-    const working = rows
-      .filter((issue) => IN_WORK_STATUSES.has(issue.status))
-      .map(({ key }) => key);
-    return `${named(working)} ${working.length === 1 ? "is" : "are"} in work`;
-  };
-  /** Sends the status change the reader said yes to: `epic` into work, with each parent above it
-   *  that is not (`INTO_WORK`), before the moves it lets in. Its key is a step of the action `id`,
-   *  so Finish waits on it, and where it was refused or stopped makes it afresh (`afreshSteps`). */
-  const moveIntoWork = async (epic: string, id?: string) => {
+  /** Sends the reopen the reader said yes to: `epic` to In progress (`REOPEN`), with each closed
+   *  issue above it that Dispatch moves in the same write, before the moves it lets in. Its key is
+   *  a step of the action `id` (`reopen`), so Finish waits on it, and where it was refused or
+   *  stopped never sends it again (`afreshSteps`). */
+  const reopenEpic = async (epic: string, id?: string) => {
     const write = newSendKey();
-    recovery.record({ intoWork: write }, id);
+    recovery.record({ reopen: write }, id);
     try {
       const answer = await request(
-        statusChangeRequest(epic, INTO_WORK),
-        `Move ${epic} into work from the issues table`,
+        statusChangeRequest(epic, REOPEN),
+        `Reopen ${epic} from the issues table`,
         epic,
         write
       );
       if (answer !== null) mergeIssue(client, answer.issue);
     } catch (error) {
       // A change the reader stopped in Pending changes may have been made, which its words say in
-      // place of the error's own, a composer's. Finish makes a step of an action again: it checks
-      // the epic again and asks before it moves it. A Retry in Pending changes would send the move
-      // past those checks.
-      const what = `the move of ${epic} into work`;
+      // place of the error's own, a composer's. Finish never sends the reopen again: it reads the
+      // epic again, and refuses to move an issue under it while it is done (`mergeGuard`).
+      const what = `the reopen of ${epic}`;
       const why =
         error instanceof SendStoppedError
           ? id === undefined
             ? `${stoppedWriteNote(what, "made", { method: "POST", stopped: error })} Retry it in Pending changes.`
             : stoppedWriteNote(what, "made", {
-                anew: `Finish the interrupted action: it checks ${epic} again and asks before it moves it.`,
+                anew: `Finish the interrupted action: it reads ${epic} again, and moves no issue under it while it is done.`,
               })
           : error instanceof Error
             ? error.message
@@ -493,64 +469,63 @@ export function useIssueTableActions({
     }
   };
   /**
-   * The question `askTarget` asks before the moves of `rows` under the epic `target` (D12), from
-   * the dry run of the epic's move into work (`INTO_WORK`): undefined where that finds the rule
-   * needs no move. The dry run reads the epic as Dispatch holds it now, which the listing may be
-   * behind. The question lists each change the dry run names; `action.lead` is said before its
-   * own sentences.
+   * The question `askTarget` asks before the moves of `rows` under the epic `target`, from the dry
+   * run of its reopen (`REOPEN`): undefined where that finds the epic open, since an open epic
+   * takes any open issue. The dry run reads the epic as Dispatch holds it now, which the listing
+   * may be behind. The question lists each change the dry run names; `action.lead` is said before
+   * its own sentences.
    */
   const targetQuestion = async (
     target: string,
     rows: readonly IssueSummary[],
     action: TargetAction
   ): Promise<Question | undefined> => {
-    const answer = await dryRunStatusChange(client, target, INTO_WORK);
-    const changed = answer.changed ?? [];
-    if (changed.length === 0 || !targetMustMove(answer.issue, rows)) return undefined;
+    const answer = await dryRunStatusChange(client, target, REOPEN);
+    if (!mustReopen(answer.issue, rows)) return undefined;
     const { key, title } = answer.issue;
-    const done = answer.issue.status === "done";
-    const why = done
-      ? `The epic ${key} “${title}” is done. A done epic holds no open issue.`
-      : `${inWorkOf(rows)}, and the epic ${key} “${title}” is not. An epic stays in work while an issue under it is in work.`;
     return {
-      title: done ? `Reopen ${key} too?` : `Move ${key} into work too?`,
-      body: [action.lead, why, `Before the ${action.noun}, Dispatch makes these changes:`]
+      title: `Reopen ${key} too?`,
+      body: [
+        action.lead,
+        `The epic ${key} “${title}” is done. A done epic holds no open issue.`,
+        `Before the ${action.noun}, Dispatch makes these changes:`,
+      ]
         .filter((sentence) => sentence !== undefined)
         .join(" "),
-      // A dry run's entries carry no issue: the epic is the answer's own, and a parent above it
-      // is named as the listing holds it, or by its key alone.
-      changes: changed.map((entry) => {
-        const known =
-          entry.key === key ? title : issues.find((issue) => issue.key === entry.key)?.title;
+      // A dry run's entries carry no issue: the epic is the answer's own, and each closed issue
+      // above it that the reopen moves comes after it, which the reader may never have seen, so
+      // its line says it stands above the epic. It is named as the page holds it, or by its key
+      // alone.
+      changes: (answer.changed ?? []).map((entry) => {
+        const moves = `moves to ${statusText(entry.status)}`;
+        if (entry.key === key) return `${key} “${title}” ${moves}`;
+        const known = issues.find((issue) => issue.key === entry.key)?.title;
         const issue = known === undefined ? entry.key : `${entry.key} “${known}”`;
-        return `${issue} moves to ${statusText(entry.status)}`;
+        return `${issue}, above ${key}, ${moves}`;
       }),
-      confirmLabel: done ? "Reopen it too" : "Move into work too",
+      confirmLabel: "Reopen it too",
     };
   };
-  /** What the table says where the dry run of `target`'s move into work was not answered. */
-  const checkFailed = (target: string, error: unknown) =>
-    `Nothing moved: Dispatch could not check ${target}. ${apiErrorMessage(error, "The page could not reach Dispatch.")}`;
   /**
-   * Starts an action that moves the issues `moving` under the epic `target` (D12). Where Dispatch's
-   * rule needs the epic in work first, the page sends the dry run of its move into work and asks
-   * one question (`targetQuestion`): a yes is `go(true)`, which makes that status change before
-   * the action's own writes, and a Cancel writes nothing. Where the rule needs nothing, as the
-   * dry run finds the epic too, it is `go(false)` at once, and where only the dry run's answer
-   * says so, `go(false, press)`: the action that follows that answer is the doing of the press
-   * that asked for the dry run (`pressOfWrite`), whatever the reader has pressed since.
+   * Starts an action that moves the issues `moving` under the epic `target`. Dispatch refuses an
+   * open issue under a closed epic, so where the epic is done, the page sends the dry run of its
+   * reopen and asks one question (`targetQuestion`): a yes is `go(true)`, which reopens the epic
+   * before the action's own writes, and a Cancel writes nothing. Where the listing holds the epic
+   * open, it is `go(false)` at once, with no dry run, and where only the dry run's answer finds it
+   * open, `go(false, press)`: the action that follows that answer is the doing of the press that
+   * asked for the dry run (`pressOfWrite`), whatever the reader has pressed since.
    */
   const askTarget = (
     target: string,
     moving: readonly string[],
     action: TargetAction,
-    go: (intoWork: boolean, press?: WritePress) => void
+    go: (reopen: boolean, press?: WritePress) => void
   ) => {
     const rows = listed(moving);
     const held = issues.find((issue) => issue.key === target);
     // An epic the listing no longer holds may have closed since it was picked, which only the dry
     // run can tell: the table's open listing leaves a closed issue out.
-    if (held === undefined ? rows.length === 0 : !targetMustMove(held, rows)) {
+    if (held === undefined ? rows.length === 0 : !mustReopen(held, rows)) {
       go(false);
       return;
     }
@@ -566,77 +541,22 @@ export function useIssueTableActions({
       },
       (error: unknown) => {
         setBusy(false);
-        setNotice({ kind: "error", text: checkFailed(target, error) });
+        // The dry run of the reopen was not answered.
+        setNotice({
+          kind: "error",
+          text: `Nothing moved: Dispatch could not check ${target}. ${apiErrorMessage(error, "The page could not reach Dispatch.")}`,
+        });
       }
     );
   };
-  /** Puts `question` to the reader while a Finish of the action `id` holds the table busy, and
-   *  answers their yes: false for a Cancel, or for the table going away while it asks. */
-  const askOnFinish = async (id: string, question: Question): Promise<boolean> => {
-    if (!recovery.active(id)) return false;
-    const answer = Promise.withResolvers<boolean>();
-    answering.current = answer.resolve;
-    setConfirming({
-      ...question,
-      cancel: () => answer.resolve(false),
-      run: () => answer.resolve(true),
-    });
-    const yes = await answer.promise;
-    answering.current = undefined;
-    return yes;
-  };
-  /** Whether a Finish of `record` goes on past its guard's question `question`, where there is
-   *  one (`askOnFinish`): false for a Cancel, for the table going away while it asks, or for the
-   *  action no longer in hand, with nothing written. Going on, it first drops the refused writes
-   *  of the steps Finish decides afresh (`afreshSteps`) from Pending changes. */
-  const goOnFinish = async (
-    record: TableAction,
-    question: Question | undefined
-  ): Promise<boolean> => {
-    if (question !== undefined && !(await askOnFinish(record.id, question))) return false;
+  /** Whether a Finish of `record` goes on past its guard: false for the action no longer in hand,
+   *  with nothing written. Going on, it first drops the refused writes of the steps Finish decides
+   *  afresh (`afreshSteps`) from Pending changes. */
+  const goOnFinish = (record: TableAction): boolean => {
     if (!recovery.active(record.id)) return false;
     recovery.discard(record.id, afreshSteps(record));
     return true;
   };
-  /**
-   * The guard's part for an epic that exists (`ResumableAction.guard`): whether a Finish of
-   * `record` goes on to move `rows` under the epic `target`, which the listing holds as `epic`.
-   * Where the listing shows the rule needs nothing, it goes on at once, with no dry run. Else it
-   * sends the dry run of the epic's move into work, and where that finds a change, asks
-   * `askTarget`'s question (`goOnFinish`): a Cancel, or the table going away while it asks, is
-   * false, with nothing written. Going on, it first drops the refused writes of the steps Finish
-   * decides afresh (`afreshSteps`), then on a yes makes the epic's move into work
-   * (`moveIntoWork`) as a step of the action. Called by merge's guard and New epic's.
-   */
-  const intoWorkOnFinish = async (
-    record: TableAction,
-    target: string,
-    epic: Pick<IssueSummary, "status"> | undefined,
-    rows: readonly IssueSummary[],
-    action: TargetAction
-  ): Promise<boolean> => {
-    let question: Question | undefined;
-    if (targetMustMove(epic, rows)) {
-      try {
-        question = await targetQuestion(target, rows, action);
-      } catch (error) {
-        throw new Error(checkFailed(target, error), { cause: error });
-      }
-    }
-    if (!(await goOnFinish(record, question))) return false;
-    if (question !== undefined) await moveIntoWork(target, record.id);
-    return true;
-  };
-  /** The question New epic asks before its create where an issue it moves is in work (D12), from
-   *  the listing: the epic is no issue yet, so no dry run can name its changes. `name` is the
-   *  epic as the question calls it. Its first run asks it, and its guard asks it again before a
-   *  refused create goes again. */
-  const newEpicQuestion = (name: string, rows: readonly IssueSummary[]): Question => ({
-    title: `Move ${name} into work too?`,
-    body: `${inWorkOf(rows)}, and a new epic is not. An epic stays in work while an issue under it is in work. Dispatch makes the epic and then makes this change:`,
-    changes: [`${name} moves to ${statusText("in_progress")}`],
-    confirmLabel: "Move into work too",
-  });
   const moveTo = (keys: readonly string[], epic: string | null) => {
     const open = openSelected(keys);
     const skipped = skippedClosed(keys.length - open.length);
@@ -655,12 +575,12 @@ export function useIssueTableActions({
       (epic === null
         ? `Took ${named(open)} out of ${open.length === 1 ? "its epic" : "their epics"}.`
         : `Moved ${named(open)} to the epic “${titleOf(epic)}”.`) + skipped;
-    const move = (intoWork: boolean, press?: WritePress) =>
+    const move = (reopen: boolean, press?: WritePress) =>
       void perform(
         said,
         open,
         async () => {
-          if (intoWork && epic !== null) await moveIntoWork(epic);
+          if (reopen && epic !== null) await reopenEpic(epic);
           return apply(open.map((key) => ({ key, input: { parent: epic } })));
         },
         { press }
@@ -754,21 +674,16 @@ export function useIssueTableActions({
     }
     runQueued(queued);
   };
-  /** `title` is the name the reader gave, `force` makes the epic past a near copy Dispatch named,
-   *  `intoWork` is the reader's yes to the new epic's move into work, which the action asks for
-   *  before its create where an issue it moves is in work (D12), and `origin` says the name came
-   *  from the dialog the bar's New epic from these opened, so that question is the bar's. */
+  /** `title` is the name the reader gave, and `force` makes the epic past a near copy Dispatch
+   *  named. The epic is made in triage, which holds any open issue, so the action asks nothing
+   *  before its create. */
   const newEpic = async (
     keys: readonly string[],
     {
       force = false,
-      intoWork,
-      origin,
       title: chosenTitle,
     }: {
       readonly force?: boolean;
-      readonly intoWork?: true;
-      readonly origin?: "bar";
       readonly title?: string;
     } = {}
   ) => {
@@ -793,18 +708,7 @@ export function useIssueTableActions({
     // anyway's own press never disables it under the focus: its going walks the focus back over
     // the main content from where the notice stood (`IssuesTable`).
     setDuplicateEpic(undefined);
-    const rows = listed(open);
-    if (intoWork === undefined && targetMustMove(undefined, rows)) {
-      setConfirming({
-        ...newEpicQuestion(`“${title}”`, rows),
-        origin,
-        run: () => void newEpic(keys, { force, intoWork: true, title }),
-      });
-      return;
-    }
-    // The title goes with the record: a Finish whose create was refused asks this run's question
-    // again, before the epic has a key.
-    const record = recovery.begin({ kind: "newEpic", keys: open, title });
+    const record = recovery.begin({ kind: "newEpic", keys: open });
     const key = newSendKey();
     recovery.record({ create: key }, record.id);
     await perform(
@@ -845,8 +749,6 @@ export function useIssueTableActions({
           return undefined;
         }
         mergeIssue(client, epic);
-        if (intoWork) await moveIntoWork(epic.key, record.id);
-        if (!recovery.active(record.id)) return undefined;
         const changed = await apply(
           open.map((key) => ({ key, input: { parent: epic.key } })),
           record.id
@@ -860,7 +762,7 @@ export function useIssueTableActions({
           const refused = writes.rows().find((row) => row.key === key);
           if (refused) writes.discard(refused.id);
           recovery.dismiss();
-          setDuplicateEpic({ keys, title, message: error.message, intoWork });
+          setDuplicateEpic({ keys, title, message: error.message });
         },
       }
     );
@@ -879,18 +781,21 @@ export function useIssueTableActions({
   };
   /**
    * Refuses the close of a merge's source `source` while an issue the merge does not move is open
-   * under it: the table reads its own project alone, and a child can be in another project.
-   * `current` is the listing read just before the close. Its row of the source counts the source's
-   * children in every project (`progress.children`), so only where that row shows one not done
-   * does the page send the dry run of the source's close. Dispatch answers that dry run as the
-   * rule is on, whatever its setting, and its `409 PARENT_STATUS_CONFLICT` names each issue that
-   * holds the close: the refusal names each one with its project. A dry run that is not answered
-   * refuses the close too. Either refusal comes before the merge's reason, with nothing written.
-   * Its one caller is `closeMerge`, before its first write.
+   * below it: the table reads its own project alone, and a child, or an issue below a closed
+   * child, can be in another project. `current` is the listing read just before the close. Its
+   * row of the source counts the source's children in every project (`progress.children`), but
+   * not the issues below them, so a row that shows every child done cannot tell whether an open
+   * issue stands below a closed one. So wherever that row counts a child, done or not, the page
+   * sends the dry run of the source's close; only a source with no child, which nothing below can
+   * hold, closes with no dry run. Dispatch answers that dry run as the rule would, whether or not
+   * the source's project keeps the rule, and its `409 PARENT_STATUS_CONFLICT` names each open
+   * issue below the source that holds the close: the refusal names each one with its project. A
+   * dry run that is not answered refuses the close too. Either refusal comes before the merge's
+   * reason, with nothing written. Its one caller is `closeMerge`, before its first write.
    */
   const refuseHeldClose = async (source: string, current: readonly IssueSummary[]) => {
     const row = current.find((issue) => issue.key === source);
-    if (row === undefined || !cardHasOpenChild(row)) return;
+    if (row === undefined || (row.progress.children?.total ?? 0) === 0) return;
     try {
       await dryRunStatusChange(client, source, { status: "done" });
     } catch (error) {
@@ -965,14 +870,14 @@ export function useIssueTableActions({
   const mergeLead = (from: string, into: string, moving: number) =>
     `${moving} open ${moving === 1 ? "issue moves" : "issues move"} from ${from} “${titleOf(from)}” to ${into} “${titleOf(into)}”, and ${from} closes as done.`;
   /** What a merge is about to do, in the page, before any write: a merge closes an issue, so
-   *  it is the one table action that asks whatever the input device. Where the target must go
-   *  into work first, that question is the one the merge asks. */
+   *  it is the one table action that asks whatever the input device. Where the target is done,
+   *  the question to reopen it is the one the merge asks. */
   const askMerge = (from: string, into: string) => {
     if (!canBegin()) return;
     const members = mergeMembers(issues, from);
     const lead = mergeLead(from, into, members.length);
-    askTarget(into, members, { lead, noun: "merge", origin: "merge" }, (intoWork) => {
-      if (intoWork) void mergeEpic(from, into, true);
+    askTarget(into, members, { lead, noun: "merge", origin: "merge" }, (reopen) => {
+      if (reopen) void mergeEpic(from, into, true);
       else
         setConfirming({
           title: "Merge this epic?",
@@ -983,7 +888,7 @@ export function useIssueTableActions({
         });
     });
   };
-  const mergeEpic = (from: string, into: string, intoWork = false) => {
+  const mergeEpic = (from: string, into: string, reopen = false) => {
     if (!canBegin()) return;
     // The issues under the source as the table lists them, and the source, which closes: the run
     // reads the listing afresh and names any other issue it moves as it sends its write (`apply`).
@@ -993,7 +898,7 @@ export function useIssueTableActions({
       const members = mergeMembers(descendants, from);
       const record = recovery.begin({ kind: "merge", keys: members, source: from, target: into });
       try {
-        if (intoWork) await moveIntoWork(into, record.id);
+        if (reopen) await reopenEpic(into, record.id);
         await apply(
           members.map((key) => ({ key, input: { parent: into } })),
           record.id
@@ -1018,54 +923,37 @@ export function useIssueTableActions({
     );
   /**
    * New epic's guard (`ResumableAction.guard`). An epic the page knows the key of is refused where
-   * the listing holds it gone or closed, and otherwise goes through `intoWorkOnFinish`. One whose
-   * create has not landed has no key, so no dry run: where its refused create still stands in
-   * Pending changes, the guard asks the first run's question (`newEpicQuestion`) from the listing
-   * before the create goes again, and on a yes sends the create (`recovery.settle`), then moves the
-   * new epic into work. A create the reader discarded, or one whose key never reached the page, is
-   * refused.
+   * the listing holds it gone or closed. One whose create has not landed has no key: where its
+   * refused create still stands in Pending changes, Finish sends the create again with the
+   * action's other refused writes, since the epic is made in triage and asks nothing. A create the
+   * reader discarded, or one whose key never reached the page, is refused.
    */
-  const newEpicGuard = async (record: TableAction, current: readonly IssueSummary[]) => {
-    const adopting = adoptionsOf(record, current);
-    const unknownKey =
-      "The created epic's key is still unknown. Retry its creation in Pending changes before finishing adoption.";
+  const newEpicGuard = (record: TableAction, current: readonly IssueSummary[]) => {
     if (!record.target) {
       if (record.writes.create === undefined)
         throw new Error(
           "The epic was never created: its creation was discarded. Nothing has been adopted. Dismiss this action and make the epic again."
         );
-      if (!recovery.refused(record.id).includes("create")) throw new Error(unknownKey);
-      const name = record.title === undefined ? "the new epic" : `“${record.title}”`;
-      const question = targetMustMove(undefined, adopting)
-        ? newEpicQuestion(name, adopting)
-        : undefined;
-      if (!(await goOnFinish(record, question))) return false;
-      // With no issue in work, the create goes again with the action's other refused writes.
-      if (question === undefined) return true;
-      // The create goes again from Pending changes, a write of this action's all the same, which
-      // counts the bound of the press the action began under as it is sent (`settle`).
-      await recovery.settle(record, (step) => step === "create", actionPress.current);
-      if (!recovery.active(record.id)) return false;
-      const made = recovery.current.current?.target;
-      if (made === undefined) throw new Error(unknownKey);
-      await moveIntoWork(made, record.id);
-      return true;
+      if (!recovery.refused(record.id).includes("create"))
+        throw new Error(
+          "The created epic's key is still unknown. Retry its creation in Pending changes before finishing adoption."
+        );
+      return goOnFinish(record);
     }
     const epic = current.find((issue) => issue.key === record.target);
     if (!epic || epic.status === "done")
       throw new Error(
         `The created epic ${record.target} is unavailable or closed. The selected issues have not been adopted.`
       );
-    return intoWorkOnFinish(record, epic.key, epic, adopting, { noun: "move" });
+    return goOnFinish(record);
   };
   /**
    * Merge's guard (`ResumableAction.guard`). The moves a merge still makes are the refused moves
    * Finish sends again and, while the source is open, the move of each issue left under it
-   * (`mergeMembers`). A target done or gone while one of those needs it in work is refused, as
-   * New epic's guard refuses a closed epic, rather than reopened unasked; one out of work goes
-   * through `intoWorkOnFinish`, with the merge's own question.
+   * (`mergeMembers`). A target done or gone while one of those remains is refused, as New epic's
+   * guard refuses a closed epic, rather than reopened unasked; an open target goes on at once.
    */
-  const mergeGuard = async (record: TableAction, current: readonly IssueSummary[]) => {
+  const mergeGuard = (record: TableAction, current: readonly IssueSummary[]) => {
     const source = record.source ?? "";
     const into = record.target ?? "";
     const left = sourceClosed(current, source) ? [] : mergeMembers(current, source);
@@ -1074,14 +962,11 @@ export function useIssueTableActions({
     const wanted = new Set([...left, ...resent]);
     const moving = current.filter((issue) => issue.status !== "done" && wanted.has(issue.key));
     const target = current.find((issue) => issue.key === into);
-    if (targetMustMove(target, moving) && (target === undefined || target.status === "done"))
+    if (moving.length > 0 && (target === undefined || target.status === "done"))
       throw new Error(
         `The target epic ${into} is unavailable or closed. The source epic ${source} remains open, and its issues have not moved to it.`
       );
-    return intoWorkOnFinish(record, into, target, moving, {
-      lead: mergeLead(source, into, moving.length),
-      noun: "merge",
-    });
+    return goOnFinish(record);
   };
 
   const kinds: Record<TableAction["kind"], ResumableAction> = {
@@ -1090,7 +975,7 @@ export function useIssueTableActions({
         `New epic${record.target ? ` ${record.target}` : ""}: ${record.keys.join(", ")} are not yet adopted. Finish checks which open issues still need to move.`,
       guard: newEpicGuard,
       resume: async (record, current) => {
-        if (!(await newEpicGuard(record, current))) return false;
+        if (!newEpicGuard(record, current)) return false;
         // Finish reads the record once the create has gone again, so by here the guard has
         // refused an epic with no key, and `record.target` names the epic.
         await apply(
@@ -1125,12 +1010,12 @@ export function useIssueTableActions({
         const source = record.source ?? "";
         // A source closed since leaves no move to make and no guard to run, so the refused writes
         // of the steps Finish decides afresh are dropped here, as the guard drops them where it
-        // answers true: a Retry of the move into work would need no merge.
+        // answers true: a Retry of the reopen would reopen the target with no merge to need it.
         if (sourceClosed(current, source)) {
           recovery.discard(record.id, afreshSteps(record));
           return true;
         }
-        if (!(await mergeGuard(record, current))) return false;
+        if (!mergeGuard(record, current)) return false;
         const members = mergeMembers(current, source);
         await apply(
           members.map((key) => ({ key, input: { parent: record.target } })),
@@ -1151,9 +1036,10 @@ export function useIssueTableActions({
   /**
    * Finishes the interrupted action. It waits on each write of the action still in flight and
    * sends none again, then runs the kind's guard, where it has one, before the first write it
-   * sends: before the refused writes it sends again, where there are any, so that a Cancel writes
-   * nothing at all, and in `resume`, before resume's own writes, on the listing read after those
-   * sent again. A step the guard decides afresh (`afreshSteps`) is never sent again.
+   * sends: before the refused writes it sends again, where there are any, so that a guard's
+   * refusal writes nothing at all, and in `resume`, before resume's own writes, on the listing
+   * read after those sent again. A step the guard decides afresh (`afreshSteps`) is never sent
+   * again.
    */
   const finish = () => {
     const interrupted = recovery.current.current;
@@ -1184,11 +1070,10 @@ export function useIssueTableActions({
       const kind = kinds[record.kind];
       const resend = resendsStep(record);
       // Where no refused write goes again, the first write Finish sends is resume's own, which
-      // resume's guard stands before. A Cancel of the question a guard asks leaves the action to
-      // be finished, and writes nothing. A kind with no guard reads no listing here.
+      // resume's guard stands before. A kind with no guard reads no listing here.
       if (kind.guard !== null && recovery.refused(record.id).some(resend)) {
         const current = await listAll();
-        if (!held() || !(await kind.guard(record, current))) return undefined;
+        if (!held() || !kind.guard(record, current)) return undefined;
       }
       const guarded = held();
       if (!guarded) return undefined;
@@ -1241,12 +1126,7 @@ export function useIssueTableActions({
     naming,
     cancelNaming: () => setNaming(undefined),
     confirming,
-    // A Cancel tells a Finish that waits on the answer (`askOnFinish`).
-    cancelConfirming: () => {
-      const waiting = confirming;
-      setConfirming(undefined);
-      waiting?.cancel?.();
-    },
+    cancelConfirming: () => setConfirming(undefined),
     confirmed: () => {
       const waiting = confirming;
       setConfirming(undefined);

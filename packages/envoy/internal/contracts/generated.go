@@ -18,7 +18,10 @@ import (
 // The envelope and the types of its object properties are listenerwire's
 // (listenerwire/envelope_generated.go), named here as well.
 type Envelope = listenerwire.Envelope
+type EnvelopeFormat = listenerwire.EnvelopeFormat
+type UnsupportedEnvelopeFormatError = listenerwire.UnsupportedEnvelopeFormatError
 type EnvelopeSender = listenerwire.EnvelopeSender
+type EnvelopeGithubBodyOmitted = listenerwire.EnvelopeGithubBodyOmitted
 
 func ValidateWire(raw []byte) error {
 	var fields map[string]json.RawMessage
@@ -114,6 +117,9 @@ const IssueClaimUnresponsiveGrace = 1200000 * time.Millisecond
 // naming its event. Generated from MINTED_DEDUPE_KEY_PATTERN in packages/contracts, which the
 // hosts' dedupe reads too, so the stream and the hosts answer one question the same way.
 const MintedDedupeKeyPattern = "^(?:envoy\\.role\\.forward\\.)?(?:publish|agent\\.[^.]+)\\.(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
+
+// GithubPushForcedField is the optional force flag in the GitHub push payload.
+const GithubPushForcedField = "forced"
 
 // ReceiptTimeoutCause is what a delivery attempt records when the listener never answered its
 // send. Generated from RECEIPT_TIMEOUT_CAUSE in packages/contracts so the string Dispatch writes
@@ -494,6 +500,7 @@ var DispatchEventTypes = []string{
 	"comment.withdrawn",
 	"decision.kept",
 	"deploy.recorded",
+	"deploy.written",
 	"document.retired",
 	"github_repository.invalidated",
 	"handoff.recorded",
@@ -506,6 +513,8 @@ var DispatchEventTypes = []string{
 	"issue.released",
 	"issue.role_holders_changed",
 	"issue.updated",
+	"merge_bot.group_recorded",
+	"merge_window.stack_lending_changed",
 	"message.accepted",
 	"message.answered",
 	"message.created",
@@ -513,6 +522,7 @@ var DispatchEventTypes = []string{
 	"message.delivery",
 	"message.edited",
 	"message.withdrawn",
+	"plan.recorded",
 	"priority.updated",
 	"project.access_changed",
 	"project.controller_changed",
@@ -526,6 +536,7 @@ var DispatchEventTypes = []string{
 	"settings.project_default_assignee.updated",
 	"settings.repo_project.updated",
 	"settings.spec_source.updated",
+	"step.recorded",
 	"subscription.remove_requested",
 	"subscription.removed",
 	"suggestion.accepted",
@@ -564,6 +575,13 @@ var CheckCICasesNotEnded = []string{
 var DispatchSignInScopes = []string{
 	"person",
 	"p0",
+	"issue-create",
+}
+
+// DispatchExplicitOnlyScopes are granted only when the mint explicitly names them.
+var DispatchExplicitOnlyScopes = []string{
+	"p0",
+	"settings",
 	"issue-create",
 }
 
@@ -642,6 +660,14 @@ const (
 	StepInputCode      = "STEP_INPUT"
 	StepWriterCode     = "STEP_WRITER"
 	StepOtherIssueCode = "STEP_OTHER_ISSUE"
+)
+
+const (
+	AssigneeAcceptanceTask       = "assignee-acceptance"
+	AssigneeAcceptancePlace      = 1
+	AssigneeAcceptanceKind       = "step"
+	AssigneeAcceptanceRole       = "acceptance"
+	AssigneeAcceptanceGeneration = 1
 )
 
 // The states of a step of an issue's plan in the steps read beside the results of a run that
@@ -817,7 +843,7 @@ func AllowsDispatchTiming(method, route string) bool {
 	switch method {
 	case "GET":
 		switch route {
-		case "/api/v1/asks/{id}", "/api/v1/issues/{key}/comments", "/api/v1/artifacts/{id}/comments", "/api/v1/agents/{session_id}/comments":
+		case "/api/v1/asks/{id}", "/api/v1/comments/{id}", "/api/v1/issues/{key}/comments", "/api/v1/artifacts/{id}/comments", "/api/v1/agents/{session_id}/comments":
 			return true
 		}
 	case "POST":
@@ -1058,9 +1084,9 @@ const DispatchReadOnlyToken = "READ_ONLY_TOKEN"
 // DispatchApproveOnlyToken is the code of the 403 for a request by an approve-only token - the
 // token the secrets broker mints for a person's approve grant and spends through Cipher's proxy -
 // to a route outside the approve list and the caller-introspection routes, or for its answer
-// of an ask that is not an approval request: nothing ran and nothing was recorded. Generated
-// from DISPATCH_APPROVE_ONLY_TOKEN in packages/contracts so the server's refusal and every
-// client's reading of it cannot drift apart.
+// of an ask that is not an approval request: nothing ran, and the request wrote only the record
+// of the token's use. Generated from DISPATCH_APPROVE_ONLY_TOKEN in packages/contracts so the
+// server's refusal and every client's reading of it cannot drift apart.
 const DispatchApproveOnlyToken = "APPROVE_ONLY_TOKEN"
 
 // DispatchDelegationOnlyToken is the code of a 403 when a delegated session token requests an
@@ -1069,11 +1095,11 @@ const DispatchApproveOnlyToken = "APPROVE_ONLY_TOKEN"
 const DispatchDelegationOnlyToken = "DELEGATION_ONLY_TOKEN"
 
 // DispatchAsOfTokenNotServed is the code of the 403 for a request by a read-only token that
-// carries a cut (as_of) to GET /ws/live or to a read that holds no past answer, except
-// GET /api/v1/whoami, GET /api/v2/me and the caller-introspection routes. A route that answers
-// as_of answers as of the cut, the two identity reads name the cut, and caller-introspection
-// routes (currently GET /api/v2/openapi) answer with no cut. No /api/v2 route answers as_of.
-// The refused route ran nothing rather than answer with the present.
+// carries a cut (as_of) to GET /ws/live, to GET /ws/doc/{room} or to a read that holds no past
+// answer, except GET /api/v1/whoami, GET /api/v2/me and the caller-introspection routes. A route
+// that answers as_of answers as of the cut, the two identity reads name the cut, and
+// caller-introspection routes (currently GET /api/v2/openapi) answer with no cut. No /api/v2 route
+// answers as_of. The refused route ran nothing rather than answer with the present.
 // Generated from DISPATCH_AS_OF_TOKEN_NOT_SERVED in packages/contracts so the server's refusal and
 // every client's reading of it cannot drift apart.
 const DispatchAsOfTokenNotServed = "AS_OF_TOKEN_NOT_SERVED"
@@ -1106,6 +1132,18 @@ func LegacyDispatchIssueSubject(issueKey, typ string) string {
 	return "notifications.dispatch.issue." + issueKey + "." + typ
 }
 
+// DispatchRecordSubject names a Legion record of a run of an issue (step.recorded, plan.recorded)
+// under the issue's project and then its key
+// (notifications.dispatch.record.ACME.ACME-12.step.recorded): a row of Dispatch's event log that
+// no issue owns, which the outbox publishes on this family alone, and which no Legion daemon's
+// durable filter takes. It takes any type, since this package cannot import model: the outbox's
+// envelope (internal/dispatch/outbox) refuses a record row of a type outside
+// model.RecordEventTypes. Generated from dispatchRecordSubject in packages/contracts, so the two
+// languages write one name.
+func DispatchRecordSubject(project, issueKey, typ string) string {
+	return "notifications.dispatch.record." + project + "." + issueKey + "." + typ
+}
+
 func RoleSubject(project, role string) string {
 	return "notifications.role." + project + "." + role
 }
@@ -1125,6 +1163,22 @@ const LegionStateSuffix = ".state"
 
 func LegionStateSubject(token string) string {
 	return "notifications.legion." + token + ".state"
+}
+
+const LegionWorkerSuffix = ".worker"
+
+func LegionWorkerSubject(token string) string {
+	return "notifications.legion." + token + ".worker"
+}
+
+// MergeBotRunSubject is an event of a merge bot runner's run for the Legion deployment whose
+// project token is token: started, finished or unavailable, as
+// notifications.legion.<token>.mergebot.run.<event>. The runner publishes the family, and
+// the merge bot reads it on its durable of the notification stream; "*" in both places names the
+// whole family, as a grant writes it. Generated from mergeBotRunSubject in packages/contracts, so
+// the runner's publish and the bot's filter name one family.
+func MergeBotRunSubject(token, event string) string {
+	return "notifications.legion." + token + ".mergebot.run." + event
 }
 
 // GithubRepositoryPrefix begins every GitHub subject with its repository's owner and name, each one

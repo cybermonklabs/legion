@@ -110,9 +110,9 @@ func (s *server) documentOwnerFromRequest(ctx context.Context, q queryer, r *htt
 // for one that is: an issue's document is 400 ARTIFACT_LINKED naming its issue, and a file of an
 // agent's conversation 400 ARTIFACT_AGENT_OWNED naming its session. documentOwnerFromRequest asks it
 // of the artifact it loads, and the subscriber lists and removals of the artifact they read
-// (pathDocument). Each of those reads answers a document hidden from its caller as one that does not
-// exist (withinSeenDocument), so an issue's key reaches no caller there that does not see the
-// issue's project.
+// (pathDocument). Every one of those routes is sightPath on the artifact, so the sight gate has held
+// its caller to the artifact's project before its handler runs (holdToSight), and an issue's key
+// reaches no caller there that does not see the issue's project.
 func refuseNoProjectDocument(r *http.Request, artifact model.Artifact) error {
 	if artifact.IssueKey != nil {
 		return errorf(

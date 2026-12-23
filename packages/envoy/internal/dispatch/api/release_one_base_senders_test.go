@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -12,6 +13,36 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/releaseonepin"
 )
+
+// statementLog records every statement run on the pool it traces (testServerOptions.tracer), with
+// the arguments it was given.
+type statementLog struct {
+	mutex sync.Mutex
+	ran   []sentStatement
+}
+
+func (l *statementLog) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
+	l.ran = append(l.ran, sentStatement{sql: data.SQL, args: slices.Clone(data.Args)})
+	return ctx
+}
+
+func (l *statementLog) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// reset drops what the log holds, so the statements after it are one pass's own.
+func (l *statementLog) reset() {
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
+	l.ran = nil
+}
+
+// statements is every statement the log has recorded, in the order they started.
+func (l *statementLog) statements() []sentStatement {
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
+	return slices.Clone(l.ran)
+}
 
 // guardSkipSite is one site at which the guard's merge makes the base's senders leave a
 // release-1 row alone, as the base at the pinned commit (releaseonepin.BaseSendersCommit) has it:

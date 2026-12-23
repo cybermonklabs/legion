@@ -19,10 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// What a room holds in memory beyond its document: the record of each update its persistence has
-// yet to take, the state a socket's admission loaded for the room's load, and the cold reads'
-// cache. The tests here are about each holding no more, and for no longer, than the service needs.
-
 // A room's update observer records each update's class for the persistence that takes the same
 // update next (queueUpdateClass, consumeUpdateClass). ygo hands both the very slice it encoded at
 // the commit (sameUpdate), so the record keeps that slice rather than a copy of every update a
@@ -33,7 +29,6 @@ func TestAnUpdateClassHoldsNoCopyAndMatchesByIdentity(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
-	// Durable classes, so the room's record holds them (pendingUpdates) until each is taken.
 	recordClass := func(update []byte) *UpdateCredit {
 		credit := &UpdateCredit{}
 		service.queueUpdateClass(artifactID, update, documentUpdateClass{contentChanged: true, durable: true, credit: credit}, false)
@@ -67,7 +62,6 @@ func TestAnUpdateClassHoldsNoCopyAndMatchesByIdentity(t *testing.T) {
 	}
 	takeClass(observed, observedCredit, "the observed update")
 
-	// What a commit that changes nothing encodes to, twice: equal bytes, two slices.
 	first := crdt.EncodeStateAsUpdateV1(crdt.New(), nil)
 	second := crdt.EncodeStateAsUpdateV1(crdt.New(), nil)
 	if !bytes.Equal(first, second) || &first[0] == &second[0] {
@@ -77,7 +71,6 @@ func TestAnUpdateClassHoldsNoCopyAndMatchesByIdentity(t *testing.T) {
 	takeClass(second, secondCredit, "the second of two empty commits, taken first")
 	takeClass(first, firstCredit, "the first of two empty commits")
 
-	// A slice no class holds, with the bytes of one that does, still finds that class.
 	fallback := []byte("an update whose persistence holds a copy")
 	fallbackCredit := recordClass(fallback)
 	takeClass(bytes.Clone(fallback), fallbackCredit, "a copy of a recorded update")
@@ -88,9 +81,9 @@ func TestAnUpdateClassHoldsNoCopyAndMatchesByIdentity(t *testing.T) {
 // weight - a whole document's history - and nothing may keep it reachable: not the socket, which
 // can stay open for hours, and not the preload map. A weak pointer to the losing state's update
 // bytes is cleared by a collection while both sockets are still open.
+//
+//nolint:paralleltest // it forces collections of the whole process (runtime.GC) and holds the losing preload to going in them.
 func TestALosingPreloadIsReleasedAtOnce(t *testing.T) {
-	// Not parallel: it forces collections of the whole process (runtime.GC) and holds the losing
-	// preload to going in them.
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
 	artifactID := createDocuments(t, database, 1)[0]
@@ -155,8 +148,6 @@ func TestALosingPreloadIsReleasedAtOnce(t *testing.T) {
 		t.Errorf("the losing socket's loaded history is still reachable while its socket is open, want it released once the room loaded")
 	}
 
-	// Once both sockets have left, whatever still holds the losing history is something other than
-	// the sockets, and the check above proves nothing.
 	for _, connection := range connections {
 		leaveDocument(connection)
 	}
@@ -171,8 +162,6 @@ func TestALosingPreloadIsReleasedAtOnce(t *testing.T) {
 	}
 }
 
-// losingPreload is the weak pointer, of the two cold sockets' offered histories, to the one the
-// room's load will not take: the one the preload map does not hold once both have offered theirs.
 func losingPreload(t *testing.T, service *Service, room string, offered []weak.Pointer[byte]) weak.Pointer[byte] {
 	t.Helper()
 	if len(offered) != 2 {

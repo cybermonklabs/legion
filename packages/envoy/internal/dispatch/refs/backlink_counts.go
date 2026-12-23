@@ -128,6 +128,22 @@ func backlinkCountStatement(ctx context.Context, who model.Actor, toKind string,
 	return statement, args, nil
 }
 
+// BacklinkCountRead is the count's statement over many addresses of toKind, as BacklinkCounts sends
+// it for two or more, with what it binds at $2 and, where excludeKinds names any, at $4: $1 is the
+// addresses (text[]) and $3 the acting credential (VisibilityArg). The Inbox's one read (package
+// inbox) splices it in over the asks of its page, which may be one ask or none, so it binds the
+// array form whatever the count.
+func BacklinkCountRead(toKind string, excludeKinds []string) (statement string, kinds, excluded any, err error) {
+	statement, ok := backlinkCountSQL(toKind, excludeKinds, false)
+	if !ok {
+		return "", nil, nil, fmt.Errorf("count %s backlinks: no arms declared for that node kind", toKind)
+	}
+	if len(excludeKinds) > 0 {
+		excluded = excludeKinds
+	}
+	return statement, nodeKinds, excluded, nil
+}
+
 // CountStatement is a test's rewrite of a count's statement: given the statement this build sends
 // for toKind's addresses (backlinkCountSQL), with the kinds it excludes and whether it binds one
 // address as itself, it answers the statement to send in its place, which binds the same
@@ -401,10 +417,8 @@ func blockRefCarries(fromKind, alias string) string {
 // store adds its kinds here, so the arm and the announcement read one list; a relation the view
 // answers from the tuples alone goes into graphstore's pointerRules instead: a pointer there
 // alone, which storeArmPointers (graph.go) reads from graphstore.PointerKinds, and a placement
-// there and then in storeArmPlacements (graph.go), which
-// TestTheStoreArmReadsEveryKindThePointerRulesHold holds to graphstore.PlacementKinds; one that no
-// pointer rule holds, as changed_by_run is, goes into storeArmPointers itself. This list reads
-// both.
+// there and then in storeArmPlacements (graph.go). A kind with no pointer
+// rule, such as changed_by_run, goes into storeArmPointers itself.
 //
 // The announcement names a kind alone, and part_of in it is no claim about every part_of the store
 // holds: this build writes a part_of the view answers only out of a lens, a lens_block, a risk or
@@ -675,8 +689,7 @@ var changedByRun = backlinkArm{kind: graphstore.TupleChangedByRun, storedFrom: [
 // to the graph is counted only once its arms are declared here; a role and a page are present
 // and empty, because no arm of the view but the mention arms targets either, and an entry that is
 // present but empty is counted from the mention arms alone rather than refused. Tests outside this
-// package count the same kinds from a copy of these keys (refstest.BacklinkKinds), which
-// TestRefstestBacklinkKindsAreTheArmTablesKinds holds equal to them.
+// package use a copy of these keys (refstest.BacklinkKinds).
 //
 // Each arm reads only the relations it needs to reach the address it points at and leaves out
 // the joins the view makes only to date an edge. Dropping them preserves every row:

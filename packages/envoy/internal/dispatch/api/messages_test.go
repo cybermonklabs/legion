@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -2172,7 +2173,7 @@ func TestRetryInAnotherModeSupersedesTheStrandedAttempt(t *testing.T) {
 func readMessageDelivery(t *testing.T, database *store.Store, messageID string, attempt int) model.MessageDelivery {
 	t.Helper()
 	row, err := scanCommentDelivery(database.Pool.QueryRow(context.Background(),
-		`select `+commentDeliveryColumns+` from comment_deliveries where comment_id = $1 and attempt = $2`,
+		`select `+inboxsql.CommentDeliveryColumns+` from comment_deliveries where comment_id = $1 and attempt = $2`,
 		messageID, attempt,
 	))
 	if err != nil {

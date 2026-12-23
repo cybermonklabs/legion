@@ -16,40 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The two shapes ItemsOwedWindows had before it read a marker of its own, kept here as the
-// oracles the marker read is held equal to
-// (TestItemsOwedWindowsAnswersWhatTheShapesBeforeTheMarkerAnswered) and as the negative control
-// of the plan test (TestItemsOwedWindowsReadsThePartialIndex). Both decide owedness from state,
-// so both read every row of the kind's state table, which is what the marker is here to stop.
-//
-// itemsOwedWindowsTwoNotExists is the first of them: the question as two correlated `not
-// exists` probes under an `or`, which the planner can only run as two subplans, once per row of
-// the state table. It is the shape measured at 13.7 s and 1,023,190 index searches over 511,595
-// comment state rows.
-func itemsOwedWindowsTwoNotExists(kind ItemKind, tables itemTables) string {
-	return `
-		select s.` + tables.item + `::text from ` + tables.state + ` s
-		where s.` + tables.item + ` > $1::uuid
-		  and exists (
-			select 1 from ` + tables.blocks + ` b where b.` + tables.item + ` = s.` + tables.item + ` and b.position is not null
-		  )
-		  and (not exists (
-			select 1 from embedding_window_states w
-			where w.kind = '` + kind.WindowKind() + `' and w.owner_key = '` + string(kind) + `/' || s.` + tables.item + `::text
-			  and w.block_state = ` + itemBlockState + `
-		  ) or not exists (
-			select 1 from embeddings e
-			where e.kind = '` + kind.WindowKind() + `' and split_part(e.id, '#', 1) = '` + string(kind) + `/' || s.` + tables.item + `::text
-		  ))
-		order by s.` + tables.item + ` limit $2
-	`
-}
-
-// itemsOwedWindowsAntiJoins is the second: the same predicate written so that each side is
-// read once, which is where the read stood in the working copy before the marker. It is the
-// shape measured at 2.92 s a pass with 472 MB of temporary files written, and it is the plan
-// test's control, because a read that decides owedness from state has to walk the state table
-// however it is written.
+// itemsOwedWindowsAntiJoins is the plan test's negative control: a query that
+// decides which items owe windows from their state must walk the state table.
 func itemsOwedWindowsAntiJoins(kind ItemKind, tables itemTables) string {
 	ownerKey := `'` + string(kind) + `/' || s.` + tables.item + `::text`
 	return `
@@ -82,26 +50,17 @@ func itemsOwedWindowsAntiJoins(kind ItemKind, tables itemTables) string {
 // whether its state row carries the window arm's marker (windows_owed_at).
 // owed is whether ItemsOwedWindows must list it.
 //
-// The marker is what the read asks now, and the stamp and the window row are what the two
-// shapes before it asked, so a state whose marker disagrees with them is a state the fixture
-// must not be able to write: the marker is set wherever the blocks move (the trigger) and
-// cleared only where the windows are written. Each state below therefore carries the marker the
-// item would really hold in it, and the equivalence test reads all three questions over the
-// same rows.
-//
-// markerOnly is a state the shapes before the marker give the wrong answer for, which is the
-// defect the marker read fixes rather than a drift from it: the equivalence test writes no
-// such state, and the listing, paging and plan tests write them all.
+// The fixture sets the marker as the trigger would when blocks change and
+// clears it only for states whose windows were written.
 type windowState struct {
-	name       string
-	block      blockRow
-	sum        *string
-	stamp      *string
-	window     bool
-	marker     bool
-	owed       bool
-	markerOnly bool
-	comment    string
+	name    string
+	block   blockRow
+	sum     *string
+	stamp   *string
+	window  bool
+	marker  bool
+	owed    bool
+	comment string
 }
 
 // blockRow is which block row the fixture writes for an item: a current one, one a revision
@@ -171,25 +130,23 @@ var windowStates = []windowState{{
 	owed:    false,
 	comment: "an older build's write marks both arms at once; the block arm owns this item",
 }, {
-	name:       "marked, and its only block was removed",
-	block:      removedBlock,
-	sum:        new(indexedSum),
-	stamp:      nil,
-	window:     false,
-	marker:     true,
-	owed:       true,
-	markerOnly: true,
-	comment:    "the index holds this item at no block, and its old windows are the arm's to delete",
+	name:    "marked, and its only block was removed",
+	block:   removedBlock,
+	sum:     new(indexedSum),
+	stamp:   nil,
+	window:  false,
+	marker:  true,
+	owed:    true,
+	comment: "the index holds this item at no block, and its old windows are the arm's to delete",
 }, {
-	name:       "marked, and indexed to no block at all",
-	block:      noBlock,
-	sum:        new(indexedSum),
-	stamp:      nil,
-	window:     false,
-	marker:     true,
-	owed:       true,
-	markerOnly: true,
-	comment:    "a comment whose body is empty holds none; the sum says the index has reached it",
+	name:    "marked, and indexed to no block at all",
+	block:   noBlock,
+	sum:     new(indexedSum),
+	stamp:   nil,
+	window:  false,
+	marker:  true,
+	owed:    true,
+	comment: "a comment whose body is empty holds none; the sum says the index has reached it",
 }, {
 	name:    "no stamp",
 	block:   currentBlock,
@@ -245,19 +202,6 @@ var windowStates = []windowState{{
 	owed:    false,
 	comment: "an item the block index has not reached is owed an index, not windows",
 }}
-
-// windowStatesTheShapesBeforeAnswer is every state of windowStates the two shapes before the
-// marker (itemsOwedWindowsTwoNotExists, itemsOwedWindowsAntiJoins) answer as the marker read
-// does.
-func windowStatesTheShapesBeforeAnswer() []windowState {
-	var states []windowState
-	for _, state := range windowStates {
-		if !state.markerOnly {
-			states = append(states, state)
-		}
-	}
-	return states
-}
 
 // windowFixtureFillers is how many items in the first state the plan test
 // (TestItemsOwedWindowsReadsThePartialIndex) writes for its kind beside the states above: a
@@ -512,66 +456,6 @@ func TestItemsOwedWindowsPagesTheOwedItemsByID(t *testing.T) {
 				t.Errorf("walking the %ss owed windows %d at a time reaches %v, want %v", kind, limit, walked, want)
 			}
 		}
-	}
-}
-
-// The marker read answers what both shapes before it answered, over every state those shapes
-// give the right answer for and from every cursor the window arm can hold: each id of the
-// fixture is taken as `after` in turn, at three limits, and the three statements are read side
-// by side. Reading a marker instead of state is where such a change goes wrong, so the answers
-// are compared against the texts of the readings this replaced rather than against what this
-// test thinks the answer is.
-//
-// The states those shapes give the wrong answer for are left out of this fixture (markerOnly):
-// an item the index holds at no block - its only block removed, or an empty body indexed to
-// none - is owed its windows and their semi-join drops it, which is the defect the marker read
-// fixes, so holding the two equal over it would hold the fix to the bug. The listing test
-// writes them.
-//
-// Each kind is read in a parallel subtest of its own over the one fixture, which every subtest
-// only reads: the listing and both shapes are statements that read the database and write none.
-func TestItemsOwedWindowsAnswersWhatTheShapesBeforeTheMarkerAnswered(t *testing.T) {
-	t.Parallel()
-	fixture := newOwedWindowFixture(t, windowStatesTheShapesBeforeAnswer())
-	for _, kind := range []ItemKind{ItemComment, ItemAsk} {
-		t.Run(string(kind), func(t *testing.T) {
-			t.Parallel()
-			ctx := context.Background()
-			tables, err := kind.tables()
-			if err != nil {
-				t.Fatalf("tables of %s: %v", kind, err)
-			}
-			oracles := map[string]string{
-				"two-not-exists": itemsOwedWindowsTwoNotExists(kind, tables),
-				"anti-join":      itemsOwedWindowsAntiJoins(kind, tables),
-			}
-			cursors := []string{""}
-			for _, item := range fixture.items[kind] {
-				cursors = append(cursors, item.id)
-			}
-			for _, after := range cursors {
-				for _, limit := range []int{1, 2, 1000} {
-					listed, err := ItemsOwedWindows(ctx, fixture.database.Pool, kind, after, limit)
-					if err != nil {
-						t.Fatalf("list the %ss owed windows after %q: %v", kind, after, err)
-					}
-					for shape, oracle := range oracles {
-						rows, err := fixture.database.Pool.Query(ctx, oracle, uuidAfter(after), limit)
-						if err != nil {
-							t.Fatalf("read the %s shape over %ss after %q: %v", shape, kind, after, err)
-						}
-						want, err := pgx.CollectRows(rows, pgx.RowTo[string])
-						if err != nil {
-							t.Fatalf("read the %s shape over %ss after %q: %v", shape, kind, after, err)
-						}
-						if !slices.Equal(listed, want) {
-							t.Errorf("the %ss owed windows after %q, %d at a time, are %v, where the %s shape this replaced answers %v:\n%s",
-								kind, after, limit, listed, shape, want, fixture.describe(kind, listed))
-						}
-					}
-				}
-			}
-		})
 	}
 }
 

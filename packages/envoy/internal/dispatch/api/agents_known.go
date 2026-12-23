@@ -26,8 +26,9 @@ type knownSessions struct {
 
 // knownSessionsStatement answers, in one statement, which of the session ids $1 names Dispatch
 // holds any record of, in the order of $1, with the title the registry copy holds. Each record is
-// read through an index keyed by the session, so a batch of a hundred ids costs a hundred probes
-// of each index and never a scan of a table that grows with use:
+// read through an index keyed by the session, or for a pending mention through the partial index
+// of the pending attempts alone, so a batch of a hundred ids costs a hundred probes of each index
+// and never a scan of a table that grows with use:
 //
 //   - the registry copy: the route_roster row's sessions, the listener's last list of live and
 //     unresponsive sessions that GET /api/v1/agents lists (migration 0159), read whatever its age,
@@ -39,7 +40,11 @@ type knownSessions struct {
 //     copy and a moved direct message among them (comments_direct_session_created,
 //     20261221163006).
 //   - comment deliveries: an attempt to deliver a post to the session, a moved message's
-//     among them (comment_deliveries_session, 0146).
+//     among them (comment_deliveries_session, 0146), or a mention of the session still pending,
+//     whose attempt names the session by its target alone until the relay sends it and writes
+//     session_id (comment_deliveries_pending, a partial index of the pending attempts alone, so
+//     its rows stay as few as the sends in flight). A mention the relay gave up on with no answer
+//     names no session, and counts no more than any other mention that was never delivered.
 //   - the conversation's files and images (artifacts_session_id, 0071).
 //   - ask followers: an ask the session follows, whose answers Dispatch delivers to it
 //     (ask_followers_session_id).
@@ -74,7 +79,8 @@ const knownSessionsStatement = `
 	   or exists (select 1 from events e
 	              where e.actor->>'kind' = 'session' and e.actor->>'id' = asked.id)
 	   or exists (select 1 from comments c where c.direct_session_id = asked.id)
-	   or exists (select 1 from comment_deliveries d where d.session_id = asked.id)
+	   or exists (select 1 from comment_deliveries d
+	              where d.session_id = asked.id or (d.state = 'pending' and d.target = 'session:' || asked.id))
 	   or exists (select 1 from artifacts a where a.session_id = asked.id)
 	   or exists (select 1 from ask_followers f where f.session_id = asked.id)
 	order by asked.position`

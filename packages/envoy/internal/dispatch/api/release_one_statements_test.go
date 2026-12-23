@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The statements of release 1 are read off pg_stat_statements, which only api_pg_stat_test's
@@ -157,7 +158,7 @@ func (rig *releaseOneRig) passEachJob(t *testing.T) {
 	if _, err := reviewer.BuildRecord(ctx, rig.database, subject); err != nil {
 		t.Errorf("the reviewer's record: %v", err)
 	}
-	if err := textversions.FillToHorizon(ctx, rig.database, events.NewHorizon(rig.database.Pool)); err != nil {
+	if err := textversions.FillToHorizon(ctx, rig.database, events.NewHorizon(rig.database.Pool), versions.HeadForm); err != nil {
 		t.Errorf("the keyword fill: %v", err)
 	}
 	drainSearchItems(t, ctx, rig.database)

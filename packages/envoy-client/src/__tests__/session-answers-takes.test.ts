@@ -43,7 +43,6 @@ function message(id: string, at: string, text: string): SessionAnswer {
   };
 }
 
-/** `item` as Dispatch lists a message the session's own delivery reached. */
 function targeted(item: SessionAnswer): SessionAnswer {
   return { ...item, targeted: true };
 }
@@ -51,7 +50,6 @@ function targeted(item: SessionAnswer): SessionAnswer {
 const leftOut = (count: number) =>
   `${count} older ${count === 1 ? "item" : "items"} left out to stay under 8,000 characters: run \`dispatch answers\` to read every one in full.`;
 
-/** A read of `items` as `readSessionAnswers` gives it with its structured source. */
 function readOf(
   items: readonly SessionAnswer[],
   options: RenderSessionAnswersOptions & { readonly now: number } = { now: NOW },
@@ -66,7 +64,6 @@ function readOf(
   };
 }
 
-/** The text `renderSessionAnswers` gives `items`, which every case here expects to be a list. */
 function listText(items: readonly SessionAnswer[], options: RenderSessionAnswersOptions): string {
   const { text } = renderSessionAnswers(items, options);
   if (text === undefined) throw new Error("the fixture must render a list");
@@ -75,7 +72,6 @@ function listText(items: readonly SessionAnswer[], options: RenderSessionAnswers
 
 const waiting = targeted(message("m-waiting", hoursAgo(1), "Also check the docs."));
 const taken = targeted(message("m-taken", hoursAgo(2), "Keep the old name."));
-/** A comment under the waiting message's id: only a message item is matched. */
 const sameId: SessionAnswer = {
   kind: "comment",
   relation: "commented_on_a_document",
@@ -87,7 +83,6 @@ const sameId: SessionAnswer = {
   ref: `dispatch://CORE/artifact/runbook/comment/${waiting.id}`,
   href: `/projects/CORE/artifacts/runbook#comment-${waiting.id}`,
 };
-/** An untargeted issue message, in the waiting message's words. */
 const sameWords: SessionAnswer = {
   ...message("m-on-issue", hoursAgo(4), waiting.text),
   ref: "dispatch://CORE-1/message/m-on-issue",
@@ -159,8 +154,6 @@ describe("sessionAnswersAfterTakes", () => {
     expect(sessionAnswerTaken(unknown, NONE)).toBe(false);
     expect(sessionAnswerTaken(unknown, new Set([unknown.id]))).toBe(true);
     expect(sessionAnswerTaken(waiting, NONE)).toBe(false);
-    // The list holds a message back while it is untaken, or while the request carries it as its
-    // new input, whatever shows its take.
     expect(sessionAnswerHeld(unknown, { taken: NONE })).toBe(true);
     expect(sessionAnswerHeld(unknown, { taken: new Set([unknown.id]) })).toBe(false);
     const ended = command("ended", "ran");
@@ -172,7 +165,6 @@ describe("sessionAnswersAfterTakes", () => {
     expect(sessionAnswersAfterTakes(read, NONE).text).toBe(
       renderSessionAnswers([ran], { now: NOW }).text
     );
-    // A final command the request carries as new input, as a prompt it submitted, leaves too.
     expect(sessionAnswersAfterTakes(read, new Set([unknown.id]), new Set([ran.id])).text).toBe(
       renderSessionAnswers([unknown], { now: NOW }).text
     );
@@ -182,7 +174,6 @@ describe("sessionAnswersAfterTakes", () => {
     const first = targeted(message("m-first", hoursAgo(1), "a".repeat(3_000)));
     const second = message("m-second", hoursAgo(2), "b".repeat(3_000));
     const capped = message("m-capped", hoursAgo(3), "c".repeat(3_000));
-    // The server cut two more items off with `max_chars`.
     const read = readOf([first, second, capped], { now: NOW, total: 5 });
     expect(read.snapshot.shown.map(({ id }) => id)).toEqual([first.id, second.id]);
 
@@ -191,13 +182,11 @@ describe("sessionAnswersAfterTakes", () => {
       [SESSION_ANSWERS_MARKER, renderSessionAnswerItem(second), leftOut(3)].join("\n\n")
     );
     expect(after.text).not.toContain(capped.text);
-    // Rendered again from what is left, the capped item would take the removed one's place.
     expect(renderSessionAnswers([second, capped], { now: NOW, total: 4 }).text).toContain(
       capped.text
     );
     expect(after.words).toEqual(sessionAnswersWords([second, capped]));
     expect(after.snapshot?.options.total).toBe(4);
-    // What it keeps prints no item to take out, so a second pass keeps it as it is.
     expect(sessionAnswersAfterTakes(after, NONE)).toBe(after);
   });
 
@@ -212,7 +201,6 @@ describe("sessionAnswersAfterTakes", () => {
   test("a cached list read at a cut keeps its read line, its cut and its window", () => {
     const cut = "2026-10-27T11:59:00.000000Z";
     const reason = "Dispatch did not answer within 800 ms";
-    // An answer whose ask's question the answer at the cut left out, as the wire carries it.
     const unworded = {
       kind: "answer",
       relation: "answered_your_ask",
@@ -303,8 +291,6 @@ describe("recoverSessionAnswersSnapshot", () => {
     expect(
       recoverSessionAnswersSnapshot(legacy, { ...options, reason: undefined })
     ).toBeUndefined();
-    // The read line names the failure as the renderer wrote it, which renders the same line again:
-    // a record that kept no reason recovers its list by that sentence.
     const written = sessionAnswersReadLineFailure(legacy);
     expect(written).toBe(`${reason}.`);
     expect(recoverSessionAnswersSnapshot(legacy, { ...options, reason: written })?.items).toEqual(

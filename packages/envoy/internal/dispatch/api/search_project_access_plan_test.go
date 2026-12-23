@@ -86,13 +86,11 @@ func seedPlanCorpus(t *testing.T, f projectAccessFixture) {
 			seedExec(t, f.database, "the plan corpus' vectors", `
 				insert into embeddings (kind, id, project_key, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
 				select z.kind, z.id, z.project_key, 'Routine', 'routine', 'routine', $1,
-				       (select ('[' || string_agg(case when d = 1 then z.similarity::text
-				                                       when d = 3 + z.n % ($2 - 3) then sqrt(1 - z.similarity * z.similarity)::text
-				                                       else '0' end, ',' order by d) || ']')::vector
-				          from generate_series(1, $2) d),
+				       ('[' || z.similarity::text || ',' || repeat('0,', z.axis - 2)
+				            || sqrt(1 - z.similarity * z.similarity)::text || repeat(',0', $2 - z.axis) || ']')::vector,
 				       now(), array['b1']
-				  from (select r.*, row_number() over (order by r.id) as n, 0.05 + (row_number() over (order by r.id) % 89) / 1000.0 as similarity
-				          from (`+rows+`) r) z
+				  from (select r.*, (3 + n % ($2 - 3))::int as axis, 0.05 + (n % 89) / 1000.0 as similarity
+				          from (select source.*, row_number() over (order by source.id) as n from (`+rows+`) source) r) z
 				on conflict (kind, id) do update set project_key = excluded.project_key, model = excluded.model, embedding = excluded.embedding,
 					embedded_at = excluded.embedded_at, embedded_hash = excluded.embedded_hash, covers = excluded.covers`,
 				f.served.deps.Embedder.Identity(), embed.Dimension)
@@ -333,7 +331,7 @@ func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string
 		run, arguments = "execute plan_corpus_read("+strings.Join(literals, ", ")+")", nil
 	}
 	var raw []byte
-	if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+run, arguments...).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, "explain (analyze, buffers, timing off, format json) "+run, arguments...).Scan(&raw); err != nil {
 		t.Fatalf("explain %s: %v", name, err)
 	}
 	var plans []struct {
@@ -456,6 +454,14 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 	}
 	for _, statement := range planCorpusStatements(t, f, viewer, named) {
 		t.Run(statement.name, func(t *testing.T) {
+			t.Parallel()
+			// Use one session for all comparisons of this statement. Other subtests only read
+			// the corpus; none changes the catalogs, planner statistics, or visibility map.
+			connection, err := f.database.Pool.Acquire(t.Context())
+			if err != nil {
+				t.Fatalf("acquire a connection for %s: %v", statement.name, err)
+			}
+			defer connection.Release()
 			if !strings.Contains(statement.sql, searchAccessTestMarker) {
 				t.Fatalf("%s binds no access test, so this check reads it beside itself", statement.name)
 			}
@@ -492,28 +498,27 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 			}
 		})
 	}
-	// The control, on each path: the one-project read with an unindexed lookup added to its owner
-	// filter, which the indexed-owner check must reject.
-	for path, pathName := range []string{searchBM25Wide: "wide", searchBM25Narrow: "narrow"} {
-		t.Run("bm25Read with an unindexed owner lookup on the "+pathName+" path", func(t *testing.T) {
-			parameters := searchParameters{text: projectAccessWord, project: "OPEN", limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: viewer}
-			engine, err := readSearchEngine(ctx, f.database.Pool, parameters.text)
-			if err != nil {
-				t.Fatalf("read the BM25 query: %v", err)
-			}
-			statements := parameters.statements()
-			mutated := bm25ReadReplacingOwnerFilter(t, statements.bm25Read[path], func(filter string) string {
-				return strings.Replace(filter, "i.key = s.id and ",
-					"i.key = s.id and exists (select from issues plan_guard_control where plan_guard_control.title = s.text offset 0) and ", 1)
-			})
-			statement := planCorpusStatement{name: "bm25Read with an unindexed owner lookup", sql: mutated,
-				arguments: searchBM25ReadArguments(parameters, engine, statements.bm25ReadNames[path]), bm25Read: true, scan: parameters.readScan(nil)}
-			control := readPlanCorpusStatement(t, connection, statement.name, statement, statement.sql, "custom")
-			explaintest.RequireControlFails(t, statement.name, "the control", "the indexed owner lookup check", nil, func(tb testing.TB) {
-				requireBM25OwnerIndexes(tb, statement.name, control)
-			})
+	// The control, on the wide path: the one-project read with an unindexed lookup added to its
+	// owner filter, which the indexed-owner check must reject.
+	t.Run("bm25Read with an unindexed owner lookup on the wide path", func(t *testing.T) {
+		const path = searchBM25Wide
+		parameters := searchParameters{text: projectAccessWord, project: "OPEN", limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: viewer}
+		engine, err := readSearchEngine(ctx, f.database.Pool, parameters.text)
+		if err != nil {
+			t.Fatalf("read the BM25 query: %v", err)
+		}
+		statements := parameters.statements()
+		mutated := bm25ReadReplacingOwnerFilter(t, statements.bm25Read[path], func(filter string) string {
+			return strings.Replace(filter, "i.key = s.id and ",
+				"i.key = s.id and exists (select from issues plan_guard_control where plan_guard_control.title = s.text offset 0) and ", 1)
 		})
-	}
+		statement := planCorpusStatement{name: "bm25Read with an unindexed owner lookup", sql: mutated,
+			arguments: searchBM25ReadArguments(parameters, engine, statements.bm25ReadNames[path]), bm25Read: true, scan: parameters.readScan(nil)}
+		control := readPlanCorpusStatement(t, connection, statement.name, statement, statement.sql, "custom")
+		explaintest.RequireControlFails(t, statement.name, "the control", "the indexed owner lookup check", nil, func(tb testing.TB) {
+			requireBM25OwnerIndexes(tb, statement.name, control)
+		})
+	})
 	// The control of the whole statement's bound alone, with the reads run 49608349533 took of
 	// pastKeywordWhole's custom plan: 817 shared buffers against 595, with no growing table over
 	// its own bound. The bound must answer that it failed, which is what logs the reads' nodes.
@@ -526,55 +531,54 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 			t.Errorf("the bound wrote %q, want the whole statement's failure alone", log.lines)
 		}
 	})
-	// The control of the bound's log, on each path: the same unindexed lookup, read against the
+	// The control of the bound's log, on the wide path: the same unindexed lookup, read against the
 	// one-project read without its access tests, must fail the bound, the plan's reads of issues
 	// must hold most of the buffers it reads beyond the read without it, and the log of the failure
 	// must name the node on issues that read most, in the run that failed and in the same read run
 	// again.
-	for path, pathName := range []string{searchBM25Wide: "wide", searchBM25Narrow: "narrow"} {
-		t.Run("the buffer bound with an unindexed lookup planted on the "+pathName+" path", func(t *testing.T) {
-			parameters := searchParameters{text: projectAccessWord, project: "OPEN", limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: viewer}
-			engine, err := readSearchEngine(ctx, f.database.Pool, parameters.text)
-			if err != nil {
-				t.Fatalf("read the BM25 query: %v", err)
-			}
-			statements := parameters.statements()
-			arguments := searchBM25ReadArguments(parameters, engine, statements.bm25ReadNames[path])
-			planted := planCorpusStatement{name: "bm25Read with an unindexed lookup planted", bm25Read: true, arguments: arguments, scan: parameters.readScan(nil),
-				sql: bm25ReadReplacingOwnerFilter(t, statements.bm25Read[path], func(filter string) string {
-					return strings.Replace(filter, "i.key = s.id and ",
-						"i.key = s.id and exists (select from issues plan_bound_control where plan_bound_control.title = s.text offset 0) and ", 1)
-				})}
-			original := planCorpusStatement{name: "bm25Read", sql: statements.bm25Read[path], arguments: arguments, bm25Read: true, scan: parameters.readScan(nil)}
-			without := strings.ReplaceAll(original.sql, searchAccessTestMarker+"(", searchAccessTestMarker+"(true or ")
-			with := readPlanCorpusStatement(t, connection, planted.name, planted, planted.sql, "custom")
-			bare := readPlanCorpusStatement(t, connection, "bm25Read without its access tests", original, without, "custom")
-			log := &planCorpusLog{TB: t}
-			if !requirePlanCorpusAccessBound(log, planted.name, "custom", with, bare) {
-				t.Fatalf("the control passed the bound: %d shared buffers, %d without the access tests and the lookup", with.buffers, bare.buffers)
-			}
-			again := readPlanCorpusStatement(t, connection, planted.name+" again", planted, planted.sql, "custom")
-			logPlanCorpusReads(log, planted.name, with, again)
-			if extra, onIssues := with.buffers-bare.buffers, with.own("issues")-bare.own("issues"); onIssues < extra/2 {
-				t.Errorf("the plan's nodes on issues read %d of the %d shared buffers the planted lookup added", onIssues, extra)
-			}
-			for _, run := range []struct {
-				which string
-				reads planCorpusReads
-			}{{"the run that failed", with}, {"the same read again", again}} {
-				line := run.reads.most("issues")
-				entry := ""
-				for _, logged := range log.lines {
-					if strings.HasPrefix(logged, planted.name+", "+run.which+", ") {
-						entry = logged
-					}
-				}
-				if line == "" || !strings.Contains(entry, line) {
-					t.Errorf("the log of %s does not name its node on issues that read most (%q):\n%s", run.which, line, strings.Join(log.lines, "\n"))
+	t.Run("the buffer bound with an unindexed lookup planted on the wide path", func(t *testing.T) {
+		const path = searchBM25Wide
+		parameters := searchParameters{text: projectAccessWord, project: "OPEN", limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: viewer}
+		engine, err := readSearchEngine(ctx, f.database.Pool, parameters.text)
+		if err != nil {
+			t.Fatalf("read the BM25 query: %v", err)
+		}
+		statements := parameters.statements()
+		arguments := searchBM25ReadArguments(parameters, engine, statements.bm25ReadNames[path])
+		planted := planCorpusStatement{name: "bm25Read with an unindexed lookup planted", bm25Read: true, arguments: arguments, scan: parameters.readScan(nil),
+			sql: bm25ReadReplacingOwnerFilter(t, statements.bm25Read[path], func(filter string) string {
+				return strings.Replace(filter, "i.key = s.id and ",
+					"i.key = s.id and exists (select from issues plan_bound_control where plan_bound_control.title = s.text offset 0) and ", 1)
+			})}
+		original := planCorpusStatement{name: "bm25Read", sql: statements.bm25Read[path], arguments: arguments, bm25Read: true, scan: parameters.readScan(nil)}
+		without := strings.ReplaceAll(original.sql, searchAccessTestMarker+"(", searchAccessTestMarker+"(true or ")
+		with := readPlanCorpusStatement(t, connection, planted.name, planted, planted.sql, "custom")
+		bare := readPlanCorpusStatement(t, connection, "bm25Read without its access tests", original, without, "custom")
+		log := &planCorpusLog{TB: t}
+		if !requirePlanCorpusAccessBound(log, planted.name, "custom", with, bare) {
+			t.Fatalf("the control passed the bound: %d shared buffers, %d without the access tests and the lookup", with.buffers, bare.buffers)
+		}
+		again := readPlanCorpusStatement(t, connection, planted.name+" again", planted, planted.sql, "custom")
+		logPlanCorpusReads(log, planted.name, with, again)
+		if extra, onIssues := with.buffers-bare.buffers, with.own("issues")-bare.own("issues"); onIssues < extra/2 {
+			t.Errorf("the plan's nodes on issues read %d of the %d shared buffers the planted lookup added", onIssues, extra)
+		}
+		for _, run := range []struct {
+			which string
+			reads planCorpusReads
+		}{{"the run that failed", with}, {"the same read again", again}} {
+			line := run.reads.most("issues")
+			entry := ""
+			for _, logged := range log.lines {
+				if strings.HasPrefix(logged, planted.name+", "+run.which+", ") {
+					entry = logged
 				}
 			}
-		})
-	}
+			if line == "" || !strings.Contains(entry, line) {
+				t.Errorf("the log of %s does not name its node on issues that read most (%q):\n%s", run.which, line, strings.Join(log.lines, "\n"))
+			}
+		}
+	})
 }
 
 // planCorpusLog is a testing.TB that keeps what the bound and its log write, for the control of

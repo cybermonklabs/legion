@@ -200,9 +200,9 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 // embedder. The control is a search naming no kind, which waits and answers as the searches of
 // comments do. The corpus's message is a comment too, under its own id, so a search of comments
 // finds it by its words beside the corpus's comment, in either order of rank.
+//
+//nolint:paralleltest // the held searches give their slots back by themselves at searchEmbedTimeout, so the test must finish inside it.
 func TestASearchOfDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(t *testing.T) {
-	// Not parallel: the held searches give their slots back by themselves at searchEmbedTimeout,
-	// so the test must finish inside it.
 	seeding := &fakeEmbedder{vectors: map[string][]float32{}}
 	seed, database, _ := newTestServer(t, testServerOptions{embedder: seeding})
 	corpus := seedKindSearchCorpus(t, seed, "BUSY", "Astrolabe survey")

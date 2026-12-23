@@ -1,60 +1,4 @@
 #!/usr/bin/env bash
-# Routes a named OMP profile's model turns straight to a model endpoint, Anthropic's own unless
-# --base-url names another (an Anthropic-compatible gateway whose key the file holds), keyed by a
-# local file: the key-file alternative to lib/install-model-gateway.sh's Hawk route, for a devbox
-# that has no Hawk gateway at all (lib/install-model-gateway.sh's own header; a devbox reaching
-# Anthropic directly runs this one instead). Mirrors the model-route pattern
-# deploy/kubernetes/operator-route/models-key-file.yml gives Stage 4a's pods: an operator-supplied
-# key, read fresh on every call, never minted and never written into the tree.
-#
-#   scripts/e2e/lib/install-key-file-model-route.sh --profile <name> --home <dir> --dest <dir> --key-dir <dir> --key-file <file> [--base-url <url>]
-#
-# --base-url is the anthropic provider's baseUrl in the profile's models.yml, by default
-# https://api.anthropic.com: an http:// or https:// URL with no credentials, refused as
-# lib/model-endpoint.sh's model_base_url_refusal refuses one.
-#
-# --home is the HOME Oh My Pi runs under for the profile, made by make_omp_home (lib/omp-home.sh):
-# the profile's files go under <home>/.omp/profiles/<name>, and the caller's own HOME is refused.
-#
-# --key-file names a file holding the plaintext key --base-url's endpoint takes, alone (one line;
-# a trailing newline is read past): refused unless it is a regular file only its owner can read
-# (no group or other permission bit). The preflight below reads it once, before any pane exists,
-# to prove it is readable; every later call reads it fresh again, so a key the caller rewrites in
-# place (the same path, new content) takes effect on the key command's very next call —
-# re-pointing --key-file's own path to a new file does nothing, since the key command is written
-# with the resolved path baked in — though Oh My Pi itself caches the value for a running agent and
-# only re-runs the command on a 401 (the profile's own models.yml comment has this).
-#
-# --dest and --key-dir hold different things, and the caller gives them different lifetimes:
-# --dest gets only the call record (<dest>/anthropic-key.log, <dest>/anthropic-key.calls), which
-# carries no secret and the stage proofs' own diagnostics (lib/model-gateway-unserved.sh --notes)
-# read from a kept evidence directory after a failing run. --key-dir gets the key command itself
-# (<key-dir>/anthropic-key), a script with --key-file's resolved path baked into it: anyone
-# holding that script can read the key for as long as --key-file's path still holds it, so the
-# caller must give --key-dir a path its own cleanup removes unconditionally, on every exit, not
-# the evidence directory or a workspace a failing run keeps for debugging (the same rule
-# lib/install-model-gateway.sh's hawk-token already follows for its own minted token file).
-#
-# Stdout is one line, the key command's path (under --key-dir); every refusal goes to stderr. It
-# writes:
-#   <key-dir>/anthropic-key  the key command the profile names: reads --key-file fresh, for that
-#                            one command
-#   <dest>/anthropic-key.log  one line per invocation and the file read's own failure, if any
-#   <dest>/anthropic-key.calls   one line per call and its outcome, in lib/model-gateway-unserved.sh's
-#                            own record shape, so it and the stage proofs that read a route's
-#                            <key_command>.log/.calls read this route exactly as they read the
-#                            gateway's
-#   the profile's agent/models.yml and agent/config.yml (see the heredocs below)
-#
-# No key reaches a pane's own environment or the profile's models.yml, which names only the key
-# command's path (baked in at install time): the key command alone is handed --key-file's path.
-# A pane runs as the operator's own uid, though, so an agent's own bash can still read --key-file
-# directly, or run the key command itself — the same exposure lib/install-model-gateway.sh's
-# hawk-token has, not a widening. Unlike hawk-token there is nothing to mint and no login to lose
-# to a relocked keyring, so there is no preflight budget and no cache: every call is a plain, fast
-# file read, checked for its own permission bits once, here, before any pane exists, so a key file
-# a group or other user can read is refused loudly at install rather than silently leaking the key
-# to them on the first call.
 set -euo pipefail
 
 me=install-key-file-model-route
@@ -116,6 +60,11 @@ while [ $# -gt 0 ]; do
     base_url=$2
     shift 2
     ;;
+  --model)
+    [ $# -ge 2 ] || refuse "--model needs a value: the anthropic model every role runs, as anthropic/<id>"
+    model=$2
+    shift 2
+    ;;
   *) refuse "unknown argument $1" ;;
   esac
 done
@@ -126,9 +75,9 @@ done
 [ -n "$have_key_file" ] || refuse "--key-file is required: the file holding the plaintext Anthropic key"
 why=$(model_base_url_refusal "$base_url")
 [ -z "$why" ] || refuse "--base-url $why"
+[[ $model =~ ^anthropic/[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ||
+  refuse "--model $model is no model of the anthropic provider: name one as anthropic/<id>, an id --base-url's endpoint serves"
 
-# OMP reads an empty name or "default" as the profile every plain `omp` uses (the same rule as
-# install-model-gateway.sh and install-plugin-profile.sh).
 trimmed=${profile#"${profile%%[![:space:]]*}"}
 trimmed=${trimmed%"${trimmed##*[![:space:]]}"}
 if [ -z "$trimmed" ] || [ "$trimmed" = default ]; then
@@ -153,7 +102,6 @@ case $perms in
 esac
 
 dest=$(realpath -m -- "$dest")
-# The path is written into YAML as an OMP `!command`, so it stays one plain word.
 case "$dest" in *[!A-Za-z0-9/._-]*) refuse "--dest $dest holds a character a plain \`!command\` word cannot" ;; esac
 if [ -e "$dest" ] && { [ ! -d "$dest" ] || [ -n "$(ls -A -- "$dest")" ]; }; then
   refuse "--dest $dest exists and is not an empty directory"
@@ -244,8 +192,6 @@ EOF
 } >"$key_command"
 chmod 0700 "$key_command"
 
-# The preflight read: proves the file is readable before any pane exists, same spirit as
-# install-model-gateway.sh's preflight mint, with nothing to cache and nothing that can time out.
 status=0
 key=$("$key_command" --preflight 2>"$key_dir/anthropic-key.preflight") || status=$?
 reason=$(<"$key_dir/anthropic-key.preflight")

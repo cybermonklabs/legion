@@ -40,6 +40,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { Inbox } from "./Inbox";
+import { mockCommentThreadReads } from "./inbox-fixture";
 import { ThreadRowCard } from "./ThreadRowCard";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -166,15 +167,21 @@ function widenToReadingPane(): () => void {
 function mockCommentReads(): void {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   spy("getCredentialPending", { pending: [] });
-  spy("listComments", [
-    comment("comment-1", "The retry budget is too small."),
-    comment("comment-2", "Agreed.", {
-      author: { id: "bob", kind: "user" },
-      created_at: NEWEST,
-      reply_to: "comment-1",
-    }),
-    comment("comment-9", "And the timeout."),
-  ]);
+  restores.push(
+    mockCommentThreadReads([
+      {
+        comment: comment("comment-1", "The retry budget is too small."),
+        replies: [
+          comment("comment-2", "Agreed.", {
+            author: { id: "bob", kind: "user" },
+            created_at: NEWEST,
+            reply_to: "comment-1",
+          }),
+        ],
+      },
+      { comment: comment("comment-9", "And the timeout."), replies: [] },
+    ])
+  );
 }
 
 test("a card read by the dwell rule stays in the list, drawn as read", async () => {
@@ -219,9 +226,10 @@ test("a row read in the column stays in the list after the selection moves off i
   try {
     // The Inbox selects the first row for the reader, and the column draws its thread.
     await screen.findByTestId("inbox-pane");
-    await waitFor(() =>
-      expect(document.querySelector('[data-inbox-pane-body="issue"]')).not.toBeNull()
-    );
+    await waitFor(() => {
+      expect(document.querySelector('[data-inbox-pane-body="issue"]')).not.toBeNull();
+      expect(document.querySelector('[data-inbox-thread-turn="comment-2"]')).not.toBeNull();
+    });
 
     await onFakeClock(() => dwellOn(viewport, newestTurn("comment-2")));
     expect(mark.mock.calls).toEqual([["comment-1", { read_through: NEWEST }, keyedAttempt]]);

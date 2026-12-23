@@ -546,7 +546,7 @@ func TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget(t *testing.T) {
 // naming the block of its nearest window: the hit's block_id is the south section's paragraph,
 // whose window means the query, and not the north section's, whose window means it less, and its
 // href ends in that block's `#b-` anchor (searchHref). Both paragraphs hold every word of the
-// query, so the block within a window is the paragraph either way (searchPageAndTailSQL), and only
+// query, so the block within a window is the paragraph either way (searchPageAndTailReading), and only
 // the window chosen decides which.
 func TestAKeywordDocumentHitNamesItsNearestWindowsBlock(t *testing.T) {
 	t.Parallel()

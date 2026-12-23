@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -144,6 +145,81 @@ func TestACleanStopUnderEachConditionKeepsTheKnownSessionRecord(t *testing.T) {
 				connected = 0
 			}
 			assertCounts(t, rig.publish(t, topic, "clean-stop-"+strconv.Itoa(i)), 1, connected)
+		})
+	}
+}
+
+// A conditional stop judges its condition on the live revision it would delete before it touches
+// the known-session record: a stop that keeps the registration - another client instance's, or a
+// moment before the registration - answers 200 with deleted false and its reason, as before the
+// stop copied the live scope, however the record reads, and leaves the record as it was, at the
+// same revision. Rows run over a malformed record, a value no reader decodes, and over the
+// registration's own readable record, on which a copy made before the condition would write the
+// live entry's scope and admission token and move the record's revision. Control: a stop whose
+// condition admits the registration deletes it, over the malformed record too, which the copy
+// reads as no record and leaves as it is.
+func TestAConditionalStopThatKeepsTheRegistrationReadsNoKnownRecord(t *testing.T) {
+	t.Parallel()
+	rig := newRecipientRig(t)
+	const registered, another = "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a", "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+	const malformedValue = "not a known-session record"
+	kv, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
+	if err != nil {
+		t.Fatalf("open %s: %v", bus.KnownSessionBucket, err)
+	}
+	for i, tc := range []struct {
+		name      string
+		malformed bool
+		instance  string
+		before    bool
+		deleted   bool
+		reason    string
+	}{
+		{"another client instance, a malformed record", true, another, false, false, "the registration belongs to another client instance"},
+		{"a moment before the registration, a malformed record", true, "", true, false, "the registration was written after the moment the delete belongs to"},
+		{"another client instance, a readable record", false, another, false, false, "the registration belongs to another client instance"},
+		{"a moment before the registration, a readable record", false, "", true, false, "the registration was written after the moment the delete belongs to"},
+		{"control: the client instance that registered, a malformed record", true, registered, false, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sessionID := fmt.Sprintf("ses_malformed_stop_%d", i)
+			rig.knownSessionRig.register(t, sessionID, map[string]any{"client_instance_id": registered})
+			registration := rig.entry(t, sessionID)
+			if tc.malformed {
+				if _, err := kv.Put(sessionID, []byte(malformedValue)); err != nil {
+					t.Fatalf("write a malformed known-session record: %v", err)
+				}
+			}
+			held, err := kv.Get(sessionID)
+			if err != nil {
+				t.Fatalf("read the known-session record before the stop: %v", err)
+			}
+			query := url.Values{}
+			if tc.instance != "" {
+				query.Set("client_instance_id", tc.instance)
+			}
+			if tc.before {
+				query.Set("if_not_registered_after", strconv.FormatInt(registration.UpdatedAt-1, 10))
+			}
+			answer := stopSession(t, rig.mux, sessionID, query.Encode())
+			awaitConsumerDeletes(t, rig.deps.consumers, "the reads after the stop of "+sessionID)
+			var stopped listenerwire.DeleteSessionResponse
+			if err := json.Unmarshal(answer.Body.Bytes(), &stopped); err != nil || answer.Code != 200 {
+				t.Fatalf("the stop ?%s answered %d %s (%v), want 200 with deleted %t", query.Encode(), answer.Code, answer.Body.String(), err, tc.deleted)
+			}
+			if stopped.Deleted == nil || *stopped.Deleted != tc.deleted || stopped.Reason != tc.reason {
+				t.Errorf("the stop ?%s answered %s, want deleted %t with reason %q", query.Encode(), answer.Body.String(), tc.deleted, tc.reason)
+			}
+			after, err := kv.Get(sessionID)
+			switch {
+			case err != nil:
+				t.Errorf("read the known-session record after the stop: %v", err)
+			case tc.malformed && string(after.Value()) != malformedValue:
+				t.Errorf("the known-session record after the stop is %s, want the malformed value left as it was", after.Value())
+			case !tc.deleted && after.Revision() != held.Revision():
+				t.Errorf("the stop that kept the registration moved the known-session record from revision %d to %d (%s), want it untouched",
+					held.Revision(), after.Revision(), after.Value())
+			}
 		})
 	}
 }

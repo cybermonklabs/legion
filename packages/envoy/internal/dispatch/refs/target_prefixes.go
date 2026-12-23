@@ -7,6 +7,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -38,8 +39,7 @@ type ShortID struct {
 // through queryArgs.andVisible). So an id that such an item alone carries names nothing, and an
 // id that it shares with one item who may see names that item and is not ambiguous. A nil who
 // is no person and reads every item. Nor is an item viewer's projects leave out a candidate
-// (Viewer.Projects), by the predicate ResolvePrefix binds in the same place (queryArgs.andReads,
-// and for an ask queryArgs.andItemReads).
+// (Viewer.Projects), by the predicate ResolvePrefix binds in the same place (queryArgs.andReads).
 //
 // The first answer, whole, holds the one item that each id names, under that id. An id that
 // nothing carries has no entry. Nor has an id that ResolvePrefix answers as no match without a
@@ -136,7 +136,9 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 			where item.id >= p.low::uuid and item.id <= p.high::uuid
 			  and (p.issue_key = '' or item.issue_key = p.issue_key)
 			  and (p.document = '' or item.artifact_id = (select id from artifacts where ref_key = p.document))`+
-		args.andVisible(who, kind, `item.id::text`)+args.andItemReads(reads, kind)+`
+		args.andVisible(who, kind, `item.id::text`)+args.andReads(reads, func(bound string) string {
+		return ownerlessCommentOr(kind, access.ItemOwnerClause(`item.issue_key`, `item.artifact_id`, bound))
+	})+`
 			order by item.id limit `+prefixLimit+`
 		) item (id, issue_key, artifact_id, `+column+`, edited_at, deleted_at, deleted_by)
 		left join issues issue on issue.key = item.issue_key
@@ -176,7 +178,7 @@ func artifactShortIDCandidates(ctx context.Context, q store.Queryer, who *model.
 			select a.id
 			from artifacts a
 			where a.id >= p.low::uuid and a.id <= p.high::uuid and (p.issue_key = '' or a.issue_key = p.issue_key)`+
-		args.andVisible(who, "artifact", `a.ref_key`)+args.andReads(reads, `a.project_key`)+`
+		args.andVisible(who, "artifact", `a.ref_key`)+args.andReads(reads, func(bound string) string { return access.DocumentClause("a", bound) })+`
 			order by a.id limit `+prefixLimit+`
 		) hit
 		join artifacts a on a.id = hit.id
@@ -224,7 +226,7 @@ func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Act
 			select d.block_id, d.excerpt
 			from document_blocks d
 			where d.artifact_id = a.id and starts_with(lower(d.block_id), p.prefix)` +
-			args.andVisible(who, "block", `d.node_id`) + args.andReads(reads, `a.project_key`) + `
+			args.andVisible(who, "block", `d.node_id`) + args.andReads(reads, func(bound string) string { return access.DocumentClause("a", bound) }) + `
 			order by d.block_id limit ` + prefixLimit + `
 		) d
 		order by p.n, d.block_id`
@@ -246,7 +248,7 @@ func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Act
 					order by b.block_id, b.version desc
 				) t
 				where t.text is not null` +
-			args.andVisible(who, "block", `a.ref_key || '#' || t.block_id`) + args.andReads(reads, `a.project_key`) + `
+			args.andVisible(who, "block", `a.ref_key || '#' || t.block_id`) + args.andReads(reads, func(bound string) string { return access.DocumentClause("a", bound) }) + `
 				order by t.block_id limit ` + prefixLimit + `
 			) t
 			where exists (select 1 from document_indexed_versions i where i.artifact_id = a.id and i.version = p.pin)

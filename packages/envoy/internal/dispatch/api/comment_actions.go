@@ -690,6 +690,9 @@ func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action st
 // {state: resolved, accepted or rejected}. It answers the comment itself, an accept with
 // whether its text was lost (acceptedComment), or the refusal.
 func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor model.Actor, action string) {
+	if action == "accept" {
+		r = s.withDocumentWriter(r)
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)

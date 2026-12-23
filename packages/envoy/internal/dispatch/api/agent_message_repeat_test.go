@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -52,7 +53,7 @@ func postAgentMessageKeyed(t *testing.T, handler http.Handler, sessionID string,
 func messageAttempts(t *testing.T, database *store.Store, messageID string) []model.MessageDelivery {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select `+commentDeliveryColumns+` from comment_deliveries where comment_id = $1 order by attempt, target
+		select `+inboxsql.CommentDeliveryColumns+` from comment_deliveries where comment_id = $1 order by attempt, target
 	`, messageID)
 	if err != nil {
 		t.Fatalf("read the attempts of %s: %v", messageID, err)

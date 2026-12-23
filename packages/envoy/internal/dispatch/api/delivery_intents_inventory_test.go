@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -856,17 +855,4 @@ func attemptRowsOf(t *testing.T, database *store.Store, posts []string) []string
 		t.Fatalf("read the attempts of %v: %v", posts, err)
 	}
 	return attempts
-}
-
-// sameJSON reports whether two JSON documents decode to the same value.
-func sameJSON(t *testing.T, left, right []byte) bool {
-	t.Helper()
-	var a, b any
-	if err := json.Unmarshal(left, &a); err != nil {
-		t.Fatalf("decode %s: %v", left, err)
-	}
-	if err := json.Unmarshal(right, &b); err != nil {
-		t.Fatalf("decode %s: %v", right, err)
-	}
-	return reflect.DeepEqual(a, b)
 }

@@ -63,7 +63,11 @@ func (route messageRoute) answer(value any, trees bool) any {
 	case advisedResponse:
 		return advisedResponse{payload: route.answer(value.payload, trees), advice: value.advice}
 	case commentWriteResponse:
-		return route.answer(value.shapedComment, trees)
+		message := route.answer(value.shapedComment, trees)
+		if shaped, ok := message.(shapedMessage); ok && len(value.People) > 0 {
+			return issueMessageResponse{shapedMessage: shaped, People: value.People}
+		}
+		return message
 	case shapedComment:
 		if !route.shaped {
 			return messageOfComment(value.Comment)

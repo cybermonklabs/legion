@@ -1,20 +1,11 @@
-// Dispatch, the Envoy listener and the NATS bus, as the dispatch-session-settings driver reaches
-// them: a person's and an agent's sends, the stored direct conversation, the listener's sessions
-// and messages, and bare bus clients.
 import { readFileSync } from "node:fs";
 import { connect } from "nats";
 import { agentStreamControlSubject } from "../../../packages/contracts/src/agent-stream";
 import type { Envelope } from "../../../packages/contracts/src/envelope";
 import { expect, PERSON, type Rig, sleep, until } from "./session-settings-common";
 
-/** The delivery every client this rig registers asks for: the session consumer a session is
- *  delivered through, under one epoch for this driver process, as a plugin mints one per NATS
- *  connection (packages/pi-envoy/extensions/envoy.ts). A registration that asks for no consumer and
- *  names no serving port is refused `409 {"reason":"not_requested"}`, with nothing written for it
- *  (dispatch://INFRA-771). */
 const DELIVERY_REQUEST = { consumer: true, epoch: crypto.randomUUID() } as const;
 
-/** An id as the listener mints one for an envelope it builds (id.New, 32 hex digits). */
 const newId = (): string => crypto.randomUUID().replaceAll("-", "");
 
 export interface StoredPost {
@@ -32,11 +23,9 @@ export interface StoredPost {
     readonly withdrawn_at?: string | null;
   }[];
 }
-/** One conversation of the session's list: its root post's fields, and its replies. */
 export interface StoredThread extends StoredPost {
   readonly replies: readonly StoredPost[];
 }
-/** A post read by its id (`GET /api/v1/comments/{id}`): the post, and its replies. */
 export interface StoredPostRead {
   readonly comment: StoredPost;
   readonly replies: readonly StoredPost[];
@@ -59,14 +48,10 @@ export class Services {
     let body: unknown = raw;
     try {
       body = JSON.parse(raw);
-    } catch {
-      // A body that is not JSON is kept as its text.
-    }
+    } catch {}
     return { body, status: response.status };
   }
 
-  /** What `login` reads of the session's direct conversations, as the page reads them: the one
-   *  page the list's bound allows, far more than a run writes. */
   async thread(session: string, login = PERSON): Promise<StoredThread[]> {
     const { body, status } = await this.#json(
       `${this.#rig.dispatchUrl}/api/v1/agents/${encodeURIComponent(session)}/comments?limit=200`,
@@ -81,7 +66,6 @@ export class Services {
     return items as StoredThread[];
   }
 
-  /** A person's Send to the session, as the composer and the header send it. */
   async send(session: string, body: string, login: string): Promise<StoredPost> {
     const answer = await this.#json(
       `${this.#rig.dispatchUrl}/api/v1/agents/${encodeURIComponent(session)}/comments`,
@@ -98,7 +82,6 @@ export class Services {
     return answer.body as StoredPost;
   }
 
-  /** `path` sent with the session's own Dispatch bearer, as an agent would send it. */
   async #asAgent(
     path: string,
     body: object,
@@ -112,7 +95,6 @@ export class Services {
     });
   }
 
-  /** The same Send with the session's own Dispatch bearer, as an agent would make it. */
   sendAsAgent(session: string, body: string): Promise<{ status: number; body: unknown }> {
     return this.#asAgent(`/api/v1/agents/${encodeURIComponent(session)}/comments`, {
       body,
@@ -120,7 +102,6 @@ export class Services {
     });
   }
 
-  /** The session's take of an attempt as its user's turn, asked as the session asks it. */
   accept(id: string, attempt: number, session: string): Promise<{ status: number; body: unknown }> {
     return this.#asAgent(
       `/api/v1/comments/${id}/deliveries/${attempt}/state`,
@@ -129,7 +110,6 @@ export class Services {
     );
   }
 
-  /** `path` asked of the listener with its shared token: a GET, or a POST of `body`. */
   async #listenerCall(path: string, body?: object): Promise<{ status: number; body: unknown }> {
     const token = readFileSync(this.#rig.envoyTokenFile, "utf8").trim();
     return this.#json(`${this.#rig.envoyUrl}${path}`, {
@@ -155,10 +135,6 @@ export class Services {
     return sessions.some((row) => row.session_id === session && row.last_seen >= since);
   }
 
-  /** Registers an Envoy client of the run's own, as any session on the bus registers: it asks for
-   *  the session consumer every registration is given or refused for. The client only sends and is
-   *  listed, so the relay subject the answer names is nothing it reads; `#listener` fails the run
-   *  unless the listener answered 200. */
   async registerClient(session: string): Promise<void> {
     await this.#listener("/v1/interests/subscribe", {
       delivery: DELIVERY_REQUEST,
@@ -170,7 +146,6 @@ export class Services {
     });
   }
 
-  /** An Envoy message from `from` to the session, as one session sends another. */
   async envoyMessage(from: string, to: string, message: string, key: string): Promise<void> {
     await this.#listener("/v1/messages/send", {
       idempotency_key: key,
@@ -181,13 +156,6 @@ export class Services {
     });
   }
 
-  /** A Dispatch-shaped frame naming post `postId` at attempt 1 as alice's direct steer to the
-   *  session, carrying `body`, as a holder of the listener token would forge it. The listener's
-   *  send route takes the source `dispatch` from Dispatch's verified principal alone, which this
-   *  rig's listener names, so it must refuse the frame sent with that token: 403 whose `expected`
-   *  is `["source"]`, or the run fails. The same frame is then published on the session's agent
-   *  subject by a bare bus client, in the envelope the send route would have stored for it
-   *  (contracts.AgentSendEnvelope). Answers the refusal's text. */
   async forgeDispatchFrame(
     session: string,
     postId: string,
@@ -243,12 +211,10 @@ export class Services {
     return refusal?.error ?? "";
   }
 
-  /** Publishes `frame` on the session's frames subject as a bare bus client. */
   publishFrame(session: string, frame: object): Promise<void> {
     return this.#publish(`agentstream.${session}.frames`, frame);
   }
 
-  /** Publishes `message`, as JSON, on `subject` as a bare bus client: no listener in between. */
   async #publish(subject: string, message: object): Promise<void> {
     const nc = await connect({
       name: "legion-e2e-session-settings",
@@ -263,9 +229,6 @@ export class Services {
     }
   }
 
-  /** Subscribes to the session's control subject as a bare bus client and answers the first
-   *  message that arrives there within `limitMs` as text (the relay's `watch` while a page is
-   *  open), or undefined when none does. */
   async nextControl(session: string, limitMs: number): Promise<string | undefined> {
     const nc = await connect({
       name: "legion-e2e-session-settings",
@@ -286,7 +249,6 @@ export class Services {
   }
 }
 
-/** The post `body` that `login` sent the session after the run had seen `before`. */
 export async function newPost(
   services: Services,
   session: string,
@@ -300,7 +262,6 @@ export async function newPost(
 export async function storedIds(services: Services, session: string): Promise<Set<string>> {
   return new Set((await services.thread(session)).map((read) => read.id));
 }
-/** The session's reply to stored post `id`, once there is one. */
 export async function sessionReply(
   services: Services,
   session: string,

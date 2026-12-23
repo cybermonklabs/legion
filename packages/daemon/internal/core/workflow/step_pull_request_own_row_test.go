@@ -6,8 +6,8 @@ import (
 )
 
 // A pull request event reads the row of the step its task stands at, as the settle does, never the
-// implementer's row of another place: a step moves only on its own row. These are model-level cases
-// (the copy's Workflow.Faults.PullRequestOwnRow): task z stands at place 2 of the line [implementer,
+// implementer's row of another place: a step moves only on its own row. Task z stands at
+// place 2 of the line [implementer,
 // builder (implementing), merger], which no loaded plan holds (plan.RunsAs runs only the implementer
 // as implementing and every other role as step), so the table drives the core with that state. The
 // only row is the implementer's of place 1, completed at h2, and the builder's run at place 2 is
@@ -31,7 +31,7 @@ func TestAPullRequestEventMovesATaskOnlyOnItsOwnStepsRow(t *testing.T) {
 	pullRequest := func(state, head string) PullRequest { return PullRequest{State: state, Head: head, Task: "z"} }
 	openAtH2 := pullRequest(PullRequestOpen, "h2")
 	event := func(pr PullRequest) Event {
-		return NewPullRequest(250, PullRequestEvent{Task: "z", PullRequest: pr, Own: true})
+		return NewPullRequest(250, PullRequestEvent{Task: "z", PullRequest: pr})
 	}
 	z := func(line []LineStep, at int64, passedHeadOnMain bool) Task {
 		return Task{ID: "z", Line: line, At: at, State: TaskRunning, PassedHead: "h1", JoinedHead: "h1",

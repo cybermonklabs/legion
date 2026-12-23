@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // TestNoSearchFindsADirectPost writes four posts of no issue and no document, each holding a word
@@ -291,7 +292,7 @@ func searchHitsAsComment(answer any, id string) any {
 func (rig *releaseOneRig) drainSearchItems(t *testing.T) {
 	t.Helper()
 	for {
-		taken, err := rig.database.DrainSearchItemsQueue(context.Background())
+		taken, err := rig.database.DrainSearchItemsQueue(context.Background(), versions.HeadForm)
 		if err != nil {
 			t.Fatalf("drain the search items queue: %v", err)
 		}

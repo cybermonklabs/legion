@@ -63,7 +63,7 @@ func (f *answersFixture) position(t *testing.T) Position {
 // read renders.
 func (f *answersFixture) changesSince(t *testing.T, session string, after Position) Change {
 	t.Helper()
-	change, err := Changes(context.Background(), f.database.Pool, session, after, f.newest(t), time.Now().Add(-7*24*time.Hour), false)
+	change, err := Changes(context.Background(), f.database.Pool, *model.ServerViewer, session, after, f.newest(t), time.Now().Add(-7*24*time.Hour), false)
 	if err != nil {
 		t.Fatalf("read %s's answers after %+v: %v", session, after, err)
 	}
@@ -74,7 +74,7 @@ func (f *answersFixture) changesSince(t *testing.T, session string, after Positi
 // id: what an after read must name an item it touched as.
 func (f *answersFixture) rendered(t *testing.T, session string) map[model.SessionAnswerRef]model.SessionAnswer {
 	t.Helper()
-	items, err := List(context.Background(), f.database.Pool, session, time.Now().Add(-7*24*time.Hour), false)
+	items, err := List(context.Background(), f.database.Pool, *model.ServerViewer, session, time.Now().Add(-7*24*time.Hour), false)
 	if err != nil {
 		t.Fatalf("list %s's answers: %v", session, err)
 	}
@@ -480,9 +480,7 @@ func readsTheTouchedItemsByID(t testing.TB, plan json.RawMessage, subject string
 				subject, node, touchedItemIndexes, plan)
 		}
 	}
-	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
-		t.Errorf("%s reads %v under no index condition:\n%s", subject, unkeyed, plan)
-	}
+	requireKeyedAnswersPlan(t, plan, subject)
 }
 
 // An after read renders the items it touched by their ids, so its cost follows what changed
@@ -508,8 +506,9 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 	touched := []any{
 		answersReader, since, agentTopic(answersReader),
 		[]string{f.items.answered.ID, f.items.declined.ID}, comments, comments,
+		serverVisibility,
 	}
-	full := []any{answersReader, since, agentTopic(answersReader)}
+	full := []any{answersReader, since, agentTopic(answersReader), serverVisibility}
 	for number, text := range []struct {
 		name, statement string
 		arguments       []any
@@ -556,7 +555,7 @@ func TestAnAfterReadRunsItsRenderUnderTheGenericPlan(t *testing.T) {
 	f.editComment(f.items.onIssue, "The queue needs two indexes.", time.Now(), agentTopic(answersReader))
 	f.send()
 	for read := range 2 {
-		change, err := Changes(ctx, single.Pool, answersReader, cursor, f.newest(t), time.Now().Add(-7*24*time.Hour), false)
+		change, err := Changes(ctx, single.Pool, *model.ServerViewer, answersReader, cursor, f.newest(t), time.Now().Add(-7*24*time.Hour), false)
 		if err != nil {
 			t.Fatalf("after read %d: %v", read+1, err)
 		}
@@ -598,11 +597,11 @@ func TestAnAfterReadRefusesACursorTooFarBehindTheHorizon(t *testing.T) {
 		f.send()
 	}
 	sparse(cursor.ID+100, maxAfterEvents)
-	if _, err := Changes(ctx, f.database.Pool, answersReader, cursor, f.newest(t), since, false); err != nil {
+	if _, err := Changes(ctx, f.database.Pool, *model.ServerViewer, answersReader, cursor, f.newest(t), since, false); err != nil {
 		t.Fatalf("an after read with %d events after its cursor: %v, want it read", maxAfterEvents, err)
 	}
 	sparse(f.newest(t)+100, 1)
-	_, err := Changes(ctx, f.database.Pool, answersReader, cursor, f.newest(t), since, false)
+	_, err := Changes(ctx, f.database.Pool, *model.ServerViewer, answersReader, cursor, f.newest(t), since, false)
 	if !errors.Is(err, ErrCursorStale) {
 		t.Fatalf("an after read with %d events after its cursor answers %v, want ErrCursorStale", maxAfterEvents+1, err)
 	}

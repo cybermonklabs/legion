@@ -137,7 +137,7 @@ function fakeDispatch(issues: FakeIssue[]) {
                 row?.labels.includes(label) &&
                 (url.searchParams.get("open") !== "true" || row.closed_at === null)
             );
-          return { payload: rows };
+          return { status: 200, payload: rows };
         }
         const since = url.searchParams.get("closed_since");
         const rows = issues.filter(
@@ -151,6 +151,7 @@ function fakeDispatch(issues: FakeIssue[]) {
                 Date.parse(each.closed_at) >= Date.parse(since))
         );
         return {
+          status: 200,
           payload: rows.map(({ asks: _a, messages: _m, comments: _c, events, ...row }) => ({
             ...row,
             last_seq: events.at(-1)?.seq ?? 0,
@@ -163,18 +164,20 @@ function fakeDispatch(issues: FakeIssue[]) {
       if (found === undefined) throw new Error(`no route for GET ${path}`);
       if (part === "asks") {
         if (failAsksOf === key) throw new Error("the asks read timed out");
-        return { payload: found.asks };
+        return { status: 200, payload: found.asks };
       }
       if (part === "events") {
         if (failEventsOf === key) throw new Error("the events read timed out");
         const limit = Number(url.searchParams.get("limit") ?? "200");
         const after = Number(url.searchParams.get("after") ?? "0");
         return {
+          status: 200,
           payload: found.events.filter((one) => one.seq > after).slice(0, limit),
         };
       }
       if (part === "comments") {
         return {
+          status: 200,
           payload: found.comments.map((comment, index) => ({
             id: `c-${index}`,
             deleted_at: null,
@@ -183,6 +186,7 @@ function fakeDispatch(issues: FakeIssue[]) {
         };
       }
       return {
+        status: 200,
         payload: found.messages.map((message, index) => ({
           message: { id: `m-${index}`, ...message },
           replies: [],
@@ -746,7 +750,7 @@ describe("a read of the open records", () => {
 
   test("an answer that is no list fails the read", async () => {
     const client: RecordsClient = {
-      readRoute: async () => ({ payload: { issues: [], total: 0 } }),
+      readRoute: async () => ({ status: 200, payload: { issues: [], total: 0 } }),
     };
     const read: RecordsRead = await readOpenRecords(client, PROJECT, iso(START - HOUR));
     expect(read.kind).toBe("failed");

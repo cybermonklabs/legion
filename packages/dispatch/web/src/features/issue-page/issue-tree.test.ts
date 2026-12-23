@@ -960,10 +960,31 @@ test("a needs chip of a block the read sent no words for is named by its kind's 
   });
 
   expect(nodeOf(root, blockNodeId("plan-md", "t1"))?.chips.map(drawnChip)).toEqual([
-    { answered: true, gone: false, label: "needs", name: NODE_TYPE_NAMES.plan_task, ref: bare },
-    { answered: true, gone: false, label: "needs", name: NODE_TYPE_NAMES.plan_task, ref: ruled },
+    {
+      answered: true,
+      gone: false,
+      label: "needs",
+      localNeedId: "plan-md#b-t0",
+      name: NODE_TYPE_NAMES.plan_task,
+      ref: bare,
+    },
+    {
+      answered: true,
+      gone: false,
+      label: "needs",
+      localNeedId: "plan-md#b-t2",
+      name: NODE_TYPE_NAMES.plan_task,
+      ref: ruled,
+    },
     { answered: true, gone: false, label: "needs", name: "", ref: foreign },
-    { answered: false, gone: false, label: "needs", name: "", ref: unread },
+    {
+      answered: false,
+      gone: false,
+      label: "needs",
+      localNeedId: "plan-md#b-t3",
+      name: "",
+      ref: unread,
+    },
   ]);
 });
 
@@ -1023,6 +1044,43 @@ test("a task needed by a pinned and an unpinned pointer is one needs chip", () =
     { label: "needs", name: "", ref: task("a2") },
     { label: "needs", name: "Add the routes.", ref: task("a1") },
   ]);
+});
+
+test("need chips keep one resolved edge only within their own document", () => {
+  const spec = artifact("artifact-spec", "primary-md", "primary.md", true);
+  const plan = artifact("artifact-plan", "plan-md", "plan.md");
+  const alias = `dispatch://${KEY}/spec#b-build`;
+  const artifactRef = `dispatch://${KEY}/artifact/${spec.slug}#b-build`;
+  const other = `dispatch://${KEY}/artifact/plan-md#b-build`;
+  const foreign = `dispatch://CORE-2/artifact/${spec.slug}#b-build`;
+  const root = buildIssueTree({
+    documents: [
+      {
+        artifactId: spec.id,
+        blocks: [
+          block("build", "plan_task"),
+          block("uses-alias", "plan_task", { needs: alias }),
+          block("consume", "plan_task", {
+            needs: `${alias}@v1 ${artifactRef} ${other} ${foreign}`,
+          }),
+        ],
+      },
+      {
+        artifactId: plan.id,
+        blocks: [block("build", "plan_task"), block("uses-spec", "plan_task", { needs: alias })],
+      },
+    ],
+    issue: issueDetails([spec, plan]),
+  });
+  const chips = (slug: string, id: string) =>
+    nodeOf(root, blockNodeId(slug, id))?.chips.map((chip) => [chip.ref, chip.localNeedId]);
+  expect(chips(spec.slug, "uses-alias")).toEqual([[alias, blockNodeId(spec.slug, "build")]]);
+  expect(chips(spec.slug, "consume")).toEqual([
+    [artifactRef, blockNodeId(spec.slug, "build")],
+    [other, undefined],
+    [foreign, undefined],
+  ]);
+  expect(chips("plan-md", "uses-spec")).toEqual([[alias, undefined]]);
 });
 
 // An ask, a comment and a message are posts, which every surface names by its citation - its

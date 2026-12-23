@@ -45,12 +45,12 @@ func DefaultCache() string {
 // the head's own tree. ConfigSource copies each base configuration file under temp, and the head
 // commit's copy where the base holds none; Classes reads each side's classes from that side's
 // commit (git check-attr --source), each path once, so the checked-out tree decides nothing.
-// The report's ctx bounds later Git reads by Classes and ConfigSource as well as revision lookup.
+// The report's ctx bounds later Git reads by Classes and ConfigSource as well as revision lookup,
+// until Narrow gives those reads a narrower context.
 func NewEnv(ctx context.Context, repo, base, head, temp, cache string) (Env, error) {
 	return newEnv(ctx, repo, base, head, temp, cache, census.ClassifyAt)
 }
 
-// classifier is census.ClassifyAt's shape: each path's class at the tree-ish source of repo.
 type classifier func(ctx context.Context, repo, source string, paths []string) (map[string]string, error)
 
 func newEnv(ctx context.Context, repo, base, head, temp, cache string, classify classifier) (Env, error) {
@@ -74,29 +74,46 @@ func newEnv(ctx context.Context, repo, base, head, temp, cache string, classify 
 	if err != nil {
 		return Env{}, err
 	}
+	reads := &readContext{ctx: ctx}
 	classes := &classMemo{
-		ctx:      ctx,
+		ctx:      reads,
 		repo:     repo,
 		sources:  map[string]string{"base": baseSHA, "head": headSHA},
 		classify: classify,
 		known:    map[string]map[string]string{"base": {}, "head": {}},
 	}
-	configs := &configStore{ctx: ctx, repo: repo, base: baseSHA, head: headSHA, dir: filepath.Join(temp, "config"), read: map[string]configAnswer{}}
+	configs := &configStore{ctx: reads, repo: repo, base: baseSHA, head: headSHA, dir: filepath.Join(temp, "config"), read: map[string]configAnswer{}}
 	return Env{
 		Repo: repo, HeadRoot: repo,
 		Base: baseSHA, Head: headSHA,
 		Temp: temp, Cache: cache,
 		Classes:      classes.classes,
 		ConfigSource: configs.source,
+		Narrow:       reads.narrow,
 		Deadline:     DefaultDeadline,
 		Deadlines:    map[string]time.Duration{census.Golangci: GolangciDeadline},
 	}, nil
 }
 
-// classMemo answers each side's classes from one git check-attr per batch of paths it has not
-// seen, and keeps every answer. Env.Classes takes no context, so each batch uses the report's ctx.
+type readContext struct {
+	mu  sync.Mutex
+	ctx context.Context
+}
+
+func (r *readContext) get() context.Context {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.ctx
+}
+
+func (r *readContext) narrow(ctx context.Context) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ctx = ctx
+}
+
 type classMemo struct {
-	ctx      context.Context
+	ctx      *readContext
 	repo     string
 	sources  map[string]string
 	classify classifier
@@ -122,7 +139,7 @@ func (m *classMemo) classes(side string, paths []string) (map[string]string, err
 		}
 	}
 	if len(missing) > 0 {
-		got, err := m.classify(m.ctx, m.repo, source, missing)
+		got, err := m.classify(m.ctx.get(), m.repo, source, missing)
 		if err != nil {
 			return nil, err
 		}
@@ -137,10 +154,8 @@ func (m *classMemo) classes(side string, paths []string) (map[string]string, err
 	return out, nil
 }
 
-// configStore copies each configuration file from the base commit into dir/base once, and the
-// head commit's copy into dir/head where the base holds none.
 type configStore struct {
-	ctx                   context.Context
+	ctx                   *readContext
 	repo, base, head, dir string
 
 	mu   sync.Mutex
@@ -172,7 +187,7 @@ func (s *configStore) copy(name string) configAnswer {
 	for _, side := range []struct {
 		name, rev string
 	}{{"base", s.base}, {"head", s.head}} {
-		blobs, err := gitx.Blobs(s.ctx, s.repo, side.rev, []string{name})
+		blobs, err := gitx.Blobs(s.ctx.get(), s.repo, side.rev, []string{name})
 		if err != nil {
 			return configAnswer{err: err}
 		}

@@ -1,7 +1,4 @@
-import { z } from "zod";
-
-const isSubject = (value: unknown): value is string =>
-  typeof value === "string" && value.length > 0;
+import type { EXPECTS_REPLY_VALUES } from "./envelope.generated";
 
 /**
  * What a message says about the reply it wants, as the envelope carries it: the JSON literal
@@ -12,8 +9,6 @@ const isSubject = (value: unknown): value is string =>
  * hand-written `contracts.ExpectsReply`, which still reads `"none"` off the wire from a plugin
  * build old enough to write it.
  */
-export const EXPECTS_REPLY_VALUES = [false, "optional", "required"] as const;
-
 export type ExpectsReply = (typeof EXPECTS_REPLY_VALUES)[number];
 
 /**
@@ -26,74 +21,19 @@ export type ExpectsReply = (typeof EXPECTS_REPLY_VALUES)[number];
  * `pi-envoy/extensions/envoy.test.ts`, and the daemon's `…Envelope…` tests in `internal/notify`,
  * `internal/intake` and `internal/daemon`), so a reader that refuses an unknown key fails its row.
  */
-export const EnvelopeSchema = z.object({
-  event_id: z.string().min(1),
-  source: z.enum([
-    "agent",
-    "human",
-    "envoy",
-    "github",
-    "slack",
-    "whatsapp",
-    "ghostwispr",
-    "dispatch",
-  ]),
-  source_event_id: z.string().min(1),
-  source_session: z.string().optional(),
-  topic: z.custom<string>(isSubject, { message: "topic must be a non-empty subject" }),
-  dedupe_key: z.string().min(1),
-  issued_at: z.number().int(),
-  expires_at: z.number().int().optional(),
-  /**
-   * The Unix-millisecond time the listener kept this copy because it could not deliver it,
-   * present only on a copy the listener forwards from the kept lane, so the holder it reaches can
-   * judge how old the message is.
-   */
-  kept_at: z.number().int().optional(),
-  /**
-   * `mention_dedupe_keys` holds, per mentioned session id, the dedupe key that session's own
-   * send of this comment went under - the key `agent.<session>.<comment>:<target>:<the mention's
-   * mode>` its host claims when the mention's send lands - for every session of the comment
-   * whose mention has settled: one the mention delivered to as well as one whose every attempt
-   * then failed. A mention still in flight is left out, its key being one no host has claimed
-   * yet: a copy carrying it would claim that key in the mention's place, and the mention's own
-   * send would then be dropped at the host.
-   *
-   * Dispatch's outbox writes it, on a copy it keeps on a role's kept lane, and only there; both
-   * forwarders of that lane read it - the handover behind the keep and the drain that hands the
-   * lane to the role's next holder - and key the copy they hand a holder by that holder's own
-   * entry. The holder a kept copy reaches is unknown when it is kept, and a host drops only a
-   * dedupe key it has claimed itself, so one stored key shows the comment twice to every other
-   * mentioned session that claims the role.
-   */
-  mention_dedupe_keys: z.record(z.string(), z.string()).optional(),
-  /**
-   * The role this message was sent for, set only on a direct send Dispatch's API made to a role's
-   * holder for a route to that role. The listener takes it only from Dispatch's own caller
-   * identity, and reads it to find the message when another session takes the role, so the role's
-   * next holder receives it. A reader that does not know the field ignores it.
-   */
-  role: z.string().min(1).optional(),
-  payload_summary: z.string().min(1),
-  payload: z.string().optional(),
-  payload_ref: z.string().optional(),
-  trace_id: z.string().min(1),
-  sender: z
-    .object({
-      session_id: z.string().min(1),
-      machine: z.string().optional(),
-      cwd: z.string().optional(),
-      title: z.string().optional(),
-      roles: z.array(z.string()).optional(),
-    })
-    .optional(),
-  in_reply_to: z.string().min(1).optional(),
-  supersedes: z.string().min(1).optional(),
-  urgency: z.enum(["low", "med", "high", "blocking"]).optional(),
-  expects_reply: z.literal(EXPECTS_REPLY_VALUES).optional(),
-});
+export {
+  decodeEnvelope,
+  type Envelope,
+  EnvelopeSchema,
+  EXPECTS_REPLY_VALUES,
+  UnsupportedEnvelopeFormatError,
+} from "./envelope.generated";
 
-export type Envelope = z.infer<typeof EnvelopeSchema>;
+/**
+ * The optional string-valued force flag in a GitHub push envelope's payload.
+ * Only `"true"` identifies a rewrite; older listeners omit the field.
+ */
+export const GITHUB_PUSH_FORCED_FIELD = "forced";
 
 /**
  * The shape of a dedupe key the code that sends a message mints once for it: the listener's own
@@ -116,11 +56,14 @@ const mintedDedupeKey = new RegExp(MINTED_DEDUPE_KEY_PATTERN);
  * `github-ci.<delivery>`, and a key minted once per message (`MINTED_DEDUPE_KEY_PATTERN`). Any other
  * key is not a dedupe key at all, because its producer can give two distinct events one: the MCP
  * bridge's content hash, the Go daemon's outbox row id, which restarts with each new store.
- * Every host decides its own dedupe by this rule. In Go it also decides the MsgId a JetStream
- * publish of an envelope on its own topic is stored under
- * (`contracts.DedupeKeyNamesTheUpstreamEvent`, `bus.envelopeMsgID`): the dedupe key and topic for
- * a key that names its event; otherwise the envelope's own `event_id` and topic, and no MsgId for
- * an envelope with no `event_id` or for a delivery exception.
+ * Every host decides its own dedupe by this rule. In Go, the MsgId a JetStream publish of an
+ * envelope on its own topic is stored under follows it with one exception, the Go daemon's outbox
+ * key (`bus.KeyNamesTheMessage`, `bus.envelopeMsgID`): a key that names its event
+ * (`contracts.DedupeKeyNamesTheUpstreamEvent`), or an outbox key, gives the MsgId the key builds
+ * (`bus.MsgIDKey`: for an outbox key, the key and a hash of the envelope's `payload_summary` and
+ * `payload`) and the topic, so the stream stores the daemon's republish of one row once and a
+ * distinct message under the key as its own; any other key gives the envelope's own `event_id` and
+ * topic; and an envelope with no `event_id`, or a delivery exception, gets no MsgId.
  */
 export function dedupeKeyNamesItsEvent(envelope: {
   readonly source?: string | undefined;

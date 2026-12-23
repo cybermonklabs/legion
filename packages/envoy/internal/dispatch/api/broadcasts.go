@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -644,7 +645,7 @@ func (s *server) readBroadcast(ctx context.Context, who model.Actor, id string, 
 // cannot order one current broadcast because all of its copies share the broadcast's time.
 func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, broadcastID string, reader *displayTreeReader) ([]broadcastRecipient, error) {
 	copies, err := s.readComments(ctx, `
-		select `+commentColumns+`
+		select `+inboxsql.CommentColumns+`
 		from comments
 		where broadcast_id = $1
 		order by broadcast_position nulls last, created_at, id
@@ -657,7 +658,7 @@ func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 		ids[index] = copied.ID
 	}
 	replies, err := s.readComments(ctx, `
-		select `+commentColumns+`
+		select `+inboxsql.CommentColumns+`
 		from comments
 		where reply_to = any($1::uuid[])
 		order by created_at, id

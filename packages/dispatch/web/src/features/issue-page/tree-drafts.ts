@@ -1018,15 +1018,15 @@ function servePlacements(
   reads: IssueTreeReads,
   context: TreeContext
 ): void {
-  // The slug of each document whose blocks the page holds, and the node id of each block it
-  // holds, a block of no node type included.
+  // Each document whose blocks the page holds, and which document owns each held block.
   const heldDocuments = new Set<string>();
-  const heldBlocks = new Set<string>();
+  const heldBlocks = new Map<string, string>();
   for (const document of reads.documents ?? []) {
     const slug = context.slugOf(document.artifactId);
     if (slug === undefined || document.blocks.length === 0) continue;
     heldDocuments.add(slug);
-    for (const block of document.blocks) heldBlocks.add(blockNodeId(slug, block.id));
+    for (const block of document.blocks)
+      heldBlocks.set(blockNodeId(slug, block.id), document.artifactId);
   }
   // Whether `reference`, which names the node `id` where this issue addresses it, names a target
   // of this issue that is no statement: a node of another kind, or nothing at all in a document
@@ -1066,28 +1066,48 @@ function servePlacements(
     ) {
       draft.gaps = [...draft.gaps, "nobody_asked"];
     }
-    draft.chips = [...draft.chips, ...needsChips(draft.pointers.needs ?? [], context)];
+    const needs = draft.pointers.needs;
+    if (needs === undefined || needs.length === 0) continue;
+    const artifactId = draft.type === "plan_task" ? heldBlocks.get(draft.id) : undefined;
+    const localTask =
+      artifactId === undefined
+        ? undefined
+        : (reference: string) => {
+            const id = context.nodeIdOf(reference);
+            return id !== undefined &&
+              heldBlocks.get(id) === artifactId &&
+              drafts.get(id)?.type === "plan_task"
+              ? id
+              : undefined;
+          };
+    draft.chips = [...draft.chips, ...needsChips(needs, context, localTask)];
   }
 }
 
 /**
- * The chips of what a block `needs`, one per target, in the
- * order its pointers first name each. The server accepts one task needed by a pinned and an
- * unpinned pointer at once (`#b-a1@v1 #b-a1`), and both need the one task, so the pointers are
- * told apart by what they name with any version pin dropped (`pinDropped`). A target named both
- * ways is drawn by its unpinned pointer's chip, which names the block's current words; one only
- * pinned pointers name, by the first one's.
+ * The chips of what a block `needs`, in first-named order. Local aliases and pins to the same
+ * task share a node ID; other references share a chip only when their unpinned addresses match.
+ * An unpinned pointer wins over a pinned pointer so the chip names the block's current words.
  */
-function needsChips(needs: readonly string[], context: TreeContext): NodeChip[] {
-  const needed = new Map<string, { readonly pinned: boolean; readonly reference: string }>();
+function needsChips(
+  needs: readonly string[],
+  context: TreeContext,
+  localTask: ((reference: string) => string | undefined) | undefined
+): NodeChip[] {
+  const needed = new Map<string, { pinned: boolean; reference: string; localNeedId?: string }>();
   for (const reference of needs) {
     const { pinned, target } = pinDropped(reference);
-    const held = needed.get(target);
-    if (held === undefined || (held.pinned && !pinned)) needed.set(target, { pinned, reference });
+    const localNeedId = localTask?.(reference);
+    const key = localNeedId === undefined ? `ref:${target}` : `task:${localNeedId}`;
+    const held = needed.get(key);
+    if (held === undefined || (held.pinned && !pinned)) {
+      needed.set(key, { pinned, reference, ...(localNeedId === undefined ? {} : { localNeedId }) });
+    }
   }
-  return [...needed.values()].map(({ reference }) => ({
+  return [...needed.values()].map(({ reference, localNeedId }) => ({
     ...context.chipOf(reference),
     label: blockAttributeLabel("needs"),
+    ...(localNeedId === undefined ? {} : { localNeedId }),
   }));
 }
 

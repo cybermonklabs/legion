@@ -87,9 +87,9 @@ const WindowsPerLimit = boundedReadsPerFact + 1
 // So the bounded reads never take more than two thirds of the limit.
 //
 // That one window of headroom is a judgement, and what it is a judgement about is the lock wait:
-// ApplyFact's wait on pg_advisory_xact_lock(hashtext('legion.apply_fact')) cannot be derived from
-// the window at all, because Run works three durable consumers at once and the daemon's own
-// lifecycle writes take the same lock, so what a fact waits for is what else is applying, not how
+// ApplyFact's wait on the project barrier (treelock) cannot be derived from the window at all,
+// because Run works three durable consumers at once and the daemon's own lifecycle writes take the
+// same barrier, so what a fact waits for is what else is applying, not how
 // long a read is given. The limit therefore states a share — a third of it left for the
 // unbounded part — instead of a duration.
 //
@@ -321,9 +321,9 @@ type ConsumerSpec struct {
 // of the nak delay its delivery count earns (nakDelay) when that is longer (retryDelay). The
 // daemon's preparations return one when a fact must wait for something outside the daemon, such
 // as GitHub's rate limit, a review App token GitHub has not yet accepted, or a repository mapping
-// that is being read again (internal/daemon's repositories.go, review_body.go and
-// review_permission.go). The workflow returns one, with Waiting set, when a listener's wake report
-// finds its claim in a release that has not ended (workflow's listenerWakeInRelease).
+// that is being read again (internal/daemon's repositories.go and review_permission.go). The
+// workflow returns one, with Waiting set, when a listener's wake report finds its claim in a
+// release that has not ended (workflow's listenerWakeInRelease).
 //
 // Waiting marks a retry that is expected rather than a failure: nakResolve logs it at INFO, and
 // every other retry at WARN. A wait that lasts minutes would otherwise write a WARN line each
@@ -1007,8 +1007,8 @@ func (p *consumerProgress) lastHandled() time.Time {
 // that order (ConsumerLag), read fresh from JetStream: per consumer one CONSUMER.INFO and, while
 // messages wait, one STREAM.MSG.GET per filter subject for the first message at or after the
 // sequence above its ack floor on that subject, the smallest sequence's time being the oldest; a
-// message at that sequence ends the reads, since no filter can give an older one. The consumers
-// the same time, each within consumerLagBound of its own, and each consumer's gets within
+// message at that sequence ends the reads, since no filter can give an older one. The consumers are
+// read at the same time, each within consumerLagBound of its own, and each consumer's gets within
 // consumerOldestBound of their own, so a read that does not answer costs only its own consumer
 // its answer: never another consumer's info, nor its own consumer's waiting count.
 // Each consumer's info is read through a handle of its own, as DispatchPosition reads, so nothing
@@ -2005,11 +2005,13 @@ func resolveReviewPermission(ctx context.Context, spec ConsumerSpec, fact Fact) 
 // ResolveAuthorCanWrite fills review's AuthorCanWrite from permission, the daemon's reader of the
 // author's repository permission, for a webhook's review (resolveReviewPermission) and the daemon's
 // own read of a pull request's reviews alike, so the workflow's DecidesRound judges both on the same
-// answer. Only a review that decides (Decides) and names its author is looked up: a comment decides
-// nothing whoever writes it, so it costs no GitHub call. No reader (a test, or a daemon without one)
-// leaves AuthorCanWrite false. A failed read is returned with the review unchanged.
+// answer. Only a review that decides (Decides), or GitHub's dismissal of one, and that names its
+// author is looked up: a comment decides nothing whoever writes it, so it costs no GitHub call, and
+// a dismissal delivered before its submission decides in its place (workflow's review). No reader
+// (a test, or a daemon without one) leaves AuthorCanWrite false. A failed read is returned with the
+// review unchanged.
 func ResolveAuthorCanWrite(ctx context.Context, review PullRequestReview, permission func(context.Context, PullRequestReview) (bool, error)) (PullRequestReview, error) {
-	if permission == nil || review.Author == "" || !review.Decides() {
+	if permission == nil || review.Author == "" || !review.Decides() && !strings.EqualFold(review.State, "dismissed") {
 		return review, nil
 	}
 	canWrite, err := permission(ctx, review)
@@ -2119,17 +2121,17 @@ func normalizedSpec(spec ConsumerSpec) (ConsumerSpec, error) {
 // no filter would hear every subject of the stream.
 const githubHearsNoRepository = "notifications.github.-.-"
 
-// githubFilters are the GitHub consumer's filters of repositories: for each, every kind of GitHub's
-// lane under the repository's prefix but the copies of CI deliveries
-// (subjectforms.GithubFiltersWithoutCI), which carry each CI delivery's body whole and of which no
-// fact of the daemon reads one.
+// githubFilters hear webhook and settlement topics for each repository, plus an explicit
+// Event Streams follow for the conflict, read and unwatched facts. Raw CI copies are not decoded.
 func githubFilters(repositories []ghrepo.Repository) []string {
 	if len(repositories) == 0 {
 		return []string{githubHearsNoRepository}
 	}
 	var filters []string
 	for _, repo := range repositories {
-		filters = append(filters, subjectforms.GithubFiltersWithoutCI(GitHubRepositoryPrefix(repo))...)
+		prefix := GitHubRepositoryPrefix(repo)
+		filters = append(filters, subjectforms.GithubFiltersWithoutNamedOnly(prefix)...)
+		filters = append(filters, prefix+"."+subjectforms.GithubEventStreamsKind+".>")
 	}
 	return filters
 }

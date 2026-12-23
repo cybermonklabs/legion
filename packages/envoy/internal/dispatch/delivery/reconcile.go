@@ -73,8 +73,15 @@ type Reconcile struct {
 	// on which a page GitHub answered its own timeout is asked again only once the test moves the
 	// fake past the wait before it.
 	clock reconcileClock
-	// log is where the pass writes each recovered_by_search line (logRecovered): slog.Default
-	// where nil, as NewReconcile leaves it, and a test's logger where it reads those lines.
+	// parentReadEvery is what ReadParentPullRequestsEvery set, zero for ParentPullRequestReadEvery.
+	parentReadEvery time.Duration
+	// buildCommit is the commit this process serves (ServesBuild), "" for an unstamped build: the
+	// move of the parent pull requests runs only while every live process serves it
+	// (processes.EveryLiveServes, moveParentPullRequests).
+	buildCommit string
+	// log is where the pass writes each recovered_by_search line (logRecovered) and where the parent
+	// pull requests step writes its lines: slog.Default where nil, as NewReconcile leaves it, and a
+	// test's logger where it reads those lines (logger).
 	log *slog.Logger
 }
 
@@ -95,6 +102,15 @@ func NewReconcile(pool *store.Pool, github *githubapp.Client, broker *events.Bro
 // ClosePullRequests sets the close step. A nil closer leaves the step off.
 func (r *Reconcile) ClosePullRequests(c PullRequestCloses) *Reconcile {
 	r.prCloses = c
+	return r
+}
+
+// ServesBuild names the commit this process serves, which the move of the parent pull requests
+// waits for every live process to serve (processes.EveryLiveServes). An unstamped build names ""
+// (or never calls it), which is one build with every other unstamped process and not with a
+// stamped one.
+func (r *Reconcile) ServesBuild(commit string) *Reconcile {
+	r.buildCommit = commit
 	return r
 }
 
@@ -157,10 +173,31 @@ const deliveryReconcileLease = "delivery-reconcile"
 // credentials logs once and stops.
 //
 // Each pass takes deliveryReconcileLease with duty.LeasePeriod of the effective interval.
-// It refreshes only unread or old-attribution head rows (ListStalePullRequestHeads), then
-// calls the optional stale-PR closer (PullRequestCloses.ClosePass) under the same lease.
-// Neither step needs delivery settings or the deploy repository permission check. The
-// remaining deployment-timeline work needs both (runOnce).
+// It refreshes only unread or old-attribution head rows (ListStalePullRequestHeads), and never a
+// row with a read_via, which the parent pull requests step reads instead, under its own caller
+// kind. After the head pass the parent pull requests step runs (ReadParentPullRequests), whatever
+// the settings say: it reads each open pull request of a fork's parent that Dispatch learned from
+// the fork's commit and keeps under the parent (pull_request_heads.read_via), once its last read
+// is an hour old (ParentPullRequestReadEvery), at most 50 a pass, with the fork's installation
+// token, since no event of the parent reaches Dispatch; one whose read failed is stamped and read
+// again an hour on. It also reads, once, each merged such row that no read has stamped, which a
+// read-through leaves where its attribution was incomplete; a merged row a read has stamped, and a
+// closed one, is never read again, so a raised attribution rule judges no such merged row again.
+// Before it reads, and only while every live process serves this build
+// (processes.EveryLiveServes, which takes an unstamped build's empty commit as one build with
+// every other unstamped process), it moves to the parent's key each row the release before keyed
+// under the fork, whose url names a pull request of the repository GitHub names as the fork's
+// parent and whose head a read with the fork's token shows lives in the fork; a row that names
+// another repository and is no parent's (another fork's pull request, a transfer, a rename to a
+// repository the App is not installed on) stays where it is, named once a process at WARN, and a
+// move that fails is logged at WARN and noted on the pass's attempt, holds back no other row, and
+// does not fail the pass. Its calls count under the caller kind parent_pull_requests, and it logs
+// one `dispatch delivery: parent pull requests pass` line where it moved or read anything.
+// DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY replaces the hour for an end-to-end test, and a
+// deployment never sets it (ReadParentPullRequestsEvery). Then it calls the optional stale-PR
+// closer (PullRequestCloses.ClosePass) under the same lease. None of the three steps needs
+// delivery settings or the deploy repository permission check. The remaining deployment-timeline
+// work needs both (runOnce).
 func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
 	if r.atStart && r.HasApp() {
 		r.leasedPass(ctx, leases, r.clock.Now())
@@ -180,10 +217,11 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 	duty.Exclusive(ctx, nil, leases, deliveryReconcileLease, due, duty.LeasePeriod(r.tickInterval()), r.runOnce)
 }
 
-// runOnce refreshes pull request heads, then runs the close step if enabled. Where delivery is
-// configured, it also checks permissions (so a missing Actions or Pull-requests read grant is
-// named, never confused with a transient failure), searches for merged pull requests, reads
-// the deploy and PR-checks workflows' runs and jobs, and completes any partial rows.
+// runOnce refreshes pull request heads, then reads the parent pull requests
+// (ReadParentPullRequests), then runs the close step if enabled. Where delivery is configured, it
+// also checks permissions (so a missing Actions or Pull-requests read grant is named, never
+// confused with a transient failure), searches for merged pull requests, reads the deploy and
+// PR-checks workflows' runs and jobs, and completes any partial rows.
 // Each windowed step keeps its own progress (delivery_reconcile_progress), so a step that
 // fails part way through resumes where it stopped
 // rather than restarting its whole window: a 28-day backfill of a busy deploy repository is tens
@@ -201,7 +239,10 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 // and a result recorded at a head a later push replaced stands at no basis there too. It is
 // outside the deploy repository's permission check for the same reason: that check asks about
 // the deploy repository's Actions and Pull-requests grants, while the head pass reads each
-// row's own repository with that row's own token.
+// row's own repository with that row's own token. The parent pull requests step
+// (ReadParentPullRequests) follows it, whatever the settings say, for the same reason: it moves
+// the rows of a fork's parent's pull requests to the parent's key and reads each open one on its
+// timer, the one read such a row ever gets.
 //
 // The close step reads those same rows, so it runs after the refresh whatever the settings say.
 // The close logs a missing pull_requests: write grant each pass without failing the pass.
@@ -237,6 +278,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
 	now := r.clock.Now()
 	headErr := r.reconcilePullRequestHeads(ctx, now)
+	parentErr := r.ReadParentPullRequests(ctx, now)
 	// The intake records the effects of each delivery it applies whether or not delivery is
 	// configured (a pull request's head among them), so their prune runs beside the head pass,
 	// ahead of every step the settings gate. A failure is logged, and the next pass prunes again.
@@ -247,16 +289,18 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if r.prCloses != nil {
 		closeErr = r.prCloses.ClosePass(ctx, now)
 	}
-	// Before record exists, the head refresh and close cannot add their failures to last_error.
-	// If GetSettings fails, there is no readable delivery_settings row. If the deploy_repo split
-	// or permission check fails, r.fail records the failure that ended the pass. In either case,
-	// log both steps' failures and note them on the GitHub-read attempt, as recordRead does.
+	// Before record exists, the head refresh, the parent pull requests step and the close step
+	// cannot add their failures to last_error. If GetSettings fails, there is no readable
+	// delivery_settings row. If the deploy_repo split or permission check fails, r.fail records the
+	// failure that ended the pass. In either case, log the three steps' failures and note them on
+	// the GitHub-read attempt, as recordRead does.
 	logEarlyFailures := func() {
 		for _, step := range [...]struct {
 			name string
 			err  error
 		}{
 			{"reconcile pull request heads", headErr},
+			{"reconcile parent pull requests", parentErr},
 			{"close pull requests", closeErr},
 		} {
 			if step.err != nil {
@@ -323,9 +367,10 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 
 	recordRead("reconcile merged pull requests", r.reconcileMergedPullRequests(ctx, settings, searchScope, now))
 	recordRead("reconcile partial pull requests", r.reconcilePartialPullRequests(ctx))
-	// The refresh and any close step ran before the settings were read. Record their failures
-	// here so last_error names the steps in this list's order.
+	// The head refresh, the parent pull requests step and any close step ran before the settings
+	// were read. Record their failures here so last_error names the steps in this list's order.
 	recordRead("reconcile pull request heads", headErr)
+	recordRead("reconcile parent pull requests", parentErr)
 	recordRead("close pull requests", closeErr)
 	recordRead("reconcile deploy workflow runs", r.reconcileWorkflow(ctx, owner, repo, settings.DeployRepo, settings.DeployWorkflowPath, DeliveryRunKindDeploy, production, now))
 	if settings.PRChecksWorkflowPath != settings.DeployWorkflowPath {
@@ -352,7 +397,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	// The production deploys this pass's runs reached, then the attribution of merged pull
 	// requests to the deploys whose commits hold their merges, within its own allowance of calls,
 	// so a deploy recorded here can be attributed in the same pass.
-	if _, err := RecordProductionDeploys(ctx, r.pool, settings); err != nil {
+	if _, err := RecordProductionDeploys(ctx, r.pool, r.events, settings); err != nil {
 		record("record production deploys", err)
 	}
 	recordRead("attribute merged pull requests to deploys", r.reconcileDeployAttribution(ctx))

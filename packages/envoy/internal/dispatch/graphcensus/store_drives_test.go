@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -337,6 +338,67 @@ func runAndCatalogueDrives(t *testing.T) []StoreDrive {
 			}
 		},
 		Counts: map[StoredKind][]string{{graphstore.KindLens, graphstore.AttributeState}: {graphstore.KindLens}},
+	}}
+}
+
+// commandBarRunDrives count creation and expiration separately. The sweep starts
+// with an existing node, so a missed expiration cannot look like a new write.
+func commandBarRunDrives(t *testing.T) []StoreDrive {
+	t.Helper()
+	database := storetest.Open(t)
+	const (
+		id     = "00000000-0000-4000-8000-000000000188"
+		login  = "run-sizer"
+		create = "goingrun/interaction.go#writeGoingRunInteraction"
+		sweep  = "goingrun/interaction.go#sweepGoingConversation"
+	)
+	return []StoreDrive{{
+		Name: create, Sites: []string{create}, Database: database,
+		Ready: func(t *testing.T) {
+			if _, err := database.Pool.Exec(t.Context(), `
+				insert into projects (key, name, default_assignee) values ('RUNS', 'Run sizing', $1)
+			`, login); err != nil {
+				t.Fatalf("create the command-bar run's project: %v", err)
+			}
+		},
+		Drive: func(t *testing.T) {
+			ctx := t.Context()
+			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+				_, err := goingrun.Create(ctx, tx, goingrun.NewRun{
+					ID: id, Login: login, Words: "What changed?", Level: "standard", Mode: "ask",
+					Context: &goingrun.Context{Project: "RUNS"},
+				}, goingrun.Grant{Kind: "header", Login: login})
+				return err
+			}); err != nil {
+				t.Fatalf("create command-bar run: %v", err)
+			}
+		},
+		Counts: map[StoredKind][]string{
+			{graphstore.KindInteraction, graphstore.AttributeVisibility}:   {"command_bar_run"},
+			{graphstore.KindInteraction, graphstore.AttributeState}:        {"command_bar_run"},
+			{graphstore.KindInteraction, graphstore.AttributeProject}:      {"command_bar_run"},
+			{graphstore.KindInteraction, graphstore.AttributeSource}:       {"command_bar_run"},
+			{graphstore.KindInteraction, graphstore.AttributeConversation}: {"command_bar_run"},
+			{graphstore.KindInteraction, graphstore.TupleAuthoredBy}:       {"command_bar_run"},
+			{graphstore.KindPerson, graphstore.AttributeVisibility}:        {graphstore.KindPerson},
+			{graphstore.KindPerson, graphstore.AttributeState}:             {graphstore.KindPerson},
+		},
+	}, {
+		Name: sweep, Sites: []string{sweep}, Database: database,
+		Ready: func(t *testing.T) {
+			aged, err := database.Pool.Exec(t.Context(), `
+				update going_runs set created_at = now() - interval '8 days' where id = $1
+			`, id)
+			if err != nil || aged.RowsAffected() != 1 {
+				t.Fatalf("age the command-bar run: %v, %v; want one row", aged, err)
+			}
+		},
+		Drive: func(t *testing.T) {
+			if err := goingrun.Sweep(t.Context(), database.Pool); err != nil {
+				t.Fatalf("sweep the expired command-bar run: %v", err)
+			}
+		},
+		Counts: map[StoredKind][]string{{graphstore.KindInteraction, graphstore.AttributeState}: {"command_bar_run"}},
 	}}
 }
 

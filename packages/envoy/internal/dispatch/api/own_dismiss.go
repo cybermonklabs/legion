@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -113,12 +114,12 @@ const ownMessageMarkAtStart = `update user_threads set read_through = greatest($
 // snapshot: a session reply that held the root first is visible here and is marked read, and a
 // later one stays unread. The Inbox's own root filter and row facts require a direct thread with
 // a session reply and supply its unread replies, so no session-wide read mark needs to move.
-var ownAgentReplyMarksRead = myAgentMarks + `
+var ownAgentReplyMarksRead = inboxsql.MyAgentMarks + `
 	roots as (
 		select c.id as root_id from comments c
-		where c.id = $4 and ` + myAgentRootFilter("c") + `
+		where c.id = $4 and ` + inboxsql.MyAgentRootFilter("c") + `
 	), eligible as materialized (
-		select r.root_id, agent.session_id, agent.unread_reply_ids` + myAgentRootsWithFacts + `
+		select r.root_id, agent.session_id, agent.unread_reply_ids` + inboxsql.MyAgentRootsWithFacts + `
 	)
 	insert into user_agent_reply_read (login, session_id, reply_id)
 	select $1, e.session_id, unread.reply_id

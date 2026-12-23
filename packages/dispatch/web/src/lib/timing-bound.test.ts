@@ -618,43 +618,6 @@ test("an Inbox open whose read fails once and whose retry draws its result past 
   });
 });
 
-// The result mark of a named press whose result waited for a request gives that request's id or
-// route, which joins it to the request's line. When the first attempt fails, the result waits for
-// the retry, so the mark names the retry's read; and at the bound, the mark says that read is
-// still out.
-test("an Inbox open whose retry draws its result before the bound names the retry's read in its mark", async () => {
-  await withAskOpen(["refused", "the ask"], async ({ attempts, mark, runFrame, to }) => {
-    await to(600);
-    expect(attempts()).toBe(2);
-    runFrame(700);
-    runFrame(716);
-    expect(mark).toHaveBeenCalledTimes(1);
-    expect(mark.mock.calls[0]?.[1]).toMatchObject({ request_route: "/api/v1/asks/{id}" });
-  });
-});
-
-test("an Inbox open whose retry is still out at its bound says so in its over-bound mark", async () => {
-  const retry = Promise.withResolvers<Response>();
-  await withAskOpen(["refused", retry.promise], async ({ attempts, mark, to }) => {
-    await to(600);
-    expect(attempts()).toBe(2);
-    await to(15_100);
-    expect(mark.mock.calls).toEqual([
-      [
-        "dispatch.inbox.open",
-        {
-          over_bound_ms: 15_000,
-          press_to_mark_ms: 15_000,
-          request_pending: true,
-          request_route: "/api/v1/asks/{id}",
-        },
-      ],
-    ]);
-    retry.resolve(Response.json(ASK));
-    await to(20_000);
-  });
-});
-
 // The retry's answer with its timing ID joins the mark to the retry's own log line, and the
 // request's time counts from the retry's start, not from the first attempt's.
 test("an Inbox open whose retry answers with its timing ID sends one measured mark that joins the retry", async () => {

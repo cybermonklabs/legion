@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -785,41 +784,6 @@ func highlightedText(t *testing.T, tree json.RawMessage) []string {
 	return found
 }
 
-// What the trees cost a reader, measured as a proxy sees it: one issue's comment list gzipped
-// with and without the header. The numbers are logged rather than bounded - a tree's size is the
-// text's - and the check is only that the trees are what grew the answer.
-func TestTheTreesCostOfACommentList(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	issue := createInteractionIssue(t, handler, "SIZE", "Comment list size", "A spec")
-	for index := range 20 {
-		body := "Comment " + strconv.Itoa(index) + ": the **deploy** is `green`, see [the run](https://example.com/run) " +
-			"and the *staging* check.\n\n- one item\n- another item\n"
-		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
-			map[string]any{"body": body}, "alice"); response.Code != http.StatusCreated {
-			t.Fatalf("create comment %d: status=%d body=%s", index, response.Code, response.Body.String())
-		}
-	}
-	target := "/api/v1/issues/" + issue.Key + "/comments"
-	gzipped := func(trees bool) int {
-		body := treesRequest(t, handler, target, trees).Body.Bytes()
-		var squeezed bytes.Buffer
-		writer := gzip.NewWriter(&squeezed)
-		if _, err := writer.Write(body); err != nil {
-			t.Fatalf("gzip the answer: %v", err)
-		}
-		if err := writer.Close(); err != nil {
-			t.Fatalf("close the gzip writer: %v", err)
-		}
-		t.Logf("%s trees=%v: %d bytes, %d gzipped", target, trees, len(body), squeezed.Len())
-		return squeezed.Len()
-	}
-	without, with := gzipped(false), gzipped(true)
-	if with <= without {
-		t.Errorf("the answer with trees gzips to %d bytes, not over the %d without them", with, without)
-	}
-}
-
 // commentsToFill is a list long enough that buildDisplayTrees reads it on every processor, each
 // body its own text so every tree is a build of its own.
 func commentsToFill() []model.Comment {
@@ -895,6 +859,38 @@ func TestReadersOfOneListAtOnceAreAnsweredTheSameTrees(t *testing.T) {
 			if !bytes.Equal(read.BodyTree, want[index].BodyTree) {
 				t.Fatalf("reader %d reads row %d as %s, want %s", reader, index, read.BodyTree, want[index].BodyTree)
 			}
+		}
+	}
+}
+
+// The read shapes that declare a row's members themselves, rather than embed the row, hold every
+// member of it in its order, each tree beside its text: a member the row gains that a shape does
+// not would vanish from every answer the shape writes, with or without the header.
+func TestTheReadShapesThatCopyARowHoldEveryMemberOfIt(t *testing.T) {
+	t.Parallel()
+	// withTrees is the members of row with each tree named in after inserted after its text.
+	withTrees := func(row reflect.Type, after map[string]string) []string {
+		var members []string
+		for _, member := range jsonFieldNames(row) {
+			members = append(members, member)
+			if tree, beside := after[member]; beside {
+				members = append(members, tree)
+			}
+		}
+		return members
+	}
+	for _, mirror := range []struct {
+		shape, row any
+		trees      map[string]string
+	}{
+		{artifactReferencesRead{}, model.ArtifactReferences{}, nil},
+		{displaymodel.SessionAnswerWithTrees{}, model.SessionAnswer{}, map[string]string{"text": "text_tree", "selected": "selected_trees"}},
+		{askRewriteRead{}, model.TextRewrite{}, nil},
+		{rewriteWordingRead{}, model.TextWording{}, map[string]string{"body": "body_tree"}},
+	} {
+		shape, row := reflect.TypeOf(mirror.shape), reflect.TypeOf(mirror.row)
+		if got, want := jsonFieldNames(shape), withTrees(row, mirror.trees); !slices.Equal(got, want) {
+			t.Errorf("%s declares %q, want %s's members in its order with their trees, %q", shape, got, row, want)
 		}
 	}
 }

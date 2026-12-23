@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -267,7 +268,7 @@ var postReaders = []postReader{
 	}},
 	{"", "textversions", issuePosts, func(t *testing.T, rig *releaseOneRig, id string) any {
 		rig.answered(t, "the post's edit", rig.alice(t, http.MethodPatch, "/api/v2/comments/"+id, map[string]any{"body": inventoryBody("An issue post, edited")}))
-		if err := textversions.FillToHorizon(context.Background(), rig.database, events.NewHorizon(rig.database.Pool)); err != nil {
+		if err := textversions.FillToHorizon(context.Background(), rig.database, events.NewHorizon(rig.database.Pool), versions.HeadForm); err != nil {
 			t.Fatalf("the keyword fill: %v", err)
 		}
 		var kinds []string

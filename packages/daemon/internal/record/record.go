@@ -323,15 +323,6 @@ type Issue struct {
 	// record, and the backfill of the migration that added its columns (20261206031656). PutStanding's
 	// update of a recorded issue leaves it, so a copy read before a write of it never writes it back.
 	NextChangeStart Merge
-	// BranchStartedGeneration is the newest generation of the issue whose start of the working
-	// copy at the issue's branch has run (StartAt, runtime's StartAtBranch), 0 for none. Every
-	// start of a phase worker on a next change whose start merge names a merge (NextChangeStart)
-	// names that branch until it stands at the issue's generation (workflow's started). Only
-	// Store.MarkBranchStarted writes it, and only raises it,
-	// and PutStanding keeps the stored value, as it does for claim_left: the start runs on the
-	// claim's own lane, and every write site that records the issue holds a copy read before its
-	// own fact, which would otherwise write the mark away or write an older one back.
-	BranchStartedGeneration uint64
 	// NextChanges counts the next changes the issue has started, over its whole life.
 	NextChanges int
 	// MergerCompletionOwed says that the merger's completion of the generation that merged has not
@@ -747,7 +738,7 @@ func (i Issue) CarriesRun() bool {
 // TaskHolds says whether a task queued for token, a claim of role, for phase queuedFor on run
 // generation, is still the work of issue, read from the issue alone. An issue the record does not
 // hold holds it. Otherwise the issue stands in queuedFor (at phase.Step with a running step of role
-// there, since every role the deployment defines runs as that one phase) on the task's run
+// there, since every role the issue's plan defines runs as that one phase) on the task's run
 // (generation 0 for a task of no run); and, for the roles a join takes (the tester and the
 // reviewer, plan.Supported), that claim's step still runs at that phase: the running step whose
 // claim (RunningStep.RunsAsAgent) is the agent token names, or role's own agent where it names
@@ -790,7 +781,7 @@ func ParentOf(key string) *string {
 
 // stepPhases is every phase in which an issue whose task's place derives it (PlacedAt) stands at a
 // step of its task (standsAtStep): a step phase of today's line, its retro or its merge
-// (phase.Order), and a step of a role the deployment defines (phase.Step). An issue at admitted
+// (phase.Order), and a step of a role the issue's plan defines (phase.Step). An issue at admitted
 // has not started its task, one at awaiting_person or awaiting_children waits with no step of its
 // own under way, one at verifying waits for its close after its merge, a phase no place of a line
 // runs as, and one at done has left its task.

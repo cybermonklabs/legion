@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -51,7 +52,7 @@ func (o *relatedRankObserver) observe(ctx context.Context, tx pgx.Tx, statement 
 
 // relatedCheck is the related-item check of rig's project over title, run by its GET route as
 // alice, whose answer is read whole.
-func relatedCheck(t *testing.T, rig *movedMeaningRig, title string) *model.Suggestions {
+func relatedCheck(t *testing.T, rig *movedMeaningRig, title string) *displaymodel.Suggestions {
 	t.Helper()
 	target := "/api/v1/projects/" + rig.project + "/related?" + url.Values{"title": {title}}.Encode()
 	return crossRouteSuggestions(t, "GET "+target, dispatchRequest(t, rig.handler, http.MethodGet, target, nil, "alice"))
@@ -59,8 +60,8 @@ func relatedCheck(t *testing.T, rig *movedMeaningRig, title string) *model.Sugge
 
 // relatedPlace is the place of the item of kind and id among suggestions' related items, -1 where
 // it is not listed.
-func relatedPlace(suggestions *model.Suggestions, kind, id string) int {
-	return slices.IndexFunc(suggestions.Related, func(item model.WriteSuggestion) bool { return item.Kind == kind && item.ID == id })
+func relatedPlace(suggestions *displaymodel.Suggestions, kind, id string) int {
+	return slices.IndexFunc(suggestions.Related, func(item displaymodel.WriteSuggestion) bool { return item.Kind == kind && item.ID == id })
 }
 
 // TestARelatedCheckFindsAMovedPostByMeaning holds the related-item check's meaning stage

@@ -12,11 +12,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// Pool is the database a Runner applies on: its transactions, and the turn of its facts
-// (store.Pool.FactTurn), which an apply outside a fact takes before it opens its transaction.
+// Pool is the database a Runner applies on: its transactions, and the gate of its facts
+// (store.Pool.FactGate), which an apply outside a fact waits in, exclusive, before its transaction
+// (store.TransactScoped). Nothing in this package calls FactGate: the method is here so that a pool
+// with no fact gate cannot be handed to a runner (NewComposed, and workflowcore.Runner, take a
+// Pool). store.TransactScoped finds the gate only at run time, and runs a pool without one
+// ungated, so a runner on such a pool would hold a connection while it waits on the barrier,
+// outside the gate's arrival order.
 type Pool interface {
 	store.TxPool
-	FactTurn(ctx context.Context) (func(), error)
+	FactGate(ctx context.Context, exclusive bool) (release func(), err error)
 }
 
 // Effect is what the runner reads of one effect the step emitted.
@@ -145,6 +150,9 @@ type Result[F any] struct {
 	// Held is the words of the hold of a subject the core does not step (HeldSubject), "" for an
 	// apply that loaded its state: nothing applied, and the key is left unspent.
 	Held string
+	// Judged: the judge the apply ran under (ApplyJudged) did not keep what its step emitted, so the
+	// apply saved, carried and spent nothing and rolled back what it wrote; Effects are the step's.
+	Judged bool
 }
 
 // Clock is the narrowing of clock.Clock the runner reads.

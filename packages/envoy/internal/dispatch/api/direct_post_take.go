@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -119,7 +120,7 @@ func (s *server) takeCommentDeliveryOf(w http.ResponseWriter, r *http.Request, i
 	var taken *int
 	var requester *string
 	attempt, err := scanCommentDelivery(tx.QueryRow(ctx, `
-		select `+commentDeliveryColumns+`,
+		select `+inboxsql.CommentDeliveryColumns+`,
 		       `+acceptDirectComment+`,
 		       (select author ->> 'kind' = 'user' from comments where id = $1),
 		       (select author ? 'act' from comments where id = $1),
@@ -205,7 +206,7 @@ func (s *server) takeCommentDeliveryOf(w http.ResponseWriter, r *http.Request, i
 	accepted, err := scanCommentDelivery(tx.QueryRow(ctx, `
 		update comment_deliveries set accepted_at = now(), accepted_as = $4, session_id = $5
 		where comment_id = $1 and target = $2 and attempt = $3
-		returning `+commentDeliveryColumns,
+		returning `+inboxsql.CommentDeliveryColumns,
 		comment.ID, attempt.Target, number, acceptedAsUserTurn, actor.ID,
 	))
 	if err != nil {

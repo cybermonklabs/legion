@@ -229,49 +229,69 @@ func ReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, kind Ite
 	if kind == ItemMessage {
 		kind = ItemComment
 	}
-	tables, err := kind.tables()
+	query, err := ReplyBlocksStatement(kind)
 	if err != nil {
-		return nil, fmt.Errorf("read reply blocks of %s: not an item kind", kind)
+		return nil, err
 	}
-	owner, joins := `coalesce(a.project_key, ''), coalesce(a.slug, '')`, `
-			left join lateral (
-				select a.project_key, a.slug from artifacts a
-				where r.issue_key is null and r.artifact_id is not null and a.id = r.artifact_id limit 1
-			) a on true`
-	query := `
-		select r.id::text, b.node_id, b.block_id, b.excerpt, b.position is null, b.` + tables.item + `::text,
-		       r.issue_key, ` + owner + `, r.replies_to_quote, r.replies_to_occurrence, ` + kind.postMarkColumns("post") + `
-		from comments r
-		join ` + tables.blocks + ` b on b.node_id = r.replies_to_block
-		join ` + tables.items + ` post on post.id = b.` + tables.item + joins + `
-		where r.id = any($1::uuid[]) and r.replies_to_block is not null
-		  and ` + VisibleKind(string(kind), "b."+tables.item+"::text", "$2")
 	rows, err := q.Query(ctx, query, replyIDs, VisibilityArg(who))
 	if err != nil {
 		return nil, fmt.Errorf("read the blocks %s replies name: %w", kind, err)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var replyID, itemID, project, slug string
-		var issueKey, quote *string
-		var occurrence *int
-		var marks postMarks
-		block := model.ReplyBlock{}
-		if err := rows.Scan(append([]any{&replyID, &block.Node, &block.BlockID, &block.Text, &block.Removed, &itemID, &issueKey, &project, &slug, &quote, &occurrence}, marks.targets()...)...); err != nil {
-			return nil, fmt.Errorf("scan the block a %s reply names: %w", kind, err)
+		replyID, block, err := ScanReplyBlock(rows, kind)
+		if err != nil {
+			return nil, err
 		}
-		if block.DeletedAt, block.DeletedBy, err = marks.deleted(); err != nil {
-			return nil, fmt.Errorf("the %s block %s: %w", kind, block.Node, err)
-		}
-		if block.DeletedAt == nil {
-			block.Quote, block.Occurrence = quote, occurrence
-		}
-		block.EditedAt = marks.editedAt
-		block.Ref = BlockRef(itemRef(string(kind), issueKey, project, slug, itemID), block.BlockID)
-		blocks[replyID] = &block
+		blocks[replyID] = block
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the blocks %s replies name: %w", kind, err)
 	}
 	return blocks, nil
+}
+
+// ReplyBlocksStatement is ReplyBlocks's statement for blocks of kind: $1 the reply ids (uuid[]),
+// $2 the acting credential (VisibilityArg). The Inbox's one read (package inbox) splices it in over
+// the replies of its page; ScanReplyBlock reads each of its rows.
+func ReplyBlocksStatement(kind ItemKind) (string, error) {
+	tables, err := kind.tables()
+	if err != nil {
+		return "", fmt.Errorf("read reply blocks of %s: not an item kind", kind)
+	}
+	owner, joins := `coalesce(a.project_key, ''), coalesce(a.slug, '')`, `
+			left join lateral (
+				select a.project_key, a.slug from artifacts a
+				where r.issue_key is null and r.artifact_id is not null and a.id = r.artifact_id limit 1
+			) a on true`
+	return `
+		select r.id::text, b.node_id, b.block_id, b.excerpt, b.position is null, b.` + tables.item + `::text,
+		       r.issue_key, ` + owner + `, r.replies_to_quote, r.replies_to_occurrence, ` + kind.postMarkColumns("post") + `
+		from comments r
+		join ` + tables.blocks + ` b on b.node_id = r.replies_to_block
+		join ` + tables.items + ` post on post.id = b.` + tables.item + joins + `
+		where r.id = any($1::uuid[]) and r.replies_to_block is not null
+		  and ` + VisibleKind(string(kind), "b."+tables.item+"::text", "$2"), nil
+}
+
+// ScanReplyBlock reads one row of ReplyBlocksStatement(kind): the reply's id and the block it names.
+func ScanReplyBlock(row pgx.Row, kind ItemKind) (string, *model.ReplyBlock, error) {
+	var replyID, itemID, project, slug string
+	var issueKey, quote *string
+	var occurrence *int
+	var marks postMarks
+	block := model.ReplyBlock{}
+	if err := row.Scan(append([]any{&replyID, &block.Node, &block.BlockID, &block.Text, &block.Removed, &itemID, &issueKey, &project, &slug, &quote, &occurrence}, marks.targets()...)...); err != nil {
+		return "", nil, fmt.Errorf("scan the block a %s reply names: %w", kind, err)
+	}
+	var err error
+	if block.DeletedAt, block.DeletedBy, err = marks.deleted(); err != nil {
+		return "", nil, fmt.Errorf("the %s block %s: %w", kind, block.Node, err)
+	}
+	if block.DeletedAt == nil {
+		block.Quote, block.Occurrence = quote, occurrence
+	}
+	block.EditedAt = marks.editedAt
+	block.Ref = BlockRef(itemRef(string(kind), issueKey, project, slug, itemID), block.BlockID)
+	return replyID, &block, nil
 }

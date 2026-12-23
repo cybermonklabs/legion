@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -57,13 +58,13 @@ type directPost struct {
 }
 
 // mentions is the delivery mode and the one mention of a direct post: its session. A mention of
-// any other session or of a role is refused, storing nothing, and a party the body names stays a
-// plain reference, so the post reaches its session alone.
-func (direct *directPost) mentions(input commentInput) (string, []string, error) {
+// any other party is refused, storing nothing, and a party the body names stays a plain
+// reference, so the post reaches its session alone and no person's Inbox.
+func (direct *directPost) mentions(input commentInput) (string, commentParties, error) {
 	target := "session:" + direct.session
 	for _, mention := range input.Mentions {
 		if mention.Target != target {
-			return "", nil, errorf(apicode.MentionInput,
+			return "", commentParties{}, errorf(apicode.MentionInput,
 				"a direct post mentions its session alone (%s), and this one names %s: post on an issue to reach another party", target, mention.Target)
 		}
 	}
@@ -71,10 +72,10 @@ func (direct *directPost) mentions(input commentInput) (string, []string, error)
 	if input.Delivery != nil {
 		delivery = *input.Delivery
 		if !validDelivery(delivery) {
-			return "", nil, errorf(apicode.MentionInput, "delivery must be one of btw, aside, steer")
+			return "", commentParties{}, errorf(apicode.MentionInput, "delivery must be one of btw, aside, steer")
 		}
 	}
-	return delivery, []string{target}, nil
+	return delivery, commentParties{targets: []string{target}, named: true}, nil
 }
 
 // author is the person who writes the post, nobody for a comment that is no direct post.
@@ -565,7 +566,7 @@ func (s *server) listAgentComments(w http.ResponseWriter, r *http.Request) {
 	args := []any{model.CanonicalLogin(login), login, session, nil, person, proven, query.Unread}
 	items, total, err := s.agentCommentReads(r.Context(), who, caller, args, agentCommentRoots+`
 		select count(*) from roots where not $7::boolean or unread`, agentCommentRoots+`
-		select `+commentColumns+`, unread
+		select `+inboxsql.CommentColumns+`, unread
 		from comments join roots using (id)
 		where not $7::boolean or unread
 		order by last_moved desc, id desc
@@ -645,7 +646,7 @@ func (s *server) agentCommentRows(ctx context.Context, q queryer, who model.Acto
 	for index, root := range roots {
 		ids[index] = root.ID
 	}
-	rows, err := q.Query(ctx, `select `+commentColumns+` from comments where reply_to = any($1::uuid[]) order by created_at, id`, ids)
+	rows, err := q.Query(ctx, `select `+inboxsql.CommentColumns+` from comments where reply_to = any($1::uuid[]) order by created_at, id`, ids)
 	if err != nil {
 		return nil, err
 	}

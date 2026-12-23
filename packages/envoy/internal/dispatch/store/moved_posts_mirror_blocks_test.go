@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // mirrorOrigins are the origins the moved posts' indexes cut their excerpts around.
@@ -284,7 +285,7 @@ const mirrorDeletedWord = "zanzibar"
 // search vector or search row that holds the deleted word.
 func (p *mirrorPosts) expectNoCopyOfTheDeletedText(t *testing.T, id string) {
 	t.Helper()
-	if _, err := p.database.DrainSearchItemsQueue(p.ctx); err != nil {
+	if _, err := p.database.DrainSearchItemsQueue(p.ctx, versions.HeadForm); err != nil {
 		t.Fatalf("drain the search items queue: %v", err)
 	}
 	for _, check := range []struct{ what, query string }{

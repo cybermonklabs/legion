@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -131,7 +132,7 @@ func queueMentionAttempt(
 			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, resolve_error, state, claimed_at,
 			                                urgency, connected_only, requested_by, queues_unknown_session, created_at)
 			values ($1, $2, 1, $3, null, null, 'pending', now(), $4, $5, $6, $7, coalesce($8::timestamptz, now()))
-			returning `+commentDeliveryColumns,
+			returning `+inboxsql.CommentDeliveryColumns,
 			commentID, mention.Target, mention.Delivery, delivery.urgency, model.ConnectedOnlyColumn(delivery.connectedOnly), requester,
 			delivery.queuesUnknownSession, delivery.createdAt,
 		).QueryRow(func(row pgx.Row) error {

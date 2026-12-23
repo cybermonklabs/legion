@@ -211,7 +211,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 		t.Fatal("delegated token opened a live socket")
 	}
 	requireDelegationRefusal(t, "mounted live socket", rig.serve(caller.presenting(t, http.MethodGet, liveSocketPattern, token, nil)))
-	requireDelegationStatus(t, "document socket", rig.serve(caller.presenting(t, http.MethodGet, "/ws/doc/"+scene.document, token, nil)), http.StatusUnauthorized)
+	requireDelegationRefusal(t, "mounted document socket", rig.serve(caller.presenting(t, http.MethodGet, "/ws/doc/"+scene.document, token, nil)))
 	t.Logf("walked %d mounted v1/v2 rows, %d reads, all %d body computations, the %d refused machine-login lookups and Legion outage, all %d answer operations, %d state-writing GETs and both sockets",
 		walked, reads, computations, refusedComputations, operations, writingGETs)
 }

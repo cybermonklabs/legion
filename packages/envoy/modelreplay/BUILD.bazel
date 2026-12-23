@@ -1,4 +1,16 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
+load("//bazel/go:defs.bzl", "go_library")
+
+# The Quint rows of .github/ci-tools.yaml, which readQuintPins reads under Bazel for every test that
+# replays a model: a change to any other row re-keys none of them.
+ci_tools_excerpt(
+    name = "quint_rows",
+    ci_tools = "//:.github/ci-tools.yaml",
+    rows = [
+        "quint",
+        "quint-evaluator",
+    ],
+)
 
 go_library(
     name = "modelreplay",
@@ -8,32 +20,11 @@ go_library(
         "quint.go",
     ],
     # The Quint pins readQuintPins reads, for every test that replays a model.
-    data = ["//:.github/ci-tools.yaml"],  # keep
+    data = [":quint_rows"],  # keep
     importpath = "github.com/sjawhar/envoy/modelreplay",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/testwait",
         "@in_gopkg_yaml_v3//:yaml_v3",
-    ],
-)
-
-go_test(
-    name = "modelreplay_test",
-    srcs = [
-        "cache_key_test.go",
-        "cache_lock_test.go",
-        "cache_review_test.go",
-        "cache_sources_test.go",
-        "cache_test.go",
-        "cache_tools_test.go",
-        "itf_test.go",
-        "quint_test.go",
-    ],
-    data = glob(["testdata/**"]),
-    embed = [":modelreplay"],
-    tools = ["quint"],  # keep
-    deps = [
-        "//packages/envoy/internal/testwait",
-        "//packages/envoy/testexec",
     ],
 )

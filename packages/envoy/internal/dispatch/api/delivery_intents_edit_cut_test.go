@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // TestAReadAtACutBeforeAnEditShowsNoMentionTheEditAdded: the edit of a comment that adds a
@@ -45,6 +46,48 @@ func TestAReadAtACutBeforeAnEditShowsNoMentionTheEditAdded(t *testing.T) {
 		t.Errorf("GET %s at a cut between the comment's create and its edit reads its mentions %q, want %q alone: "+
 			"the read at a cut keeps a mention only where it was added at or before the cut (comment_mentions.added_at, dispatch://INFRA-7343's W2 and W3)",
 			read, got, []string{first})
+	}
+}
+
+func TestMeInboxReplyMentionsRespectTheCutBeforeAndAfterEdit(t *testing.T) {
+	t.Parallel()
+	world, takeCut := newAsOfThreadWorld(t, "IMNT")
+	ask := decodeBody[model.Ask](t, asOfSessionWrite(t, world.handler, http.MethodPost,
+		"/api/v1/issues/"+world.issue+"/asks", map[string]any{"question": "Who was mentioned at the read cutoff?"})).ID
+	first, added := "session:"+asOfListenerSession, "session:s-added"
+	reply := world.comment(t, map[string]any{
+		"body": "The first mention.", "ask_id": ask, "mentions": []map[string]any{{"target": first}},
+	})
+	beforeEdit := takeCut()
+	awaitDatabasePast(t, world.served.deps.Store, beforeEdit.Time())
+	asOfWrite(t, world.handler, http.MethodPatch, "/api/v1/comments/"+reply,
+		map[string]any{"body": "The first mention and [one more](dispatch://agent/s-added)."}, "alice")
+	afterEdit := takeCut()
+
+	for _, target := range []string{"/api/v1/inbox?assignee=me", "/api/v2/me/inbox"} {
+		t.Run(target, func(t *testing.T) {
+			for _, row := range []struct {
+				cut  asof.Cut
+				want []string
+			}{{beforeEdit, []string{first}}, {afterEdit, slices.Sorted(slices.Values([]string{first, added}))}} {
+				doc, _ := world.readAt(t, target, row.cut)
+				posts := postsByID(doc)[reply]
+				if len(posts) != 1 {
+					t.Fatalf("the inbox at %s holds the reply %d times, want once", row.cut, len(posts))
+				}
+				mentions, _ := posts[0].object["mentions"].([]any)
+				got := make([]string, 0, len(mentions))
+				for _, value := range mentions {
+					mention, _ := value.(map[string]any)
+					session, _ := mention["target"].(string)
+					got = append(got, session)
+				}
+				slices.Sort(got)
+				if !slices.Equal(got, row.want) {
+					t.Errorf("inbox reply at %s mentions %q, want %q", row.cut, got, row.want)
+				}
+			}
+		})
 	}
 }
 

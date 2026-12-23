@@ -754,9 +754,9 @@ func TestResolvePrefixesHoldsTheScopeChecksOfResolvePrefix(t *testing.T) {
 // comment, an ask and a message of a project's issue, an ask on a project's document, that document
 // and a block of it, latest and pinned, are no candidate for it through ResolvePrefix and
 // ResolvePrefixes alike (requireNoPrefixMatch), and neither are they for a viewer that sees another
-// project. A direct message, which belongs to no project, is read whatever Projects holds. A viewer
-// that sees the project, and the server's own (model.ServerViewer, which the index-time resolver
-// reads with), read each of them.
+// project. A direct message, which belongs to no project, is read whatever Projects holds: the
+// session rule decides it (ownerlessCommentOr). A viewer that sees the project, and the server's
+// own (model.ServerViewer, which the index-time resolver reads with), read each of them.
 func TestAViewerThatSeesNoProjectReadsNoItemOfOne(t *testing.T) {
 	t.Parallel()
 	tx := prefixFixture(t)

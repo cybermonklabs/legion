@@ -503,12 +503,16 @@ test("a comment whose @-mention's send is slow is answered before the send, with
     const answer = await answered;
     expect(answer.status()).toBe(201);
     expect(answer.headers()["idempotency-replayed"]).toBeUndefined();
-    const comment: { id: string; deliveries: { session_id?: string; state: string }[] } =
-      await answer.json();
-    // The answer carries the attempt pending: the send is not part of the request.
+    const comment: {
+      id: string;
+      deliveries: { target: string; session_id?: string | null; state: string }[];
+    } = await answer.json();
+    // The answer carries the attempt pending: the send is not part of the request. A pending
+    // attempt names its addressee by its target alone; the relay writes the session it reached
+    // when it sends (the comment create's queueMentionAttempt).
     expect(
       comment.deliveries
-        .filter((delivery) => delivery.session_id === plannerSession.session_id)
+        .filter((delivery) => delivery.target === `session:${plannerSession.session_id}`)
         .map((delivery) => delivery.state)
     ).toEqual(["pending"]);
     await expect(field).toHaveValue("");

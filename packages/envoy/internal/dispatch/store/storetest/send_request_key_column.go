@@ -9,6 +9,7 @@ import (
 	"testing/fstest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // sendRequestKeyColumnKey is the key of the template OpenAtSendRequestKeyColumn clones.
@@ -59,11 +60,12 @@ func OpenAtSendRequestKeyColumn(t testing.TB) *store.Store {
 }
 
 // sendRequestKeyColumnSet is the migration set of OpenAtSendRequestKeyColumn's template, laid out
-// as the embedded one (store.Migrations). It refuses an embedded set in which it finds no file of
-// 20261204090404 to replace or not the one file of 20261206082611 (its .up.sql) to leave out, since
-// a set made from it would not be the one that release ran.
+// as the embedded one (store.Migrations), without its baselines (pgmigrate.WithoutBaselines), since
+// the release the set stands for applied each file. It refuses an embedded set in which it finds no
+// file of 20261204090404 to replace or not the one file of 20261206082611 (its .up.sql) to leave
+// out, since a set made from it would not be the one that release ran.
 func sendRequestKeyColumnSet() (fs.FS, error) {
-	embedded := store.Migrations()
+	embedded := pgmigrate.WithoutBaselines(store.Migrations(), "migrations")
 	entries, err := fs.ReadDir(embedded, "migrations")
 	if err != nil {
 		return nil, fmt.Errorf("list the embedded migrations: %w", err)

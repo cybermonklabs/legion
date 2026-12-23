@@ -87,7 +87,7 @@ func newOwnDismissFixture(t *testing.T) *ownDismissFixture {
 	listener := sessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
 	handler, database, _ := newTestServer(t, testServerOptions{
-		envoyURL: listener.URL, parentStatusRule: true,
+		envoyURL: listener.URL, parentStatusRuleProjects: []string{"OWND"},
 	})
 	issue := createInteractionIssue(t, handler, "OWND", "Own answers and replies", "A spec")
 	assignIssue(t, handler, issue.Key, "bob")
@@ -339,6 +339,7 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 		{"seed's answer facts", "cmd/dispatch-seed/write_items.go#askStoreWrite asks.AnswerFacts"},
 		{"seed's comment", "cmd/dispatch-seed/write_items.go#writeComments insert comments"},
 		{"seed's thread post", "cmd/dispatch-seed/write_items.go#writeMessages insert comments"},
+		{"seed's inbox reader conversation", "cmd/dispatch-seed/inbox_reader.go#writeReaderConversations insert comments"},
 	} {
 		rows = append(rows, ownDismissRow{name: seed.name, site: seed.site, route: "no HTTP route (dispatch-seed)",
 			reason: "the seed inserts generated history, not a person's own write"})

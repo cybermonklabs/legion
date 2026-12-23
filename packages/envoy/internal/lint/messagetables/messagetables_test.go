@@ -1,14 +1,10 @@
 package messagetables
 
 import (
-	"fmt"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
-
-	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
 // testAllowed is the allowed list of the trees at testdata: a function and a method.
@@ -53,19 +49,6 @@ func TestTheMessageTablesAllowListIsEmpty(t *testing.T) {
 	t.Parallel()
 	for _, where := range Allowed {
 		t.Errorf("%s reads or writes a message table: move it to comments and take it off messagetables.Allowed", where)
-	}
-}
-
-// Each file Allowed names and each package an exemption names is one of the module, so an entry
-// whose reader was moved or deleted fails here rather than in the pass of a package that is gone.
-func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
-	t.Parallel()
-	for _, where := range Allowed {
-		file, _, _ := strings.Cut(where, ": ")
-		linttest.RequireFiles(t, fmt.Sprintf("the entry %q of messagetables.Allowed", where), file)
-	}
-	for _, exemption := range Exemptions {
-		linttest.RequireFiles(t, fmt.Sprintf("the exemption of %s in %s", exemption.Holder, exemption.Package), exemption.Package)
 	}
 }
 

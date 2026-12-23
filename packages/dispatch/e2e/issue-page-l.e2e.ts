@@ -1148,8 +1148,8 @@ test("the box at the foot is one line at rest, and says where a reply goes @phon
   test.setTimeout(120_000);
   await phase(browser, seedReplyNesting, async (page, seeded) => {
     // Every live process serves a build the page does not run, so each load shows the update
-    // banner, the float that the foot's page layer publishes for (`routeFloats` in
-    // `e2e/foot-floats.ts`).
+    // banner (`routeFloats` in `e2e/foot-floats.ts`). The banner's own `--foot-layer-inset` lets
+    // this test read how far the composer lifts it.
     await page.route("**/api/v1/dashboard/builds", (route) =>
       route.fulfill({
         json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
@@ -1180,9 +1180,8 @@ test("the box at the foot is one line at rest, and says where a reply goes @phon
         Math.round((foot?.y ?? 0) + (foot?.height ?? 0)),
         `the box does not stand at the foot of the screen at ${at}`
       ).toBe(size.height);
-      // Standing there, it is an element of the foot's page layer, which publishes how far up from
-      // the screen's foot it reaches for the update banner to ride above (`--foot-page-inset`,
-      // `useFootInset`): the reach of its wrapper, the box's parent.
+      // The update banner must ride above the composer's wrapper, which registers as a page
+      // obstacle (`useFootInset`).
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
       await expect(updateBanner(page), `the update banner does not show at ${at}`).toBeVisible();
       const wrapper = await composer(page).locator("..").boundingBox();
@@ -1191,13 +1190,20 @@ test("the box at the foot is one line at rest, and says where a reply goes @phon
         .poll(
           async () =>
             Number.parseFloat(
-              await page.evaluate(() =>
-                getComputedStyle(document.documentElement).getPropertyValue("--foot-page-inset")
+              await updateBanner(page).evaluate((banner) =>
+                getComputedStyle(banner).getPropertyValue("--foot-layer-inset")
               )
             ),
           { message: `the box does not publish its reach of ${reach.toFixed(1)} px at ${at}` }
         )
         .toBeCloseTo(reach, 0);
+      const bannerText = updateBanner(page).locator("p");
+      expect(
+        await bannerText.evaluate((text) =>
+          getComputedStyle(text).getPropertyValue("--foot-layer-inset")
+        ),
+        "the inset must not reach descendants of the float"
+      ).toBe("0px");
 
       // While it replies, its placeholder says where the words go.
       await focusRow(page, seeded.head);
@@ -2308,8 +2314,8 @@ test("today's docked composer lifts nothing at the foot of a short wide window",
   try {
     const page = await context.newPage();
     // Every live process serves a build the page does not run, so the load shows the update
-    // banner, the float that the foot's page layer publishes for (`routeFloats` in
-    // `e2e/foot-floats.ts`).
+    // banner (`routeFloats` in `e2e/foot-floats.ts`). Checking the banner's own `--foot-layer-inset`
+    // lets this test detect an inset even when there is no visible overlap.
     await page.route("**/api/v1/dashboard/builds", (route) =>
       route.fulfill({
         json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
@@ -2352,8 +2358,8 @@ test("today's docked composer lifts nothing at the foot of a short wide window",
       "the window's foot never met the docked composer's bottom edge"
     ).toBeLessThanOrEqual(1);
     const inset = () =>
-      page.evaluate(() =>
-        getComputedStyle(document.documentElement).getPropertyValue("--foot-page-inset")
+      updateBanner(page).evaluate((banner) =>
+        getComputedStyle(banner).getPropertyValue("--foot-layer-inset")
       );
     // Two frames after the window met it: the resize and the composer's size observer have both
     // run by then, so the inset read is the one the shell draws its update banner by.
@@ -2363,7 +2369,7 @@ test("today's docked composer lifts nothing at the foot of a short wide window",
     expect(
       await inset(),
       `today's docked composer published a foot inset at ${DESKTOP.width}x${bottom}`
-    ).toMatch(/^(0px)?$/);
+    ).toBe("0px");
   } finally {
     await context.close();
   }

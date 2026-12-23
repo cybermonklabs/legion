@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -508,7 +509,7 @@ func (s *server) messageThreadsOf(ctx context.Context, who model.Actor, roots []
 		ids[index] = root.ID
 	}
 	pool := s.deps.Store.Pool
-	rows, err := pool.Query(ctx, `select `+commentColumns+` from comments where reply_to = any($1::uuid[]) order by created_at, id`, ids)
+	rows, err := pool.Query(ctx, `select `+inboxsql.CommentColumns+` from comments where reply_to = any($1::uuid[]) order by created_at, id`, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -533,7 +534,7 @@ func (s *server) messageThreadsOf(ctx context.Context, who model.Actor, roots []
 // ask's thread. It is named rather than written into its handler so that a test reads the
 // statement the route runs, not a copy of it.
 const listIssueMessageRootsQuery = `
-		select ` + commentColumns + `
+		select ` + inboxsql.CommentColumns + `
 		from comments
 		where issue_key = $1 and reply_to is null and ask_id is null and anchor is null
 		order by created_at, id
@@ -606,7 +607,7 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 		ranked as (
 			select id, unread, last_moved, row_number() over (order by last_moved desc, id desc) as rank from roots
 		)
-		select `+commentColumns+`, unread
+		select `+inboxsql.CommentColumns+`, unread
 		from comments join ranked using (id)
 		where rank <= 50 or unread
 		order by last_moved desc, id desc`, nil, wantsDisplayTrees(r))

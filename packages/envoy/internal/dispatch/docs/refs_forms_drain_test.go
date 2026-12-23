@@ -16,15 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// formsOwedRows is every row of the forms queue as "kind id", with the enqueued_at each holds
-// (owedRowsOf).
 func formsOwedRows(t *testing.T, database *store.Store) map[string]time.Time {
 	t.Helper()
 	return owedRowsOf(t, database, "refs_forms_owed")
 }
 
-// owedRowsOf is every row of queue, a refs_*_owed table, as "kind id", with the enqueued_at each
-// holds.
 func owedRowsOf(t *testing.T, database *store.Store, queue string) map[string]time.Time {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select kind || ' ' || id::text, enqueued_at from `+queue)
@@ -47,8 +43,6 @@ func owedRowsOf(t *testing.T, database *store.Store, queue string) map[string]ti
 	return owed
 }
 
-// reconcileRefsForms runs one pass of a forms drain from the start of the queue, as a loop that
-// has found no document live ahead before runs its first.
 func reconcileRefsForms(t *testing.T, service *Service) RefsFormsTick {
 	t.Helper()
 	tick, err := service.ReconcileRefsForms(context.Background(), refs.RefsFormsOwed, refs.Owed{}, newFormsLiveAhead())
@@ -58,7 +52,6 @@ func reconcileRefsForms(t *testing.T, service *Service) RefsFormsTick {
 	return tick
 }
 
-// citesIssue reports whether the source holds an edge to the issue key.
 func citesIssue(t *testing.T, database *store.Store, fromKind, fromID, key string) bool {
 	t.Helper()
 	return slices.ContainsFunc(refsFrom(t, database, fromKind, fromID), func(ref refRow) bool {
@@ -66,17 +59,11 @@ func citesIssue(t *testing.T, database *store.Store, fromKind, fromID, key strin
 	})
 }
 
-// createIndexedNotes writes document notes of CORE-1 as a build that predates the forms writes and
-// indexes it (createIndexedDocument).
 func createIndexedNotes(t *testing.T, database *store.Store, service *Service, markdown string) string {
 	t.Helper()
 	return createIndexedDocument(t, database, service, "notes", markdown)
 }
 
-// createIndexedDocument writes document slug of CORE-1 as a build that predates the forms writes
-// and indexes it: the live text the server serves, version 1 holding that text, its settlement done
-// and its block index recorded at version 1, with no edge of the tab address it writes, since that
-// build's grammar reads none. Its version's own trigger owes it to the forms queue.
 func createIndexedDocument(t *testing.T, database *store.Store, service *Service, slug, markdown string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -171,8 +158,6 @@ func TestTheFormsDrainLeavesADocumentAnotherProcessIndexedFirstOwed(t *testing.T
 		t.Fatalf("the forms queue holds %v, want the notes alone", listed)
 	}
 
-	// The other process speaks this build's protocol: its index clears the mark beside the
-	// version, as the fence's own statement does.
 	tick := raceAnotherBlockIndex(t, database, service, notes,
 		refs.RevisionFenceStatement, notes, 1, refs.BlockIndexMarkingRule)
 
@@ -210,7 +195,6 @@ func TestTheFormsDrainIndexesADocumentAnOlderBuildIndexedFirst(t *testing.T) {
 		t.Fatalf("the forms queue holds %v, want the notes alone", listed)
 	}
 
-	// The other process speaks an older build's protocol: its index writes the version alone.
 	tick := raceAnotherBlockIndex(t, database, service, notes,
 		`update document_block_versions set version = 1 where artifact_id = $1`, notes)
 
@@ -223,10 +207,6 @@ func TestTheFormsDrainIndexesADocumentAnOlderBuildIndexedFirst(t *testing.T) {
 	assertRef(t, database, "artifact", notes, "issue", "CORE-2", refsGrammarWritten)
 }
 
-// raceAnotherBlockIndex runs a forms drain pass while another process indexes document first.
-// The other process holds the document owner's advisory lock for the length of its index.
-// Once the drain has owed the document its block index and waits on that lock, the other process
-// records its index and commits, and the drain's pass goes on. It answers the drain's tick.
 func raceAnotherBlockIndex(t *testing.T, database *store.Store, service *Service, document, record string, arguments ...any) RefsFormsTick {
 	t.Helper()
 	ctx := context.Background()
@@ -403,7 +383,6 @@ func TestTheFormsDrainPassesOverMoreStuckDocumentsThanOnePassTakes(t *testing.T)
 		return
 	}
 	readable := createIndexedDocument(t, database, service, "readable", "The plan: dispatch://CORE-2/plan.\n")
-	// The stuck documents were owed first, one second apart, and the readable one after them all.
 	owedFrom := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	for index, document := range append(slices.Clone(stuck), readable) {
 		if _, err := database.Pool.Exec(ctx, `update refs_forms_owed set enqueued_at = $2 where kind = 'artifact' and id = $1::uuid`,
@@ -470,7 +449,6 @@ func TestTheFormsDrainDoesNotRereadALiveAheadDocumentUntilItMoves(t *testing.T) 
 	if first := pass(); first.LiveAhead != 1 || first.Documents != 0 || len(liveAhead.documents) != 1 {
 		t.Fatalf("first pass = %#v remembering %v, want the notes live ahead and remembered", first, liveAhead.documents)
 	}
-	// Version 1 now holds the live text, which a read would index.
 	if _, err := database.Pool.Exec(ctx, `update artifact_versions set markdown = $2 where artifact_id = $1 and number = 1`, notes, live); err != nil {
 		t.Fatalf("store the live text as version 1: %v", err)
 	}

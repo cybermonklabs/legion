@@ -16,6 +16,7 @@ import (
 )
 
 func TestExpertPressSeedProfile(t *testing.T) {
+	t.Parallel()
 	const scale = 0.001
 	ctx := t.Context()
 	database := storetest.Open(t)
@@ -133,8 +134,6 @@ func TestExpertPressSeedProfile(t *testing.T) {
 			longThread, anchors, wrongOwners, privateTargets)
 	}
 
-	// The fixture's one block ask names a project's brief (planAsks takes block documents after
-	// the specs), so the ask belongs to that document; one owned by any other owner is wrong.
 	var blockAsks, wrongBlockOwners int
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*), count(*) filter (where d.id is null or
@@ -186,7 +185,6 @@ func TestExpertPressSeedProfile(t *testing.T) {
 		if len(subjects) < 3 {
 			t.Fatalf("found %d public issues with comments, want at least three", len(subjects))
 		}
-		// The busiest public issue would take the busy slot if the report included closed issues.
 		closed := subjects[len(subjects)-1]
 		if closed.Open {
 			if _, err := database.Pool.Exec(ctx, `update issues set closed_at = created_at where key = $1`, closed.Key); err != nil {

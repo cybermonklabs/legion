@@ -36,6 +36,7 @@ import {
   type IssueRoute,
   isPlainIssueRoute,
   issueKeyPattern,
+  PROJECT_TABS,
   type ProjectDocumentRoute,
   type ProjectRoute,
   parseIssuePath,
@@ -197,10 +198,8 @@ export function isProjectRoute(
 ): route is ProjectRoute {
   return (
     route.kind === "project" ||
-    route.kind === "architecture" ||
-    route.kind === "issues" ||
-    route.kind === "documents" ||
-    route.kind === "document"
+    route.kind === "document" ||
+    PROJECT_TABS.some((tab) => tab === route.kind)
   );
 }
 
