@@ -71,7 +71,7 @@ go_test(
     ],
     embed = [":enroll"],
     services = ["postgres"],
-    shards = 3,  # keep
+    shards = 7,  # keep
     deps = [
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/exchange",
