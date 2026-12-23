@@ -128,34 +128,35 @@ type causalRig struct {
 	grants    *credential.Grants
 	owner     claim.Token
 	architect supervise.Claim
+	store     *causalStore
+	rootSeq   int64
 }
 
-// newCausalRig closes the child in Dispatch where it is not closed, and stands the daemon's record
-// of it at that sequence, closed and merged, on the caller's isolated pool.
+func newCausalFixture(t *testing.T) *causalRig {
+	t.Helper()
+	d, client, rootSeq := causalDispatch(t)
+	shared := newCausalStore(t)
+	r := newCausalRigOn(t, d, client, rootSeq, shared.pool)
+	r.store = shared
+	return r
+}
+
 func newCausalRig(t *testing.T, d *mnwDispatch, client *dispatch.HTTPClient, rootSeq int64, pool *store.Pool) *causalRig {
+	t.Helper()
+	r := newCausalRigOn(t, d, client, rootSeq, pool)
+	r.seed(t)
+	return r
+}
+
+func newCausalRigOn(t *testing.T, d *mnwDispatch, client *dispatch.HTTPClient, rootSeq int64, pool *store.Pool) *causalRig {
 	t.Helper()
 	local := *d
 	local.t = t
-	shown, err := client.IssueRow(t.Context(), mnwChild)
-	if err != nil {
-		t.Fatalf("read the child before the schedule: %v", err)
-	}
-	closedSeq := shown.LastSeq
-	if shown.Status != record.DoneStatus {
-		closedSeq = local.patch(mnwChild, map[string]any{"status": record.DoneStatus})
-	}
 	r := newMNWRigOn(t, pool, client, "")
-	r.liveTree(rootSeq, closedSeq)
-	r.transact(func(ctx context.Context, tx pgx.Tx) error {
-		_, err := r.records.PutMergeSnapshot(ctx, tx, mnwChild, record.Merge{Number: 43, Head: strings.Repeat("1", 40),
-			SHA: strings.Repeat("2", 40), Base: "main", Repo: liveRepo, MergedAt: r.clock().Add(-time.Hour)})
-		return err
-	})
 	owner, err := claim.NewToken(mnwToken, mnwRoot, claim.RoleArchitect)
 	if err != nil {
 		t.Fatal(err)
 	}
-	seedSessionClaim(t, r.pool, string(owner), mnwToken, mnwRoot, mnwRoot, "ses-causal-owner")
 	sup, _ := newOutboxSupervisor(t, mnwToken, t.TempDir())
 	machine, _, err := createPinnedForTest(t, sup, r.ctx, supervise.Claim{Token: owner, Project: mnwToken, Tree: mnwRoot, Issue: mnwRoot,
 		Role: claim.RoleArchitect, State: supervise.StateReady, Session: "ses-causal-owner",
@@ -163,7 +164,40 @@ func newCausalRig(t *testing.T, d *mnwDispatch, client *dispatch.HTTPClient, roo
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &causalRig{mnwRig: r, d: &local, client: client, sup: sup, grants: credential.New(nil), owner: owner, architect: machine.Claim()}
+	return &causalRig{mnwRig: r, d: &local, client: client, sup: sup, owner: owner, architect: machine.Claim(), rootSeq: rootSeq}
+}
+
+func (r *causalRig) reset(t *testing.T) {
+	t.Helper()
+	r.store.reset(t)
+	r.facts = 0
+	r.seen.mu.Lock()
+	clear(r.seen.recorded)
+	r.seen.recorded = r.seen.recorded[:0]
+	r.seen.mu.Unlock()
+	r.seed(t)
+}
+
+func (r *causalRig) seed(t *testing.T) {
+	t.Helper()
+	r.mnwRig.t = t
+	r.d.t = t
+	r.grants = credential.New(nil)
+	shown, err := r.client.IssueRow(t.Context(), mnwChild)
+	if err != nil {
+		t.Fatalf("read the child before the schedule: %v", err)
+	}
+	closedSeq := shown.LastSeq
+	if shown.Status != record.DoneStatus {
+		closedSeq = r.d.patch(mnwChild, map[string]any{"status": record.DoneStatus})
+	}
+	r.liveTree(r.rootSeq, closedSeq)
+	r.transact(func(ctx context.Context, tx pgx.Tx) error {
+		_, err := r.records.PutMergeSnapshot(ctx, tx, mnwChild, record.Merge{Number: 43, Head: strings.Repeat("1", 40),
+			SHA: strings.Repeat("2", 40), Base: "main", Repo: liveRepo, MergedAt: r.clock().Add(-time.Hour)})
+		return err
+	})
+	seedSessionClaim(t, r.pool, string(r.owner), mnwToken, mnwRoot, mnwRoot, "ses-causal-owner")
 }
 
 // consumerApply applies fact as the Dispatch consumer does: the daemon's preparation of it
@@ -480,16 +514,19 @@ func (r *causalRig) assertCausalRequests(t *testing.T, calls [2]*causalRouteCall
 		return
 	}
 	id := requests[0].ID
+	before, err := r.client.IssueRow(r.ctx, mnwChild)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq := before.LastSeq
 	patchAndApply := func(identity scratchIdentity, status string) {
 		t.Helper()
-		before, err := r.client.IssueRow(r.ctx, mnwChild)
-		if err != nil {
-			t.Fatal(err)
-		}
-		dispatchCallAs(t, r.d.server.base, http.MethodPatch, "/api/v1/issues/"+mnwChild, map[string]any{"status": status}, nil, identity)
-		for _, fact := range issueFactsOf(loggedEventsAfter(t, r.client, mnwChild, before.LastSeq)) {
+		var edited createdIssue
+		dispatchCallAs(t, r.d.server.base, http.MethodPatch, "/api/v1/issues/"+mnwChild, map[string]any{"status": status}, &edited, identity)
+		for _, fact := range issueFactsOf(loggedEventsAfter(t, r.client, mnwChild, seq)) {
 			r.consumerApply(t, fact)
 		}
+		seq = edited.LastSeq
 	}
 	defect := func() *record.Defect {
 		t.Helper()
@@ -531,8 +568,7 @@ func causalDispatch(t *testing.T) (*mnwDispatch, *dispatch.HTTPClient, int64) {
 // fails first, as a nak does.
 func TestAscendingStatusWritesKeepTheEarlierPersonsRequest(t *testing.T) {
 	t.Parallel()
-	d, client, rootSeq := causalDispatch(t)
-	shared := newCausalStore(t)
+	r := newCausalFixture(t)
 	askers := [2]claim.Role{record.RequesterPerson, claim.RoleController}
 	pending := [][]causalRouteAction{{{write: 0, kind: "write"}, {write: 1, kind: "write"}}}
 	cases := 0
@@ -541,8 +577,7 @@ func TestAscendingStatusWritesKeepTheEarlierPersonsRequest(t *testing.T) {
 		pending = pending[:len(pending)-1]
 		cases++
 		t.Run(fmt.Sprintf("schedule-%d-%v", cases, prefix), func(t *testing.T) {
-			shared.reset(t)
-			r := newCausalRig(t, d, client, rootSeq, shared.pool)
+			r.reset(t)
 			calls, trace := r.runCausalSchedule(t, askers, [2]causalWriteOutcome{causalLanded, causalLanded}, prefix, &pending)
 			for i, call := range calls {
 				if call == nil || call.request == nil || call.own == nil || call.echo == nil || !call.closedAtCall {
@@ -587,9 +622,17 @@ func newCausalStore(t *testing.T) *causalStore {
 	if err != nil {
 		t.Fatalf("list the store's tables: %v", err)
 	}
+	counts := make([]string, len(tables))
+	for i, table := range tables {
+		counts[i] = `(select count(*) from ` + pgx.Identifier{table}.Sanitize() + `)`
+	}
+	var sizes []int64
+	if err := s.pool.QueryRow(t.Context(), `select array[`+strings.Join(counts, ",")+`]`).Scan(&sizes); err != nil {
+		t.Fatalf("count the rows the migration left: %v", err)
+	}
 	empty := map[string]bool{}
-	for _, table := range tables {
-		if count := s.count(t, table); count != 0 {
+	for i, table := range tables {
+		if count := sizes[i]; count != 0 {
 			s.seeded[table] = count
 		} else {
 			empty[table] = true
@@ -689,15 +732,14 @@ func (s *causalStore) reset(t *testing.T) {
 // actually leave (causalEnabled), through the real routes: a route's own refusal (rerun_child of a
 // child it cannot run again, a reading another write holds) and Dispatch's refusal leave nothing,
 // a lost answer of a committed write leaves its event, and a request sent again after it was never
-// sent is one operation. Each pair of askers runs its 25 rows in a subtest of its own, at the same
-// time as the other pairs, on a scratch Dispatch and a store of its own, so no two schedules that
-// run at once share the child or the record they write; a pair's schedules run one at a time on its
-// store, which each empties first.
+// sent is one operation.
 func TestEveryOrderOfTwoStatusRequestsKeepsItsInitiatingRequest(t *testing.T) {
 	t.Parallel()
+	started := time.Now()
 	roles := []claim.Role{record.RequesterPerson, claim.RoleController, claim.RoleArchitect}
 	var schedules atomic.Int64
 	rows := 0
+	var pairs sync.WaitGroup
 	for _, first := range roles {
 		for _, second := range roles {
 			askers := [2]claim.Role{first, second}
@@ -708,35 +750,47 @@ func TestEveryOrderOfTwoStatusRequestsKeepsItsInitiatingRequest(t *testing.T) {
 					pairRows = append(pairRows, [2]causalWriteOutcome{firstOutcome, secondOutcome})
 				}
 			}
-			t.Run(fmt.Sprintf("%s-%s", first, second), func(t *testing.T) {
-				t.Parallel()
-				d, client, rootSeq := causalDispatch(t)
-				shared := newCausalStore(t)
-				for _, outcomes := range pairRows {
-					t.Run(fmt.Sprintf("%s-%s", outcomes[0], outcomes[1]), func(t *testing.T) {
-						pending := [][]causalRouteAction{nil}
-						explored := 0
-						for len(pending) != 0 {
-							prefix := pending[len(pending)-1]
-							pending = pending[:len(pending)-1]
-							explored++
-							schedules.Add(1)
-							t.Run(fmt.Sprintf("schedule-%d", explored), func(t *testing.T) {
-								shared.reset(t)
-								r := newCausalRig(t, d, client, rootSeq, shared.pool)
-								calls, trace := r.runCausalSchedule(t, askers, outcomes, prefix, &pending)
-								t.Logf("trace %v", trace)
-								r.assertCausalRequests(t, calls, trace)
+			pairs.Go(func() {
+				t.Run(fmt.Sprintf("%s-%s", first, second), func(t *testing.T) {
+					size := 2
+					if second == claim.RoleArchitect {
+						size = 1
+					}
+					fixtures := make(chan *causalRig, size)
+					for range size {
+						fixtures <- newCausalFixture(t)
+					}
+					var cases sync.WaitGroup
+					for _, outcomes := range pairRows {
+						cases.Go(func() {
+							t.Run(fmt.Sprintf("%s-%s", outcomes[0], outcomes[1]), func(t *testing.T) {
+								pending := [][]causalRouteAction{nil}
+								explored := 0
+								for len(pending) != 0 {
+									prefix := pending[len(pending)-1]
+									pending = pending[:len(pending)-1]
+									explored++
+									schedules.Add(1)
+									t.Run(fmt.Sprintf("schedule-%d", explored), func(t *testing.T) {
+										r := <-fixtures
+										t.Cleanup(func() { fixtures <- r })
+										r.reset(t)
+										calls, trace := r.runCausalSchedule(t, askers, outcomes, prefix, &pending)
+										t.Logf("trace %v", trace)
+										r.assertCausalRequests(t, calls, trace)
+									})
+								}
 							})
-						}
-					})
-				}
+						})
+					}
+					cases.Wait()
+				})
 			})
 		}
 	}
 	if rows != 225 {
 		t.Fatalf("the matrix holds %d rows, want every pair of the 3 askers and the 5 outcomes: 225", rows)
 	}
-	// The pairs' subtests run once this function has returned, and its cleanup once they all have.
-	t.Cleanup(func() { t.Logf("explored %d schedules over %d asker and outcome rows", schedules.Load(), rows) })
+	pairs.Wait()
+	t.Logf("explored %d schedules over %d asker and outcome rows in %s", schedules.Load(), rows, time.Since(started))
 }
