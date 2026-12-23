@@ -173,6 +173,12 @@ type Tokens interface {
 // answers it, so the calls made with it count on that installation wherever they go through the
 // counter's transport. The daemon's boot sets it beside an HTTPClient on that transport; nil
 // registers nothing.
+//
+// Released, when set, is told each token_command release the manager reads, every installation
+// the release names with its App's id, its account and when the manager read it (Release), before
+// any caller is handed a token of it: the daemon writes them where its github_rate messages read
+// a token_command App's installations from (internal/daemon's recordRateReleases). It runs on the
+// command's own run, under the run's context; nil is told nothing.
 type Options struct {
 	BaseURL    string
 	HTTPClient *http.Client
@@ -180,6 +186,15 @@ type Options struct {
 	Stderr     io.Writer
 	Log        *slog.Logger
 	Counter    *githubrate.Counter
+	Released   func(context.Context, []Release)
+}
+
+// Release is one installation a token_command's release named (Options.Released): the configured
+// id of the App whose command released it, the installation's id and the account it is installed
+// on as the release names them, and when the manager read the release.
+type Release struct {
+	AppID, Installation, Account string
+	At                           time.Time
 }
 
 // Manager caches installation tokens by App, owner and the repositories they name, and bot
@@ -197,6 +212,7 @@ type Manager struct {
 	stderr        io.Writer
 	log           *slog.Logger
 	counter       *githubrate.Counter
+	released      func(context.Context, []Release)
 	appOperations map[AppRole]*cipherappops.Client
 
 	mu                sync.Mutex
@@ -334,6 +350,7 @@ func New(apps config.GitHubApps, options Options) *Manager {
 		stderr:               stderr,
 		log:                  log,
 		counter:              options.Counter,
+		released:             options.Released,
 		appOperations:        appOperations,
 		leases:               map[scope]Lease{},
 		pending:              map[scope]*pendingLease{},
@@ -621,13 +638,13 @@ func (m *Manager) mint(ctx context.Context, request mintRequest) (Lease, error) 
 	if err != nil {
 		return Lease{}, err
 	}
-	lease, err := m.exchangeGranted(ctx, jwt, installation, request)
+	lease, err := m.exchangeGranted(ctx, app.AppID, jwt, installation, request)
 	if errors.Is(err, errInstallationGone) && configuredInstallation(app, request.owner) == "" {
 		m.forgetInstallation(request.role, request.owner)
 		if installation, err = m.installation(ctx, request.role, app, request.owner); err != nil {
 			return Lease{}, err
 		}
-		lease, err = m.exchangeGranted(ctx, jwt, installation, request)
+		lease, err = m.exchangeGranted(ctx, app.AppID, jwt, installation, request)
 	}
 	if errors.Is(err, errInstallationGone) {
 		m.forgetInstallation(request.role, request.owner)
@@ -637,7 +654,7 @@ func (m *Manager) mint(ctx context.Context, request mintRequest) (Lease, error) 
 		return Lease{}, err
 	}
 	identity, err := m.identity(ctx, app.AppID, func(ctx context.Context) (GitIdentity, error) {
-		return m.fetchIdentity(ctx, jwt, lease.Token)
+		return m.fetchIdentity(ctx, app.AppID, jwt, lease.Token)
 	})
 	if err != nil {
 		return Lease{}, err
@@ -940,7 +957,7 @@ func (m *Manager) discoverInstallations(ctx context.Context, app config.GitHubAp
 	if err != nil {
 		return nil, err
 	}
-	listed, _, err := m.listInstallations(ctx, jwt)
+	listed, _, err := m.listInstallations(ctx, app.AppID, jwt)
 	if err != nil {
 		return nil, err
 	}
@@ -1006,12 +1023,12 @@ func (m *Manager) ListInstallations(ctx context.Context, role AppRole) (AppInsta
 	if err != nil {
 		return AppInstallations{}, err
 	}
-	listed, slug, err := m.listInstallations(ctx, jwt)
+	listed, slug, err := m.listInstallations(ctx, app.AppID, jwt)
 	if err != nil {
 		return AppInstallations{}, err
 	}
 	if slug == "" {
-		if slug, err = m.appSlug(ctx, jwt); err != nil {
+		if slug, err = m.appSlug(ctx, app.AppID, jwt); err != nil {
 			return AppInstallations{}, err
 		}
 	}
@@ -1019,10 +1036,11 @@ func (m *Manager) ListInstallations(ctx context.Context, role AppRole) (AppInsta
 	return AppInstallations{Slug: slug, Installations: listed}, nil
 }
 
-// listInstallations is every installation GET /app/installations lists under jwt, every page of
-// it, in GitHub's order, and the App's slug as the first installation that names one lists it
-// (app_slug): every installation of one App names that App's slug, "" where none names one.
-func (m *Manager) listInstallations(ctx context.Context, jwt string) ([]ListedInstallation, string, error) {
+// listInstallations is every installation GET /app/installations lists under jwt, the JWT of App
+// appID, every page of it, in GitHub's order, and the App's slug as the first installation that
+// names one lists it (app_slug): every installation of one App names that App's slug, "" where none
+// names one.
+func (m *Manager) listInstallations(ctx context.Context, appID, jwt string) ([]ListedInstallation, string, error) {
 	var list AppInstallations
 	for page := 1; ; page++ {
 		endpoint, err := url.Parse(m.baseURL + "/app/installations")
@@ -1033,11 +1051,10 @@ func (m *Manager) listInstallations(ctx context.Context, jwt string) ([]ListedIn
 		query.Set("per_page", "100")
 		query.Set("page", strconv.Itoa(page))
 		endpoint.RawQuery = query.Encode()
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+		request, err := m.appRequest(ctx, appID, jwt, http.MethodGet, endpoint.String(), nil)
 		if err != nil {
 			return nil, "", err
 		}
-		m.appHeaders(request, jwt)
 		response, err := m.client.Do(request)
 		if err != nil {
 			return nil, "", &TransientError{Err: fmt.Errorf("GitHub App installation discovery: %w", err)}
@@ -1160,8 +1177,8 @@ func (m *Manager) identity(ctx context.Context, appID string, fetch func(context
 	return identity, err
 }
 
-func (m *Manager) fetchIdentity(ctx context.Context, jwt, installationToken string) (GitIdentity, error) {
-	slug, err := m.appSlug(ctx, jwt)
+func (m *Manager) fetchIdentity(ctx context.Context, appID, jwt, installationToken string) (GitIdentity, error) {
+	slug, err := m.appSlug(ctx, appID, jwt)
 	if err != nil {
 		return GitIdentity{}, err
 	}
@@ -1205,14 +1222,13 @@ func (m *Manager) botIdentity(ctx context.Context, login, installationToken stri
 	}, nil
 }
 
-// appSlug is the slug of the App jwt signs for, read from GET /app: its bot login is the slug's,
-// "<slug>[bot]".
-func (m *Manager) appSlug(ctx context.Context, jwt string) (string, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, m.baseURL+"/app", nil)
+// appSlug is the slug of App appID, whose JWT jwt is, read from GET /app: its bot login is the
+// slug's, "<slug>[bot]".
+func (m *Manager) appSlug(ctx context.Context, appID, jwt string) (string, error) {
+	request, err := m.appRequest(ctx, appID, jwt, http.MethodGet, m.baseURL+"/app", nil)
 	if err != nil {
 		return "", err
 	}
-	m.appHeaders(request, jwt)
 	response, err := m.client.Do(request)
 	if err != nil {
 		return "", &TransientError{Err: fmt.Errorf("GitHub App identity lookup: %w", err)}
@@ -1233,9 +1249,19 @@ func (m *Manager) appSlug(ctx context.Context, jwt string) (string, error) {
 	return app.Slug, nil
 }
 
-func (m *Manager) appHeaders(request *http.Request, jwt string) {
+// appRequest is a request of method for target, with body, under jwt, the JWT of App appID: its
+// context marks its call as the App's (githubrate.WithApp), so the daemon's counter counts GitHub's
+// answer among that App's calls, which the App's github_rate message carries, under the caller kind
+// ctx names; and its headers present the JWT, which the counter knows for an App's JWT rather than
+// an installation token (githubrate.Counter.RegisterApp).
+func (m *Manager) appRequest(ctx context.Context, appID, jwt, method, target string, body io.Reader) (*http.Request, error) {
+	request, err := http.NewRequestWithContext(githubrate.WithApp(ctx, strings.TrimSpace(appID)), method, target, body)
+	if err != nil {
+		return nil, err
+	}
 	m.counter.RegisterApp(jwt)
 	request.Header.Set("Authorization", "Bearer "+jwt)
 	request.Header.Set("Accept", "application/vnd.github+json")
 	request.Header.Set("User-Agent", "legion-daemon")
+	return request, nil
 }

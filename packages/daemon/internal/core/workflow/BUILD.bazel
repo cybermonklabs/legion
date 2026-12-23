@@ -74,6 +74,7 @@ go_test(
         "step_attest_test.go",
         "step_held_test.go",
         "step_merger_test.go",
+        "step_report_place_test.go",
         "step_review_test.go",
         "step_s6_test.go",
         "step_settle_test.go",

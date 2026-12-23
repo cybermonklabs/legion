@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -153,6 +152,10 @@ func TestTheWayBackOfPhaseWorkRevision(t *testing.T) {
 	}
 }
 
+// terminalCapabilityHashVersion is 20261222212959_terminal_capability_hash, which adds the claims
+// columns PutClaim writes (terminal_capability_hash, terminal_capability_generation).
+const terminalCapabilityHashVersion = 20261222212959
+
 // The older release cannot judge work revisions. The way back removes every certificate and
 // pending assignment mark before it removes the revision columns.
 func TestTheWayBackOfPhaseWorkRevisionRemovesUnjudgeableEvidence(t *testing.T) {
@@ -166,15 +169,20 @@ func TestTheWayBackOfPhaseWorkRevisionRemovesUnjudgeableEvidence(t *testing.T) {
 	applyVersion(t, st, claimWakePlaceVersion)
 	applyVersion(t, st, claimAnsweredModelVersion)
 	applyVersion(t, st, backgroundSinceVersion)
+	applyVersion(t, st, terminalCapabilityHashVersion)
 	c := tmuxClaim("legion-LEGION-209-tester")
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	c.WorkRevision = 1
 	c.WorkAdvance = supervise.WorkAdvance{Base: 0, IDs: []string{"assignment"}}
-	d := supervise.Delivery{ID: "phase-task", Task: "test", Phase: phase.Testing, Generation: 1,
-		PhaseAssignment: true, PhaseAssignmentEntry: 4, PhaseAssignmentRevision: 1}
-	if err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
+	if err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	_, err := st.Pool().Exec(ctx, `insert into pending_task_deliveries
+		(claim_token, delivery_id, task, phase, generation, queued_at, phase_assignment_id, phase_assignment_entry, phase_assignment_revision)
+		values ($1, 'phase-task', 'test', 'testing', 1, now(), 'phase-task', 4, 1)`, string(c.Token))
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.Pool().Exec(ctx, `update claims set completed_phase_session=$2,
@@ -188,7 +196,7 @@ func TestTheWayBackOfPhaseWorkRevisionRemovesUnjudgeableEvidence(t *testing.T) {
 	}
 	var session, name, task, assignment string
 	var generation, entry, assignmentEntry int64
-	err := st.Pool().QueryRow(ctx, `select c.completed_phase_session, c.completed_phase_generation,
+	err = st.Pool().QueryRow(ctx, `select c.completed_phase_session, c.completed_phase_generation,
 		c.completed_phase_name, c.completed_phase_task, c.completed_phase_entry,
 		d.phase_assignment_id, d.phase_assignment_entry from claims c
 		join pending_task_deliveries d on d.claim_token=c.token where c.token=$1`, string(c.Token)).

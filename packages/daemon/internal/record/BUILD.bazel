@@ -68,6 +68,7 @@ go_library(
         "outbox_task_pull_requests_close.go",
         "outbox_validate.go",
         "outbox_wait_due.go",
+        "outbox_worker_event.go",
         "own_write_askers.go",
         "owning_architect.go",
         "p0_start.go",
@@ -152,9 +153,11 @@ go_library(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/treelock",
+        "//packages/daemon/internal/workerevent",
         "//packages/envoy/cievidence",
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/steprecord",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -261,6 +264,8 @@ go_test(
         "outbox_awaits_pod_test.go",
         "outbox_claim_validate_test.go",
         "outbox_due_plan_test.go",
+        "outbox_first_publish_test.go",
+        "outbox_key_fixture_test.go",
         "outbox_key_test.go",
         "outbox_lifecycle_index_test.go",
         "outbox_pause_index_test.go",
@@ -359,6 +364,8 @@ go_test(
         "waiting_line_parts_test.go",
         "waiting_line_priority_test.go",
         "worker_claim_test.go",
+        "worker_event_test.go",
+        "worker_order_test.go",
         "workspace_no_reader_test.go",
         "write_issue_fixture_test.go",
     ],
@@ -368,6 +375,7 @@ go_test(
     ],  # keep
     data = [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
+        "//packages/contracts:fixtures/dedupe-keys.json",  # keep
         # TestEveryRecordStatementThatReadsClaimsUsesItsIndex reads the store's list of callers.
         "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
     ],
@@ -403,6 +411,7 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/treelock",
+        "//packages/daemon/internal/workerevent",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/lockwaittest",
         "@com_github_google_uuid//:uuid",
