@@ -173,10 +173,10 @@ const QUEUE_NOTICE = "Envoy: an earlier notice this session is still taking"
  *  Send steers, and their retry is an Aside: Dispatch keys a send by message and mode, so only a
  *  mode change is a frame the stream and the host do not drop as a repeat
  *  (`DELIVERY_DUPLICATE_WINDOW_MS`). */
-export function personSend(body: string, eventId: string, attempt = 1): string {
+export function personSend(body: string, eventId: string | null, attempt = 1): string {
   const mode = attempt === 1 ? "steer" : "aside"
   return JSON.stringify({
-    event_id: eventId,
+    ...(eventId === null ? {} : { event_id: eventId }),
     source: "dispatch",
     source_event_id: "src-send",
     topic: DIRECT,
@@ -361,7 +361,8 @@ interface ClaudeProcess {
 export interface RelayFrame {
   readonly generation: number
   readonly attempt: number
-  readonly eventId: string
+  /** Null for a frame that carries no Envoy event id. */
+  readonly eventId: string | null
   outcome: "in flight" | "acknowledged" | "unanswered"
 }
 
@@ -382,7 +383,7 @@ export function enqueueRelayFrame(
   process: RelayProcess,
   body: string,
   attempt = 1,
-  eventId = `evt-attempt-${frames.length + 1}`,
+  eventId: string | null = `evt-attempt-${frames.length + 1}`,
 ): void {
   const frame: RelayFrame = {
     generation: process.generation,
@@ -892,6 +893,12 @@ export class ClaudeOrderDriver implements HostDriver {
 
   redeliver(): Promise<void> {
     this.#enqueue()
+    return Promise.resolve()
+  }
+
+  /** The relay hands the session a frame of attempt 1 that carries no Envoy event id. */
+  redeliverUnnamed(): Promise<void> {
+    enqueueRelayFrame(this.#frames, this.#live, this.#body, 1, null)
     return Promise.resolve()
   }
 
