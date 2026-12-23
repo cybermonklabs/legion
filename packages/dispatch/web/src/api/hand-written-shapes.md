@@ -1,8 +1,8 @@
 # The shapes under `web/src/api` and `e2e` that are still written by hand
 
 `envoy-dispatch openapi` renders the Go route table and the Go request and response types to
-`packages/contracts/generated/dispatch-api-v1/openapi.json` and its v2 counterpart. The contracts
-build and the dashboard typecheck prepare these documents and the TypeScript declarations.
+`packages/contracts/generated/dispatch-api-v1/openapi.json` and its v2 counterpart.
+`bun run build:contracts` and the dashboard typecheck prepare these documents and the TypeScript declarations.
 For a direct `tsc` run or an editor, run `bun run gen:api` in `packages/contracts`.
 `@legion/contracts` re-exports the generated types without loading them at runtime.
 

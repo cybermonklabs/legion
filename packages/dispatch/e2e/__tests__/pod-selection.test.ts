@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import {
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -54,18 +55,25 @@ for (const [name, labels, fault, calls] of [
     "",
     [...buildCalls, ...docsCalls, "stop Postgres"],
   ],
+  [
+    "a docs-only leg never stages Dispatch OpenAPI",
+    [docs],
+    "",
+    ["publish Bun", ...docsCalls, "stop Postgres"],
+  ],
   ["a failed tag query refuses preparation even if it printed a label", [docs], "query", []],
+  ["a failed contracts query refuses preparation", [shard], "contracts", []],
   [
     "a failed docs browser install starts no database",
     [docs],
     "install",
-    [...buildCalls, "install Chromium"],
+    ["publish Bun", "install Chromium"],
   ],
   [
     "a failed database start stops its own postmaster",
     [docs],
     "postgres",
-    [...buildCalls, ...docsCalls.slice(0, 3), "stop Postgres"],
+    ["publish Bun", ...docsCalls.slice(0, 3), "stop Postgres"],
   ],
 ] as const) {
   test(name, () => {
@@ -102,6 +110,11 @@ unset LEGION_TEST_PG_DSN
 umask 022
 bazel() {
   case "$*" in
+    "query --output=label somepath(set($expected_labels ), //packages/dispatch:e2e_data)")
+      if [[ "$expected_labels" == *//packages/dispatch:e2e_full_shard_1* ]]; then
+        printf '%s\n' //packages/dispatch:e2e_full_shard_1 //packages/dispatch:e2e_data
+      fi
+      [[ "$fault" != contracts ]] ;;
     "query --output=label attr(tags, '[\[, ]leg-prepare:docs-chromium[,\]]', set($expected_labels ))")
       if [[ "$expected_labels" == *//docs/site:build* ]]; then echo //docs/site:build; fi
       [[ "$fault" != query ]] ;;
@@ -145,7 +158,12 @@ psql() {
   echo "install vector"
 }
 status=0
-prepare_browser runnable.txt "$PWD/docs-db" || status=$?
+if ! contracts=$(browser_contract_targets runnable.txt); then
+  echo "query for Dispatch browser inputs failed" >&2
+  exit 1
+fi
+prepare_browser runnable.txt "$PWD/docs-db" "$contracts" || status=$?
+openapi_paths > openapi-paths.txt || exit
 printenv LEGION_TEST_PG_DSN || true
 stop_docs_postgres || exit
 exit "$status"
@@ -165,6 +183,7 @@ exit "$status"
     if (fault) {
       expect(result.stderr.toString()).toContain(
         {
+          contracts: "query for Dispatch browser inputs failed",
           query: "bazel query for leg-prepare:docs-chromium failed",
           install: "docs/site's Chromium install failed",
           postgres: "docs/site's PostgreSQL did not start",
@@ -173,14 +192,22 @@ exit "$status"
     } else {
       expect(result.stderr.toString()).toBe("");
     }
-    if (fault !== "query") {
-      for (const path of artifacts) {
-        const copy = join(tree, "packages/contracts", path);
+    for (const path of artifacts) {
+      const copy = join(tree, "packages/contracts", path);
+      if (!fault && labels.some((label) => label === shard)) {
         const stat = lstatSync(copy);
         expect(stat.isFile()).toBe(true);
         expect(stat.mode & 0o200).toBe(0o200);
         expect(readFileSync(copy, "utf8")).toBe(`${path}\n`);
+      } else {
+        expect(existsSync(copy)).toBe(false);
       }
+    }
+    if (fault !== "contracts") {
+      const paths = labels.some((label) => label === shard)
+        ? artifacts.map((path) => `packages/contracts/${path}`)
+        : ["none"];
+      expect(readFileSync(join(tree, "openapi-paths.txt"), "utf8")).toBe(`${paths.join("\n")}\n`);
     }
     expect(output.includes("postgres://postgres@127.0.0.1:55432/postgres?sslmode=disable")).toBe(
       labels.some((label) => label === docs) && !fault
@@ -209,7 +236,7 @@ for (const [name, own, ran] of [
       [
         "bash",
         "-c",
-        'source "$1" && cd "$2" && browser_runtime_inputs "$3" "$4"',
+        'source "$1" && cd "$2" && browser_runtime_inputs "$3" "$4" dispatch',
         "bash",
         pod,
         tree,
@@ -223,3 +250,36 @@ for (const [name, own, ran] of [
     expect(readFileSync(rc, "utf8")).toBe(`${ran} --bazelrc ${rc}\n`);
   });
 }
+
+test("a docs-only leg keys the container without invoking the Dispatch runtime identity", () => {
+  const tree = mkdtempSync(join(scratch, "docs-runtime-"));
+  const rc = join(tree, "runtime.bazelrc");
+  const result = Bun.spawnSync(
+    [
+      "bash",
+      "-c",
+      String.raw`
+source "$1" && cd "$2" || exit
+export BROWSER_IMAGE="example/browser@sha256:test" BROWSER_CONTAINER_OPTIONS="--user 1001"
+# Capture and check the full CLI before letting the stub write its one output.
+bazel() {
+  [[ $# == 11 && "$1 $2 $3 $4 $5" == "run --config=ci //tools/bazelci/cmd/runtime-inputs -- services" &&
+    "$6 $7" == '--images-json {"container":"example/browser@sha256:test"}' &&
+    "$8 $9" == '--settings-json {"container":{"options":"--user 1001"}}' ]] || exit 98
+  shift 9
+  [[ "$1" == --bazelrc ]] || exit 98
+  printf 'container only\n' > "$2"
+}
+browser_runtime_inputs "exit 97" "$3" ""
+`,
+      "bash",
+      pod,
+      tree,
+      rc,
+    ],
+    { stderr: "pipe", stdout: "pipe" }
+  );
+  expect(result.stderr.toString()).toBe("");
+  expect(result.exitCode).toBe(0);
+  expect(readFileSync(rc, "utf8")).toBe("container only\n");
+});

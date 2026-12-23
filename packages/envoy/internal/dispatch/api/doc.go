@@ -23,8 +23,9 @@
 // an existing file byte for byte, without writing it. A missing or different file exits with
 // status 1; different bytes produce a unified diff.
 //
-// The contracts build writes the documents to packages/contracts/generated/dispatch-api-v1/openapi.json
-// and packages/contracts/generated/dispatch-api-v2/openapi.json before generating TypeScript.
+// Run bun run gen:api in packages/contracts to write the documents to
+// packages/contracts/generated/dispatch-api-v1/openapi.json and
+// packages/contracts/generated/dispatch-api-v2/openapi.json and then generate TypeScript.
 //
 // Each decoded v2 operation lists the refusal codes and statuses that can reach it in
 // x-refusal-codes. The components.x-refusal-codes map lists the codes for the version once. Test

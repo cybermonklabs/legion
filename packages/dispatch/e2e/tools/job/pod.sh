@@ -30,6 +30,7 @@
 # (tagged leg-prepare:dispatch-host); build/ for BJ_BUILD. A Job packs it to BJ_OUT_OBJECT.
 # prepare.log holds the checkout preparation, including the docs site's Chromium and PostgreSQL
 # when a runnable target declares leg-prepare:docs-chromium.
+# openapi-paths.txt names the generated checkout files present after the test, or "none".
 # The log ends with BJ-DONE. Setup that fails prints BJ-SETUP-FAILED <cause> and exits 0, so the
 # Job is not run again for a cause that would fail it again.
 set -uo pipefail
@@ -38,11 +39,27 @@ set -uo pipefail
 selected_labels() {
   LC_ALL=C comm -12 <(jq -r '.legs[][] | .labels[]' "$1" | LC_ALL=C sort -u) <(LC_ALL=C sort -u "$2")
 }
-# browser_runtime_inputs <launcher's script text> <rc>: from the tree's root, write the browser
-# identities to <rc> with the tree's own dispatch-browser-runtime-inputs.sh, or with the
-# launcher's copy where the tree predates the script, as a compatible commit can.
+# Runnable Dispatch Playwright tests read the prepared contracts. Host-only tests are moved
+# to unrunnable.txt before preparation. Follow e2e_data rather than recognizing target names.
+browser_contract_targets() {
+  local wanted
+  wanted=$(tr '\n' ' ' < "$1") || return 1
+  bazel query --output=label "somepath(set($wanted), //packages/dispatch:e2e_data)"
+}
+
+# For Dispatch readers, keep the identity of the checkout inputs the browser tests use.
+# Compatible older trees without the script use the launcher's copy.
 browser_runtime_inputs() {
-  local own=.github/scripts/dispatch-browser-runtime-inputs.sh
+  local own=.github/scripts/dispatch-browser-runtime-inputs.sh images settings
+  if [ -z "$3" ]; then
+    # Match ci-leg.sh for browser jobs without Dispatch Playwright tests: only the
+    # container image and options enter the service identity.
+    images=$(jq -cn --arg image "$BROWSER_IMAGE" '{container: $image}') || return 1
+    settings=$(jq -cn --arg options "$BROWSER_CONTAINER_OPTIONS" '{container: {options: $options}}') || return 1
+    bazel run --config=ci //tools/bazelci/cmd/runtime-inputs -- services \
+      --images-json "$images" --settings-json "$settings" --bazelrc "$2" && [ -s "$2" ]
+    return
+  fi
   if [ -f "$own" ]; then
     bash "$own" --bazelrc "$2"
   else
@@ -85,18 +102,35 @@ prepare_browser() {
   wanted=$(tr '\n' ' ' < "$1") || return 1
   docs_chromium=$(bazel query --output=label "attr(tags, '[\\[, ]leg-prepare:docs-chromium[,\\]]', set($wanted))") \
     || { echo "bazel query for leg-prepare:docs-chromium failed" >&2; return 1; }
-  bazel run --config=ci //bazel/tools:publish_bun_checkout \
-    && bazel build --config=ci //packages/contracts:api_generated \
-    && bazel_bin=$(bazel info --config=ci bazel-bin) \
-    && cp -RL --no-preserve=mode "$bazel_bin/packages/contracts/api_generated/packages/contracts/." packages/contracts/ \
-    && (cd packages/contracts && DISPATCH_OPENAPI_PREBUILT=1 bun run build:dispatch) \
-    || return 1
+  bazel run --config=ci //bazel/tools:publish_bun_checkout || return 1
+  if [ -n "$3" ]; then
+    bazel build --config=ci //packages/contracts:api_generated \
+      && bazel_bin=$(bazel info --config=ci bazel-bin) \
+      && cp -RL --no-preserve=mode "$bazel_bin/packages/contracts/api_generated/packages/contracts/." packages/contracts/ \
+      && (cd packages/contracts && DISPATCH_OPENAPI_PREBUILT=1 bun run build:dispatch) \
+      || return 1
+  fi
   if [ -n "$docs_chromium" ]; then
     echo "Installing docs/site's Chromium: bunx playwright install chromium"
     (cd docs/site && bunx playwright install chromium) \
       || { echo "docs/site's Chromium install failed" >&2; return 1; }
     start_docs_postgres "$2" || { echo "docs/site's PostgreSQL preparation failed" >&2; return 1; }
   fi
+}
+
+openapi_paths() {
+  local file found=false
+  for file in \
+    packages/contracts/generated/dispatch-api-v1/openapi.json \
+    packages/contracts/generated/dispatch-api-v2/openapi.json \
+    packages/contracts/src/dispatch-api.generated.ts \
+    packages/contracts/src/dispatch-api-v2.generated.ts; do
+    if [ -e "$file" ] || [ -L "$file" ]; then
+      printf '%s\n' "$file" || return 1
+      found=true
+    fi
+  done
+  [ "$found" = true ] || printf 'none\n'
 }
 
 # Sourcing this file in pod-selection.test.ts defines the preparation functions without running
@@ -306,9 +340,11 @@ if [ -s "$labels" ]; then
   # The preparation a test-browser leg makes for its Playwright targets (ci-leg.sh prepare with
   # bun_checkout, dispatch-e2e-prepare.sh), then the identities its service step writes.
   t=$(date +%s)
-  prepare_browser "$labels" "$W/docs-postgres" > "$OUT/prepare.log" 2>&1 \
+  contracts=$(browser_contract_targets "$labels" 2> "$OUT/prepare.log") \
+    || { tail -n 60 "$OUT/prepare.log"; fail_setup "the query for Dispatch browser inputs failed"; }
+  prepare_browser "$labels" "$W/docs-postgres" "$contracts" >> "$OUT/prepare.log" 2>&1 \
     || { tail -n 60 "$OUT/prepare.log"; fail_setup "the browser preparation failed"; }
-  browser_runtime_inputs "$browser_inputs_from_launcher" "$W/runtime.bazelrc" > "$W/runtime.log" 2>&1 \
+  browser_runtime_inputs "$browser_inputs_from_launcher" "$W/runtime.bazelrc" "$contracts" > "$W/runtime.log" 2>&1 \
     || { tail -n 40 "$W/runtime.log"; fail_setup "the browser runtime inputs are unknown"; }
   say "prepared in $(( $(date +%s) - t )) s; $(wc -l < "$labels") targets to test"
   space "before the test run"
@@ -319,6 +355,7 @@ if [ -s "$labels" ]; then
     --nozip_undeclared_test_outputs --target_pattern_file="$labels"
   echo "$?" > "$OUT/bazel-exit"
   say "bazel test exited $(cat "$OUT/bazel-exit") after $(( $(date +%s) - t )) s"
+  openapi_paths > "$OUT/openapi-paths.txt" || fail_setup "could not record the generated checkout files"
   space "after the test run"
   stop_docs_postgres >> "$OUT/prepare.log" 2>&1 \
     || { tail -n 60 "$OUT/prepare.log"; fail_setup "could not stop docs/site's PostgreSQL"; }

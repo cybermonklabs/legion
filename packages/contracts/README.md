@@ -53,7 +53,7 @@ Change the source and regenerate; never edit these by hand.
 
 - `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` contain the TypeScript
   types for their corresponding documents. The documents and both TypeScript modules are
-  untracked build outputs. Build, test and typecheck scripts prepare the outputs they read;
+  untracked build outputs. `build:dispatch`, test and typecheck scripts prepare the outputs they read;
   if you run `tsc` directly or use an editor, run `bun run gen:api` after a pull or branch switch
   that changes the route table.
 
