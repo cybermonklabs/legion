@@ -10,7 +10,7 @@
 **/dist
 **/build
 **/coverage
-# The image builds these from the checked-out Go routes, not the host's artifacts.
+# The web bundle does not read the generated OpenAPI documents or their TypeScript modules.
 packages/contracts/generated/
 packages/contracts/src/dispatch-api.generated.ts
 packages/contracts/src/dispatch-api-v2.generated.ts

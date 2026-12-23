@@ -1,25 +1,7 @@
 # Build context is the repo root (bun workspace + Go module in packages/envoy).
 
-# Use the release Go toolchain to emit the API before the web stage builds any assets.
-# ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS openapi
-
-WORKDIR /repo
-ENV GOTOOLCHAIN=local GOPROXY=https://proxy.golang.org|direct
-RUN apk add --no-cache git
-COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
-RUN GOWORK=off go -C packages/envoy mod download
-COPY go.work go.work.sum ./
-COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
-COPY packages/envoy/infra/go.mod packages/envoy/infra/go.sum packages/envoy/infra/
-COPY tools/go.mod tools/go.sum tools/
-COPY packages/envoy packages/envoy
-RUN --mount=type=cache,id=dispatch-openapi-go-build,target=/root/.cache/go-build \
-    mkdir -p /out/dispatch-api-v1 /out/dispatch-api-v2 \
-    && CGO_ENABLED=0 go -C packages/envoy run ./cmd/dispatch openapi --version 1 --out /out/dispatch-api-v1/openapi.json \
-    && CGO_ENABLED=0 go -C packages/envoy run ./cmd/dispatch openapi --version 2 --out /out/dispatch-api-v2/openapi.json
-
-# The Bun workspace generates the Go contracts, renders Dispatch's OpenAPI types and builds the SPA.
+# The Bun workspace generates the Go contracts and bundles the web app. The bundle erases
+# TypeScript types, so it does not need the OpenAPI documents or their generated types.
 # Bun is pinned to the version the repo locks, like packages/daemon/docker/worker.Dockerfile:
 # bundler output differs across Bun releases, so a published SPA must not be built by whatever
 # 1.x is newest that day. The web stage runs the copy of that Bun, named by digest;
@@ -73,7 +55,7 @@ COPY scripts/package.json scripts/package.json
 # linked with no filter of its own: the SPA reads only its theme stylesheet, which imports
 # nothing. Each pattern begins with ./ because Bun reads a pattern without one as a package name,
 # and the three packages are named @legion/dispatch-web, @legion/contracts and
-# @legion/proof-editor. Remove `--filter './'` and `bun run build:web` below fails with
+# @legion/proof-editor. Remove `--filter './'` and the Vite build below fails with
 # `Cannot find package 'spdx-expression-parse'`.
 # --frozen-lockfile stays immediately after install:
 # .github/scripts/check-bun-workspace-manifests.sh matches `bun install --frozen-lockfile`, and a
@@ -93,8 +75,6 @@ RUN bun install --frozen-lockfile --ignore-scripts \
 COPY packages/contracts packages/contracts
 COPY packages/envoy/internal/dispatch/pmdoc/schema/blocks.json packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
 RUN bun run --cwd packages/contracts gen:go
-COPY --from=openapi /out/ packages/contracts/generated/
-RUN DISPATCH_OPENAPI_PREBUILT=1 bun packages/contracts/scripts/gen-api.ts
 COPY packages/dispatch packages/dispatch
 COPY packages/proof-editor packages/proof-editor
 # The SPA's stylesheet imports the design language's theme (packages/dispatch/web/src/styles.css,
@@ -112,7 +92,7 @@ WORKDIR /repo/packages/dispatch
 # DISPATCH_TEST_HOOKS=1, so it carries the browser suite's test hooks; every other image is built
 # without it and drops them.
 ARG DISPATCH_TEST_HOOKS=
-RUN DISPATCH_OPENAPI_PREBUILT=1 DISPATCH_TEST_HOOKS="$DISPATCH_TEST_HOOKS" bun run build:web
+RUN DISPATCH_TEST_HOOKS="$DISPATCH_TEST_HOOKS" bun run vite build --config web/vite.config.ts
 
 # Go version must match go.mod.
 # ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
