@@ -77,15 +77,6 @@
 # Exit 0 when every line is PASS, 1 when one is FAIL or UNKNOWN, 2 when the rig never came up.
 set -euo pipefail
 
-# judge compares the ids clickhouserig publish wrote to $1 (id, subject, read, stream, sequence,
-# time, tab separated) with the ids a store holds, in $2 (id, its rows in events.bus and its rows
-# in the table keyed by the owner's id, rig.keyed, tab separated), and prints one line: how many of
-# the messages the reader reads (read true) the store holds, how many it lacks, how many messages
-# it does not read it holds, how many it holds as a second raw row, and how many of the read
-# messages are one row under their owner's id in the keyed table. It passes, as Verification v189
-# words it, when none is missing, none unread is stored, and each read message is one row in the
-# keyed table; a second raw row is reported as a number and fails it only with RIG_COUNT_RAW=1. A
-# file with no published message is UNKNOWN: nothing was enumerated.
 judge() {
   local published="$1" stored="$2"
   awk -F'\t' -v raw="${RIG_COUNT_RAW:-0}" '
@@ -119,8 +110,6 @@ RIG="${RIG_CLICKHOUSERIG:?RIG_CLICKHOUSERIG names clickhouserig}"
 RP="${RIG_REDPANDA_CONNECT:?RIG_REDPANDA_CONNECT names redpanda-connect, the reader}"
 CH_URL="${RIG_CLICKHOUSE_URL:-http://127.0.0.1:8123}"
 WAIT="${RIG_SECONDS:-60}"
-# ACK_WAIT is ClickHouse's durable's acknowledgement wait (bus.ClickHouseDurableConfig), in seconds,
-# and ACK_MARGIN what a count waits past it.
 ACK_WAIT=60 ACK_MARGIN=5
 KEYS="$RIG_DIR/keys" NATS_DIR="$RIG_DIR/nats" JWT="$RIG_DIR/creds/clickhouse.jwt" RP_DIR="$RIG_DIR/rp"
 URLS="nats://127.0.0.1:4222,nats://127.0.0.1:4223,nats://127.0.0.1:4224"
@@ -131,11 +120,7 @@ chmod 0777 "$RIG_DIR/clickhouse/log"
 
 declare -A PIDS=()
 passed=0 failed=0
-# LAST_DISRUPTION is when the last restart, rotation or recreate ended, in seconds since the epoch,
-# which a count waits an acknowledgement wait past (settle).
 LAST_DISRUPTION=0
-# stop_all ends every process the rig started and touches $RIG_DIR/done, which tells whoever runs
-# the ClickHouse server that the rig has finished, whatever ended it.
 stop_all() {
   local rc=$?
   for name in "${!PIDS[@]}"; do
@@ -147,7 +132,6 @@ stop_all() {
 }
 trap stop_all EXIT
 
-# line prints a fact and counts it: PASS counts as passed, FAIL and UNKNOWN as failed.
 line() {
   echo "$*"
   case "$1" in
@@ -156,18 +140,15 @@ line() {
   esac
 }
 
-# ch runs one statement on ClickHouse and prints its answer.
 ch() {
   curl -sS --fail-with-body "$CH_URL/" --data-binary "$1"
 }
 
-# start_nats starts nats-server on configuration $2 under the name $1.
 start_nats() {
   "$NATS_SERVER" -c "$2" >>"$NATS_DIR/$1.stdout" 2>&1 &
   PIDS[$1]=$!
 }
 
-# await_healthz waits up to 60 s for the monitoring port $1 to answer healthy, JetStream included.
 await_healthz() {
   local tries=0
   until curl -sf "http://127.0.0.1:$1/healthz" >/dev/null; do
@@ -179,8 +160,6 @@ await_healthz() {
   done
 }
 
-# await_rows waits up to $WAIT seconds for the query $1 to answer at least $2, and prints its last
-# answer.
 await_rows() {
   local got=0 tries=0
   while :; do
@@ -194,18 +173,14 @@ await_rows() {
   done
 }
 
-# read_count is how many lines of the publisher's file $1 name a subject the reader reads.
 read_count() {
   awk -F'\t' '$3 == "true"' "$1" | wc -l | tr -d ' '
 }
 
-# --- The keys, ClickHouse's first JWT, and ClickHouse's configuration, then the server. ---
 "$RIG" keys -dir "$KEYS"
 # shellcheck disable=SC1091
 source "$KEYS/keys.env"
-# mint issues ClickHouse's JWT for the user key named $2, expiring $1 from now, into $JWT.
 mint() { "$RIG" jwt -issuer "$KEYS/clickhouse-issuer.seed" -user "$KEYS/$2.seed" -life "$1" -out "$JWT"; }
-# ClickHouse's configuration names its log alone: here ClickHouse is the store, and reads no NATS.
 cat >"$RIG_DIR/clickhouse/config.d/rig.xml" <<EOF
 <clickhouse>
   <logger>
@@ -228,11 +203,6 @@ done
 echo "clickhouse: $(ch 'SELECT version()')"
 echo "nats-server: $("$NATS_SERVER" --version)"
 echo "redpanda-connect: $("$RP" --version 2>&1 | head -n 1)"
-# events.bus as legion#10058's schema makes it, on one server (MergeTree for its ReplicatedMergeTree),
-# with written_at the insert time, since the reader sends stream, subject and body; rig.bus is a view
-# that names each message's id, which the counts read; rig.keyed is a table keyed by the owner's id
-# (ReplacingMergeTree ordered by id, read with FINAL), fed from events.bus as each insert lands, as
-# the typed views keep one row per owner's id: Verification v189 counts each message's rows there.
 ch 'CREATE DATABASE IF NOT EXISTS events' >/dev/null
 ch "CREATE TABLE events.bus (stream LowCardinality(String), subject String, written_at DateTime64(3, 'UTC') DEFAULT now64(3, 'UTC'), body String)
     ENGINE = MergeTree PARTITION BY toYYYYMM(written_at) ORDER BY (stream, subject, written_at)
@@ -243,11 +213,7 @@ ch "CREATE TABLE rig.keyed (id String, stream LowCardinality(String), subject St
     ENGINE = ReplacingMergeTree(written_at) ORDER BY id" >/dev/null
 ch "CREATE MATERIALIZED VIEW rig.keyed_feed TO rig.keyed AS SELECT JSONExtractString(body, 'id') AS id, stream, subject, written_at FROM events.bus" >/dev/null
 
-# --- The reader: Redpanda Connect. ---
 
-# rp_input prints one nats_jetstream input of the reader's configuration: label $1, stream $2,
-# durable $3, bound to the existing durable on the servers $4 as user clickhouse with the JWT $JWT
-# holds, or as the user and password $5 and $6 when given.
 rp_input() {
   local user="${5:-clickhouse}" password="${6:-$(cat "$JWT")}"
   cat <<EOF
@@ -266,8 +232,6 @@ rp_input() {
 EOF
 }
 
-# rp_output prints the reader's output: each message's stream, subject and body into events.bus
-# through ClickHouse's native port, as e2-schema's configuration writes it.
 rp_output() {
   cat <<EOF
 output:
@@ -292,8 +256,6 @@ shutdown_timeout: 30s
 EOF
 }
 
-# write_reader_config writes Redpanda Connect's configuration with the JWT $JWT holds: both
-# durables of the cluster into events.bus, as the reader's Deployment runs it.
 write_reader_config() {
   local servers='"nats://127.0.0.1:4222", "nats://127.0.0.1:4223", "nats://127.0.0.1:4224"'
   {
@@ -306,10 +268,6 @@ write_reader_config() {
 }
 
 reader_runs=0
-# start_reader starts Redpanda Connect on the configuration $1 names ($RP_DIR/reader.yaml when
-# unset), logging to $RP_DIR/reader-<n>.log, and waits up to 60 s for its /ready; a reader that is
-# not ready by then is left running and noted, since a step may start it on purpose with a
-# credential about to expire.
 start_reader() {
   local tries=0
   reader_runs=$((reader_runs + 1))
@@ -326,17 +284,12 @@ start_reader() {
   echo "  started the reader (run $reader_runs) at $(date -u +%H:%M:%S)"
 }
 
-# stop_reader stops Redpanda Connect with SIGTERM, which ends its inputs and waits for what is in
-# flight to be written and acknowledged, and waits for it.
 stop_reader() {
   kill -TERM "${PIDS[reader]}" 2>/dev/null || true
   wait "${PIDS[reader]}" 2>/dev/null || true
   unset 'PIDS[reader]'
 }
 
-# restart_reader is the rotation's step: the reader's configuration written with the JWT $JWT
-# holds now, and the process restarted, as a rotation restarts the reader's Deployment, so each
-# input connects again with it.
 restart_reader() {
   write_reader_config
   stop_reader
@@ -345,12 +298,9 @@ restart_reader() {
   echo "  restarted the reader with the JWT now in its configuration at $(date -u +%H:%M:%S)"
 }
 
-# --- The inbox inquiry: no step of the check, run with RIG_INBOX_INQUIRY=1. ---
 
 password() { sed -n "s/^$1=//p" "$KEYS/passwords"; }
 
-# rp_inquiry_run runs Redpanda Connect on the global server's durable rp-reader as the user $1 for
-# 25 s, writing each message to a file, and prints how many distinct messages it wrote.
 rp_inquiry_run() {
   {
     printf 'input:\n  broker:\n    inputs:\n'
@@ -411,14 +361,11 @@ else
   echo "the inbox inquiry (no step of the check) is skipped: set RIG_INBOX_INQUIRY=1 to run it"
 fi
 
-# --- The check: the identity, in the hub's one account, behind the broker's decision code. ---
 "$RIG" config -dir "$NATS_DIR" -keys "$KEYS"
 for n in 1 2 3; do start_nats "n$n" "$NATS_DIR/n$n.conf"; done
 for port in 8222 8223 8224; do
   await_healthz "$port" || { echo "clickhouse-identity-rig: the cluster member on monitoring port $port never came up" >&2; exit 2; }
 done
-# start_calloutd starts the auth service, logging to $NATS_DIR/$1.log, with the arguments after $1
-# added, and waits for its ready line.
 start_calloutd() {
   local log="$NATS_DIR/$1.log" tries=0
   shift
@@ -435,7 +382,6 @@ start_calloutd() {
   done
 }
 
-# stop_calloutd stops the auth service and waits for it.
 stop_calloutd() {
   kill "${PIDS[calloutd]}" 2>/dev/null || true
   wait "${PIDS[calloutd]}" 2>/dev/null || true
@@ -443,8 +389,6 @@ stop_calloutd() {
 }
 
 start_calloutd calloutd
-# The stream's create can come before the cluster's JetStream reports all three peers ("no suitable
-# peers for placement"), and then nothing was made, so only that refusal is tried again.
 for try in $(seq 1 20); do
   if setup_out="$("$RIG" setup -urls "$URLS" -seed "$KEYS/admin.seed" 2>&1)"; then
     echo "$setup_out"
@@ -463,21 +407,12 @@ write_reader_config
 start_reader
 echo "reader: Redpanda Connect, nats_jetstream bound to clickhouse-notifications and clickhouse-ci as user clickhouse, sql_insert into events.bus"
 
-# store_ids writes to $2 each id with prefix $1 that rig.bus holds, its rows there, and its rows in
-# the table keyed by the owner's id, rig.keyed, read with FINAL as the typed views read it.
 store_ids() {
   ch "SELECT b.id, b.n, k.n FROM (SELECT id, count() AS n FROM rig.bus WHERE startsWith(id, '$1') GROUP BY id) AS b
       LEFT JOIN (SELECT id, count() AS n FROM rig.keyed FINAL WHERE startsWith(id, '$1') GROUP BY id) AS k ON b.id = k.id
       FORMAT TSV" >"$2"
 }
 
-# settle waits until rig.bus holds every message of the publisher's file $1 that the reader reads,
-# or $WAIT seconds, then until the durable's acknowledgement wait and a margin have passed since
-# the latest of the last id published, the last restart, rotation or recreate
-# (LAST_DISRUPTION), and the newest row of the run's ids in the store (written_at), so a message
-# whose acknowledgement was lost has been delivered again by the count, and the wait runs from
-# the last message's arrival in the store, as Verification words it; it prints the judge's line
-# for them, naming that wait.
 settle() {
   local want last stored waited
   want="$(read_count "$1")"
@@ -495,17 +430,12 @@ settle() {
   echo "$(judge "$1" "$RIG_DIR/out/stored-$2.tsv"), counted ${waited} s after the latest of the last id, the last disruption and the last row stored (acknowledgement wait ${ACK_WAIT} s)"
 }
 
-# reader_users prints, once each, the user each member reports a connection of the reader
-# authorized as, clickhouse/<user key>.
 reader_users() {
   for port in 8222 8223 8224; do
     curl -sf "http://127.0.0.1:$port/connz?auth=1&limit=1024" | grep -o '"authorized_user": *"clickhouse/[A-Z0-9]*"' | sed 's/.*"clickhouse\//clickhouse\//; s/"$//' || true
   done | sort -u | tr '\n' ' '
 }
 
-# restart_member restarts the member whose monitoring port is $1, and waits for it. It stops the
-# member with the signal RIG_RESTART_SIGNAL names (TERM when unset, a graceful shutdown that answers
-# each waiting pull request); KILL ends it with no answer to any of them, as a crash or a lost node.
 restart_member() {
   local n=$(($1 - 8221))
   kill -"${RIG_RESTART_SIGNAL:-TERM}" "${PIDS[n$n]}" 2>/dev/null || true
@@ -517,8 +447,6 @@ restart_member() {
   echo "  restarted n$n at $(date -u +%H:%M:%S)"
 }
 
-# A first read, before anything restarts: both streams, the lane the stream gained after the
-# durable was made among them.
 "$RIG" publish -urls "$URLS" -seed "$KEYS/other.seed" -run c0- -for 5s -every 20ms -out "$RIG_DIR/out/c0.tsv"
 verdict="$(settle "$RIG_DIR/out/c0.tsv" c0-)"
 line "${verdict%% *}" "C0 the reader, admitted as clickhouse with its JWT, read both streams through its durables, the lane added after the durable included: ${verdict#* }"
@@ -529,10 +457,6 @@ fi
 before="$(reader_users)"
 echo "  the reader's connections are authorized as: $before"
 
-# stop_publisher stops the background publisher and returns 0 when it was still publishing, or
-# prints how it ended and returns 1 when it had already exited: a publisher that ended early, a
-# refused connection or a crash, stopped publishing, and a count over its file then judges fewer
-# messages than the run meant to send across the restarts and the rotation.
 stop_publisher() {
   local pid=${PIDS[publisher]} rc=0
   unset 'PIDS[publisher]'
@@ -546,7 +470,6 @@ stop_publisher() {
   return 1
 }
 
-# The check's control: a publisher that ends by itself after 1 s is caught as one that had exited.
 "$RIG" publish -urls "$URLS" -seed "$KEYS/other.seed" -run ctl- -for 1s -every 50ms -out "$RIG_DIR/out/ctl.tsv" &
 PIDS[publisher]=$!
 sleep 5
@@ -556,7 +479,6 @@ else
   line PASS "C1 control: a publisher that had ended by itself is caught by the publisher check, as it must be"
 fi
 
-# (1) and (2), while the second identity publishes.
 "$RIG" publish -urls "$URLS" -seed "$KEYS/other.seed" -run c1- -for 30m -every 50ms -out "$RIG_DIR/out/c1.tsv" &
 PIDS[publisher]=$!
 sleep 5
@@ -574,8 +496,6 @@ for round in $(seq 1 "$rounds"); do
     start_calloutd "calloutd-round$round"
     echo "  round $round: the auth service answers again at $(date -u +%H:%M:%S)"
   fi
-  # The reader must have read through the round's restarts before anything restarts it: every id
-  # published so far, in the store.
   cp "$RIG_DIR/out/c1.tsv" "$RIG_DIR/out/c1-restarts.tsv"
   want="$(read_count "$RIG_DIR/out/c1-restarts.tsv")"
   got="$(await_rows "SELECT uniqExact(id) FROM rig.bus WHERE id IN (SELECT arrayJoin(splitByChar(',', '$(awk -F'\t' '$3 == "true" {print $1}' "$RIG_DIR/out/c1-restarts.tsv" | paste -sd,)')))" "$want")"
@@ -608,8 +528,6 @@ fi
 verdict="$(settle "$RIG_DIR/out/c1.tsv" c1-)"
 line "${verdict%% *}" "C1+C2 every message published before, during and after the restarts and the rotation is in the store: ${verdict#* }"
 
-# The first control: the reader's durable recreated with deliver policy new while messages are
-# published. The messages published before it are left unread, so the count must fail.
 "$RIG" publish -urls "$URLS" -seed "$KEYS/other.seed" -run c2- -for 20s -every 50ms -out "$RIG_DIR/out/c2.tsv" &
 PIDS[publisher]=$!
 sleep 4
@@ -628,9 +546,6 @@ else
   line FAIL "C2 control: a durable recreated with deliver policy new did not fail the count: $verdict"
 fi
 
-# The second control: a JWT left to expire. The servers close the reader's connections at its
-# expiry and refuse its reconnects, so the reads stop; they resume, losing nothing, once a live JWT
-# is written and the reader restarted.
 mint 45s clickhouse-user
 restart_reader
 control_at=$(date +%s)
@@ -651,7 +566,6 @@ restart_reader
 verdict="$(settle "$RIG_DIR/out/c3.tsv" c3-)"
 line "${verdict%% *}" "C2 control: once a live JWT was written and the reader restarted, reads resumed and lost nothing: ${verdict#* }"
 
-# (3) the durables. The reader is stopped, so its durables hold the new messages.
 stop_reader
 "$RIG" publish -urls "$URLS" -seed "$KEYS/other.seed" -run c4- -for 2s -every 50ms -out "$RIG_DIR/out/c4.tsv"
 foreign="$("$RIG" pull -urls "$URLS" -user clickhouse -password "$(cat "$JWT")" -durable other-durable)"
@@ -665,9 +579,6 @@ if [[ "$foreign" == *"drew 0 messages"* && "$owned" != *"drew 0 messages"* && "$
 else
   line FAIL "C4 foreign pull, own pull, owner's pull: $foreign | $owned | $owner"
 fi
-# The negative control as Verification writes it: ClickHouse's identity given the second
-# identity's grant. The same pull from the second identity's durable must then draw its messages,
-# and the assertion above must fail.
 stop_calloutd
 start_calloutd calloutd-control -clickhouse-grant "$NATS_DIR/second-grant.json"
 control="$("$RIG" pull -urls "$URLS" -user clickhouse -password "$(cat "$JWT")" -durable other-durable)"
@@ -684,8 +595,6 @@ LAST_DISRUPTION=$(date +%s)
 verdict="$(settle "$RIG_DIR/out/c4.tsv" c4-)"
 line "${verdict%% *}" "C4 the messages given back after the pulls reached the store: ${verdict#* }"
 
-# The subjects the reader's connections sent, judged against natsgrant.ClickHouse: the connections
-# whose CONNECT names the Go client, the user clickhouse and a name rp_clickhouse_*.
 "$RIG" subjects -lang go -name-prefix rp_clickhouse_ "$NATS_DIR"/n1.log "$NATS_DIR"/n2.log "$NATS_DIR"/n3.log | tee "$RIG_DIR/out/subjects.txt"
 if grep -q '^subjects: PASS' "$RIG_DIR/out/subjects.txt"; then
   line PASS "C5 every subject the reader published and subscribed is in natsgrant.ClickHouse"

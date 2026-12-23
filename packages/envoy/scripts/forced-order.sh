@@ -56,8 +56,7 @@
 # Without the flag, GO_TEST_TIMEOUT sets the timeout, defaulting to 10m if unset or empty.
 # The CI jobs count that timeout in their time budgets. The copies of go.mod and go.sum, or of
 # go.work and go.work.sum, may gain the checksums the build needs; the repository's own files are
-# never written. scripts/forced-order.test.sh holds it to the refusal of a package whose tests all
-# skipped, and -prepare to its refusal of a missing directory and to the workspace file it prints.
+# never written.
 # The log shows Go's verbose output. The script keeps stdout from go test -json in
 # $RUNNER_TEMP/go-test-events/forced-order-*.jsonl where RUNNER_TEMP is set, or in its temporary
 # directory, removed on exit.
@@ -155,11 +154,6 @@ else
   trap cleanup EXIT
 fi
 
-# The workspace and its `use` paths, decoded from go's own JSON and made absolute. A module under
-# a workspace that does not use it, or a workspace that replaces a module with a directory (whose
-# relative path would mean something else in the copy), is refused: either would build with other
-# module versions than CI's build of the module. A replace with a module version (the root
-# go.work's gorilla/websocket hold) names the same module wherever the copy is, so it is copied.
 workspace="$(go env GOWORK)"
 uses=()
 in_workspace=""
@@ -181,12 +175,8 @@ fi
 [ -z "$preparing" ] || [ -n "$in_workspace" ] ||
   die "-prepare prints a workspace file, and $module builds with no workspace"
 
-# Go commands read and can update checksums, so build against a copy of go.work or go.mod and
-# its sum file, not the originals.
 if [ -n "$in_workspace" ]; then
   if [ -n "$output" ]; then
-    # The build action owns this source tree. Keep the workspace relative to it, so Go
-    # does not rebase its use paths through the build sandbox's temporary directories.
     workfile="$(mktemp "$workspace_dir/.forced-order.XXXXXX.work")"
   else
     workfile="$work/go.work"
@@ -223,9 +213,6 @@ patch_dir="$hooked/v$server"
 [ -f "$patch_dir/server.patch" ] && [ -f "$patch_dir/zz_measure_write.go" ] ||
   die "no hooks for nats-server $server: $patch_dir holds no server.patch and zz_measure_write.go"
 
-# The points this version's hooks report: the "<area>.<event>" string each hook call passes, in
-# the lines the patch adds and in the version's own state writer. -drop takes these names alone,
-# and a name that is none is refused here, before anything is fetched, cut or built.
 points="$({
   sed -n 's/^+\([^+].*\)$/\1/p' "$patch_dir/server.patch"
   cat "$patch_dir/zz_measure_write.go"
@@ -262,8 +249,6 @@ patch --batch --forward --fuzz=0 --no-backup-if-mismatch --quiet -p1 -d "$copy" 
 cp "$hooked/zz_measure.go" "$copy/server/zz_measure.go"
 cp "$patch_dir/zz_measure_write.go" "$copy/server/zz_measure_write.go"
 
-# -drop: the hook calls of the patched files that pass the point, exactly. nats-server's own lines
-# call no measure function, so no line of its own is ever cut.
 hooked_files=()
 while IFS= read -r file; do
   hooked_files+=("$copy/server/$file")
@@ -299,8 +284,6 @@ if [ -n "$output" ]; then
   exit
 fi
 
-# Every package named must declare a forced-order test: go test -list prints each matching name,
-# then the package's own `ok` line, or a `?` line for a package with no test files.
 "${go_cmd[@]}" test "${flags[@]}" -list '^TestForcedOrder' "$@" >"$work/list" ||
   { cat "$work/list" >&2; die "go test -list failed"; }
 empty="$(awk '
@@ -311,8 +294,6 @@ empty="$(awk '
 ' "$work/list")"
 [ -z "$empty" ] || die "no TestForcedOrder test in: $empty"
 
-# Every package named must also run one. A package whose forced-order tests all skip would end
-# in `ok`: the script prints a FAIL line instead and fails the run.
 events_dir="$work"
 if [ -n "${RUNNER_TEMP:-}" ]; then
   events_dir="$RUNNER_TEMP/go-test-events"
@@ -323,8 +304,6 @@ run_forced_order_tests() {
   "${go_cmd[@]}" test -json "${flags[@]}" -count=1 -v -timeout "${GO_TEST_TIMEOUT:-10m}" -run '^TestForcedOrder' "$@"
 }
 
-# Follow each package's events independently: another package's output may interrupt a line.
-# Merge stderr into the log outside the pipeline so it never enters the events file.
 {
   run_forced_order_tests "$@" |
     tee --output-error=exit "$events" |
@@ -370,7 +349,6 @@ run_forced_order_tests() {
       )
     ' || {
     statuses=("${PIPESTATUS[@]}")
-    # Keep the first failure, in pipeline order: Go, tee, then jq.
     for status in "${statuses[@]}"; do
       if [ "$status" -ne 0 ]; then
         exit "$status"
