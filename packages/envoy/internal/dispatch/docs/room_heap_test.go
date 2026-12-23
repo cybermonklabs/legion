@@ -78,7 +78,6 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 	askFixture, askTemplateID, lastDoc := prepareHeapFixture(t, service, 1, askMD)
 
 	allDocs := []string{proseTemplateID, askTemplateID}
-	// Warm the websocket, child-peer, and read paths once on a throwaway load and unload.
 	lastDoc = warmHeapService(t, service, httpServer.URL, "DOC-1", proseTemplateID, proseFixture.sha256, allDocs, lastDoc)
 
 	proseDeltas := map[int][]int64{
@@ -161,8 +160,6 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 func prepareHeapFixture(t *testing.T, service *Service, issueNumber int, markdown string) (preparedHeapFixture, string, weak.Pointer[crdt.Doc]) {
 	t.Helper()
 	ctx := context.Background()
-	// Templates supply only text and encoded state to the measured trials. Seed them unowed,
-	// without an edit or settlement, and read their canonical text through a real room.
 	rendered, _, err := seedRendering(markdown)
 	if err != nil {
 		t.Fatalf("render fixture template: %v", err)
@@ -223,7 +220,7 @@ func seedHeapTrialDocument(t *testing.T, service *Service, issueNumber int, cano
 	if err != nil {
 		t.Fatalf("begin seed trial document: %v", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }() // After the commit the rollback does nothing; before it, it undoes the seed.
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('DOC', 'Documents', 'alice')
 		on conflict (key) do nothing
@@ -344,8 +341,6 @@ func measureEditedArm(t *testing.T, service *Service, serverURL, issueKey, docID
 		nextWeak = weak.Make(live)
 	}
 
-	// Connecting writes nothing, so the browser is the only writer until the agent edit.
-	// Wait for its keystroke to be durable before the agent reads and changes the document.
 	headBeforeBrowserEdit := storedHead(t, service.store, docID)
 	peer.typeOver(t, heapBrowserOld, heapBrowserNew)
 	testwait.Until(t, fmt.Sprintf("browser edit on %s to become durable", docID), func() (int64, bool) {

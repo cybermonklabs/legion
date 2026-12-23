@@ -1,9 +1,5 @@
 //go:build !race
 
-// This file holds the room-memory tests, which the race build must not compile: the detector's
-// shadow memory and instrumented allocations change what the Go heap holds, so the measurement
-// says nothing about the room, and these tests exercise no concurrency for the detector to catch.
-
 package docs
 
 import (
@@ -21,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 )
 
-// roomAllowance is what a room in use may hold beyond the bytes its writes add to the store: the
-// heap a resident room's caches, rendering state and settlement keep whatever the history's length.
 const roomAllowance = 2 << 20
 
 // A room in use holds its stored history decoded, so what it retains grows with what each write
@@ -109,12 +103,11 @@ func TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound(t *testing.T) {
 		}
 		switch pick {
 		case "comment":
-			// A plain comment writes no document.
 		case "anchored":
 			agent.anchoredComment(agent.randomQuote(), "lt line comment: "+crafted.SpecSentence(agent.r, 20))
 		case "reply":
 			if agent.r.Float64() >= 0.77 {
-				pick = "reply to a plain root" // which writes no document
+				pick = "reply to a plain root"
 				break
 			}
 			agent.reply(agent.roots[agent.r.IntN(len(agent.roots))])
@@ -130,9 +123,6 @@ func TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound(t *testing.T) {
 	requireWithinRoomBound(t, base, measureRoom(t, agent), writes, time.Since(start), elapsed)
 }
 
-// loadAgent writes into one document as the load harness's agent session does through the API.
-// Its document is the harness's 25 KB spec, its room is kept in use (no idle eviction) with no
-// browser connected, and its choices come from a fixed seed.
 type loadAgent struct {
 	t          *testing.T
 	service    *Service
@@ -147,7 +137,6 @@ type loadAgent struct {
 	roots      []*loadThread
 }
 
-// loadThread is an anchored comment thread whose root record each reply writes again.
 type loadThread struct {
 	id, body, at string
 	replies      []MarkReply
@@ -177,8 +166,6 @@ func (a *loadAgent) randomQuote() string {
 	return a.quotes[a.r.IntN(len(a.quotes))]
 }
 
-// anchorQuotes is n quotes the spec holds once each: its Requirement cells first, then the first
-// words of its prose paragraphs.
 func (a *loadAgent) anchorQuotes(n int) []string {
 	a.t.Helper()
 	quotes := a.quotes[:min(len(a.quotes), n*7/10)]
@@ -197,9 +184,6 @@ func (a *loadAgent) anchorQuotes(n int) []string {
 	return quotes
 }
 
-// anchoredComment creates an open comment anchored on quote as the API's comment create does:
-// the mark, the version the anchor names, the comment row holding the anchor, and the mark's
-// record, in one transaction.
 func (a *loadAgent) anchoredComment(quote, body string) *loadThread {
 	a.t.Helper()
 	thread := &loadThread{id: a.newID(), body: body, at: time.Now().UTC().Format(time.RFC3339Nano)}
@@ -239,8 +223,6 @@ func (a *loadAgent) anchoredComment(quote, body string) *loadThread {
 	return thread
 }
 
-// reply answers root as the API does on an anchored thread: it writes the root's record again,
-// replies included.
 func (a *loadAgent) reply(root *loadThread) {
 	a.t.Helper()
 	root.replies = append(root.replies, MarkReply{By: ActorRef(a.actor), Text: "lt reply: " + crafted.SpecSentence(a.r, 20), At: time.Now().UTC().Format(time.RFC3339Nano)})
@@ -251,7 +233,6 @@ func (a *loadAgent) reply(root *loadThread) {
 	}
 }
 
-// editToken replaces the revision token with an edit operation.
 func (a *loadAgent) editToken() {
 	a.t.Helper()
 	if _, err := joinedApplyOps(a.service, a.artifactID, []model.EditOp{{
@@ -262,7 +243,6 @@ func (a *loadAgent) editToken() {
 	a.revision++
 }
 
-// uploadToken reads the document's text, changes its revision token and uploads the whole text.
 func (a *loadAgent) uploadToken() {
 	a.t.Helper()
 	text, err := a.service.Text(context.Background(), a.artifactID)
@@ -279,24 +259,16 @@ func (a *loadAgent) uploadToken() {
 	}
 }
 
-// roomMemory is the heap the process holds and the bytes Postgres stores for the document, read
-// once the room's writes have settled.
 type roomMemory struct {
 	heap, stored int64
 }
 
-// measureRoom waits for every write to reach the store and the room's settlement to finish, then
-// reads the heap (the least of three readings, each after two collections, since a sync.Pool's
-// contents survive the first and anything else allocating meanwhile only adds) and the stored
-// bytes. The room must still be resident at both ends, or the heap would not hold it.
 func measureRoom(t *testing.T, agent *loadAgent) roomMemory {
 	t.Helper()
 	service, artifactID := agent.service, agent.artifactID
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	waitForLandedAppends(t, service, artifactID)
-	// The settlement runs service.settle (20ms) after the last write; give it time to start
-	// before waiting for it to clear what it owes.
 	time.Sleep(500 * time.Millisecond)
 	waitFor(t, 2*time.Minute, "the document's settlement", func() bool {
 		owed, err := settlementPending(ctx, service.store.Pool, artifactID)
@@ -320,8 +292,6 @@ func measureRoom(t *testing.T, agent *loadAgent) roomMemory {
 	return memory
 }
 
-// storedDocumentBytes is every byte Postgres holds for the document's Yjs state: its update log,
-// its checkpoint and its named snapshots.
 func storedDocumentBytes(t *testing.T, service *Service, artifactID string) int64 {
 	t.Helper()
 	var stored int64
@@ -335,8 +305,6 @@ func storedDocumentBytes(t *testing.T, service *Service, artifactID string) int6
 	return stored
 }
 
-// requireWithinRoomBound requires what the room retained between base and end to be at most what
-// the store gained plus roomAllowance, and logs both with the bound and the bytes per write.
 func requireWithinRoomBound(t *testing.T, base, end roomMemory, writes int, total, elapsed time.Duration) {
 	t.Helper()
 	retained, stored := end.heap-base.heap, end.stored-base.stored

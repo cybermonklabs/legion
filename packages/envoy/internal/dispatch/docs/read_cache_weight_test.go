@@ -1,13 +1,5 @@
 //go:build !race
 
-// This file measures the heap a document read holds, which the race build must not compile: the
-// detector's shadow memory and instrumented allocations change what the Go heap holds, so the
-// measurement says nothing about the read (upload_memory_test.go's rule).
-// //packages/envoy/internal/dispatch/docs:docs_norace_test runs it without the detector.
-// Measured: the ask-block shape's read holds 3,780,400 B in the plain build, and two race runs in
-// CI of trees whose plain builds hold that same figure read 3,900,384 B and 3,990,560 B, which
-// turned a ratio of 1.00 into 0.97 and 0.95.
-
 package docs
 
 import (
@@ -54,12 +46,6 @@ func TestADocumentReadWeighsAboutTheHeapItHolds(t *testing.T) {
 	}
 }
 
-// heldByDocumentRead builds markdown's read and returns it with the heap it holds after
-// collections free the other allocations from decoding and folding. It writes the stored state
-// once before the first build and keeps it live across every reading, so it adds nothing to
-// the difference. The discarded first build keeps one-time setup out of the count. Each reading
-// follows two collections, since a sync.Pool's contents survive the first. The least of three
-// builds is taken, since what anything else allocates meanwhile only adds to a reading.
 func heldByDocumentRead(t *testing.T, markdown string) (*documentRead, int64) {
 	t.Helper()
 	state := newProofHistory(t, 1).write(markdown)
@@ -82,8 +68,6 @@ func heldByDocumentRead(t *testing.T, markdown string) (*documentRead, int64) {
 	return read, held
 }
 
-// buildTestDocumentRead builds a read as a cold read does: it decodes a fresh document from
-// state and folds its tree. The decoded document holds its own strings, not the markdown's.
 func buildTestDocumentRead(t *testing.T, state []byte) *documentRead {
 	t.Helper()
 	doc := newDocumentCopy()
@@ -100,7 +84,6 @@ func buildTestDocumentRead(t *testing.T, state []byte) *documentRead {
 	return fold.read
 }
 
-// longHeaderTable is a table of eight columns whose header cells hold about 28 KiB of text each.
 func longHeaderTable() string {
 	var b strings.Builder
 	b.WriteString("|")
@@ -111,12 +94,10 @@ func longHeaderTable() string {
 	return b.String()
 }
 
-// manyRowTable is a table of four columns and 2,000 body rows.
 func manyRowTable() string {
 	return "| a | b | c | d |\n| - | - | - | - |\n" + strings.Repeat("| w | x | y | z |\n", 2_000)
 }
 
-// prose is a thousand headings, each over one paragraph.
 func prose() string {
 	var b strings.Builder
 	for index := range 1_000 {
@@ -125,7 +106,6 @@ func prose() string {
 	return b.String()
 }
 
-// askBlocks is five hundred ask blocks, each a question and two options.
 func askBlocks() string {
 	var b strings.Builder
 	for index := range 500 {
@@ -134,7 +114,6 @@ func askBlocks() string {
 	return b.String()
 }
 
-// wideTable is a table of one header row and one body row of 1,000 cells each.
 func wideTable() string {
 	var b strings.Builder
 	b.WriteString("|")

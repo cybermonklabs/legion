@@ -38,18 +38,9 @@ func TestBlockPathVisitsInProportionToItsPath(t *testing.T) {
 	}
 	storetest.SkipWithoutDatabase(t)
 
-	// Build once and subtract a child that stops just before the call. The counted child
-	// makes the weak load rendering and settlement deterministic before the two paths split.
-	// Each child is a process of its own, which counts its coverage blocks and its allocations
-	// alone, so the tests beside this one change neither count, and the four measured shapes run
-	// beside each other, each with a profile of its own.
 	dir := t.TempDir()
-	// Use the checkout's module: go:embed refuses runfiles symlinks.
-	// The host build and the visit-site parser must read that same source tree.
 	module := testcheckout.In(t, filepath.Join("..", "..", ".."))
 	binary := filepath.Join(dir, "counted.test")
-	// Atomic coverage keeps each block's visit count exact. With cgo off, no host C compiler or
-	// linker runs, so the build opens no C header or start file that the target does not declare.
 	build := exec.CommandContext(testwait.Context(t), "go", "test", "-c", "-o", binary,
 		"-covermode=atomic", "-coverpkg=./internal/dispatch/pmdoc,./internal/dispatch/docs", "./internal/dispatch/docs")
 	build.Dir = module
@@ -94,7 +85,6 @@ type blockPathCallCount struct {
 	allocated      uint64
 }
 
-// measureBlockPathCall subtracts the tree visits shared by setup and teardown in two children.
 func measureBlockPathCall(t *testing.T, dir, binary string, sites blockPathVisitSites, shape string, moved bool) (int64, blockPathCallCount) {
 	t.Helper()
 	before, baseline := runCountedBlockPathChild(t, dir, binary, sites, shape, moved, false)
@@ -108,7 +98,6 @@ func measureBlockPathCall(t *testing.T, dir, binary string, sites blockPathVisit
 	return after - before, called
 }
 
-// runCountedBlockPathChild records coverage for one side of measureBlockPathCall.
 func runCountedBlockPathChild(t *testing.T, dir, binary string, sites blockPathVisitSites, shape string, moved, call bool) (int64, blockPathCallCount) {
 	t.Helper()
 	profile, err := os.CreateTemp(dir, "profile-*.out")
@@ -125,7 +114,6 @@ func runCountedBlockPathChild(t *testing.T, dir, binary string, sites blockPathV
 	}
 	child := exec.CommandContext(testwait.Context(t), binary, "-test.run=^TestBlockPathCountedChild$", "-test.count=1", "-test.v",
 		"-test.coverprofile="+profile.Name(), "-test.timeout="+timeout)
-	// Inherit the same database URL and run no other tests alongside the measured call.
 	child.Env = append(os.Environ(), blockPathProbeEnv+"="+arg, "GOMAXPROCS=1")
 	out, err := child.CombinedOutput()
 	_, result, ran := strings.Cut(string(out), blockPathProbeRan)
@@ -162,7 +150,7 @@ func TestBlockPathCountedChild(t *testing.T) {
 	}
 	var markdown string
 	if os.Getenv(blockPathSmallEnv) == "1" {
-		markdown = proseFixture100KiB(t) // Exercise the counted child on the smaller fixture when the variable is set.
+		markdown = proseFixture100KiB(t)
 	} else {
 		markdown = proseFixture1MiB(t)
 	}
@@ -174,10 +162,7 @@ func TestBlockPathCountedChild(t *testing.T) {
 	service, id := newResidentReadService(t, markdown)
 	peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
 	room := peer.room()
-	// Collect the room's weak load rendering now, not at an arbitrary point during setup:
-	// otherwise one child can reuse it and the other can render the whole document.
 	runtime.GC()
-	// Pay the seed's settlement here in both children, not in a shutdown worker.
 	settleCurrentGeneration(t, service, id)
 	peer.sync()
 	tree, err := treeOf(peer.doc)
@@ -262,7 +247,6 @@ func TestBlockPathCountedChild(t *testing.T) {
 	t.Logf("%s%d %d %d", blockPathProbeRan, len(want.Path), blockPathTreeNodes(tree), allocated)
 }
 
-// countBlockPathFullScan is the unchanged control: a whole tree scan without a service.
 func countBlockPathFullScan(t *testing.T, markdown string, call bool) {
 	t.Helper()
 	tree, err := pmdoc.ParseRendering(markdown)
@@ -270,7 +254,6 @@ func countBlockPathFullScan(t *testing.T, markdown string, call bool) {
 		t.Fatal(err)
 	}
 	if call {
-		// A missing block ID forces BlockPathOf to inspect the whole fixture.
 		if _, err := pmdoc.BlockPathOf(tree, "not-a-block-id-in-this-fixture"); !errors.Is(err, pmdoc.ErrTargetNotFound) {
 			t.Fatalf("full scan: got %v, want ErrTargetNotFound", err)
 		}
@@ -284,9 +267,6 @@ func blockPathTreeNodes(tree *pmdoc.Node) int {
 	return nodes
 }
 
-// A visit is one execution of a coverage block at a tree-node function's entry or at the
-// body of a loop over children. Parse the source in the counted build, not a list of current
-// function names: a new walker is counted by the same rule as every walker before it.
 type blockPathVisitSites map[string]map[[2]int]bool
 
 func findBlockPathVisitSites(t *testing.T, module string) blockPathVisitSites {
@@ -311,8 +291,7 @@ func findBlockPathVisitSites(t *testing.T, module string) blockPathVisitSites {
 				if body == nil {
 					return
 				}
-				// cmd/cover reports the first executable token, not the opening brace.
-				start := body.Lbrace + 1 // The position it uses for an empty block.
+				start := body.Lbrace + 1
 				if len(body.List) > 0 {
 					start = body.List[0].Pos()
 				}
@@ -334,7 +313,6 @@ func findBlockPathVisitSites(t *testing.T, module string) blockPathVisitSites {
 						mark(node.Body)
 					}
 				case *ast.ForStmt:
-					// An indexed walk or a first-child/next-sibling walk need not use range.
 					for _, part := range []ast.Node{node.Init, node.Cond, node.Post} {
 						if part == nil {
 							continue
@@ -381,8 +359,6 @@ func nodeParameters(fields *ast.FieldList) bool {
 	return false
 }
 
-// Recognize child access, slices of nodes passed to a walker, and local aliases such as
-// children := node.Children. Bound alias resolution so cyclical declarations cannot loop.
 func childrenExpression(expr ast.Expr, depth int) bool {
 	if depth == 8 {
 		return false
@@ -434,14 +410,13 @@ func nodeSlice(typ ast.Expr) bool {
 	return ok && slice.Len == nil && treeNodeType(slice.Elt)
 }
 
-// profileVisits sums the coverage counters at the detected tree visit sites.
 func (sites blockPathVisitSites) profileVisits(t *testing.T, profile string) int64 {
 	t.Helper()
 	file, err := os.Open(profile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = file.Close() }() // Read only: a close error loses nothing.
+	defer func() { _ = file.Close() }()
 	lines := bufio.NewScanner(file)
 	if !lines.Scan() || lines.Text() != "mode: atomic" {
 		t.Fatalf("%s: want atomic-mode coverage profile, got %q (%v)", profile, lines.Text(), lines.Err())
@@ -469,7 +444,7 @@ func (sites blockPathVisitSites) profileVisits(t *testing.T, profile string) int
 			if err != nil {
 				t.Fatal(err)
 			}
-			total += visits // Count each execution, not the statements inside the block.
+			total += visits
 		}
 	}
 	if err := lines.Err(); err != nil {

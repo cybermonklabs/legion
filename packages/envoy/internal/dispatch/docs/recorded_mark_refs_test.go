@@ -160,8 +160,6 @@ func TestRecordedMarkRefsReadsThroughTheAnchorIndexes(t *testing.T) {
 	}
 }
 
-// recordedMarksTx is a transaction that answers every read with no row and records what it was
-// sent, so recordedMarkRefs runs without a database.
 type recordedMarksTx struct {
 	pgx.Tx
 	sent []string

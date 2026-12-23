@@ -43,7 +43,6 @@ func TestXidWindowKeepsD6WhenTheLoadHoldsThePs(t *testing.T) {
 			spinners.Add(1)
 			go func() {
 				defer spinners.Done()
-				// Never unlocked: the goroutine ends locked, and the runtime ends its thread with it.
 				runtime.LockOSThread()
 				if err := crowded.pinThread(); err != nil {
 					failed <- err
@@ -84,6 +83,4 @@ func TestXidWindowKeepsD6WhenTheLoadHoldsThePs(t *testing.T) {
 	}
 }
 
-// xidLoadProcs is the process's Ps in TestXidWindowKeepsD6WhenTheLoadHoldsThePs, whatever the
-// machine: as many as the forced runs use (forced.sh sets GOMAXPROCS=8).
 const xidLoadProcs = 8

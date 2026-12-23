@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stubRoom is a websocket server that reads the peer's first frame, its sync step 1, and then
-// does what act says with the connection.
 func stubRoom(t *testing.T, act func(*gws.Conn)) string {
 	t.Helper()
 	upgrader := gws.Upgrader{}
@@ -38,9 +36,6 @@ func stubRoom(t *testing.T, act func(*gws.Conn)) string {
 	return "ws" + strings.TrimPrefix(server.URL, "http")
 }
 
-// dial connects a peer to the room at url on document "doc" with a new copy of it, and closes the
-// peer when t ends. The dial's context is the shared wait's (testwait.Context), so a room that never
-// answers the upgrade fails the test at the give-up, naming the handshake's end.
 func dial(t *testing.T, url string) *Peer {
 	t.Helper()
 	peer, err := DialContext(testwait.Context(t), url, nil, "doc", crdt.New())
@@ -51,8 +46,6 @@ func dial(t *testing.T, url string) *Peer {
 	return peer
 }
 
-// docFrame is a Hocuspocus frame on document "doc", as the peer or the room sends it: the
-// document's name, kind, then what body writes.
 func docFrame(kind uint64, body func(*encoding.Encoder)) []byte {
 	return encoding.EncodeBytes(func(encoder *encoding.Encoder) {
 		encoder.WriteVarString("doc")
@@ -65,8 +58,6 @@ func docFrame(kind uint64, body func(*encoding.Encoder)) []byte {
 // caller that sees Ended must not read that as a connection that ended.
 func TestAReaderThatCannotApplyAFrameGivesUpWithItsSocketOpen(t *testing.T) {
 	t.Parallel()
-	// The stub room's read of the peer's next frame, whatever it ends in: a read that fails sends
-	// its error, so the wait below ends either way and the failure is named.
 	type read struct {
 		message []byte
 		err     error
@@ -74,14 +65,12 @@ func TestAReaderThatCannotApplyAFrameGivesUpWithItsSocketOpen(t *testing.T) {
 	received := make(chan read, 1)
 	url := stubRoom(t, func(connection *gws.Conn) {
 		frame := docFrame(messageSync, func(encoder *encoding.Encoder) {
-			encoder.WriteRaw([]byte{0xff, 0xff, 0xff}) // no sync message decodes from this
+			encoder.WriteRaw([]byte{0xff, 0xff, 0xff})
 		})
 		if err := connection.WriteMessage(gws.BinaryMessage, frame); err != nil {
 			t.Errorf("send the frame: %v", err)
 			return
 		}
-		// No deadline of its own: the read ends on the peer's write, or on the peer's close at
-		// the test's end.
 		_, message, err := connection.ReadMessage()
 		received <- read{message: message, err: err}
 	})
@@ -104,7 +93,6 @@ func TestAReaderThatCannotApplyAFrameGivesUpWithItsSocketOpen(t *testing.T) {
 	if got.err != nil {
 		t.Fatalf("the room's read of the peer's write returned an error: %v", got.err)
 	}
-	// AskForDocument sends a sync step 1 naming no state, in the peer's Hocuspocus frame.
 	want := docFrame(messageSync, func(encoder *encoding.Encoder) {
 		encoder.WriteRaw(ygsync.EncodeSyncStep1(crdt.New()))
 	})

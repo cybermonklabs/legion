@@ -1,8 +1,5 @@
 //go:build !race
 
-// The decode cap is 1 << 20 items, which a document cannot shrink below under the race detector.
-// docs_norace_placement_test runs this regression at full size.
-
 package docs
 
 import (
@@ -57,13 +54,9 @@ func TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor(t *testing.T) {
 			if err := seeder.Shutdown(ctx); err != nil {
 				t.Fatal(err)
 			}
-			// The retry writes a heading and as many paragraphs as the margin, several items each,
-			// so it adds more items than the margin leaves below the cap.
 			const margin = 32
 			versioned := NewPgVersioned(database)
 			fill := maxUpdateItems - margin - loadDocument(t, versioned, document).Doc.StructCount()
-			// Each entry of a map no reader reads is one item, so the stored state reaches the margin
-			// below the cap without the walks a tree of that size costs.
 			if err := AppendStoredChangeForTest(ctx, database, document, func(transaction *crdt.Transaction, _ *crdt.YXmlFragment) error {
 				filler := transaction.GetMap("decode-cap-filler")
 				for entry := range fill {
@@ -84,7 +77,6 @@ func TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor(t *testing.T) {
 			loaded = LoadedDocument{}
 
 			service := newTestServiceOnTo(t, database, nil)
-			// A settlement would write the document while the test reads it.
 			service.settle = time.Hour
 			holdRoomsResident(t, service)
 			prior, err := service.storedTree(ctx, document)
@@ -126,7 +118,6 @@ func TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor(t *testing.T) {
 			retry := slices.Clone(ops)
 			retry[index].After = "block:r1"
 
-			// A room loaded here before the retry reads the document holds off its rebuild.
 			liveTree(t, service, document)
 			_, err = joinedApplyOps(service, document, retry, actor, precondition)
 			rebuildRefused(t, service, document, "the named retry beside a room open here", err, roomOpenHere, closeThenEdit, history)
