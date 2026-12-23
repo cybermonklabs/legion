@@ -39,18 +39,16 @@ func KeepPublishedNoticeKey(ctx context.Context, pool TxPool, key string) error 
 }
 
 // PublishedNoticeKeyKept is whether the outbox published an architect's notice under key within
-// PublishedNoticeKeyRetention (KeepPublishedNoticeKey). It reads inside the caller's open
-// transaction where there is one, a stored notice's fact transaction, which a read-only
-// transaction cannot join (pg.ErrJoinOfOtherOptions).
+// PublishedNoticeKeyRetention (KeepPublishedNoticeKey), read as ReadOnly reads: in the caller's open
+// transaction where there is one, a stored notice's fact transaction among them.
 func PublishedNoticeKeyKept(ctx context.Context, pool TxPool, key string) (bool, error) {
-	var kept bool
-	err := Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	return ReadOnly(ctx, pool, "read whether the notice key "+key+" was published", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var kept bool
 		if err := tx.QueryRow(ctx, `select exists (select 1 from processed_events
 			where source = $1 and event_id = $2 and processed_at >= now() - make_interval(secs => $3))`,
 			publishedNoticeKeySource, key, PublishedNoticeKeyRetention.Seconds()).Scan(&kept); err != nil {
-			return fmt.Errorf("read whether the notice key %s was published: %w", key, err)
+			return false, fmt.Errorf("read whether the notice key %s was published: %w", key, err)
 		}
-		return nil
+		return kept, nil
 	})
-	return kept, err
 }

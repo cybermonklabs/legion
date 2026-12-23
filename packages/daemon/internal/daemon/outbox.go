@@ -9495,10 +9495,10 @@ func (r *outbox) removalLines(key string) paneuser.Lines {
 
 // recordedIssue is key's issue as the record holds it, nil when the daemon keeps none: the one
 // read every rule and executor of this package asks the record through, so there is one
-// transaction shape and one failure message for it.
+// transaction shape, one that only reads (pg.ReadOptions), and one failure message for it.
 func (r *outbox) recordedIssue(ctx context.Context, key string) (*record.Issue, error) {
 	var issue *record.Issue
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactWith(ctx, r.pool, pg.ReadOptions(ctx), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		issue, err = r.records.Issue(ctx, tx, key)
 		return err

@@ -50,9 +50,6 @@ func answerMark(id string) string { return intake.AnswerMarker + id + " -->" }
 // Envoy payload carrying a Dispatch event's JSON holds it.
 var escapedAnswerMarker = `\u003c` + intake.AnswerMarker[1:]
 
-// answerDedupePrefix marks the loop's own Envoy publishes (a forward's dedupe key).
-const answerDedupePrefix = "legion-answer:"
-
 // outboxDedupePrefix marks the daemon's own notices, in both forms of their key
 // (record.OutboxPublishKey, and record.OutboxKey of a release before it).
 const outboxDedupePrefix = "legion-outbox:"
@@ -171,7 +168,7 @@ func QuestionID(project, identity, token string) string {
 func Classify(ctx context.Context, h intake.Handoff, conv store.AgentConversation, reader Reader) (Verdict, error) {
 	env := h.Envelope
 	switch {
-	case strings.Contains(env.DedupeKey, answerDedupePrefix) || env.Source != "dispatch" && (carriesLoopMark(env.PayloadSummary) || carriesLoopMark(env.Payload)):
+	case strings.Contains(env.DedupeKey, record.AnswerKeyPrefix) || env.Source != "dispatch" && (carriesLoopMark(env.PayloadSummary) || carriesLoopMark(env.Payload)):
 		// The loop's own answer, however it carries the mark, is never answered. One that came
 		// as another agent's message is the answer this daemon sent in a stopped agent's name,
 		// handed back because the asker is stopped too: it is given back to the asker's session
@@ -179,7 +176,7 @@ func Classify(ctx context.Context, h intake.Handoff, conv store.AgentConversatio
 		// forwarded to a role topic), carry no answer and deliver nothing; the loop holds that
 		// question's own record already. A Dispatch event's mark is read with its writer
 		// (classifyDispatch).
-		if env.Source == "agent" && env.SourceSession != "" && !strings.Contains(env.DedupeKey, answerDedupePrefix) {
+		if env.Source == "agent" && env.SourceSession != "" && !strings.Contains(env.DedupeKey, record.AnswerKeyPrefix) {
 			origin, err := ReadOrigin(h)
 			if err != nil {
 				return Verdict{}, err

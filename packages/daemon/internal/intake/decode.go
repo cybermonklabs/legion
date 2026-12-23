@@ -443,7 +443,7 @@ func decodeKeptNotice(subject, project, id string, data []byte) (decodedMessage,
 	if exception == nil {
 		return decodedMessage{}, fmt.Errorf("the stored notice %s has a null body", id)
 	}
-	return decodedMessage{Source: KeptNoticeSource, EventID: id, EnvelopeID: id, Fact: KeptNotice{ID: id, Exception: *exception}}, nil
+	return decodedMessage{Source: KeptNoticeSource, EventID: id, EnvelopeID: id, Fact: KeptNotice{ID: id, Exception: *exception, readState: exception.ReadState}}, nil
 }
 
 const projectTopicPrefix = "notifications.dispatch.project."

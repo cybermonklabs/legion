@@ -3282,13 +3282,22 @@ const (
 // message it did not deliver (listenerwire.RoleLaneException): its DedupeKey is the original
 // message's key, never the notice's id; its ReadState is absent or present as written, the empty
 // string a present value; and its Payload is the original message whole. The daemon decides what
-// the notice does by its Reason alone.
+// the notice does by its Reason alone. A handler reads Exception's strings as the store keeps text,
+// since ApplyFact gives every fact the store's text rule, and ReadState as the writer wrote it.
 type KeptNotice struct {
 	ID        string
 	Exception listenerwire.RoleLaneException
+	// readState is Exception's read state as decoded, unexported so that the store's text rule
+	// (storetext.Strings), which ApplyFact gives the fact, leaves it whole: the daemon names it on a
+	// line and stores it nowhere, so it is named as the writer wrote it, a NUL included.
+	readState *string
 }
 
 func (KeptNotice) namedIssue() (string, bool) { return "", false }
+
+// ReadState is the read state the notice's body carries as the writer wrote it: nil where it
+// carries none, and a present value, the empty string among them, whole.
+func (n KeptNotice) ReadState() *string { return n.readState }
 
 // PodBackstopDue is one armed backstop of a released pod coming due (the pod_wake_backstops row
 // at its due_at): the phase worker it names is woken whatever else did or did not happen since

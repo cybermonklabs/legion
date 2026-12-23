@@ -326,6 +326,19 @@ func CommitScoped(ctx context.Context) bool {
 	return scope != nil && scope.writing.Load()
 }
 
+// ReadOptions are the options of a transaction that only reads: read-only where ctx holds no
+// transaction whose write still runs, so PostgreSQL refuses a write the read would make and its
+// commit reads no transaction id, and that transaction's own options where ctx holds one, so the
+// read joins it (TransactRaw) rather than being refused for asking for other options
+// (ErrJoinOfOtherOptions). A read joined so sees the rows that transaction has written, and reads
+// at its isolation level.
+func ReadOptions(ctx context.Context) pgx.TxOptions {
+	if scope := scopeOf(ctx); scope != nil && scope.writing.Load() {
+		return scope.options
+	}
+	return pgx.TxOptions{AccessMode: pgx.ReadOnly}
+}
+
 // LoggerOf returns the logger of the transaction scoped to ctx, or the default logger.
 func LoggerOf(ctx context.Context) *slog.Logger {
 	if scope := scopeOf(ctx); scope != nil {

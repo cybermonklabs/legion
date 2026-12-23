@@ -23,10 +23,13 @@ func TransactWith(ctx context.Context, pool TxPool, options pgx.TxOptions, write
 	return pg.TransactRaw(ctx, pool, options, write)
 }
 
+// ReadOnly runs read in a transaction that only reads (pg.ReadOptions): a read-only one of its own,
+// or, on a context whose transaction is open, that transaction, which it joins under its own
+// options. Its error names what where the transaction, not read, failed.
 func ReadOnly[T any](ctx context.Context, pool TxPool, what string, read func(context.Context, pgx.Tx) (T, error)) (T, error) {
 	var value, zero T
 	var readErr error
-	err := pg.TransactRaw(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	err := pg.TransactRaw(ctx, pool, pg.ReadOptions(ctx), func(ctx context.Context, tx pgx.Tx) error {
 		value, readErr = read(ctx, tx)
 		return readErr
 	})

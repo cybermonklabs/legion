@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -19,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -503,11 +503,13 @@ func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, re
 // wrote the line already.
 // A copy is due at once when copyDueAtOnce says so, and otherwise after the next of
 // noticeReholdDelays. It is queued again once per delay; the failure of its last copy is logged
-// and queues nothing. Each published copy of a row is queued again once, marked processed under
-// the row's local key and the copy's count: a publish whose 200 was lost is retried under the
-// same key, an earlier listener reports each failed forward under a fresh event id, and during a
-// rollout one publish can draw both a 504 from one listener and an exception from another, which
-// queue one copy between them.
+// and queues nothing. A count of copies below zero names no delay: this daemon writes none, so
+// only a report or a stored notice it did not write carries one, and that notice ends as a spent
+// one does, with a warning of its own. Each published copy of a row is queued again once, marked
+// processed under the row's local key and the copy's count: a publish whose 200 was lost is
+// retried under the same key, an earlier listener reports each failed forward under a fresh event
+// id, and during a rollout one publish can draw both a 504 from one listener and an exception from
+// another, which queue one copy between them.
 //
 // The publish's row finishes once the listener answers, and an earlier listener reports a failed
 // forward only after its receipt window (two seconds, longer while forwards queue behind others on
@@ -536,10 +538,11 @@ func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, re
 // delivery while the copy waits, and the copy writes it when it ends.
 //
 // It runs too from a stored notice that says the message was lost (settleStoredNotice), inside that
-// notice's fact transaction: each of its transactions joins that one, so the copy commits with the
-// notice's processed mark, and each of its lines is written once that transaction commits
-// (onceCommitted). A read state the report or the notice carries (reportedNotice.readState) is
-// named beside the reason on each of its lines, and selects nothing.
+// notice's fact transaction: each of its transactions joins that one, and so does each of its reads
+// (pg.ReadOptions), so the copy commits with the notice's processed mark, and each of its lines is
+// written once that transaction commits (onceCommitted). A read state the report or the notice
+// carries (reportedNotice.readState) is named beside the reason on each of its lines
+// (readStateLog), and selects nothing.
 func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reason, recipient string) error {
 	key := record.OutboxKey(reported.row)
 	issue, notice := reported.issue, reported.notice
@@ -570,25 +573,18 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 			if err := r.tellControllerOfKeptPod(ctx, issue, reported.row, notice, key, reported.architect, "it stopped with its finished tree"); err != nil {
 				return err
 			}
-			// Each line here takes its attributes as arguments, never a spread []any: the
-			// architecture check's walk (scripts/e2e/lib/role-proof, elemNode) reads a spread []any
-			// as every value of that element type the program holds, a socket among them, which a
-			// synctest test that reaches the line would then hold.
-			readState := reported.readState
 			onceCommitted(ctx, func() {
-				const line = "outbox notice not re-held: its architect stopped with its finished tree"
-				if readState == nil {
-					r.log.Info(line, "issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "state", held.State,
-						"stopping", held.Stopping)
-					return
-				}
-				r.log.Info(line, "issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "state", held.State,
-					"stopping", held.Stopping, "read_state", *readState)
+				r.readStateLog(reported.readState).Info("outbox notice not re-held: its architect stopped with its finished tree",
+					"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "state", held.State, "stopping", held.Stopping)
 			})
 			return r.noReaderRecordEnded(ctx, issue, observed, notice, store.NoReaderArchitect, mark, "not delivered: its architect stopped with its finished tree")
 		}
 	}
-	if notice.Resends >= len(noticeReholdDelays) {
+	switch {
+	case notice.Resends < 0:
+		return r.endNotice(ctx, reported, reason, "outbox notice not re-held: it names a negative count of copies sent",
+			fmt.Sprintf("not delivered: the listener could not forward it (%s), and it names a negative count of copies sent", reason))
+	case notice.Resends >= len(noticeReholdDelays):
 		return r.endNotice(ctx, reported, reason, "outbox notice not re-held again: it was queued again the most times a notice is",
 			fmt.Sprintf("not delivered: the listener could not forward it (%s), and it was sent again the most times a notice is", reason))
 	}
@@ -625,14 +621,9 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		if err != nil || !fresh {
 			return false, err
 		}
-		readState := reported.readState
 		pg.OnCommit(ctx, func() {
-			const line = "outbox notice re-held: the listener could not forward it to its architect's session"
-			if readState == nil {
-				r.log.Info(line, "issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason)
-				return
-			}
-			r.log.Info(line, "issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "read_state", *readState)
+			r.readStateLog(reported.readState).Info("outbox notice re-held: the listener could not forward it to its architect's session",
+				"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason)
 		})
 		return true, nil
 	}
@@ -684,16 +675,9 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 				return err
 			}
 		}
-		readState := reported.readState
 		onceCommitted(ctx, func() {
-			const line = "outbox catch-up not re-held: a newer catch-up supersedes it; what it named is handed over"
-			if readState == nil {
-				r.log.Info(line, "issue", issue, "key", key, "generation", notice.CatchUp.Generation, "launch", notice.CatchUp.Launch,
-					"reason", reason)
-				return
-			}
-			r.log.Info(line, "issue", issue, "key", key, "generation", notice.CatchUp.Generation, "launch", notice.CatchUp.Launch,
-				"reason", reason, "read_state", *readState)
+			r.readStateLog(reported.readState).Info("outbox catch-up not re-held: a newer catch-up supersedes it; what it named is handed over",
+				"issue", issue, "key", key, "generation", notice.CatchUp.Generation, "launch", notice.CatchUp.Launch, "reason", reason)
 		})
 	}
 	return nil
@@ -701,27 +685,23 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 
 // endNotice ends reported's notice undelivered and queues no copy of it, the publish under the
 // dedupe key of reported's row having drawn reason: the last copy of a re-hold whose copies are
-// spent (reholdNotice), and a stored notice that says the message expired or its recipient refused
-// it (settleStoredNotice). One warning line, line, says why once its transaction commits
-// (onceCommitted), with the same fields either way, the read state the report or the notice
-// carries named beside the reason. No copy carries a catch-up's claims on now, so what it named is
-// handed over rather than left to the row's deletion (spentKept): while the root has an architect
-// to hear it, a fresh catch-up of that architect's launch claims and names it; while it has none
-// (lingering, out of the workflow, waiting for its slot), nothing is written and the decisions
-// wait KEPT for the root's next start or ready to name (CatchUpTheTreesOwed). A notice of a pod
-// that no path can read has outcome written on the store's record of that read
-// (noReaderRecordEnded), under the mark of the publish a copy would have been queued under.
+// spent, a notice that names a count of copies below zero (reholdNotice), and a stored notice that
+// says the message expired or its recipient refused it (settleStoredNotice). One warning line,
+// line, says why once its transaction commits (onceCommitted), with the same fields each way, the
+// read state the report or the notice carries named beside the reason (readStateLog). No copy
+// carries a catch-up's claims on now, so what it named is handed over rather than left to the
+// row's deletion (spentKept): while the root has an architect to hear it, a fresh catch-up of that
+// architect's launch claims and names it; while it has none (lingering, out of the workflow,
+// waiting for its slot), nothing is written and the decisions wait KEPT for the root's next start
+// or ready to name (CatchUpTheTreesOwed). A notice of a pod that no path can read has outcome
+// written on the store's record of that read (noReaderRecordEnded), under the mark of the publish
+// a copy would have been queued under.
 func (r *outbox) endNotice(ctx context.Context, reported reportedNotice, reason, line, outcome string) error {
 	key := record.OutboxKey(reported.row)
 	issue, notice := reported.issue, reported.notice
-	topic, readState := notify.RoleTopicPrefix+string(reported.architect), reported.readState
+	topic := notify.RoleTopicPrefix + string(reported.architect)
 	onceCommitted(ctx, func() {
-		if readState == nil {
-			r.log.Warn(line, "issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "resends", notice.Resends)
-			return
-		}
-		r.log.Warn(line, "issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "resends", notice.Resends,
-			"read_state", *readState)
+		r.readStateLog(reported.readState).Warn(line, "issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "resends", notice.Resends)
 	})
 	if notice.CatchUp != nil && notice.CatchUp.Kept != nil {
 		return r.spentKept(ctx, issue, reported.claims, key)
@@ -730,15 +710,10 @@ func (r *outbox) endNotice(ctx context.Context, reported reportedNotice, reason,
 }
 
 // issueTree is the root of the tree of issue, as recorded, and whether that tree lingers or has
-// closed. An issue that is not recorded has no tree to finish. The read is a read-only
-// transaction of its own, but inside a stored notice's fact transaction (settleStoredNotice), which
-// a read-only transaction cannot join: there it reads in that transaction.
+// closed. An issue that is not recorded has no tree to finish. It reads in a transaction that only
+// reads (pg.ReadOptions).
 func (r *outbox) issueTree(ctx context.Context, issue string) (root string, lingers bool, err error) {
-	options := pgx.TxOptions{AccessMode: pgx.ReadOnly}
-	if pg.CommitScoped(ctx) {
-		options = pgx.TxOptions{}
-	}
-	err = store.TransactWith(ctx, r.pool, options, func(ctx context.Context, tx pgx.Tx) error {
+	err = store.TransactWith(ctx, r.pool, pg.ReadOptions(ctx), func(ctx context.Context, tx pgx.Tx) error {
 		recorded, err := r.records.Issue(ctx, tx, issue)
 		if err != nil || recorded == nil {
 			return err
@@ -873,6 +848,15 @@ func onceCommitted(ctx context.Context, fn func()) {
 	fn()
 }
 
+// readStateLog is r.log naming readState, the read state a report or a stored notice carries, on
+// each line it writes, where the writer gave one, and r.log where it gave none.
+func (r *outbox) readStateLog(readState *string) *slog.Logger {
+	if readState == nil {
+		return r.log
+	}
+	return r.log.With("read_state", *readState)
+}
+
 // unfamiliarReason logs a report or a stored notice whose reason this daemon does not know, a
 // later writer's, once (onceCommitted): the reason, the original message's dedupe key, the read
 // state where the writer gave one, then idKey and id, which name the report. Nothing else is done
@@ -880,128 +864,9 @@ func onceCommitted(ctx context.Context, fn func()) {
 // is acknowledged and the next one on the durable proceeds.
 func (r *outbox) unfamiliarReason(ctx context.Context, exception listenerwire.RoleLaneException, idKey, id string) {
 	onceCommitted(ctx, func() {
-		const line = "outbox notice report of a reason this daemon does not know: nothing is queued again and nothing ends"
-		if exception.ReadState == nil {
-			r.log.Warn(line, "reason", exception.Reason, "key", exception.DedupeKey, "topic", exception.OriginalTopic, idKey, id)
-			return
-		}
-		r.log.Warn(line, "reason", exception.Reason, "key", exception.DedupeKey, "topic", exception.OriginalTopic,
-			"read_state", *exception.ReadState, idKey, id)
+		r.readStateLog(exception.ReadState).Warn("outbox notice report of a reason this daemon does not know: nothing is queued again and nothing ends",
+			"reason", exception.Reason, "key", exception.DedupeKey, "topic", exception.OriginalTopic, idKey, id)
 	})
-}
-
-// The reasons a stored notice gives for a message Envoy kept and did not deliver
-// (intake.KeptNotice): lost, expired, or refused by the session it reached. Envoy's
-// bus.KeptExpiryFinalReasonLost, KeptExpiryFinalReasonExpired and
-// KeptExpiryFinalReasonRecipientRefused name them, which this module cannot import.
-const (
-	storedLost             = "lost"
-	storedExpired          = "expired"
-	storedRecipientRefused = "recipient_refused"
-)
-
-// settleStoredNotice applies a notice Envoy stored for this project's daemon (intake.KeptNotice)
-// inside its fact transaction, which marked the notice's complete id processed before it
-// (intake.ApplyFact): the notice applies once by that id, however often it is delivered, and its
-// effect commits before its message is acknowledged. As a report of an earlier listener does
-// (rehold), it acts only on a notice of this daemon's outbox to an architect of this project
-// (exceptionNotice), and it decides by the notice's reason alone:
-//
-//   - lost: the message is queued again as a forward that failed is (reholdNotice), with its
-//     copies, their delays and the line of the copy it queues;
-//   - expired, recipient_refused: the notice ends as the last copy of a re-hold ends (endNotice),
-//     with no copy and one warning line;
-//   - any other reason, a later writer's: one line names it (unfamiliarReason), and nothing else
-//     is done; the fact commits, so the message is acknowledged and the next notice proceeds.
-//
-// A notice of a reason it knows about any other send of this daemon's own writes one warning line
-// and applies nothing (unsettledOwnSend).
-//
-// The read state the notice carries never selects an outcome: absent, `unknown`, a value this
-// daemon does not know and the empty string all take the reason's, a notice an import or a
-// recovery left uncertain the same as any other, and a present value is named beside the reason
-// on the outcome's line.
-func (r *outbox) settleStoredNotice(ctx context.Context, stored intake.KeptNotice) error {
-	if r.supervisor == nil {
-		return errors.New("stored notice settlement has no claim supervisor")
-	}
-	reported, ok, err := r.exceptionNotice(ctx, stored.Exception)
-	if err != nil {
-		return fmt.Errorf("read whether this daemon published the notice of stored notice %s: %w", stored.ID, err)
-	}
-	if !ok {
-		r.unsettledOwnSend(ctx, stored)
-		return nil
-	}
-	switch reason := stored.Exception.Reason; reason {
-	case storedLost:
-		return r.reholdNotice(ctx, reported, reason, stored.Exception.RecipientSession)
-	case storedExpired, storedRecipientRefused:
-		return r.endNotice(ctx, reported, reason, "outbox notice ended undelivered: Envoy reported it "+reason,
-			fmt.Sprintf("not delivered: its stored notice ended it (%s)", reason))
-	}
-	r.unfamiliarReason(ctx, stored.Exception, "notice", stored.ID)
-	return nil
-}
-
-// daemonKeyPrefixes open the dedupe keys this daemon sends role messages under: an outbox row's
-// (record.OutboxPublishKey, and record.OutboxKey of a release before it), the answer loop's
-// (answerloop's answerDedupePrefix) and an update ask's (record.UpdateAskKey). A stored notice's
-// body keeps the key of the message as the daemon sent it, so the key begins with one.
-var daemonKeyPrefixes = []string{"legion-outbox:", "legion-answer:", "legion-update-ask:"}
-
-// unsettledOwnSend logs, once (onceCommitted), a stored notice of a reason the daemon knows that
-// exceptionNotice does not settle and whose dedupe key is of this daemon's own send
-// (daemonKeyPrefixes): an outbox notice to the controller or another lane, an answer, an update ask,
-// or an architect's notice whose key is past store.PublishedNoticeKeyRetention. Only an architect's
-// notice within that retention is queued again, so this one applies nothing. The line names the
-// dedupe key, the reason and the lane, the issue and kind where the summary names them as the
-// outbox's notices do, the read state where its writer gave one, and the notice's complete id. A
-// notice of any other key, or of a reason the daemon does not know, writes nothing.
-func (r *outbox) unsettledOwnSend(ctx context.Context, stored intake.KeptNotice) {
-	exception := stored.Exception
-	switch exception.Reason {
-	case storedLost, storedExpired, storedRecipientRefused:
-	default:
-		return
-	}
-	if !slices.ContainsFunc(daemonKeyPrefixes, func(prefix string) bool { return strings.HasPrefix(exception.DedupeKey, prefix) }) {
-		return
-	}
-	kind, issue, named := parseNoticeSummary(exception.PayloadSummary)
-	onceCommitted(ctx, func() {
-		const line = "stored notice of this daemon's own send that it does not settle: nothing is queued again and nothing ends"
-		key, reason, lane, readState := exception.DedupeKey, exception.Reason, exception.OriginalTopic, exception.ReadState
-		switch {
-		case named && readState != nil:
-			r.log.Warn(line, "key", key, "reason", reason, "lane", lane, "issue", issue, "kind", kind, "read_state", *readState, "notice", stored.ID)
-		case named:
-			r.log.Warn(line, "key", key, "reason", reason, "lane", lane, "issue", issue, "kind", kind, "notice", stored.ID)
-		case readState != nil:
-			r.log.Warn(line, "key", key, "reason", reason, "lane", lane, "read_state", *readState, "notice", stored.ID)
-		default:
-			r.log.Warn(line, "key", key, "reason", reason, "lane", lane, "notice", stored.ID)
-		}
-	})
-}
-
-// storedNotices is the workflow's handler of the notices Envoy stores for this daemon, which the
-// intake's kept durable delivers (intake.KeptNotice): it settles each through the workflow's outbox
-// inside the notice's fact transaction (outbox.settleStoredNotice), and passes over every other
-// fact. The handlers are built before the outbox is attached (workflowRuntime.attach), and the
-// consumers run only after it; a notice the outbox could not reach yet fails, and its message is
-// delivered again.
-type storedNotices struct{ w *workflowRuntime }
-
-func (h storedNotices) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
-	stored, ok := fact.(intake.KeptNotice)
-	if !ok {
-		return intake.Result{}, nil
-	}
-	if h.w.outbox == nil {
-		return intake.Result{}, errors.New("a stored notice reached the workflow before its outbox was attached")
-	}
-	return intake.Result{}, h.w.outbox.settleStoredNotice(ctx, stored)
 }
 
 // releaseWaiting makes due at once every notice waiting for a later attempt that goes to one of

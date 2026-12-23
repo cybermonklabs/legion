@@ -1071,7 +1071,20 @@ acts only on a notice whose original message is a notice its own outbox sent to 
 its project, and by the reason alone. For `lost` it queues its notice again, as it does after a
 forward the listener could not make (`delivery_failed`), with the same delays and the same limit
 on copies. For `expired` and `recipient_refused` it queues nothing and ends its notice undelivered
-with one warning, `outbox notice ended undelivered: Envoy reported it <reason>`. A reason it does
+with one warning, `outbox notice ended undelivered: Envoy reported it <reason>`. A `lost` notice,
+or an exception on `notifications.envoy.exceptions.notifications.role.>` that would queue a copy,
+whose original message names a negative count of copies sent queues nothing either, and ends its
+notice with one warning, `outbox notice not re-held: it names a negative count of copies sent`.
+The daemon keeps the key it published each architect's notice under for 7 days, past Envoy's
+72-hour stream, since a `lost` notice can come after the stream has dropped the message; a notice
+whose key it no longer keeps is not one it settles. A `lost`, `expired` or `recipient_refused`
+notice about a send of the daemon's own that it does not settle, whose dedupe key begins
+`legion-outbox:`, `legion-answer:` or `legion-update-ask:`, applies nothing and writes one
+warning, `stored notice of this daemon's own send that it does not settle: nothing is queued again
+and nothing ends`. That warning names the notice's dedupe key, its reason and its lane, the issue
+and kind where its summary names them, and its read state where it carries one. Such a send is an
+outbox notice to the controller or to another lane, an answer, an update ask, or an architect's
+notice whose key is past those 7 days; a notice of any other key writes nothing. A reason it does
 not know is logged once at warning, `outbox notice report of a reason this daemon does not know:
 nothing is queued again and nothing ends`, with the reason and the original message's dedupe key;
 nothing else happens, and the notice is acknowledged, so the next one goes on. An exception on

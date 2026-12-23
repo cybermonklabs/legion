@@ -1,6 +1,6 @@
 package daemon
 
-//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestTheDaemonQueuesACopyForALostNoticeAndEndsAnExpiredOne, TestTheDaemonLogsAndAcksAnUnknownReasonOnTheStoredSubject, TestTheDaemonReadStateDoesNotChangeNoticeOutcome, TestTheDaemonAppliesAStoredExpiryNoticeOnce, TestTheDaemonAcknowledgesAStoredControllerNoticeWithNoLine, TestTheDaemonQueuesTheCopyOfALostNoticeWhoseKeyWasKept100HoursAgo and TestAStoredNoticeOfTheDaemonsOwnSendThatItDoesNotSettleWarnsOnce publish the notices internal/bus's TestWriteTheKeptDaemonNoticeFixture writes (storedNoticeNamed, os.ReadFile, ../../../contracts/fixtures/role-notices)
+//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestTheDaemonQueuesACopyForALostNoticeAndEndsAnExpiredOne, TestTheDaemonLogsAndAcksAnUnknownReasonOnTheStoredSubject, TestTheDaemonReadStateDoesNotChangeNoticeOutcome, TestTheDaemonAppliesAStoredExpiryNoticeOnce, TestTheDaemonAcknowledgesAStoredControllerNoticeWithNoLine, TestTheDaemonQueuesTheCopyOfALostNoticeWhoseKeyWasKept100HoursAgo, TestAStoredNoticeOfTheDaemonsOwnSendThatItDoesNotSettleWarnsOnce, TestAStoredLostNoticeReadsItsArchitectInsideItsFact and TestAStoredLostNoticeOfANegativeCountOfCopiesEndsWithOneWarning publish the notices internal/bus's TestWriteTheKeptDaemonNoticeFixture writes (storedNoticeNamed, os.ReadFile, ../../../contracts/fixtures/role-notices)
 
 import (
 	"bytes"
@@ -25,11 +25,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -103,12 +106,15 @@ const storedNoticeProject = "INFRA"
 // storedNoticeRig is the daemon of storedNoticeProject reading its stored notices: its intake's
 // consumers on a real NATS server's notification stream, applying each fact on the outbox's own
 // Postgres, and the workflow's handler of stored notices (storedNotices) settling each through that
-// outbox, whose clock stands still. The architect of INFRA-12 holds its role, live and ready on
-// its session; the architect of INFRA-13 has no claim. The rig's log, the intake's and the
-// outbox's, is JSON, read back by its fields.
+// outbox, whose clock stands still. The claim supervisor reads a claim it holds no machine of from
+// the store on that same pool, claims, as the daemon's does. The architect of INFRA-12 holds its
+// role, live and ready on its session; the architect of INFRA-13 has no claim. The rig's log, the
+// intake's and the outbox's, is JSON, read back by its fields.
 type storedNoticeRig struct {
 	t      *testing.T
 	pool   *store.Pool
+	claims *store.Store
+	sup    *supervisor
 	url    string
 	admin  jetstream.JetStream
 	stream jetstream.Stream
@@ -129,18 +135,17 @@ func newStoredNoticeRig(t *testing.T) *storedNoticeRig {
 	if err != nil {
 		t.Fatalf("read the notification stream: %v", err)
 	}
+	testdb.RequireUnderBazel(t)
+	claims := testpg.CloneStore(t, "legion_outbox_test")
 	sup, _ := newOutboxSupervisor(t, "infra", t.TempDir())
-	token, err := claim.NewToken("infra", "INFRA-12", claim.RoleArchitect)
-	if err != nil {
-		t.Fatalf("the architect token of INFRA-12: %v", err)
-	}
-	if _, _, _, err := sup.Create(t.Context(), supervise.Claim{Token: token, Project: "infra", Tree: "INFRA-12", Issue: "INFRA-12",
+	sup.store = claims
+	logs := &syncBuffer{}
+	log := slog.New(slog.NewJSONHandler(logs, nil))
+	r := &storedNoticeRig{t: t, pool: claims.Pool(), claims: claims, sup: sup, url: url, admin: admin, stream: stream, logs: logs, clock: time.Now()}
+	if _, _, _, err := sup.Create(t.Context(), supervise.Claim{Token: storedArchitect(t, "INFRA-12"), Project: "infra", Tree: "INFRA-12", Issue: "INFRA-12",
 		Role: claim.RoleArchitect, State: supervise.StateWorking, Session: "ses_infra_architect"}, ""); err != nil {
 		t.Fatalf("create the architect claim of INFRA-12: %v", err)
 	}
-	logs := &syncBuffer{}
-	log := slog.New(slog.NewJSONHandler(logs, nil))
-	r := &storedNoticeRig{t: t, pool: isolatedOutboxPool(t), url: url, admin: admin, stream: stream, logs: logs, clock: time.Now()}
 	r.runner = &outbox{log: log, pool: r.pool, dispatchProject: storedNoticeProject, project: "infra", records: record.NewStore(),
 		supervisor: sup, now: func() time.Time { return r.clock }}
 	r.spec = intake.ConsumerSpec{Project: storedNoticeProject, AckWait: time.Second, NakDelay: 25 * time.Millisecond, Logger: log,
@@ -163,6 +168,23 @@ func newStoredNoticeRig(t *testing.T) *storedNoticeRig {
 // handler is the workflow's handler of stored notices, with the rig's outbox attached.
 func (r *storedNoticeRig) handler() intake.Handler {
 	return storedNotices{w: &workflowRuntime{outbox: r.runner}}
+}
+
+// storedArchitect is the token of issue's architect in storedNoticeProject.
+func storedArchitect(t *testing.T, issue string) claim.Token {
+	t.Helper()
+	token, err := claim.NewToken("infra", issue, claim.RoleArchitect)
+	if err != nil {
+		t.Fatalf("the architect token of %s: %v", issue, err)
+	}
+	return token
+}
+
+// storedArchitectTopic is the role topic of issue's architect, in the form that names
+// storedNoticeProject.
+func storedArchitectTopic(t *testing.T, issue string) string {
+	t.Helper()
+	return notify.RoleTopicPrefix + storedNoticeProject + "." + string(storedArchitect(t, issue))
 }
 
 // connect is a connection of the daemon's own to the rig's server, as a boot opens one.
@@ -237,6 +259,17 @@ func (r *storedNoticeRig) acknowledged(last uint64) {
 	testwait.Eventually(r.t, fmt.Sprintf("%s acknowledging every stored notice through stream sequence %d", r.keptConsumer(), last), func() bool {
 		info := r.keptInfo()
 		return info.AckFloor.Stream >= last && info.NumPending == 0 && info.NumAckPending == 0
+	})
+}
+
+// acknowledgedOrDeliveredAgain is acknowledged that also ends once the kept durable delivers a
+// notice again, as it does one whose handling failed, so such a notice fails the test at its
+// redelivery rather than at the test's deadline.
+func (r *storedNoticeRig) acknowledgedOrDeliveredAgain(last uint64) {
+	r.t.Helper()
+	testwait.Eventually(r.t, fmt.Sprintf("%s acknowledging every stored notice through stream sequence %d or delivering one again", r.keptConsumer(), last), func() bool {
+		info := r.keptInfo()
+		return info.NumRedelivered > 0 || info.AckFloor.Stream >= last && info.NumPending == 0 && info.NumAckPending == 0
 	})
 }
 
@@ -440,8 +473,8 @@ func TestTheDaemonLogsAndAcksAnUnknownReasonOnTheStoredSubject(t *testing.T) {
 	r.run(r.connect(), r.handler())
 	r.acknowledged(last)
 
-	if info := r.keptInfo(); info.NumRedelivered != 0 {
-		t.Errorf("%s delivered %d notices again, want each acknowledged at its first delivery", r.keptConsumer(), info.NumRedelivered)
+	if info := r.keptInfo(); info.Delivered.Consumer != 2 {
+		t.Errorf("%s made %d deliveries of the 2 notices, want each acknowledged at its first delivery", r.keptConsumer(), info.Delivered.Consumer)
 	}
 	logged := slices.DeleteFunc(r.lines(), func(line map[string]any) bool { return line["reason"] != "a_later_reason" })
 	if len(logged) != 1 || logged[0]["key"] != "legion-outbox:71" || logged[0]["notice"] != later.NatsMsgID {
@@ -471,16 +504,20 @@ type storedOutcome struct {
 
 // The read state a stored notice carries never selects its outcome. Of otherwise equal notices,
 // each its own outbox row, an expired notice with the read state absent, unknown, a value this
-// daemon does not know and the empty string, and the unknown-state notices of a recovered
-// unsettled admission and a rebuilt orphan, each ends: no copy, one warning line. A lost notice of
-// each of the same forms is queued again: one copy, due at once, and one info line. The notice the
-// copy carries is the original strict one, with no read state inside it. Each outcome's line names
-// the read state as the producer wrote it, a present empty string included, and none where it
-// wrote none.
+// daemon does not know, the empty string and a value holding a NUL, and the unknown-state notices
+// of a recovered unsettled admission and a rebuilt orphan, each ends: no copy, one warning line. A
+// lost notice of each of the same forms is queued again: one copy, due at once, and one info line.
+// The notice the copy carries is the original strict one, with no read state inside it. Each
+// outcome's line names the read state as the producer wrote it, a present empty string included
+// and a NUL kept as a NUL, and none where it wrote none.
 func TestTheDaemonReadStateDoesNotChangeNoticeOutcome(t *testing.T) {
 	t.Parallel()
 	r := newStoredNoticeRig(t)
 	forms := []string{"", "-read-state-unknown", "-read-state-unfamiliar", "-read-state-empty", "-recovered-unsettled", "-rebuilt-orphan"}
+	holdingANUL := map[string]struct{ id, key string }{
+		"expired": {"role-expired:01a26a0e-7c41-7d2f-9b8e-000000000066:9f1b3d5a7c0e2486", "legion-outbox:66"},
+		"lost":    {"role-expired:01a26a0e-7c41-7d2f-9b8e-000000000067:2b4d6f8a0c1e3579", "legion-outbox:67"},
+	}
 	var last uint64
 	byReason := map[string][]storedNoticeCase{}
 	for _, reason := range []string{"expired", "lost"} {
@@ -489,6 +526,13 @@ func TestTheDaemonReadStateDoesNotChangeNoticeOutcome(t *testing.T) {
 			byReason[reason] = append(byReason[reason], c)
 			last = r.publish(c)
 		}
+		named := holdingANUL[reason]
+		c := storedNoticeNamed(t, reason).with(t, reason+", its read state holding a NUL", named.id, func(body *listenerwire.RoleLaneException) {
+			state := "a\x00b"
+			body.DedupeKey, body.ReadState = named.key, &state
+		})
+		byReason[reason] = append(byReason[reason], c)
+		last = r.publish(c)
 	}
 	r.run(r.connect(), r.handler())
 	r.acknowledged(last)
@@ -797,8 +841,8 @@ func TestAStoredNoticeOfTheDaemonsOwnSendThatItDoesNotSettleWarnsOnce(t *testing
 	r.run(r.connect(), r.handler())
 	r.acknowledged(last)
 
-	if info := r.keptInfo(); info.NumRedelivered != 0 {
-		t.Errorf("%s delivered %d notices again, want each acknowledged at its first delivery", r.keptConsumer(), info.NumRedelivered)
+	if info := r.keptInfo(); info.Delivered.Consumer != uint64(len(rows)) {
+		t.Errorf("%s made %d deliveries of the %d notices, want each acknowledged at its first delivery", r.keptConsumer(), info.Delivered.Consumer, len(rows))
 	}
 	for _, row := range rows {
 		body := row.c.body(t)
@@ -833,5 +877,129 @@ func TestAStoredNoticeOfTheDaemonsOwnSendThatItDoesNotSettleWarnsOnce(t *testing
 	}
 	if n := r.givenUp(); n != 0 {
 		t.Errorf("the intake kept %d failure records of the notices, want none", n)
+	}
+}
+
+// A stored lost notice reads, inside its fact transaction, what decides its copy: the claim of an
+// architect the supervisor holds no machine of, which it reads from the store, and, for an
+// architect the project release stopped whose tree lingers, the records that say whether the
+// daemon's next boot starts it, its issue's and its tree's. Each read joins the notice's fact
+// transaction, so the notice applies at its first delivery and is not given up. The architect
+// whose retired claim the supervisor evicted has not said it is ready, so its notice is queued
+// again after the first re-send delay. The project-released architect of a lingering tree, its
+// root's, which left the workflow when the tree closed, or a member's still in the workflow, stopped
+// with its finished tree, so its notice is not queued again and one line says so. Each row is a
+// daemon of its own, so a notice whose handling fails is the one its durable delivers again.
+func TestAStoredLostNoticeReadsItsArchitectInsideItsFact(t *testing.T) {
+	t.Parallel()
+	const root, member = "INFRA-15", "INFRA-16"
+	// lingers records root's tree closed and lingering, member still in the workflow under it, and
+	// gives issue's architect a claim the project release stopped, which the supervisor holds.
+	lingers := func(t *testing.T, r *storedNoticeRig, issue string) {
+		t.Helper()
+		until := r.clock.Add(time.Hour)
+		putOutboxIssue(t, r.pool, r.runner.records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Project: storedNoticeProject, Tree: root, Title: "Root", Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until})
+		putOutboxIssue(t, r.pool, r.runner.records, record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Project: storedNoticeProject, Tree: root, Parent: new(root), Title: "Member", Phase: phase.Planning, Generation: 1, Status: "in_progress"})
+		if _, _, err := createPinnedForTest(t, r.sup, t.Context(), supervise.Claim{Token: storedArchitect(t, issue), Project: "infra", Tree: root, Issue: issue,
+			Role: claim.RoleArchitect, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByProjectRelease}, ""); err != nil {
+			t.Fatalf("create the project-released architect claim of %s: %v", issue, err)
+		}
+	}
+	const stopped = "outbox notice not re-held: its architect stopped with its finished tree"
+	// The lingering trees' notices are of no person's decision: a stopped tree's architect has none
+	// to hand the controller (parkDecision), so the notice's line is its only one.
+	for _, row := range []struct {
+		name, id, issue, kind, payload, key string
+		seed                                func(t *testing.T, r *storedNoticeRig)
+		copies                              []storedCopy
+		line                                string
+	}{
+		{name: "lost to an architect whose retired claim the supervisor evicted", id: "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000062:5a1c9e3b7d2f4068",
+			issue: "INFRA-14", kind: "design-approved", payload: `{"kind":"design-approved","version":3}`, key: "legion-outbox:62",
+			seed: func(t *testing.T, r *storedNoticeRig) {
+				t.Helper()
+				evicted := storedArchitect(t, "INFRA-14")
+				if err := r.claims.PutClaim(t.Context(), supervise.Claim{Token: evicted, Project: "infra", Tree: "INFRA-14", Issue: "INFRA-14",
+					Role: claim.RoleArchitect, Generation: 1, State: supervise.StateRetired}); err != nil {
+					t.Fatalf("store the retired architect claim of INFRA-14: %v", err)
+				}
+				loadRetiredMachine(t, r.sup, evicted)
+				if _, held := r.sup.supervisedMachine(evicted); held {
+					t.Fatalf("the supervisor holds the machine of the retired claim %s, want it evicted", evicted)
+				}
+			},
+			copies: []storedCopy{{issue: "INFRA-14", notice: record.Notice{Kind: "design-approved", Version: 3, Resends: 1, ResendOf: 62}, of: 62, due: noticeReholdDelays[0]}},
+			line:   "outbox notice re-held: the listener could not forward it to its architect's session"},
+		{name: "lost to the project-released architect of a lingering tree's root", id: "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000063:8e2a4c6f0b1d3957",
+			issue: root, kind: "tree-stalled", payload: `{"kind":"tree-stalled"}`, key: "legion-outbox:63",
+			seed: func(t *testing.T, r *storedNoticeRig) { t.Helper(); lingers(t, r, root) }, line: stopped},
+		{name: "lost to the project-released architect of a lingering tree's member", id: "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000064:3d7b1f5a9c0e2468",
+			issue: member, kind: "tree-stalled", payload: `{"kind":"tree-stalled"}`, key: "legion-outbox:64",
+			seed: func(t *testing.T, r *storedNoticeRig) { t.Helper(); lingers(t, r, member) }, line: stopped},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newStoredNoticeRig(t)
+			row.seed(t, r)
+			c := storedNoticeNamed(t, "lost").with(t, row.name, row.id, func(body *listenerwire.RoleLaneException) {
+				body.OriginalTopic, body.PayloadSummary, body.Payload, body.DedupeKey = storedArchitectTopic(t, row.issue), row.kind+" on "+row.issue, row.payload, row.key
+			})
+			last := r.publish(c)
+			r.run(r.connect(), r.handler())
+			r.acknowledgedOrDeliveredAgain(last)
+
+			if info := r.keptInfo(); info.Delivered.Consumer != 1 {
+				t.Errorf("%s made %d deliveries of the notice, want it acknowledged at its first delivery", r.keptConsumer(), info.Delivered.Consumer)
+			}
+			if copies := r.copiesOf(rowOf(t, c)); !reflect.DeepEqual(copies, row.copies) {
+				t.Errorf("queued %+v, want %+v", copies, row.copies)
+			}
+			if lines := r.keyed("INFO", row.key); len(lines) != 1 || lines[0]["msg"] != row.line || lines[0]["reason"] != storedLost {
+				t.Errorf("wrote the lines %v, want one %q naming the reason lost", lines, row.line)
+			}
+			if warnings := r.keyed("WARN", row.key); len(warnings) != 0 {
+				t.Errorf("wrote the warnings %v, want none", warnings)
+			}
+			if got := r.processed(); !slices.Equal(got, []string{c.NatsMsgID}) {
+				t.Errorf("the stored notices marked processed are %q, want its id %q", got, c.NatsMsgID)
+			}
+			if n := r.givenUp(); n != 0 {
+				t.Errorf("the intake kept %d failure records of the notice, want none", n)
+			}
+		})
+	}
+}
+
+// A stored lost notice whose notice names a negative count of copies sent, under a key of a release
+// before, which no published-key read checks, names no delay of the re-send schedule
+// (noticeReholdDelays): it ends undelivered with one warning naming the count, queues no copy, and
+// is acknowledged at its first delivery, and the daemon goes on.
+func TestAStoredLostNoticeOfANegativeCountOfCopiesEndsWithOneWarning(t *testing.T) {
+	t.Parallel()
+	r := newStoredNoticeRig(t)
+	c := storedNoticeNamed(t, "lost").with(t, "lost, its notice naming -1 copies sent", "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000065:6c0e2a4b8d1f3579",
+		func(body *listenerwire.RoleLaneException) {
+			body.Payload, body.DedupeKey = `{"kind":"design-approved","version":3,"resends":-1}`, "legion-outbox:65"
+		})
+	last := r.publish(c)
+	r.run(r.connect(), r.handler())
+	r.acknowledged(last)
+
+	if info := r.keptInfo(); info.Delivered.Consumer != 1 {
+		t.Errorf("%s made %d deliveries of the notice, want it acknowledged at its first delivery", r.keptConsumer(), info.Delivered.Consumer)
+	}
+	if warnings := r.keyed("WARN", "legion-outbox:65"); len(warnings) != 1 || warnings[0]["msg"] != "outbox notice not re-held: it names a negative count of copies sent" ||
+		warnings[0]["reason"] != storedLost || warnings[0]["resends"] != float64(-1) {
+		t.Errorf("wrote the warnings %v, want one saying its notice names a negative count of copies sent, naming the reason lost and -1", warnings)
+	}
+	if copies := r.copies(); len(copies) != 0 {
+		t.Errorf("queued %+v, want no copy", copies)
+	}
+	if got := r.processed(); !slices.Equal(got, []string{c.NatsMsgID}) {
+		t.Errorf("the stored notices marked processed are %q, want its id %q", got, c.NatsMsgID)
+	}
+	if n := r.givenUp(); n != 0 {
+		t.Errorf("the intake kept %d failure records of the notice, want none", n)
 	}
 }

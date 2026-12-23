@@ -400,6 +400,26 @@ func TestANoticeIsQueuedAgainAtMostThreeTimes(t *testing.T) {
 	}
 }
 
+// A report whose notice names a negative count of copies sent names no delay of the re-send
+// schedule (noticeReholdDelays): the notice ends undelivered with one warning naming the count, no
+// copy is queued, and rehold answers no error, so the subscription goes on.
+func TestAReportOfANoticeOfANegativeCountOfCopiesEndsItWithOneWarning(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	var logged bytes.Buffer
+	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: record.NewStore(), supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	report := laneReport{"evt-negative", "delivery_failed", "notifications.role.legion-legion-legion-1-architect", "pull-request-missing on LEGION-2",
+		record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Resends: -1}, "legion-outbox:7", "ses_live"}
+	if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
+		t.Fatalf("rehold: %v", err)
+	}
+	if got := queuedNotices(t, pool); len(got) != 0 ||
+		strings.Count(logged.String(), `level=WARN msg="outbox notice not re-held: it names a negative count of copies sent"`) != 1 || !strings.Contains(logged.String(), " resends=-1") {
+		t.Fatalf("queued %v, log %q; want no copy and one warning naming the count -1", got, logged.String())
+	}
+}
+
 // confirmedAnswer is the error notify.HTTPPublisher returns for the 504 of a listener that
 // confirms a role message before it answers (packages/envoy/cmd/listener/confirmed.go), naming
 // reason and the holder it forwarded to.

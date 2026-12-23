@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -214,14 +215,14 @@ func (r *outbox) bootStartComing(ctx context.Context, held supervise.ClaimView) 
 // inRunningTree checks whether issue is in the workflow and its tree runs, as the boot requires
 // (workflow's startReleaseStopped). Both releaseStoppedInRun and bootStartComing use this read.
 // A queued or lingering tree does not run. Neither does a tree with no recorded root.
-// The root, lifecycle and design gate are read in one read-only transaction (record.TreeRunning).
-// An issue out of the workflow needs no read.
+// The root, lifecycle and design gate are read in one transaction that only reads
+// (pg.ReadOptions, record.TreeRunning). An issue out of the workflow needs no read.
 func (r *outbox) inRunningTree(ctx context.Context, issue record.Issue) (bool, error) {
 	if !record.InWorkflow(issue) {
 		return false, nil
 	}
 	var runs bool
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactWith(ctx, r.pool, pg.ReadOptions(ctx), func(ctx context.Context, tx pgx.Tx) error {
 		root, err := r.records.Issue(ctx, tx, issue.Tree)
 		if err != nil || root == nil {
 			return err
@@ -237,14 +238,15 @@ func (r *outbox) inRunningTree(ctx context.Context, issue record.Issue) (bool, e
 // leftToTaskRestart is whether the daemon's next boot leaves the claim of role on issue, an issue
 // in the workflow, to the restart of its stopped task: the workflow's one rule of that
 // (workflow.LeftToTaskRestart, which the boot's start and bootLeaves read too), read in a
-// transaction of its own, for the wait of a delivery for such a claim (bootStartComing). The rule
-// reads nothing of an issue no stop of its task holds, so no transaction is opened for one.
+// transaction that only reads (pg.ReadOptions), for the wait of a delivery for such a claim
+// (bootStartComing). The rule reads nothing of an issue no stop of its task holds, so no
+// transaction is opened for one.
 func (r *outbox) leftToTaskRestart(ctx context.Context, issue record.Issue, role claim.Role) (bool, error) {
 	if !record.HeldFor(issue, record.HoldTaskStopped) {
 		return false, nil
 	}
 	var left bool
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactWith(ctx, r.pool, pg.ReadOptions(ctx), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		left, err = workflow.LeftToTaskRestart(ctx, r.records, tx, issue, role)
 		return err
@@ -257,11 +259,11 @@ func (r *outbox) leftToTaskRestart(ctx context.Context, issue record.Issue, role
 // bootStartsOutOfWorkflow is whether the daemon's next boot starts token's claim of role on issue,
 // an issue the workflow has taken out, once the project release stopped it: the workflow's one rule
 // of that (workflow.OutOfWorkflowStartOf, which the boot's start and bootLeaves read too), read in
-// a transaction of its own at the outbox's clock, for the wait of a delivery for such a claim
-// (bootStartComing).
+// a transaction that only reads (pg.ReadOptions) at the outbox's clock, for the wait of a delivery
+// for such a claim (bootStartComing).
 func (r *outbox) bootStartsOutOfWorkflow(ctx context.Context, issue record.Issue, token claim.Token, role claim.Role) (bool, error) {
 	var starts bool
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactWith(ctx, r.pool, pg.ReadOptions(ctx), func(ctx context.Context, tx pgx.Tx) error {
 		start, err := workflow.OutOfWorkflowStartOf(ctx, r.records, tx, issue, token, role, r.now())
 		starts = start.Starts()
 		return err

@@ -104,6 +104,17 @@ func ParseOutboxKey(key string) (id int64, createdAt time.Time, ok bool) {
 	return parseRowAt(rest)
 }
 
+// AnswerKeyPrefix begins the dedupe key the answer loop publishes a question it forwards to a role
+// under, legion-answer:<question id>.
+const AnswerKeyPrefix = "legion-answer:"
+
+// IsDaemonSendKey says whether key is a dedupe key this daemon sends a role message under: an
+// outbox row's (OutboxPublishKey, and OutboxKey of a release before it), the answer loop's
+// (AnswerKeyPrefix) or an update ask's (UpdateAskKey).
+func IsDaemonSendKey(key string) bool {
+	return strings.HasPrefix(key, outboxKeyPrefix) || strings.HasPrefix(key, AnswerKeyPrefix) || strings.HasPrefix(key, updateAskKeyPrefix)
+}
+
 // rowAt is the part of a key that names a row and its created_at:
 // <row>:<createdAt in integer microseconds since the epoch> (OutboxPublishKey, UpdateAskKey).
 func rowAt(row int64, createdAt time.Time) string {
