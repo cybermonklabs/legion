@@ -186,11 +186,6 @@ func (r *idleWakeRig) quietExcept(token claim.Token) {
 	}
 }
 
-// awaitUnownedPass waits for a whole pass of the release of a pod no claim owns
-// (releaseUnownedPods, which the daemon runs at each of the rig's ticks) to decide the issue's pod
-// after the call. Each pass writes one line for the pod, whether it keeps the pod or releases it
-// (releaseUnownedPod). The pass that writes the first such line after the call may have read the
-// pod before it, so the wait ends at the second, whose pass began once the first had ended.
 func (r *idleWakeRig) awaitUnownedPass(issue idleRigIssue) {
 	r.t.Helper()
 	decided := func() int {
@@ -204,18 +199,6 @@ func (r *idleWakeRig) awaitUnownedPass(issue idleRigIssue) {
 	})
 }
 
-// A pod built before a role of the issue's plan is kept until the idle release of a pod no claim
-// holds (releaseUnownedPod) or the pod's update round ends it: the start of the role waits on its
-// row and makes no claim, so no launch replaces the pod with the issue's disk under it.
-//
-//  1. A stopped role's work stays while the start waits: for three of the rig's ticks the pod
-//     keeps its uid, no release is marked, the served issue names the checker in
-//     startWaitsForPod, and no claim of the checker exists.
-//  2. After the idle period, that release takes the pod, and the checker starts in a new pod.
-//     That release has the pod's launcher read the disk first, so the pod is made quiet only once
-//     its launcher is connected to the restarted daemon: a read made before then fails, and a
-//     failed read keeps the pod for an hour (pods.DeclineUnreadRetry).
-//  3. An operator's suspension keeps the pod past the idle period and is told once.
 func TestAPodBuiltBeforeARoleIsKeptUntilMainsRuleOrItsRoundEndsIt(t *testing.T) {
 	t.Parallel()
 	waiting := func(t *testing.T, rig *idleWakeRig, issue idleRigIssue) {

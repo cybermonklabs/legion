@@ -43,21 +43,6 @@ func bothApps(owners ...string) appOwnersSource {
 
 type roleOwners struct{ implementer, reviewer, controller []string }
 
-// A launch's addressing names the installed owners for which the role's container holds
-// a directory. Each token reaches every repository held by its installation there, including
-// repositories outside this project's work.
-//
-// An owner whose lease GitHub refuses is still in the installations the bundle read, and the
-// bundle holds no directory for it. The alias directory a resolving rename puts in the bundle is
-// the other way round, a directory for an account the App is not installed on. Neither is
-// named. The runtimes differ in what is read: a tmux pane holds its own role's bundle, while
-// under Kubernetes a role's owners are read for both Apps of its pod (sandbox.PodAppRoles), as
-// the drift check reads the pod, so an owner the other App is not installed on, or one the other
-// App's mint left out, is not named, whichever App the role runs as. The project controller's pod holds the
-// review App alone and answers alike under both runtimes. The owners an App was read installed on
-// come from the boot's proof of its key first (proveAppKeys, appauth.Installed.RecordProof) and
-// then from its last bundle; until either has read every App the container's directories come
-// from, there is no read to report and the answer is none.
 func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *testing.T) {
 	t.Parallel()
 	moved := ghrepo.MustRenames(ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion"))
@@ -199,9 +184,6 @@ func TestAppOwnersOfAPlanRoleAreItsAppsOwners(t *testing.T) {
 	}
 }
 
-// A claim's issue and role choose the default directory and App, not a list of repositories.
-// An architect, implementer and reviewer each receive every installed owner's directory even
-// when no project records or pull requests have been read.
 func TestClaimBundlesIncludeAllInstalledOwnersWithoutReadingProjectRepositories(t *testing.T) {
 	t.Parallel()
 	installed := appauth.NewInstalled()
@@ -244,10 +226,6 @@ func (c countedOwners) InstalledOwners(_ context.Context, role appauth.AppRole) 
 	return c.owners, nil
 }
 
-// Under github_apps.one_app_for_both_roles the boot's key proof reads the one App's installations
-// once, as the implement App's, and records that read for both roles, so a launch of a role of
-// either App names the owners that App is installed on from the first launch. With two Apps it
-// reads each.
 func TestTheKeyProofReadsOneAppOnceAndRecordsItForBothRoles(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {

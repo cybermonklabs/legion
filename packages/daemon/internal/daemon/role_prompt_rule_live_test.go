@@ -1,66 +1,5 @@
 //go:build e2e
 
-// Every role composition runs a real Oh My Pi process. Check each process's prompt file for its own
-// guidance, read the size of its composed role text from that file, and send each workflow role a
-// task and check its address in the model request. scripts/e2e/role-prompt-rule.sh builds this
-// driver with `-tags e2e`.
-//
-// Where this proof reads the prompt, and why it reads it there. It reads the prompt from what the
-// process itself was started with: the Oh My Pi process's own command line, /proc/<pid>/cmdline,
-// and the file its one `--append-system-prompt` word names. The pid the claim's locator carries is
-// the `legion worker-shim`'s (parseLocalIncarnation, over the incarnation
-// localruntime_live_test.go's launch mints), and the shim starts Oh My Pi as a child rather than
-// exec'ing into it (internal/shim/shim.go's exec.Command), so the proof walks /proc for the child
-// of that shim whose argv[0] is LEGION_OMP_PATH and reads that child. Reading the shim's own argv
-// would pass a shim that dropped or rewrote the prompt, which is not what this proof claims. The
-// argv is NUL-separated, and the word after `--append-system-prompt` is the path of the file that
-// holds the whole prompt the agent runs under: Oh My Pi reads a value with no newline as a path
-// and appends the file's contents, and the launch writes that file before the process starts and
-// never while it runs (runtime.WriteSystemPrompt).
-//
-// A separate snapshot from the driver's embedded prompts identifies each role's guidance: the
-// current catalog, independent of project configuration. This checks which artifact
-// reaches the real process without pinning its words or filenames. The composed size of a role is
-// the bytes of its process's prompt file before the parts the launch puts after the role text
-// (runtime.ComposePrompt: the repository's role file, the addressing and the deployment's
-// instructions), which the identity check holds to the launch's own spec.
-//
-// The daemon is the whole daemon: run, the function `legion start` calls, through this package's
-// own whole-daemon harness (startDaemonLogging) over the live-proof fixture (live_proof_test.go).
-// Each pane is a real `omp --mode rpc` under the real `legion worker-shim`, started by
-// localruntime_live_test.go, since a Legion pod on a worker image from before
-// dispatch://INFRA-3257 carries no tmux, with this checkout's `@sjawhar/pi-envoy` and
-// `@sjawhar/pi-legion` in an Oh My Pi profile of the run's own. What stands in is the model
-// endpoint, the daemon's GitHub, which holds no role file of the issues' repository, and the
-// project listing of the daemon's Dispatch board, which names no default repository: each pane
-// talks to one HTTP stand-in of the driver's own (newPaneStandin, claim_compaction_live_test.go),
-// which answers every turn with one short message.
-//
-// The seed is one tree, so that the daemon starts seven panes of seven compositions: the tree's
-// root architect and the planner of the same issue, which stands in planning; the architect of a
-// child, which stands in planning too; and the implementer, the tester, the reviewer and the merger
-// of four more children, each in its role's phase. The daemon launches the project's controller
-// itself (`controller: daemon`), the eighth. Each architect's claim is seeded with no task (a
-// child's architect's start carries none, and this seed gives the root's none); each other worker's
-// carries the task its phase's start left pending, because a start writes the relaunch and the task
-// together (workflow's StartOrOwe) and a slotted worker holding no task at all is the state
-// admission repairs (internal/admit/admit.go's resumeSlottedWorkers), which would deliver a task of
-// its own instead. No child has a planner's claim or a phases row, so that repair starts no other
-// pane.
-//
-// The other six compositions have no launch of the daemon's. The controller an operator starts in
-// a terminal is `legion controller start`'s (ControllerPromptPaths(false)): the daemon boots again
-// under `controller: operator`, and the checkout's `legion controller start` runs at a
-// pseudo-terminal of the proof's own, as an operator runs it, and the proof reads the Oh My Pi it
-// starts. The sub-owner of each of the five roles a task's `owner` can name has no launch path at
-// this head (prompts.Composer.ComposeSubOwner, which no launch path calls; claim.RoleSubOwner builds
-// no claim token): for each the proof starts an Oh My Pi process the way the launches start one,
-// `omp --mode rpc --append-system-prompt <file>`, with the file holding the composition the
-// composer gives, reads it back from that process alike, and the last step names that departure.
-//
-// This proof writes no role prompt file of its own. An operator's prompt file below the state
-// directory is a launch's whole role prompt (specs.rolePromptPaths), so a seed that wrote one would
-// launch every pane on that literal and the composed prompts would reach no process at all.
 package daemon
 
 import (
@@ -153,11 +92,6 @@ const (
 	startedByProof      = "this proof (no launch path at this head)"
 )
 
-// TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive checks each process's prompt file
-// for its role guidance and address, and prints its composed size. A workflow role's
-// model request must carry its address. The child architect's address names the architect of the
-// root.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive(t *testing.T) {
 	fixtureenv.Live(t)

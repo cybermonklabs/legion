@@ -9,9 +9,6 @@ import (
 	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A core-owned wait for an agent writes its await_agent effect id to plan_tasks.agent_wait_effect
-// through KeepWaitedStart, and the start after the wait (SetStepWait to none) clears it. A legacy
-// wait (one the workflow core does not own) keeps it 0, so the legacy hand-on treats it as before.
 func TestACoreOwnedAgentWaitKeepsItsEffectIdOnTheTask(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
@@ -39,7 +36,6 @@ func TestACoreOwnedAgentWaitKeepsItsEffectIdOnTheTask(t *testing.T) {
 	})
 }
 
-// A legacy wait for an agent (one the workflow core does not own) keeps the marker 0.
 func TestALegacyAgentWaitKeepsTheMarkerZero(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()

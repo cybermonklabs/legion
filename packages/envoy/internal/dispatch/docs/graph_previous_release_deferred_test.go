@@ -11,25 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// A version this build leaves to its block-index reconciliation reaches the store although a pod
-// of the release before this one indexes it first, and the census reaches zero.
-//
-// A version of more blocks than a write indexes in its own request leaves its blocks owed
-// (deferBlockIndexBlocks): migration 0122's trigger sets document_block_versions.version null,
-// the mark every release reads and drains. During a roll a pod of the release before this one can
-// take the block-index lease first and index that version. It writes every block row and every
-// link row naming no node and sets the version, and it states nothing in the store, which it
-// knows nothing of. Were the null version the write's only mark, this build's reconciliation
-// would find nothing owed after that, and the census would refuse every one of those rows for
-// naming no node until someone ran the backfill, which nothing tells anyone to do. The write
-// therefore sets this build's own mark beside it (store_owed_at, oweDocumentIndex), which that
-// release neither reads nor clears, and this build's drain of the mark names every row's node and
-// states what each row projects (refs.IndexBlocks).
-//
-// The test writes such a version through this build's request path, lets the stand-in for the
-// previous release's block index (indexVersionAsThePreviousRelease, which
-// TestALinkThePreviousReleaseAddsAfterTheBackfillReachesTheStore drives through its version
-// write) index it first, and then drives this build's reconciliation until nothing is owed.
 func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)

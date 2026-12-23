@@ -15,8 +15,6 @@ import (
 
 const claimDraws = 64
 
-// ClaimFrom is Claim with each address drawn from draw rather than LoopbackIP, so a test can
-// choose the address a claim meets: one a live process holds, or one that is not up.
 func ClaimFrom(dir string, owner int, draw func() net.IP) (string, error) {
 	if err := ownClaimDir(dir); err != nil {
 		return "", err
@@ -178,7 +176,6 @@ func holderRuns(path string) bool {
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
-// Release removes owner's claim on host, and leaves a claim another process holds.
 func Release(dir, host string, owner int) error {
 	directory, err := lockClaimDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {

@@ -1,14 +1,5 @@
 //go:build odatrace
 
-// Package forcedorder holds the forced-order rows' servers and holds across the plan's three
-// topologies, for the session consumers' rows (internal/bus), the listener durable's (cmd/listener)
-// and the protocol's (consumernames), on the hooked nats-server scripts/forced-order.sh builds. It
-// is built only under the odatrace tag those rows carry, which the hooked server's measurement
-// hooks need (internal/testnats/hooks.go).
-//
-// On a cluster a consumer's state write is held on every member that stores the consumer, and every
-// member restarts together, so whichever replica leads after the restart holds the late write: no
-// leader needs pinning.
 package forcedorder
 
 import (
@@ -28,21 +19,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Topology is where a row's stream lives: Members servers, the stream at Replicas copies.
 type Topology struct {
 	Name     string
 	Members  int
 	Replicas int
 }
 
-// Topologies are the plan's three: one copy, an R1 cluster and R3.
 var Topologies = []Topology{
 	{Name: "one copy", Members: 1, Replicas: 1},
 	{Name: "an R1 cluster", Members: 3, Replicas: 1},
 	{Name: "R3", Members: 3, Replicas: 3},
 }
 
-// Servers are a row's hooked servers in its topology.
 type Servers struct {
 	Topology Topology
 	Servers  []*testnats.Server
@@ -51,11 +39,6 @@ type Servers struct {
 	Hooks    *testnats.Hooks
 }
 
-// Start starts topo's servers, with the hooks armed. On a server whose new cluster's first meta
-// leader needs every member's vote (electsOnEveryVote), a cluster's members keep their stores in
-// memory (testnats.StartClusterOnMemoryFilesystem), so a node's slow disk cannot split that
-// election past the rows' deadline. A lone server, and a cluster of any other version, keeps its
-// stores on disk.
 func Start(t *testing.T, topo Topology) *Servers {
 	t.Helper()
 	s := &Servers{Topology: topo}
@@ -77,29 +60,12 @@ var electsOnEveryVote = map[string]bool{"2.15.4": true}
 
 var clampsStartToReplicaLast = map[string]bool{"2.10.29": true}
 
-// ClampsStartToReplicaLast reports whether the linked nats-server's replicas clamp a consumer's
-// start sequence to their own last stream sequence plus one (clampsStartToReplicaLast).
 func ClampsStartToReplicaLast() bool { return clampsStartToReplicaLast[natsserver.VERSION] }
 
 var findsNoUnappliedConsumer = map[string]bool{"2.15.4": true}
 
-// InfoFindsAnUnappliedConsumer reports whether the linked nats-server answers the info of a
-// consumer whose assignment no member has applied (findsNoUnappliedConsumer). It switches a row
-// that holds every member's apply of a new consumer (testnats.MetaApply) past its create's wait
-// between the two orders that hold can make: where it is true, the call settles the create with
-// an info that finds the candidate, unled; where it is false, the info answers not found, the call
-// retires the candidate and creates a fresh one, and the held candidate is applied after all.
 func InfoFindsAnUnappliedConsumer() bool { return !findsNoUnappliedConsumer[natsserver.VERSION] }
 
-// AwaitEveryCopyStored is the wait a row makes before each create by start sequence on a server
-// whose replicas clamp such a start (ClampsStartToReplicaLast): it reads stream's last sequence on
-// conn, from the stream's leader, and waits until every copy of stream stores it
-// (testnats.Cluster.AwaitStreamStored). Without it a replica that has not yet stored the stream's
-// last messages when it creates the consumer starts it at its own last sequence plus one, and once
-// it leads the consumer delivers from there: messages before the start again, never fewer, which a
-// row's exact assertion reads as a failure (nats-server's, not the protocol's). It waits for
-// nothing on one copy, and nothing on a server that takes the start as the create gives it
-// (v2.15.4), whose rows keep creating while a replica lags.
 func (s *Servers) AwaitEveryCopyStored(t *testing.T, conn *natsgo.Conn, stream string) {
 	t.Helper()
 	if !ClampsStartToReplicaLast() || s.Topology.Replicas < 2 {
@@ -116,25 +82,8 @@ func (s *Servers) AwaitEveryCopyStored(t *testing.T, conn *natsgo.Conn, stream s
 	s.Cluster.AwaitStreamStored(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, stream, s.Topology.Replicas, info.State.LastSeq)
 }
 
-// RemovalApplied bounds how long RemoveFromOutside reads a removed consumer before the cluster
-// answers that it is gone; its wait for every member to apply the removal
-// (testnats.Cluster.AwaitMetaApplied) is bounded by the test's deadline instead.
 const RemovalApplied = 10 * time.Second
 
-// RemoveFromOutside deletes consumer name of stream on conn as the server's inactivity removal
-// would, and returns once the removal is applied, before the row's code reads the consumer: every
-// row that removes a consumer from outside removes it here. On a cluster the delete answers once the
-// consumer's own leader has applied the removal, and the other members, the meta leader among them,
-// apply it later. Until the meta leader has, no member of an R1 cluster answers the consumer's info
-// at all, so a read the code sends once, as a registration's read of its current is, waits out its
-// whole bound (internal/bus's
-// TestForcedOrderARegistrationAfterAnOutsideRemovalReadsTheConsumerOnceTheMetaLeaderAppliedTheRemoval),
-// and until each replica has, that replica can still answer the info. So the consumer is read until
-// the cluster answers that it is gone, which only a meta leader that has applied the removal
-// answers, within RemovalApplied, and then every running member is waited for to apply it. Each
-// read is sent again while no member answers it (testnats.ReadAgain), so one send the server leaves
-// unanswered does not take the rest of RemovalApplied. opts set the JetStream context of the delete,
-// its wait among them, as each row's own delete set it.
 func (s *Servers) RemoveFromOutside(t *testing.T, conn *natsgo.Conn, stream, name string, opts ...natsgo.JSOpt) {
 	t.Helper()
 	js, err := conn.JetStream(opts...)
@@ -164,19 +113,6 @@ func (s *Servers) RemoveFromOutside(t *testing.T, conn *natsgo.Conn, stream, nam
 	}
 }
 
-// HoldTheMetaLeaderBeforeTheRemoval forces, on an R1 cluster, the order a removal from outside
-// meets before RemoveFromOutside waits: the delete of consumer is answered by the member that stores
-// it once that member has applied the removal (nats-server v2.15.4 processClusterDeleteConsumer),
-// and the meta leader, another member, applies it later. Until it does, no member answers a read of
-// the consumer (jsConsumerInfoRequest: the storing member holds no assignment of it any more, and
-// the meta leader holds the assignment of a group it is no member of), so a read the code sends once
-// waits out its whole bound. It moves the meta leader off the storing member if it leads
-// (testnats.Cluster.MoveMetaLeader), holds the meta leader before it applies the assignment of a
-// decoy consumer it creates on conn, which comes before the removal in the meta group's log, and
-// lets it go once the meta leader's API worker has taken a second read of consumer, which only a
-// removal that reads the consumer again sends. It answers the hold, which the caller requires
-// released once the code's read is answered (a hold never let go means the order was not forced),
-// and a count of the meta leader's reads of consumer since the hold.
 func (s *Servers) HoldTheMetaLeaderBeforeTheRemoval(t *testing.T, conn *natsgo.Conn, stream, consumer string) (*testnats.Hold, func() int) {
 	t.Helper()
 	if s.Cluster == nil || s.Topology.Replicas != 1 {
@@ -226,12 +162,6 @@ func (s *Servers) HoldTheMetaLeaderBeforeTheRemoval(t *testing.T, conn *natsgo.C
 	return meta, reads
 }
 
-// Hosts are the servers that store consumer on stream: the lone server, or the members its cluster
-// information names, its leader and its replicas, read on conn. A consumer created a moment ago can
-// answer its info before its replica group has formed, with no cluster information or no leader,
-// so Hosts reads it again until the group names a leader and every replica the topology stores, to
-// the shared wait's give-up (testwait.Until). Each read is sent again while no member answers it
-// (testnats.ReadAgain): a new group's info can draw no answer at all.
 func (s *Servers) Hosts(t *testing.T, conn *natsgo.Conn, stream, consumer string) []*testnats.Server {
 	t.Helper()
 	if s.Cluster == nil {
@@ -280,8 +210,6 @@ func (s *Servers) hostsOf(ctx context.Context, js natsgo.JetStreamContext, reads
 	return hosts, ""
 }
 
-// StoredState is consumer's state on stream as srv's o.dat holds it, or nil while there is none or
-// it does not decode (nats-server v2.10.29 writes o.dat in place).
 func StoredState(t *testing.T, srv *testnats.Server, stream, consumer string) *natsserver.ConsumerState {
 	t.Helper()
 	buf, err := os.ReadFile(filepath.Join(srv.StoreDir(), "jetstream", "$G", "streams", stream, "obs", consumer, "o.dat"))
@@ -298,8 +226,6 @@ func StoredState(t *testing.T, srv *testnats.Server, stream, consumer string) *n
 	return state
 }
 
-// AwaitStoredFloor waits, to the shared wait's give-up (testwait.Until), for consumer's o.dat to
-// hold ack floor floor on every host.
 func (s *Servers) AwaitStoredFloor(t *testing.T, conn *natsgo.Conn, stream, consumer string, floor uint64) {
 	t.Helper()
 	for _, srv := range s.Hosts(t, conn, stream, consumer) {
@@ -310,16 +236,11 @@ func (s *Servers) AwaitStoredFloor(t *testing.T, conn *natsgo.Conn, stream, cons
 	}
 }
 
-// Store is one host's store of a consumer, by its generation there.
 type Store struct {
 	Server *testnats.Server
 	Gen    uint64
 }
 
-// Stores are consumer's stores, one per host: each host's latest store of consumer once it has
-// loaded one. A follower that has not applied the consumer's assignment yet loads its store later
-// than the hosts that answered the create, so Stores reads each host's store.loaded events until
-// there is one, to the shared wait's give-up (testwait.Until).
 func (s *Servers) Stores(t *testing.T, conn *natsgo.Conn, stream, consumer string) []Store {
 	t.Helper()
 	var stores []Store
@@ -333,14 +254,11 @@ func (s *Servers) Stores(t *testing.T, conn *natsgo.Conn, stream, consumer strin
 	return stores
 }
 
-// Held is one hold per store of a consumer.
 type Held struct {
 	Stores []Store
 	holds  []*testnats.Hold
 }
 
-// HoldWrites arms, on every store of consumer, the hold at point of the state write that carries
-// ack floor floor.
 func (s *Servers) HoldWrites(t *testing.T, conn *natsgo.Conn, point testnats.Point, stream, consumer string, floor uint64) Held {
 	t.Helper()
 	held := Held{Stores: s.Stores(t, conn, stream, consumer)}
@@ -353,7 +271,6 @@ func (s *Servers) HoldWrites(t *testing.T, conn *natsgo.Conn, point testnats.Poi
 	return held
 }
 
-// Reached waits for every hold, and logs each.
 func (h Held) Reached(t *testing.T) {
 	t.Helper()
 	for _, hold := range h.holds {
@@ -361,8 +278,6 @@ func (h Held) Reached(t *testing.T) {
 	}
 }
 
-// HoldNewer arms, on every one of stores' servers, the hold at point of a consumer store of stream
-// newer than that server's store: the replacement's.
 func (s *Servers) HoldNewer(point testnats.Point, stream string, stores []Store) []*testnats.Hold {
 	var holds []*testnats.Hold
 	for _, store := range stores {
@@ -372,9 +287,6 @@ func (s *Servers) HoldNewer(point testnats.Point, stream string, stores []Store)
 	return holds
 }
 
-// AwaitNewerWrites waits, on every one of stores' servers, for the first completed state write
-// after mark of a consumer store of stream newer than that server's store: the replacement's own,
-// made before the held one lands.
 func (s *Servers) AwaitNewerWrites(t *testing.T, mark int, stream string, stores []Store) {
 	t.Helper()
 	for _, store := range stores {
@@ -383,7 +295,6 @@ func (s *Servers) AwaitNewerWrites(t *testing.T, mark int, stream string, stores
 	}
 }
 
-// ReleaseAndLand releases every hold of held and waits for each held write to finish.
 func (s *Servers) ReleaseAndLand(t *testing.T, held Held) {
 	t.Helper()
 	mark := s.Hooks.Mark()
@@ -397,10 +308,6 @@ func (s *Servers) ReleaseAndLand(t *testing.T, held Held) {
 	}
 }
 
-// Restart stops every server and starts them again on their stores, waits for a cluster to be
-// ready, and answers a new connection of the test's own (testnats.Connect does not reconnect) on
-// which stream answers and every stream of the account is settled (consumersReady). On a cluster it
-// has the recovered Raft groups vote while it waits (campaign).
 func (s *Servers) Restart(t *testing.T, stream string) *natsgo.Conn {
 	t.Helper()
 	for _, srv := range s.Servers {

@@ -122,31 +122,6 @@ func conflictDeliveries(t *testing.T, pool *pgxpool.Pool) []record.ConflictDeliv
 	return deliveries
 }
 
-// Tasks a, which merges, and b, which does not, of LEGION-208 each have a pull request whose head
-// conflicts with main, and a's step is the reviewer's while b's are the implementer's and the
-// tester's (otherRoleIssue). Each row acts for b alone, through a fact of one of b's roles, and
-// leaves a's #42 as it was:
-//   - b's step enters testing at its head while the ask of implementing stands
-//     (mergeForwardOnEntry): the tester's round withdraws b's implementer's ask, naming #45, and
-//     holds nobody (withdrawUnowed), and b's record keeps that ask, made in implementing,
-//     withdrawn;
-//   - the ready of the tester, b's held worker, holds it again for b's head (holdSentWorker);
-//   - the ready of the implementer's launch 2, which owes the ask made in testing while b stands at
-//     its tester's step, asks it again for b's head at that launch (askAgain);
-//   - the failure of the implementer's claim names the merge of b's head as owed to it, and the
-//     tester as held for it (owedAskClause);
-//   - b's tester's fail moves b back into implementing, which drops b's ask alone
-//     (mergeForwardOnEntry);
-//   - the ready of the implementer's launch 2, which owns the notice of each conflict delivered at
-//     launch 1 while b stands at its implementer's step, tells it b's conflict on #45 again at that
-//     launch (conflictNoticesAtLaunch);
-//   - the executor's fence of b's queued notice answers b's #45 (ConflictNoticeAt);
-//   - the end of that notice's delivery at launch 2 records it on b's #45 (ConflictNoticeEnded).
-//
-// The fault it catches is a reader of the issue's pull request, which is the pull request of the
-// task that merges (its controls: each of the eight readers reading the pull request on the
-// issue's own branch, so each row withdraws, holds, asks, names, drops, tells, fences or ends on
-// a's #42, or on nothing, and a's record changes where a row writes it).
 func TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	askedInImplementing, askedInTesting := ownTaskAsk(phase.Implementing), ownTaskAsk(phase.Testing)
@@ -272,16 +247,6 @@ func TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest(t *testing.T) 
 	})
 }
 
-// A retry of a task held for a failed claim starts its worker told the pull request of its own
-// task: task a, `implementer`, runs at its step, task b, `reviewer`, runs at its review, and c,
-// `tester`, which needs both, waits. b took the branch legion/LEGION-208.b, whose pull request is
-// #45, and a the issue's own, whose pull request is #42, which stepRoot seeds on that branch. The
-// claim of b's reviewer fails: b is held at its review and a runs on. The owner's retry releases b
-// and starts its reviewer again, told b's #45.
-//
-// The fault it catches is a retry whose task is composed from the issue's pull request (its
-// control: scopePullRequest reading the pull request on the issue's own branch, under which the
-// reviewer is told a's #42).
 func TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
