@@ -274,17 +274,6 @@ func (r *acceptanceRig) told() (told, wakes int) {
 	return told, wakes
 }
 
-// The sweep mints an owner's silence for an architect idle past the bound over the open run of
-// its acceptance, past the bound too, keyed on that run: the real sweep (tellSilentPhaseWorkers),
-// on a clock moved past the bound, mints one fact naming LEGION-1's architect, and none for
-// LEGION-2's, whose issue holds no open run, or LEGION-4's, whose own session says it waits on
-// background work. The same sweep before the bound has passed mints none for the owner. A later
-// run of LEGION-1's acceptance, with the owner still silent, is a fact under another id. A phase
-// worker's silence is minted as before.
-//
-// The control: tellSilentPhaseWorkers with its append of a silent architect to the owners dropped,
-// and the architect branch's continue kept, skips every architect's claim and mints the tester's
-// fact alone.
 func TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
@@ -393,12 +382,6 @@ func TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance(t *testing.T) {
 	}
 }
 
-// The release of the owner's pod while its acceptance waits arms the owner's backstop, as a
-// release arms a phase worker's at its phase, and the backstop's fire, with the owner silent past
-// the bound, queues exactly one owner-step and the wake of the owner's claim.
-//
-// The control: armBackstops with its accepting branch deleted arms no backstop for an architect,
-// so the owner has none and nothing wakes it.
 func TestAReleasedOwnersAcceptanceIsWokenAndToldAgain(t *testing.T) {
 	t.Parallel()
 	base := time.Now().UTC().Truncate(time.Second)
@@ -415,15 +398,6 @@ func TestAReleasedOwnersAcceptanceIsWokenAndToldAgain(t *testing.T) {
 	}
 }
 
-// A store the release before wrote holds LEGION-208 at the default acceptance:owner, whose
-// owner's pod that release released with no backstop and no queued notice, in two rows: an issue
-// with plan rows, and an issue of a run with no plan rows. After the boot, on a clock moved past
-// the bound, the first wake tick arms the owner's backstop, and its fire queues exactly one
-// owner-step and the wake of the owner's claim, with no act of the operator. The next tick adds
-// nothing.
-//
-// The controls: the boot with no repair of a missing backstop leaves the owner with nothing that
-// wakes it; and an owner-step sent only on plan rows fails the row of no plan rows.
 func TestAnOwnerReleasedByTheReleaseBeforeIsWokenAndToldOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -497,19 +471,6 @@ func TestAnOwnersBackstopDoesNotMatchAnotherClaimOfItsRole(t *testing.T) {
 	}
 }
 
-// An owner's launch tells its acceptance again only to a session that was not told it. The mark
-// of whom the owner-step reached (record.Store.MarkOwnerStepTold, which the outbox writes at the
-// publish by ownerToldMark) names the owner's session ses-owner at launch 1. Then:
-//
-//   - a ready of launch 2 in the same session, a relaunch that resumed it, tells nothing;
-//   - a ready in a fresh session is told the acceptance once;
-//   - a ready of a launch that does not resume the session told, where the mark names a launch
-//     and no session, is told once, and a ready of the launch the mark names tells nothing;
-//   - the launch after the operator's retry of the failed owner is told once, whatever session it
-//     resumes, since the failure forgets the mark (workflow's forgetOwnerTold).
-//
-// The control: a catch-up that reads no mark tells every launch, the one that resumed the session
-// told among them.
 func TestALaunchTellsTheOwnersAcceptanceAgainOnlyToASessionNotToldIt(t *testing.T) {
 	t.Parallel()
 	base := time.Now().UTC().Truncate(time.Second)
@@ -610,16 +571,6 @@ const noRoundCountMigration = 20261217084908
 
 const ownerPlanSelectionMigration = 20261221115720
 
-// A database the release before wrote, filled by plain SQL in the columns of that release, holds
-// one issue at accepting on the default steps and another at retro, each with its open run that
-// an earlier release started with no agent. It boots on this release (Store.Migrate applies the
-// told migration, the step runs' migration, 20261207052831, which names each run's claim, and
-// 20261210084214 and 20261215102522 after it), and each issue goes on: the silent pass queues the accepting issue's owner-step;
-// the test then marks it told on the new columns, as the outbox does at a publish
-// (record.Store.MarkOwnerStepTold), and the root architect's sign_off takes the accepting issue to its retro;
-// the other issue's implementer moves it back to implementing, a new start that resets the told columns.
-// The control: the same database booted with no told migration fails the mark, whose columns it
-// lacks.
 func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

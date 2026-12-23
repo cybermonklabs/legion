@@ -44,6 +44,14 @@ filegroup(
 
 # keep
 filegroup(
+    name = "delivery_promise_model_reads",
+    testonly = True,
+    srcs = _MANIFEST_READS + ["matrix-leg.sh"],
+    visibility = ["//packages/envoy/modelreplay/deliverypromise:__pkg__"],
+)
+
+# keep
+filegroup(
     name = "role_epoch_model_reads",
     testonly = True,
     srcs = _MANIFEST_READS + [

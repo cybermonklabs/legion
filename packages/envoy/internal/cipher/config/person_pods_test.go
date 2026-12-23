@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// personPodsEnv is namedIssuersEnv with engineering and research of the second cluster as role
-// namespaces, the cluster's API server and the account the broker reads it as, the person domain,
-// and the directory account that reads the roster groups.
 func personPodsEnv() map[string]string {
 	e := namedIssuersEnv()
 	maps.Copy(e, map[string]string{
@@ -22,8 +19,6 @@ func personPodsEnv() map[string]string {
 	return e
 }
 
-// TestPersonPodSettingsLoad: the rosters and the cluster settings beside them load as given, the
-// API server's URL without its trailing slash.
 func TestPersonPodSettingsLoad(t *testing.T) {
 	e := personPodsEnv()
 	e["BROKER_PERSON_POD_API"] = "https://central.cluster.example/"
@@ -43,12 +38,6 @@ func TestPersonPodSettingsLoad(t *testing.T) {
 	}
 }
 
-// TestPersonPodSettingsRefuseWhatTheyCannotServe: each setting a roster needs, missing, refuses the
-// boot naming it, and so does each setting the rosters do not hold, given alone; an issuer
-// BROKER_K8S_OIDC_ISSUER does not hold, two issuers, an issuer name beside one bare issuer URL, an
-// API server URL that is no https URL or holds a path, an account that is no user-managed Google
-// service account, a service agent, or an account a secret binds, a roster of the namespace trial
-// and a roster entry not of the form each refuse it naming the setting.
 // If this test fails because it is brittle, delete it.
 func TestPersonPodSettingsRefuseWhatTheyCannotServe(t *testing.T) {
 	for _, row := range []struct {
@@ -99,7 +88,6 @@ func TestPersonPodSettingsRefuseWhatTheyCannotServe(t *testing.T) {
 	}
 }
 
-// onlyCluster takes the person pods' settings out of e but setting.
 func onlyCluster(e map[string]string, setting string) {
 	for _, name := range []string{"BROKER_PERSON_ROSTER_GROUPS", "BROKER_PERSON_POD_ISSUER", "BROKER_PERSON_POD_API", "BROKER_PERSON_POD_ACCOUNT"} {
 		if name != setting {
@@ -108,11 +96,6 @@ func onlyCluster(e map[string]string, setting string) {
 	}
 }
 
-// TestNoOtherSettingNamesThePersonLoginService: the service every person's pod logs in as is no
-// login, no bound service and no owner a secret may name, so a BROKER_SERVICE_LOGINS,
-// BROKER_SERVICES or BROKER_VM_SERVICES entry naming it refuses the boot, with person pods and
-// without them. Each row's control is the same entry naming another service, which loads, so the
-// refusal is the name's.
 // If this test fails because it is brittle, delete it.
 func TestNoOtherSettingNamesThePersonLoginService(t *testing.T) {
 	const account = "system:serviceaccount:engineering:robot"
@@ -156,8 +139,6 @@ func TestNoOtherSettingNamesThePersonLoginService(t *testing.T) {
 	}
 }
 
-// TestThePersonDomainNeedsContainersOrPersonPods: BROKER_PERSON_DOMAIN alone refuses the boot,
-// naming both settings that need it; beside person pods, with no containers, it loads.
 // If this test fails because it is brittle, delete it.
 func TestThePersonDomainNeedsContainersOrPersonPods(t *testing.T) {
 	e := namedIssuersEnv()

@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 )
 
-// stubSMAPI answers GetSecretValue with out and err; its other Secrets Manager calls are an empty
-// Local's, which a Read never makes.
 type stubSMAPI struct {
 	*awstest.Local
 	out *secretsmanager.GetSecretValueOutput
@@ -28,8 +26,6 @@ func (s stubSMAPI) GetSecretValue(_ context.Context, _ *secretsmanager.GetSecret
 	return s.out, s.err
 }
 
-// stagedSecrets answers ListSecrets and DescribeSecret with one secret, dev/key, whose versions
-// carry stages; its other calls are an empty Local's.
 type stagedSecrets struct {
 	*awstest.Local
 	stages map[string][]string
@@ -43,10 +39,6 @@ func (s stagedSecrets) DescribeSecret(context.Context, *secretsmanager.DescribeS
 	return &secretsmanager.DescribeSecretOutput{Name: aws.String("dev/key"), ARN: aws.String(awstest.ARN("dev/key")), VersionIdsToStages: s.stages}, nil
 }
 
-// TestAWSListingNamesTheVersionGetSecretValueReads: List and Describe answer, as a Listing's
-// Version, the id of the version labelled AWSCURRENT in the stages each call already carries
-// (ListSecrets' SecretVersionsToStages, DescribeSecret's VersionIdsToStages), and "" for a secret
-// no version of which carries it.
 func TestAWSListingNamesTheVersionGetSecretValueReads(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
@@ -68,10 +60,6 @@ func TestAWSListingNamesTheVersionGetSecretValueReads(t *testing.T) {
 	}
 }
 
-// TestAWSListingIsUnfilledOnlyForATaggedSecretWithNoVersion: a Secrets Manager listing is Unfilled
-// only where the secret carries the create tag (CreateLabel, which `agent-secrets secret create`
-// never writes on AWS, whose create takes the value with the tags) and holds no version at all:
-// one without the tag, or with any version, is not.
 // If this test fails because it is brittle, delete it.
 func TestAWSListingIsUnfilledOnlyForATaggedSecretWithNoVersion(t *testing.T) {
 	ctx := context.Background()
@@ -103,10 +91,6 @@ func TestAWSReadReturnsErrNotFoundOnResourceNotFoundException(t *testing.T) {
 	}
 }
 
-// TestAWSReadReturnsErrNotFoundForASecretScheduledForDeletion pins that a secret deleted with a
-// recovery window, which GetSecretValue refuses as InvalidRequestException rather than
-// ResourceNotFoundException, reads as not in the store, both from Secrets Manager's own answer
-// and from a Local holding such a secret.
 func TestAWSReadReturnsErrNotFoundForASecretScheduledForDeletion(t *testing.T) {
 	scheduled := &types.InvalidRequestException{Message: aws.String("You can't perform this operation on the secret because it was marked for deletion.")}
 	if _, err := (awsstore.Store{Client: stubSMAPI{err: scheduled}}).Read(context.Background(), "arn:aws:secretsmanager:us-east-1:1:secret:deleting", secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
@@ -118,10 +102,6 @@ func TestAWSReadReturnsErrNotFoundForASecretScheduledForDeletion(t *testing.T) {
 	}
 }
 
-// TestEarliestPurgeIsTheOnePlaceDeletedDateIsRead pins Listing.EarliestPurge's reading of
-// DeletedDate: the moment the delete ran (measured against Secrets Manager) plus AWS's 7-day
-// minimum recovery window, the earliest the secret can be purged whatever window its delete used;
-// never plus 30. A secret not scheduled for deletion has none.
 func TestEarliestPurgeIsTheOnePlaceDeletedDateIsRead(t *testing.T) {
 	live := awstest.LocalSecret{Name: "dev/agent-secrets/live", Value: "v"}
 	deleting := awstest.LocalSecret{Name: "dev/agent-secrets/deleting", Value: "v", DeletedAt: new(time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC))}
@@ -135,9 +115,6 @@ func TestEarliestPurgeIsTheOnePlaceDeletedDateIsRead(t *testing.T) {
 	}
 }
 
-// TestAWSReadOfAValueThatIsNotTextIsErrValueNotText: a secret whose current value is SecretBinary
-// alone, or an empty SecretString, holds nothing the broker can hand a command, and Read answers
-// it as ErrValueNotText, never as a secret the store does not hold.
 func TestAWSReadOfAValueThatIsNotTextIsErrValueNotText(t *testing.T) {
 	for name, out := range map[string]*secretsmanager.GetSecretValueOutput{
 		"binary": {SecretBinary: []byte{0xff, 0x00}},

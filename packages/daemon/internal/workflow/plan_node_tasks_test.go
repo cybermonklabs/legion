@@ -28,18 +28,6 @@ func seededNode(key string, generation uint64, version int, tasks ...record.Plan
 		PlanDocument: &record.PlanDocument{ArtifactID: "plan-artifact", Version: version}, Tasks: tasks}
 }
 
-// The plan node of a run of several tasks holds each task of the plan, in task id order, with its
-// steps and the tasks it needs: Dispatch refuses a need that names a task its node does not hold,
-// and the daemon takes that refusal as final for the node's row. At the gate's opening of a plan
-// of two tasks, b needing a, the one node written holds a and b, b needing a. A later version taken
-// after the work started, which adds c needing b, writes the node again, whole, holding a, b and c.
-// At the gate's opening of the plan of tasks a to e, which starts a and b, the one node holds each
-// of the five with its needs. The node a hand-over's carry writes (WritePlan) of a run of two tasks
-// holds both.
-//
-// The fault it catches is a node that names one task of a plan of several, so a need of another
-// task names a task the node does not hold (its control: planNode filling in the first walk alone,
-// `for i, w := range walks[:1]`, under which each node holds a alone and empty tasks after it).
 func TestThePlanNodeHoldsEachTask(t *testing.T) {
 	t.Parallel()
 	t.Run("two tasks, b needing a, and a later version", func(t *testing.T) {
@@ -105,20 +93,6 @@ func TestThePlanNodeHoldsEachTask(t *testing.T) {
 	})
 }
 
-// A task the owner removes and recreates under the same slug starts over: its join attempt starts
-// below the old incarnation's, it inherits none of the old verdicts, its new verdict is stored under
-// its new block, and its first run is recorded under that block. That holds whether the daemon took
-// the version that removed it or only the later version that recreated it (plan.Task.Replaces). A
-// task Legion refuses to remove is never freed: a running or a done one, or one whose step ran,
-// which is implementation work (removalRefusal), here a stopped task the text edit set waiting
-// again. When the owner restores its block after the refused removal, Dispatch dates the block from
-// the restore, and the daemon takes the restored version with the task, its block ID, its attempt
-// and its pass unchanged (plan.CompareTasks), and keeps them at a later version once the task is
-// stopped. A text edit of the attested task before any of this keeps its block, its pass and its
-// attempt.
-//
-// So a recreated task never shares a generation with a run of the task it replaces, and StepID,
-// which hashes the generation, gives its runs records no earlier run holds.
 func TestRegisteringARecreatedTaskStartsItsAttestationAttemptOver(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]recreation{
@@ -281,11 +255,6 @@ func recreateTask(t *testing.T, c recreation) {
 	})
 }
 
-// The daemon's default plan gives its one task, default, a block ID of its own (defaultRows). An
-// owner's version that keeps the task default, here with new text while it runs, keeps that ID, so
-// the pass given on it stays its own, and so does a later version, whose run of `default` Dispatch
-// dates from the owner's first version. Its control: givenRows writing the owner's block ID over a
-// default plan's, under which the pass reads as another task's.
 func TestAnOwnersPlanKeepsTheDefaultTasksBlock(t *testing.T) {
 	t.Parallel()
 	pool, engine := migratedPool(t), returnEngine()
