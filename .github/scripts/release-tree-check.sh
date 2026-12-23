@@ -34,8 +34,6 @@ else
   _gh() { gh_wait_reset gh "$@"; }
 fi
 
-# Landing identity is distinct from test evidence. The trailers point to the
-# run to verify; they do not say the squash has the same tree as that run.
 train_landing_run() {
   git show -s --format=%B "$1" |
     GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C / interpret-trailers --parse --no-divider |
@@ -104,23 +102,22 @@ if [[ -n "$train_run" ]]; then
     .event' <<<"$named_run")
   [[ -z "$event" ]] || events+=("$event")
 fi
+run_fields='{id, headBranch: .head_branch, headSha: .head_sha,
+  checkSuiteId: .check_suite_id, runAttempt: .run_attempt}'
 for event in "${events[@]}"; do
-  if [[ "$event" == merge_group ]]; then
-    query="head_sha=$COMMIT_SHA"
-    match=".head_sha == \"$COMMIT_SHA\""
-  else
-    query="created=>=$since"
-    match=".head_commit.tree_id == \"$COMMIT_TREE\""
-  fi
   if [[ -n "$train_run" ]]; then
-    listed=$(jq -c '{id, headBranch: .head_branch, headSha: .head_sha,
-      checkSuiteId: .check_suite_id, runAttempt: .run_attempt}' <<<"$named_run")
+    listed=$(jq -c "$run_fields" <<<"$named_run")
   else
+    if [[ "$event" == merge_group ]]; then
+      query="head_sha=$COMMIT_SHA"
+      match=".head_sha == \"$COMMIT_SHA\""
+    else
+      query="created=>=$since"
+      match=".head_commit.tree_id == \"$COMMIT_TREE\""
+    fi
     listed=$(_gh api --paginate \
       "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?event=$event&status=success&$query&per_page=100" \
-      --jq ".workflow_runs[] | select(.event == \"$event\" and .conclusion == \"success\" and $match) |
-        {id, headBranch: .head_branch, headSha: .head_sha, checkSuiteId: .check_suite_id,
-         runAttempt: .run_attempt}")
+      --jq ".workflow_runs[] | select(.event == \"$event\" and .conclusion == \"success\" and $match) | $run_fields")
     listed=$(jq -c . <<<"$listed")
   fi
   while IFS= read -r run; do
