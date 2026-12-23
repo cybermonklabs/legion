@@ -74,7 +74,6 @@ with_tools_test(
         "//tools:tree",
         "//tools/models/cmd/models",
     ],
-    env_inherit = ["MODELS_TOOLS_DIR"],
     tags = [
         "cpu:16",
         "exclusive-if-local",
@@ -88,20 +87,10 @@ with_tools_test(
     ],
 )
 
-# The fit rule reads patch headers to tell whether a fault rebuilds the Lean model.
-filegroup(
-    name = "model_fault_patches",
-    srcs = glob(["testdata/mutants/*.patch"]),
-    visibility = ["//tools/models/internal/manifest:__pkg__"],
-)
-
 # keep
 filegroup(
     name = "manifest_paths",
-    srcs = [
-        "airlock.go",
-        ":model_fault_patches",
-    ] + glob([
+    srcs = ["airlock.go"] + glob([
         "lean/**",
         "testdata/fuzz/FuzzAirlock/**",
     ]),
