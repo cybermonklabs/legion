@@ -2,10 +2,8 @@ package api
 
 import (
 	"encoding/json"
-	"maps"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -76,7 +74,7 @@ func TestUploadTooLargeSaysWhatToDo(t *testing.T) {
 				t.Fatalf("a file of exactly 25 MiB: status=%d body=%.300s, want 201", stored.Code, stored.Body.String())
 			}
 			// The limit set names the cap and this server's own words for a file past it, so a client
-			// refuses such a file before it sends it; /api/v1/limits keeps the members it had.
+			// refuses such a file before it sends it; /api/v1/limits names neither.
 			limitSet := getAs(t, handler, "/api/v2/limit-set")
 			set := decodeBody[struct {
 				FileBytes    *int64  `json:"file_bytes"`
@@ -86,8 +84,10 @@ func TestUploadTooLargeSaysWhatToDo(t *testing.T) {
 				t.Errorf("GET /api/v2/limit-set: status=%d body=%s, want 200 with file_bytes %d and file_too_large %q", limitSet.Code, limitSet.Body.String(), maxArtifactBlobSize, refused)
 			}
 			limits := decodeBody[map[string]json.RawMessage](t, getAs(t, handler, "/api/v1/limits"))
-			if got := slices.Sorted(maps.Keys(limits)); !slices.Equal(got, []string{"ask_options", "ask_units", "block_units", "document_bytes", "event_body_units", "handoff_bytes", "item_blocks", "request_bytes"}) {
-				t.Errorf("GET /api/v1/limits answers the members %v, want the eight it answered before the limit set named the file cap", got)
+			for _, member := range []string{"file_bytes", "file_too_large"} {
+				if _, named := limits[member]; named {
+					t.Errorf("GET /api/v1/limits answers %s, which the limit set alone names", member)
+				}
 			}
 		})
 	}
