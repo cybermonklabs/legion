@@ -81,9 +81,9 @@ expect.extend(reportableJestDomMatchers());
 // under `bun test --timeout 200`. So a row's own deadline takes the flag's place whether it is
 // larger or smaller, and the waits below, which read the flag, would then end by a deadline the
 // row does not have. That is why no row or hook under `web/src` sets one, nor calls
-// `setDefaultTimeout`, but the eight rows of `useIssueDrafts.exploration.test.ts`: they share one
-// exploration that takes minutes, and wait on nothing else (that file and the note say why). What
-// lowering a flag would cut is every row of its command that sets none.
+// `setDefaultTimeout`, but the seven rows of `useIssueDrafts.exploration.test.ts`: they share
+// one exhaustive replay that uses no deadline-aware wait. Lowering the flag affects rows that
+// do not set a deadline of their own.
 //
 // The wait budget is set as each wait starts, from the row's own deadline. Every `waitFor` and
 // `findBy*` runs inside Testing Library's `asyncWrapper` and reads `asyncUtilTimeout` as the wait

@@ -639,17 +639,6 @@ The retry uses the real click's 15 s bound, capped by the remaining shared time,
 The bounds above are `clickBounds` in `e2e/settled.ts`, which every caller of the helpers takes unless it passes its own `ClickBounds`, as `openIssueDetails` passes on whatever it is given.
 The 250 ms watchdog margins are Playwright's time to report, not bounds, so no `ClickBounds` changes them.
 
-`e2e/issue-details.diagnostic.stub.e2e.ts` tests these helpers.
-Its rows run them on shorter bounds (`fast`): a tenth to a twentieth of the suite's for the clicks, judgment, probes, state reads and deadline (1 s clicks, 0.75 s judgment, 1.5 s probes, 0.1 s state reads and a 3.1 s deadline), and half its probe window (0.5 s). Each renderer hold or delay a row writes is reckoned from those bounds, so each row meets the failure a bound ends in a second or two rather than waiting out the suite's bound; the rows that time a failure also check that `clickBounds`' deadline leaves 5 s under the project's action timeout.
-From the repository root, build the prerequisites, then run that file:
-
-```bash
-cd packages/dispatch
-bun run build:contracts
-bun run build:web:test
-bunx playwright test --config e2e/playwright.config.ts --project=stub e2e/issue-details.diagnostic.stub.e2e.ts
-```
-
 ### The verified GitHub profile
 
 The verified GitHub specs (`verifiedGithubSpecs` in `e2e/configurations.ts`) run in the `DISPATCH_E2E_SIGNIN=oidc` two-process run above alone: `e2e/github-line-snippets.e2e.ts` (UI), `e2e/github-account-link.multiprocess.e2e.ts` (ACCOUNT), `e2e/github-snippet-cache.multiprocess.e2e.ts` (CACHE) and `e2e/github-bodies.multiprocess.e2e.ts` (BODIES).

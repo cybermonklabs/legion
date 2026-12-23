@@ -9,6 +9,7 @@ load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_LAYOUT_SPECS", "E2E_
 load(":e2e/import-closure.bzl", "e2e_import_closure")
 load(":e2e/population.bzl", "FULL_STUB_PROJECTS")
 load(":e2e/visual-runtime.bzl", "visual_runtime")
+load(":web-test-shards.bzl", "web_test_shards")
 load(":web_build.bzl", "dispatch_web_build")
 
 _LANE_LABELS = [
@@ -40,7 +41,17 @@ _WEB_TEST_PATTERNS = [
     "web/**/*.test.tsx",
 ]
 
-_INBOX_TEST = "web/src/features/inbox/Inbox.test.tsx"
+_INBOX_TESTS = [
+    "web/src/features/inbox/Inbox.test.tsx",
+    "web/src/features/inbox/Inbox.dismissed-window.test.tsx",
+]
+
+_INBOX_SEND_TESTS = [
+    "web/src/features/inbox/Inbox.send-order.test.ts",
+    "web/src/features/inbox/Inbox.held-send-order.test.ts",
+    "web/src/features/inbox/Inbox.pressed-send-order.test.ts",
+    "web/src/features/inbox/Inbox.own-send-focus.test.tsx",
+]
 
 _SIGN_OUT_TEST = "web/src/app-sign-out.test.tsx"
 
@@ -55,34 +66,27 @@ _WEB_DATA = _WEB_LANE_DATA + [
     "//packages/envoy/internal/dispatch/text:reads_dispatch",
 ]
 
+# Run the Inbox list and Dismissed window apart from the send matrices.
 bun_test(
     name = "bun_test_web_inbox",
     size = "medium",
-    timeout = "long",
-    srcs = [_INBOX_TEST],
-    bun_args = ["web/src/features/inbox/Inbox.test.tsx"],
+    srcs = _INBOX_TESTS,
+    bun_args = ["web/src/features/inbox"],
     data = _WEB_LANE_DATA,
     overlay = API_GENERATED,
     script = "test:web",
     tags = [
-        "cpu:1",
+        "cpu:2",
         "resources:memory:2800",
     ],
 )
 
 bun_test(
-    name = "bun_test_web_main",
+    name = "bun_test_web_inbox_send",
     size = "medium",
-    timeout = "long",
-    srcs = glob(
-        _WEB_TEST_PATTERNS,
-        exclude = [
-            _INBOX_TEST,
-            _SIGN_OUT_TEST,
-        ],
-    ),
-    bun_args = ["web/src"],
-    data = _WEB_DATA,
+    srcs = _INBOX_SEND_TESTS,
+    bun_args = ["web/src/features/inbox"],
+    data = _WEB_LANE_DATA,
     overlay = API_GENERATED,
     script = "test:web",
     tags = [
@@ -91,10 +95,20 @@ bun_test(
     ],
 )
 
+web_test_shards(
+    name = "bun_test_web_main",
+    files = glob(
+        _WEB_TEST_PATTERNS,
+        exclude = _INBOX_TESTS + _INBOX_SEND_TESTS + [_SIGN_OUT_TEST],
+    ),
+    data = _WEB_DATA,
+)
+
 test_suite(
     name = "bun_test",
     tests = [
         ":bun_test_web_inbox",
+        ":bun_test_web_inbox_send",
         ":bun_test_web_main",
     ],
 )
@@ -608,10 +622,8 @@ _REAL_BROWSER_DATA = [
 
 _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
 
-_browser_group_test = bun_script_test
-
 [
-    _browser_group_test(
+    bun_script_test(
         name = "e2e_full_shard_%d" % group["number"],
         size = "medium",
         command = [
