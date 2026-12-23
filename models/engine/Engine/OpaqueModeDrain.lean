@@ -19,15 +19,18 @@ inductive Process where
 
 inductive Kind where
   | start | admissionGrant | executionGrant | reportAcceptance | request | mergeAuthorization
+  | workDecision | personAsk | terminalRequest
   | wait (deadline : Nat)
   deriving DecidableEq, Repr
 
 def Kind.consumer : Kind → Part
   | .start | .executionGrant | .wait _ => .daemon
-  | .admissionGrant | .reportAcceptance | .request | .mergeAuthorization => .dispatch
+  | .admissionGrant | .reportAcceptance | .request | .mergeAuthorization
+  | .workDecision | .personAsk | .terminalRequest => .dispatch
 
 def Kind.producer : Kind → Part
   | .admissionGrant => .daemon
+  | .workDecision | .personAsk | .terminalRequest => .agent
   | kind => kind.consumer
 
 structure Effect where

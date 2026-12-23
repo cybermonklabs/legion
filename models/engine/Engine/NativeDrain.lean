@@ -76,13 +76,13 @@ private def authors (f t : TimedFleet.State) (e : TimedFleet.Event)
   | .base (.engine (.engine (.reportAuthored rid))), .reportAcceptance =>
       decide (rid = id ∧ b.agents.reports id = none) &&
         ((c.agents.reports id).any fun r => decide (r.key.issue = i))
-  | .base (.engine (.engine (.workDecided did))), .request =>
+  | .base (.engine (.engine (.workDecided did))), .workDecision =>
       decide (did = id ∧ b.agents.decisions id = none) &&
         ((c.agents.decisions id).any fun d => decide (d.key.issue = i))
-  | .base (.terminal (.submit rid)), .request =>
+  | .base (.terminal (.submit rid)), .terminalRequest =>
       decide (rid = id ∧ f.fleet.finalRequests id = none) &&
         ((t.fleet.finalRequests id).any fun r => decide (r.key.issue = i))
-  | .base (.engine (.engine (.authorAsk rid _))), .request =>
+  | .base (.engine (.engine (.authorAsk rid _))), .personAsk =>
       decide (rid = id ∧ b.agents.personAskIntents id = none) &&
         ((c.agents.personAskIntents id).any fun r => decide (r.key.issue = i))
   | .base (.engine (.engine (.waitDeclared wi))), .wait dl =>
@@ -145,16 +145,16 @@ def captureCommit (f t : TimedFleet.State) (e : TimedFleet.Event)
       (match f.fleet.workRequests rid with | some (.deliver report) => decide (report = id) | _ => false) &&
         decide (b.dispatch.recordedReports id = none) &&
         ((c.dispatch.recordedReports id).any fun r => decide (r.key.issue = i))
-  | .base (.work (.answer rid)), .request =>
+  | .base (.work (.answer rid)), .workDecision =>
       match f.fleet.workRequests rid, b.agents.decisions id with
       | some (.commit issue key), some d =>
         decide (issue = i ∧ d.key.issue = i ∧ d.request = key ∧
           b.dispatch.decided id = none ∧ c.dispatch.decided id = some d.work)
       | _, _ => false
-  | .base (.terminal (.answer rid)), .request =>
+  | .base (.terminal (.answer rid)), .terminalRequest =>
       decide (rid = id ∧ f.fleet.finalReplies id = none ∧ t.fleet.finalReplies id = some .committed) &&
         ((f.fleet.finalRequests id).any fun r => decide (r.key.issue = i))
-  | .base (.engine (.engine (.commitAsk rid))), .request =>
+  | .base (.engine (.engine (.commitAsk rid))), .personAsk =>
       decide (rid = id ∧ b.dispatch.personAsks id = none) &&
         ((c.dispatch.personAsks id).any fun r => decide (r.key.issue = i))
   | .base (.engine (.engine (.waitAccepted wi))), .wait dl =>
@@ -601,5 +601,169 @@ theorem pendingStartCancellationWitness :
     .cancelStart _ _ 0 7 startEffect startTicket
       ⟨by decide, .a2, .a1, rfl⟩ stillOpen rfl pending rfl,
     rfl, rfl, rfl, rfl⟩
+
+namespace EqualRequestIds
+
+private def key : EscalationKey := ⟨0, 0⟩
+private def check : CheckSubject := ⟨0, 0⟩
+private def approved : ApprovedVerification := ⟨0, [], .noRepository check⟩
+private def issue : Issue := {
+  row := ⟨.in_progress, true, ⟨0, 0⟩⟩
+  closeBasis := { verification := some approved, results := put (fun _ => none) check (some .holds) } }
+private def question : PersonAsk := ⟨key, 0, .workDecision 1⟩
+private def close : TerminalRequest := .close key 0 0 8
+private def askStamp : Effect := ⟨2, .personAsk, .a2, 0⟩
+private def closeStamp : Effect := ⟨2, .terminalRequest, .a2, 0⟩
+private def on : TimedFleet.State := { fleet := { engine := { world := {
+  dispatch := { issues := put (fun _ => none) 0 (some issue) }
+  daemon := { slots := [0]
+              architectAuthority := put (fun _ => none) key (some 8)
+              attempts := put (fun _ => none) 8 (some ⟨key, .architect, .running⟩) } } } } }
+private def authored : TimedFleet.State := { on with fleet := { on.fleet with engine := {
+  on.fleet.engine with world := { world on with
+    agents := { personAskIntents := put (fun _ => none) 2 (some question) } } } } }
+private def asked : TimedFleet.State := { authored with fleet := { authored.fleet with engine := {
+  authored.fleet.engine with world := { world authored with dispatch := { (world authored).dispatch with
+    personAsks := put (fun _ => none) 2 (some question) } } } } }
+private def answered : TimedFleet.State := { asked with fleet := { asked.fleet with engine := {
+  asked.fleet.engine with world := { world asked with dispatch := { (world asked).dispatch with
+    personAnswers := put (fun _ => none) 2 (some ())
+    obligations := put (fun _ => none) 4 (some ⟨key, 0, 1⟩) } } } } }
+private def submitted : TimedFleet.State := { answered with fleet := { answered.fleet with
+  finalRequests := put (fun _ => none) 2 (some close) } }
+private def ended : TimedFleet.State := { submitted with fleet := { submitted.fleet with
+  finalReplies := put (fun _ => none) 2 (some .committed)
+  engine := { submitted.fleet.engine with world := { world submitted with dispatch := { (world submitted).dispatch with
+    issues := put (world submitted).dispatch.issues 0 (some { issue with row := issue.row.edit .done true, closed := some key }) } } } } }
+
+private abbrev authorEvent : TimedFleet.Event := .base (.engine (.engine (.authorAsk 2 8)))
+private abbrev askEvent : TimedFleet.Event := .base (.engine (.engine (.commitAsk 2)))
+private abbrev answerEvent : TimedFleet.Event := .base (.engine (.engine (.answerAsk 2)))
+private abbrev closeEvent : TimedFleet.Event := .base (.terminal (.submit 2))
+private abbrev finishEvent : TimedFleet.Event := .base (.terminal (.answer 2))
+
+private def queuedAsk : State := ({} : State).afterFleet on authorEvent authored
+private def acknowledgedAsk : State := queuedAsk.afterFleet authored askEvent asked
+private def queuedClose : State := acknowledgedAsk.afterFleet answered closeEvent submitted
+private def acknowledgedClose : State := queuedClose.afterFleet submitted finishEvent ended
+
+private theorem stable (s t : TimedFleet.State)
+    (unchanged : (world s).dispatch.issues = (world t).dispatch.issues) :
+    ∀ i x, (world s).dispatch.issues i = some x →
+      ∃ y, (world t).dispatch.issues i = some y ∧ y.modeEpoch = x.modeEpoch ∧ y.stepless = x.stepless :=
+  fun i x found => ⟨x, (congrFun unchanged i).symm.trans found, rfl, rfl⟩
+
+private theorem authorCapture : FleetCapture {} on authorEvent authored := by
+  refine ⟨?_, ?_, stable _ _ rfl⟩
+  · rintro i ⟨kind, id⟩ effect captured
+    cases kind <;> try cases captured
+    by_cases a : i = 0 <;> by_cases b : id = 2
+    · subst i
+      subst id
+      have eq : askStamp = effect := Option.some.inj captured
+      subst effect
+      exact ⟨rfl, rfl, issue, rfl, by decide, rfl, rfl, rfl, rfl⟩
+    all_goals
+      simp [captureQueue, authors, on, authored, world, put, key, question, a, b, Ne.symm] at captured
+  · rintro i ⟨kind, id⟩ impossible
+    cases kind <;> cases impossible
+
+private theorem askCapture : FleetCapture queuedAsk authored askEvent asked := by
+  refine ⟨?_, ?_, stable _ _ rfl⟩
+  · rintro i ⟨kind, id⟩ effect impossible
+    cases kind <;> cases impossible
+  · rintro i ⟨kind, id⟩ captured
+    cases kind <;> try cases captured
+    by_cases a : i = 0 <;> by_cases b : id = 2
+    · subst i
+      subst id
+      exact ⟨askStamp, issue, rfl, rfl, rfl, ⟨by decide, rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
+    all_goals
+      simp [captureCommit, on, authored, asked, world, put, key, question, a, b, Ne.symm] at captured
+
+private theorem closeCapture : FleetCapture acknowledgedAsk answered closeEvent submitted := by
+  refine ⟨?_, ?_, stable _ _ rfl⟩
+  · rintro i ⟨kind, id⟩ effect captured
+    cases kind <;> try cases captured
+    by_cases a : i = 0 <;> by_cases b : id = 2
+    · subst i
+      subst id
+      have eq : closeStamp = effect := Option.some.inj captured
+      subst effect
+      exact ⟨rfl, rfl, issue, rfl, by decide, rfl, rfl, rfl, rfl⟩
+    all_goals
+      simp [captureQueue, authors, on, authored, asked, answered, submitted, world, put,
+        TerminalRequest.key, key, close, a, b, Ne.symm] at captured
+  · rintro i ⟨kind, id⟩ impossible
+    cases kind <;> cases impossible
+
+private theorem finishCapture : FleetCapture queuedClose submitted finishEvent ended := by
+  refine ⟨?_, ?_, ?_⟩
+  · rintro i ⟨kind, id⟩ effect impossible
+    cases kind <;> cases impossible
+  · rintro i ⟨kind, id⟩ captured
+    cases kind <;> try cases captured
+    by_cases a : i = 0 <;> by_cases b : id = 2
+    · subst i
+      subst id
+      exact ⟨closeStamp, issue, rfl, rfl, rfl, ⟨by decide, rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
+    all_goals
+      simp [captureCommit, on, authored, asked, answered, submitted, ended, world, put,
+        TerminalRequest.key, key, close, a, b, Ne.symm] at captured
+  · intro i x known
+    by_cases same : i = 0
+    · subst i
+      have equal : issue = x := Option.some.inj known
+      subst x
+      exact ⟨_, rfl, rfl, rfl⟩
+    · simp [submitted, answered, asked, authored, on, world, put, same] at known
+
+private theorem authorMove : TimedFleet.Step on .agent authorEvent authored :=
+  .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _
+    (.authorAsk _ 2 0 8 question issue rfl rfl rfl rfl ⟨rfl, rfl⟩ (by decide)) rfl)
+    trivial trivial) trivial trivial
+
+private theorem askMove : TimedFleet.Step authored .dispatch askEvent asked :=
+  .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.commitAsk _ 2 question issue rfl rfl rfl rfl) rfl)
+    trivial trivial) trivial trivial
+
+private theorem answerMove : Move (world asked) .dispatch (.answerAsk 2) (world answered) :=
+  .answerAsk _ 2 4 0 1 question rfl rfl rfl
+
+private theorem closeMove : TimedFleet.Step answered .agent closeEvent submitted :=
+  .base _ _ _ _ (.terminal _ _ _ _
+    (.submit _ 2 close rfl ⟨issue, rfl, rfl, rfl, rfl, ⟨rfl, rfl⟩⟩) trivial) trivial trivial
+
+private theorem finishMove : TimedFleet.Step submitted .dispatch finishEvent ended := by
+  have basis : issue.closeBasis.holds issue.row.basis.revision := by
+    refine ⟨rfl, approved, rfl, ?_, rfl, rfl, rfl⟩
+    intro _ nope
+    cases nope
+  have commit : TerminalCommit close (world submitted) (world ended) :=
+    .close (world submitted) key 0 0 8 issue rfl rfl (Or.inl rfl) rfl basis rfl rfl ⟨rfl, rfl⟩
+  exact .base submitted .dispatch (.terminal (.answer 2)) ended.fleet
+    (.terminal submitted.fleet .dispatch (.answer 2) _
+      (.accept submitted.fleet.terminal 2 close (world ended) rfl rfl commit) trivial)
+    trivial trivial
+
+/-- The same issue and epoch record both an answered ask and an authorized
+terminal request with numeric ID 2. The close does not alter the ask receipt. -/
+theorem sameNumericAskAndTerminal :
+    Step {} on .agent (.fleet authorEvent) queuedAsk authored ∧
+      Step queuedAsk authored .dispatch (.fleet askEvent) acknowledgedAsk asked ∧
+      Move (world asked) .dispatch (.answerAsk 2) (world answered) ∧
+      Step acknowledgedAsk answered .agent (.fleet closeEvent) queuedClose submitted ∧
+      Step queuedClose submitted .dispatch (.fleet finishEvent) acknowledgedClose ended ∧
+      (acknowledgedAsk.rows 0).receipts (.personAsk, 2) = some 0 ∧
+      (acknowledgedClose.rows 0).receipts (.personAsk, 2) = some 0 ∧
+      (acknowledgedClose.rows 0).receipts (.terminalRequest, 2) = some 0 ∧
+      ended.fleet.finalReplies 2 = some .committed ∧ close.completed (world ended) := by
+  exact ⟨.fleet _ authorMove authorCapture, .fleet _ askMove askCapture, answerMove,
+    .fleet _ closeMove closeCapture, .fleet _ finishMove finishCapture,
+    rfl, rfl, rfl, rfl, ⟨_, rfl, Or.inl rfl⟩⟩
+
+#print axioms sameNumericAskAndTerminal
+
+end EqualRequestIds
 
 end Engine.V7.NativeDrain
