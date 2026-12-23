@@ -250,13 +250,16 @@ func (c *comparisonReader) mergesForCheck(ctx context.Context, issueKey, repo st
 }
 
 func (c *comparisonReader) afterMergeOnDefault(ctx context.Context, pulls []delivery.MergedPullRequest) mergeAnswer {
-	if !c.inMergeOrder(ctx, pulls) || pulls[0].BaseRef == noMergedBranch {
+	if !c.inMergeOrder(ctx, pulls) {
 		return mergeAnswer{state: mergeUnknown}
 	}
-	if commit, learned := c.mergeCommitOf(ctx, pulls[0]); learned {
-		return mergeAnswer{state: mergeHeld, commit: commit}
+	pull := pulls[0]
+	// A refresh that fills the base changes the head generation and reruns selection.
+	commit, learned := c.mergeCommitOf(ctx, pull)
+	if !learned || pull.BaseRef == noMergedBranch {
+		return mergeAnswer{state: mergeUnknown}
 	}
-	return mergeAnswer{state: mergeUnknown}
+	return mergeAnswer{state: mergeHeld, commit: commit}
 }
 
 // mergeOn is the merge of issueKey's work on branch of repo, the issue's own repository or, where

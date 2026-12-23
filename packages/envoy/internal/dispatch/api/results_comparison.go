@@ -88,8 +88,8 @@ func (s *server) resultsNow() time.Time {
 // against that repository's branches alone, and every other result against the issue's own
 // repository's alone: asked of the issue's own repository, GitHub answers 404 for a commit only
 // the linked one holds, and a merge commit of one repository asked of the other answers 404 too.
-// Where the issue's only merges are linked, its own repository's branches are named with no merge,
-// and a result at a commit of the issue's own repository is another commit with no read.
+// If only linked work merged, a result in the issue's own repository cannot supply a pass.
+// When the own default branch is unknown, those results stay unknown without hiding linked bases.
 //
 // Three answers the surface used to collapse into one are kept apart here. A check with nothing
 // to compare with — an issue that resolves to no repository, and a `before_merge` check whose
@@ -246,10 +246,8 @@ type comparisonKey struct {
 const noCommitNamed = ""
 
 // comparison is what one check's results are compared with: the bases, in the order they are
-// asked about, and the reason there are none where the list is empty. Exactly one of the two
-// is filled in, and bases is never nil, so the answer carries an empty list rather than a
-// null. unread records a discovery of a result commit's pull requests that failed
-// (comparisonReader.failedDiscoveries) in a repository this comparison reads. For a
+// asked about, and the reason if it cannot name any. unread records why this repository's
+// comparison was incomplete, such as a failed pull request discovery or default branch read. For a
 // `before_merge` check, a commit no basis names is unknown and no gate answer stands, since a
 // head may be missing (headBases, commitStands). For a branch comparison of an issue with a
 // known merge, it concerns this comparison's repository alone: that repository's results are
@@ -578,7 +576,7 @@ func (c *comparisonReader) branchBases(ctx context.Context, check displaymodel.C
 	case !merged && check.When == checkWhenAfterMerge && missed:
 		compared = noBases(model.ReasonReadFailed)
 	case !merged && check.When == checkWhenAfterMerge:
-		compared = noBases(model.ReasonNotMerged)
+		compared = noBases(cmp.Or(linked.unread, model.ReasonNotMerged))
 	default:
 		compared = c.branchesIn(ctx, check, *repo, false, merged)
 		if len(compared.bases) == 0 && check.When != checkWhenAfterMerge {

@@ -56,12 +56,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"read_failed, whatever its subjects answer, except a subject holding a pass and a fail keeps " +
 			"pass_and_fail; each subject keeps its own state and each result no basis names is unknown for " +
 			"read_failed, except a result of an unreadable linked repository keeps repository_unreadable. " +
-			"For an after_merge or default_branch check with no known merge in any repository, a failed " +
-			"discovery in any repository leaves every result and pass_stands unknown for read_failed, also where " +
-			"the check holds no result, except a result of an unreadable linked repository keeps " +
-			"repository_unreadable; the check keeps every basis it would name, and an after_merge check, which " +
-			"names none then, carries compared_nothing read_failed in place of not_merged. A branch check whose " +
-			"ci_repo names the issue's own repository counts only that repository's merges and failed discoveries. " +
+			"For a branch check with no known eligible merge, a failed discovery in a repository used for " +
+			"merge selection leaves every result and pass_stands unknown for read_failed, except that " +
+			"an unreadable linked repository keeps repository_unreadable. An after_merge check gives " +
+			"compared_nothing read_failed instead of not_merged in this case. An after_merge check scoped " +
+			"with ci_repo uses only its named repository. A default_branch check scoped to the issue's own " +
+			"repository counts only that repository's merges and failed discoveries. " +
 			"With a known merge, only results of a repository whose discovery failed become unknown for " +
 			"read_failed, while other repositories' results and checks with none in the failed repository keep " +
 			"their answers, and pass_stands follows the newest deciding result unless a newer unknown precedes " +

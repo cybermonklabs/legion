@@ -538,16 +538,8 @@ func (c *comparisonReader) spelledOnce(repo string) string {
 	return repo
 }
 
-// linkedBranchBases chooses the branches of one linked repository, each naming its repository
-// and the merge a result there must hold. The memo is per issue, when and repository.
-// With a known merge, only this repository's discovery can leave its requirements unread
-// (branchesIn). With none, a failed discovery in any repository marks mergeUnread, as the outer
-// comparison does (branchBases), because a check scoped to this repository uses this comparison
-// directly. An `after_merge` check then reads read_failed in place of not_merged. Where it names
-// no branch and branchesIn gives no reason, as for a linked repository no read named a default
-// branch for, the reason is that repository's own read (defaultBranchIn):
-// model.ReasonReadFailed where that read failed for a reason other than the App not seeing the
-// repository (delivery.RepositoryReadFailed), and model.ReasonRepositoryUnreadable otherwise.
+// A linked after_merge check cannot borrow a merge or a failed discovery from the issue's
+// own repository. A default_branch check can still use a landing and the issue-wide merge state.
 func (c *comparisonReader) linkedBranchBases(ctx context.Context, check displaymodel.CheckBlock, repo string) comparison {
 	key := [3]string{check.IssueKey, check.When, strings.ToLower(repo)}
 	if compared, held := c.linkedBases[key]; held {
@@ -591,8 +583,9 @@ func (c *comparisonReader) linkedBranchBases(ctx context.Context, check displaym
 }
 
 type linkedMergesAnswer struct {
-	repos []string
-	read  bool
+	repos  []string
+	read   bool
+	unread string
 }
 
 // linkedMerged includes eligible links whether or not any result names a commit there.
@@ -601,17 +594,34 @@ func (c *comparisonReader) linkedMerged(ctx context.Context, issueKey, when stri
 	if answer, held := c.linkedMerges[key]; held {
 		return answer
 	}
+	if when == checkWhenAfterMerge {
+		candidates := c.linkedMerged(ctx, issueKey, checkWhenDefaultBranch)
+		answer := linkedMergesAnswer{read: candidates.read}
+		for _, repo := range candidates.repos {
+			walked := c.spelledOnce(repo)
+			if set := c.mergesForCheck(ctx, issueKey, walked, true, when); len(set.pulls) == 0 {
+				continue
+			}
+			if c.defaults[walked].branch == noDefaultBranchNamed {
+				// A pull request into an unclassified branch proves neither a default-branch
+				// merge nor its absence. Keep that distinction if no repository can supply a merge.
+				if reason := c.branchNothingReason(ctx, walked); answer.unread == "" || reason == model.ReasonReadFailed {
+					answer.unread = reason
+				}
+				continue
+			}
+			answer.repos = append(answer.repos, repo)
+		}
+		c.linkedMerges[key] = answer
+		return answer
+	}
 	links, err := c.server.linkedRepositories(ctx, c.server.deps.Store.Pool, issueKey)
 	answer := linkedMergesAnswer{read: err == nil}
 	if err != nil {
 		slog.Warn("dispatch: read linked repositories for merged work", "issue", issueKey, "error", err)
 	}
 	for _, link := range links {
-		repo := link.repo
-		if when == checkWhenAfterMerge {
-			repo = c.spelledOnce(repo)
-		}
-		set := c.mergesForCheck(ctx, issueKey, repo, true, when)
+		set := c.mergesIn(ctx, issueKey, link.repo, true)
 		answer.read = answer.read && set.read
 		if len(set.pulls) > 0 {
 			answer.repos = append(answer.repos, link.repo)

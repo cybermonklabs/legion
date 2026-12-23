@@ -1,0 +1,5 @@
+kind: Fixed
+body: Dispatch after-merge checks now use only pull requests that merged into the repository’s default branch. A later merge into a side branch no longer displaces a result from the default branch.
+time: 2026-12-23T11:02:37.529768511Z
+custom:
+    Issue: pr12734

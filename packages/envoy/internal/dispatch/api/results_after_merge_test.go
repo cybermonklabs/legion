@@ -194,6 +194,18 @@ func TestAnAfterMergeLinkedPassSurvivesAnUnreadableOwnDefaultBranch(t *testing.T
 	wantStands(t, "the linked pass", check.PassStands, "yes", "", []string{pass}, afterMergeM)
 }
 
+func TestAnAfterMergeCheckCannotRuleOutAMergeWithoutTheLinkedDefaultBranch(t *testing.T) {
+	t.Parallel()
+	const own, linked = "acme/widgets", "acme/tools"
+	handler, database := linkedRepositoriesGitHub(t, &linkedGitHub{hidden: []string{linked}})
+	issue := issueInRepository(t, handler, "REL", own, "Linked work with no readable default branch").Key
+	uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", afterMergeChecks)
+	linkPullRequests(t, handler, issue, "https://github.com/"+linked+"/pull/9")
+	writeKnownMergeOnBase(t, database, linked, 9, afterMergeH1, "", "slice/one", afterMergeM)
+
+	comparedNothing(t, readResults(t, handler, issue), "k5", model.ReasonRepositoryUnreadable, model.PassStandsUnknown)
+}
+
 // TestAnAfterMergeResultCountsOnlyAtACommitThatHoldsTheMerge: v-after-merge, cases 1, 2 and 3. An
 // `after_merge` check counts a result only at a commit of the branch that holds the merge, and the
 // newest that counts decides; a `default_branch` check of an issue with no merged pull request

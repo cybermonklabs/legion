@@ -44,7 +44,11 @@ var _ = declareRoute(routeDecl{
 		"The answer is unknown if Dispatch cannot read the repository and has no comparison basis. A check CI proves with no subjects answers unknown (read_failed) if its CI is unread. " +
 		"A before_merge check whose heads a failed discovery of a result commit's pull requests in this read could add to (GitHub did not answer that read, Dispatch's read of the repository failed for a reason other than its GitHub App not seeing the repository, Dispatch's own read of the heads stored at the commit did not answer, or an open or merged pull request stored at the commit, or one GitHub names for it wherever its head is, lacks a source of its attribution, which a deleted fork's pull request, whose full read names no head repository, never does) also answers unknown for read_failed, whatever its subjects answer, except where a subject holds a pass and a fail at its commit, which stays unknown for pass_and_fail, each subject keeping its own state, and each of its results at a commit no basis names stands unknown for read_failed, except a result of a repository the issue links a pull request in that Dispatch's GitHub App cannot see, which stands unknown for repository_unreadable. " +
 		"For a check, such a failed discovery answers read_failed in place of no_pull_request_on_branches, since the head it missed could be on a branch the check applies to. " +
-		"For an after_merge or default_branch check with no known merge in any repository, a failed discovery in any repository leaves every result and pass_stands unknown for read_failed, also where the check holds no result, except a result of an unreadable linked repository keeps repository_unreadable; the check keeps every basis it would name, and an after_merge check, which names none then, carries compared_nothing read_failed in place of not_merged. " +
+		"For a branch check with no known eligible merge, a failed discovery in a repository the check " +
+		"uses for merge selection leaves its results and pass_stands unknown for read_failed, even where it " +
+		"has no result. An unreadable linked repository keeps repository_unreadable. A scoped after_merge " +
+		"check uses only its named repository. It gives compared_nothing read_failed instead of not_merged " +
+		"when a discovery there failed. " +
 		"With a known merge, only results of a repository whose discovery failed become unknown for read_failed, while other repositories' results and checks with none in the failed repository keep their answers, and pass_stands follows the newest deciding result unless a newer unknown precedes it (not_placed). " +
 		"A result left unknown for read_failed by a failed discovery names a linked repository in repo only where the result is of that repository and its discovery failed, and names none for the issue's own repository. " +
 		"For a before_merge check, the open heads it compares with are subjects. If none is open, the only subject is the final head of the last of those pull requests to merge. " +
@@ -119,7 +123,7 @@ var _ = declareRoute(routeDecl{
 		"into each repository's default branch. Merges into other branches do not qualify. " +
 		"Until there is an eligible merge the check compares with nothing (not_merged), unless a failed " +
 		"read leaves it unknown. If only linked work merged, Dispatch names the issue's own default branch " +
-		"without a merge. No result in the issue's own repository can count there. If Dispatch cannot tell " +
+		"without a merge when it knows the branch. No result in the issue's own repository counts there. If Dispatch cannot tell " +
 		"which merge qualifies or merged last, it does not guess the required merge.\n\n" +
 		"A default_branch check names only the default branch of each applicable repository. When the work " +
 		"has no merge, any commit on that branch can count unless a discovery failed (below). Once any attributed or linked work merged, a " +
