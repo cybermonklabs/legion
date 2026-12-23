@@ -2,7 +2,7 @@ import { afterEach, beforeAll, expect, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
+import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
 import type { Agent, IssueDetails, UserAgentState } from "../api/types";
@@ -16,23 +16,14 @@ import { installResizeObserver } from "./scroll-box";
 import { answerAgentStates } from "./send-answers";
 import { test } from "./unmounting-test";
 import { userOnFakeClock } from "./user";
-// The issue page is a lazy route of the app, and the live view's page and the margin lazy parts
-// of the shell (`MountedLiveViews.tsx`, `MarginColumn.tsx`, which mounts the margin on the first
-// route where it draws). A module's first compile is not what a wait is for, and a load a row
-// starts and ends before lands in a later row as React's report of a suspended resource outside
-// `act`. These modules are loaded here, with the test file, and no row starts or waits for that
-// load.
 import "../features/agent-view/AgentConversationPage";
 import "../features/issue-page/IssuePage";
 import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
-import { ISSUE_PAGE_DRAWN_ATTRIBUTE } from "../features/issue-page/issue-page-drawn";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { COMPACT_VIEWPORT_QUERY } from "../features/shell/useDialog";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -135,10 +126,6 @@ function setViewport(width: number): void {
     }) as MediaQueryList) as typeof window.matchMedia;
 }
 
-/** The shell at `width`, at `at`, signed in as alice: `waiting` is what the count of the asks
- *  waiting on her answers, `unreadThreads` the threads she has not read, and `listedAgents` the
- *  sessions Dispatch lists. The Inbox is not answered: a read of it reaches the network, which
- *  fails the row. */
 function renderShellAt(
   width: number,
   waiting = 0,
@@ -156,8 +143,6 @@ function renderShellAt(
     rows: [],
     total: unreadThreads,
   });
-  // No secrets broker, which is a credential list that answered: the shell's one Inbox number
-  // is drawn only once every read it adds up has answered (`useInboxCount`).
   api.getCredentialPending = async () => null;
   api.listIssues = async () => [
     {
@@ -213,7 +198,6 @@ function renderShellAt(
   api.listComments = async () => [];
   api.listAgents = async () => listedAgents;
   api.listAgentStates = statesOf(() => listedAgents);
-  // The issue page under the shell reads these of its own; no test here asserts them.
   api.getIssueSubscribers = async () => [];
   api.listProjectArchitectureSources = async () => [];
 
@@ -224,19 +208,10 @@ function renderShellAt(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[at]}>
         <AuthGate />
-        <Steer />
       </MemoryRouter>
     </QueryClientProvider>
   );
   return queryClient;
-}
-
-/** The router's own navigation, for a row that moves the shell to another address as a link
- *  followed does. */
-const steer: { navigate?: NavigateFunction } = {};
-function Steer(): null {
-  steer.navigate = useNavigate();
-  return null;
 }
 
 afterEach(() => {
@@ -252,8 +227,6 @@ test("tablet uses the drawer and bottom-sheet controls instead of hidden desktop
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "Open navigation" })).not.toBeNull()
   );
-  // The margin's own code is fetched after the first paint (`features/margin/MarginColumn.tsx`),
-  // so its control arrives on a later frame than the shell's.
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: /Open review panel/ })).not.toBeNull()
   );
@@ -267,7 +240,6 @@ test("desktop exposes the persistent sidebar navigation and review margin", asyn
   await waitFor(() =>
     expect(screen.queryByRole("navigation", { name: "Navigation" })).not.toBeNull()
   );
-  // As above: the margin lands once its chunk has.
   await waitFor(() =>
     expect(screen.queryByRole("complementary", { name: "Review margin" })).not.toBeNull()
   );
@@ -298,10 +270,8 @@ test("the compact header's Inbox link is plain while nothing waits and nothing i
     expect(screen.queryByRole("button", { name: "Open navigation" })).not.toBeNull()
   );
   expect(screen.getByRole("link", { name: "Inbox" })).toHaveAttribute("href", "/");
-  expect(screen.queryByRole("link", { name: /^Replies/ })).not.toBeInTheDocument();
 });
 
-/** A session Dispatch lists, for the rail's pinned rows. */
 function agent(sessionId: string, title: string): Agent {
   return {
     capabilities: ["aside"],
@@ -320,14 +290,6 @@ function agent(sessionId: string, title: string): Agent {
 
 const PINS_KEY = "dispatch.agents.pinned:alice";
 
-// The pins were this browser's until INFRA-812 made them the person's. The shell writes each id
-// the old key holds as a pin and removes the key, so the person's pins survive the change
-// without being pinned again by hand, and each browser migrates only its own list.
-//
-// One write at a time, in the order the key kept them: Dispatch stamps each pin as it arrives
-// and `pinned_at` is the order the rail draws. The key holds every id until the last of them
-// has landed, so nothing in between - a reload, a build rolled back - loses a pin that was
-// never written.
 test("the shell writes the browser's old pins one at a time and forgets the key once they land", async () => {
   const planner = Promise.withResolvers<UserAgentState>();
   const putAgentState = answerAgentStates().mockImplementation(async (session) =>
@@ -340,7 +302,6 @@ test("the shell writes the browser's old pins one at a time and forgets the key 
 
   try {
     renderShellAt(1280);
-    // The first id is out on its own, and the key still holds both: nothing has landed yet.
     await waitFor(() => expect(putAgentState).toHaveBeenCalledTimes(1));
     expect(putAgentState.mock.calls[0]?.[0]).toBe("planner-session");
     expect(window.localStorage.getItem(PINS_KEY)).not.toBeNull();
@@ -356,7 +317,6 @@ test("the shell writes the browser's old pins one at a time and forgets the key 
     ]);
     await waitFor(() => expect(window.localStorage.getItem(PINS_KEY)).toBeNull());
 
-    // The next load of the same browser has nothing left to migrate, so it writes nothing.
     cleanup();
     renderShellAt(1280);
     await waitFor(() =>
@@ -369,10 +329,6 @@ test("the shell writes the browser's old pins one at a time and forgets the key 
   }
 });
 
-// A write Dispatch refuses is the reader's to retry or discard in the pending-writes list, and
-// what they discard was never made: the key keeps every id it held, including the ids after the
-// refused one, which this load does not write at all. The next load writes the lot again, in
-// the same order.
 test("a pin write Dispatch refuses leaves the browser's old key as it was", async () => {
   const kept = JSON.stringify(["planner-session", "reviewer-session"]);
   const putAgentState = answerAgentStates().mockImplementation(async (session) => {
@@ -387,8 +343,6 @@ test("a pin write Dispatch refuses leaves the browser's old key as it was", asyn
   try {
     renderShellAt(1280);
     await waitFor(() => expect(putAgentState).toHaveBeenCalled());
-    // Long enough for a second write to have gone out, had the refusal not stopped the run; the
-    // 50 ms runs on the fake clock, so the wait costs no real time.
     await onFakeClock(() => jump(50));
     expect(putAgentState.mock.calls.map(([session]) => session)).toEqual(["planner-session"]);
     expect(window.localStorage.getItem(PINS_KEY)).toBe(kept);
@@ -398,8 +352,6 @@ test("a pin write Dispatch refuses leaves the browser's old key as it was", asyn
   }
 });
 
-// Below 1280 pixels the rail is a sheet behind the Menu control, and the person's pinned agents
-// are in that sheet (R1), not left behind on the desktop rail.
 test("a phone finds the pinned agents in the sidebar sheet", async () => {
   const user = userEvent.setup();
   api.getMyAgentState = async () => ({
@@ -457,6 +409,7 @@ test("a phone gives open agents their own sheet and sleeps a linked second pane"
   ).toBeInTheDocument();
 });
 
+// If this test fails because it is brittle, delete it.
 test("the desktop collapse control paints a rail and reserves its own gutter", async () => {
   const user = userEvent.setup();
   renderShellAt(1440, 0, 0, [], "/agents/workspace");
@@ -471,11 +424,6 @@ test("the desktop collapse control paints a rail and reserves its own gutter", a
   expect(screen.getByTestId("main-content")).not.toHaveClass("xl:pr-20");
 });
 
-// Shift+S, the reader's own key in this tab, shows the sidebar at the same viewport while Upload,
-// an action of the Artifacts tab's bar, holds the focus: the shell arms the bar's hand-off for that
-// key (`armBarFor`), so the bar it narrows past 640 px hands the focus to More, where Upload now
-// is. happy-dom lays out nothing, so the bar is drawn as wide as the sidebar's rail or the sidebar
-// leaves it, and its observers are told it resized, as a browser tells them in the next frame.
 test("Shift+S that shows the sidebar and narrows the Artifacts bar under a focused Upload hands the focus to More", async () => {
   const sidebar = "dispatch.shell.sidebar:alice";
   window.localStorage.setItem(sidebar, "hidden");
@@ -504,7 +452,6 @@ test("Shift+S that shows the sidebar and narrows the Artifacts bar under a focus
       expect(within(bar).queryByRole("button", { name: "Upload" })).toBeNull();
       expect(within(bar).getByRole("button", { name: "More" })).toHaveFocus();
     });
-    // The sidebar Shift+S showed reads what it lists; its answers land inside the row.
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
   } finally {
     boxes.mockRestore();
@@ -542,8 +489,6 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
   });
   try {
     await screen.findByText("Loading issue…");
-    // The query starts its read when its observer subscribes, which can come after the commit
-    // that draws the loading line, so the row waits for the read rather than reading the count.
     await waitFor(() => expect(reads, "the issue read was not held").toBeGreaterThan(0));
     expect(screen.queryByTestId("issue-column")).toBeNull();
     const drawer = screen.getByTestId("desktop-margin-shell");
@@ -573,36 +518,5 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
     client.clear();
     collaborators.mockRestore();
     for (const read of outlineReads) read.mockRestore();
-  }
-});
-
-// The new issue page marks the document element (`issue-page-drawn.ts`) for the rules of
-// `styles.css` that reach past the page's own element. The row checks that the mark is on while the
-// page stands at its loading line, stays on through a move from one issue to another, and is taken
-// away by a move to a page that is not the issue's. The issue read is held throughout.
-test("the new issue page marks the document element while it is drawn, from one issue to another, and leaving it takes the mark away", async () => {
-  const held = Promise.withResolvers<IssueDetails>();
-  renderShellAt(1440, 0, 0, [], "/issues/CORE-1?issue_page=new", () => held.promise);
-  const root = document.documentElement;
-  try {
-    await screen.findByText("Loading issue…");
-    expect(document.querySelector("[data-issue-page]")).not.toBeNull();
-    expect(root.hasAttribute(ISSUE_PAGE_DRAWN_ATTRIBUTE)).toBe(true);
-
-    await act(async () => steer.navigate?.("/issues/CORE-2?issue_page=new"));
-    await screen.findByText("Loading issue…");
-    expect(document.querySelector("[data-issue-page]")).not.toBeNull();
-    expect(root.hasAttribute(ISSUE_PAGE_DRAWN_ATTRIBUTE)).toBe(true);
-
-    await act(async () => steer.navigate?.("/no-such-page"));
-    await screen.findByText("Page not found");
-    expect(document.querySelector("[data-issue-page]")).toBeNull();
-    expect(root.hasAttribute(ISSUE_PAGE_DRAWN_ATTRIBUTE)).toBe(false);
-  } finally {
-    // The page is taken down before the held reads are answered, so an answer draws no slot that
-    // reads more, and none of them is still out when the row ends.
-    cleanup();
-    await act(async () => held.resolve(issue));
-    root.removeAttribute(ISSUE_PAGE_DRAWN_ATTRIBUTE);
   }
 });

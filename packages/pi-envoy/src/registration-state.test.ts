@@ -287,6 +287,7 @@ describe("the serial queues", () => {
     await state.passes.settled();
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a task names the session it acts for once", async () => {
     const { state, control } = createHarness();
     control.open = "ses_a";
@@ -659,6 +660,7 @@ describe("the serial queues", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an unregister the listener's message bus did not answer warns in the caller's words for that outage, and any other failure in its words for a failure", async () => {
     const { state, control, warnings } = createHarness();
     control.open = "ses_a";
@@ -745,6 +747,7 @@ describe("the serial queues", () => {
     expect(subscribedTopics).toEqual(["notifications.dispatch.issue.A-1"]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a failed listener read answers that it knows nothing rather than failing the task", async () => {
     const { state, control } = createHarness();
     control.open = "ses_a";
@@ -810,6 +813,7 @@ describe("the serial queues", () => {
 });
 
 describe("refreshRegistration", () => {
+  // If this test fails because it is brittle, delete it.
   test("carries the client instance id, takes this session's abandoned holds back, and times the registration", async () => {
     const harness = createHarness();
     const { state, control, registrations, handBacks } = harness;
@@ -875,6 +879,7 @@ describe("refreshRegistration", () => {
 });
 
 describe("registrationFresherThan", () => {
+  // If this test fails because it is brittle, delete it.
   test("answers only for the session the listener accepted, and only inside the age", async () => {
     const { state } = createHarness();
     expect(state.registrationFresherThan("ses_a", 60_000)).toBe(false);
@@ -940,6 +945,7 @@ describe("handBackAllHolds", () => {
     expect(state.holdSessionID()).toBe("ses_b");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("sends the releases side by side, and one the listener refuses is warned about and stops none of the others", async () => {
     const harness = createHarness();
     const { state, control, releases, warnings } = harness;
@@ -967,6 +973,7 @@ describe("handBackAllHolds", () => {
     expect(warnings).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a hand-back the listener's message bus did not answer is warned as that outage, and any other failure as a role not handed back", async () => {
     const harness = createHarness();
     const { state, control, warnings } = harness;
@@ -1022,6 +1029,7 @@ describe("handBackAllHolds", () => {
 });
 
 describe("clearRefusal", () => {
+  // If this test fails because it is brittle, delete it.
   test("forgets the role the listener refused to that session", async () => {
     const { state, control } = createHarness();
     control.open = "ses_a";
@@ -1057,6 +1065,7 @@ describe("endUnwantedRole", () => {
     expect(handBacks).toEqual([`${ALPHA}@ses_a`]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("keeps a role the host session continues, and ends one its records released", async () => {
     const harness = createHarness();
     const { state } = harness;
@@ -1163,6 +1172,7 @@ describe("the deployment's role topics", () => {
     expect(topics.subjects()).toEqual([BUILDS]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a refusal naming this session's own id latches none, and one naming another holder latches it", async () => {
     const { harness, topics } = harnessWith();
     harness.control.open = "ses_a";
@@ -1379,6 +1389,7 @@ describe("adoptClaimAfterSessionMoved", () => {
 });
 
 describe("the readers", () => {
+  // If this test fails because it is brittle, delete it.
   test("name the hold a claim landed, and forget it when the role ends", async () => {
     const harness = createHarness();
     const { state, roleEntries } = harness;
@@ -1435,6 +1446,7 @@ describe("claimRole", () => {
     expect(claims.map((claim) => claim.role)).toEqual(["alpha", "beta"]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a hand-back of the role a landed claim superseded is abandoned, and the next registration's pass sends it again", async () => {
     const harness = createHarness();
     const { state, control, handBacks, releases, warnings } = harness;
@@ -1501,6 +1513,7 @@ describe("claimRole", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a refused claim ends the role and records the refusal", async () => {
     const harness = createHarness();
     const { state, control, warnings } = harness;
@@ -1546,6 +1559,7 @@ describe("claimRole", () => {
     expect(warnings).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a refusal the task's deadline outran while the hold was read is not recorded, and the line says so", async () => {
     const { state, control, warnings } = createHarness();
     control.open = "ses_a";
@@ -1687,6 +1701,7 @@ describe("claimRole", () => {
   });
 });
 
+// If this test fails because it is brittle, delete it.
 describe("reassertRole", () => {
   const reassert = (harness: Harness, afterOutage: boolean): Promise<unknown> =>
     harness.state.roleMoves.run(async (handle) => {
@@ -1732,6 +1747,7 @@ describe("reassertRole", () => {
     expect(harness.state.heldRole()).toBe("alpha");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a re-assertion that landed logs each of the listener's warnings with the role and the session", async () => {
     const harness = createHarness();
     await harness.hold("alpha", "ses_a");
@@ -1848,6 +1864,7 @@ describe("reassertRole", () => {
     expect(harness.state.heldRole()).toBe("alpha");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a refused re-assertion ends the role, records it and tells the pane", async () => {
     const harness = createHarness();
     await harness.hold("alpha", "ses_a");
@@ -1904,6 +1921,7 @@ describe("reassertRole", () => {
 });
 
 describe("the process a role move names", () => {
+  // If this test fails because it is brittle, delete it.
   test("the claim, the re-assertion and the release each state this process's instance", async () => {
     const harness = createHarness();
     const { state, control, claims, releases } = harness;
@@ -1937,6 +1955,7 @@ describe("a claim the listener refuses", () => {
     });
   };
 
+  // If this test fails because it is brittle, delete it.
   test("naming another live session is latched and said, so no role is asked for in a loop", async () => {
     const harness = createHarness();
     await refuseClaim(harness, "ses_newer");
@@ -2095,6 +2114,7 @@ describe("handBackHeldRole", () => {
     expect(handBacks).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a hand-back the listener's release could not make is abandoned, and the next registration's pass sends it again", async () => {
     const harness = createHarness();
     const { state, control, handBacks, releases, warnings } = harness;

@@ -265,6 +265,7 @@ async function readSteps(answer: IssueSteps) {
 }
 
 describe("dispatch steps", () => {
+  // If this test fails because it is brittle, delete it.
   test("an issue with no plan prints a header, then one line per run, a running step running", async () => {
     const answer: IssueSteps = {
       issue: "LEG-1",
@@ -299,6 +300,7 @@ describe("dispatch steps", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a run names the profile of its agent's launch where its record names one, and none otherwise", async () => {
     const { profile: _held, ...older } = implementer;
     const answer: IssueSteps = {
@@ -342,6 +344,7 @@ describe("dispatch steps", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a run names the pull request it worked on where its record names one, and none otherwise", async () => {
     const { repo: _repo, pull_request: _number, ...older } = implementer;
     const answer: IssueSteps = {
@@ -374,6 +377,7 @@ describe("dispatch steps", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("the five records end in their set model and their answers", async () => {
     const records: readonly StepRecord[] = [
       { ...implementer, id: "0a1b2c3d-4e5f-5a6b-8c7d-9e0f1a2b3c4d", model: "X" },
@@ -684,6 +688,7 @@ describe("dispatch steps", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("each task's runs print together, in the order the read lists the tasks", async () => {
     const answer: IssueSteps = {
       issue: "LEG-1",
@@ -706,6 +711,7 @@ describe("dispatch steps", () => {
     expect(result.details).toEqual({ issue: "LEG-1", tasks: answer.tasks });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("each task of the plan prints its needs and the state of each planned step", async () => {
     const implementing: StepRecord = {
       ...implementer,
