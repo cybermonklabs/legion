@@ -1,9 +1,10 @@
 diff --git a/packages/envoy/internal/dispatch/api/v2_asks.go b/packages/envoy/internal/dispatch/api/v2_asks.go
+index 330b7f125a..e4db6f4b0d 100644
 --- a/packages/envoy/internal/dispatch/api/v2_asks.go
 +++ b/packages/envoy/internal/dispatch/api/v2_asks.go
-@@ -1073,6 +1073,7 @@
- // (dispatch://INFRA-4071/spec R8: a follower records no setter, so any caller's equal PUT is a
- // no-op). The follower is read on the follow's own transaction, before it commits (askReadBack).
+@@ -851,6 +851,7 @@ func (s *server) changeAskFollowerV2(
+ }
+ 
  func (s *server) followAskV2(w http.ResponseWriter, r *http.Request) {
 +	_, _ = s.deps.Store.Pool.Exec(r.Context(), "update asks set state = state where id = $1", r.PathValue("id"))
  	var answer model.AskFollower
