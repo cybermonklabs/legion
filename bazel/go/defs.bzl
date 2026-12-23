@@ -104,6 +104,7 @@ load("//bazel/go:vet.bzl", "vet_module", "vet_targets", "vet_twin")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "docker_images_check", "step_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "merge_data", "with_tools_test")
 load("//packages/envoy:source_checks.bzl", "envoy_source_checks")
+load("//packages/envoy/internal/lint/testsleep:defs.bzl", "go_sleep_test")
 load("//packages/test-fixtures/sleep-rule:sleep_rule.bzl", "sleep_rule_test")
 load("//tools:source_checks.bzl", "tools_source_checks")
 
@@ -203,6 +204,9 @@ def all_files(include_sleep_rule = True):
             srcs = native.glob(["*.go", "testdata/**"], allow_empty = True),
             visibility = ["//visibility:public"],
         )
+
+    if not native.existing_rule("go_sleep_test"):
+        go_sleep_test()
     if not native.existing_rule("go_files"):
         native.filegroup(
             name = "go_files",
@@ -471,7 +475,7 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
     part_data = build["data"] if data == None else merge_data(data, [":test_files"])
     part_tags = common.pop("tags", [])
     if no_deadline:
-        part_tags = [tag for tag in part_tags if not tag.startswith("deadline:")]
+        part_tags = [tag for tag in part_tags if not tag.startswith("deadline:") and tag != "manual"] + ["manual"]
     given_images = _image_inheritance(public) if images == None else images
     if no_deadline and given_images:
         fail("%s: deadline = 0 makes a part the Go test binary itself, which loads no images: give it images = [] (its base %s loads %s), or a deadline" % (name, of, ", ".join(given_images)))

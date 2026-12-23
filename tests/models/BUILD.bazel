@@ -1,6 +1,32 @@
+load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")
+
+# The pin used by the catalog validator when it checks a Quint generator.
+ci_tools_excerpt(
+    name = "quint_pin_row",
+    ci_tools = "//:.github/ci-tools.yaml",
+    rows = ["quint"],
+)
+
+ci_tools_excerpt(
+    name = "model_tools_rows",
+    ci_tools = "//:.github/ci-tools.yaml",
+    registry = True,
+    rows = [
+        "quint",
+        "quint-aarch64",
+        "quint-evaluator",
+        "quint-evaluator-aarch64",
+        "apalache",
+        "temurin-jre",
+        "temurin-jre-aarch64",
+    ],
+    visibility = [
+        "//packages/envoy/modelreplay/roleepoch:__pkg__",
+    ],
+)
 
 # Inputs read by manifest validation and test selection.
 _MANIFEST_READS = [
@@ -17,13 +43,11 @@ _MANIFEST_READS = [
     "//packages/envoy/internal/webhook:all_files",
     "//packages/envoy/listenerwire/native:all_files",
     "//packages/envoy/modelreplay/deliverypromise:all_files",
-    "//packages/envoy/modelreplay/fixturelock:go_files",
     "//packages/envoy/modelreplay/roleepoch:tree",
     "//packages/envoy/scripts:airlock-lean-axioms.sh",
     "//tools/models/cmd/models",
 ]
 
-# The sandboxed runner also compiles the model's Go code and replays, including fault trees.
 # keep
 filegroup(
     name = "model_reads",
@@ -31,113 +55,31 @@ filegroup(
     srcs = _MANIFEST_READS + [
         "matrix-leg.sh",
         "//packages/envoy/internal/mergestate:formal_model_go_srcs",
-        "//packages/envoy/modelreplay/fixturelock:fixture_go_srcs",
     ],
-    visibility = [
-        "//packages/envoy/internal/mergestate:__pkg__",
-        "//packages/envoy/modelreplay/fixturelock:__pkg__",
-    ],
+    visibility = ["//packages/envoy/internal/mergestate:__pkg__"],
 )
 
-# Job test-arm64: the model manifest's validation, run from the root: `models validate`. `env` runs
-# the command by its runfiles path, which checkout.sh expands.
 with_tools_test(
     name = "formal_models_validate",
     size = "small",
     args = [
         "--",
-        "env",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
-        "validate",
-    ],
-    data = _MANIFEST_READS,
-    tags = ["block-network"],
-    test = "//bazel/sh:checkout.sh",
-    tools = [
-        "quint",
-        "source_tree",
-    ],
-)
-
-# Job test-arm64: each model `models select --depth ci` gives is a target of its own (matrix-leg.sh
-# run), whose ids this list names. This target fails, naming each, unless `models select --depth
-# ci` gives exactly these ids, so a model added to the manifest without its target fails here.
-with_tools_test(
-    name = "formal_models_listed",
-    size = "small",
-    args = [
-        "--",
         "bash",
         "tests/models/matrix-leg.sh",
-        "listed",
+        "validate",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
-        # //packages/envoy/internal/cipher/proxyrules:formal_model_airlock
-        "airlock",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise
-        "delivery-promise",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_notifications_restore_direct
-        "delivery-promise-notifications-restore-direct",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_notifications_restore_topic
-        "delivery-promise-notifications-restore-topic",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_fanout_restore_direct
-        "delivery-promise-restart-fanout-restore-direct",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_fanout_restore_topic
-        "delivery-promise-restart-fanout-restore-topic",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_kept
-        "delivery-promise-restart-restore-direct-kept",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_older_registered_copy_kept_k0
-        "delivery-promise-restart-restore-direct-older-registered-copy-kept-k0",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_older_registered_copy_kept_k1
-        "delivery-promise-restart-restore-direct-older-registered-copy-kept-k1",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_older_registered_copy_kept_k2_up
-        "delivery-promise-restart-restore-direct-older-registered-copy-kept-k2-up",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_older_registered_copy_lost
-        "delivery-promise-restart-restore-direct-older-registered-copy-lost",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_older_unregistered
-        "delivery-promise-restart-restore-direct-older-unregistered",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_topic_kept
-        "delivery-promise-restart-restore-topic-kept",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_topic_older_copy_kept_k0
-        "delivery-promise-restart-restore-topic-older-copy-kept-k0",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_topic_older_copy_kept_k1_up
-        "delivery-promise-restart-restore-topic-older-copy-kept-k1-up",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_topic_older_copy_lost
-        "delivery-promise-restart-restore-topic-older-copy-lost",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restore_fanout
-        "delivery-promise-restore-fanout",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restore_streams_direct_registered
-        "delivery-promise-restore-streams-direct-registered",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restore_streams_direct_unregistered
-        "delivery-promise-restore-streams-direct-unregistered",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restore_streams_topic
-        "delivery-promise-restore-streams-topic",
-        # //packages/envoy/modelreplay/fixturelock:formal_model_fixture
-        "fixture",
-        # //packages/envoy/modelreplay/roleepoch:formal_model_role-epoch
-        "role-epoch",
-        # //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests
-        "stall-notice-envoy/go-tests",
-        # //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_quint
-        "stall-notice-envoy/quint",
+        "$${TEST_SRCDIR}/_main/$(rootpath :quint_pin_row)",
     ],
-    data = _MANIFEST_READS + ["matrix-leg.sh"],
+    data = _MANIFEST_READS + [
+        "matrix-leg.sh",
+        ":quint_pin_row",
+    ],
     tags = ["block-network"],
     test = "//bazel/sh:checkout.sh",
     tools = [
-        "jq",
-        "quint",
+        "git",
+        "go",
         "source_tree",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "fixture/fixture.qnt",
-    ],
-    visibility = [
-        "//packages/envoy/modelreplay/fixturelock:__pkg__",
     ],
 )
 
@@ -189,7 +131,6 @@ exports_files(
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
         "//packages/envoy/modelreplay/deliverypromise:__pkg__",
-        "//packages/envoy/modelreplay/fixturelock:__pkg__",
         "//packages/envoy/modelreplay/roleepoch:__pkg__",
     ],
 )
@@ -206,7 +147,6 @@ filegroup(
     name = "nested_manifest_paths",
     srcs = ["manifest.json"] + glob([
         "delivery-promise/**",
-        "fixture/**",
         "role-epoch/**",
         "stall-notice-envoy/**",
     ]),

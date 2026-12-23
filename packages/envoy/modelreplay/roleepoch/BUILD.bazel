@@ -33,14 +33,6 @@ go_test(
     ],
 )
 
-# Job test-arm64: the role-epoch model's run as tests/models/matrix-leg.sh runs it: `models run
-# role-epoch --depth ci --enforce-limit` with the settings `models select` gives, from the root:
-# Quint's tests and simulation, the replay of the model against internal/store's claims and the
-# planted faults, each of which must break its property. Its data are roleepoch_test, the manifest
-# and models under tests/models, the models command, and the model tools' install with the helper
-# it sources and the excerpt of the rows it reads
-# (//packages/envoy/modelreplay/fixturelock:model_tools_rows); exclusive-if-local, so it runs
-# alone, with a 25-minute deadline.
 # keep
 step_test(
     name = "formal_model_role-epoch",
@@ -57,8 +49,8 @@ step_test(
         "//.github/scripts:ci-tools.sh",
         "//:go_work",
         "//packages/envoy/internal/store:all_files",
-        "//packages/envoy/modelreplay/fixturelock:model_tools_rows",
         "//tests/models:matrix-leg.sh",
+        "//tests/models:model_tools_rows",
         "//tests/models:tree",
         "//tools/models/cmd/models",
     ],

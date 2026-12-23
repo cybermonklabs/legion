@@ -70,7 +70,6 @@ with_tools_test(
         "//packages/envoy/internal/webhook:all_files",
         "//packages/envoy/listenerwire/native:all_files",
         "//packages/envoy/modelreplay/deliverypromise:all_files",
-        "//packages/envoy/modelreplay/fixturelock:tree",
         "//packages/envoy/modelreplay/roleepoch:tree",
         "//packages/envoy/scripts:airlock-lean-axioms.sh",
         "//tests/models:tree",
