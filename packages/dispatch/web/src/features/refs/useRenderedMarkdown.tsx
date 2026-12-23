@@ -17,6 +17,7 @@ import { createPortal, flushSync } from "react-dom";
 
 import { dispatchOrigins } from "../../api/origins";
 import type { DisplayTree } from "../../api/types";
+import { diagTrace } from "../../lib/diag-trace";
 import { keepTheReadersPlace } from "../doc/readers-place";
 import {
   type AskBlockHost,
@@ -1674,6 +1675,17 @@ export function useRenderedMarkdown(
       // shows nothing of it: in an Inbox open's scope it is pending until the engine answers, so
       // the open's watch holds for it as for a body still formatting.
       if (!answered && inInboxScope) setIsPending(true);
+      if (inInboxScope) {
+        diagTrace("mdRender", {
+          answered,
+          children: element.childElementCount,
+          len: markdown.length,
+          retained: retained !== undefined,
+          text: (element.textContent ?? "").length,
+          timing: inboxOpenTiming?.slice(-14) ?? null,
+          tree: tree !== undefined,
+        });
+      }
       return cancel;
     } finally {
       inCommit.current = false;
