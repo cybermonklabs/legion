@@ -619,15 +619,16 @@ func (s *Service) writeObjectNodesAnotherBuildWrote(ctx context.Context, tick *B
 // cannot open is logged once, and the Horizon then observes through the shared pool.
 func (s *Service) blockIndexHorizon() *events.Horizon {
 	s.horizonOnce.Do(func() {
-		var db events.HorizonDB = s.store.Pool
-		switch pool, err := s.store.Pool.Horizon(); {
-		case err == nil:
-			db = pool
-		case !errors.Is(err, store.ErrPoolClosed):
+		pool, err := s.store.Pool.Horizon()
+		if err != nil && !errors.Is(err, store.ErrPoolClosed) {
 			s.log().Error("dispatch: could not open the event horizon's pool; the block-index tick observes the event log through the shared request pool until the process restarts",
 				"error", err)
 		}
-		s.eventHorizon = events.NewHorizon(db).Named("block_index")
+		if err == nil {
+			s.eventHorizon = events.NewHorizon(pool).Named("block_index")
+		} else {
+			s.eventHorizon = events.NewHorizon(s.store.Pool).Named("block_index")
+		}
 	})
 	return s.eventHorizon
 }

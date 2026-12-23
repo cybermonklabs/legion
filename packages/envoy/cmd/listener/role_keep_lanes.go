@@ -436,9 +436,9 @@ func (s *keptLaneHandover) retry(ctx context.Context, line string, bound time.Du
 		}
 		return false
 	}
-	claimed, claimErr := readRoleClaimHolder(context.WithoutCancel(ctx), *s.cfg, role)
+	claimed, _, claimErr := readRoleClaimHolder(context.WithoutCancel(ctx), *s.cfg, role)
 	for lostConnection(claimErr) != nil && s.guard.awaitReconnect(ctx, *s.cfg, claimErr) {
-		claimed, claimErr = readRoleClaimHolder(context.WithoutCancel(ctx), *s.cfg, role)
+		claimed, _, claimErr = readRoleClaimHolder(context.WithoutCancel(ctx), *s.cfg, role)
 	}
 	if !s.guard.held {
 		s.readErr, s.read = claimErr, line

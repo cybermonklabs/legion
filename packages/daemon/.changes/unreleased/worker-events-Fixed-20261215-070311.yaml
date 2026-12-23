@@ -1,0 +1,20 @@
+kind: Fixed
+body: >-
+  A worker's answer to a request that arrived as the request's wait ended is the request's answer:
+  before, the daemon could drop it, so a refusal or an acknowledgement of a prompt read as its send
+  timing out. A refusal of the send that a handoff held past its wait, on the connection that sent
+  it or replayed on a later one, takes the task back at once as the agent's refusal of the task's
+  prompt: a busy answer records the claim working, and any other refusal is charged as a refused
+  prompt, unless it comes on a newer connection and takes back a confirmation a turn not the task's
+  own made, which charges nothing. Before, the stream dropped a refusal of the held send on the
+  connection that sent it, the supervisor dropped a replayed one as stale, and in both the task
+  waited out the wait for that prompt's turn and then went again under the refused prompt's id. A
+  refusal of an earlier send of the same delivery leaves the held prompt standing, unless it takes
+  back such a confirmation as the held send's refusal would. An unawaited refusal of a send, named
+  by its request id, that reaches the daemon before that send's own outcome does is read once the
+  outcome is decided, as though it came then: the held send's refusal still takes the task back at
+  once, and a replayed refusal of an acknowledged send still clears the task's read mark, or takes
+  the task back unread where a turn confirmed it first, where before either was dropped.
+time: 2026-12-15T07:03:11Z
+custom:
+    Issue: worker-events
