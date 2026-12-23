@@ -62,8 +62,12 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 	listed := open(listedPerson, rig.private.document)
 	public := open(unlistedPerson, rig.public.document)
 	owner := open(brokerTestPerson, rig.private.document)
+	// Each socket arms its project read and its check for the same moment, so the row waits for
+	// all six timers there: three could be two sockets' alone, and a move before the third socket
+	// had armed its check would put that check a whole check later.
+	awaitArmedCountAt(t, fake, "the three sockets' project reads and checks", opened.Add(check), 6)
 	next := checkedThrough(t, rig.served, fake, opened.Add(check), 2, check, 3)
-	awaitArmedCountAt(t, fake, "all three sockets' next check", next, 3)
+	awaitArmedCountAt(t, fake, "the three sockets' next project reads and checks", next, 6)
 	by := model.Actor{Kind: "user", ID: brokerTestPerson}
 	accessWrite(t, rig.database, "take the listed person off the private project's list", func(tx pgx.Tx) error {
 		_, _, err := access.RemovePrincipal(context.Background(), tx, rig.deps.Events, privateTestProject, access.PrincipalPerson, listedPerson, by)
@@ -155,6 +159,73 @@ func TestADocumentSocketReadsItsProjectOncePerRoomReadInterval(t *testing.T) {
 	if code := peer.CloseFrame(); code != 0 || !dropped {
 		t.Errorf("the socket closed with a close frame of %d (its last read: %v), want none, as a sign-in that no longer resolves closes it", code, err)
 	}
+}
+
+// A document socket runs one project read at a time: a read held past roomReadInterval starts no
+// second read while it waits, and the read that fell due meanwhile starts once the held one has
+// answered, so the socket's loop never drops the held read's answer for a read started over it.
+// The listed person's socket checks every five seconds, and the server's bound on a read
+// (socketCheckBound) is an hour. The artifacts table, which the read reads, is locked
+// (lockArtifacts) before the read due a roomReadInterval after the upgrade, which then waits on the
+// lock (lockWaiters). The row moves the server's clock on a check at a time, through the moment the
+// next read is due and one check past it, each check returning: a read due at a check's moment
+// starts before that check returns (whileCallerResolves), and none has. Once the lock goes, the
+// held read answers and the read due meanwhile starts with the clock unmoved, and answers too; the
+// socket stays open, since its person still reads the project.
+//
+// Control: the loop taking the read's timer while a read is in flight (whileCallerResolves without
+// its roomRead == nil guard) starts a second read at the next read's moment, and the row fails at
+// its count of reads started while the first was held.
+func TestADocumentSocketRunsOneProjectReadAtATime(t *testing.T) {
+	t.Parallel()
+	const check = 5 * time.Second
+	fake := clocktest.New(time.Now())
+	opened := fake.Now()
+	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, credentialCheck: check})
+	rig.served.socketCheckBound = time.Hour
+	server := httptest.NewServer(rig.handler)
+	testcleanup.Add(t, server.Close)
+	peer := openRigRoom(t, server, rig.private.document, http.Header{"X-Dispatch-User": {listedPerson}}, listedPerson)
+	read := checkedThrough(t, rig.served, fake, opened.Add(check), int(roomReadInterval/check)-1, check, 1)
+
+	release := lockArtifacts(t, rig.database)
+	started, answered := rig.served.roomReadsStarted.Load(), rig.served.roomReadsAnswered.Load()
+	// The read waits on the lock through these checks, so the row waits on each check alone.
+	checkAt := func(at time.Time) time.Time {
+		t.Helper()
+		checked := rig.served.heartbeatChecks.Load()
+		next := driveHeartbeats(t, fake, at, 1, check, 1)
+		waitUntil(t, fmt.Sprintf("the socket's check %s after the upgrade to return", at.Sub(opened)), func() bool {
+			return rig.served.heartbeatChecks.Load() > checked
+		})
+		return next
+	}
+	next := checkAt(read)
+	waitUntil(t, "the project read due a roomReadInterval after the upgrade to wait on the lock of the artifacts", func() bool {
+		return rig.served.roomReadsStarted.Load() > started && lockWaiters(t, rig.database) > 0
+	})
+	for !next.After(read.Add(roomReadInterval + check)) {
+		next = checkAt(next)
+	}
+	if reads := rig.served.roomReadsStarted.Load() - started; reads != 1 {
+		t.Fatalf("with the project read started %s after the upgrade held, the socket's checks to %s after it started %d project reads, want that one alone: a second read started over the held one",
+			read.Sub(opened), next.Add(-check).Sub(opened), reads)
+	}
+	if reads := rig.served.roomReadsAnswered.Load() - answered; reads != 0 {
+		t.Fatalf("%d project reads answered while the artifacts were locked, want none: the lock did not hold the read", reads)
+	}
+
+	release()
+	waitUntil(t, "the held project read to answer, and the read due while it was held to start, the server's clock unmoved", func() bool {
+		return rig.served.roomReadsAnswered.Load()-answered >= 1 && rig.served.roomReadsStarted.Load()-started >= 2
+	})
+	waitUntil(t, "the read started once the held one answered to answer", func() bool {
+		return rig.served.roomReadsAnswered.Load()-answered >= 2
+	})
+	if reads := rig.served.roomReadsStarted.Load() - started; reads != 2 {
+		t.Fatalf("once the held project read answered the socket had started %d project reads since it was held, want 2: the held one and the one due while it waited", reads)
+	}
+	requireRoomOpen(t, "the listed person's socket, whose person still reads the project", peer)
 }
 
 // documentSocketAnswer is the document socket's answer at url, a room's socket address, to an
