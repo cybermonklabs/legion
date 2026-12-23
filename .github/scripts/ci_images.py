@@ -129,15 +129,14 @@ BUILT = "built"
 
 
 class BuiltImage(NamedTuple):
-    """A Dockerfile's row: the image label its build writes the recipe hash into, the
-    platforms the image is built for, each on a runner of its own architecture, the workflow
-    whose attestation of a digest vouches that this repository built it, and the source ref
-    that attestation must name, or None for any ref of the repository."""
+    """A built image's publishing policy and shared inputs outside its Dockerfile directory."""
 
     label: str
     platforms: tuple[str, ...]
     signer: str
     source_ref: str | None
+    context: str | None = None
+    shared_inputs: tuple[str, ...] = ()
 
 
 # Each registered Dockerfile, its recipe label, the platforms the row must run on, its signer and
@@ -164,6 +163,8 @@ BUILT_IMAGES = {
         ("linux/amd64", "linux/arm64"),
         BUILT_WORKFLOW,
         None,
+        context=".github",
+        shared_inputs=(".github/ci-tools.yaml", ".github/scripts/ci-tools.sh"),
     ),
     ".github/tar-build/tar-build.Dockerfile": BuiltImage(
         "legion.tar-build-image.source-sha256",
@@ -272,68 +273,48 @@ def recipe_tag(dockerfile: str, recipe: str) -> str:
 
 # ---------------------------------------------------------------- a built row's build recipe
 def recipe_sha256(dockerfile: str, workflow: str) -> str:
-    """The sha256 of the whole recipe a `built:` row's image is built from: the Dockerfile's own
-    path, every file of the build context directory, which is the directory that Dockerfile sits
-    in, the workflow file that runs the build, and the registered platform list if any.
-    Both paths are relative to the repository root, which is where every reader runs.
+    """Hash the Dockerfile directory, shared files, filtered context, workflow and platform policy.
 
-    Each file is folded in as its path and the sha256 of its bytes, in the order those paths
-    sort, so a byte changed in any of them moves the hash, and so do a file added to the
-    context and a file renamed inside it — both of which change what the build receives while
-    every file it reads today stays as it was.
-
-    The Dockerfile's path is folded in ahead of them because the context is the directory and
-    not the file: two rows naming two Dockerfiles of one directory read the same files, so
-    without that path they would hash alike, and a row built from the other file of
-    .github/docker would carry the hash the browser image's own label holds — rule 10 of
-    .github/scripts/check-ci-images.sh would pass it on that label, and rule 8, which refuses
-    such a row in the tree mode (//.github/scripts:check_ci_images_tree) because rule 10 refuses
-    it over the network, would be resting on a refusal that never came. The build is told which
-    file to build (the build step's `file:`), so that name is as much of the recipe as the bytes
-    it names.
-
-    Each of these decides the bytes that get pushed. The Dockerfile and
-    every other file of the context, because the build reads them: a `COPY` takes a context
-    file into the image, and a context file no `COPY` names today is one the next edit of the
-    Dockerfile can name. The workflow, because the build is more than its Dockerfile: its
-    `labels:`, `outputs:`, `platforms:`, `provenance:` and build-args, the pin of the action
-    that runs the build and the pin of the BuildKit image it runs in each decide what the push
-    leaves in the package while no file of the context has moved.
-
-    One function, and three readers of it: .github/workflows/ci-image-build.yaml hashes the
-    recipe to decide whether this head's image is the published one, stamps the hash it got
-    into the image it pushes under the label registered for that Dockerfile, and rule 10 of
-    .github/scripts/check-ci-images.sh reads that label back out of the published image and
-    holds it equal to this same hash. Two copies of the rule would differ on the first change
-    neither reader covered alike: the build would push an image its own gate then refuses, or
-    the gate would pass a row whose image was built from something else.
-
-    A tree holding no such Dockerfile raises rather than hashing what is there: the walk of a
-    directory that is not there yields nothing, and the hash of nothing is a perfectly good
-    hash of the wrong recipe."""
+    The runner's shared files must stay canonical rather than become copies of the tool pins.
+    The Dockerfile path distinguishes builds from one directory. Paths and contents both
+    matter because a rename changes what COPY can read.
+    """
     source = Path(dockerfile)
     if not source.is_file():
         raise FileNotFoundError(
             f"{dockerfile} is not a file of this tree, so there is no build recipe to hash"
         )
-    context = sorted(
-        (path for path in source.parent.rglob("*") if path.is_file()),
-        key=lambda path: path.as_posix(),
-    )
+    image = built_image(dockerfile)
+    inputs = {path for path in source.parent.rglob("*") if path.is_file()}
+    if image is not None:
+        inputs.update(Path(path) for path in image.shared_inputs)
+        if image.context is not None:
+            from workflow_paths import dockerignore_filter
+
+            root = Path(image.context)
+            ignore_file = next(
+                (path for path in (Path(f"{source}.dockerignore"), root / ".dockerignore") if path.is_file()),
+                None,
+            )
+            ignored = dockerignore_filter(ignore_file)
+            if ignore_file is not None:
+                inputs.add(ignore_file)
+            inputs.update(
+                path for path in root.rglob("*")
+                if path.is_file() and not ignored(path.relative_to(root).as_posix())
+            )
+    context = sorted(inputs, key=lambda path: path.as_posix())
     folded = hashlib.sha256()
-    # Which file of the context the build builds, before the files themselves, closed by a NUL
-    # like each of them: no path can hold one, so no pair of recipes folds to the same bytes.
     folded.update(source.as_posix().encode())
     folded.update(b"\0")
-    image = built_image(dockerfile)
     if image is not None:
-        # A table-only change to the platform list must not reuse the old published digest.
         folded.update(json.dumps(image.platforms).encode())
         folded.update(b"\0")
+        if image.context is not None:
+            folded.update(image.context.encode())
+            folded.update(b"\0")
     for path in (*context, Path(workflow)):
-        # The path and the bytes both, each closed by a NUL: a hash folding bytes alone would
-        # not move when two context files swapped names, and the file's own digest is what
-        # keeps one file's bytes from running into the next one's.
+        # NUL separators distinguish paths and contents without escaping either.
         folded.update(path.as_posix().encode())
         folded.update(b"\0")
         folded.update(hashlib.sha256(path.read_bytes()).hexdigest().encode())
@@ -375,8 +356,11 @@ def build_outputs(dockerfile: str, context: str) -> None:
     image = BUILT_IMAGES.get(dockerfile)
     if image is None:
         raise SystemExit(f"::error::{dockerfile} is not a Dockerfile registered in BUILT_IMAGES")
-    if context != Path(dockerfile).parent.as_posix():
-        raise SystemExit(f"::error::{context} must be the directory containing {dockerfile}")
+    expected_context = image.context or Path(dockerfile).parent.as_posix()
+    if context != expected_context:
+        raise SystemExit(
+            f"::error::{context} must be the registered build context {expected_context} for {dockerfile}"
+        )
     ref = os.environ.get("GITHUB_REF", "")
     if image.source_ref is not None and ref != image.source_ref:
         raise SystemExit(

@@ -904,10 +904,11 @@ docker run --rm -v "$PWD:/src:ro" -w /src "$registry@$digest" \
 ```
 
 To rebuild it, dispatch the **Build CI Image** workflow for
-`.github/runner-image/runner.Dockerfile` with `.github/runner-image` as its
-context. Record its published digest in the manifest. When changing a
-Bazel, Bazelisk, or Zig pin, update the image's version and download digest
-alongside the Bazel configuration.
+`.github/runner-image/runner.Dockerfile` with `.github` as its context.
+Record its published digest with `.github/scripts/mirror-ci-images.sh pin-built .github/runner-image/runner.Dockerfile <digest>`.
+The image reads Bazel and Bazelisk from their architecture-specific rows in `.github/ci-tools.yaml`, through `.github/scripts/ci-tools.sh`.
+Keep `ARG BAZEL_VERSION` equal to the Bazel rows.
+Keep the Zig version and architecture-specific digests equal to the Bazel toolchain pins.
 
 ## The Bazel caches
 

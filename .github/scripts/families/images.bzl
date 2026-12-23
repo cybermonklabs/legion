@@ -52,9 +52,12 @@ _CI_IMAGES_REACH = [
 # and every file of CI's reach, whose pins rule 9 reads.
 _CI_IMAGES_PACKAGE_DATA = [
     "ci_images.py",
+    "ci-tools.sh",
+    "workflow_paths.py",
     "//.github/actions:tree",
     "//:.bun-version",
     "//:.github/ci-images.yaml",
+    "//:.github/ci-tools.yaml",
     "//:.github/workflows/ci-image-build.yaml",
     "//:github_docker",
     "//:github_pgvector_textsearch",
@@ -166,10 +169,8 @@ def images_targets():
 
     # Job test-arm64: the CI image check. Its last case runs the package mode over this repository's
     # own image list, whose built rows it holds each to the recipe ci_images.recipe_sha256 hashes:
-    # every file of that row's Dockerfile directory (.github/docker for the browser image,
-    # .github/pgvector-textsearch for the pgvector-textsearch image, .github/tar-build for the
-    # tar-build image) and .github/workflows/ci-image-build.yaml, the build workflow, and whose pins
-    # it reads in every file of CI's reach.
+    # the Dockerfile directory, registered shared inputs, permitted context files and the build
+    # workflow, and whose pins it reads in every file of CI's reach.
     tool_harness_test(
         name = "check_ci_images_test",
         src = "check-ci-images.test.sh",
@@ -356,9 +357,8 @@ def images_targets():
     # CI's reach pins, is in the package (`.github/scripts/check-ci-images.sh package`). It asks the
     # package (ghcr.io) for each row and each such pin, and holds each built row, with the crane on
     # PATH (.github/actions/install-crane), to the recipe ci_images.recipe_sha256 hashes: every file
-    # of that row's Dockerfile directory (.github/docker for the browser image,
-    # .github/pgvector-textsearch, .github/runner-image and .github/tar-build)
-    # and .github/workflows/ci-image-build.yaml, the build workflow. Every
+    # of that row's Dockerfile directory, registered shared inputs, permitted context files and
+    # .github/workflows/ci-image-build.yaml, the build workflow. Every
     # workflow, action and file of REACH is in its data, so a change to any pin selects it. Rule 10
     # admits a row only main builds at the digest the change base pins, which it reads from
     # @ci_images_base (MODULE.bazel), keyed on LEGION_BASE_SHA. The copies into the package run

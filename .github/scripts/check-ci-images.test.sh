@@ -155,6 +155,7 @@ fixture() {
   git init -q -b main "$root"
   ln -s "$check_script" "$root/.github/scripts/check-ci-images.sh"
   ln -s "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
+  ln -s "$script_dir/workflow_paths.py" "$root/.github/scripts/workflow_paths.py"
   echo "1.3.14" > "$root/.bun-version"
   cat > "$root/.github/ci-images.yaml" <<YAML
 registry: $REGISTRY
@@ -671,6 +672,48 @@ check "the refusal hashes the shared workflow for pgvector-textsearch" \
   "$(contains "$out" "$BUILT_WORKFLOW hash to sha256 $edited")"
 check "the refusal hashes the shared workflow for browser as well" \
   "$(contains "$out" "$BUILT_WORKFLOW hash to sha256 $(recipe "$root")")"
+
+echo "case: the runner recipe reads its shared tool pins from the registered context"
+root=$(fixture runner-shared-tool-pins)
+runner_dockerfile=.github/runner-image/runner.Dockerfile
+printf 'tools: []\n' > "$root/.github/ci-tools.yaml"
+printf '# tool helper\n' > "$root/.github/scripts/ci-tools.sh"
+printf '**\n!runner-image/**\n!ci-tools.yaml\n!scripts/ci-tools.sh\n' \
+  > "$root/$runner_dockerfile.dockerignore"
+outputs=$(cd "$root" && python3 .github/scripts/ci_images.py "$runner_dockerfile" .github)
+check "the runner uses its own recipe label" "$(contains "$outputs" '^label=legion\.runner-image\.source-sha256$')"
+check "the runner still builds both architectures" "$(contains "$outputs" '^platforms=\["linux/amd64", "linux/arm64"\]$')"
+published=$(recipe "$root" "$runner_dockerfile")
+check "the build outputs the runner recipe hash" "$(contains "$outputs" "^source=$published$")"
+browser_recipe=$(recipe "$root")
+printf '\n# changed pin\n' >> "$root/.github/ci-tools.yaml"
+edited=$(recipe "$root" "$runner_dockerfile")
+check "a tool pin edit moves the runner recipe" "$(is "$(is "$published" "$edited")" false)"
+published=$edited
+printf '\n# changed helper\n' >> "$root/.github/scripts/ci-tools.sh"
+edited=$(recipe "$root" "$runner_dockerfile")
+check "a tool helper edit moves the runner recipe" "$(is "$(is "$published" "$edited")" false)"
+published=$edited
+printf '\n# changed context rules\n' >> "$root/$runner_dockerfile.dockerignore"
+edited=$(recipe "$root" "$runner_dockerfile")
+check "the runner context rules are part of its recipe" "$(is "$(is "$published" "$edited")" false)"
+printf 'not a runner input\n' > "$root/.github/scripts/unrelated.sh"
+check "another GitHub script does not move the runner recipe" "$(is "$(recipe "$root" "$runner_dockerfile")" "$edited")"
+check "the shared runner inputs do not move the browser recipe" "$(is "$(recipe "$root")" "$browser_recipe")"
+printf '!scripts/unrelated.sh\n' >> "$root/$runner_dockerfile.dockerignore"
+published=$(recipe "$root" "$runner_dockerfile")
+printf '\nchanged newly included input\n' >> "$root/.github/scripts/unrelated.sh"
+edited=$(recipe "$root" "$runner_dockerfile")
+check "a newly included context file also moves the runner recipe" "$(is "$(is "$published" "$edited")" false)"
+status=0
+out=$(cd "$root" && python3 .github/scripts/ci_images.py "$runner_dockerfile" .github/runner-image 2>&1) || status=$?
+check "the runner refuses a context without the shared pins" "$(is "$status" 1)"
+check "the refusal names the registered context" "$(contains "$out" '^::error::\.github/runner-image must be the registered build context \.github for \.github/runner-image/runner\.Dockerfile$')"
+rm -- "$root/.github/ci-tools.yaml"
+status=0
+out=$(recipe "$root" "$runner_dockerfile" 2>&1) || status=$?
+check "a runner recipe cannot omit its shared pin file" "$(is "$status" 1)"
+check "the refusal names the missing pin file" "$(contains "$out" '\.github/ci-tools\.yaml')"
 
 echo "case: rule 8 — a built row naming a Dockerfile the build workflow does not build"
 # .github/workflows/ci-image-build.yaml builds the Dockerfiles ci_images.py's BUILT_IMAGES

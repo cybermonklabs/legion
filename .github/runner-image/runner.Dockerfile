@@ -11,19 +11,24 @@ COPY --from=bun /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificate
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 COPY --from=go-sdk /usr/local/go /usr/local/go
 
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
 ARG TARGETARCH
 ARG DEBIAN_SNAPSHOT=20261222T000000Z
 ARG SOURCE_DATE_EPOCH
-ARG BAZELISK_VERSION=1.31.0
 ARG BAZEL_VERSION
 ARG ZIG_VERSION=0.15.2
 
 # The snapshot pins apt's whole dependency graph, not just the requested packages.
-# The Bazel and Bazelisk digests follow .github/ci-tools.yaml. The Zig digests follow
-# hermetic_cc_toolchain 4.3.0's toolchain/private/zig_sdk.bzl. Bazel checks those
-# digests again when it reads the Zig archive from --distdir.
+# The Zig digests follow hermetic_cc_toolchain 4.3.0's toolchain/private/zig_sdk.bzl.
+# Bazel checks those digests again when it reads the Zig archive from --distdir.
+# ziglang.org serves a hosted runner the archive at about 150 KB/s, which outlasts the
+# build step's 5 minutes, so the Bazel mirror comes first and each source gets one
+# 90-second try.
 # hadolint ignore=DL3008
-RUN set -eu; \
+RUN --mount=type=bind,source=ci-tools.yaml,target=/tmp/ci-tools.yaml \
+    --mount=type=bind,source=scripts/ci-tools.sh,target=/tmp/ci-tools.sh \
+    set -eu; \
     printf '%s\n' \
       "deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/ trixie main" \
       "deb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}/ trixie-security main" \
@@ -36,33 +41,39 @@ RUN set -eu; \
       ca-certificates curl file git jq openssh-client python3 python3-yaml unzip xz-utils zip; \
     rm -rf /var/lib/apt/lists/* /var/log/apt/* /var/log/dpkg.log /var/cache/ldconfig/aux-cache; \
     case "$TARGETARCH" in \
-      amd64) machine=x86_64; \
-        bazelisk_sha=37c6c243a5a0d2cb6a16a74012c108c47ae9eb5c0455251881e66e7f393a4ce1; \
-        bazel_sha=bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8fa; \
+      amd64) machine=x86_64; bazel_arch=x86_64; \
+        bazelisk_row=bazelisk; bazel_row=bazel; \
         zig_sha=02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239 ;; \
-      arm64) machine=aarch64; \
-        bazelisk_sha=202bd85dfd6b427187ffa0cf4892dbae7796ddd37a66f69c75519260492c4aaf; \
-        bazel_sha=db09df9fffd29e739ec45f2ce1b6e9db8c763e86e0ca95f625863c5c1846194f; \
+      arm64) machine=aarch64; bazel_arch=arm64; \
+        bazelisk_row=bazelisk-aarch64; bazel_row=bazel-aarch64; \
         zig_sha=958ed7d1e00d0ea76590d27666efbf7a932281b3d7ba0c6b01b0ff26498f667f ;; \
       *) echo "No tool pins for $TARGETARCH" >&2; exit 1 ;; \
     esac; \
     [ "$(uname -m)" = "$machine" ]; \
-    bazel_arch="$machine"; \
-    if [ "$TARGETARCH" = arm64 ]; then bazel_arch=arm64; fi; \
+    CI_TOOLS_MANIFEST=/tmp/ci-tools.yaml; \
+    source /tmp/ci-tools.sh; \
+    bazel_version=$(ci_tools_field "$bazel_row" version); \
+    [ "$bazel_version" = "$BAZEL_VERSION" ] || { \
+      echo "BAZEL_VERSION=$BAZEL_VERSION differs from $bazel_row version $bazel_version" >&2; exit 1; \
+    }; \
+    bazel_sha=$(ci_tools_digest "$bazel_row"); \
     downloads=/opt/legion/bazelisk/downloads; \
     bazel_bin="$downloads/sha256/$bazel_sha/bin/bazel"; \
     distfiles=/opt/legion/distfiles; \
     install -d "$distfiles" "${bazel_bin%/*}" "$downloads/metadata/bazelbuild"; \
-    fetch() { \
-      curl -fsSL --retry 3 --max-time 90 "$1" -o "$2"; \
-      printf '%s  %s\n' "$3" "$2" | sha256sum --check --strict; \
-    }; \
-    fetch "https://github.com/bazelbuild/bazelisk/releases/download/v${BAZELISK_VERSION}/bazelisk-linux-${TARGETARCH}" \
-      /usr/local/bin/bazel "$bazelisk_sha"; \
-    fetch "https://releases.bazel.build/${BAZEL_VERSION}/release/bazel-${BAZEL_VERSION}-linux-${bazel_arch}" \
-      "$bazel_bin" "$bazel_sha"; \
-    fetch "https://ziglang.org/download/${ZIG_VERSION}/zig-${machine}-linux-${ZIG_VERSION}.tar.xz" \
-      "$distfiles/zig-${machine}-linux-${ZIG_VERSION}.tar.xz" "$zig_sha"; \
+    ci_tools_fetch "$bazelisk_row" /usr/local/bin/bazel; \
+    ci_tools_fetch "$bazel_row" "$bazel_bin"; \
+    zig_archive="$distfiles/zig-${machine}-linux-${ZIG_VERSION}.tar.xz"; \
+    zig_file="${ZIG_VERSION}/zig-${machine}-linux-${ZIG_VERSION}.tar.xz"; \
+    for zig_url in "https://mirror.bazel.build/ziglang.org/download/$zig_file" \
+        "https://pkg.hexops.org/zig/${zig_file#*/}" "https://ziglang.org/download/$zig_file"; do \
+      if curl -fsSL --max-time 90 "$zig_url" -o "$zig_archive" \
+          && printf '%s  %s\n' "$zig_sha" "$zig_archive" | sha256sum --check --strict; then \
+        break; \
+      fi; \
+      echo "Zig archive: $zig_url failed" >&2; rm -f "$zig_archive"; \
+    done; \
+    [ -f "$zig_archive" ]; \
     chmod 0755 /usr/local/bin/bazel "$bazel_bin"; \
     printf '%s' "$bazel_sha" > "$downloads/metadata/bazelbuild/bazel-${BAZEL_VERSION}-linux-${bazel_arch}"; \
     groupadd --gid 1001 runner; \

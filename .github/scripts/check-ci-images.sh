@@ -167,11 +167,10 @@
 #      answer for is "could not be read", never one the package lacks: "CHECKS 9 AND 10 AND THE
 #      NETWORK" below says which tries are made again, and for how long.
 #  10. a `built` row whose published image was built from another build recipe than the one
-#      this tree holds. THE RECIPE IS NOT THE DOCKERFILE ALONE: it is the row's own Dockerfile
-#      path, every file of the build context directory that Dockerfile sits in,
-#      .github/workflows/ci-image-build.yaml, and the registered platforms. One function hashes it,
-#      .github/scripts/ci_images.py's recipe_sha256, whose docstring is where what the recipe
-#      holds and why each part of it is in there are written; that workflow stamps the hash
+#      this tree holds. The recipe includes the Dockerfile directory, registered shared inputs,
+#      additional context files its .dockerignore permits, the build workflow and platforms.
+#      One function hashes it: .github/scripts/ci_images.py's recipe_sha256.
+#      The workflow stamps the hash
 #      into the image it pushes, under the label BUILT_IMAGES registers for that Dockerfile, and
 #      this rule reads that label back out of every registered platform at the row's digest
 #      and holds it equal to the hash of the recipe this tree holds.
@@ -1877,7 +1876,11 @@ if MODE == PACKAGE:
                     f"label with. Restore that workflow, or delete the row nothing builds."
                 )
                 continue
-            recipe = Path(source).parent.as_posix()
+            recipe = f"every file of {Path(source).parent.as_posix()}"
+            if image.context is not None:
+                recipe += f", the additional context files permitted by {source}.dockerignore"
+            if image.shared_inputs:
+                recipe += ", " + ", ".join(image.shared_inputs)
             tree_sha256 = recipe_sha256(source, BUILT_WORKFLOW)
             carried = read.trouble
             if not carried:
@@ -1917,7 +1920,7 @@ if MODE == PACKAGE:
             )
             problems.append(
                 f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}) is not the image this tree's "
-                f"build recipe makes: the name {one_line(source)}, every file of {recipe} and "
+                f"build recipe makes: the name {one_line(source)}, {recipe} and "
                 f"{BUILT_WORKFLOW} hash to sha256 {tree_sha256} as this tree holds them "
                 f"with platforms {', '.join(image.platforms)}, and "
                 f"{carried}. "
