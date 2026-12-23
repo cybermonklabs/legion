@@ -357,7 +357,8 @@ private theorem futureStamp (merge : OpaqueMerge.State) (bad : Bool) (n id : Nat
 #print axioms futureStamp
 
 private def fixedFleet (s : RuleRunner.State) : Fleet.State :=
-  { s.fleet.fleet with engine := {} }
+  { s.fleet.fleet with
+    engine := { s.fleet.fleet.engine with world := {}, retries := fun _ => none, failures := fun _ => none } }
 
 private theorem restFleet (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
     fixedFleet (rest merge bad n) = fixedFleet ((wakeRetryPrefix merge bad).state 18) := by
@@ -719,5 +720,339 @@ theorem wakeTailWire (merge : OpaqueMerge.State) (bad : Bool) (script : Nat → 
     timedEvent, NativeDuties.Event.timedEvent, RuleRunner.Event.capturedFleet]
 
 #print axioms wakeTailWire
+
+private theorem roundWorld (s : RuleRunner.State) (id phase : Nat) :
+    fixedWorld (roundState s id phase) = fixedWorld s := by
+  rcases phase with _ | _ | _ | _ | _ <;> rfl
+
+private theorem roundFleet (s : RuleRunner.State) (id phase : Nat) :
+    fixedFleet (roundState s id phase) = fixedFleet s := by
+  rcases phase with _ | _ | _ | _ | _ <;> rfl
+
+theorem retryTailWorld (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
+    fixedWorld ((wakeRetryTail merge bad).state n) = fixedWorld ((wakeRetryPrefix merge bad).state 18) :=
+  (roundWorld _ _ _).trans (restWorld merge bad _)
+
+theorem retryTailFleet (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
+    fixedFleet ((wakeRetryTail merge bad).state n) = fixedFleet ((wakeRetryPrefix merge bad).state 18) :=
+  (roundFleet _ _ _).trans (restFleet merge bad _)
+
+private theorem roundAttempts (s : RuleRunner.State) (id phase : Nat) :
+    (world (roundState s id phase)).daemon.attempts =
+      match phase with
+      | 0 => (world s).daemon.attempts
+      | 1 | 2 => put (world s).daemon.attempts id (some pendingArchitect)
+      | _ => put (put (world s).daemon.attempts id (some pendingArchitect)) id (some endedArchitect) := by
+  rcases phase with _ | _ | _ | _ | _ <;> rfl
+
+private theorem noRunningInRound (merge : OpaqueMerge.State) (bad : Bool) (round phase id : Nat) (a : Attempt)
+    (found : (world (roundState (rest merge bad round) (retryId round) phase)).daemon.attempts id = some a) :
+    a.phase ≠ .running := by
+  rw [roundAttempts] at found
+  have pending (stored : put (world (rest merge bad round)).daemon.attempts (retryId round) (some pendingArchitect) id = some a) :
+      a.phase ≠ .running := by
+    by_cases fresh : id = retryId round
+    · have same : pendingArchitect = a := Option.some.inj (by simpa only [put, fresh, ite_true] using stored)
+      subst a
+      decide
+    · exact restNoRunning merge bad round id a (by simpa only [put, ite_eq_right fresh] using stored)
+  have previous (stored : put (put (world (rest merge bad round)).daemon.attempts (retryId round)
+      (some pendingArchitect)) (retryId round) (some endedArchitect) id = some a) : a.phase ≠ .running := by
+    by_cases fresh : id = retryId round
+    · have same : endedArchitect = a := Option.some.inj (by simpa only [put, fresh, ite_true] using stored)
+      subst a
+      decide
+    · exact restNoRunning merge bad round id a (by simpa only [put, ite_eq_right fresh] using stored)
+  rcases phase with _ | _ | _ | _ | _
+  · exact restNoRunning merge bad round id a found
+  · exact pending found
+  · exact pending found
+  · exact previous found
+  · exact previous found
+
+theorem retryTailNoRunning (merge : OpaqueMerge.State) (bad : Bool) (n id : Nat) (a : Attempt)
+    (found : (world ((wakeRetryTail merge bad).state n)).daemon.attempts id = some a) : a.phase ≠ .running :=
+  noRunningInRound merge bad _ _ id a found
+
+private theorem pastIdEnded (merge : OpaqueMerge.State) (bad : Bool) (round phase id : Nat)
+    (old : 3 ≤ id) (before : id < retryId round) :
+    (world (roundState (rest merge bad round) (retryId round) phase)).daemon.attempts id = some endedArchitect := by
+  rw [roundAttempts]
+  have different : id ≠ retryId round := by omega
+  have original : (world (rest merge bad round)).daemon.attempts id = some endedArchitect := by
+    simp only [restAttempts, old, before, and_self, ite_true]
+  rcases phase with _ | _ | _ | _ | _ <;> simp only [put, different, ite_false, original]
+
+theorem retryTailNoRecurringPending (merge : OpaqueMerge.State) (bad : Bool) (id : Nat) :
+    ∃ cut, ∀ n ≥ cut, ∀ ticket, ¬ ((wakeRetryTail merge bad).state n).fleet.pending id ticket := by
+  refine ⟨width bad * (id + 1), ?_⟩
+  intro n late t pending
+  have found := pending.2.2
+  change (world (roundState (rest merge bad (n / width bad)) (retryId (n / width bad))
+    (n % width bad))).daemon.attempts id = some ⟨t.key, t.role, .pending⟩ at found
+  have before : id < retryId (n / width bad) := by cases bad <;> simp [width, retryId] at * <;> omega
+  by_cases old : 3 ≤ id
+  · rw [pastIdEnded merge bad _ _ id old before] at found
+    have wrong := congrArg Attempt.phase (Option.some.inj found)
+    cases wrong
+  · have different : id ≠ retryId (n / width bad) := by omega
+    rw [roundAttempts] at found
+    have blank : (world (rest merge bad (n / width bad))).daemon.attempts id = none := by
+      simp only [restAttempts, old, false_and, ite_false]
+    generalize n % width bad = phase at found
+    rcases phase with _ | _ | _ | _ | _ <;> simp only [put, different, ite_false, blank] at found <;> cases found
+
+#print axioms retryTailWorld
+#print axioms retryTailFleet
+#print axioms retryTailNoRunning
+#print axioms retryTailNoRecurringPending
+
+theorem retryTailStartExample (merge : OpaqueMerge.State) (bad : Bool) (after : Nat) :
+    ∃ n ≥ after, (wakeRetryTail merge bad).owner n = .daemon ∧
+      ∃ id, timedEvent ((wakeRetryTail merge bad).event n) = some (.start key id) := by
+  refine ⟨width bad * after, by cases bad <;> simp [width] <;> omega, rfl, retryId after, ?_⟩
+  change timedEvent (roundEvent (retryId (width bad * after / width bad)) (width bad * after % width bad)) = _
+  cases bad <;> simp [width, Nat.mul_comm, roundEvent, timedEvent, RuleRunner.Event.capturedFleet]
+
+theorem retryTailWakeExample (merge : OpaqueMerge.State) (after : Nat) :
+    ∃ n ≥ after, (wakeRetryTail merge true).owner n = .daemon ∧
+      timedEvent ((wakeRetryTail merge true).event n) = some (.base (.engine (.engine (.wakePersonWait 0)))) := by
+  refine ⟨5 * after + 4, by omega, rfl, ?_⟩
+  change timedEvent (roundEvent (retryId ((5 * after + 4) / 5)) ((5 * after + 4) % 5)) = _
+  rw [show (5 * after + 4) % 5 = 4 by omega]
+  rfl
+
+private theorem roundClock (s : RuleRunner.State) (id phase : Nat) :
+    s.fleet.now ≤ (roundState s id phase).fleet.now := by
+  rcases phase with _ | _ | _ | _ | _ <;> change _ ≤ _ <;>
+    first | exact Nat.le_refl _ | exact Nat.le_add_right _ _
+
+theorem retryTailClockRuns (merge : OpaqueMerge.State) (bad : Bool) : ClockRuns (wakeRetryTail merge bad) := by
+  intro after deadline
+  let k := max after deadline
+  refine ⟨width bad * k, ?_, ?_⟩
+  · have : after ≤ k := Nat.le_max_left _ _
+    cases bad <;> simp [width] <;> omega
+  · have same : width bad * k / width bad = k := by cases bad <;> simp [width, Nat.mul_comm]
+    have enough := roundClock (rest merge bad k) (retryId k) (width bad * k % width bad)
+    rw [restClock] at enough
+    change deadline ≤ (roundState (rest merge bad (width bad * k / width bad))
+      (retryId (width bad * k / width bad)) (width bad * k % width bad)).fleet.now
+    rw [same]
+    have : deadline ≤ k := Nat.le_max_right _ _
+    omega
+
+theorem wakeRunMatching (merge : OpaqueMerge.State) :
+    (∀ n ≤ 14, (wakeRetryRun merge false).state n = (wakeRetryRun merge true).state n ∧
+      (wakeRetryRun merge false).sender n = (wakeRetryRun merge true).sender n) ∧
+    (∀ n < 14, (wakeRetryRun merge false).owner n = (wakeRetryRun merge true).owner n ∧
+      (wakeRetryRun merge false).event n = (wakeRetryRun merge true).event n ∧
+      (wakeRetryRun merge false).senderEvent n = (wakeRetryRun merge true).senderEvent n) := by
+  have good := (wakeRetryPrefix merge false).joinBefore (wakeRetryTail merge false) rfl rfl rfl
+  have bad := (wakeRetryPrefix merge true).joinBefore (wakeRetryTail merge true) rfl rfl rfl
+  constructor
+  · intro n early
+    obtain ⟨gs, gw⟩ := good.1 n (by omega)
+    obtain ⟨bs, bw⟩ := bad.1 n (by omega)
+    unfold wakeRetryRun
+    rw [gs, gw, bs, bw]
+    exact ⟨wakeRetryPreFork merge n early, rfl⟩
+  · intro n early
+    obtain ⟨go, ge, gw⟩ := good.2 n (by omega)
+    obtain ⟨bo, be, bw⟩ := bad.2 n (by omega)
+    unfold wakeRetryRun
+    rw [go, ge, gw, bo, be, bw]
+    exact ⟨rfl, rfl, rfl⟩
+
+#print axioms retryTailStartExample
+#print axioms retryTailWakeExample
+#print axioms retryTailClockRuns
+#print axioms wakeRunMatching
+
+private structure AnsweredFrame (s : RuleRunner.State) : Prop where
+  root : (world s).dispatch.issues 0 = some row
+  registration : RegisteredWait s key 3
+  untracked : s.gap = none
+  inMode : (s.native.drain.ledger s.fleet 0).phase = .active .a2
+  owns : nativeDeciderOwns s.native.drain s.fleet key
+
+private theorem answeredTailFrame (merge : OpaqueMerge.State) (n : Nat) :
+    AnsweredFrame ((wakeRetryTail merge true).state n) := by
+  let s := (wakeRetryTail merge true).state n
+  let q := n / width true
+  let r := rest merge true q
+  let phase := n % width true
+  have worldSame := retryTailWorld merge true n
+  have root : (world s).dispatch.issues 0 = some row :=
+    congrArg (fun w : World => w.dispatch.issues 0) worldSame
+  have registered : RegisteredWait s key 3 :=
+    ⟨ask, congrArg (fun w : World => w.dispatch.personAsks 3) worldSame, rfl,
+      congrArg (fun w : World => w.agents.personAskIntents 3) worldSame,
+      congrArg (fun w : World => w.daemon.personWaits 0) worldSame,
+      row, root, rfl, Or.inl rfl⟩
+  have noGap : s.gap = none := by
+    change (roundState r (retryId q) phase).gap = none
+    rcases phase with _ | _ | _ | _ | _ <;> exact (restLocal merge true q).2
+  have blank : s.native.drain.control 0 = none := by
+    have control := congrArg (fun a : NativeState => a.drain.control 0) (restNative merge true q)
+    change r.native.drain.control 0 = none at control
+    change (roundState r (retryId q) phase).native.drain.control 0 = none
+    rcases phase with _ | _ | _ | _ | _ <;> exact control
+  have active : (s.native.drain.ledger s.fleet 0).activeAt row ⟨0, .start, .a2, 0⟩ := by
+    simp [NativeDrain.State.ledger, NativeDrain.Ledger.activeAt, NativeDrain.issueMode, blank, root, row]
+  exact ⟨root, registered, noGap, active.2.1, row, root, rfl, rfl, active.2.1, active.2.2.1⟩
+
+private theorem answeredRunFrame (merge : OpaqueMerge.State) (n : Nat) (after : 14 ≤ n) :
+    AnsweredFrame ((wakeRetryRun merge true).state n) := by
+  by_cases prefixEdge : n < 18
+  · have sample : n = 14 ∨ n = 15 ∨ n = 16 ∨ n = 17 := by omega
+    rcases sample with rfl | rfl | rfl | rfl <;>
+      exact ⟨rfl, ⟨ask, rfl, rfl, rfl, rfl, row, rfl, rfl, Or.inl rfl⟩,
+        rfl, rfl, row, rfl, rfl, rfl, rfl, rfl⟩
+  · obtain ⟨k, rfl⟩ : ∃ k, n = 18 + k := ⟨n - 18, by omega⟩
+    simpa [wakeRetryRun] using answeredTailFrame merge k
+
+private theorem noIssueReplaced (merge : OpaqueMerge.State) (n : Nat) (after : 14 ≤ n) :
+    ¬ IssueReplaced (wakeRetryRun merge true) n key := by
+  rintro ⟨other, found, closed | ⟨stop, recorded, _⟩ | different⟩
+  all_goals have same := Option.some.inj ((answeredRunFrame merge n after).root.symm.trans found)
+  all_goals subst other
+  · cases closed
+  · cases recorded
+  · exact different rfl
+
+private theorem neverHandoff (merge : OpaqueMerge.State) (n : Nat) (after : 14 ≤ n) :
+    ¬ LegacyWakeHandoff (wakeRetryRun merge true) 14 n key 3 := by
+  rintro ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, legacy, _⟩
+  have active := (answeredRunFrame merge n after).inMode
+  cases active.symm.trans legacy
+
+theorem droppedWakeOutcome (merge : OpaqueMerge.State) :
+    ∀ n ≥ 14, ¬ IssueReplaced (wakeRetryRun merge true) n key ∧ ¬ WakeOn (wakeRetryRun merge true) n waitProbe := by
+  intro n late
+  refine ⟨noIssueReplaced merge n late, ?_⟩
+  intro seen
+  obtain ⟨_, _, _, wait, _⟩ := (answeredRunFrame merge (n + 1) (by omega)).registration
+  exact Option.noConfusion (wait.symm.trans seen.2.2.1)
+
+theorem selectedWakeOutcome (merge : OpaqueMerge.State) :
+    ∃ n ≥ 14, WakeOn (wakeRetryRun merge false) n waitProbe :=
+  ⟨14, Nat.le_refl _, rfl, rfl, rfl, (answeredForkOutcome merge).2.1⟩
+
+theorem wakeViolation (merge : OpaqueMerge.State) (b : Boundary) : ¬ r9B (wakeRetryRun merge true) b := by
+  intro progress
+  obtain ⟨wait, _, answered, _⟩ := answeredCut merge true
+  rcases progress.2.2.1 14 key 3 wait answered with responsibility | wake
+  · obtain ⟨n, late, left | legacy⟩ := responsibility
+    · exact noIssueReplaced merge n late left
+    · exact neverHandoff merge n late legacy
+  · have available : JointWakeAvailability (wakeRetryRun merge true) 14 key 3 := by
+      intro lower early recurring k late
+      obtain ⟨m, after, runnable⟩ := recurring k late
+      have atLeast : 14 ≤ m := by omega
+      have frame := answeredRunFrame merge m atLeast
+      refine ⟨m, after, runnable, frame.owns, ?_⟩
+      intro cursor impossible
+      rw [frame.untracked] at impossible
+      cases impossible
+    obtain ⟨n, late, took, _⟩ := wake available
+    obtain ⟨_, _, _, still, _⟩ := (answeredRunFrame merge (n + 1) (by omega)).registration
+    exact Option.noConfusion (still.symm.trans took.2.2.2.1)
+
+#print axioms droppedWakeOutcome
+#print axioms selectedWakeOutcome
+#print axioms wakeViolation
+
+theorem retryTailLocal (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
+    ((wakeRetryTail merge bad).state n).modeIssue = none ∧ ((wakeRetryTail merge bad).state n).gap = none := by
+  let q := n / width bad
+  let p := n % width bad
+  change (roundState (rest merge bad q) (retryId q) p).modeIssue = none ∧
+    (roundState (rest merge bad q) (retryId q) p).gap = none
+  rcases p with _ | _ | _ | _ | _ <;> exact restLocal merge bad q
+
+theorem retryTailControl (merge : OpaqueMerge.State) (bad : Bool) (n i : Nat) :
+    ((wakeRetryTail merge bad).state n).native.drain.control i = none := by
+  let q := n / width bad
+  let p := n % width bad
+  let r := rest merge bad q
+  have blank : r.native.drain.control i = none := by
+    have same := congrArg (fun a : NativeState => a.drain.control i) (restNative merge bad q)
+    cases bad <;> exact same
+  change (roundState r (retryId q) p).native.drain.control i = none
+  rcases p with _ | _ | _ | _ | _ <;> exact blank
+
+private theorem restChoice (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (k : EscalationKey) (since : Nat) :
+    ¬ (rest merge bad n).native.choice.candidate k since := by
+  induction n with
+  | zero =>
+    cases bad <;> intro candidate
+    all_goals repeat first
+      | exact candidate
+      | rcases candidate with ⟨candidate, _⟩ | ⟨⟨_, _, id, live⟩, _, _, _⟩ <;> try cases live.1
+  | succ n prior =>
+    cases bad
+    · exact prior
+    · let after := roundState (rest merge true n) (retryId n) 4
+      change ¬ (repeatedWake after).native.choice.candidate k since
+      have configured : after.native.limits = some {} := restConfigured merge true n
+      intro choice
+      have fromCapture : (after.native.choice.capture after.fleet after.fleet).candidate k since := by
+        simpa [repeatedWake, wakeLabel, NativeState.captureFleet, configured, NativeChoice.observesFleet] using choice
+      rcases fromCapture with ⟨old, _⟩ | ⟨⟨_, id, active⟩, _, _, _⟩
+      · exact prior old
+      · exact (noRunningInRound merge true n 4 id ⟨k, .architect, .running⟩ active.2) rfl
+
+theorem retryTailNoChoice (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (k : EscalationKey) (since : Nat) :
+    ¬ ((wakeRetryTail merge bad).state n).native.choice.candidate k since := by
+  let q := n / width bad
+  let p := n % width bad
+  change ¬ (roundState (rest merge bad q) (retryId q) p).native.choice.candidate k since
+  rcases p with _ | _ | _ | _ | _ <;> exact restChoice merge bad q k since
+
+#print axioms retryTailLocal
+#print axioms retryTailControl
+#print axioms retryTailNoChoice
+
+theorem retryTailQuietFields (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
+    let s := (wakeRetryTail merge bad).state n
+    s.request = none ∧ s.native.savedReady = (fun _ => none) ∧
+      s.native.duties.failures = (fun _ => none) ∧ s.native.finalization = {} := by
+  have stable (q : Nat) :
+      (rest merge bad q).request = none ∧
+        (rest merge bad q).native.savedReady = (fun _ => none) ∧
+        (rest merge bad q).native.duties.failures = (fun _ => none) ∧
+        (rest merge bad q).native.finalization = {} := by
+    induction q with
+    | zero => cases bad <;> exact ⟨rfl, rfl, rfl, rfl⟩
+    | succ q prior =>
+      have failed := congrArg (fun native : NativeState => native.duties.failures) (restNative merge bad (q + 1))
+      have cleared : (rest merge bad (q + 1)).native.duties.failures = (fun _ => none) := by
+        cases bad <;> exact failed
+      cases bad <;> exact ⟨prior.1, prior.2.1, cleared, prior.2.2.2⟩
+  let q := n / width bad
+  let p := n % width bad
+  let s := rest merge bad q
+  let id := retryId q
+  have noFailure := (stable q).2.2.1
+  have failedAfter : (afterExpiry s id).native.duties.failures = (fun _ => none) := by
+    change (expired (advance (queued s id)) id (ticket s)).native.duties.failures = _
+    rw [expiryKeepsDuties]
+    change (queued s id).native.duties.failures = _
+    have cfg := restConfigured merge bad q
+    simpa [queued, NativeState.captureFleet, NativeDuties.State.captureFleet, cfg] using noFailure
+  have queuedFailure : (queued s id).native.duties.failures = (fun _ => none) := by
+    have cfg := restConfigured merge bad q
+    simpa [queued, NativeState.captureFleet, NativeDuties.State.captureFleet, cfg] using noFailure
+  change (roundState s id p).request = none ∧ (roundState s id p).native.savedReady = (fun _ => none) ∧
+    (roundState s id p).native.duties.failures = (fun _ => none) ∧ (roundState s id p).native.finalization = {}
+  rcases p with _ | _ | _ | _ | _
+  · exact stable q
+  · exact ⟨(stable q).1, (stable q).2.1, queuedFailure, (stable q).2.2.2⟩
+  · exact ⟨(stable q).1, (stable q).2.1, queuedFailure, (stable q).2.2.2⟩
+  · exact ⟨(stable q).1, (stable q).2.1, failedAfter, (stable q).2.2.2⟩
+  · exact ⟨(stable q).1, (stable q).2.1, failedAfter, (stable q).2.2.2⟩
+
+#print axioms retryTailQuietFields
 
 end Engine.V7.Contracts.Proofs.R12a.PersonWaitTape
