@@ -11,7 +11,6 @@ import (
 
 const resultFormsResult = "6f1d2c3b-4a5e-4f60-8172-93a4b5c6d7e8"
 
-// resultFormsOwedRows is every row of the result forms queue as "kind id", with its enqueued_at.
 func resultFormsOwedRows(t *testing.T, database *store.Store) map[string]time.Time {
 	t.Helper()
 	return owedRowsOf(t, database, "refs_result_forms_owed")
@@ -31,8 +30,6 @@ func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheResultFormsQu
 	comment := createRawComment(t, database, "The result: "+address+".")
 	notes := createIndexedNotes(t, database, service, "The result: "+address+".\n")
 	holder := holderOf(t, service, notes, address)
-	// This build's index of the document: its result edge, its block's result edge, and the settle
-	// of every forms queue it is in, the relayed queues in a statement after the first delete.
 	for _, statement := range []struct {
 		sql  string
 		args []any
@@ -54,8 +51,6 @@ func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheResultFormsQu
 			t.Fatalf("%s owes the document after this build indexed it, want it settled", queue)
 		}
 	}
-	// The previous release's index of the document keeps its refs row and deletes its block's
-	// result edge, which owes refs_forms_owed the document again.
 	if _, err := database.Pool.Exec(ctx, `delete from block_refs where artifact_id = $1::uuid`, notes); err != nil {
 		t.Fatalf("delete the document's block edges as the previous release does: %v", err)
 	}

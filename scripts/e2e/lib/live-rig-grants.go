@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// rules is one direction of a grant as nats-server's permissions block spells it.
 type rules struct {
 	Allow []string `json:"allow"`
 	Deny  []string `json:"deny,omitempty"`
@@ -52,7 +51,6 @@ func main() {
 	}
 	machine := os.Args[1]
 	encoder := json.NewEncoder(os.Stdout)
-	// nats-server's configuration reads JSON, but not Go's HTML escaping of '>' as \u003e.
 	encoder.SetEscapeHTML(false)
 	encoder.SetIndent("", "  ")
 	if err := encoder.Encode(map[string]any{

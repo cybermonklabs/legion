@@ -654,8 +654,9 @@ const narrowedTheState = "api: narrowed the state to the caller's plugin contrac
 
 // leftAClaimOut is the message of the line the daemon writes for each claim a band leaves out of
 // the body (stateNarrowing.left): a stranded claim, a waiting wake, a pause stop or a worker of a
-// role the deployment defines, which a caller below deploymentRolesContract cannot parse.
-const leftAClaimOut = "api: left a claim of a role of the deployment out of the state for the caller's plugin contract"
+// role outside Legion's six, such as one the issue's plan defines, which a caller below
+// deploymentRolesContract cannot parse.
+const leftAClaimOut = "api: left a claim of a role outside Legion's six out of the state for the caller's plugin contract"
 
 // stateNarrowing is one band of the serving-down: the contract that added its keys to this
 // route, what that band takes off the state's own keys, what it takes off each issue of the
@@ -1253,8 +1254,9 @@ const repositoryAppsContract = 152
 // after strips the key instead, so each band keeps the body its own contract's record describes.
 // The pause's codes are values of the refusal's `code`, which no reader enumerates. The one
 // enumerated field it added is `paused.waitsOn.*.role`, which a reader below
-// deploymentRolesContract reads with an enumeration of Legion's six roles, so a stop of a role of
-// the deployment is left out of the body served it (withoutDeploymentRoleClaims).
+// deploymentRolesContract reads with an enumeration of Legion's six roles, so a stop of a role
+// outside the six, one the issue's plan defines, is left out of the body served it
+// (withoutDeploymentRoleClaims).
 //
 // It is a literal of its own and never DaemonAPIVersion: the number a later contract takes moves
 // that constant, and the contract the keys arrived at stays where it is.
@@ -1445,7 +1447,7 @@ func withoutRanksAndSlotStates(issue Issue) (Issue, bool) {
 // task at step as one at implementing, and `stepRole` is cleared. Its `workers` holds no worker of
 // a role outside floorRoles (deploymentRoleWorkers): a plugin below memoryContract reads `workers`
 // with a key enumeration of Legion's six, which refuses the whole state for any other key, and no
-// caller below the entry is served a claim of a role of the deployment anywhere in the state. The
+// caller below the entry is served a claim of a role outside Legion's six anywhere in the state. The
 // worker map and the views it changes are copied (withEachClaimView), so the state the source
 // answered is left as it was.
 func withoutDeploymentRoles(issue Issue) (Issue, bool) {
@@ -1536,7 +1538,7 @@ func floorRole(role claim.Role) bool { return slices.Contains(floorRoles, role) 
 
 // ofFloorRoles is list split by the role of each entry (floorRole): kept, the entries of a role of
 // floorRoles, and left, every other entry, each in list's order. kept is list itself where left is
-// empty, so a list that names no role of the deployment is served as the source answered it, and
+// empty, so a list that names no role outside floorRoles is served as the source answered it, and
 // a new list otherwise, never nil, as `strandedClaims`, `wakesWaiting` and a pause's `waitsOn` are
 // never null on the wire. The band keeps what it keeps and the log names what it leaves, so the
 // two read one decision.
