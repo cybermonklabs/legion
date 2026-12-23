@@ -349,6 +349,18 @@ func launchSession(t *testing.T, runner *outbox, role string) string {
 	return string(launch.Session)
 }
 
+// targetTakes has service deliver each send to its target from now on, and, for a row deliverHeld
+// publishes, the listener's role route name the session of the target's launch the role's live
+// holder, which the daemon's holder read before that publish reads.
+func targetTakes(t *testing.T, listener *listenerStandIn, service *roleService, runner *outbox, row refusalRow, topic string) {
+	t.Helper()
+	if row.heldMessage {
+		role := strings.TrimPrefix(topic, notify.RoleTopicPrefix)
+		listener.holds(role, launchSession(t, runner, role))
+	}
+	service.holderTakes()
+}
+
 // relaunchedOn is the operator's stop and retry of role's claim, whose next launch comes up
 // registering session, an id its claim did not record before: a relaunch that resumes that
 // session.
@@ -446,7 +458,7 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 				t.Parallel()
 				listener := newListenerStandIn(t, 0, "")
 				service := listener.answersAsRoleService(refusal)
-				runner, id, _ := row.queue(t, listener)
+				runner, id, topic := row.queue(t, listener)
 				first := publishKey(t, runner.pool, id)
 				runRowAt(t, runner, id, 0)
 				_, held := outboxRowOf(t, runner.pool, id)
@@ -459,7 +471,7 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 				}
 				service.answer(answeredBusDown)
 				runRowAt(t, runner, id, 5*time.Minute)
-				service.holderTakes()
+				targetTakes(t, listener, service, runner, row, topic)
 				runRowAt(t, runner, id, 5*time.Minute)
 				second := record.AfterRefusals(first, 1)
 				if keys := publishedKeys(listener); !slices.Equal(keys, []string{first, second, second}) {
@@ -514,10 +526,10 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 				t.Parallel()
 				listener := newListenerStandIn(t, 0, "")
 				service := listener.answersAsRoleService(failure)
-				runner, id, _ := row.queue(t, listener)
+				runner, id, topic := row.queue(t, listener)
 				first := publishKey(t, runner.pool, id)
 				runRowAt(t, runner, id, 0)
-				service.holderTakes()
+				targetTakes(t, listener, service, runner, row, topic)
 				runRowAt(t, runner, id, 5*time.Minute)
 				if keys := publishedKeys(listener); !slices.Equal(keys, []string{first, first}) {
 					t.Fatalf("publishes under %v; want both attempts under %s", keys, first)
@@ -554,8 +566,7 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 				if keys := publishedKeys(listener); len(keys) != 0 {
 					t.Fatalf("publishes under %v while the listener names ses_earlier, an earlier launch's session, the holder; want none", keys)
 				}
-				listener.holds(role, launchSession(t, runner, role))
-				service.holderTakes()
+				targetTakes(t, listener, service, runner, row, topic)
 				runRowAt(t, runner, id, 5*time.Minute)
 				if keys := publishedKeys(listener); !slices.Equal(keys, []string{first}) {
 					t.Fatalf("publishes under %v; want one publish under %s once the launch's session holds the role", keys, first)
@@ -590,10 +601,8 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 				}
 				if relaunch {
 					relaunchedOn(t, runner, role, "ses_other")
-				} else {
-					listener.holds(role, target)
 				}
-				service.holderTakes()
+				targetTakes(t, listener, service, runner, row, topic)
 				runRowAt(t, runner, id, 5*time.Minute)
 				second := record.AfterRefusals(first, 1)
 				if keys := publishedKeys(listener); !slices.Equal(keys, []string{first, second}) {
