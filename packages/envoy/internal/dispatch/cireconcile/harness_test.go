@@ -112,6 +112,7 @@ type harness struct {
 	// verify says startListener opens the listener's store with ENVOY_CI_VERIFY on
 	// (cistore.WithVerify), so its summary loop publishes only after a verify pass answers.
 	verify bool
+	stopSummary func()
 	// mergeWindowApp is the App whose merge-window run the listener may first mark.
 	// startListener gives it only to the listener's store (cistore.WithMergeWindowApp).
 	// Writers preserve the same run's stored mark and never first mark one.
@@ -353,8 +354,13 @@ func (h *harness) startListener(options ...cistore.Option) {
 	loop, endLoop := context.WithCancel(h.ctx)
 	h.t.Cleanup(endLoop)
 	h.loopLogs = &syncBuffer{}
-	cistore.StartSummaryLoop(loop, listener, h.bus, listenerDebounce, listenerTick,
+	stopped := cistore.StartSummaryLoop(loop, listener, h.bus, listenerDebounce, listenerTick,
 		metrics.New().NewGauge("held", ""), logging.NewWithWriter("loop", h.loopLogs))
+	h.stopSummary = func() {
+		endLoop()
+		testwait.Receive(h.t, "the old listener's summary loop to stop", stopped)
+		listener.StopWatch()
+	}
 	h.listener = listener
 	h.webhook = webhook.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, listener, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 }

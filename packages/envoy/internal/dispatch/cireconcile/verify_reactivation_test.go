@@ -32,6 +32,72 @@ func stoppedProofHarness(t *testing.T, ttlOld bool) (*harness, *nats.Subscriptio
 	return h, settlements, writes, request, stopped
 }
 
+func retireFormerHeadAndRestartWithoutVerify(t *testing.T) (*harness, *nats.Subscription) {
+	t.Helper()
+	h, settlements, _ := runningSuiteHarness(t, cistore.WithTTL(24*time.Hour))
+	request := h.waitForRequest(0)
+	h.push(gitHubRepository, 7, headSHA, head(8).sha)
+	h.github.setPull(gitHubRepository, 7, "open", head(8).sha)
+	sent := h.github.count()
+	h.verifyPass()
+	h.requireProofStop(request)
+	h.requireProofRequestGone(request)
+	if len(h.lines(verifyFormerEnded)) != 1 || h.github.count() != sent {
+		t.Fatalf("the old head did not retire through Dispatch's former-head path without a GitHub read:\n%s", h.logs.String())
+	}
+	h.stopSummary()
+	h.verify = false
+	h.startListener(cistore.WithTTL(24*time.Hour))
+	return h, settlements
+}
+
+func TestAFormerHeadCannotSettleAfterRestartWithoutVerify(t *testing.T) {
+	t.Parallel()
+	h, settlements := retireFormerHeadAndRestartWithoutVerify(t)
+	h.advanceSummaryTo(h.ciClock.Now().Add(31 * time.Minute))
+	h.noSettlement(settlements, "after the longest transient backoff has elapsed")
+
+	run := checkRun(2, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:06:00Z")
+	h.post("check_run", webhookBody("check_run", run), "late-completion-for-the-former-head")
+	h.advanceSummaryTo(h.ciClock.Now().Add(31 * time.Minute))
+	h.noSettlement(settlements, "after a different snapshot arrives for the same former head")
+}
+
+func TestAFormerHeadCanSettleAfterDispatchProvesItCurrentAgain(t *testing.T) {
+	t.Parallel()
+	h, settlements := retireFormerHeadAndRestartWithoutVerify(t)
+	h.noSettlement(settlements, "before Dispatch proves it current")
+	h.push(gitHubRepository, 7, head(8).sha, headSHA)
+	h.github.setPull(gitHubRepository, 7, "open", headSHA)
+	h.github.setCheckSuites(gitHubRepository, headSHA)
+	h.pass()
+	lines := h.lines(verifyReactivated)
+	if len(lines) != 1 || lines[0]["pull_state"] != "open" || lines[0]["pull_head_sha"] != headSHA {
+		t.Fatalf("the pass did not prove the exact head current again: %v", lines)
+	}
+	if sum := h.settlement(settlements, "after the named current-pull proof"); sum.SHA != headSHA || sum.Passed.Count != 1 {
+		t.Fatalf("unexpected settlement after the proof: %+v", sum)
+	}
+}
+
+func TestTheSameCurrentHeadCanResettleWithoutVerify(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	h.listHead()
+	settlements := h.subscribe()
+	first := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z")
+	h.post("check_run", webhookBody("check_run", first), "current-head-initial")
+	initial := h.settlement(settlements, "the initial current head")
+	second := checkRun(2, "ci-ok", "completed", "failure", otherApp, "2026-11-22T00:06:00Z")
+	h.post("check_run", webhookBody("check_run", second), "current-head-rerun")
+	resettled := h.settlement(settlements, "the same current head's rerun")
+	if initial.SHA != headSHA || initial.SupersededSettlement != "" || initial.Passed.Count != 1 ||
+		resettled.SHA != headSHA || resettled.SupersededSettlement != "true" || resettled.Failed.Count != 1 ||
+		resettled.Generation <= initial.Generation {
+		t.Fatalf("want a current green head and a superseding red settlement, got %+v then %+v", initial, resettled)
+	}
+}
+
 // The pass restores the same bytes without a webhook. Its clear changes only the three stop
 // fields, never the snapshot or generation, and does not answer the next episode's request.
 func TestOneTakeUpRestoresTheSameSHAWithoutAWebhookAndPublishesOnlyTheNewEpisode(t *testing.T) {
