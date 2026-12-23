@@ -2,6 +2,8 @@ load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "b
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
+# gazelle:exclude test/fixtures
+
 # The package's `test` script is two `bun run`s, each a target: test:main (bun_test) and
 # test:long (bun_test_long). Each holds the script to those two first, so a run the script gains
 # fails here rather than running in no target.

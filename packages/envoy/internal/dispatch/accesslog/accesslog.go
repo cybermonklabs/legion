@@ -190,6 +190,7 @@ type recorder struct {
 	// names a session (which is text the caller wrote), so the line still says whose credential
 	// acted. Empty when the caller is that credential itself, a person, or the shared token.
 	credential            string
+	logID                 string
 	messageID             string
 	envoyEnvelopeID       string
 	envoyStoredAt         time.Time
@@ -794,6 +795,21 @@ func RouteOf(ctx context.Context) string {
 		return ""
 	}
 	return rec.route
+}
+
+// LogID names the request on internal diagnostic lines. It is assigned only when the
+// request needs it, and is shared by its concurrent reads.
+func LogID(ctx context.Context) string {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return ""
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if rec.logID == "" {
+		rec.logID = uuid.NewString()
+	}
+	return rec.logID
 }
 
 // MarkedClosedByClient reports whether ctx's request was marked closed by its client
@@ -1619,6 +1635,7 @@ const (
 func (rec *recorder) write(r *http.Request, address string, end time.Time, aborted bool) {
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
+	logID := rec.logID
 	searchKey, searchShape, searchFallback, readShape := rec.searchKey, rec.searchShape, rec.searchFallback, rec.readShape
 	advancesForm := rec.advancesForm
 	messageID := rec.messageID
@@ -1715,6 +1732,9 @@ func (rec *recorder) write(r *http.Request, address string, end time.Time, abort
 	}
 	if rec.browserTimingID != "" && kind == KindUser && !aborted && !rec.closedByClient && rec.request.Err() == nil {
 		attrs = append(attrs, fieldRequestID, rec.browserTimingID)
+	}
+	if logID != "" {
+		attrs = append(attrs, "log_id", logID)
 	}
 	if kind == KindUser && status == http.StatusCreated && !aborted {
 		if uploadArtifactID != "" {

@@ -39,6 +39,7 @@ go_library(
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
+        "//packages/envoy/internal/dispatch/mergebot/runner",
         "//packages/envoy/internal/dispatch/mergewindow",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
@@ -65,6 +66,7 @@ go_test(
         "goal_history_test.go",
         "goal_journal_test.go",
         "goal_live_test.go",
+        "goal_main_bep_test.go",
         "goal_rules_test.go",
         "goal_runs_test.go",
         "goal_test.go",
@@ -91,6 +93,7 @@ go_test(
         "//packages/envoy/checknames",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
+        "//packages/envoy/internal/dispatch/mergebot/runner",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/testexec",
     ],
@@ -101,11 +104,4 @@ go_test(
 exports_files(
     ["testdata/staging/synthetic-pass.json"],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
-)
-
-# .github/scripts/workflow-expressions.test.sh holds its stagingVerdicts to ci.yaml's job names.
-# keep
-exports_files(
-    ["staging.go"],
-    visibility = ["//.github/scripts:__pkg__"],
 )
