@@ -10,6 +10,10 @@ var (
 	MigrateThrough     = migrateThrough
 )
 
+// HealthPurposeForTest is the health probe's pool as this package's tests declare it, a copy of
+// cmd/dispatch's healthPurpose.
+var HealthPurposeForTest = testHealthPurpose
+
 // SearchItemKindsForTest is the kind of each search item source, the kinds Go writes to search_items.
 func SearchItemKindsForTest() []string {
 	kinds := make([]string, len(searchItemSources))

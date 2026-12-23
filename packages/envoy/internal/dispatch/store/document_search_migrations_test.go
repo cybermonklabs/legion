@@ -91,18 +91,27 @@ var historyCreated = regexp.MustCompile(`(?is)\bcreate\s+table\s+(?:if\s+not\s+e
 
 // A history's rows come from its trigger and from its fill, which runs in the background and never
 // in a migration, so no deploy waits on a copy of the event log. So no migration writes a row of a
-// *_history table (pgmigrate.RowWrittenTables: an insert into it, an update of it or a delete from
-// it), the one that creates it included, one migration creates each, and no other names it among
-// the tables it touches (pgmigrate.TouchedTables), as an index on it does. A baseline creates each
-// table the files it covers create, so the set is read without its baselines (Migration.Baseline).
-// Both readers read the ordinary statements of a do block as statements, and neither reads a
-// function's body or a statement run as dynamic SQL, so a copy written in one is the reviewer's to
-// find.
+// *_history table (pgmigrate.RowWrittenTables: an insert, an update, a delete, a merge or a copy,
+// or the table created from a query), the one that creates it included, one migration creates
+// each, and no other names it among the tables it touches (pgmigrate.TouchedTables), as an index on
+// it does. Every file is read for a row write, a baseline included; a baseline creates and indexes
+// each table the files it covers create, so it is left out of the creators and the touches
+// (Migration.Baseline). Both readers read the statements of a dollar-quoted do block as statements,
+// and neither reads a do block quoted another way, a function's body or a statement run as dynamic
+// SQL, so a copy written in one is the reviewer's to find.
 func TestNoMigrationWritesAHistoryTable(t *testing.T) {
 	t.Parallel()
 	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, migration := range migrations {
+		for _, table := range pgmigrate.RowWrittenTables(migration.SQL) {
+			if strings.HasSuffix(table, "_history") {
+				t.Errorf("%s writes rows of %s: a history's rows come from its trigger and its background fill, never from a migration",
+					migration.Name, table)
+			}
+		}
 	}
 	migrations = slices.DeleteFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Baseline != nil })
 	creators := map[string]string{}
@@ -122,12 +131,6 @@ func TestNoMigrationWritesAHistoryTable(t *testing.T) {
 		}
 	}
 	for _, migration := range migrations {
-		for _, table := range pgmigrate.RowWrittenTables(migration.SQL) {
-			if strings.HasSuffix(table, "_history") {
-				t.Errorf("%s writes rows of %s: a history's rows come from its trigger and its background fill, never from a migration",
-					migration.Name, table)
-			}
-		}
 		for _, table := range pgmigrate.TouchedTables(migration.SQL) {
 			if !strings.HasSuffix(table, "_history") {
 				continue

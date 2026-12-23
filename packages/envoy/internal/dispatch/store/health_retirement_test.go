@@ -419,17 +419,14 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 	})
 }
 
-// healthPurpose is a health probe's pool as cmd/dispatch declares one (its healthPurpose), which a
-// test of package store cannot import from a main package.
-var healthPurpose = store.Purpose{Name: "health probe", Size: 1, ApplicationName: "dispatch-health", NoAcquirePing: true}
-
-// newHealthProbe is a health probe over a health pool beside base, as cmd/dispatch makes one.
+// newHealthProbe is a health probe over a health pool beside base, as cmd/dispatch makes one
+// (store.HealthPurposeForTest).
 func newHealthProbe(base *store.Pool) *store.HealthProbe {
-	return store.NewHealthProbe(store.NewPurposePool(base, healthPurpose))
+	return store.NewHealthProbe(base, store.HealthPurposeForTest)
 }
 
 func isHealthConn(conn *pgx.Conn) bool {
-	return conn.Config().RuntimeParams["application_name"] == healthPurpose.ApplicationName
+	return conn.Config().RuntimeParams["application_name"] == store.HealthPurposeForTest.ApplicationName
 }
 
 func wrapDial(config *pgxpool.Config, wrap func(net.Conn) net.Conn) {

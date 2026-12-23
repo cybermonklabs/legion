@@ -259,12 +259,11 @@ type Purpose struct {
 	// every statement of the pool to, such as texttreefill.StatementTimeout. None of them reaches
 	// the shared pool or another purpose pool.
 	Settings map[string]string
-	// NoAcquirePing turns off the ping pgxpool sends on a connection that sat idle before it hands
-	// it out (pgxpool.Config.ShouldPing), so a taken connection goes to its caller as it is. Its
-	// user sets it where a failed ping must not be the pool's to handle: pgxpool destroys a
-	// connection whose ping failed inside Acquire, where no caller can close its socket or retire
-	// it.
-	NoAcquirePing bool
+	// noAcquirePing turns off the ping pgxpool sends on a connection that sat idle before it hands
+	// it out (pgxpool.Config.ShouldPing), so a taken connection goes to its caller as it is. The
+	// health probe's pool alone sets it (NewHealthProbe): pgxpool destroys a connection whose ping
+	// failed inside Acquire, where no caller can close its socket or retire it.
+	noAcquirePing bool
 }
 
 // PurposePool is a purpose pool (Purpose) beside a shared pool, on its database: opened on demand,
@@ -325,7 +324,7 @@ func (p *PurposePool) Open() (*pgxpool.Pool, error) {
 			config.ConnConfig.RuntimeParams["application_name"] = p.spec.ApplicationName
 		}
 	}
-	if p.spec.NoAcquirePing {
+	if p.spec.noAcquirePing {
 		config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
 	}
 	opened, err := pgxpool.NewWithConfig(context.Background(), config)

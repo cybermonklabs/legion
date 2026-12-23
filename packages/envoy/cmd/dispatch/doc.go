@@ -13,8 +13,9 @@
 //
 // GET /healthz is the readiness probe. It needs no credential.
 //
-// Postgres alone determines readiness. If it answers within store.HealthProbeTimeout, the response
-// is 200 and ok is true.
+// Once the process serves, Postgres alone determines readiness: if it answers within
+// store.HealthProbeTimeout, the response is 200 and ok is true. A step-on process answers 503 until
+// its readiness gate opens.
 //
 // The probe uses the dedicated health pool, not the shared pool.
 //

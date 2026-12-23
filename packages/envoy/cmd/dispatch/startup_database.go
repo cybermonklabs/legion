@@ -89,15 +89,15 @@ const healthPoolSize = 1
 // answers for as long as that close waits. Its connections name themselves dispatch-health in
 // pg_stat_activity, so a reader of the database's sessions, and a test's proxy that holds the
 // probe by name, tells the probe from a request. It sends no ping when a connection is taken
-// (NoAcquirePing): each probe runs its own statement at once and retires a connection that
+// (store.NewHealthProbe): each probe runs its own statement at once and retires a connection that
 // failed it itself (store.HealthProbe), where a ping that failed inside Acquire would be destroyed
 // by pgxpool with no caller able to close its socket.
-var healthPurpose = store.Purpose{Name: "health probe", Size: healthPoolSize, ApplicationName: "dispatch-health", NoAcquirePing: true}
+var healthPurpose = store.Purpose{Name: "health probe", Size: healthPoolSize, ApplicationName: "dispatch-health"}
 
 // newHealthProbe is the health probe over a health pool beside base (healthPurpose), opening
 // nothing: the pool opens at the probe's first read.
 func newHealthProbe(base *store.Pool) *store.HealthProbe {
-	return store.NewHealthProbe(store.NewPurposePool(base, healthPurpose))
+	return store.NewHealthProbe(base, healthPurpose)
 }
 
 // budgetedPools are the pools of a serving process that a test process's connection budget scales
@@ -193,11 +193,12 @@ func (startup *startupState) openDatabase() {
 	}
 
 	// A step-on process runs no migration and no release pass: `envoy-dispatch migrate` runs
-	// them. It opens the database, trying again until it can, and waits until the readiness gate's
-	// poll reads every release prerequisite done, which /readyz reports meanwhile, through the
-	// health probe (store.HealthProbe over healthPurpose), which it declares as it opens the database. A step-off process
+	// them. It opens the database, trying again until it can, declares the health probe as it does
+	// (store.HealthProbe over healthPurpose), and waits until the readiness gate's poll reads every
+	// release prerequisite done on the shared pool, which /readyz reports meanwhile. A step-off process
 	// migrates here and runs the release passes below, before it listens. Neither waits for a
-	// history fill: each starts them in the background once it serves (startStoreLoops).
+	// history fill: each starts them in the background as it starts its store loops
+	// (startStoreLoops), before it listens.
 	startup.histories = store.NewHistoryGate()
 	var database *store.Store
 	var budget store.Budget

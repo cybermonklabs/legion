@@ -380,8 +380,9 @@ func closePool(pools processPools, bounds silenceBounds) {
 // has stopped answering. bounds is what each probe runs within and on (silenceBounds.probeTimeout
 // and clock): the bounds of waitUntilIdle or closePool, which built it. Once the health probe's own
 // close has begun (closePool's worker closes it last), each probe is refused (store.ErrPoolClosed)
-// and counts too, though the database said nothing: that close waits only for the retirements of
-// failed health connections, which nothing else bounds, and the warning names that case.
+// and counts too, though the database said nothing: that close is still waiting, for a connection
+// of the health pool or a failed health connection's cleanup, which nothing else bounds, and the
+// warning says so.
 type silence struct {
 	failed int
 	bounds silenceBounds
@@ -409,7 +410,7 @@ func (s *silence) probe(pools processPools, before store.ConnectionUse) bool {
 		return false
 	}
 	if errors.Is(err, store.ErrPoolClosed) {
-		slog.Warn("dispatch: exit with the health probe's close still waiting for a failed health connection's cleanup",
+		slog.Warn("dispatch: exit with the health probe's close still waiting for its pool's connections or a failed health connection's cleanup",
 			"failed_probes", s.failed)
 		return true
 	}

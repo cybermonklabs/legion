@@ -76,7 +76,7 @@ func TestTheHealthProbeEndsItsReadAtTheBoundArmedOnItsClock(t *testing.T) {
 			t.Cleanup(func() {
 				testwait.Returns(t, "every connection of the traced store's pool to come back, so the pool closes", database.Pool.Close)
 			})
-			health := NewHealthProbe(NewPurposePool(database.Pool, testHealthPurpose))
+			health := NewHealthProbe(database.Pool, testHealthPurpose)
 			t.Cleanup(health.Close)
 			ctx := testwait.Context(t)
 			holder, err := database.Pool.Begin(ctx)

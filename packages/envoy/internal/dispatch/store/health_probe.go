@@ -55,7 +55,7 @@ const HealthRetirementAllowance = 1
 // Like every purpose pool its user does not wrap in a Pool, the health pool is outside the
 // nested-acquire guard, because a separate pool cannot close the cycle the guard prevents.
 //
-// The pool's purpose sends no ping when a connection is taken (Purpose.NoAcquirePing): each read
+// Its pool sends no ping when a connection is taken (NewHealthProbe turns it off): each read
 // runs its own statement at once, and a ping that failed inside Acquire would be destroyed by
 // pgxpool where no caller can close its socket or retire it. run instead retries once, on a fresh
 // connection within the same context, a read whose first attempt left its connection closed.
@@ -73,10 +73,12 @@ type HealthProbe struct {
 	retirementsDone sync.WaitGroup
 }
 
-// NewHealthProbe is the health probe over pool, whose purpose sets NoAcquirePing, opening nothing:
-// the pool opens at the probe's first read.
-func NewHealthProbe(pool *PurposePool) *HealthProbe {
-	return &HealthProbe{pool: pool}
+// NewHealthProbe is the health probe over a purpose pool of purpose beside base, its user's
+// declaration, with the ping on a taken connection turned off. It opens nothing: the pool opens at
+// the probe's first read.
+func NewHealthProbe(base *Pool, purpose Purpose) *HealthProbe {
+	purpose.noAcquirePing = true
+	return &HealthProbe{pool: NewPurposePool(base, purpose)}
 }
 
 // SchemaVersionOn reports the highest schema migration Postgres has applied, read within
@@ -173,7 +175,7 @@ func (h *HealthProbe) readSchemaVersion(ctx context.Context, pool *pgxpool.Pool)
 
 // run executes probe on an explicitly acquired connection of the health pool.
 //
-// Because the health pool sends no ping when a connection is taken (NoAcquirePing), a reused idle
+// Because the health pool sends no ping when a connection is taken (NewHealthProbe), a reused idle
 // connection that the server side already ended fails the probe's own statement rather than
 // Acquire: a socket that closed answers with a connection error, and a backend the server ended
 // while the connection sat idle (pg_terminate_backend, idle_session_timeout) answers with a FATAL

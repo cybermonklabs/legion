@@ -1439,7 +1439,7 @@ func requireSaysTheDatabaseStoppedAnswering(t *testing.T, logged, didNotSay stri
 // context.DeadlineExceeded. The shared pool pings every connection it hands out, as pgxpool pings
 // one idle for over a second, so a shared connection taken once the relay has frozen is held by a
 // ping the frozen database never answers without the test waiting out that second; the health pool
-// sends no ping when a connection is taken (healthPurpose's NoAcquirePing) and waits on its own
+// sends no ping when a connection is taken (store.NewHealthProbe) and waits on its own
 // probe statement over the frozen connection. The pools close when the test ends, after the relay
 // has closed every connection through them (cleanups run last registered first), so a probe still
 // held by the frozen relay holds no close; closing them again after closePool's row closed them

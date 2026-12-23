@@ -54,7 +54,8 @@ func TestTouchedTablesFindsEveryStatementFormTheMigrationsUse(t *testing.T) {
 		"truncate t; create trigger x after truncate on t for each statement execute function f();": {"t"},
 		"create trigger x after truncate on public.t for each statement execute function f();":      {"t"},
 		"create trigger y after truncate or insert on t for each statement execute function f();":   {"t"},
-		"truncate orders, o, on_hold;": {"o", "on_hold", "orders"},
+		"truncate orders, o, on_hold;":                    {"o", "on_hold", "orders"},
+		"alter table public . asks add column x integer;": {"asks"},
 	} {
 		if got := TouchedTables(sql); !slices.Equal(got, want) {
 			t.Errorf("TouchedTables(%q) = %v, want %v", sql, got, want)
@@ -62,10 +63,8 @@ func TestTouchedTablesFindsEveryStatementFormTheMigrationsUse(t *testing.T) {
 	}
 }
 
-// Postgres 17+ reads a vertical tab as whitespace between words (scan.l's space), so a migration
-// whose words a \v separates touches the same tables as the one written with spaces.
-// RowWrittenTables names the tables whose rows an insert, an update or a delete writes, and none a
-// statement only locks, indexes or names in a function's body.
+// RowWrittenTables names the tables whose rows a statement writes, by any form a migration could
+// write them with, and none a statement only locks, indexes or names in a function's body.
 func TestRowWrittenTablesNamesOnlyTheTablesWhoseRowsAStatementWrites(t *testing.T) {
 	t.Parallel()
 	for sql, want := range map[string][]string{
@@ -76,6 +75,13 @@ func TestRowWrittenTablesNamesOnlyTheTablesWhoseRowsAStatementWrites(t *testing.
 		"create index i on issues_history (id); alter table asks add column x integer; lock table t;":                                           nil,
 		"create table if not exists issues_history (id uuid references events(id));":                                                            nil,
 		"create function f() returns trigger language plpgsql as $$ begin insert into issues_history (id) values (new.id); return new; end $$;": nil,
+		"merge into issues_history h using events e on h.event_id = e.id when not matched then insert (event_id) values (e.id);":                {"issues_history"},
+		"copy issues_history (event_id) from stdin;":                                                                                            {"issues_history"},
+		"create table if not exists issues_history as select id as event_id from events;":                                                       {"issues_history"},
+		"create unlogged table public.issues_history (event_id) as select id from events;":                                                      {"issues_history"},
+		"select id into issues_history from events;":                                                                                            {"issues_history"},
+		"insert into public . issues_history (event_id) select id from events;":                                                                 {"issues_history"},
+		"copy (select id from events) to stdout; select id from events;":                                                                        nil,
 	} {
 		if got := RowWrittenTables(sql); !slices.Equal(got, want) {
 			t.Errorf("RowWrittenTables(%q) = %v, want %v", sql, got, want)
@@ -83,6 +89,8 @@ func TestRowWrittenTablesNamesOnlyTheTablesWhoseRowsAStatementWrites(t *testing.
 	}
 }
 
+// Postgres 17+ reads a vertical tab as whitespace between words (scan.l's space), so a migration
+// whose words a \v separates touches the same tables as the one written with spaces.
 func TestTouchedTablesReadsVerticalTabAsSpace(t *testing.T) {
 	t.Parallel()
 	for _, sql := range []string{

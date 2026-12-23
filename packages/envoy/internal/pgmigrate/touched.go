@@ -50,6 +50,17 @@ var touchedTablePatterns = []struct {
 	{regexp.MustCompile(`(?is)\breferences\s+(?:only\s+)?([\w."]+)`), 0, nil},
 }
 
+// rowWritingPatterns are the statement forms that write a table's rows and that
+// touchedTablePatterns does not read, since no migration of the repository uses one: merge into,
+// copy … from, and a table created from a query (create table … as, with or without its column
+// names, and select … into).
+var rowWritingPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?is)\bmerge\s+into\s+(?:only\s+)?([\w."]+)`),
+	regexp.MustCompile(`(?is)\bcopy\s+([\w."]+)(?:\s*\([\w\s,"]*\))?\s+from\b`),
+	regexp.MustCompile(`(?is)\bcreate\s+(?:(?:global|local)\s+)?(?:(?:temp|temporary|unlogged)\s+)?table\s+(?:if\s+not\s+exists\s+)?([\w."]+)(?:\s*\([\w\s,"]*\))?\s+as\b`),
+	regexp.MustCompile(`(?is)\bselect\b[^;]*?\binto\s+(?:(?:temp|temporary|unlogged)\s+)?(?:table\s+)?([\w."]+)`),
+}
+
 // touchedIndexPatterns name the index a drop index drops or an alter index alters, whose table
 // firstLockNames first-locks. DROP INDEX locks the index's table ACCESS
 // EXCLUSIVE, and DROP INDEX CONCURRENTLY locks it SHARE UPDATE EXCLUSIVE. ALTER INDEX locks the
@@ -72,23 +83,31 @@ var touchedIndexPatterns = []*regexp.Regexp{
 // the repository's migrations use. It is not the runner's first lock, which FirstLockTables
 // answers from the same touches; firstLockNames says what the first lock leaves out and adds.
 func TouchedTables(sql string) []string {
-	var names []string
-	for _, touch := range matchedTouches(readMigration(sql)) {
-		names = append(names, touch.name)
-	}
-	slices.Sort(names)
-	return slices.Compact(names)
+	return tableNames(sql, func(touch) bool { return true }, nil)
 }
 
-// RowWrittenTables names, sorted and once each, the tables of TouchedTables whose rows a statement
-// of the migration writes: the targets of insert into, update and delete from. It reads the
-// migration as TouchedTables does, so a write in a function's body or in dynamic SQL is not named.
+// RowWrittenTables names, sorted and once each, the tables whose rows a statement of the migration
+// writes: the targets of insert into, update and delete from (TouchedTables' writes), and of the
+// forms that touchedTablePatterns does not read (rowWritingPatterns): merge into, copy … from, and a
+// table created from a query, by create table … as or select … into. It reads the migration as
+// TouchedTables does, so a write in a function's body or in dynamic SQL is not named, and in a do
+// block select … into names the variable it fills.
 func RowWrittenTables(sql string) []string {
+	return tableNames(sql, func(t touch) bool { return t.writes == writesRows }, rowWritingPatterns)
+}
+
+// tableNames names, sorted and once each, the tables of the touches keep keeps among the statements
+// sql's migration runs (readMigration), and the tables each of extra's forms names there.
+func tableNames(sql string, keep func(touch) bool, extra []*regexp.Regexp) []string {
+	code := readMigration(sql)
 	var names []string
-	for _, touch := range matchedTouches(readMigration(sql)) {
-		if touch.writes == writesRows {
+	for _, touch := range matchedTouches(code) {
+		if keep(touch) {
 			names = append(names, touch.name)
 		}
+	}
+	for _, pattern := range extra {
+		names = append(names, matchedNames(code, pattern, nil)...)
 	}
 	slices.Sort(names)
 	return slices.Compact(names)
@@ -223,8 +242,12 @@ func readMigration(sql string) string {
 		}
 		return nil
 	})
-	return code.String()
+	return spacedDot.ReplaceAllString(code.String(), ".")
 }
+
+// spacedDot is a qualifier's dot with the space PostgreSQL allows around it (public . events),
+// which readMigration takes out so that each form reads the qualified name whole.
+var spacedDot = regexp.MustCompile(`\s*\.\s*`)
 
 // FirstLockTable is one existing table a transactional migration's first lock acquires
 // SHARE UPDATE EXCLUSIVE on before the migration's own statements run (FirstLockTables): its
