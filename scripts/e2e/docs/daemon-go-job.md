@@ -234,6 +234,10 @@ If every checked test in a package skipped, the checker cannot prove a pass.
 The client prints `UNVERIFIED SKIP` for those tests and returns the skip verdict if nothing else failed.
 The Job records one disposition per skip in `run.json` under `database_skip_checks` and saves the checker's usual output in the step's stderr log.
 For a completed Job, read the service logs under `artifacts/services/`.
+For steps that start a service, `step-<n>.stderr.log` records its startup times, memory readings, and sampled scratch usage.
+The Job reports the test container's kernel-recorded memory peak separately from the largest value it sampled.
+It labels a process reading as a kernel peak (`VmHWM`) or as the largest sampled resident memory value (`VmRSS`).
+If the Job cannot read a memory measurement, it reports `UNKNOWN` and the reason.
 If a service fails to start, the client reports the service name and the location of its logs in the build bucket.
 It exits 3 without a test verdict.
 The Envoy subtest skip counts come from those same skip records.

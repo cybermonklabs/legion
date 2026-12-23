@@ -1,6 +1,6 @@
 import { expect } from "bun:test";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
@@ -101,4 +101,80 @@ gate.test("disabled NATS does not start ClickHouse for a blocked test", () => {
   );
   expect(result.groups).toEqual([]);
   expect(result.ci_only.TestReal[0].targets[0].requires.services).toEqual([eventNats]);
+});
+
+function sampleMemory(statuses: string[], cgroupFiles: Record<string, number> = {}) {
+  if (python === null) throw new Error("python3 is not on this host");
+  const root = scratch();
+  const program = join(import.meta.dir, "daemon-go-job-event-store.py");
+  const cgroup = join(root, "cgroup");
+  for (const [name, value] of Object.entries(cgroupFiles)) {
+    const path = join(cgroup, name);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, `${value}\n`);
+  }
+  const result = Bun.spawnSync(
+    [
+      python,
+      "-c",
+      `
+import json, runpy, sys
+from pathlib import Path
+measurements = runpy.run_path(sys.argv[1])['Measurements'](Path(sys.argv[2]), {})
+proc = Path(sys.argv[2]) / '42'
+proc.mkdir()
+for status in json.load(sys.stdin):
+    (proc / 'status').write_text(status)
+    measurements.sample_process(proc, 'test server', 'service')
+measurements.sample_cgroup(Path(sys.argv[2]) / 'cgroup')
+print(json.dumps({'processes': measurements.process_readings(), 'cgroup': measurements.cgroup_readings()}))
+`,
+      program,
+      root,
+    ],
+    { stdin: Buffer.from(JSON.stringify(statuses)) }
+  );
+  if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+  return JSON.parse(result.stdout.toString());
+}
+
+gate.test("reports UNKNOWN when a process has no resident memory fields", () => {
+  const { processes } = sampleMemory(["Name:\ttest server\nThreads:\t1\n"]);
+  expect(processes).toEqual([
+    {
+      group: "service",
+      pid: 42,
+      process: "test server",
+      peak: "UNKNOWN",
+      reason: "Neither VmHWM nor VmRSS is readable in the process status.",
+    },
+  ]);
+});
+
+gate.test(
+  "labels a sampled resident memory maximum separately from a kernel high-water mark",
+  () => {
+    const samples = ["VmRSS:\t40 kB\n", "VmRSS:\t65 kB\n", "VmRSS:\t45 kB\n"];
+    const sampled = sampleMemory(samples);
+    expect(sampled.processes[0]).toMatchObject({ peak: 65, source: "sampled VmRSS" });
+    const peak = sampleMemory([...samples, "VmHWM:\t70 kB\nVmRSS:\t50 kB\n"]);
+    expect(peak.processes[0]).toMatchObject({ peak: 70, source: "VmHWM" });
+  }
+);
+
+gate.test("does not count a current cgroup reading as a kernel high-water mark", () => {
+  const v2 = sampleMemory([], { "memory.peak": 200, "memory.current": 100 });
+  expect(v2.cgroup.high_water).toEqual({ bytes: 200, source: "memory.peak" });
+  expect(v2.cgroup.sampled).toEqual({ bytes: 100, source: "sampled memory.current" });
+  const v1 = sampleMemory([], { "memory/memory.max_usage_in_bytes": 300 });
+  expect(v1.cgroup.high_water).toEqual({
+    bytes: 300,
+    source: "memory/memory.max_usage_in_bytes",
+  });
+  const sampled = sampleMemory([], { "memory.current": 100 });
+  expect(sampled.cgroup.high_water).toMatchObject({ bytes: "UNKNOWN", reason: expect.any(String) });
+  expect(sampled.cgroup.sampled).toEqual({ bytes: 100, source: "sampled memory.current" });
+  expect(sampled.processes).toEqual([
+    { peak: "UNKNOWN", reason: "No service process was visible during sampling." },
+  ]);
 });

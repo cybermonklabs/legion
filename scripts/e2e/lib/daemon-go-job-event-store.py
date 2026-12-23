@@ -23,6 +23,9 @@ EVENT_NATS = "//bazel/nats:server_event_store"
 POSTGRES_BUN = "//bazel/postgres:server_bun"
 SEAWEEDFS = "//bazel/seaweedfs:server"
 SETUP_ERROR = 125
+PROCESS_MEMORY_FIELDS = ("VmHWM", "VmRSS")
+CGROUP_HIGH_WATER = ("memory.peak", "memory/memory.max_usage_in_bytes")
+CGROUP_CURRENT = ("memory.current", "memory/memory.usage_in_bytes")
 
 
 def ports(*names):
@@ -74,14 +77,58 @@ class Measurements:
         self.scratch = scratch
         self.processes = processes
         self.done = threading.Event()
-        self.peaks = {}
+        self.process_memory = {}
         self.scratch_peak = None
-        self.memory_peak = None
+        self.cgroup_memory = {}
         self.thread = threading.Thread(target=self.sample)
 
     def __enter__(self):
         self.thread.start()
         return self
+
+    def sample_process(self, proc, name, label):
+        readings = self.process_memory.setdefault((label, int(proc.name), name), {})
+        try:
+            status = (proc / "status").read_text(errors="replace")
+        except OSError as error:
+            readings["reason"] = f"Cannot read process status: {error.strerror}."
+            return
+        for field in PROCESS_MEMORY_FIELDS:
+            if match := re.search(rf"^{field}:[ \t]+(\d+) kB$", status, re.M):
+                readings[field] = max(readings.get(field, 0), int(match[1]))
+                return
+        readings["reason"] = "Neither VmHWM nor VmRSS is readable in the process status."
+
+    def process_readings(self):
+        rows = []
+        for (label, pid, name), readings in sorted(self.process_memory.items()):
+            row = {"group": label, "pid": pid, "process": name}
+            if "VmHWM" in readings:
+                row.update(peak=readings["VmHWM"], source="VmHWM")
+            elif "VmRSS" in readings:
+                row.update(peak=readings["VmRSS"], source="sampled VmRSS")
+            else:
+                row.update(peak="UNKNOWN", reason=readings["reason"])
+            rows.append(row)
+        return rows or [{"peak": "UNKNOWN", "reason": "No service process was visible during sampling."}]
+
+    def sample_cgroup(self, cgroup):
+        for path in (*CGROUP_HIGH_WATER, *CGROUP_CURRENT):
+            reading = number(cgroup / path)
+            if reading is not None and reading >= 0:
+                self.cgroup_memory[path] = max(self.cgroup_memory.get(path, 0), reading)
+
+    def cgroup_readings(self):
+        readings = {"scope": "test container"}
+        for key, files in (("high_water", CGROUP_HIGH_WATER), ("sampled", CGROUP_CURRENT)):
+            for path in files:
+                if path in self.cgroup_memory:
+                    source = f"sampled {path}" if key == "sampled" else path
+                    readings[key] = {"bytes": self.cgroup_memory[path], "source": source}
+                    break
+            else:
+                readings[key] = {"bytes": "UNKNOWN", "reason": f"Cannot read {' or '.join(files)}."}
+        return readings
 
     def sample(self):
         next_disk = 0
@@ -90,18 +137,8 @@ class Measurements:
             for proc, name, group in pgrp_members():
                 if group not in owners or (owners[group] == "go test" and not name.startswith("redpanda")):
                     continue
-                try:
-                    match = re.search(r"^VmHWM:\s+(\d+) kB$", (proc / "status").read_text(), re.M)
-                    if match:
-                        key = owners[group], proc.name, name
-                        self.peaks[key] = max(self.peaks.get(key, 0), int(match[1]))
-                except OSError:
-                    continue
-            cgroup = Path("/sys/fs/cgroup")
-            for path in ("memory.peak", "memory.current", "memory/memory.max_usage_in_bytes", "memory/memory.usage_in_bytes"):
-                reading = number(cgroup / path)
-                if reading is not None:
-                    self.memory_peak = max(self.memory_peak or 0, reading)
+                self.sample_process(proc, name, owners[group])
+            self.sample_cgroup(Path("/sys/fs/cgroup"))
             if time.monotonic() >= next_disk:
                 try:
                     used = subprocess.check_output(["du", "-sxB1", self.scratch], text=True,
@@ -116,9 +153,8 @@ class Measurements:
         self.done.set()
         self.thread.join()
         print(json.dumps({
-            "process_peaks_kib": [{"group": label, "pid": int(pid), "process": name, "peak": peak}
-                                  for (label, pid, name), peak in sorted(self.peaks.items())],
-            "cgroup_peak_bytes": self.memory_peak,
+            "process_peaks_kib": self.process_readings(),
+            "cgroup_memory": self.cgroup_readings(),
             "sampled_scratch_peak_bytes": self.scratch_peak,
         }), file=sys.stderr)
 
@@ -268,6 +304,8 @@ class Run:
         bound = self.reserve("master", "master.grpc", "volume", "volume.grpc", "filer", "filer.grpc", "s3", "s3.grpc")
         args = [f"-{name.removesuffix('.grpc')}.port{'.grpc' if name.endswith('.grpc') else ''}={port}"
                 for name, port in bound.items()]
+        # Use four volumes (filer, bucket and two spares) because gVisor's statfs capacity overflows SeaweedFS's int32 auto-count.
+        args.append("-volume.max=4")
         files = self.files(SEAWEEDFS)
         root = Path(self.inputs[SEAWEEDFS]["root"])
         weed = str(files["//bazel/seaweedfs:weed"].relative_to(root))
