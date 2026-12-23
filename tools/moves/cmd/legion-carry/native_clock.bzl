@@ -110,11 +110,7 @@ def _native_clock_carry_resources(_os, _inputs):
 
 def _native_clock_carried_impl(ctx):
     out = ctx.actions.declare_file(ctx.label.name + ".tar")
-    env = {
-        "NATIVE_CLOCK_CARRIED_OUT": out.path,
-        "PATH": ctx.executable.git.dirname + ":/usr/bin:/bin",
-        "TEST_SRCDIR": ".",
-    }
+    env = {"NATIVE_CLOCK_CARRIED_OUT": out.path}
     inputs = [ctx.attr.repository_cache.files]
     for variable, target in [
         ("LEGION_CARRY_BINARY", ctx.attr.legion_carry),
@@ -131,11 +127,14 @@ def _native_clock_carried_impl(ctx):
             fail("native_clock_carried %s: %s gives %d files, not one" % (ctx.label, target.label, len(files)))
         env[variable] = files[0].path
         inputs.append(target.files)
-    ctx.actions.run(
-        executable = ctx.attr.test[DefaultInfo].files_to_run,
-        arguments = ["-test.paniconexit0", "-test.run", "^TestNativeClockBuild$", "-test.v"],
+
+    # The test runs programs from directories of its own, and Go runs no program that PATH finds
+    # by a relative path, so it gets every path as one under the execution root.
+    ctx.actions.run_shell(
+        command = 'root=$PWD; export TEST_SRCDIR=$root PATH=$root/$1:/usr/bin:/bin NATIVE_CLOCK_CARRIED_OUT=$root/$NATIVE_CLOCK_CARRIED_OUT; exec "$root/$2" -test.paniconexit0 -test.run "^TestNativeClockBuild$" -test.v',
+        arguments = [ctx.executable.git.dirname, ctx.executable.test.path],
         inputs = depset(transitive = inputs),
-        tools = [ctx.attr.git[DefaultInfo].files_to_run],
+        tools = [ctx.attr.git[DefaultInfo].files_to_run, ctx.attr.test[DefaultInfo].files_to_run],
         outputs = [out],
         env = env,
         mnemonic = "NativeClockCarry",
