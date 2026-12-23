@@ -74,7 +74,8 @@ theorem emptyWorkerNudgeInstall (fleet : TimedFleet.State) (issue fence epoch : 
 
 #print axioms emptyWorkerNudgeInstall
 
-theorem clockNativeFrame (s : RuleRunner.State) (n : Nat) (configured : s.native.limits = some {})
+theorem clockNativeFrame (s : RuleRunner.State) (n : Nat) {limits : NativeTiming.Limits}
+    (configured : s.native.limits = some limits)
     (pending : s.native.pendingRelease = none)
     (noWorker : ∀ id key, (world s).daemon.attempts id ≠ some ⟨key, .worker, .running⟩) :
     s.native.captureFleet s.fleet .tick { s.fleet with now := n } = s.native := by

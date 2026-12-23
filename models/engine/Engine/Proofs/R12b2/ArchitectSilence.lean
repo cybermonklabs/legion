@@ -1,4 +1,5 @@
 import Engine.Proofs.R12b2.Cascade
+import Engine.Proofs.R12b2.WorkReplay
 
 namespace Engine.V7.Proofs.R12b2.ArchitectSilence
 
@@ -163,5 +164,56 @@ theorem bootedSilentReplacement (merge : OpaqueMerge.State) :
     exact (by assumption : False)
 
 #print axioms bootedSilentReplacement
+
+private def nudgedPrefix (merge : OpaqueMerge.State) : Prefix Original 11 :=
+  let p := Contracts.Proofs.R12b2.appendNative (architectChoicePrefix merge) .daemon (.fleet .tick)
+    (atDeadline merge) (tickStep rfl rfl rfl rfl) (Or.inr (Or.inl trivial))
+  Contracts.Proofs.R12b2.appendNative p .daemon (.fleet nudgeLabel) (nudged merge) (nudgeStep merge)
+    (Or.inr (Or.inl trivial))
+
+def deliveredPrefix (merge : OpaqueMerge.State) : Prefix Original 12 :=
+  Contracts.Proofs.R12b2.appendNative (nudgedPrefix merge) .daemon (.dutyInput (.work 9) 3)
+    (delivered merge) (deliverStep merge) (Or.inr (Or.inl trivial))
+
+def replacementPrefix (merge : OpaqueMerge.State) : Prefix Original 13 :=
+  Contracts.Proofs.R12b2.appendNative (deliveredPrefix merge) .daemon (.fleet .tick) (replacementCut merge)
+    (tickStep rfl rfl rfl rfl) (Or.inr (Or.inl trivial))
+
+def silentMutantPrefix (merge : OpaqueMerge.State) : Prefix silentRules 13 :=
+  replaySharedWorkPrefix .silence (replacementPrefix merge)
+    (by
+      intro n early
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> first | rfl | omega)
+    (by
+      intro n early
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> first
+      | exact .fleet _
+      | exact .eligibility _
+      | exact .ingress _
+      | exact .ready _
+      | exact .choice _ _
+      | exact .dutyInput _ _
+      | omega)
+
+private def replaced (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := replacementCut merge
+  { s with fleet := { s.fleet with
+      fleet := s.fleet.afterFailure 3 ⟨key, .architect, s.fleet.now⟩ .endedWithoutAct } }
+
+private theorem replace (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (replacementCut merge) .daemon (.replaceSilent 9 3) (replaced merge) := by
+  have noWait : ¬ (world (replacementCut merge)).openPersonWait key := by
+    rintro ⟨id, ask, registered, _⟩
+    cases registered
+  exact .replaceSilent _ 9 3 owed {} 1 rfl rfl rfl ⟨row, rfl, rfl, Or.inl rfl⟩ ⟨rfl, rfl⟩ rfl noWait
+    (Or.inl ⟨1, rfl, rfl, Nat.le_refl 2⟩) rfl
+    (Or.inl ⟨⟨row, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩)
+
+def silentOriginalPrefix (merge : OpaqueMerge.State) : Prefix Original 14 :=
+  Contracts.Proofs.R12b2.appendNative (replacementPrefix merge) .daemon (.replaceSilent 9 3)
+    (replaced merge) (replace merge) (Or.inr (Or.inl trivial))
+
+#print axioms silentMutantPrefix
+#print axioms silentOriginalPrefix
 
 end Engine.V7.Proofs.R12b2.ArchitectSilence

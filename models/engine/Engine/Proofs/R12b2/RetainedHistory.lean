@@ -174,6 +174,8 @@ private theorem ownerNudge (s : RuleRunner.State) (configured : s.native.limits 
     (blank : (world s).daemon.nudged 10 = none)
     (unresolved : (world s).dispatch.decided 10 = none)
     (current : (world s).currentArchitect key 3)
+    (active : s.fleet.current key) (stamp : s.nativeStampedArchitect key 3)
+    (noCarry : ¬ s.pendingInheritedWorkerNudge 10)
     (atTwo : s.fleet.now = 2)
     (empty : s.native.pendingInput = none) (gap : s.gap = none) (unattached : s.modeIssue = none) :
     RuleRunner.Step Original s .daemon (.fleet nudge) (nudgeWorkerOwner s) := by
@@ -185,7 +187,8 @@ private theorem ownerNudge (s : RuleRunner.State) (configured : s.native.limits 
   have native : Original.permitsNativeFleet s nudge (nudgeWorkerOwner s).fleet := by
     unfold RuleRunner.Rules.permitsNativeFleet
     rw [configured]
-    exact ⟨by unfold RuleRunner.Rules.allowsNormal; rw [empty]; trivial, trivial⟩
+    exact ⟨by unfold RuleRunner.Rules.allowsNormal; rw [empty]; trivial,
+      ⟨owed, 3, found, unresolved, active, current, stamp⟩, rfl, noCarry, trivial⟩
   have drain : Original.permitsDrainFleet s nudge (nudgeWorkerOwner s).fleet := by
     unfold RuleRunner.Rules.permitsDrainFleet
     rw [configured]
@@ -222,7 +225,10 @@ def retentionCutPrefix (merge : OpaqueMerge.State) : Prefix Original 23 :=
     (tick s19 rfl rfl rfl rfl) (Or.inr (Or.inl trivial))
   let s21 := nudgeWorkerOwner s20
   let p21 := Contracts.Proofs.R12b2.appendNative p20 .daemon (.fleet nudge) s21
-    (ownerNudge s20 rfl rfl rfl rfl ⟨rfl, rfl⟩ rfl rfl rfl rfl) (Or.inr (Or.inl trivial))
+    (ownerNudge s20 rfl rfl rfl rfl ⟨rfl, rfl⟩
+      ⟨_, rfl, rfl, Or.inl rfl⟩ ⟨⟨_, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+      (by rintro ⟨_, _, _, missing, _⟩; cases missing) rfl rfl rfl rfl)
+    (Or.inr (Or.inl trivial))
   let s22 := keepWorker s21
   let p22 := Contracts.Proofs.R12b2.appendNative p21 .dispatch (.workerClock (.retain 10 retained)) s22
     (.workerClock _ limits rfl
@@ -281,8 +287,11 @@ theorem retainedCutRepeatsOnlyUnderFault (merge : OpaqueMerge.State) :
     · rintro _ ⟨kind, _⟩ _ impossible; cases kind <;> cases impossible
     · rintro _ ⟨kind, _⟩ impossible; cases kind <;> cases impossible
   have native : repeatRules.permitsNativeFleet s nudge next :=
-    ⟨trivial, Or.inr ⟨owed, retained, rfl, rfl, rfl, rfl, rfl, ⟨rfl, rfl⟩, ⟨_, rfl, rfl, Or.inl rfl⟩,
-      rfl, (by decide : 3 < 4)⟩⟩
+    ⟨trivial, ⟨owed, 3, rfl, rfl, ⟨_, rfl, rfl, Or.inl rfl⟩, ⟨rfl, rfl⟩,
+      ⟨⟨_, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩, rfl,
+      (by rintro ⟨_, _, _, missing, _⟩; cases missing),
+      Or.inr ⟨owed, retained, rfl, rfl, rfl, rfl, rfl, ⟨rfl, rfl⟩, ⟨_, rfl, rfl, Or.inl rfl⟩,
+        rfl, (by decide : 3 < 4)⟩⟩
   refine ⟨?_, .fleet _ (.renudgesAfterRetention _ _ 10 2 rfl rfl (Nat.lt_succ_self 2) actual rfl)
     (by intro _ h; cases h) rfl trivial (Or.inl rfl) native drain, rfl, rfl⟩
   intro part t step
@@ -321,7 +330,7 @@ private theorem repeatNativeGuard {s : RuleRunner.State} {f : TimedFleet.State} 
         cases action <;> try exact guard
         case engine event =>
           cases event <;> try exact guard
-          case nudgeArchitect id => exact Or.inl (once id rfl)
+          case nudgeArchitect id => exact ⟨guard.1, guard.2.1, guard.2.2.1, Or.inl (once id rfl)⟩
 
 private theorem repeatFleetStep {s t : RuleRunner.State} {part e}
     (configured : s.native.limits = some limits)
