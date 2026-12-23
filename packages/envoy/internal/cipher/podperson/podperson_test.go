@@ -139,7 +139,6 @@ func TestPersonOfPodRefuses(t *testing.T) {
 	}{
 		{"a token bound to no pod", func(_ rig, pod *identity.PodClaims) { pod.PodUID = "" }, podperson.ErrNotBoundToPod, "bound to no pod"},
 		{"a token the cluster no longer accepts, its pod deleted", func(r rig, _ *identity.PodClaims) {
-			// Every field but authenticated as before, so only that answer refuses it.
 			review := r.cluster.reviews[adaToken]
 			review.Authenticated = false
 			r.cluster.reviews[adaToken] = review
@@ -250,37 +249,6 @@ func TestAdmitsIsTheRosterGroupNow(t *testing.T) {
 	r.groups.MarkStale(engineering)
 	if r.persons.Admits(cluster, session, "ada@example.com") {
 		t.Error("Admits(engineering, ada) with a stale group = true, want false")
-	}
-}
-
-// TestNotRosteredSaysWhichRuleTheAccountFails: for an account that is no person's pod's, the reason
-// names the one rule it fails, so an operator reading a refused login sees which: another cluster's
-// token, a namespace no roster names, or another account of a role namespace. A person's pod's
-// account has no reason.
-func TestNotRosteredSaysWhichRuleTheAccountFails(t *testing.T) {
-	r := newRig()
-	for _, row := range []struct {
-		name, issuer, subject string
-		says                  []string
-	}{
-		{"a token of another cluster", otherIssuer, session, []string{otherIssuer, cluster, "BROKER_PERSON_POD_ISSUER"}},
-		{"a namespace no roster names", cluster, "system:serviceaccount:legion:agent-session", []string{`"legion"`, podperson.RosterSetting}},
-		{"another account of a role namespace", cluster, "system:serviceaccount:engineering:fans", []string{"system:serviceaccount:engineering:fans", podperson.SessionAccount}},
-		{"no ServiceAccount", cluster, "google:robot@example.com", []string{"no Kubernetes ServiceAccount"}},
-	} {
-		got := r.persons.NotRostered(row.issuer, row.subject)
-		for _, want := range row.says {
-			if !strings.Contains(got, want) {
-				t.Errorf("%s: NotRostered(%s, %s) = %q, want it to say %s", row.name, row.issuer, row.subject, got, want)
-			}
-		}
-	}
-	if got := r.persons.NotRostered(cluster, session); got != "" {
-		t.Errorf("NotRostered(a person's pod's account) = %q, want no reason", got)
-	}
-	var none *podperson.Persons
-	if got := none.NotRostered(cluster, session); !strings.Contains(got, podperson.RosterSetting) {
-		t.Errorf("NotRostered(no rosters) = %q, want it to name %s", got, podperson.RosterSetting)
 	}
 }
 

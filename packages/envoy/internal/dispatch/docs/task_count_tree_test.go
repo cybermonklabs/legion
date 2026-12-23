@@ -11,12 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// taskCountWritten is the markdown both writes are given: a document with two task items, one of
-// them inside an ask block whose answered state and answerer the write takes off, since the
-// server owns those attributes (asUploaded, pmdoc.StripServerOwnedAttrs). What the write stores
-// is therefore not what its parse read back, so the ledger holds no read-back of the stored
-// markdown (Ledger.ReadBackOf answers nil for it), and only the write's own tree counts the items
-// without reading that markdown again.
 const taskCountWritten = ":::ask{#plan urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\"}\n" +
 	"Which of the two ships first?\n" +
 	"\n" +
@@ -25,12 +19,6 @@ const taskCountWritten = ":::ask{#plan urgency=\"med\" multiple=\"false\" state=
 	"\n" +
 	"- [ ] The migration, which waits\n"
 
-// taskCountWrites is the document service WriteDocumentText writes through. It brackets the stage
-// between the write and the index with two reads of pmdoc.ScanWork, which every markdown parse
-// adds to (its scan of the source for a tab): before is read the moment SeedText or ReplaceText
-// returns, after when IndexDocumentReferences, the next call WriteDocumentText makes on it,
-// begins. Between the two stand the version's queue and the task count, and nothing else. stored
-// is what the write answered.
 type taskCountWrites struct {
 	API
 	stored Stored
@@ -55,8 +43,6 @@ func (w *taskCountWrites) IndexDocumentReferences(ctx context.Context, artifactI
 	return w.API.IndexDocumentReferences(ctx, artifactID, version, markdown)
 }
 
-// taskCountDocument commits project TASKS, its issue key numbered number, and that issue's
-// primary document, which holds no text yet, and answers the document's id.
 func taskCountDocument(t *testing.T, database *store.Store, key string, number int) string {
 	t.Helper()
 	ctx := context.Background()
@@ -103,11 +89,8 @@ func TestTheTaskCountOfACreationAndAnUploadComesFromTheWritesTree(t *testing.T) 
 	service := newShutdownTestService(t, database, nil)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	for index, test := range []struct {
-		name string
-		// issue owns the primary document the write writes.
-		issue string
-		// replaced is the text the document holds before the write, "" for a creation, which
-		// writes the text of a document holding none.
+		name     string
+		issue    string
 		replaced string
 	}{
 		{name: "a creation", issue: "TASKS-1"},
