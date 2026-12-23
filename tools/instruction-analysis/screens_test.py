@@ -520,6 +520,16 @@ class ScreensTest(unittest.TestCase):
                 changes = result(report, 'b')['version_changes']['comparisons']
                 self.assertEqual([c['status'] for c in changes], ['insufficient_chronology'])
 
+    def test_date_filter_keeps_undated_action_as_coverage_only(self):
+        f, boundary = cross_session_version_fixture()
+        episode, _ = f.case(index=2, turn=3, ts=None, kind='other', ledger=False, outcome='yes')
+        episode['message']['ts'] = boundary
+        bounds = ('2026-01-01', '2026-01-20')
+        report, _, _ = f.run(window=('--start', bounds[0], '--end', bounds[1]), receipt_bounds=bounds)
+        changes = result(report, 'b')['version_changes']['comparisons']
+        self.assertEqual([c['status'] for c in changes], ['insufficient_chronology'])
+        self.assertEqual(report['kinds']['other']['outcomes'], {'yes': 0, 'no': 0, 'UNKNOWN': 0})
+
     def test_version_change_counts_cross_kind_gaps_once_without_mixing_outcomes(self):
         for dated, duplicate_dated in ((True, True), (True, False), (False, False)):
             with self.subTest(dated=dated, duplicate_dated=duplicate_dated):

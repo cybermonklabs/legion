@@ -155,6 +155,30 @@ class LedgerInputsTest(unittest.TestCase):
         self.assertIn(f"WHERE path IN ('{FILE}')", argv[-1])
         self.assertIn('sum(octet_length(content)) <= ', argv[-1])
 
+    def test_remote_skill_without_entry_id_cannot_load_on_its_sibling(self):
+        text = '[Skill file: /fixture/example/SKILL.md]\nUse the receipt.'
+        store = Store(inventory=[row(1, path=FILE)], context_rows=[
+            context(2, 'system-prompt', {'digest': 'd'}, entry_id='prompt'),
+            context(2, 'system-prompt', 'recorded prompt', index=0, entry_id='prompt'),
+            context(3, 'assistant-tools', {}, entry_id='read', parent_id='prompt'),
+            context(5, 'assistant-tools', {}, entry_id='answer', parent_id='read'),
+        ], messages=[turn(3), result('call', 4, text), turn(5)], calls=[read_call('call', 3, 4, False)])
+        detached = skill_result('result', 'call', 'read', text)
+        del detached['id']
+        entries = [header(), raw_prompt(), skill_call('read', 'call', 'prompt'), detached, assistant('answer', 'read')]
+        journal = ''.join(json.dumps(item) + '\n' for item in entries)
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(ledger_inputs, 'stream_rows', return_value=iter([
+                    {'start_offset': 0, 'content': journal},
+                ])) as postgres:
+            root = Path(tmp)
+            services = root / 'services.json'
+            services.write_text(json.dumps({HOST: 'fixture-reader'}))
+            _, turns = self.build(root / 'with-route', store, '--legion-services', str(services))
+        postgres.assert_called_once()
+        self.assertEqual([(t['raw_line'], t['source'], t['skill_text_observed'], t['skill_default']) for t in turns],
+                         [(3, 'legion-postgres', False, 'unknown'), (5, 'legion-postgres', False, 'unknown')])
+
     def test_build_only_probes_remote_for_missing_chronological_store_ancestry(self):
         prompt = [
             context(2, 'system-prompt', {'digest': 'd'}, entry_id='prompt'),

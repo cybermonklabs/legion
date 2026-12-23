@@ -227,6 +227,7 @@ def _actions(episode_path, label_path, episodes, discovery, window, counts):
             raise SourceError('duplicate discovery label for an episode and kind')
         labels[episode_id][kind] = row
     joined = defaultdict(dict)
+    undated = set()
     for episode in read_rows(episode_path):
         episode_id = episode['id']
         if episode_id not in labels or episode.get('status') != 'linked' or _key(episode) != episodes[episode_id]:
@@ -242,6 +243,10 @@ def _actions(episode_path, label_path, episodes, discovery, window, counts):
                 continue
             if not _in_window(action.ts, window):
                 reasons['actions_outside_window_or_undated'] += 1
+                if action.ts is None:
+                    # This action cannot supply a dated outcome, but an
+                    # incomplete record must still disqualify a clean window.
+                    undated.add(action.key)
                 continue
             outcome = label.get('outcome')
             if outcome not in OUTCOMES:
@@ -263,7 +268,7 @@ def _actions(episode_path, label_path, episodes, discovery, window, counts):
             joined[kind][action.key] = (action, outcome)
     if labels:
         raise SourceError('episode input changed between census and action selection')
-    return joined, exclusions
+    return joined, exclusions, undated
 
 
 def _turn_number(row):
@@ -1054,11 +1059,11 @@ def _run(args):
         raise SourceError('--start must precede --end')
     episodes, counts = _census(args.episodes, set(args.host or ()), window)
     discovery, held = split_sessions((key[:2] for key in episodes.values()), args.seed)
-    joined, exclusions = _actions(args.episodes, args.labels, episodes, discovery, window, counts)
+    joined, exclusions, undated = _actions(args.episodes, args.labels, episodes, discovery, window, counts)
     receipt = verify_artifacts(args.ledger_dir, LEDGER_FILES)
     # The exact join already excludes held-out sessions. Use one date per
     # action for coverage, even if several failure kinds label that action.
-    action_dates = {}
+    action_dates = dict.fromkeys(undated)
     for actions in joined.values():
         for key, (action, _) in actions.items():
             prior = action_dates.setdefault(key, action.ts)

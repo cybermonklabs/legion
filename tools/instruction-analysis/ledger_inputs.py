@@ -741,11 +741,14 @@ def _raw_events(stream, session_id, end, anchors, turn_times, skill_attempts, fu
             # their text, but keep their link when an earlier-timestamp child needs it.
             event = None
         if event is not None:
-            events.append(event)
-            if entry_id and event['kind'] == 'skill':
-                observed_skills[entry_id] = event, skill_path
             if not entry_id:
-                errors['contains an exposure or turn without entry identity'] += 1
+                skip(line, 'contains an exposure or turn without entry identity')
+                if event['kind'] == 'turn' and line not in turn_times:
+                    events.append({**event, 'experiment_unresolved': True})
+                continue
+            events.append(event)
+            if event['kind'] == 'skill':
+                observed_skills[entry_id] = event, skill_path
         elif entry_id:
             events.append(_event('link', line, ts, identity))
     if not header_seen:
