@@ -1,14 +1,15 @@
 diff --git a/packages/claude-envoy/src/user-turn-router.ts b/packages/claude-envoy/src/user-turn-router.ts
+index 3fd47cd0eb..38bd566746 100644
 --- a/packages/claude-envoy/src/user-turn-router.ts
 +++ b/packages/claude-envoy/src/user-turn-router.ts
-@@ -3050,9 +3050,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
-         delivery,
-         NATIVE_WRITE_UNKNOWN_REPLY,
-         recordReply,
--        cannotTell.has(key) || state.rowUnsynced(key) || state.leftUnknownByStop(key)
--          ? "transcript_unread"
--          : undefined,
-+        undefined,
-       )
-     } else {
-       // Evidence other than the Send's row proves the take, so the person reads that the session
+@@ -2804,9 +2804,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
+             delivery,
+             NATIVE_WRITE_UNKNOWN_REPLY,
+             recordCannotTell,
+-            cannotTell.has(key) || state.rowUnsynced(key) || state.leftUnknownByStop(key)
+-              ? "transcript_unread"
+-              : undefined,
++            undefined,
+           )
+         } else {
+           await syncedWrite({ report: taken, delivery, actor: options.sessionId() })

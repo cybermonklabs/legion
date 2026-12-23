@@ -1,13 +1,13 @@
 diff --git a/packages/claude-envoy/src/user-turn-router.ts b/packages/claude-envoy/src/user-turn-router.ts
-index 691fb10..3947327 100644
+index 3fd47cd0eb..bce192caac 100644
 --- a/packages/claude-envoy/src/user-turn-router.ts
 +++ b/packages/claude-envoy/src/user-turn-router.ts
-@@ -1075,7 +1075,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
-         actor: { kind: "session", id: options.sessionId() },
-       })
-     } catch (error) {
--      if (!handoffRouteAbsent(error)) throw error
-+      if (!handoffRouteAbsent(error) || error instanceof Error) throw error
-       const now = state.now()
-       handoffRouteRefusedSince ??= now
-       if (owed && now - handoffRouteRefusedSince < HANDOFF_ROUTE_RECHECK_MS) {
+@@ -829,7 +829,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
+         )
+         return "refused"
+       }
+-      if (handoffRouteAbsent(refusal)) {
++      if (handoffRouteAbsent(refusal) && !(refusal instanceof Error)) {
+         const now = state.now()
+         handoffRouteRefusedSince ??= now
+         if (!owed()) {

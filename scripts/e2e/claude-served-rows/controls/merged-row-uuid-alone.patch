@@ -1,7 +1,8 @@
 diff --git a/packages/claude-envoy/src/claude-transcript.ts b/packages/claude-envoy/src/claude-transcript.ts
+index 6a69347858..f582b93581 100644
 --- a/packages/claude-envoy/src/claude-transcript.ts
 +++ b/packages/claude-envoy/src/claude-transcript.ts
-@@ -1632,7 +1632,7 @@ function nativeUserRow(data: JsonObject): readonly [string, readonly string[]] |
+@@ -1438,7 +1438,7 @@ function nativeUserRow(data: JsonObject): readonly [string, readonly string[]] |
    ) {
      return undefined
    }
@@ -9,11 +10,12 @@ diff --git a/packages/claude-envoy/src/claude-transcript.ts b/packages/claude-en
 +  return [uuid, []]
  }
  
- /** A file a row sync reads and fsyncs, opened read-only: `node:fs/promises`' `FileHandle`, or a
+ export interface RowSyncFile {
 diff --git a/packages/daemon/internal/claudebridge/native_writes.go b/packages/daemon/internal/claudebridge/native_writes.go
+index 8a9e8b6c39..230739e9d2 100644
 --- a/packages/daemon/internal/claudebridge/native_writes.go
 +++ b/packages/daemon/internal/claudebridge/native_writes.go
-@@ -1874,11 +1874,6 @@ func (row transcriptRow) addUserInputs(written map[string]struct{}) {
+@@ -1902,11 +1902,6 @@ func (row transcriptRow) addUserInputs(written map[string]struct{}) {
  		return
  	}
  	written[row.UUID] = struct{}{}
