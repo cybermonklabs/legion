@@ -1,11 +1,11 @@
 diff --git a/packages/daemon/internal/supervise/delivery.go b/packages/daemon/internal/supervise/delivery.go
-index f1cb3d0804..cd544fc101 100644
+index e94b58ac9e9..79ba3688b0b 100644
 --- a/packages/daemon/internal/supervise/delivery.go
 +++ b/packages/daemon/internal/supervise/delivery.go
-@@ -1311,6 +1311,11 @@ func (m *Machine) sendPending(ctx context.Context) error {
- 	// stale, Deps.NoPluginInstall reads the plan of the claim's issue from the daemon's store, and
- 	// every send of a claim holding nothing would otherwise pay for it.
- 	if m.staleRefusesClaim(ctx) {
+@@ -1318,6 +1318,11 @@ func (m *Machine) sendPending(ctx context.Context) error {
+ 	// Nor is a claim whose every `legion` call this daemon refuses for a stale plugin handed its
+ 	// task: it waits for the process the refresh lane's relaunch starts (staleRefusesClaim).
+ 	if m.staleRefusesClaim() {
 +		// Mutant task-arrival: a task that reaches a claim whose stale refresh is held relaunches
 +		// the claim past that hold.
 +		if m.refreshHold.hold != HoldNone {

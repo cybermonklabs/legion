@@ -72,6 +72,14 @@ that guard, were remade there with `git diff`: the same inserted lines, on the n
 same deleted block, with that comment as it now reads. No row's named line moved. Every patch
 applies alone to 579df942.
 
+The merge of main `b00a6a46` into 7323e11d (`09d16262fa6fca60e95ad818151d20ac4105865f`) takes
+main's infallible rule of whether a launch installs a plugin, so `sendPending` asks
+`staleRefusesClaim()` with main's comment above it, and the comment above `tellHeldRefreshes`
+loses its sentence on a failed read of the lane's rule. `task-arrival`, whose context was that
+check, and `sweep-pass` and `sweep-no-workflow`, whose context was that comment, were remade there
+with `git diff`, with the same changed lines. No row's named line moved. Every patch applies alone
+to 09d16262.
+
 Every row but the two of the exit-wake round was seen red in builds-bet Jobs
 (`legion/remote-test/legion-remote-test.sh --namespace builds-bet --mem 8Gi --sh 'bash mutants/run.sh …'`)
 on a run branch that is the commit it names plus this directory, `rows.tsv` and `run.sh`:
