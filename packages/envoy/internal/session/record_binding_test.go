@@ -233,7 +233,7 @@ func TestASessionsOwnInterestRowReadsAbsentAtItsSessionKey(t *testing.T) {
 func TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey(t *testing.T) {
 	t.Parallel()
 	client := givenUpClient(t)
-	r := openBindingRegistry(t, client)
+	r := openBindingRegistry(t, client, WithSessionTTL(time.Minute))
 	now := strconv.FormatInt(time.Now().UnixMilli(), 10)
 	// unknownAfter registers sessionID over what the bucket holds and answers the stored record's
 	// value of key, "" when it holds none.
