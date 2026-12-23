@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/programbound"
@@ -59,24 +60,39 @@ type inbox struct {
 	wg       sync.WaitGroup
 }
 
-// inboxDirPrefix names the inbox's directory, which os.MkdirTemp makes under the process TMPDIR,
-// and inboxSocketName the socket the bridge binds in it.
+// inboxDirPrefix names the inbox's directory, which os.MkdirTemp makes under inboxBase, and
+// inboxSocketName the socket the bridge binds in it.
 const (
 	inboxDirPrefix  = "legion-claude-"
 	inboxSocketName = "inbox.sock"
 )
 
-// InboxLongestPath is the longest path the bridge makes under the process TMPDIR, written
-// relative to it: the inbox directory and the socket in it. The ten digits are os.MkdirTemp's own
-// suffix at its widest, a random number below 1e10. A test that runs the bridge in-process hands
-// this to testtmp.Dir as the room the TMPDIR it places needs, so that the socket's path stays
-// inside the 107 bytes Linux holds.
+// InboxLongestPath is the longest path the bridge makes under its inbox's base, written relative
+// to it: the inbox directory and the socket in it. The ten digits are os.MkdirTemp's own suffix at
+// its widest, a random number below 1e10. A test that hands this to testtmp.Dir as the room the
+// TMPDIR it places needs finds the inbox in that directory (inboxBase).
 const InboxLongestPath = inboxDirPrefix + "0123456789" + "/" + inboxSocketName
+
+// inboxFallbackBase is the inbox's base where TMPDIR leaves no room for it: the temporary
+// directory a process with no TMPDIR already uses, short on every system.
+const inboxFallbackBase = "/tmp"
+
+// inboxBase is the directory the inbox's own is made in: the process TMPDIR where InboxLongestPath
+// under it fits a unix socket's address, whose sun_path holds the path and its terminating zero,
+// and inboxFallbackBase otherwise. Measured against the widest suffix, the choice never depends on
+// os.MkdirTemp's draw, and the bind never fails on the path's length.
+func inboxBase() string {
+	base := os.TempDir()
+	if len(base)+len("/"+InboxLongestPath) < len(syscall.RawSockaddrUnix{}.Path) {
+		return base
+	}
+	return inboxFallbackBase
+}
 
 // listenInbox opens the inbox and serves it until close, handing each request to the loop; clock
 // is the bridge's (Config.Clock), which the flush of what a client is owed runs on.
 func listenInbox(events chan<- event, stop <-chan struct{}, clock Clock, logger *log.Logger) (*inbox, error) {
-	dir, err := os.MkdirTemp("", inboxDirPrefix)
+	dir, err := os.MkdirTemp(inboxBase(), inboxDirPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("make the inbox directory: %w", err)
 	}
