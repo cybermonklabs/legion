@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/secret_tty_linux_test.go
 //go:build linux && (amd64 || arm64)
 
 // The value prompt's reader (readHidden) at a real pseudo-terminal: what a person types or pastes
@@ -165,7 +164,6 @@ func typeAtPromptInWrites(t *testing.T, writes ...string) (controller *os.File, 
 	awaitEchoOff(t, terminal)
 	early := false
 	for i, part := range writes {
-		// An empty part after a wait adds no bytes for another read to account for.
 		if i > 0 && !early && (i == 1 || len(writes[i-1]) > 0) {
 			start := testwait.Next(t, fmt.Sprintf("the prompt's next read after %d input bytes, or its answer", reads.written),
 				&starts, func(s readStart) bool { return s.answered || s.returned >= reads.written })
@@ -297,8 +295,6 @@ func stopsOn(read func(fd, wake int, buf []byte, timeout int) (int, error), stop
 		}
 		n, err = read(fd, wake, buf, 0)
 		if n == 0 && err == nil && fds[0].Revents&unix.POLLHUP == 0 {
-			// The input can disappear between these polls, as when the watcher flushes it.
-			// The product read would retry then, not report a timeout or end of input.
 			return -1, nil
 		}
 		return n, err
@@ -415,7 +411,7 @@ func requireHangUpShown(t *testing.T) {
 //
 //nolint:paralleltest // it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill, in (*promptTerminal).raise)); it sets a package variable the package's other tests read (main.stopReaderFirst, readTerminal set by stopReaderFirst); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (endsByItsDeadline).
 func TestPromptEndsAtTheValueDeadline(t *testing.T) {
-	_, tty := openPTY(t) // openPTY's cleanup holds the controller open for the whole test
+	_, tty := openPTY(t)
 	terminal, err := rawFd(tty)
 	if err != nil {
 		t.Fatal(err)
@@ -490,8 +486,6 @@ func TestGCPSecretCreateStoresNoValueThatEndsPastItsWindow(t *testing.T) {
 	restoreWindow := valueReadWindow
 	valueReadWindow = window
 	t.Cleanup(func() { valueReadWindow = restoreWindow })
-	// The fake stands at start until the test moves it, so the create's window, which it counts
-	// from before it asks the store for the secret, ends at start plus the window.
 	clk := usePromptClock(t)
 	start := clk.Now()
 	fake := gcptest.NewFakeSecretManager()
@@ -505,15 +499,8 @@ func TestGCPSecretCreateStoresNoValueThatEndsPastItsWindow(t *testing.T) {
 	read, ended := stopReaderFirst(t)
 	released := make(chan struct{})
 	release := sync.OnceFunc(func() { close(released) })
-	// Registered after stopReaderFirst's cleanup, so it runs first: a drain this test holds below
-	// goes on to the stop.
 	t.Cleanup(release)
-	// draining closes at the reader's first wait after the read that ended the line: the drain of
-	// what follows the line, which the wrapper then holds until the terminal holds the paste start.
-	// The terminal turns the typed carriage return into a line feed.
 	draining := make(chan struct{})
-	// first takes whichever comes first: the drain's return of the read that held the paste
-	// start, or the create's end, which a drain that ended without reading it brings first.
 	const pasteRead, createEnded = "the read of the paste start", "the create's end"
 	first := make(chan string, 2)
 	lineEnded, drainSeen, pasteSeen := false, false, false
@@ -544,7 +531,6 @@ func TestGCPSecretCreateStoresNoValueThatEndsPastItsWindow(t *testing.T) {
 		done <- result{stderr, code}
 		first <- createEnded
 	}()
-	// The prompt arms the window's end once it holds the terminal in its own mode, echo off.
 	clk.AwaitArmedAt(t, "the create's value window", start.Add(window))
 	if _, err := controller.Write([]byte("typed-value\r")); err != nil {
 		t.Fatal(err)
@@ -615,8 +601,6 @@ func shown(t *testing.T, controller *os.File, terminal int) []byte {
 // shownBy writes a marker and reads up to it. A give-up diagnostic can call it while the
 // prompt is still running; then it reports only the output preceding the marker.
 func shownBy(controller *os.File, terminal int, deadline time.Time) ([]byte, error) {
-	// Open a separate file description so O_NONBLOCK cannot affect the prompt's descriptor,
-	// even when the child in a give-up diagnostic is still using it.
 	fd, err := unix.Open(fmt.Sprintf("/proc/self/fd/%d", terminal), unix.O_WRONLY|unix.O_NOCTTY|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, fmt.Errorf("open terminal for a nonblocking marker write: %w", err)
@@ -884,8 +868,6 @@ func TestPromptRefusesAPasteCutShortByAHangUp(t *testing.T) {
 			consumed, hungUp := make(chan struct{}), make(chan struct{})
 			markConsumed := sync.OnceFunc(func() { close(consumed) })
 			hangUp := sync.OnceFunc(func() { close(hungUp) })
-			// Registered after stopReaderFirst's cleanup, so it runs first: a reader this test
-			// holds below goes on to the stop.
 			t.Cleanup(hangUp)
 			total := 0
 			readTerminal = func(fd, wake int, buf []byte, timeout int) (int, error) {
@@ -976,9 +958,6 @@ func TestPromptCtrlCEndsTheProcessBySIGINT(t *testing.T) {
 				t.Fatal(err)
 			}
 			if _, ok := testwait.Received(t, done); !ok {
-				// endChild, in the cleanup, ends the child's whole process group: a kill of the
-				// bash alone here would let the wait reap it first, and endChild would leave the
-				// prompt that bash started running.
 				out, err := shownBy(controller, terminal, time.Now().Add(testwait.CleanupShare))
 				t.Fatalf("the process had not ended after Ctrl-C, %s before the test binary's deadline; the terminal showed %q (marker read: %v)", waitMargin, out, err)
 			}
@@ -1031,7 +1010,7 @@ func TestPromptQuitEndsTheProcessBySIGQUITWithNoCore(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, ok := testwait.Received(t, done); !ok {
-		t.Fatalf("the process had not quit after Ctrl-\\, %s before the test binary's deadline", waitMargin) // endChild ends it
+		t.Fatalf("the process had not quit after Ctrl-\\, %s before the test binary's deadline", waitMargin)
 	}
 	status := cmd.ProcessState.Sys().(syscall.WaitStatus)
 	if n := unread(t, terminal); n != 0 {

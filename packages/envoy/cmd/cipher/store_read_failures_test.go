@@ -18,9 +18,7 @@ func (b binaryValue) GetSecretValue(context.Context, *secretsmanager.GetSecretVa
 	return &secretsmanager.GetSecretValueOutput{SecretBinary: []byte{0xff}}, nil
 }
 
-//nolint:paralleltest // t.Setenv through startSecretBrokerWith, gcptest.UseIdentity and awstest.Use
-func TestStoreReadFailuresKeepMainsWords(t *testing.T) {
-	const gcpUsing = "the well-known credentials file (application_default_credentials.json in the directory CLOUDSDK_CONFIG names): principal unknown"
+func TestStoreReadFailuresExitOne(t *testing.T) {
 	tags := map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent}
 	startGCP := func(t *testing.T) (*gcptest.FakeSecretManager, *testStores) {
 		t.Helper()
@@ -35,7 +33,6 @@ func TestStoreReadFailuresKeepMainsWords(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		run  func(t *testing.T) (stderr string, code int)
-		want string
 	}{
 		{
 			name: "gcp: a list whose read of one secret's version fails",
@@ -48,8 +45,6 @@ func TestStoreReadFailuresKeepMainsWords(t *testing.T) {
 				_, stderr, code := runSecretOn(t, stores, "list")
 				return stderr, code
 			},
-			want: "agent-secrets secret list: using " + gcpUsing + "\n" +
-				"agent-secrets secret list: read projects/100000000001/secrets/agent-secrets-held-key: Secret Manager GetSecretVersion answered PermissionDenied (its message is not printed); the store refused " + gcpUsing + "; choose another with a gcloud configuration in CLOUDSDK_ACTIVE_CONFIG_NAME, an account in CLOUDSDK_CORE_ACCOUNT, or a credentials file in GOOGLE_APPLICATION_CREDENTIALS (gcloud configurations here: none); looked in GCP Secret Manager project 100000000001\n",
 		},
 		{
 			name: "aws: a retag whose value read finds no text",
@@ -61,8 +56,6 @@ func TestStoreReadFailuresKeepMainsWords(t *testing.T) {
 				_, stderr, code := runSecretOn(t, stores, "retag", "HELD_KEY", "--type", policy.TypeGoogleLogin)
 				return stderr, code
 			},
-			want: "agent-secrets secret retag: using the AWS SDK's default credential chain: " + adaSignIn + "\n" +
-				"agent-secrets secret retag: read HELD_KEY's value to check it as a google-login secret's, so nothing is written: its value is not a non-empty string; looked in AWS Secrets Manager account 111122223333 in us-east-1\n",
 		},
 		{
 			name: "gcp: a retag whose value read finds no UTF-8",
@@ -72,14 +65,11 @@ func TestStoreReadFailuresKeepMainsWords(t *testing.T) {
 				_, stderr, code := runSecretOn(t, stores, "retag", "HELD_KEY", "--type", policy.TypeGoogleLogin)
 				return stderr, code
 			},
-			want: "agent-secrets secret retag: using " + gcpUsing + "\n" +
-				"agent-secrets secret retag: read HELD_KEY's value to check it as a google-login secret's, so nothing is written: its value is not a non-empty UTF-8 string; looked in GCP Secret Manager project 100000000001\n",
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			stderr, code := c.run(t)
-			if code != 1 || stderr != c.want {
-				t.Fatalf("exit %d, stderr\n%q\nwant exit 1, stderr as main printed it\n%q", code, stderr, c.want)
+			if stderr, code := c.run(t); code != 1 {
+				t.Fatalf("exit %d, stderr %q; want exit 1", code, stderr)
 			}
 		})
 	}

@@ -22,25 +22,24 @@ import (
 
 const childSignalHelper = "AGENT_SECRETS_CHILD_SIGNAL_HELPER"
 
-// TestChildSignalHelper is the process TestASignalKillsAnyRunningChildsGroup signals: it runs an
-// `op` stand-in through runChild, a script whose child names itself in the pid file and holds its
-// output, and never answers. It prints RETURNED should runChild return.
-//
-//nolint:paralleltest // in its child run it changes the process's signal handling (runChild, watchSignalsWhileChildRuns, signal.Notify)
-func TestChildSignalHelper(t *testing.T) {
-	pidFile := os.Getenv(childSignalHelper)
-	if pidFile == "" {
-		t.Skip("subprocess helper")
+func init() {
+	if pidFile := os.Getenv(childSignalHelper); pidFile != "" {
+		os.Exit(runChildSignalHelper(pidFile))
 	}
+}
+
+func runChildSignalHelper(pidFile string) int {
 	op := filepath.Join(filepath.Dir(pidFile), "op")
 	script := "#!/bin/sh\n" +
 		`/bin/sh -c 'echo $$ >"` + pidFile + `"; exec sleep 3600' &` + "\n" +
 		"wait\n"
 	if err := testexec.WriteFile(op, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
+		fmt.Fprintln(os.Stderr, err)
+		return 1
 	}
 	err := runChild(exec.CommandContext(context.Background(), op))
 	fmt.Println("RETURNED", err)
+	return 0
 }
 
 // TestASignalKillsAnyRunningChildsGroup: an interrupt that ends agent-secrets while a store's
@@ -50,7 +49,7 @@ func TestASignalKillsAnyRunningChildsGroup(t *testing.T) {
 	t.Parallel()
 	child := gcptest.GcloudChild{PidFile: filepath.Join(t.TempDir(), "child.pid")}
 	t.Cleanup(func() { child.CleanUp(t) })
-	cmd := exec.Command("env", "--default-signal=INT", os.Args[0], "-test.run=^TestChildSignalHelper$", "-test.count=1")
+	cmd := exec.Command("env", "--default-signal=INT", os.Args[0])
 	cmd.Env = append(os.Environ(), childSignalHelper+"="+child.PidFile)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
