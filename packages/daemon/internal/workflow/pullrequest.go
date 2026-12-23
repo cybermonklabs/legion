@@ -426,6 +426,8 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		}
 		carried := classify.Reopen(*recorded, fact.HeadSHA)
 		pr.Repo, pr.HeadSHA, pr.ReviewSeen = recorded.Repo, carried.HeadSHA, recorded.ReviewSeen
+		pr.DismissedReviewIDs = carried.DismissedReviewIDs
+		pr.ReviewApplied, pr.ReviewAppliedHead, pr.ReviewFences, pr.DirectReview = carried.ReviewApplied, carried.ReviewAppliedHead, carried.ReviewFences, carried.DirectReview
 		pr.Pushes, pr.Moves, pr.Run, pr.SettledHeads = carried.Pushes, carried.Moves, carried.Run, carried.SettledHeads
 		if notice := recorded.ConflictNotice; notice != nil && notice.Delivered && notice.Head == pr.HeadSHA {
 			pr.ConflictNotice = notice
@@ -485,6 +487,13 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		}
 		if err := e.askAtReopen(ctx, tx, s, pr); err != nil {
 			return intake.Result{}, err
+		}
+		// A reopen that brings the pull request to the head of a review submitted on it, which a
+		// copied review held back, applies that review as a push to that head would (reaskRound).
+		if keptReviewAt(pr) {
+			if err := e.reaskRound(ctx, tx, s, &pr, *recorded, byReopen); err != nil {
+				return intake.Result{}, err
+			}
 		}
 	}
 	kind := "opened"
@@ -627,17 +636,15 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 			return intake.Result{}, err
 		}
 	}
-	if s.reviewRoundOpen() {
-		// One re-ask covers both a head move and a draft flag change, including at a join.
-		switch {
-		case moved:
-			if err := e.reaskRound(ctx, tx, s, pr, prior, byPush); err != nil {
-				return intake.Result{}, err
-			}
-		case draftMoves:
-			if err := e.reaskRound(ctx, tx, s, pr, prior, byDraft); err != nil {
-				return intake.Result{}, err
-			}
+	// One re-ask covers both a head move and a draft flag change, including at a join.
+	switch {
+	case moved:
+		if err := e.reaskRound(ctx, tx, s, pr, prior, byPush); err != nil {
+			return intake.Result{}, err
+		}
+	case draftMoves:
+		if err := e.reaskRound(ctx, tx, s, pr, prior, byDraft); err != nil {
+			return intake.Result{}, err
 		}
 	}
 	return intake.Result{}, e.raisePullRequest(ctx, tx, s, "synchronize", *pr, moved, fact.UpdatedAt)
@@ -803,37 +810,64 @@ func (e *Engine) writeDraft(ctx context.Context, tx pgx.Tx, repo string, number 
 // the fact's summary. pr is the pull request as the fact left it, and prior is the pull request as
 // the fact found it. A task whose review round is not open has no round to re-ask.
 // Inside settleRoundsAfter, the baseline is the round as the whole batch found it
-// (heldBatch.priors), so deduplication does not depend on observation order.
+// (heldBatch.priors), so deduplication does not depend on observation order. A push or a reopen
+// applies the review of pr's new head that a copied review held back (applyDirectReview) after the
+// baseline is read, so the round is told against the round the fact found; it applies it also while
+// a hold keeps the round from being re-asked, as a review delivered during the hold would decide it.
 func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest, by string) error {
 	if !s.reviewRoundOpen() {
+		if by == byPush || by == byReopen {
+			_, err := e.applyDirectReview(ctx, tx, s, pr)
+			return err
+		}
 		return nil
 	}
 	batch, _ := ctx.Value(heldRoundsKey{}).(*heldBatch)
-	if batch != nil && slices.ContainsFunc(batch.rounds, func(pending heldRound) bool {
+	pending := batch != nil && slices.ContainsFunc(batch.rounds, func(pending heldRound) bool {
 		return pending.scope.issue.Key == s.issue.Key && pending.scope.walk.Task == s.walk.Task
-	}) {
-		return nil
+	})
+	var reviewer record.PhaseRow
+	var pulls roundPulls
+	var before round
+	if !pending {
+		var err error
+		if reviewer, err = e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer); err != nil {
+			return err
+		}
+		if pulls, err = e.roundPullsAt(ctx, tx, s, pr); err != nil {
+			return err
+		}
+		found := e.withPull(pulls, prior)
+		if batch != nil {
+			for _, held := range batch.priors {
+				found = e.withPull(found, held)
+			}
+		}
+		before = e.reviewRound(s.roundAt(), reviewer, found)
 	}
-	reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-	if err != nil {
-		return err
-	}
-	pulls, err := e.roundPullsAt(ctx, tx, s, pr)
-	if err != nil {
-		return err
-	}
-	found := e.withPull(pulls, prior)
-	if batch != nil {
-		for _, held := range batch.priors {
-			found = e.withPull(found, held)
+	applied := false
+	if by == byPush || by == byReopen {
+		var err error
+		if applied, err = e.applyDirectReview(ctx, tx, s, pr); err != nil {
+			return err
 		}
 	}
-	before := e.reviewRound(s.roundAt(), reviewer, found)
-	if batch != nil {
+	switch {
+	case pending:
+		return nil
+	case batch != nil:
 		batch.rounds = append(batch.rounds, heldRound{scope: s, before: before, by: by})
 		return nil
+	case applied:
+		var err error
+		if reviewer, err = e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer); err != nil {
+			return err
+		}
+		if pulls, err = e.roundPullsAt(ctx, tx, s, pr); err != nil {
+			return err
+		}
 	}
-	_, err = e.settleRound(ctx, tx, s, reviewer, pulls, before, by)
+	_, err := e.settleRound(ctx, tx, s, reviewer, pulls, before, by)
 	return err
 }
 
