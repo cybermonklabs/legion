@@ -18,7 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/lanestest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -233,7 +233,7 @@ func TestFullGraphQLLaneReportsWhileOneHolderIsUnlocking(t *testing.T) {
 	registry := metrics.New()
 	gate := storetest.NewStatementGate()
 	database := storetest.TracedStore(t, storetest.Open(t), gate)
-	lanes := ratelimittest.Lanes(t, database.Pool)
+	lanes := lanestest.Lanes(t, database.Pool)
 	lanes.RegisterMetrics(registry)
 	ctx := testwait.Context(t)
 

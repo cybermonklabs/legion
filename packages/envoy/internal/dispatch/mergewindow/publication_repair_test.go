@@ -11,7 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/lanestest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -175,7 +175,7 @@ func requireLoggedErrorOnce(t *testing.T, logged *logtest.Buffer, msg, errSubstr
 func TestALocallyRefusedReplacementKeepsTheConfirmedRun(t *testing.T) {
 	x := newPair(t)
 	h := x.h
-	limits := ratelimit.New(h.Store.Pool, ratelimittest.Lanes(t, h.Store.Pool))
+	limits := ratelimit.New(h.Store.Pool, lanestest.Lanes(t, h.Store.Pool))
 	h.Evaluator.GitHub = h.GitHubClient(githubapp.WithLimits(limits))
 	h.Approve(2, x.q)
 	h.Pass()
