@@ -102,6 +102,9 @@ private theorem labels {merge faulty} (tail : Runner (rules faulty)) (uniform st
     rw [pOwner, pEvent, pSignal]
     cases faulty <;> report_cases n <;> first | exact ⟨rfl, rfl, rfl⟩ | omega
   · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 39 ≤ n by omega)
+    change (p.join tail uniform start mail).owner (39 + k) = owner (39 + k) ∧
+      (p.join tail uniform start mail).event (39 + k) = event (39 + k) ∧
+      (p.join tail uniform start mail).senderEvent (39 + k) = signal (39 + k)
     rw [p.joinOwnerAtTail, p.joinEventAtTail, p.joinSenderEventAtTail, Nat.add_comm 39 k]
     exact ticks k
 
@@ -131,6 +134,7 @@ private theorem runtimeFits {rules} (r : Runner rules) (atEvent : ∀ n, r.event
     · cases seen; exact ⟨6, by decide, rfl⟩
     · cases seen; exact ⟨22, by decide, rfl⟩
 
+set_option maxHeartbeats 800000 in
 private theorem actorFits {rules} (r : Runner rules)
     (labels : ∀ n, r.owner n = owner n ∧ r.event n = event n ∧ r.senderEvent n = signal n) :
     (∀ n e, r.senderEvent n = none → r.owner n = .agent → timedEvent (r.event n) = some e →
