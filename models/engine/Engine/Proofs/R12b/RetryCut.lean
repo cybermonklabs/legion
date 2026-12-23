@@ -1,0 +1,115 @@
+import Engine.Contracts
+
+namespace Engine.V7.Proofs.R12b
+
+open Engine.V6 Contracts
+
+/-- At the lost-reply cut, the mutant leaves only input-triggered replay.
+Normal publish is closed and receive has no wire copy to consume. -/
+theorem noRetryPermitsOnlyRetainedReplay {s : TimedFleet.State} {c t : RequestTransport.Cursor}
+    {p : Part} {e : RequestTransport.Event}
+    (timedOut : c.timedOut = true) (offWire : c.wire = none)
+    (move : RequestTransport.Step .dropsTimedOutRetry s c p e t) :
+    ∃ reply, e = .replay c.id reply ∧ c.retained = some reply := by
+  cases move
+  case publish =>
+    have idle : c.timedOut = false := by assumption
+    rw [timedOut] at idle
+    cases idle
+  case replay => exact ⟨_, rfl, by assumption⟩
+  case lose =>
+    have sent : ∃ reply, c.wire = some reply := ⟨_, by assumption⟩
+    obtain ⟨_, found⟩ := sent
+    rw [offWire] at found
+    cases found
+  case silence =>
+    have idle : c.timedOut = false := by assumption
+    rw [timedOut] at idle
+    cases idle
+  case receive =>
+    have sent : ∃ reply, c.wire = some reply := ⟨_, by assumption⟩
+    obtain ⟨_, found⟩ := sent
+    rw [offWire] at found
+    cases found
+  case retry =>
+    expose_names
+    exact allowed.elim (fun h => (h.2 rfl).elim) (fun h => by cases h.1)
+
+/-- The comparison from a single genuine loss leaves original recovery
+available and cannot silently manufacture an answer on the mutant wire. -/
+theorem lostWorkReplyRetryCut :
+    let c := RequestTransport.lost
+    let s := RequestTransport.accepted
+    RequestTransport.Step .original s (RequestTransport.onWire .committed)
+      .daemon (.lose 5) c ∧
+    RequestTransport.Step .dropsTimedOutRetry s (RequestTransport.onWire .committed)
+      .daemon (.lose 5) c ∧
+    RequestTransport.Step .original s c .daemon (.retry 5) RequestTransport.retried ∧
+    RequestTransport.Step .original s RequestTransport.resent .daemon (.receive 5)
+      (RequestTransport.seen .committed) ∧
+    (∀ p e t, RequestTransport.Step .dropsTimedOutRetry s c p e t → e = .replay 5 .committed) := by
+  obtain ⟨_, lose, retry, _, receive, _⟩ := RequestTransport.lostAnswerRetriesSameId
+  refine ⟨lose, .lose _ _ rfl rfl, retry, receive, ?_⟩
+  intro p e t step
+  obtain ⟨reply, taken, same⟩ := noRetryPermitsOnlyRetainedReplay rfl rfl step
+  have sameReply : WorkReply.committed = reply := Option.some.inj same
+  subst reply
+  exact taken
+
+/-- A run with the actual timed-out request but no corresponding receipt
+contradicts the original theorem's retry progress clause. -/
+theorem noWireReceiptRefutesRequests {rules : Rules} {r : Runner rules} {b : Boundary}
+    {n id : Nat} {c : RequestTransport.Cursor} {duty : DispatchDuty}
+    (cursor : (r.state n).request = some c) (same : c.id = id)
+    (pending : (fleet (r.state n)).workRequests id = some duty)
+    (timedOut : c.timedOut = true) (unseen : c.receipt = none)
+    (noReceipt : ∀ k ≥ n, r.event k ≠ .request (.receive id)) : ¬ Requests r b := by
+  intro correct
+  obtain ⟨k, later, received, _⟩ := correct.2.2.2.1 n id c duty cursor same pending timedOut unseen
+  exact noReceipt k later received
+
+private theorem noReplayKeepsCursor {rules : Rules} {s t : RuleRunner.State} {p e c}
+    (selected : rules.request = .dropsTimedOutRetry)
+    (atCut : s.request = some c) (timedOut : c.timedOut = true) (offWire : c.wire = none)
+    (noReplay : ∀ id reply, e ≠ .request (.replay id reply))
+    (move : RuleRunner.Step rules s p e t) : t.request = some c := by
+  cases move <;> try exact atCut
+  case request =>
+    expose_names
+    have same := Option.some.inj (atCut.symm.trans tracked)
+    subst cursor
+    rw [selected] at move
+    obtain ⟨reply, label, _⟩ := noRetryPermitsOnlyRetainedReplay timedOut offWire move
+    exact (noReplay _ reply (congrArg RuleRunner.Event.request label)).elim
+
+/-- In a run with no replay arrival, the expired cursor stays off the wire.
+The selected omission therefore disables the service opportunity rather
+than asking fairness to ignore an enabled retry. -/
+theorem noRetryCursorPersists {r : Runner { request := .dropsTimedOutRetry }} {n : Nat}
+    {c : RequestTransport.Cursor} (tracked : (r.state n).request = some c)
+    (timedOut : c.timedOut = true) (offWire : c.wire = none)
+    (selected : ∀ k ≥ n, (r.policy k).request = .dropsTimedOutRetry)
+    (noReplay : ∀ k ≥ n, ∀ id reply, r.event k ≠ .request (.replay id reply)) :
+    ∀ k ≥ n, (r.state k).request = some c := by
+  intro k later
+  obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le later
+  induction d with
+  | zero => exact tracked
+  | succ d ih =>
+    have past : n ≤ n + d := Nat.le_add_right .. 
+    have composed := r.valid (n + d)
+    cases tag : r.senderEvent (n + d) with
+    | none =>
+      rw [tag] at composed
+      exact noReplayKeepsCursor (selected _ past) ih timedOut offWire (noReplay _ past) composed.1
+    | some action =>
+      rw [tag] at composed
+      exact (congrArg RuleRunner.State.request composed.2.1.1).trans ih
+
+#print axioms noRetryCursorPersists
+
+#print axioms noRetryPermitsOnlyRetainedReplay
+#print axioms lostWorkReplyRetryCut
+#print axioms noWireReceiptRefutesRequests
+
+end Engine.V7.Proofs.R12b
