@@ -158,7 +158,7 @@ func resolveRole(ctx context.Context, deps Deps, role string) (roles.Resolution,
 //     An attempt that names no session yet is one of that holder's mentions when its own role
 //     resolves to it, which is the one reading that names the holder of an unanswered @role:
 //     mention at all (unpinnedRoleMentions, resolveUnpinnedRoleMentions); the copies bound for
-//     that session's own topic ask the same question of it (destinations.leftToMention), so
+//     that session's own topic ask the same question of it (destinations.leftTo), so
 //     while such an attempt is live the two roads to one host hold together. Past its lease
 //     the session's own copy is kept as a fallback row whose key the pass that publishes it
 //     reads from the attempts then (publishFallbackCopies), and this forward goes under
@@ -184,7 +184,7 @@ func resolveRole(ctx context.Context, deps Deps, role string) (roles.Resolution,
 // bound for the forward's key goes in the pass the forward waits in rather than reading the
 // wait. A forward that waits leaves that holder no such copy in practice - it waits for the
 // holder's own live mention, which is the very case in which every copy of the comment bound
-// for that session's own topic is left to the mention (destinations.leftToMention) - and the
+// for that session's own topic is left to the mention (destinations.leftTo) - and the
 // skip stands for whatever else keys a copy there. Nothing else delivers a role copy - a keep
 // waits up to its hour for the role's next live holder and a forward is the holder's one copy -
 // so a copy dropped from the list would let the owner's next event of the same role reach that

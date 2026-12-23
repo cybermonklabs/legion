@@ -257,6 +257,46 @@ func TestTheThreadFollowRouteActsOnTheCallersOwnSessionAndRefusesAnAsksThread(t 
 	}
 }
 
+func TestFollowerWritesRequireALiteralSubjectToken(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	ask := f.ask(t, answersSession, "Which database backs the queue?")
+	comment := f.comment(t, map[string]any{"body": "Which pool size?"}, "alice")
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"/api/v1/asks/" + ask + "/followers/", http.StatusNoContent},
+		{"/api/v2/asks/" + ask + "/followers/", http.StatusOK},
+		{"/api/v1/comments/" + comment + "/followers/", http.StatusNoContent},
+	} {
+		ok := keyedRequest(t, f.handler, http.MethodPut, tc.path+"run-holds%2Fexample", nil, "alice", "valid-follow")
+		if ok.Code != tc.want {
+			t.Errorf("PUT %srun-holds%%2Fexample: %d %s, want %d", tc.path, ok.Code, ok.Body.String(), tc.want)
+		}
+		refused := keyedRequest(t, f.handler, http.MethodPut, tc.path+"TT.victim", nil, "alice", "invalid-follow")
+		if refused.Code != http.StatusBadRequest || responseCode(t, refused) != "FOLLOWER_INPUT" {
+			t.Errorf("PUT %sTT.victim: %d %s, want 400 FOLLOWER_INPUT", tc.path, refused.Code, refused.Body.String())
+		}
+	}
+	if _, err := f.database.Pool.Exec(t.Context(),
+		`insert into ask_followers (ask_id, session_id) values ($1, 'TT.victim')`, ask); err != nil {
+		t.Fatal(err)
+	}
+	removed := keyedRequest(t, f.handler, http.MethodDelete, "/api/v2/asks/"+ask+"/followers/TT.victim", nil, "alice", "remove-legacy-follow")
+	if removed.Code != http.StatusNoContent {
+		t.Errorf("DELETE of the stored follower: %d %s, want 204", removed.Code, removed.Body.String())
+	}
+	if n := countRows(t, f.database, `select count(*) from ask_followers where ask_id = $1 and session_id = 'TT.victim'`, ask); n != 0 {
+		t.Errorf("DELETE left %d invalid followers, want none", n)
+	}
+	f.answer(t, ask, nil, "PostgreSQL.", nil)
+	f.publishOutbox(t)
+	if got := f.destinations(t, "ask.answered", ask); !slices.Contains(got, "notifications.agent.run-holds/example") {
+		t.Errorf("answer destinations %v lack the slash-ID follower's subject", got)
+	}
+}
+
 // threadFollowersOf reads GET <version>/comments/<commentID>/followers under the deployment's
 // shared token, which holds no scope, and fails t unless the read answers 200 with a list.
 func (f *answersFixture) threadFollowersOf(t *testing.T, version, commentID string) []commentThreadFollower {

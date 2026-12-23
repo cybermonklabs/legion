@@ -13,7 +13,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -21,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
@@ -166,10 +166,8 @@ var ErrNoSessionConsumerName = errors.New("bus: a session id no consumer can be 
 // ErrNoStreamID is returned for a stream that carries no StreamIDMetadataKey metadata (StreamID).
 var ErrNoStreamID = fmt.Errorf("bus: %s carries no %s metadata", Stream, StreamIDMetadataKey)
 
-// SessionConsumerName is the name of session sessionID's consumer on the stream, s-<sessionID>, and
-// whether it has one: a session id that is empty or holds a `.`, `*`, `>`, whitespace, `/` or `\`
-// would make no valid consumer name, or one that reaches into another API subject, so such a session
-// gets no consumer.
+// SessionConsumerName returns s-<sessionID> when sessionID can name a consumer.
+// The ID must be non-empty valid UTF-8 with no '.', '*', '>', '/', '\', whitespace, or control characters.
 func SessionConsumerName(sessionID string) (string, bool) {
 	if !consumerNameToken(sessionID) {
 		return "", false
@@ -177,11 +175,9 @@ func SessionConsumerName(sessionID string) (string, bool) {
 	return sessionConsumerPrefix + sessionID, true
 }
 
-// consumerNameToken reports whether s can stand in a consumer's name as nats-server takes it: not
-// empty, with no '.', '*', '>', path separator or white space. SessionConsumerName checks a
-// session id by it, and Pull the consumer name a call answered.
+// A consumer name has stricter rules than a subject token: path separators are not allowed.
 func consumerNameToken(s string) bool {
-	return s != "" && !strings.ContainsAny(s, `.*>/\`) && !strings.ContainsFunc(s, unicode.IsSpace)
+	return !strings.ContainsAny(s, `/\`) && native.ValidSubjectToken(s)
 }
 
 // sessionConsumerNameOf is SessionConsumerName(sessionID), or ErrNoSessionConsumerName for a session

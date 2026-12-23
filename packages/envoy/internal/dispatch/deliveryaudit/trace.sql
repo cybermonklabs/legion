@@ -1,5 +1,5 @@
 -- transaction_events: every event the comment's write appended, with the destinations each reached
--- (published_destinations) and those NATS refused for good (refused_destinations: a JSON object of
+-- (published_destinations) and those refused for good (refused_destinations: a JSON object of
 -- subject to error, empty when there is none). Events of one transaction share their owner and
 -- their created_at (now(), the transaction's start: events.Broker.Append).
 with created as (

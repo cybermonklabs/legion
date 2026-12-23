@@ -24,7 +24,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -37,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/roleholder"
 )
 
@@ -2760,13 +2760,13 @@ func dispatchPostRef(payload string) (kind, postID, ref string) {
 
 // deadLetterRefusal is why the stream refuses letter, either message Envoy sends the sender of a
 // kept copy - the copy's dead letter (keptRoleDeadLetter) or its receipt (keptRoleReceipt) - for
-// good before anything is published, or nil. A sender that is not one subject token - empty, or
-// holding a '.', a '*', a '>' or white space - names no agent subject of its own: the bus refuses
+// good before anything is published, or nil. A sender that is not one literal subject token
+// names no address of its own: the bus refuses
 // only white space and an empty token (bus.ErrInvalidSubject), so a sender a.b would store the
 // message on another session's subject, and one holding a wildcard on a subject no session reads.
 // An envelope contracts.Envelope.Validate refuses is refused the same way every time it is sent.
 func deadLetterRefusal(sender string, letter contracts.Envelope) error {
-	if sender == "" || strings.ContainsAny(sender, ".*>") || strings.ContainsFunc(sender, unicode.IsSpace) {
+	if !native.ValidSubjectToken(sender) {
 		return fmt.Errorf("source_session %q is not one subject token", sender)
 	}
 	return letter.Validate()

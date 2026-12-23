@@ -3,6 +3,7 @@ package outbox
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -148,6 +149,108 @@ func TestRunDeliversTheWidestAnsweredAskThroughNATS(t *testing.T) {
 	if chosen, _ := delivered["selected"].([]any); len(chosen) != 1 || chosen[0] != label {
 		t.Fatalf("the delivered answer chose %v, want the one %d-byte label published", chosen, len(label))
 	}
+}
+
+func TestRunDropsDirectCopiesToInvalidStoredSessions(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", nil)
+	askID := seedAsk(t, database, "T-1", model.Actor{Kind: "session", ID: "AUTHOR.victim"}, "Ship it?")
+	for _, invalid := range []string{"TT.victim", "a*sterisk", "an>gle", "has space"} {
+		seedFollower(t, database, askID, invalid)
+	}
+	// Use SQL to model an older row without applying the follower writer's text cleanup.
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into ask_followers (ask_id, session_id) values ($1, 'has' || chr(1) || 'control')
+	`, askID); err != nil {
+		t.Fatal(err)
+	}
+	seedFollower(t, database, askID, "session-follower")
+	seedFollower(t, database, askID, "run-holds/example")
+	claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: "OTHER.victim"})
+	event := appendEvent(t, database, broker, model.Event{
+		IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "answered"},
+	})
+	const issueTopic = "notifications.dispatch.issue.T-1.ask.answered"
+	const followerTopic = "notifications.agent.session-follower"
+	const slashTopic = "notifications.agent.run-holds/example"
+	client, subscriber, _ := grantedNATS(t, "notifications.>", "_INBOX.>", "$JS.API.>")
+	issue := subscribe(t, subscriber, issueTopic)
+	follower := subscribe(t, subscriber, followerTopic)
+	slashFollower := subscribe(t, subscriber, slashTopic)
+	victim := subscribe(t, subscriber, "notifications.agent.*.victim")
+	var logged lockedBuffer
+	stop := runDeps(t, Deps{
+		Store: database, Publisher: client, Broker: broker, Listen: database.Pool.Listener,
+		Logger: slog.New(slog.NewTextHandler(&logged, nil)),
+	})
+	defer stop()
+
+	for _, envelope := range []contracts.Envelope{
+		readSessionAnswer(t, issue, issueTopic, askID),
+		readSessionAnswer(t, follower, followerTopic, askID),
+	} {
+		if envelope.SourceEventID != fmt.Sprint(event.ID) {
+			t.Fatalf("answer on %s came from event %s, want %d", envelope.Topic, envelope.SourceEventID, event.ID)
+		}
+	}
+	waitFor(t, "the answer to settle", func() bool { return publishedAt(t, database, event.ID) != nil })
+	flushSubscriber(t, subscriber)
+	select {
+	case msg := <-victim:
+		t.Errorf("session victim received the answer on %s", msg.Subject)
+	default:
+	}
+	select {
+	case msg := <-slashFollower:
+		var envelope contracts.Envelope
+		if err := json.Unmarshal(msg.Data, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		if envelope.Topic != slashTopic || envelope.SourceEventID != fmt.Sprint(event.ID) {
+			t.Errorf("slash-ID follower got %s for event %s, want %s for %d", envelope.Topic, envelope.SourceEventID, slashTopic, event.ID)
+		}
+	default:
+		t.Errorf("slash-ID follower got no answer on %s", slashTopic)
+	}
+	got, attempts := publishedDestinations(t, database, event.ID)
+	want := []string{issueTopic, "notifications.dispatch.issue.TT.T-1.ask.answered", followerTopic, slashTopic}
+	slices.Sort(got)
+	slices.Sort(want)
+	if attempts != 0 || !slices.Equal(got, want) {
+		t.Errorf("answer settled with destinations %v and %d attempts, want %v and no failed attempts", got, attempts, want)
+	}
+	var refusals map[string]string
+	if err := database.Pool.QueryRow(t.Context(), `select refused_destinations from events where id = $1`, event.ID).Scan(&refusals); err != nil {
+		t.Fatal(err)
+	}
+	if len(refusals) != 7 {
+		t.Errorf("recorded %d invalid destinations, want seven: %v", len(refusals), refusals)
+	}
+	for _, subject := range []string{
+		"notifications.agent.AUTHOR.victim", "notifications.agent.OTHER.victim", "notifications.agent.TT.victim",
+		"notifications.agent.a*sterisk", "notifications.agent.an>gle", "notifications.agent.has space", "notifications.agent.has\x01control",
+	} {
+		if got := refusals[subject]; got != "session ID is not one literal NATS subject token" {
+			t.Errorf("refusal for %q = %q, want a token validation refusal", subject, got)
+		}
+	}
+	stop()
+	wantLog := fmt.Sprintf(`msg="dispatch outbox: invalid direct session destination" event_id=%d`, event.ID)
+	if count := strings.Count(logged.String(), wantLog); count != 1 {
+		t.Errorf("logged %d refusals for one answer, want one", count)
+	}
+}
+
+func readSessionAnswer(t *testing.T, received <-chan *natsgo.Msg, topic, askID string) contracts.Envelope {
+	t.Helper()
+	envelope, payload := eventPayload(t, received, topic)
+	if envelope.Topic != topic || payload["id"] != askID {
+		t.Fatalf("answer on %s was for ask %v with envelope topic %s, want %s on %s", topic, payload["id"], envelope.Topic, askID, topic)
+	}
+	return envelope
 }
 
 // An event NATS refuses - here a comment whose body is 1,200,000 characters, past the server's

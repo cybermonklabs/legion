@@ -258,7 +258,7 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			// too - its mention reads mentionSent, not mentionFailed
 			// (mentionDeliveries.decidesCopyFor) - and it still gets nothing, by the other road:
 			// the mention reached it, so the mention rule leaves its copy to that mention and
-			// builds none (destinations.addSession, destinations.leftToMention). The two roads to
+			// builds none (destinations.addSession, destinations.leftTo). The two roads to
 			// "no copy" are what a later reader confuses: this session's copy is the mention's,
 			// not a session the credits filter dropped, which is why exempting a mention that was
 			// sent costs nothing.
