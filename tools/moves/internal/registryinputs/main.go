@@ -86,6 +86,12 @@ func (r gitRepo) command(args ...string) *exec.Cmd {
 	return cmd
 }
 
+func (r gitRepo) fetching(args ...string) *exec.Cmd {
+	cmd := r.command(args...)
+	cmd.Env = append(cmd.Env, "GIT_NO_LAZY_FETCH=0")
+	return cmd
+}
+
 func gitError(args []string, err error) error {
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && len(exit.Stderr) != 0 {
@@ -121,9 +127,7 @@ func (r gitRepo) file(rev, path string) ([]byte, bool, error) {
 		return nil, false, err
 	}
 	args := []string{"cat-file", "blob", rev + ":" + path}
-	cmd := r.command(args...)
-	cmd.Env[len(cmd.Env)-1] = "GIT_NO_LAZY_FETCH=0"
-	out, err := cmd.Output()
+	out, err := r.fetching(args...).Output()
 	if err != nil {
 		return nil, false, gitError(args, err)
 	}
@@ -143,6 +147,53 @@ func (r gitRepo) readAdded(head string, added map[string]bool) ([]addedMap, erro
 		}
 	}
 	return out, nil
+}
+
+func (r gitRepo) patchesBase(m addedMap, main string) (string, error) {
+	if !oid.MatchString(m.PatchesBase) {
+		return "", nil
+	}
+	if found, err := r.commit(m.PatchesBase); err != nil || found != m.PatchesBase {
+		return "", nil
+	}
+	_, err := r.read("merge-base", "--is-ancestor", m.PatchesBase, main)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return m.PatchesBase, nil
+}
+
+type fileAt struct{ rev, path string }
+
+func (r gitRepo) moduleMergeSums(m addedMap, span endpoints, patchesBase string, sums map[string][]byte) error {
+	files := []fileAt{{span.after, "go.sum"}, {span.before, "go.work.sum"}}
+	if patchesBase != "" {
+		files = append(files, fileAt{patchesBase, "go.work.sum"})
+	}
+	for _, source := range m.Sources {
+		files = append(files, fileAt{span.before, path.Join(source, "go.sum")})
+		if patchesBase != "" {
+			files = append(files, fileAt{patchesBase, path.Join(source, "go.sum")})
+		}
+	}
+	for _, f := range files {
+		raw, present, err := r.file(f.rev, f.path)
+		if err != nil {
+			return err
+		}
+		if present && len(raw) > 0 {
+			if raw[len(raw)-1] != '\n' {
+				raw = append(raw, '\n')
+			}
+			key := sha256.Sum256(raw)
+			sums[hex.EncodeToString(key[:])] = raw
+		}
+	}
+	return nil
 }
 
 func (r gitRepo) watch(mode string, paths io.Writer) error {
@@ -384,36 +435,16 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 				return data, err
 			}
 			for _, m := range read {
-				patchesBase := ""
-				if oid.MatchString(m.PatchesBase) {
-					if found, err := r.commit(m.PatchesBase); err == nil && found == m.PatchesBase {
-						commits[found], patchesBase = true, found
-					}
+				patchesBase, err := r.patchesBase(m, span.main)
+				if err != nil {
+					return data, err
 				}
-				if m.Kind != "module_merge" {
-					continue
-				}
-				reads := [][2]string{{span.after, "go.sum"}, {span.before, "go.work.sum"}}
 				if patchesBase != "" {
-					reads = append(reads, [2]string{patchesBase, "go.work.sum"})
+					commits[patchesBase] = true
 				}
-				for _, source := range m.Sources {
-					reads = append(reads, [2]string{span.before, path.Join(source, "go.sum")})
-					if patchesBase != "" {
-						reads = append(reads, [2]string{patchesBase, path.Join(source, "go.sum")})
-					}
-				}
-				for _, at := range reads {
-					raw, present, err := r.file(at[0], at[1])
-					if err != nil {
+				if m.Kind == "module_merge" {
+					if err := r.moduleMergeSums(m, span, patchesBase, sums); err != nil {
 						return data, err
-					}
-					if present && len(raw) > 0 {
-						if raw[len(raw)-1] != '\n' {
-							raw = append(raw, '\n')
-						}
-						key := sha256.Sum256(raw)
-						sums[hex.EncodeToString(key[:])] = raw
 					}
 				}
 			}
@@ -439,8 +470,7 @@ func (r gitRepo) writePack(out io.Writer, trees, commits map[string]bool) error 
 		ids = append(ids, "--shallow "+commit, commit)
 	}
 	args := []string{"pack-objects", "--stdout", "--revs", "--threads=1", "--no-reuse-object", "--no-reuse-delta"}
-	cmd := r.command(args...)
-	cmd.Env[len(cmd.Env)-1] = "GIT_NO_LAZY_FETCH=0"
+	cmd := r.fetching(args...)
 	cmd.Stdin = strings.NewReader(strings.Join(ids, "\n") + "\n")
 	cmd.Stdout, cmd.Stderr = out, os.Stderr
 	if err := cmd.Run(); err != nil {

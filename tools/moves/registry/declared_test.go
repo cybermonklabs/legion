@@ -162,6 +162,9 @@ func declaredGo(t *testing.T, modules string) {
 	t.Setenv("GOENV", "off")
 	t.Setenv("GOPROXY", "off")
 	t.Setenv("GOSUMDB", "off")
+	for _, name := range []string{"GONOPROXY", "GOPRIVATE", "GONOSUMDB", "GOINSECURE"} {
+		t.Setenv(name, "")
+	}
 	if err := seedModules(cache, modules); err != nil {
 		t.Fatal(err)
 	}
