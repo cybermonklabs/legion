@@ -864,7 +864,7 @@ go_tagged_test(
         "DISPATCH_TEST_LAZY_TEMPLATES": "1",
         "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
     },
-    shard_count = 8,
+    shard_count = 16,
     tag = "multiprocess",
 )
 
