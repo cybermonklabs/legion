@@ -132,8 +132,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"workflow file that give two outcomes, a re-run of the job in the newest workflow run or a new head. " +
 			"A name a gap of the " +
 			"record touches (two completed states of a run that no read of GitHub settled, a delivery the CI lane " +
-			"carried without its body, a run GitHub answered 404 or 410 to, a read the CI repair gave up a day " +
-			"after it fell due, a check suite whose completion, " +
+			"carried without its body, an expired copy whose repair is unreadable, a check suite whose completion, " +
 			"workflow run, attempts or runs the record lacks, a fact made before the CI lane's latest activation " +
 			"that no backfill read since covered, or no activation of the lane, or its suspension, which touches " +
 			"every name) reads unread for read_failed whatever its runs say, " +

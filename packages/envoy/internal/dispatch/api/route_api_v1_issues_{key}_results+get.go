@@ -79,7 +79,7 @@ var _ = declareRoute(routeDecl{
 		"Dispatch compares it like a recorded result. It stands at the head where Dispatch read the run. " +
 		"?at=<commit> replaces compared_with for every check with {kind: named, commit}. It ignores branches. " +
 		"A before_merge check has no subjects on that read. It answers as a subject at the named commit would: no for fail or no_result, or unknown for pass_and_fail or read_failed. " +
-		"That read asks GitHub only for a check CI proves where no pull request in scope is open: the merge time of each merged one Dispatch holds none for, which orders the merged heads. Each check CI proves is read from Dispatch's CI record at every open head of the issue, or the final head of the last pull request to merge if none is open, of the check's ci_repo alone where it carries one. " +
+		"Where no pull request in scope is open, this read can ask GitHub for missing merge times to order merged heads. In event mode, each check CI proves is read from Dispatch's CI record at every open head of the issue, or the final head of the last pull request to merge if none is open, of the check's ci_repo alone where it carries one. Legacy mode can list check runs from GitHub. " +
 		"It also reads the named commit in each repository where it heads an open or merged pull request of the issue, in the check's ci_repo alone where it carries one. Only derived results at the named commit count there. " +
 		"ci gives the first matching head's read. Use pass_stands for the verdict: a fail or a failed read at the named commit in any of those repositories prevents yes. " +
 		"If Dispatch reads heads but none match, ci answers no_result for not_derived_at, with the named commit, no repo and a detail that lists the heads read and no other. " +
@@ -267,9 +267,9 @@ var _ = declareRoute(routeDecl{
 		"pass included, and the record of each claim it completed or settled are shared by every Dispatch process; " +
 		"the claims themselves and the process's caches of default branches and App tokens are shared " +
 		"by the reads of one process.\n\n" +
-		"Dispatch reads each check CI proves from its own CI record of each head, which only the CI lane's " +
-		"events write: GitHub's check_run, check_suite, workflow_run and workflow_job deliveries, Dispatch's " +
-		"repairs of them and the backfill when event serving is enabled. In that mode the read sends GitHub no request for CI; legacy mode can still read CI from GitHub. Each distinct repository and head " +
+		"In event mode, Dispatch reads each check CI proves from its own CI record of each head, written by the CI lane's " +
+		"check_run, check_suite, workflow_run and workflow_job deliveries, Dispatch's repairs and the backfill. " +
+		"That read sends GitHub no request for CI; legacy mode can still read CI from GitHub. Each distinct repository and head " +
 		"is read once, whichever checks read it. One selection decides each check at each head, as the " +
 		"check-state settler and the merge bot gate decide it from the same record. A run Dispatch writes " +
 		"itself is never CI evidence: the merge window's own runs, legion-verdict by the verdict App where the " +
