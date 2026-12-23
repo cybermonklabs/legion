@@ -76,9 +76,9 @@ func (in *Intake) keepMergedHeadCI(ctx context.Context, repo string, number int,
 // Read the current record under the head lock so a delayed writer cannot put an older answer
 // back after another writer has kept the corrected result.
 //
-// For the same Dispatch verification run, the live reader has already ordered its physical
-// records. The archive lacks their identities and generations, so its copy must not enter
-// that comparison again. Other checks and different run IDs retain the ordinary archive fold.
+// The live reader has already ordered the physical records of Dispatch verification.
+// Keep its result for the newest run ID without comparing it to the archive's copy, which
+// lacks those records' identities and generations. Other checks retain the ordinary fold.
 func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, number int, sha string, records CIRecords, source string) error {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -112,7 +112,7 @@ func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, numb
 	}
 	folded := cistore.MergeStates(stored, cistore.State{Checks: record.Checks})
 	const verification = checknames.DispatchVerificationCheck
-	if live := record.Checks[verification]; live.CheckRunID != 0 && live.CheckRunID == stored.Checks[verification].CheckRunID {
+	if live := record.Checks[verification]; live.CheckRunID != 0 && live.CheckRunID >= stored.Checks[verification].CheckRunID {
 		folded.Checks[verification] = live
 	}
 	var keys, names, statuses, conclusions, urls, appIDs, observed []string

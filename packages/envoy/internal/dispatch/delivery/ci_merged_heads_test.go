@@ -526,6 +526,9 @@ func TestAKeptVerificationRunTakesTheLiveFoldedCorrection(t *testing.T) {
 		return keptRuns(t, ctx, pool, head)
 	}
 	before := keep()
+	if got := before[name]; got.conclusion != "failure" {
+		t.Errorf("first kept result = %+v, want the live failure", got)
+	}
 	corrected := record.Checks[name]
 	corrected.Conclusion, corrected.ObservedAt = "success", "2026-12-01T09:10:00Z"
 	record.Generation++
