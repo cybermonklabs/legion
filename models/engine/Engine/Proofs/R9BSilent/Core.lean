@@ -17,3 +17,9 @@ import Engine.Proofs.R9BSilent.InheritedNudgeService
 import Engine.Proofs.R9BSilent.ParentCancellation
 import Engine.Proofs.R9BSilent.LegacyNudgeResolution
 import Engine.Proofs.R9BSilent.StableInheritedNudge
+import Engine.Proofs.R9BSilent.ArchitectSlot
+import Engine.Proofs.R9BSilent.OrdinaryDeparture
+import Engine.Proofs.R9BSilent.SilenceAlternatives
+import Engine.Proofs.R9BSilent.ConclusionSlot
+import Engine.Proofs.R9BSilent.TerminalCutoverFrame
+import Engine.Proofs.R9BSilent.RetiredIncumbent
