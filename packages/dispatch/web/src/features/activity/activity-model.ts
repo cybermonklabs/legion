@@ -1,4 +1,5 @@
-import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
+import type { ArchitectEngineEvent } from "@legion/contracts/dispatch-api";
+import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
 
 import type { Actor, DispatchEvent } from "../../api/types";
 import { keptForRole, keptForRoleWait, queuedWait } from "../conversation/delivery";
@@ -57,14 +58,6 @@ function describe(
   event: DispatchEvent,
   previousStatus: string | undefined
 ): string | SentencePart[] {
-  // The issue's events are read as this build's union with no check of the type (`getIssueEvents`
-  // in `api/client.ts`), so an event of a type a later build of Dispatch added reaches here too. It
-  // reads as its type, as the server wrote it; the switch below answers every type this build
-  // knows, and the compiler holds it to the union.
-  const type: string = event.type;
-  if (!isEventType(type)) {
-    return `recorded event ${type}`;
-  }
   switch (event.type) {
     case "project.created":
       return `created project ${event.payload.key}`;
@@ -394,13 +387,15 @@ function describe(
         ? `${head}: it was kept ${keeps} time${keeps === 1 ? "" : "s"} for an hour and no session took it`
         : `${head}: Envoy no longer held it after ${keeps} keep${keeps === 1 ? "" : "s"}`;
     }
-    // A record of a run is a row of the event log no issue owns, so no issue's events list holds
-    // one and no line of the tab reads it. The case answers the compiler, in the words a type this
-    // build does not know reads in.
     case "step.recorded":
     case "plan.recorded":
-      return `recorded event ${event.type}`;
+      break;
+    // getIssueEvents also passes through types from a later Dispatch build at runtime.
+    default:
+      event satisfies ArchitectEngineEvent;
+      break;
   }
+  return `recorded event ${event.type}`;
 }
 
 /** One event of the issue's history as the Activity tab lists it, with the dividers that break

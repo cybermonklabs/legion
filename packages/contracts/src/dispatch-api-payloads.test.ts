@@ -19,6 +19,54 @@ import {
   WrittenAskFollowerEventPayloadSchema,
   WrittenMessageEventPayloadSchema,
 } from "./dispatch-api";
+import type { ArchitectEngineEvent } from "./dispatch-engine-events.generated";
+
+type RequestAnswer = Extract<ArchitectEngineEvent, { type: "request.answered" }>["payload"];
+type Refusal<Kind, Reason, Result> = {
+  request_id: string;
+  request_kind: Kind;
+  answer: "refused";
+  reason: Reason;
+  current_revision: number;
+  result: Result;
+};
+type ReportResult<Late, Obligation> = {
+  request_id: string;
+  request_kind: "report";
+  answer: "committed";
+  reason: null;
+  current_revision: number;
+  result: { report_id: string; late: Late; obligation_id: Obligation };
+};
+type SessionFact = Extract<ArchitectEngineEvent, { type: "session.fact_recorded" }>["payload"];
+type SessionFactWith<Cause, State> = {
+  session_attempt: string;
+  request_id: string;
+  role: string;
+  state: State;
+  cause: Cause;
+};
+type Accepts<T> = T extends RequestAnswer ? true : false;
+type MustAccept<T extends true> = T;
+type MustReject<T extends false> = T;
+
+export type ArchitectRequestAnswerChecks = [
+  MustAccept<
+    Accepts<Refusal<"delivery_set", "plan_cannot_run", { detail: "pull_request_bound_twice" }>>
+  >,
+  MustAccept<Accepts<Refusal<"work_decision", "revision_moved", null>>>,
+  MustAccept<Accepts<Refusal<"delivery_set", "close_basis_unmet", null>>>,
+  MustAccept<Accepts<Refusal<"work_decision", "close_basis_unmet", { unmet: [] }>>>,
+  MustReject<Accepts<Refusal<"delivery_set", "plan_cannot_run", { detail: "cycle" }>>>,
+  MustReject<Accepts<Refusal<"work_decision", "plan_cannot_run", null>>>,
+  MustReject<Accepts<Refusal<"work_decision", "close_basis_unmet", null>>>,
+  MustAccept<Accepts<ReportResult<true, null>>>,
+  MustAccept<Accepts<ReportResult<false, string>>>,
+  MustReject<Accepts<ReportResult<true, string>>>,
+  MustAccept<SessionFactWith<"stalled", "ended"> extends SessionFact ? true : false>,
+  MustAccept<SessionFactWith<"running", "running"> extends SessionFact ? true : false>,
+  MustReject<SessionFactWith<"stalled", "running"> extends SessionFact ? true : false>,
+];
 
 const SOURCE = import.meta.dir;
 

@@ -1,7 +1,9 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { ArchitectEngineEvent } from "@legion/contracts/dispatch-api";
 import { QueryClient, QueryClientProvider, type QueryKey } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
+import engineFixtures from "../../../../contracts/fixtures/engine-events/events.json";
 
 import { api } from "../api/client";
 import { subscribeReload } from "../api/event-compatibility";
@@ -2301,9 +2303,33 @@ test.each(["access_group.changed", "github_repository.invalidated"] as const)(
   }
 );
 
+test.each(["rank.committed", "request.answered"] as const)(
+  "a project-level %s requests neither document refresh nor reload",
+  (type) => {
+    const sample = engineFixtures[`${type}.architect`].find((row) => row.issue_key === null);
+    if (!sample) throw new Error(`missing project fixture for ${type}`);
+    const incoming = event(type, sample.payload, { issue_key: null, project: sample.project });
+    expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
+    expect(reloadsOnLive(incoming)).toEqual([]);
+  }
+);
+
+type ArchitectFixtureType = ArchitectEngineEvent["type"];
+
+const architectEventsByType = Object.fromEntries(
+  Object.entries(engineFixtures).flatMap(([key, [sample]]) => {
+    if (!key.endsWith(".architect")) return [];
+    const type = sample.type as ArchitectFixtureType;
+    return [
+      [type, event(type, sample.payload, sample.issue_key === null ? { issue_key: null } : {})],
+    ];
+  })
+) as Record<ArchitectFixtureType, DispatchEvent>;
+
 /** One event of every type the feed can carry, keyed by type so a new one fails to compile here
  *  until it has a row. */
 const eventsByType: Record<EventType, DispatchEvent> = {
+  ...architectEventsByType,
   "access_group.changed": event(
     "access_group.changed",
     { change: "updated", name: "crew" },

@@ -69,7 +69,10 @@ import type {
   UserStateUpdatedEventPayload,
   UserThreadStateUpdatedEventPayload,
 } from "./dispatch-api-user";
+import type { ArchitectEngineEvent } from "./dispatch-engine-events.generated";
 import { STEP_KINDS, STEP_RESULTS } from "./dispatch-tools-constants";
+
+export type { ArchitectEngineEvent };
 
 /**
  * The event log: one entry per committed write, its type naming the payload it carries, and the
@@ -259,6 +262,8 @@ interface DispatchEventBase {
 }
 
 export type DispatchEvent =
+  | (DispatchEventBase &
+      Exclude<ArchitectEngineEvent, { type: "ask.answered" | "check.state_changed" }>)
   | (DispatchEventBase & {
       readonly type: "project.created";
       readonly payload: Project & Pick<ProjectCreatedEventPayload, "visibility">;
