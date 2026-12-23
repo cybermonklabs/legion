@@ -125,7 +125,7 @@ func main() {
 	case "loop-seed-export":
 		err = runLoopSeedExport(os.Args[2:])
 	case "plan-docs":
-		err = runPlanDocs(os.Args[2:])
+		err = runPlanDocs(os.Args[2:], os.Stdout)
 	case "tables":
 		err = runTables(os.Args[2:])
 	case "seed-finish":

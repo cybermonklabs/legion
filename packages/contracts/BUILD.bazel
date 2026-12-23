@@ -669,6 +669,7 @@ exports_files(
         "fixtures/session-grant.json",
     ],
     visibility = [
+        "//packages/envoy-client:__pkg__",
         "//packages/envoy/natsgrant:__pkg__",
     ],
 )

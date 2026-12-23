@@ -27,8 +27,9 @@ reads `changed`, then `removed` (A15). It also reads the bounds the server owns 
 carries: a comment and a message of 48,000 characters taken and read back whole, a paragraph of
 32,001 characters refused by name, and `dispatch limits` (A8); a passage only at the end of a block
 longer than 32,000 characters found by meaning and a one-line ask option found by its text, each
-hit naming the block (A9, skipped with one `SKIP:` line on a server with no embedder); and a
-question of 2,001 characters stored through the server's ask route and a document's ask block (A14).
+hit naming the block (A9, skipped with one `SKIP:` line on a server with no embedder).
+The server's ask route stores a 1,000-character question and refuses a 2,001-character question.
+A document's ask block still stores the full 2,001-character question (A14).
 Each passing check prints `PASS: <section> <what>`; the first
 failure prints `FAIL: <section> <what>: <observed>` and exits 1. Its inputs:
 

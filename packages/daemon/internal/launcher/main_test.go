@@ -57,6 +57,10 @@ func mainHelperProbe() { fmt.Print(mainHelperProbeLine) }
 // (memoryguard_live_test.go).
 var guardKeep []string
 
+// runWithSandboxScratch re-enters the Bazel test with a short alias for its own fixture directory
+// on Linux. Other runs (including launcher_norace_test) start the tests directly.
+var runWithSandboxScratch func() error
+
 // TestMain takes out of the process every variable that could lead git or jj to a workspace,
 // remote or credential not the test's own (fixtureenv.Guard). The tests here run both, and the
 // launcher starts every generation under the process's own environment merged with the start's
@@ -103,6 +107,16 @@ func TestMain(m *testing.M) {
 		if os.Getenv(name) != "" {
 			os.Exit(testwait.Run(m))
 		}
+	}
+	if runWithSandboxScratch != nil && os.Getenv("LEGION_TEST_LAUNCHER_SHORT_SCRATCH") == "1" {
+		if err := runWithSandboxScratch(); err != nil {
+			if status, ok := err.(*exec.ExitError); ok {
+				os.Exit(status.ExitCode())
+			}
+			fmt.Fprintln(os.Stderr, "TestMain:", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
 	}
 	fixtureenv.MustGuard(guardKeep...)
 	for _, name := range []string{ompsessions.DSNFileVariable, ompsessions.StorageVariable} {

@@ -1152,52 +1152,8 @@
       "uncached_seconds": 0.6,
       "uncached_runs": ["50592398535", "50601219288"]
     },
-    "//packages/daemon/internal/core/daemon/leancopy:leancopy_test": {
-      "uncached_seconds": 0.2,
-      "uncached_runs": ["50592398535"]
-    },
     "//packages/daemon/internal/core/daemon:daemon_test": {
       "uncached_seconds": 0.8,
-      "uncached_runs": ["50592398535"]
-    },
-    "//packages/daemon/internal/core/lean/leancores:leancores_test": {
-      "uncached_seconds": 0.3,
-      "uncached_runs": ["50592398535"]
-    },
-    "//packages/daemon/internal/core/lean:entry_test_test": {
-      "uncached_seconds": 0.8,
-      "uncached_runs": ["50592398535"]
-    },
-    "//packages/daemon/internal/core/lean:harness_test": {
-      "uncached_seconds": 19.5,
-      "uncached_runs": ["50592398535"]
-    },
-    "//packages/daemon/internal/core/lean:models_test": {
-      "uncached_seconds": 0.1,
-      "uncached_runs": ["50592398535"]
-    },
-    "//packages/daemon/internal/core/lean:step_daemon_test": {
-      "uncached_seconds": 90.7,
-      "uncached_runs": ["50592398535"]
-    },
-    "//packages/daemon/internal/core/lean:step_workflow_test": {
-      "uncached_seconds": 73.4,
-      "uncached_runs": ["50592398535"]
-    },
-    "//packages/daemon/internal/core/leancodec:leancodec_test": {
-      "uncached_seconds": 0.1,
-      "uncached_runs": ["50592398535"]
-    },
-    "//packages/daemon/internal/core/leancopy:leancopy_test": {
-      "uncached_seconds": 0.1,
-      "uncached_runs": ["50592398535"]
-    },
-    "//packages/daemon/internal/core/leanlink:leanlink_test": {
-      "uncached_seconds": 0,
-      "uncached_runs": ["50592398535"]
-    },
-    "//packages/daemon/internal/core/workflow/leancopy:leancopy_test": {
-      "uncached_seconds": 0.1,
       "uncached_runs": ["50592398535"]
     },
     "//packages/daemon/internal/core/workflow:workflow_test": {
