@@ -454,6 +454,11 @@ func (st *searchStages) exhaustiveStage(ctx context.Context, c *session) error {
 // Each search of an inductive hold's fault reads the hold's inductive row as its base; where the
 // run searches such a fault in no stage, its inductive row, if it has one, is its row.
 func (st *searchStages) faults(s *session, tasks faultTasks, ready map[string]<-chan struct{}) {
+	if st.model.Part.Part == "inductive" && len(st.model.Part.Members) != 0 {
+		// The split proof has no whole-property verdict. The CI fault legs
+		// run the same faults independently of this obligation.
+		return
+	}
 	for _, f := range st.model.Faults {
 		i := slices.IndexFunc(st.props, func(p manifest.Property) bool { return p.Name == f.Violates })
 		if i < 0 || f.InTest() || st.sim != nil && st.sim.faultModule.decides(f) {

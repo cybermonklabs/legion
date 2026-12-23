@@ -20,6 +20,7 @@ _TESTS = {
     "agentdef": struct(label = _HARNESS + "agentdef:agentdef_test", attrs = {}),
     "driver": struct(label = _HARNESS + "driver:driver_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
     "e2e": struct(label = _HARNESS + "e2e:e2e_test", attrs = {"services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
+    "e2e_fork_refusal": struct(label = _HARNESS + "e2e:e2e_fork_refusal_test", attrs = {"services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
     "e2e_memory_turns_run": struct(label = _HARNESS + "e2e:e2e_memory_turns_run_test", attrs = {"services": ["postgres"], "tags": ["cpu:16", "exclusive-if-local", "x86_64"], "env": _E2E_ENV}),
     "e2e_memory_turns_split": struct(label = _HARNESS + "e2e:e2e_memory_turns_split_test", attrs = {"services": ["postgres"], "tags": ["cpu:16", "exclusive-if-local", "x86_64"], "env": _E2E_ENV}),
     "e2e_steps": struct(label = _HARNESS + "e2e:e2e_steps_test", attrs = {"services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),

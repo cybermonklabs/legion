@@ -53,6 +53,12 @@ func (v validator) legs(m object, facts modelFacts) error {
 		if len(items) < 2 {
 			return v.error(field, "expected two or more legs; a depth without legs runs in one")
 		}
+		if name == "ci" {
+			items, err = v.joinCIInductiveParts(facts, d, items, field)
+			if err != nil {
+				return err
+			}
+		}
 		runs := quintStagesAt(m, facts, name, d)
 		scoped := name == "deep" && slices.ContainsFunc(items, func(item any) bool {
 			leg, _ := item.(object)
@@ -212,4 +218,106 @@ func (v validator) legs(m object, facts modelFacts) error {
 		}
 	}
 	return nil
+}
+
+// joinCIInductiveParts validates the split proof before the ordinary CI part
+// census. Only the census sees one inductive leg; execution still sees each
+// original leg and never reports a part as a proof of a whole property.
+func (v validator) joinCIInductiveParts(facts modelFacts, depth object, items []any, field string) ([]any, error) {
+	split := slices.ContainsFunc(items, func(item any) bool {
+		leg, _ := item.(object)
+		return leg.text("part") == "inductive" && leg.has("members")
+	})
+	if !split {
+		return items, nil
+	}
+	bounds := depth.obj("inductive")
+	entry := (Inductive{Main: bounds.text("main"), Module: bounds.text("module")}).Entry(Quint{
+		Main: facts.config.text("main"), Module: facts.config.text("module"),
+	})
+	defs, err := v.quintModule(entry, "depths.ci.inductive", facts.dir, true)
+	if err != nil {
+		return nil, err
+	}
+	if defs["proofAssume"] != "action" {
+		return nil, v.error(field, "split induction needs the model's proofAssume action")
+	}
+	steps, holds := make(set), make(set)
+	for name, kind := range defs {
+		if kind == "action" && strings.HasPrefix(name, "proof") && name != "proofAssume" {
+			steps[name] = true
+		}
+	}
+	for _, p := range facts.props {
+		if p.stage == "inductive" && p.routing().ChecksAt("ci") {
+			holds[p.name] = true
+		}
+	}
+	if len(steps) == 0 || len(holds) == 0 {
+		return nil, v.error(field, "split induction needs preservation actions and inductive holds")
+	}
+	names, seenSteps, seenHolds := make(set), make(set), make(set)
+	joined := make([]any, 0, len(items))
+	initials, proofs := 0, 0
+	for i, item := range items {
+		leg, _ := item.(object)
+		where := fmt.Sprintf("%s[%d]", field, i)
+		if err := v.unique(leg.get("name"), names, where+".name", modelIDPattern); err != nil {
+			return nil, err
+		}
+		if leg.text("part") != "inductive" {
+			joined = append(joined, item)
+			continue
+		}
+		if _, err := v.fields(item, where, "name part members", ""); err != nil {
+			return nil, err
+		}
+		members, err := v.array(leg, "members", where+".members")
+		if err != nil {
+			return nil, err
+		}
+		if len(members) == 0 {
+			return nil, v.error(where+".members", "expected init, preserve, or implies")
+		}
+		switch members[0] {
+		case "init":
+			initials++
+			if len(members) != 1 || initials > 1 {
+				return nil, v.error(where+".members", "init must occur exactly once and name no member")
+			}
+		case "preserve":
+			if len(members) != 2 {
+				return nil, v.error(where+".members", "preserve needs exactly one proof action")
+			}
+			name, _ := members[1].(string)
+			if !steps[name] || seenSteps[name] {
+				return nil, v.error(where+".members", "unknown or repeated preservation action "+name)
+			}
+			seenSteps[name] = true
+		case "implies":
+			if len(members) < 2 {
+				return nil, v.error(where+".members", "implies needs at least one hold")
+			}
+			for _, member := range members[1:] {
+				name, _ := member.(string)
+				if !holds[name] || seenHolds[name] {
+					return nil, v.error(where+".members", "unknown or repeated inductive hold "+name)
+				}
+				seenHolds[name] = true
+			}
+		default:
+			return nil, v.error(where+".members", "expected init, preserve, or implies")
+		}
+		if proofs == 0 {
+			joined = append(joined, object{
+				keys:   []string{"name", "part"},
+				values: map[string]any{"name": leg.text("name"), "part": "inductive"},
+			})
+		}
+		proofs++
+	}
+	if initials != 1 || len(seenSteps) != len(steps) || len(seenHolds) != len(holds) {
+		return nil, v.error(field, "split induction does not cover init, every preservation action and every inductive hold")
+	}
+	return joined, nil
 }

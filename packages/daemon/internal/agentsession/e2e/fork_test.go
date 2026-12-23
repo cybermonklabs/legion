@@ -23,77 +23,91 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestForkAtCommittedEvent(t *testing.T) {
-	forEachForkCase(t, func(r *rig, kill bool) {
-		t := r.t
-		c := r.dial()
-		parent := r.session(c)
-		first := promptDone(t, c, parent, "g10-first", "first")
-		promptDone(t, c, parent, "g10-second", "second")
-		source := r.auditHead(parent)
-		if source.DefinitionDigest == "" || source.DefinitionOrigin != filepath.Join(r.agentsDir, "worker.md") {
-			t.Fatalf("source recorded definition %q at %q, want a digest and the deployment agent path", source.DefinitionDigest, source.DefinitionOrigin)
-		}
-		recorded, err := os.ReadFile(source.DefinitionOrigin)
-		if err != nil {
-			t.Fatal(err)
-		}
-		r.file("agents/worker.md", string(recorded)+"The deployment changed this agent after the source recorded it.\n")
-		fork, point := r.forkSession(c, parent, fmt.Sprintf("after:%d", first.Seq))
-		if point != first.Seq {
-			t.Fatalf("fork answered point %d, want the first turn end at %d", point, first.Seq)
-		}
-		forkHead := r.auditHead(fork)
-		if forkHead.Spec.AgentDigest != source.DefinitionDigest || forkHead.DefinitionDigest != source.DefinitionDigest ||
-			forkHead.DefinitionOrigin != source.DefinitionOrigin {
-			t.Fatalf("fork pinned %q and recorded %q at %q, want source definition %q at %q",
-				forkHead.Spec.AgentDigest, forkHead.DefinitionDigest, forkHead.DefinitionOrigin, source.DefinitionDigest, source.DefinitionOrigin)
-		}
+func TestForkAtCommittedEventRunPlain(t *testing.T) {
+	runForkCase(t, together, false, checkForkAtCommittedEvent)
+}
 
-		forkPrompt := heldPrompt("g10-fork-reply", kill)
-		release := r.denyReads(parent)
-		func() {
-			defer r.requireNoDeniedReads()
-			defer release()
-			c = r.promptFork(c, fork, forkPrompt, kill)
-		}()
-		promptDone(t, c, parent, "g10-parent-next", "parent-next")
-		r.requireForkCheckpoint(fork, parent, first.Seq)
+func TestForkAtCommittedEventRunKill(t *testing.T) {
+	runForkCase(t, together, true, checkForkAtCommittedEvent)
+}
 
-		firstWire := decodeProviderRequest(t, r.completedModelRequest("g10-first", 0))
-		secondWire := decodeProviderRequest(t, r.completedModelRequest("g10-second", 0))
-		forkWire := decodeProviderRequest(t, r.completedModelRequest(forkPrompt, 0))
-		nextWire := decodeProviderRequest(t, r.completedModelRequest("g10-parent-next", 0))
-		requireSameRequestHead(t, secondWire, forkWire)
-		firstMessages := providerMessagesWithoutCache(t, firstWire["messages"])
-		secondMessages := providerMessagesWithoutCache(t, secondWire["messages"])
-		forkMessages := providerMessagesWithoutCache(t, forkWire["messages"])
-		nextMessages := providerMessagesWithoutCache(t, nextWire["messages"])
-		if len(secondMessages) != len(firstMessages)+2 {
-			t.Fatalf("parent's second request must add its first reply and a new prompt: %v", secondMessages)
-		}
-		requireMessagePrefix(t, secondMessages, firstMessages)
-		reply := secondMessages[len(firstMessages)]
-		if reply["role"] != "assistant" || !slices.ContainsFunc(messageBlocks(reply), func(b map[string]any) bool {
-			return b["type"] == "text" && b["text"] == "The first answer stays."
-		}) {
-			t.Fatalf("parent's first reply is missing before the second prompt: %v", reply)
-		}
-		requireLastPrompt(t, firstMessages, "g10-first")
-		requireLastPrompt(t, secondMessages, "g10-second")
-		requireMessagePrefix(t, forkMessages, secondMessages[:len(secondMessages)-1])
-		if len(forkMessages) != len(secondMessages) {
-			t.Fatalf("fork should add only its new prompt to the copy of turn 1: %v", forkMessages)
-		}
-		requireLastPrompt(t, forkMessages, forkPrompt)
-		requireMessagePrefix(t, nextMessages, secondMessages)
-		requireLastPrompt(t, nextMessages, "g10-parent-next")
+func TestForkAtCommittedEventSplitPlain(t *testing.T) {
+	runForkCase(t, apart, false, checkForkAtCommittedEvent)
+}
 
-		requireDeliveries(r, parent, "first", "second", "parent-next")
-		requireDeliveries(r, fork, "fork-reply")
-		requireUniqueStarts(r, parent)
-		requireUniqueStarts(r, fork)
-	})
+func TestForkAtCommittedEventSplitKill(t *testing.T) {
+	runForkCase(t, apart, true, checkForkAtCommittedEvent)
+}
+
+func checkForkAtCommittedEvent(r *rig, kill bool) {
+	t := r.t
+	c := r.dial()
+	parent := r.session(c)
+	first := promptDone(t, c, parent, "g10-first", "first")
+	promptDone(t, c, parent, "g10-second", "second")
+	source := r.auditHead(parent)
+	if source.DefinitionDigest == "" || source.DefinitionOrigin != filepath.Join(r.agentsDir, "worker.md") {
+		t.Fatalf("source recorded definition %q at %q, want a digest and the deployment agent path", source.DefinitionDigest, source.DefinitionOrigin)
+	}
+	recorded, err := os.ReadFile(source.DefinitionOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.file("agents/worker.md", string(recorded)+"The deployment changed this agent after the source recorded it.\n")
+	fork, point := r.forkSession(c, parent, fmt.Sprintf("after:%d", first.Seq))
+	if point != first.Seq {
+		t.Fatalf("fork answered point %d, want the first turn end at %d", point, first.Seq)
+	}
+	forkHead := r.auditHead(fork)
+	if forkHead.Spec.AgentDigest != source.DefinitionDigest || forkHead.DefinitionDigest != source.DefinitionDigest ||
+		forkHead.DefinitionOrigin != source.DefinitionOrigin {
+		t.Fatalf("fork pinned %q and recorded %q at %q, want source definition %q at %q",
+			forkHead.Spec.AgentDigest, forkHead.DefinitionDigest, forkHead.DefinitionOrigin, source.DefinitionDigest, source.DefinitionOrigin)
+	}
+
+	forkPrompt := heldPrompt("g10-fork-reply", kill)
+	release := r.denyReads(parent)
+	func() {
+		defer r.requireNoDeniedReads()
+		defer release()
+		c = r.promptFork(c, fork, forkPrompt, kill)
+	}()
+	promptDone(t, c, parent, "g10-parent-next", "parent-next")
+	r.requireForkCheckpoint(fork, parent, first.Seq)
+
+	firstWire := decodeProviderRequest(t, r.completedModelRequest("g10-first", 0))
+	secondWire := decodeProviderRequest(t, r.completedModelRequest("g10-second", 0))
+	forkWire := decodeProviderRequest(t, r.completedModelRequest(forkPrompt, 0))
+	nextWire := decodeProviderRequest(t, r.completedModelRequest("g10-parent-next", 0))
+	requireSameRequestHead(t, secondWire, forkWire)
+	firstMessages := providerMessagesWithoutCache(t, firstWire["messages"])
+	secondMessages := providerMessagesWithoutCache(t, secondWire["messages"])
+	forkMessages := providerMessagesWithoutCache(t, forkWire["messages"])
+	nextMessages := providerMessagesWithoutCache(t, nextWire["messages"])
+	if len(secondMessages) != len(firstMessages)+2 {
+		t.Fatalf("parent's second request must add its first reply and a new prompt: %v", secondMessages)
+	}
+	requireMessagePrefix(t, secondMessages, firstMessages)
+	reply := secondMessages[len(firstMessages)]
+	if reply["role"] != "assistant" || !slices.ContainsFunc(messageBlocks(reply), func(b map[string]any) bool {
+		return b["type"] == "text" && b["text"] == "The first answer stays."
+	}) {
+		t.Fatalf("parent's first reply is missing before the second prompt: %v", reply)
+	}
+	requireLastPrompt(t, firstMessages, "g10-first")
+	requireLastPrompt(t, secondMessages, "g10-second")
+	requireMessagePrefix(t, forkMessages, secondMessages[:len(secondMessages)-1])
+	if len(forkMessages) != len(secondMessages) {
+		t.Fatalf("fork should add only its new prompt to the copy of turn 1: %v", forkMessages)
+	}
+	requireLastPrompt(t, forkMessages, forkPrompt)
+	requireMessagePrefix(t, nextMessages, secondMessages)
+	requireLastPrompt(t, nextMessages, "g10-parent-next")
+
+	requireDeliveries(r, parent, "first", "second", "parent-next")
+	requireDeliveries(r, fork, "fork-reply")
+	requireUniqueStarts(r, parent)
+	requireUniqueStarts(r, fork)
 }
 
 func TestForkRefusesUnrecordedDefinition(t *testing.T) {
@@ -158,138 +172,160 @@ func TestForkRefusesUnrecordedDefinition(t *testing.T) {
 	})
 }
 
-func TestForkAtOpenCall(t *testing.T) {
-	forEachForkCase(t, func(r *rig, kill bool) {
-		t := r.t
-		c := r.dial()
-		parent := r.session(c)
-		c.submit(t, parent, "g10-open-call", "open-call")
-		started := r.waitForkEvent(parent, event.KindToolStarted, nil)
-		call := decode[event.ToolStarted](t, started).CallID
-		marks := filepath.Join(r.workDir, "open-call.marks")
-		testwait.Eventually(t, "the parent's tool to write its start mark", func() bool {
-			return len(readLines(t, marks)) == 1
-		})
-		fork, point := r.forkSession(c, parent, "")
-		if point < started.Seq {
-			t.Fatalf("fork point %d precedes tool start %d", point, started.Seq)
-		}
-		cp := r.requireForkCheckpoint(fork, parent, point)
-		want := fmt.Sprintf(reqctx.OpenCallText, point, parent)
-		requireCopiedCall(t, cp, call, want)
-
-		forkPrompt := heldPrompt("g10-fork-reply", kill)
-		r.promptFork(c, fork, forkPrompt, kill)
-		forkReq := r.completedModelRequest(forkPrompt, 0)
-		requireWireCallAnswer(t, forkReq, call, want)
-		requireLastPrompt(t, providerMessagesWithoutCache(t, decodeProviderRequest(t, forkReq)["messages"]), forkPrompt)
-		if end := r.waitTurnEnd(parent, 1); end.Code != event.CodeDone {
-			t.Fatalf("parent's turn ended %s, want done", end.Code)
-		}
-		parentEvents := r.events(parent)
-		resultEvent, result, ok := resultOf(t, parentEvents, call)
-		if !ok || resultEvent.Seq <= point || resultEvent.Author != event.AuthorExecutor || result.Status != event.StatusOK ||
-			result.ExitCode == nil || *result.ExitCode != 0 || !strings.Contains(resultText(result), "open-call-finished") {
-			t.Fatalf("parent's tool result at %d by %s: %+v; want a successful executor result after the fork point %d", resultEvent.Seq, resultEvent.Author, result, point)
-		}
-		if starts := ofKind(parentEvents, event.KindToolStarted); len(starts) != 1 {
-			t.Fatalf("parent recorded %d tool starts, want one", len(starts))
-		}
-		if starts := ofKind(r.events(fork), event.KindToolStarted); len(starts) != 0 {
-			t.Fatalf("fork started %d tools; the copied call must not run", len(starts))
-		}
-		if got := readLines(t, marks); !slices.Equal(got, []string{"start"}) {
-			t.Fatalf("real tool wrote %q to %s, want one start", got, marks)
-		}
-		requireDeliveries(r, parent, "open-call")
-		requireDeliveries(r, fork, "fork-reply")
-		requireUniqueStarts(r, parent)
-		requireUniqueStarts(r, fork)
-	})
+func TestForkAtOpenCallRunPlain(t *testing.T) {
+	runForkCase(t, together, false, checkForkAtOpenCall)
 }
 
-func TestSubagentFork(t *testing.T) {
-	forEachForkCase(t, func(r *rig, kill bool) {
-		t := r.t
-		c := r.dial()
-		// A session's own history and notes tools are inherited unless the parent lacks them.
-		parent := r.session(c, "read", "write", "task")
-		parentPrompt, childPrompt := heldPrompt("g10-subagent", kill), heldPrompt("g10-child-fork-task", kill)
-		c.submit(t, parent, parentPrompt, "subagent")
-		planned := r.waitForkEvent(parent, event.KindToolPlanned, func(ev event.Event) bool {
-			return decode[event.ToolPlanned](t, ev).Name == "task"
-		})
-		call := decode[event.ToolPlanned](t, planned).CallID
-		child := r.child(parent)
-		r.trackSession(child)
-		parentHead, childHead := r.auditHead(parent), r.auditHead(child)
-		if want := filepath.Join(r.agentsDir, "worker.md"); parentHead.DefinitionDigest == "" || parentHead.DefinitionOrigin != want ||
-			childHead.Spec.AgentDigest != parentHead.DefinitionDigest || childHead.DefinitionDigest != parentHead.DefinitionDigest ||
-			childHead.DefinitionOrigin != want {
-			t.Fatalf("child fork pinned %q and recorded %q at %q, want the parent's definition %q at %q",
-				childHead.Spec.AgentDigest, childHead.DefinitionDigest, childHead.DefinitionOrigin, parentHead.DefinitionDigest, parentHead.DefinitionOrigin)
-		}
-		r.finishForkTurn(child, childPrompt, kill)
-		if end := r.waitTurnEnd(parent, 1); end.Code != event.CodeDone {
-			t.Fatalf("parent's task turn ended %s, want done", end.Code)
-		}
-		if got := r.child(parent); got != child {
-			t.Fatalf("parent's child changed from %s to %s", child, got)
-		}
-		parentEvents := r.events(parent)
-		starts := ofKind(parentEvents, event.KindToolStarted)
-		if len(starts) != 1 || decode[event.ToolStarted](t, starts[0]).CallID != call {
-			t.Fatalf("parent must start the task %s once, got %v", call, starts)
-		}
-		if _, result, ok := resultOf(t, parentEvents, call); !ok || result.Status != event.StatusOK {
-			t.Fatalf("parent's task %s did not finish successfully: %+v", call, result)
-		}
+func TestForkAtOpenCallRunKill(t *testing.T) {
+	runForkCase(t, together, true, checkForkAtOpenCall)
+}
 
-		cp := r.requireForkCheckpoint(child, parent, planned.Seq)
-		want := fmt.Sprintf(reqctx.SelfCallText, child)
-		requireCopiedCall(t, cp, call, want)
-		// The child's end may join the parent's turn. Find the parent's own task
-		// result instead of assuming its follow-up request kept the original prompt.
-		var parentReq modelRequest
-		testwait.WithinPolling(t, forkTestBound, testwait.Poll, "the parent to send its task result", func() bool {
-			for _, req := range r.model.requests(t) {
-				if slices.ContainsFunc(req.toolResults(), func(result toolResultBlock) bool {
-					return result.call == call && !result.isError
-				}) {
-					parentReq = req
-					return true
-				}
+func TestForkAtOpenCallSplitPlain(t *testing.T) {
+	runForkCase(t, apart, false, checkForkAtOpenCall)
+}
+
+func TestForkAtOpenCallSplitKill(t *testing.T) {
+	runForkCase(t, apart, true, checkForkAtOpenCall)
+}
+
+func checkForkAtOpenCall(r *rig, kill bool) {
+	t := r.t
+	c := r.dial()
+	parent := r.session(c)
+	c.submit(t, parent, "g10-open-call", "open-call")
+	started := r.waitForkEvent(parent, event.KindToolStarted, nil)
+	call := decode[event.ToolStarted](t, started).CallID
+	marks := filepath.Join(r.workDir, "open-call.marks")
+	testwait.Eventually(t, "the parent's tool to write its start mark", func() bool {
+		return len(readLines(t, marks)) == 1
+	})
+	fork, point := r.forkSession(c, parent, "")
+	if point < started.Seq {
+		t.Fatalf("fork point %d precedes tool start %d", point, started.Seq)
+	}
+	cp := r.requireForkCheckpoint(fork, parent, point)
+	want := fmt.Sprintf(reqctx.OpenCallText, point, parent)
+	requireCopiedCall(t, cp, call, want)
+
+	forkPrompt := heldPrompt("g10-fork-reply", kill)
+	r.promptFork(c, fork, forkPrompt, kill)
+	forkReq := r.completedModelRequest(forkPrompt, 0)
+	requireWireCallAnswer(t, forkReq, call, want)
+	requireLastPrompt(t, providerMessagesWithoutCache(t, decodeProviderRequest(t, forkReq)["messages"]), forkPrompt)
+	if end := r.waitTurnEnd(parent, 1); end.Code != event.CodeDone {
+		t.Fatalf("parent's turn ended %s, want done", end.Code)
+	}
+	parentEvents := r.events(parent)
+	resultEvent, result, ok := resultOf(t, parentEvents, call)
+	if !ok || resultEvent.Seq <= point || resultEvent.Author != event.AuthorExecutor || result.Status != event.StatusOK ||
+		result.ExitCode == nil || *result.ExitCode != 0 || !strings.Contains(resultText(result), "open-call-finished") {
+		t.Fatalf("parent's tool result at %d by %s: %+v; want a successful executor result after the fork point %d", resultEvent.Seq, resultEvent.Author, result, point)
+	}
+	if starts := ofKind(parentEvents, event.KindToolStarted); len(starts) != 1 {
+		t.Fatalf("parent recorded %d tool starts, want one", len(starts))
+	}
+	if starts := ofKind(r.events(fork), event.KindToolStarted); len(starts) != 0 {
+		t.Fatalf("fork started %d tools; the copied call must not run", len(starts))
+	}
+	if got := readLines(t, marks); !slices.Equal(got, []string{"start"}) {
+		t.Fatalf("real tool wrote %q to %s, want one start", got, marks)
+	}
+	requireDeliveries(r, parent, "open-call")
+	requireDeliveries(r, fork, "fork-reply")
+	requireUniqueStarts(r, parent)
+	requireUniqueStarts(r, fork)
+}
+
+func TestSubagentForkRunPlain(t *testing.T) {
+	runForkCase(t, together, false, checkSubagentFork)
+}
+
+func TestSubagentForkRunKill(t *testing.T) {
+	runForkCase(t, together, true, checkSubagentFork)
+}
+
+func TestSubagentForkSplitPlain(t *testing.T) {
+	runForkCase(t, apart, false, checkSubagentFork)
+}
+
+func TestSubagentForkSplitKill(t *testing.T) {
+	runForkCase(t, apart, true, checkSubagentFork)
+}
+
+func checkSubagentFork(r *rig, kill bool) {
+	t := r.t
+	c := r.dial()
+	// A session's own history and notes tools are inherited unless the parent lacks them.
+	parent := r.session(c, "read", "write", "task")
+	parentPrompt, childPrompt := heldPrompt("g10-subagent", kill), heldPrompt("g10-child-fork-task", kill)
+	c.submit(t, parent, parentPrompt, "subagent")
+	planned := r.waitForkEvent(parent, event.KindToolPlanned, func(ev event.Event) bool {
+		return decode[event.ToolPlanned](t, ev).Name == "task"
+	})
+	call := decode[event.ToolPlanned](t, planned).CallID
+	child := r.child(parent)
+	r.trackSession(child)
+	parentHead, childHead := r.auditHead(parent), r.auditHead(child)
+	if want := filepath.Join(r.agentsDir, "worker.md"); parentHead.DefinitionDigest == "" || parentHead.DefinitionOrigin != want ||
+		childHead.Spec.AgentDigest != parentHead.DefinitionDigest || childHead.DefinitionDigest != parentHead.DefinitionDigest ||
+		childHead.DefinitionOrigin != want {
+		t.Fatalf("child fork pinned %q and recorded %q at %q, want the parent's definition %q at %q",
+			childHead.Spec.AgentDigest, childHead.DefinitionDigest, childHead.DefinitionOrigin, parentHead.DefinitionDigest, parentHead.DefinitionOrigin)
+	}
+	r.finishForkTurn(child, childPrompt, kill)
+	if end := r.waitTurnEnd(parent, 1); end.Code != event.CodeDone {
+		t.Fatalf("parent's task turn ended %s, want done", end.Code)
+	}
+	if got := r.child(parent); got != child {
+		t.Fatalf("parent's child changed from %s to %s", child, got)
+	}
+	parentEvents := r.events(parent)
+	starts := ofKind(parentEvents, event.KindToolStarted)
+	if len(starts) != 1 || decode[event.ToolStarted](t, starts[0]).CallID != call {
+		t.Fatalf("parent must start the task %s once, got %v", call, starts)
+	}
+	if _, result, ok := resultOf(t, parentEvents, call); !ok || result.Status != event.StatusOK {
+		t.Fatalf("parent's task %s did not finish successfully: %+v", call, result)
+	}
+
+	cp := r.requireForkCheckpoint(child, parent, planned.Seq)
+	want := fmt.Sprintf(reqctx.SelfCallText, child)
+	requireCopiedCall(t, cp, call, want)
+	// The child's end may join the parent's turn. Find the parent's own task
+	// result instead of assuming its follow-up request kept the original prompt.
+	var parentReq modelRequest
+	testwait.WithinPolling(t, forkTestBound, testwait.Poll, "the parent to send its task result", func() bool {
+		for _, req := range r.model.requests(t) {
+			if slices.ContainsFunc(req.toolResults(), func(result toolResultBlock) bool {
+				return result.call == call && !result.isError
+			}) {
+				parentReq = req
+				return true
 			}
-			return false
-		})
-		parentWire := decodeProviderRequest(t, parentReq)
-		childReq := r.completedModelRequest(childPrompt, 0)
-		childWire := decodeProviderRequest(t, childReq)
-		requireSameRequestHead(t, parentWire, childWire)
-		parentMessages := providerMessagesWithoutCache(t, parentWire["messages"])
-		childMessages := providerMessagesWithoutCache(t, childWire["messages"])
-		requireTaskPrefix(t, parentMessages, childMessages, call)
-		requireWireCallAnswer(t, childReq, call, want)
-		requireToolWithdrawals(t, childWire["tools"], childMessages, "read", childPrompt)
-
-		requireDeliveries(r, parent, "subagent")
-		requireDeliveries(r, child, "task:"+child.String())
-		requireUniqueStarts(r, parent)
-		requireUniqueStarts(r, child)
+		}
+		return false
 	})
+	parentWire := decodeProviderRequest(t, parentReq)
+	childReq := r.completedModelRequest(childPrompt, 0)
+	childWire := decodeProviderRequest(t, childReq)
+	requireSameRequestHead(t, parentWire, childWire)
+	parentMessages := providerMessagesWithoutCache(t, parentWire["messages"])
+	childMessages := providerMessagesWithoutCache(t, childWire["messages"])
+	requireTaskPrefix(t, parentMessages, childMessages, call)
+	requireWireCallAnswer(t, childReq, call, want)
+	requireToolWithdrawals(t, childWire["tools"], childMessages, "read", childPrompt)
+
+	requireDeliveries(r, parent, "subagent")
+	requireDeliveries(r, child, "task:"+child.String())
+	requireUniqueStarts(r, parent)
+	requireUniqueStarts(r, child)
 }
 
-func forEachForkCase(t *testing.T, run func(*rig, bool)) {
+func runForkCase(t *testing.T, m mode, kill bool, run func(*rig, bool)) {
 	t.Helper()
-	forEachMode(t, func(t *testing.T, m mode) {
-		for _, name := range []string{"plain", "kill"} {
-			t.Run(name, func(t *testing.T) {
-				r := newForkRig(t, m)
-				r.startAll()
-				run(r, name == "kill")
-			})
-		}
-	})
+	r := newForkRig(t, m)
+	r.startAll()
+	run(r, kill)
 }
 
 func promptDone(t *testing.T, c *client, sid uuid.UUID, text, delivery string) legionacp.TurnEnded {

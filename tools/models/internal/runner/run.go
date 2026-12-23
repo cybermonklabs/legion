@@ -453,6 +453,12 @@ func (s *session) recordMissing(model selection.Model, start int, fuzz, expired 
 			ran[[2]string{row.Property, row.Stage}] = true
 		}
 	}
+	if part := model.Part; part.Part == "inductive" && len(part.Members) != 0 {
+		if !ran[[2]string{part.Name, "inductive"}] {
+			s.record(report.Row{Model: m.ID, Property: part.Name, Stage: "inductive", Verdict: noResult(cmp.Or(expired, "proof obligation did not produce a result")), Backend: report.Pipeline})
+		}
+		return
+	}
 	for _, p := range m.Properties {
 		if !p.ChecksAt(s.options.Depth) {
 			continue

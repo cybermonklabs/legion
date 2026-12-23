@@ -101,6 +101,15 @@ module agentsessionForkInd {
 
   action init = P::init
   action step = P::stepOnce
+  // The CI preservation parts cover each branch of stepOnce exactly once.
+  action proofAssume = IndInv
+  action proofGateway = any { P::gwInput, P::gwRewind, P::gwFork, P::refuseInput, P::acquire }
+  action proofTurn = any { P::startTurn, P::reply, P::endTurn }
+  action proofExecutor = any { P::sendRun, P::executorRun, P::applyCancel, P::kill, P::exit, P::appendResult }
+  action proofChildren = any { P::startChild, P::endChild, P::closeChild, P::administrativeRequest }
+  action proofRewindFirst = all { P::firstCut == 0, P::writeRewind }
+  action proofRewindAgain = all { P::firstCut != 0, P::writeRewind }
+  action proofFault = any { P::driverCrash, P::pause }
   val ForkReadsFixedPrefix = P::ForkReadsFixedPrefix
   val NoStartAfterRewind = P::NoStartAfterRewind
   val AbandonedTurnOffLine = P::AbandonedTurnOffLine

@@ -1,5 +1,5 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "driver",
@@ -35,6 +35,39 @@ go_library(
     ],
 )
 
+# keep
+FORK_PARTS = {
+    "driver_fork_history_test": [
+        "TestHistoryThroughFork",
+        "TestTheRequestSizeCountsAfterItems",
+        "TestForkKeepNone",
+        "TestForkRequestPrefix",
+    ],
+    "driver_fork_child_test": [
+        "TestForkedChildFirstEvent",
+        "TestOneTurnFork",
+        "TestOneTurnWithoutCheckpoint",
+    ],
+    "driver_fork_recovery_test": ["TestRecoverDriverTaskFromChildLog"],
+    "driver_fork_rewind_start_test": [
+        "TestRewindBetweenPlannedAndStarted",
+        "TestRewindStopsTurn",
+        "TestRewindWinsBeforeTurnStart",
+    ],
+    "driver_fork_rewind_handler_test": [
+        "TestCloseWinsAtRewindCheckpointWrite",
+        "TestRewindCompactionSkipDoesNotClearInFlight",
+        "TestRewindHandler",
+    ],
+    "driver_fork_rewind_restart_test": [
+        "TestRewindOutboxResent",
+        "TestRewindReappend",
+    ],
+}
+
+# keep
+FORK_TESTS = [test for tests in FORK_PARTS.values() for test in tests]
+
 go_test(
     name = "driver_test",
     size = "medium",  # keep
@@ -42,11 +75,13 @@ go_test(
         "driver_test.go",
         "rig_test.go",
     ],
+    args = ["-test.skip", anchored(FORK_TESTS + ["TestCheckpointBoundaryProcess"])],  # keep
     # The tools of every test run under the legion-toolwrap binary the executor starts.
     data = ["//packages/daemon/cmd/legion-toolwrap"],  # keep
     embed = [":driver"],
     env = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)"},  # keep
     services = ["postgres"],
+    shared_inner = True,  # keep
     visibility = [
         "//packages/daemon/internal/agentsession/auditcontrols:__pkg__",
         "//packages/daemon/internal/agentsession/e2e:__pkg__",
@@ -106,3 +141,16 @@ go_control_test(
     library = ":driver",
     patch = "//packages/daemon/internal/agentsession/sim:controls/fork-skip-recovered-close.patch",
 )
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        of = "driver_test",
+        args = ["-test.run", anchored(tests)],
+        deadline = 59,
+        shared = True,
+    )
+    for name, tests in FORK_PARTS.items()
+]

@@ -266,6 +266,10 @@ func product(path string) string {
 }
 
 func (v validator) quintMain(entry QuintEntry, field, dir string) (map[string]string, error) {
+	return v.quintModule(entry, field, dir, false)
+}
+
+func (v validator) quintModule(entry QuintEntry, field, dir string, actions bool) (map[string]string, error) {
 	path, err := v.path(entry.Main, field+".main", dir, "file")
 	if err != nil {
 		return nil, err
@@ -277,7 +281,7 @@ func (v validator) quintMain(entry QuintEntry, field, dir string) (map[string]st
 	if err != nil {
 		return nil, v.error(field+".main", err.Error())
 	}
-	defs := quintDefinitions(source, entry.Module)
+	defs := quintDeclarations(source, entry.Module, actions)
 	if defs == nil {
 		return nil, v.error(field+"."+entry.ModuleField, fmt.Sprintf("%s is not declared in %s", entry.Module, filepath.Base(entry.Main)))
 	}
@@ -285,6 +289,10 @@ func (v validator) quintMain(entry QuintEntry, field, dir string) (map[string]st
 }
 
 func quintDefinitions(source []byte, module string) map[string]string {
+	return quintDeclarations(source, module, false)
+}
+
+func quintDeclarations(source []byte, module string, actions bool) map[string]string {
 	// This is an offline declaration read, not a substitute for Quint's parser or typechecker.
 	tokens := quintTokens.FindAllString(quintComments.ReplaceAllString(string(source), " "), -1)
 	scope := 0
@@ -302,7 +310,10 @@ func quintDefinitions(source []byte, module string) map[string]string {
 			}
 		case defs != nil && scope == 1 && i+1 < len(tokens):
 			switch token {
-			case "val", "def", "invariant", "observation", "temporal":
+			case "action", "val", "def", "invariant", "observation", "temporal":
+				if token == "action" && !actions {
+					continue
+				}
 				if name := tokens[i+1]; name != "{" && name != "}" {
 					defs[name] = token
 				}

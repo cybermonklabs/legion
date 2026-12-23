@@ -316,148 +316,187 @@ func (r *rig) withCallIDs(events []event.Event, exclude ...string) []string {
 	return exclude
 }
 
-func TestRewindAndContinue(t *testing.T) {
-	forEachMode(t, func(t *testing.T, m mode) {
-		for _, name := range []string{"plain", "kill"} {
-			t.Run(name, func(t *testing.T) {
-				r := newForkRig(t, m)
-				r.startAll()
-				c := r.dial()
-				sid := r.session(c)
-				c, _, side, turnTwoTools := r.cutParentTurn(c, sid, name == "kill")
-				wake := decode[event.Input](t, side[0])
-				promptDone(t, c, sid, "g10-continue", "continue")
-				childNotice := "The subagent " + wake.ChildEnd.Child.String()
-				r.requireModelLine("g10-continue", []string{"g10-first", childNotice, "The mock model read: " + childNotice, "g10-continue"},
-					append(turnTwoTools, "g10-rewind-delete"))
-				reader := r.dial()
-				reader.load(t, sid, r.workDir)
-				reader.mu.Lock()
-				data, err := json.Marshal(reader.updates)
-				reader.mu.Unlock()
-				if err != nil || !strings.Contains(string(data), "g10-first") || !strings.Contains(string(data), "g10-continue") || strings.Contains(string(data), "g10-rewind-delete") {
-					t.Fatalf("session/load replayed the wrong line (%v): %s", err, data)
-				}
-				requireDeliveries(r, sid, "keep", "delete", "continue")
-				requireRewindCount(r, sid, 1)
-			})
-		}
-		t.Run("retry_after_commit", func(t *testing.T) { testRetryCommittedRewind(t, m) })
-	})
+func TestRewindAndContinueRunPlain(t *testing.T) {
+	runForkCase(t, together, false, checkRewindAndContinue)
 }
 
-func TestRewindToAbandonedBranch(t *testing.T) {
-	forEachMode(t, func(t *testing.T, m mode) {
-		for _, name := range []string{"plain", "kill"} {
-			t.Run(name, func(t *testing.T) {
-				r := newForkRig(t, m)
-				r.startAll()
-				c := r.dial()
-				sid := r.session(c)
-				c, oldInput, side, turnTwoTools := r.cutParentTurn(c, sid, false)
-				ack := c.submit(t, sid, "g10-rewind-abandon", "abandon")
-				start := r.waitRewindTool(sid, side[len(side)-1].Seq, "rewind-abandon.marks")
-				c, cp := r.rewindRunning(c, sid, oldInput.Seq, start, name == "kill")
-				for _, ev := range r.events(sid) {
-					if ev.Seq >= ack.Seq && ev.Seq < cp.Seq && ev.Kind != event.KindRewindRequested {
-						side = append(side, ev)
-					}
-				}
-				c.prompt(sid, "g10-restored", "restored").wait(t, forkTestBound)
-				child := decode[event.Input](t, side[0]).ChildEnd.Child
-				excluded := r.withCallIDs(side, "g10-rewind-abandon", "rewind-abandon.marks", child.String())
-				r.requireModelLine("g10-restored", []string{"g10-first", "g10-rewind-delete", "g10-restored"}, append(excluded, turnTwoTools...))
-				r.requireHistory(c, sid, true, side...)
-				r.requireHistory(c, sid, false, oldInput)
-				requireDeliveries(r, sid, "keep", "delete", "abandon", "restored")
-				requireUniqueStarts(r, sid)
-				r.requireMarker("rewind-abandon.marks")
-				requireRewindCount(r, sid, 2)
-			})
-		}
-	})
+func TestRewindAndContinueRunKill(t *testing.T) {
+	runForkCase(t, together, true, checkRewindAndContinue)
 }
 
-func TestPromptWaitsForRewind(t *testing.T) {
-	forEachForkCase(t, func(r *rig, kill bool) {
-		t := r.t
-		c := r.dial()
-		sid := r.session(c)
-		promptDone(t, c, sid, "g10-first", "keep")
-		waiter := newRawRewindClient(r)
-		first := r.forkTurnEnd(sid, 1)
-		c.submit(t, sid, "g10-rewind-abandon", "abandon")
-		r.waitRewindTool(sid, first.Seq, "rewind-abandon.marks")
-		seen := r.forkState(c, sid)
-		p := rewindParams(sid, first.Seq, seen.HeadSeq)
-		ctx, cancel := context.WithTimeout(r.ctx, forkTestBound)
-		defer cancel()
-		result := make(chan error, 1)
-		go func() {
-			res, err := callForkExtension[legionacp.RewindResult](ctx, c, legionacp.MethodRewind, p)
-			if err == nil && !res.Rewound {
-				err = fmt.Errorf("rewind refused: %+v", res)
+func TestRewindAndContinueSplitPlain(t *testing.T) {
+	runForkCase(t, apart, false, checkRewindAndContinue)
+}
+
+func TestRewindAndContinueSplitKill(t *testing.T) {
+	runForkCase(t, apart, true, checkRewindAndContinue)
+}
+
+func TestRewindRetryAfterCommitRun(t *testing.T) {
+	testRetryCommittedRewind(t, together)
+}
+
+func TestRewindRetryAfterCommitSplit(t *testing.T) {
+	testRetryCommittedRewind(t, apart)
+}
+
+func checkRewindAndContinue(r *rig, kill bool) {
+	t := r.t
+	c := r.dial()
+	sid := r.session(c)
+	c, _, side, turnTwoTools := r.cutParentTurn(c, sid, kill)
+	wake := decode[event.Input](t, side[0])
+	promptDone(t, c, sid, "g10-continue", "continue")
+	childNotice := "The subagent " + wake.ChildEnd.Child.String()
+	r.requireModelLine("g10-continue", []string{"g10-first", childNotice, "The mock model read: " + childNotice, "g10-continue"},
+		append(turnTwoTools, "g10-rewind-delete"))
+	reader := r.dial()
+	reader.load(t, sid, r.workDir)
+	reader.mu.Lock()
+	data, err := json.Marshal(reader.updates)
+	reader.mu.Unlock()
+	if err != nil || !strings.Contains(string(data), "g10-first") || !strings.Contains(string(data), "g10-continue") || strings.Contains(string(data), "g10-rewind-delete") {
+		t.Fatalf("session/load replayed the wrong line (%v): %s", err, data)
+	}
+	requireDeliveries(r, sid, "keep", "delete", "continue")
+	requireRewindCount(r, sid, 1)
+}
+
+func TestRewindToAbandonedBranchRunPlain(t *testing.T) {
+	runForkCase(t, together, false, checkRewindToAbandonedBranch)
+}
+
+func TestRewindToAbandonedBranchRunKill(t *testing.T) {
+	runForkCase(t, together, true, checkRewindToAbandonedBranch)
+}
+
+func TestRewindToAbandonedBranchSplitPlain(t *testing.T) {
+	runForkCase(t, apart, false, checkRewindToAbandonedBranch)
+}
+
+func TestRewindToAbandonedBranchSplitKill(t *testing.T) {
+	runForkCase(t, apart, true, checkRewindToAbandonedBranch)
+}
+
+func checkRewindToAbandonedBranch(r *rig, kill bool) {
+	t := r.t
+	c := r.dial()
+	sid := r.session(c)
+	c, oldInput, side, turnTwoTools := r.cutParentTurn(c, sid, false)
+	ack := c.submit(t, sid, "g10-rewind-abandon", "abandon")
+	start := r.waitRewindTool(sid, side[len(side)-1].Seq, "rewind-abandon.marks")
+	c, cp := r.rewindRunning(c, sid, oldInput.Seq, start, kill)
+	for _, ev := range r.events(sid) {
+		if ev.Seq >= ack.Seq && ev.Seq < cp.Seq && ev.Kind != event.KindRewindRequested {
+			side = append(side, ev)
+		}
+	}
+	c.prompt(sid, "g10-restored", "restored").wait(t, forkTestBound)
+	child := decode[event.Input](t, side[0]).ChildEnd.Child
+	excluded := r.withCallIDs(side, "g10-rewind-abandon", "rewind-abandon.marks", child.String())
+	r.requireModelLine("g10-restored", []string{"g10-first", "g10-rewind-delete", "g10-restored"}, append(excluded, turnTwoTools...))
+	r.requireHistory(c, sid, true, side...)
+	r.requireHistory(c, sid, false, oldInput)
+	requireDeliveries(r, sid, "keep", "delete", "abandon", "restored")
+	requireUniqueStarts(r, sid)
+	r.requireMarker("rewind-abandon.marks")
+	requireRewindCount(r, sid, 2)
+}
+
+func TestPromptWaitsForRewindRunPlain(t *testing.T) {
+	runForkCase(t, together, false, checkPromptWaitsForRewind)
+}
+
+func TestPromptWaitsForRewindRunKill(t *testing.T) {
+	runForkCase(t, together, true, checkPromptWaitsForRewind)
+}
+
+func TestPromptWaitsForRewindSplitPlain(t *testing.T) {
+	runForkCase(t, apart, false, checkPromptWaitsForRewind)
+}
+
+func TestPromptWaitsForRewindSplitKill(t *testing.T) {
+	runForkCase(t, apart, true, checkPromptWaitsForRewind)
+}
+
+func checkPromptWaitsForRewind(r *rig, kill bool) {
+	t := r.t
+	c := r.dial()
+	sid := r.session(c)
+	promptDone(t, c, sid, "g10-first", "keep")
+	waiter := newRawRewindClient(r)
+	first := r.forkTurnEnd(sid, 1)
+	c.submit(t, sid, "g10-rewind-abandon", "abandon")
+	r.waitRewindTool(sid, first.Seq, "rewind-abandon.marks")
+	seen := r.forkState(c, sid)
+	p := rewindParams(sid, first.Seq, seen.HeadSeq)
+	ctx, cancel := context.WithTimeout(r.ctx, forkTestBound)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		res, err := callForkExtension[legionacp.RewindResult](ctx, c, legionacp.MethodRewind, p)
+		if err == nil && !res.Rewound {
+			err = fmt.Errorf("rewind refused: %+v", res)
+		}
+		result <- err
+	}()
+	request := r.waitForkEvent(sid, event.KindRewindRequested, nil)
+	const text, delivery, promptID = "g10-enqueued", "enqueued", 3
+	waiter.send(promptID, "session/prompt", map[string]any{
+		"sessionId": sid.String(), "prompt": []acp.ContentBlock{acp.TextBlock(text)},
+		"_meta": map[string]string{legionacp.KeyDeliveryID: delivery},
+	})
+	for _, ev := range ofKind(r.events(sid), event.KindTurnEnded) {
+		if ev.Seq > request.Seq {
+			t.Fatal("the stopped turn had already ended at the post-send check: the test did not show the prompt waiting for the rewind")
+		}
+	}
+	if kill {
+		r.waitForkEvent(sid, event.KindCancelApplied, func(ev event.Event) bool { return ev.Seq > request.Seq })
+		r.crashDuringRewind(sid, seen.OpenTurn)
+		if r.mode == together {
+			if err := testwait.Receive(t, "old rewind connection to close", result); err == nil {
+				t.Fatal("rewind answered before the crash")
 			}
-			result <- err
-		}()
-		request := r.waitForkEvent(sid, event.KindRewindRequested, nil)
-		const text, delivery, promptID = "g10-enqueued", "enqueued", 3
-		waiter.send(promptID, "session/prompt", map[string]any{
-			"sessionId": sid.String(), "prompt": []acp.ContentBlock{acp.TextBlock(text)},
-			"_meta": map[string]string{legionacp.KeyDeliveryID: delivery},
-		})
-		for _, ev := range ofKind(r.events(sid), event.KindTurnEnded) {
-			if ev.Seq > request.Seq {
-				t.Fatal("the stopped turn had already ended at the post-send check: the test did not show the prompt waiting for the rewind")
+			if err := testwait.Receive(t, "old prompt connection to close", waiter.readAnswer(promptID)); !errors.Is(err, io.EOF) {
+				t.Fatalf("old prompt connection did not close without a response: %v", err)
 			}
 		}
-		if kill {
-			r.waitForkEvent(sid, event.KindCancelApplied, func(ev event.Event) bool { return ev.Seq > request.Seq })
-			r.crashDuringRewind(sid, seen.OpenTurn)
-			if r.mode == together {
-				if err := testwait.Receive(t, "old rewind connection to close", result); err == nil {
-					t.Fatal("rewind answered before the crash")
-				}
-				if err := testwait.Receive(t, "old prompt connection to close", waiter.readAnswer(promptID)); !errors.Is(err, io.EOF) {
-					t.Fatalf("old prompt connection did not close without a response: %v", err)
-				}
-			}
-			r.start(r.driverRole())
+		r.start(r.driverRole())
+	}
+	var end legionacp.TurnEnded
+	if kill && r.mode == together {
+		c = r.dial()
+		if res := forkExtension[legionacp.RewindResult](r, c, legionacp.MethodRewind, p); !res.Rewound {
+			t.Fatalf("rewind retry refused: %+v", res)
 		}
-		var end legionacp.TurnEnded
-		if kill && r.mode == together {
-			c = r.dial()
-			if res := forkExtension[legionacp.RewindResult](r, c, legionacp.MethodRewind, p); !res.Rewound {
-				t.Fatalf("rewind retry refused: %+v", res)
-			}
-			end = promptDone(t, r.dial(), sid, text, delivery)
-		} else {
-			if err := testwait.Receive(t, "rewind response", result); err != nil {
-				t.Fatal(err)
-			}
-			var reply acp.PromptResponse
-			if err := json.Unmarshal(waiter.requireReply(promptID), &reply); err != nil {
-				t.Fatal(err)
-			}
-			if err := reply.Meta.Get(legionacp.KeyTurnEnded, &end); err != nil {
-				t.Fatalf("queued prompt response has no turn end: %v", err)
-			}
-		}
-		cp := r.rewindCheckpoint(sid, request.Seq)
-		if end.InputSeq <= cp.Seq || end.Code != string(event.CodeDone) {
-			t.Fatalf("prompt response %+v; want a completed turn with input after checkpoint %d", end, cp.Seq)
-		}
-		abandoned, err := r.log.Range(r.ctx, sid, first.Seq+1, cp.Seq-1)
-		if err != nil {
+		end = promptDone(t, r.dial(), sid, text, delivery)
+	} else {
+		if err := testwait.Receive(t, "rewind response", result); err != nil {
 			t.Fatal(err)
 		}
-		excluded := r.withCallIDs(abandoned, "g10-rewind-abandon", "rewind-abandon.marks")
-		r.requireModelLine(text, []string{"g10-first", text}, excluded)
-		requireDeliveries(r, sid, "keep", "abandon", delivery)
-		requireRewindCount(r, sid, 1)
-		requireUniqueStarts(r, sid)
-		r.requireMarker("rewind-abandon.marks")
-	})
+		var reply acp.PromptResponse
+		if err := json.Unmarshal(waiter.requireReply(promptID), &reply); err != nil {
+			t.Fatal(err)
+		}
+		if err := reply.Meta.Get(legionacp.KeyTurnEnded, &end); err != nil {
+			t.Fatalf("queued prompt response has no turn end: %v", err)
+		}
+	}
+	cp := r.rewindCheckpoint(sid, request.Seq)
+	if end.InputSeq <= cp.Seq || end.Code != string(event.CodeDone) {
+		t.Fatalf("prompt response %+v; want a completed turn with input after checkpoint %d", end, cp.Seq)
+	}
+	abandoned, err := r.log.Range(r.ctx, sid, first.Seq+1, cp.Seq-1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	excluded := r.withCallIDs(abandoned, "g10-rewind-abandon", "rewind-abandon.marks")
+	r.requireModelLine(text, []string{"g10-first", text}, excluded)
+	requireDeliveries(r, sid, "keep", "abandon", delivery)
+	requireRewindCount(r, sid, 1)
+	requireUniqueStarts(r, sid)
+	r.requireMarker("rewind-abandon.marks")
 }
 
 func testRetryCommittedRewind(t *testing.T, m mode) {

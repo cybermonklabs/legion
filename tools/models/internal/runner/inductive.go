@@ -89,6 +89,10 @@ func (st *searchStages) inductiveStage(ctx context.Context, c *session) error {
 	if ind == nil {
 		return nil
 	}
+	part := st.model.Part
+	if part.Part == "inductive" && len(part.Members) != 0 {
+		return ind.runPart(ctx, c, st.tree, part)
+	}
 	base := ind.baseline(ctx, c, st.tree)
 	for _, row := range base {
 		c.record(row)
@@ -101,6 +105,37 @@ func (st *searchStages) inductiveStage(ctx context.Context, c *session) error {
 		i := slices.IndexFunc(base, func(row report.Row) bool { return row.Property == f.Violates })
 		ind.fault(ctx, c, f, base[i].Verdict)
 	}
+	return interruptErr(ctx)
+}
+
+// A split CI leg reports only its own obligation. The manifest and the test
+// inventory require every obligation; no leg releases the full-proof fault gate.
+func (ind *inductive) runPart(ctx context.Context, s *session, tree string, part manifest.Leg) error {
+	if !s.java {
+		s.record(ind.row(part.Name, "", ind.javaRequired(s)))
+		return nil
+	}
+	init, step, depth := "init", "init", "0"
+	invariants := []string{ind.bounds.Invariant}
+	switch part.Members[0] {
+	case "init":
+	case "preserve":
+		init, step, depth = "proofAssume", part.Members[1], "1"
+	case "implies":
+		init, invariants = "proofAssume", part.Members[1:]
+	default:
+		return fmt.Errorf("unknown inductive obligation %q", part.Members[0])
+	}
+	flags := append([]string{"--init", init, "--step", step, "--max-steps", depth, "--invariants"}, invariants...)
+	out, used := measure(ctx, func(ctx context.Context) checker.Output { return ind.check(ctx, s, tree, flags...) })
+	s.time(ind.model.ID, "inductive", part.Name, out.Elapsed, used)
+	v := verdict.InductivePart(out)
+	if v.Status != verdict.Pass {
+		v.Detail += ind.save(s, part.Name, out)
+	}
+	row := ind.row(part.Name, "", v)
+	row.Elapsed = out.Elapsed
+	s.record(row)
 	return interruptErr(ctx)
 }
 
@@ -188,7 +223,7 @@ func names(props []manifest.Property) []string {
 // check runs one inductive check on tree within the stage's timeout, which starts once the check
 // holds its slot: the start of its own Apalache server, then quint verify against that server, which
 // ends at the deadline. The server's CPU counts in the check's.
-func (ind *inductive) check(ctx context.Context, s *session, tree string) checker.Output {
+func (ind *inductive) check(ctx context.Context, s *session, tree string, flags ...string) checker.Output {
 	release, out := s.holdSlots(ctx, 1, true)
 	if release == nil {
 		return out
@@ -226,8 +261,11 @@ func (ind *inductive) check(ctx context.Context, s *session, tree string) checke
 		return checker.Output{Code: -1, Problem: fmt.Sprintf("the Apalache server (pid %d, started with --port=0) reported no assigned port", proc.Pid())}
 	}
 	dir := filepath.Join(tree, ind.model.Dir)
-	args := append([]string{s.env["QUINT"], "verify", filepath.Join(dir, ind.file), "--main", ind.module,
-		"--inductive-invariant", ind.bounds.Invariant, "--invariants"}, names(ind.holds)...)
+	args := []string{s.env["QUINT"], "verify", filepath.Join(dir, ind.file), "--main", ind.module}
+	if len(flags) == 0 {
+		flags = append([]string{"--inductive-invariant", ind.bounds.Invariant, "--invariants"}, names(ind.holds)...)
+	}
+	args = append(args, flags...)
 	args = append(args, "--apalache-version", s.apalache, fmt.Sprintf("--server-endpoint=localhost:%d", proc.Port()), "--verbosity=3")
 	out = s.captureHeld(ctx, checker.Command{Args: args, Dir: dir, Env: s.env, Timeout: limit, Deadline: deadline})
 	if out.Problem == "" && out.Code != 0 && proc.Exited() {

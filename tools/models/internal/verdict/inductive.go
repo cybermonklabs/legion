@@ -71,3 +71,18 @@ func Inductive(out checker.Output, invariant string, holds []string) map[string]
 	}
 	return all(Unavailable(out, "a violation outside the inductive check's phases"))
 }
+
+// InductivePart decides one obligation, not the property proved by all parts together.
+func InductivePart(out checker.Output) Verdict {
+	if v := quintProblem(out); v.Status != "" {
+		return v
+	}
+	text := manifest.NormalizeLines(out.Text)
+	if out.Code != 0 && simViolation.MatchString(text) && strings.Contains(text, "error: found a counterexample") {
+		return Verdict{Status: Fail, Detail: "proof obligation has a counterexample", Trace: out.Text, Counterexample: true}
+	}
+	if out.Code == 0 && inductiveOK.MatchString(text) && !simViolation.MatchString(text) {
+		return Verdict{Status: Pass, Detail: "proved this obligation"}
+	}
+	return Unavailable(out, fmt.Sprintf("no proof obligation result (exit %d)", out.Code))
+}

@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type forkFault struct {
@@ -34,7 +33,7 @@ func TestForkSimulation(t *testing.T) {
 	db := openDatabase(t, simLease)
 	// Start with all three sessions and a live tool in P and K. Sweep both
 	// sides of the driver's writes that stop, cut, and continue their lines.
-	for _, edge := range []forkFault{
+	edges := []forkFault{
 		{role: sourceRole, kind: event.KindCancelApplied},
 		{role: sourceRole, kind: event.KindTurnEnded},
 		{role: sourceRole, kind: event.KindCheckpoint},
@@ -47,10 +46,19 @@ func TestForkSimulation(t *testing.T) {
 		{role: childRole, kind: event.KindTurnEnded},
 		{role: childRole, kind: event.KindSessionEnded},
 		{role: childRole, kind: event.KindChildEndPublished},
-	} {
+	}
+	index, count := schedulePart(t, len(edges)*2+1)
+	for i, edge := range edges {
 		for _, after := range []bool{false, true} {
 			edge.after = after
 			side := "before"
+			caseIndex := 2 * i
+			if after {
+				caseIndex++
+			}
+			if caseIndex%count != index {
+				continue
+			}
 			if after {
 				side = "after"
 			}
@@ -63,17 +71,19 @@ func TestForkSimulation(t *testing.T) {
 			})
 		}
 	}
-	t.Run("P-pause-before-checkpoint", func(t *testing.T) {
-		runForkSchedule(t, db, 9156, forkFault{role: sourceRole, kind: event.KindCheckpoint, pause: true})
-	})
+	if (2*len(edges))%count == index {
+		t.Run("P-pause-before-checkpoint", func(t *testing.T) {
+			runForkSchedule(t, db, 9156, forkFault{role: sourceRole, kind: event.KindCheckpoint, pause: true})
+		})
+	}
 }
 
 func newMultiWorld(t *testing.T, db *database, xl *execLog) *simWorld {
 	t.Helper()
-	w := &simWorld{t: t, ctx: testwait.Context(t), db: db, tools: newTools(t), obs: newObserved(), current: map[string]*stepRun{}}
+	w := &simWorld{t: t, ctx: t.Context(), db: db, tools: newTools(t), obs: newObserved(), current: map[string]*stepRun{}}
 	w.agent = []byte("---\nname: sim\nmodel: [fake/m1]\n---\nRun the requested test tools.\n")
 	w.m = newMachine(t, xl, w.tools)
-	w.front = newFront(t, &gatewayLog{Log: db.log, hold: func(string) bool { return false }}, "sim-executor")
+	w.front = newFront(t, w.ctx, &gatewayLog{Log: db.log, hold: func(string) bool { return false }}, "sim-executor")
 	w.sid = w.front.newSession(w.m.work)
 	t.Cleanup(func() {
 		for _, d := range w.drivers {
@@ -106,7 +116,7 @@ func (w *simWorld) sessionHead(sid uuid.UUID) sessionlog.Head {
 
 func (w *simWorld) waitFor(what string, ready func() bool) {
 	w.t.Helper()
-	if err := within(what, ready); err != nil {
+	if err := within(w.ctx, what, ready); err != nil {
 		w.t.Fatal(err)
 	}
 }

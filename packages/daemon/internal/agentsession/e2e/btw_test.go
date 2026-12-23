@@ -160,18 +160,68 @@ func checkBTWWithdrawal(t *testing.T, req modelRequest, wire btwWireRequest, pro
 	}
 }
 
-func TestBTWForkKeepsCache(t *testing.T) {
-	forEachMode(t, func(t *testing.T, m mode) {
-		for _, provider := range []string{"mock", "responses"} {
-			for _, model := range []string{"mock-model", "mock-basic"} {
-				for _, restart := range []string{"plain", "kill"} {
-					t.Run(provider+"_"+model+"_"+restart, func(t *testing.T) {
-						checkBTW(t, m, provider, model, restart == "kill")
-					})
-				}
-			}
-		}
-	})
+func TestBTWForkKeepsCacheRunMockBasicPlain(t *testing.T) {
+	checkBTW(t, together, "mock", "mock-basic", false)
+}
+
+func TestBTWForkKeepsCacheRunMockBasicKill(t *testing.T) {
+	checkBTW(t, together, "mock", "mock-basic", true)
+}
+
+func TestBTWForkKeepsCacheRunMockModelPlain(t *testing.T) {
+	checkBTW(t, together, "mock", "mock-model", false)
+}
+
+func TestBTWForkKeepsCacheRunMockModelKill(t *testing.T) {
+	checkBTW(t, together, "mock", "mock-model", true)
+}
+
+func TestBTWForkKeepsCacheRunResponsesBasicPlain(t *testing.T) {
+	checkBTW(t, together, "responses", "mock-basic", false)
+}
+
+func TestBTWForkKeepsCacheRunResponsesBasicKill(t *testing.T) {
+	checkBTW(t, together, "responses", "mock-basic", true)
+}
+
+func TestBTWForkKeepsCacheRunResponsesModelPlain(t *testing.T) {
+	checkBTW(t, together, "responses", "mock-model", false)
+}
+
+func TestBTWForkKeepsCacheRunResponsesModelKill(t *testing.T) {
+	checkBTW(t, together, "responses", "mock-model", true)
+}
+
+func TestBTWForkKeepsCacheSplitMockBasicPlain(t *testing.T) {
+	checkBTW(t, apart, "mock", "mock-basic", false)
+}
+
+func TestBTWForkKeepsCacheSplitMockBasicKill(t *testing.T) {
+	checkBTW(t, apart, "mock", "mock-basic", true)
+}
+
+func TestBTWForkKeepsCacheSplitMockModelPlain(t *testing.T) {
+	checkBTW(t, apart, "mock", "mock-model", false)
+}
+
+func TestBTWForkKeepsCacheSplitMockModelKill(t *testing.T) {
+	checkBTW(t, apart, "mock", "mock-model", true)
+}
+
+func TestBTWForkKeepsCacheSplitResponsesBasicPlain(t *testing.T) {
+	checkBTW(t, apart, "responses", "mock-basic", false)
+}
+
+func TestBTWForkKeepsCacheSplitResponsesBasicKill(t *testing.T) {
+	checkBTW(t, apart, "responses", "mock-basic", true)
+}
+
+func TestBTWForkKeepsCacheSplitResponsesModelPlain(t *testing.T) {
+	checkBTW(t, apart, "responses", "mock-model", false)
+}
+
+func TestBTWForkKeepsCacheSplitResponsesModelKill(t *testing.T) {
+	checkBTW(t, apart, "responses", "mock-model", true)
 }
 
 func checkBTW(t *testing.T, m mode, provider, model string, kill bool) {

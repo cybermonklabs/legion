@@ -59,6 +59,30 @@ step_test(
     tags = ["no-sandbox"],
 )
 
+# keep
+_FORK_PARTS = [
+    "scripted",
+    "inductive-init",
+    "inductive-gateway",
+    "inductive-turn",
+    "inductive-executor",
+    "inductive-children",
+    "inductive-rewind-first",
+    "inductive-rewind-again",
+    "inductive-fault",
+    "inductive-history",
+    "inductive-no-start",
+    "inductive-abandoned-turn",
+    "inductive-child-stop",
+    "inductive-input-holds",
+    "witnesses",
+    "fault-start",
+    "fault-children",
+    "fault-end",
+    "fault-rewrite",
+    "fault-reappend",
+]
+
 # Job test-arm64: each model `models select --depth ci` gives is a target of its own (matrix-leg.sh
 # run), whose ids this list names. This target fails, naming each, unless `models select --depth
 # ci` gives exactly these ids, so a model added to the manifest without its target fails here.
@@ -72,8 +96,6 @@ step_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         # //tests/models:formal_model_agentsession
         "agentsession",
-        # //tests/models:formal_model_agentsession_fork
-        "agentsession-fork",
         # //tests/models:formal_model_agentsession_task_fence
         "agentsession-task-fence",
         # //packages/envoy/internal/cipher/proxyrules:formal_model_airlock
@@ -122,7 +144,7 @@ step_test(
         "stall-notice-envoy/go-tests",
         # //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_quint
         "stall-notice-envoy/quint",
-    ],
+    ] + ["agentsession-fork/" + part for part in _FORK_PARTS],
     data = _MANIFEST_READS + ["matrix-leg.sh"],
     tags = ["no-sandbox"],
 )
@@ -152,26 +174,29 @@ step_test(
 )
 
 # keep
-step_test(
-    name = "formal_model_agentsession_fork",
-    size = "medium",
-    command = [
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
-        "agentsession-fork",
-    ],
-    data = _MANIFEST_READS + ["matrix-leg.sh"],
-    deadline = 300,
-    env_inherit = ["MODELS_TOOLS_DIR"],
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "no-sandbox",
-        "requires-network",
-    ],
-)
+[
+    step_test(
+        name = "formal_model_agentsession_fork" + ("" if part == "scripted" else "_" + part.replace("-", "_")),
+        size = "small",
+        command = [
+            "bash",
+            "tests/models/matrix-leg.sh",
+            "part",
+            "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+            "agentsession-fork/" + part,
+        ],
+        data = _MANIFEST_READS + ["matrix-leg.sh"],
+        deadline = 59,
+        env_inherit = ["MODELS_TOOLS_DIR"],
+        tags = [
+            "cpu:16",
+            "exclusive-if-local",
+            "no-sandbox",
+            "requires-network",
+        ],
+    )
+    for part in _FORK_PARTS
+]
 
 step_test(
     name = "formal_model_agentsession_task_fence",
@@ -198,8 +223,15 @@ deadline_test(
     name = "agentsession_fork_steps",
     size = "small",
     src = "agentsession-fork/steps-agree.sh",
-    args = ["$(rootpath agentsession-fork/protocol.qnt)"],
-    data = ["agentsession-fork/protocol.qnt"],
+    args = [
+        "$(rootpath agentsession-fork/protocol.qnt)",
+        "$(rootpath agentsession-fork/agentsession-fork.qnt)",
+    ],
+    data = [
+        "agentsession-fork/agentsession-fork.qnt",
+        "agentsession-fork/protocol.qnt",
+    ],
+    deadline = 20,
 )
 
 # The agent session model's proved step and its sampled step take the same branches: steps-agree.sh

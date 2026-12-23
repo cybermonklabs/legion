@@ -460,3 +460,38 @@ func TestInductiveNeedsJava(t *testing.T) {
 		t.Fatalf("exit %d, want 3: %q", s.results.ExitCode(), rowsOf(s.results.Rows))
 	}
 }
+
+func TestInductivePartsReportOnlyTheirOwnObligation(t *testing.T) {
+	for _, tc := range []struct {
+		phase, init, step, depth string
+		members, invariants      []string
+	}{
+		{"init", "init", "init", "0", []string{"init"}, []string{"strong"}},
+		{"turn", "proofAssume", "proofTurn", "1", []string{"preserve", "proofTurn"}, []string{"strong"}},
+		{"implies", "proofAssume", "init", "0", []string{"implies", "proved"}, []string{"proved"}},
+	} {
+		t.Run(tc.phase, func(t *testing.T) {
+			s, m, _ := inductiveFixture(t)
+			m.Depths["ci"].Inductive.Faults = false
+			model := selected(*m, "inductive")
+			model.Part = manifest.Leg{Name: tc.phase, Part: "inductive", Members: tc.members}
+			s.Capture = func(_ context.Context, cmd checker.Command) checker.Output {
+				if !isVerify(cmd) {
+					t.Fatalf("part ran an unrelated checker: %v", cmd.Args)
+				}
+				want := append([]string{"--init", tc.init, "--step", tc.step, "--max-steps", tc.depth, "--invariants"}, tc.invariants...)
+				start := slices.Index(cmd.Args, "--init")
+				if start < 0 || len(cmd.Args) < start+len(want) || !slices.Equal(cmd.Args[start:start+len(want)], want) ||
+					slices.Contains(cmd.Args, "--inductive-invariant") {
+					t.Fatalf("arguments = %v, want only obligation %v", cmd.Args, want)
+				}
+				return checker.Output{Text: "[ok] No violation found (20ms).\n", Elapsed: new(time.Second)}
+			}
+			s.model(t.Context(), model, nil)
+			if rows := s.results.Rows; len(rows) != 1 || rows[0].Property != tc.phase ||
+				rows[0].Verdict.Status != verdict.Pass || rows[0].Fault != "" {
+				t.Fatalf("part results = %+v, want only the obligation's pass", rows)
+			}
+		})
+	}
+}

@@ -95,3 +95,25 @@ func TestInductiveWithoutAResultIsNoResult(t *testing.T) {
 		t.Fatalf("verdicts for %v, want the listed hold alone", names)
 	}
 }
+
+func TestInductivePartRequiresACompletedSolverVerdict(t *testing.T) {
+	ok := "[ok] No violation found (20ms).\n"
+	for _, tc := range []struct {
+		name string
+		out  checker.Output
+		want string
+	}{
+		{"proved", checker.Output{Text: ok}, Pass},
+		{"no result", checker.Output{}, NoResult},
+		{"failed after printing ok", checker.Output{Code: 1, Text: ok}, NoResult},
+		{"truncated", checker.Output{Code: -1, Text: ok, Problem: "interrupted"}, NoResult},
+		{"counterexample", checker.Output{Code: 1, Text: "[violation] Found an issue (20ms).\nerror: found a counterexample\n"}, Fail},
+		{"unapproved tool fetch", checker.Output{Text: "Downloading Apalache distribution 0.62.4... done.\n" + ok}, NoResult},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if v := InductivePart(tc.out); v.Status != tc.want {
+				t.Fatalf("verdict = %+v, want %s", v, tc.want)
+			}
+		})
+	}
+}

@@ -1831,7 +1831,29 @@
         "ci": {
           "limit": "5m",
           "simulate": { "seed": "0x51a7", "samples": 1200, "steps": 32, "timeout": "2m" },
-          "inductive": { "invariant": "IndInv", "module": "agentsessionForkInd", "timeout": "4m", "heap": "3G", "faults": false }
+          "inductive": { "invariant": "IndInv", "module": "agentsessionForkInd", "timeout": "4m", "heap": "3G", "faults": false },
+          "legs": [
+            { "name": "scripted", "part": "scripted" },
+            { "name": "inductive-init", "part": "inductive", "members": ["init"] },
+            { "name": "inductive-gateway", "part": "inductive", "members": ["preserve", "proofGateway"] },
+            { "name": "inductive-turn", "part": "inductive", "members": ["preserve", "proofTurn"] },
+            { "name": "inductive-executor", "part": "inductive", "members": ["preserve", "proofExecutor"] },
+            { "name": "inductive-children", "part": "inductive", "members": ["preserve", "proofChildren"] },
+            { "name": "inductive-rewind-first", "part": "inductive", "members": ["preserve", "proofRewindFirst"] },
+            { "name": "inductive-rewind-again", "part": "inductive", "members": ["preserve", "proofRewindAgain"] },
+            { "name": "inductive-fault", "part": "inductive", "members": ["preserve", "proofFault"] },
+            { "name": "inductive-history", "part": "inductive", "members": ["implies", "ForkReadsFixedPrefix", "LineMatchesTree"] },
+            { "name": "inductive-no-start", "part": "inductive", "members": ["implies", "NoStartAfterRewind"] },
+            { "name": "inductive-abandoned-turn", "part": "inductive", "members": ["implies", "AbandonedTurnOffLine"] },
+            { "name": "inductive-child-stop", "part": "inductive", "members": ["implies", "RewindStopsChildren"] },
+            { "name": "inductive-input-holds", "part": "inductive", "members": ["implies", "InputsSurviveRewind", "OneRewindPerRequest"] },
+            { "name": "witnesses", "part": "witness", "members": ["forkedMidTurn", "rewoundWhileRunning", "rewoundInsideRunningTurn", "rewoundToAbandoned", "inputRefusedDuringRewind", "childClosedByRewind"] },
+            { "name": "fault-start", "part": "faults", "members": ["start-during-rewind", "covers-request-only"] },
+            { "name": "fault-children", "part": "faults", "members": ["rewind-skips-children", "fork-reads-head"] },
+            { "name": "fault-end", "part": "faults", "members": ["rewind-before-turn-ends", "inputs-during-rewind"] },
+            { "name": "fault-rewrite", "part": "faults", "members": ["rewrite-after-crash", "rewind-clears-unlisted"] },
+            { "name": "fault-reappend", "part": "faults", "members": ["rewind-drops-reappend"] }
+          ]
         },
         "deep": {
           "simulate": { "samples": 5000, "steps": 40, "timeout": "5m" },

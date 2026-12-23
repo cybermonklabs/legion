@@ -215,3 +215,59 @@ func repositoryRoot(t *testing.T) string {
 	}
 	return root
 }
+
+func TestSplitInductionRequiresExactlyEveryObligation(t *testing.T) {
+	f := newFixture(t)
+	f.write(fixtureMain, `module fixture {
+  val Inv = true
+  action proofAssume = Inv
+  action proofLeft = true
+  action proofRight = true
+  val A = true
+  val B = true
+}
+`)
+	facts := modelFacts{
+		dir:    filepath.Join(f.root, fixtureDir),
+		config: object{values: fields{"main": "fixture.qnt", "module": "fixture"}},
+		props:  []property{{name: "A", kind: "hold", stage: "inductive"}, {name: "B", kind: "hold", stage: "inductive"}},
+	}
+	leg := func(name string, members ...any) object {
+		return object{
+			keys:   []string{"name", "part", "members"},
+			values: fields{"name": name, "part": "inductive", "members": members},
+		}
+	}
+	initial := leg("initial", "init")
+	left := leg("left", "preserve", "proofLeft")
+	right := leg("right", "preserve", "proofRight")
+	implication := leg("properties", "implies", "A", "B")
+	tests := []struct {
+		name string
+		legs []any
+		want string
+	}{
+		{"missing step", []any{initial, left, implication}, "does not cover"},
+		{"duplicate step", []any{initial, left, right, leg("again", "preserve", "proofLeft"), implication}, "repeated preservation"},
+		{"missing initial", []any{left, right, implication}, "does not cover"},
+		{"missing implication", []any{initial, left, right, leg("properties", "implies", "A")}, "does not cover"},
+		{"complete", []any{initial, left, right, implication}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := (validator{root: f.root}).joinCIInductiveParts(facts, object{}, tt.legs, "legs")
+			if tt.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.want) {
+					t.Fatalf("got %v; want %q", err, tt.want)
+				}
+				return
+			}
+			if err != nil || len(got) != 1 || got[0].(object).has("members") {
+				t.Fatalf("joined census = %v, %v; want one aggregate entry", got, err)
+			}
+			if !tt.legs[0].(object).has("members") {
+				t.Fatal("changed the original part execution settings")
+			}
+		})
+	}
+}

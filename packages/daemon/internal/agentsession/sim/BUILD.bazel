@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "sim",
@@ -14,9 +14,10 @@ go_library(
 # toolwrap is this test binary itself, which the linux-sandbox lets it start.
 go_test(
     name = "sim_test",
-    size = "large",  # keep
+    size = "small",  # keep
     srcs = [
         "check_test.go",
+        "fork_parts_test.go",
         "fork_test.go",
         "forkreplay_test.go",
         "model_test.go",
@@ -25,20 +26,22 @@ go_test(
         "sim_test.go",
         "world_test.go",
     ],
-    data = [
-        "//tests/models:agentsession-fork/agentsession-fork.qnt",  # keep
-        "//tests/models:agentsession-fork/protocol.qnt",  # keep
-        "//tests/models:agentsession/agentsession.qnt",  # keep
-        "//tests/models:agentsession/protocol.qnt",  # keep
-    ],
-    deadline = 900,  # keep
+    args = [
+        "-test.run",
+        anchored([
+            "TestEndsTurnAfterTheLastResult",
+            "TestReadModelNamesMissingVariable",
+            "TestSimModelDoesNotSendCanceledRequest",
+        ]),
+    ],  # keep
+    deadline = 59,  # keep
     embed = [":sim"],
-    services = ["postgres"],
+    gotags = ["simparts"],  # keep
+    shared_inner = True,  # keep
     tags = [
         "block-network",  # keep
         "x86_64",  # keep
     ],
-    tools = ["quint"],  # keep
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/agentsession/agentdef",
@@ -83,3 +86,81 @@ filegroup(
     srcs = glob(["controls/*.patch"]),
     visibility = ["//scripts:__pkg__"],
 )
+
+# keep
+FORK_QUINT_MAIN = "//tests/models:agentsession-fork/agentsession-fork.qnt"
+
+# keep
+FORK_QUINT_INPUTS = [
+    FORK_QUINT_MAIN,
+    "//tests/models:agentsession-fork/protocol.qnt",
+]
+
+# Generate the unchanged 90-trace corpus once, then replay each trace in one part.
+# keep
+genrule(
+    name = "fork_replay_traces",
+    srcs = FORK_QUINT_INPUTS,
+    outs = ["fork_replay_traces.tar"],
+    cmd = """
+        set -euo pipefail
+        export LC_ALL=C NO_COLOR=1 FORCE_COLOR=0
+        export QUINT_HOME="$$PWD/$$(dirname "$(location //bazel/tools:quint_home)")"
+        out="$$PWD/$@"
+        traces=$$(mktemp -d)
+        trap 'rm -rf "$$traces"' EXIT
+        "$(location //bazel/tools:quint)" run "$(location %s)" --main=agentsessionFork --mbt \\
+            --out-itf="$$traces/trace_{seq}.itf.json" --n-traces=90 --max-samples=90 \\
+            --max-steps=32 --seed=0x51a7 --n-threads=1 --backend=rust --verbosity=1
+        cd "$$traces"
+        tar --mtime=@0 --owner=0 --group=0 --numeric-owner -cf "$$out" trace_*.itf.json
+    """ % FORK_QUINT_MAIN,
+    tags = ["block-network"],
+    tools = [
+        "//bazel/tools:quint",
+        "//bazel/tools:quint_evaluator",
+        "//bazel/tools:quint_home",
+    ],
+)
+
+# keep
+[
+    go_test_part(
+        name = "sim_fork_schedule_%d_test" % (part + 1),
+        size = "small",
+        of = "sim_test",
+        args = [
+            "-test.run",
+            anchored(["TestForkSimulationPart%d" % (part + 1)]),
+            "-sim-part-index=%d" % part,
+            "-sim-part-count=5",
+        ],
+        deadline = 59,
+        services = ["postgres"],
+        shared = True,
+    )
+    for part in range(5)
+]
+
+# Parts 1–8 replay samples. Parts 9–11 independently search their pinned witnesses.
+# keep
+[
+    go_test_part(
+        name = "sim_fork_replay_%d_test" % (part + 1),
+        size = "small",
+        of = "sim_test",
+        args = [
+            "-test.run",
+            anchored(["TestForkReplayPart%d" % (part + 1)]),
+            "-sim-part-index=%d" % part,
+            "-sim-part-count=11",
+        ],
+        data = [":fork_replay_traces"] if part < 8 else FORK_QUINT_INPUTS,
+        deadline = 59,
+        env = {"LEGION_TEST_FORK_TRACES": "$(rlocationpath :fork_replay_traces)"} if part < 8 else {},
+        services = ["postgres"],
+        shared = True,
+        tools = [] if part < 8 else ["quint"],
+    )
+    for part in range(11)
+]

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -32,41 +33,55 @@ var forkWitnesses = []string{
 }
 
 func TestForkReplay(t *testing.T) {
+	const traceCount = 90
+	const replayParts = 8 // Each part keeps the original Quint sample run and replays a disjoint subset.
+	index, count := schedulePart(t, traceCount+len(forkReplaySearches))
+	if count != 1 && count != replayParts+len(forkReplaySearches) {
+		t.Fatalf("fork replay needs either one part or %d parts; got %d", replayParts+len(forkReplaySearches), count)
+	}
 	db := openDatabase(t, time.Hour)
-	const traces = 90
-	q := modelreplay.Quint(t)
 	opts := modelreplay.RunOptions{
 		Main: "tests/models/agentsession-fork/agentsession-fork.qnt", Module: forkModel,
-		Seed: "0x51a7", Traces: traces, Samples: traces, Steps: 32,
-	}
-	runs := q.Run(t, opts)
-	if len(runs) != traces {
-		t.Fatalf("got %d traces, want %d", len(runs), traces)
+		Seed: "0x51a7", Traces: traceCount, Samples: traceCount, Steps: 32,
 	}
 	covered := map[string]int{}
-	for _, run := range runs {
-		if !t.Run(run.Name, func(t *testing.T) { replayForkTrace(t, db, run, covered) }) {
-			return
+	if count == 1 || index < replayParts {
+		var runs []modelreplay.Trace
+		if path := os.Getenv("LEGION_TEST_FORK_TRACES"); path != "" {
+			runs = readQuintTraces(t, path, traceCount)
+		} else {
+			if count != 1 && os.Getenv("TEST_SRCDIR") != "" {
+				t.Fatal("fork replay part has no generated trace corpus")
+			}
+			runs = modelreplay.Quint(t).Run(t, opts)
+		}
+		if len(runs) != traceCount {
+			t.Fatalf("got %d traces, want %d", len(runs), traceCount)
+		}
+		for i, run := range runs {
+			if count != 1 && i%replayParts != index {
+				continue
+			}
+			if !t.Run(run.Name, func(t *testing.T) { replayForkTrace(t, db, run, covered, index == 0) }) {
+				return
+			}
 		}
 	}
-	for _, witness := range []struct {
-		name, invariant, seed string
-		samples               int
-	}{
-		{"closeChild", "not(childClosedByRewind)", "0x7", 1000},
-		{"child-end-copied", `not(P::newestCopies.exists(i => P::sources.get(i) == "child_end"))`, "0x2", 3000},
-		{"start-refusal", `not(P::rewindQueue != Set() and P::callStatus == "planned" and P::leaseLive and P::runEpoch == P::leaseEpoch and not(P::cancelled))`, "0x1", 3000},
-	} {
+	for i, witness := range forkReplaySearches {
+		if count != 1 && index != replayParts+i {
+			continue
+		}
+		// Targeted searches have independent seeds and do not repeat the sampled replay.
 		if !t.Run(witness.name, func(t *testing.T) {
 			search := opts
 			search.Traces, search.Samples, search.Invariant = 1, witness.samples, witness.invariant
 			search.Seed = witness.seed
-			traces := q.Run(t, search)
+			traces := modelreplay.Quint(t).Run(t, search)
 			if len(traces) != 1 {
 				t.Fatalf("want one witness trace, got %d", len(traces))
 			}
 			before := covered[witness.name]
-			replayForkTrace(t, db, traces[0], covered)
+			replayForkTrace(t, db, traces[0], covered, count == 1)
 			if covered[witness.name] == before {
 				t.Fatalf("targeted trace did not reach %s", witness.name)
 			}
@@ -75,16 +90,41 @@ func TestForkReplay(t *testing.T) {
 		}
 	}
 	t.Logf("Quint actions replayed: %v", covered)
-	for _, action := range []string{"gwInput", "gwRewind", "gwFork", "refuseInput", "acquire", "startTurn", "reply", "sendRun", "executorRun", "applyCancel", "exit", "appendResult", "endTurn", "startChild", "endChild", "writeRewind", "closeChild", "child-end-copied", "administrativeRequest", "driverCrash", "pause", "cancelled-exit", "projection-control", "gap-refusal", "start-refusal"} {
-		if covered[action] == 0 {
-			t.Errorf("no replayed trace reached %s", action)
+	for part, obligations := range forkReplayCoverage {
+		if count != 1 && part != index {
+			continue
+		}
+		for _, name := range obligations {
+			if covered[name] == 0 {
+				t.Errorf("no replayed trace reached %s", name)
+			}
 		}
 	}
-	for _, name := range forkWitnesses {
-		if covered["witness:"+name] == 0 {
-			t.Errorf("no final replay state reached witness %s", name)
-		}
-	}
+}
+
+var forkReplaySearches = []struct {
+	name, invariant, seed string
+	samples               int
+}{
+	{"closeChild", "not(childClosedByRewind)", "0x7", 1000},
+	{"child-end-copied", `not(P::newestCopies.exists(i => P::sources.get(i) == "child_end"))`, "0x2", 3000},
+	{"start-refusal", `not(P::rewindQueue != Set() and P::callStatus == "planned" and P::leaseLive and P::runEpoch == P::leaseEpoch and not(P::cancelled))`, "0x1", 3000},
+}
+
+// Each existing obligation belongs to one part that reaches it with the pinned traces.
+// The three targeted searches own the obligations the sample does not reach.
+var forkReplayCoverage = [...][]string{
+	0: {
+		"acquire", "administrativeRequest", "appendResult", "driverCrash", "endChild",
+		"endTurn", "executorRun", "exit", "gap-refusal", "gwFork", "gwInput", "gwRewind",
+		"pause", "projection-control", "refuseInput", "reply", "sendRun", "startChild",
+		"startTurn", "witness:inputRefusedDuringRewind", "witness:rewoundToAbandoned", "writeRewind",
+	},
+	1:  {"applyCancel", "cancelled-exit", "witness:rewoundWhileRunning"},
+	3:  {"witness:forkedMidTurn", "witness:rewoundInsideRunningTurn"},
+	8:  {"closeChild", "witness:childClosed"},
+	9:  {"child-end-copied"},
+	10: {"start-refusal"},
 }
 
 type forkState struct{ vars modelreplay.Record }
@@ -136,7 +176,7 @@ type forkReplay struct {
 	closes             []replayClose
 }
 
-func replayForkTrace(t *testing.T, db *database, trace modelreplay.Trace, covered map[string]int) {
+func replayForkTrace(t *testing.T, db *database, trace modelreplay.Trace, covered map[string]int, probeProjection bool) {
 	t.Helper()
 	w := newMultiWorld(t, db, &execLog{log: db.log, hold: func(string) bool { return false }})
 	r := &forkReplay{simWorld: w, pSeq: []int64{0}, hidden: map[int64]bool{}, line: map[int64][]int64{}}
@@ -173,7 +213,7 @@ func replayForkTrace(t *testing.T, db *database, trace modelreplay.Trace, covere
 		} else if err := r.step(action, prev, next); err != nil {
 			t.Fatalf("state %d %s (%v): %v", step.Index, step.Action, step.NondetPicks, err)
 		}
-		if action == "gwInput" && covered["projection-control"] == 0 {
+		if probeProjection && action == "gwInput" && covered["projection-control"] == 0 {
 			tooBroad := func(kind event.Kind) bool { return administrative(kind) || kind == event.KindInput }
 			// The just-appended input must fail a Go projection that drops inputs.
 			err := r.compare(next, tooBroad)

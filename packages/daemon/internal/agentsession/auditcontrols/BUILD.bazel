@@ -399,7 +399,7 @@ _CORE = "//packages/daemon/internal/core/agentsession"
         (
             "fork-resolves-unrecorded-name",
             "gateway",
-            "e2e",
+            "e2e_fork_refusal",
             "TestForkRefusesUnrecordedDefinition",
             "fork without a recorded agent definition did not return no_agent_definition",
         ),
