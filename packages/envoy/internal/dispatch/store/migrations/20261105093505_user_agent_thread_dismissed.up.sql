@@ -48,7 +48,8 @@
 -- `user_agent_thread_dismissed` holds `login`, `message_id` and `dismissed_at`. Its Dismissed index
 -- is on `(login, dismissed_at desc, message_id desc)`.
 --
--- Each up-file names the lock it takes and the measured row count.
+-- Each up-file of 20261105093500 through 20261105093507 names the lock it takes and a row count
+-- measured on a test database.
 -- replaces: 20261105093505_user_agent_thread_dismissed.up.sql sha256:392d51731e24add0006f851afbd5c2cbd6bff58ec5f2d14496f8145c91cbbeed
 -- replaces: 20261105093505_user_agent_thread_dismissed.up.sql sha256:932f95dba392c8283762e9ab9e72e60ea4cb36d5ad9baf1e42f06d08d1e6f95f
 create table user_agent_thread_dismissed (

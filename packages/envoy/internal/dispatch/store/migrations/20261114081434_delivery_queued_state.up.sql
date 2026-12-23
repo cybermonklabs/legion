@@ -39,6 +39,7 @@
 --
 -- replaces: 20261114081434_delivery_queued_state.up.sql sha256:beeef3679bc6d6b1f6f6b9f1f8b22c05ce38973a96acac2af18c84cdac9bb825
 -- replaces: 20261114081434_delivery_queued_state.up.sql sha256:44698c468c8a69a7787aa54f6a7be2d6783363e2e0e664a53b865f71083c7b4b
+-- replaces: 20261114081434_delivery_queued_state.up.sql sha256:d3d9aaf9d2f8037132f208de22db8e2785f91d704dfe91565a6798dd80a68f8b
 -- Every statement changes only the catalog: drop a constraint without CASCADE, add a NOT VALID
 -- check, or add a nullable text column without a default. Each ALTER takes ACCESS EXCLUSIVE on its
 -- table under the runner's lock timeout and holds it until the migration's transaction commits

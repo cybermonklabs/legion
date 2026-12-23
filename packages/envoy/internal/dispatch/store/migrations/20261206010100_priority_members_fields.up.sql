@@ -52,14 +52,15 @@
 --
 -- Fill operation and its final deletion of orphaned rows:
 -- 20261206010102_priority_members_fields_fill.up.sql.
--- Once both fills' records read `done`, the full read and the summary take the seven from the
--- table (`priorityReadQuery`, `prioritySummaryQuery`), probing `events_issue_key_seq_key` for an
--- issue whose stored pair does not name its event of `last_seq`, as the read over `issues` does;
--- once the membership's fill is done and until the fields' fill is, they send the read over
--- `issues` that this release's predecessor sends (`priorityReadIssuesQuery`,
--- `prioritySummaryIssuesQuery`); before the membership's fill is done, and at a cut, they send the
--- walk (`priorityReadWalkQuery`, `prioritySummaryWalkQuery`). The three paths answer the same
--- bytes (`TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns`,
+-- Once both fills' records read `done`, the full read and the summary take the member issues'
+-- fields from the table (`priorityReadQuery`, `prioritySummaryQuery`): the full read probes
+-- `events_issue_key_seq_key` for an issue whose stored pair does not name its event of
+-- `last_seq`, as the read over `issues` does, and the summary reads no event. Once the
+-- membership's fill is done and until the fields' fill is, they send the read over `issues` that
+-- this release's predecessor sends (`priorityReadIssuesQuery`, `prioritySummaryIssuesQuery`);
+-- before the membership's fill is done, and at a cut, they send the walk (`priorityReadWalkQuery`,
+-- `prioritySummaryWalkQuery`). The three paths answer the same bytes
+-- (`TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns`,
 -- `TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill`).
 -- `graphcensus.CensusPriorityMembers` compares the seven of each row with its issue's too,
 -- printing `census: priority_members fields_differing=N` and a bounded sample of differing rows

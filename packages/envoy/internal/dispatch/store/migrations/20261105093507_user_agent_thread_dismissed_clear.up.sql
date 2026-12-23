@@ -69,7 +69,8 @@
 -- `20261105093507_user_agent_thread_dismissed_clear` are the Inbox's dismissal: a thread stays in a
 -- person's Inbox, read or not, until they dismiss it.
 --
--- Each up-file names the lock it takes and the measured row count.
+-- Each up-file of 20261105093500 through 20261105093507 names the lock it takes and a row count
+-- measured on a test database.
 -- replaces: 20261105093507_user_agent_thread_dismissed_clear.up.sql sha256:bf0f8472ba55f1c011bd7d8d3d6544adc782648c4b832dbfbd02ee86ca224b08
 -- replaces: 20261105093507_user_agent_thread_dismissed_clear.up.sql sha256:e2333a8926d1a793f79e40299cb472627fe34d00150aaecda33ef818e687227a
 create function user_agent_thread_dismissed_clear() returns trigger language plpgsql as $$
