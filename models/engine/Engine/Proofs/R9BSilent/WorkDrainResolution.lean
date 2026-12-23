@@ -72,7 +72,8 @@ theorem selectedOpenWorkCarryRecords {s t : RuleRunner.State} {issue epoch id : 
   expose_names
   obtain ⟨_, _, _, _, _, _, fresh | ⟨prior, found, _⟩⟩ := allowed
   · obtain ⟨_, canRecord⟩ := fresh
-    have exactDebt := (NativeDutyDrain.State.frozenCut frozen).trans snapshot
+    have exactDebt : s.native.dutyDrain.cut s.fleet issue .a2 epoch (.work id) = some debt :=
+      (NativeDutyDrain.State.frozenCut frozen).trans snapshot
     cases canRecord with
     | handled _ _ done => exact (done pending).elim
     | cancelled prior found cancelled =>

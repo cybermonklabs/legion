@@ -66,16 +66,20 @@ theorem coveredDrainSelectsActualConclusion (r : Runner Original) (boot : Boots 
     obtain ⟨k, lower, abort, t, step, legal⟩ := recurs missing j after
     have pinned : r.policy k = Original := by simp [Runner.policy]
     by_cases attached : (r.state 0).modeIssue = some issue
-    · rw [if_pos attached] at step legal
-      refine ⟨k, lower, _, t, Or.inr (Or.inr ⟨attached, ?_⟩), pinned.symm ▸ step, pinned.symm ▸ legal⟩
-      cases abort
-      · exact Or.inl ⟨target, rfl⟩
-      · exact Or.inr rfl
-    · rw [if_neg attached] at step legal
-      refine ⟨k, lower, _, t, ?_, pinned.symm ▸ step, pinned.symm ▸ legal⟩
-      cases abort
-      · exact Or.inl ⟨target, rfl⟩
-      · exact Or.inr (Or.inl rfl)
+    · let e : RuleRunner.Event := .mode (if abort then .abortSwitch epoch else .finishSwitch epoch target)
+      refine ⟨k, lower, e, t, Or.inr (Or.inr ⟨attached, ?_⟩), ?_, ?_⟩
+      · cases abort
+        · exact Or.inl ⟨target, rfl⟩
+        · exact Or.inr rfl
+      · simpa [e, attached, pinned] using step
+      · simpa [e, attached, pinned] using legal
+    · let e : RuleRunner.Event := .drain (if abort then .abortSwitch issue epoch else .finishSwitch issue epoch target)
+      refine ⟨k, lower, e, t, ?_, ?_, ?_⟩
+      · cases abort
+        · exact Or.inl ⟨target, rfl⟩
+        · exact Or.inr (Or.inl rfl)
+      · simpa [e, attached, pinned] using step
+      · simpa [e, attached, pinned] using legal
   obtain ⟨k, lower, owner, chosen⟩ := service issue epoch n eligible
   apply missing
   have pinned : r.policy k = Original := by simp [Runner.policy]
