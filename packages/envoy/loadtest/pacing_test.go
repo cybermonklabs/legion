@@ -76,7 +76,6 @@ func TestPacingSetsAsideAGeneratorThatSleepsThenCatchesUp(t *testing.T) {
 	if len(f.Warmup) != 10 || len(f.Window) != 60 {
 		t.Fatalf("arrivals.json has %d warm-up and %d window seconds, want 10 and 60", len(f.Warmup), len(f.Window))
 	}
-	// Second 20 may hold an arrival of second 19 sent a moment late; from 21 on nothing is sent.
 	for s := 21; s < 35; s++ {
 		if got := f.Window[s]; got.RequestsSent != 0 || got.EventsSent != 0 || got.RequestsScheduled == 0 {
 			t.Fatalf("stalled second %d: %+v, want arrivals scheduled and none sent", s, got)
@@ -143,8 +142,6 @@ func TestPacingKeepsAGeneratorOnSchedule(t *testing.T) {
 	}
 }
 
-// allSent says the window sent what it scheduled, give or take two arrivals sent across its
-// edges: one of the warm-up's sent in its first second, one of its own after its end.
 func allSent(k pacingKind) bool {
 	d := k.Sent + k.SentAfterWindow - k.Scheduled
 	return d >= -2 && d <= 2
@@ -178,7 +175,7 @@ func TestPacingJudgesARateDropOnTime(t *testing.T) {
 func TestPacingCountsAnArrivalPastTheToleranceWhereItWasSent(t *testing.T) {
 	sched, start, winStart, winEnd, drop := rateDrop(t)
 	for _, lateness := range []time.Duration{lateTolerance, lateTolerance + time.Millisecond} {
-		crossed := map[uint64]int{} // per stream, the arrivals sent into the drop second from before it
+		crossed := map[uint64]int{}
 		generator := func(rate float64, stream uint64) *pacer {
 			return pacedGenerator(1, rate, stream, sched, start, winStart, winEnd, func(at time.Time) time.Time {
 				if !at.Before(drop.Add(-150*time.Millisecond)) && at.Before(drop) {
@@ -288,7 +285,7 @@ func TestPacingRecordsTheLargestLateness(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		got  *float64
-		want float64 // -1: null
+		want float64
 	}{
 		{"requests_max_lateness_ms", f.RequestsMaxLatenessMs, 2500},
 		{"requests_warmup_max_lateness_ms", f.RequestsWarmupMaxLatenessMs, 40},

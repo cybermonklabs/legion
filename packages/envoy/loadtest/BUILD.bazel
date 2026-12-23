@@ -518,7 +518,6 @@ tool_harness_test(
     tools = ["tar"],
 )
 
-# Test generator timing with controlled time and recorded HTTP requests.
 # gazelle:exclude pacing_test.go
 # keep
 go_test(
