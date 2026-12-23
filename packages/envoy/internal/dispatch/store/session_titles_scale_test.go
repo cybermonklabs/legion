@@ -87,7 +87,6 @@ var sessionTitlesSliceVersions = []int{20261117100008, 20261117100010, 202611171
 // sessionTitlesScaleBound. Each run prints one line that starts `session-titles-scale:` and names
 // every number its verdict rests on, on standard output, so a reader of the Job's log judges the
 // run from that line.
-//
 func BenchmarkSessionTitlesBootScale(b *testing.B) {
 	server := os.Getenv(sessionTitlesScaleURLEnv)
 	if server == "" {

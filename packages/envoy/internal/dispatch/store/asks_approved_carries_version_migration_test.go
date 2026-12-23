@@ -334,7 +334,6 @@ func TestCarriesVersionMigrationMeasuresTheWholeAsksRelationAgainstItsBound(t *t
 // it, and fails, naming the sizes it read, where asks is not exactly that size. It writes more
 // than a gigabyte of rows and checkpoints after each batch, so it runs only on the server
 // carriesVersionSizeURLEnv names.
-//
 func BenchmarkCarriesVersionMigrationRefusesARealAsksTableAboveOneGiB(b *testing.B) {
 	server := os.Getenv(carriesVersionSizeURLEnv)
 	if server == "" {
