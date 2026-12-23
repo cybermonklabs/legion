@@ -3,11 +3,16 @@ package api
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A pass recorded at a fork's commit, the head of a pull request of the fork's parent, stands at
@@ -75,6 +80,62 @@ func TestAPassAtAParentPullRequestsHeadStands(t *testing.T) {
 		}
 		read.calls(t, parityPulls, 1)
 	})
+}
+
+// A results read that learns a pull request of the fork's parent from GitHub's answer for the
+// fork's commit asks whether the App is installed on the parent before it keys the pull request's
+// row, and that lookup ends at the read's GitHub deadline as each GitHub call of the read does.
+// GitHub holds the parent's installation lookup until its caller goes away, and the GitHub
+// client's own bound of a call is past the row (heldAskTimeout): once the server's clock passes
+// the deadline, the read answers, the pass at the fork's commit not known for read_failed, under a
+// cause that names the commit's pull requests and the deadline's cause.
+// Control: the keying's lookups outside the read's GitHub deadline, under which the read waits for
+// the held lookup.
+func TestAParentsInstallationLookupEndsAtTheResultsReadsGitHubDeadline(t *testing.T) {
+	t.Parallel()
+	clock := clocktest.New(historyClockStart)
+	rig := newDiagnosticsRig(t, fixtureAppPEM(t), "RPL", func(options *testServerOptions) {
+		onTheClock(clock, 0)(options)
+		options.githubRequestTimeout = heldAskTimeout
+	})
+	rig.upload(t, parityBeforeMergeCheck)
+	rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+	rig.stack.github.namesParentPulls(unheadedCommit, parityParentPull(22415, unheadedCommit, rig.issue))
+	lookup := parityInstallation + " of " + parityParentRepo
+	asked, answered := make(chan struct{}, 1), make(chan struct{})
+	var answeredOnce sync.Once
+	letGo := func() { answeredOnce.Do(func() { close(answered) }) }
+	testcleanup.Add(t, letGo)
+	rig.github.holds(func(_ http.ResponseWriter, r *http.Request, key string) bool {
+		if key != lookup {
+			return false
+		}
+		select {
+		case asked <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+			return true
+		case <-answered:
+			return false
+		}
+	})
+	mark := rig.logged.Len()
+	answer := rig.start(t, t.Context(), discoveryWriter)
+	testwait.Receive(t, "the parent's installation lookup to be held", asked)
+	awaitArmedAt(t, clock, "the read's GitHub deadline", historyClockStart.Add(testHistoryDeadline))
+	clock.Advance(testHistoryDeadline)
+	response, came := testwait.Within(answer, poolHoldBound)
+	if !came {
+		t.Errorf("the read had not answered %s after its GitHub deadline passed while GitHub held the parent's installation lookup: it waited past its deadline", poolHoldBound)
+		letGo()
+		response = testwait.Receive(t, "the read's answer once GitHub answers the lookup", answer)
+	}
+	read := rig.finish(t, response, discoveryWriter, "the read")
+	lines, logID := logged(t, rig, mark)
+	rig.wantStands(t, read, "k1", passAtUnheaded, notKnownResult)
+	wantCause(t, lines, logID, causeWant{dependencyCommitPulls, map[string]any{"repo": parityRepo, "commit": unheadedCommit}, githubDeadlineCause})
 }
 
 // A pass the release before recorded at a fork's commit while a release rolled, after the new

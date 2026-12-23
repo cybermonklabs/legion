@@ -3356,11 +3356,18 @@ func parentRepositoryOf(payload pullRequestPayload, repoFull, forkParent string)
 // A rate limit stops the read. Other lookup errors skip the row but make the discovery
 // incomplete so it cannot complete its claim. An unreadable repository is skipped without
 // failing discovery, as it is when the App cannot see that repository.
+//
+// Its reads, of repoFull's parent and of the parent's installation, end at the GitHub deadline ctx
+// carries where it carries one (GitHubCall), and an error of a read the deadline cut names the
+// deadline's cause. The client bounds the installation lookup only by its own limit of one call,
+// so a lookup a results read makes near its deadline would otherwise run past it.
 func readThroughRowKey(ctx context.Context, client *githubapp.Client, payload pullRequestPayload, repoFull string, forkParent func(context.Context) (string, error)) (key, readVia string, skip bool, err error) {
 	base := crossRepositoryBase(payload, repoFull)
 	if base == "" {
 		return repoFull, "", false, nil
 	}
+	ctx, keyed := GitHubCall(ctx)
+	defer func() { err = keyed(err) }()
 	parentOfFork, err := forkParent(ctx)
 	if err != nil {
 		if errors.Is(err, githubapp.ErrRepositoryUnreadable) {
@@ -3943,7 +3950,9 @@ func (a *Attributor) ReadCommitPulls(
 // readCommitPulls is ReadCommitPulls, writer the fills option (historyOptions.fills) of each
 // history read it makes with no request's memo. Its fetch of the commit's pull requests, whose
 // pages the client mints a token for each, runs under the GitHub deadline ctx carries where it
-// carries one (GitHubCall), the mint's own request included.
+// carries one (GitHubCall), the mint's own request included, and so do the reads that key each
+// pull request it answers (readThroughRowKey): a results read stops waiting on GitHub at that
+// deadline while it keys a parent's pull request too.
 func (a *Attributor) readCommitPulls(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, writer bool, answers HeadAnswers, repoFull, sha string, now time.Time,
 ) (CommitPulls, error) {

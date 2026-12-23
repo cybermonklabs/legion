@@ -149,6 +149,9 @@ func (c *comparisonReader) fetchPair(ctx, fetchCtx context.Context, read *commit
 			read.flight = own
 			break
 		}
+		if c.server.resultsJoined != nil {
+			c.server.resultsJoined(read.repo, read.sha)
+		}
 		if !c.joinFlight(fetchCtx, read, joined) || ctx.Err() != nil {
 			return
 		}
@@ -171,21 +174,27 @@ func (c *comparisonReader) fetchPair(ctx, fetchCtx context.Context, read *commit
 // answer. A whole answer becomes read's own fetched read, with heads of its own and each history
 // error as the leader's (earlier). An answer GitHub failed becomes read's, its error as an earlier
 // read's naming the leader, so the walk asks GitHub nothing for the pair. Either names the leader's
-// read as by. Where the read's own deadline passes first, read's error is the deadline's, and where
-// fetchCtx ends first, read stays unfetched. It reports whether the flight was cut (cut), and leaves
-// read unfetched then.
+// read as by. Where the read's own deadline passes before the flight lands, read's error is the
+// deadline's, and where fetchCtx ends before it lands, read stays unfetched. It reports whether the
+// flight was cut (cut), and leaves read unfetched then.
 func (c *comparisonReader) joinFlight(fetchCtx context.Context, read *commitPullRead, flight *commitPullFlight) bool {
 	call, done := delivery.GitHubCall(fetchCtx)
+	// A landed flight's answer needs no GitHub call, so a deadline that has already passed leaves it
+	// as it would otherwise be; one select of both, each ready, would choose between them at random.
 	select {
 	case <-flight.landed:
-		_ = done(nil)
-	case <-call.Done():
-		err := done(context.Cause(call))
-		if fetchCtx.Err() == nil {
-			read.err, read.fetched, read.whole = err, true, true
+	default:
+		select {
+		case <-flight.landed:
+		case <-call.Done():
+			err := done(context.Cause(call))
+			if fetchCtx.Err() == nil {
+				read.err, read.fetched, read.whole = err, true, true
+			}
+			return false
 		}
-		return false
 	}
+	_ = done(nil)
 	if flight.cut() {
 		return true
 	}
