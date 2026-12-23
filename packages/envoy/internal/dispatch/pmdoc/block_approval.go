@@ -219,9 +219,9 @@ func (l *Layout) MarkedCheckIDs(index int) (ids []string, ok bool) {
 	return nil, true
 }
 
-// censusMarkedChecks is MarkedCheckBlocks over a carry census (WithCarryCensus), whose units hold
-// every check block, each with its marks (carryNode.marks), and false for a layout holding no
-// census either.
+// censusMarkedChecks is MarkedCheckBlocks over the carry census a render recorded
+// (renderWithLayout), whose units hold every check block, each with its marks (carryNode.marks),
+// and false for a layout holding no census either.
 func (l *Layout) censusMarkedChecks() ([]int, bool) {
 	if l == nil || l.census == nil {
 		return nil, false

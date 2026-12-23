@@ -249,9 +249,9 @@ func carryNodes(node, source *Node, parent int, into []carryNode) []carryNode {
 }
 
 // carryUnits is the carry unit of each top-level block the carry reads something of, in document
-// order (carryUnit), and whether l's records are measured (MeasureBlocks), which the units are
-// measured with, or a carry census took the units of its typed blocks (WithCarryCensus): a layout
-// holding neither answers false, and no unit.
+// order (carryUnit), and whether l holds them: measured records (MeasureBlocks) hold the units
+// they were measured with, and a layout a render or a splice made holds the census of units its
+// render recorded (renderWithLayout). A layout holding neither answers false, and no unit.
 func (l *Layout) carryUnits() ([]blockCarryUnit, bool) {
 	records := l.measuredRecords()
 	if records == nil {

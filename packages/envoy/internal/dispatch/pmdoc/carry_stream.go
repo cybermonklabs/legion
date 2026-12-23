@@ -309,13 +309,14 @@ func (unit *carryUnit) vector(opts CarryOptions, removed map[string]struct{}) (s
 	return string(vector), took, drop
 }
 
-// CarryStream selects static variants and composes recorded structures from the records
-// MeasureBlocks measured, with no lazy render. It never reads a Yjs block, walks no ProseMirror
-// node, calls no renderer or parser, and grows no cache across answer keys. The only
-// document-wide work is scanning records and comparing the output bytes. The offsets supply
-// typed ids even when the live tree is sparse. A layout whose records are not measured, or
-// whose render or one of whose blocks the carry cannot compose from, answers a CarryWholeError.
-// A panic in the composer answers ErrPanic (recoverPanic).
+// CarryStream selects static variants and composes recorded structures from the carry units l
+// holds - the census its render recorded, or the records MeasureBlocks measured (carryUnits) -
+// with no lazy render. It never reads a Yjs block, walks no ProseMirror node, calls no renderer
+// or parser, and grows no cache across answer keys. The only document-wide work is scanning
+// units and comparing the output bytes. The offsets supply typed ids even when the live tree is
+// sparse. A layout holding no units, or whose render or one of whose blocks the carry cannot
+// compose from, answers a CarryWholeError. A panic in the composer answers ErrPanic
+// (recoverPanic).
 func (l *Layout) CarryStream(text string, offsets []BlockOffset, opts CarryOptions) (answer CarryStream, err error) {
 	defer recoverPanic(&answer, &err, "composing an approval carry")
 	stream := CarryStream{typed: opts.Typed, offsets: offsets}

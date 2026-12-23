@@ -329,8 +329,8 @@ func TestACarryRendersNoUntouchedComplexBlock(t *testing.T) {
 	// reach askAgreesWithItsNode's carry verdict. The schema permits paragraphs and an
 	// optional options list in an ask, and no definitions in those options.
 	// CarryReading drops trailing readings, whose schema content is paragraphs alone
-	// (typedContentError). Other carry actions only change attributes; DropIDs records
-	// descendants of the same removals (carryActions, CarryUnit.vector).
+	// (typedContentError). Other carry actions only change attributes; carryNode.dropIDs records
+	// descendants of the same removals (carryActions, carryUnit.vector).
 	// No valid droppable node can hold a definition. The primitive-only counterexample and its
 	// zero-render/parse proof are TestCarryDroppingDefinitionPatchesUntouchedReferenceWithoutRendering
 	// in pmdoc/block_carry_test.go.
