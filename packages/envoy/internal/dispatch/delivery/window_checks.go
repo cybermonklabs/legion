@@ -89,10 +89,11 @@ func windowCheckRuns(s cistore.Summary) map[string]windowRun {
 //     higher id, and at the same id the newer observation's copy stands.
 func reduceWindowChecks(held *cistore.Summary, in cistore.Summary) cistore.Summary {
 	if held == nil {
-		appRuns, updates := mergeWindowAppRuns(cistore.Summary{}, in, true)
+		appRuns, updates, alternates := mergeWindowAppRuns(cistore.Summary{}, in, true)
 		view := windowView(in.CheckRuns, appRuns, in.Generation, in.Snapshot, in.Failed.Checks, in.Cancelled.Checks,
 			mergeWindowStatuses(nil, in.Statuses, false))
 		view.VerificationUpdates = updates
+		view.VerificationAlternates = alternates
 		return view
 	}
 	known := windowCheckRuns(*held)
@@ -109,10 +110,11 @@ func reduceWindowChecks(held *cistore.Summary, in cistore.Summary) cistore.Summa
 	if higher || (!lower && in.Generation > held.Generation) {
 		return applyWindowChecks(*held, known, in)
 	}
-	appRuns, updates := mergeWindowAppRuns(*held, in, false)
+	appRuns, updates, alternates := mergeWindowAppRuns(*held, in, false)
 	appRuns = windowViewAppRuns(held.CheckRuns, appRuns)
 	statusNews := windowStatusNews(held.Statuses, in.Statuses)
-	if !statusNews && slices.Equal(appRuns, held.CheckRunsByApp) && maps.Equal(updates, held.VerificationUpdates) {
+	if !statusNews && slices.Equal(appRuns, held.CheckRunsByApp) && maps.Equal(updates, held.VerificationUpdates) &&
+		slices.Equal(alternates, held.VerificationAlternates) {
 		return *held
 	}
 	view := *held
@@ -121,6 +123,7 @@ func reduceWindowChecks(held *cistore.Summary, in cistore.Summary) cistore.Summa
 	}
 	view.CheckRunsByApp = appRuns
 	view.VerificationUpdates = updates
+	view.VerificationAlternates = alternates
 	return view
 }
 
@@ -277,7 +280,7 @@ func windowAppRuns(s cistore.Summary) []cistore.CheckRunRef {
 // kept, in the order of name and then App. At the same ID a marked verification result uses
 // its own observation order. Generations fence results from the same physical CI record only.
 // Other results use the aggregate order. A run named with no App and also with an App is one run.
-func mergeWindowAppRuns(held, incoming cistore.Summary, incomingNewer bool) ([]cistore.CheckRunRef, map[uint64]cistore.VerificationUpdate) {
+func mergeWindowAppRuns(held, incoming cistore.Summary, incomingNewer bool) ([]cistore.CheckRunRef, map[uint64]cistore.VerificationUpdate, []cistore.VerificationResult) {
 	heldRuns, incomingRuns := windowAppRuns(held), windowAppRuns(incoming)
 	type run struct {
 		name string
@@ -301,73 +304,86 @@ func mergeWindowAppRuns(held, incoming cistore.Summary, incomingNewer bool) ([]c
 		}
 		return key{ref.Name, ref.AppID}, ref
 	}
-	type result struct {
-		ref   cistore.CheckRunRef
-		order cistore.VerificationUpdate
+	runs := make(map[key]cistore.CheckRunRef, len(heldRuns)+len(incomingRuns))
+	type source struct {
+		run  uint64
+		repo string
 	}
-	runs := make(map[key]result, len(heldRuns)+len(incomingRuns))
+	var records map[source]cistore.VerificationResult
+	keepRecord := func(ref cistore.CheckRunRef, order cistore.VerificationUpdate) {
+		if ref.Name != checknames.DispatchVerificationCheck || order.Repo == "" {
+			return
+		}
+		if records == nil {
+			records = make(map[source]cistore.VerificationResult)
+		}
+		k := source{ref.ID, order.Repo}
+		prior, found := records[k]
+		if !found || cmp.Or(order.CompareRecordGeneration(prior.Order), order.Compare(prior.Order, ref.Conclusion, prior.Run.Conclusion)) > 0 {
+			records[k] = cistore.VerificationResult{Run: ref, Order: order}
+		}
+	}
+	for _, alt := range held.VerificationAlternates {
+		_, ref := keyOf(alt.Run)
+		keepRecord(ref, alt.Order)
+	}
 	for _, ref := range heldRuns {
 		k, ref := keyOf(ref)
-		if kept, found := runs[k]; !found || ref.ID > kept.ref.ID {
-			runs[k] = result{ref, held.VerificationUpdates[ref.ID]}
+		if kept, found := runs[k]; !found || ref.ID > kept.ID {
+			runs[k] = ref
 		}
+		keepRecord(ref, held.VerificationUpdates[ref.ID])
 	}
 	for _, ref := range incomingRuns {
 		k, ref := keyOf(ref)
-		next := result{ref, incoming.VerificationUpdates[ref.ID]}
-		kept, found := runs[k]
-		newer := incomingNewer
-		if found && ref.ID == kept.ref.ID && ref.Name == checknames.DispatchVerificationCheck &&
-			(next.order.Repo != "" || kept.order.Repo != "") {
-			newer = newerVerificationResult(next.ref, kept.ref, next.order, kept.order)
+		if kept, found := runs[k]; !found || ref.ID > kept.ID || ref.ID == kept.ID && incomingNewer {
+			runs[k] = ref
 		}
-		if !found || ref.ID > kept.ref.ID || ref.ID == kept.ref.ID && newer {
-			runs[k] = next
-		}
+		keepRecord(ref, incoming.VerificationUpdates[ref.ID])
 	}
 	if len(runs) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
-	merged := make([]cistore.CheckRunRef, 0, len(runs))
-	var updates map[uint64]cistore.VerificationUpdate
-	for _, run := range runs {
-		merged = append(merged, run.ref)
-		if run.order.Repo != "" {
-			if updates == nil {
-				updates = make(map[uint64]cistore.VerificationUpdate)
-			}
-			updates[run.ref.ID] = run.order
+	var winners map[uint64]cistore.VerificationResult
+	for _, result := range records {
+		k, ref := keyOf(result.Run)
+		if runs[k].ID != ref.ID {
+			continue
 		}
+		if winners == nil {
+			winners = make(map[uint64]cistore.VerificationResult)
+		}
+		prior, found := winners[ref.ID]
+		if !found || cmp.Or(result.Order.Compare(prior.Order, ref.Conclusion, prior.Run.Conclusion),
+			strings.Compare(result.Order.Repo, prior.Order.Repo)) > 0 {
+			winners[ref.ID] = result
+			runs[k] = ref
+		}
+	}
+	var updates map[uint64]cistore.VerificationUpdate
+	if len(winners) > 0 {
+		updates = make(map[uint64]cistore.VerificationUpdate, len(winners))
+		for id, winner := range winners {
+			updates[id] = winner.Order
+		}
+	}
+	var alternates []cistore.VerificationResult
+	for _, result := range records {
+		if winner, ok := winners[result.Run.ID]; ok && result.Order.Repo != winner.Order.Repo {
+			alternates = append(alternates, result)
+		}
+	}
+	slices.SortFunc(alternates, func(a, b cistore.VerificationResult) int {
+		return cmp.Or(cmp.Compare(a.Run.ID, b.Run.ID), strings.Compare(a.Order.Repo, b.Order.Repo))
+	})
+	merged := make([]cistore.CheckRunRef, 0, len(runs))
+	for _, run := range runs {
+		merged = append(merged, run)
 	}
 	slices.SortFunc(merged, func(a, b cistore.CheckRunRef) int {
 		return cmp.Or(strings.Compare(a.Name, b.Name), cmp.Compare(a.AppID, b.AppID))
 	})
-	return merged, updates
-}
-
-func newerVerificationResult(next, kept cistore.CheckRunRef, order, prior cistore.VerificationUpdate) bool {
-	if order.Repo == "" {
-		return false
-	}
-	if prior.Repo == "" {
-		return true
-	}
-	// The window's repository key is lowercase; both spellings describe the same logical head,
-	// but each physical bucket record has its own generation fence.
-	if strings.ToLower(order.Repo) != strings.ToLower(prior.Repo) {
-		return false
-	}
-	if order.Repo == prior.Repo && order.Generation < prior.Generation {
-		return false
-	}
-	if cmp := order.Compare(prior, next.Conclusion, kept.Conclusion); cmp != 0 {
-		return cmp > 0
-	}
-	// Identical run facts still pick a stable source for the next same-record fence.
-	if order.Repo != prior.Repo {
-		return order.Repo > prior.Repo
-	}
-	return order.Generation > prior.Generation
+	return merged, updates, alternates
 }
 
 // windowViewAppRuns is appRuns, a view's runs by App in the order of name and then App, as the
@@ -432,12 +448,13 @@ func applyWindowChecks(held cistore.Summary, known map[string]windowRun, in cist
 	for _, run := range fence {
 		refs = append(refs, run.ref)
 	}
-	appRuns, updates := mergeWindowAppRuns(held, in, true)
+	appRuns, updates, alternates := mergeWindowAppRuns(held, in, true)
 	view := windowView(refs, appRuns, in.Generation, in.Snapshot,
 		decided(kept(in.Failed.Checks, held.Failed.Checks), windowRunFailed),
 		decided(kept(in.Cancelled.Checks, held.Cancelled.Checks), windowRunCancelled),
 		mergeWindowStatuses(held.Statuses, in.Statuses, false))
 	view.VerificationUpdates = updates
+	view.VerificationAlternates = alternates
 	return view
 }
 

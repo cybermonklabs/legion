@@ -2694,8 +2694,32 @@ func MergeStates(states ...State) State {
 	merged := State{Owner: first.Owner, Repo: first.Repo, Number: first.Number, SHA: first.SHA,
 		Checks: map[string]Check{}, Suites: map[string]Suite{}}
 	byApp := map[string]map[string]AppRun{}
+	const verification = checknames.DispatchVerificationCheck
+	// Ordinary checks fold as before. For marked results, first retain the current
+	// generation of each physical record, then compare results across those records.
+	var generations map[string]uint64
+	if len(states) > 1 {
+		for _, st := range states {
+			if !st.Checks[verification].Verification && len(st.ChecksByApp[verification]) == 0 {
+				continue
+			}
+			if generations == nil {
+				generations = make(map[string]uint64)
+			}
+			key := Key(st.Owner, st.Repo, st.Number, st.SHA)
+			generations[key] = max(generations[key], st.Generation)
+		}
+	}
 	for _, st := range states {
+		var olderVerification bool
+		if len(generations) > 0 {
+			current := VerificationUpdate{Generation: generations[Key(st.Owner, st.Repo, st.Number, st.SHA)]}
+			olderVerification = (VerificationUpdate{Generation: st.Generation}).CompareRecordGeneration(current) < 0
+		}
 		for name, check := range st.Checks {
+			if name == verification && check.Verification && olderVerification {
+				continue
+			}
 			held, ok := merged.Checks[name]
 			if !ok || checkOrder(name, check, held) > 0 {
 				merged.Checks[name] = check
@@ -2713,6 +2737,9 @@ func MergeStates(states ...State) State {
 			runs := byApp[name]
 			ranksAbove := appRunRanksAbove(name)
 			for app, run := range appRuns {
+				if name == verification && run.Verification && olderVerification {
+					continue
+				}
 				runs = foldAppRun(runs, app, run, ranksAbove)
 			}
 			if len(runs) > 0 {
@@ -2799,6 +2826,11 @@ func appRunOrder(a, b AppRun, verification bool) int {
 		return id
 	}
 	if verification {
+		if ranked := boolOrder(a.Verification, b.Verification); ranked != 0 {
+			return ranked
+		}
+	}
+	if verification && a.Verification {
 		if order := compareVerificationResults(a.ObservedAt, a.VerificationUpdatedAt, a.Conclusion, b.ObservedAt, b.VerificationUpdatedAt, b.Conclusion); order != 0 {
 			return order
 		}

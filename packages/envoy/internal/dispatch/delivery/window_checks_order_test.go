@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -221,6 +222,20 @@ func TestTheWindowFoldsVerificationResultsByRecordBeforeTime(t *testing.T) {
 			{datedFailure, clockAhead, other}, {datedFailure, other, clockAhead},
 		} {
 			check(t, "success", "o/r", states[:]...)
+		}
+	})
+	t.Run("unmarked", func(t *testing.T) {
+		running, complete := clockAhead, datedFailure
+		running.Checks, complete.Checks = maps.Clone(running.Checks), maps.Clone(complete.Checks)
+		run := running.Checks[name]
+		run.Verification, run.VerificationUpdatedAt, run.Status, run.Conclusion = false, 0, "in_progress", ""
+		running.Checks[name] = run
+		run.Status, run.Conclusion = "completed", "success"
+		complete.Checks[name] = run
+		for _, pair := range [][2]cistore.State{{running, complete}, {complete, running}} {
+			if got := cistore.MergeStates(pair[:]...).Checks[name]; got.Conclusion != "success" {
+				t.Errorf("ordinary same-name run did not retain the completed success: %+v", got)
+			}
 		}
 	})
 }

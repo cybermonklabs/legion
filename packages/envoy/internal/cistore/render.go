@@ -147,6 +147,14 @@ type Summary struct {
 	// VerificationUpdates orders marked verification results for each run ID, independent of
 	// the primary run's App and the generation of a different record.
 	VerificationUpdates map[uint64]VerificationUpdate `json:"verification_updates,omitempty"`
+	// VerificationAlternates is retained only by the window's stored view, never by the publisher.
+	// It keeps the current results of records that did not win the fold.
+	VerificationAlternates []VerificationResult `json:"verification_alternates,omitempty"`
+}
+
+type VerificationResult struct {
+	Run   CheckRunRef        `json:"run"`
+	Order VerificationUpdate `json:"order"`
 }
 
 // VerificationUpdate carries the facts of one marked run and its record-local generation.
@@ -161,6 +169,12 @@ type VerificationUpdate struct {
 // Compare orders the results without comparing generations from different records.
 func (u VerificationUpdate) Compare(v VerificationUpdate, conclusion, heldConclusion string) int {
 	return compareVerificationResults(u.ObservedAt, u.UpdatedAt, conclusion, v.ObservedAt, v.UpdatedAt, heldConclusion)
+}
+
+// CompareRecordGeneration compares generations only within one physical record.
+// Its result is used to choose each record's current observation, not to order records.
+func (u VerificationUpdate) CompareRecordGeneration(v VerificationUpdate) int {
+	return cmp.Compare(u.Generation, v.Generation)
 }
 
 // ConcludedRunRef names a check's concluded run (Check.Concluded): the check's name, the run's id,

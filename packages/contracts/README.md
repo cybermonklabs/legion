@@ -292,8 +292,8 @@ In that case, a consumer reads `check_runs` as each App's newest run.
 Older consumers ignore the field; older listeners send none and drop the extra App runs when they next write the record.
 
 The optional `verification_updates` object maps each marked verification run's ID to its CI record's repository spelling and generation, GitHub observation time when available, and the recorder's update time in Unix microseconds.
-The merge window compares generations only for results from the same CI record.
-To compare results, each observation uses its GitHub time when known, or its recorder update time otherwise.
+For a run with results from multiple CI records, the merge window keeps the highest-generation result from each record, including records whose results did not win.
+The window and the CI record reader then compare those current results using each observation's GitHub time when known, or its recorder update time otherwise.
 The recorder update time breaks ties.
 If neither time orders the results, a non-pass takes precedence over a pass, then the literal results break any remaining tie.
 A later GitHub observation of a finished marked run publishes again even when its conclusion is unchanged.
