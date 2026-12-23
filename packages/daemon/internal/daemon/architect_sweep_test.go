@@ -4,7 +4,6 @@ import (
 	"context"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,19 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
-
-// entrySweepPasses is the records of a runtime whose entry sweep a test counts (tickEntrySweep):
-// each tick reads the gated roots once (queueOwedDesignNews), after its gate has applied a sweep or
-// none, so each read is one whole pass.
-type entrySweepPasses struct {
-	record.Store
-	passes atomic.Int64
-}
-
-func (s *entrySweepPasses) GatedIssues(ctx context.Context, tx pgx.Tx, project string) ([]string, error) {
-	s.passes.Add(1)
-	return s.Store.GatedIssues(ctx, tx, project)
-}
 
 // The runtime's entry sweep reaches a root's own architect: on its own period it applies an
 // intake.EntrySweep, and admission sends the architect of a root standing at admitted the work
@@ -95,10 +81,9 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 	if starts := sweptStarts(t, pool, root.Key); len(starts) != 0 {
 		t.Fatalf("the start rows of %s before the sweep = %+v, want none: the row's own premise", root.Key, starts)
 	}
-
-	passes := &entrySweepPasses{Store: tickRecords()}
+	ticks := make(chan time.Time)
 	w := &workflowRuntime{
-		pool: pool, records: passes, dispatchProject: sweepProject, bootID: "test-boot", log: log, entrySweep: 10 * time.Millisecond,
+		pool: pool, records: tickRecords(), dispatchProject: sweepProject, bootID: "test-boot", log: log, entrySweepTicks: ticks,
 	}
 	engine := workflow.New(records, workflow.Config{Project: sweepProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()}, log, w.workflowCore)
@@ -119,6 +104,18 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 	sweeping, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { w.tickEntrySweep(pg.Worker(sweeping, pg.ClassSupervise)); close(done) }()
+	period, at := entrySweepPeriod(0), time.Now()
+	tick := func() {
+		t.Helper()
+		at = at.Add(period)
+		taken := make(chan struct{})
+		go func(at time.Time) {
+			ticks <- at
+			close(taken)
+		}(at)
+		testwait.Receive(t, "the entry sweep to take its tick", taken)
+	}
+	tick()
 	testwait.Eventually(t, "the sweep to send the architect its entry's work", func() bool { return len(sweptStarts(t, pool, root.Key)) == 1 })
 	first := sweptStarts(t, pool, root.Key)[0]
 	// With the start queued the gate answers that nothing is owed, which is what holds every
@@ -127,10 +124,10 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 		t.Fatalf("the sweep's gate over %s with its start queued answers owed = %t, %v; want nothing owed: a start already on its way is not owed twice",
 			root.Key, owed, err)
 	}
-	// Twenty more periods of the sweep: twenty-one passes, the first of which may have begun before
-	// this read.
-	seen := passes.passes.Load()
-	testwait.Eventually(t, "twenty more passes of the entry sweep", func() bool { return passes.passes.Load() >= seen+21 })
+	// Twenty more periods of the sweep.
+	for range 20 + 1 {
+		tick()
+	}
 	stop()
 	testwait.Receive(t, "the entry sweep to stop", done)
 	if n := swept(); n != 1 {

@@ -36,7 +36,6 @@ export async function analysePullRequest(
       }
     }
     if (missing) {
-      // Undeterminable: no ancestry call or merge-tree can run without every parent.
       const sides =
         branch.length === 1 && outside.length === 1
           ? { branch_parent: branch[0], upstream_parent: outside[0] }
@@ -123,7 +122,6 @@ export async function analysePullRequest(
   return out;
 }
 
-/** The pull request's base branch on origin, or origin/main when the base was deleted since. */
 export async function upstreamRefFor(git: GitRepo, baseRefName: string): Promise<string> {
   const ref = `refs/remotes/origin/${baseRefName}`;
   return (await git.resolveCommit(ref)) !== null ? ref : ORIGIN_MAIN;

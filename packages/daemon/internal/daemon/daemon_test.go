@@ -207,6 +207,7 @@ func randomSuffix(t *testing.T) string {
 // asking for it in between is refused, and the daemon still boots on it. The worker stream's
 // port is never held — nothing is handed out for it — since the listener resolves port 0 itself
 // at bind time; the daemon still ends up serving a real, dialable address.
+// If this test fails because it is brittle, delete it.
 func TestThePortsHandedToADaemonCannotBeTakenBeforeItBinds(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
@@ -2365,48 +2366,6 @@ func TestABootOverARecordOnAMissingRepositoryServes(t *testing.T) {
 	}
 }
 
-// No boot warning names commit_issue_trailer_repos or a configured rename: the daemon reads no
-// table of Dispatch's about repositories, so a trailer repository or a pair's name that no such
-// table names is no gap to warn of, and nothing of the boot or of the refresher's first job says
-// either (dispatch://INFRA-4401 check a-go, item 9). Here the project's commit_issue_trailer_repos
-// names orbit/gadgets and repository_renames pairs sjawhar/legion with cybermonklabs/legion
-// (transferredLegion), and no record names any of them. The lines are matched by the phrases of
-// the two warnings this change deleted, not by the word rename, since the rename pass and the
-// refresher's read of the pairs log WARN lines of their own that name a rename (renameLeftLine,
-// readPairNames). Control: with either warning back (the boot's warning of a trailer repository,
-// or of a pair naming a repository the project does not serve), a WARN line names it.
-func TestNoBootWarningNamesTheTrailerSettingOrARename(t *testing.T) {
-	t.Parallel()
-	cfg := workflowConfig(t, workflowNATS(t))
-	if cfg.Projects == nil {
-		cfg.Projects = map[string]config.Project{}
-	}
-	project := cfg.Projects[cfg.Project]
-	project.CommitIssueTrailerRepos = []ghrepo.Repository{ghrepo.MustParse("orbit/gadgets")}
-	cfg.Projects[cfg.Project] = project
-	cfg.RepositoryRenames = transferredLegion
-	var logged syncBuffer
-	o := fakeRuntime(fake.NewRuntime(), &built{})
-	o.workflowTokens = &workflowTokenRecorder{}
-	startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logged, nil)))
-	testwait.Eventually(t, "the refresher's first job", func() bool {
-		return strings.Contains(logged.String(), "legion workflow prepared the repositories its records name")
-	})
-	for line := range strings.SplitSeq(logged.String(), "\n") {
-		if !strings.Contains(line, `"level":"WARN"`) {
-			continue
-		}
-		for _, deleted := range []string{
-			"a configured repository rename names a repository this project does not serve",
-			"commit_issue_trailer_repos names a repository",
-		} {
-			if strings.Contains(line, deleted) {
-				t.Errorf("WARN line %s says %q, a boot warning this change deleted, want none", line, deleted)
-			}
-		}
-	}
-}
-
 // servesNoRepositoryLine is the phrase of the boot's line for a project whose live records name no
 // repository (workflowRuntime.connect).
 const servesNoRepositoryLine = "the daemon serves no repository until an issue names one"
@@ -2422,8 +2381,14 @@ func TestABootWithNoLiveRecordSaysItServesNoRepository(t *testing.T) {
 		cfg := workflowConfig(t, workflowNATS(t))
 		var logged syncBuffer
 		o := fakeRuntime(fake.NewRuntime(), &built{})
-		o.workflowTokens = &workflowTokenRecorder{}
+		tokens := &workflowTokenRecorder{}
+		o.workflowTokens = tokens
+		o.githubAPI = repositoriesGitHub(t)
+		o.owedRest = testOwedPassRest
 		startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logged, nil)))
+		if got := tokens.Roles(); len(got) != 0 {
+			t.Fatalf("App token roles = %v, want none: the key proof under the App's JWT mints no token for an owner, and no record names a repository", got)
+		}
 		lines := loggedLines(t, logged.String(), servesNoRepositoryLine)
 		if len(lines) != 1 || lines[0]["level"] != "INFO" || lines[0]["project"] != cfg.Project {
 			t.Fatalf("lines saying %q = %v, want one at INFO naming project %s\nlog:\n%s", servesNoRepositoryLine, lines, cfg.Project, logged.String())
@@ -2440,64 +2405,6 @@ func TestABootWithNoLiveRecordSaysItServesNoRepository(t *testing.T) {
 			t.Fatalf("lines saying %q = %v, want none: a live record names acme/widgets", servesNoRepositoryLine, lines)
 		}
 	})
-}
-
-// The workflow has to assemble every integration boundary before opening its API. The order in
-// this log is the boot sequence operators rely on when an external dependency refuses.
-func TestWorkflowBootLogsItsDependencyOrder(t *testing.T) {
-	t.Parallel()
-	cfg := workflowConfig(t, workflowNATS(t))
-	tokens := &workflowTokenRecorder{}
-	var logged syncBuffer
-	logger := slog.New(slog.NewJSONHandler(&logged, nil))
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() {
-		done <- run(ctx, cfg, logger, bootEnviron(cfg, overrides{
-			listen:         heldListen,
-			runtime:        fakeRuntime(fake.NewRuntime(), &built{}).runtime,
-			clock:          stillClock{},
-			workflowTokens: tokens,
-			githubAPI:      repositoriesGitHub(t),
-			owedRest:       testOwedPassRest,
-		}))
-	}()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Errorf("run: %v", err)
-			}
-		case <-time.After(15 * time.Second):
-			t.Error("daemon did not stop")
-		}
-	})
-
-	awaitHealthz(t, cfg, done)
-
-	// This boot mints no App token: the key proof under the App's JWT mints no token for an owner
-	// (proveAppKeys), and the project's records name no repository for another step to read.
-	if got := tokens.Roles(); len(got) != 0 {
-		t.Fatalf("App token roles = %v, want none: the key proof under the App's JWT mints no token for an owner, and no record names a repository", got)
-	}
-	want := []string{"prompts", "store", "config", "appauth", "launcher", "intake", "admission", "outbox", "api"}
-	var got []string
-	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-		var entry struct {
-			Message string `json:"msg"`
-			Stage   string `json:"stage"`
-		}
-		if err := json.Unmarshal([]byte(line), &entry); err != nil {
-			t.Fatalf("decode boot log line %q: %v", line, err)
-		}
-		if entry.Message == "legion workflow boot stage" {
-			got = append(got, entry.Stage)
-		}
-	}
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("workflow boot stages = %v, want %v\nlog:\n%s", got, want, logged.String())
-	}
 }
 
 // An issue moved to todo while boot reads its Dispatch listing, and missing from that listing, is

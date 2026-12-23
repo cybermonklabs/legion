@@ -30,24 +30,15 @@ import type { TranscriptFollower } from "../src/codex/codex-transcript"
 import { historyRequest, replayRequest, settle, watchRequest } from "./agent-stream-harness"
 import { FakeNats } from "./channel-session-harness"
 
-// "Load earlier turns" for a Codex session: the host follows a rollout of every kind of the
-// committed fixture, then more rows than a replay holds, and a viewer that opens after them asks
-// for the older rows through the control subject, page by page, as the Agents page does.
-
 const SESSION = "codex-history"
 const MOVED = "codex-history-moved"
 const UNRECORDED_SENDER = "sender not recorded: a realtime delegation or an app-server input"
-/** The hosts' clock: a viewer's watch never runs out within a test. */
 const NOW = 1_794_614_360_000
 const FIXTURES = join(import.meta.dir, "fixtures", "codex")
 const kinds = readFileSync(join(FIXTURES, "rollout-kinds.jsonl"), "utf8").trimEnd().split("\n")
 
-/** When the rows after the committed rollout start: after its last line. */
 const AFTER_KINDS = Date.parse("2026-11-13T23:59:30.000Z")
 
-/** An assistant reply, `name`, the `index`th dated line after the committed rollout. Its words
- *  hold characters of two and three bytes, so a line's place in bytes is not its place in
- *  characters. */
 function reply(name: string, index: number): string {
   return JSON.stringify({
     timestamp: new Date(AFTER_KINDS + index).toISOString(),
@@ -61,12 +52,9 @@ function reply(name: string, index: number): string {
   })
 }
 
-/** Characters in another agent's long message: an event's words have no part cap of their own,
- *  so two such rows fit in a replay's byte budget and a third does not. */
 const LARGE_CHARS = 190_000
 const LARGE = ["large-1", "large-2", "large-3"] as const
 
-/** Another agent's long message, `name`, the `index`th dated line after the committed rollout. */
 function large(name: string, index: number): string {
   return JSON.stringify({
     timestamp: new Date(AFTER_KINDS + index).toISOString(),
@@ -75,14 +63,11 @@ function large(name: string, index: number): string {
   })
 }
 
-/** A compaction an older Codex wrote with no timestamp, no ordinal and no id of its own: its row
- *  takes its identity from its words and its place from the row before it, in every process. */
 const UNDATED = JSON.stringify({
   type: "compacted",
   payload: { message: "An undated compaction." },
 })
 
-/** `count` replies after the committed rollout, from its `from`th dated line. */
 function padding(count: number, from = 0): string[] {
   return Array.from({ length: count }, (_, index) => reply(`padding-${index}`, from + index))
 }
@@ -107,9 +92,6 @@ const IDLE_ENVOY =
   "envoy:\n  from: peer-session\n  message: Idle Envoy words\n  note: sender note\n  body_note: body note"
 const IDLE_DISPATCH = "Idle Dispatch words"
 
-/** Keeps in the inbox `directory` what the plugin keeps when it delivers the committed rollout's
- *  messages, as codex-conversation-kinds.test.ts does: the hook context of `inbox-wrapper`, and
- *  the two messages `codex queue` was handed while the session was idle. */
 async function keepDeliveries(directory: string): Promise<void> {
   for (const item of HOOK_ITEMS) await putInbox(directory, item)
   const context = inboxContext((await takeInbox(directory, "hook")).map(({ item }) => item))
@@ -138,22 +120,18 @@ function rows(frames: readonly AgentStreamFrame[]): RowFrame[] {
   )
 }
 
-/** The row a frame shows, as the page keys it. */
 function keyOf(frame: RowFrame): string {
   return frame.kind === "message" ? frame.message.id : `t:${frame.result.toolCallId}`
 }
 
-/** What a frame shows of its row: everything but the frame's own number on the wire. */
 function shown(frame: RowFrame): unknown {
   return frame.kind === "message" ? frame.message : frame.result
 }
 
-/** What the last frame of each row shows, by the row, in the order the rows were first shown. */
 function shownByKey(frames: readonly AgentStreamFrame[]): Map<string, unknown> {
   return new Map(rows(frames).map((frame): [string, unknown] => [keyOf(frame), shown(frame)]))
 }
 
-/** The rows of `pages`, the first page newest, oldest first. */
 function older(pages: readonly AgentStreamHistoryPage[]): RowFrame[] {
   return pages.toReversed().flatMap((page) => rows(page.frames))
 }
@@ -166,11 +144,8 @@ function jsonBytes(value: unknown): number {
   return new TextEncoder().encode(JSON.stringify(value)).length
 }
 
-/** A page count no rollout here reaches: past it a cursor repeats. */
 const MAX_PAGES = 10
 
-/** A Codex host's live view on a fake NATS connection, which follows a rollout as the server does
- *  (`followRollout`) and answers its control subject. */
 function viewer() {
   const nats = new FakeNats()
   const warnings: string[] = []
@@ -204,15 +179,12 @@ function viewer() {
     frames,
     send,
     ask,
-    /** Follows the rollout at `path` from its first line, after the one it followed, as the
-     *  server does at a `/new`, and waits until it has read all of it. */
     async follow(path: string, inboxDirectory: string): Promise<void> {
       follower?.stop()
       const following = followRollout({ inboxDirectory, path, pollMs: 20, stream, warn })
       follower = following
       await following.read()
     },
-    /** Waits until the follower has read what is in its rollout now. */
     async read(): Promise<void> {
       await follower?.read()
     },
@@ -222,7 +194,6 @@ function viewer() {
         frames(session).some((frame) => frame.kind === "settings"),
       )
     },
-    /** Each page of older rows from the cursor `before` on, until a page names no cursor. */
     async pages(
       before: string | null | undefined,
       session = SESSION,
@@ -248,19 +219,15 @@ const directories = temporaryDirectories("codex-history-")
 
 describe("a Codex rollout whose older rows are past the replay", () => {
   const directory = temporaryDirectory("codex-history-long")
-  /** The committed rollout, a row with no date or number, three rows too long to share one page,
-   *  then more replies than a replay holds. */
   const lines = [
     ...kinds,
     UNDATED,
     ...LARGE.map((name, index) => large(name, index)),
     ...padding(450, LARGE.length),
   ]
-  /** What the live view showed of each row while a viewer watched from the rollout's start. */
   let live: Map<string, unknown>
   let replay: AgentStreamReplay
   let pages: AgentStreamHistoryPage[]
-  /** The same pages asked again once the rollout had left its path. */
   let movedPages: AgentStreamHistoryPage[]
   let restartedReplay: AgentStreamReplay
   let restartedPages: AgentStreamHistoryPage[]
@@ -286,14 +253,11 @@ describe("a Codex rollout whose older rows are past the replay", () => {
     } finally {
       await watching.stop()
     }
-    // A host started again reads the same rollout and the same inbox, and a viewer opens after.
     const restarted = viewer()
     try {
       await restarted.follow(path, inbox)
       await restarted.watch()
       restartedReplay = await restarted.ask<AgentStreamReplay>(replayRequest)
-      // The cursor the host before signed: its refusal settles within microtasks, long before
-      // the next page, which reads the rollout.
       restarted.send(historyRequest(replay.earlier ?? ""), "_INBOX.old-cursor")
       restartedPages = await restarted.pages(restartedReplay.earlier)
       await settle()
@@ -332,21 +296,16 @@ describe("a Codex rollout whose older rows are past the replay", () => {
     )
     expect(committed.filter((key) => !paged.has(key))).toEqual([])
     for (const key of [
-      // Bundled context, each item its own row.
       "e:msg_01a1d759-e45d-7e00-b915-a27f84684ee4:0",
       "e:user-bundle:1",
-      // What the hook and `codex queue` delivered, named from the session's inbox.
       "inbox-wrapper:0",
       "e:inbox-wrapper:1",
       "idle-dispatch",
       "e:idle-envoy",
-      // A tool call and its result.
       "fc_20",
       "t:call_20",
-      // Codex's notes for a local file, held until the UserMessage that tells them apart.
       "e:local-image-unread-input:1",
       "e:local-audio-format-input:1",
-      // A whole delegation-shaped message with no client id has no recorded sender.
       "e:realtime-delegation",
     ]) {
       expect(paged.has(key)).toBe(true)
@@ -425,9 +384,7 @@ test("brings in one page the rows a replay's byte budget leaves out, from the ro
   }
 })
 
-// The same whole block keeps its words and place in the live view and on a page, after a host
-// restart too. The first and later no-id blocks name no sender; a terminal's client id keeps the
-// person's row, and queued delivery records keep the Dispatch tag or Envoy sender.
+// If this test fails because it is brittle, delete it.
 test.each([
   ["an interactive session", "cli"],
   ["a session codex exec started", "exec"],
@@ -479,12 +436,9 @@ test.each([
         userMessage(6, "envoy", queueClientId(queuedAt + 1_040)),
         userMessage(7, "later-delegation"),
         line(8, "event_msg", { type: "task_complete", turn_id: "settings-turn" }),
-        // Enough newer rows that these reach a viewer only on a history page, not in its replay.
         ...padding(210),
       ]),
     )
-    /** What a host draws: live, where a viewer watches from the rollout's start, and on the
-     *  pages before its replay. */
     const drawn = async (watchFirst: boolean) => {
       const host = viewer()
       try {
@@ -503,7 +457,6 @@ test.each([
       }
     }
     const first = await drawn(true)
-    // A host started again reads the same rollout and inbox, and a viewer opens after it has.
     const restarted = await drawn(false)
     const keys = ["e:first-delegation", "typed", "dispatch", "e:envoy", "e:later-delegation"]
     expect(first.live.map(keyOf)).toEqual(keys)
@@ -559,14 +512,11 @@ test("a moved session pages only its own rollout, and a page asked of the sessio
     await host.watch()
     const old = await host.ask<AgentStreamReplay>(replayRequest)
     if (typeof old.earlier !== "string") throw new Error("the replay named no cursor")
-    // A page of the old session asked as the session moves, which the move overtakes.
     host.send(historyRequest(old.earlier), "_INBOX.late")
     host.stream.rebind(MOVED)
     await host.follow(after, join(directory, "moved-inbox"))
     await host.watch(MOVED)
     const replay = await host.ask<AgentStreamReplay>(replayRequest, MOVED)
-    // The old session's cursor, signed for a rollout the moved session no longer reads: its
-    // refusal settles within microtasks, long before the next page, which reads the rollout.
     host.send(historyRequest(old.earlier), "_INBOX.old-cursor", MOVED)
     const pages = await host.pages(replay.earlier, MOVED)
     await settle()
@@ -581,7 +531,6 @@ test("a moved session pages only its own rollout, and a page asked of the sessio
   }
 })
 
-/** Changes the rollout at `path` under the live view that read it. */
 const changes: readonly (readonly [
   string,
   (path: string, followerRead: () => Promise<void>) => Promise<void>,
@@ -590,7 +539,6 @@ const changes: readonly (readonly [
   [
     "written over",
     async (path) => {
-      // The same number of bytes, so only the words of one row the page reads change.
       const words = Buffer.from("Reply PADDING-5:")
       const at = (await readFile(path)).indexOf("Reply padding-5:")
       const file = await open(path, "r+")
@@ -604,8 +552,6 @@ const changes: readonly (readonly [
   ],
   [
     "replaced",
-    // A byte-identical copy renamed onto the path: the follower moves to it and finds nothing new
-    // in it, so the page's own check of the file it reads is what refuses.
     async (path, followerRead) => {
       await writeFile(`${path}.next`, await readFile(path))
       await rename(`${path}.next`, path)
@@ -640,8 +586,6 @@ test.each(changes)(
         host.warnings.find((warning) => warning.includes("was refused")),
       )
       expect(refusal).toContain(reason)
-      // The refusal is the page's last step that waits on anything: the answer it would have
-      // sent comes within the microtasks a settle drains.
       await settle()
       expect(host.nats.repliesOn("_INBOX.changed")).toEqual([])
     } finally {

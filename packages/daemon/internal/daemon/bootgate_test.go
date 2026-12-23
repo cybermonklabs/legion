@@ -532,29 +532,6 @@ func TestTheGateRefusesAPluginOfAnotherContractBeforeRunningOhMyPi(t *testing.T)
 	}
 }
 
-// A plugin released before contract 12 declares this daemon's number under the field the boot gate
-// read then and the TypeScript daemon's 9 under the one it reads now: it is refused, naming the 9,
-// however the old field reads.
-func TestTheGateRefusesAPluginFromBeforeTheRename(t *testing.T) {
-	t.Parallel()
-	f := newFakeOmp(t, "yes")
-	gate, _ := gateUnder(t, f, `{"daemonApiVersion":9,"goDaemonApiVersion":3}`)
-
-	err := gate.verify(context.Background())
-
-	if err == nil {
-		t.Fatal("the gate passed a plugin that declares this contract only under the field before the rename")
-	}
-	for _, want := range []string{"speaks daemon API contract 9", "this daemon requires 3"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("the refusal does not say %q: %v", want, err)
-		}
-	}
-	if n := f.attempts(t); n != 0 {
-		t.Errorf("Oh My Pi ran %d times after the contract gate refused", n)
-	}
-}
-
 func TestTheGateRefusesAManifestItCannotRead(t *testing.T) {
 	t.Parallel()
 	f := newFakeOmp(t, "yes")

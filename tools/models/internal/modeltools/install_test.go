@@ -2,13 +2,100 @@ package modeltools
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
+
+// declaredLayout writes the files bazel/tools/defs.bzl's model_tools names: Quint, the three row
+// files, and under QUINT_HOME and JAVA_HOME the evaluator, Apalache's jar and java, at the versions
+// the rows give; it sets each variable and returns QUINT_HOME. An installer that ran would fail:
+// the tools directory names a file, which ToolsDir refuses.
+func declaredLayout(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	write := func(path, text string) string {
+		t.Helper()
+		full := filepath.Join(dir, path)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(text), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return full
+	}
+	home := filepath.Join(dir, "home")
+	t.Setenv("QUINT", write("quint", "#!/bin/sh\n"))
+	t.Setenv("QUINT_HOME", home)
+	t.Setenv("JAVA_HOME", filepath.Join(dir, "jre"))
+	t.Setenv("QUINT_ROW", write("rows/quint", "quint 0.35.0 d1\n"))
+	t.Setenv("QUINT_EVALUATOR_ROW", write("rows/evaluator", "quint-evaluator 0.8.0 d2\n"))
+	t.Setenv("APALACHE_ROW", write("rows/apalache", "apalache 0.62.4 d3\n"))
+	t.Setenv("MODELS_TOOLS_DIR", write("not-a-directory", ""))
+	write("home/rust-evaluator-v0.8.0/quint_evaluator", "")
+	write("home/apalache-dist-0.62.4/apalache/lib/apalache.jar", "")
+	write("jre/bin/java", "")
+	return home
+}
+
+// A target that declares the model tools gets their settings with no installer run, each version
+// from its row, and with Java the runtime and Apalache's version too.
+func TestDeclaredToolsAreReadFromTheTargetsVariablesAndRows(t *testing.T) {
+	home := declaredLayout(t)
+	values, err := Tools(context.Background(), t.TempDir(), true, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"QUINT": os.Getenv("QUINT"), "QUINT_VERSION": "0.35.0", "QUINT_HOME": home,
+		"QUINT_EVALUATOR_VERSION": "0.8.0", "JAVA_HOME": os.Getenv("JAVA_HOME"), "APALACHE_VERSION": "0.62.4",
+	}
+	if fmt.Sprint(values) != fmt.Sprint(want) {
+		t.Fatalf("settings %v, want %v", values, want)
+	}
+}
+
+// A declared layout that lacks a file the settings lead to, or a variable, is refused naming it,
+// rather than leaving Quint to fetch what it cannot find.
+func TestDeclaredToolsRefuseAMissingFileOrVariable(t *testing.T) {
+	for _, row := range []struct{ name, remove, unset, want string }{
+		{name: "evaluator", remove: "rust-evaluator-v0.8.0/quint_evaluator", want: "quint_evaluator"},
+		{name: "Apalache", remove: "apalache-dist-0.62.4/apalache/lib/apalache.jar", want: "apalache.jar"},
+		{name: "JAVA_HOME", unset: "JAVA_HOME", want: "JAVA_HOME is unset"},
+		{name: "a row", unset: "APALACHE_ROW", want: "APALACHE_ROW is unset"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			home := declaredLayout(t)
+			if row.remove != "" {
+				if err := os.Remove(filepath.Join(home, row.remove)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row.unset != "" {
+				t.Setenv(row.unset, "")
+			}
+			_, err := Tools(context.Background(), t.TempDir(), true, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), row.want) {
+				t.Fatalf("error %v, want one naming %q", err, row.want)
+			}
+		})
+	}
+	// Without Java, neither the runtime nor Apalache is read.
+	home := declaredLayout(t)
+	t.Setenv("JAVA_HOME", "")
+	if err := os.Remove(filepath.Join(home, "apalache-dist-0.62.4/apalache/lib/apalache.jar")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Tools(context.Background(), t.TempDir(), false, io.Discard); err != nil {
+		t.Fatalf("without Java: %v", err)
+	}
+}
 
 func TestEmptyToolsDirUsesDefault(t *testing.T) {
 	scratch := t.TempDir()
@@ -35,7 +122,6 @@ func TestEmptyToolsDirUsesDefault(t *testing.T) {
 }
 
 func TestToolsDirWithTrailingSeparatorsCreatesPrivateLeaf(t *testing.T) {
-	// Umask is process-wide; this test must not run in parallel.
 	for _, suffix := range []string{"//", "/.", "/./"} {
 		t.Run(suffix, func(t *testing.T) {
 			root := t.TempDir()

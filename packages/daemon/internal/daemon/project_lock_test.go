@@ -29,6 +29,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -688,11 +689,10 @@ func holdCheckOf(test int) (entry string, inLoop, found bool) {
 // daemon's. A stop that begins at serve's end, which cancels no context, stops the check too.
 func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 	t.Parallel()
-	const check = 50 * time.Millisecond
 	for _, row := range []struct {
 		name string
 		// atStop is the row's work at the stop's first step, on a session of its own (observer).
-		atStop func(t *testing.T, project string, observer *pgx.Conn, taken <-chan error, holder int32, exits *atomic.Int32) error
+		atStop func(t *testing.T, project string, observer *pgx.Conn, taken <-chan error, holder int32, exits *atomic.Int32, clock *clocktest.Fake) error
 		// foreignWaits starts a foreign wait for the key before the stop.
 		foreignWaits bool
 		// servesEnd begins the stop by closing the daemon's API listener rather than by its
@@ -702,7 +702,7 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 		heldAtRelease bool
 	}{
 		{name: "a hold another session takes at the stop's first step is not read", foreignWaits: true,
-			atStop: func(t *testing.T, _ string, observer *pgx.Conn, taken <-chan error, holder int32, exits *atomic.Int32) error {
+			atStop: func(t *testing.T, _ string, observer *pgx.Conn, taken <-chan error, holder int32, exits *atomic.Int32, clock *clocktest.Fake) error {
 				if err := endBackend(observer, holder); err != nil {
 					return err
 				}
@@ -715,24 +715,22 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 					return errors.New("the foreign session did not take the key within 10 s of the daemon's session's end")
 				}
 				// The span is the test's subject: no exit may happen over it.
-				if testwait.Holds(3*check, testwait.Poll, func() bool { return exits.Load() != 0 }) {
-					t.Errorf("the daemon called its exit %d times in its stop, want none", exits.Load())
+				clock.Advance(3 * projectLockCheck)
+				if n := exits.Load(); n != 0 {
+					t.Errorf("the daemon called its exit %d times in its stop, want none", n)
 				}
 				return nil
 			}},
 		{name: "at the release the boot is stamped and the hold is the daemon's", heldAtRelease: true},
 		{name: "a stop that begins at serve's end stops the check", servesEnd: true,
-			atStop: func(t *testing.T, project string, observer *pgx.Conn, _ <-chan error, holder int32, _ *atomic.Int32) error {
+			atStop: func(t *testing.T, project string, observer *pgx.Conn, _ <-chan error, holder int32, _ *atomic.Int32, clock *clocktest.Fake) error {
 				if err := endBackend(observer, holder); err != nil {
 					return err
 				}
-				var pid int32
-				var err error
 				// The span is the test's subject: no server session may take the key again over it.
-				if testwait.Holds(3*check, check, func() bool {
-					pid, _, err = readKeyHolder(observer, project)
-					return err != nil || pid != 0
-				}) && err == nil {
+				clock.Advance(3 * projectLockCheck)
+				pid, _, err := readKeyHolder(observer, project)
+				if err == nil && pid != 0 {
 					t.Errorf("server session %d took the key again three checks after the stop's first step, want the check stopped", pid)
 				}
 				return err
@@ -744,6 +742,7 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 			cfg := testConfig(t)
 			observer := databaseSession(t, cfg.PostgresDSN, "legion daemon test observer")
 			foreign := databaseSession(t, cfg.PostgresDSN, foreignHolder)
+			clock := clocktest.New(time.Now())
 			// The steps read the store on sessions of their own, since they run on the daemon's
 			// goroutines while the row reads on its own.
 			stopReader := databaseSession(t, cfg.PostgresDSN, "legion daemon test stop reader")
@@ -754,7 +753,7 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 			var holder atomic.Int32
 			var taken <-chan error
 			o := fakeRuntime(fake.NewRuntime(), &built{})
-			o.projectLockCheck = check
+			o.projectLockClock = clock
 			o.exitProcess = func(int, string) { exits.Add(1) }
 			o.holdStep = func(step string) {
 				var err error
@@ -766,8 +765,10 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 						steps.checkAtStop = entry
 						steps.mu.Unlock()
 					}
-					if row.atStop != nil {
-						err = row.atStop(t, cfg.Project, stopReader, taken, holder.Load(), &exits)
+					if armed := clock.Armed(); len(armed) != 0 {
+						err = fmt.Errorf("the hold's check still has a tick armed for %v at the stop's first step", armed)
+					} else if row.atStop != nil {
+						err = row.atStop(t, cfg.Project, stopReader, taken, holder.Load(), &exits, clock)
 					}
 				case "release":
 					var stopped *time.Time
@@ -805,6 +806,9 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 			})
 			if row.foreignWaits {
 				taken = awaitProjectKey(t, observer, foreign, cfg.Project)
+			}
+			if armed := clock.AwaitArmed(t, "the hold's check to tick on its clock while the daemon serves", 1); len(armed) != 1 || !armed[0].Equal(clock.Now().Add(projectLockCheck)) {
+				t.Fatalf("the hold's clock has %v armed while the daemon serves, want the check's one tick at %s", armed, clock.Now().Add(projectLockCheck))
 			}
 
 			var stopped error

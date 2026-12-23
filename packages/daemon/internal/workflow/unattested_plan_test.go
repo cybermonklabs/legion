@@ -52,7 +52,7 @@ func seedInForce(t *testing.T, pool *pgxpool.Pool, words ...string) {
 // one, changes one (its steps, only its text or only its needs), or takes off the step that
 // attested it. Stored input is taken with one Warn line, event plan_would_refuse, naming each such
 // task and its reason: the version in force given again, and a later version that leaves such a
-// task as the plan in force held it (plan.ChangedTasks does not list it). The controls are a later
+// task as the plan in force held it (plan.CompareTasks does not list it). The controls are a later
 // version that attests the task, and a first plan that attests it, each taken with no line of
 // either. LEGION-208 stands admitted, before its work, and the plan in force, where a row has one,
 // is version 1, which the architect of LEGION-208 gave before this check.

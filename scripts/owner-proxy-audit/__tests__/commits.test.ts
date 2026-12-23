@@ -28,7 +28,6 @@ test("check-shadow fails naming a commit with the session prefix", async () => {
   );
   expect(fromGithub.code).toBe(1);
 
-  // The same check over a repository on disk, whose third commit is a write of the kind.
   const fromGit = await run(shadowArgs(state, writeSnapshot(), ["--git-dir", repo.dir]), {
     records: SHADOW,
   });

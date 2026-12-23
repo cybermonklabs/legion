@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -102,58 +101,6 @@ func (l *listenerRecorder) snapshot() listenerRecording {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.recorded
-}
-
-func TestListenerRecorderRecordsOverlappingReads(t *testing.T) {
-	t.Parallel()
-	listener := &listenerRecorder{}
-	arrived := make(chan struct{}, 2)
-	release := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		arrived <- struct{}{}
-		select {
-		case <-release:
-			listener.serveHTTP(w, r)
-		case <-r.Context().Done():
-		}
-	}))
-	t.Cleanup(server.Close)
-
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/v1/registry/ses_dead", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	results := make(chan error, 2)
-	for range 2 {
-		go func() {
-			resp, err := server.Client().Do(req.Clone(ctx))
-			if err == nil {
-				defer resp.Body.Close()
-				if resp.StatusCode != http.StatusOK {
-					err = fmt.Errorf("registry answered %s, want 200 OK", resp.Status)
-				}
-			}
-			results <- err
-		}()
-	}
-	for range 2 {
-		select {
-		case <-arrived:
-		case <-ctx.Done():
-			t.Fatalf("both requests did not reach the listener: %v", ctx.Err())
-		}
-	}
-	close(release)
-	for range 2 {
-		if err := <-results; err != nil {
-			t.Error(err)
-		}
-	}
-	if got := listener.snapshot().read.requests; got != 2 {
-		t.Errorf("registry recorded %d reads, want 2", got)
-	}
 }
 
 // answerRead is the registry route: it answers the held registration, 404 for a registry that

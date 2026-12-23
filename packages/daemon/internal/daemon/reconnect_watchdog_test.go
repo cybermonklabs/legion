@@ -3,9 +3,8 @@ package daemon
 import (
 	"context"
 	"errors"
-	"log/slog"
+	"fmt"
 	"net"
-	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -14,8 +13,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // fakeConnStatus is reconnectWatchdog's test double for *nats.Conn: a test sets connected and err
@@ -52,6 +49,45 @@ func (c *fakeConnStatus) set(connected bool, err error) {
 	c.connected, c.err = connected, err
 }
 
+type watchdogRig struct {
+	t    *testing.T
+	conn *fakeConnStatus
+	logs *syncBuffer
+	stop context.CancelFunc
+	done chan struct{}
+}
+
+func startWatchdog(t *testing.T, conn *fakeConnStatus) *watchdogRig {
+	t.Helper()
+	ctx, stop := context.WithCancel(t.Context())
+	r := &watchdogRig{t: t, conn: conn, logs: &syncBuffer{}, stop: stop, done: make(chan struct{})}
+	w := &workflowRuntime{log: jsonLogger(r.logs)}
+	go func() {
+		w.reconnectWatchdogWith(ctx, conn, "legion-daemon CAPTURE")
+		close(r.done)
+	}()
+	time.Sleep(defaultReconnectPollInterval / 2)
+	return r
+}
+
+func (r *watchdogRig) poll(n int) {
+	for range n {
+		time.Sleep(defaultReconnectPollInterval)
+	}
+}
+
+func (r *watchdogRig) end() {
+	r.stop()
+	<-r.done
+}
+
+func (r *watchdogRig) warns() []map[string]any {
+	r.t.Helper()
+	return loggedMessages(r.t, r.logs.String(), "NATS has not reconnected")
+}
+
+const pollsToWarn = int(defaultReconnectWarnEvery / defaultReconnectPollInterval)
+
 // The watchdog of a connection ends when the connection closes, with no context to end it: a
 // fresh generation's watchdog is started from its dial with none (workflowRuntime.connect), and
 // the consumers close that connection when the record stops selecting it. A closed connection
@@ -60,25 +96,21 @@ func (c *fakeConnStatus) set(connected bool, err error) {
 // watchdog without its IsClosed exit, under which this row's watchdog never returns.
 func TestReconnectWatchdogEndsWhenItsConnectionCloses(t *testing.T) {
 	t.Parallel()
-	logBuf := &syncBuffer{}
-	w := &workflowRuntime{log: slog.New(slog.NewTextHandler(logBuf, nil)), reconnectPollInterval: 5 * time.Millisecond, reconnectWarnEvery: 20 * time.Millisecond}
-	conn := &fakeConnStatus{connected: true}
-	done := make(chan struct{})
-	go func() {
-		w.reconnectWatchdogWith(context.Background(), conn, "legion-go-CAPTURE-github/RFuDfoOI3HLgXUdIZvZnZx")
-		close(done)
-	}()
-	conn.mu.Lock()
-	conn.connected, conn.closed = false, true
-	conn.mu.Unlock()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatalf("the watchdog of a closed connection was still watching after 5 s; it logged:\n%s", logBuf.String())
-	}
-	if strings.Contains(logBuf.String(), "NATS has not reconnected") {
-		t.Fatalf("the watchdog warned about a connection that closed: %q", logBuf.String())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		r := startWatchdog(t, &fakeConnStatus{connected: true})
+		r.conn.mu.Lock()
+		r.conn.connected, r.conn.closed = false, true
+		r.conn.mu.Unlock()
+		r.poll(1)
+		select {
+		case <-r.done:
+		default:
+			t.Fatalf("the watchdog of a closed connection was still watching a poll after it closed; it logged:\n%s", r.logs.String())
+		}
+		if warns := r.warns(); len(warns) != 0 {
+			t.Fatalf("the watchdog warned about a connection that closed: %v", warns)
+		}
+	})
 }
 
 // A NATS reconnect that keeps failing a non-auth handshake — a server that accepts the TCP
@@ -88,43 +120,22 @@ func TestReconnectWatchdogEndsWhenItsConnectionCloses(t *testing.T) {
 // say nothing while stuck between them. reconnectWatchdog is what gives an operator a periodic
 // signal instead: a warn every reconnectWarnEvery naming the downtime so far and the connection's
 // own LastError, and none at all while connected.
-//
-// The watchdog reads time.NewTicker, time.Now and time.Since itself and no clock.Clock, and this
-// test drives it through fakeConnStatus and a log buffer alone, so it runs in a synctest bubble:
-// each span is on the bubble's clock, and synctest.Sleep returns once the watchdog has handled
-// every tick up to that moment. The first tick after the disconnect starts the downtime and the
-// first tick at warnEvery past it warns, so by warnEvery and two ticks after the disconnect the
-// warn is logged.
 func TestReconnectWatchdogWarnsWhileDisconnectedNotWhileConnected(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		logBuf := &syncBuffer{}
-		log := slog.New(slog.NewTextHandler(logBuf, nil))
-		conn := &fakeConnStatus{connected: true}
-		w := &workflowRuntime{log: log, reconnectPollInterval: 5 * time.Millisecond, reconnectWarnEvery: 20 * time.Millisecond}
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan struct{})
-		go func() { w.reconnectWatchdogWith(ctx, conn, "legion-daemon CAPTURE"); close(done) }()
-
-		synctest.Sleep(40 * time.Millisecond)
-		if strings.Contains(logBuf.String(), "NATS has not reconnected") {
-			t.Fatal("the watchdog warned while connected")
+		r := startWatchdog(t, &fakeConnStatus{connected: true})
+		r.poll(2 * pollsToWarn)
+		if warns := r.warns(); len(warns) != 0 {
+			t.Fatalf("the watchdog warned while connected: %v", warns)
 		}
 
-		conn.set(false, errors.New("nats: protocol exception, INFO not received"))
-		synctest.Sleep(w.reconnectWarnEvery + 2*w.reconnectPollInterval)
-		if !strings.Contains(logBuf.String(), "NATS has not reconnected") {
-			t.Fatalf("the watchdog did not warn %v after the disconnect, warnEvery and two ticks: %q", w.reconnectWarnEvery+2*w.reconnectPollInterval, logBuf.String())
-		}
-		cancel()
-		testwait.ReceiveWithin(t, time.Minute, "the watchdog to return after its cancel", "the watchdog went on watching after its context was cancelled", done)
-
-		msg := logBuf.String()
-		if !strings.Contains(msg, "downtime=") {
-			t.Fatalf("warn log = %q, want it to name the downtime so far", msg)
-		}
-		if !strings.Contains(msg, "protocol exception, INFO not received") {
-			t.Fatalf("warn log = %q, want it to name conn.LastError()", msg)
+		r.conn.set(false, errors.New("nats: protocol exception, INFO not received"))
+		r.poll(1 + pollsToWarn)
+		r.end()
+		warns := r.warns()
+		if len(warns) != 1 || warns[0]["level"] != "WARN" || warns[0]["connection"] != "legion-daemon CAPTURE" ||
+			warns[0]["downtime"] != defaultReconnectWarnEvery.String() || warns[0]["error"] != "nats: protocol exception, INFO not received" {
+			t.Fatalf("the warns after %s disconnected = %v, want one WARN naming the connection, the downtime so far and conn.LastError()", defaultReconnectWarnEvery, warns)
 		}
 	})
 }
@@ -133,110 +144,53 @@ func TestReconnectWatchdogWarnsWhileDisconnectedNotWhileConnected(t *testing.T) 
 // later disconnect waits out its own fresh warnEvery before its first warn, rather than reusing
 // a downtime or a last-warned time left over from the previous disconnect. The connected interval
 // here outlasts warnEvery itself, so a broken reset's leftover clocks would already be overdue the
-// moment the second disconnect begins, and would warn within one poll tick of it — which the
-// no-warn check below would catch. The two outages' errors print as two classes
-// (natsconn.ConnectionClass), which tell their warns apart. Every span is on a synctest bubble's
-// clock, as in TestReconnectWatchdogWarnsWhileDisconnectedNotWhileConnected.
+// moment the second disconnect begins, and would warn within one poll of it. The two outages'
+// errors print as two classes (natsconn.ConnectionClass), which tell their warns apart.
 func TestReconnectWatchdogResetsAfterReconnecting(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		const firstOutage, secondOutage = "nats: no servers available for connection", "connection refused"
-		logBuf := &syncBuffer{}
-		log := slog.New(slog.NewTextHandler(logBuf, nil))
-		conn := &fakeConnStatus{connected: false, err: nats.ErrNoServers}
-		warnEvery := 1200 * time.Millisecond
-		w := &workflowRuntime{log: log, reconnectPollInterval: 5 * time.Millisecond, reconnectWarnEvery: warnEvery}
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan struct{})
-		go func() { w.reconnectWatchdogWith(ctx, conn, "legion-daemon CAPTURE"); close(done) }()
-
-		synctest.Sleep(warnEvery + 2*w.reconnectPollInterval)
-		if !strings.Contains(logBuf.String(), firstOutage) {
-			t.Fatalf("the watchdog did not warn about the first outage within warnEvery and two ticks: %q", logBuf.String())
-		}
-		conn.set(true, nil)
-		synctest.Sleep(3 * warnEvery / 2)
-		logBuf.Reset()
-		conn.set(false, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED})
-
-		// With a broken reset, disconnectedSince and warnedAt would still be the first outage's —
-		// already more than warnEvery stale by now — so the very next poll tick would warn. A
-		// quarter of warnEvery is many poll ticks (poll interval is 5ms here), long enough to catch
-		// that.
-		synctest.Sleep(warnEvery / 4)
-		if strings.Contains(logBuf.String(), secondOutage) {
-			t.Fatalf("warned about the second outage before its own fresh warnEvery elapsed (the reset is broken): %q", logBuf.String())
+		r := startWatchdog(t, &fakeConnStatus{err: nats.ErrNoServers})
+		r.poll(1 + pollsToWarn)
+		if warns := r.warns(); len(warns) != 1 || warns[0]["error"] != nats.ErrNoServers.Error() {
+			t.Fatalf("the warns about the first outage = %v, want one naming %q", warns, nats.ErrNoServers)
 		}
 
-		synctest.Sleep(warnEvery + 2*w.reconnectPollInterval)
-		msg := logBuf.String()
-		if !strings.Contains(msg, secondOutage) {
-			t.Fatalf("the watchdog did not warn about the second outage once its own warnEvery elapsed: %q", msg)
+		r.conn.set(true, nil)
+		r.poll(3 * pollsToWarn / 2)
+		r.conn.set(false, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED})
+		r.poll(pollsToWarn)
+		if warns := r.warns(); len(warns) != 1 {
+			t.Fatalf("the watchdog warned again before the second outage's own fresh warnEvery elapsed (the reset is broken): %v", warns)
 		}
-		match := reconnectDowntimeRe.FindStringSubmatch(msg)
-		if match == nil {
-			t.Fatalf("warn log = %q, want a parseable downtime=", msg)
+
+		r.poll(1)
+		r.end()
+		warns := r.warns()
+		if len(warns) != 2 || !strings.Contains(fmt.Sprint(warns[1]["error"]), "connection refused") || warns[1]["downtime"] != defaultReconnectWarnEvery.String() {
+			t.Fatalf("the warns = %v, want a second naming connection refused at a downtime of %s, counted from the second disconnect alone", warns, defaultReconnectWarnEvery)
 		}
-		downtime, err := time.ParseDuration(match[1])
-		if err != nil {
-			t.Fatalf("parse downtime %q: %v", match[1], err)
-		}
-		// Counted from the second disconnect alone, downtime is close to warnEvery. Counted
-		// cumulatively from the first disconnect (connected interval included, as a broken reset
-		// would), it would be well over twice that.
-		if downtime >= 2*warnEvery {
-			t.Fatalf("second outage's downtime = %v, want close to warnEvery (%v), not cumulative since the first outage began", downtime, warnEvery)
-		}
-		cancel()
-		testwait.ReceiveWithin(t, time.Minute, "the watchdog to return after its cancel", "the watchdog went on watching after its context was cancelled", done)
 	})
 }
-
-var reconnectDowntimeRe = regexp.MustCompile(`downtime=(\S+)`)
 
 // A watchdog that warned on the very first poll after a disconnect — downtime=0s, rounded down
 // from whatever the poll interval happened to be — would be close to as noisy as nats.go's own
 // default 2s reconnect wait: the deep review measured about one ordinary reconnect in five
 // tripping it. The first warn must wait for the downtime itself to reach warnEvery, exactly as
 // pollHoldReleaseWith holds its own first warn for holdWarnAfter, then warn every warnEvery after.
-// Every span is on a synctest bubble's clock, as in
-// TestReconnectWatchdogWarnsWhileDisconnectedNotWhileConnected.
 func TestReconnectWatchdogWarnsOnlyOnceDowntimeReachesWarnEvery(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		logBuf := &syncBuffer{}
-		log := slog.New(slog.NewTextHandler(logBuf, nil))
-		conn := &fakeConnStatus{connected: true}
-		warnEvery := 1200 * time.Millisecond
-		w := &workflowRuntime{log: log, reconnectPollInterval: 50 * time.Millisecond, reconnectWarnEvery: warnEvery}
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan struct{})
-		go func() { w.reconnectWatchdogWith(ctx, conn, "legion-daemon CAPTURE"); close(done) }()
-
-		conn.set(false, errors.New("handshake failure"))
-		synctest.Sleep(warnEvery / 2)
-		if strings.Contains(logBuf.String(), "NATS has not reconnected") {
-			t.Fatalf("warned before downtime reached warnEvery: %q", logBuf.String())
+		r := startWatchdog(t, &fakeConnStatus{connected: true})
+		r.conn.set(false, errors.New("handshake failure"))
+		r.poll(pollsToWarn)
+		if warns := r.warns(); len(warns) != 0 {
+			t.Fatalf("warned before downtime reached warnEvery: %v", warns)
 		}
 
-		synctest.Sleep(warnEvery + 2*w.reconnectPollInterval)
-		if !strings.Contains(logBuf.String(), "NATS has not reconnected") {
-			t.Fatalf("the watchdog did not warn once downtime reached warnEvery: %q", logBuf.String())
-		}
-		cancel()
-		testwait.ReceiveWithin(t, time.Minute, "the watchdog to return after its cancel", "the watchdog went on watching after its context was cancelled", done)
-
-		msg := logBuf.String()
-		match := reconnectDowntimeRe.FindStringSubmatch(msg)
-		if match == nil {
-			t.Fatalf("warn log = %q, want a parseable downtime=", msg)
-		}
-		downtime, err := time.ParseDuration(match[1])
-		if err != nil {
-			t.Fatalf("parse downtime %q: %v", match[1], err)
-		}
-		if downtime < time.Second {
-			t.Fatalf("first warn's downtime = %v (logged %q), want >= warnEvery (%v) — a downtime this low means it warned near the first poll, not once downtime reached warnEvery", downtime, match[1], warnEvery)
+		r.poll(1)
+		r.end()
+		if warns := r.warns(); len(warns) != 1 || warns[0]["downtime"] != defaultReconnectWarnEvery.String() {
+			t.Fatalf("the warns once downtime reached warnEvery = %v, want one at a downtime of %s", warns, defaultReconnectWarnEvery)
 		}
 	})
 }
