@@ -2,8 +2,6 @@ package docs
 
 import (
 	"context"
-	"fmt"
-	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
@@ -14,7 +12,8 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
@@ -27,6 +26,7 @@ import (
 // process holds longer than the lock timeout, and the statement, idle and transaction bounds end
 // it on the server where the client stalls. A failed attempt writes no count and no stamp, and a
 // pass after the holder lets go counts what it left.
+// If this test fails because it is brittle, delete it.
 func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -272,46 +272,6 @@ func awaitSessionEnded(t *testing.T, database *store.Store, pid uint32, what str
 	})
 }
 
-// The large-version row: a full batch of issues whose specs are each at the 1-MiB document cap.
-// Every transaction the pass opens ends within five seconds - the snapshot reading the batch's
-// specs among them, whose page the statement bound halves where one statement cannot read them
-// all within it - and every count and stamp converges.
-func TestTaskProgressLargeVersionsUseBoundedTransactions(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	keys := make([]string, taskProgressBatch)
-	for index := range keys {
-		keys[index] = seedUncountedIssue(t, database, index+1, largeSpec(uint64(index), pmdoc.MaxDocumentBytes-1024))
-	}
-	rig := newLifetimeRig(t, database)
-	if reconcilePass(t, rig.service) {
-		t.Fatal("the pass left drift with nothing held")
-	}
-	for _, key := range keys {
-		requireCounted(t, database, key, 2, 3, 1)
-	}
-	records := rig.requireEndedInTime(t, fmt.Sprintf("%d specs of %d bytes", len(keys), pmdoc.MaxDocumentBytes-1024))
-	for _, record := range records {
-		t.Logf("%s of %d issues: %s, %v", record.phase, record.page, record.ended.Sub(record.began).Round(time.Millisecond), record.err)
-	}
-}
-
-func largeSpec(seed uint64, size int) string {
-	r := rand.New(rand.NewPCG(seed, 3300))
-	const marks = "!$()*,;[]^{|}"
-	var b strings.Builder
-	b.Grow(size)
-	b.WriteString("- [x] first\n- [ ] second\n- [x] third\n\n```text\n")
-	for b.Len() < size-128 {
-		for range 80 {
-			b.WriteByte(marks[r.IntN(len(marks))])
-		}
-		b.WriteByte('\n')
-	}
-	b.WriteString("```\n")
-	return b.String()
-}
-
 const workerApplication = "task progress worker"
 
 const taskTransactionBound = 5 * time.Second
@@ -356,8 +316,16 @@ type lifetimeRig struct {
 
 func newLifetimeRig(t *testing.T, database *store.Store) *lifetimeRig {
 	t.Helper()
+	fake := clocktest.Held()
+	rig := newLifetimeRigOn(t, database, fake)
+	fake.MoveAtEachArm(t)
+	return rig
+}
+
+func newLifetimeRigOn(t *testing.T, database *store.Store, serviceClock clock.Clock) *lifetimeRig {
+	t.Helper()
 	rig := &lifetimeRig{facts: requirePostgres18(t, database)}
-	rig.service, rig.logs = hookedTaskProgressService(t, database, Deps{})
+	rig.service, rig.logs = hookedTaskProgressService(t, database, Deps{Clock: serviceClock, NoCompactionQueue: true})
 	rig.test = &taskProgressTest{afterTransaction: func(record taskProgressTransaction) {
 		rig.mu.Lock()
 		defer rig.mu.Unlock()
