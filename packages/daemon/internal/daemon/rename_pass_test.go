@@ -1266,14 +1266,11 @@ func TestFlowReadingCountsKeptRunsUnderConfirmedRepositoryName(t *testing.T) {
 		t.Helper()
 		var readings []record.FlowReading
 		r.write(func(ctx context.Context, tx pgx.Tx) error {
-			runs, err := r.records.FlowRunsTx(ctx, tx, r.issue.Project, r.now)
-			if err != nil {
-				return err
-			}
-			readings, err = r.records.FlowReadingsTx(ctx, tx, r.issue.Project, r.now, runs, map[string][]string{
+			_, result, err := r.records.FlowReadingsTx(ctx, tx, r.issue.Project, r.now, map[string][]string{
 				renameFrom: {"merges-before-record", "reconcile-owed"},
 				renameTo:   {"reconcile-owed", "repository-change-pending"},
 			})
+			readings = result
 			return err
 		})
 		return readings

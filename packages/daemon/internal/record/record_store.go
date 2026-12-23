@@ -16,8 +16,7 @@ import (
 // atomically deduplicate an event, update the record, and enqueue all of its effects.
 type Store interface {
 	InitFlowBoot(ctx context.Context, tx pgx.Tx, project string, at time.Time) error
-	FlowRunsTx(ctx context.Context, tx pgx.Tx, project string, at time.Time) ([]FlowRun, error)
-	FlowReadingsTx(ctx context.Context, tx pgx.Tx, project string, at time.Time, runs []FlowRun, unknown map[string][]string) ([]FlowReading, error)
+	FlowReadingsTx(ctx context.Context, tx pgx.Tx, project string, at time.Time, unknown map[string][]string) ([]FlowRun, []FlowReading, error)
 	OpenFlowRun(ctx context.Context, tx pgx.Tx, issue Issue, at time.Time, by string, holdsSlot bool) error
 	EndFlowRun(ctx context.Context, tx pgx.Tx, issue Issue, at time.Time, by string) error
 	EndTreeFlowRuns(ctx context.Context, tx pgx.Tx, root Issue, at time.Time, by string) error

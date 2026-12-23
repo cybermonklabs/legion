@@ -43,14 +43,19 @@ type FlowReading struct {
 	Reasons   []string `json:"reasons"`
 }
 
-func (s *Postgres) FlowReadingsTx(ctx context.Context, tx pgx.Tx, project string, at time.Time, runs []FlowRun, unknown map[string][]string) ([]FlowReading, error) {
+// FlowReadingsTx uses one repository mapping for the run rows and the counts they explain.
+func (s *Postgres) FlowReadingsTx(ctx context.Context, tx pgx.Tx, project string, at time.Time, unknown map[string][]string) ([]FlowRun, []FlowReading, error) {
+	runs, err := s.FlowRunsTx(ctx, tx, project, at)
+	if err != nil {
+		return nil, nil, err
+	}
 	repos, err := FlowRepositoriesTx(ctx, tx, project, at)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	names, err := flowRepoNamesTx(ctx, tx, project)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	current := func(repo string) string {
 		if len(names) != 0 {
@@ -68,9 +73,14 @@ func (s *Postgres) FlowReadingsTx(ctx context.Context, tx pgx.Tx, project string
 		reading.Reasons = append(reading.Reasons, unknown[repo]...)
 		counts[name] = reading
 	}
-	for _, run := range runs {
+	for i := range runs {
+		run := &runs[i]
+		run.Repo = current(run.Repo)
+		if run.DeliveryRepo != nil {
+			*run.DeliveryRepo = current(*run.DeliveryRepo)
+		}
 		if run.Repo != "" && !run.BeganAt.After(at) && (run.EndedAt == nil || run.EndedAt.After(at)) {
-			repo := current(run.Repo)
+			repo := run.Repo
 			reading := counts[repo]
 			reading.Repo = repo
 			reading.InFlight++
@@ -78,7 +88,7 @@ func (s *Postgres) FlowReadingsTx(ctx context.Context, tx pgx.Tx, project string
 		}
 		if run.DeliveryRepo != nil && *run.DeliveryRepo != "" && run.DeliveredAt != nil &&
 			run.DeliveredAt.After(at.Add(-FlowDeliveryWindow)) && !run.DeliveredAt.After(at) {
-			repo := current(*run.DeliveryRepo)
+			repo := *run.DeliveryRepo
 			reading := counts[repo]
 			reading.Repo = repo
 			reading.Delivered++
@@ -95,7 +105,7 @@ func (s *Postgres) FlowReadingsTx(ctx context.Context, tx pgx.Tx, project string
 		reading.Reasons = slices.Compact(reading.Reasons)
 		readings = append(readings, reading)
 	}
-	return readings, nil
+	return runs, readings, nil
 }
 
 func flowRepoNamesTx(ctx context.Context, tx pgx.Tx, project string) (map[string]string, error) {

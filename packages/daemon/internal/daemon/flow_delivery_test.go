@@ -35,11 +35,7 @@ func TestFlowDeliveryAtRecordedOutcome(t *testing.T) {
 		got := 0
 		r.write(func(ctx context.Context, tx pgx.Tx) error {
 			at := r.now.Add(row.age)
-			runs, err := r.records.FlowRunsTx(ctx, tx, r.issue.Project, at)
-			if err != nil {
-				return err
-			}
-			readings, err := r.records.FlowReadingsTx(ctx, tx, r.issue.Project, at, runs, nil)
+			_, readings, err := r.records.FlowReadingsTx(ctx, tx, r.issue.Project, at, nil)
 			if err != nil {
 				return err
 			}
