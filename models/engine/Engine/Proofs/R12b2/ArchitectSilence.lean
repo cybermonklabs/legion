@@ -143,6 +143,7 @@ theorem bootedSilentReplacement (merge : OpaqueMerge.State) :
   have replacement : RuleRunner.Step Original (replacementCut merge) .daemon (.replaceSilent 9 3) _ :=
     .replaceSilent _ 9 3 owed {} 1 rfl rfl rfl ⟨row, rfl, rfl, Or.inl rfl⟩ ⟨rfl, rfl⟩ rfl noWait
       (Or.inl ⟨1, rfl, rfl, Nat.le_refl 2⟩) rfl
+      (Or.inl ⟨⟨row, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩)
   refine ⟨atDeadline merge, replacementCut merge, _, ⟨9, owed, 3⟩, ?_, rfl, ⟨rfl, rfl⟩, Nat.le_refl 1,
     nudgeStep merge, deliverStep merge, tickStep rfl rfl rfl rfl, replacement, rfl, ?_⟩
   · exact .next (.next (Cascade.architectReadyFromBoot merge) (openStep merge)) (tickStep rfl rfl rfl rfl)

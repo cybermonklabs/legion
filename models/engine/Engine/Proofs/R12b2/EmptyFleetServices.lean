@@ -251,7 +251,7 @@ private theorem noSelectedTimed {v s t e event p} (empty : NoQueuedNativeWork s)
       change False ∨ False at no <;> exact no.elim id id
   case duties =>
     cases ‹NativeDuties.Event›
-    case delivery => cases ‹NativeDuties.Duty›
+    all_goals try (cases ‹NativeDuties.Duty›)
     all_goals try (change (none : Option TimedFleet.Event) = some event at label; cases label)
     all_goals cases Option.some.inj label
     all_goals rcases handler with ⟨_, no⟩ | ⟨_, no⟩ <;>
