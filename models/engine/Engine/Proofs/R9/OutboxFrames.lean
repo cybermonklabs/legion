@@ -83,10 +83,13 @@ private theorem workReplyFrame {s : Fleet.State} {t : WorkState} {p a}
     refine ⟨fun _ _ h => h, fun _ _ h => h, fun _ _ _ h => Or.inl h, ?_⟩
     intro asked payload known openReq
     by_cases same : asked = transport
-    · subst asked
-      rw [fresh] at known
+    · change s.work.requests asked = some payload at known
+      rw [same, fresh] at known
       cases known
-    · exact Or.inl (by simpa [Fleet.State.applyWork, WorkState.rejectDecision, put, same] using openReq)
+    · apply Or.inl
+      change put s.workReplies transport (some .preconditionFailed) asked = none
+      rw [put, ite_eq_right same]
+      exact openReq
   all_goals
     expose_names
     refine ⟨fun _ _ h => h, fun _ _ h => h, fun _ _ _ h => Or.inl h, ?_⟩
@@ -307,9 +310,12 @@ private theorem replyTimedStep {s t : RuleRunner.State} {part event label}
       rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with step | ⟨_, obs⟩
       · exact step
       · exact (replyObservationImpossible kind obs).elim
-  · cases move
-    cases ‹GapControls.Step _ _ _ _ _›
-    assumption
+    | dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
+  · cases move with
+    | gap =>
+      cases ‹GapControls.Step _ _ _ _ _›
+      assumption
+    | gapDropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
 
 private theorem selectedReplyTimed (r : Runner Original) (n : Nat) {label : TimedFleet.Event}
     (kind : ReplyLabel label) (seen : Seen r n label) :

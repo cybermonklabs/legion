@@ -97,8 +97,12 @@ private theorem answerStepSource {s t : RuleRunner.State} {ask owed : Nat} {owne
     cases move
     expose_names
     exact ⟨a, ⟨a.key, s.fleet.now, s.fleet.now + s.fleet.startLimit⟩, by assumption,
-      by simp [NativeDuties.State.markSource, put], by simp [NativeDuties.recordAnswer,
-        NativeDuties.openOwed, NativeDuties.withOwed, NativeDuties.withDispatch, put], rfl⟩
+      by
+        change put s.native.duties.sources owed (some (.answer ask, a.key)) owed = _
+        simp [put],
+      by
+        change put (world s).dispatch.obligations owed (some ⟨a.key, s.fleet.now, s.fleet.now + s.fleet.startLimit⟩) owed = _
+        simp [put], rfl⟩
 
 /-- An answered accepted ask gets its exact source and immutable work row
 from Dispatch's typed answer event, not from a projected witness parameter. -/
@@ -127,8 +131,8 @@ theorem answeredAskHasSource (r : Runner Original) (input : InputTrace) (boot : 
       rw [policy] at actual
       obtain ⟨exactAsk, record, exactFound, source, debt, belongs⟩ := answerStepSource actual
       exact ⟨owed, exactAsk, record, frame.1 _ _ exactFound, source, debt, belongs⟩
-    | some unit =>
-      cases unit
+    | some response =>
+      cases response
       obtain ⟨owed, payload, record, found, source, debt, belongs⟩ := ih before
       exact ⟨owed, payload, record, frame.1 _ _ found, extendsSourcesAt r k _ _ source,
         frame.2.2 _ _ debt, belongs⟩

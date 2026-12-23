@@ -27,6 +27,7 @@ private theorem launchFleetUsesGrowth {s t : RuleRunner.State} {p e}
   | fleet move keeps free ordinary parent native drain => exact .fleet _ move keeps free ordinary parent native drain
   | admission move keeps free ordinary parent native drain => exact .admission _ move keeps free ordinary parent native drain
   | parent move keeps free ordinary native drain => exact .parent _ move keeps free ordinary native drain
+  | dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
 
 private theorem launchEligibilityUsesGrowth {s t : RuleRunner.State} {p verdict}
     (edge : RuleRunner.Step Original s p (.eligibility verdict) t) : RuleRunner.Step growing s p (.eligibility verdict) t := by
@@ -678,7 +679,7 @@ private theorem offRootDrainAbsent (merge : OpaqueMerge.State) (sample issue : N
     simp [put, different]
   unfold NativeDrain.State.ledger
   rw [empty]
-  cases saved : (NativeDrain.world (lateTailState merge sample).fleet).dispatch.issues issue <;> simp [saved]
+  cases (NativeDrain.world (lateTailState merge sample).fleet).dispatch.issues issue <;> simp
 
 private theorem offeredConclusionPhase {s t : RuleRunner.State} {issue epoch : Nat} {e : NativeDrain.Event}
     (same : (∃ target, e = .finishSwitch issue epoch target) ∨ e = .abortSwitch issue epoch)
@@ -963,9 +964,9 @@ private theorem tailOnlyRecordedGrant (merge : OpaqueMerge.State) (sample : Nat)
     | succ k prior =>
       intro req recorded
       cases req <;> exact prior _ recorded
-  intro req
-  unfold lateTailState
-  split <;> cases req <;> exact stages (sample / 3) _
+  intro req recorded
+  unfold lateTailState at recorded
+  split at recorded <;> cases req <;> exact stages (sample / 3) _ recorded
 
 theorem growingLateTailSenderFair (merge : OpaqueMerge.State) (sender : RuleRunner.SenderState)
     (settled : sender.reply (.grant 3) ≠ none)
@@ -1011,7 +1012,8 @@ theorem growingLateTailEnvoyFair (merge : OpaqueMerge.State) (sender : RuleRunne
     (settled : sender.reply (.grant 3) ≠ none)
     (wireEmpty : ∀ req, sender.offered req = none ∧ sender.arrived req = none ∧ sender.expired req = none) :
     EnvoyService (growingLateTail merge sender) := by
-  have senderService := growingLateTailSenderFair merge sender settled wireEmpty
+  let senderService {owner action} (need : FairContinuation.SenderNeed owner action) :=
+    growingLateTailSenderFair merge sender settled wireEmpty need
   refine ⟨?_, ?_, ?_, fun req => ⟨senderService (.offer req), senderService (.arrive req), senderService (.receive req)⟩⟩
   · intro id n available
     obtain ⟨m, _, _, _, rfl, actual, _⟩ := available n (Nat.le_refl _)

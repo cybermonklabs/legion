@@ -23,20 +23,24 @@ private theorem parentEnqueueLabel {e : RuleRunner.Event} {key : ParentDutyKey}
     | delivery duty attempt => cases duty <;> cases label
     | _ => cases label
 
-private theorem parentEnvelopeAtStep {rules : Rules} {s t : RuleRunner.State} {p e key limits}
-    (step : RuleRunner.Step rules s p e t) (config : s.native.limits = some limits)
+private theorem parentEnvelopeAtStep {s t : RuleRunner.State} {p e key limits}
+    (step : RuleRunner.Step Original s p e t) (config : s.native.limits = some limits)
     (event : timedEvent e = some (enqueue key)) :
     NativeTiming.parentEnvelope s.fleet t.fleet key limits := by
-  have envelope {out : TimedFleet.State} (allowed : rules.permitsNativeFleet s (enqueue key) out) :
+  have envelope {out : TimedFleet.State} (allowed : Original.permitsNativeFleet s (enqueue key) out) :
       NativeTiming.parentEnvelope s.fleet out key limits := by
-    have fine : rules.allowsNormal s.native ∧ NativeTiming.parentEnvelope s.fleet out key limits := by
+    have fine : Original.allowsNormal s.native ∧ NativeTiming.parentEnvelope s.fleet out key limits := by
       simpa only [RuleRunner.Rules.permitsNativeFleet, config, enqueue] using allowed
     exact fine.2
   rcases parentEnqueueLabel event with rfl | rfl
-  · cases step <;> exact envelope (by assumption)
-  · cases step
-    exact envelope (by simpa only [RuleRunner.Rules.permitsNativeGap, config] using
-      (‹rules.permitsNativeGap s (.fleet (enqueue key)) _›))
+  · cases step <;> first
+      | exact envelope (by assumption)
+      | cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
+  · cases step with
+    | gap =>
+      exact envelope (by simpa only [RuleRunner.Rules.permitsNativeGap, config] using
+        (‹Original.permitsNativeGap s (.fleet (enqueue key)) _›))
+    | gapDropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
 
 /-- A recorded parent admission timer uses the boot limits, current relation,
 held slot, and the runner's sampled clock, including at an enqueue across a gap. -/
@@ -48,6 +52,8 @@ theorem certifiedParentTimerSafe (r : Runner Original) (input : InputTrace)
     intro sender wrong
     rw [wrong] at seen
     cases seen)
+  have policy : r.policy n = Original := by simp [Runner.policy]
+  rw [policy] at actual
   have native := parentEnvelopeAtStep actual ((r.configurationIsImmutable n).trans configured) seen
   cases stored : (fleet (r.state (n + 1))).engine.pending key with
   | none => exact (written stored).elim

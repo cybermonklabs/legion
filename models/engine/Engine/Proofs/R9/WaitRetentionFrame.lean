@@ -125,7 +125,11 @@ private theorem nativeRetainsRegistration {s t : RuleRunner.State} {p e}
     cases move <;> first
       | exact unchangedRegistration rfl
       | exact gapRegistrationRoute (by assumption) issue ask
-      | exact routesRegistration (by intro impossible; cases impossible) (timedRetainsRegistration (by assumption) issue ask)
+    case endObsolete i id t online older actual =>
+      exact routesRegistration
+        (b := timedEvent (.gap (.endObsolete id)) = some (wakeLabel issue))
+        (by intro impossible; cases impossible)
+        (timedRetainsRegistration actual issue ask)
   case parent =>
     rcases ParentCapacityControls.originalMoves (by assumption) with actual | ⟨_, observed⟩
     · exact ordinaryRegistrationRoute actual issue ask

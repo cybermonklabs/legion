@@ -143,8 +143,8 @@ private theorem retentionEntryOrigin {s t : RuleRunner.State} {p event}
     case retain =>
       expose_names
       by_cases same : (query, deadline) = (id, owed.deadline)
-      · have sameId := congrArg Prod.fst same
-        have sameClock := congrArg Prod.snd same
+      · have sameId : query = id := congrArg Prod.fst same
+        have sameClock : deadline = owed.deadline := congrArg Prod.snd same
         subst query
         have exactRecord : record = prior := by
           have changed : (some record : Option NativeTiming.RetentionRecord) = some prior := by
