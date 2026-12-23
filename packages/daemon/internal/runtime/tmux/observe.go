@@ -52,24 +52,24 @@ func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, erro
 	return out, nil
 }
 
-type failedTmuxStopStore interface {
+type pendingTmuxStopStore interface {
 	PendingTmuxStops(context.Context, string) ([]runtime.Locator, error)
 	ClearPendingTmuxStop(context.Context, runtime.Locator) error
 }
 
-// ReplayFailedTmuxStops finishes write-first stops whose claim no longer holds
+// ReplayPendingTmuxStops finishes write-first stops whose claim no longer holds
 // the active locator. Stop verifies the old pane before journaling revocation.
-func (r *Runtime) ReplayFailedTmuxStops(ctx context.Context, project string, store failedTmuxStopStore) error {
+func (r *Runtime) ReplayPendingTmuxStops(ctx context.Context, project string, store pendingTmuxStopStore) error {
 	stops, err := store.PendingTmuxStops(ctx, project)
 	if err != nil {
-		return fmt.Errorf("read failed tmux stops: %w", err)
+		return fmt.Errorf("read pending tmux stops: %w", err)
 	}
 	var failures []error
 	for _, loc := range stops {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		err := r.stopFailedTmuxLaunch(ctx, loc)
+		err := r.stopRecordedTmuxLaunch(ctx, loc)
 		if err == nil {
 			err = store.ClearPendingTmuxStop(ctx, loc)
 		}

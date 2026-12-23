@@ -36,7 +36,7 @@ func upsertClaimAndWork(ctx context.Context, tx pgx.Tx, c supervise.Claim) error
 	if err := upsertClaim(ctx, tx, c); err != nil {
 		return err
 	}
-	if loc := c.TmuxStopOnWrite; loc != nil {
+	for _, loc := range c.TmuxStopsOnWrite {
 		if loc.Claim != c.Token || loc.Runtime != runtime.RuntimeTmux || loc.GitHubEnrollmentID == "" {
 			return fmt.Errorf("claim %s has an invalid pending tmux stop", c.Token)
 		}

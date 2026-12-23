@@ -1700,8 +1700,8 @@ func (s *Store) ClearGitHubRoleEnd(ctx context.Context, token claim.Token, end s
 	return err
 }
 
-// PendingTmuxStops returns exact locators kept by failed claims that no longer
-// hold their pane in the active locator.
+// PendingTmuxStops returns exact locators retained by claim writes that end
+// their pane before the runtime has confirmed its stop.
 func (s *Store) PendingTmuxStops(ctx context.Context, project string) ([]runtime.Locator, error) {
 	rows, err := s.pool.Query(ctx, `select locator from pending_tmux_stops
 		where project = $1 order by enrollment_id`, project)

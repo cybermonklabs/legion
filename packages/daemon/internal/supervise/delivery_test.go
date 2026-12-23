@@ -324,7 +324,7 @@ func TestFailedTmuxClaimWritesExactStopWithClearedLocator(t *testing.T) {
 	if got.Locator != nil || got.State != StateFailed {
 		t.Fatalf("failure did not clear the locator: %+v", got.Locator)
 	}
-	if !reflect.DeepEqual(got.TmuxStopOnWrite, &want) {
+	if !reflect.DeepEqual(got.TmuxStopsOnWrite, []runtime.Locator{want}) {
 		t.Fatal("the failure write did not carry its exact tmux stop locator")
 	}
 }

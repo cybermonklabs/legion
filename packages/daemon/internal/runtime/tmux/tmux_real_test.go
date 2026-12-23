@@ -673,16 +673,31 @@ func (r *rig) newRuntime(adjust ...func(*Options)) *Runtime {
 
 func TestTmuxRevokesStoppedLaunchAfterRuntimeRestart(t *testing.T) {
 	t.Parallel()
-	testTmuxRevokesStoppedLaunchAfterRuntimeRestart(t, nil)
+	testTmuxRevokesStoppedLaunchAfterRuntimeRestart(t, nil, false)
 }
 
 func TestTmuxRevokesStoppedLaunchAfterWriteFirstCrash(t *testing.T) {
 	t.Parallel()
 	testdb.RequireUnderBazel(t)
-	testTmuxRevokesStoppedLaunchAfterRuntimeRestart(t, testpg.CloneStore(t, "legion_tmux_test"))
+	testTmuxRevokesStoppedLaunchAfterRuntimeRestart(t, testpg.CloneStore(t, "legion_tmux_test"), false)
 }
 
-func testTmuxRevokesStoppedLaunchAfterRuntimeRestart(t *testing.T, st *store.Store) {
+func TestTmuxRevokesStoppedLaunchAfterWorkerExitCrash(t *testing.T) {
+	t.Parallel()
+	testdb.RequireUnderBazel(t)
+	testTmuxRevokesStoppedLaunchAfterRuntimeRestart(t, testpg.CloneStore(t, "legion_tmux_test"), true)
+}
+
+type crashBeforeTmuxReleaseJournal struct {
+	runtime.Runtime
+	release func(runtime.Known) error
+}
+
+func (r crashBeforeTmuxReleaseJournal) Release(_ context.Context, k runtime.Known) error {
+	return r.release(k)
+}
+
+func testTmuxRevokesStoppedLaunchAfterRuntimeRestart(t *testing.T, st *store.Store, workerExit bool) {
 	t.Helper()
 	const oldID = "01234567-89ab-4cde-8123-0123456789ab"
 	const newID = "12345678-9abc-4def-8123-0123456789ab"
@@ -838,6 +853,49 @@ func testTmuxRevokesStoppedLaunchAfterRuntimeRestart(t *testing.T, st *store.Sto
 		if _, err := os.Stat(paneuser.GitHubLaunchKeyPath(r.stateDir, oldID)); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("suspend did not remove the old launch key: %v", err)
 		}
+	} else if workerExit {
+		c := supervise.Claim{
+			Token: old.Claim, Project: r.project, Tree: "ACME-1", Issue: "ACME-1", Role: claim.RoleTester,
+			TreeEpoch: 1, Generation: 1, State: supervise.StateIdle, Locator: &old, Session: "exit-crash-fixture",
+		}
+		if err := st.PutClaim(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		releases := 0
+		rt := crashBeforeTmuxReleaseJournal{Runtime: r.rt, release: func(k runtime.Known) error {
+			releases++
+			got, found, err := st.ReadClaim(ctx, c.Token)
+			if err != nil || !found || got.State != supervise.StateRetired || got.Locator != nil {
+				t.Fatalf("release ran before committing retirement: found=%t state=%q locator=%v err=%v", found, got.State, got.Locator, err)
+			}
+			if !reflect.DeepEqual(k.Locator, &old) {
+				t.Fatalf("release used the wrong pane locator: %+v", k.Locator)
+			}
+			r.mustTmux("new-session", "-d", "-s", "crash-guard")
+			r.mustTmux("kill-pane", "-t", old.Tmux.Pane)
+			if panes := r.mustTmux("list-panes", "-a", "-F", "#{pane_id}"); slices.Contains(strings.Fields(panes), old.Tmux.Pane) {
+				t.Fatalf("old pane %s survived the kill", old.Tmux.Pane)
+			}
+			return context.Canceled // The process died before the runtime could record the revoke.
+		}}
+		m, err := supervise.NewMachine(ctx, supervise.Deps{
+			Runtime: rt, Conns: r.rt.conns, Store: st, Clock: supervise.RealClock{}, PluginContract: 1,
+			Limits: supervise.Limits{LaunchFailures: 1, PromptFailures: 1, PromptRetires: 1},
+			Timeouts: supervise.Timeouts{Boot: time.Second, RPC: time.Second, Probe: time.Second,
+				Stop: time.Second, LaunchBackoff: time.Second, RegistrationIntervals: 1},
+		}, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Handle(ctx, supervise.RequestExit{Claim: c.Token, Generation: c.Generation, Session: c.Session}); err != nil {
+			t.Fatal(err)
+		}
+		if releases != 1 {
+			t.Fatalf("runtime received %d releases, want one", releases)
+		}
+		if _, err := os.Stat(journalEntry); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the crash should leave no revocation journal entry: %v", err)
+		}
 	} else {
 		c := supervise.Claim{
 			Token: old.Claim, Project: r.project, Tree: "ACME-1", Issue: "ACME-1", Role: claim.RoleTester,
@@ -850,14 +908,14 @@ func testTmuxRevokesStoppedLaunchAfterRuntimeRestart(t *testing.T, st *store.Sto
 		c.FailureCause, c.FailedAt = supervise.CauseProviderError, r.clock.Now()
 		wrong := old
 		wrong.Incarnation = ""
-		c.TmuxStopOnWrite = &wrong
+		c.TmuxStopsOnWrite = []runtime.Locator{wrong}
 		if err := st.PutClaim(ctx, c); err == nil {
 			t.Fatal("committed a failed claim with an invalid stop locator")
 		}
 		if got, found, err := st.ReadClaim(ctx, c.Token); err != nil || !found || !reflect.DeepEqual(got.Locator, &old) {
 			t.Fatalf("refused stop also cleared the active locator: %+v, %t, %v", got.Locator, found, err)
 		}
-		c.TmuxStopOnWrite = &old
+		c.TmuxStopsOnWrite = []runtime.Locator{old}
 		if err := st.PutClaim(ctx, c); err != nil {
 			t.Fatalf("commit the claim failure before killing tmux: %v", err)
 		}
@@ -913,7 +971,7 @@ func testTmuxRevokesStoppedLaunchAfterRuntimeRestart(t *testing.T, st *store.Sto
 		if err != nil || len(pending) != 1 || !reflect.DeepEqual(pending[0], old) {
 			t.Fatalf("pending stops = %+v, %v; want only the old launch %+v", pending, err, old)
 		}
-		if err := restarted.ReplayFailedTmuxStops(ctx, r.project, st); err != nil {
+		if err := restarted.ReplayPendingTmuxStops(ctx, r.project, st); err != nil {
 			t.Fatalf("replay the old pane's stop: %v", err)
 		}
 		if entry, err := os.Stat(journalEntry); err != nil || !entry.IsDir() {

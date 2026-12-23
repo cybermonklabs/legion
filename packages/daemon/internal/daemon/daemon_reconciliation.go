@@ -401,7 +401,7 @@ func (s *supervision) replayPendingTmuxStops(ctx context.Context) {
 	if !ok || s.supervisor.store == nil {
 		return
 	}
-	if err := rt.ReplayFailedTmuxStops(ctx, s.plan.project, s.supervisor.store); err != nil && ctx.Err() == nil {
+	if err := rt.ReplayPendingTmuxStops(ctx, s.plan.project, s.supervisor.store); err != nil && ctx.Err() == nil {
 		s.log.Warn("retrying recorded tmux stops", "error", err)
 	}
 }

@@ -763,11 +763,11 @@ func (r *Runtime) stop(ctx context.Context, loc runtime.Locator) error {
 	return r.stopPane(ctx, loc, true)
 }
 
-// stopFailedTmuxLaunch does not send a shutdown frame through the claim's
+// stopRecordedTmuxLaunch does not send a shutdown frame through the claim's
 // connection: it can belong to a newer pane.
-func (r *Runtime) stopFailedTmuxLaunch(ctx context.Context, loc runtime.Locator) error {
+func (r *Runtime) stopRecordedTmuxLaunch(ctx context.Context, loc runtime.Locator) error {
 	if loc.Runtime != runtime.RuntimeTmux || loc.GitHubEnrollmentID == "" {
-		return errors.New("the failed tmux stop has no enrollment locator")
+		return errors.New("the recorded tmux stop has no enrollment locator")
 	}
 	return r.stopPane(ctx, loc, false)
 }
