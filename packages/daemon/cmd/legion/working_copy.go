@@ -47,13 +47,18 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 				return fmt.Errorf("the working copy of %s: %w", start.Branch, err)
 			}
 			if copyDir != dir && start.Base != "" {
-				issueBranch, _, _ := strings.Cut(start.Branch, ".")
-				return fmt.Errorf("for a next change, use --branch %s with --base and --merged-head. To open task branch %s, omit --base and --merged-head", issueBranch, start.Branch)
+				return fmt.Errorf("--base starts the working copy of the issue's own branch for a next change, and %s is a task's branch: run this command with --branch %s alone", start.Branch, start.Branch)
 			}
-			tools, err := ws.tools("jj", "git")
-			if err != nil {
-				return err
+			path := ws.getenv("PATH")
+			jj, ok := lookpath.On(path, "jj")
+			if !ok {
+				return fmt.Errorf("jj is not on PATH (%s), and this command runs jj", path)
 			}
+			git, ok := lookpath.On(path, "git")
+			if !ok {
+				return fmt.Errorf("git is not on PATH (%s), and the working copy of %s is made with git", path, start.Branch)
+			}
+			tools := map[string]string{"git": git, "jj": jj}
 			budget := programbound.Of(&commandBudget)
 			bounded, cancel := context.WithTimeout(cmd.Context(), budget)
 			defer cancel()

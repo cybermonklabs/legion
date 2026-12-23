@@ -778,8 +778,7 @@ func TestWorkingCopyRefusesWhatItCannotActOn(t *testing.T) {
 		{name: "no --branch", args: []string{"--base", "main", "--merged-head", head}, code: 2, says: "--branch"},
 		{name: "--base without --merged-head", args: []string{"--branch", "legion/" + workingCopyIssue, "--base", "main"}, code: 2, says: "--merged-head"},
 		{name: "--from with --base", args: []string{"--branch", "legion/" + workingCopyIssue, "--from", head, "--base", "main", "--merged-head", head}, code: 2, says: "--from"},
-		{name: "--base with a task's branch", args: []string{"--branch", "legion/" + workingCopyIssue + ".a", "--base", "main", "--merged-head", head}, code: 1,
-			says: "use --branch legion/DEMO-1 with --base and --merged-head. To open task branch legion/DEMO-1.a, omit --base and --merged-head"},
+		{name: "--base with a task's branch", args: []string{"--branch", "legion/" + workingCopyIssue + ".a", "--base", "main", "--merged-head", head}, code: 1, says: "a task's branch"},
 		{name: "a branch of another issue", args: []string{"--branch", "legion/OTHER-2.a"}, code: 1, says: "legion/OTHER-2.a"},
 		{name: "no LEGION_WORKSPACE", args: []string{"--branch", "legion/" + workingCopyIssue + ".a"}, noWorkspace: true, code: 1, says: "LEGION_WORKSPACE"},
 	} {

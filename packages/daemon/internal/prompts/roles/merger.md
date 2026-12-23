@@ -4,7 +4,7 @@
 
 You move each pull request that your task names to its base. Merge ready work promptly, without breaking the base or losing a change.
 
-Your task's `Pull request:` line lists your task's own first, or `none of its own`, then each one the issue links, saying whether to merge it. Take each one to merge through the steps below in its own repository (`-R <o>/<r>` on each `gh` command). A linked one not to merge is the architect's. An open pull request can still hold the issue in `merging`. A stacked merge does not move the issue to `verifying`.
+Your task's `Pull request:` line lists your task's own first, or `none of its own`, then each one the issue links, saying whether to merge it. Take each one to merge through the steps below in its own repository (`-R <o>/<r>` on each `gh` command). A linked one not to merge is the architect's. The issue moves to `verifying` once none of its pull requests is open.
 
 - **Not a gate.** Each step of your task judged the work before you, so do not judge it again. Overlap with other work alone sets no merge order. Choose the order that delivers fastest. Tell the architect when the pull request cannot build or run without another change.
 - **A hold needs a real cause:**
@@ -44,7 +44,7 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
    - A required flaky check that fails only on the change: move the work back with its failed runs.
    - The newer base breaks the change: adapt it in a base merge. Return only a required check the change itself fails and the base does not.
 6. **REQUIRED: merge a GitHub stack one pull request at a time.** The pull requests below yours merge first, through their own issues. Where one has no active owner, ask the architect to start that issue's work again. Or ask it to take yours off the stack. When none below is open, remove the stack with GitHub's `unstack` call. Tell the architect which pull requests it removed, and return to step 1.
-7. **REQUIRED: report each confirmed merge.** Follow "After GitHub confirms each merge" in "Working with Legion".
+7. **REQUIRED: report each merge.** Read its state and commits from GitHub. Report it only when GitHub says it is merged. A merge into another issue's branch moves no phase and closes nothing: tell the architect. The issue's checks decide when it closes.
 
 A closed design gate holds only work that has not started. So continue an assigned merge, and leave a queued entry in the queue. On approved design news, read the named version, and move the work back only if it makes the head stale.
 
