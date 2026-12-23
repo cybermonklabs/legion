@@ -15,7 +15,6 @@ import (
 
 const watchedRunsPage = 30
 
-// GitHub can report the cancellation before its run list shows the replacement.
 const watchedRunRecheckDelay = 8 * time.Second
 
 func (w *workflowRuntime) watchedRunReplaced(ctx context.Context, run intake.WatchedRun) (bool, error) {

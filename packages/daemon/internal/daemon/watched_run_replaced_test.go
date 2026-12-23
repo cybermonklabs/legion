@@ -92,7 +92,7 @@ func TestAWatchedRunIsReplacedOnlyByANewerRunOfAnEntrysEventThatStartedBeforeItE
 			if tc.reads == 2 || tc.interrupted != nil {
 				wantArmed := 1
 				if tc.interrupted == context.DeadlineExceeded {
-					wantArmed++ // The deadline is already armed before the lookup begins.
+					wantArmed++
 				}
 				armed := testwait.Until(t, "the recheck timer or the completed lookup", func() ([]time.Time, bool) {
 					armed := clock.Armed()
