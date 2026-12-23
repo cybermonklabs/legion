@@ -218,6 +218,7 @@ func headKind(h headJudgement) VerdictKind {
 // place and is not counted. With a cap and the queue not read, the queue's length is not known,
 // and every head is Not judged, naming the queue.
 func (w *window) admit(heads []headJudgement) []Admission {
+	limit := w.s.QueueCap
 	var admissions []Admission
 	var candidates []capCandidate
 	// pendings is each head that may take places once its unanswered questions are answered
@@ -269,8 +270,10 @@ func (w *window) admit(heads []headJudgement) []Admission {
 		default:
 			if c, ok := w.candidate(k, h); ok {
 				candidates = append(candidates, c)
-			} else if p, ok := w.pending(k, h); ok {
-				pendings = append(pendings, p)
+			} else if limit > 0 {
+				if p, ok := w.pending(k, h); ok {
+					pendings = append(pendings, p)
+				}
 			}
 			continue
 		}
@@ -284,7 +287,7 @@ func (w *window) admit(heads []headJudgement) []Admission {
 				fmt.Sprintf("it shares its head with #%d, %s, whose check the queue cap cannot hold%s", w.prs[keeper].Number, reason, fails)))
 		}
 	}
-	length, limit := len(w.s.Queue), w.s.QueueCap
+	length := len(w.s.Queue)
 	initialFree := limit - length - len(taken)
 	free := initialFree
 	// A head the cap may place once its answers come (pending) takes no place outside the cap's
@@ -305,7 +308,7 @@ func (w *window) admit(heads []headJudgement) []Admission {
 	}
 	// Each pending head may take places once its answers come (pending), so the cap allocates its
 	// places once for each way the answers may come: each pending head absent, or with each of its
-	// candidacies (maxPossibleHeads bounds them). A candidate is freed only where every way gives it a
+	// candidacies (bounded by maxUnansweredSubjects). A candidate is freed only where every way gives it a
 	// place, and waits only where every way makes it wait alike; else it is not judged, so a pass
 	// missing answers judges fewer subjects, never another verdict.
 	var uncertain facts
@@ -366,14 +369,14 @@ func (w *window) admit(heads []headJudgement) []Admission {
 	place := allocation{length: length, limit: limit, free: free, initialFree: initialFree, taken: taken}
 	// A pending head can free a stacked head above it and take a place another needs, so no two
 	// runs bound the rest: the cap allocates once for each way the answers may come, every way where
-	// at most maxPossibleHeads subjects wait on answers, and a candidate keeps a choice only where
+	// at most maxUnansweredSubjects subjects wait on answers, and a candidate keeps a choice only where
 	// every way gives it that choice. With more such subjects, no candidate is judged.
 	without := w.allocate(known, freed, place)
 	agrees := map[int]bool{}
 	for k := range known {
-		agrees[known[k].head] = members <= maxPossibleHeads
+		agrees[known[k].head] = members <= maxUnansweredSubjects
 	}
-	if members <= maxPossibleHeads {
+	if members <= maxUnansweredSubjects {
 		// choice[i] is knownPending[i]'s way: 0 absent, n its option n-1; a mixed-radix count runs
 		// through every combination but the first, all absent, which is without.
 		choice := make([]int, len(knownPending))
@@ -411,9 +414,6 @@ func (w *window) admit(heads []headJudgement) []Admission {
 		case !agrees[c.head]:
 			waiting = notJudged(waiting, c)
 		case a.kind == Free:
-			for _, i := range c.subjects {
-				freed[i] = true
-			}
 			admissions = w.admitted(admissions, heads[c.head], c, Free,
 				fmt.Sprintf("the queue holds %s and its cap is %d, and a free place goes to it at its rank", entriesText(length), limit))
 		case a.kind == WaitsForLayer:
@@ -432,11 +432,10 @@ func (w *window) admit(heads []headJudgement) []Admission {
 	return admissions
 }
 
-// maxPossibleHeads is the most subjects waiting on answers (pendingHead.members) the queue cap
-// allocates its places under every way the answers may come (admit); past it, the cap judges no
-// candidate until the answers come, unless the queue has a place for every candidate and every
-// pending head's subjects at once.
-const maxPossibleHeads = 4
+// maxUnansweredSubjects bounds how many subjects waiting on answers the queue cap considers
+// when trying every possible allocation. Above the limit, the cap judges no candidate unless
+// it has room for every candidate and every subject waiting on answers.
+const maxUnansweredSubjects = 4
 
 // pendingHead is a head the queue cap may give places once its answers come (pending): each of
 // its candidacies (options), one for each set of its subjects waiting on answers that a whole pass
@@ -483,10 +482,10 @@ func (w *window) pending(k int, h headJudgement) (pendingHead, bool) {
 		return pendingHead{}, false
 	}
 	p := pendingHead{head: k, members: len(waiting)}
-	// Past maxPossibleHeads the cap judges no candidate, so it needs only the largest candidacy,
+	// Past maxUnansweredSubjects the cap judges no candidate, so it needs only the largest candidacy,
 	// every subject waiting on answers freed.
 	sets := []func(n int) bool{func(int) bool { return true }}
-	if len(waiting) <= maxPossibleHeads {
+	if len(waiting) <= maxUnansweredSubjects {
 		sets = sets[:0]
 		for set := range 1 << len(waiting) {
 			sets = append(sets, func(n int) bool { return set&(1<<n) != 0 })

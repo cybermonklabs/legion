@@ -534,8 +534,7 @@ func cacheKeyOf(req Request, q Question) cacheKey {
 // splits the questions into parallel sub-batches, each of which takes a slot as one frees: with as
 // many sub-batches as slots, every request in flight has sub-batches waiting, so a slot whose
 // sub-batch ends takes the next waiting one instead of idling while the request it served waits on
-// its slowest sub-batch. Each sub-batch hands put its answers as it ends, so a request answered by
-// its deadline (answerBy) keeps the answers of every sub-batch that ended by then.
+// its slowest sub-batch. Each sub-batch hands put each answer as it finishes.
 func (h *handler) answerAll(ctx context.Context, req Request, put func(k int, a Answer)) {
 	pending := make([]int, 0, len(req.Questions))
 	groups := make([][]string, 0, len(req.Questions))

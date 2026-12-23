@@ -65,8 +65,7 @@ func manyWindow() mergewindow.Snapshot {
 //   - a request the pass's context ends, while the worker never replies, as a worker that ignores
 //     the deadline, one whose clock runs more than 5 s behind, or a reply delayed past the 5 s
 //     margin does: the budget falls to the usable verdicts the pass received.
-//   - the deep review's pass: every request sent, the pass's clock runs out, 64 clean replies: the
-//     budget falls to 64.
+//   - every request sent, the pass's clock runs out, 64 clean replies: the budget falls to 64.
 //   - a token that could not be minted, so the pass sends nothing: the budget stays 128.
 //   - the parent context cancelled before the pass's deadline, every request sent: 128.
 //   - a request's own HTTP timeout while the pass's context is live: 128.
@@ -229,10 +228,8 @@ func (u *unwinding) RoundTrip(r *http.Request) (*http.Response, error) {
 // follows why each request ended, as the pass saw it when it ended, never the clock at a later
 // look. On a fake clock, with a budget of 128 and a worker that answers the pass's first request,
 // 64 questions, at once and holds the others:
-//   - the deep review's pass of #12464 (its run daemon-go-20261223T091508Z-5b0fa72e2a2f-
-//     a44ce1245c412f1e at 5b0fa72e): a parent context whose deadline is 5 ms before the pass's,
-//     by, ends the held requests, which return at once, or only once the clock has crossed by.
-//     Both keep 128.
+//   - a parent's deadline 5 ms before the pass's deadline ends the held requests. The budget
+//     stays 128 whether those requests return immediately or after the pass's deadline.
 //   - the same parent deadline on the window of 401 questions, whose four held requests return
 //     once the clock has crossed by while the fifth send waits for a slot: 128.
 //   - a request that fails fast, with the worker's 503, but which the pass sees only once its own
@@ -249,8 +246,8 @@ func TestAParentDeadlineKeepsTheBudgetHoweverLateItsRequestsReturn(t *testing.T)
 		late    bool
 		fail503 bool
 	}{
-		{name: "the deep review's pass: the parent's deadline 5 ms before by, the held requests return at once", parentFirst: true},
-		{name: "the deep review's pass: the parent's deadline 5 ms before by, the held requests return once the clock crosses by",
+		{name: "the parent's deadline 5 ms before by, the held requests return at once", parentFirst: true},
+		{name: "the parent's deadline 5 ms before by, the held requests return once the clock crosses by",
 			parentFirst: true, late: true},
 		{name: "the parent's deadline 5 ms before by, four held, the fifth send blocked, the held return once the clock crosses by",
 			many: true, parentFirst: true, late: true},

@@ -248,12 +248,21 @@ func TestWithDeadlineCauseEndsAsTheContextPackagesDoes(t *testing.T) {
 	}
 }
 
-// One move of the fake past a parent's earlier deadline and its child's later one gives the child
-// the parent's end, its error and its cause, as context.WithDeadlineCause's child under an earlier
-// parent has, on each fake (New, Held, and WithNow over a New): the deep review's seed of #12464
-// (its run daemon-go-20261223T101107Z-5864f0d6a035-6c68f3ad66dd148f, where the child took its own
-// later cause at the first try on each of the three). It runs on one processor, where the context
-// package's watch of the parent, a goroutine, cannot run inside the move. Each case also holds:
+var fakeClockVariants = [...]struct {
+	name string
+	make func() (*clocktest.Fake, clock.Clock)
+}{
+	{"New", func() (*clocktest.Fake, clock.Clock) { f := clocktest.New(epoch); return f, f }},
+	{"Held", func() (*clocktest.Fake, clock.Clock) { f := clocktest.Held(); return f, f }},
+	{"WithNow", func() (*clocktest.Fake, clock.Clock) {
+		f := clocktest.New(epoch)
+		return f, clocktest.WithNow(f, f.Now)
+	}},
+}
+
+// One advance past a parent's earlier deadline and its child's later deadline gives the child
+// the parent's error and cause. On one processor, the context package's goroutine that watches
+// the parent cannot run inside the advance. The test also covers:
 //   - deadlines at the same moment: the parent's end wins.
 //   - a context of the context package's between them: the child still takes the parent's.
 //   - a grandparent's deadline before a parent's and a child's later than it: the grandparent's.
@@ -266,17 +275,7 @@ func TestAParentsEarlierDeadlineEndsItsChildAcrossOneMove(t *testing.T) {
 	// betweenKey names a value of a context of the context package's between parent and child.
 	type betweenKey struct{}
 	ended := func(ctx context.Context) ending { return ending{ctx.Err(), context.Cause(ctx)} }
-	for _, fakes := range []struct {
-		name string
-		make func() (*clocktest.Fake, clock.Clock)
-	}{
-		{"New", func() (*clocktest.Fake, clock.Clock) { f := clocktest.New(epoch); return f, f }},
-		{"Held", func() (*clocktest.Fake, clock.Clock) { f := clocktest.Held(); return f, f }},
-		{"WithNow", func() (*clocktest.Fake, clock.Clock) {
-			f := clocktest.New(epoch)
-			return f, clocktest.WithNow(f, f.Now)
-		}},
-	} {
+	for _, fakes := range fakeClockVariants {
 		t.Run(fakes.name, func(t *testing.T) {
 			f, c := fakes.make()
 			for _, row := range []struct {
@@ -288,7 +287,7 @@ func TestAParentsEarlierDeadlineEndsItsChildAcrossOneMove(t *testing.T) {
 				cancelParent bool
 				want         ending
 			}{
-				{name: "the deep review's seed: the parent at 1m, the child at 2m", parentAt: time.Minute,
+				{name: "the parent at 1m, the child at 2m", parentAt: time.Minute,
 					child: func(p context.Context, s time.Time) (context.Context, context.CancelFunc) {
 						return c.WithDeadlineCause(p, s.Add(2*time.Minute), childCause)
 					}, want: ending{context.DeadlineExceeded, parentCause}},
@@ -340,28 +339,14 @@ func TestAParentsEarlierDeadlineEndsItsChildAcrossOneMove(t *testing.T) {
 	}
 }
 
-// A child that context.WithoutCancel detached from a fake parent, directly or under a WithValue,
-// keeps its own deadline and cause, as context.WithDeadlineCause's child of such a parent does, on
-// each fake: the quality and final reviews' case of #12464 at 88dc2c67, where the child took the
-// parent's end, as the window's request keys detach their bounds (api/request_keys.go). After the
-// parent's 1m deadline, or its cancel, the child is live with its own 2m deadline armed, and a move
-// past 2m ends it with its own cause. A context.WithCancel of a WithoutCancel still differs from
-// context.WithDeadline (the package doc), so it has no row here.
+// A child under context.WithoutCancel, directly or under a WithValue, stays live after the fake
+// parent's deadline or cancellation. The child's own timer stays armed and ends it with its
+// own cause at its deadline.
 func TestAChildWithoutCancelDetachedKeepsItsOwnDeadline(t *testing.T) {
 	defer runtimeGOMAXPROCS(1)()
 	parentCause, childCause := errors.New("the parent's earlier deadline"), errors.New("the child's own deadline")
 	type betweenKey struct{}
-	for _, fakes := range []struct {
-		name string
-		make func() (*clocktest.Fake, clock.Clock)
-	}{
-		{"New", func() (*clocktest.Fake, clock.Clock) { f := clocktest.New(epoch); return f, f }},
-		{"Held", func() (*clocktest.Fake, clock.Clock) { f := clocktest.Held(); return f, f }},
-		{"WithNow", func() (*clocktest.Fake, clock.Clock) {
-			f := clocktest.New(epoch)
-			return f, clocktest.WithNow(f, f.Now)
-		}},
-	} {
+	for _, fakes := range fakeClockVariants {
 		t.Run(fakes.name, func(t *testing.T) {
 			f, c := fakes.make()
 			for _, shape := range []struct {
@@ -405,28 +390,14 @@ func TestAChildWithoutCancelDetachedKeepsItsOwnDeadline(t *testing.T) {
 	}
 }
 
-// A child made under a context.WithCancel of a WithoutCancel of a fake parent whose deadline is
-// earlier arms its own timer, so a goroutine that read the child's Done before the parent ended is
-// woken in the move that passes the child's own deadline: the deep and final reviews' case of #12464
-// at f5a15e83, where the child armed no timer, its inner sat under the WithCancel the parent never
-// reaches, and that Done stayed open for good. On each fake, with the parent ending at its 1m
-// deadline or by its cancel before the move, the Done read before one move to 3m is closed when the
-// move returns, and the child ends with the parent's end, the difference from context.WithDeadline
-// the package doc names. The bound is the fake's move, not the wall clock.
+// A child under context.WithCancel(context.WithoutCancel(parent)) needs its own timer even when
+// the fake parent has an earlier deadline. Capture the child's Done before advancing the clock
+// to check that a goroutine already waiting on it wakes without reading Done again. The child
+// takes the parent's error and cause, as documented in the package.
 func TestAChildUnderAWithCancelOfAWithoutCancelEndsByItsOwnTimer(t *testing.T) {
 	defer runtimeGOMAXPROCS(1)()
 	parentCause, childCause := errors.New("the parent's earlier deadline"), errors.New("the child's own deadline")
-	for _, fakes := range []struct {
-		name string
-		make func() (*clocktest.Fake, clock.Clock)
-	}{
-		{"New", func() (*clocktest.Fake, clock.Clock) { f := clocktest.New(epoch); return f, f }},
-		{"Held", func() (*clocktest.Fake, clock.Clock) { f := clocktest.Held(); return f, f }},
-		{"WithNow", func() (*clocktest.Fake, clock.Clock) {
-			f := clocktest.New(epoch)
-			return f, clocktest.WithNow(f, f.Now)
-		}},
-	} {
+	for _, fakes := range fakeClockVariants {
 		t.Run(fakes.name, func(t *testing.T) {
 			f, c := fakes.make()
 			for _, row := range []struct {
@@ -464,12 +435,9 @@ func TestAChildUnderAWithCancelOfAWithoutCancelEndsByItsOwnTimer(t *testing.T) {
 	}
 }
 
-// The cancel of a fake deadline context returns when its fake parent's own parent, a context of the
-// context package's, was cancelled just before and the fake parent has not ended yet: that end runs
-// on context.AfterFunc's goroutine, which has not run on one processor. Directly under the parent
-// and under a clock.WithShownDeadline view, as the listener nests them (cmd/listener/api.go and its
-// WithShownTimeout calls): the deep review's guard of #12464 (its fixture review-unsettled.patch),
-// against an end that waits for the end that called it.
+// Cancelling a child must return even when its fake parent has not processed cancellation of
+// the outer context. This holds directly under the fake parent and under a
+// clock.WithShownDeadline view.
 func TestACancelUnderAnUnsettledFakeParentReturns(t *testing.T) {
 	defer runtimeGOMAXPROCS(1)()
 	f := clocktest.New(epoch)

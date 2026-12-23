@@ -1,9 +1,11 @@
 package mergewindow_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -237,9 +239,6 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
-	moverServer := httptest.NewServer(worker)
-	t.Cleanup(moverServer.Close)
-	mover := conflicts.NewClient(moverServer.URL, moverServer.Client())
 
 	// The two members in flight rank highest, the holders next, from #top down, and then the pull
 	// requests that are not ready, by number.
@@ -259,18 +258,23 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		}
 	}
 	var mu sync.Mutex
-	base, moves := bases[0], 1
-	snapshot := func() mergewindow.Snapshot {
-		mu.Lock()
-		defer mu.Unlock()
+	base := bases[0]
+	var passBase string
+	var receivedNewBaseDuringPass bool
+	snapshot := func(at string) mergewindow.Snapshot {
 		s := window(prs...)
-		s.Repo, s.BaseSHA, s.Bot = mergewindowtest.Repo, base, bot
+		s.Repo, s.BaseSHA, s.Bot = mergewindowtest.Repo, at, bot
 		return s
 	}
-	if n := len(mergewindow.Needed(snapshot())); n != 16281 {
+	if n := len(mergewindow.Needed(snapshot(base))); n != 16281 {
 		t.Fatalf("a pass asks %d questions, want 16,281", n)
 	}
-	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return snapshot(), nil }
+	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		passBase = base
+		return snapshot(passBase), nil
+	}
 	var admissions []mergewindow.Admission
 	judged := map[int]bool{}
 	h.Evaluator.OnEvaluation = func(_ context.Context, _ string, _ mergewindow.Snapshot, e mergewindow.Evaluation) {
@@ -285,6 +289,28 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 			}
 		}
 	}
+	moverServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var req conflicts.Request
+		if err := json.Unmarshal(body, &req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		// A mover request can arrive late. Count only a base newer than the one the pass loaded.
+		if passBase != "" && slices.Index(bases, req.Base) > slices.Index(bases, passBase) {
+			receivedNewBaseDuringPass = true
+		}
+		mu.Unlock()
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		worker.ServeHTTP(w, r)
+	}))
+	t.Cleanup(moverServer.Close)
+	mover := conflicts.NewClient(moverServer.URL, moverServer.Client())
 	// move sends a question of the base it moves to, about a holder, to the worker, as another of
 	// its callers does, on a goroutine of its own, and does not wait for the answer. It moves the
 	// worker's base and reads no file contents, so it starts no fetch the origin holds, and each
@@ -311,7 +337,7 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 				return
 			}
 			mu.Lock()
-			base, moves = bases[k+1], moves+1
+			base = bases[k+1]
 			mu.Unlock()
 			move(bases[k+1])
 			signals <- struct{}{}
@@ -319,9 +345,8 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	}()
 
 	var unjudged [][]int
-	// duringPass counts the passes the base moved during, and heldAdmitting those during which the
-	// origin held a fetch, a pass's own, and which still admitted.
-	duringPass, heldAdmitting := 0, 0
+	// heldAdmitting counts the passes that admitted while the origin held one of their fetches.
+	heldAdmitting := 0
 passes:
 	for pass := 1; ; pass++ {
 		// A pass waits for a move since the last one, and none comes once the mover is done.
@@ -339,7 +364,6 @@ passes:
 		}
 		mu.Lock()
 		admissions, judged = nil, map[int]bool{}
-		movesBefore := moves
 		mu.Unlock()
 		before, heldBefore := answered.Load(), origin.Held()
 		started := time.Now()
@@ -347,6 +371,9 @@ passes:
 		go func() {
 			defer close(done)
 			h.Pass()
+			mu.Lock()
+			passBase = ""
+			mu.Unlock()
 		}()
 		timedOut := false
 		select {
@@ -365,9 +392,6 @@ passes:
 			if !judged[n] {
 				missing = append(missing, n)
 			}
-		}
-		if moves > movesBefore {
-			duringPass++
 		}
 		mu.Unlock()
 		unjudged = append(unjudged, missing)
@@ -391,8 +415,11 @@ passes:
 		}
 		h.Clock.Advance(time.Second)
 	}
-	if duringPass == 0 {
-		t.Fatal("the base moved during no pass: the test exercised no move in flight")
+	mu.Lock()
+	overlapped := receivedNewBaseDuringPass
+	mu.Unlock()
+	if !overlapped {
+		t.Fatal("the conflict worker received no newer-base request during an evaluator pass")
 	}
 	if heldAdmitting == 0 {
 		t.Fatal("no pass admitted while the origin held one of its fetches: no pass's question shared a stalled merge")

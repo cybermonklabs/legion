@@ -1117,9 +1117,11 @@ func (e *Evaluator) askSequence(repo string, sets []subjectQuestions, known func
 	fresh := func(g subjectQuestions) []conflicts.Question {
 		start := st.offset[g.number] % len(g.questions)
 		var out []conflicts.Question
-		for _, q := range append(slices.Clone(g.questions[start:]), g.questions[:start]...) {
-			if !planned[q] && !known(q) {
-				out = append(out, q)
+		for _, part := range [2][]conflicts.Question{g.questions[start:], g.questions[:start]} {
+			for _, q := range part {
+				if !planned[q] && !known(q) {
+					out = append(out, q)
+				}
 			}
 		}
 		return out
@@ -1142,12 +1144,8 @@ func (e *Evaluator) askSequence(repo string, sets []subjectQuestions, known func
 			waited = append(waited, g)
 		}
 	}
-	place := make(map[int]int, len(sets))
-	for k, g := range sets {
-		place[g.number] = k
-	}
 	slices.SortStableFunc(rest, func(a, b subjectQuestions) int {
-		return cmp.Or(cmp.Compare(st.lastServed[a.number], st.lastServed[b.number]), cmp.Compare(place[a.number], place[b.number]))
+		return cmp.Compare(st.lastServed[a.number], st.lastServed[b.number])
 	})
 	room := left
 	for _, g := range rest {

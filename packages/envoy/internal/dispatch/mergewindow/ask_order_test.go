@@ -143,10 +143,8 @@ func TestAnAliasSuppliesNoVerdictForASubjectWhoseComparisonIsUnanswered(t *testi
 	}
 }
 
-// The quality review's witness: an alias's hold supplies no verdict either. #33, at #31's head on
-// main and ranked above #31, so the head's only top, conflicts with #20, which is queued, so #33 is
-// held at any rank. Where only #31's own comparisons, through #30, are unanswered, #31 is not judged,
-// not held by #20 through #33.
+// #33 shares #31's head, ranks above it, and conflicts with queued #20. The conflict holds #33
+// at any rank but supplies no verdict for #31 when #31's own comparisons through #30 are unanswered.
 func TestAnAliasHoldSuppliesNoVerdictForASubjectWhoseComparisonIsUnanswered(t *testing.T) {
 	t.Parallel()
 	s := window(pull(20, issueAt("ACME", 5), queued),
@@ -169,11 +167,9 @@ func TestAnAliasHoldSuppliesNoVerdictForASubjectWhoseComparisonIsUnanswered(t *t
 	}
 }
 
-// The quality review's witness for the cap: each member of a head waiting on answers is uncertain
-// on its own. With one place free and #1 queued, a whole pass judges #31 a base conflict through its
-// stack, so #33, at #31's head on main, takes the place alone and #40 waits. Where only #31's own
-// comparisons are unanswered, the head may take one place (#33 alone) or two (#31 and #33), so #40
-// is not judged rather than freed.
+// With one place free and #1 queued, a whole pass finds a base conflict for #31 through its stack.
+// #33, at #31's head on main, takes the place alone and #40 waits. With #31's comparisons
+// unanswered, the head may take one place (#33) or two (#31 and #33). The cap cannot judge #40.
 func TestEachUncertainMemberOfAHeadIsAllocatedOnItsOwn(t *testing.T) {
 	t.Parallel()
 	s := capped(2, inQueue(1), append(queuedPulls(1),
@@ -249,12 +245,10 @@ func TestAnUnansweredHigherSubjectKeepsTheQueueCapsPlace(t *testing.T) {
 	}
 }
 
-// An unanswered lower layer keeps the queue cap's places for the layers it would free, the deep
-// review's probe of #12464: with a cap of four and #20 queued, a whole pass frees #30 and #32, which
-// share the lower head of stack 7, and #31, its upper layer, so #40 waits for the cap. Where only
-// #32's comparison against #20 has the deadline's error, #31 cannot be freed above it, and #40,
-// every question of which is answered, is not judged rather than freed into the places the stack
-// may take.
+// With a cap of four and #20 queued, a whole pass frees #30 and #32 at the lower head of stack 7
+// and #31 at the upper one. #40 waits. If #32's comparison against #20 times out, #31 cannot be
+// freed above it. The cap does not judge #40, even with all its answers, because the stack may
+// take the places it needs.
 func TestAnUnansweredLowerLayerKeepsItsStacksQueueCapPlaces(t *testing.T) {
 	t.Parallel()
 	s := capped(4, inQueue(20), append(queuedPulls(20),
@@ -609,8 +603,7 @@ func numbers1To(n int) []int {
 
 // The order a pass asks its questions in serves every subject (runAskCase): least recently served
 // first, a subject that fits the budget whole, a larger one split on its turn from where its last
-// turn ended. The named seeds are the reviews' cases of #12464; the rest are random windows with
-// random budgets, cuts, failing questions and base moves.
+// turn ended. The random windows vary the budget, cuts, failing questions and base moves.
 func TestTheAskOrderServesEverySubject(t *testing.T) {
 	t.Parallel()
 	thirty := func() mergewindow.Snapshot {
@@ -649,17 +642,17 @@ func TestTheAskOrderServesEverySubject(t *testing.T) {
 	if q := len(mergewindow.QuestionsOf(tail, 1135)); q != 134 {
 		t.Fatalf("the tail seed's first subject asks %d questions, want 134", q)
 	}
-	// The quality review's case: #132 ranks above #131, so #132 asks 63 questions and #131 64.
+	// #132 ranks above #131, so #132 asks 63 questions and #131 asks 64.
 	lowCapacity := holders(63, 132, 131)
 	if a, b := len(mergewindow.QuestionsOf(lowCapacity, 131)), len(mergewindow.QuestionsOf(lowCapacity, 132)); a != 64 || b != 63 {
 		t.Fatalf("the capacity-63 seed's subjects ask %d and %d questions, want 64 and 63", a, b)
 	}
-	// The deep review's case: #141 and #142, neither ready, each ask 64, one about each holder.
+	// #141 and #142, neither ready, each ask 64 questions, one about each holder.
 	twoOf64 := window(append(queuedPulls(numbers1To(64)...), pull(141, issueAt("ACME", 1), changesRequested), pull(142, issueAt("ACME", 2), changesRequested))...)
 	if a, b := len(mergewindow.QuestionsOf(twoOf64, 141)), len(mergewindow.QuestionsOf(twoOf64, 142)); a != 64 || b != 64 {
 		t.Fatalf("the two-of-64 seed's subjects ask %d and %d questions, want 64 and 64", a, b)
 	}
-	// The final review's probe: 16 ready pull requests and 184 not ready, 3,064 questions a pass.
+	// 16 ready pull requests and 184 not ready, with 3,064 questions a pass.
 	sixteen := window(func() []mergewindow.PullRequest {
 		var prs []mergewindow.PullRequest
 		for n := 1; n <= 200; n++ {
@@ -674,8 +667,8 @@ func TestTheAskOrderServesEverySubject(t *testing.T) {
 	if n := len(mergewindow.Needed(sixteen)); n != 3064 {
 		t.Fatalf("the 16/184 probe asks %d questions a pass, want 3,064", n)
 	}
-	// The deep review's capacity cliff: #51, ready and first, stacks on #50, which is not ready, so
-	// #51 asks 64 questions, and #52, ready and next, asks 33.
+	// #51, ready and first, stacks on #50, which is not ready, so #51 asks 64 questions.
+	// #52, ready and next, asks 33.
 	cliff := window(append(queuedPulls(numbers1To(32)...),
 		pull(50, issueAt("ACME", 60), layerOf(5, "main"), changesRequested),
 		pull(51, issueAt("ACME", 1), layerOf(5, "b50")),
@@ -683,8 +676,8 @@ func TestTheAskOrderServesEverySubject(t *testing.T) {
 	if a, b := len(mergewindow.QuestionsOf(cliff, 51)), len(mergewindow.QuestionsOf(cliff, 52)); a != 64 || b != 33 || !slices.Equal(mergewindow.FirstTier(cliff), []int{51, 52}) {
 		t.Fatalf("the cliff seed asks %d and %d questions with first tier %v, want 64 and 33 with [51 52]", a, b, mergewindow.FirstTier(cliff))
 	}
-	// The quality review's case: ready pull requests the merge bot will not take, ranked above #1000,
-	// which it takes; each asks one question, about queued #1.
+	// Ready pull requests the merge bot will not take rank above #1000, which it takes.
+	// Each asks one question, about queued #1.
 	untaken := func(ineligible int) mergewindow.Snapshot {
 		prs := queuedPulls(1)
 		bot := &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1000: {Take: true}}}
@@ -773,10 +766,9 @@ func TestTheAskOrderServesEverySubject(t *testing.T) {
 
 // The queue cap judges a head that many subjects wait on: 62, 63 and 64 pull requests at one head,
 // one comparison of theirs unanswered, with one place free. The cap must not fail, whatever the
-// number, and the pass judges each as a whole pass does or not at all (requireCutAgrees); a panic
-// fails the case. Beside it, the quality review's enough-room case: #30 conflicts with the base too,
-// so a whole pass gives #33 the only place and #40 waits, and with #31's own comparisons unanswered
-// #40 is not judged, not freed.
+// number, and the pass judges each as a whole pass does or not at all (requireCutAgrees).
+// When #30 also conflicts with the base, a whole pass gives #33 the only place and #40 waits.
+// With #31's comparisons unanswered, the cap cannot judge #40.
 func TestTheQueueCapJudgesHeadsManySubjectsWaitOn(t *testing.T) {
 	t.Parallel()
 	for _, many := range []int{62, 63, 64} {
@@ -825,11 +817,9 @@ func TestTheQueueCapJudgesHeadsManySubjectsWaitOn(t *testing.T) {
 	})
 }
 
-// The quality review's out-of-order passes of #12464: with a budget of 128, a ready #53, a stack of
-// three whose lower layers are not ready, asks 96 questions and the ready #60 asks 33, so a pass
-// sends #53's 96 whole first. The budget changes only where the deadline cut the pass, and then to
-// the usable verdicts it received, in any place among those sent; an error reply of another kind is
-// no verdict and no sign of the deadline.
+// With a budget of 128, ready #53 has two unready lower layers and asks 96 questions. Ready #60 asks
+// 33 questions, so a pass sends #53's 96 first. Only the pass's own deadline can change the budget.
+// The next budget counts usable verdicts, wherever they occur among the questions sent.
 //   - 62 verdicts and the last question sent, the rest the deadline's errors: the next budget falls
 //     to 63, and the next pass sends #60's 33 first.
 //   - 63 verdicts, 65 git errors and deadline errors for the rest: the next budget falls to 63 too.
