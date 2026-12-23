@@ -170,6 +170,10 @@ func (s prioritiesReadServer) warm(t *testing.T, target string) (*httptest.Respo
 	for range prioritiesReadWarmReads - 1 {
 		s.read(t, target)
 	}
+	clear(s.calls)
+	for id, calls := range prioritiesReadCalls(t, s.store) {
+		s.calls[id] = calls
+	}
 	return response, newPrioritiesRequest(t, sent, roundTrips)
 }
 
