@@ -53,7 +53,7 @@ root=$(cd "$here/../.." && pwd)
 daemon_go_tools_tar() {
   tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh report-port.sh \
     -C "$root" .github/scripts/go_name_lists.py .github/scripts/go_build_tags.py bazel/bazel_patterns.py \
-    scripts/e2e/lib/daemon-go-job-envoy.py packages/envoy/scripts/database-skips.sh
+    scripts/e2e/lib/daemon-go-job-cli.py scripts/e2e/lib/daemon-go-job-envoy.py packages/envoy/scripts/database-skips.sh
 }
 daemon_go_pg_stat_tests() {
   python3 -c 'import ast, re, sys

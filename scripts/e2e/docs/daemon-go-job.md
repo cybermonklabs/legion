@@ -71,6 +71,10 @@ The Job reads the inventory of tests, fuzz seeds and examples that `go test -lis
 It does not run benchmarks.
 It uses the default Go build or the race build with `--race`; tests that need a target-specific build tag are not in that inventory.
 It records those names in `run.json` even if one does not produce a result.
+Before the first `packages/daemon/cmd/legion` step, the Job reads the `legion_test` target in the tested checkout's `BUILD.bazel`.
+It builds the fixture executables with the sources and linker definitions from that checkout's Bazel rules.
+It sets the corresponding `LEGION_TEST_FIXTURE_*` variables for the CLI steps only.
+If the tested checkout lacks the target or a fixture, the Job names what it could not provide in `bootstrap.log` and still runs the tests.
 The directory is relative to the repository root.
 The Job runs the checkout script and the runner (`lib/daemon-go-job-run.sh`) from the client's tree, not from the commit under test.
 The Job reads its staged inputs from the build bucket.

@@ -169,9 +169,27 @@ daemon_go_module_downloads() {
     LC_ALL=C sort
 }
 
+daemon_go_cli_fixtures() {
+  env -u OUTPUT -u INPUT python3 "$(dirname "${BASH_SOURCE[0]}")/scripts/e2e/lib/daemon-go-job-cli.py" "$1"
+}
+
+daemon_go_runs_cli() {
+  local dir=$1 pkg cli=$PWD/packages/daemon/cmd/legion
+  shift
+  for pkg; do
+    case $pkg in
+      .|..|./*|../*) [[ $(realpath -m -- "$dir/$pkg") != "$cli" ]] || return 0 ;;
+      */cmd/legion) [[ $(go -C "$dir" list -find -f '{{.Dir}}' "$pkg" 2>/dev/null) != "$cli" ]] || return 0 ;;
+    esac
+  done
+  return 1
+}
+
 daemon_go_main() {
   local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages tests status name result where row port nats_pid='' server postgresql
   local -a verdict_rows=() step_codes=() race=() database=() go_flags=() go_test=()
+  local cli_fixtures_ready=false cli_fixtures_dir=$scratch/cli-fixtures
+  local -a cli_fixture_env=()
   local database_checks=$scratch/database-skip-checks.ndjson
   # shellcheck disable=SC1091
   source "$(dirname "$0")/report-port.sh"
@@ -257,6 +275,17 @@ daemon_go_main() {
     local module names pattern logged errors pg_names pg_pattern listing inventory import_path='' step_status count_skips=true check_mode=named
     module=$(go -C "$dir" mod edit -json | jq -er '.Module.Path')
     go_test=(go -C "$dir" test)
+    if daemon_go_runs_cli "$dir" "${packages[@]}"; then
+      if [ "$cli_fixtures_ready" = false ]; then
+        if mkdir -p "$cli_fixtures_dir" && daemon_go_cli_fixtures "$cli_fixtures_dir" >"$cli_fixtures_dir/env"; then
+          mapfile -d '' -t cli_fixture_env <"$cli_fixtures_dir/env"
+        else
+          echo 'CLI fixture setup failed. See the preceding error. CLI tests run without the fixtures.' >&2
+        fi
+        cli_fixtures_ready=true
+      fi
+      go_test=(env "${cli_fixture_env[@]}" "${go_test[@]}")
+    fi
     logged=$out/step-$n.log errors=$out/step-$n.stderr.log
     : >"$logged"
     : >"$errors"
