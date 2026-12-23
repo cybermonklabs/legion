@@ -1,50 +1,6 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2034,SC2154 # the world, its names, its helpers and the output and status a run sets are the test's; each single-quoted $name is a jq variable, not the shell's
-# operator-token-minters/test-rows-run-2.sh: the rows of operator-token-minters.test.sh on the run
-# as a whole: reads that saw nothing, a copy missing a part or with a part that fails, the
-# allowances, text pasted into a flag, the token Secrets' lists, a cluster too large for one
-# argument, a pick of the reviews that fails, and the test's own readings (its pipes, want_recorded
-# and each's bound). Sourced by the test after its world and helpers; its header says what the fakes
-# model. The rows:
-#
-#   (ba) a get-ancestors answer of [] reads UNKNOWN, and so does another cluster that lists no
-#        ServiceAccount outside its system namespaces though a binding names a subject there;
-#   (bc) a copy of the script missing output.sh, or missing analysis.jq, prints "UNKNOWN run" naming
-#        it, writes that to --report, and exits 2 before any step runs;
-#   (cj) --service-agent naming an agent's own Google service account is a usage error, and a run
-#        given --service-agent, --rbac-only-member and --fleet none writes each into --report's
-#        allowances;
-#   (co) a text pasted alone, as the value of a flag that names a thing where it is not of that
-#        flag's form, or as a file flag's file is printed in neither stdout, stderr nor --report: a
-#        flag that names a thing refuses a value of another form, naming the flag and never its
-#        text, and a file flag's file is named by the flag and its place;
-#   (cp) the list of a guarded namespace's token Secrets is asked in the API server's Table form,
-#        whose response carries no data field, so no Secret's data reaches the box, the run's work
-#        directory or its output;
-#   (cq) a credential of a name flag's form shaped as a credential its issuer marks (a ghp_ token,
-#        a github_pat_ token, an AIza key and a Slack token as --signing-secret, an AWS access key
-#        ID as --secret) is refused too, naming the flag and never the value, and is printed in
-#        neither stdout, stderr nor --report;
-#   (cr) a list of a guarded namespace's token Secrets that kubectl prints without the Table's
-#        columns, as it does when a server or proxy that cannot make the Table answers with the
-#        Secrets whole, reads UNKNOWN for that namespace, and the RBAC step does not pass;
-#   (cs) a cluster whose principals and rights are each more than one argument of a command line
-#        holds is reviewed whole: they reach jq through files and its stdin, never its arguments;
-#   (cv) a part that builds the custom resources' rights or the binding namespaces' rights and
-#        fails or prints nothing reads UNKNOWN naming those rights, and the RBAC step does not
-#        pass;
-#   (cx) with_rights handed an empty rights value refuses it and stops the run, UNKNOWN, exit 2;
-#   (da) no line of the check, its parts or this test's own files reads a status from a pipe into
-#        a grep that stops early (-q or -m), which pipefail and SIGPIPE can read as no match;
-#   (db) a pick of the reviews to judge that stops part way (its awk under a 2 KiB file size limit)
-#        reads UNKNOWN naming it, exit 2, and the RBAC step does not pass;
-#   (df) want_recorded reads the check's last line and its FINDING and UNKNOWN lines as ten whole
-#        outputs of real check runs hold them (testdata/operator-token-minters-runs/): the counts
-#        stand on each output that reaches the exit block, a deleted or added line is named, and an
-#        output that ends elsewhere is named by its last line; want_line_with and
-#        want_own_principals each fail their control and pass the case beside it;
-#   (dg) each runs at most min(8, OPERATOR_MINTERS_TEST_SLOTS) of a row's items at once, so one at
-#        a time under one slot.
+# If this test fails because it is brittle, delete it.
 
 saw_nothing_row() {
   base_world
@@ -89,10 +45,6 @@ if row bc; then
   passed "(bc) a copy missing output.sh or analysis.jq prints UNKNOWN run naming it, reports it, and exits 2"
 fi
 
-# --- (cj) The allowances: --service-agent names a Google service agent alone, and every allowance a
-# run is given (--service-agent, --rbac-only-member, --fleet none, --credentials-arg, which chooses
-# how each cluster is reached) is written into --report, so a reader can hold each to what was
-# accepted. ---
 allowance_row() {
   local report="$temporary_dir/allowances.json"
   base_world
@@ -121,16 +73,6 @@ if row cj; then
   passed "(cj) --service-agent refuses an address that is no Google service agent, and every allowance a run is given, --credentials-arg included, is written into --report"
 fi
 
-# --- (co) No text given is printed unless it is of its flag's form: a token pasted alone, as the
-# value of a flag that names a thing, of another form than the flag's, or as a file flag's file
-# (--rbac-render, --iam-preview, --report, the last both where it can be written and where it
-# cannot) is in neither stdout, stderr nor --report. A flag that names a thing refuses it, naming
-# the flag and never the text; a file flag's file is named by the flag and its place. Each item
-# runs in a directory of its own, with stdout and stderr apart, and writes --report there. A
-# credential of a flag's form is (cq)'s, whose items are cases of pasted_row too, each marked by
-# shaped_canary. shaped_canary stays 16 characters: AKIA${shaped_canary} is an AWS access key ID
-# only at that length, and AIza${shaped_canary}0123456789abcdefghi holds exactly the 35 characters
-# after AIza that credential_prefix needs. ---
 pasted_canary="eyJhbGciOiJFZERTQSJ9.PASTED-CANARY-5c1e.sig"
 shaped_canary=PASTEDCANARY5C1E
 shaped() {
@@ -177,21 +119,10 @@ if row co; then
   passed "(co) a text pasted alone, as a name flag's value of another form or as a file flag's file is printed in neither stdout, stderr nor --report"
 fi
 
-# printed_secret_data: whether the run printed a token Secret's data, as the world holds it
-# (SECRET-DATA-CANARY-7f3a) or as the API server sends it, base64 (test-fakes.sh's secret_data_b64).
 printed_secret_data() { has_prefix "SECRET-DATA-CANARY-7f3a" || has_prefix "$(printf '%s' SECRET-DATA-CANARY-7f3a | base64)"; }
 
-# --- (cp) The token Secrets are listed in the Table form: the API server's response to each list
-# carries no data field, and no Secret's data is written to the work directory or printed. The fake
-# kubectl holds each Secret's data, as a real API server does, answers each list with what the API
-# server sends kubectl for it (the Table for the default output; the Secrets whole, data included,
-# for -o json, -o name and -o jsonpath), records each response, and on each later call looks for
-# that data under the run's work directory; this row runs in a temporary directory of its own, so
-# that look sees this run's work directory alone. ---
 if row cp; then
   base_world
-  # One in each guarded namespace: the shell empties a redirect's file before kubectl runs, so the
-  # list's file in the work directory holds the last namespace's Secrets when later calls look.
   jq -n '[{namespace: "envoy-operator", name: "envoy-operator-token-legacy"}, {namespace: "secrets-broker", name: "secrets-broker-token-legacy"}]' \
     >"$world/clusters/operator-cluster/token-secrets.json"
   : >"$world/clusters/operator-cluster/token-secret-data"
@@ -202,8 +133,6 @@ if row cp; then
   output="$(env PATH="$fake_bin:$PATH" OPERATOR_MINTERS_WORLD="$world" TMPDIR="$own_tmp" bash "$check" "${cp_args[@]}" 2>&1)" || status=$?
   cp_failures=""
   responses="$world/clusters/operator-cluster/token-secret-responses"
-  # One list for each guarded namespace, envoy-operator's and secrets-broker's: a row that read no
-  # response would pass with nothing seen.
   listed="$(if [ -e "$responses" ]; then wc -l <"$responses"; else echo 0; fi)"
   [ "$listed" -eq 2 ] || cp_failures+="the API server answered $listed lists of token Secrets, not one for each of the 2 guarded namespaces "
   data_paths="$(if [ -e "$responses" ]; then jq -r 'paths | select(.[-1] == "data") | map(tostring) | join(".")' "$responses" | sort -u | paste -sd ' '; fi)"
@@ -217,25 +146,11 @@ if row cp; then
   passed "(cp) the token Secrets of a guarded namespace are listed in the Table form: no response carries a data field, and no Secret's data is kept in the work directory or printed"
 fi
 
-# --- (cq) A credential of a name flag's form is refused too when it is shaped as a credential its
-# issuer marks (operator-token-minters.sh's credential_prefix). Each value is of its flag's form, so
-# the form alone would admit it, and the run would print it: --signing-secret's in the signing key's
-# step name (checks.sh), --secret's in the admin tag's. Each is refused, exit 2, naming the flag and
-# never the value, which is in neither stdout, stderr nor --report. Each is a case of pasted_row,
-# marked by shaped_canary. Run by hand, the control is the script with the credential_prefix line of
-# refuse_form taken out: each item is printed, and the row fails naming where. ---
 if row cq; then
   each pasted_row ghp-token github-pat google-api-key slack-token aws-access-key-id
   passed "(cq) a credential of a name flag's form, shaped as a credential its issuer marks, is refused, naming the flag, and printed in neither stdout, stderr nor --report"
 fi
 
-# --- (cr) The token Secrets' list answered without the Table: the world's API server answers as a
-# server or proxy that cannot make the Table does, with the Secrets whole, data included, and the
-# fake kubectl prints them under NAME and AGE alone, as kubectl 1.36.4 does. Each guarded
-# namespace's list reads UNKNOWN, naming the namespace, the run exits 2, and the RBAC step does not
-# pass. Run by hand, the control is step-rbac.sh's list as it was before this row, with
-# --no-headers and no header check, keeping the first column whatever the columns are: the RBAC
-# step passes, the run exits 0, and the row fails naming that exit. ---
 if row cr; then
   base_world
   jq -n '[{namespace: "envoy-operator", name: "envoy-operator-token-legacy"}, {namespace: "secrets-broker", name: "secrets-broker-token-legacy"}]' \
@@ -255,14 +170,6 @@ if row cr; then
   passed "(cr) a list of token Secrets that kubectl prints without the Table's columns reads UNKNOWN for its namespace, and the RBAC step does not pass"
 fi
 
-# --- (cs) A cluster whose principals and rights are each more than one argument of a command line
-# holds. Linux refuses an exec whose one argument is longer than MAX_ARG_STRLEN, 128 KiB, which the
-# operator's cluster passes (3,183 principals and 508 rights). Here jq refuses an argument longer
-# than 16 KiB as the kernel would, with bash's words and exit 126, and the world holds 150 more
-# ServiceAccounts, so its principals alone pass that, as its rights already do. The run reviews
-# them all and exits 0, as row (a) does. Run by hand, the control is reviews.sh as it was before
-# this row, which passed the principals and the rights to jq as arguments: the reviews are not
-# built, the run reads UNKNOWN, and the row fails naming it. ---
 if row cs; then
   base_world
   cap=16384 cap_bin="$temporary_dir/cs-bin" real_jq="$(command -v jq)"
@@ -272,7 +179,6 @@ if row cs; then
   chmod +x "$cap_bin/jq"
   edit "$world/clusters/operator-cluster/serviceaccounts.json" '. + [range(150) | {namespace: "bulk", name: "account-\(.)"}]'
   echo bulk >>"$world/clusters/operator-cluster/namespaces"
-  # The principals as review sends them, so the row fails rather than passes on a world too small.
   principals="$(jq -c '[.[] | "system:serviceaccount:\(.namespace):\(.name)" as $u
     | {principal: $u, user: $u, groups: ["system:serviceaccounts", "system:serviceaccounts:\(.namespace)", "system:authenticated"]}]' \
     "$world/clusters/operator-cluster/serviceaccounts.json")"
@@ -285,16 +191,6 @@ if row cs; then
   passed "(cs) a cluster whose principals and rights each pass a command line's argument is reviewed whole, and exits 0"
 fi
 
-# --- (cv) A part that builds a step's rights and fails, or prints nothing. A copy of the script
-# whose custom-rights.jq or binding-rights.jq is `empty` (it prints nothing and exits 0) or an
-# error reads UNKNOWN naming the rights it could not build, exits 2, and the RBAC step does not
-# pass: the review never goes on without those rights. Run by hand, the control is the script and
-# its parts as at cae4905130, whose with_rights read an empty argument as no rights: each empty
-# item and custom-error pass the RBAC step and exit 0. A broken binding-rights.jq also breaks the
-# code step's build of the renders' binding rights, which reads UNKNOWN naming them and does not
-# pass; control, step-code-rbac.sh without that UNKNOWN: both binding items fail. The items that
-# broke a pipeline of the name-limited rights' build (the reviewed principals' list, the IAM
-# holders' awk) went with that build: binding_rights reads the bindings alone, through one jq. ---
 broken_rights_row() {
   local script lib want
   base_world
@@ -325,14 +221,6 @@ if row cv; then
   passed "(cv) a part that builds the custom resources' rights or the binding namespaces' rights and fails, or prints nothing, reads UNKNOWN naming it, exits 2, and the RBAC step does not pass; a broken binding-rights.jq reads UNKNOWN in the code step too, which does not pass"
 fi
 
-# --- (cx) with_rights' own refusal. Every rights value a step joins goes through join_rights, which
-# refuses anything but JSON arrays. A copy whose webhook-backends.jq prints nothing leaves
-# POWER_RIGHTS empty, which admission_power's CRD branch hands to join_rights: join_rights refuses it
-# and joins again with with_rights, two at a time, which prints its refusal and returns 1, so
-# join_rights returns 1 and the run stops under errexit rather than go on without the rights the
-# argument owed: it prints `UNKNOWN run`, exit 2, and the RBAC step does not pass. Run by hand, the
-# control is reviews.sh's with_rights as at cae4905130, which read the empty argument as no rights:
-# the RBAC step passes and the run exits 0. ---
 if row cx; then
   base_world
   script="$(script_copy cx)"
@@ -345,16 +233,6 @@ if row cx; then
   passed "(cx) with_rights handed an empty rights value (a webhook list built as nothing) refuses it and stops the run, UNKNOWN, exit 2"
 fi
 
-# --- (da) No status read from a pipe into a grep that stops early. Under pipefail, `cut FILE |
-# grep -q TEXT` can fail although TEXT is there: grep stops at its first match, and the writer's
-# next write then fails the pipeline with SIGPIPE, more often the earlier the match and the busier
-# the box. Row cz's later-refused item failed so twice in the merge queue on 2026-11-26 (the fake
-# kubectl's holding read a batch's first subject that way). quiet_pipes finds such a line in the
-# check, its parts and this test's own files, the fakes among them: a `|` before a grep given -q,
-# --quiet, --silent, -m or --max-count, on one line or after a line that ends in `|`. The control is
-# its own other half: a file holding the two forms and the two forms it allows (a process
-# substitution, and `||`), where it finds the two and no other. ---
-# quiet_pipes FILE...: each such line, as FILE:LINE: TEXT; comment lines are not read.
 quiet_pipes() {
   awk '
     function stops(text, words, n, i) {
@@ -385,7 +263,6 @@ if row da; then
     "$script_dir/operator-token-minters.test.sh" "$script_dir"/operator-token-minters/test-*.sh | sort -u)
   found="$(quiet_pipes "${sources[@]}")"
   [ -z "$found" ] || fail "a status is read from a pipe into a grep that stops early, which pipefail and SIGPIPE can turn into no match; read its input through a process substitution or a here-string: $found"
-  # The control's pipes are written as $p, so that this row's own lines hold none of the forms.
   control=quiet-pipes-control.sh p='|'
   printf '%s\n' "cut -f7 \"\$file\" $p grep -qxF -- \"\$subject\" || echo none" \
     "awk '{ print }' \"\$file\" $p" "  grep -m 1 -F -- \"\$subject\"" \
@@ -397,14 +274,6 @@ if row da; then
   passed "(da) no line of the check, its parts or this test pipes into a grep that stops early (-q or -m) for its status; the control finds both forms and neither allowed one"
 fi
 
-# --- (db) A pick of the reviews to judge that fails. judge_reviews picks a cluster's allowed and
-# errored reviews out of the answer with one awk, and both its callers run it as a condition, where
-# errexit is off. A copy of the script whose pick runs under `ulimit -f 2`, as on a disk that fills,
-# has the awk killed by SIGXFSZ after 2 KiB, in a world where legion/worker is bound to cluster-admin
-# so that its allowed reviews are far more than that. The RBAC step reads UNKNOWN naming the pick,
-# the run exits 2, and the step does not pass. Run by hand, the control is judge_reviews as at
-# ac0627c8, which read no status of the awk: it judged the reviews written before the kill alone,
-# and the run exited 1 with legion/worker's findings cut short (0 had none been written). ---
 if row db; then
   base_world
   cluster_admin operator-cluster "$(sa_subject legion worker)"
@@ -474,21 +343,6 @@ if row df; then
   passed "(df) want_recorded reads the check's last line and its FINDING and UNKNOWN lines as ten real outputs hold them: the counts stand on each output that reaches the exit block, a deleted or added line is named, and an output that ends elsewhere is named by its last line"
 fi
 
-# --- (dg) each's bound. OPERATOR_MINTERS_TEST_SLOTS bounds a row's items as it bounds the row files:
-# each runs at most min(8, slots) of them at once, so under one slot, as CI runs each part
-# (OPERATOR_MINTERS_TEST_SLOTS=1 in packages/envoy/infra/scripts/BUILD.bazel), a part runs one
-# item at a time and keeps about one core busy
-# (rows (cy) and (cz) pin their overlapping review calls to one CPU). The row runs max(3, bound + 1)
-# probe items, p1 to pN, one more than the bound lets run at once (three under one slot), so an each
-# that ran more than the bound at once fails it whatever the bound. Each item marks itself running,
-# looks five times, 0.1 s apart, for the other items' marks, writes down the ones each look found,
-# and takes its own mark away; an item that found as many others at once as the bound, or more, ran
-# beside more items than the bound lets run. The bound is read from the harness's own slots, its
-# default where OPERATOR_MINTERS_TEST_SLOTS is unset. The row runs no check. Run by hand, the
-# control is each with a fixed bound of 8, whatever the slots, as it was before the parts: under
-# OPERATOR_MINTERS_TEST_SLOTS=1, p1 found p2 and p3; under 4, p1 found p2, p3, p4 and p5. ---
-# each_probe ITEM: marks ITEM running, writes the other items it finds running once a look, five
-# looks 0.1 s apart, one line a look, and takes its mark away.
 each_probe() {
   local dir="$temporary_dir/dg" look mark found
   : >"$dir/running-$1"

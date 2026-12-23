@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// UpdateLegacy writes session sid's legacy position under <sid>.legacy only while the key's last
-// revision is revision, the one the caller read, 0 for a key whose subject holds nothing, by a
-// publish to the key's subject (native.LegacyPositionKeySubject) on conn with revision as its
-// Nats-Expected-Last-Subject-Sequence (kvpublish.Update), and returns the revision the bucket
-// stored it at. It is the one write of a legacy position: a first write is at revision 0.
 func UpdateLegacy(ctx context.Context, conn *nats.Conn, sid string, position native.LegacyPosition, revision uint64) (uint64, error) {
 	op := fmt.Sprintf("write the legacy position of %s at revision %d", sid, revision)
 	subject, err := native.LegacyPositionKeySubject(sid)
@@ -32,11 +27,6 @@ func UpdateLegacy(ctx context.Context, conn *nats.Conn, sid string, position nat
 	return stored, nil
 }
 
-// DeleteLegacy deletes session sid's legacy position only while the key's last revision is
-// revision, the one the caller read, by a delete marker published to the key's subject
-// (native.LegacyPositionKeySubject) on conn under KV-Operation: DEL with the revision as its
-// Nats-Expected-Last-Subject-Sequence (kvpublish.Delete). A revision of 0 is refused before
-// anything is sent: a delete names a revision a key held.
 func DeleteLegacy(ctx context.Context, conn *nats.Conn, sid string, revision uint64) error {
 	op := fmt.Sprintf("delete the legacy position of %s at revision %d", sid, revision)
 	subject, err := native.LegacyPositionKeySubject(sid)
@@ -49,12 +39,6 @@ func DeleteLegacy(ctx context.Context, conn *nats.Conn, sid string, revision uin
 	return nil
 }
 
-// UpdateNative writes a native context's position under the key its mailbox subject names,
-// n.<pkey> of its session and context (native.NativePositionKey), only while the key's last
-// revision is revision, the one the caller read, 0 for a key whose subject holds nothing, by a
-// publish to the key's subject (native.NativePosition.KeySubject) on conn with revision as its
-// Nats-Expected-Last-Subject-Sequence (kvpublish.Update), and returns the revision the bucket
-// stored it at. It is the one write of a native position: a first write is at revision 0.
 func UpdateNative(ctx context.Context, conn *nats.Conn, position native.NativePosition, revision uint64) (uint64, error) {
 	op := fmt.Sprintf("write the native position of %s at revision %d", position.MailboxSubject, revision)
 	subject, err := position.KeySubject()

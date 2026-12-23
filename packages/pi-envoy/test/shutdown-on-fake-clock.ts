@@ -1,17 +1,7 @@
-// Times a `session_shutdown` handler on Bun's fake clock: `extensions/envoy.test.ts` times the
-// Envoy entry's through it.
 import { jest } from "bun:test";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { HOST_SHUTDOWN_HANDLER_MS } from "../src/session-shutdown";
 
-/**
- * Runs `shutdown` on Bun's fake clock, moved a millisecond a turn, until it settles, and answers
- * when it began and how far the clock had moved when it settled. The handler's waits are its own
- * timers, so the reading is theirs to the millisecond however loaded the machine, while the
- * stand-ins answer on turns of the real event loop. The clock stops at the host's limit
- * (`HOST_SHUTDOWN_HANDLER_MS`, past which Oh My Pi abandons the handler), and a handler still
- * running there reads as that limit. The wait's one bound is the row's deadline, read in real time.
- */
 export async function shutdownOnFakeClock(
   shutdown: () => Promise<unknown> | undefined
 ): Promise<{ readonly began: number; readonly tookMs: number }> {

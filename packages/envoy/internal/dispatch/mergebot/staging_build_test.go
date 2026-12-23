@@ -18,10 +18,6 @@ import (
 
 const stagingRef = "automation/merge-bot/019b0420-1234-7123-8123-123456789abc/"
 
-// A stagingBuildRig reads the commits a staging built where the bot and GitHub read them: from the
-// ref the worker pushes to the origin (push), fetched into work. The worker writes them into its
-// comparison store, a private object directory beside its clone, so its clone's own objects never
-// hold them.
 type stagingBuildRig struct {
 	o            *mergewindowtest.Origin
 	work, gitDir string
@@ -59,9 +55,6 @@ func (r *stagingBuildRig) stage(t *testing.T) conflicts.StageAnswer {
 	return ans
 }
 
-// push builds r.req, then pushes it to ref as the bot does: a second request that names the SHA
-// the build answered (ExpectSHA). It fetches ref from the origin into work, where the tests read
-// the staged commits, and answers the pushed staging. r.req pushes nothing after.
 func (r *stagingBuildRig) push(t *testing.T, ref string) conflicts.StageAnswer {
 	t.Helper()
 	built := r.stage(t)
@@ -94,7 +87,6 @@ func (r *stagingBuildRig) assertRef(t *testing.T, ref, sha string) {
 	}
 }
 
-// The oracle applies the members' patches to an ordinary index. It never merges trees.
 func (r *stagingBuildRig) oracleTrees(t *testing.T) []string {
 	t.Helper()
 	oracle := r.o.Clone(t)
@@ -153,7 +145,6 @@ func TestMergeBotStagingStacksALayerOnTheLayerBelow(t *testing.T) {
 	r := newStagingBuildRig(t)
 	r.req.Members = r.req.Members[:2]
 	r.req.Members[1].Below = r.req.Members[0].Head
-	// Reverting the lower layer must not silently keep the lower layer's edit.
 	r.req.Members[1].Head = r.o.Commit(t, r.work, r.req.Members[0].Head, "upper layer reverts lower edit", map[string]string{"a.txt": "one\ntwo\nthree\nfour\nfive\nsix\nseven\nEIGHT\n"})
 	ans := r.push(t, stagingRef+"1")
 	if len(ans.Commits) != 2 {
@@ -355,7 +346,6 @@ func TestMergeBotStagingDeletesOnlyItsRefs(t *testing.T) {
 		}
 		r.assertNoRefs(t)
 	}
-	// Deletion also works after a worker restart, without a prior build in that worker.
 	r.o.Git(t, r.work, "push", "origin", r.req.Base+":refs/heads/"+stagingRef+"1")
 	fresh := httptest.NewServer(conflicts.NewHandler(t.TempDir(), r.o.URL(), 2))
 	defer fresh.Close()

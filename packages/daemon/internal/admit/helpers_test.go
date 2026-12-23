@@ -63,16 +63,10 @@ func (e engineStub) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 
 const testProject = "LEGION"
 
-// handed is HandedOver of an issue handed to Legion. The wire types resolve it from the issue's
-// labels at the decode and client boundary, and every decision reads that bool, so tests set it
-// directly.
 const handed = true
 
 var fixedNow = time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)
 
-// testRepositories is every repository the admission tests record issues on, each at main, and
-// leaves out acme/gadgets, whose review App is not installed. A repository it does not name is
-// one no preparation has read GitHub for, which the daemon answers as unread (its lookup).
 var testRepositories = servedRepositories{"sjawhar/legion": "main", "acme/widgets": "main", "acme/tools": "release/v7.1"}
 
 type servedRepositories map[string]string
@@ -87,11 +81,6 @@ func (r servedRepositories) ResolveRepository(resolved string) (workflow.Resolut
 	return workflow.Resolution{Refusal: "GitHub has not been read for " + resolved + " yet", Unread: true}, nil
 }
 
-// prepared is fact as the daemon's preparation of a recorded issue's fact leaves it, over these
-// repositories (its prepareRecorded): carrying GitHub's read of the repository it resolves to
-// where both role Apps are installed on it, GitHub's refusal for acme/gadgets, whose review App is
-// not, and neither for a repository GitHub did not answer for. A correction is written from that
-// read and from nothing the daemon keeps (workflow.Engine.ApplyRepositoryChange).
 func (r servedRepositories) prepared(fact intake.DispatchIssue) intake.DispatchIssue {
 	if branch, ok := r[fact.ResolvedRepo]; ok {
 		fact.RepositoryRead = &ghbranch.Repository{Name: ghrepo.MustParse(fact.ResolvedRepo), DefaultBranch: branch}
@@ -107,32 +96,21 @@ func newAdmission(t *testing.T, cap int, log *slog.Logger) *Admission {
 	return newAdmissionWithGate(t, cap, "", log)
 }
 
-// newAdmissionWithGate is newAdmission under a design-gate policy of its own: the default leaves
-// workflow.Config's zero value, which is the armed gate.
 func newAdmissionWithGate(t *testing.T, cap int, gate config.DesignGate, log *slog.Logger) *Admission {
 	t.Helper()
 	return newAdmissionWithSteps(t, cap, gate.Steps(), log)
 }
 
-// newAdmissionWithSteps is newAdmission under a design gate of several steps, which is what a
-// deployment's `gates.design` list resolves to.
 func newAdmissionWithSteps(t *testing.T, cap int, steps []record.DesignStep, log *slog.Logger) *Admission {
 	t.Helper()
 	return newAdmissionForProject(t, testProject, cap, steps, log)
 }
 
-// newAdmissionForProject is newAdmissionWithSteps for a Dispatch project key of its own. Every
-// other helper here records issues under testProject, so a test that takes another key seeds its
-// own records: the key is what admission reads the line, the claims and the tree lifecycles
-// under, and a test of two keys proves a behaviour reads none of it.
 func newAdmissionForProject(t *testing.T, project string, cap int, steps []record.DesignStep, log *slog.Logger) *Admission {
 	t.Helper()
 	return newAdmissionDrawing(t, project, cap, steps, log, nil)
 }
 
-// newAdmissionDrawing is newAdmissionForProject whose engine draws every `random` experiment from
-// source, the one source admission draws with too (workflow.Engine's ExperimentSource); nil is the
-// engine's own, experiment.CryptoSource.
 func newAdmissionDrawing(t *testing.T, project string, cap int, steps []record.DesignStep, log *slog.Logger, source func(uint64) (uint64, error)) *Admission {
 	t.Helper()
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: project, Repositories: testRepositories, Steps: steps,
@@ -142,16 +120,6 @@ func newAdmissionDrawing(t *testing.T, project string, cap int, steps []record.D
 	return admission
 }
 
-// architectStart is the task admission queues with the start of a root architect
-// (workflow.ArchitectStartTask), derived from the record exactly as admission derives it: what
-// workflow.ArchitectStartOf reads of the root as it stands now — whether a hand-over carried it in,
-// the design gate rows it holds, the run its architect claim last served and the roots that rest
-// on its approval — under the gate steps its own admission runs, and what its tree is owed where a
-// person decided something on it while nobody in the tree could hear them (decided). A test about
-// what admission writes names the task through this helper; which shape each root gets, and the
-// whole text of each shape, are pinned in internal/workflow (TestTheArchitectTaskOfEachShape,
-// TestTheArchitectTaskShapeRule) and the delivery to a launched architect in internal/daemon
-// (TestAFreshAdmissionGivesItsArchitectItsStartTask).
 func architectStart(t *testing.T, pool *pgxpool.Pool, admission *Admission, key, decided string) string {
 	t.Helper()
 	root := issue(t, pool, key)
@@ -174,10 +142,6 @@ func apply(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID strin
 	}
 }
 
-// notStateRows is the predicate that leaves the state lane's rows (record.LaneState) out of a read
-// of the whole outbox: a write of an issue, a slot, a claim or the admission block queues one when
-// the store's state events are on, and a test that counts or lists the outbox asserts the rows of
-// the other lanes.
 var notStateRows = func() string {
 	var kinds []string
 	for _, kind := range record.LaneKinds(record.LaneState) {
@@ -199,30 +163,6 @@ func assertEffects(t *testing.T, pool *pgxpool.Pool, want []effect) {
 	}
 }
 
-// effects is the outbox as these tests compare it: every row in id order, its payload decoded,
-// with every task-less phase start and every step record left out. A phase worker's start is one
-// row, which carries the task and, in a phase that keeps a slot (record.SlotRule.PhaseKeepsSlot), waits
-// for the issue's admission slot (workflow.StartOrOwe); a start that names a phase and carries no
-// task is a role admission brings back beside it, which asks that role nothing. These assertions
-// are about the starts that carry work, as the workflow package's own helpers are. A start that
-// names no phase is no phase worker's — the architect start promotion makes, the production
-// check's look — and is left in. A step record is written beside the rows of each start and end
-// of a step, and the tests of those sites read it exactly (workflow's step_sites_test.go and
-// step_sites_linger_test.go, and step_records_test.go here for admission's own sites), so every
-// row of any other kind is still compared here.
-//
-// A supervise start carries the phase entry its task is of (record.SuperviseRequest.Entry),
-// which the transition raised on the run its start began, the architect's on its own phases row:
-// the record counts the entries a role has been handed, so two runs of the same events write the
-// same number and a comparison of two runs reads it like any other field.
-//
-// The state lane's rows are left out too (notStateRows): these tests assert the effects of the
-// other lanes, and the state events are asserted where they are written. So are the core point
-// lane's rows (record.LaneCorePoint), and a start's owe identity (OwedEffect, Obligation,
-// ObligationGeneration) is cleared: every start of a step is the workflow core's to owe, and each
-// start the core owes carries the identity of its owe and queues its
-// obligation's work, controller and outage points, which the core numbers in its own sequence and
-// the core's and the runner's tests pin. These tests assert what admission writes.
 func effects(t *testing.T, pool *pgxpool.Pool) []effect {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select kind, issue, payload from outbox where `+notStateRows+` and kind <> $1 order by id`,
@@ -272,12 +212,6 @@ func assertSlots(t *testing.T, pool *pgxpool.Pool, want []record.Slot) {
 	}
 }
 
-// waitingLine is the waiting line of project, in its order, under the design gate of steps (nil
-// for the deployment's single step spec). It reads the stored state and judges the line through
-// blockers.JudgeLine, the judgement admission promotes from: the held set
-// (record.LineFacts.Held), the children-first waits (record.LineFacts.ChildWaits) and the waits
-// of started issues (record.LineFacts.Waits), and then the line. It runs none of the releases a
-// pass runs before it judges the line, so it shows the line as the last pass left it.
 func waitingLine(t *testing.T, pool *pgxpool.Pool, project string, steps []record.DesignStep) []string {
 	t.Helper()
 	var got []string
@@ -306,7 +240,6 @@ func waitingLine(t *testing.T, pool *pgxpool.Pool, project string, steps []recor
 	return got
 }
 
-// assertWaiting compares the test project's waiting line, in its order, with want.
 func assertWaiting(t *testing.T, pool *pgxpool.Pool, want []string) {
 	t.Helper()
 	if got := waitingLine(t, pool, testProject, nil); !reflect.DeepEqual(got, want) {
@@ -336,12 +269,6 @@ func issue(t *testing.T, pool *pgxpool.Pool, key string) record.Issue {
 	return *got
 }
 
-// withoutMovement is a record with the moment the daemon last saw the issue move taken off
-// (record.Issue.MovedAt). Every write of a record stamps it from the database's own clock and
-// every fact that moves the issue writes it again, so two runs of the same events never agree on
-// it and no fixture can name it: a test about what a fact records compares everything else. The
-// column's own rule is held to by TestTheRecordKeepsWhenAnIssueLastMoved, which is the one test
-// here that reads it.
 func withoutMovement(issue record.Issue) record.Issue {
 	issue.MovedAt = time.Time{}
 	return issue
@@ -360,9 +287,6 @@ func maybeIssue(t *testing.T, pool *pgxpool.Pool, key string) *record.Issue {
 	return got
 }
 
-// resumeTaskOf is the resume task engine sends the worker of key's phase, as the record holds
-// the issue now: workflow's Engine.ResumeTask, the one place every resume is composed, read in a
-// transaction it rolls back.
 func resumeTaskOf(t testing.TB, pool *pgxpool.Pool, engine *workflow.Engine, key string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -386,8 +310,6 @@ func resumeTaskOf(t testing.TB, pool *pgxpool.Pool, engine *workflow.Engine, key
 	return task
 }
 
-// putIssue seeds issue standing at its Phase (seedPut): a seed again of an issue the test seeded
-// before moves it there.
 func putIssue(t *testing.T, pool *pgxpool.Pool, issue record.Issue) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -397,11 +319,6 @@ func putIssue(t *testing.T, pool *pgxpool.Pool, issue record.Issue) {
 	})
 }
 
-// confirmNeverMerged records a person's confirmation that the work of each of keys never merged
-// (record.Store.ConfirmNeverMerged), as a person's backlog of a closed issue does (D17 of the
-// done-by-checks plan). A todo on a closed issue whose record holds no merge waits for its merge
-// read, and only that confirmation lets it run as today. So a test of today's rerun of such an
-// issue, a re-admission's whole clear or a re-entry, gives its fixture this before the todo.
 func confirmNeverMerged(t *testing.T, pool *pgxpool.Pool, keys ...string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -413,25 +330,16 @@ func confirmNeverMerged(t *testing.T, pool *pgxpool.Pool, keys ...string) {
 	})
 }
 
-// seedSlotted records key as a running root of its own tree: its record, its admission slot and
-// its tree lifecycle, open under the workflow, which is what says the tree runs
-// (record.TreeLive) now that a slot counts one issue at work rather than one tree.
 func seedSlotted(t *testing.T, pool *pgxpool.Pool, key, rank string) {
 	t.Helper()
 	seedSlottedForProject(t, pool, testProject, key, rank)
 }
 
-// seedSlottedForProject is seedSlotted under a Dispatch project key of its own, for the tests
-// that seed their own records (newAdmissionForProject).
 func seedSlottedForProject(t *testing.T, pool *pgxpool.Pool, project, key, rank string) {
 	t.Helper()
 	seedSlottedInPhase(t, pool, project, key, rank, phase.Admitted, nil)
 }
 
-// seedSlottedInPhase is the general form of seedSlotted: the root stands in the phase given
-// rather than at admitted, and shape is where a test says what else the record carries. It is
-// the package's one slotted-issue fixture, so a test of a started issue in a worker phase seeds
-// the record, the slot row and the tree lifecycle exactly as a test of one at admitted does.
 func seedSlottedInPhase(t *testing.T, pool *pgxpool.Pool, project, key, rank string, at phase.Phase, shape func(*record.Issue)) {
 	t.Helper()
 	issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -456,14 +364,11 @@ func seedSlottedInPhase(t *testing.T, pool *pgxpool.Pool, project, key, rank str
 	})
 }
 
-// seedLifecycleTx opens key's tree lifecycle under the workflow's authority, as promotion does
-// when it admits a root.
 func seedLifecycleTx(t *testing.T, tx pgx.Tx, key string) {
 	t.Helper()
 	seedLifecycleTxForProject(t, tx, testProject, key)
 }
 
-// seedLifecycleTxForProject is seedLifecycleTx under a Dispatch project key of its own.
 func seedLifecycleTxForProject(t *testing.T, tx pgx.Tx, project, key string) {
 	t.Helper()
 	token, err := claim.ProjectToken(project)
@@ -475,13 +380,11 @@ func seedLifecycleTxForProject(t *testing.T, tx pgx.Tx, project, key string) {
 	}
 }
 
-// seedLifecycle opens key's tree lifecycle in a transaction of its own.
 func seedLifecycle(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	seedLifecycleForProject(t, pool, testProject, key)
 }
 
-// seedLifecycleForProject is seedLifecycle under a Dispatch project key of its own.
 func seedLifecycleForProject(t *testing.T, pool *pgxpool.Pool, project, key string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) { seedLifecycleTxForProject(t, tx, project, key) })
@@ -492,7 +395,6 @@ func seedWaiting(t *testing.T, pool *pgxpool.Pool, key, rank string) {
 	seedWaitingForProject(t, pool, testProject, key, rank)
 }
 
-// seedWaitingForProject is seedWaiting under a Dispatch project key of its own.
 func seedWaitingForProject(t *testing.T, pool *pgxpool.Pool, project, key, rank string) {
 	t.Helper()
 	putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: project, Title: key, Tree: key, Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: rank, HandedOver: true})
@@ -515,9 +417,6 @@ func inTx(t *testing.T, pool *pgxpool.Pool, fn func(pgx.Tx)) {
 	}
 }
 
-// migratedPool is a pool on a database carrying every migration, cloned from the package's
-// template (testpg.ClonePool). The DSN is required rather than skipped: these tests are the real
-// Postgres admission tests, and a run that quietly skipped them would prove nothing.
 func migratedPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
@@ -535,16 +434,9 @@ func testJetStream(t *testing.T) jetstream.JetStream {
 
 func reconcile(t *testing.T, pool *pgxpool.Pool, admission *Admission, summaries []dispatch.IssueSummary) {
 	t.Helper()
-	// target=1 against ack floor 0, not idle, never Reaches: a caller that never measured a real
-	// stream position makes no claim of having caught up, so a summary found behind a stored record
-	// is deferred exactly as production would, leaving the record alone — matching every test built
-	// before Reconcile took a stream position at all. Tests exercising the hold or its release use
-	// reconcileWithPosition directly.
 	reconcileWithPosition(t, pool, admission, summaries, 1, 0, false)
 }
 
-// reconcileWithPosition applies summaries through Reconcile at target and the consumer's position,
-// and answers the keys Reconcile found older than an issue fact the daemon applied.
 func reconcileWithPosition(t *testing.T, pool *pgxpool.Pool, admission *Admission, summaries []dispatch.IssueSummary, target, ackFloorStream int64, idle bool) []string {
 	t.Helper()
 	position := intake.DispatchConsumerPosition{AckFloorStream: ackFloorStream, Idle: idle}
@@ -554,7 +446,6 @@ func reconcileWithPosition(t *testing.T, pool *pgxpool.Pool, admission *Admissio
 	}
 	var refused []string
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
-		// The reconcile runs under the project barrier held exclusive, as the daemon's does.
 		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}

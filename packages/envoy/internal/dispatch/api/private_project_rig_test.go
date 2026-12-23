@@ -13,30 +13,19 @@ import (
 )
 
 const (
-	// privateTestProject is the project each test makes private.
 	privateTestProject = "PRIV"
-	// scopedToken names brokerTestProject alone, so it does not name privateTestProject.
-	scopedToken = "a-token-naming-its-own-project"
-	// namingToken names privateTestProject alone.
-	namingToken = "a-token-naming-the-private-project"
-	// missingIssue is an issue key that no issue holds.
-	missingIssue = "NONE-1"
-	// missingProject is a project key that no project holds.
-	missingProject = "NONE"
-	// missingResult is a result id that no result holds.
-	missingResult = "5d4a3b2c-1e0f-4a9b-8c7d-6e5f4a3b2c1d"
+	scopedToken        = "a-token-naming-its-own-project"
+	namingToken        = "a-token-naming-the-private-project"
+	missingIssue       = "NONE-1"
+	missingProject     = "NONE"
+	missingResult      = "5d4a3b2c-1e0f-4a9b-8c7d-6e5f4a3b2c1d"
 )
 
-// privateProjectRig is the broker-token rig with the projects brokerTestProject and
-// privateTestProject, both public until makePrivate, and the two broker tokens scopedToken and
-// namingToken, both of one key and one session.
 type privateProjectRig struct {
 	*brokerTokenRig
 	caller *brokerCaller
 }
 
-// newPrivateProjectRig builds the rig on a server built from serving, each option applied to its
-// broker-token verifier's options.
 func newPrivateProjectRig(t *testing.T, serving testServerOptions, options ...func(*ciphertoken.Options)) *privateProjectRig {
 	t.Helper()
 	rig := &privateProjectRig{brokerTokenRig: newBrokerTokenRigOn(t, serving, options...), caller: newBrokerCaller(t)}
@@ -53,7 +42,6 @@ func newPrivateProjectRig(t *testing.T, serving testServerOptions, options ...fu
 	return rig
 }
 
-// issue is the key of an issue a person files in project with title and fields.
 func (rig *privateProjectRig) issue(t *testing.T, project, title string, fields map[string]any) string {
 	t.Helper()
 	body := map[string]any{"project": project, "title": title, "force": true}
@@ -63,8 +51,6 @@ func (rig *privateProjectRig) issue(t *testing.T, project, title string, fields 
 	return createdIssue(t, "file "+title, rig.asPerson(t, http.MethodPost, "/api/v1/issues", body)).Key
 }
 
-// makePrivate makes privateTestProject private, with the test's person as its owner, in one
-// transaction of the rig's database.
 func (rig *privateProjectRig) makePrivate(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
@@ -85,15 +71,11 @@ func (rig *privateProjectRig) makePrivate(t *testing.T) {
 	}
 }
 
-// send is the request of the rig's caller under token.
 func (rig *privateProjectRig) send(t *testing.T, token, method, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	return rig.serve(rig.caller.presenting(t, method, path, token, body))
 }
 
-// written is what a refused write must leave as it was: the status, the parent and the last_seq
-// of each issue of keys, the rows of issues, issue_links, check_results, check_result_retractions,
-// going_requests and near_copy_checks, and the events, comments and asks of each issue of keys.
 func (rig *privateProjectRig) written(t *testing.T, keys ...string) string {
 	t.Helper()
 	var held string
@@ -115,10 +97,6 @@ func (rig *privateProjectRig) written(t *testing.T, keys ...string) string {
 	return held
 }
 
-// refusedAsMissing fails t unless private, the write to the private project's target, answers
-// status and code, and answers exactly what missing, the same write to a target that does not
-// exist, answers, once missingTarget is read as privateTarget in missing's body. Neither write may
-// change what written reads of keys.
 func (rig *privateProjectRig) refusedAsMissing(t *testing.T, keys []string, status int, code, privateTarget, missingTarget string, private, missing func() *httptest.ResponseRecorder) {
 	t.Helper()
 	before := rig.written(t, keys...)
@@ -140,7 +118,6 @@ func (rig *privateProjectRig) refusedAsMissing(t *testing.T, keys []string, stat
 	}
 }
 
-// requireTaken fails t unless response answers status.
 func requireTaken(t *testing.T, what string, response *httptest.ResponseRecorder, status int) {
 	t.Helper()
 	if response.Code != status {
