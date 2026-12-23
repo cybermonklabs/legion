@@ -319,6 +319,8 @@ go_test(
         "contract_20261221094715_project-release_test.go",
         "contract_20261221110851_experiment-owner-plan-selection_test.go",
         "contract_20261221143320_live-launches-complete_test.go",
+        "contract_20261223075606_typed-engine-waits_test.go",
+        "contract_20261223090528_engine-attempt-state_test.go",
         "contract_comparisons_test.go",
         "contract_shapes_test.go",
         "contracts_test.go",
