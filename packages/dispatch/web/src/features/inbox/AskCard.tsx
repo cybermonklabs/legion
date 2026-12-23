@@ -29,6 +29,7 @@ import {
 import { type AskAnswered, getAskThread, rewriteAsk } from "../ask-body/ask-writes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
+import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
 import { useQueriesOnScreen } from "../shell/useQueriesOnScreen";
 import { type QuoteRef, quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
@@ -169,6 +170,7 @@ export function AskCard({
   // The card reports its thread where it stands, so that refresh reads the threads of the cards
   // the reader sees before every other read it owes.
   const [nearScreen, nearRef] = useQueriesOnScreen([askThreadQuery(ask.id).queryKey]);
+  const readsHeld = useContext(ReferenceReadsHeld);
   const form = useAskAnswerForm({
     ask,
     getAskThread: getThread,
@@ -177,7 +179,7 @@ export function AskCard({
     initiallyChanging: mode === "change",
     onAnswered,
     onChangeEnd,
-    readThread: nearScreen && documentReading === undefined && !documentLoading,
+    readThread: nearScreen && !readsHeld && documentReading === undefined && !documentLoading,
     takeInitialChangeFocus,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
@@ -449,7 +451,7 @@ export function AskCard({
                   ? "pt-2 pb-3"
                   : variant === "compact"
                     ? "pt-3 pb-3"
-                    : "pt-3 pb-4 pointer-coarse:pt-2"
+                    : `pt-3 pb-4 pointer-coarse:pt-2 ${head.issue?.placement === "host" ? "max-md:pt-2" : ""}`
               }`}
             >
               {content}

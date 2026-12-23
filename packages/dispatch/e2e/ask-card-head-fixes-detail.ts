@@ -8,8 +8,11 @@ import {
   createIssue,
   createProject,
   getAsk,
+  handAskOn,
+  listMyReplies,
   patchIssue,
 } from "./api";
+import { dashboardAskRow } from "./ask-card-head-surfaces";
 import { drawer, openDrawerRow, peekTrigger } from "./inbox-drawer";
 import { inboxPane, readingView, selectRow } from "./inbox-pane";
 import {
@@ -20,6 +23,7 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { nodeRow, nodeRows } from "./issue-page-g";
 import { sessionIds } from "./session-ids";
 import { settledState } from "./settled";
 
@@ -296,6 +300,29 @@ export function cardHeadDetailChecks() {
           const pane = await openInbox(page, item.row);
           await readDecisionCard(pane, item.id, scene.issue, item.question, item.state);
         }
+        // Check the same uncut cards in Decisions, including both answer controls.
+        await page.goto(`/issues/${scene.issue}/decisions?issue_page=new`);
+        await expect(nodeRows(page).first()).toBeVisible();
+        for (const item of [
+          { id: scene.open, question: openQuestion, state: "open" },
+          { id: scene.answered, question: answeredQuestion, state: "answered" },
+          { id: scene.long, question: longQuestion, state: "long" },
+        ] as const) {
+          const row = nodeRow(page, item.id).first();
+          await expect(row).toBeVisible();
+          await readDecisionCard(row, item.id, scene.issue, item.question, item.state);
+        }
+        const open = card(nodeRow(page, scene.open), scene.open);
+        await open.locator("[data-ask-option]").first().click();
+        await expect(open.getByRole("button", { name: "Answer", exact: true })).toBeVisible();
+        const answered = card(nodeRow(page, scene.answered), scene.answered);
+        await answered.getByRole("button", { name: "Change answer", exact: true }).click();
+        await expect(answered.locator("textarea[data-ask-answer]").first()).toHaveValue(
+          "The first floor holds."
+        );
+        await expect(
+          answered.getByRole("button", { name: "Save answer", exact: true })
+        ).toBeVisible();
       }
     },
   };
@@ -329,27 +356,45 @@ export function cardHeadDetailChecks() {
       { options, question: openQuestion, urgency: "high" },
       author(open)
     );
-    await createComment(issue.key, { ask_id: askedBack.id, body: "Which offer is still open?" });
-    // A person's clarification hands the turn to the agent; the other session's progress note
-    // keeps the turn on an agent and makes that session the holder named by askTurnHolder.
-    await createComment(
+    const unread = await createAsk(
       issue.key,
-      { ask_id: askedBack.id, body: "Checking the outstanding offer.", turn: "agent" },
-      author(open)
+      { options, question: "Which offer holds through the quarter?", urgency: "high" },
+      author(back)
     );
+    for (const ask of [askedBack, unread]) {
+      await createComment(issue.key, { ask_id: ask.id, body: "Which offer is still open?" });
+      // Keep the original ask in Alice's drawer. For Dashboard's unread thread, follow
+      // seedAskToday: Alice writes, hands the ask to Bob, then a session writes back.
+      if (ask.id === unread.id) await handAskOn(ask.id, "bob");
+      await createComment(
+        issue.key,
+        { ask_id: ask.id, body: "Checking the outstanding offer.", turn: "agent" },
+        author(open)
+      );
+      await expect
+        .poll(async () => {
+          const read = await getAsk(ask.id);
+          const latest = (read.replies ?? []).at(-1);
+          return {
+            state: read.ask.state,
+            waiting: read.ask.waiting_on,
+            author: latest?.author.id,
+            turn: latest?.turn,
+          };
+        })
+        .toEqual({ state: "open", waiting: "agent", author: open.session_id, turn: "agent" });
+    }
+    await handAskOn(waiting.id, "alice");
+    // The unread route excludes open asks addressed to Alice even when it is the agent's turn.
     await expect
       .poll(async () => {
-        const read = await getAsk(askedBack.id);
-        const latest = (read.replies ?? []).at(-1);
-        return {
-          state: read.ask.state,
-          waiting: read.ask.waiting_on,
-          author: latest?.author.id,
-          turn: latest?.turn,
-        };
+        const { rows } = await listMyReplies({ issue: issue.key, state: "unread" });
+        return (rows ?? []).some(
+          ({ kind, thread_id }) => kind === "ask" && thread_id === unread.id
+        );
       })
-      .toEqual({ state: "open", waiting: "agent", author: open.session_id, turn: "agent" });
-    return { issue: issue.key, askedBack: askedBack.id, open: waiting.id };
+      .toBe(true);
+    return { issue: issue.key, askedBack: askedBack.id, open: waiting.id, unread: unread.id };
   }
 
   /** Every word's rectangles expose breaks and clipping, including breaks inside the issue key. */
@@ -426,9 +471,12 @@ export function cardHeadDetailChecks() {
     expect(read.lineStarts.length).toBeGreaterThan(0);
     for (const left of read.lineStarts) expect(Math.abs(left - read.indent)).toBeLessThanOrEqual(1);
     if (askedOf === undefined) return { wrapped: read.lineStarts.length > 1, cut: false };
-    const chip = own.locator(`[data-testid="turn-${askId}"] [data-agent-name]`).first();
+    const chip = own
+      .getByTestId(`turn-${askId}`)
+      .locator(`[data-agent-name="${sessionIds.planner}"]`);
+    await expect(chip).toHaveCount(1);
     await expect(chip).toBeVisible();
-    await expect(chip.getByRole("link").first()).toHaveAccessibleName(askedOf);
+    await expect(chip.getByRole("link", { name: askedOf, exact: true })).toBeVisible();
     const readChip = await chip.evaluate((node) => {
       const run = node.querySelector<HTMLElement>("[data-name-cut]");
       const ellipsis = run?.querySelector<HTMLElement>("[aria-hidden='true']");
@@ -542,6 +590,33 @@ export function cardHeadDetailChecks() {
         readings.some((reading) => reading.cut),
         "the seed exercises a cut agent turn"
       ).toBe(true);
+
+      await page.goto(`/issues/${scene.issue}/threads/${scene.askedBack}?issue_page=new`);
+      await readNames(
+        card(page.locator(`[data-thread-record="${scene.askedBack}"]`), scene.askedBack),
+        scene.askedBack,
+        names.askedBack,
+        names.open
+      );
+      await page.goto(`/issues/${scene.issue}/conversation`);
+      for (const [id, name, turn] of [
+        [scene.askedBack, names.askedBack, names.open],
+        [scene.open, names.open, undefined],
+      ] as const) {
+        await readNames(card(page.locator(`[data-turn="ask:${id}"]`), id), id, name, turn);
+      }
+      await page.goto(`/issues/${scene.issue}/dashboard`);
+      await readNames(
+        card(page.locator(dashboardAskRow(scene.open)), scene.open),
+        scene.open,
+        names.open
+      );
+      await readNames(
+        card(page.locator(dashboardAskRow(scene.unread, "thread")), scene.unread),
+        scene.unread,
+        names.askedBack,
+        names.open
+      );
     },
   };
 
@@ -629,4 +704,66 @@ export function cardHeadDetailChecks() {
     },
   };
   return { decisions, drawerCase, namesCase, phoneIssue, threads };
+}
+
+export function cardHeadDetailLiveChecks() {
+  return {
+    async writeDecisionAnswers(page: Page) {
+      const issue = await projectIssue("The ledger's decisions write their answers");
+      for (const width of [1440, 390]) {
+        const open = await createAsk(
+          issue.key,
+          {
+            options,
+            question: `Which new floor should the mirror take at ${width}?`,
+            urgency: "high",
+          },
+          writer
+        );
+        const answered = await createAsk(
+          issue.key,
+          { options, question: `Which recorded floor should change at ${width}?`, urgency: "med" },
+          writer
+        );
+        await answerAsk(answered.id, {
+          expected_edited_at: null,
+          selected: ["Buy the commitment now"],
+          text: "The original floor holds.",
+        });
+        await page.setViewportSize({ width, height: 900 });
+        await page.goto(`/issues/${issue.key}/decisions?issue_page=new`);
+        await expect(nodeRows(page).first()).toBeVisible();
+        const openRow = nodeRow(page, open.id).first();
+        await expect(openRow, `the open question is a Decisions row at ${width}`).toBeVisible();
+        const openCard = card(openRow, open.id);
+        await expect(openCard).toBeVisible();
+        await openCard.getByText("Hold until offers settle", { exact: true }).first().click();
+        const answer = `The new floor holds at ${width}.`;
+        await openCard.locator("textarea[data-ask-answer]").first().fill(answer);
+        await openCard.getByRole("button", { name: "Answer", exact: true }).click();
+        await expect.poll(async () => (await getAsk(open.id)).ask.answer?.text).toBe(answer);
+        expect((await getAsk(open.id)).ask.answer?.selected).toEqual(["Hold until offers settle"]);
+        await expect(openRow).toContainText(answer);
+
+        const answeredRow = nodeRow(page, answered.id).first();
+        await expect(
+          answeredRow,
+          `the answered question is a Decisions row at ${width}`
+        ).toBeVisible();
+        const answeredCard = card(answeredRow, answered.id);
+        await answeredCard.getByRole("button", { name: "Change answer", exact: true }).click();
+        const field = answeredCard.locator("textarea[data-ask-answer]").first();
+        await expect(field).toHaveValue("The original floor holds.");
+        await answeredCard.getByText("Hold until offers settle", { exact: true }).first().click();
+        const changed = `The changed floor holds at ${width}.`;
+        await field.fill(changed);
+        await answeredCard.getByRole("button", { name: "Save answer", exact: true }).click();
+        await expect.poll(async () => (await getAsk(answered.id)).ask.answer?.text).toBe(changed);
+        expect((await getAsk(answered.id)).ask.answer?.selected).toEqual([
+          "Hold until offers settle",
+        ]);
+        await expect(answeredRow).toContainText(changed);
+      }
+    },
+  };
 }

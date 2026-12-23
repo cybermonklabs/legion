@@ -87,22 +87,14 @@ interface HeaderParts {
 
 /** Pick the markup the host renders, not the first matching old or new element. */
 function headerParts(surface: Surface, readingPaneBoundary: boolean): HeaderParts {
-  const issuePage = surface === "dashboard tab" || surface === "thread record";
   const block = surface === "decision block";
-  const blockHeader = ":scope > [data-dispatch-ask-header]";
-  const footer = ":scope > [data-dispatch-ask-footer]";
-  const top = issuePage
-    ? "[data-ask-card-end]"
-    : block
-      ? `${blockHeader} [data-ask-byline]`
-      : "[data-ask-byline]";
-  const provenance = issuePage ? "[data-ask-card-asked]" : top;
-  const head = block ? `${footer} [data-ask-card-head]` : "[data-ask-card-head]";
-  // The legacy negative-control build lacks the name mark inside NoTooltips. Exclude its
-  // fallback wrapper when it contains a marked name, so duplicates still fail the count.
-  const who = `${provenance} [data-ask-asker-name]`;
+  const blockHeader = ":scope > [data-dispatch-ask-header] > header[data-ask-header]";
+  const provenance = block
+    ? `${blockHeader} > [data-ask-block-byline] > [data-ask-byline]`
+    : "[data-ask-byline]";
+  const head = block ? `${blockHeader} > div > div > [data-ask-card-head]` : "[data-ask-card-head]";
   return {
-    copyInMenu: !issuePage && !block,
+    copyInMenu: true,
     provenance,
     parts: {
       ...(readingPaneBoundary
@@ -114,27 +106,14 @@ function headerParts(surface: Surface, readingPaneBoundary: boolean): HeaderPart
         : {}),
       "Answer button": "[data-ask-action]",
       "answer box": "textarea[data-ask-answer]",
-      "relative time": issuePage ? `${top} time` : `${top} [data-byline-time] time`,
-      "top row": top,
-      "who asked": issuePage
-        ? `${who}, ${provenance} > span:last-child > :first-child:not(:has([data-ask-asker-name]))`
-        : who,
+      "relative time": `${provenance} [data-byline-time] time`,
+      "top row": provenance,
+      "who asked": `${provenance} [data-ask-asker-name]`,
     },
     optional: {
-      "copy control": issuePage
-        ? `${top} [data-copy-ref] button`
-        : block
-          ? `${blockHeader} [data-copy-ref] button`
-          : `${head} [data-copy-ref] button`,
-      // A decision block's own heading is not the card's kind. Only measure a card kind.
-      kind: issuePage
-        ? `${top} > span:first-child > span:not([aria-hidden]):not([data-ask-card-asked])`
-        : `${head} [data-ask-kind]`,
-      "state label": issuePage
-        ? `${top} [data-ask-state-label]`
-        : block
-          ? `${blockHeader} [data-ask-state-label]`
-          : `${head} [data-ask-head-status]`,
+      "copy control": `${head} [data-copy-ref] button`,
+      kind: `${head} [data-ask-kind]`,
+      "state label": `${head} [data-ask-head-status]`,
     },
   };
 }
@@ -903,7 +882,7 @@ async function badgeOn(
   expect(
     before.absent,
     `${at("before Rewrite")}: the surface's expected absent header parts`
-  ).toEqual(surface === "decision block" ? ["kind"] : []);
+  ).toEqual([]);
   expectAskerUnderFirstLine(at("before Rewrite"), before);
   if (readingPaneBoundary) expectReadingPaneBoundary(at("before Rewrite"), before);
   // Every later reading: who asked on its line as before Rewrite, and each optional part drawn

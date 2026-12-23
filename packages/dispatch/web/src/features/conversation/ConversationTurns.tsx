@@ -3,6 +3,7 @@ import { memo, type ReactNode, useEffect, useMemo } from "react";
 
 import { TurnFirstScreen } from "../../components/turn-first-screen";
 import { AskCard, type AskCardHead } from "../inbox/AskCard";
+import { AskSnoozeWritesProvider } from "../inbox/useAskSnooze";
 import type { CommentAction, CommentActionFailure } from "../margin/useCommentActionQueue";
 import type { DwellRef } from "../shell/useDwell";
 import {
@@ -11,7 +12,6 @@ import {
   MessageTurn,
   type QuoteReply,
   TargetedMessageTurn,
-  TurnPin,
   UnreadMark,
 } from "./ConversationCards";
 import type { ReplyTarget } from "./composer-model";
@@ -78,6 +78,7 @@ export interface ConversationTurnProps {
   readonly expanded: boolean;
   readonly hideReplyComposer: boolean;
   readonly pendingAction: boolean;
+  /** The issue facts selected once by the tab for ask heads. */
   readonly askHead: Pick<AskCardHead, "issue" | "priority"> | undefined;
 }
 
@@ -207,34 +208,31 @@ function turnBody({
   return (
     <li
       aria-current={current ? "true" : undefined}
-      className="my-2 flex gap-3"
+      className="my-2"
       data-turn={item.id}
       ref={register}
     >
-      <div className="min-w-0 flex-1">
-        {/* The wrapper takes the completed record's top margin, which leaves room for its
-            notch, so the corner mark sits on the frame's edge either way. */}
-        <div className="relative">
-          <UnreadMark at={item.at} corner />
-          {/* The margin shows this same open ask beside the document, so a full two-row
-              composer here is the question, its options and its answer controls twice on one
-              screen. The list is the record: it carries the compact density, whose options
-              answer in one click and whose note field stays behind its own disclosure. The
-              row's own thread seeds the card, so a page of asks makes no per-ask thread
-              request. */}
+      <div className="relative min-w-0">
+        <UnreadMark at={item.at} corner />
+        {/* The row's own thread seeds the compact card, so the page makes no per-ask read. */}
+        <AskSnoozeWritesProvider>
           <AskCard
             ask={item.ask}
             currentReplyId={currentReplyId}
-            head={askHead}
-            initialThread={{ ask: item.ask, ...item.ask.thread }}
+            head={{
+              ...askHead,
+              issue: { ...askHead?.issue, key: issueKey },
+              actions: { snoozes: true, viewer: shared.viewerLogin || undefined },
+              hostTrail: { onToggle: () => actions.pin(item.id), pinned },
+            }}
+            initialThread={{ ask: item.ask, ...item.ask.thread, mark: item.ask.mark }}
             initialThreadUpdatedAt={shared.readAskThreadSeedTime()}
             markRead
             thread="collapsed"
             variant="compact"
           />
-        </div>
+        </AskSnoozeWritesProvider>
       </div>
-      <TurnPin onPin={() => actions.pin(item.id)} pinned={pinned} />
     </li>
   );
 }

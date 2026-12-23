@@ -1,33 +1,45 @@
 import { type MutationKey, useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { whoAmIQuery } from "../../../api/queries";
 import type { CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
+import { dsTextAction } from "../../../components/design-controls";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { useSending } from "../../../hooks/useSending";
 import { compareTimestamps } from "../../../lib/timestamps";
-import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
+import {
+  focusVisibleRing,
+  pageInkText,
+  pageMutedText,
+  pageQuietText,
+} from "../../../theme/shell-classes";
 import { newestAttempt } from "../../agents/exchange-delivery";
 import { deliveryMode } from "../../conversation/delivery";
-import { DashboardAskBody } from "../../dashboard/DashboardAskBody";
+import { rowText, textMarks } from "../../dashboard/row-text";
 import { placeInView } from "../../doc/readers-place";
+import { AskCard } from "../../inbox/AskCard";
+import { ApprovalLines } from "../../inbox/ReadingPaneHead";
+import { AskSnoozeWritesProvider } from "../../inbox/useAskSnooze";
 import { isViewer } from "../../refs/actor";
+import { CachedNaming } from "../../refs/agent-registry";
 import { postDeletion } from "../../refs/post-marks";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { takesText } from "../../shell/keymap";
-import { quoteInto, useQuoteTargetRef } from "../../threads/quote-reply";
+import { quoteInto } from "../../threads/quote-reply";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { ROW_LINK } from "../row-references";
 import { CommentBox, CommentEditBox } from "./CommentBox";
 import { type MessageAddress, MessageBox } from "./MessageBox";
-import { depthStyle, ENTRY_CONTROL, ENTRY_INDENT, ReadMarkFoot, RecordEntry } from "./RecordEntry";
+import { depthStyle, ENTRY_INDENT, ReadMarkFoot, RecordEntry } from "./RecordEntry";
 import { useRowNames } from "./ThreadList";
 import { KindWords } from "./ThreadRow";
 import { nodeLink, type ThreadRecord } from "./thread-records";
 import { nameOf, threadRow } from "./thread-row";
+
+const CARD_ENTRY_CONTROL = `${dsTextAction} rounded-md px-1 ${focusVisibleRing}`;
 
 /** A comment or a message of a record. */
 type Post = CommentWithTrees | MessageWithTrees;
@@ -95,11 +107,9 @@ type OpenBox = { readonly kind: "reply" | "edit"; readonly id: string };
  * where a view draws that node (R8, `nodeLink`), then each entry whole in R9's order
  * (`placedEntries`), siblings at their depths, then the box at its foot.
  *
- * An ask is drawn by the ask body (`DashboardAskBody`, `rowText` as its renderer and its thread
- * read from `ask-body/ask-writes.ts`) in the new page's palette (`palette="page"`), as Dashboard
- * on the new page draws one (`dashboard/WaitingList.tsx`), then its replies from its thread in
- * the `asks?thread=1` page. While the ask is open the ask body's answer box is the record's one
- * box at rest, and no box stands at its foot or under the ask itself.
+ * An ask is drawn as the shared card, with its issue named by the page rather than repeated in
+ * the head. The card owns the question, answer and thread; the record supplies the controls
+ * for replying to and editing individual replies.
  *
  * The box at the foot writes a reply to the record's root. A reply control opens a box under its
  * entry, which writes a reply to that entry and goes when it sends or the reader leaves it, and
@@ -163,13 +173,13 @@ export function OpenedRecord({
     threadId: record.thread,
   });
   const leave = () => setOpen(undefined);
-  const askOpen = record.kind === "ask" && record.root.state === "open";
+  const replyIds = useMemo(
+    () => new Set(record.kind === "ask" ? record.replies.map((reply) => reply.id) : []),
+    [record]
+  );
   const messageTarget = record.kind === "message" ? messageThread(record, thread) : undefined;
   const link = nodeLink(record, issue.key);
-  // Quote reply (`threads/quote-reply.ts`): an entry's words and a settled ask's
-  // record quote into the box at the record's foot, while no reply of it is out; an open ask's
-  // entries quote into the ask body's answer box, the record's one box at rest, as its question
-  // and options do.
+  // A non-ask entry quotes into the record's foot. AskCard owns its own quote targets.
   const footKey = useMemo<MutationKey>(
     () =>
       record.kind === "message"
@@ -178,21 +188,9 @@ export function OpenedRecord({
     [record.id, record.kind]
   );
   const { sending: footSending } = useSending(footKey);
-  const quoteInstance = useId();
-  const answerQuoteKey = useMemo<MutationKey>(
-    () => ["ask-answer-quote", record.root.id, quoteInstance],
-    [quoteInstance, record.root.id]
-  );
-  const quoteEntry = askOpen
-    ? (blocks: readonly string[]) => quoteInto(answerQuoteKey, blocks)
-    : footSending
-      ? undefined
-      : (blocks: readonly string[]) => quoteInto(footKey, blocks);
-  const recordQuoteRef = useQuoteTargetRef(
-    record.kind === "ask" && !askOpen && !footSending
-      ? { quote: (blocks) => quoteInto(footKey, blocks) }
-      : null
-  );
+  const quoteEntry = footSending
+    ? undefined
+    : (blocks: readonly string[]) => quoteInto(footKey, blocks);
 
   /** The box a reply control opens under `post`, at one depth more than it. */
   const replyBox = (post: Post, depth: number): ReactNode => (
@@ -226,44 +224,106 @@ export function OpenedRecord({
     </li>
   );
 
-  const entries = placedEntries(record).flatMap(({ depth, post }) => {
-    const own =
-      record.kind !== "message" &&
-      !closed &&
-      postDeletion(post) === null &&
-      isViewer(post.author, viewer);
+  const cardReplyBody = (post: CommentWithTrees, words: ReactNode): ReactNode => {
     const editing = open?.kind === "edit" && open.id === post.id;
-    const drawn = (
-      <RecordEntry
-        author={nameOf(post.author, names)}
-        depth={depth}
-        {...(editing
-          ? {
-              edit: (
-                <div {...authorText}>
-                  <CommentEditBox
-                    body={post.body}
-                    id={post.id}
-                    inAsk={record.kind === "ask" || ("ask_id" in post && post.ask_id !== null)}
-                    issueKey={issue.key}
-                    onLeave={leave}
-                  />
-                </div>
-              ),
-            }
-          : {})}
-        {...(focus === post.id ? { focusRef: focused } : {})}
-        key={post.id}
-        kind={record.kind === "message" ? "message" : "comment"}
-        {...(newest.id === post.id ? { markRef } : {})}
-        {...(own ? { onEdit: () => setOpen({ id: post.id, kind: "edit" }) } : {})}
-        onQuote={quoteEntry}
-        onReply={() => setOpen({ id: post.id, kind: "reply" })}
-        post={post}
-      />
+    const replying = open?.kind === "reply" && open.id === post.id;
+    const editable = !closed && postDeletion(post) === null && isViewer(post.author, viewer);
+    return (
+      <div data-thread-entry={post.id}>
+        {editing ? (
+          <div data-quote-skip="" {...authorText}>
+            <CommentEditBox
+              askId={record.root.id}
+              body={post.body}
+              id={post.id}
+              issueKey={issue.key}
+              onLeave={leave}
+            />
+          </div>
+        ) : (
+          words
+        )}
+        {editing || postDeletion(post) !== null ? null : (
+          <p className="mt-1 flex gap-2 text-xs" data-quote-skip="">
+            <button
+              className={CARD_ENTRY_CONTROL}
+              onClick={() => setOpen({ id: post.id, kind: "reply" })}
+              type="button"
+              {...pageChrome}
+            >
+              {CONTROL_LABELS.reply}
+            </button>
+            {editable ? (
+              <button
+                className={CARD_ENTRY_CONTROL}
+                onClick={() => setOpen({ id: post.id, kind: "edit" })}
+                type="button"
+                {...pageChrome}
+              >
+                {CONTROL_LABELS.edit}
+              </button>
+            ) : null}
+          </p>
+        )}
+        {replying ? (
+          <div className="mt-2" data-quote-skip="" data-thread-box={post.id} {...authorText}>
+            <CommentBox
+              askId={record.root.id}
+              closed={closed}
+              issueKey={issue.key}
+              onLeave={leave}
+              parent={post}
+              parentKind="comment"
+              sendKey={["threads-reply", record.id, post.id]}
+            />
+          </div>
+        ) : null}
+      </div>
     );
-    return open?.kind === "reply" && open.id === post.id ? [drawn, replyBox(post, depth)] : [drawn];
-  });
+  };
+
+  const entries = (record.kind === "ask" ? [] : placedEntries(record)).flatMap(
+    ({ depth, post }) => {
+      const own =
+        record.kind !== "message" &&
+        !closed &&
+        postDeletion(post) === null &&
+        isViewer(post.author, viewer);
+      const editing = open?.kind === "edit" && open.id === post.id;
+      const drawn = (
+        <RecordEntry
+          author={nameOf(post.author, names)}
+          depth={depth}
+          {...(editing
+            ? {
+                edit: (
+                  <div {...authorText}>
+                    <CommentEditBox
+                      body={post.body}
+                      id={post.id}
+                      inAsk={record.kind === "ask" || ("ask_id" in post && post.ask_id !== null)}
+                      issueKey={issue.key}
+                      onLeave={leave}
+                    />
+                  </div>
+                ),
+              }
+            : {})}
+          {...(focus === post.id ? { focusRef: focused } : {})}
+          key={post.id}
+          kind={record.kind === "message" ? "message" : "comment"}
+          {...(newest.id === post.id ? { markRef } : {})}
+          {...(own ? { onEdit: () => setOpen({ id: post.id, kind: "edit" }) } : {})}
+          onQuote={quoteEntry}
+          onReply={() => setOpen({ id: post.id, kind: "reply" })}
+          post={post}
+        />
+      );
+      return open?.kind === "reply" && open.id === post.id
+        ? [drawn, replyBox(post, depth)]
+        : [drawn];
+    }
+  );
 
   const foot: ReactNode =
     record.kind === "message" ? (
@@ -273,7 +333,7 @@ export function OpenedRecord({
         label={CONTROL_LABELS.reply}
         sendKey={footKey}
       />
-    ) : askOpen ? null : (
+    ) : record.kind === "ask" ? null : (
       <div {...authorText}>
         <CommentBox
           closed={closed}
@@ -302,10 +362,12 @@ export function OpenedRecord({
       }}
       ref={article}
     >
-      <h2 className={`text-[15px] font-semibold ${pageInkText}`} {...pageChrome}>
-        <KindWords text={threadRow(record, names)} />
-      </h2>
-      {record.onText && record.quote !== undefined ? (
+      {record.kind === "ask" ? null : (
+        <h2 className={`text-[15px] font-semibold ${pageInkText}`} {...pageChrome}>
+          <KindWords text={threadRow(record, names)} />
+        </h2>
+      )}
+      {record.kind !== "ask" && record.onText && record.quote !== undefined ? (
         <blockquote
           className={`border-l-2 pl-2 text-sm ${pageQuietText}`}
           data-thread-quote=""
@@ -316,7 +378,7 @@ export function OpenedRecord({
           {record.quote}
         </blockquote>
       ) : null}
-      {link === undefined ? null : (
+      {record.kind === "ask" || link === undefined ? null : (
         <p>
           <Link
             className={`text-sm ${ROW_LINK} ${pageMutedText}`}
@@ -331,41 +393,41 @@ export function OpenedRecord({
       <ol className="min-w-0 space-y-3">
         {record.kind === "ask" ? (
           <li className="min-w-0 space-y-1" data-depth={0} data-thread-entry={record.root.id}>
-            <DashboardAskBody
-              ask={record.root}
-              palette="page"
-              quote={{ answer: answerQuoteKey, record: recordQuoteRef }}
-            />
-            {askOpen ? null : (
-              <p className="flex gap-2 text-xs">
-                <button
-                  className={ENTRY_CONTROL}
-                  onClick={() => setOpen({ id: record.root.id, kind: "reply" })}
-                  type="button"
-                  {...pageChrome}
-                >
-                  {CONTROL_LABELS.reply}
-                </button>
-              </p>
-            )}
-            {newest.id === record.root.id ? <ReadMarkFoot markRef={markRef} /> : null}
-          </li>
-        ) : null}
-        {record.kind === "ask" && open?.kind === "reply" && open.id === record.root.id ? (
-          <li
-            className={`min-w-0 ${ENTRY_INDENT}`}
-            data-thread-box={record.root.id}
-            style={depthStyle(1)}
-            {...authorText}
-          >
-            <CommentBox
-              closed={closed}
-              issueKey={issue.key}
-              onLeave={leave}
-              parent={record.root}
-              parentKind="ask"
-              sendKey={["threads-reply", record.id, record.root.id]}
-            />
+            <CachedNaming.Provider value={true}>
+              <AskSnoozeWritesProvider>
+                <AskCard
+                  agentNames="cache"
+                  approvalState={
+                    issue.approval_gate?.length ? (
+                      <ApprovalLines gate={issue.approval_gate} />
+                    ) : undefined
+                  }
+                  ask={record.root}
+                  head={{
+                    issue: {
+                      key: issue.key,
+                      title: issue.title,
+                      status: issue.status,
+                      placement: "host",
+                    },
+                    priority: {
+                      priority: issue.priority,
+                      priority_from: issue.priority_from,
+                      resolved_priority: issue.resolved_priority,
+                      urgentMark: "bars",
+                    },
+                    actions: { oneQuestion: true, snoozes: true },
+                  }}
+                  initialThread={record.askRead}
+                  marks={textMarks}
+                  palette="page"
+                  renderText={rowText}
+                  replyBody={cardReplyBody}
+                  replyIds={replyIds}
+                />
+              </AskSnoozeWritesProvider>
+            </CachedNaming.Provider>
+            <ReadMarkFoot markRef={markRef} />
           </li>
         ) : null}
         {entries}
