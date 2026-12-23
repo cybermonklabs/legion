@@ -46,8 +46,6 @@ func TestABrokerThatDiesBeforeServingRecordsNoServingBeat(t *testing.T) {
 		return rows
 	}
 	before := serving()
-	// Held until the test ends: nothing a correct broker writes marks the wait, so no gate the
-	// test releases can take its place.
 	holder, err := db.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the OAuth secret: %v", err)
