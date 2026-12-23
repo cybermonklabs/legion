@@ -176,16 +176,58 @@ _RLOCATIONPATH = "$(rlocationpath "
 
 _RUNNER = "//bazel/bun:runner.sh"
 _CASE_CHECKER = "//bazel/casecap:check"
-_CASE_COMMAND = "//bazel/bun:case-command.ts"
 _CASE_PRELOAD = "//bazel/bun:case-caps.ts"
 _WITH_TOOLS = "//bazel/tools:with-tools.sh"
 _DEADLINE = "//bazel/sh:deadline.sh"
 
+def _case_script_impl(ctx):
+    output = ctx.actions.declare_file(ctx.label.name + ".txt")
+    ctx.actions.run_shell(
+        inputs = [ctx.file.manifest],
+        tools = [ctx.file._jq],
+        outputs = [output],
+        command = """exec "$1" -er --arg name "$2" \
+          '(.scripts[$name] | strings | select(test("[\\\\r\\\\n]") | not)) as $script | $name, $script' \
+          "$3" > "$4" """,
+        arguments = [ctx.file._jq.path, ctx.attr.script, ctx.file.manifest.path, output.path],
+        mnemonic = "BunCaseCommand",
+    )
+    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles([output]))]
+
+_case_script = rule(
+    implementation = _case_script_impl,
+    attrs = {
+        "manifest": attr.label(allow_single_file = [".json"], mandatory = True),
+        "script": attr.string(mandatory = True),
+        "_jq": attr.label(default = "//bazel/tools:jq", allow_single_file = True, cfg = "exec"),
+    },
+)
+
 def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = None, store_in_copy = False, output_files = [], deadline = None, check = None, services = [], tools = [], images = [], overlay = None, case_caps = None, **kwargs):
     options = []
+    run_directory = (directory if directory != None else native.package_name()) or "."
+    case_script = None
+    if junit and command[1] == "run":
+        manifest_label = _MANIFESTS.get(run_directory)
+        if not manifest_label:
+            fail("%s: no package manifest for capped Bun script in %s" % (name, run_directory))
+        script_rule = name + "_case_script"
+        _case_script(
+            name = script_rule,
+            manifest = manifest_label,
+            script = command[2],
+            testonly = True,
+            visibility = ["//visibility:private"],
+        )
+        case_script = ":" + script_rule
     if junit:
         options.append("--junit")
-        options += ["--case-cap-checker"] + ["$(rlocationpath %s)" % item for item in [_CASE_CHECKER, _CASE_COMMAND, _CASE_PRELOAD]]
+        options += [
+            "--case-cap-checker",
+            "$(rlocationpath %s)" % _CASE_CHECKER,
+            "$(rlocationpath %s)" % case_script if case_script else "-",
+            "$(rlocationpath %s)" % _CASE_PRELOAD,
+        ]
     if check:
         if not junit:
             fail("%s: a check reads the run's JUnit report, which only bun_test writes" % name)
@@ -236,14 +278,13 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         # but these.
         tags.append("bun-no-install")
     # The manifest of the directory the command runs in, where it is one of the install's.
-    run_directory = (directory if directory != None else native.package_name()) or "."
     manifest = [_MANIFESTS[run_directory]] if install and run_directory in _MANIFESTS else []
 
     # A file a target names twice (a package glob and a shared list both holding it, or the run
     # directory's manifest as a file of the package and as the label above) is named once: Bazel
     # refuses a label given twice in one attribute, however each is written.
     named = {}
-    case_data = ([_CASE_CHECKER, _CASE_COMMAND, _CASE_PRELOAD] + ([case_caps] if case_caps else [])) if junit else []
+    case_data = ([_CASE_CHECKER, _CASE_PRELOAD] + ([case_script] if case_script else []) + ([case_caps] if case_caps else [])) if junit else []
     case_data.append("//bazel/bun:case-hook.ts")
     for label in data + _PINS + (_INSTALL + manifest if install else []) + ([check] if check else []) + ([overlay] if overlay else []) + case_data:
         named.setdefault(_canonical(label), label)
