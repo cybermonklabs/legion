@@ -218,8 +218,8 @@ private def nativeFence (merge : OpaqueMerge.State) : RuleRunner.State :=
 private def nativeRecovered (merge : OpaqueMerge.State) : RuleRunner.State := reboot (crash (nativeFence merge))
 
 private def cancelledNative (s : RuleRunner.State) : RuleRunner.State :=
-  { s with native := { s.native with drain := s.native.drain.setRows 0
-    ((s.native.drain.rows 0).dispose nativeAddress .cancelled) } }
+  let rows := (s.native.drain.rows 0).dispose nativeAddress .cancelled
+  { s with native := { s.native with drain := s.native.drain.setRows 0 rows } }
 
 private theorem submitNativeStep (v : Variant) (merge : OpaqueMerge.State) :
     RuleRunner.Step { mode := v } (created merge) .agent (.fleet submitNative) (nativeQueued merge) := by
@@ -243,7 +243,9 @@ private theorem submitNativeStep (v : Variant) (merge : OpaqueMerge.State) :
         · subst i
           have eq : nativeEffect = effect := Option.some.inj queued
           subst effect
-          exact ⟨rfl, rfl, x, rfl, (by decide : Process.running ≠ .crashed), rfl, rfl, rfl, rfl⟩
+          have active : (s.native.drain.ledger s.fleet 0).activeAt x nativeEffect :=
+            ⟨(by decide : Process.running ≠ .crashed), rfl, rfl, rfl, rfl⟩
+          cases v <;> first | exact ⟨rfl, rfl, x, rfl, active⟩ | exact ⟨rfl, rfl, x, rfl, Or.inl active⟩
         · change (if decide ((0 : IssueId) = i) then _ else none) = some effect at queued
           simp [Ne.symm owner] at queued
       · simp [Ne.symm correctId] at queued
@@ -290,11 +292,16 @@ private theorem nativeCleanFinish (merge : OpaqueMerge.State) :
     apply NativeDrain.State.coveredAtSwitchOfNoneHeld _ _ _ _ _ (noneHeld rfl)
     intro addr e found
     change (s.native.drain.rows 0).effects addr = some e at found
-    have table : (s.native.drain.rows 0).effects = put (fun _ => none) nativeAddress (some nativeEffect) := rfl
-    by_cases one : addr = nativeAddress
-    · subst addr
+    obtain ⟨kind, id⟩ := addr
+    cases kind <;> try cases found
+    by_cases one : id = 6
+    · subst id
       exact ⟨.cancelled, rfl⟩
-    · simp [table, put, one] at found
+    · simp [s, cancelledNative, nativeRecovered, reboot, crash, nativeFence, attach,
+        nativeQueued, RuleRunner.NativeState.afterAttachedMode, RuleRunner.NativeState.captureFleet,
+        NativeDrain.State.switchAttachedGrants, NativeDrain.State.followAttached, NativeDrain.State.setControl,
+        NativeDrain.State.setRows, NativeDrain.Rows.dispose, NativeDrain.State.afterFleet, NativeDrain.captureQueue,
+        submitNative, nativeAddress, put, Ne.symm one] at found
   exact .mode _ (.finishSwitch _ .a2 .a1 1 (available (by decide : Process.recovered ≠ .crashed)) rfl rfl
     (Or.inl (by intro _ _ absent; cases absent))) rfl ⟨_, rfl, rfl, rfl⟩
     ⟨Or.inl cover, fun _ => ⟨rfl, rfl, rfl⟩⟩
