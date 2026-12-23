@@ -78,6 +78,7 @@ go_library(
 # intake_test's data, which intake_check_states_test holds too, beside the check.state_changed
 # contract.
 _INTAKE_TEST_DATA = glob(["testdata/**"]) + [
+    "//packages/contracts:engine_request_fixtures",
     "//packages/contracts:files_fixtures_checks_settlement_any",
     "//packages/contracts:files_fixtures_github_envelopes_any",
     "//packages/contracts:files_fixtures_hash_gate_all",
@@ -135,6 +136,7 @@ go_test(
         "durable_names_store_test.go",
         "durable_names_test.go",
         "engine_events_test.go",
+        "engine_requests_test.go",
         "envelope_role_field_test.go",
         "event_log_test.go",
         "fact_issue_test.go",

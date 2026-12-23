@@ -940,3 +940,13 @@ exports_files(
     ["schemas/engine-events.schema.json"],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
+
+# keep
+filegroup(
+    name = "engine_request_fixtures",
+    srcs = glob(["fixtures/engine-requests/*.json"]),
+    visibility = [
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/envoy/engineevent:__pkg__",
+    ],
+)

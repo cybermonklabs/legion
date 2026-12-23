@@ -1,0 +1,609 @@
+{
+  "EngineArchitectAuthorityRequest": [
+    {
+      "request_id": "10000000-0000-4000-8000-000000000001",
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_revision": 2,
+      "authority_epoch": 1,
+      "session_attempt": "20000000-0000-4000-8000-000000000001"
+    }
+  ],
+  "EngineAdmissionGrantRequest": [
+    {
+      "request_id": "10000000-0000-4000-8000-000000000002",
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_revision": 1,
+      "authority_epoch": null,
+      "slot_reservation_id": "slot-1",
+      "experiment": { "experiment_id": "default-steps", "group": 2 }
+    },
+    {
+      "request_id": "10000000-0000-4000-8000-000000000003",
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_revision": 1,
+      "authority_epoch": null,
+      "slot_reservation_id": "slot-2",
+      "experiment": null
+    }
+  ],
+  "EngineObligationRequest": [
+    {
+      "request_id": "10000000-0000-4000-8000-000000000004",
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_revision": 6,
+      "authority_epoch": null,
+      "kind": "overdue_child",
+      "source_id": "TEST-2:todo",
+      "owed_since": "2000-01-01T00:00:00Z",
+      "deadline": "2000-01-01T01:00:00Z",
+      "subject_issue": "TEST-2"
+    }
+  ],
+  "EngineSessionFactRequest": [
+    {
+      "request_id": "10000000-0000-4000-8000-000000000005",
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_revision": 8,
+      "authority_epoch": null,
+      "session_attempt": "20000000-0000-4000-8000-000000000002",
+      "request_id_of_session": "30000000-0000-4000-8000-000000000001",
+      "role": "tester",
+      "state": "starting",
+      "cause": "starting",
+      "session_id": null,
+      "agent_key": null,
+      "obligation": null
+    },
+    {
+      "request_id": "10000000-0000-4000-8000-000000000006",
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_revision": 9,
+      "authority_epoch": null,
+      "session_attempt": "20000000-0000-4000-8000-000000000002",
+      "request_id_of_session": "30000000-0000-4000-8000-000000000001",
+      "role": "tester",
+      "state": "running",
+      "cause": "running",
+      "session_id": "session-2",
+      "agent_key": "fresh:20000000-0000-4000-8000-000000000002",
+      "obligation": null
+    },
+    {
+      "request_id": "10000000-0000-4000-8000-000000000007",
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_revision": 10,
+      "authority_epoch": null,
+      "session_attempt": "20000000-0000-4000-8000-000000000002",
+      "request_id_of_session": "30000000-0000-4000-8000-000000000001",
+      "role": "tester",
+      "state": "waiting",
+      "cause": "waiting",
+      "session_id": "session-2",
+      "agent_key": "fresh:20000000-0000-4000-8000-000000000002",
+      "obligation": null
+    },
+    {
+      "request_id": "10000000-0000-4000-8000-000000000008",
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_revision": 11,
+      "authority_epoch": null,
+      "session_attempt": "20000000-0000-4000-8000-000000000001",
+      "request_id_of_session": null,
+      "role": "architect",
+      "state": "failed",
+      "cause": "start_timeout",
+      "session_id": null,
+      "agent_key": null,
+      "obligation": {
+        "kind": "child_architect_failures",
+        "owed_since": "2000-01-01T00:00:00Z",
+        "deadline": "2000-01-01T01:00:00Z",
+        "addressed": "parent"
+      }
+    },
+    {
+      "request_id": "10000000-0000-4000-8000-000000000009",
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_revision": 12,
+      "authority_epoch": null,
+      "session_attempt": "20000000-0000-4000-8000-000000000002",
+      "request_id_of_session": "30000000-0000-4000-8000-000000000001",
+      "role": "tester",
+      "state": "ended",
+      "cause": "cancelled",
+      "session_id": "session-2",
+      "agent_key": "fresh:20000000-0000-4000-8000-000000000002",
+      "obligation": null
+    },
+    {
+      "request_id": "10000000-0000-4000-8000-00000000000a",
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_revision": 13,
+      "authority_epoch": null,
+      "session_attempt": "20000000-0000-4000-8000-000000000003",
+      "request_id_of_session": "30000000-0000-4000-8000-000000000001",
+      "role": "tester",
+      "state": "exhausted",
+      "cause": "budget_spent",
+      "session_id": null,
+      "agent_key": null,
+      "obligation": {
+        "kind": "worker_exhausted",
+        "owed_since": "2000-01-01T01:00:00Z",
+        "deadline": "2000-01-01T02:00:00Z",
+        "addressed": "self"
+      }
+    },
+    {
+      "request_id": "10000000-0000-4000-8000-00000000000b",
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_revision": 14,
+      "authority_epoch": null,
+      "session_attempt": "20000000-0000-4000-8000-000000000004",
+      "request_id_of_session": "30000000-0000-4000-8000-000000000002",
+      "role": "reviewer",
+      "state": "failed",
+      "cause": "keyed_session_lost",
+      "session_id": null,
+      "agent_key": "review-wire",
+      "obligation": null
+    },
+    {
+      "request_id": "10000000-0000-4000-8000-00000000000c",
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_revision": 15,
+      "authority_epoch": null,
+      "session_attempt": "20000000-0000-4000-8000-000000000005",
+      "request_id_of_session": "30000000-0000-4000-8000-000000000002",
+      "role": "reviewer",
+      "state": "ended",
+      "cause": "stalled",
+      "session_id": "session-5",
+      "agent_key": "review-wire",
+      "obligation": {
+        "kind": "worker_stalled",
+        "owed_since": "2000-01-01T01:00:00Z",
+        "deadline": "2000-01-01T02:00:00Z",
+        "addressed": "self"
+      }
+    }
+  ],
+  "EngineCloseRequest": [
+    {
+      "request_id": "10000000-0000-4000-8000-00000000000d",
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_revision": 15,
+      "authority_epoch": null,
+      "kind": "verified",
+      "work_record_revision": 8
+    },
+    {
+      "request_id": "10000000-0000-4000-8000-00000000000e",
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_revision": 15,
+      "authority_epoch": null,
+      "kind": "cancelled",
+      "work_record_revision": 8,
+      "reason": "The replacement already meets the requirement."
+    }
+  ],
+  "EngineWorkDecisionRequest": [
+    {
+      "request_id": "10000000-0000-4000-8000-00000000000f",
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_revision": 15,
+      "authority_epoch": 2,
+      "expected_record_revision": 8,
+      "obligation_ids": ["40000000-0000-4000-8000-000000000001"],
+      "defer": [],
+      "actions": [
+        {
+          "action_id": "50000000-0000-4000-8000-000000000001",
+          "kind": "session_cancel",
+          "request_id": "30000000-0000-4000-8000-000000000001",
+          "reason": "The assigned pull request no longer contains the failing change."
+        },
+        {
+          "action_id": "50000000-0000-4000-8000-000000000002",
+          "kind": "session_request",
+          "task_id": "verify-wire",
+          "role": "wire-checker",
+          "model": null,
+          "work_label": "Check request bodies",
+          "agent_key": null,
+          "brief": "Validate the known-invalid session facts against the proposed contract.",
+          "checkout": {
+            "repo": "example/widgets",
+            "ref": "refs/heads/verify-wire",
+            "commit": "2222222222222222222222222222222222222222",
+            "base": "refs/heads/main",
+            "copy_key": "wire-review",
+            "pod_key": null
+          },
+          "inputs": ["60000000-0000-4000-8000-000000000001"]
+        },
+        {
+          "action_id": "50000000-0000-4000-8000-000000000003",
+          "kind": "close",
+          "result": "cancelled",
+          "target_issue": "TEST-3",
+          "reason": "The parent now owns this work."
+        },
+        {
+          "action_id": "50000000-0000-4000-8000-000000000007",
+          "kind": "close",
+          "result": "verified",
+          "target_issue": "TEST-4"
+        },
+        {
+          "action_id": "50000000-0000-4000-8000-000000000004",
+          "kind": "task_terminal",
+          "task_id": "write-wire",
+          "outcome": "done",
+          "reason": "The implementation reached the protected base."
+        }
+      ]
+    },
+    {
+      "request_id": "10000000-0000-4000-8000-000000000010",
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_revision": 16,
+      "authority_epoch": 2,
+      "expected_record_revision": 9,
+      "obligation_ids": [],
+      "defer": [],
+      "actions": [
+        {
+          "action_id": "50000000-0000-4000-8000-000000000005",
+          "kind": "plan_select",
+          "plan_revision": 3,
+          "source": "architect",
+          "document_ref": { "artifact_id": "70000000-0000-4000-8000-000000000001", "version": 4 },
+          "roles": [
+            {
+              "name": "wire-checker",
+              "type": "testing",
+              "model": "example/test-model",
+              "prompt": "Run the request fixtures against the API and report the exact commit that you tested."
+            }
+          ],
+          "tasks": [
+            {
+              "task_id": "verify-wire",
+              "text": "Verify the engine request contract.",
+              "needs": [{ "issue_key": "TEST-2", "task_id": "write-wire" }],
+              "merges": true,
+              "sub_owner": null,
+              "checkout": {
+                "repo": "example/widgets",
+                "ref": "refs/heads/verify-wire",
+                "commit": null,
+                "base": "refs/heads/main",
+                "copy_key": null,
+                "pod_key": null
+              },
+              "pull_requests": [{ "repo": "example/widgets", "number": 42 }],
+              "steps": [
+                {
+                  "step_id": "test-wire",
+                  "role": "wire-checker",
+                  "model": "example/test-model",
+                  "agent_key": "wire-test",
+                  "joined_with": [],
+                  "copy_key": null,
+                  "pod_key": null
+                }
+              ]
+            },
+            {
+              "task_id": "write-wire",
+              "text": "Implement the engine request contract.",
+              "needs": [],
+              "merges": false,
+              "sub_owner": { "child_issue": "TEST-2" },
+              "checkout": null,
+              "pull_requests": [],
+              "steps": []
+            }
+          ],
+          "dispositions": [
+            {
+              "task_id": "prototype-wire",
+              "disposition": "cancelled",
+              "reason": "The typed contract replaces the prototype.",
+              "archive_ref": "refs/tags/archive/prototype-wire"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "request_id": "10000000-0000-4000-8000-000000000011",
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_revision": 17,
+      "authority_epoch": 2,
+      "expected_record_revision": 10,
+      "obligation_ids": [],
+      "defer": [
+        { "obligation_id": "40000000-0000-4000-8000-000000000002", "until": "2000-01-01T02:00:00Z" }
+      ],
+      "actions": []
+    },
+    {
+      "request_id": "10000000-0000-4000-8000-000000000012",
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_revision": 18,
+      "authority_epoch": null,
+      "expected_record_revision": 11,
+      "obligation_ids": [],
+      "defer": [],
+      "actions": [
+        {
+          "action_id": "50000000-0000-4000-8000-000000000006",
+          "kind": "task_terminal",
+          "task_id": "verify-wire",
+          "outcome": "done",
+          "reason": "The final step passed and the pull request merged."
+        }
+      ]
+    }
+  ],
+  "EngineDeliverySetRequest": [
+    {
+      "request_id": "10000000-0000-4000-8000-000000000013",
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_revision": 19,
+      "authority_epoch": 2,
+      "expected_record_revision": 12,
+      "verification_version": 3,
+      "delivers": "repository",
+      "pull_requests": [
+        {
+          "repo": "example/widgets",
+          "number": 42,
+          "task_id": "verify-wire",
+          "carrier_issue": "TEST-1"
+        }
+      ]
+    },
+    {
+      "request_id": "10000000-0000-4000-8000-000000000014",
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_revision": 19,
+      "authority_epoch": 2,
+      "expected_record_revision": 12,
+      "verification_version": 3,
+      "delivers": "no_repository_change",
+      "pull_requests": []
+    }
+  ],
+  "EngineWorkReportRequest": [
+    {
+      "request_id": "10000000-0000-4000-8000-000000000015",
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_revision": 20,
+      "authority_epoch": null,
+      "session_request_id": "30000000-0000-4000-8000-000000000001",
+      "session_attempt": "20000000-0000-4000-8000-000000000002",
+      "outcome": "fail",
+      "work_round": 2,
+      "round_id": "80000000-0000-4000-8000-000000000001",
+      "summary": "A running fact without an agent key was accepted.",
+      "evidence": {
+        "start_commit": "1111111111111111111111111111111111111111",
+        "end_commit": "2222222222222222222222222222222222222222",
+        "link": "https://example.com/checks/wire-fixtures",
+        "pull_requests": [
+          {
+            "repo": "example/widgets",
+            "number": 42,
+            "head": "2222222222222222222222222222222222222222"
+          }
+        ]
+      },
+      "attests": ["write-wire"],
+      "failed_tasks": ["write-wire"],
+      "rating": null
+    },
+    {
+      "request_id": "10000000-0000-4000-8000-000000000016",
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_revision": 21,
+      "authority_epoch": null,
+      "session_request_id": "30000000-0000-4000-8000-000000000003",
+      "session_attempt": "20000000-0000-4000-8000-000000000006",
+      "outcome": "done",
+      "work_round": 3,
+      "round_id": null,
+      "summary": "The retro identified the missing control, and the tester added it.",
+      "evidence": {
+        "start_commit": null,
+        "end_commit": null,
+        "link": "https://example.com/reports/wire-retro",
+        "pull_requests": []
+      },
+      "attests": [],
+      "failed_tasks": [],
+      "rating": { "score": 4, "reason": "One return was needed to catch a missing field." }
+    },
+    {
+      "request_id": "10000000-0000-4000-8000-000000000017",
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_revision": 22,
+      "authority_epoch": 3,
+      "session_request_id": "30000000-0000-4000-8000-000000000004",
+      "session_attempt": null,
+      "outcome": "pass",
+      "work_round": 3,
+      "round_id": null,
+      "summary": "The child issue's required checks passed.",
+      "evidence": {
+        "start_commit": null,
+        "end_commit": "2222222222222222222222222222222222222222",
+        "link": "https://example.com/issues/TEST-2",
+        "pull_requests": [
+          {
+            "repo": "example/widgets",
+            "number": 42,
+            "head": "2222222222222222222222222222222222222222"
+          }
+        ]
+      },
+      "attests": [],
+      "failed_tasks": [],
+      "rating": null
+    }
+  ],
+  "EngineAcceptanceRequest": [
+    {
+      "request_id": "10000000-0000-4000-8000-000000000018",
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_revision": 23,
+      "authority_epoch": 2,
+      "task_id": "verify-wire",
+      "work_round": 3,
+      "accepted_commit": "2222222222222222222222222222222222222222",
+      "session_request_id": null,
+      "session_attempt": null
+    },
+    {
+      "request_id": "10000000-0000-4000-8000-000000000019",
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_revision": 23,
+      "authority_epoch": null,
+      "task_id": "verify-wire",
+      "work_round": 3,
+      "accepted_commit": "2222222222222222222222222222222222222222",
+      "session_request_id": "30000000-0000-4000-8000-000000000005",
+      "session_attempt": "20000000-0000-4000-8000-000000000007"
+    }
+  ],
+  "EngineDefectRequest": [
+    {
+      "request_id": "10000000-0000-4000-8000-00000000001b",
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_revision": 25,
+      "authority_epoch": null,
+      "task_id": "verify-wire",
+      "check_id": null,
+      "summary": "The help example does not name the session request.",
+      "evidence_link": "https://example.com/reports/help-example",
+      "session_request_id": "30000000-0000-4000-8000-000000000002"
+    }
+  ],
+  "EngineDefectWithdrawRequest": [
+    {
+      "request_id": "10000000-0000-4000-8000-00000000001c",
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_revision": 26,
+      "authority_epoch": 2,
+      "reason": "fixed"
+    }
+  ],
+  "EngineProtectedBasesRequest": [
+    {
+      "request_id": "10000000-0000-4000-8000-00000000001d",
+      "run_epoch": 0,
+      "mode_epoch": 0,
+      "expected_revision": 0,
+      "authority_epoch": null,
+      "base_refs": ["main", "release"]
+    }
+  ],
+  "EngineModeSwitchRequest": [
+    {
+      "request_id": "10000000-0000-4000-8000-00000000001e",
+      "run_epoch": 1,
+      "mode_epoch": 1,
+      "expected_revision": 27,
+      "authority_epoch": null,
+      "target_mode": "a2",
+      "expected_mode_epoch": 1
+    }
+  ],
+  "EngineModeDispositionRequest": [
+    {
+      "request_id": "10000000-0000-4000-8000-00000000001f",
+      "run_epoch": 1,
+      "mode_epoch": 2,
+      "expected_revision": 28,
+      "authority_epoch": null,
+      "effect_id": "start-19",
+      "effect_kind": "queued_start",
+      "disposition": "cancelled",
+      "obligation": null
+    },
+    {
+      "request_id": "10000000-0000-4000-8000-000000000020",
+      "run_epoch": 1,
+      "mode_epoch": 2,
+      "expected_revision": 29,
+      "authority_epoch": null,
+      "effect_id": "wait-12",
+      "effect_kind": "declared_wait",
+      "disposition": "transferred",
+      "obligation": {
+        "kind": "transferred",
+        "owed_since": "2000-01-01T00:00:00Z",
+        "deadline": "2000-01-01T01:00:00Z"
+      }
+    },
+    {
+      "request_id": "10000000-0000-4000-8000-000000000021",
+      "run_epoch": 1,
+      "mode_epoch": 2,
+      "expected_revision": 30,
+      "authority_epoch": null,
+      "effect_id": "10000000-0000-4000-8000-000000000012",
+      "effect_kind": "engine_request",
+      "disposition": "completed",
+      "obligation": null
+    }
+  ],
+  "EngineModeDrainedRequest": [
+    {
+      "request_id": "10000000-0000-4000-8000-000000000022",
+      "run_epoch": 1,
+      "mode_epoch": 2,
+      "expected_revision": 31,
+      "authority_epoch": null,
+      "effect_count": 3
+    }
+  ],
+  "EngineModeAbortRequest": [
+    {
+      "request_id": "10000000-0000-4000-8000-000000000023",
+      "run_epoch": 1,
+      "mode_epoch": 2,
+      "expected_revision": 28,
+      "authority_epoch": null
+    }
+  ]
+}
