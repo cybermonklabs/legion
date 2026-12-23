@@ -165,14 +165,6 @@ inners = go_binaries | {name for name in tests
                        if graph.listed(name, "tags", r"\bci-inner\b") or (graph.listed(name, "tags", r"\bmanual\b") and name in in_data)}
 inners.update(timed_services | service_runners)
 test_closure = graph.deps(tests)
-runnable = [name for name in tests
-            if not set(graph.values(name, "tags")) &
-            {"ci-inner", "ci-service-inner", "ci-excluded", "ci-shared-image", "graph-audit"}]
-runnable_closure = graph.deps(runnable)
-collected = {label for name, rule in graph.rules.items()
-             if rule.kind == "rig_binaries" and name in runnable_closure
-             for label in graph.values(name, "binaries") if label in go_binaries}
-(scratch / "collector-owned.json").write_text(json.dumps(sorted(collected)))
 wrapper_rules = inners | {name for inner in inners for name in graph.dependents.get(inner, ()) if name in test_closure}
 with open(scratch / "wrappers.jsonl", "w") as wrappers:
     for name in graph.rules:
@@ -300,8 +292,8 @@ def tagged($tag): (.attrs.tags.values // []) | any(.[]; . == $tag);
   | (if tagged("manual") or (.class | endswith("_test") | not) then empty else
        "\($inner.name) is tagged ci-inner but not manual: tag it manual too, so that no wildcard builds or runs it apart from its wrapper"
      end),
-    (if ($wrappers | length) > 0 or ($collected[0] | index($inner.name)) != null then empty else
-       "\($inner.name) is tagged ci-inner, and no test that is not ci-inner holds it in its data or reaches a rig_binaries collector that lists it in binaries, so nothing runs it: give it a test wrapper or a runnable rig consumer, or drop the tag"
+    (if ($wrappers | length) > 0 then empty else
+       "\($inner.name) is tagged ci-inner, and no test that is not ci-inner holds it in its data, so nothing runs it: put it in the data of the test that wraps it, or drop the tag"
      end),
     ($wrappers[] as $wrapper
      | ($attrs | split(","))[] as $attr
@@ -318,7 +310,7 @@ def tagged($tag): (.attrs.tags.values // []) | any(.[]; . == $tag);
      | select($missing | length > 0)
      | "\($inner.name) sets \($attr) \($missing | join(" ")) and its wrapper \($wrapper.name) does not: Bazel selects and runs the wrapper, never the inner, so the wrapper carries all of the test; put it on \($wrapper.name)"))
 '
-jq -rn --arg attrs "$WRAPPER_ATTRS" --slurpfile collected "$scratch/collector-owned.json" "$wrapper_problems" < "$scratch/wrappers.jsonl" > "$scratch/wrapper-problems"
+jq -rn --arg attrs "$WRAPPER_ATTRS" "$wrapper_problems" < "$scratch/wrappers.jsonl" > "$scratch/wrapper-problems"
 inners=$(jq -n '[inputs | select(.type == "RULE") | .rule | select(any(.attribute[]? | select(.name == "tags") | .stringListValue[]?; . == "ci-inner"))] | length' < "$scratch/wrappers.jsonl")
 problems=$(wc -l < "$scratch/wrapper-problems")
 
@@ -329,7 +321,7 @@ if [ "$problems" -gt 0 ]; then
   echo "::error::$problems problems with the $inners inner tests of wrappers (tag ci-inner)"
   failed=1
 else
-  echo "each of the $inners inner tests of wrappers (tag ci-inner) is held by a test or a rig_binaries collector with a runnable consumer, and each direct wrapper carries its inner's attributes"
+  echo "each of the $inners inner tests of wrappers (tag ci-inner) is manual, run by a test that holds it in its data, and sets nothing that test does not"
 fi
 
 if [ -s "$scratch/graph-problems" ]; then

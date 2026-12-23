@@ -3,9 +3,8 @@ body: |-
   Bazel declares the GitHub CLI for real-gh integration cases and Git and Jujutsu
   for workflow tests. Real-gh fixtures use the declared executable rather than a
   host command or an undeclared-tool refusal shim.
-  Graph inventory recognizes collector-owned test binaries and retains each
-  chain wrapper's declared runfiles. Budget exceptions follow existing partitions
-  and measured reductions without extending their runtime limits.
+  Budget exceptions follow existing partitions and measured reductions without
+  extending their runtime limits.
 time: 2026-12-23T19:00:00Z
 custom:
   Issue: INFRA-9504

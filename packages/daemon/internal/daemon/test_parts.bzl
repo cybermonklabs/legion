@@ -116,8 +116,6 @@ def daemon_test_parts(daemon_test_env):
         "//skills:tree",
     ]
 
-    plugin_data = native.glob(["testdata/**"]) + plugin_sources + [":test_files"]
-
     go_test_part(
         name = "daemon_plugin_pack_test",
         size = "medium",
@@ -126,7 +124,7 @@ def daemon_test_parts(daemon_test_env):
             "-test.run",
             anchored(_PLUGIN_PACK),
         ],
-        data = plugin_data,
+        data = native.glob(["testdata/**"]) + plugin_sources,
         deadline = 120,
         env = {},
         env_inherit = [],
@@ -189,7 +187,7 @@ bun packages/claude-envoy/scripts/build.ts --out "$1/claude-envoy"
             "//scripts:e2e/step-models-check.sh",
             "//scripts/e2e/lib:dispatch-read.sh",
             "//scripts/e2e/lib:step-models-check.ts",
-        ] + plugin_data,
+        ],
         deadline = 120,
         env = {
             "GO_TEST_RUN_FROM_BAZEL": "1",
