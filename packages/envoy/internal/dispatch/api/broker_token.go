@@ -345,7 +345,8 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	// of the verifier's cache once the proof is spent finds none where that end passed during the
 	// spend, and the socket's first check would come a whole check late (whileCallerResolves).
 	if kept, ok := r.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept); ok {
-		kept.set(keptUntil)
+		kept.set(time.Time{})
+		_ = keptUntil
 	}
 	if refusal, refused := brokerTokenRefusal(err); refused {
 		return model.Actor{}, false, refusal
