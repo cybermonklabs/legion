@@ -175,7 +175,7 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
     const gap = await watchLiveGap(page);
     const text = documentTextRead(page, seed.artifactId);
     // The thread run serves the thread's replies only once the reader has moved the column.
-    const replies = run === "thread" ? await holdThreadReplies(page, seed.artifactId) : undefined;
+    const replies = threadId === undefined ? undefined : await holdThreadReplies(page, threadId);
     const pane = inboxPane(page);
     // Before the first load, so the placement's limit and the socket's reconnect wait below are
     // timers of the page's own clock, which the row spends rather than waits out.
@@ -201,6 +201,8 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
       // this row decides is that the pane wrote the column nothing, which the thread's own
       // first unread message says by standing nowhere near the top of the column. A thread
       // that opened at it, as it did before this change, would have put it exactly there.
+      await expect.poll(replies.requested).toBe(true);
+      await expect(pane.getByText(THREAD_REPLY)).toHaveCount(0);
       await replies.release();
       await expect(pane.getByText(THREAD_REPLY)).toHaveCount(1);
       const opened = await offsetInColumn(page, "[data-inbox-thread-first-unread]");
@@ -592,12 +594,13 @@ test("a thread whose replies are served after the placement opens at its anchore
   browser,
 }) => {
   const seed = await seedQuestionColumn("thread");
+  if (seed.threadId === undefined) throw new Error("the seed has no comment thread");
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     await holdReadMarks(page);
-    const replies = await holdThreadReplies(page, seed.artifactId);
+    const replies = await holdThreadReplies(page, seed.threadId);
     const pane = inboxPane(page);
     // Before the first load, so the placement's limit is a timer of the page's own clock.
     await page.clock.install();
@@ -611,6 +614,8 @@ test("a thread whose replies are served after the placement opens at its anchore
     // The thread is drawn after the placement has been let go, and it is drawn under the
     // anchored block, below the reader, so nothing it draws moves them. The column is still
     // where the placement put it, and the thread's own first unread message is not at its top.
+    await expect.poll(replies.requested).toBe(true);
+    await expect(pane.getByText(THREAD_REPLY)).toHaveCount(0);
     await replies.release();
     await expect(pane.getByText(THREAD_REPLY)).toHaveCount(1);
     expect(await headingOffset(page, SECTION_HEADING)).toBeLessThanOrEqual(8);

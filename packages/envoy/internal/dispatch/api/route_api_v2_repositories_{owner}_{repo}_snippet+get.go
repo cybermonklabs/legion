@@ -10,13 +10,17 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/snippet", Auth: authAny,
+		// The handler holds the repository to a project the caller sees before it reads anything
+		// (projectsNameRepositoryQuery over the viewer's Sees), so a repository only a hidden
+		// project names answers snippet null, as one no project names.
+		Sight: sightFiltered,
 		Read: readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory,
 			WriteNote: "Writes only GitHub file/ref caches, visibility decisions, reader proofs and finite read claims, which cache GitHub state and change no Dispatch project or document, " +
 				"and, for a verified browser person whose linked GitHub account's access token has expired, that token's refresh in github_connections (store.GitHubConnections.Refresh): " +
 				"the claim of the connection, then the rotated sealed token pair, reconnect_required with both tokens removed, or the claim's release where GitHub spent nothing. " +
 				"No read-only token reaches the refresh: snippetReader links a verified browser person's account alone."},
 		Description: "Read the lines of a GitHub file link as snippet {commit, path, lines}, or snippet null. " +
-			"blob contains the ref and path. A full 40-digit hexadecimal ref names a commit. Other refs use the shortest " +
+			"blob contains the ref and path. A full hexadecimal ref of 40 digits, or 64 for a SHA-256 repository, names a commit. Other refs use the shortest " +
 			"split that resolves to a commit containing the file, including branch names with slashes. " +
 			"One GraphQL request resolves all candidates and reads repository identity, visibility and file bytes together. " +
 			"from and to count lines from 1. Omit to for one line. " +

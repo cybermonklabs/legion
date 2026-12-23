@@ -360,10 +360,12 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase) {
 	// The model ($11) each statement binds: the route binds its embedder's identity, and the
 	// corpus's windows are embedded under the stand-in embedder's (newCutReadsCorpus).
 	identity := embedder.Identity()
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	// What alice may read, as the route resolves it for her browser (actingViewer): the
-	// routed pages bind it, so the statements they are held to bind it too.
-	aliceSees, err := access.Resolve(t.Context(), database.Pool, model.BrowserActor("alice"))
+	// alice as the route resolves her browser (actingViewer): her browser's credential holds the
+	// person scope, which the acting credential the statements bind records
+	// (graphstore.ActingCredential), so the routed pages bind the same $16 the statements they are
+	// held to bind; and what she may read, which the routed pages bind too.
+	alice := model.BrowserActor("alice")
+	aliceSees, err := access.Resolve(t.Context(), database.Pool, alice)
 	if err != nil {
 		t.Fatalf("resolve what alice may read: %v", err)
 	}
@@ -773,13 +775,15 @@ func cutSideReadOf(t *testing.T, database *store.Store, statement explaintest.St
 	for at, read := range selects {
 		arrays[at] = "to_jsonb(array(" + read + "))"
 	}
-	const columnsEnd = "t.capped\n  from totals t cross join q"
+	// The final select is the outer one over the page row (searchPageAndTailReading), which at a
+	// cut answers no list columns, so its columns end at p.capped.
+	const columnsEnd = "p.capped\n  from (\n"
 	if strings.Count(sql, columnsEnd) != 1 {
 		t.Fatalf("the meaning statement holds %d of the end of its final select's columns, %q, want 1: cutSideReadOf has nowhere to add its column",
 			strings.Count(sql, columnsEnd), columnsEnd)
 	}
-	statement.SQL = strings.Replace(sql, columnsEnd, "t.capped,\n       case when row_number() over () = 1 then jsonb_build_array("+strings.Join(arrays, ", ")+
-		") end\n  from totals t cross join q", 1)
+	statement.SQL = strings.Replace(sql, columnsEnd, "p.capped,\n       case when row_number() over () = 1 then jsonb_build_array("+strings.Join(arrays, ", ")+
+		") end\n  from (\n", 1)
 	trailing := &cutTrailingRows{}
 	read := cutSideRead{rows: cutScanResponse(t, database, statement, 0, trailing)}
 	if len(trailing.kept) != 1 {
@@ -1306,12 +1310,18 @@ func cutWalkUnlimited(t *testing.T, main explaintest.Statement, kind string) exp
 	return main
 }
 
+// cutPageSelect is where a search statement's final select begins (searchPageAndTailReading):
+// the select over the finished page row, which adds the second headline and the text it is cut
+// from to the page's own columns. Every member of the WITH list stands before it, so a helper
+// that adds members or replaces the select cuts the text here.
+const cutPageSelect = "\nselect p.total,"
+
 // cutReading is statement with final in place of its final select, the page, which it keeps as a
 // member of its WITH list that nothing reads, so that the member still types every parameter the
 // page reads.
 func cutReading(t *testing.T, statement explaintest.Statement, final string) explaintest.Statement {
 	t.Helper()
-	boundary := strings.Index(statement.SQL, "\nselect t.total,")
+	boundary := strings.Index(statement.SQL, cutPageSelect)
 	if boundary < 0 {
 		t.Fatal("the meaning statement has no final page select")
 	}
@@ -1650,7 +1660,7 @@ func cutHitsVisible(t *testing.T, database *store.Store, results []displaymodel.
 // sequence.
 func cutUnpaged(t *testing.T, statement explaintest.Statement) explaintest.Statement {
 	t.Helper()
-	boundary := strings.Index(statement.SQL, "\nselect t.total,")
+	boundary := strings.Index(statement.SQL, cutPageSelect)
 	if boundary < 0 || strings.Count(statement.SQL[boundary:], "(page r left join") != 1 {
 		t.Fatal("the meaning statement's page and tail no longer have the shape cutUnpaged reads")
 	}

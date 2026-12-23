@@ -86,11 +86,9 @@ worker_wake_burst: 1                   # how many wakes may leave at once before
 #                                      # refused, since a healthy worker that has not completed its phase
 #                                      # stays quiet for 5 minutes before its own reminder comes again
 # worker_background_hours: 4           # how long a session may report background work running in
-#                                      # every report since it began, or a turn/send hold on
-#                                      # working-copy adoption may last, before the daemon tells the
+#                                      # every report since it began before the daemon tells the
 #                                      # architect. A report that nothing runs ends that count.
-#                                      # The notice does not release the hold. Default 4.
-#                                      # The value must exceed worker_silence_minutes.
+#                                      # Default 4. The value must exceed worker_silence_minutes.
 
 operator_token_file: ./operator-token  # the operator's bearer, in a file only you can read
 # state_token_file: ./state-token      # the read-only bearer Dispatch presents to read this daemon's
@@ -380,7 +378,7 @@ github_apps:
 #                                      # image probe reads every named role's files at boot. The roles
 #                                      # without fallback keep the capability report's model-fallback row
 #                                      # open; record that with capabilities.decided.model-fallback
-#                                      # (docs/kubernetes.md, Operator configuration).
+#                                      # (docs/kubernetes/operator-configuration.md, Operator configuration).
 # worker_stall_backstop_hours:         # the daemon's own backstop under a worker whose turn has
 #   implementer: 6                     # stopped: how long after that role's last recorded step the
 #   controller: 1.5                    # daemon ends the turn that step belongs to, so the task that
@@ -455,7 +453,7 @@ runtime:
                                        # keeps them in a database — postgres, or cloudsql-iam (each pod signs in
                                        # to Cloud SQL over IAM, as itself or as a service account it impersonates,
                                        # and holds no URL; it takes session_database in place of
-                                       # session_dsn_secret, docs/kubernetes.md "Selecting the store").
+                                       # session_dsn_secret, docs/kubernetes/selecting-the-store.md "Selecting the store").
                                        # pvc and an omitted key are refused: an issue pod's disk is deleted with
                                        # the pod, so a session kept as a file on it would die with it, and the
                                        # next launch would find no session to resume, so the claim would start
@@ -486,7 +484,7 @@ runtime:
     #                                  # daemon only, else refused). cpu and memory are the limits, each
     #                                  # requested in full unless cpu_request or memory_request sets less (at most
     #                                  # the limit): with none set every Legion pod is Guaranteed, and a lower
-    #                                  # request makes that pod Burstable (docs/kubernetes.md, Issue sizing);
+    #                                  # request makes that pod Burstable (docs/kubernetes/issue-sizing-one-reservation-per-pod.md, Issue sizing);
     #                                  # ephemeral_storage is the pod's limit on the node's disk (the image's
     #                                  # content and each role's home and /tmp; the scratch and the caches are on
     #                                  # issue_volume) over ephemeral_storage_request, what the scheduler reserves
@@ -511,7 +509,7 @@ runtime:
     #                                  # The default is storage_class above. The controller's disk
     #                                  # stays on storage_class in either sandbox.
     #     keep_volume: false           # true: a microVM issue pod's volume outlives the pod.
-    #                                  # docs/kubernetes.md, A kept volume on a microVM pod.
+    #                                  # docs/kubernetes/a-kept-volume-on-a-microvm-pod.md, A kept volume on a microVM pod.
     #     metadata:                    # optional: a microVM pod's launcher serves the metadata
     #                                  # server's paths inside the pod. The pod then gets its
     #                                  # Google credential without the node's own address.
@@ -525,7 +523,7 @@ runtime:
     #                                  # always run in gVisor. In a microVM pod the launcher runs
     #                                  # the guest memory watch in place of memory_guard's guard.
     #                                  # Name a runtime_class whose fixed overhead leaves room for
-    #                                  # default_memory: docs/kubernetes.md, Pods in microVMs.
+    #                                  # default_memory: docs/kubernetes/pods-in-microvms.md, Pods in microVMs.
     #                                  # While an issue pod runs in a microVM, scheduling must not
     #                                  # name sandbox.gke.io/runtime: the RuntimeClass places the pod.
     #                                  # A change of type moves the controller's pod at its next
@@ -544,7 +542,7 @@ runtime:
     #                                  # addresses their cache signs, falling back to /tar, and hold no grant.
     #                                  # Create the bucket and the account before setting them; remove both
     #                                  # before rolling back to a daemon that does not know them.
-    #                                  # docs/kubernetes.md, The repository cache, "The bucket".
+    #                                  # docs/kubernetes/the-repository-cache.md, The repository cache, "The bucket".
     # memory_guard:                    # the memory guard in each issue pod's launcher: when the pod's anonymous
     #   issue_pods:                    # memory reaches act_percent (50 to 90) of the container's memory limit and
     #     enabled: true                # the processes it may end hold at least floor_percent (1 to 50) of it, it
@@ -582,7 +580,7 @@ runtime:
     #   min_age_minutes: 15            # min_age_minutes, and stops at the first reading at or below low_percent
     #   interval_seconds: 60           # unless something stops it sooner. These are the defaults. enabled: false
     #                                  # stops each pod's sweeping, and its trimmer then reads and deletes
-    #                                  # nothing until a daemon hands it settings again (docs/kubernetes.md).
+    #                                  # nothing until a daemon hands it settings again (docs/kubernetes/configuration.md).
     kubeconfig: ./kubeconfig           # the daemon's own identity
     context: legion-daemon
     agent_secrets:                     # the secrets broker every pod enrolls with; dispatch_token_broker
@@ -608,7 +606,7 @@ runtime:
     #                                  # legion-v19.18.1 mounted that overlay with userxattr
     #                                  # (dispatch://INFRA-1262). This example skips the controller and
     #                                  # exits 0 when its install fails, so it stops no role
-    #                                  # (docs/kubernetes.md, Configuration).
+    #                                  # (docs/kubernetes/configuration.md, Configuration).
     #   - /bin/sh
     #   - -c
     #   - |
@@ -651,10 +649,10 @@ runtime:
             sources:
               - service_account_token: {audience: "model-gateway.example.com", expiration_seconds: 3600, path: token}
         # A Secret of your own, each file at mode 0440 rather than Kubernetes' default 0644,
-        # which every user in the pod can read (docs/kubernetes.md, Configuration):
+        # which every user in the pod can read (docs/kubernetes/configuration.md, Configuration):
         # - name: operator-key
         #   secret: {name: legion-operator-key, items: [{key: KEY, path: key}], default_mode: 0440}
-        # An existing network share, mounted into every pod (docs/kubernetes.md, Operator
+        # An existing network share, mounted into every pod (docs/kubernetes/operator-configuration.md, Operator
         # configuration): a PersistentVolumeClaim you made in this namespace, bound to the share
         # (a Filestore instance, an NFS export), or an NFS export the nodes reach. An inline csi
         # volume is not offered: a CSI driver runs outside gVisor's isolation.

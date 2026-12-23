@@ -40,13 +40,8 @@ func runRequiredSet(t *testing.T, r requiredSetRecord, raw func(map[string]any))
 	if err := os.WriteFile(path, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return replayRequiredSet(t, path)
-}
-
-func replayRequiredSet(t *testing.T, path string) (int, string) {
-	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"required-set", "--repo", "cybermonklabs/legion", "--from-file", path}, &stdout, &stderr)
+	code := run(t.Context(), []string{"required-set", "--from-file", path}, &stdout, &stderr)
 	return code, stdout.String() + stderr.String()
 }
 
@@ -94,23 +89,6 @@ func withCheck(name string, app int64) func(*requiredSetRecord) {
 	return editChecks(func(checks []requiredCheck) []requiredCheck {
 		return append(checks, requiredCheck{Context: name, IntegrationID: &app})
 	})
-}
-
-func withLegacyVerification(app int64) func(*requiredSetRecord) {
-	return editChecks(func(checks []requiredCheck) []requiredCheck {
-		for i := range checks {
-			if checks[i].Context == "Dispatch verification" {
-				checks[i] = requiredCheck{Context: "Legion verification", IntegrationID: &app}
-			}
-		}
-		return checks
-	})
-}
-
-func withApprovingReviewCount(count int) func(*requiredSetRecord) {
-	return func(r *requiredSetRecord) {
-		r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.RequiredApprovingReviewCount = &count
-	}
 }
 
 func withBypass(actors ...bypassActor) func(*requiredSetRecord) {
@@ -180,18 +158,20 @@ func TestRequiredSetFromFile(t *testing.T) {
 	}{
 		{"pre-cutover-capture", "today", nil, 3, "lacks required check merge-bot"},
 		{"today", "cutover-base", nil, 0, ""},
-		{"stage-d-a", "stage-d-a", nil, 0, ""},
-		{"stage-d-b", "cutover", nil, 0, ""},
-		{"legion-verification-with-review", "stage-d-a", withLegacyVerification(5341305), 0, ""},
-		{"verification-not-required-on-main", "cutover", func(r *requiredSetRecord) {
+		{"stage-d-a", "cutover", nil, 0, ""},
+		{"stage-d-b", "stage-d-b", nil, 0, ""},
+		{"legion-verification-is-extra", "cutover-base", withCheck("Legion verification", 5341305), 1, "ruleset has extra required check Legion verification"},
+		{"no-review-no-check", "no-review-or-verification", nil, 1, noApprovalFailure},
+		{"verification-from-wrong-app", "verification-from-wrong-app", nil, 1, "Dispatch verification from App 5341240, not App 5341305"},
+		{"verification-not-required-on-main", "stage-d-b", func(r *requiredSetRecord) {
 			checks := &(*r.MainRules)[0].Parameters.RequiredChecks
 			*checks = slices.DeleteFunc(*checks, func(check requiredCheck) bool { return check.Context == "Dispatch verification" })
 		}, 1, noApprovalFailure},
-		{"verification-not-required-in-ruleset", "cutover", func(r *requiredSetRecord) {
-			i := rulesetRule(r, "required_status_checks")
-			checks := &r.Ruleset.Rules[i].Parameters.RequiredChecks
+		{"verification-not-required-in-ruleset", "stage-d-b", func(r *requiredSetRecord) {
+			checks := &r.Ruleset.Rules[rulesetRule(r, "required_status_checks")].Parameters.RequiredChecks
 			*checks = slices.DeleteFunc(*checks, func(check requiredCheck) bool { return check.Context == "Dispatch verification" })
 		}, 1, noApprovalFailure},
+		{"dispatch-verification-any-app", "stage-d-b", checkFrom("Dispatch verification", nil), 1, "Dispatch verification from any App, not only App 5341305"},
 		{"ruleset-other-id", "cutover", func(r *requiredSetRecord) { r.Ruleset.ID, (*r.MainRules)[0].RulesetID = 25817641, 25817641 }, 1, "holds ruleset 25817641, not 12331919"},
 		{"ruleset-disabled", "cutover", func(r *requiredSetRecord) { r.Ruleset.Enforcement, r.MainRules = "disabled", &[]branchRule{} }, 1, "enforcement is disabled"},
 		{"ruleset-evaluate", "cutover", func(r *requiredSetRecord) { r.Ruleset.Enforcement, r.MainRules = "evaluate", &[]branchRule{} }, 1, "enforcement is evaluate"},
@@ -235,9 +215,7 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"lacks-ci-ok", "cutover", withoutCheck("ci-ok"), 1, "ruleset lacks required check ci-ok"},
 		{"ci-ok-other-app", "cutover", checkFrom("ci-ok", new(legionAppID)), 1, "ruleset accepts ci-ok from App 5341240, not App 15368"},
 		{"ci-ok-any-app", "cutover", checkFrom("ci-ok", nil), 1, "ruleset accepts ci-ok from any App, not only App 15368"},
-		{"lacks-private-names", "cutover", withoutCheck("private-names"), 1, "ruleset lacks required check private-names"},
-		{"private-names-other-app", "cutover", checkFrom("private-names", new(legionAppID)), 1, "ruleset accepts private-names from App 5341240, not App 15368"},
-		{"private-names-any-app", "cutover", checkFrom("private-names", nil), 1, "ruleset accepts private-names from any App, not only App 15368"},
+		{"cutover-extra-private-names", "cutover", withCheck("private-names", githubActionsAppID), 1, "ruleset has extra required check private-names"},
 		{"ruleset-merge-queue", "cutover", func(r *requiredSetRecord) {
 			r.Ruleset.Rules = appendJSON(r.Ruleset.Rules, `{"type":"merge_queue","parameters":{"max_entries_to_build":5,"max_entries_to_merge":10,"grouping_strategy":"HEADGREEN","merge_method":"SQUASH","min_entries_to_merge":1,"min_entries_to_merge_wait_minutes":0,"check_response_timeout_minutes":180}}`)
 			*r.MainRules = append(*r.MainRules, branchRule{Type: "merge_queue", RulesetID: cutoverRulesetID})
@@ -252,15 +230,20 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"ruleset-merge-commit", "cutover", func(r *requiredSetRecord) {
 			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.AllowedMergeMethods = []string{"merge", "squash"}
 		}, 1, "ruleset 12331919 allows merge method merge, not squash alone"},
-		{"ruleset-no-pull-request", "cutover", withoutRule("pull_request"), 3, "FAIL: ruleset 12331919 has no pull_request rule, so it allows every merge method, not squash alone\nUNKNOWN: ruleset 12331919 records no pull_request rule to verify require_code_owner_review"},
+		{"ruleset-no-pull-request", "cutover", withoutRule("pull_request"), 1, "ruleset 12331919 has no pull_request rule"},
 		{"ruleset-merge-methods-null", "cutover", func(r *requiredSetRecord) {
 			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.AllowedMergeMethods = nil
 		}, 3, "ruleset 12331919's pull_request rule records no allowed_merge_methods"},
-		{"no-review-no-check", "cutover-base", withApprovingReviewCount(0), 1, noApprovalFailure},
-		{"legion-verification-no-review", "cutover", withLegacyVerification(5341305), 1, noApprovalFailure},
 		{"ruleset-approving-review-null", "cutover", func(r *requiredSetRecord) {
 			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.RequiredApprovingReviewCount = nil
 		}, 3, "ruleset 12331919's pull_request rule records no required_approving_review_count"},
+		{"ruleset-no-approving-review-legion-verification", "cutover-base", func(r *requiredSetRecord) {
+			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.RequiredApprovingReviewCount = new(0)
+			withCheck("Legion verification", 5341305)(r)
+		}, 1, "ruleset has extra required check Legion verification"},
+		{"ruleset-two-approving-reviews", "cutover", func(r *requiredSetRecord) {
+			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.RequiredApprovingReviewCount = new(2)
+		}, 1, "requires 2 approving reviews"},
 		{"cutover-extra-other", "cutover", withCheck("unexpected-check", legionAppID), 1, "unexpected-check"},
 		{"cutover-legion-verdict", "cutover", withCheck("legion-verdict", legionAppID), 1, "legion-verdict"},
 		{"ci-no-merge-group", "cutover", withCI(ciWithoutMergeGroup), 1, ".github/workflows/ci.yaml has no merge_group trigger"},
@@ -269,11 +252,7 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"pr-title-other-app", "cutover", checkFrom("pr-title", new(legionAppID)), 1, "pr-title from App 5341240"},
 		{"merge-bot-other-app", "cutover", checkFrom("merge-bot", new(githubActionsAppID)), 1, "merge-bot from App 15368"},
 		{"merge-bot-any-app", "cutover", checkFrom("merge-bot", nil), 1, "merge-bot from any App"},
-		{"legion-verification-other-app", "cutover", withLegacyVerification(15368), 1, "Legion verification from App 15368, not App 5341305"},
-		{"legion-verification-legion-app", "stage-d-a", withLegacyVerification(5341240), 1, "Legion verification from App 5341240, not App 5341305"},
-		{"dispatch-verification-other-app", "cutover", checkFrom("Dispatch verification", new(int64(15368))), 1, "Dispatch verification from App 15368, not App 5341305"},
-		{"dispatch-verification-legion-app", "cutover", checkFrom("Dispatch verification", new(int64(5341240))), 1, "Dispatch verification from App 5341240, not App 5341305"},
-		{"dispatch-verification-any-app", "cutover", checkFrom("Dispatch verification", nil), 1, "Dispatch verification from any App, not only App 5341305"},
+		{"dispatch-verification-other-app-with-review", "cutover", checkFrom("Dispatch verification", new(githubActionsAppID)), 1, "Dispatch verification from App 15368"},
 		{"ci-merge-group", "cutover", withCI("on:\n  pull_request:\n    types: [opened]\n  merge_group:\n    types: [checks_requested]\njobs: {}"), 0, ""},
 		{"ci-merge-group-list", "cutover", withCI("on: [pull_request, merge_group]\njobs: {}"), 0, ""},
 		{"ci-merge-group-scalar", "cutover", withCI("on: merge_group\njobs: {}"), 0, ""},
@@ -304,16 +283,46 @@ func TestRequiredSetFromFile(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if tc.edit == nil {
-				path := filepath.Join("testdata", "required-set", tc.base+".json")
-				code, text := replayRequiredSet(t, path)
-				checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
-				return
-			}
 			r := readFixture[requiredSetRecord](t, "required-set", tc.base)
-			tc.edit(&r)
+			if tc.edit != nil {
+				tc.edit(&r)
+			}
 			code, text := runRequiredSet(t, r, nil)
 			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
+		})
+	}
+}
+
+func TestRequiredSetKeepsCodeOwnerReview(t *testing.T) {
+	t.Parallel()
+	const setting = "require_code_owner_review"
+	for _, state := range []struct {
+		name, fixture string
+	}{
+		{"today", "cutover-base"},
+		{"stage-d-a", "cutover"},
+		{"stage-d-b", "stage-d-b"},
+	} {
+		t.Run(state.name, func(t *testing.T) {
+			t.Parallel()
+			r := readFixture[requiredSetRecord](t, "required-set", state.fixture)
+			pullRequest := rulesetRule(&r, "pull_request")
+			for _, tc := range []struct {
+				fixtureCase
+				raw func(map[string]any)
+			}{
+				{fixtureCase{"enabled", 0, ""}, nil},
+				{fixtureCase{"disabled", 1, "ruleset 12331919's pull_request rule requires require_code_owner_review to be true"}, func(m map[string]any) {
+					rules := m["ruleset"].(map[string]any)["rules"].([]any)
+					rules[pullRequest].(map[string]any)["parameters"].(map[string]any)[setting] = false
+				}},
+				{fixtureCase{"absent", 3, "ruleset 12331919's pull_request rule records no require_code_owner_review"}, withoutParameter("pull_request", setting)},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					code, text := runRequiredSet(t, r, tc.raw)
+					checkResult(t, tc.fixtureCase, code, text)
+				})
+			}
 		})
 	}
 }
@@ -336,42 +345,6 @@ func TestRequiredSetReadsAnAbsentKeyAsUnknown(t *testing.T) {
 			t.Parallel()
 			code, text := runRequiredSet(t, readFixture[requiredSetRecord](t, "required-set", "cutover"), tc.raw)
 			checkResult(t, fixtureCase{tc.name, 3, tc.fault}, code, text)
-		})
-	}
-}
-
-func TestRequiredSetKeepsCodeOwnerReview(t *testing.T) {
-	t.Parallel()
-	for _, stage := range []struct{ name, base string }{
-		{"today", "cutover-base"},
-		{"stage-d-a", "stage-d-a"},
-		{"stage-d-b", "cutover"},
-	} {
-		t.Run(stage.name, func(t *testing.T) {
-			t.Parallel()
-			for _, tc := range []struct {
-				name, fault string
-				code        int
-				raw         func(map[string]any)
-			}{
-				{"required", "", 0, nil},
-				{"disabled", "FAIL: ruleset 12331919's pull_request rule sets require_code_owner_review to false", 1, func(m map[string]any) {
-					for _, rule := range m["ruleset"].(map[string]any)["rules"].([]any) {
-						if rule := rule.(map[string]any); rule["type"] == "pull_request" {
-							rule["parameters"].(map[string]any)["require_code_owner_review"] = false
-							return
-						}
-					}
-					t.Fatal("fixture has no pull_request rule")
-				}},
-				{"unrecorded", "UNKNOWN: ruleset 12331919's pull_request rule records no require_code_owner_review", 3, withoutParameter("pull_request", "require_code_owner_review")},
-			} {
-				t.Run(tc.name, func(t *testing.T) {
-					r := readFixture[requiredSetRecord](t, "required-set", stage.base)
-					code, text := runRequiredSet(t, r, tc.raw)
-					checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
-				})
-			}
 		})
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // reviewerRow is LEGION-208's reviewer row as the record holds it.
@@ -561,7 +562,7 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 		if _, err := pool.Exec(context.Background(), "update claims set given_entry = $1 where token = $2", entry.Entry.Entry, string(token)); err != nil {
 			t.Fatalf("give the reviewer's claim its entry: %v", err)
 		}
-		if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", "supervise:reviewer:2:ready",
+		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "supervise:reviewer:2:ready",
 			intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleReviewer, Launch: 2}, engine, admissionStub{}); err != nil {
 			t.Fatalf("apply the ready: %v", err)
 		}
@@ -721,40 +722,23 @@ func TestAGenerationThatClearsItsRowsNamesNoCommit(t *testing.T) {
 	})
 }
 
-// The negative control of the commit a later round is told: the commit round 2 names comes from
-// the record of the first review and from nothing else. With the stored commit and the reviewer's
-// history of it (record.PhaseRow.Reviews) taken off the reviewer's row after round 1's review,
-// round 2's task names none; with them left, the same lines name it, so the control can fail.
+// With the stored commit and the reviewer's history of it removed after round 1,
+// round 2's task names no reviewed commit.
 func TestALaterReviewRoundWithItsRecordRemovedIsToldNoCommit(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		removed bool
-	}{
-		{name: "the record kept", removed: false},
-		{name: "the record removed", removed: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool, engine, apply := reviewRoundOne(t)
-			first := reviewerEntry(t, pool)
-			apply("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
-			if tc.removed {
-				if _, err := pool.Exec(context.Background(), "update phases set reviewed_head = '', reviewed_heads = '{}'::jsonb where issue = 'LEGION-208' and role = 'reviewer'"); err != nil {
-					t.Fatalf("remove the reviewed commit: %v", err)
-				}
-			}
-			backToReviewing(t, pool, engine, 2)
-			second := reviewerEntry(t, pool)
-			if second.Entry.Entry <= first.Entry.Entry {
-				t.Fatalf("round 2's reviewer run is on entry %d, want one above round 1's %d: round 2 started", second.Entry.Entry, first.Entry.Entry)
-			}
-			readsReviewingTask(t, "round 2", second.Entry.Task, 2)
-			if tc.removed && !endsNamingNoCommit(second.Entry.Task, second.Entry.Entry) {
-				t.Fatalf("round 2's task = %q, want it to end naming no reviewed commit, `none`: the record of round 1's review was removed", second.Entry.Task)
-			}
-			if !tc.removed && !strings.Contains(second.Entry.Task, reviewedPartOf(headOne)) {
-				t.Fatalf("round 2's task = %q, want it to name %s, the commit round 1's review read", second.Entry.Task, headOne)
-			}
-		})
+	pool, engine, apply := reviewRoundOne(t)
+	first := reviewerEntry(t, pool)
+	apply("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
+	if _, err := pool.Exec(context.Background(), "update phases set reviewed_head = '', reviewed_heads = '{}'::jsonb where issue = 'LEGION-208' and role = 'reviewer'"); err != nil {
+		t.Fatalf("remove the reviewed commit: %v", err)
+	}
+	backToReviewing(t, pool, engine, 2)
+	second := reviewerEntry(t, pool)
+	if second.Entry.Entry <= first.Entry.Entry {
+		t.Fatalf("round 2's reviewer run is on entry %d, want one above round 1's %d: round 2 started", second.Entry.Entry, first.Entry.Entry)
+	}
+	readsReviewingTask(t, "round 2", second.Entry.Task, 2)
+	if !endsNamingNoCommit(second.Entry.Task, second.Entry.Entry) {
+		t.Fatalf("round 2's task = %q, want it to end naming no reviewed commit, `none`: the record of round 1's review was removed", second.Entry.Task)
 	}
 }

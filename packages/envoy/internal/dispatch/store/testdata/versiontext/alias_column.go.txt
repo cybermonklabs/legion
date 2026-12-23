@@ -1,0 +1,12 @@
+package aliascolumn
+
+import "context"
+
+// loadVersion reads a version's text through the alias v that the same text binds.
+func loadVersion(ctx context.Context, q querier, artifactID string, number int) (string, error) {
+	var markdown string
+	err := q.QueryRow(ctx, `
+		select v.number, v.markdown from artifact_versions v
+		where v.artifact_id = $1 and v.number = $2`, artifactID, number).Scan(&markdown)
+	return markdown, err
+}

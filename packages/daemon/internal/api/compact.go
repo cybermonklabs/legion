@@ -117,6 +117,7 @@ func (s *server) claimCompact(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	defer target.release()
 	answer, ok := s.compact(w, target.request, target.machine, target.token, target.by)
 	if !ok {
 		return
@@ -136,11 +137,11 @@ func (s *server) claimCompact(w http.ResponseWriter, r *http.Request) {
 // shaped to a contract this door never declared.
 func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 	token := claim.Token(r.PathValue("token"))
-	m, ok := s.supervisor.Machine(token)
+	m, release, ok := s.operatorMachine(w, r, token)
 	if !ok {
-		s.refuse(w, r, http.StatusNotFound, "no claim "+string(token))
 		return
 	}
+	defer release()
 	answer, ok := s.compact(w, r, m, token, supervise.SuspendedByOperator)
 	if !ok {
 		return
@@ -262,7 +263,9 @@ func (s *server) compact(w http.ResponseWriter, r *http.Request, m *supervise.Ma
 	}
 	ctx, decided := s.decision(r, token)
 	defer decided()
-	if s.stopped(w, r, "compact") {
+	// A compaction runs the agent and then sends it the task it owes, which the project release
+	// holds at both doors.
+	if s.stopped(w, r, "compact") || s.releaseRefused(w, r, "compact") {
 		return CompactResponse{}, false
 	}
 	// A compaction sends the claim's task again once it ends, which is a turn the pause holds

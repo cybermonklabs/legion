@@ -94,9 +94,8 @@ func TestAKeeperEndsWhenItsConnectionCloses(t *testing.T) {
 			<-ctx.Done()
 			return ctx.Err()
 		}
-		renewal := func(token *cipherclient.Token) time.Time { return token.Expiry.Add(-cipherclient.DefaultRenewBefore) }
 		before := statusListeners(t, nc)
-		kept := keepUntilEnded(t.Context(), natscred.SessionKeeper(run, renewal, presented), nc)
+		kept := keepUntilEnded(t.Context(), natscred.SessionKeeper(run, halfLeft, presented), nc)
 		<-inRenewal
 		require.Equal(t, before+1, statusListeners(t, nc), "the keeper registered no status listener: this row cannot see one given back")
 		nc.Close()
@@ -113,7 +112,6 @@ func TestAKeeperEndsWhenItsConnectionCloses(t *testing.T) {
 func TestAKeeperThatEndsOnItsOwnGivesBackItsStatusListener(t *testing.T) {
 	_, url := testnats.Start(t)
 	presented := &cipherclient.Token{AccessToken: "presented-not-a-secret", Expiry: time.Now().Add(15 * time.Minute)}
-	renewal := func(token *cipherclient.Token) time.Time { return token.Expiry.Add(-cipherclient.DefaultRenewBefore) }
 	for _, row := range []struct {
 		name string
 		// end ends the keeper: cancel ends its context, release lets its renewal loop return.
@@ -138,7 +136,7 @@ func TestAKeeperThatEndsOnItsOwnGivesBackItsStatusListener(t *testing.T) {
 			before := statusListeners(t, nc)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			kept := keepUntilEnded(ctx, natscred.SessionKeeper(run, renewal, presented), nc)
+			kept := keepUntilEnded(ctx, natscred.SessionKeeper(run, halfLeft, presented), nc)
 			<-inRenewal
 			require.Equal(t, before+1, statusListeners(t, nc), "the keeper registered no status listener: this row cannot see one given back")
 			row.end(cancel, release)

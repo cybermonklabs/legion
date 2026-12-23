@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -62,6 +63,14 @@ var testPromptAgents = []string{"deep-worker", "oracle", "plan-gap-analyst"}
 func testStore(t *testing.T) *store.Store {
 	t.Helper()
 	return testpg.CloneStore(t, "legion_api_test")
+}
+
+func snapshotClaims(ctx context.Context, st *store.Store, project string) ([]supervise.Claim, error) {
+	return testpg.ClaimSnapshot(ctx, st, project)
+}
+
+func snapshotClaimsTx(ctx context.Context, st *store.Store, tx pgx.Tx, project string) ([]supervise.Claim, error) {
+	return testpg.ClaimSnapshotTx(ctx, st, tx, project)
 }
 
 // stillClock is time that never moves: a machine's timers are armed and never fire, so a route
@@ -106,6 +115,7 @@ type testSupervisor struct {
 	// Machine lookup: a test about a route whose read of the record a fact overtakes commits that
 	// fact there, between the route's read and the claim it acts on.
 	beforeCreate, beforeMachine func()
+	onRelease                   func()
 }
 
 // noteRead records one claims read a route made (testSupervisor.read).
@@ -144,27 +154,42 @@ func (s *testSupervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 	return m, ok
 }
 
-func (s *testSupervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, bool, error) {
+func (s *testSupervisor) MachineOf(_ context.Context, token claim.Token) (*supervise.Machine, func(), bool, error) {
+	m, ok := s.Machine(token)
+	if !ok {
+		return nil, nil, false, nil
+	}
+	return m, func() {
+		s.mu.Lock()
+		hook := s.onRelease
+		s.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+	}, true, nil
+}
+
+func (s *testSupervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, func(), bool, error) {
 	if hook := s.once(&s.beforeCreate); hook != nil {
 		hook()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if m, ok := s.machines[c.Token]; ok {
-		return m, false, nil
+		return m, func() {}, false, nil
 	}
 	bound, err := s.deps.Store.AdmitClaim(ctx, c)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	c = bound
 	m, err := supervise.NewMachine(s.ctx, s.deps, c)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	s.machines[c.Token] = m
 	s.prompts[c.Token] = rolePrompt
-	return m, true, nil
+	return m, func() {}, true, nil
 }
 
 // restart rebuilds a claim's machine from the store, as a daemon restart re-adopting it does:
@@ -512,7 +537,7 @@ func (h *harness) launchAs(tree, issue string, role claim.Role, token claim.Toke
 	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, tree, treelifecycle.AuthorityWorkflow); err != nil {
 		h.t.Fatalf("open the lifecycle of %s: %v", tree, err)
 	}
-	m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
+	m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 		Token: token, Project: testProject, Tree: tree, Issue: issue, Role: role, State: supervise.StateQueued,
 	}, "role prompt")
 	if err != nil {
@@ -702,7 +727,7 @@ func (h *harness) openTree(t *testing.T, project, tree string) {
 	if err != nil {
 		t.Fatalf("project token of %s: %v", project, err)
 	}
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), h.store.Pool(), "open a tree", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		_, err := record.NewStore().OpenTreeLifecycle(ctx, tx, token, tree, treelifecycle.AuthorityWorkflow)
 		return err
 	}); err != nil {

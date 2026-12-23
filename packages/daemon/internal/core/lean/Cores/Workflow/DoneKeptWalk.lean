@@ -549,6 +549,10 @@ theorem KeepsPast.queueAttestationRead {a x : Stepping} {s' : State} {t : Task} 
   ok_unfold [Workflow.queueAttestationRead]
   repeat' kp_step
 
+theorem KeepsPast.readForward {a x : Stepping} {t : Task} {head : String} (h : KeepsPast a x) :
+    KeepsPast a (readForward x t head) :=
+  readForward_of (P := KeepsPast a) h (fun _ _ => KeepsPast.emit h) t head
+
 theorem KeepsPast.waitAttestation {a x : Stepping} {ti : Nat} (h : KeepsPast a x) :
     KeepsPast a (waitAttestation x ti) := by
   ok_unfold [Workflow.waitAttestation]
@@ -559,13 +563,21 @@ theorem KeepsPast.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int64}
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame x t place step
   rw [hr]; exact h
 
-theorem KeepsPast.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsPast a x) :
-    KeepsPast a (rejoinAttester x ti) := by
+theorem KeepsPast.waitVerifying {a x : Stepping} {ti : Nat} (h : KeepsPast a x) : KeepsPast a (waitVerifying x ti) := by
+  ok_unfold [Workflow.waitVerifying]
+  repeat' kp_step
+
+theorem KeepsPast.rejoinAttester {a x : Stepping} {ti : Nat} {c : Bool} (h : KeepsPast a x) :
+    KeepsPast a (rejoinAttester x ti c) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' kp_step
 
 theorem KeepsPast.joinCarried {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (joinCarried x) := by
   ok_unfold [Workflow.joinCarried]
+  repeat' kp_step
+
+theorem KeepsPast.releaseVerifying {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (releaseVerifying x) := by
+  ok_unfold [Workflow.releaseVerifying]
   repeat' kp_step
 
 theorem KeepsPast.endOverRuns {a x : Stepping} {starting : Option StartPlace} (h : KeepsPast a x) :
@@ -602,13 +614,14 @@ theorem KeepsPast.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : Retro
     | (split <;> exact TaskPast.notDone ht rfl (by dsimp only; decide))
 
 theorem KeepsPast.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsPast a x) (ht : TaskPast a.s ti t) : KeepsPast a (awaitChildren x ti t mb c n) := by
+    {reason : String} (h : KeepsPast a x) (ht : TaskPast a.s ti t) :
+    KeepsPast a (awaitChildren x ti t mb c n reason) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' kp_step
   all_goals exact TaskPast.notDone ht rfl (by dsimp only; decide)
 
-theorem KeepsPast.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsPast a x) (ht : EnterPast a t) : KeepsPastP a (holdsStart x t mb c n) := by
+theorem KeepsPast.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {reason : String}
+    (h : KeepsPast a x) (ht : EnterPast a t) : KeepsPastP a (holdsStart x t mb c n reason) := by
   have hti : TaskPast a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.index]; exact ht
   show KeepsPastP a _
   ok_unfold [Workflow.holdsStart]
@@ -631,16 +644,17 @@ theorem KeepsPast.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start
   all_goals (rw [(KeepsPast.emit (KeepsPast.mootAgentTask h)).index]; exact TaskPast.congr ht rfl rfl rfl)
 
 theorem KeepsPast.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
-    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : KeepsPast a x)
-    (ht : EnterPast a t) : KeepsPast a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
+    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} {fresh : Bool}
+    (h : KeepsPast a x) (ht : EnterPast a t) :
+    KeepsPast a (enterReady x t step claim movedBack carried reason ended fromAgent failed fresh) := by
   ok_unfold [Workflow.enterReady]
   dsimp only
   repeat' kp_step
   all_goals exact ht
 
 theorem KeepsPast.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
-    {ended : Notice} (h : KeepsPast a x) (ht : EnterPast a t) :
-    KeepsPast a (enter x t movedBack carried reason ended) := by
+    {ended : Notice} {fresh : Bool} (h : KeepsPast a x) (ht : EnterPast a t) :
+    KeepsPast a (enter x t movedBack carried reason ended fresh) := by
   ok_unfold [Workflow.enter]
   repeat' kp_step
   all_goals first
@@ -734,7 +748,8 @@ theorem KeepsPast.returnMoved {a p : Stepping} {id : String} {why : FailedInput}
     (KeepsPast.enter (KeepsPast.put (KeepsPast.leftFrom h) rfl rfl (TaskPast.notDone (h.task _) rfl hs))
       (EnterPast.notDone (KeepsPast.fresh_id h id) rfl hs)))
 
-/-- The settle's last pass returns or rejoins tasks, and makes none done. -/
+/-- The settle's last pass returns or rejoins tasks, and makes none done; while a task verifies it holds the task it
+would return, which writes its wait alone (`waitVerifying`). -/
 theorem KeepsPast.returnLacking {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (returnLacking x) := by
   rw [returnLacking_eq]
   split
@@ -743,10 +758,14 @@ theorem KeepsPast.returnLacking {a x : Stepping} (h : KeepsPast a x) : KeepsPast
       show KeepsPast a (lackingStep x.s t p)
       unfold lackingStep
       split
-      · exact KeepsPast.returnMoved hp
+      · split
+        · exact KeepsPast.waitVerifying hp
+        · exact KeepsPast.returnMoved hp
       · split
         · exact KeepsPast.rejoinAttester hp
-        · exact hp
+        · split
+          · exact KeepsPast.readForward hp
+          · exact hp
 
 /-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`). -/
 theorem KeepsPast.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : KeepsPast a x) :
@@ -770,10 +789,16 @@ theorem KeepsPast.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : 
     intro hn
     rw [hn] at hf
     exact hf rfl
-  rw [returnAttested_input_trace x ti c ha himp hins hf', returnInputTrace_loop]
-  refine forIn_inv (KeepsPast a) ?_ fun _ _ p hp => KeepsPast.returnInputStep hp
-  unfold failedTells
-  exact forIn_inv (KeepsPast a) (KeepsPast.waitAttestation h) fun _ _ p hp => KeepsPast.tellInputHead hp
+  have htells : KeepsPast a (failedTells (Workflow.waitAttestation x ti) (x.s.tasks.getD ti default)
+      (toldFor x ti)) := by
+    unfold failedTells
+    exact forIn_inv (KeepsPast a) (KeepsPast.waitAttestation h) fun _ _ p hp => KeepsPast.tellInputHead hp
+  rcases Bool.eq_false_or_eq_true (aTaskVerifies x.s.tasks) with hv | hv
+  -- while a task verifies the failed inputs are held, each hold writing one task's wait
+  · rw [returnAttested_held_trace x ti c ha himp hins hf' hv]
+    exact holdInputs_inv (KeepsPast a) (fun _ _ hp => KeepsPast.waitVerifying hp) _ _ htells
+  · rw [returnAttested_input_trace x ti c ha himp hins hf' hv, returnInputTrace_loop]
+    exact forIn_inv (KeepsPast a) htells fun _ _ p hp => KeepsPast.returnInputStep hp
 
 /-- A return of the step's own task `ti`, which stands in the list and, where done, is done where the reference says so
 (`hst`): it writes the task at an earlier place, keeping its state, where the attested work claims nothing. -/

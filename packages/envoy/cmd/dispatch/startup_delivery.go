@@ -21,7 +21,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	natsClient, envoyConfig, env := state.natsClient, state.envoyConfig, state.env
 	recordGitHubRead := state.recordGitHubRead
 	leases, wakes := state.leases, state.wakes
-	deliveryReconcileLeases, intakeLeases, legionIntakeLeases := leases.deliveryReconcile, leases.intake, leases.legionIntake
+	deliveryReconcileLeases, intakeLeases, legionIntakeLeases, ciIntakeLeases := leases.deliveryReconcile, leases.intake, leases.legionIntake, leases.ciIntake
 	settingsWake, legionSettingsWake, deployFanOutWake := wakes.settings, wakes.legionSettings, wakes.deployFanOut
 	cancel := state.cancel
 	hasIntakes := natsClient != nil
@@ -51,8 +51,9 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	// deploy's own write commits; the route, the intake and the reconcile write deploys alike.
 	// Woken loop with a recurring missed-notification scan; each batch claims its own work.
 	go delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)
-	// waitIntakes waits for the three intakes to stop once ctx is cancelled: the two delivery
-	// intakes and the Legion state intake. StartIntakes and legion.StartIntake each return their
+	// waitIntakes waits for the four intakes to stop once ctx is cancelled: the two delivery
+	// intakes, the Legion state intake and the CI intake. StartIntakes, legion.StartIntake and
+	// delivery.StartCIIntake each return their
 	// stop as a function a second call of which returns once the first has, so a second call of
 	// waitIntakes does too. The shutdown runs it before it closes the database pool: each stop
 	// closes its intakes' NATS clients after their Runs return, then waits for any hand-back
@@ -86,10 +87,12 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		}
 		// The intake records each merge group event of a repository DISPATCH_MERGE_GROUP_CANCELS
 		// lists, apart from the merge window's list, before it acknowledges the message, for the
-		// merge-group cancel (mergecancel.RecordEvent). The window's journal reads a check run's
-		// completed_at through the reader the window reconcile reads the CI records with.
-		// Held duties with a woken settings cache.
-		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels)
+		// merge-group cancel (mergecancel.RecordEvent). The window's journal needs the plain
+		// CI reader because it does not retry and uses the incoming message's deadline.
+		// Held duties with a woken settings cache. A test process ends each intake's try to
+		// take its durable at its own give-up (DISPATCH_TEST_INTAKE_TAKE_DEADLINE).
+		takeDeadline := delivery.WithTakeDeadline(boot.IntakeTakeDeadline)
+		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels, takeDeadline)
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
 			os.Exit(1)
@@ -103,19 +106,37 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		// may hold their durables already.
 		readers := legion.StateReaders{TokenDir: boot.LegionStateTokenDir, URLs: boot.LegionStateTokenURLs}
 		// Held duty with a woken settings worker.
-		stopLegionIntake, err := legion.StartIntake(ctx, connectIntake, database.Pool, legionIntakeLeases, legionSettingsWake, readers)
+		stopLegionIntake, err := legion.StartIntake(ctx, connectIntake, database.Pool, legionIntakeLeases, legionSettingsWake, readers, takeDeadline)
 		if err != nil {
 			slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)
 			cancel()
 			stopIntakes()
 			os.Exit(1)
 		}
+		// The CI intake, the one writer of Dispatch's CI record, reads
+		// the GitHub lane's CI copies on the notification stream through its durable dispatch-ci,
+		// which it creates itself and never deletes. It needs no GitHub App. It takes a client of
+		// its own without the intakes' write deadline,
+		// since it publishes replay messages, payloads of up to the hub's 1 MiB. A connect that
+		// fails stops the other intakes before the exit, since they may hold their durables already.
+		connectCIIntake := func(name string) (*bus.Client, error) {
+			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name))...)
+		}
+		stopCIIntake, err := delivery.StartCIIntake(ctx, connectCIIntake, database.Pool, ciIntakeLeases, state.met)
+		if err != nil {
+			slog.Error("dispatch: connect the CI intake to NATS", "error", err)
+			cancel()
+			stopIntakes()
+			stopLegionIntake()
+			os.Exit(1)
+		}
 		waitIntakes = func() {
 			stopIntakes()
 			stopLegionIntake()
+			stopCIIntake()
 		}
 	} else {
-		slog.Info("dispatch: no NATS client — the delivery intakes and the Legion state intake are idle; the delivery reconcile alone still runs")
+		slog.Info("dispatch: no NATS client — the delivery intakes, the Legion state intake and the CI intake are idle; the delivery reconcile alone still runs")
 	}
 	state.reconcile = reconcile
 	state.waitIntakes = waitIntakes

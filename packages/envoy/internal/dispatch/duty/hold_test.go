@@ -417,8 +417,8 @@ func TestAHoldTakeThatComparesTheTokenTakesOnlyARowThatStillRecordsIt(t *testing
 	database := storetest.Open(t)
 	second := storetest.SecondProcess(t, database)
 	ctx := context.Background()
-	// The holds renew on a fake clock the test never moves, so no renewal that Lapse gives up can
-	// land after the lapse and make the row live again.
+	// The holds renew on a fake clock the test never moves, so no renewal is in flight at the lapse
+	// and only the test's own statements change the row.
 	read := duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 500 * time.Millisecond, Margin: time.Second, CompareToken: true, Clock: clocktest.New(tickDue)}
 
 	holder := uuid.New()
@@ -481,7 +481,7 @@ func TestHoldZeroRowRenewalClosesLost(t *testing.T) {
 	}
 	// The renewal writes its line before it closes Lost, and writes nothing after, so the buffer
 	// is read once Lost has closed.
-	if line := `msg="hold lost: its row names another holder or none" hold=` + holdName; !strings.Contains(logs.String(), line) {
+	if line := `msg="hold lost: its row has lapsed, names another holder or is gone" hold=` + holdName; !strings.Contains(logs.String(), line) {
 		t.Fatalf("the holder's logger holds %q, want the renewal's line %q", logs.String(), line)
 	}
 
@@ -491,6 +491,26 @@ func TestHoldZeroRowRenewalClosesLost(t *testing.T) {
 	if holder, _, _ := holdRow(t, database.Pool); holder != other {
 		t.Fatalf("the row names %s after the lost holder's Release, want the new holder %s", holder, other)
 	}
+}
+
+// dayLongRows is a hold's pool whose take and renewals give the row a day on the database's clock
+// in place of the hold's TTL. A hold that renews only where the test moves its fake clock then keeps
+// a live row through any span of the wall clock a loaded machine puts between its statements, and a
+// renewal the test brings finds the row live (renewHold renews only a live row), while the hold's
+// own deadlines stay on its TTL and its fake clock. All other statements reach the database as sent.
+type dayLongRows struct{ duty.Holds }
+
+func (d dayLongRows) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	const day = 24 * time.Hour
+	switch sql {
+	case duty.TakeHold:
+		args = slices.Clone(args)
+		args[3] = day.Seconds()
+	case duty.RenewHold:
+		args = slices.Clone(args)
+		args[2] = day.Seconds()
+	}
+	return d.Holds.Exec(ctx, sql, args...)
 }
 
 // unansweredRenewal records when each renewal reaches the wrapper on the hold's clock.
@@ -532,12 +552,14 @@ func (u *unansweredRenewal) requireRenewals(t *testing.T, want ...time.Time) {
 // The fake clock brings the first renewal at 5 s, which moves the loss deadline to 18 s.
 // The second renewal at 10 s gets no answer and times out at 15 s.
 // The third renewal goes out at 15 s and moves the deadline to 28 s without closing Lost.
-// Waiting another interval would send it at 20 s, after the hold was lost.
+// Waiting another interval would send it at 20 s, after the hold was lost. The row lasts a day on
+// the database's clock (dayLongRows), so the renewals land however much wall time passes between
+// them.
 func TestAHoldRenewsAgainAtOnceAfterARenewalDrawsNoAnswer(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	fake := clocktest.New(tickDue)
-	db := &unansweredRenewal{Holds: database.Pool, clock: fake, unanswered: make(chan struct{})}
+	db := &unansweredRenewal{Holds: dayLongRows{database.Pool}, clock: fake, unanswered: make(chan struct{})}
 	opts := duty.HoldOptions{TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second, Clock: fake}
 	hold := mustTakeHold(t, db, uuid.New(), opts)
 
@@ -569,6 +591,126 @@ func TestAHoldRenewsAgainAtOnceAfterARenewalDrawsNoAnswer(t *testing.T) {
 		t.Fatal("the hold reported itself lost despite the renewal at 15 s")
 	default:
 	}
+}
+
+// lateStatement is a hold's pool whose first statement sql reaches the database only once the test
+// lets it go (letGo), after the hold has given it up: the hold is answered with its context's end
+// as soon as that context ends, and the statement is sent afterwards on a context of its own, as one
+// the hold had sent before its cancel and the database ran later. reached closes as the statement
+// arrives, and landed carries the late send's error. All other statements reach the database at
+// once.
+type lateStatement struct {
+	duty.Holds
+	sql     string
+	reached chan struct{}
+	release chan struct{}
+	landed  chan error
+	once    sync.Once
+	// letGo lets the held statement reach the database; a second call does nothing.
+	letGo func()
+}
+
+// newLateStatement is a lateStatement on holds that holds back sql. It lets the statement go at
+// the test's cleanup too, so a row that fails before it calls letGo leaves no goroutine waiting.
+func newLateStatement(t *testing.T, holds duty.Holds, sql string) *lateStatement {
+	t.Helper()
+	l := &lateStatement{Holds: holds, sql: sql, reached: make(chan struct{}), release: make(chan struct{}), landed: make(chan error, 1)}
+	l.letGo = sync.OnceFunc(func() { close(l.release) })
+	t.Cleanup(l.letGo)
+	return l
+}
+
+func (l *lateStatement) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	held := false
+	if sql == l.sql {
+		l.once.Do(func() { held = true })
+	}
+	if !held {
+		return l.Holds.Exec(ctx, sql, args...)
+	}
+	close(l.reached)
+	go func() {
+		<-l.release
+		_, err := l.Holds.Exec(context.Background(), sql, args...)
+		l.landed <- err
+	}()
+	<-ctx.Done()
+	return pgconn.CommandTag{}, ctx.Err()
+}
+
+// A renewal the hold gave up on as it lapsed can still reach the database after the lapse: its
+// statement left before Lapse stopped the renewals, and the database runs it after Lapse's own. It
+// must not renew the lapsed row: the name is free at once, as Lapse says, and a standby takes it
+// now, rather than finding it held for another TTL by a holder that has stopped. The fake clock
+// brings the first renewal at 5 s, the wrapper holds it, Lapse ends the hold, and the renewal then
+// reaches the database.
+func TestARenewalThatLandsAfterALapseLeavesTheNameFree(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	second := storetest.SecondProcess(t, database)
+	fake := clocktest.New(tickDue)
+	db := newLateStatement(t, database.Pool, duty.RenewHold)
+	opts := duty.HoldOptions{TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second, Token: "deliver.pending start=7", Clock: fake}
+	ctx := context.Background()
+	hold := mustTakeHold(t, db, uuid.New(), opts)
+
+	fake.AwaitArmedAt(t, "the first renewal", tickDue.Add(opts.Renew))
+	fake.Set(tickDue.Add(opts.Renew))
+	testwait.Receive(t, "the first renewal to reach the wrapper", db.reached)
+	if err := hold.Lapse(ctx); err != nil {
+		t.Fatalf("lapse: %v", err)
+	}
+	db.letGo()
+	if err := testwait.Receive(t, "the renewal the hold gave up to reach the database", db.landed); err != nil {
+		t.Fatalf("the late renewal: %v", err)
+	}
+
+	requireNameFree(t, database.Pool, second.Pool, opts, "a renewal landed past the lapse")
+}
+
+// A renewal whose transaction began before the lapse, and whose statement reads the row only after
+// the lapse has committed, renews nothing either: the renewal reads the row's expiry against the
+// moment it reads the row (clock_timestamp()), not against its transaction's start (now()), which
+// comes before the moment the lapse stamped. The test begins the renewal's transaction on a second
+// pool, reads the database's clock in it so its start is fixed, lapses the hold, and then sends the
+// renewal statement in that transaction. The hold renews on a fake clock the test never moves, so no
+// renewal of its own is in flight.
+func TestARenewalWhoseTransactionBeganBeforeALapseLeavesTheNameFree(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	second := storetest.SecondProcess(t, database)
+	opts := duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 500 * time.Millisecond, Margin: time.Second, Token: "deliver.pending start=7", Clock: clocktest.New(tickDue)}
+	ctx := context.Background()
+	holder := uuid.New()
+	hold := mustTakeHold(t, database.Pool, holder, opts)
+
+	renewal, err := second.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the renewal's transaction: %v", err)
+	}
+	t.Cleanup(func() { _ = renewal.Rollback(context.Background()) })
+	var began time.Time
+	if err := renewal.QueryRow(ctx, `select now()`).Scan(&began); err != nil {
+		t.Fatalf("fix the renewal's transaction start: %v", err)
+	}
+	if err := hold.Lapse(ctx); err != nil {
+		t.Fatalf("lapse: %v", err)
+	}
+	_, _, lapsedAt := holdRow(t, database.Pool)
+	if !lapsedAt.After(began) {
+		t.Fatalf("control: the lapse stamped %s, not after the renewal's transaction began at %s", lapsedAt, began)
+	}
+	tag, err := renewal.Exec(ctx, duty.RenewHold, holdName, holder, opts.TTL.Seconds())
+	if err != nil {
+		t.Fatalf("the renewal begun before the lapse: %v", err)
+	}
+	if err := renewal.Commit(ctx); err != nil {
+		t.Fatalf("commit the renewal: %v", err)
+	}
+	if tag.RowsAffected() != 0 {
+		t.Fatalf("the renewal begun before the lapse renewed %d rows, want none", tag.RowsAffected())
+	}
+	requireNameFree(t, database.Pool, second.Pool, opts, "the renewal begun before the lapse")
 }
 
 // The token the take records reads back, SetToken replaces it, and SetToken on a row another holder
@@ -731,4 +873,17 @@ func TestHoldRefusesOptionsNoRenewalCouldBeConfirmedUnder(t *testing.T) {
 			t.Errorf("TryHold with %+v = hold %v, error %v; want a refusal", opts, hold, err)
 		}
 	}
+}
+
+// requireNameFree fails the test unless the hold opts took is free after what: its row records the
+// token opts took with and has no time left (HoldToken), and a holder of its own, on other, takes it
+// at once on the database's clock.
+func requireNameFree(t *testing.T, pool, other duty.Holds, opts duty.HoldOptions, what string) {
+	t.Helper()
+	if token, remaining, err := duty.HoldToken(context.Background(), pool, holdName); err != nil || remaining > 0 || token != opts.Token {
+		t.Fatalf("HoldToken after %s = %q with %s left, error %v; want %q with none left", what, token, remaining, err, opts.Token)
+	}
+	standby := opts
+	standby.Clock = nil
+	mustTakeHold(t, other, uuid.New(), standby)
 }

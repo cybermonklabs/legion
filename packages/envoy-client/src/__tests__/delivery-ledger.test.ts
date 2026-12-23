@@ -293,9 +293,56 @@ describe("the person's unfollows the ledger persists", () => {
     expect(earlier.parse(state)).toEqual({ topics: [AGENT] });
     expect(LedgerStateSchema.parse({ topics: [AGENT] })).toEqual({ topics: [AGENT] });
   });
+
+  test("cancels canonical unfollows when the short spelling is followed or confirmed removed", async () => {
+    const short = "team.deploys";
+    const full = "notifications.team.deploys";
+    host.followed = [AGENT];
+    await ledger.followedChanged([short]);
+    expect(ledger.state().unfollowed).toEqual([full]);
+
+    host.followed = [AGENT, short];
+    await ledger.followedChanged();
+    expect(ledger.state().unfollowed).toBeUndefined();
+
+    host.followed = [AGENT];
+    await ledger.followedChanged([full]);
+    await ledger.released([short]);
+    expect(ledger.state().unfollowed).toBeUndefined();
+  });
+
+  test("retains exact short-key releases separately from canonical follows and unfollows", async () => {
+    const short = "github.acme.widgets.pr.7";
+    const full = "notifications.github.acme.widgets.pr.7";
+    host.followed = [AGENT, full];
+    await ledger.followedChanged([ISSUE], [short]);
+    const state = LedgerStateSchema.parse(host.writes.at(-1)?.state);
+    expect(state).toEqual({
+      topics: [AGENT, full],
+      unfollowed: [ISSUE],
+      unreleasedShortKeys: [short],
+    });
+
+    ledger.restore({ state, ledger: [] });
+    expect(ledger.state()).toEqual(state);
+    await ledger.released([], [short]);
+    expect(ledger.state()).toEqual({ topics: [AGENT, full], unfollowed: [ISSUE] });
+
+    ledger.restore({ state, ledger: [] });
+    ledger.restore({ state: { topics: [AGENT] }, ledger: [] });
+    expect(ledger.state()).toEqual({ topics: [AGENT] });
+  });
 });
 
 describe("a resume", () => {
+  test("matches and deduplicates short and full spellings without losing the canonical removal", () => {
+    const short = "team.deploys";
+    const full = "notifications.team.deploys";
+    const state = { topics: [AGENT], unfollowed: [short] };
+    expect(releasedOnResume([short, full], state)).toEqual([full]);
+    expect(releasedOnResume([short, full], state, [short])).toEqual([]);
+  });
+
   test("releases from the listener's entry only a topic the state records an unfollow of after its last follow", () => {
     const unfollowed = "notifications.dispatch.issue.DSP-2";
     const refollowedHere = "notifications.dispatch.issue.DSP-3";

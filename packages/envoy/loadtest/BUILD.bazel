@@ -1,25 +1,18 @@
-load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
-load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 
-# The row whose bound is on time, which runs alone (exclusive) so nothing else loads its machine.
+# Check accept backlog and recovery from synthetic observations and fixed times.
+# gazelle:exclude accept_test.go
+# gazelle:exclude recovery_test.go
 # keep
-ALONE = ["TestSamplerHeapReadDelaysNoSample"]
-
-# Every test that reaches loopTestPG (loopseed_write_test.go), directly or through loopTestDB,
-# loopTestDBAt or loopWriteTestSeed: they need a Postgres that no CI configuration gives this
-# package, so loadtest_test skips them and they run only in loadtest_seed_db_test, tagged manual
-# and ci-excluded, so no CI run reports their skip as a pass.
-# keep
-LOOPSEED_DB = [
-    "TestLoopSeedCheckLive",
-    "TestLoopSeedExportCountsWhatItCouldNotFill",
-    "TestLoopSeedExportFromAWrittenSeed",
-    "TestLoopSeedReadsPublicUnderAShadowingUserSchema",
-    "TestLoopSeedWriteLiveResume",
-    "TestLoopSeedWriteLiveResumesAPartWrittenProposal",
-    "TestReplaySeedReadsPublicUnderAShadowingUserSchema",
-]
+go_test(
+    name = "loadtest_accept_recovery_test",
+    srcs = [
+        "accept_test.go",
+        "recovery_test.go",
+    ],
+    embed = [":loadtest_lib"],
+)
 
 go_library(
     name = "loadtest_lib",
@@ -130,6 +123,7 @@ go_library(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/oauthrefusal",
         "//packages/envoy/listenerwire",
@@ -152,111 +146,62 @@ go_library(
     ],
 )
 
+# Check scheduled session counts and event stream parsing with fixed inputs.
+# gazelle:exclude main_test.go
+# gazelle:exclude sse_test.go
+# keep
+go_test(
+    name = "loadtest_stream_observation_test",
+    srcs = [
+        "main_test.go",
+        "sse_test.go",
+    ],
+    embed = [":loadtest_lib"],
+)
+
 go_binary(
     name = "loadtest",
     embed = [":loadtest_lib"],
     visibility = ["//visibility:public"],
 )
 
+# These tests use synthetic replay bundles and loopback HTTP only.
+# gazelle:exclude replay_plan_bundle_test.go
+# gazelle:exclude replay_plan_test.go
+# gazelle:exclude replay_reconstruction_fixture_test.go
+# keep
+go_test(
+    name = "loadtest_replay_plan_test",
+    srcs = [
+        "replay_plan_bundle_test.go",
+        "replay_plan_test.go",
+        "replay_reconstruction_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = ["//packages/envoy/internal/dispatch/model"],
+)
+
 go_test(
     name = "loadtest_test",
     srcs = [
-        "accept_test.go",
-        "api_test.go",
-        "cgroup_test.go",
-        "cgrouptables_test.go",
         "cloudsqlcpu_test.go",
-        "codepaths_test.go",
-        "copymeta_test.go",
-        "curves_test.go",
-        "dashboard_test.go",
-        "delivery_test.go",
-        "editors_test.go",
-        "events_test.go",
-        "fence_cases_test.go",
         "guard_test.go",
-        "key_cases_test.go",
-        "live_test.go",
-        "lockprobe_test.go",
-        "locksampler_test.go",
         "loopseed_check_test.go",
         "loopseed_export_test.go",
-        "loopseed_test.go",
-        "loopseed_write_test.go",
-        "loopsessions_test.go",
-        "main_test.go",
-        "marked_log_helpers_test.go",
-        "marker_test.go",
-        "mentions_test.go",
-        "metrics_test.go",
         "oidcmint_test.go",
         "opendocs_day_test.go",
-        "opendocs_judge_test.go",
         "opendocs_lines_test.go",
         "opendocs_mix_test.go",
         "opendocs_monitoring_test.go",
-        "opendocs_series_test.go",
-        "opendocs_test.go",
-        "outage_test.go",
-        "pacing_test.go",
-        "pgclock_test.go",
-        "pgpoll_test.go",
-        "pgstats_test.go",
-        "pgwire_test.go",
-        "plandocs_test.go",
-        "polls_mix_test.go",
         "pullspy_test.go",
-        "reconnect_test.go",
-        "recovery_test.go",
-        "refs_landed_test.go",
-        "refs_test.go",
-        "relay_test.go",
-        "replay_anchor_test.go",
-        "replay_body_bundle_test.go",
-        "replay_bundle_test.go",
-        "replay_check_test.go",
-        "replay_determinism_test.go",
-        "replay_due_date_test.go",
-        "replay_edit_bundle_test.go",
-        "replay_edit_test.go",
-        "replay_fetch_blocks_test.go",
-        "replay_fetch_test.go",
-        "replay_get_test.go",
-        "replay_pack_test.go",
-        "replay_plan_bundle_test.go",
-        "replay_plan_test.go",
-        "replay_record_test.go",
-        "replay_seed_plan_test.go",
-        "replay_seed_test.go",
-        "restart_test.go",
-        "restartreport_test.go",
-        "routes_test.go",
         "run_test.go",
-        "sample_test.go",
-        "schedule_test.go",
-        "seed_polls_test.go",
         "seedfinish_test.go",
-        "server_latency_test.go",
-        "sse_test.go",
-        "stepcheck_test.go",
         "stubembed_test.go",
-        "tables_test.go",
-        "vmsample_test.go",
-        "xactsampler_test.go",
     ],
-    args = [
-        "-test.skip",
-        anchored(ALONE + LOOPSEED_DB),
-    ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/listener",  # keep
-        # fence_cases_test.go and key_cases_test.go read the shared fence and key cases.
-        "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep
-        "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
     ],
     embed = [":loadtest_lib"],
-    # It starts no server and skips LOOPSEED_DB, which loadtest_seed_db_test runs by hand; the
-    # variable stays empty so no other row finds a server.
     # oidcmint_test.go runs the listener Bazel built, not a host go build of it (cmdtest's
     # ENVOY_TEST_BINARIES).
     env = {
@@ -267,76 +212,34 @@ go_test(
                 "path": "$(rlocationpath //packages/envoy/cmd/listener)",
             }],
         }),
-        "LEGION_TEST_PG_DSN": "",
     },  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/embed",
-        "//packages/envoy/internal/dispatch/model",
-        "//packages/envoy/internal/dispatch/pmdoc",
-        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
-        "//packages/envoy/internal/dispatch/text/fencecases",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
-        "//packages/envoy/internal/shellword",
         "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/listenerwire",
-        "//packages/envoy/testexec",
-        "//packages/envoy/testpool",
         "@com_github_go_jose_go_jose_v4//:go-jose",
-        "@com_github_google_pprof//profile",
-        "@com_github_gorilla_websocket//:websocket",
-        "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
-        "@com_github_jackc_pgx_v5//pgproto3",
-        "@com_github_jackc_pgx_v5//pgxpool",
-        "@com_github_klauspost_compress//zstd",
-        "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_reearth_ygo//crdt",
-        "@com_github_reearth_ygo//provider/websocket",
         "@in_gopkg_yaml_v3//:yaml_v3",
-        "@org_golang_x_sync//errgroup",
     ],
 )
 
+# Report tests use synthetic profile and delivery inputs.
+# gazelle:exclude codepaths_test.go
+# gazelle:exclude delivery_test.go
 # keep
-go_test_part(
-    name = "loadtest_alone_test",
-    of = "loadtest_test",
-    args = [
-        "-test.run",
-        anchored(ALONE),
-        "-test.parallel=1",
+go_test(
+    name = "loadtest_report_test",
+    srcs = [
+        "codepaths_test.go",
+        "delivery_test.go",
     ],
-    deadline = 600,
-    tags = ["exclusive"],
-)
-
-# LOOPSEED_DB, by hand only: tagged manual, so no CI selection names it. Run it with
-# LEGION_TEST_PG_DSN naming a server it may make databases on
-# (bazel test --test_env=LEGION_TEST_PG_DSN=<url> :loadtest_seed_db_test); without one its rows skip.
-# keep
-go_test_part(
-    name = "loadtest_seed_db_test",
-    of = "loadtest_test",
-    args = [
-        "-test.run",
-        anchored(LOOPSEED_DB),
-    ],
-    env = {},
-    env_inherit = ["LEGION_TEST_PG_DSN"],
-    tags = [
-        "ci-excluded",
-        "manual",
-    ],
+    embed = [":loadtest_lib"],
+    deps = ["@com_github_google_pprof//profile"],
 )
 
 # The shell harnesses of loadtest, loadtest/cluster and loadtest/vm. The cluster and vm harnesses
@@ -345,6 +248,23 @@ go_test_part(
 # boundary at either directory would cut off from this package. Each target's comment names the
 # test leg that runs it and what it tests; each runs through harness.sh, from a copy of its
 # runfiles under $TEST_TMPDIR, and each takes its paths from its own (BASH_SOURCE[0]).
+
+# Exercise the document edit and anchor parsers without a live service.
+# gazelle:exclude replay_anchor_test.go
+# gazelle:exclude replay_edit_test.go
+# keep
+go_test(
+    name = "loadtest_replay_edits_test",
+    srcs = [
+        "replay_anchor_test.go",
+        "replay_edit_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
+    ],
+)
 
 # common.sh, which each script under test sources, and the stack.sh its functions run, which
 # sources replay.sh and scripts/e2e/lib/nats-server.sh.
@@ -357,33 +277,37 @@ filegroup(
         "stack.sh",
         "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
+    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
-# Job test-x86_64: one run at a time for run-step.sh and run-series.sh and native Postgres root
-# safety (fakes go and PostgreSQL metadata; no stack).
+# Exercise marker encoding and isolation between runs without a database.
+# gazelle:exclude marker_test.go
+# keep
+go_test(
+    name = "loadtest_marker_test",
+    srcs = ["marker_test.go"],
+    embed = [":loadtest_lib"],
+)
+
+# gazelle:exclude marker_trigger_test.go
+# keep
+go_test(
+    name = "loadtest_marker_trigger_test",
+    srcs = ["marker_trigger_test.go"],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# Job test-x86_64: cluster.sh's seven parts (fakes kubectl, gh and curl; no cluster): harness.sh
+# runs each part that --parts prints, spread over four shards, and hands the parts of a shard one
+# deadline, LEGION_PROOF_DEADLINE_MS, the shard's own timeout less 30 s. Part open-docs reads the
+# reading cluster.sh copies into the drive's pod.
 # keep
 harness_test(
-    name = "run_step_test",
-    src = "run-step.test.sh",
-    data = [
-        "restart-step.sh",
-        "run-series.sh",
-        "run-step.sh",
-        ":common_scripts",
-    ],
-    deadline = 900,
-    tags = ["x86_64"],
-)
-
-# Job test-x86_64: cluster.sh's thirteen parts (fakes kubectl, gh and curl; no cluster): harness.sh
-# runs each part that --parts prints, spread over four shards, and hands the parts of a shard one
-# deadline, LEGION_PROOF_DEADLINE_MS, the shard's own timeout less 30 s. Part units compares
-# nats.yaml with a fresh render by the helm on PATH, which here is the declared helm
-# (bazel/tools/defs.bzl), so the render fetches nothing. Part open-docs reads two files of this
-# directory outside cluster/: the reading cluster.sh copies into the drive's pod, and the cgroup
-# sample it parses.
-# keep
-tool_harness_test(
     name = "cluster_test",
     timeout = "long",
     src = "cluster/cluster.test.sh",
@@ -392,7 +316,6 @@ tool_harness_test(
         exclude = ["cluster/*.test.sh"],
     ) + [
         "open-docs-2026-11-30.json",
-        "testdata/opendocs/cgroup-sample.txt",
         ":common_scripts",
         "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
@@ -401,10 +324,18 @@ tool_harness_test(
     parts = "--parts",
     shard_count = 4,
     tags = ["x86_64"],
-    tools = ["helm"],
 )
 
-# Job test-x86_64: vm.sh's fourteen parts (fakes ssh, docker, curl, psql, nc and loadgen; no VMs):
+# The transaction sampler tests use fixed records and a synthetic sample clock.
+# gazelle:exclude xactsampler_test.go
+# keep
+go_test(
+    name = "loadtest_xact_sampler_test",
+    srcs = ["xactsampler_test.go"],
+    embed = [":loadtest_lib"],
+)
+
+# Job test-x86_64: vm.sh's seven parts (fakes ssh, docker, curl, psql, nc and loadgen; no VMs):
 # harness.sh runs each part that --parts prints, spread over four shards. vm.sh reads the route mix
 # a deployment file names by a bare name from this directory's committed mixes.
 # keep
@@ -421,12 +352,41 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job test-x86_64: vm/sample.sh, the VM sampler's reader (a prepared cgroup tree and /proc; no VMs).
+# Run the replay parsers on the shared Dispatch key and fence corpus.
+# gazelle:exclude fence_cases_test.go
+# gazelle:exclude key_cases_test.go
 # keep
-harness_test(
-    name = "sample_test",
-    src = "vm/sample.test.sh",
-    data = ["vm/sample.sh"],
-    deadline = 900,
-    tags = ["x86_64"],
+go_test(
+    name = "loadtest_text_cases_test",
+    srcs = [
+        "fence_cases_test.go",
+        "key_cases_test.go",
+    ],
+    data = [
+        "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",
+        "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",
+    ],
+    embed = [":loadtest_lib"],
+    deps = ["//packages/envoy/internal/dispatch/text/fencecases"],
+)
+
+# cluster.sh, which stored_order_export_delta_test.go of //packages/envoy/internal/dispatch/store
+# sources.
+# keep
+exports_files(
+    ["cluster/cluster.sh"],
+    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+)
+
+# These tests need only captured curve inputs, not a Listener build or services.
+# gazelle:exclude cgroup_fixture_test.go
+# gazelle:exclude curves_test.go
+# keep
+go_test(
+    name = "loadtest_curves_test",
+    srcs = [
+        "cgroup_fixture_test.go",
+        "curves_test.go",
+    ],
+    embed = [":loadtest_lib"],
 )

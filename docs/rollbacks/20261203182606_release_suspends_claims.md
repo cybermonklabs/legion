@@ -11,5 +11,5 @@ The migration's update rewrites the mark of every project's release, so a daemon
 At the rollback, with every project's daemon on that database stopped and before the earlier image is pinned, run the way back in the migration's header (`migrations.WayBack`): it writes each mark in flight back as the roles its claims record, matched by token, project and issue, each once in the order the stops recorded them; drops `pod_releases.claims`; and deletes the migration's version row, so the roll-forward's `Migrate` runs this file again.
 A numbered agent's token such as `…-implementer-2` becomes its claim's role `implementer`, not the agent's name.
 Only a token whose claim no longer exists keeps the earlier suffix reading, so historical records lose no name.
-Run it in its place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs).
+Run it in its place among [the ways back of the rollback](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs).
 What the way back costs is the claims each record named, which the roles it keeps stand for.

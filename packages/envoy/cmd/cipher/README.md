@@ -59,8 +59,8 @@ log's own format escapes the same way.
 People and launchers use its other forms to log a
 machine in
 (`agent-secrets machine
-login`), register an agent session (`agent-secrets register --exec -- <agent>`), and inspect a
-session's grants (`agent-secrets self`). People and agents manage the agent secrets themselves with
+login`), register an agent session (`agent-secrets register --exec -- <agent>`), and inspect the
+enrollment's pending requests and grants (`agent-secrets self`). People and agents manage secrets with
 `agent-secrets secret list|show|create|set|retag|delete|restore`, which calls the broker's own
 store (AWS Secrets Manager, GCP Secret Manager or a 1Password vault, or, on a local stack, the
 memory store's file the broker's settings name as `memory_secrets_file`) under whatever credential
@@ -84,14 +84,16 @@ that runs the helper, people list and end their own machines' logins and their l
 login; a service's login is revoked on Dispatch's machine-login page. The helper refuses `machine
 list|revoke` and `grant list` to a process inside a registered session's process tree
 (`IN_SESSION`), so an agent's own commands cannot act as its operator. `grant revoke <grant_id>`
-run inside a session is the session's own revoke instead, which `agent-secrets revoke` makes too:
-it signs as the broker identity the session's use command takes, and the broker ends only a grant
-of that identity's enrollment and refuses any other (`NOT_YOURS`), which stays its holder's, its
-operator's or its approver's to end; a private project's grant the session does not name is
-answered as an unknown grant (`NOT_FOUND`). Processes that sign as one enrollment share its grants: each
-session of a person who ran `agent-secrets login` on the machine signs as that sign-in's one
-enrollment, and processes that share one key dir sign as its enrollment, so each can end the
-others' grants. The machine-command check covers that tree only: a process a
+uses the same route as `agent-secrets revoke` when a launcher key or the helper identifies a
+session, or when `OMP_SESSION_ID`, `ENVOY_SESSION_ID`, `CLAUDE_CODE_SESSION_ID` or
+`CODEX_THREAD_ID` is nonempty:
+it signs as the broker identity the session's use command takes. The broker requires the same
+enrollment and, when known, the same session. Other grants get `NOT_YOURS` and stay their
+requester's, operator's or approver's to end. A private project's grant the session cannot see is
+answered as an unknown grant (`NOT_FOUND`). Processes of a person's sign-in share the enrollment
+and its authority. Session IDs keep ordinary requests separate but do not make processes that
+share a key separate security principals. The machine-command check covers the registered process
+tree only: a process a
 session sends out of it (`( cmd & )`, `setsid -f`, a tmux server it started) passes, and the same user can stop
 the helper anyway. Such a process can list and revoke its operator's own machine logins, never a
 service's machine login, and its operator's grants, which include grants the operator approved on
@@ -118,8 +120,9 @@ final line feed, which it has always done, so `echo` and a file that ends in a n
 value without one.
 
 `--type` names what the broker mints a release from rather than releasing the stored value as it
-is: `github-app`, `github-app-kms`, `github-installations`, `google-login`, `azure-login`, `google-service-account`
-or `anthropic-federation`, or `none` for a stored secret. The docs site's
+is: `github-app`, `github-app-kms`, `github-installations`, `google-login`, `azure-login`,
+`google-service-account`, `anthropic-federation` or `userdata`, or `none` for a stored secret.
+The docs site's
 [Concepts](https://cybermonklabs.github.io/legion/broker/concepts/#requests-and-grants) page says
 what each type's value holds and what its release returns.
 
@@ -226,7 +229,26 @@ this order, and needs no registered agent session:
    helper unit installed), or the helper answers `NOT_A_SESSION`, as it does for a process that
    only inherited `AGENT_SECRETS_HELPER_SOCK`. A stopped helper (no socket where that variable
    names one or the unit is installed), a socket that does not answer, `NO_CREDENTIAL` or any
-   other refusal stops the command.
+   other refusal stops the command. The session is the one registered at the caller or its
+   nearest ancestor, except under omp's service broker (`omp __omp_worker_daemon_broker`, which
+   runs the `bash` services of every omp session in a project): there it is the session of the
+   process that asked for the service, which the caller's own `OMP_SERVICE_REQUESTER` names
+   (`<boot id>:<pid>:<start ticks>`), by the same rule from that process. pi-envoy sets that
+   variable in each omp's environment to name that omp, over any value it inherited, and omp
+   passes it to each service it starts; `agent-secrets register --exec` sets it in the
+   environment its command starts with, to name the session's root (`register`, below), which is
+   what an omp without pi-envoy passes on. A requester that itself runs under the broker (an omp
+   run as another omp's service) is followed to the process the variable it was started with
+   names, through at most four processes, so its services and its own commands sign as that
+   process's session. The helper refuses (`SERVICE_SESSION_UNKNOWN`) a caller whose variable is
+   unset in its environment or set empty, malformed, or names another boot's process, a process
+   that exited or is another one, or one in no registered session, and one whose chain of
+   requesters under the broker repeats a process, runs past four, or meets such a value. The value
+   is the requester's claim: any process of the same user can set it, as it can stop the helper
+   or run `enroll --helper` (above), and the helper does not authenticate it. The helper knows the
+   broker by its argv, an executable and that argument alone, and an executable named `omp` or
+   `omp.<suffix>`: the broker a compiled omp starts. A broker of an omp run from source, or of a
+   renamed binary, is not known, and its services keep the ancestry rule.
 4. `machine`: the machine's own cloud identity, found with no setting from the Google exchange
    audience the broker answers in `GET /v1/settings`: an `external_account` file
    `GOOGLE_APPLICATION_CREDENTIALS` names, of any `credential_source` (an X.509 certificate's
@@ -280,17 +302,16 @@ until that sign-in leaves the box.
 A command that cannot keep the sign-in renewed says so on stderr, for each enrollment it keeps,
 and goes on. The docs site's concepts page, "A sign-in's renewal", has the whole rule.
 
-Every session of a sign-in signs with its one enrollment, and the broker keeps one pending
-request for each name of an enrollment, so while one session's request waits for its person the
-broker refuses another session's ask for the same name for another `--ttl` (`REQUEST_PENDING`).
-The note a command leaves in the renewal directory's `pending/` for each request names what it
-asked for, the enrollment it signed as and a hash of the broker address it asked, and the use form
-reads the notes of its own enrollment and broker address before it asks: a pending request that
-asked for exactly its names and `--target` is waited on as its own, whatever its `--ttl`, so its
-approval runs the command with that request's grant, and if it ends expired or cancelled the
-command asks once for its own; one that holds one of its names and asked for anything else, or
-that the broker names in a `REQUEST_PENDING` refusal with no such note, is waited out with no ask,
-and the command asks for its own once it is decided. Both waits count against the one `--wait`.
+A sign-in can serve several sessions through one enrollment. Each session has at most one
+pending request per secret. The enrollment can hold up to 16 pending requests per secret across
+its sessions. At the limit, a new request gets `PENDING_REQUEST_LIMIT` and does not wait on
+another session's card.
+The use form always asks the broker first. A live grant for its session serves before any
+pending request. Otherwise the broker joins a request for the same session, names, target and
+lifetime. On `REQUEST_PENDING`, it waits behind an overlapping request of the same session
+and asks again after the decision. Both waits count against one `--wait`. The renewer uses
+the request IDs recorded in `pending/` to keep the enrollment alive; the use form does not
+use those files to decide what to wait on.
 
 A process started with no environment of its own, such as a systemd unit or a cron job, reads its
 settings from `~/.config/agent-secrets/config`: `KEY=value` lines, `#` comments and blank lines,
@@ -468,6 +489,9 @@ export PATH="$HOME/.local/bin:$PATH"
 agent-secrets --version
 ```
 
+Broker API requests carry `User-Agent: legion-cipher/<version>` so operators can identify the
+client release. A container build reports `legion-cipher/commit-<sha>` instead.
+
 `sha256sum -c` (`shasum` on macOS) prints `<asset>: OK`; any other result stops the subshell.
 If `~/.local/bin` is not already on your `PATH`, add the `export PATH=...` line to your shell
 profile. The Linux archives hold `agent-secrets` and `agent-secrets-helper`; the macOS archives
@@ -578,6 +602,42 @@ against a helper from before this (one that would pin the ended command), it ref
 and says to relaunch the session under `register --exec -- omp …`, rather than print `enrolled`
 for an identity nothing can use; upgrade the helper before the client.
 
+`--exec` also starts the command with `OMP_SERVICE_REQUESTER` naming the session's root: the
+command itself where it became a new session's root or the helper did not answer, and otherwise
+the root of the session it joined. A register run inside an existing session's tree joins that
+session and makes no root of its own (from under omp's service broker, the session above the
+broker). The helper names that root by its pid alone, so `register` reads its start ticks after
+the answer and names it only while it is still an ancestor of the command; otherwise the command
+names itself. An omp with pi-envoy names itself in its own environment over that value, and the
+helper follows the value the command started with when that omp is itself under the broker
+(`helper`, above). Its limits:
+
+- An omp that loads no pi-envoy and was not started by this release's `register --exec` names
+  nothing itself. Where its environment lacks the variable, it hands its services the broker's
+  own value: the broker gives a service whose environment lacks the variable its own, that of the
+  omp that started the broker. Those services sign as that omp's session, as every service under
+  the broker did before this release, or are refused where the broker holds no value either.
+  Where it inherited another session's value, it hands its services that value, and they sign as
+  that session, also where the omp runs its own broker (before this release they signed as the
+  session of the omp that started the broker). A launcher that starts omp without `register`, as
+  when no helper answers, should export `OMP_SERVICE_REQUESTER=` (empty) first: its services
+  then carry the empty value, which the helper refuses.
+- An omp launched without the variable (not under `register --exec`) in a project whose `.env`
+  file declares `OMP_SERVICE_REQUESTER` drops pi-envoy's value from the environment it gives
+  commands and services, so its services take the broker's value as above.
+- A service started with an `OMP_SERVICE_REQUESTER` of its own (in the environment its start
+  names) carries that value.
+- A service signs only while the process its value names lives: a service that outlives the omp
+  that asked for it, a nested omp's included, is refused once that omp exits, even while the
+  session's root lives on.
+- An omp run as a service through `register --exec` names the session above the broker, which
+  is the session of the omp that started the broker, not always the one whose service it is.
+- `register` checks that the root it names is still its ancestor by reading each ancestor's
+  parent by pid, as the helper's own walks do, so a pid an ancestor gave up during that walk and
+  another process took is read as that process.
+
+Start omp under `register --exec`.
+
 A session that works on a private Dispatch project names it when it starts, so the broker
 releases that project's secrets to it: set `AGENT_SECRETS_PROJECTS` to the project keys, separated
 by spaces (`AGENT_SECRETS_PROJECTS="PRIV CORE"`), or pass `register --projects` (and
@@ -625,7 +685,8 @@ agent-secrets revoke <grant_id>
 
 In order: get a secret and run a command with it in its environment; put a value (or a placeholder
 of a kind that declares at most one variable) in another variable alone; ask without running
-anything; show a request's state; show this session's enrollment and live grants; end one of this
+anything; show a request's state; show this enrollment's pending requests and live grants, with the
+session and reason for each; end one of this
 session's grants. For a secret behind the airlock, its placeholder goes in each variable its kind
 declares and in the variable of its own name where that name is a shell name. An AWS key pair
 fills `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, with a session slot, `AWS_SESSION_TOKEN`
@@ -645,12 +706,10 @@ agent-secrets-helper sessions
 (each grant, on any session, whose recorded approver is you or a group that lists you, and each
 grant of a session that acts for you now), and `agent-secrets-helper sessions` the sessions this
 machine's helper holds.
-`grant revoke` takes a grant's id, whether or not `grant list` shows it: from your own shell it is
-the operator's revoke, which the broker allows by the same rule as **Revoke** on Dispatch's **Live
-grants** page, and from inside a session it ends a grant given to the broker identity (enrollment)
-the session signs as; a grant of another enrollment is refused `was given to another broker
-identity (enrollment)`. Every session of yours that signs as your `agent-secrets login` shares that
-one enrollment, and so its grants.
+`grant revoke` takes a grant's ID whether or not `grant list` shows it. From an operator's own
+shell with no agent session, it acts like **Revoke** on Dispatch's **Live grants** page. From an
+agent session, it revokes only a grant of the calling enrollment and, when known, the calling
+session. Otherwise it returns `NOT_YOURS`.
 
 Owners manage the secrets themselves, with no helper, under the credential of the first source
 the command finds: on AWS, the AWS SDK's own order, in the broker's account (access keys in
@@ -694,7 +753,9 @@ and services by their registered name, separated by spaces; `--requesters none` 
 on retag. The list bounds no grant by itself. A `google-service-account` or
 `anthropic-federation` secret names its owner in the list exactly once, beside the registered
 services a human-tier one may list: `--owner <email> --requesters <email>` for a person, and
-`--owner group:<email> --requesters group:<email>`, with no person, for a group. `secret create`
+`--owner group:<email> --requesters group:<email>`, with no person, for a group. A `userdata`
+secret names a list of people and groups alone, since each person who asks gets their own prefix
+and a service's pod acts for no person. `secret create`
 and `secret retag` check those rules before they write, but neither can
 check whether an entry naming a service is one your deployment registers: this CLI holds no list
 of registered services, so only the broker knows. The reread that follows the write is what
@@ -720,9 +781,57 @@ The hidden value prompt is available on Linux and macOS for amd64 and arm64. Oth
 including Windows, FreeBSD and other Linux architectures, build without a prompt and require
 the value on stdin, for example `agent-secrets secret set DEMO_API_KEY < value.txt`.
 
+## Read-only GitHub CLI sessions
+
+An observation launcher can run stock `gh` through the broker without giving `gh` a GitHub token.
+Start this foreground process inside the launcher's authenticated broker session:
+
+```sh
+agent-secrets github-session --runtime-dir "$dir" --profile "$profile" \
+  --target "$owner/$repository" --ready-fd 3
+```
+
+Pass an empty canonical absolute directory with mode `0700`, owned by the supervisor's user.
+No ancestor may let another user replace part of the path. Keep the path short enough for the
+Unix socket: on Linux the full path including `/github.sock` must be at most 107 bytes.
+The observer must see the directory at the same path. The launcher selects one broker profile which grants
+`GET` and `HEAD` on the target repository through Airlock. The profile must release a single
+token placeholder for `api.github.com`, not a token or an installation list.
+
+Pass a dedicated pipe on file descriptor 3 (or specify another descriptor at least 3). Read
+one `ready\n` line, followed by end of file, before starting `gh`. The relay gives startup
+20 seconds to read the launcher's existing identity and release the grant. Use a supervisor
+deadline and stop the child on timeout. End of file without that line also means startup
+failed. Set `GH_CONFIG_DIR` to `"$dir"` for `gh`. That directory contains
+`config.yml`, `hosts.yml` and `github.sock`; the value in `hosts.yml` is valid only as a
+marker for this socket. Do not give `gh` any inherited GitHub tokens. Keep the launcher
+enrollment alive outside the observer. Run the observer without direct network access,
+operator configuration, a keyring, or broker identity files or sockets.
+
+Keep the write end of a different pipe in the supervisor only and attach its read end to
+the relay's standard input. Close that pipe (or send `SIGTERM`) to stop the relay. The relay
+closes its listener and removes the three files. The launcher owns the directory and removes
+it after the process exits, including if the process is killed without cleanup.
+
+The relay accepts only GitHub REST reads bearing its marker. Cipher enforces the repository
+scope. A redirected read may reach a storage URL recently returned by GitHub; the relay
+does not send a GitHub credential to storage.
+The relay asks the broker for a successor to a finite grant before it expires. It keeps the
+current grant during a temporary failure to obtain a successor. It stops with an error
+after a permanent grant refusal or at the current deadline if no later grant is available.
+It does not change profiles, try a direct GitHub connection, or swap tokens for other callers.
+
 ## Test
 
 ```sh
 cd packages/envoy
 go test ./cmd/cipher/... ./cmd/cipher-helper/...
+```
+
+To exercise the pilot socket with both stock clients on Linux, set
+`GH_PILOT_TEST_BIN=/path/to/gh-2.98.0:/path/to/gh-2.106.0` and
+`BROKER_TEST_DATABASE_URL` to a test PostgreSQL server, then run:
+
+```sh
+go test ./cmd/cipher -run '^TestGitHubSession' -count=1 -v
 ```

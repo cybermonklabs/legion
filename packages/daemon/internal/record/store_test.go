@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -1753,7 +1754,7 @@ func TestClaimRowLeasesADueRowExactlyOnceUntilItsLeaseLapses(t *testing.T) {
 		second <- attempt{ok: ok, err: err}
 	}()
 	must(t, tx1.Commit(ctx))
-	if got := <-second; got.err != nil || got.ok {
+	if got := testwait.Receive(t, "the second claim to return", second); got.err != nil || got.ok {
 		t.Fatalf("second claim of the leased row = %+v, want nothing claimed", got)
 	}
 
@@ -1790,6 +1791,97 @@ func TestClaimRowLeasesADueRowExactlyOnceUntilItsLeaseLapses(t *testing.T) {
 		}
 		if _, ok, err := records.ClaimRow(ctx, tx, row.ID, now.Add(3*time.Minute), time.Minute); err != nil || ok {
 			t.Fatalf("claim of the finished row = %v, %v, want nothing claimed", ok, err)
+		}
+	})
+}
+
+func TestHoldOutboxPutsARowBackWithoutCountingAnAttempt(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	now := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
+	var id int64
+	inTx(t, st, func(tx pgx.Tx) {
+		row, err := NewOutboxRow("LEGION-208", MergeQueueRead{Number: 86, Head: "sha-1"}, now)
+		must(t, err)
+		must(t, records.Enqueue(ctx, tx, row))
+		must(t, tx.QueryRow(ctx, "select id from outbox").Scan(&id))
+	})
+	claim := func(at time.Time) OutboxRow {
+		t.Helper()
+		var claimed OutboxRow
+		inTx(t, st, func(tx pgx.Tx) {
+			row, ok, err := records.ClaimRow(ctx, tx, id, at, time.Minute)
+			must(t, err)
+			if !ok {
+				t.Fatalf("the row is not claimable at %s", at.Format(time.RFC3339))
+			}
+			claimed = row
+		})
+		return claimed
+	}
+
+	first := claim(now)
+	now = now.Add(time.Second)
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.RetryOutbox(ctx, tx, id, first.LeaseToken, now, "GitHub answered 502", nil))
+	})
+
+	const held = "the project release holds every start until the daemon's next boot"
+	for hold := 1; hold <= 3; hold++ {
+		leased := claim(now)
+		if leased.Attempts != 1 {
+			t.Fatalf("hold %d: the claimed row has %d attempts, want the one its retry counted", hold, leased.Attempts)
+		}
+		due := now.Add(30 * time.Second)
+		inTx(t, st, func(tx pgx.Tx) {
+			must(t, records.HoldOutbox(ctx, tx, id, leased.LeaseToken, due, held))
+			early, err := records.DueRows(ctx, tx, "LEGION", "", nil, due.Add(-time.Second))
+			must(t, err)
+			if len(early) != 0 {
+				t.Fatalf("hold %d: rows due before the hold's moment = %#v, want none", hold, early)
+			}
+			rows, err := records.DueRows(ctx, tx, "LEGION", "", nil, due)
+			must(t, err)
+			if len(rows) != 1 || rows[0].ID != id {
+				t.Fatalf("hold %d: rows due at the hold's moment = %#v, want the held row alone", hold, rows)
+			}
+			if got := rows[0]; got.Attempts != 1 || !got.NextAt.Equal(due) || got.LastError != held || got.LeaseToken != "" || got.LeaseUntil != nil {
+				t.Fatalf("hold %d: the row has %d attempts, is due at %s on %q, and is leased %q until %v; want its one attempt, due at %s on the hold's error, unleased",
+					hold, got.Attempts, got.NextAt.UTC().Format(time.RFC3339), got.LastError, got.LeaseToken, got.LeaseUntil, due.Format(time.RFC3339))
+			}
+		})
+		now = due
+	}
+
+	leased := claim(now)
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.HoldOutbox(ctx, tx, id, "stale-lease", now.Add(24*time.Hour), "stale"))
+		var token, lastError string
+		var nextAt time.Time
+		must(t, tx.QueryRow(ctx, "select lease_token, last_error, next_at from outbox where id = $1", id).Scan(&token, &lastError, &nextAt))
+		if token != leased.LeaseToken || lastError != held || !nextAt.Equal(now) {
+			t.Fatalf("after a stale lease's hold the row is leased %q with %q, due at %s; want it untouched under the lease %q",
+				token, lastError, nextAt.Format(time.RFC3339), leased.LeaseToken)
+		}
+	})
+
+	// A row an enqueue queued again while the run held it (queuedAgainMark) is still that run's
+	// to put back, as its retry and its renewal are (heldUnder): the hold frees it, due at the
+	// hold's moment with the one attempt its retry counted.
+	inTx(t, st, func(tx pgx.Tx) {
+		if _, err := tx.Exec(ctx, `update outbox set lease_token = lease_token || '+queued-again' where id = $1`, id); err != nil {
+			t.Fatalf("queue the row again while its run holds it: %v", err)
+		}
+		due := now.Add(30 * time.Second)
+		must(t, records.HoldOutbox(ctx, tx, id, leased.LeaseToken, due, held))
+		var token string
+		var attempts int
+		var nextAt time.Time
+		must(t, tx.QueryRow(ctx, "select lease_token, attempts, next_at from outbox where id = $1", id).Scan(&token, &attempts, &nextAt))
+		if token != "" || attempts != 1 || !nextAt.Equal(due) {
+			t.Fatalf("after the hold of a row queued again under its run's lease, the row is leased %q with %d attempts, due at %s; want it unleased with its one attempt, due at %s",
+				token, attempts, nextAt.Format(time.RFC3339), due.Format(time.RFC3339))
 		}
 	})
 }
@@ -2342,7 +2434,7 @@ func TestTwoDaemonsClaimingDifferentLifecycleRowsOfOneIssueAtOnceLeaseOnlyOne(t 
 	})
 	must(t, txA.Commit(ctx))
 	if !returned {
-		got = <-second
+		got = testwait.Receive(t, "the second daemon's claim to return", second)
 	}
 	if got.err != nil {
 		t.Logf("the second daemon's claim was refused by an error: %v", got.err)
@@ -2519,7 +2611,7 @@ func TestDroppingCatchUpsLeavesTheRowALaneIsLeasing(t *testing.T) {
 	})
 	must(t, txLane.Commit(ctx))
 	if !returned {
-		err = <-dropped
+		err = testwait.Receive(t, "the drop to return", dropped)
 	}
 	must(t, err)
 
@@ -2604,7 +2696,7 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 		t.Fatalf("drop the catch-ups of LEGION-1 while a lane finishes one: %v; want no wait on the finishing row", err)
 	}
 	must(t, txAdopt.Commit(ctx))
-	if err := <-finished; err != nil {
+	if err := testwait.Receive(t, "the finish to return", finished); err != nil {
 		t.Fatalf("finish the catch-up once the adoption committed: %v", err)
 	}
 
@@ -2691,7 +2783,7 @@ func TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued(t *testing.T) {
 		return err == nil && waiting > 0
 	})
 	must(t, txDrop.Commit(ctx))
-	must(t, <-claimed)
+	must(t, testwait.Receive(t, "the claim of the copy to return", claimed))
 	if took := <-leased; took {
 		t.Fatalf("the lane leased the copy %d the drop had deleted; want it to claim nothing, since its publish would name "+
 			"the decisions the deletion released and the fresh catch-up names them", copyID)
@@ -3100,7 +3192,7 @@ func TestRecordMigrationAppliesOverAPopulatedStageTwoDatabase(t *testing.T) {
 	if applied != len(all)-3 {
 		t.Fatalf("migrations applied = %d, want every one after the Stage 2 three (%d)", applied, len(all)-3)
 	}
-	claims, err := st.EveryClaimOfProject(ctx, stageTwo.Project)
+	claims, err := testpg.ClaimSnapshot(ctx, st, stageTwo.Project)
 	must(t, err)
 	if len(claims) != 1 || claims[0].Token != stageTwo.Token {
 		t.Fatalf("Stage 2 claim after record migration = %#v, want %#v", claims, stageTwo)

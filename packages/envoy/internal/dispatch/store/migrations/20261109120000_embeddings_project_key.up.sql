@@ -33,7 +33,10 @@
 --
 -- The column is text and carries no foreign key to projects. A key is what the arms compare
 -- ($2 is a project key), the row is derived data that a delete of a project would have to
--- cascade through 1.1 M rows to settle, and nothing reads this column but those arms.
+-- cascade through 1.1 M rows to settle, and no reader of the column joins it to projects: the
+-- arms compare it with a key; others, such as the fill (20261109120100), test it for a null; and
+-- meaning_vectors' triggers on embeddings (20261212052521) test it for a change and name by it
+-- the meaning_vectors partition an older copy sits in.
 --
 -- What writes it. Every row of the table is written through one of two functions, both
 -- replaced below with their signatures unchanged: embeddings_enqueue (0072, 0118, 0151) for the
@@ -53,10 +56,14 @@
 -- key per row written - a document of fifty windows pays fifty of them inside a statement
 -- measured at 114.3 ms (INFRA-988) - which is the price of that property.
 --
--- A row's project never changes afterwards: nothing moves an object between projects, no
--- `update ... set project_key` and no `update ... set issue_key` exists outside the migrations
--- and the tests, and api/project_scope.go rests its whole pre-handler check on that. So the
--- value written with the row stays true for as long as the row lives.
+-- A row's project never changes afterwards: nothing moves an object between projects. Outside
+-- its tests, this module updates a column that decides an item's project (searchlabel.Columns,
+-- internal/lint/searchlabel) only where an allow list names the writer and why it moves no item
+-- to another project: searchlabel.Allowed for its Go code, which the code-rule analyzer
+-- searchlabel holds, and searchLabelMoveAllowed for its other files, migrations included, which
+-- TestNoMigrationOrScriptMovesASearchItemToAnotherProject holds (api/search_label_guard_test.go).
+-- api/project_scope.go rests its pre-handler check on the same fact. So the value written with
+-- the row stays true for as long as the row lives.
 --
 -- What this costs to apply. The ALTER adds a nullable column with no default, which rewrites no
 -- row: it writes one pg_attribute row and takes embeddings' ACCESS EXCLUSIVE lock for as long as
@@ -75,6 +82,7 @@
 -- Neither statement here scans or rewrites the existing embeddings table; the separate
 -- concurrent index avoids holding its ACCESS EXCLUSIVE lock during that scan.
 -- replaces: 20261109120000_embeddings_project_key.up.sql sha256:ab529794147bb1852571fd87e002144d4fd56baf23a747f7ee4c708aa314c320
+-- replaces: 20261109120000_embeddings_project_key.up.sql sha256:da890c4149e380ef4814456514aeb013d3ecefda66fe93e0eef336ecad5ad848
 --
 -- The backfill of the rows already stored is 20261109120100's, a migration of its own because
 -- it is the only part of this change whose cost grows with the deployment, and that cost is an

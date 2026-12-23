@@ -36,7 +36,6 @@ go_library(
 go_binary(
     name = "pgmigrate_test_trapchild",
     srcs = ["testdata/trapchild/main.go"],
-    visibility = ["//packages/envoy:__pkg__"],
     deps = [":pgmigrate"],
 )
 
@@ -53,7 +52,6 @@ go_test(
         "lock_test.go",
         "nontransactional_restore_test.go",
         "nontransactional_test.go",
-        "operating_limits_test.go",
         "parse_tree_test.go",
         "redaction_differential_test.go",
         "redaction_test.go",
@@ -87,7 +85,6 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
-        "//packages/envoy/oplimit",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",

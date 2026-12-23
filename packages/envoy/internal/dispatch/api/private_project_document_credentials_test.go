@@ -3,7 +3,7 @@
 // a private project's documents by id to what its person reads and its every other write to its
 // list alone (withinProjectScope), and a request to one read of what its caller reads
 // (withRequestViewer). The rig, the callers and the route helpers are
-// private_project_documents_test.go's and private_project_writes_test.go's.
+// private_project_documents_test.go's and private_project_rig_test.go's.
 package api
 
 import (
@@ -54,7 +54,7 @@ func (reads *projectReads) take() int64 {
 // presenting presents the broker token token on a request as the rig's caller holds it: under
 // DPoP, with a proof signed for the request's own method and URL, from the address the verifier
 // keys its bucket on.
-func (rig *privateDocumentRig) presenting(t *testing.T, token string) func(*http.Request) {
+func (rig *privateProjectRig) presenting(t *testing.T, token string) func(*http.Request) {
 	return func(r *http.Request) {
 		signed := rig.caller.caller.Signed(t, r.Method, testServerURL+r.URL.RequestURI(), token)
 		r.RemoteAddr = brokerTestAddress
@@ -243,17 +243,19 @@ func throughChain(t *testing.T, served *server, reads *projectReads, name string
 
 // TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed: the unlisted person's
 // broker token that names the private project is held to its list alone on every project-scoped
-// write whose path names no document by its id: an issue's PATCH, a message posted on the issue
-// and the edit of a message its own session posted, an ask's resolve, a comment's resolve, the
-// retraction of a result its own session recorded, the delivery-rank and related-searches POST
-// reads, and gated-steps, a write of the project's key. Each reaches its handler through the
-// route's own chain, which reads what the caller reads of the projects not once (throughChain),
-// and the whole server answers each as the route's handler answers it: each write is taken, the
-// delivery rank is read, and the related-item check's handler answers a project its caller does
-// not read 404 PROJECT_NOT_FOUND, as an unknown project. That such a token writes the objects of a
-// project its person does not read is R-33's open gap, which the project check leaves to row
-// security; only a write whose path names a document by its id answers it as a missing id
-// (TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads).
+// write whose path names no document and no ask by its id: an issue's PATCH, a message posted on
+// the issue and the edit of a message its own session posted, a comment's resolve, the retraction
+// of a result its own session recorded, the delivery-rank and related-searches POST reads, and
+// gated-steps, a write of the project's key. Each reaches its handler through the route's own
+// chain, which decides it by the list and reads what the caller reads of the projects once, the
+// sight gate's read for the handler's holds (holdToSight, throughChain), and the whole server
+// answers each as the route's handler answers it: each write is taken, the delivery rank is read,
+// and the related-item check's handler answers a project its caller does not read 404
+// PROJECT_NOT_FOUND, as an unknown project. That such a token writes the objects of a project its
+// person does not read is R-33's open gap, which the project check leaves to row security; a write
+// whose path names a document by its id answers it as a missing id
+// (TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads), and so does one whose path names
+// an ask by its id (TestARequestForAPrivateProjectsAskAnswersAsAMissingOne).
 func TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed(t *testing.T) {
 	t.Parallel()
 	reads := &projectReads{}
@@ -284,7 +286,6 @@ func TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed(t *t
 		{"POST /api/v1/issues/{key}/messages", "/api/v1/issues/" + hidden.issue + "/messages", map[string]any{"body": "Posted by a token whose person does not read it."},
 			http.StatusCreated},
 		{"PATCH /api/v1/messages/{id}", "/api/v1/messages/" + hidden.message, map[string]any{"body": "Edited by a token whose person does not read it."}, http.StatusOK},
-		{"POST /api/v1/asks/{id}/resolve", "/api/v1/asks/" + hidden.ask + "/resolve", map[string]any{"kind": "resolved", "reason": "Answered elsewhere."}, http.StatusOK},
 		{"POST /api/v1/comments/{id}/resolve", "/api/v1/comments/" + hidden.comment + "/resolve", map[string]any{}, http.StatusOK},
 		{"POST /api/v1/results/{id}/retract", "/api/v1/results/" + hidden.result + "/retract", map[string]any{"reason": "The run was against the wrong commit."},
 			http.StatusCreated},
@@ -296,8 +297,8 @@ func TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed(t *t
 	} {
 		method, _, _ := strings.Cut(write.route, " ")
 		chained, ran, read := throughChain(t, rig.served, reads, write.route, rig.caller.presenting(t, method, write.path, unlisted, write.body))
-		if ran != 1 || read != 0 {
-			t.Errorf("%s %s by the unlisted person's token naming the private project: its chain answered %d %s, ran the handler %d times and read the caller's projects %d times, want the handler once and no read",
+		if ran != 1 || read != 1 {
+			t.Errorf("%s %s by the unlisted person's token naming the private project: its chain answered %d %s, ran the handler %d times and read the caller's projects %d times, want the handler once and one read",
 				method, write.path, chained.Code, strings.TrimSpace(chained.Body.String()), ran, read)
 		}
 		if taken := rig.send(t, unlisted, method, write.path, write.body); taken.Code != write.status {
@@ -310,8 +311,9 @@ func TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed(t *t
 // TestAResultsTokenOfAPrivateProjectWritesItsResultsByItsList: a CI run's results token that names
 // a private project whose access list does not name the token's person writes that project's
 // results. POST /api/v1/projects/{key}/results names the project by its key and no document by its
-// id, so the project check holds the token to its one project (restricted) and reads what the
-// caller reads of the projects not once (throughChain), and the route's handler stores the result.
+// id, so the project check holds the token to its one project (restricted), the sight gate reads
+// what the caller reads of the projects once for the handler's holds (holdToSight, throughChain),
+// and the route's handler stores the result.
 // That the token writes the results of a project its person does not read is R-33's open gap, which
 // the project check leaves to row security.
 func TestAResultsTokenOfAPrivateProjectWritesItsResultsByItsList(t *testing.T) {
@@ -327,8 +329,8 @@ func TestAResultsTokenOfAPrivateProjectWritesItsResultsByItsList(t *testing.T) {
 	path := "/api/v1/projects/" + specResultsProject + "/results"
 	chained, ran, read := throughChain(t, rig.served, reads, "POST /api/v1/projects/{key}/results",
 		rig.caller.presenting(t, http.MethodPost, path, token, passOf(probeCheck)))
-	if ran != 1 || read != 0 {
-		t.Errorf("POST %s by the results token: its chain answered %d %s, ran the handler %d times and read the caller's projects %d times, want the handler once and no read",
+	if ran != 1 || read != 1 {
+		t.Errorf("POST %s by the results token: its chain answered %d %s, ran the handler %d times and read the caller's projects %d times, want the handler once and one read",
 			path, chained.Code, strings.TrimSpace(chained.Body.String()), ran, read)
 	}
 	stored201(t, rig.post(t, specResultsProject, token, passOf(probeCheck)))

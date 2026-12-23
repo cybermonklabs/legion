@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -52,7 +52,7 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 		t.Parallel()
 		process, github, _ := startWindowOffRunWithApps(t, true, "", "")
 		rules := "GET " + windowOffRepoPath + "/rules/branches/main"
-		post := "POST " + windowOffRepoPath + "/check-runs (" + mergewindow.CheckRunName + ")"
+		post := "POST " + windowOffRepoPath + "/check-runs (" + checknames.MergeWindowCheck + ")"
 		if !testwait.Holds(15*time.Second, testwait.Poll, func() bool {
 			got := github.requests(true)
 			return slices.Contains(got, windowOffQueueRead) && slices.Contains(got, rules) && slices.Contains(got, post)
@@ -87,7 +87,7 @@ func TestTheWindowReconcilerGetsTheVerificationApps(t *testing.T) {
 		want      []string
 	}{
 		{name: "configured", app: "5341305"},
-		{name: "unset", want: []string{contracts.DispatchVerificationCheck}},
+		{name: "unset", want: []string{checknames.DispatchVerificationCheck}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			process, _, database := startWindowOffRunWithApps(t, true, "5341305", tc.app)
@@ -101,7 +101,7 @@ func TestTheWindowReconcilerGetsTheVerificationApps(t *testing.T) {
 					return summary, false
 				}
 				return summary, slices.ContainsFunc(summary.CheckRuns, func(run cistore.CheckRunRef) bool {
-					return run.Name == contracts.DispatchVerificationCheck && run.ID == 2 && run.Conclusion == "failure"
+					return run.Name == checknames.DispatchVerificationCheck && run.ID == 2 && run.Conclusion == "failure"
 				})
 			})
 			if !slices.Equal(summary.Failed.Checks, tc.want) {
@@ -165,7 +165,7 @@ func startWindowOffRunWithApps(t *testing.T, enabled bool, listenerApp, dispatch
 	if listenerApp != "" {
 		if err := ci.Record(t.Context(), contracts.CIObservation{
 			Owner: windowOffOwner, Repo: windowOffName, Number: "7", SHA: windowOffHead,
-			CheckName: contracts.DispatchVerificationCheck, CheckRunID: 2, AppID: listenerApp,
+			CheckName: checknames.DispatchVerificationCheck, CheckRunID: 2, AppID: listenerApp,
 			Status: "completed", Conclusion: "failure", ObservedAt: time.Now().Format(time.RFC3339),
 		}); err != nil {
 			t.Fatalf("record the marked verification run: %v", err)
@@ -328,7 +328,7 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case "GET " + windowOffRepoPath + "/commits/" + windowOffHead + "/check-runs":
 		name := r.URL.Query().Get("check_name")
 		label += " (check_name=" + name + ")"
-		if name == mergewindow.CheckRunName {
+		if name == checknames.MergeWindowCheck {
 			answer = `{"total_count":0,"check_runs":[]}`
 		}
 	case "POST " + windowOffRepoPath + "/check-runs":
@@ -337,7 +337,7 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			Status  string `json:"status"`
 			HeadSHA string `json:"head_sha"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&run); err != nil || run.Name != mergewindow.CheckRunName || run.HeadSHA != windowOffHead || run.Status != "completed" {
+		if err := json.NewDecoder(r.Body).Decode(&run); err != nil || run.Name != checknames.MergeWindowCheck || run.HeadSHA != windowOffHead || run.Status != "completed" {
 			g.t.Errorf("unexpected check-run create: %+v, %v", run, err)
 		}
 		label += " (" + run.Name + ")"

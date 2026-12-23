@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -198,7 +199,7 @@ func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 				r.record(finishedChecks(h)...)
 				r.record(actionsSuites(h)...)
 				r.record(suiteObservation(h, "120620537894", contracts.GithubActionsAppID, "queued", "", "2026-11-19T15:56:07Z"))
-				run := h.check(contracts.DispatchVerificationCheck, 9104, "in_progress", "", "2026-11-19T15:57:00Z")
+				run := h.check(checknames.DispatchVerificationCheck, 9104, "in_progress", "", "2026-11-19T15:57:00Z")
 				run.AppID = windowApp
 				r.record(run)
 			},

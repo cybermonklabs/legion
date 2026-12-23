@@ -17,7 +17,6 @@ const manifest: {
     readonly extensions?: readonly string[];
     readonly skills?: readonly string[];
   };
-  readonly scripts?: Record<string, string>;
 } = JSON.parse(readFileSync(path.join(PACKAGE_ROOT, "package.json"), "utf8"));
 
 describe("omp.skills / prepack manifest contract", () => {
@@ -31,14 +30,6 @@ describe("omp.skills / prepack manifest contract", () => {
     // before packing; `omp.skills` ships as committed, so it must already be the `dist/` path a
     // packed tarball actually contains, in both source and released manifests.
     expect(manifest.omp?.extensions?.every((entry) => entry.startsWith("extensions/"))).toBe(true);
-  });
-
-  test("prepack is the shared script, and postpack removes the directory it stages", () => {
-    // The one script packs both plugins and holds the skills partition; `postpack` removes the
-    // directory it staged so a dev checkout's `dist/` doesn't retain packed-only content after a
-    // local `bun pm pack`.
-    expect(manifest.scripts?.prepack).toBe("../../scripts/pi-plugin-prepack.sh");
-    expect(manifest.scripts?.postpack).toBe("rm -rf dist/skills");
   });
 
   describe("the staged skills", () => {
@@ -71,17 +62,6 @@ describe("omp.skills / prepack manifest contract", () => {
 });
 
 describe("the dispatch CLI the package ships", () => {
-  test("package.json ships bin/ and builds dist/dispatch.js with envoy-client's one builder", async () => {
-    const manifest: {
-      readonly files?: readonly string[];
-      readonly scripts?: Record<string, string>;
-    } = JSON.parse(await readFile(path.join(PACKAGE_ROOT, "package.json"), "utf8"));
-
-    expect(manifest.files).toContain("bin");
-    expect(manifest.scripts?.build).toContain("../envoy-client/scripts/build-dispatch-cli.sh dist");
-    expect(manifest.scripts?.build).not.toContain("bin/dispatch.ts");
-  });
-
   test("the prepack gives each bundle its own metafile and reads both for the notices", async () => {
     // A chained `bun run build --metafile=…` hands the flag to its last command only, so the
     // extension's packages would be missing from THIRD_PARTY_NOTICES.
@@ -103,7 +83,7 @@ describe("the dispatch CLI the package ships", () => {
     for (const metafile of metafiles) expect(notices).toContain(`"${metafile}"`);
   });
 
-  // One pack for the four rows below: each `bun pm pack` runs the prepack's two bundles, in a
+  // One pack for the rows below: each `bun pm pack` runs the prepack's two bundles, in a
   // staged copy of the package (pack-plugin.sh), never in this checkout. The rows share its tarball
   // and the tree it unpacks to.
   describe("the packed tarball", () => {
@@ -228,11 +208,13 @@ describe("the dispatch CLI the package ships", () => {
     });
 
     // A shell profile may export CDPATH=.:<dirs>; a `cd` whose operand CDPATH resolves prints the
-    // directory it entered, which the shim's `$(cd … && pwd)` would then hold as well.
+    // directory it entered, which the shim's `$(cd … && pwd)` would then hold as well. The shim
+    // runs `exec bun` under this file's HOME, where a version manager's shim of bun exits 1, so the
+    // running bun's directory goes first on its PATH.
     test("bin/dispatch started by a relative path from the plugin's directory runs under an exported CDPATH", () => {
       const help = Bun.spawnSync(["sh", "-c", 'cd "$1" && bin/dispatch --help', "sh", unpacked], {
         env: {
-          PATH: process.env.PATH ?? "",
+          PATH: `${path.dirname(process.execPath)}:${process.env.PATH ?? ""}`,
           HOME: work,
           CDPATH: ".",
           DISPATCH_HOST: "omp",

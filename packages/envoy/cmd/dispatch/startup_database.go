@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
+	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -60,8 +61,18 @@ func (startup *startupState) openDatabase() {
 		os.Exit(1)
 	}
 	// Boot pass.
-	if err := database.Migrate(ctx); err != nil {
+	if err := database.MigrateForServing(ctx); err != nil {
 		slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
+		os.Exit(1)
+	}
+	// A rollback of INFRA-9244 leaves text_trees a plain table with its partitioning migrations still
+	// recorded, so the migrations above ran nothing and no partition could be attached: refuse to
+	// start, with the recovery, rather than serve a table every display tree store fails on.
+	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
+		slog.Error("dispatch: text_trees is not partitioned; refusing to start", "error", err)
+		// slog's text handler quotes the error and escapes the double quotes of the command it
+		// ends with, so the command copied from that line would not run: print it as written too.
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 	// Every process reads display trees, even when its fill is disabled. Record its build before
@@ -69,6 +80,15 @@ func (startup *startupState) openDatabase() {
 	if err := texttreefill.RecordBuild(ctx, database.Pool, buildCommit); err != nil {
 		slog.Error("dispatch: record the display tree build", "error", err)
 		os.Exit(1)
+	}
+	// text_trees is partitioned by display-tree version (migration 20261221081302): make this
+	// version's partition before serving, so no store has to, and repair it where a newer build's
+	// retention left it detach-pending. A lock timeout, or another process's repair, is tried again
+	// for textTreePartitionBootWindow; past that, or on any other error, the boot logs it and
+	// serves: the first store at this version makes a missing partition, and the display tree fill
+	// repairs a pending one before its first store.
+	if err := ensureTextTreePartitionAtBoot(ctx, database.Pool, pmdoc.DisplayTreeVersionNow(), textTreePartitionBootWindow); err != nil {
+		slog.Error(textTreePartitionBootFailedLine, "error", err, "version", pmdoc.DisplayTreeVersionNow())
 	}
 	logExtensionVersions(ctx, database.Pool, slog.Default(), "pg_textsearch")
 	// The indexes a search of the present reads on search_items are built here, after the
@@ -131,7 +151,7 @@ func (startup *startupState) openDatabase() {
 		os.Exit(1)
 	}
 	attributor := delivery.NewAttributor().WithMergeWindow(mergeWindow).WithApprovalCheck(approvalCheck).
-		WithMergeableReadSince(mergeableReadSince)
+		WithMergeableReadSince(mergeableReadSince).WithMergeBotClaims(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
 
 	// document_search (migration 20261101182447) holds each document's latest search vector,
 	// 20261101182454's trigger keeps it in step from the deploy on, and this fills it for the
@@ -145,9 +165,10 @@ func (startup *startupState) openDatabase() {
 	// document_search alone, so a process that served with the table unfilled would answer a
 	// search with documents missing. The rolling deploy keeps that correct - the release
 	// before this one serves every request until this process has filled the table and begins
-	// serving.
+	// serving. The migrations have run, so the database holds the head's schema
+	// (versions.HeadForm).
 	// Boot fill.
-	if filled, err := database.FillDocumentSearch(ctx); err != nil {
+	if filled, err := database.FillDocumentSearch(ctx, dispatchversions.HeadForm); err != nil {
 		slog.Error("dispatch: fill document_search for the documents stored before this release", "error", err)
 		os.Exit(1)
 	} else if filled > 0 {
@@ -271,6 +292,48 @@ func (startup *startupState) openDatabase() {
 	startup.fileStore = fileStore
 	startup.searchIndexesInBackground = searchIndexesInBackground
 	startup.decisionStep = decisionStep
+}
+
+// textTreePartitionBootWindow is how long the boot tries again to make the partition of text_trees
+// for its display-tree version (ensureTextTreePartitionAtBoot) after a lock timeout, or while another
+// process holds the partition key for its own repair of a detach-pending partition. What it can meet
+// is its own repair's FINALIZE, or a retention's detach or FINALIZE in another process: each single
+// wait of theirs ends at its 14 s lock timeout with 55P03, which the boot tries again; one stuck in
+// its own catalog work, or a rare chain of four or more lock waits that together pass 55 s, ends at
+// the 55 s statement timeout with 57014, which the boot does not try again, since a statement
+// timeout can be a genuinely slow statement, and the next fill pass repairs the partition; or
+// another boot's repair. So a minute outlasts any one wait.
+const textTreePartitionBootWindow = time.Minute
+
+// textTreePartitionBootPause is the pause between two of the boot's tries.
+const textTreePartitionBootPause = 250 * time.Millisecond
+
+// textTreePartitionBootFailedLine is the line the boot logs when it could not make or repair the
+// partition of its version, before it serves anyway.
+const textTreePartitionBootFailedLine = "dispatch: make the display tree partition of this build's version; the first store at it makes a missing one, and the display tree fill repairs a pending one"
+
+// ensureTextTreePartitionAtBoot makes text_trees' partition of version (store.EnsureTextTreePartition)
+// before the process serves, repairing it where a newer build's retention left it detach-pending,
+// and tries again after each lock timeout (55P03) and each repair another process holds the
+// partition key for (store.ErrTextTreePartitionRepairBusy) until within has passed since it began;
+// it answers the error of its last try. The boot logs that error and serves: reads do not need the
+// partition, and the display tree fill makes or repairs it before its first store.
+func ensureTextTreePartitionAtBoot(ctx context.Context, pool *store.Pool, version int, within time.Duration) error {
+	deadline := time.Now().Add(within)
+	for {
+		err := store.EnsureTextTreePartition(ctx, pool, version)
+		retry := store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) || errors.Is(err, store.ErrTextTreePartitionRepairBusy)
+		if err == nil || !retry || !time.Now().Before(deadline) {
+			return err
+		}
+		pause := time.NewTimer(min(textTreePartitionBootPause, time.Until(deadline)))
+		select {
+		case <-ctx.Done():
+			pause.Stop()
+			return err
+		case <-pause.C:
+		}
+	}
 }
 
 // defaultWebDistDir resolves the SPA build directory: configured (DISPATCH_WEB_DIST) when it is

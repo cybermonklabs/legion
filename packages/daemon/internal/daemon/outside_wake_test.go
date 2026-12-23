@@ -51,7 +51,7 @@ func (r *priorityWakeRig) bootOwing(owed ...owedWork) []supervise.Claim {
 		}
 	}
 	r.st = outboxTreeStore(r.t, r.pool)
-	claims, err := r.st.EveryClaimOfProject(r.t.Context(), "legion")
+	claims, err := snapshotClaims(r.t.Context(), r.st, "legion")
 	if err != nil {
 		r.t.Fatal(err)
 	}

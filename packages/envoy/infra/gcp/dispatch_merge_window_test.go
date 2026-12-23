@@ -247,9 +247,9 @@ func TestDispatchRefusesAVerificationRepoOutsideTheWindow(t *testing.T) {
 		refusal string
 	}{
 		{name: "outside another repository's window", window: []string{"owner-a/repo-a"}, entries: []string{"owner-a/repo-a=AAA", "owner-c/repo-c=CCC"},
-			refusal: `verificationRepos[1] "owner-c/repo-c=CCC": repository "owner-c/repo-c" is not in mergeWindowRepos`},
+			refusal: `verificationRepos[1]: entry "owner-c/repo-c=CCC": repository "owner-c/repo-c" is not in DISPATCH_MERGE_WINDOW_REPOS`},
 		{name: "window off", entries: []string{"owner-a/repo-a=AAA"},
-			refusal: `verificationRepos[0] "owner-a/repo-a=AAA": repository "owner-a/repo-a" is not in mergeWindowRepos`},
+			refusal: `verificationRepos[0]: entry "owner-a/repo-a=AAA": repository "owner-a/repo-a" is not in DISPATCH_MERGE_WINDOW_REPOS`},
 		{name: "multiple entries in one element", window: []string{"owner-a/repo-a"}, entries: []string{"owner-a/repo-a=AAA,owner-c/repo-c=CCC"},
 			refusal: `verificationRepos[0] "owner-a/repo-a=AAA,owner-c/repo-c=CCC" must be one owner/name=PROJECT entry`},
 		{name: "blank element", window: []string{"owner-a/repo-a"}, entries: []string{""},
@@ -265,6 +265,43 @@ func TestDispatchRefusesAVerificationRepoOutsideTheWindow(t *testing.T) {
 			m, _, err := constructDispatch(t, inputs, false)
 			require.ErrorContains(t, err, row.refusal)
 			require.Empty(t, m.Registrations())
+		})
+	}
+}
+
+func TestDispatchRefusesEveryVerificationRepoEntryBootRefuses(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		entry   string
+		refusal string
+	}{
+		{name: "blank", entry: " \t ", refusal: "must be one owner/name=PROJECT entry"},
+		{name: "packed-duplicate", entry: "owner-a/repo-a=AAA,owner-a/repo-a=AAA", refusal: "must be one owner/name=PROJECT entry"},
+		{name: "packed-distinct", entry: "owner-a/repo-a=AAA,owner-b/repo-b=BBB", refusal: "must be one owner/name=PROJECT entry"},
+		{name: "missing-project", entry: "owner-a/repo-a", refusal: "must be owner/name=PROJECT"},
+		{name: "empty-project", entry: "owner-a/repo-a=", refusal: `"" is not a Dispatch project key`},
+		{name: "invalid-project", entry: "owner-a/repo-a=not-a-key", refusal: `"not-a-key" is not a Dispatch project key`},
+		{name: "invalid-repo", entry: "owner-a/-repo-a=AAA", refusal: `repository "owner-a/-repo-a": must be a GitHub owner/name`},
+		{name: "outside-window", entry: "owner-c/repo-c=CCC", refusal: `repository "owner-c/repo-c" is not in DISPATCH_MERGE_WINDOW_REPOS`},
+		{name: "duplicate-keeps-first", entry: "Owner-A/Repo-A=ZZZ"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			inputs := dispatchConstructBaseInputs()
+			inputs["mergeWindowImage"] = property.New(dispatchMergeWindowImage)
+			inputs["mergeWindowRepos"] = stringArray("owner-a/repo-a", "owner-b/repo-b")
+			inputs["verificationRepos"] = stringArray("owner-a/repo-a=AAA", row.entry)
+			m, _, err := constructDispatch(t, inputs, true)
+			if row.refusal != "" {
+				require.ErrorContains(t, err, "verificationRepos[1]")
+				require.ErrorContains(t, err, row.refusal)
+				require.Empty(t, m.Registrations())
+				return
+			}
+			require.NoError(t, err)
+			// Boot uses the first entry for a repository, so preview must keep input order
+			// and accept a separate item naming the same repository in another case.
+			require.Equal(t, "owner-a/repo-a=AAA,Owner-A/Repo-A=ZZZ", appEnv(t, m)["DISPATCH_VERIFICATION_REPOS"])
 		})
 	}
 }
