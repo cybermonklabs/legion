@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -20,7 +21,8 @@ import (
 )
 
 // podKind is which of the runtime's two pods a Sandbox runs: an issue pod (issuePod), which runs
-// every role of the runtime's issue pods (Legion's six, then each role the deployment defines) on
+// every role of the runtime's issue pods (Legion's six) and each slot of an agent of the issue's
+// plan (issueSlots) on
 // a disk its own pod owns, or its Sandbox owns where the pod keeps its volume (keptVolume), and
 // provisions the issue's workspace, or the project controller's pod (controllerPod, `controller:
 // daemon`), which runs the controller alone on the volume its Sandbox owns and provisions
@@ -162,13 +164,13 @@ func storedOwnsKeptVolume(u *unstructured.Unstructured) bool {
 	return false
 }
 
-// issuePod is an issue's pod: every role of the runtime's issue roles (Legion's six, then each role
-// the deployment defines, Runtime.issueRoles), working in the issue's workspace on the issue's
-// disk (disk), in one container whose PID 1 is one `legion launcher` holding a connection of each
-// role's own (launcherContainer). The disk is the pod's own generic ephemeral volume, created with
-// the pod and deleted with it, or, where the pod keeps its volume (keptVolume), a claim that the
-// issue's Sandbox owns, which outlives the pod. Its one init container provisions that workspace
-// directly from the repository cache and GitHub.
+// issuePod is an issue's pod: every role of the runtime's issue roles (Runtime.issueRoles,
+// Legion's six) and each slot of an agent of the issue's plan, working in the issue's workspace on
+// the issue's disk (disk), in one container whose PID 1 is one `legion launcher` holding a
+// connection of each role's own (launcherContainer). The disk is the pod's own generic ephemeral
+// volume, created with the pod and deleted with it, or, where the pod keeps its volume
+// (keptVolume), a claim that the issue's Sandbox owns, which outlives the pod. Its one init
+// container provisions that workspace directly from the repository cache and GitHub.
 type issuePod struct{}
 
 func (issuePod) roles(issue []claim.Role) []claim.Role { return issue }
@@ -270,7 +272,7 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 		l.agentRoles[agent] = agents[agent]
 	}
 	// l's own slot, only where its launch's role names an App on the issue: a claim of a role that
-	// neither the deployment nor the issue's plan defines builds no slot of its own, so its mint
+	// neither Legion nor the issue's plan defines builds no slot of its own, so its mint
 	// does not fail the pod its other roles keep, and its launch waits for a launcher the pod lacks.
 	// A read of the plan that fails keeps the slot: the build's mint of it fails the launch, which
 	// is retried, rather than leave the launch waiting for a launcher.
@@ -317,7 +319,7 @@ func (issuePod) prepare(l *launch) error {
 	if spec.Repository.IsZero() {
 		return errors.New("no repository: a pod's init container provisions the issue's workspace from one")
 	}
-	dir, err := WorkspaceDir(spec.Repository, spec.Issue)
+	dir, err := issueWorkspaceDir(spec.Repository, spec.Issue, l.virtual != nil)
 	if err != nil {
 		return err
 	}
@@ -332,13 +334,32 @@ func (issuePod) prepare(l *launch) error {
 // task it composes (workflow.Config.WorkspaceDir, which the daemon reads from here), and the daemon
 // names it to the roles of an issue's next pod for the workspace that a pod of another repository
 // left on a kept volume (internal/daemon's keptDiskMessage), so a change of the pod's layout moves
-// all three.
+// all three. A pod that mounts a virtual workspace has it at VirtualWorkspaceDir instead.
 func WorkspaceDir(repository ghrepo.Repository, issue string) (string, error) {
 	working, err := workspace.Location(TreeRoot, repository, issue)
 	if err != nil {
 		return "", err
 	}
 	return working.Dir, nil
+}
+
+// VirtualWorkspaceDir is WorkspaceDir for a pod that mounts a virtual workspace: the directory
+// under VWSRoot where its vws sidecar mounts the overlay, which every role of the pod is told as
+// LEGION_WORKSPACE and its launcher as --workspace. The roles container works in TreeRoot, so its
+// launcher holds nothing open in the overlay that would keep the sidecar from replacing it.
+func VirtualWorkspaceDir(repository ghrepo.Repository, issue string) (string, error) {
+	working, err := workspace.Location(VWSRoot, repository, issue)
+	if err != nil {
+		return "", err
+	}
+	return working.Dir, nil
+}
+
+func issueWorkspaceDir(repository ghrepo.Repository, issue string, virtual bool) (string, error) {
+	if virtual {
+		return VirtualWorkspaceDir(repository, issue)
+	}
+	return WorkspaceDir(repository, issue)
 }
 
 // labels carry the pod's tree and issue and no role: a role belongs to a process locator, not to a
@@ -413,44 +434,134 @@ func (issuePod) secretAnnotations(l launch) map[string]string {
 }
 
 // initContainers is workspace-init, which fills the clone directly on the issue volume. It mounts
-// the provisioning Secret and its in-memory TMPDIR for its one-shot credentials, the issue volume,
+// the provisioning Secret and its in-memory TMPDIR for its one-shot credentials, the issue volume
 // and the config home that holds the clone's jj configuration. It takes the pod's one
 // reservation, which adds nothing to the pod's: the scheduler counts a pod's request as the larger
-// of its main containers' sum and its largest init container.
+// of its main containers' sum and its largest init container. A pod that mounts a virtual
+// workspace runs the vws sidecar first (vwsSidecar), and its workspace-init is told --virtual and
+// sees the sidecar's mounts under VWSRoot.
 func (k issuePod) initContainers(r *Runtime, l launch) []corev1.Container {
 	legion, resources := r.tools.Legion, k.resources(r)
-	return []corev1.Container{{
-		Name:  initContainer,
-		Image: r.image,
-		Command: []string{
-			legion, "workspace-init", "provision", "--issue", l.spec.Issue, "--repo", l.spec.Repository.String(),
-			"--default-branch", l.spec.DefaultBranch, "--root", TreeRoot,
-			"--credential-helper", workspace.GitHubCredentialHelper,
-		},
-		Env:        r.initEnvironment(l),
-		WorkingDir: TreeRoot,
-		VolumeMounts: []corev1.VolumeMount{
-			{Name: provisionVolume, MountPath: ProvisionDir, ReadOnly: true},
-			{Name: tempVolume, MountPath: initTempDir},
-			{Name: issueVolume, MountPath: TreeRoot},
-			{Name: configVolume, MountPath: xdgConfigHome},
-		},
+	command := []string{
+		legion, "workspace-init", "provision", "--issue", l.spec.Issue, "--repo", l.spec.Repository.String(),
+		"--default-branch", l.spec.DefaultBranch, "--root", TreeRoot,
+		"--credential-helper", workspace.GitHubCredentialHelper,
+	}
+	mounts := []corev1.VolumeMount{
+		{Name: provisionVolume, MountPath: ProvisionDir, ReadOnly: true},
+		{Name: tempVolume, MountPath: initTempDir},
+		{Name: issueVolume, MountPath: TreeRoot},
+		{Name: configVolume, MountPath: xdgConfigHome},
+	}
+	var sidecar []corev1.Container
+	if l.virtual != nil {
+		command = append(command, "--virtual")
+		if l.virtual.LazyListing {
+			command = append(command, "--listing", "lazy")
+		}
+		mounts = append(mounts, vwsMount(corev1.MountPropagationHostToContainer))
+		sidecar = []corev1.Container{r.vwsSidecar(l)}
+	}
+	return append(sidecar, corev1.Container{
+		Name:            initContainer,
+		Image:           r.image,
+		Command:         command,
+		Env:             r.initEnvironment(l),
+		WorkingDir:      TreeRoot,
+		VolumeMounts:    mounts,
 		Resources:       resources,
 		SecurityContext: restrictedContainer(),
-	}}
+	})
+}
+
+// vwsSidecar is the vws container of a pod that mounts a virtual workspace: a native sidecar,
+// started before workspace-init and running for the pod's life, that runs vwsd as root with every
+// privilege, which mounting the raw block device, FUSE and an overlay with trusted xattrs in the
+// guest's kernel needs. vwsd reads the repository's objects with stock git from the git cache at
+// the virtual block's base URL (--git-cache, Virtual.GitCache), at base/<owner>/<name> of --repo,
+// the same address workspace-init reads (gitCacheRepository). It trusts the git cache's CA, which
+// its git-cache-ca volume projects from the provisioning Secret at vwsGitCacheCAFile, and sends
+// the pod's provisioning token, the GitHub token provisioning reads the repository with and the
+// git cache checks with GitHub, from its file in ProvisionDir (--git-token-file,
+// issuePod.provision). It shares its mounts with the pod through VWSRoot. Its startup probe holds
+// workspace-init until vwsd answers on its admin socket, ready or unavailable. Its reservation is
+// its own, on top of the issue pod's (vwsResources).
+func (r *Runtime) vwsSidecar(l launch) corev1.Container {
+	owner := fmt.Sprintf("%d:%d", podUser, podUser)
+	return corev1.Container{
+		Name:  vwsContainer,
+		Image: r.image,
+		Command: []string{
+			vwsdBinary, "pod", "--device", vwsDiskDevice, "--run", vwsRunDir, "--owner", owner,
+			"--git-cache", l.virtual.GitCache, "--git-cache-ca-file", vwsGitCacheCAFile,
+			"--git-token-file", ProvisionDir + "/" + provisionTokenKey, "--repo", l.spec.Repository.String(),
+		},
+		RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
+		StartupProbe: &corev1.Probe{
+			ProbeHandler:     corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{vwsdBinary, "status", "--run", vwsRunDir}}},
+			PeriodSeconds:    1,
+			FailureThreshold: 120,
+		},
+		VolumeDevices: []corev1.VolumeDevice{{Name: vwsDiskVolume, DevicePath: vwsDiskDevice}},
+		VolumeMounts: []corev1.VolumeMount{
+			vwsMount(corev1.MountPropagationBidirectional),
+			{Name: provisionVolume, MountPath: ProvisionDir, ReadOnly: true},
+			{Name: vwsGitCacheVolume, MountPath: vwsGitCacheCADir, ReadOnly: true},
+		},
+		Resources:       vwsResources(),
+		SecurityContext: &corev1.SecurityContext{Privileged: new(true), RunAsUser: new(int64(0)), RunAsNonRoot: new(false)},
+	}
+}
+
+// vwsMount is the shared volume at VWSRoot: Bidirectional in the sidecar, whose mounts there reach
+// the pod, and HostToContainer in every other container, which sees them, those made after it
+// started included, and sends none back.
+func vwsMount(propagation corev1.MountPropagationMode) corev1.VolumeMount {
+	return corev1.VolumeMount{Name: vwsVolume, MountPath: VWSRoot, MountPropagation: &propagation}
+}
+
+// vwsResources is the vws sidecar's Guaranteed reservation, added to the issue pod's.
+func vwsResources() corev1.ResourceRequirements {
+	reserved := corev1.ResourceList{
+		corev1.ResourceCPU:              resource.MustParse("500m"),
+		corev1.ResourceMemory:           resource.MustParse("1Gi"),
+		corev1.ResourceEphemeralStorage: resource.MustParse("1Gi"),
+	}
+	return corev1.ResourceRequirements{Requests: reserved, Limits: reserved.DeepCopy()}
 }
 
 // initVolumes are the provisioning material workspace-init mounts: the provisioning Secret
-// (provisionItems) and its in-memory TMPDIR.
+// (provisionItems) and its in-memory TMPDIR. A pod that mounts a virtual workspace projects the
+// git cache's CA in place of the repository cache's bearer (virtualProvisionItems), and adds the
+// vws sidecar's two volumes: git-cache-ca, the same Secret's git cache CA alone at the name vwsd
+// reads (vwsGitCacheCAFile), which the kubelet rewrites when the refresh writes a new CA, and the
+// raw block device, a generic ephemeral claim on the issue disk's class.
 func (issuePod) initVolumes(r *Runtime, l launch) []corev1.Volume {
-	return []corev1.Volume{
+	items := r.provisionItems()
+	if l.virtual != nil {
+		items = r.virtualProvisionItems()
+	}
+	volumes := []corev1.Volume{
 		{Name: provisionVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 			SecretName:  secretName(l.name),
-			Items:       r.provisionItems(),
+			Items:       items,
 			DefaultMode: new(int32(0o440)),
 		}}},
 		{Name: tempVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}},
 	}
+	if l.virtual == nil {
+		return volumes
+	}
+	disk := claimSpec(r.storageClass, l.virtual.DiskSize, l.kind, l.microVM)
+	disk.VolumeMode = new(corev1.PersistentVolumeBlock)
+	return append(volumes,
+		corev1.Volume{Name: vwsGitCacheVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName:  secretName(l.name),
+			Items:       []corev1.KeyToPath{{Key: gitCacheCASecretKey, Path: gitCacheCAKey}},
+			DefaultMode: new(int32(0o440)),
+		}}},
+		corev1.Volume{Name: vwsDiskVolume, VolumeSource: ephemeralDisk(disk)},
+	)
 }
 
 // provisionItems are the items of a provisioning Secret's volume, an issue pod's (initVolumes) and
@@ -460,6 +571,15 @@ func (issuePod) initVolumes(r *Runtime, l launch) []corev1.Volume {
 func (r *Runtime) provisionItems() []corev1.KeyToPath {
 	return append([]corev1.KeyToPath{
 		{Key: provisionTokenKey, Path: provisionTokenKey}, {Key: cacheTokenKey, Path: cacheTokenKey},
+	}, r.gitOriginItems()...)
+}
+
+// virtualProvisionItems are provisionItems for a pod that mounts a virtual workspace, which reads
+// the git cache and no repository cache: the git cache's CA in place of the repository cache's
+// bearer.
+func (r *Runtime) virtualProvisionItems() []corev1.KeyToPath {
+	return append([]corev1.KeyToPath{
+		{Key: provisionTokenKey, Path: provisionTokenKey}, {Key: gitCacheCASecretKey, Path: gitCacheCASecretKey},
 	}, r.gitOriginItems()...)
 }
 
@@ -488,13 +608,19 @@ func (r *Runtime) provisionData(token, bearer string) map[string][]byte {
 // whose place gets the role's own copy of it (launcher.ConfigHomeDir). The values the kubelet
 // resolves are the same for every role (the downward API's POD_UID), so they are set once. A
 // microVM pod's launcher is told so (microVMLauncher), the metadata endpoint's token mounted at
-// WorkloadIdentityDir, under RolesDir, where no role's namespace shows it.
+// WorkloadIdentityDir, under RolesDir, where no role's namespace shows it. A pod that mounts a
+// virtual workspace mounts the vws sidecar's volume too, works in TreeRoot (launch.workingDir),
+// and tells its launcher the workspace, which it then reads in place of its working directory.
 func (k issuePod) launcherContainer(r *Runtime, l launch, resolved []corev1.EnvVar, providersMounts []corev1.VolumeMount) corev1.Container {
 	shared := []corev1.VolumeMount{
 		{Name: issueVolume, MountPath: TreeRoot},
 		{Name: configVolume, MountPath: xdgConfigHome},
 	}
 	var flags []string
+	if l.virtual != nil {
+		shared = append(shared, vwsMount(corev1.MountPropagationHostToContainer))
+		flags = append(flags, "--"+launcher.WorkspaceFlag, l.workspace)
+	}
 	var extra []corev1.VolumeMount
 	if r.testPostgres {
 		// The launcher serves the pod's own test database (launcher's testpg.go) and the roles
@@ -529,7 +655,7 @@ func (r *Runtime) rolesDirLauncher(k podKind, l launch, resolved []corev1.EnvVar
 		Command: slices.Concat([]string{r.tools.Legion, "launcher", connectFlag, r.streamURL, "--sandbox", l.name}, roles, flags,
 			[]string{"--stop-grace", r.terminationGrace.String()}, r.sessionProxyFlags()),
 		Env:             resolved,
-		WorkingDir:      l.workspace,
+		WorkingDir:      l.workingDir(),
 		VolumeMounts:    homeMountsView(slices.Concat(shared, own, extra, r.podTokenMounts(), providersMounts, r.pod.VolumeMounts)),
 		Resources:       k.resources(r),
 		SecurityContext: restrictedContainer(),
@@ -614,9 +740,9 @@ func builtRoles(spec corev1.PodSpec) []claim.Role {
 
 // sandboxRoles are every role whose launcher token and role Secret the Sandbox read as s may hold:
 // the roles a pod of its kind is built with now (podKind.roles over the runtime's issue roles),
-// then every other slot its stored template names (templateRoles), whatever added it: a role the
-// deployment dropped since the pod was built, an agent of the issue's plan whose name is no role of
-// the kind, or the launching claim's own slot where no plan named it.
+// then every other slot its stored template names (templateRoles), whatever added it: an agent of
+// the issue's plan whose name is no role of the kind, which the plan may no longer name, or the
+// launching claim's own slot where no plan named it.
 // A Sandbox of no kind this runtime knows holds its template's roles alone. A launcher's hello is
 // accepted for these roles (LauncherResolver), and the release of a kept volume and the forget of a
 // deleted Sandbox's credentials cover them (deleteIssueSecrets, forgetLauncherCredentials).
@@ -650,10 +776,17 @@ func microVMLauncher(l launch, tokenDir string) (flags []string, mounts []corev1
 	return flags, []corev1.VolumeMount{{Name: workloadIdentityTokenVolume, MountPath: tokenDir, ReadOnly: true}}
 }
 
-// mainVolumes is the role homes volume (roleHomesVolumes). Where the deployment serves the pod's
-// own test database, the testpg volume its cluster lives on follows, its disk claimed for launch l.
+// mainVolumes is the role homes volume (roleHomesVolumes), then, for a pod that mounts a virtual
+// workspace, the vws sidecar's shared volume: a memory emptyDir that holds only its mount points
+// and sockets. Where the deployment serves the pod's own test database, the testpg volume its
+// cluster lives on follows, its disk claimed for launch l.
 func (issuePod) mainVolumes(r *Runtime, l launch) []corev1.Volume {
 	volumes := roleHomesVolumes()
+	if l.virtual != nil {
+		volumes = append(volumes, corev1.Volume{Name: vwsVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
+			Medium: corev1.StorageMediumMemory, SizeLimit: new(resource.MustParse("16Mi")),
+		}}})
+	}
 	if !r.testPostgres {
 		return volumes
 	}
@@ -690,7 +823,7 @@ func roleHomesVolumes() []corev1.Volume {
 // is told and starts in, internal/launcher's roleWorkspace), the issue key it stamps into its
 // commits where the project names its repository (LEGION_ISSUE_TRAILER, left out of an agent that
 // stamps none), and, to a review role (launch.reviewRole: the reviewer, or a role of type review
-// the deployment or the issue's plan defines) the daemon gives a recorded head, that head and the
+// the issue's plan defines) the daemon gives a recorded head, that head and the
 // pull request's base tip (workspace.ReviewHeadEnv, workspace.ReviewBaseEnv), by which its
 // role-init knows to prepare them (internal/launcher's roleWorkspace); then where its gh reads its
 // credentials, and uv's directories on the issue's volume.
@@ -755,6 +888,13 @@ func ghAgentEnv(l launch) []corev1.EnvVar {
 // boot timeout, fails the launch, with nothing written: workspace-init cannot use the cache
 // safely.
 //
+// A pod that mounts a virtual workspace reads the git cache and no repository cache, so none is
+// made or waited for: its Secret holds the token, which the git cache checks with GitHub, and the
+// git cache's CA (gitCacheCA) under gitCacheCASecretKey, and no bearer. A git cache CA that cannot
+// be read fails the launch before it writes the pod's provisioning Secret or starts its pod, so no
+// such pod starts trusting no CA or the system's; the issue's suspended Sandbox may already exist
+// (ensureSandbox).
+//
 // The repository the token is minted for is the one the launch names, and the token source is what
 // reads a configured rename off it (ProvisionTokens): every address below — the cache, its Service
 // and workspace-init's `--repo` — stays this recorded repository.
@@ -765,21 +905,31 @@ func (issuePod) provision(ctx context.Context, r *Runtime, l *launch, s *sandbox
 	if err != nil {
 		return fmt.Errorf("mint the provisioning token for %s: %w", l.spec.Repository, err)
 	}
-	cache, err := r.ensureRepositoryCache(ctx, l.spec.Repository)
-	if err != nil {
-		return err
-	}
-	if err := r.awaitCacheService(ctx, l.spec.Repository, cache); err != nil {
-		return err
-	}
-	bearer := r.cacheBearer(cache.Name)
-	if bearer == "" {
-		return fmt.Errorf("the repository cache %s of %s holds no token", cache.Name, l.spec.Repository)
+	var data map[string][]byte
+	if l.virtual != nil {
+		ca, err := r.gitCacheCA(ctx)
+		if err != nil {
+			return err
+		}
+		data = r.withGitOriginCA(map[string][]byte{provisionTokenKey: []byte(token), gitCacheCASecretKey: ca})
+	} else {
+		cache, err := r.ensureRepositoryCache(ctx, l.spec.Repository)
+		if err != nil {
+			return err
+		}
+		if err := r.awaitCacheService(ctx, l.spec.Repository, cache); err != nil {
+			return err
+		}
+		bearer := r.cacheBearer(cache.Name)
+		if bearer == "" {
+			return fmt.Errorf("the repository cache %s of %s holds no token", cache.Name, l.spec.Repository)
+		}
+		data = r.provisionData(token, bearer)
 	}
 	if err := r.upsertSecret(ctx, corev1.Secret{
 		ObjectMeta: r.secretMeta(s, *l, secretName(s.Name)),
 		Type:       corev1.SecretTypeOpaque,
-		Data:       r.provisionData(token, bearer),
+		Data:       data,
 	}); err != nil {
 		return fmt.Errorf("write its provisioning secret: %w", err)
 	}
