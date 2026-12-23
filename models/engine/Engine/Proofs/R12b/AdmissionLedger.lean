@@ -12,8 +12,11 @@ private def LedgerFrame (s t : Admission.State) : Prop :=
 private def LedgerEdge (s t : TimedFleet.State) (p : Part) : Prop :=
   LedgerFrame (ledger s) (ledger t) ∨ ∃ a, Admission.Step (ledger s) p a (ledger t)
 
-private theorem ledgerTimed {s t : TimedFleet.State} {p e} (step : TimedFleet.Step s p e t) : LedgerEdge s t p :=
-  Or.inr ⟨_, Fleet.stepProjectsAdmission (TimedFleet.projectsFleet step)⟩
+private theorem ledgerTimed {s t : TimedFleet.State} {p e} (step : TimedFleet.Step s p e t) : LedgerEdge s t p := by
+  cases e <;> try exact Or.inr ⟨_, Fleet.stepProjectsAdmission (TimedFleet.projectsFleet step)⟩
+  case refusalDecided =>
+    cases step
+    exact Or.inl ⟨rfl, rfl, rfl, rfl⟩
 
 private theorem ledgerObserved {s t : TimedFleet.State} {e}
     (step : AdmissionControls.DispatchObservation s e t) : LedgerEdge s t .dispatch := by
@@ -44,7 +47,7 @@ private theorem ledgerNative {s t : RuleRunner.State} {p e} (step : RuleRunner.S
       | exact ledgerObserved (by assumption)
       | contradiction
   case parent =>
-    rcases ParentCapacityControls.originalMoves (by assumption) with actual | ⟨_, observed⟩
+    rcases ParentCapacityControls.originalMoves (by assumption) with actual | ⟨rfl, observed⟩
     · exact ledgerTimed actual
     · exact ledgerObserved observed
   case gap =>
@@ -71,6 +74,9 @@ private theorem ledgerNative {s t : RuleRunner.State} {p e} (step : RuleRunner.S
     rcases ‹(_ ∧ _ = _) ∨ (_ ∧ _ = _)› with ⟨_, rfl⟩ | ⟨_, rfl⟩
     · exact ledgerTimed (Audit.originalStep (by assumption))
     · exact Or.inl ⟨rfl, rfl, rfl, rfl⟩
+  case creditWrongDelivery =>
+    have wrong := ‹Original.creditsWrongDelivery _ _ _›
+    simp [RuleRunner.Rules.creditsWrongDelivery] at wrong
 
 private theorem ledgerAt (r : Runner Original) (n : Nat) : LedgerEdge (r.state n).fleet (r.state (n + 1)).fleet (r.owner n) := by
   have h := r.valid n
@@ -166,6 +172,7 @@ theorem originalGrantRepliesPersist (r : Runner Original) {n m id : Nat} {reply 
     (later : n ≤ m) (recorded : (fleet (r.state n)).grantReplies id = some reply) :
     (fleet (r.state m)).grantReplies id = some reply := by
   obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
   induction k with
   | zero => exact recorded
   | succ k prior =>
@@ -199,6 +206,7 @@ theorem originalGrantCommitHasBasis (r : Runner Original) (boot : Boots r) {n id
       res.basis = row.row.basis ∧ row.row.managed = true ∧ PublishedVerdict (r.state n) res.key.issue row := by
   rcases ledgerAt r n with frame | ⟨_, step⟩
   · have before := (congrFun frame.2.2.2 id).symm.trans received
+    change (fleet (r.state n)).grantReplies id = _ at before
     rw [unanswered] at before
     cases before
   · obtain ⟨owner, res, sent, route, check⟩ := commitHasSource step unanswered received
@@ -218,7 +226,8 @@ private theorem releaseReason {s t : Admission.State} {p e} (step : Admission.St
   case release =>
     expose_names
     have sameIssue : res.key.issue = r.key.issue := by
-      by_contra unequal
+      apply Classical.byContradiction
+      intro unequal
       exact released (List.mem_filter.mpr ⟨held, by simp [unequal]⟩)
     have same := unique res held r (by assumption) sameIssue
     subst res
@@ -232,7 +241,10 @@ theorem originalReleaseHasNativeReason (r : Runner Original) (boot : Boots r) (n
         (x.key res.key.issue ≠ res.key ∨ x.row.status = .done ∨ x.row.status = .backlog ∨
           x.row.status = .icebox ∨ x.row.status = .triage) := by
   rcases ledgerAt r n with frame | ⟨_, step⟩
-  · exact (released (frame.2.1.symm ▸ held)).elim
+  · have after : res ∈ (ledger (r.state (n + 1)).fleet).occupied := by
+      rw [frame.2.1]
+      exact held
+    exact (released after).elim
   · exact releaseReason step (accountedAt r boot n).2.2.1 res held released
 
 #print axioms originalGrantCommitHasBasis

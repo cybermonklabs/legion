@@ -1,5 +1,6 @@
 import Engine.Proofs.R12b.Admission
 import Engine.Proofs.FairContinuation.All
+import Engine.Proofs.R12b.SettledCoverage
 
 namespace Engine.V7.Proofs.R12b
 
@@ -54,7 +55,7 @@ private theorem birthStep (rules : Rules) {s : RuleRunner.State} (i : IssueId)
   have authorized : rules.permitsNativeFleet s (birth i) (birthFleet s i) := by
     simp [RuleRunner.Rules.permitsNativeFleet, RuleRunner.Rules.allowsNormal, configured, noInput, birth]
   exact .fleet _ (.native native) (by intro j h; rw [unattached] at h; cases h) ungapped trivial
-    (Or.inr (by simp [birth, TimedFleet.ParentCapacityControls.removedRule])) authorized drain
+    (Or.inr (by cases h : rules.parent <;> simp [birth, h, TimedFleet.ParentCapacityControls.removedRule])) authorized drain
 
 /-- Both issues in the blocker probe have real Dispatch creation edges. -/
 theorem blockerProbeCreatedAtBoot :
@@ -360,7 +361,7 @@ theorem stopWaitingPreservesReservation (rules : Rules) (s : RuleRunner.State)
       · rintro j ⟨kind, rid⟩ consumed
         cases kind <;> cases consumed
   refine ⟨t, .fleet s (.native dispatch) modes ungapped trivial
-    (Or.inr (by simp [stopLabel, TimedFleet.ParentCapacityControls.removedRule])) native drain,
+    (Or.inr (by cases h : rules.parent <;> simp [stopLabel, h, TimedFleet.ParentCapacityControls.removedRule])) native drain,
     ?_, rfl, rfl, rfl, unattached, ungapped, unbuffered, rfl⟩
   change w.dispatch.issues i = _
   simp [w, World.stopFamily, Issue.key, put]
@@ -422,7 +423,7 @@ theorem answerStoppedReservation (rules : Rules) (s : RuleRunner.State)
           simp [NativeDrain.captureCommit, refusalEdge, f, next, put] at committed
         · simp [NativeDrain.captureCommit, refusalEdge, Ne.symm same] at committed
   refine ⟨t, reason, .fleet s (.native actual) ?_ ungapped trivial
-    (Or.inr (by simp [refusalEdge, TimedFleet.ParentCapacityControls.removedRule])) native drain,
+    (Or.inr (by cases h : rules.parent <;> simp [refusalEdge, h, TimedFleet.ParentCapacityControls.removedRule])) native drain,
     ?_, rfl, rfl, rfl, unattached, ungapped, unbuffered, rfl, reply⟩
   · intro _ attached
     rw [unattached] at attached
@@ -471,7 +472,7 @@ theorem releaseRefusedReservation (rules : Rules) (s : RuleRunner.State)
       · rintro i ⟨kind, id⟩ captured
         cases kind <;> cases captured
   refine ⟨t, .fleet s (.native actual) ?_ ungapped trivial
-    (Or.inr (by simp [TimedFleet.ParentCapacityControls.removedRule])) native drain, ?_, rfl, refused, rfl⟩
+    (Or.inr (by cases h : rules.parent <;> simp [h, TimedFleet.ParentCapacityControls.removedRule])) native drain, ?_, rfl, refused, rfl⟩
   · intro _ attached
     rw [unattached] at attached
     cases attached
@@ -556,6 +557,8 @@ theorem receiveRefusedGrant (s : RuleRunner.State) (id : Nat) (reservation : Adm
 #print axioms typedBlockerEditFork
 
 namespace BlockerTrace
+
+def probe : Admission.Reservation × RuleRunner.EligibilityVerdict := (reservation, edit)
 
 def rules (faulty : Bool) : Rules := if faulty then { admission := .usesStaleBlockerVerdict } else Original
 
@@ -748,6 +751,90 @@ theorem sharedBeforeBlockerEdit (n : Nat) (before : n ≤ 3) :
 
 #print axioms prefix
 #print axioms sharedBeforeBlockerEdit
+
+private theorem settledNoCandidate (faulty : Bool) (i : IssueId) (row : Issue) (route : Admission.Route) :
+    ¬ (fleet (sample faulty 11)).admission.candidate i row route := by
+  intro candidate
+  cases faulty
+  case false =>
+    by_cases same : i = 0
+    · subst i
+      have found : some (⟨todo.row.basis, false⟩ : Admission.Eligibility) =
+          some ⟨row.row.basis, true⟩ := candidate.1.2.2
+      exact Bool.noConfusion (congrArg Admission.Eligibility.blockersHold (Option.some.inj found))
+    · have found := candidate.1.2.2
+      change (fleet currentGood).eligibility i = some ⟨row.row.basis, true⟩ at found
+      simp [currentGood, prior, before, after, publish, edit, eligible, boot, created, birthFleet,
+        Fleet.AdmissionFixture.empty, put, same] at found
+  case true =>
+    by_cases same : i = 0
+    · subst i
+      have found : some (todo.withStop (todo.key 0) (.person 0)) = some row := candidate.1.1
+      cases Option.some.inj found
+      cases route
+      · cases candidate.2.1
+      · rcases candidate.2.1 with h | h | h | h <;> cases h
+    · have found := candidate.1.2.2
+      change put (fun _ => none) 0 (some (⟨todo.row.basis, true⟩ : Admission.Eligibility)) i =
+        some ⟨row.row.basis, true⟩ at found
+      simp [put, same] at found
+
+private theorem settledGrantAnswered (faulty : Bool) (id : Nat) (res : Admission.Reservation)
+    (recorded : (fleet (sample faulty 11)).grants id = some res) :
+    (fleet (sample faulty 11)).grantReplies id ≠ none := by
+  cases faulty
+  case false => cases recorded
+  case true =>
+    by_cases correct : id = 3
+    · subst id; intro absent; cases absent
+    · change put (fun _ => none) 3 (some reservation) id = some res at recorded
+      simp [put, correct] at recorded
+
+private theorem settledMailReceived (faulty : Bool) (req : RuleRunner.RequestRef)
+    (durable : RuleRunner.DurableReply (sample faulty 11) req ≠ none) :
+    (sender faulty 11).reply req ≠ none := by
+  cases faulty
+  case false => cases req <;> exact (durable rfl).elim
+  case true =>
+    cases req with
+    | grant id =>
+      by_cases correct : id = 3
+      · subst id; intro absent; cases absent
+      · have absent : RuleRunner.DurableReply (sample true 11) (.grant id) = none := by
+          change (put (fun _ => none) 3 (some (.refused .noCurrentEligibility : Admission.Reply)) id).map
+            RuleRunner.ReplyPayload.grant = none
+          simp [put, correct]
+        exact (durable absent).elim
+    | work id => exact (durable rfl).elim
+    | terminal id => exact (durable rfl).elim
+    | parent id => exact (durable rfl).elim
+
+theorem settledAfterBlocker (faulty : Bool) : Settled.CutQuiet (sample faulty 11) (sender faulty 11) := by
+  refine {
+    unattached := ?_, ungapped := ?_, untracked := ?_, unbuffered := ?_, unqueued := ?_,
+    ready := ?_, noReleaseActor := ?_, ended := ?_,
+    noCandidate := settledNoCandidate faulty, noSlot := ?_, noAge := ?_, noRetry := ?_,
+    noWait := ?_, noAsk := ?_, noReport := ?_, noDecision := ?_, noWork := ?_,
+    noParentPending := ?_, noParentOwed := ?_, noParentChoice := ?_, noParentDecision := ?_,
+    noFailure := ?_, noWorkerDue := ?_, noSavedReady := ?_, noOutcome := ?_, noRecorded := ?_,
+    ledgerActive := ?_, ledgerRunning := ?_, grantAnswered := settledGrantAnswered faulty,
+    terminalAnswered := ?_, mailReceived := settledMailReceived faulty, notOffered := ?_, notExpired := ?_ }
+  all_goals cases faulty <;> first
+    | rfl
+    | exact ⟨0, rfl⟩
+    | exact (fun _ => rfl)
+    | exact (fun _ _ => rfl)
+    | exact (fun _ => ⟨_, rfl⟩)
+    | (intro _ _ found; cases found)
+    | (intro req; by_cases address : req = askGrant <;>
+       simp [sender, consumeMail, arriveMail, offerMail, put, address])
+
+def policy (faulty : Bool) : FairContinuation.Policy (rules faulty) Nat Unit := by
+  cases faulty
+  · exact Settled.policy (settledAfterBlocker false) .original
+  · exact Settled.policy (settledAfterBlocker true) .staleBlocker
+
+#print axioms settledAfterBlocker
 
 end BlockerTrace
 
