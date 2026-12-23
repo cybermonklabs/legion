@@ -4520,7 +4520,6 @@ function expectDismissMarkCut(
 }
 
 // SLOW(>=2s): 32 threads seeded, and two Dismiss presses read once the scroll settles.
-// If this test fails because it is brittle, delete it.
 test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom of the reader's sight shows the row now at the place whole by the least scroll, at 1440 and 390 @webkit", async ({
   page,
 }) => {
