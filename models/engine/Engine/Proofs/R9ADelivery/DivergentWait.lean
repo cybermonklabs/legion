@@ -238,7 +238,7 @@ theorem departureUnderDivergentWait (merge : OpaqueMerge.State) :
   refine ⟨init, g, z, prefixTo 10 (by decide), ?_,
     .next (.next (.next (.next (.next (.next (.next .initial aEdge) bEdge) cEdge) dEdge) eEdge) fEdge) gEdge,
     cg.architect, endEdge, ⟨_, rfl, rfl, rfl⟩, rfl, waiting, rfl,
-    ⟨ask, rfl, rfl, rfl, ci.current⟩, rfl, ?_, ?_, ?_⟩
+    ⟨ask, rfl, rfl, rfl, rfl, ⟨row, rfl, rfl, Or.inl rfl⟩⟩, rfl, ?_, ?_, ?_⟩
   · refine ⟨⟨_, rfl, rfl, rfl⟩, ci.current, ci.admitted, ?_, Or.inl ⟨3, ci.architect⟩⟩
     rintro ⟨_, _, absent, _⟩
     cases absent
