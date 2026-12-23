@@ -1,10 +1,10 @@
 kind: Changed
 body: |-
-  `bus.Client.FetchCI` waits out its margin past a CI pull's expiry (`ciPullMargin`, one second)
-  on the client's pull clock, which `bus.WithPullClock` sets, in place of the wall clock. A client
-  without that option, every deployed one, keeps the wall clock, so production timing is
-  unchanged. A test that holds the pull clock has a CI pull return only once the server ended it,
-  its batch came, or its caller's context ended.
+  `bus.Client.FetchCI` arms its whole wait for a CI pull, the pull's expiry plus its margin past it
+  (`ciPullMargin`, one second), on the client's pull clock, which `bus.WithPullClock` sets, in place
+  of the wall clock. A client without that option, every deployed one, keeps the wall clock, so
+  production timing is unchanged. A test that holds the pull clock has a CI pull return only once
+  the server ended it, its batch came, or its caller's context ended.
 time: 2026-12-23T02:10:00Z
 custom:
     Issue: INFRA-8447

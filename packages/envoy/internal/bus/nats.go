@@ -1083,8 +1083,9 @@ type Client struct {
 	// default). It is set before the keeper starts and never changed.
 	keepClock clock.Clock
 	// pullClock is the clock each session consumer pull of this client marks the server heard on
-	// and times its stall by (WithPullClock; nil is the real clock, SessionConsumers.pullClock). It
-	// is set before the client connects and never changed.
+	// and times its stall by, and the clock FetchCI arms its whole wait for a CI pull on, the pull's
+	// expiry plus ciPullMargin (WithPullClock; nil is the real clock, SessionConsumers.pullClock,
+	// FetchCI). It is set before the client connects and never changed.
 	pullClock clock.Clock
 	// clock is the clock the client's own timers run on (WithClock; clock.Real by default), read
 	// through ownClock. It is set before the client connects and never changed.

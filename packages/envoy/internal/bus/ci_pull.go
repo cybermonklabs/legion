@@ -109,8 +109,8 @@ var ErrCIPullRefused = errors.New("bus: the server refused the CI durable's pull
 var errCINotConnected = errors.New("bus: no NATS connection to pull the CI durable on")
 
 // ciPullMargin is how long FetchCI waits for the server's answer past the request's own expiry, the
-// server's 408 that ends a request it could not fill. It runs on the client's pull clock
-// (WithPullClock), the real clock unless a test holds it.
+// server's 408 that ends a request it could not fill. FetchCI arms the expiry and this margin as one
+// wait on the client's pull clock (WithPullClock), the real clock unless a test holds it.
 const ciPullMargin = time.Second
 
 // FetchCI pulls up to max messages from durable of the notification stream: one pull request
