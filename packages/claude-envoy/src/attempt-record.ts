@@ -104,6 +104,22 @@ const WAIT_CAUSES: Readonly<Partial<Record<CannotTellCause, true>>> = {
   unknown: true,
 }
 
+/** The causes whose cannot-tell reply posts at once, whatever holds the Send's reply
+ *  (`DecideInput.replyHeld`): the Send's own row that a sync could not find or make durable
+ *  (`missing`, `unsynced`), which follows Claude Code's take, so no host still holds the Send; and a
+ *  guarded bridge's own answer (`conflict`), which that bridge gives at its own bound. */
+const REPLY_AT_ONCE: Readonly<Partial<Record<CannotTellCause, true>>> = {
+  missing: true,
+  unsynced: true,
+  conflict: true,
+}
+
+/** Whether a cannot-tell reply of `cause` must still wait, where `held` says whether the Send's
+ *  reply is held (`DecideInput.replyHeld`). */
+export function cannotTellWaits(cause: CannotTellCause, held: boolean): boolean {
+  return held && REPLY_AT_ONCE[cause] !== true
+}
+
 /** A Stop's withdrawal of an attempt: the reason it gave, when it was first recorded, on the
  *  state's clock, by this process or one before it, whether no answer of the Stop names it
  *  (`unnamed`), whether the restore read it back from the file (`restored`), and whether the
@@ -138,9 +154,12 @@ interface RecordFields {
   /** When the person's wait for the Send began (`waitStart`), in milliseconds since the epoch: saved
    *  with the record `handed`, and kept while the record may still become a cannot-tell answer a
    *  host may still hold, or is one still owed. The mark's cannot-tell reply waits for the Send's
-   *  bound from it where no bridge's answer can come (`DecideInput.replyWaits`). */
+   *  bound from it where no bridge's answer can come (`DecideInput.replyHeld`). */
   readonly since?: number
-  /** What the hosts answered of the Send's writes so far, kept as `since` is. */
+  /** What the hosts answered of the Send's writes so far, kept as `since` is, and on a cannot-tell
+   *  answer after its reply posts: the write still open at the Send's bound may yet be refused,
+   *  and that refusal proves nothing was written only where no earlier write may have run
+   *  (`nothingWritten`). */
   readonly wrote?: WriteHistory
   /** For a Send the mod answered a write of: whether its write-once record of the Send's Envoy
    *  event saved (`ModRecordState`), as its answer said; an answer that names none reads as
@@ -164,6 +183,10 @@ interface RecordFields {
   /** For a handed Send: the Envoy event id of the frame whose hand-over saved it, which the mod
    *  wrote once under that id (`writeOnce`, `../hooks/mod-writer.ts`). */
   readonly eventId?: string
+  /** For `refused`: the reason the Legion bridge gave for removing the Send untaken after its
+   *  cannot-tell reply posted, which the owed reply names until it posts
+   *  (`bridgeWithdrewReply`). */
+  readonly withdrawnLate?: string
 }
 
 /** A cannot-tell answer always carries its cause, and a give-up the lasting drop its reply names. */
@@ -234,9 +257,11 @@ export interface DecideInput {
   /** The frame this answer is for, with the Envoy event id it carries where it carries one; none
    *  for a recovery pass's, a Stop's or a give-up's read. */
   readonly frame?: { readonly eventId?: string }
-  /** Whether a cannot-tell reply of the cause given must still wait for the Send's bound, since a
-   *  host may still hold the Send (the router's `replyDue`). */
-  readonly replyWaits: (cause: CannotTellCause) => boolean
+  /** Whether the Send's cannot-tell reply is held, since a host may still hold the Send: its bound
+   *  has not passed, a row of its words is awaited, a restored mark's reply is not yet checked, or
+   *  a guarded bridge holds its line (the router's `replyHeld`). A reply of a cause that posts at
+   *  once (`cannotTellWaits`) does not wait for it. */
+  readonly replyHeld: boolean
 }
 
 /** What a session whose Legion bridge takes receipts keeps of an attempt beside its receipt, which
@@ -509,9 +534,9 @@ function untold(cause: CannotTellCause): Decision {
 }
 
 /** The cannot-tell answer for `cause` once its reply may post, and until then a wait: the frame goes
- *  back to the listener undecided, and a pass posts nothing yet (`DecideInput.replyWaits`). */
+ *  back to the listener undecided, and a pass posts nothing yet (`cannotTellWaits`). */
 function untoldAtBound(input: DecideInput, cause: CannotTellCause): Decision {
-  return input.replyWaits(cause) ? answer("wait", "nothing") : untold(cause)
+  return cannotTellWaits(cause, input.replyHeld) ? answer("wait", "nothing") : untold(cause)
 }
 
 /** Settle the write on the record's row. */
@@ -542,7 +567,7 @@ function decideAttempt(input: DecideInput, attempt: AttemptRecord | undefined): 
     case "row-by-identity":
       return take()
     case "cannot-tell":
-      return cannotTell(attempt, input.replyWaits)
+      return cannotTell(attempt, input.replyHeld)
     case "row-by-words":
       // A row of the words of a Send its host took is its row.
       return live.syncing || live.holds || attempt.taken !== undefined
@@ -576,15 +601,16 @@ function decideAttempt(input: DecideInput, attempt: AttemptRecord | undefined): 
   }
 }
 
-/** Whether the Send's bound has passed (`DecideInput.replyWaits`) for a record a write of which may
- *  have run unseen: one that ended unanswered or a restart cut short (`wrote` `unknown`), or one the
- *  mod failed after it may have written (`failed`). Claude Code may have such a Send, so past its
- *  bound no frame hands it over again, and it gets the cannot-tell answer a Stop's unknown mark
- *  gets, which the attempt's own row, where one is read, still moves to written. A record whose
- *  every write was refused having written nothing is no such record, and is handed over again. */
+/** Whether nothing holds the Send's reply any more (`DecideInput.replyHeld`), its bound passed among
+ *  the rest, for a record a write of which may have run unseen: one that ended unanswered or a
+ *  restart cut short (`wrote` `unknown`), or one the mod failed after it may have written
+ *  (`failed`). Claude Code may have such a Send, so past its bound no frame hands it over again,
+ *  and it gets the cannot-tell answer a Stop's unknown mark gets, which the attempt's own row,
+ *  where one is read, still moves to written. A record whose every write was refused having
+ *  written nothing is no such record, and is handed over again. */
 function pastBoundAfterUnseenWrite(input: DecideInput, record: AttemptRecord): boolean {
   if (record.wrote !== "unknown" && record.wrote !== "failed") return false
-  return !input.replyWaits("unknown")
+  return !input.replyHeld
 }
 
 /** Whether the mod's answer to the record's write said its write-once record of the Send's event
@@ -607,17 +633,16 @@ function writeOnceMayCover(record: AttemptRecord, frame: DecideInput["frame"]): 
 }
 
 /** A cannot-tell answer's cell: posted, it is answered, by the taken status where a host's take
- *  came after it (`takenStatus`); owed, it waits while its reply must (`DecideInput.replyWaits`),
- *  and then the frame posts it itself, except on the causes a recovery pass answers
- *  (`WAIT_CAUSES`). */
+ *  came after it (`takenStatus`); owed, it waits while its reply must (`cannotTellWaits`), and then
+ *  the frame posts it itself, except on the causes a recovery pass answers (`WAIT_CAUSES`). */
 function cannotTell(
   attempt: Extract<AttemptRecord, { state: "cannot-tell" }>,
-  replyWaits: DecideInput["replyWaits"],
+  replyHeld: boolean,
 ): Decision {
   if (attempt.posted === true) {
     return attempt.taken === undefined ? answer("taken", "nothing") : takenStatus(attempt.taken)
   }
-  if (replyWaits(attempt.cause)) return answer("wait", "nothing")
+  if (cannotTellWaits(attempt.cause, replyHeld)) return answer("wait", "nothing")
   if (WAIT_CAUSES[attempt.cause] !== true) return untold(attempt.cause)
   return untoldByPass(attempt.cause)
 }

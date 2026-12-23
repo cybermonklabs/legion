@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  In a terminal session, a Send a Stop that took covered while the mod still wrote it, whose cannot-tell reply posted at its bound, now settles failed with "Claude Code did not run this message: the session never took it. Send it again to run it." when the mod then refuses that write having written nothing, or its request never left for the mod: that reply replaces the cannot-tell reply. Before, the mod's own reason or the dropped prompt's words replaced it, and a refused row or a request that never left changed nothing, so the Send stayed cannot-tell for good.
+  A Send's record keeps what the hosts answered of its writes after its cannot-tell reply posts, so where an earlier write of the Send may have run, as one the mod answered late, a later refusal of the Send leaves that reply standing and asks Dispatch to clear no handoff record, which Dispatch would have failed "Not delivered" once the session was gone.
+  In a Legion pane whose bridge takes no receipts, a Stop names nothing of a Send whose cannot-tell reply is about to post while its owed record saves, as it names nothing of one whose reply is on its way.
+  The withdrawn-late reply of a Send whose cannot-tell reply posted, "the Legion bridge withdrew it (…)", is saved owed with the bridge's words, so where its first post fails the next recovery pass, or the one after a restart, posts it again with those words, not the never-took reply.
+time: 2026-12-23T19:43:19Z
+custom:
+  Issue: pr7226
