@@ -81,7 +81,10 @@ private theorem nativePeripheralRows {s t : RuleRunner.State} {p e} (step : Rule
     · exact observedPeripheralRows observed old
   case workerClock => expose_names; cases move <;> exact old
   case workerDueSource => expose_names; cases move <;> exact old
-  case drain => expose_names; cases move <;> first | exact old | contradiction
+  case drain =>
+    expose_names
+    cases move <;> try solve | exact old | cases identified
+    case cancelWorkerReservation => expose_names; cases successor <;> exact old
   case dutyInput =>
     expose_names
     cases move <;> first | exact old | exact dutiesPeripheralRows (by assumption) old

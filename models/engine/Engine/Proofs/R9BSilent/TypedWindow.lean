@@ -1,5 +1,4 @@
 import Engine.Proofs.Outbox.TodoDrainCoverage
-import Engine.Proofs.R9.TypedDrainSupport
 import Engine.Proofs.R9BSilent.TypedConclusion
 import Engine.Proofs.R9BSilent.FrozenMarker
 
