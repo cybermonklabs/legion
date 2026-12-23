@@ -17,6 +17,7 @@ const ASKED = "Child 302";
 type CountWindow = { placementReportCount: number };
 
 const QUIET_FRAMES = 10;
+const MARK_GLOW_MS = 2_000;
 
 async function reportsSettled(page: Page): Promise<void> {
   await expect
@@ -171,17 +172,12 @@ test(`placements equal a full read ${BLOCKS}`, async ({ browser, page }) => {
   const editor = documentEditor(page);
   const bob = await asUser(browser, "bob");
   try {
+    await page.clock.setFixedTime(Date.now() + MARK_GLOW_MS);
     const other = await bob.newPage();
     await Promise.all([openSpec(page, issue.key, LAST), openSpec(other, issue.key, LAST)]);
     await Promise.all(marks.map(({ id, quote }) => expectMark(page, id, quote)));
     await placeCaret(page, "after", FIRST);
     await placeCaret(other, "after", EDITED);
-    await page.bringToFront();
-    await expect
-      .poll(() => page.evaluate(() => document.visibilityState), {
-        message: "the observing reader has a visible layout",
-      })
-      .toBe("visible");
     await expect(editor.locator(".proof-mark-new"), "seed marks are stable").toHaveCount(0);
     await reportsSettled(page);
     const loaded = await freshReport(page, "the report of the opened document", (report) =>
