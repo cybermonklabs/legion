@@ -140,6 +140,7 @@ func compileLegion(binary string, tags ...string) (time.Duration, error) {
 		args = append(args, "-tags", strings.Join(tags, ","))
 	}
 	build := exec.Command("go", append(args, "./cmd/legion")...)
+	build.Dir = module
 	environ := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
 		return slices.Contains(goHomeKeys, key)
