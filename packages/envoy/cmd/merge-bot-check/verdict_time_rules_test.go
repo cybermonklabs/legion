@@ -160,12 +160,15 @@ func TestOnMainAppliesTheConditions(t *testing.T) {
 		{"a negated set includes main", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/[!z]ain"}, nil)}}, true, ""},
 		{"a negated set excludes main", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/[!m]ain"}, nil)}}, false, ""},
 		{"an inner bracket and caret are literal set members", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/[m[^]ain"}, nil)}}, true, ""},
+		{"a leading bracket set includes main", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/[]m]ain"}, nil)}}, true, ""},
+		{"a leading bracket set does not include main", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/[]x]ain"}, nil)}}, false, ""},
+		{"a negated leading bracket set includes main", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/[!]]*"}, nil)}}, true, ""},
 		{"an unread exclusion is not a non-match", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/release"}, []string{"refs/heads/["})}}, false,
 			`"refs/heads/["`},
 		{"an unread inclusion is not hidden by a match", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL", "~UNKNOWN"}, nil)}}, false,
 			`"~UNKNOWN"`},
 		{"repository syntax is unchanged", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil), RepositoryName: &repositoryNameCondition{Include: []string{"wid**"}}}}, false,
-			`its pattern "wid**" is one the check cannot read`},
+			`"wid**"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			on, err := tc.state.onMain("acme/widgets")

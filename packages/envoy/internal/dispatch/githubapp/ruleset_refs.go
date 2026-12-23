@@ -85,12 +85,31 @@ func validRulesetRefPattern(pattern string) bool {
 		if !hasSet {
 			return true
 		}
-		set, rest, closed := strings.Cut(after, "]")
-		if !closed || set == "" || set == "!" || set[0] == '^' {
+		_, rest, _, valid := readRulesetSet(after)
+		if !valid {
 			return false
 		}
 		pattern = rest
 	}
+}
+
+// readRulesetSet takes the pattern after '['. The first ']' after optional
+// negation is a literal member. GitHub supports '!' but not '^' for negation.
+func readRulesetSet(pattern string) (members, rest string, negated, valid bool) {
+	if strings.HasPrefix(pattern, "^") {
+		return "", "", false, false
+	}
+	members, negated = strings.CutPrefix(pattern, "!")
+	start := 0
+	if strings.HasPrefix(members, "]") {
+		start = 1
+	}
+	end := strings.IndexByte(members[start:], ']')
+	if end < 0 {
+		return "", "", false, false
+	}
+	end += start
+	return members[:end], members[end+1:], negated, true
 }
 
 // cutRulesetPatternSegment splits a validated pattern at its first separator
@@ -99,7 +118,8 @@ func cutRulesetPatternSegment(pattern string) (string, string, bool) {
 	for i := 0; i < len(pattern); i++ {
 		switch pattern[i] {
 		case '[':
-			i += strings.IndexByte(pattern[i+1:], ']') + 1
+			_, rest, _, _ := readRulesetSet(pattern[i+1:])
+			i = len(pattern) - len(rest) - 1
 		case '/':
 			return pattern[:i], pattern[i+1:], true
 		}
@@ -131,8 +151,9 @@ func matchRulesetSegment(pattern, name string) bool {
 				matched, rest = true, pattern[1:]
 			case '[':
 				var set string
-				set, rest, _ = strings.Cut(pattern[1:], "]")
-				matched = matchRulesetSet(set, r)
+				var negated bool
+				set, rest, negated, _ = readRulesetSet(pattern[1:])
+				matched = matchRulesetSet(set, r, negated)
 			default:
 				want, size := utf8.DecodeRuneInString(pattern)
 				matched, rest = r == want, pattern[size:]
@@ -153,8 +174,14 @@ func matchRulesetSegment(pattern, name string) bool {
 
 // matchRulesetSet reads a validated character set. A backwards range matches
 // its two endpoints in File.fnmatch.
-func matchRulesetSet(set string, r rune) bool {
-	set, negated := strings.CutPrefix(set, "!")
+func matchRulesetSet(set string, r rune, negated bool) bool {
+	// A leading ']' is always a literal, never the start of a range.
+	if rest, leadingBracket := strings.CutPrefix(set, "]"); leadingBracket {
+		if r == ']' {
+			return !negated
+		}
+		set = rest
+	}
 	for set != "" {
 		lo, n := utf8.DecodeRuneInString(set)
 		set = set[n:]
