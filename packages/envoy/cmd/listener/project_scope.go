@@ -572,13 +572,14 @@ func requestRoleRule(projects []string, edge bool, private *privateHold) store.R
 }
 
 // roleRule is the rule over the roles the hold's session may hold (requestRoleRule), which its
-// registration's statement, its release of refused roles and its renewal each ask: nil for a nil
-// hold, the registration of a request neither rule holds.
+// registration's statement, its release of refused roles and its renewal each ask: at the edge
+// (a hold with no private rule) a role of the token's projects, off it the private hold's rule,
+// and nil for a nil hold, the registration of a request neither rule holds.
 func (h *edgeTopicHold) roleRule() store.RoleRule {
 	if h == nil {
 		return nil
 	}
-	return h.rule
+	return requestRoleRule(h.projects, h.private == nil, h.private)
 }
 
 // releaseRefusedRoles releases every claim the hold's session holds of a role roleRule refuses
@@ -597,7 +598,7 @@ func (h *edgeTopicHold) releaseRefusedRoles(ctx context.Context, registry *store
 			return nil, nil
 		}
 	}
-	release, err := registry.ReleaseRefusedRoleClaims(ctx, h.sessionID, h.rule)
+	release, err := registry.ReleaseRefusedRoleClaims(ctx, h.sessionID, h.roleRule())
 	released := release.Released
 	h.scanCause = release.ScanCause
 	line := "edge listener released a role claim of a project the session's token does not list"
@@ -645,8 +646,6 @@ type edgeTopicHold struct {
 	logger       *logging.Logger
 	clock        clock.Clock
 	budgetEnds   time.Time
-	// rule is the request's rule over the roles its session may hold (requestRoleRule).
-	rule store.RoleRule
 	// answered is the repositories the registration's fresh read named, once read is set.
 	answered []string
 	read     bool
@@ -667,15 +666,13 @@ type edgeTopicHold struct {
 func newEdgeTopicHold(r *http.Request, repositories *edgeRepositories, private *privateProjects, sessionID string, logger *logging.Logger, clk clock.Clock, budgetEnds time.Time) *edgeTopicHold {
 	projects, held := heldProjects(r)
 	if held {
-		return &edgeTopicHold{sessionID: sessionID, projects: projects, repositories: repositories, logger: logger, clock: clk, budgetEnds: budgetEnds,
-			rule: requestRoleRule(projects, true, nil)}
+		return &edgeTopicHold{sessionID: sessionID, projects: projects, repositories: repositories, logger: logger, clock: clk, budgetEnds: budgetEnds}
 	}
 	hold := private.holdOf(r)
 	if hold == nil {
 		return nil
 	}
-	return &edgeTopicHold{sessionID: sessionID, projects: hold.named, private: hold, logger: logger, clock: clk, budgetEnds: budgetEnds,
-		rule: requestRoleRule(nil, false, hold)}
+	return &edgeTopicHold{sessionID: sessionID, projects: hold.named, private: hold, logger: logger, clock: clk, budgetEnds: budgetEnds}
 }
 
 // edgeTopicRule is the edge's rule for one topic of sessionID's under projects, so far as it
