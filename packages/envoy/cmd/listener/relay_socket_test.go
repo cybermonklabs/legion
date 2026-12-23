@@ -1072,31 +1072,35 @@ func TestAnOpenSocketClosesAtItsTokensExpiry(t *testing.T) {
 // frame, not when relaySocketCloseGrace runs out: a client that reopens once its connection ends
 // (Bun's WebSocket fires close only then) reopens at once, a 4401's "at once" included. Two closes
 // the listener begins, each on its own socket: a 4403 the check writes (the token revoked) and a
-// 1003 the reader writes (a binary frame). The client answers the close as gorilla/websocket does,
-// and the row reads the end of the connection after the close frame. The grace is raised past the
-// run (withCloseGrace), so before the test's give-up only the reader's drop can end the connection,
-// not end's timer, and no clock decides the row. Control: the reader leaving the connection to
-// end's grace once end has run (read's conn.Close removed); each case's connection outlasts the
-// run, and the row fails at its give-up naming the wait.
+// 1003 the reader writes (a binary frame). The client answers the close as gorilla/websocket does.
+// The close grace (withCloseGrace) and reader deadline (three check intervals, withCheckEvery) are
+// raised past the run, so neither timer can substitute for the reader's drop before the test's
+// give-up. Control: the reader leaving the connection to end's grace once end has run
+// (read's conn.Close removed).
 func TestARelaySocketDropsItsConnectionWhenTheClientAnswersTheClose(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name  string
-		close func(rig *relaySocketRig, client *relaySocketClient, token string)
+		close func(t *testing.T, rig *relaySocketRig, fake *clocktest.Fake, client *relaySocketClient, token string)
 		code  int
 		text  string
 	}{
 		{name: "a 4403 the check writes", code: relaySocketCloseRefused, text: relaySocketReasonRefused,
-			close: func(rig *relaySocketRig, _ *relaySocketClient, token string) { rig.revoke(token) }},
+			close: func(t *testing.T, rig *relaySocketRig, fake *clocktest.Fake, _ *relaySocketClient, token string) {
+				rig.revoke(token)
+				fake.AwaitArmed(t, "the socket's first check", 1)
+				fake.Advance(testwait.PastTheRun)
+			}},
 		{name: "a 1003 the reader writes", code: websocket.CloseUnsupportedData, text: relaySocketReasonTextOnly,
-			close: func(_ *relaySocketRig, client *relaySocketClient, _ string) {
+			close: func(_ *testing.T, _ *relaySocketRig, _ *clocktest.Fake, client *relaySocketClient, _ string) {
 				client.sendRaw(websocket.BinaryMessage, []byte(`{"op":"unsub","sid":1}`))
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			rig := newRelaySocketRig(t, withCloseGrace(testwait.PastTheRun))
+			fake := clocktest.New(time.Unix(0, 0))
+			rig := newRelaySocketRig(t, withSocketClock(fake), withCheckEvery(testwait.PastTheRun), withCloseGrace(testwait.PastTheRun))
 			client, token := rig.open(t, "ses_edge_close_answered")
-			row.close(rig, client, token)
+			row.close(t, rig, fake, client, token)
 			if code, text := client.closeCode(testwait.UntilGiveUp(t)); code != row.code || text != row.text {
 				t.Fatalf("the socket closed %d %q, want %d %q", code, text, row.code, row.text)
 			}

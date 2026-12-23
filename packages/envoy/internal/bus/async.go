@@ -140,9 +140,10 @@ type window struct {
 	requestSubscribed     atomic.Pointer[func()]
 	requestDeadlineSet    atomic.Pointer[func(deadline time.Time)]
 	requestWaitBegins     atomic.Pointer[func(replies <-chan *nats.Msg)]
-	// sizeCheckBegins, when set, runs as a send's size check begins (checkSend). It is nil outside
-	// tests: a row sets it to move the window's clock past its deadline during that check.
-	sizeCheckBegins atomic.Pointer[func()]
+	// sizeCheckAnswered, when set, runs once a send's size check has read the max payload
+	// (checkSend), before the window reads its deadline again. It is nil outside tests: a row sets
+	// it to move the window's clock past its deadline during that check.
+	sizeCheckAnswered atomic.Pointer[func()]
 }
 
 // PublishAsync uses the same message id as a publish of this envelope through the client, so
@@ -194,10 +195,10 @@ func (w *window) send(subject string, item contracts.Envelope, msgID string) (fu
 // deadline passed during the read answers ErrWindowDeadline whatever the read found, as
 // WindowUntil says.
 func (w *window) checkSend(msg *nats.Msg) error {
-	if begins := w.sizeCheckBegins.Load(); begins != nil {
-		(*begins)()
-	}
 	tooLarge := w.client.checkSend(msg)
+	if answered := w.sizeCheckAnswered.Load(); answered != nil {
+		(*answered)()
+	}
 	if err := w.expired(); err != nil {
 		return err
 	}

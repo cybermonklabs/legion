@@ -132,9 +132,10 @@ func checkOrdinaryPayloadRefusal(t *testing.T, path payloadSendPath) {
 }
 
 // checkWindowPayloadDeadline sends a message past the max payload on a live window whose clock
-// passes its deadline once the send's size check has begun (sizeCheckBegins), after the send's
-// first read of the deadline. The control is the same message on a window that stays live: it is
-// refused for its size, so the row's message is one only the deadline's second read can answer.
+// passes its deadline once the send's size check has read the max payload (sizeCheckAnswered),
+// after the send's first read of the deadline. The control is the same message on a window that
+// stays live: it is refused for its size, so the row's message is one only a read of the deadline
+// after the size read can answer.
 func checkWindowPayloadDeadline(t *testing.T, request bool) {
 	windowClock := clocktest.New(time.Unix(0, 0))
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithReplicas(1), WithWindowClock(windowClock))...)
@@ -160,7 +161,7 @@ func checkWindowPayloadDeadline(t *testing.T, request bool) {
 
 	passing := client.WindowUntil(func() time.Time { return deadline }).(*window)
 	passed := func() { windowClock.Set(deadline.Add(time.Millisecond)) }
-	passing.sizeCheckBegins.Store(&passed)
+	passing.sizeCheckAnswered.Store(&passed)
 	if err := send(passing); !errors.Is(err, ErrWindowDeadline) || errors.Is(err, ErrTooLarge) || errors.Is(err, ErrRefused) {
 		t.Fatalf("the oversized send on a window whose deadline passed during its size check = %v, want ErrWindowDeadline without ErrTooLarge or ErrRefused", err)
 	}
