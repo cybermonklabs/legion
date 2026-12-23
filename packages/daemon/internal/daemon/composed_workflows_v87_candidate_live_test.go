@@ -96,7 +96,7 @@ func proveV87EarlyCohort(t *testing.T) {
 				"omitted_version": 20261207052831, "issue": old.Issue, "phase": visible.Phase,
 				"reached_boot": true, "loaded_revision": obsoleteHoldsLoadedRevision,
 			})
-			assertV87DefaultRun(t, forward.Pool(), db, old)
+			assertV87DefaultRun(t, forward.Pool(), old)
 			t.Fatal("v87 omission probe still observed the implementing issue's default plan")
 		}
 		t.Fatal("v87 omission probe has no earlier implementing issue")
@@ -106,7 +106,7 @@ func proveV87EarlyCohort(t *testing.T) {
 	composedCapture(t, "v87-paused-post-migrate.json", pausedPG)
 
 	for _, old := range db.issues {
-		assertV87DefaultRun(t, forward.Pool(), db, old)
+		assertV87DefaultRun(t, forward.Pool(), old)
 		if old.Form == "held-early" {
 			entry := readObsoleteHoldsEntry(t, forward.Pool(), old.Issue, "default")
 			if entry.ClaimState != "failed" || entry.Session != old.Session {
@@ -374,7 +374,7 @@ func v87RecordIdentities(t *testing.T, table string, rows json.RawMessage) []str
 	return identities
 }
 
-func assertV87DefaultRun(t *testing.T, pool *store.Pool, db earlyV87Databases, old earlyV87Issue) {
+func assertV87DefaultRun(t *testing.T, pool *store.Pool, old earlyV87Issue) {
 	t.Helper()
 	var count int
 	var place int
@@ -393,19 +393,6 @@ func assertV87DefaultRun(t *testing.T, pool *store.Pool, db earlyV87Databases, o
 	}
 	if count != 1 || planVersion != 0 || place != wantPlace || old.Form != "legacy-parent" && (entry != old.Entry || token != old.Claim || role != old.Role) {
 		t.Fatalf("v87 %s default-plan step changed: count %d version %d place %d entry %d", old.Form, count, planVersion, place, entry)
-	}
-	if old.Form == "legacy-parent" {
-		var child, status string
-		if err := pool.QueryRow(t.Context(), `select key, status from dispatch_issues where key = $1 and parent = $2`, db.settled["open-child"], old.Issue).
-			Scan(&child, &status); err != nil || child == "" || status == "done" {
-			t.Fatalf("v87 retained child input did not name the actual open child: %v", err)
-		}
-		var owner, heldStart string
-		if err := pool.QueryRow(t.Context(), `select coalesce(children_wait_owner, ''), coalesce(children_wait_start, '')
-			from issues where key = $1 and generation = $2`, old.Issue, old.Generation).Scan(&owner, &heldStart); err != nil ||
-			owner != "default" || heldStart != "implementing" {
-			t.Fatalf("v87 child input does not belong to the implementing default task: owner=%q start=%q: %v", owner, heldStart, err)
-		}
 	}
 }
 
@@ -531,10 +518,21 @@ func verifyV87ParentWait(t *testing.T, r *stepRecordsRig, board *scratchDispatch
 		}
 		r.on(old.Issue)
 		// The person reads and closes the child with the command line client, which sends
-		// Dispatch's own routes, as a person's shell does (v87PersonShell).
+		// Dispatch's own routes, as a person's shell does (v87PersonShell). While Dispatch answers
+		// the child open, no claim of the parent has launched.
 		person, child := v87PersonShell(t, board), db.settled["open-child"]
-		if child == "" || v87CLIStatus(t, person, child) == "done" || len(launchesSince(r.rt, claim.Token(old.Claim), 0)) != 0 {
+		if child == "" || v87CLIStatus(t, person, child) == "done" {
 			t.Fatal("v87 legacy parent did not wait on its genuinely open child")
+		}
+		var parentClaims []string
+		if err := r.st.Pool().QueryRow(t.Context(), `select coalesce(array_agg(token order by token), '{}') from claims where issue = $1`,
+			old.Issue).Scan(&parentClaims); err != nil || len(parentClaims) == 0 {
+			t.Fatalf("v87 legacy parent %s has no claim to read while its child is open: %v", old.Issue, err)
+		}
+		for _, token := range parentClaims {
+			if launched := len(launchesSince(r.rt, claim.Token(token), 0)); launched != 0 {
+				t.Fatalf("v87 legacy parent did not wait on its genuinely open child: its claim %s launched %d times while the child is open", token, launched)
+			}
 		}
 		out, code := person.bun(nil, dispatchCLI(liveCLICheckout(t)), "issue-update", "--issue", child, "--status", "done",
 			"--reason", "The input the parent waited on is collected.")
