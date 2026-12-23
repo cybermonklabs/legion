@@ -57,7 +57,15 @@ type Verdict struct {
 // Decide is the gate's check of person as a Verdict: what every point that serves a person's
 // credential asks. A nil *Gate serves everyone.
 func (g *Gate) Decide(ctx context.Context, person string) Verdict {
-	until, err := g.checkUntil(ctx, person)
+	until, err := g.checkUntil(ctx, person, false)
+	return Verdict{Kind: decode(err), Person: person, Until: until, Err: err}
+}
+
+// DecideCarried checks a call that is already open. It waits for a question in
+// flight only until that question's original ask deadline or the watch's own
+// deadline, so the next watch is not needed to act on a timely held answer.
+func (g *Gate) DecideCarried(ctx context.Context, person string) Verdict {
+	until, err := g.checkUntil(ctx, person, true)
 	return Verdict{Kind: decode(err), Person: person, Until: until, Err: err}
 }
 

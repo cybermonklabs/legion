@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // failureTTL is Client.FailureTTL where the broker sets none: how long a read of the person route
@@ -55,8 +56,7 @@ type failedRead struct {
 
 // personFlight is one call of the person route for a person, which every read of that person made
 // while it is in flight waits on: answer and err are its outcome, set before done closes. startedAt
-// is when the call began, by the client's clock, so a reader that joins a call already older than
-// failureTTL answers at once rather than waiting its own bound on a Dispatch that hangs.
+// is when the call began, by the client's clock. A joining reader measures its wait from there.
 type personFlight struct {
 	done      chan struct{}
 	startedAt time.Time
@@ -125,7 +125,7 @@ func (c *Client) MemberKind(ctx context.Context, person string) (string, error) 
 			return c.failureTTL()
 		}
 		return CacheTTL
-	})
+	}, nil)
 	if err != nil {
 		if c.kept != nil && Unanswered(err) {
 			return c.keptKind(ctx, person, err)
@@ -183,11 +183,27 @@ type PersonAnswer struct {
 // failure kept, as MemberKind does. A held answer the client could not keep is written again
 // before it is answered, and carries Unkept while no write takes it.
 func (c *Client) Person(ctx context.Context, person string) (PersonAnswer, error) {
+	return c.person(ctx, person, nil)
+}
+
+type personFlightBudget struct {
+	clock clock.Clock
+	age   time.Duration
+}
+
+// PersonForWatch lets a carried call join the person's current question until
+// it reaches maxAge, or until ctx ends, whichever is earlier. It starts no
+// second question and leaves the ordinary failure window in place for other readers.
+func (c *Client) PersonForWatch(ctx context.Context, person string, cclock clock.Clock, maxAge time.Duration) (PersonAnswer, error) {
+	return c.person(ctx, person, &personFlightBudget{clock: cclock, age: maxAge})
+}
+
+func (c *Client) person(ctx context.Context, person string, budget *personFlightBudget) (PersonAnswer, error) {
 	person = record.CanonicalLogin(person)
 	if person == "" {
 		return PersonAnswer{}, errors.New("projectaccess: a person's answer is asked of a person, and none was named")
 	}
-	answer, err := c.personAnswer(ctx, person, func(cachedPerson) time.Duration { return CacheTTL })
+	answer, err := c.personAnswer(ctx, person, func(cachedPerson) time.Duration { return CacheTTL }, budget)
 	switch {
 	case err != nil:
 		return PersonAnswer{}, err
@@ -217,8 +233,9 @@ func (c *Client) Person(ctx context.Context, person string) (PersonAnswer, error
 // older than failureTTL does not wait: a Dispatch that hangs holds its call open requestTimeout, so
 // without this every check in those ten seconds would wait its own bound; instead, once a call has
 // run failureTTL with no answer, later reads of that person, MemberKind's and the hold gate's
-// alike, answer errStillAsking at once, as a kept failure would, until the call settles.
-func (c *Client) personAnswer(ctx context.Context, person string, keep func(cachedPerson) time.Duration) (cachedPerson, error) {
+// alike, answer errStillAsking at once, as a kept failure would, until the call settles. A
+// carried call can instead wait out the original ask's budget (PersonForWatch).
+func (c *Client) personAnswer(ctx context.Context, person string, keep func(cachedPerson) time.Duration, budget *personFlightBudget) (cachedPerson, error) {
 	if isAskedNow(ctx) {
 		return c.personAnswerNow(ctx, person, keep)
 	}
@@ -237,23 +254,38 @@ func (c *Client) personAnswer(ctx context.Context, person string, keep func(cach
 		return cachedPerson{}, failed.err
 	}
 	flight, joined := c.flights[person]
-	switch {
-	case !joined:
+	var until time.Time
+	if !joined {
 		flight = &personFlight{done: make(chan struct{}), startedAt: c.now()}
 		c.flights[person] = flight
 		go c.askPerson(context.WithoutCancel(ctx), person, flight)
-	case c.now().Sub(flight.startedAt) >= ttl:
-		if answer := flight.observedHold; answer.pendingHoldSave {
-			c.mu.Unlock()
-			return answer, nil
+	} else {
+		limit := ttl
+		if budget != nil {
+			limit = budget.age
 		}
-		c.mu.Unlock()
-		return cachedPerson{}, fmt.Errorf("%w: dispatch has been asked about %s for over %s with no answer", errStillAsking, person, ttl)
+		age := c.now().Sub(flight.startedAt)
+		if age >= limit {
+			if answer := flight.observedHold; answer.pendingHoldSave {
+				c.mu.Unlock()
+				return answer, nil
+			}
+			c.mu.Unlock()
+			return cachedPerson{}, fmt.Errorf("%w: dispatch has been asked about %s for over %s with no answer", errStillAsking, person, limit)
+		}
+		if budget != nil {
+			until = budget.clock.Now().Add(limit - age)
+		}
 	}
 	hook := c.joined
 	c.mu.Unlock()
 	if joined && hook != nil {
 		hook()
+	}
+	if !until.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = budget.clock.WithDeadline(ctx, until)
+		defer cancel()
 	}
 	select {
 	case <-flight.done:

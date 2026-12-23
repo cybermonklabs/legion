@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -633,6 +634,117 @@ func TestACarriedCallsOwnValueReadDoesNotDelayTheHoldCut(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestACarriedCallCutsForATimelyReplyToAnOlderAsk(t *testing.T) {
+	t.Run("timely held reply", func(t *testing.T) { carriedCallWithOlderAsk(t, true) })
+	t.Run("no reply at the original ask deadline", func(t *testing.T) { carriedCallWithOlderAsk(t, false) })
+}
+
+func carriedCallWithOlderAsk(t *testing.T, timely bool) {
+	t.Helper()
+	refresh := time.Now()
+	start := refresh.Add(54*time.Second + 300*time.Millisecond)
+	wake := refresh.Add(56*time.Second + 490*time.Millisecond)
+	reply := refresh.Add(57*time.Second + 200*time.Millisecond)
+	askDeadline := start.Add(3 * time.Second)
+	nextWake := wake.Add(watchInterval - hold.DecisionBudget)
+	clk := clocktest.New(refresh.Add(15*time.Second - time.Millisecond))
+
+	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{holdPerson: projectaccess.MemberFull})
+	asked, release := make(chan struct{}), make(chan struct{})
+	answer := sync.OnceFunc(func() { close(release) })
+	defer answer()
+	var asks atomic.Int32
+	httpClient := &http.Client{Transport: conditionalRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if asks.Add(1) == 2 {
+			close(asked)
+			select {
+			case <-release:
+				if !timely {
+					return nil, context.DeadlineExceeded
+				}
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		}
+		return http.DefaultTransport.RoundTrip(r)
+	})}
+	client := projectaccess.New(dispatch.URL, dispatch.Account, httpClient)
+	client.UseClock(clk.Now)
+	client.Keep(storetest.Open(t), slog.New(slog.DiscardHandler), nil)
+	gate := hold.New(hold.Config{Access: client, Now: clk.Now, Clock: clk})
+	if got := gate.Decide(t.Context(), holdPerson); got.Kind != hold.Served {
+		t.Fatalf("the last saved answer before the watch: %+v, want served", got)
+	}
+	if kept, found, err := client.KeptHold(t.Context(), holdPerson); err != nil || !found || kept.Held {
+		t.Fatalf("saved fallback = %+v, found %t, error %v; want not held", kept, found, err)
+	}
+
+	clk.Set(wake.Add(-(watchInterval - hold.DecisionBudget)))
+	grants := newStalledGrants(0)
+	s := New(Options{Grants: grants, Hold: gate, Clock: clk})
+	info, chosen := carriedCall(heldConnection())
+	type decision struct {
+		code string
+		at   time.Time
+	}
+	cuts := make(chan decision, 1)
+	go s.watchCarried(t.Context(), info, httptest.NewRequest(http.MethodGet, "https://"+boundHost, nil), chosen, "test", cutMessage, func(cut *cutCall) {
+		cuts <- decision{cut.code, clk.Now()}
+	})
+	clk.AwaitArmedAt(t, "the airlock's wake at R+56.49s", wake)
+	clk.Set(start)
+	first := make(chan hold.Verdict, 1)
+	go func() { first <- gate.Decide(t.Context(), holdPerson) }()
+	testwait.Receive(t, "the older ask to reach Dispatch at R+54.3s", (<-chan struct{})(asked))
+
+	clk.Set(wake)
+	timers := clk.AwaitArmedWhere(t, "the watch to join the original ask or fall back and start a grant read", func(armed []time.Time) bool {
+		return deadlinesAt(armed, askDeadline) >= 2 || deadlinesAt(armed, nextWake) >= 2
+	})
+	fellBack := deadlinesAt(timers, nextWake) >= 2
+	if !timely {
+		if fellBack {
+			t.Fatal("the watch fell back before the original ask deadline")
+		}
+		clk.Set(askDeadline)
+		testwait.Receive(t, "the grant read when the original ask's deadline ends", (<-chan struct{})(grants.stalled))
+		if got := testwait.Receive(t, "the original ask to return on its saved answer", (<-chan hold.Verdict)(first)); got.Kind != hold.Served || asks.Load() != 2 {
+			t.Fatalf("the unanswered flight gave %+v after %d asks, want the saved not-held answer and one fresh ask", got, asks.Load())
+		}
+		t.Logf("the unanswered flight stopped delaying the watch at R+%s", clk.Now().Sub(refresh))
+		return
+	}
+	if fellBack {
+		testwait.Receive(t, "the grant read after falling back to the saved answer", (<-chan struct{})(grants.stalled))
+	}
+	clk.Set(reply)
+	dispatch.SetHeld(holdPerson, true)
+	// Let the same in-flight request answer; there is no second ask to Dispatch.
+	answer()
+	if got := testwait.Receive(t, "the original ask's held reply", (<-chan hold.Verdict)(first)); got.Kind != hold.Held {
+		t.Fatalf("the original ask got %+v at R+%s, want held before its 3s deadline", got, clk.Now().Sub(refresh))
+	}
+	if fellBack {
+		clk.Set(nextWake)
+	}
+	got := testwait.Receive(t, "the carried call's cut", (<-chan decision)(cuts))
+	if got.code != hold.CodeHeld || got.at.After(refresh.Add(60*time.Second)) || asks.Load() != 2 {
+		t.Fatalf("the watch cut with %s at R+%s after %d asks; want %s by R+60s using the one fresh ask",
+			got.code, got.at.Sub(refresh), asks.Load(), hold.CodeHeld)
+	}
+	t.Logf("the watch cut with %s at R+%s", got.code, got.at.Sub(refresh))
+}
+
+func deadlinesAt(armed []time.Time, at time.Time) int {
+	count := 0
+	for _, deadline := range armed {
+		if deadline.Equal(at) {
+			count++
+		}
+	}
+	return count
 }
 
 // TestACarriedCallsHoldCheckWhoseCallEndedWritesNoError: the hold check of a carried call

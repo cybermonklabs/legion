@@ -173,7 +173,7 @@ func New(cfg Config) *Gate {
 // A held answer, fresh or kept, is errHeld whatever deadline it carries. A not-held answer, fresh,
 // cached or kept, whose deadline is not after the gate's clock is errUncheckable, and so is
 // Dispatch's unavailable answer, whose deadline is its own as_of, whatever the gate's clock says.
-func (g *Gate) checkUntil(ctx context.Context, person string) (time.Time, error) {
+func (g *Gate) checkUntil(ctx context.Context, person string, carried bool) (time.Time, error) {
 	if g == nil {
 		return time.Time{}, nil
 	}
@@ -199,7 +199,13 @@ func (g *Gate) checkUntil(ctx context.Context, person string) (time.Time, error)
 		return g.unasked(ctx, person, errNoTimeToAsk)
 	}
 	askCtx, cancel := g.clock.WithTimeout(ctx, bound)
-	answer, err := g.access.Person(askCtx, person)
+	var answer projectaccess.PersonAnswer
+	var err error
+	if carried {
+		answer, err = g.access.PersonForWatch(askCtx, person, g.clock, askTimeout)
+	} else {
+		answer, err = g.access.Person(askCtx, person)
+	}
 	cancel()
 	switch {
 	case err == nil:
