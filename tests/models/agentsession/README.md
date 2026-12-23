@@ -182,8 +182,6 @@ Random simulation did not find this trace, before or after the fix's fault was p
 
 The patches in [`faults/`](faults/) change `protocol.qnt` or `agentsession.qnt`.
 
-The patches in [`proof-controls/`](proof-controls/) refute one preservation obligation each and one implication group. `//tests/models:agentsession_proof_controls_apply` checks that each mutation applies and leaves every registered fault patch applicable; the model command validates all fault patches before it runs an obligation.
-
 | Patch | Change | Refutes |
 | --- | --- | --- |
 | `start-without-fenced-write` | The executor writes `tool_started` without the lease fence. | `NoStartAfterNewerReconcile` |
@@ -201,6 +199,8 @@ The patches in [`proof-controls/`](proof-controls/) refute one preservation obli
 | `summary-drifts` | A model reply leaves the summary's `unseen` as it was. | `Agrees` |
 | `end-after-first-result` | The driver ends the turn as soon as the turn-ending call returns. | `endsTurnTwoResults` before the last result |
 | `extra-model-call` | The driver calls the model again after emitting `turn_ended`. | `endsTurnTwoResults` after the last result |
+
+Each patch in [`proof-controls/`](proof-controls/), applied alone, must make its own inductive obligation fail with a counterexample. The dedicated Job runs the solver for these controls. In CI, `//tests/models:agentsession_proof_controls_apply` checks only that each control applies and that every registered fault patch still applies afterward.
 
 Each of the twelve faults on a property also breaks `IndInv`.
 The runner applies each test-stage patch and reruns its named scripted run, which must fail.

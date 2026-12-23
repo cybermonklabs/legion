@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Check the CI proof mutations before starting any solver. A mutation must also leave every
-# registered fault patch applicable, since models run validates their context before proving.
+# Every proof-control patch must apply without breaking any registered fault patch's context.
 set -euo pipefail
 repo=$PWD
 model=tests/models/agentsession

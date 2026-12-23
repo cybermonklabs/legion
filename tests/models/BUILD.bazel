@@ -191,20 +191,20 @@ deadline_test(
     ],
 )
 
-step_test(
+# Fails when a proof-control patch cannot apply or invalidates a registered fault patch.
+deadline_test(
     name = "agentsession_proof_controls_apply",
     size = "small",
-    command = ["bash", "tests/models/agentsession/proof-controls-applies.sh"],
+    src = "agentsession/proof-controls-applies.sh",
     data = [
-        "agentsession/proof-controls-applies.sh",
         "manifest.json",
+        "//:bazel_pins",
     ] + glob([
         "agentsession/*.qnt",
         "agentsession/faults/*.patch",
         "agentsession/proof-controls/*.patch",
     ]),
     deadline = 30,
-    tags = ["no-sandbox"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
