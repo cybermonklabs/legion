@@ -506,3 +506,41 @@ func TestAKeptRunTakesTheAppIDItsRecordNamesInEitherOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestAKeptVerificationRunTakesTheLiveFoldedCorrection(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo, name = "acme/widgets", "Dispatch verification"
+	head := sha("a")
+	storeMarksHead(t, ctx, pool, repo, 7, head, "merged", "")
+	record := cistore.State{Owner: "acme", Repo: "Widgets", Number: "7", SHA: head, Checks: map[string]cistore.Check{
+		name: {Name: name, CheckRunID: 200, AppID: keptAppID, Status: "completed", Conclusion: "failure", Verification: true},
+		"unit": {Name: "unit", CheckRunID: 300, AppID: keptAppID, Status: "completed", Conclusion: "success",
+			ObservedAt: "2026-12-01T09:00:00Z"},
+	}}
+	keep := func() map[string]keptRun {
+		t.Helper()
+		if err := RecordMergedHeadCI(ctx, pool, repo, 7, head, record, mergedHeadSourceSettlement); err != nil {
+			t.Fatal(err)
+		}
+		return keptRuns(t, ctx, pool, head)
+	}
+	before := keep()
+	corrected := record.Checks[name]
+	corrected.Conclusion, corrected.ObservedAt = "success", "2026-12-01T09:10:00Z"
+	record.Generation++
+	record.Checks[name] = corrected
+	delete(record.Checks, "unit")
+	after := keep()
+	if got := after[name]; got.conclusion != "success" || got.observedAt != corrected.ObservedAt {
+		t.Errorf("kept result = %+v, want the live success of the same run", got)
+	}
+	if after["unit"] != before["unit"] {
+		t.Errorf("the unrelated run was changed: %+v", after["unit"])
+	}
+	corrected.CheckRunID--
+	record.Checks[name] = corrected
+	if got := keep()[name]; got != after[name] {
+		t.Errorf("an older run replaced the archived one: %+v", got)
+	}
+}
