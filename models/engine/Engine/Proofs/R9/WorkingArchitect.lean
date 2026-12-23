@@ -105,11 +105,11 @@ theorem firstUnansweredWaitWasPermitted (r : Runner Original) (boot : Boots r) {
 
 /-- A native architect debt advances to an actual submission, replacement,
 permitted wait, or the selected fence of its native decider. -/
-theorem architectOwedReachesExactExit (r : Runner Original) (input : InputTrace) (boot : Boots r)
+theorem architectOwedReachesExactArchitectExit (r : Runner Original) (input : InputTrace) (boot : Boots r)
     (service : Temporal r) {limits : Limits} (config : (r.state 0).native.limits = some limits)
     (n : Nat) (key : EscalationKey) (owed : ArchitectOwed (r.state n) key)
     (joint : JointLaunchAvailability r (project r input) (.architect key)) :
-    ∃ m ≥ n, (∃ id ticket, ticket.key = key ∧ SubmittedStart r (project r input) m id ticket) ∨
+    ∃ m ≥ n, (∃ id ticket, ticket.key = key ∧ ticket.role = .architect ∧ SubmittedStart r (project r input) m id ticket) ∨
       IssueReplaced r m key ∨
       (∃ ask, CurrentWait (r.state m) key ask ∧ (world (r.state m)).dispatch.personAnswers ask = none) ∨
       ∃ old, DutyFenceAt r key.issue old m := by
@@ -139,8 +139,8 @@ theorem architectOwedReachesExactExit (r : Runner Original) (input : InputTrace)
   have owns := R9A.stableModeEpochKeepsNativeOwnership r config n key initial owed.2.2 current sameMode
   have idle (m : Nat) (later : n ≤ m) : ¬ LiveOrReplacing (world (r.state m)) key := by
     intro live
-    obtain ⟨j, after, id, ticket, exactKey, _, written⟩ := R9A.newLiveArchitectHasStart r boot n m key later owed.2.1 live
-    exact absent ⟨j, after, Or.inl ⟨id, ticket, exactKey,
+    obtain ⟨j, after, id, ticket, exactKey, exactRole, written⟩ := R9A.newLiveArchitectHasStart r boot n m key later owed.2.1 live
+    exact absent ⟨j, after, Or.inl ⟨id, ticket, exactKey, exactRole,
       R9A.writtenStartWasSubmitted r (project r input) limits config j id ticket written⟩⟩
   have slot (m : Nat) (later : n ≤ m) : (fleet (r.state m)).hasAdmittedSlot key := by
     obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le later
@@ -148,14 +148,28 @@ theorem architectOwedReachesExactExit (r : Runner Original) (input : InputTrace)
     induction d with
     | zero => exact ⟨res, held, belongs, grant⟩
     | succ d prior => exact currentAdmittedSlotStays r boot (n + d) key (current _ (by omega)) prior
-  obtain ⟨m, later, launch, ticket, same, _, submitted⟩ :=
+  obtain ⟨m, later, launch, ticket, same, role, submitted⟩ :=
     persistentArchitectOwedSubmits r input boot service config n key joint (by
       intro m later
       obtain ⟨row, known, belongs, active⟩ := current m later
       obtain ⟨res, held, exactKey, grant⟩ := slot m later
       exact ⟨⟨row, res, held, exactKey, known, belongs.symm, active, noWait m later, grant⟩, idle m later, owns m later⟩)
-  exact absent ⟨m, later, Or.inl ⟨launch, ticket, same, submitted⟩⟩
+  exact absent ⟨m, later, Or.inl ⟨launch, ticket, same, role, submitted⟩⟩
 
+theorem architectOwedReachesExactExit (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (service : Temporal r) {limits : Limits} (config : (r.state 0).native.limits = some limits)
+    (n : Nat) (key : EscalationKey) (owed : ArchitectOwed (r.state n) key)
+    (joint : JointLaunchAvailability r (project r input) (.architect key)) :
+    ∃ m ≥ n, (∃ id ticket, ticket.key = key ∧ SubmittedStart r (project r input) m id ticket) ∨
+      IssueReplaced r m key ∨
+      (∃ ask, CurrentWait (r.state m) key ask ∧ (world (r.state m)).dispatch.personAnswers ask = none) ∨
+      ∃ old, DutyFenceAt r key.issue old m := by
+  obtain ⟨m, after, start | exit⟩ := architectOwedReachesExactArchitectExit r input boot service config n key owed joint
+  · obtain ⟨id, ticket, belongs, _, submitted⟩ := start
+    exact ⟨m, after, Or.inl ⟨id, ticket, belongs, submitted⟩⟩
+  · exact ⟨m, after, Or.inr exit⟩
+
+#print axioms architectOwedReachesExactArchitectExit
 #print axioms architectOwedReachesExactExit
 #print axioms persistentArchitectOwedSubmits
 #print axioms architectRetryRowUnchanged
