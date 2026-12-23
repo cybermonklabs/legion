@@ -294,9 +294,12 @@ def _aggregates():
         visibility = ["//visibility:public"],
     )
 
-    # A go.mod of this package below its own directory starts a Go module of its own, whose
-    # packages are in neither this package's go_tree nor its go_archive_tree; a subpackage that
-    # holds a go.mod gives nothing through its go_subtree or its go_archive_subtree.
+    # A go.mod below this package's directory starts a Go module of its own. A subpackage that
+    # holds one, or lies below one, gives this package's go_tree and go_archive_tree nothing through
+    # its go_subtree or go_archive_subtree. A package of such a module still reaches them as the
+    # source or archive of a package here that imports it (go_tree_srcs, an archive's imports), and
+    # go_files' glob, which stops at no go.mod, takes the Go files of one in this package's own
+    # directories.
     modules = [path[:-len("go.mod")] for path in native.glob(["**/go.mod"], allow_empty = True) if path != "go.mod"]
     go_below = [sub for sub in below if not [module for module in modules if sub.startswith(module)]]
     module_root = native.glob(["go.mod"], allow_empty = True)

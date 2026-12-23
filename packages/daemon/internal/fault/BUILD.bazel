@@ -55,6 +55,10 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":fault_export_data",  # keep
         "//packages/daemon:go_tree",  # keep
+        # Each module's go.mod: the inventory stops at a directory that holds one, as go list ./...
+        # does, so the nested module stockgit, whose source reaches the test's tree through
+        # internal/workspace's import, is left out only while its go.mod is there too.
+        "//:go_work",  # keep
     ],
     embed = [":fault"],
     env = {"LEGION_TEST_GO_EXPORT_DATA": "$(rlocationpath :fault_export_data)"},  # keep
