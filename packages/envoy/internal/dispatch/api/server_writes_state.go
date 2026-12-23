@@ -74,11 +74,6 @@ type serverWriteState struct {
 	// builds leaves it, calls nothing. Only a test sets it, to make another writer's write between
 	// two steps of one call.
 	statusChangeAfterStep func(ctx context.Context, step int)
-	// afterMentionCopyRule is called inside a comment mention's send once its copy rule answered
-	// that the send waits for no earlier event, before the re-check of its claim
-	// (deliverResolvedCommentMention); nil, which every server the deployment builds leaves it,
-	// calls nothing. Only a test sets it, to commit a delete of the comment while the copy rule runs.
-	afterMentionCopyRule func()
 	// deleteLeavesSettlement has the delete of a comment whose pending insert suggestion it
 	// rejects leave the document's next version to the settlement the reject arms, as the delete
 	// did before it wrote that version itself (deleteCommentAs, docs.SettleVersion); false, which
