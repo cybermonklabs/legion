@@ -13,6 +13,10 @@ def row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
 def ask : PersonAsk := ⟨key, 4, .workDecision 7⟩
 private def e (label : V6.Event) : TimedFleet.Event := .base (.engine (.engine label))
 
+theorem waitCoreEvent (label : V6.Event) : e label = .base (.engine (.engine label)) := rfl
+
+#print axioms waitCoreEvent
+
 private def update (s : RuleRunner.State) (label : V6.Event) (w : World) : RuleRunner.State :=
   let f := { s.fleet with fleet := { fleet s with engine := { (fleet s).engine with world := w } } }
   { s with fleet := f, native := s.native.captureFleet s.fleet (e label) f }

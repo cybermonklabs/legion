@@ -26,7 +26,8 @@ local macro "normalize_answer_wire" : tactic =>
 local macro "prove_answer_wire" : tactic =>
   `(tactic| (normalize_answer_wire; constructor <;>
     simp [nativeInputAt, Input.isNativeIntake, timedEvent, NativeDuties.Event.timedEvent,
-      RuleRunner.Event.capturedFleet, DispatchCommand, answerScript, unansweredScript, FiniteInputs.launchVerdictLabel] <;>
+      RuleRunner.Event.capturedFleet, DispatchCommand, answerScript, unansweredScript, waitCoreEvent,
+      FiniteInputs.launchVerdictLabel] <;>
     first
     | (intro typedIntake typed same; subst typedIntake <;> exact typed)
     | (refine ⟨6, ?_, ?_⟩ <;> first | omega | rfl)
@@ -79,14 +80,21 @@ private theorem wireRun (merge : OpaqueMerge.State) (bad : Bool) : FitsInputs (w
   · obtain ⟨k, rfl⟩ : ∃ k, n = 18 + k := ⟨n - 18, by omega⟩
     have quiet : answerScript (18 + k) = none := by
       simp [answerScript, show ¬ 18 + k < 13 by omega, show 18 + k ≠ 13 by omega, show 18 + k ≠ 16 by omega]
-    simpa [wakeRetryRun] using wakeTailWire merge bad answerScript k (18 + k) quiet _
+    have ownerEq : (wakeRetryRun merge bad).owner (18 + k) = (wakeRetryTail merge bad).owner k :=
+      Prefix.joinOwnerAtTail _ _ rfl fence rfl k
+    have eventEq : (wakeRetryRun merge bad).event (18 + k) = (wakeRetryTail merge bad).event k :=
+      Prefix.joinEventAtTail _ _ rfl fence rfl k
+    have senderEq : (wakeRetryRun merge bad).senderEvent (18 + k) = (wakeRetryTail merge bad).senderEvent k :=
+      Prefix.joinSenderEventAtTail _ _ rfl fence rfl k
+    rw [ownerEq, eventEq, senderEq]
+    exact wakeTailWire merge bad answerScript k (18 + k) quiet _
 
 private theorem readyAt {n id : Nat} (arrived : answerScript n = some (.ready id)) : n = 6 ∧ id = 3 := by
   unfold answerScript at arrived
   by_cases early : n < 13
   · simp only [early, ite_true] at arrived
     rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
-      first | omega | (cases arrived; exact ⟨rfl, rfl⟩)
+      first | omega | (cases arrived <;> exact ⟨rfl, rfl⟩)
   · simp only [early, ite_false] at arrived
     split at arrived
     · cases arrived
