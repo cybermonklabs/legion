@@ -357,7 +357,10 @@ with_tools_test(
         ":forced_order_linked_binaries",
         "//bazel/go:test2json",
     ],
-    env = {"GO_TEST_TIMEOUT": "10m"},
+    env = {
+        "FORCED_ORDER_MAY_SKIP": "TestForcedOrderACreateByStartSequenceWaitsForEveryCopyOfTheStream",
+        "GO_TEST_TIMEOUT": "10m",
+    },
     services = ["postgres"],
     shard_count = 8,
     tags = [
@@ -384,7 +387,7 @@ with_tools_test(
         "//bazel/go:test2json",
     ],
     env = {
-        "FORCED_ORDER_MAY_SKIP": "TestForcedOrderHoldsAVoteRequestBeforeACopyOfTheGroupJudgesIt",
+        "FORCED_ORDER_MAY_SKIP": "TestForcedOrderACreateByStartSequenceWaitsForEveryCopyOfTheStream TestForcedOrderHoldsAVoteRequestBeforeACopyOfTheGroupJudgesIt",
         "GO_TEST_TIMEOUT": "10m",
     },
     shard_count = 4,

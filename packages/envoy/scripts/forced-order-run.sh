@@ -44,9 +44,7 @@ run_case() {
   fi
   if ! jq -es --arg name "$name" --arg may_skip " ${FORCED_ORDER_MAY_SKIP:-} " '
     any(.[]; .Test == $name and
-      (.Action == "pass" or
-       (.Action == "skip" and ($name == "TestForcedOrderACreateByStartSequenceWaitsForEveryCopyOfTheStream"
-         or ($may_skip | contains(" " + $name + " "))))))
+      (.Action == "pass" or (.Action == "skip" and ($may_skip | contains(" " + $name + " ")))))
   ' "$events" >/dev/null; then
     echo "FAIL $import_prefix/$path ($name did not pass)" >&2
     return 1
