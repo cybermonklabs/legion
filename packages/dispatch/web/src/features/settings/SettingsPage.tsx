@@ -15,6 +15,7 @@ import { ArchitectureSourcesSection } from "./ArchitectureSourcesSection";
 import { settingsSectionGap } from "./classes";
 import { GitHubAccountSection } from "./GitHubAccountSection";
 import { LegionDaemonsSection } from "./LegionDaemonsSection";
+import { MembersSection } from "./MembersSection";
 import { ProjectsSection } from "./ProjectsSection";
 
 /** The id an address's `#` part names, or `undefined` for none and for a part that is no valid
@@ -34,7 +35,8 @@ function fragmentId(hash: string): string | undefined {
  *
  * 1. Heading: the page's title and the one line that says what it holds.
  * 2. Projects (`ProjectsSection`).
- * 3. GitHub account (`GitHubAccountSection`), then agent tokens (`AgentTokensSection`).
+ * 3. Members (`MembersSection`), GitHub account (`GitHubAccountSection`), then agent tokens
+ *    (`AgentTokensSection`).
  * 4. Live grants and Sign-ins (`GrantsSection`, `SignInsSection`), drawn only on a Dispatch with
  *    a secrets broker; a Dispatch without one has nothing for them to list.
  * 5. Architecture sources (`ArchitectureSourcesSection`).
@@ -106,6 +108,7 @@ export function SettingsPage(): ReactNode {
       </header>
       <div className={settingsSectionGap}>
         <ProjectsSection />
+        <MembersSection />
         <GitHubAccountSection />
         <AgentTokensSection />
         {credentialsAvailable.isPending || credentialsAvailable.data === null ? null : (

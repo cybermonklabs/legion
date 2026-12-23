@@ -671,6 +671,16 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/issues",
     },
     {
+      // A build from before the Access tab renders its not-found page at this address.
+      route: "/projects/:key/access",
+      shows: (page) => [
+        page
+          .getByRole("heading", { exact: true, name: "People on the access list" })
+          .or(heading(page, "Page not found")),
+      ],
+      url: "/projects/CORE/access",
+    },
+    {
       route: "/projects/:key/documents",
       shows: (page) => [
         page.locator("#project-documents-panel").getByRole("listitem", { name: "handbook.md" }),

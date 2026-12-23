@@ -75,17 +75,30 @@ const shellHandlers: RequestHandler[] = [
   http.get("/auth/whoami", () =>
     Response.json({ code: "NO_IDENTITY", error: "no identity" }, { status: 401 })
   ),
-  // Settings reads the scopes Dispatch says the signed-in person's own credential holds, and offers
-  // Set P0 and Create issues boxes only where they name those scopes, so every test that renders
-  // Settings makes this read without being about scopes. The answer is the server's own for a
-  // person at a browser, who holds every scope of a person's own credential. A test about an
-  // older build, a read still out, or a failed read answers this route itself.
   http.get("/api/v1/whoami", () =>
     Response.json({
       kind: "user",
       login: "alice",
       scopes: ["person", "approve", "p0", "issue-create"],
     } satisfies WhoamiUser)
+  ),
+  // Settings and the project access panel use this caller's membership and scopes.
+  http.get("/api/v2/me", () =>
+    Response.json({
+      kind: "user",
+      person: "alice",
+      scopes: ["person", "approve", "p0", "issue-create"],
+      member_kind: "full",
+      cut: null,
+      project: null,
+      project_scope: null,
+      service: null,
+      session: null,
+      sign_in_required: false,
+    })
+  ),
+  http.get("/api/v2/members", () =>
+    Response.json({ code: "ADMIN_REQUIRED", error: "Administrator required" }, { status: 403 })
   ),
   http.get("/api/v1/agents", () => Response.json([])),
   // Every page that draws an agent's name reads the states of the sessions and roles it draws

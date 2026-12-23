@@ -76,6 +76,7 @@ export const PROJECT_TABS = [
   "documents",
   "delivery",
   "pipeline",
+  "access",
 ] as const;
 export type ProjectTab = (typeof PROJECT_TABS)[number];
 export type ProjectDocumentRoute = Extract<ProjectRoute, { kind: "document" }>;
