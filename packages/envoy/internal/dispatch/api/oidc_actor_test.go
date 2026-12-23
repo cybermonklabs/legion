@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -38,9 +39,11 @@ func (ti *serviceTokenIssuer) mint(t *testing.T, audience string) string {
 	return ti.Mint(t, ti.signing, ti.Claims(serviceTokenSubject, audience))
 }
 
+// verifier arms the set's discovery and key reads at the test's give-up (testwait.BoundArm), so a
+// slow runner is not taken for an issuer that never answered.
 func (ti *serviceTokenIssuer) verifier(t *testing.T) *oidc.VerifierSet {
 	t.Helper()
-	return oidc.NewVerifierSet([]oidc.NamedIssuer{{URL: ti.URL()}}, serviceTokenAudience)
+	return oidc.NewVerifierSet([]oidc.NamedIssuer{{URL: ti.URL()}}, serviceTokenAudience, oidc.WithWaitArm(testwait.BoundArm(t)))
 }
 
 func seedServiceTokenIssue(t *testing.T, handler http.Handler) string {
