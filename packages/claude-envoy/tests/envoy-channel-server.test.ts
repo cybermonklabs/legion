@@ -451,6 +451,8 @@ async function paneSendHarness(
   const takeLanded = Promise.withResolvers<void>()
   /** Per router, in the order the session built them, whoever waits for its next `idle` call. */
   const idleWaiters: (() => void)[][] = []
+  /** Each router's recovery entry, in the order the session built them. */
+  const recoveryEntries: (() => Promise<void>)[] = []
   const notifier = {
     async notification(notification: ChannelNotification): Promise<"taken"> {
       switch (writes.push(notification)) {
@@ -586,6 +588,7 @@ async function paneSendHarness(
                   session: claude,
                 })
           const index = idleWaiters.push([]) - 1
+          recoveryEntries.push(() => router.recover())
           return {
             ...router,
             idle() {
@@ -617,6 +620,11 @@ async function paneSendHarness(
         return promise
       },
       modCalls,
+      /** Resolves once the recovery pass each router of the session runs has ended: `recover` joins
+       *  a pass still running, as the start's and its first heartbeat's may be, or runs one more. */
+      passesEnded: async (): Promise<void> => {
+        await Promise.all(recoveryEntries.map((recover) => recover()))
+      },
       move,
       nats,
       pictureReads,
@@ -712,6 +720,9 @@ for (const host of ["Claude Code", "Codex"] as const) {
       })
       const replayFile = replayStateFile(rig.stateDirectory, recipient)
       try {
+        // The start's recovery pass and its first heartbeat's end before the first frame, so
+        // neither finds that frame's reservation: each recovery counted below is a frame's own.
+        await rig.passesEnded()
         relayed(rig.nats, 1, first)
         expect(await rig.nats.settled("_INBOX.1")).toBe("nak")
         expect(rig.writes).toEqual([])
