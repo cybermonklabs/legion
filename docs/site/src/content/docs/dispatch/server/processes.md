@@ -220,7 +220,6 @@ What the two processes share, and what each keeps to itself:
   Either way it runs before granting fallback project owners, and a step-off process runs it before starting the events outbox or serving HTTP.
   It then records its end for the release build in `release_pass_receipts`, and a step-on process's `/readyz` names `pass parent-status-repair` until that receipt is recorded.
   A step-on process listens before it opens the database: its readiness gate serves only `/livez`, `/readyz` and `/metrics` until the receipt is recorded and the registry of live servers admits the process, and it starts the events outbox and its background loops only once both hold, some (the boot repairs, the decisions step, the search index build, the meaning vector partitions and index build, the display tree fill, the event store's ClickHouse migrations and the `server.started` announcer below) only after the gate opens.
-  Among those background loops are the typed histories' fills (`store.RunHistoryFills`): with the step on as with it off, neither `envoy-dispatch migrate` nor the readiness gate runs or waits for one ([Reads at a past time](/legion/dispatch/server/reads-at-a-past-time/)).
   A step-on process runs the repair again once its readiness gate has opened, as a one-shot boot repair under the lease `parent-status-repair-once-ready` (`bootRepairJobs` in `cmd/dispatch/boot_repairs.go`).
   During a roll that adds a project, a process of the earlier list can still close a newly listed issue over an open one until it stops; the next start or migrate run repairs it.
   With the step off, the optional profiler, the NATS stream presence loop and receipt-stream checkpoint work can already be running during repair.
@@ -236,6 +235,8 @@ What the two processes share, and what each keeps to itself:
   A stop during the repair exits a step-off boot cleanly; `envoy-dispatch migrate` sets no signal handler, so the signal ends it at once with its run unfinished, and the next run repairs again.
   A step-on process's repair after its gate opens logs a failed reopen and tries again on the boot repairs' backoff, without leaving the process unready.
   With no projects listed, the repair reads and writes nothing, records no receipt, and readiness does not wait for one.
+
+- The typed histories' fills (`store.RunHistoryFills`) are background loops of every process: with `DISPATCH_MIGRATE_STEP` on as with it off, neither `envoy-dispatch migrate` nor the readiness gate runs or waits for one ([Reads at a past time](/legion/dispatch/server/reads-at-a-past-time/)).
 
 - The delivery live hub, the event-stream relay and the events outbox run in every process, each on a `LISTEN` connection of its own (`api/delivery_live_hub.go`, `api/event_stream_relay.go`, `outbox/lease.go`), and the [document rooms' room sync](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/room_sync.go) shares the process's listener hub with the [woken loops](/legion/dispatch/server/background-loops/).
   Each process serves its own browser sockets - each page's `GET /ws/live` socket, every SSE stream, every live document - so each needs the notifications and the recomputed views for them, and sharing them would need a cache across the processes.

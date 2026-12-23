@@ -90,20 +90,22 @@ func TestTheTriggerMigrationsTouchOnlyWhatTheyMustLock(t *testing.T) {
 var historyCreated = regexp.MustCompile(`(?is)\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?(?:public\.)?([a-z_][a-z0-9_]*_history)\b`)
 
 // A history's rows come from its trigger and from its fill, which runs in the background and never
-// in a migration, so no deploy waits on a copy of the event log. So no migration but the one that
+// in a migration, so no deploy waits on a copy of the event log. So no migration but one that
 // creates a *_history table names it among the tables it touches (pgmigrate.TouchedTables), as an
-// insert into it would. TouchedTables reads no function body and no do block, so a copy written in
-// one is the reviewer's to find.
+// insert into it would: the file that creates it, and a baseline that covers that file and so
+// creates it too. TouchedTables reads no function body and no do block, so a copy written in one
+// is the reviewer's to find.
 func TestNoMigrationWritesAHistoryTable(t *testing.T) {
 	t.Parallel()
 	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
 	if err != nil {
 		t.Fatal(err)
 	}
-	creators := map[string]string{}
+	creators := map[string][]string{}
 	for _, migration := range migrations {
 		for _, match := range historyCreated.FindAllStringSubmatch(pgmigrate.WithoutComments(migration.SQL), -1) {
-			creators[strings.ToLower(match[1])] = migration.Name
+			table := strings.ToLower(match[1])
+			creators[table] = append(creators[table], migration.Name)
 		}
 	}
 	for _, entity := range HistoryEntities {
@@ -116,9 +118,9 @@ func TestNoMigrationWritesAHistoryTable(t *testing.T) {
 			if !strings.HasSuffix(table, "_history") {
 				continue
 			}
-			if creator := creators[table]; creator != migration.Name {
+			if !slices.Contains(creators[table], migration.Name) {
 				t.Errorf("%s touches %s, which %s creates: a history's rows come from its trigger and its background fill, never from a migration",
-					migration.Name, table, cmp.Or(creator, "no migration"))
+					migration.Name, table, cmp.Or(strings.Join(creators[table], " and "), "no migration"))
 			}
 		}
 	}

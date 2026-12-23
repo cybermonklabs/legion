@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -66,7 +67,7 @@ func TestTheTaskProgressWorkerHooksSteerTheServicesWorker(t *testing.T) {
 	var database *store.Store
 	handler, _ := newInteractionHandler(t, func(opened *store.Store) docs.API {
 		database = opened
-		service = docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, TestHooks: true})
+		service = docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Settle: time.Hour, TestHooks: true})
 		shutDownAtEnd(t, service)
 		return service
 	}, func(input *DepsInput) { input.TestHooksEnabled = true })

@@ -104,14 +104,16 @@ init=$dir/data.init
 log=${LEGION_TESTPG_LOG:-$dir/server.log}
 superuser=$(id -un)
 
-# max_connections is what the server allows: testlimits.FullSizeServerConnections
-# (packages/envoy/internal/dispatch/testlimits), eight Dispatch test processes at production's
-# pool sizes, each with the test hooks' listener, and the suite's own clients, plus the 3 slots
-# Postgres reserves for superusers by default, since this script leaves
-# superuser_reserved_connections at its default. A shell script cannot read the Go constant, so it
-# holds the sum. So testlimits.PoolBudget leaves each process at production's pool sizes, and the
-# rows that need them (requireProductionPools,
-# packages/envoy/cmd/dispatch/connection_ceiling_test.go) run here.
+# max_connections is what the server allows: testlimits.ServerConnections
+# (packages/envoy/internal/dispatch/testlimits), eight Dispatch processes at production's pool
+# sizes and the suite's own clients, plus the 3 slots Postgres reserves for superusers by default,
+# since this script leaves superuser_reserved_connections at its default. A shell script cannot
+# read the Go constant, so it holds the sum.
+# A test process also holds the test hooks' listener, so this is less than
+# testlimits.FullSizeServerConnections plus the reserve: here requireConnectionCeiling
+# (packages/envoy/cmd/dispatch/connection_ceiling_test.go) answers each start a connection budget
+# (testlimits.PoolBudget), and the rows that need production's pool sizes refuse by name
+# (requireProductionPools).
 max_connections=1063
 
 # printf, not echo: dash's echo reads a backslash sequence in its text, and a message may name a
@@ -442,7 +444,7 @@ start() {
 		# new process for connection: …` instead. So a connect the server forked for and then
 		# failed leaves lines, a connect whose fork failed leaves that one line, and a connect
 		# with neither never reached the postmaster: a burst past the listen queue, which is
-		# 2 x max_connections = 2094, capped by gVisor's somaxconn at 1024, is dropped by the
+		# 2 x max_connections = 2126, capped by gVisor's somaxconn at 1024, is dropped by the
 		# network stack with no server line. Measured 2026-11-17: some such connects ended in
 		# EOF, which libpq reports as `server closed the connection unexpectedly`, and the rest
 		# hung until the client's timeout. The cost, measured the same day, is about 350 bytes

@@ -340,10 +340,13 @@ func waitUntilIdle(drained <-chan struct{}, pools processPools, bounds silenceBo
 // with no deadline - and a close waits for every connection in use to come back. So the close
 // waits by waitUntilIdle's rule: for as long as the database answers, and no longer once
 // silentProbes probes in a row have failed with no connection taken back meanwhile, when Dispatch
-// exits with the close still waiting. bounds times those probes and the pause before each, on
-// bounds.clock, as it does waitUntilIdle's. At the serving exit deadline the lease pool's close
-// detaches sessions held by cancelled lease callbacks (store.LeaseCallers.Close), but every close
-// still joins ordinary connections.
+// exits with the close still waiting. The health probe's close, the worker's last, also joins the
+// retirements of failed health connections (healthProbe.Close), which nothing else bounds; the
+// probes it refuses meanwhile fail, so a retirement that outlasts silentProbes of them is not
+// waited for either. bounds times those probes and the pause before each, on bounds.clock, as it
+// does waitUntilIdle's. At the serving exit deadline the lease pool's close detaches sessions held
+// by cancelled lease callbacks (store.LeaseCallers.Close), but every close still joins ordinary
+// connections.
 func closePool(pools processPools, bounds silenceBounds) {
 	closed := make(chan struct{})
 	// Per-process shutdown worker.
@@ -362,13 +365,13 @@ func closePool(pools processPools, bounds silenceBounds) {
 		}
 		owners.Wait()
 		pools.shared.Close()
+		pools.health.Close()
 	}()
 	silent := silence{bounds: bounds}
 	for {
 		before := pools.use()
 		select {
 		case <-closed:
-			pools.health.Close()
 			return
 		case <-bounds.clock.After(bounds.pause):
 		}

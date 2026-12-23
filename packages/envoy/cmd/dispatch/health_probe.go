@@ -13,6 +13,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// healthPoolSize bounds the connections the health probe uses (healthPurpose). The probe answers
+// one question - is Postgres reachable, and at which schema - and asks it on a connection nothing
+// else can take, so one is not a ration but the whole design.
+const healthPoolSize = 1
+
+// healthPurpose is the health probe's pool (healthProbe), which /healthz, /readyz, the boot's
+// probe before this process joins the registry and shutdown's probes read through. The server
+// declares one per process and closes it last, once the shared pool has closed, so the probe
+// answers for as long as that close waits. Its connections name themselves dispatch-health in
+// pg_stat_activity, so a reader of the database's sessions, and a test's proxy that holds the
+// probe by name, tells the probe from a request. It sends no ping when a connection is taken
+// (NoAcquirePing): each probe runs its own statement at once and retires a connection that
+// failed it itself (healthProbe.run), where a ping that failed inside Acquire would be destroyed
+// by pgxpool with no caller able to close its socket.
+var healthPurpose = store.Purpose{Name: "health probe", Size: healthPoolSize, ApplicationName: "dispatch-health", NoAcquirePing: true}
+
 // healthProbeTimeout bounds the health probe's own wait, dial and query together, and owns the
 // argument for why the probe is bounded at all. Every prober treats silence as a dead process:
 // the ALB fails a poll at five seconds and three consecutive failures replace the task,
@@ -80,25 +96,23 @@ func newHealthProbe(base *store.Pool) *healthProbe {
 	return &healthProbe{pool: store.NewPurposePool(base, healthPurpose)}
 }
 
-// SchemaVersion reports the highest schema migration Postgres has applied, read within
-// healthProbeTimeout; the read is the reachability probe too, so an error means the database did
-// not answer. The version is read from schema_migrations on every call rather than remembered from
-// this process's own migrations, so it reports what the database holds: a deploy check compares it
-// with the highest migration in the commit the image was built from. It answers for as long as the
-// probe is open, so shutdown, which closes it after the shared pool, can tell, while the shared
-// pool's close waits for the connections still in use, a database still finishing work from one
-// that has stopped answering; once the probe is closed it refuses (store.ErrPoolClosed).
-func (h *healthProbe) SchemaVersion(ctx context.Context) (int, error) {
-	return h.SchemaVersionOn(ctx, clock.Real())
-}
-
-// SchemaVersionOn is SchemaVersion with healthProbeTimeout armed on c, for a caller whose own
-// waits run on a clock a test moves, such as a shutdown that counts failed probes toward its
-// decision to exit and whose test ends each probe by moving a clocktest.Fake to the bound. The
-// bound is the read's, armed on c alone with no wall-clock bound beneath it, so a read on a fake
-// ends when the test moves the fake there and never because the test was slow to: on a fake, the
-// read's context reports no deadline of its own. It is not a cold dial's: pgxpool's two-minute
-// ConnectTimeout bounds a dial on the wall clock (healthProbeTimeout). A nil c is clock.Real.
+// SchemaVersionOn reports the highest schema migration Postgres has applied, read within
+// healthProbeTimeout armed on c; the read is the reachability probe too, so an error means the
+// database did not answer. The version is read from schema_migrations on every call rather than
+// remembered from this process's own migrations, so it reports what the database holds: a deploy
+// check compares it with the highest migration in the commit the image was built from. It answers
+// for as long as the probe is open, so shutdown, which closes it after the shared pool, can tell,
+// while the shared pool's close waits for the connections still in use, a database still
+// finishing work from one that has stopped answering; once the probe is closed it refuses
+// (store.ErrPoolClosed).
+//
+// c is the clock of a caller whose own waits run on a clock a test moves, such as a shutdown that
+// counts failed probes toward its decision to exit and whose test ends each probe by moving a
+// clocktest.Fake to the bound. The bound is the read's, armed on c alone with no wall-clock bound
+// beneath it, so a read on a fake ends when the test moves the fake there and never because the
+// test was slow to: on a fake, the read's context reports no deadline of its own. It is not a
+// cold dial's: pgxpool's two-minute ConnectTimeout bounds a dial on the wall clock
+// (healthProbeTimeout). A nil c is clock.Real.
 func (h *healthProbe) SchemaVersionOn(ctx context.Context, c clock.Clock) (int, error) {
 	return h.SchemaVersionOnBy(ctx, c, clock.Deadline{})
 }
@@ -121,15 +135,16 @@ func (h *healthProbe) SchemaVersionOnBy(ctx context.Context, c clock.Clock, d cl
 	return h.readSchemaVersion(ctx, pool)
 }
 
-// SchemaVersionWithin is SchemaVersion with a bound the caller names, for the one caller whose
-// read is not the serving process's: it reads the highest schema migration Postgres has applied,
-// within bound, and an error means the database did not answer. healthProbeTimeout is argued for
-// a warm process - /healthz runs every few seconds on a connection the health pool already holds
-// open - and it must stay tight, because the probers that read a slow answer as a dead process are
-// tighter still. The boot's first probe (registry.go) is the opposite case: the health pool opens
-// on its first read (store.PurposePool.Open), so that read always pays a fresh dial, and two
-// seconds bounds the query where it has to bound the dial as well. A caller that is always cold
-// names a bound that covers one.
+// SchemaVersionWithin is SchemaVersionOn on the wall clock with a bound the caller names, for the
+// one caller whose read is not the serving process's: it reads the highest schema migration
+// Postgres has applied, within bound, and an error means the database did not answer.
+// healthProbeTimeout is argued for a warm process - /healthz runs every few seconds on a
+// connection the health pool already holds open - and it must stay tight, because the probers
+// that read a slow answer as a dead process are tighter still. The boot's first probe
+// (registry.go) is the opposite case: the health pool opens on its first read
+// (store.PurposePool.Open), so that read always pays a fresh dial, and two seconds bounds the
+// query where it has to bound the dial as well. A caller that is always cold names a bound that
+// covers one.
 func (h *healthProbe) SchemaVersionWithin(ctx context.Context, bound time.Duration) (int, error) {
 	pool, err := h.pool.Open()
 	if err != nil {

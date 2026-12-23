@@ -297,7 +297,7 @@ func tracedTaskProgressService(t *testing.T, database *store.Store) (*Service, *
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
 	fake := clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
 	_, logger := testLogger(slog.LevelInfo)
-	service := New(Deps{Store: traced, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true, Clock: fake})
+	service := New(Deps{Store: traced, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true, Clock: fake})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	return service, counter, fake
 }
@@ -308,7 +308,7 @@ func TestTheTaskProgressWorkerHooksAreOffWithoutTheTestHooks(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	_, logger := testLogger(slog.LevelInfo)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger})
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Settle: time.Hour, Logger: logger})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	if _, err := service.ReadTaskProgressWorker(); !errors.Is(err, ErrTestHooksOff) {
 		t.Errorf("the read answered %v, want ErrTestHooksOff", err)

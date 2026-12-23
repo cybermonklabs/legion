@@ -78,22 +78,6 @@ const listenerConnections = 5
 // testlimits.ConnectionsPerTestProcess).
 const testHooksListenerConnections = 1
 
-// healthPoolSize bounds the connections the health probe uses (healthPurpose). The probe answers
-// one question - is Postgres reachable, and at which schema - and asks it on a connection nothing
-// else can take, so one is not a ration but the whole design.
-const healthPoolSize = 1
-
-// healthPurpose is the health probe's pool (healthProbe), which /healthz, /readyz, the boot's
-// probe before this process joins the registry and shutdown's probes read through. The server
-// declares one per process and closes it last, once the shared pool has closed, so the probe
-// answers for as long as that close waits. Its connections name themselves dispatch-health in
-// pg_stat_activity, so a reader of the database's sessions, and a test's proxy that holds the
-// probe by name, tells the probe from a request. It sends no ping when a connection is taken
-// (NoAcquirePing): each probe runs its own statement at once and retires a connection that
-// failed it itself (healthProbe.run), where a ping that failed inside Acquire would be destroyed
-// by pgxpool with no caller able to close its socket.
-var healthPurpose = store.Purpose{Name: "health probe", Size: healthPoolSize, ApplicationName: "dispatch-health", NoAcquirePing: true}
-
 // budgetedPools are the pools of a serving process that a test process's connection budget scales
 // (store.NewBudget), at production's sizes: the shared pool and every purpose pool but the health
 // probe's and the listener pool, whose connections no budget scales (budgetFixed). Their order
