@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -26,6 +27,12 @@ var startObservation = func(lookup func(string) (string, bool), _ *logging.Logge
 	}
 	return nil
 }
+
+// observeEventLogStart holds nothing of the event Log.
+var observeEventLogStart = func(func(string) (string, bool)) {}
+
+// observeV1Socket keeps nothing of the socket /v1 is served on.
+var observeV1Socket = func(net.Listener) {}
 
 // observationStopsWith does nothing: no barrier holds for the listener's stop to release.
 var observationStopsWith = func(context.Context) {}

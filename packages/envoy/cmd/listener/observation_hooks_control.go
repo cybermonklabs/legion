@@ -27,8 +27,9 @@ import (
 // ENVOY_OBSERVATION_ADDR names, through which a test holds the listener at each named barrier
 // (observation_barriers.go) and releases it, reads the one ordered stream of the barriers' events,
 // the relay loop's passes and stops, the gains' starts and every pull request the relays send,
-// reads and moves the listener's controlled clock, and arms and releases the census records'
-// hooks. Settings, authentication, registration, the NATS connections and metrics run the
+// reads and moves the listener's controlled clock, arms and releases the census records' hooks,
+// holds the event Log's writer and closes the socket /v1 is served on (event_log_hooks_control.go).
+// Settings, authentication, registration, the NATS connections and metrics run the
 // production code in this build as in every other. Events go to the control stream alone, never
 // to the log, but the census records' hooks write their steps to the log, beside the records they
 // hold (census_record_hooks_control.go). internal/listenertest is the client.
@@ -44,6 +45,7 @@ import (
 //	POST /test/clock               {"advance": D} or {"set": time}: move the controlled clock, then answer as GET does
 //	POST /test/census-record-hooks/{hook}/arm      arm a census records' hook for its next reach
 //	POST /test/census-record-hooks/{hook}/release  release it: the reach it holds goes on, or it is disarmed
+//	POST /test/event-log/hold, /test/event-log/release, /test/v1-socket/close  (eventLogRoutes)
 
 // observationListeningLine is the message of the log line that names the control server's bound
 // address, as its addr field, which internal/listenertest reads.
@@ -108,24 +110,31 @@ func init() {
 // startObservationControl reads ENVOY_OBSERVATION_HOLD and ENVOY_OBSERVATION_ADDR, arms the holds
 // the first names, process-wide, and serves the control server on the loopback address the second
 // names, logging the address it bound. Both are read here, before the start reaches any process
-// barrier, so a test holds the start without racing it. It refuses an address that is not loopback,
-// a hold that names no process barrier, and holds with no address to release them through.
+// barrier, so a test holds the start without racing it; the first's eventLogWriterHold was taken
+// at the event Log's start (observeEventLogStartControl). It refuses an address that is not
+// loopback, a hold that names neither a process barrier nor eventLogWriterHold, and holds with no
+// address to release them through.
 func startObservationControl(lookup func(string) (string, bool), logger *logging.Logger) error {
 	value, _ := lookup(observationHoldSetting)
 	var holds []string
+	held := false
 	for _, barrier := range strings.Split(value, ",") {
 		if barrier = strings.TrimSpace(barrier); barrier == "" {
 			continue
 		}
+		if barrier == eventLogWriterHold {
+			held = true
+			continue
+		}
 		if !processBarrier(barrier) {
-			return fmt.Errorf("%s names %q, which is no process barrier: it holds %s, %s and %s",
-				observationHoldSetting, barrier, barrierListenerBeforeBind, barrierListenerBeforeHealthCheck, barrierListenerBeforeOwnershipDrain)
+			return fmt.Errorf("%s names %q, which is no process barrier: it holds %s, %s, %s and %s",
+				observationHoldSetting, barrier, barrierListenerBeforeBind, barrierListenerBeforeHealthCheck, barrierListenerBeforeOwnershipDrain, eventLogWriterHold)
 		}
 		holds = append(holds, barrier)
 	}
 	addr, set := lookup(observationAddrSetting)
 	if !set {
-		if len(holds) > 0 {
+		if len(holds) > 0 || held {
 			return fmt.Errorf("%s names holds and %s is unset, so no control server could release them", observationHoldSetting, observationAddrSetting)
 		}
 		return nil
@@ -355,6 +364,7 @@ func awaitMoveRelease(reach *observationReach, sessionID string) bool {
 func observationRoutes(o *observation) http.Handler {
 	mux := http.NewServeMux()
 	censusRecordHookRoutes(mux)
+	eventLogRoutes(mux)
 	mux.HandleFunc("POST /test/holds", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Barrier string `json:"barrier"`

@@ -103,8 +103,9 @@ type Options struct {
 	Env []string
 	// Observe serves the observation build's control server on a loopback address of the
 	// listener's choosing (ENVOY_OBSERVATION_ADDR) and hands the listener's Control a client of it;
-	// the binary must be of the observation build. Holds names process barriers held from the start
-	// (ENVOY_OBSERVATION_HOLD), each until the test releases it through Control.
+	// the binary must be of the observation build. Holds names process barriers, and
+	// EventLogWriterHold, held from the start (ENVOY_OBSERVATION_HOLD), each until the test releases
+	// it through Control.
 	Observe bool
 	Holds   []string
 	// Unprovisioned starts the listener on the server as the test left it. Without it Start

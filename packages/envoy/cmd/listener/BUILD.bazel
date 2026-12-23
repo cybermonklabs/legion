@@ -233,23 +233,6 @@ _LISTENER_DEFS = {
         ("main.sendRequestBudgetBuild", "2h0m0s"),
     ],
     "held_request_wait": _PROMPT_DEFS + [("main.sendRequestBudgetBuild", "2h0m0s")],
-    # TestEachExitWithItsEventLogHeldEndsByItsBound (held_exits_test.go): the event Log's writer
-    # held, the exits' test-build holds, a short HTTP stop and short record and mark intervals.
-    "held_exits": [
-        ("main.eventLinesHeldBuild", "1"),
-        ("main.heldExitsBuild", "1"),
-        ("main.stopHTTPGraceBuild", "3s"),
-        ("main.censusProcessRecordIntervalBuild", "50ms"),
-        ("main.eventMarkIntervalBuild", "50ms"),
-    ],
-    # TestTheGapFilesNameEveryNumberTheFullQueueDropped (event_queue_gaps_test.go): a queue of one
-    # entry, the writer held on demand, and no mark or process record in the test's window.
-    "queue_gaps": [
-        ("main.eventQueueLengthBuild", "1"),
-        ("main.eventLinesHeldBuild", "signal"),
-        ("main.eventMarkIntervalBuild", "1h"),
-        ("main.censusProcessRecordIntervalBuild", "1h"),
-    ],
 }
 
 # keep
@@ -355,29 +338,15 @@ go_binary(
     x_defs = {key: value for key, value in _LISTENER_DEFS["held_request_wait"]},
 )
 
-# keep
-go_binary(
-    name = "listener_test_held_exits",
-    embed = [":listener_lib"],
-    race = "off",
-    x_defs = {key: value for key, value in _LISTENER_DEFS["held_exits"]},
-)
-
-# keep
-go_binary(
-    name = "listener_test_queue_gaps",
-    embed = [":listener_lib"],
-    race = "off",
-    x_defs = {key: value for key, value in _LISTENER_DEFS["queue_gaps"]},
-)
-
 # The observation builds the listener's tests ask cmdtest for (listenertest.Build with
 # listenertest.ObservationTag), each with the -X assignments its test gives listenertest.Binary, in
 # that order: the store wait of the delivery-outcome, relay-move and barrier tests, the census
 # records' process-record interval, short HTTP stop and short mark interval, the store wait and
-# keep window of the role-keep tests, and the store wait, keep window and mark interval of the event
-# lines test. The tag compiles observation_hooks_control.go and census_record_hooks_control.go into
-# the listener.
+# keep window of the role-keep tests, the store wait, keep window and mark interval of the event
+# lines test, the short HTTP stop and short record and mark intervals of the held-exits test, and
+# the one-entry queue and the marks and records none of the queue-gaps test's window holds. The tag
+# compiles observation_hooks_control.go, census_record_hooks_control.go and
+# event_log_hooks_control.go into the listener.
 _OBSERVATION_DEFS = {
     "observation": [("main.storeRequestWaitBuild", "150s")],
     "census_records": [
@@ -393,6 +362,18 @@ _OBSERVATION_DEFS = {
         ("main.storeRequestWaitBuild", "150s"),
         ("main.roleKeepWindowBuild", "10s"),
         ("main.eventMarkIntervalBuild", "2s"),
+    ],
+    # TestEachExitWithItsEventLogHeldEndsByItsBound (held_exits_test.go).
+    "held_exits": [
+        ("main.stopHTTPGraceBuild", "3s"),
+        ("main.censusProcessRecordIntervalBuild", "50ms"),
+        ("main.eventMarkIntervalBuild", "50ms"),
+    ],
+    # TestTheGapFilesNameEveryNumberTheFullQueueDropped (event_queue_gaps_test.go).
+    "queue_gaps": [
+        ("main.eventQueueLengthBuild", "1"),
+        ("main.eventMarkIntervalBuild", "1h"),
+        ("main.censusProcessRecordIntervalBuild", "1h"),
     ],
 }
 
@@ -434,6 +415,24 @@ go_binary(
     race = "off",
     visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_role_keep"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_held_exits",
+    embed = [":listener_lib"],
+    gotags = ["envoy_observation_test"],
+    race = "off",
+    x_defs = {key: value for key, value in _OBSERVATION_DEFS["held_exits"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_queue_gaps",
+    embed = [":listener_lib"],
+    gotags = ["envoy_observation_test"],
+    race = "off",
+    x_defs = {key: value for key, value in _OBSERVATION_DEFS["queue_gaps"]},
 )
 
 _LISTENER_BINARIES = [

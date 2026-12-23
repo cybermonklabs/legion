@@ -4,10 +4,8 @@ import (
 	"bufio"
 	"encoding/json"
 	"net"
-	"net/http"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -20,10 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The build TestEachExitWithItsEventLogHeldEndsByItsBound runs: its event Log's writer held
-// (eventLinesHeldBuild), its ordered stop's exit held (heldExitsBuild), heldExitsStopGrace for the
-// stop's first part (stopHTTPGraceBuild), and a process record and a mark every
-// heldExitsEntryEvery, so lines and records wait in the Log's queue at each exit.
+// The build TestEachExitWithItsEventLogHeldEndsByItsBound runs: the observation build, whose
+// control server holds the event Log's writer and the ordered stop's exit and closes the socket /v1
+// is served on, heldExitsStopGrace for the stop's first part (stopHTTPGraceBuild), and a process
+// record and a mark every heldExitsEntryEvery, so lines and records wait in the Log's queue at each
+// exit.
 const (
 	heldExitsStopGrace  = 3 * time.Second
 	heldExitsEntryEvery = 50 * time.Millisecond
@@ -42,9 +41,7 @@ const (
 
 func heldExitsBinary(t *testing.T) string {
 	t.Helper()
-	return listenertest.Binary(t, listenertest.Build{X: []string{
-		"main.eventLinesHeldBuild=1",
-		"main.heldExitsBuild=1",
+	return listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}, X: []string{
 		"main.stopHTTPGraceBuild=" + heldExitsStopGrace.String(),
 		"main.censusProcessRecordIntervalBuild=" + heldExitsEntryEvery.String(),
 		"main.eventMarkIntervalBuild=" + heldExitsEntryEvery.String(),
@@ -59,13 +56,16 @@ func heldExitsBinary(t *testing.T) string {
 // since the stop began. A request held in flight across the signal holds the stop's first part for
 // the whole of it, so the stop's own steps end at least heldExitsStopGrace after the signal and at
 // least heldExitsStepsLeft before the budget ends: a write for a bound of its own from there exits
-// before the budget ends, and one for a whole budget exits after it. The build holds the exit at
-// the start of that write while the test reads the NATS server's connections, a hold that ends
-// inside the budget and so moves no deadline.
+// before the budget ends, and one for a whole budget exits after it. The census records' exit hook
+// holds the exit at the start of that write while the test reads the NATS server's connections, a
+// hold that ends inside the budget and so moves no deadline.
 //
 // A fixed-mode start that finds the store converted, once its connections are open and before /v1
 // serves, and a reconnect that finds it converted after /v1 serves exit through exitListener, which
 // writes none of the queue and exits at once after the listener's own line of the error.
+//
+// The event Log's writer is held from the Log's start (listenertest.EventLogWriterHold), so every
+// line and record of the run waits in its queue.
 func TestEachExitWithItsEventLogHeldEndsByItsBound(t *testing.T) {
 	t.Parallel()
 	binary := heldExitsBinary(t)
@@ -75,6 +75,7 @@ func TestEachExitWithItsEventLogHeldEndsByItsBound(t *testing.T) {
 		srv, uri := testnats.Start(t)
 		l := startHeldExitsListener(t, binary, uri, "held-exits-signal", true)
 		holdRequest(t, l)
+		l.Control.ArmCensusHook(t, listenertest.CensusHookExit)
 		signalled := l.Terminate(t)
 		requireOrderedStop(t, l, srv, "its SIGTERM", signalled)
 	})
@@ -84,10 +85,9 @@ func TestEachExitWithItsEventLogHeldEndsByItsBound(t *testing.T) {
 		srv, uri := testnats.Start(t)
 		l := startHeldExitsListener(t, binary, uri, "held-exits-serve-error", true)
 		holdRequest(t, l)
+		l.Control.ArmCensusHook(t, listenertest.CensusHookExit)
 		failed := time.Now()
-		if status, answer := callListener(t, l.Port, http.MethodPost, serveErrorRoute, ""); status != http.StatusNoContent {
-			t.Fatalf("%s answered %d %s, want 204 once it closed the socket /v1 is served on", serveErrorRoute, status, answer)
-		}
+		l.Control.CloseV1Socket(t)
 		requireOrderedStop(t, l, srv, "its Serve error", failed)
 	})
 
@@ -111,11 +111,12 @@ func TestEachExitWithItsEventLogHeldEndsByItsBound(t *testing.T) {
 	})
 }
 
-// startHeldExitsListener starts a listener of binary as machine on the server at uri and, where
-// serves, waits for it to serve /v1.
+// startHeldExitsListener starts a listener of binary as machine on the server at uri, its event
+// Log's writer held from the Log's start, and, where serves, waits for it to serve /v1.
 func startHeldExitsListener(t *testing.T, binary, uri, machine string, serves bool) *listenertest.Listener {
 	t.Helper()
-	l := listenertest.Start(t, listenertest.Options{Binary: binary, NATSURL: uri, MachineID: machine, Token: listenerTestToken})
+	l := listenertest.Start(t, listenertest.Options{Binary: binary, NATSURL: uri, MachineID: machine, Token: listenerTestToken,
+		Observe: true, Holds: []string{listenertest.EventLogWriterHold}})
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("listener %s:\n%s", machine, l.Output.String())
@@ -214,13 +215,16 @@ func awaitHeldExit(t *testing.T, l *listenertest.Listener, cause string) (exited
 }
 
 // requireOrderedStop fails t unless l's ordered stop after cause, begun at from with a request held
-// in flight, ends its own steps at least heldExitsStopGrace after from and at least
-// heldExitsStepsLeft before its budget ends, holds at the start of the event Log's last write with
-// none of l's connections listed by srv, and exits within heldExitsLate after heldExitsStopBudget
-// from from and no sooner.
+// in flight and the census records' exit hook armed, ends its own steps at least heldExitsStopGrace
+// after from and at least heldExitsStepsLeft before its budget ends, holds at the start of the
+// event Log's last write with none of l's connections listed by srv, and exits within
+// heldExitsLate after heldExitsStopBudget from from and no sooner.
 func requireOrderedStop(t *testing.T, l *listenertest.Listener, srv *testnats.Server, cause string, from time.Time) {
 	t.Helper()
-	testwait.Next(t, "the listener's stop after "+cause+" to hold before the event Log's last write", l.Output.Stream(), func(line string) bool { return line == exitHeldLine })
+	exitHeld := `"hook":"` + listenertest.CensusHookExit + `","step":"held"`
+	testwait.Next(t, "the listener's stop after "+cause+" to hold before the event Log's last write", l.Output.Stream(), func(line string) bool {
+		return strings.Contains(line, `"msg":"`+listenertest.CensusHookLine+`"`) && strings.Contains(line, exitHeld)
+	})
 	held := time.Now()
 	var open []string
 	for {
@@ -230,7 +234,7 @@ func requireOrderedStop(t *testing.T, l *listenertest.Listener, srv *testnats.Se
 		}
 		testwait.Pause(10 * time.Millisecond)
 	}
-	l.Signal(t, syscall.SIGUSR1)
+	l.Control.ReleaseCensusHook(t, listenertest.CensusHookExit)
 	heldFor := time.Since(held)
 	if len(open) != 0 {
 		t.Fatalf("at the start of the event Log's last write after %s the NATS server still listed the listener's connections %v, want none", cause, open)

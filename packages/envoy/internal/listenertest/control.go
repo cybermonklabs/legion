@@ -65,6 +65,11 @@ const (
 // returned (step signalled, with the socket's pairing), its hook and step in their fields.
 const CensusHookLine = "census record hook"
 
+// EventLogWriterHold is the hold Options.Holds names to hold the listener's event Log's writer from
+// the Log's start, before any line or census record is queued, until ReleaseEventLog (cmd/listener's
+// event_log_hooks_control.go).
+const EventLogWriterHold = "event-log-writer"
+
 // The kinds of the control stream's events (Event.Kind).
 const (
 	// EventReached: a reach of a barrier a hold caught; it waits.
@@ -214,6 +219,27 @@ func (c *Control) ArmCensusHook(t testing.TB, hook string) {
 func (c *Control) ReleaseCensusHook(t testing.TB, hook string) {
 	t.Helper()
 	c.call(t, http.MethodPost, "/test/census-record-hooks/"+url.PathEscape(hook)+"/release", nil, http.StatusNoContent, nil)
+}
+
+// HoldEventLog holds the listener's event Log's writer, and returns once the writer has written
+// what was queued before the hold and reached it.
+func (c *Control) HoldEventLog(t testing.TB) {
+	t.Helper()
+	c.call(t, http.MethodPost, "/test/event-log/hold", nil, http.StatusNoContent, nil)
+}
+
+// ReleaseEventLog releases the hold of the listener's event Log's writer, from HoldEventLog or
+// EventLogWriterHold.
+func (c *Control) ReleaseEventLog(t testing.TB) {
+	t.Helper()
+	c.call(t, http.MethodPost, "/test/event-log/release", nil, http.StatusNoContent, nil)
+}
+
+// CloseV1Socket closes the socket the listener serves /v1 on, so its HTTP server's Serve returns
+// that close's error and the listener comes to its ordered stop.
+func (c *Control) CloseV1Socket(t testing.TB) {
+	t.Helper()
+	c.call(t, http.MethodPost, "/test/v1-socket/close", nil, http.StatusNoContent, nil)
 }
 
 // Events is every event numbered after after, as the listener holds them now.

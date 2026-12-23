@@ -5,25 +5,22 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/linequery"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// queueGapsBinary is the build TestTheGapFilesNameEveryNumberTheFullQueueDropped runs: an event
-// Log whose queue holds one entry and whose writer a signal holds (heldLinesOnSignal), with no mark
-// and no process record due within the run, so the queue takes only what the run makes.
+// queueGapsBinary is the build TestTheGapFilesNameEveryNumberTheFullQueueDropped runs: the
+// observation build, whose control server holds the event Log's writer on demand, with a queue of
+// one entry and no mark and no process record due within the run, so the queue takes only what
+// the run makes.
 func queueGapsBinary(t *testing.T) string {
 	t.Helper()
-	return listenertest.Binary(t, listenertest.Build{X: []string{
+	return listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}, X: []string{
 		"main.eventQueueLengthBuild=1",
-		"main.eventLinesHeldBuild=" + heldLinesOnSignal,
 		"main.eventMarkIntervalBuild=1h",
 		"main.censusProcessRecordIntervalBuild=1h",
 	}})
@@ -46,7 +43,7 @@ func TestTheGapFilesNameEveryNumberTheFullQueueDropped(t *testing.T) {
 	start := time.Now()
 	const replica = "queue-gaps"
 	started := listenertest.Start(t, listenertest.Options{Binary: queueGapsBinary(t), NATSURL: testnats.URL(t), MachineID: replica, Token: listenerTestToken,
-		Env: []string{"ENVOY_INSTANCE_ID=" + replica}})
+		Observe: true, Env: []string{"ENVOY_INSTANCE_ID=" + replica}})
 	l := startRecordsListener(t, started, replica, replica)
 	session := func(i int) string { return fmt.Sprintf("ses_queue_gaps_%d", i) }
 	register := func(i int) {
@@ -68,14 +65,11 @@ func TestTheGapFilesNameEveryNumberTheFullQueueDropped(t *testing.T) {
 
 	register(0)
 	kept("the record of the registration before the hold", recordOf(0))
-	l.Signal(t, syscall.SIGUSR2)
-	testwait.WithinPolling(t, queueGapsWithin, 20*time.Millisecond, l.name+" to say its event Log's writer is held", func() bool {
-		return strings.Contains(l.Output.String(), eventLinesHeldLine)
-	})
+	l.Control.HoldEventLog(t)
 	for i := 1; i <= 3; i++ {
 		register(i)
 	}
-	l.Signal(t, syscall.SIGUSR2)
+	l.Control.ReleaseEventLog(t)
 	register(4)
 	kept("the record of the registration after the hold", recordOf(4))
 
