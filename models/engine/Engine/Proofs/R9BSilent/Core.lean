@@ -24,3 +24,4 @@ import Engine.Proofs.R9BSilent.ConclusionSlot
 import Engine.Proofs.R9BSilent.TerminalCutoverFrame
 import Engine.Proofs.R9BSilent.RetiredIncumbent
 import Engine.Proofs.R9BSilent.OrdinaryCoverage
+import Engine.Proofs.R9BSilent.DrainReceiptFrame
