@@ -466,13 +466,16 @@ const FINAL_COMMAND_OUTCOMES: Record<NonNullable<SessionAnswer["command_outcome"
   not_known: false,
 };
 
-export function hasFinalCommandOutcome(item: SessionAnswer): boolean {
+export function hasFinalCommandOutcome(item: Pick<SessionAnswer, "command_outcome">): boolean {
   return (
     item.command_outcome !== undefined && FINAL_COMMAND_OUTCOMES[item.command_outcome] === true
   );
 }
 
-export function sessionAnswerTaken(item: SessionAnswer, taken: ReadonlySet<string>): boolean {
+export function sessionAnswerTaken(
+  item: Pick<SessionAnswer, "id" | "command_outcome">,
+  taken: ReadonlySet<string>
+): boolean {
   return taken.has(item.id) || hasFinalCommandOutcome(item);
 }
 
@@ -481,7 +484,10 @@ export interface SessionAnswersTakes {
   readonly newInput?: ReadonlySet<string> | undefined;
 }
 
-export function sessionAnswerHeld(item: SessionAnswer, takes: SessionAnswersTakes): boolean {
+export function sessionAnswerHeld(
+  item: Pick<SessionAnswer, "id" | "command_outcome">,
+  takes: SessionAnswersTakes
+): boolean {
   return takes.newInput?.has(item.id) === true || !sessionAnswerTaken(item, takes.taken);
 }
 
