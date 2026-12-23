@@ -22,6 +22,8 @@ deadline_test(
         "unseen_gateway_test",
         "unseen_sessions_test",
         "unseen_windows_test",
+        "weekly_test",
+        "weekly_batches_test",
     ],
     data = glob(
         ["**"],

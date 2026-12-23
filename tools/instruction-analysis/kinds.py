@@ -210,7 +210,7 @@ def _merge_batches(items, existing, adjudicate, cache, *, match_only=False):
                 for field in ('definition', 'include', 'exclude')) for kind in catalog):
         raise SourceError('kind merge input exceeded the bounded catalog')
     if match_only:
-        prompt = ('Each failure is a kind proposed by another batch, with its own definition and tests. '
+        prompt = ('Each item is an observed failure description or a candidate definition. '
                   'For every item, choose an existing ID only if it describes the same observable failure, '
                   'or null if none of these existing kinds matches. Do not merge distinct failures or invent '
                   'kinds. Return {"assignments": [{"item": integer, "kind": id or null}], "new_kinds": []}.')
@@ -258,10 +258,7 @@ def _merge_batches(items, existing, adjudicate, cache, *, match_only=False):
     yield call(second, _answer_path(cache, adjudicate, MERGE_PURPOSE, prompt, second, split_of))
 
 
-def _reconcile(proposals, prior, merged, adjudicate, cache, models):
-    candidates = [
-        {'id': index, 'description': kind.definition, 'include': kind.include, 'exclude': kind.exclude}
-        for index, kind in enumerate(proposals.values())]
+def _catalog_matches(candidates, prior, adjudicate, cache, models):
     matches = {}
     width = MERGE_WIDTH // 2
     for start in range(0, len(candidates), width):
@@ -274,6 +271,14 @@ def _reconcile(proposals, prior, merged, adjudicate, cache, models):
                 models.add(model)
                 matches.update((index, name) for index, name in assigned.items() if name is not None)
             pending = [candidate for candidate in pending if candidate['id'] not in matches]
+    return matches
+
+
+def _reconcile(proposals, prior, merged, adjudicate, cache, models):
+    candidates = [
+        {'id': index, 'description': kind.definition, 'include': kind.include, 'exclude': kind.exclude}
+        for index, kind in enumerate(proposals.values())]
+    matches = _catalog_matches(candidates, prior, adjudicate, cache, models)
     canonical = {}
     for index, proposed in enumerate(proposals.values()):
         name = matches.get(index)
@@ -302,8 +307,14 @@ def _merge(kinds, records, adjudicate, cache=None):
     existing = tuple(kinds.values()) if len(items) + len(kinds) <= MERGE_WIDTH else ()
     merged = dict(kinds)
     models, assigned = set(), {}
-    for start in range(0, len(items), MERGE_WIDTH):
-        for local, additions, model in _merge_batches(items[start:start + MERGE_WIDTH], existing, adjudicate, cache):
+    if kinds and not existing:
+        # Compare the evidence descriptions before a grouping step replaces
+        # them with broader wording that may no longer match a frozen kind.
+        assigned = _catalog_matches(items, tuple(kinds.values()), adjudicate, cache, models)
+    unassigned = [item for item in items if item['id'] not in assigned]
+    for start in range(0, len(unassigned), MERGE_WIDTH):
+        batch = unassigned[start:start + MERGE_WIDTH]
+        for local, additions, model in _merge_batches(batch, existing, adjudicate, cache):
             models.add(model)
             if additions:
                 prior = list(merged.values())[len(existing):]
