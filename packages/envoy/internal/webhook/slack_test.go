@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -71,7 +72,8 @@ func TestSlackHandler(t *testing.T) {
 		publishErr    error
 		wantStatus    int
 		wantPublished int
-		wantBody      string
+		wantFailureID string
+		wantBody      string // if non-empty, response body must contain this
 	}{
 		{
 			name:       "non-POST returns 200",
@@ -126,6 +128,7 @@ func TestSlackHandler(t *testing.T) {
 			publishErr:    fmt.Errorf("nats down"),
 			wantStatus:    503,
 			wantPublished: 1,
+			wantFailureID: "ev-1",
 		},
 		{
 			name:          "a publish refused as too large returns 422",
@@ -148,6 +151,7 @@ func TestSlackHandler(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			logged := captureLog(t)
 			pub := &mockPublisher{err: tc.publishErr}
 			handler := SlackHandler(tc.secret, pub, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 
@@ -176,6 +180,18 @@ func TestSlackHandler(t *testing.T) {
 			}
 			if len(pub.published) != tc.wantPublished {
 				t.Errorf("published = %d, want %d", len(pub.published), tc.wantPublished)
+			}
+			if tc.wantFailureID != "" && len(pub.published) == 1 {
+				failures := linesStarting(logged.String(), "slack publish failed: ")
+				if len(failures) != 1 {
+					t.Fatalf("Slack failure records = %q; want one", failures)
+				}
+				fields := strings.Fields(failures[0])
+				for _, want := range []string{"delivery=" + strconv.Quote(tc.wantFailureID), `event="message"`, "topic=" + pub.published[0].Topic} {
+					if !slices.Contains(fields, want) {
+						t.Errorf("Slack failure record omitted %s: %q", want, failures[0])
+					}
+				}
 			}
 			if tc.wantBody != "" {
 				var parsed map[string]any
