@@ -657,15 +657,18 @@ def Working (s : RuleRunner.State) (key : EscalationKey) : Prop :=
   (fleet s).hasAdmittedSlot key ∨ ∃ res ∈ (fleet s).occupied, res.key = key ∧
     res.route = .needsGrant ∧ (fleet s).grants res.id = some res ∧ (fleet s).grantReplies res.id = none
 
-def PendingGrant {rules : Rules} (s : RuleRunner.State) (key : EscalationKey) : Prop :=
+def PendingGrant {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey) : Prop :=
+  let s := r.state n
   ∃ res ∈ (fleet s).occupied, res.key = key ∧ res.route = .needsGrant ∧
     (fleet s).grants res.id = some res ∧ (fleet s).grantReplies res.id = none ∧
-    Enabled (rules := rules) s .dispatch (.base (.admission (.reply res.id)))
+    ∃ m ≥ n, Seen r m (.base (.admission (.reply res.id))) ∧
+      (fleet (r.state m)).grants res.id = some res ∧ (fleet (r.state m)).grantReplies res.id = none ∧
+      (fleet (r.state (m + 1))).grantReplies res.id = some ((fleet (r.state m)).admission.answer res).1
 
 def ExecutableDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
     (key : EscalationKey) : Prop :=
   let s := r.state n
-  PendingGrant (rules := rules) s key ∨
+  PendingGrant r n key ∨
   (ArchitectOwed s key ∧ ∃ m ≥ n, IssueReplaced r m key ∨ LiveRelease r m key ∨
     (∃ id ticket, SubmittedStart r b m id ticket ∧ ticket.key = key) ∨
     (∃ ask, CurrentWait (r.state m) key ask ∧ (world (r.state m)).dispatch.personAnswers ask = none)) ∨
@@ -678,19 +681,26 @@ def ExecutableDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
        (world (r.state m)).daemon.personWaits key.issue = some ask ∧
        (world (r.state (m + 1))).daemon.personWaits key.issue = none)) ∨
   (∃ id req, (fleet s).finalRequests id = some req ∧ req.key = key ∧ (fleet s).finalReplies id = none ∧
-    Enabled (rules := rules) s .dispatch (.base (.terminal (.answer id)))) ∨
+    ∃ m ≥ n, Seen r m (.base (.terminal (.answer id))) ∧
+      (fleet (r.state m)).finalRequests id = some req ∧ (fleet (r.state m)).finalReplies id = none ∧
+      (fleet (r.state (m + 1))).finalReplies id ≠ none) ∨
   (∃ id req, (fleet s).workRequests id = some req ∧ (fleet s).workReplies id = none ∧
     (match req with
       | .deliver report => ∃ a, (world s).agents.reports report = some a ∧ a.key = key
       | .commit issue req => issue = key.issue ∧ req.runEpoch = key.epoch) ∧
-    Enabled (rules := rules) s .dispatch (.base (.work (.answer id)))) ∨
+    ∃ m ≥ n, ∃ reply, Seen r m (.base (.work (.answer id))) ∧
+      (fleet (r.state m)).workRequests id = some req ∧ (fleet (r.state m)).workReplies id = none ∧
+      (fleet (r.state (m + 1))).workReplies id = some reply ∧
+      WorkReplyValid (world (r.state m)) (world (r.state (m + 1))) req reply) ∨
   (∃ attempt, (world s).currentArchitect key attempt ∧
     ((∃ id, DutyOpen s key id ∧ DeliveryOutcome r b n key id) ∨ (b.awaitingChoice n key ∧
       ∃ m ≥ n, b.choiceAction m key ∨ IssueReplaced r m key ∨
         LiveRelease r m key ∨
         (ArchitectOwed (r.state m) key ∧ ∃ k ≥ m, ∃ id ticket,
           ticket.key = key ∧ id ≠ attempt ∧ SubmittedStart r b k id ticket))) ∧ (timed s).current key) ∨
-  (∃ id, WorkerOwed s key id ∧ Enabled (rules := rules) s .daemon (.worker key id)) ∨
+  (∃ id, WorkerOwed s key id ∧ ∃ m ≥ n, IssueReplaced r m key ∨
+    ∃ ticket, Seen r m (.worker key id) ∧ SubmittedStart r b m id ticket ∧
+      ticket.key = key ∧ ticket.role = .worker) ∨
   (∃ id after, RuleRunner.Step (r.policy n) s .dispatch (.openChoice key id) after ∧
     RuleRunner.NativeUrgency.permits (r.policy n) s (.openChoice key id))
 
