@@ -6,14 +6,14 @@ It must fail the backlog row of TestTheFanoutTableReadsEachMarginRung:
 
 --- a/packages/envoy/loadtest/envoyload/fanout_table.go
 +++ b/packages/envoy/loadtest/envoyload/fanout_table.go
-@@ -577,8 +577,8 @@
+@@ -586,8 +586,9 @@
  		Rung0OfferedCopiesPerS: m.Rungs[0].AllOfferedCopiesPerS / count, Rung0StoredCopiesPerS: m.Rungs[0].AllStoredCopiesPerS / count,
  		Rungs: []FanoutTableMarginRung{}, Stop: m.Stop, Correctness: m.Correctness, NoMargin: []string{}}
  	for _, rung := range m.Rungs {
--		out.Rungs = append(out.Rungs, FanoutTableMarginRung{MarginRung: rung, SustainedCopiesPerS: min(rung.StoredCopiesPerS, rung.OfferedCopiesPerS),
--			SustainedBytesPerS: min(rung.StoredBytesPerS, rung.OfferedBytesPerS)})
 +		// Control table-margin-sustained-stored-alone: partition 0 sustains whatever its window stored.
-+		out.Rungs = append(out.Rungs, FanoutTableMarginRung{MarginRung: rung, SustainedCopiesPerS: rung.StoredCopiesPerS, SustainedBytesPerS: rung.StoredBytesPerS})
+ 		out.Rungs = append(out.Rungs, FanoutTableMarginRung{MarginRung: rung, HotRecipient: rung.HotRecipient,
+-			SustainedCopiesPerS: min(rung.StoredCopiesPerS, rung.OfferedCopiesPerS), SustainedBytesPerS: min(rung.StoredBytesPerS, rung.OfferedBytesPerS)})
++			SustainedCopiesPerS: rung.StoredCopiesPerS, SustainedBytesPerS: rung.StoredBytesPerS})
  	}
  	if out.Rung0Behind = out.Rung0StoredCopiesPerS < marginBehindShare*out.Rung0OfferedCopiesPerS; out.Rung0Behind {
  		out.NoMargin = append(out.NoMargin, fmt.Sprintf("rung 0 is behind: over the count it stored %g copies a second, under %g%% of the %g it offered",

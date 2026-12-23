@@ -6,12 +6,12 @@ It must fail the sender-latency and streams row of TestTheFanoutTableReadsEachMa
 
 --- a/packages/envoy/loadtest/envoyload/fanout_table.go
 +++ b/packages/envoy/loadtest/envoyload/fanout_table.go
-@@ -581,6 +581,8 @@
+@@ -586,6 +586,8 @@
  		Rung0OfferedCopiesPerS: m.Rungs[0].AllOfferedCopiesPerS / count, Rung0StoredCopiesPerS: m.Rungs[0].AllStoredCopiesPerS / count,
  		Rungs: []FanoutTableMarginRung{}, Stop: m.Stop, Correctness: m.Correctness, NoMargin: []string{}}
  	for _, rung := range m.Rungs {
 +		// Control table-margin-rung-without-streams: each rung is read without fan-out's streams as its window ended.
 +		rung.FanoutStreams = nil
- 		out.Rungs = append(out.Rungs, FanoutTableMarginRung{MarginRung: rung, SustainedCopiesPerS: min(rung.StoredCopiesPerS, rung.OfferedCopiesPerS),
- 			SustainedBytesPerS: min(rung.StoredBytesPerS, rung.OfferedBytesPerS)})
+ 		out.Rungs = append(out.Rungs, FanoutTableMarginRung{MarginRung: rung, HotRecipient: rung.HotRecipient,
+ 			SustainedCopiesPerS: min(rung.StoredCopiesPerS, rung.OfferedCopiesPerS), SustainedBytesPerS: min(rung.StoredBytesPerS, rung.OfferedBytesPerS)})
  	}

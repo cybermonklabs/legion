@@ -5,7 +5,7 @@ It must fail the o row of TestTheFanoutTableReadsEachMarginRung:
 
 --- a/packages/envoy/loadtest/envoyload/fanout_table.go
 +++ b/packages/envoy/loadtest/envoyload/fanout_table.go
-@@ -572,9 +572,9 @@
+@@ -581,9 +581,9 @@
  	if m == nil {
  		return nil
  	}
@@ -16,4 +16,4 @@ It must fail the o row of TestTheFanoutTableReadsEachMarginRung:
 +		Rung0OfferedCopiesPerS: m.Rungs[0].AllOfferedCopiesPerS, Rung0StoredCopiesPerS: m.Rungs[0].AllStoredCopiesPerS,
  		Rungs: []FanoutTableMarginRung{}, Stop: m.Stop, Correctness: m.Correctness, NoMargin: []string{}}
  	for _, rung := range m.Rungs {
- 		out.Rungs = append(out.Rungs, FanoutTableMarginRung{MarginRung: rung, SustainedCopiesPerS: min(rung.StoredCopiesPerS, rung.OfferedCopiesPerS),
+ 		out.Rungs = append(out.Rungs, FanoutTableMarginRung{MarginRung: rung, HotRecipient: rung.HotRecipient,

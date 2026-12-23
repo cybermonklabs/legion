@@ -6,9 +6,9 @@ It must fail the 90% row of TestTheFanoutTableReadsEachMarginRung:
 
 --- a/packages/envoy/loadtest/envoyload/fanout_table.go
 +++ b/packages/envoy/loadtest/envoyload/fanout_table.go
-@@ -580,7 +580,8 @@
- 		out.Rungs = append(out.Rungs, FanoutTableMarginRung{MarginRung: rung, SustainedCopiesPerS: min(rung.StoredCopiesPerS, rung.OfferedCopiesPerS),
- 			SustainedBytesPerS: min(rung.StoredBytesPerS, rung.OfferedBytesPerS)})
+@@ -589,7 +589,8 @@
+ 		out.Rungs = append(out.Rungs, FanoutTableMarginRung{MarginRung: rung, HotRecipient: rung.HotRecipient,
+ 			SustainedCopiesPerS: min(rung.StoredCopiesPerS, rung.OfferedCopiesPerS), SustainedBytesPerS: min(rung.StoredBytesPerS, rung.OfferedBytesPerS)})
  	}
 -	if out.Rung0Behind = out.Rung0StoredCopiesPerS < marginBehindShare*out.Rung0OfferedCopiesPerS; out.Rung0Behind {
 +	// Control table-margin-rung-zero-any-shortfall: rung 0 is behind where it stored fewer copies than it offered.

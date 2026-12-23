@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -56,8 +57,9 @@ var (
 
 // fanoutMadePhase is one phase of a made run: its name, scale, ramp and duration, its decision
 // trace, its deliveries, the multiple of the one-times phase's stored kinds that the stores hold
-// outside the full-store phase at its end, its copy lag, and the peak and mean CPU in cores of
-// nats-0's steady window, each other server's a quarter core more for each place it stands after.
+// outside the full-store phase at its end, its copy lag, the peak and mean CPU in cores of nats-0's
+// steady window, each other server's a quarter core more for each place it stands after, and its
+// hot recipient.
 type fanoutMadePhase struct {
 	name      string
 	scale     string
@@ -69,12 +71,26 @@ type fanoutMadePhase struct {
 	copyLag   LatencySummary
 	peakCPU   float64
 	meanCPU   float64
+	hot       *HotRecipient
 }
 
 var fanoutMadePhases = []fanoutMadePhase{
-	{"one-times", "1", 2 * time.Minute, 15 * time.Minute, "off", 4000, 1, LatencySummary{Count: 3000, P50MS: new(40.0), P99MS: new(180.0), MaxMS: new(600.0)}, 0.75, 0.5},
-	{"ten-times", "10", 2 * time.Minute, 15 * time.Minute, "off", 40000, 11, LatencySummary{Count: 30000, P50MS: new(55.0), P99MS: new(400.0), MaxMS: new(1500.0)}, 2.5, 1.75},
-	{fanoutFullStorePhase, "1", 0, 11 * time.Minute, "on", 6000, 11, LatencySummary{Count: 2948, P50MS: new(900.0), P99MS: new(4000.0), MaxMS: new(9000.0)}, 9, 7.5},
+	{"one-times", "1", 2 * time.Minute, 15 * time.Minute, "off", 4000, 1, LatencySummary{Count: 3000, P50MS: new(40.0), P99MS: new(180.0), MaxMS: new(600.0)}, 0.75, 0.5,
+		fanoutMadeHot(0.5, 450, [3]float64{45, 210, 700}, [3]float64{20, 160, 450})},
+	{"ten-times", "10", 2 * time.Minute, 15 * time.Minute, "off", 40000, 11, LatencySummary{Count: 30000, P50MS: new(55.0), P99MS: new(400.0), MaxMS: new(1500.0)}, 2.5, 1.75,
+		fanoutMadeHot(5, 4500, [3]float64{70, 650, 1900}, [3]float64{25, 900, 2100})},
+	{fanoutFullStorePhase, "1", 0, 11 * time.Minute, "on", 6000, 11, LatencySummary{Count: 2948, P50MS: new(900.0), P99MS: new(4000.0), MaxMS: new(9000.0)}, 9, 7.5,
+		fanoutMadeHot(0.75, 495, [3]float64{1200, 5200, 11000}, [3]float64{30, 700, 1500})},
+}
+
+// fanoutMadeHot is a made phase's hot recipient: the schedule's session 7, offered offered copies a
+// second over the phase's steady window, count of them in it, and the p50, p99 and max of its copy
+// lag and of its receipt time.
+func fanoutMadeHot(offered float64, count int, lag, receipt [3]float64) *HotRecipient {
+	summary := func(ms [3]float64) LatencySummary {
+		return LatencySummary{Count: count, P50MS: new(ms[0]), P99MS: new(ms[1]), MaxMS: new(ms[2])}
+	}
+	return &HotRecipient{SessionID: scheduleSessionID(7), OfferedCopiesPerS: offered, CopyLag: summary(lag), ReceiptLatency: summary(receipt)}
 }
 
 // The made margin run's phase, as the margin file names it, and its raise_partition event's
@@ -86,7 +102,8 @@ const fanoutMadeMarginPhaseName = "margin"
 var (
 	fanoutMadeMarginParams = map[string]any{"rung": "3m", "window": "2m", "ceiling": 29, "drain_bound": "10m"}
 	fanoutMadeMarginPhase  = fanoutMadePhase{fanoutMadeMarginPhaseName, "10", 2 * time.Minute, time.Duration(len(fanoutMadeMarginRungs)) * 3 * time.Minute, "off", 50000, 11,
-		LatencySummary{Count: 37000, P50MS: new(60.0), P99MS: new(450.0), MaxMS: new(1700.0)}, 2.75, 2}
+		LatencySummary{Count: 37000, P50MS: new(60.0), P99MS: new(450.0), MaxMS: new(1700.0)}, 2.75, 2,
+		fanoutMadeHot(6, 5400, [3]float64{80, 800, 2400}, [3]float64{30, 1000, 2300})}
 )
 
 // fanoutMadeMarginRungs is each rung of the made margin run's ladder: the copies its window offered
@@ -297,6 +314,11 @@ func fanoutTableMadeRun(run string) (*EndRecord, []TracedRequest, error) {
 			return AnswerSummary{LatencySummary: LatencySummary{Count: n, P50MS: new(p50), P99MS: new(4 * p50), MaxMS: new(9 * p50)}, ByStatus: map[string]int{"ok": n}}
 		}
 		kinds := fanoutMadeKinds(p, arm, settled, from)
+		hot := p.hot
+		if arm == NativeLayoutRouter && p.name == "one-times" {
+			// So that a made record holds a phase whose hot recipient was not measured.
+			hot = nil
+		}
 		streams := map[string]FanoutStreamRead{}
 		for _, stream := range fanoutStreams {
 			var bytes, messages uint64
@@ -337,7 +359,7 @@ func fanoutTableMadeRun(run string) (*EndRecord, []TracedRequest, error) {
 			"answers": R3Answers{SendDirect: latency(200, 6), SendRole: latency(0, 0), Publish: latency(counts.Stored, 4), Webhook: latency(0, 0)},
 			"step":    0, "kv_writes_per_s": map[string]float64{topology.FanoutStateBucket: 4, native.PositionsBucket: 30},
 			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered),
-			"fanout_streams": streams, "stored_kinds": kinds, "copy_lag": p.copyLag, "jetstream_api_requests": api, "events": events, "fault": nil,
+			"fanout_streams": streams, "stored_kinds": kinds, "copy_lag": p.copyLag, "hot_recipient": hot, "jetstream_api_requests": api, "events": events, "fault": nil,
 		})
 		var servers []StepServerReads
 		for i, name := range jobServers {
@@ -520,7 +542,9 @@ func (l fanoutMadeLedger) EligibleRecipients(msg StoredMessage) EligibleResult {
 // stream as a window ends fails, and each rung keeps a made read in its place: ENVOY_CONTROL holds
 // 40 messages and 2 more each rung, ENVOY_MAILBOXES the 90,000 before rung 0 and every copy stored
 // in each window up to its own, and ENVOY_NOTIFICATIONS the 48,000 before rung 0 and every source
-// published in them. Each rung's sender latency answers its window's sources, and its window
+// published in them. Each rung's hot recipient is the session the harness's own reading
+// (readHotRecipient) names over its window, with the lag and receipt time of its copies made to
+// rise with the rung. Each rung's sender latency answers its window's sources, and its window
 // measures, on replicas and every NATS server, rise with the rung; the drain after the last rung
 // finishes 40 seconds after it, and the ladder's correctness then holds no failed delivery.
 func fanoutMadeMargin(arm string, rampEnd time.Time, replicas []string) (*MarginRecord, error) {
@@ -548,6 +572,7 @@ func fanoutMadeMargin(arm string, rampEnd time.Time, replicas []string) (*Margin
 	})
 	l.record.Phase = fanoutMadeMarginPhaseName
 	var seq uint64
+	var hots []*HotRecipient
 	for k, r := range fanoutMadeMarginRungs {
 		from := rampEnd.Add(time.Duration(k+1)*spec.Rung - spec.Window)
 		messages, copies = nil, nil
@@ -571,6 +596,7 @@ func fanoutMadeMargin(arm string, rampEnd time.Time, replicas []string) (*Margin
 		if more != (k < len(fanoutMadeMarginRungs)-1) {
 			return nil, fmt.Errorf("the made ladder climbs on %t after rung %d of its %d", more, k, len(fanoutMadeMarginRungs))
 		}
+		hots = append(hots, readHotRecipient(messages, ledger, spec.Window.Seconds(), nil, nil, nil))
 	}
 	samples := int(spec.Window / (10 * time.Second))
 	var stored, published uint64
@@ -588,6 +614,12 @@ func fanoutMadeMargin(arm string, rampEnd time.Time, replicas []string) (*Margin
 			ByStatus: map[string]int{answerPubAck: int(sources)}}
 		r.AddedSources = int(made.offered-fanoutMadeMarginRungs[0].offered) / fanoutMadeMarginContexts
 		deliveries := int(made.offered + fanoutMadeMarginOtherOffered)
+		if hot := hots[k]; hot != nil {
+			window := int(math.Round(hot.OfferedCopiesPerS * spec.Window.Seconds()))
+			hot.CopyLag = LatencySummary{Count: window, P50MS: new(70 + 20*rise), P99MS: new(650 + 150*rise), MaxMS: new(1900 + 500*rise)}
+			hot.ReceiptLatency = LatencySummary{Count: window, P50MS: new(25 + 5*rise), P99MS: new(900 + 100*rise), MaxMS: new(2100 + 200*rise)}
+			r.HotRecipient = hot
+		}
 		r.CopyLag = &LatencySummary{Count: deliveries, P50MS: new(60 + 20*rise), P99MS: new(450 + 150*rise), MaxMS: new(1700 + 500*rise)}
 		r.ReceiptLatency = &LatencySummary{Count: deliveries, P50MS: new(20 + 5*rise), P99MS: new(150 + 50*rise), MaxMS: new(420 + 100*rise)}
 		r.ReplicaWindows, r.NATSWindows = map[string]ReplicaWindow{}, map[string]ReplicaWindow{}

@@ -357,6 +357,29 @@ func TestTheFanoutTableReadsEachCriterionFromItsPhase(t *testing.T) {
 			t.Errorf("the ten-times row's JetStream API requests are %s, want the phase's %s", workloadRaw(ten.JetStreamAPIRequests), workloadRaw(want))
 		}
 	})
+	t.Run("each measured phase's hot recipient as recorded, an unmeasured one null", func(t *testing.T) {
+		t.Parallel()
+		// The scanning arm's load run records a hot recipient in each measured phase, its copy lag
+		// apart from the phase's over every session.
+		row := fanoutRowOf(t, fanoutMade(t, NativeLayoutScan))
+		for i, want := range []*HotRecipient{
+			{SessionID: scheduleSessionID(7), OfferedCopiesPerS: 0.5, CopyLag: LatencySummary{Count: 450, P50MS: new(45.0), P99MS: new(210.0), MaxMS: new(700.0)},
+				ReceiptLatency: LatencySummary{Count: 450, P50MS: new(20.0), P99MS: new(160.0), MaxMS: new(450.0)}},
+			{SessionID: scheduleSessionID(7), OfferedCopiesPerS: 5, CopyLag: LatencySummary{Count: 4500, P50MS: new(70.0), P99MS: new(650.0), MaxMS: new(1900.0)},
+				ReceiptLatency: LatencySummary{Count: 4500, P50MS: new(25.0), P99MS: new(900.0), MaxMS: new(2100.0)}},
+		} {
+			if got := row.Phases[i].HotRecipient; !bytes.Equal(workloadRaw(got), workloadRaw(want)) {
+				t.Errorf("the %s row's hot recipient is %s, want the phase's %s", row.Phases[i].Name, workloadRaw(got), workloadRaw(want))
+			}
+		}
+		// The read-once arm's one-times phase recorded none: its row writes null, never 0, which
+		// the fresh reader reads as not measured.
+		router := fanoutRowOf(t, fanoutMade(t, NativeLayoutRouter))
+		if one := router.Phases[0]; one.HotRecipient != nil || !bytes.Contains(workloadRaw(one), []byte(`"hot_recipient":null`)) || router.Phases[1].HotRecipient == nil {
+			t.Errorf("the read-once arm's phases read hot recipients %s and %s, want null where none was recorded and the ten-times phase's",
+				workloadRaw(one.HotRecipient), workloadRaw(router.Phases[1].HotRecipient))
+		}
+	})
 	t.Run("both read-once values where the ten-times values miss the marks, unmarked", func(t *testing.T) {
 		t.Parallel()
 		m := fanoutMade(t, NativeLayoutRouter)
@@ -838,6 +861,34 @@ func TestTheFanoutTableReadsEachMarginRung(t *testing.T) {
 		if !bytes.Equal(workloadRaw(r.Publish), workloadRaw(publish)) || !bytes.Equal(workloadRaw(r.FanoutStreams[native.MailboxStream]), workloadRaw(mailboxes)) {
 			t.Errorf("rung 2 reads sender latency %s and ENVOY_MAILBOXES %s, want %s and %s",
 				workloadRaw(r.Publish), workloadRaw(r.FanoutStreams[native.MailboxStream]), workloadRaw(publish), workloadRaw(mailboxes))
+		}
+	})
+	t.Run("each rung's hot recipient as recorded, an unmeasured one null", func(t *testing.T) {
+		t.Parallel()
+		m := fanoutMade(t, margin)
+		got, recorded := fanoutMarginRowOf(t, m), fanoutRecordedRungs(t, m)
+		for i, r := range got.Rungs {
+			if r.HotRecipient == nil || !bytes.Equal(workloadRaw(r.HotRecipient), workloadRaw(recorded[i].HotRecipient)) {
+				t.Errorf("rung %d's hot recipient is %s, want the ladder's %s", i, workloadRaw(r.HotRecipient), workloadRaw(recorded[i].HotRecipient))
+			}
+		}
+		// Rung 2's window offers partition 0's one session 31.25 copies a second, more than
+		// partition 1's 25: it is the hot recipient.
+		zero := ""
+		for n := 0; zero == ""; n++ {
+			if sid := scheduleSessionID(n); native.FanoutPartition(sid, 2) == 0 {
+				zero = sid
+			}
+		}
+		want := &HotRecipient{SessionID: zero, OfferedCopiesPerS: 31.25, CopyLag: LatencySummary{Count: 3750, P50MS: new(110.0), P99MS: new(950.0), MaxMS: new(2900.0)},
+			ReceiptLatency: LatencySummary{Count: 3750, P50MS: new(35.0), P99MS: new(1100.0), MaxMS: new(2500.0)}}
+		if !bytes.Equal(workloadRaw(got.Rungs[2].HotRecipient), workloadRaw(want)) {
+			t.Errorf("rung 2's hot recipient is %s, want %s", workloadRaw(got.Rungs[2].HotRecipient), workloadRaw(want))
+		}
+		// A rung whose window the ladder measured no hot recipient in is written null, never 0.
+		delete(fanoutMarginOf(m)["rungs"].([]any)[3].(jobj), "hot_recipient")
+		if r := fanoutMarginRowOf(t, m).Rungs[3]; r.HotRecipient != nil || !bytes.Contains(workloadRaw(r), []byte(`"hot_recipient":null`)) {
+			t.Errorf("with none recorded rung 3 reads %s, want its hot recipient null", workloadRaw(r))
 		}
 	})
 	t.Run("a window that stores an earlier rung's backlog sustains only what it offered", func(t *testing.T) {

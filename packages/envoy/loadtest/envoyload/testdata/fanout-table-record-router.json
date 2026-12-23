@@ -422,6 +422,7 @@
         }
       },
       "fault": null,
+      "hot_recipient": null,
       "jetstream_api_requests": {
         "from": "2026-12-21T12:07:00Z",
         "to": "2026-12-21T12:22:00Z",
@@ -1283,6 +1284,22 @@
         }
       },
       "fault": null,
+      "hot_recipient": {
+        "session_id": "load-session-00000007",
+        "offered_copies_per_s": 5,
+        "copy_lag": {
+          "count": 4500,
+          "p50_ms": 70,
+          "p99_ms": 650,
+          "max_ms": 1900
+        },
+        "receipt_latency": {
+          "count": 4500,
+          "p50_ms": 25,
+          "p99_ms": 900,
+          "max_ms": 2100
+        }
+      },
       "jetstream_api_requests": {
         "from": "2026-12-21T12:26:00Z",
         "to": "2026-12-21T12:41:00Z",
@@ -2147,6 +2164,22 @@
         }
       },
       "fault": null,
+      "hot_recipient": {
+        "session_id": "load-session-00000007",
+        "offered_copies_per_s": 0.75,
+        "copy_lag": {
+          "count": 495,
+          "p50_ms": 1200,
+          "p99_ms": 5200,
+          "max_ms": 11000
+        },
+        "receipt_latency": {
+          "count": 495,
+          "p50_ms": 30,
+          "p99_ms": 700,
+          "max_ms": 1500
+        }
+      },
       "jetstream_api_requests": {
         "from": "2026-12-21T12:43:00Z",
         "to": "2026-12-21T12:54:00Z",

@@ -116,14 +116,16 @@ type FanoutTableMargin struct {
 	NoMargin               []string                `json:"no_margin"`
 }
 
-// FanoutTableMarginRung is one rung of a margin ladder: its raw values as the ladder recorded them,
-// and partition 0's sustained copies and bytes a second, what it stored in the rung's window but
-// never more than the window offered it, so that a backlog an earlier rung left, which a window
-// stores beside its own copies, adds nothing to the rate partition 0 sustains.
+// FanoutTableMarginRung is one rung of a margin ladder: its raw values as the ladder recorded them;
+// its hot recipient, written null where the ladder recorded none, which MarginRung's own field
+// leaves out; and partition 0's sustained copies and bytes a second, what it stored in the rung's
+// window but never more than the window offered it, so that a backlog an earlier rung left, which
+// a window stores beside its own copies, adds nothing to the rate partition 0 sustains.
 type FanoutTableMarginRung struct {
 	MarginRung
-	SustainedCopiesPerS float64 `json:"sustained_copies_per_s"`
-	SustainedBytesPerS  float64 `json:"sustained_bytes_per_s"`
+	HotRecipient        *HotRecipient `json:"hot_recipient"`
+	SustainedCopiesPerS float64       `json:"sustained_copies_per_s"`
+	SustainedBytesPerS  float64       `json:"sustained_bytes_per_s"`
 }
 
 // FanoutTableKill is one kill of a run: its phase, the replica it killed and the role it was taken
@@ -170,7 +172,8 @@ type FanoutTableStateRead struct {
 // the key-value write rates, the stream bytes read, each stream fan-out writes as its leader
 // answered at the step's end, each replica's steady window of the step, each NATS server's
 // memory.current at the step's reads and its container's CPU over the steady window, the copy lag,
-// the replicas' JetStream API requests, and the decision trace.
+// the hot recipient, null where the step recorded none, the replicas' JetStream API requests, and
+// the decision trace.
 type FanoutTablePhase struct {
 	Name                    string                      `json:"name"`
 	StartedAt               time.Time                   `json:"started_at"`
@@ -190,6 +193,7 @@ type FanoutTablePhase struct {
 	NATSMemory              map[string]*uint64          `json:"nats_memory_current_bytes"`
 	NATSCPU                 map[string]FanoutTableCPU   `json:"nats_cpu"`
 	CopyLag                 *LatencySummary             `json:"copy_lag"`
+	HotRecipient            *HotRecipient               `json:"hot_recipient"`
 	JetStreamAPIRequests    *PhaseAPIRequests           `json:"jetstream_api_requests"`
 	DecisionTrace           *DecisionTraceRecord        `json:"decision_trace"`
 }
@@ -274,6 +278,7 @@ type fanoutTablePhaseRecord struct {
 	FanoutStreams           map[string]FanoutStreamRead `json:"fanout_streams"`
 	StoredKinds             *StoredKinds                `json:"stored_kinds"`
 	CopyLag                 *LatencySummary             `json:"copy_lag"`
+	HotRecipient            *HotRecipient               `json:"hot_recipient"`
 	JetStreamAPIRequests    *PhaseAPIRequests           `json:"jetstream_api_requests"`
 	DecisionTrace           *DecisionTraceRecord        `json:"decision_trace"`
 }
@@ -581,8 +586,8 @@ func (r *fanoutTableRecord) marginRows() *FanoutTableMargin {
 		Rung0OfferedCopiesPerS: m.Rungs[0].AllOfferedCopiesPerS / count, Rung0StoredCopiesPerS: m.Rungs[0].AllStoredCopiesPerS / count,
 		Rungs: []FanoutTableMarginRung{}, Stop: m.Stop, Correctness: m.Correctness, NoMargin: []string{}}
 	for _, rung := range m.Rungs {
-		out.Rungs = append(out.Rungs, FanoutTableMarginRung{MarginRung: rung, SustainedCopiesPerS: min(rung.StoredCopiesPerS, rung.OfferedCopiesPerS),
-			SustainedBytesPerS: min(rung.StoredBytesPerS, rung.OfferedBytesPerS)})
+		out.Rungs = append(out.Rungs, FanoutTableMarginRung{MarginRung: rung, HotRecipient: rung.HotRecipient,
+			SustainedCopiesPerS: min(rung.StoredCopiesPerS, rung.OfferedCopiesPerS), SustainedBytesPerS: min(rung.StoredBytesPerS, rung.OfferedBytesPerS)})
 	}
 	if out.Rung0Behind = out.Rung0StoredCopiesPerS < marginBehindShare*out.Rung0OfferedCopiesPerS; out.Rung0Behind {
 		out.NoMargin = append(out.NoMargin, fmt.Sprintf("rung 0 is behind: over the count it stored %g copies a second, under %g%% of the %g it offered",
@@ -769,7 +774,7 @@ func fanoutCopies(read *StoredKinds) uint64 {
 func (r *fanoutTableRecord) phase(p fanoutTablePhaseRecord, copies uint64, before *StoredKinds) FanoutTablePhase {
 	out := FanoutTablePhase{Name: p.Name, StartedAt: p.StartedAt, RampEndAt: p.RampEndAt, EndedAt: p.EndedAt, KVWritesPerS: p.KVWritesPerS,
 		StreamBytesRead: p.StreamBytesRead, StreamBytesPerDelivered: p.StreamBytesPerDelivered, FanoutStreams: p.FanoutStreams,
-		Replicas: []FanoutTableReplica{}, NATSMemory: map[string]*uint64{}, NATSCPU: map[string]FanoutTableCPU{}, CopyLag: p.CopyLag,
+		Replicas: []FanoutTableReplica{}, NATSMemory: map[string]*uint64{}, NATSCPU: map[string]FanoutTableCPU{}, CopyLag: p.CopyLag, HotRecipient: p.HotRecipient,
 		JetStreamAPIRequests: p.JetStreamAPIRequests, DecisionTrace: p.DecisionTrace, CopiesStored: &copies, Kinds: kindRates(p, before)}
 	if p.Counts != nil {
 		out.Counts = *p.Counts
