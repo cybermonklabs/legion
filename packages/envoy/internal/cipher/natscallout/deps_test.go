@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // The grant packages, the layout's declaration and its reviewed data, this auth service and its
@@ -34,11 +35,9 @@ func TestTheGrantPackagesLinkNoNatsServer(t *testing.T) {
 	slices.Sort(dirs)
 	list := exec.Command("go", append([]string{"list", "-f", "{{.ImportPath}}{{range .Deps}} {{.}}{{end}}"}, dirs...)...)
 	list.Dir = testcheckout.Dir(t)
-	var stderr strings.Builder
-	list.Stderr = &stderr
-	out, err := list.Output()
+	out, err := testgo.Output(list)
 	if err != nil {
-		t.Fatalf("go list: %v: %s", err, stderr.String())
+		t.Fatalf("go list: %v", err)
 	}
 	deps := map[string][]string{}
 	for line := range strings.Lines(string(out)) {
