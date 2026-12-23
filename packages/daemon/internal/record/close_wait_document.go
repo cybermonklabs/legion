@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
@@ -322,7 +322,7 @@ func CloseWaitDocument(issue Issue) (string, error) {
 		// The cause keeps Dispatch's own words (a failed read's message, what it said of each check),
 		// so it is written as code, never read as markdown (writeAgentText).
 		fmt.Fprintf(&doc, "The newest read of the checks does not count, since %s:\n", waitTime(wait.Unread.Since))
-		writeAgentText(&doc, "", dispatchbody.LineFeeds(wait.Unread.Cause))
+		writeAgentText(&doc, "", lineending.ToLF(wait.Unread.Cause))
 	}
 	if wait.Unapproved != nil {
 		section(unapprovedHeading)
@@ -416,9 +416,9 @@ func writeWithdrawn(doc *strings.Builder, withdrawn []WaitWithdrawal, requests b
 			first = false
 		}
 		fmt.Fprintf(doc, withdrawnLineForm+"\n", kind, item.ID, waitTime(item.At))
-		writeAgentText(doc, itemIndent, strings.TrimSpace(dispatchbody.LineFeeds(item.Reason)))
+		writeAgentText(doc, itemIndent, strings.TrimSpace(lineending.ToLF(item.Reason)))
 		fmt.Fprintf(doc, withdrawnTextForm+"\n", kind)
-		writeAgentText(doc, itemIndent, strings.TrimSpace(dispatchbody.LineFeeds(item.Text)))
+		writeAgentText(doc, itemIndent, strings.TrimSpace(lineending.ToLF(item.Text)))
 	}
 }
 
@@ -441,7 +441,7 @@ func writeWaitReason(doc *strings.Builder, reason WaitReason) {
 		fmt.Fprintf(doc, " at head %s", codeSpan(reason.Head))
 	}
 	fmt.Fprintf(doc, ", since %s", waitTime(reason.Since))
-	if text := strings.TrimSpace(dispatchbody.LineFeeds(reason.Text)); text != "" {
+	if text := strings.TrimSpace(lineending.ToLF(reason.Text)); text != "" {
 		doc.WriteString(":\n")
 		writeAgentText(doc, itemIndent, text)
 		return
@@ -463,7 +463,7 @@ func waitTime(at time.Time) string {
 // of it four spaces past the content column of the item it stands in, which CommonMark reads as
 // code whatever the line holds. A block quote would not do: `> ## Closed` is an h2 inside the
 // quote, since a quote moves a heading rather than stopping one. The caller normalises the line
-// feeds first (dispatchbody.LineFeeds): Dispatch turns each lone CR of an upload into a line feed,
+// feeds first: Dispatch turns each lone CR of an upload into a line feed,
 // so a text split on "\n" alone would write a CR inside a line that the document then breaks
 // there, outside the block.
 func writeAgentText(doc *strings.Builder, indent, text string) {
@@ -488,7 +488,7 @@ func codeSpan(word string) string {
 			return ' '
 		}
 		return r
-	}, dispatchbody.LineFeeds(word))
+	}, lineending.ToLF(word))
 	longest, run := 0, 0
 	for _, r := range word {
 		if r == '`' {

@@ -15,6 +15,7 @@ import (
 	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/util"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -387,13 +388,8 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 // stored text reads a lone carriage return as a line feed in place instead (loneCRsAsLineFeeds),
 // which keeps each offset into the text it was given.
 func LineFeeds(text string) string {
-	if !strings.Contains(text, "\r") {
-		return text
-	}
-	return lineEndings.Replace(text)
+	return lineending.ToLF(text)
 }
-
-var lineEndings = strings.NewReplacer("\r\n", "\n", "\r", "\n")
 
 // loneCRsAsLineFeeds writes each carriage return of source that no line feed follows, a lone one,
 // as a line feed, in place, and reports whether it wrote one. Both are one byte, so every offset
