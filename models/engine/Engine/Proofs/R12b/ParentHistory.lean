@@ -1360,4 +1360,151 @@ private theorem parentOwnsTimedOffer {merge faulty n event t e}
 
 #print axioms parentDaemonBase
 
+def parentRun (merge : OpaqueMerge.State) (faulty : Bool) : Runner (rules (parentArm faulty)) :=
+  match faulty with
+  | false => parentOriginalRun merge
+  | true => parentMutantRun merge
+
+theorem parentRunBefore (merge : OpaqueMerge.State) (faulty : Bool) :
+    (∀ n ≤ 24, (parentRun merge faulty).state n = (parentMatchedPrefix merge faulty).state n ∧
+      (parentRun merge faulty).sender n = (parentMatchedPrefix merge faulty).sender n) ∧
+    ∀ n < 24, (parentRun merge faulty).owner n = (parentMatchedPrefix merge faulty).owner n ∧
+      (parentRun merge faulty).event n = (parentMatchedPrefix merge faulty).event n ∧
+      (parentRun merge faulty).senderEvent n = (parentMatchedPrefix merge faulty).senderEvent n := by
+  cases faulty
+  · exact originalRunBefore merge
+  · exact mutantRunBefore merge
+
+def parentAfterPrefixEvent (faulty : Bool) (n : Nat) : RuleRunner.Event :=
+  if n % 2 = 0 then
+    if faulty then .fleet enqueueLabel else .fleet (.base (.engine (.engine .reboot)))
+  else .fleet .tick
+
+theorem parentRunAfter (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) :
+    (parentRun merge faulty).owner (24 + n) = .daemon ∧
+    (parentRun merge faulty).event (24 + n) = parentAfterPrefixEvent faulty n ∧
+    (parentRun merge faulty).senderEvent (24 + n) = none := by
+  cases faulty
+  · unfold parentRun parentOriginalRun
+    rw [Prefix.joinOwnerAtTail, Prefix.joinEventAtTail, Prefix.joinSenderEventAtTail]
+    exact ⟨rfl, rfl, rfl⟩
+  · unfold parentRun parentMutantRun
+    rw [Prefix.joinOwnerAtTail, Prefix.joinEventAtTail, Prefix.joinSenderEventAtTail]
+    exact ⟨rfl, rfl, rfl⟩
+
+#print axioms parentRun
+#print axioms parentRunBefore
+#print axioms parentAfterPrefixEvent
+#print axioms parentRunAfter
+
+theorem parentCutRunsMatch (merge : OpaqueMerge.State) :
+    (∀ n ≤ 18, (parentOriginalRun merge).state n = (parentMutantRun merge).state n ∧
+      (parentOriginalRun merge).sender n = (parentMutantRun merge).sender n) ∧
+    ∀ n < 18, (parentOriginalRun merge).owner n = (parentMutantRun merge).owner n ∧
+      (parentOriginalRun merge).event n = (parentMutantRun merge).event n ∧
+      (parentOriginalRun merge).senderEvent n = (parentMutantRun merge).senderEvent n := by
+  constructor
+  · intro n before
+    have a := (originalRunBefore merge).1 n (by omega)
+    have b := (mutantRunBefore merge).1 n (by omega)
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later <;>
+      first | exact ⟨a.1.trans b.1.symm, a.2.trans b.2.symm⟩ | omega
+  · intro n before
+    have a := (originalRunBefore merge).2 n (by omega)
+    have b := (mutantRunBefore merge).2 n (by omega)
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later <;>
+      first | exact ⟨a.1.trans b.1.symm, a.2.1.trans b.2.1.symm, a.2.2.trans b.2.2.symm⟩ | omega
+
+theorem parentCutAcceptedChild (merge : OpaqueMerge.State) (faulty : Bool) :
+    ∃ accepted, (world ((parentRun merge faulty).state 18)).daemon.acceptedWaits duty.parent.issue = some accepted ∧
+      accepted.key = duty.parent ∧ accepted.child = duty.child.issue := by
+  rw [((parentRunBefore merge faulty).1 18 (by decide)).1]
+  cases faulty <;> exact ⟨wait, rfl, rfl, rfl⟩
+
+#print axioms parentCutRunsMatch
+#print axioms parentCutAcceptedChild
+
+private theorem onlyParentTailPending {merge faulty n k clock}
+    (sent : (fleet (parentTailPoint merge faulty n)).engine.pending k = some clock) :
+    faulty = false ∧ k = duty := by
+  cases faulty
+  · refine ⟨rfl, ?_⟩
+    by_cases same : k = duty
+    · exact same
+    · change put (fun _ => (none : Option ParentDuty)) duty (some ⟨1, 2⟩) k = some clock at sent
+      simp [put, same] at sent
+  · cases sent
+
+private theorem onlyParentTailOwed {merge faulty n k clock}
+    (sent : (fleet (parentTailPoint merge faulty n)).engine.owed k = some clock) :
+    faulty = false ∧ k = duty := by
+  cases faulty
+  · refine ⟨rfl, ?_⟩
+    by_cases same : k = duty
+    · exact same
+    · change put (fun _ => (none : Option ParentDuty)) duty (some ⟨1, 2⟩) k = some clock at sent
+      simp [put, same] at sent
+  · cases sent
+
+private theorem parentTailGrantAnswered {merge faulty n id res}
+    (sent : (fleet (parentTailPoint merge faulty n)).grants id = some res) :
+    (fleet (parentTailPoint merge faulty n)).grantReplies id ≠ none := by
+  by_cases same : id = 3
+  · subst id; cases faulty <;> intro missing <;> cases missing
+  · cases faulty <;> change put (fun _ => (none : Option Admission.Reservation)) 3
+      (some ⟨3, key, ⟨1, 0⟩, .needsGrant⟩) id = some res at sent
+    all_goals simp [put, same] at sent
+
+private theorem parentDispatchBase {merge faulty n action next}
+    (step : Fleet.Step (fleet (parentTailPoint merge faulty n)) .dispatch action next)
+    (selected : DispatchHandler (.base action) ∨
+      ∃ id, action = .engine (.engine (.commitAsk id))) : False := by
+  rcases selected with handler | ⟨id, rfl⟩
+  · cases action <;> try cases handler
+    case admission event =>
+      cases event <;> try cases handler
+      cases step
+      cases ‹Admission.Step _ _ _ _›
+      exact parentTailGrantAnswered (by assumption) (by assumption)
+    case work event =>
+      cases event <;> try cases handler
+      cases step
+      cases ‹WorkStep _ _ _ _› <;> expose_names <;> cases faulty <;> cases sent
+    case terminal event =>
+      cases event <;> try cases handler
+      cases step
+      cases ‹TerminalStep _ _ _ _› <;> expose_names <;> cases faulty <;> cases sent
+    case engine event =>
+      cases event <;> try cases handler
+      all_goals cases step
+      all_goals cases ‹V7.Step _ _ _ _›
+      case commitDuty =>
+        expose_names
+        obtain ⟨rfl, rfl⟩ := onlyParentTailPending sent
+        cases fresh
+      case refuseStaleDuty =>
+        expose_names
+        obtain ⟨rfl, rfl⟩ := onlyParentTailPending sent
+        exact stale (personWaitEnqueueFork merge n).2.2.1
+      case cancelParentChoice =>
+        expose_names
+        obtain ⟨clock, found⟩ := Option.isSome_iff_exists.mp received
+        obtain ⟨rfl, rfl⟩ := onlyParentTailOwed found
+        exact stale (personWaitEnqueueFork merge n).2.2.1
+      all_goals expose_names
+      all_goals first
+        | (cases faulty <;> cases refused)
+        | (cases faulty <;> cases sent)
+        | (cases faulty <;> cases decided)
+  · cases step
+    cases ‹V7.Step _ _ _ _›
+    cases ‹Move _ _ _ _›
+    expose_names
+    by_cases same : id = 2
+    · subst id; cases faulty <;> cases fresh
+    · cases faulty <;> change put (fun _ => (none : Option PersonAsk)) 2 (some personAsk) id = some ask at authored
+      all_goals simp [put, same] at authored
+
+#print axioms parentDispatchBase
+
 end Engine.V7.Proofs.R12b.ParentTrace
