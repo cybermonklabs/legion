@@ -557,7 +557,10 @@ export async function runDispatchCli(
     cwd: io.cwd,
     command: commandName(parsed.tool),
   });
-  const wholeJson = WHOLE_JSON_TOOLS.has(parsed.tool) || printsJson(parsed.args);
+  const wholeJson =
+    WHOLE_JSON_TOOLS.has(parsed.tool) ||
+    parsed.tool === "dispatch_engine_snapshot" ||
+    printsJson(parsed.args);
   const note = (line: string): void => {
     if (wholeJson) io.stderr(`${line}\n`);
     else if (parsed.tool === "dispatch_api") held.push(line);

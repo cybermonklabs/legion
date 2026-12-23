@@ -1646,9 +1646,14 @@ func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int)
 		where read_via is null
 		  and ((state = 'open' and checked_at is null)
 		    or (state = 'merged' and checked_at is null))
+		union
+		select h.repo, h.number from pull_request_heads h
+		join work_pr_finalized f on f.repo=lower(h.repo) and f.number=h.number
+		where f.outcome='unread' and h.read_via is null
+		  and h.checked_at <= now() - $2::bigint * interval '1 second'
 		order by repo, number
 		limit $1
-	`, limit)
+	`, limit, int64(ReconcileInterval.Seconds()))
 	if err != nil {
 		return nil, err
 	}

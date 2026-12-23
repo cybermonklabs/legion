@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "authority_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "issue_key": {
+      "type": "string"
+    },
+    "session_attempt": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue_key",
+    "authority_epoch",
+    "session_attempt"
+  ],
+  "type": "object"
+}

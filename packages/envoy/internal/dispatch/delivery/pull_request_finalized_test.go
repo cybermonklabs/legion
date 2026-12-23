@@ -155,35 +155,45 @@ func TestFinalizationIgnoresABindingFromAnotherRepository(t *testing.T) {
 
 func TestAMergeIntoMainIsProtectedDelivery(t *testing.T) {
 	t.Parallel()
-	testFinalizedWebhook(t, "main", "a2", "merged", true, 1, false)
+	testFinalizedWebhook(t, "main", "a2", "merged", true, 1, false, false)
 }
 
 func TestAMergeIntoAnotherIssuesBranchIsFinalizedButNotProtected(t *testing.T) {
 	t.Parallel()
-	testFinalizedWebhook(t, "infra-x/branch", "a2", "merged", false, 1, false)
+	testFinalizedWebhook(t, "infra-x/branch", "a2", "merged", false, 1, false, false)
 }
 
 func TestAnA1FinalizedMergeOpensNoArchitectObligation(t *testing.T) {
 	t.Parallel()
-	testFinalizedWebhook(t, "main", "a1", "merged", true, 0, false)
+	testFinalizedWebhook(t, "main", "a1", "merged", true, 0, false, false)
 }
 
 func TestAnOrdinaryCloseRecordsClosedUnmerged(t *testing.T) {
 	t.Parallel()
-	testFinalizedWebhook(t, "main", "a2", "closed_unmerged", false, 1, false)
+	testFinalizedWebhook(t, "main", "a2", "closed_unmerged", false, 1, false, false)
 }
 
-func TestAColdDefaultBranchReadRetriesWithoutLosingTheCanonicalMerge(t *testing.T) {
+func TestAnUnreadMergeOutcomeReachesTheArchitectAndTheReadOutcomeFollows(t *testing.T) {
 	t.Parallel()
-	testFinalizedWebhook(t, "main", "a2", "merged", true, 1, true)
+	testFinalizedWebhook(t, "main", "a2", "merged", true, 1, true, false)
 }
 
-func testFinalizedWebhook(t *testing.T, base, mode, wantOutcome string, wantProtected bool, wantObligations int, coldRetry bool) {
+func TestAFinalizedMergeWhileStoppedReachesTheNextRun(t *testing.T) {
+	t.Parallel()
+	testFinalizedWebhook(t, "main", "a2", "merged", true, 1, false, true)
+}
+
+func testFinalizedWebhook(t *testing.T, base, mode, wantOutcome string, wantProtected bool, wantObligations int, coldRetry, stopped bool) {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
 	issue := seedHeadIssue(t, ctx, pool, 621)
 	if _, err := pool.Exec(ctx, `update issues set mode = $2 where key = $1`, issue, mode); err != nil {
 		t.Fatal(err)
+	}
+	if stopped {
+		if _, err := pool.Exec(ctx, `update issues set status='backlog',run_epoch=2 where key=$1`, issue); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := pool.Exec(ctx, `insert into work_records(issue_key,record_revision) values ($1, 8)`, issue); err != nil {
 		t.Fatal(err)
@@ -210,6 +220,14 @@ func testFinalizedWebhook(t *testing.T, base, mode, wantOutcome string, wantProt
 		}
 		mustEncode(t, w, map[string]any{"full_name": "acme/widgets", "default_branch": "main"})
 	})
+	fake.handle("GET /repos/acme/widgets/pulls/621", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{
+			"number": 621, "title": issue + " work", "state": "closed", "merged": true,
+			"merge_commit_sha": strings.Repeat("b", 40), "html_url": "https://github.com/acme/widgets/pull/621",
+			"head": map[string]any{"ref": "legion/work", "sha": strings.Repeat("a", 40), "repo": map[string]any{"full_name": "acme/widgets"}},
+			"base": map[string]any{"ref": base, "repo": map[string]any{"full_name": "acme/widgets"}},
+		})
+	})
 	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, []any{})
 	})
@@ -234,24 +252,53 @@ func testFinalizedWebhook(t *testing.T, base, mode, wantOutcome string, wantProt
 	}
 	if coldRetry {
 		if _, err := intake.recordPullRequestHead(ctx, payload, 621); err != nil {
-			t.Fatalf("metadata failure prevented the canonical merge: %v", err)
+			t.Fatalf("a failed protected-base read must still store the head: %v", err)
 		}
-		var headState, headCommit string
-		var protected bool
-		if err := pool.QueryRow(ctx, `select h.state,h.merge_commit_sha,f.protected_base
-			from pull_request_heads h join work_pr_finalized f
-			on f.repo=lower(h.repo) and f.number=h.number
-			where h.repo='acme/widgets' and h.number=621`).Scan(&headState, &headCommit, &protected); err != nil ||
-			headState != "merged" || headCommit != commit || protected {
-			t.Fatalf("receipt before metadata recovery: %s %s protected=%t (%v)", headState, headCommit, protected, err)
+		var heads int
+		if err := pool.QueryRow(ctx, `select count(*) from pull_request_heads
+			where repo='acme/widgets' and number=621 and state='merged' and merge_commit_sha=$1`, commit).Scan(&heads); err != nil || heads != 1 {
+			t.Fatalf("failed default read dropped the merged head: %d (%v)", heads, err)
+		}
+		var unreadReason string
+		if err := pool.QueryRow(ctx, `select unread_reason from work_pr_finalized where issue_key=$1 and outcome='unread'`, issue).
+			Scan(&unreadReason); err != nil || unreadReason == "" {
+			t.Fatalf("failed branch read did not leave an unread outcome: %q (%v)", unreadReason, err)
+		}
+		payload["action"], payload["updated_at"] = "labeled", at.Add(time.Minute).Format(time.RFC3339)
+		if _, err := intake.recordPullRequestHead(ctx, payload, 621); err != nil {
+			t.Fatal(err)
+		}
+		var outcome string
+		if err := pool.QueryRow(ctx, `select outcome from work_pr_finalized where issue_key=$1`, issue).
+			Scan(&outcome); err != nil || outcome != "unread" {
+			t.Fatalf("a later labeled webhook must leave the unknown base unread: %q (%v)", outcome, err)
+		}
+		payload["action"], payload["updated_at"] = "closed", at.Add(2*time.Minute).Format(time.RFC3339)
+		var unread, obligations int
+		if err := pool.QueryRow(ctx, `select
+			(select count(*) from events where issue_key=$1 and type='pull_request.finalized'
+			   and payload->'payload'->>'outcome'='unread' and nullif(payload->'payload'->>'unread_reason','') is not null),
+			(select count(*) from work_obligations where addressed_issue=$1 and kind='pull_request_finalized')`, issue).
+			Scan(&unread, &obligations); err != nil || unread != 1 || obligations != 0 {
+			t.Fatalf("unread merge produced %d reasoned notices and %d obligations (%v), want one notice and no obligation", unread, obligations, err)
+		}
+		if err := MarkPullRequestHeadChecked(ctx, pool, "acme/widgets", 621, at); err != nil {
+			t.Fatal(err)
+		}
+		if offered, err := ListStalePullRequestHeads(ctx, pool, 50); err != nil || len(offered) != 0 {
+			t.Fatalf("a recently checked unread head was offered again: %+v (%v)", offered, err)
+		}
+		if err := MarkPullRequestHeadChecked(ctx, pool, "acme/widgets", 621, at.Add(-2*ReconcileInterval)); err != nil {
+			t.Fatal(err)
 		}
 		failDefault.Store(false)
 		if _, err := processProtectedBaseSeed(ctx, pool, client, broker, time.Now().Add(10*time.Minute)); err != nil {
 			t.Fatal(err)
 		}
-		if err := pool.QueryRow(ctx, `select protected_base from work_pr_finalized where repo='acme/widgets' and number=621`).
-			Scan(&protected); err != nil || !protected {
-			t.Fatalf("persisted metadata retry did not promote the already recorded merge: %t (%v)", protected, err)
+		var reconciled string
+		if err := pool.QueryRow(ctx, `select outcome from work_pr_finalized where issue_key=$1`, issue).
+			Scan(&reconciled); err != nil || reconciled != "merged" {
+			t.Fatalf("protected base retry did not settle unread without another webhook: %q (%v)", reconciled, err)
 		}
 	}
 	observations := []string{"false", "false"}
@@ -262,6 +309,21 @@ func testFinalizedWebhook(t *testing.T, base, mode, wantOutcome string, wantProt
 		payload["merged"] = merged
 		if _, err := intake.recordPullRequestHead(ctx, payload, 621); err != nil {
 			t.Fatal(err)
+		}
+	}
+	if stopped {
+		var status string
+		var epoch int64
+		if err := pool.QueryRow(ctx, `select status,run_epoch from issues where key=$1`, issue).Scan(&status, &epoch); err != nil || status != "backlog" || epoch != 2 {
+			t.Fatalf("finalization advanced a stopped issue: %s epoch %d (%v)", status, epoch, err)
+		}
+		if _, err := pool.Exec(ctx, `update issues set status='todo' where key=$1`, issue); err != nil {
+			t.Fatal(err)
+		}
+		var recordedEpoch int64
+		if err := pool.QueryRow(ctx, `select (engine_payload->>'run_epoch')::bigint from events
+			where issue_key=$1 and type='pull_request.finalized'`, issue).Scan(&recordedEpoch); err != nil || recordedEpoch != 2 {
+			t.Fatalf("next run's finalization has epoch %d (%v)", recordedEpoch, err)
 		}
 	}
 	var outcome, gotBase string
@@ -289,15 +351,25 @@ func testFinalizedWebhook(t *testing.T, base, mode, wantOutcome string, wantProt
 	var eventBase string
 	var eventProtected bool
 	if err := pool.QueryRow(ctx, `select payload->'payload'->>'base_ref',(payload->'payload'->>'protected_base')::boolean
-		from events where issue_key=$1 and type='pull_request.finalized'`, issue).Scan(&eventBase, &eventProtected); err != nil || eventBase != base || eventProtected != (wantProtected && !coldRetry) {
-		t.Fatalf("event has base %q protected=%t (%v); want %q protected=%t at observation", eventBase, eventProtected, err, base, wantProtected && !coldRetry)
+		from events where issue_key=$1 and type='pull_request.finalized' and payload->'payload'->>'outcome'<>'unread'`, issue).Scan(&eventBase, &eventProtected); err != nil || eventBase != base || eventProtected != wantProtected {
+		t.Fatalf("event has base %q protected=%t (%v); want %q protected=%t", eventBase, eventProtected, err, base, wantProtected)
+	}
+	eventCount := 1
+	if coldRetry {
+		eventCount++
+		var outcomes []string
+		if err := pool.QueryRow(ctx, `select array_agg(payload->'payload'->>'outcome' order by seq) from events
+			where issue_key=$1 and type='pull_request.finalized'`, issue).Scan(&outcomes); err != nil ||
+			len(outcomes) != 2 || outcomes[0] != "unread" || outcomes[1] != "merged" {
+			t.Fatalf("finalization sequence=%v (%v), want unread then merged", outcomes, err)
+		}
 	}
 	for _, row := range []struct {
 		query string
 		want  int
 	}{
 		{`select count(*) from work_obligations where addressed_issue=$1 and kind='pull_request_finalized' and record_revision=8`, wantObligations},
-		{`select count(*) from events where issue_key=$1 and type='pull_request.finalized'`, 1},
+		{`select count(*) from events where issue_key=$1 and type='pull_request.finalized'`, eventCount},
 		{`select count(*) from events where issue_key=$1 and type='work.obligation_opened'`, wantObligations},
 	} {
 		var got int

@@ -124,11 +124,6 @@ func (s *server) selectA2WorkPlan(ctx context.Context, tx pgx.Tx, issue engineIs
 			return err
 		}
 	}
-	for _, hook := range bindingHooks {
-		if err := hook(ctx, s, tx, issue, actor, bindings); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 

@@ -339,7 +339,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 		return issueWriteResult{}, err
 	}
 
-	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
+	mayStop := input.Status != nil && isWorkStopStatus(status) ||
+		input.Labels != nil && !carriesLegion(*input.Labels)
+	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren || mayStop
 	ruleStatus := held == nil && input.Status != nil && s.deps.ParentStatusRule.On()
 	planParentBasis := s.deps.ParentStatusRule.On() && (parentProvided || held != nil)
 	var checkStatusRights bool
@@ -427,6 +429,16 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 	}
 	for _, below := range inheriting {
 		named = append(named, below.Key)
+	}
+	var stopChildren []refs.IssueDescendant
+	if mayStop {
+		stopChildren, err = refs.IssueDescendantRows(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		for _, child := range stopChildren {
+			named = append(named, child.Key)
+		}
 	}
 	var chain []string
 	if held == nil {
@@ -552,6 +564,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 		afterParent = parent
 	}
 	statusChanged := input.Status != nil && before.Status != status
+	stopping := statusChanged && isWorkStopStatus(status) ||
+		input.Labels != nil && carriesLegion(before.Labels) && !carriesLegion(labels)
 	parentChanged := parentProvided && !stringPointersEqual(before.Parent, afterParent)
 	var receivingCustodian *model.Actor
 	if parentChanged && parent != nil && !closing {
@@ -680,6 +694,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 	}
 	if dueDateProvided {
 		set("due_date", dueDate)
+	}
+	if stopping {
+		sets = append(sets, workStopEpochSQL)
 	}
 	linksMoved := needsChange != nil && needsChange.moved()
 	changed := len(sets) > 0 || componentsProvided || waitsProvided || linksMoved || input.Advances != nil
@@ -951,13 +968,16 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 			return issueWriteResult{}, err
 		}
 	}
-	if len(above.moves) > 0 || len(basisParents) > 0 {
+	if len(above.moves) > 0 || len(basisParents) > 0 || len(stopChildren) > 0 {
 		projects := []string{after.Project}
 		for _, project := range basisParents {
 			projects = append(projects, project)
 		}
 		for _, move := range above.moves {
 			projects = append(projects, move.before.Project)
+		}
+		for _, child := range stopChildren {
+			projects = append(projects, legionProjectOf(child.Key))
 		}
 		if err := events.LockEngineProjects(ctx, tx, projects); err != nil {
 			return issueWriteResult{}, err
@@ -972,7 +992,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 			}
 		}
 	}
-	if err := queueIssueEngineEvents(ledger, call.writer, engineController, before, after, changedFields, call.writeID, closeFact); err != nil {
+	if err := queueIssueEngineEvents(ledger, call.writer, engineController, before, after, changedFields, call.writeID, closeFact, nil); err != nil {
 		return issueWriteResult{}, err
 	}
 	if previousClaim != nil {
@@ -988,6 +1008,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 			return issueWriteResult{}, err
 		}
 		appended = append(appended, transferred)
+	}
+	if stopping {
+		stopped, err := s.stopWorkDescendants(ctx, tx, ledger, call.writer, key, stopChildren)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		appended = append(appended, stopped...)
 	}
 	if statusChanged && after.Parent != nil {
 		childEvent, err := s.queueChildStatusEvent(ledger, actor, before.Status, after)
