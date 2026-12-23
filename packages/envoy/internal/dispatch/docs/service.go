@@ -1269,6 +1269,7 @@ func New(deps Deps) *Service {
 	}
 	if deps.TestHooks {
 		service.hooks = newTestHooks()
+		service.beforeFailedEviction = service.waitForFailedEvictionHold
 	}
 	service.compactions = startCompactionQueue(serviceClock, service.compactionStep)
 	// A service that must schedule no compaction shuts its queue as Shutdown does: the worker
@@ -1838,7 +1839,9 @@ func (s *Service) scheduleSettleLocked(room string, state *roomState) {
 
 // scheduleSettleAfterLocked arms room's settlement to run after delay, in place of the timer armed
 // on state, if any. A closed issue's room is armed as an open one's is: its document settles
-// whether or not its issue is closed (settleRoomWithin). Its caller holds state.mu.
+// whether or not its issue is closed (settleRoomWithin). A writer that rolls back can rearm
+// settlement it took over: the timer settles the room's state, not the writer's discarded fork.
+// Its caller holds state.mu.
 func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay time.Duration) {
 	if s.stopping.Load() || s.quiescing.Load() || s.shuttingDown(room) || state.failed != nil {
 		return
@@ -2088,7 +2091,7 @@ func (s *Service) retrySettleLocked(room string, state *roomState, generation ui
 	}
 	state.settleFailures++
 	if fails {
-		s.failRoomLocked(room, state, fmt.Errorf("document settlement failed %d times: %w", state.settleFailures, err))
+		s.failRoomLocked(room, state, fmt.Errorf("document settlement failed %d times: %w", state.settleFailures, err), nil)
 		return
 	}
 	s.scheduleSettleLocked(room, state)
@@ -2698,12 +2701,12 @@ func transactionHead(ctx context.Context, tx pgx.Tx, artifactID string) (int64, 
 // Shutdown will not wait long behind a writer, so a settlement during it waits for the lock at
 // most 100 ms, in one statement: pg_advisory_xact_lock under lock_timeout, inside a savepoint. A
 // lock still held when that runs out fails the statement (lock_not_available, 55P03); rolling back
-// to the savepoint, and then releasing it, undoes the statement and the timeout alone, so the
-// transaction stays usable, and the settlement leaves the document to resume. Taken, the lock
-// moves to the transaction as the savepoint is released, and the previous lock_timeout, read
-// before the wait, is set again first: a setting made with set_config's local flag outlives a
-// released savepoint (as SET LOCAL does), and the rest of the settlement runs under the timeout
-// it had.
+// to the savepoint, and then releasing it, in one list (store.RollbackAndRelease), undoes the
+// statement and the timeout alone, so the transaction stays usable, and the settlement leaves the
+// document to resume. Taken, the lock moves to the transaction as the savepoint is released, and
+// the previous lock_timeout, read before the wait, is set again first: a setting made with
+// set_config's local flag outlives a released savepoint (as SET LOCAL does), and the rest of
+// the settlement runs under the timeout it had.
 //
 // The bound is what makes joining the lock's queue safe here. What can be ahead of the settlement
 // is whatever holds or waits for the document's lock - a live write's transaction, a room's batch
@@ -2720,38 +2723,34 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 	if !s.shuttingDown(room) {
 		return lockDocumentRoom(ctx, tx, room)
 	}
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("open the shutdown settlement savepoint: %w", err)
+	}
+	defer savepoint.Rollback(ctx)
 	var previous string
 	wait := &pgx.Batch{}
-	wait.Queue(`savepoint shutdown_settlement_lock`)
+	// Read the old timeout before setting the shutdown bound on this savepoint.
 	wait.Queue(`select current_setting('lock_timeout')`).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&previous)
 	})
 	wait.Queue(`select set_config('lock_timeout', '100ms', true)`)
 	wait.Queue(`select pg_advisory_xact_lock(hashtext($1))`, room)
-	err := tx.SendBatch(ctx, wait).Close()
+	err = savepoint.SendBatch(ctx, wait).Close()
 	if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		// The failure aborted the transaction, and until the rollback has run Postgres takes no
-		// other statement in it, so the rollback goes on its own and the release after it. A pgx
-		// batch of the two would not do: pgx prepares each statement of a batch that its
-		// connection has not prepared before it runs any of them (QueryExecModeCacheStatement, the
-		// pool's default), and Postgres refuses to prepare the release in the aborted transaction
-		// (SQLSTATE 25P02).
-		if _, err := tx.Exec(ctx, `rollback to savepoint shutdown_settlement_lock`); err != nil {
+		if err := store.RollbackAndRelease(ctx, savepoint); err != nil {
 			return fmt.Errorf("leave the document cursor lock's wait during shutdown: %w", err)
-		}
-		if _, err := tx.Exec(ctx, `release savepoint shutdown_settlement_lock`); err != nil {
-			return fmt.Errorf("release the document cursor lock's wait during shutdown: %w", err)
 		}
 		return errors.New("document cursor lock remained held during shutdown")
 	}
 	if err != nil {
 		return fmt.Errorf("lock document cursor during shutdown: %w", err)
 	}
-	restore := &pgx.Batch{}
-	restore.Queue(`select set_config('lock_timeout', $1, true)`, previous)
-	restore.Queue(`release savepoint shutdown_settlement_lock`)
-	if err := tx.SendBatch(ctx, restore).Close(); err != nil {
+	if _, err := savepoint.Exec(ctx, `select set_config('lock_timeout', $1, true)`, previous); err != nil {
 		return fmt.Errorf("restore lock_timeout after the document cursor lock: %w", err)
+	}
+	if err := savepoint.Commit(ctx); err != nil {
+		return fmt.Errorf("release the shutdown settlement savepoint: %w", err)
 	}
 	return nil
 }
@@ -2914,7 +2913,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	// the lock first never reads a stored update as one still to store and stores it a second
 	// time. The ledger is settlement's shape, a transaction no caller joined, because this one is
 	// the backfill's own.
-	ledger := &Ledger{service: s, ownTx: true}
+	ledger := &Ledger{service: s, ownTx: true, attempt: store.RoomWaitAttempt(ctx)}
 	defer ledger.Discard()
 	storeCtx := withRoomCursor(withLedger(ctx, ledger), cursor)
 	tx, err := s.store.Pool.Begin(storeCtx)
@@ -3954,9 +3953,13 @@ func (s *Service) forgetEvicted(room string, state *roomState, err error) error 
 }
 
 func (s *Service) failRoom(room string, cause error) {
+	s.failRoomForAttempt(room, cause, nil)
+}
+
+func (s *Service) failRoomForAttempt(room string, cause error, attempt *store.Attempt) {
 	state := s.lockState(room)
 	defer s.unlockState(room, state)
-	s.failRoomLocked(room, state, cause)
+	s.failRoomLocked(room, state, cause, attempt)
 }
 
 // failRoomLocked fails room: it drops the room's settlement and starts the room's eviction
@@ -3967,8 +3970,9 @@ func (s *Service) failRoom(room string, cause error) {
 // room wraps (failureLocked). Some callers log an error of their own, with its message, before
 // they fail the room with it, as the publish of a committed live write (publishLiveWrite) and the
 // settlement retry above do.
-func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
+func (s *Service) failRoomLocked(room string, state *roomState, cause error, attempt *store.Attempt) {
 	if state.failed != nil {
+		s.recordFailedRoomWait(state.recovery, attempt)
 		return
 	}
 	s.log().Warn("dispatch: a document room failed", "room", room, "error", roomFailureClass(cause), roomFailureSQLState(cause))
@@ -3977,6 +3981,11 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 	state.failedDone = make(chan struct{})
 	done := state.failedDone
 	state.roomGeneration = s.nextRoomGeneration()
+	failure := &failedRoomRecovery{done: done, room: store.RoomRecovery{
+		ArtifactID: room, FailedAt: time.Now(), Generation: state.roomGeneration,
+	}}
+	state.recovery = failure
+	s.recordFailedRoomWait(failure, attempt)
 	s.stopSettleTimer(state.settle)
 	s.purgeSuppressedPersistence(room)
 	// The failed room's updates are dropped, or stored as their observer recorded them once
@@ -4001,16 +4010,59 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 		}
 		if err := s.evictFailed(room, state); err != nil {
 			s.log().Warn("dispatch: a failed document room's eviction failed", "room", room, "error", err)
+		} else {
+			failure.recovered = time.Now()
 		}
 		close(done)
 	}()
+}
+
+func (s *Service) recordFailedRoomWait(failure *failedRoomRecovery, attempt *store.Attempt) {
+	if attempt == nil {
+		return
+	}
+	attempt.AddRoomWait(failure.room, func(ctx context.Context) (time.Time, error) {
+		return s.waitForFailedRoom(ctx, failure)
+	})
+}
+
+// failedRoomRecovery keeps the failure's own generation even if the room's state is replaced.
+// The eviction writes recovered before closing done; the wait reads it only after that close.
+type failedRoomRecovery struct {
+	room      store.RoomRecovery
+	done      <-chan struct{}
+	recovered time.Time
+}
+
+func (s *Service) waitForFailedRoom(ctx context.Context, failure *failedRoomRecovery) (time.Time, error) {
+	if ledgerFrom(ctx).inTransaction() {
+		return time.Time{}, fmt.Errorf("%w: cannot wait for room recovery inside a joined transaction", ErrServiceUnavailable)
+	}
+	select {
+	case <-ctx.Done():
+		return time.Time{}, ctx.Err()
+	case <-failure.done:
+	}
+	room := failure.room.ArtifactID
+	if state := s.lockExistingState(room); state != nil {
+		err := state.failed
+		s.unlockState(room, state)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+		}
+	}
+	if failure.recovered.IsZero() {
+		// Another close can recover the room after this failure's eviction failed.
+		return time.Now(), nil
+	}
+	return failure.recovered, nil
 }
 
 // awaitRoomRecovery waits for a failed room's forced eviction. Its next caller
 // then reloads the persisted document into a new room state. A room without
 // state has nothing to recover, so this lookup must not allocate one.
 //
-// An operation inside a database transaction does not wait: it fails with
+// An operation inside a database transaction the ledger joined does not wait: it fails with
 // ErrServiceUnavailable, and the transaction rolls back. The eviction flushes and
 // compacts the document under its advisory lock, which the transaction may hold,
 // or which a transaction waiting on one of its locks may hold; Postgres cannot see

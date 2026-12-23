@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -100,6 +101,11 @@ type serverSearchState struct {
 	// place under the id a create will write, as a refusal whose insert landed but whose answer the
 	// server never read.
 	nearCopyRowID func() string
+	// nearCopyRecordPool overrides the pool a near_copy_checks row's own transaction begins on
+	// (writeNearCopyCheckApart); nil, which every server the deployment builds leaves it, means the
+	// store's pool. Only a test sets it, to a pool whose COMMIT loses its answer, so one row's
+	// write meets what the rest of the request does not.
+	nearCopyRecordPool *store.Pool
 	// referencesBound overrides the bound an issue's references read runs under
 	// (referencesClosureAllowance); zero, which every server the deployment builds leaves it,
 	// means referencesClosureBound. Only a test sets it: a test server that sets

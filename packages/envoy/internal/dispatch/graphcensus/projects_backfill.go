@@ -674,7 +674,7 @@ func writeObjectBatch(ctx context.Context, database *store.Store, kind objectKin
 			// (askBatchTransaction). The block-index tick's pass runs this batch for good and
 			// names no tick, so there the line names the connection's backend alone, which costs
 			// none.
-			pid = tx.Conn().PgConn().PID()
+			pid = store.BackendPID(tx)
 			// kept for one release: decisions-step
 			if askDecisionsTick(ctx) {
 				if _, xid, err = askBatchTransaction(ctx, tx); err != nil {

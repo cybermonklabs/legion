@@ -5,9 +5,10 @@ package api
 // request presented (the load test's judge and production's scrape read it by this name, so it is
 // not renamed).
 //
-// A request resolves its caller at several places, with its handler's work between them (an
-// issue create is requireAuthenticated, then requireActor), so the series observes the sum of
-// those places and never a span from the first to the last: each resolution (optionalActor, a
+// A request can resolve its caller at several places, with its handler's work between them (a
+// gate and the handler's own resolution; a write resolves it once, before its attempts), so the
+// series observes the sum of those places and never a span from the first to the last: each
+// resolution (optionalActor, a
 // DPoP presentation's decision in decideBrokerToken, a non-table mount's Identity.Login through
 // TimeSignIn, and the document socket's sign-in in refuseDocumentSocketCredential) and each
 // gate (refuseLimitedToken, gateRouteScopes) adds the time it took to the request's authTime, and

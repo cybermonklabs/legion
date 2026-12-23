@@ -265,6 +265,9 @@ type Deps struct {
 	// (uploadTooLarge). Empty is a deployment that names none.
 	LargeFileStorage string
 	TestHooksEnabled bool
+	// BeforeWriteAttemptForTest may refuse an attempt before its route handler runs. It is
+	// called only with TestHooksEnabled, and has no HTTP entry point.
+	BeforeWriteAttemptForTest func(*http.Request, int) error
 	// CredentialCheck is how often a document socket and a live socket resolve their caller again
 	// (whileCallerResolves), each closing at the first check that refuses the caller. The check
 	// reads the identity cache (IdentityCache) and a broker token's kept answer
@@ -1017,6 +1020,7 @@ func (s *server) background() Background {
 		PostSystemMessage:         s.postSystemMessage,
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
+		WrapWriteMount:            s.wrapWriteMount,
 		PrepareOpenAPI:            s.openAPI.load,
 		WarmCommentLists: func() {
 			s.detached.Go(func() { s.warmCommentLists(s.lifetime, commentListWarm) })
@@ -1027,6 +1031,11 @@ func (s *server) background() Background {
 // Background is the work a registered server does beside answering its requests, for the process
 // that serves it to drive.
 type Background struct {
+	// WrapWriteMount runs writes mounted outside the API table with the same attempt rules,
+	// except that a mount whose body cannot be read keeps its own refusal unless that refusal is
+	// the attempt's own conflict (writeAttempts).
+	// An empty method names a prefix that accepts more than one method.
+	WrapWriteMount func(method, pattern string, handler http.HandlerFunc) http.HandlerFunc
 	// Wait is the wait Register describes, for shutdown.
 	Wait func()
 	// ArmExit starts the absolute deadline for any agent-stream join or queued publish.
@@ -1100,20 +1109,17 @@ func (s *server) waitBackground() {
 	}
 }
 
-// detachedFrom is ctx for work a request hands to the server's background work (detached.Go),
-// which runs on past the request: the request's values without its cancellation
-// (context.WithoutCancel), and without its access-log line (accesslog.Detached), so the work's
-// statements and waits for a connection add nothing to the request's db_ms, db_calls and
-// db_wait_ms, whether they run before its line is written or after. None of that work notes a
-// caller or a search on the line (accesslog.Note, accesslog.NoteSearch), so the mask takes
-// nothing else from it.
+// detachedFrom keeps the request's values for background work, but neither its cancellation,
+// access-log line nor attempt. The request records the launch before detached.Go starts the
+// work; the work's statements and refusals belong to neither the request's log nor its attempt.
 func detachedFrom(ctx context.Context) context.Context {
-	return accesslog.Detached(context.WithoutCancel(ctx))
+	return store.WithoutAttempt(accesslog.Detached(context.WithoutCancel(ctx)))
 }
 
 // goReadWorker counts a read worker for a test that joins it. Production leaves readWorkers nil
 // and starts the same goroutine without a counter.
-func (s *server) goReadWorker(work func()) {
+func (s *server) goReadWorker(ctx context.Context, work func()) {
+	store.AttemptFrom(ctx).RecordLaunch("goReadWorker")
 	if workers := s.readWorkers; workers != nil {
 		workers.Go(work)
 		return
@@ -1332,6 +1338,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
 	s.authSeconds = registerAuthSeconds(deps.Metrics)
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
+	s.writeAttemptsRetried, s.writeConflicts = registerWriteAttemptCounters(deps.Metrics)
 	s.deliveryAcceptLatency = registerDeliveryAcceptLatency(deps.Metrics)
 	s.agentFrameRelayLatency = registerAgentFrameRelayLatency(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
@@ -1341,6 +1348,12 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 	routes := s.routes()
 	if refused := s.startRefusals(routes); len(refused) > 0 {
 		panic(strings.Join(refused, "; "))
+	}
+	if refused := sightClassRefusals(routes); len(refused) > 0 {
+		// A route that states no sight class is one nobody has read for what it answers a caller
+		// that does not see its rows, so the table is refused rather than mounted with such a
+		// caller served by nothing anyone decided (routeDecl.Sight, sight.go).
+		panic("api.Register: the route table holds a route whose sight class the gate cannot hold: " + strings.Join(refused, "; "))
 	}
 	if refused := sightClassRefusals(routes); len(refused) > 0 {
 		// A route that states no sight class is one nobody has read for what it answers a caller
@@ -1392,6 +1405,9 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 		documentSocketPath.Handle(mux, s.documentSocketHandler(websocket))
 	}
 	liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
+	if deps.TestHooksEnabled {
+		s.conflictHook = &writeConflictHook{attempts: make(map[string][]writeAttemptTrace)}
+	}
 	return s
 }
 
@@ -1526,6 +1542,12 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// spools every upload's: the handler reads the upload's declared fields and its file
 		// through the decoder (v2Body, v2Upload), and never r.FormValue.
 		handler = s.readV2Upload(decoder, handler)
+	}
+	if writeMethod(route.Method) {
+		handler = s.writeAttempts(route.Method, route.Pattern, route.bodyLimit(), decoder, handler, false)
+		if route.Auth == authAny || route.Auth == authBearer {
+			handler = s.resolveCallerBeforeWriteAttempts(handler)
+		}
 	}
 	keyedWrite := keyedMethod(route)
 	if keyedWrite {
@@ -2864,6 +2886,14 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human, err: err}))
 }
 
+// resolveCallerOnce resolves the caller only when an earlier layer has not already done so.
+func (s *server) resolveCallerOnce(r *http.Request) *http.Request {
+	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); decided {
+		return r
+	}
+	return s.withResolvedCaller(r)
+}
+
 // asOfGate is the one place a request's as_of query parameter is read: register wraps every row
 // of the table in it, with the mounted route, whose "<method> <pattern>" names it, whose read
 // class (routeRow.Read) holds its as_of kind, the zero kind on every row that is not a GET row,
@@ -2987,10 +3017,7 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 				cut, cutText(now)))
 			return
 		}
-		if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
-			r = s.withResolvedCaller(r)
-		}
-		serveAtCut(w, r, name, absent, cut, accesslog.CutFromAsOf, next)
+		serveAtCut(w, s.resolveCallerOnce(r), name, absent, cut, accesslog.CutFromAsOf, next)
 	}
 }
 
@@ -3385,25 +3412,35 @@ func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 	r.Body = http.MaxBytesReader(maxBytesDiscarder{}, r.Body, limit)
 	var read bytes.Buffer
 	decoder := json.NewDecoder(io.TeeReader(r.Body, &read))
+	if err := decodeOneJSON(decoder, value, tooLarge, read.Bytes); err != nil {
+		return nil, err
+	}
+	return read.Bytes(), nil
+}
+
+// decodeOneJSON decodes the one JSON value decoder reads into value. read gives the bytes of the
+// body the decoder has read so far, which a dependency list's type fault and a body that checks its
+// own members (validateJSONBody) read.
+func decodeOneJSON(decoder *json.Decoder, value any, tooLarge *apiError, read func() []byte) error {
 	if err := decoder.Decode(value); err != nil {
 		var maxBytes *http.MaxBytesError
 		if errors.As(err, &maxBytes) {
-			return nil, tooLarge
+			return tooLarge
 		}
-		if refusal := dependencyFaultFirst(value, read.Bytes(), err); refusal != nil {
-			return nil, refusal
+		if refusal := dependencyFaultFirst(value, read(), err); refusal != nil {
+			return refusal
 		}
-		return nil, invalidJSONBody(err)
+		return invalidJSONBody(err)
 	}
 	if checked, ok := value.(interface{ validateJSONBody([]byte) error }); ok {
-		if err := checked.validateJSONBody(read.Bytes()); err != nil {
-			return nil, err
+		if err := checked.validateJSONBody(read()); err != nil {
+			return err
 		}
 	}
 	if decoder.More() {
-		return nil, errorf(apicode.InvalidJSON, "request body must contain one JSON value")
+		return errorf(apicode.InvalidJSON, "request body must contain one JSON value")
 	}
-	return read.Bytes(), nil
+	return nil
 }
 
 func invalidJSONBody(err error) error {

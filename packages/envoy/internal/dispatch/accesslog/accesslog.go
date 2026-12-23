@@ -931,10 +931,19 @@ type Part interface {
 	PartOf() http.ResponseWriter
 }
 
+// clientFollower is a writer that hides what it wraps from a handler, so neither
+// http.ResponseController nor a handler reaches the connection through an Unwrap, and still names
+// it to this package where its answer follows the request's client: ClientWriter answers the
+// writer below it and true then, and false where a close of the client is not its answer's.
+type clientFollower interface {
+	ClientWriter() (http.ResponseWriter, bool)
+}
+
 // closedRecorder is the recorder of the request w answers where that request's client closed it,
 // as MarkClosedByClient reads it, and nil where it did not. It marks nothing, so it may be called
-// on any goroutine: it follows each layer's Unwrap to the request's recorder and reads the
-// request's own context. A writer this package did not wrap, or one that hides what it wraps,
+// on any goroutine: it follows each layer's Unwrap, and a clientFollower's ClientWriter where its
+// answer follows the client, to the request's recorder, and reads the request's own context. A
+// writer this package did not wrap, or one that hides what it wraps and names no client writer,
 // answers nil.
 func closedRecorder(w http.ResponseWriter) *recorder {
 	for {
@@ -944,6 +953,12 @@ func closedRecorder(w http.ResponseWriter) *recorder {
 				return nil
 			}
 			return layer
+		case clientFollower:
+			follows, ok := layer.ClientWriter()
+			if !ok {
+				return nil
+			}
+			w = follows
 		case interface{ Unwrap() http.ResponseWriter }:
 			w = layer.Unwrap()
 		default:
@@ -965,10 +980,12 @@ func closedRecorder(w http.ResponseWriter) *recorder {
 // readFor), and Dispatch shuts down without closing a connection under a request (cmd/dispatch's
 // shutdown). A cancel that Dispatch makes - a handler's own context, the server's lifetime -
 // leaves it live. w is the writer a handler was given: the walk follows each layer's Unwrap, as
-// http.ResponseController does. A Part answers for the request it is a part of and marks nothing:
+// http.ResponseController does, and the writer a layer that hides what it wraps names through
+// ClientWriter (clientFollower). A Part answers for the request it is a part of and marks nothing:
 // the request's own handler marks it, on its goroutine, once its parts are done. A writer this
-// package did not wrap, or one that hides what it wraps (api.keyedAnswer, whose answer a key
-// keeps), reports false.
+// package did not wrap, or one that hides what it wraps and names no writer, reports false:
+// api.keyedAnswer names its writer for an unkeyed write attempt, and names none for a write whose
+// answer a key keeps, which does not follow the client's cancellation.
 func MarkClosedByClient(w http.ResponseWriter) bool {
 	return markClosedByClient(w) != nil
 }
@@ -988,6 +1005,12 @@ func markClosedByClient(w http.ResponseWriter) *recorder {
 			return layer
 		case Part:
 			return closedRecorder(layer.PartOf())
+		case clientFollower:
+			follows, ok := layer.ClientWriter()
+			if !ok {
+				return nil
+			}
+			w = follows
 		case interface{ Unwrap() http.ResponseWriter }:
 			w = layer.Unwrap()
 		default:
@@ -1012,7 +1035,8 @@ const closedByClientMessage = "dispatch: request closed by its client"
 // that reaches a request its client also ended, as a dependency's answer can land together with
 // the close, is that failure and reports false; so does a cancel the client did not cause - a
 // handler's own context, the server's lifetime - which leaves the request's context live, and a
-// writer that hides the request's (api.keyedAnswer). The debug line carries no part of err: its
+// writer that hides the request's and names no writer (api.keyedAnswer of a write whose answer a
+// key keeps). The debug line carries no part of err: its
 // chain carries whatever the request wrapped it in, the caller's own identity among it, and the
 // request line already names the route and the caller (CodeQL go/clear-text-logging).
 func ClosedByClient(w http.ResponseWriter, err error) bool {

@@ -107,6 +107,7 @@ linters:
             # subpackage, and textversions/textversionstest.
             - github.com/sjawhar/envoy/internal/testwait$ # shared test kit: only Dispatch's test helper packages import it
             - github.com/sjawhar/envoy/internal/testcleanup$ # shared test kit: only Dispatch's test helper packages import it
+            - github.com/sjawhar/envoy/internal/testport$ # shared test kit: storetest's commit-cut proxy uses its isolated loopback listener
             - github.com/sjawhar/envoy/internal/logtest$ # shared test kit: only Dispatch's test helper packages import it
             - github.com/sjawhar/envoy/internal/testpg/testdb$ # shared test kit: only Dispatch's test helper packages import it
             - github.com/sjawhar/envoy/internal/explaintest$ # shared test kit: only Dispatch's test helper packages import it

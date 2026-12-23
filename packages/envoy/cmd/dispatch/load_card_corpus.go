@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -183,46 +184,63 @@ func runLoadPlan(ctx context.Context, tx pgx.Tx, steps []loadPlanStep) (int, int
 }
 
 // stepFailed is the error of a step that failed. The server's own answer (a *pgconn.PgError) leaves
-// the plan's transaction aborted, so nothing of the plan is written; any other error, such as a
-// reply that never came, leaves unknown whether the step, a commit perhaps, took effect.
+// the plan's transaction aborted, and the store's refusal of transaction control
+// (store.TransactionControlError) sends nothing, so nothing of the plan is written; any other
+// error, such as a reply that never came, leaves unknown whether the step, a commit perhaps, took
+// effect.
 func stepFailed(err error) error {
 	var answered *pgconn.PgError
-	if errors.As(err, &answered) {
+	var control *store.TransactionControlError
+	if errors.As(err, &answered) || errors.As(err, &control) {
 		return err
 	}
 	return fmt.Errorf("%w: %w", err, errLoadMayBeWritten)
 }
 
 // runLoadStatement runs one statement of the plan in tx. Its EXPLAIN and the statement itself each
-// go through the extended protocol with no parameter, so Postgres reads each as written and
-// refuses more than one command: pgx's own Exec sends a statement with no argument through the
-// simple protocol, which runs every command in it, `explain insert ...; commit` included. The
-// EXPLAIN's option list turns ANALYZE off and keeps a step that begins with analyze from making it
-// an EXPLAIN ANALYZE, which runs the statement: after an option list Postgres's grammar takes only
-// a statement it can explain. That grammar explains only queries, DML, DECLARE, EXECUTE, CREATE
-// TABLE AS and CREATE MATERIALIZED VIEW AS, so the EXPLAIN refuses before it runs a COPY, which
-// would wait for copy data the extended protocol's reader never sends, and transaction control,
-// other DDL, SET and TRUNCATE. Of what it explains, a statement whose tag is not an insert, an
-// update or a delete is refused after it runs, inside the transaction the load then rolls back:
-// dispatchversions.CheckTransactionInserts holds only for those three. A statement that still ended
-// the transaction, as no explainable one does, may have committed the steps before it; a chained
-// COMMIT or ROLLBACK leaves a new transaction open, so its tag counts as an end too.
+// go through the extended protocol with no parameter (execOneStatement), so Postgres reads each as
+// written and refuses more than one command, such as `explain insert ...; insert ...`: pgx's own
+// Exec sends a statement with no argument through the simple protocol, which runs every command in
+// it. The store's transaction refuses a text that holds transaction control, such as `insert ...;
+// commit`, before sending it. The EXPLAIN's option list turns ANALYZE off and keeps a step that
+// begins with analyze from making it an EXPLAIN ANALYZE, which runs the statement: after an option
+// list Postgres's grammar takes only a statement it can explain. That grammar explains only
+// queries, DML, DECLARE, EXECUTE, CREATE TABLE AS and CREATE MATERIALIZED VIEW AS, so the EXPLAIN
+// refuses before it runs a COPY, which would wait for copy data the extended protocol's reader
+// never sends, and transaction control, other DDL, SET and TRUNCATE. Of what it explains, a
+// statement whose tag is not an insert, an update or a delete is refused after it runs, inside the
+// transaction the load then rolls back: dispatchversions.CheckTransactionInserts holds only for
+// those three. A statement that still ended the transaction, as no explainable one does, may have
+// committed the steps before it; a chained COMMIT or ROLLBACK leaves a new transaction open, so its
+// tag counts as an end too.
 func runLoadStatement(ctx context.Context, tx pgx.Tx, sql string) error {
-	connection := tx.Conn().PgConn()
-	if _, err := connection.ExecParams(ctx, "explain (analyze false) "+sql, nil, nil, nil, nil).Close(); err != nil {
+	if _, err := execOneStatement(ctx, tx, "explain (analyze false) "+sql); err != nil {
 		return fmt.Errorf("its explain failed, so it did not run: %w", stepFailed(err))
 	}
-	tag, err := connection.ExecParams(ctx, sql, nil, nil, nil, nil).Close()
+	tag, err := execOneStatement(ctx, tx, sql)
 	if err != nil {
 		return stepFailed(err)
 	}
-	if connection.TxStatus() != 'T' || tag.String() == "COMMIT" || tag.String() == "ROLLBACK" {
+	if store.TxStatus(tx) != 'T' || tag.String() == "COMMIT" || tag.String() == "ROLLBACK" {
 		return fmt.Errorf("%s ended the plan's transaction: %w", tag, errLoadMayBeWritten)
 	}
 	if !tag.Insert() && !tag.Update() && !tag.Delete() {
 		return fmt.Errorf("%s is not an insert, an update or a delete", tag)
 	}
 	return nil
+}
+
+// execOneStatement sends sql in tx as one statement of the extended protocol with no parameter and
+// answers its command tag. pgx's Query sends it so in pgx.QueryExecModeExec, where pgx's Exec would
+// send a statement with no argument through the simple protocol, and the store's Query classes,
+// refuses and records it as it does any statement.
+func execOneStatement(ctx context.Context, tx pgx.Tx, sql string) (pgconn.CommandTag, error) {
+	rows, err := tx.Query(ctx, sql, pgx.QueryExecModeExec)
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	rows.Close()
+	return rows.CommandTag(), rows.Err()
 }
 
 // loadedSchemaVersion is the schema version a loaded version records, taken from its own text as

@@ -242,8 +242,11 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 	}
 	if connections := r.ctx.apiDeps.GitHubConnections; connections != nil {
 		if err := connections.StartLink(req.Context(), nonce, email, principal, githubLinkTTL); err != nil {
-			slog.Error("dispatch: record a GitHub account link's start failed", "email", email, "error", err)
-			writeCodeError(w, http.StatusInternalServerError, "pending link", codeGitHubLinkStartFailed)
+			answer, conflict := api.WriteMountFailure(w, req, err)
+			if !conflict {
+				slog.Error("dispatch: record a GitHub account link's start failed", "email", email, "error", err)
+			}
+			writeCodeError(answer, http.StatusInternalServerError, "pending link", codeGitHubLinkStartFailed)
 			return
 		}
 	}
@@ -470,8 +473,11 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if err != nil {
-		slog.Error("dispatch: take a GitHub account link's pending flow failed", "email", email, "error", err)
-		writeCodeError(w, http.StatusInternalServerError, "the pending link could not be read", codeGitHubLinkFailed)
+		answer, conflict := api.WriteMountFailure(w, req, err)
+		if !conflict {
+			slog.Error("dispatch: take a GitHub account link's pending flow failed", "email", email, "error", err)
+		}
+		writeCodeError(answer, http.StatusInternalServerError, "the pending link could not be read", codeGitHubLinkFailed)
 		return
 	}
 	work, cancel := context.WithTimeout(context.WithoutCancel(req.Context()), githubLinkCompletionTimeout)
@@ -493,7 +499,8 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 			// holds would leave the account connected with a token GitHub refuses, which nothing
 			// repairs, while a token no connection holds is used by nothing.
 			slog.Error("dispatch: a GitHub account link's outcome is unknown", "email", email, "error", err)
-			writeCodeError(w, http.StatusInternalServerError, "GitHub may have been linked. Open Settings to see whether it is connected.", codeGitHubLinkOutcomeUnknown)
+			answer, _ := api.WriteMountFailure(w, req, err)
+			writeCodeError(answer, http.StatusInternalServerError, "GitHub may have been linked. Open Settings to see whether it is connected.", codeGitHubLinkOutcomeUnknown)
 			return
 		}
 		revokeUnkeptGitHubToken(work, client, tokens.AccessToken)
@@ -502,7 +509,8 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		slog.Error("dispatch: record a GitHub account link failed", "email", email, "error", err)
-		writeCodeError(w, http.StatusInternalServerError, "the link could not be recorded", codeGitHubLinkFailed)
+		answer, _ := api.WriteMountFailure(w, req, err)
+		writeCodeError(answer, http.StatusInternalServerError, "the link could not be recorded", codeGitHubLinkFailed)
 		return
 	}
 	slog.Info("dispatch: GitHub account linked", "email", email, "github_user_id", user.ID, "origin", flow.Origin)
@@ -565,9 +573,17 @@ func revokeUnkeptGitHubToken(ctx context.Context, client *githuboauth.Client, to
 // and the verified browser principal the request's own credential names for that person
 // (identity.PrincipalIdentity's Principal, which signs nobody in again); an identity that names no
 // principal (a header identity, a server nobody signs in to) answers its person, or its refusal,
-// and none. The sign-in is a span of the request's authentication time (api.TimeSignIn), which
+// and none. A GitHub link write answers what resolveWriteMountPrincipal resolved before its
+// attempts. The sign-in is a span of the request's authentication time (api.TimeSignIn), which
 // the mount's Background.TimeAuth observes, as r.login's is.
 func (r *router) browserPrincipal(req *http.Request) (string, auth.Principal, bool, error) {
+	if resolved, ok := req.Context().Value(browserPrincipalKey{}).(resolvedBrowserPrincipal); ok {
+		return resolved.email, resolved.principal, resolved.verified, resolved.err
+	}
+	return r.readBrowserPrincipal(req)
+}
+
+func (r *router) readBrowserPrincipal(req *http.Request) (string, auth.Principal, bool, error) {
 	email, err := api.TimeSignIn(r.ctx.Identity, req)
 	if err != nil {
 		return "", auth.Principal{}, false, err
@@ -581,6 +597,33 @@ func (r *router) browserPrincipal(req *http.Request) (string, auth.Principal, bo
 		return "", auth.Principal{}, false, err
 	}
 	return email, principal, found, nil
+}
+
+type browserPrincipalKey struct{}
+
+// resolvedBrowserPrincipal is browserPrincipal's answer, refusal included, as
+// resolveWriteMountPrincipal resolved it.
+type resolvedBrowserPrincipal struct {
+	email     string
+	principal auth.Principal
+	verified  bool
+	err       error
+}
+
+// resolveWriteMountPrincipal resolves the browser principal once, before a write's attempts, as
+// resolveWriteMountLogin resolves a login: an issuer refresh or discovery that Login makes belongs
+// to the request's identity, not to the link work that might run again. It writes nothing; the
+// handler answers the principal or its refusal where it reads it. A request that carries a machine
+// credential resolves nothing here, since its handler refuses it before it reads a principal.
+func (r *router) resolveWriteMountPrincipal(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		if strings.TrimSpace(req.Header.Get("Authorization")) == "" {
+			var resolved resolvedBrowserPrincipal
+			resolved.email, resolved.principal, resolved.verified, resolved.err = r.readBrowserPrincipal(req)
+			req = req.WithContext(context.WithValue(req.Context(), browserPrincipalKey{}, resolved))
+		}
+		next(w, req)
+	}
 }
 
 // sourceGeneration is the session generation of req's session cookie under a cookie identity, and

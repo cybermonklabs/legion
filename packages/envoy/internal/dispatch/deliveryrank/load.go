@@ -54,8 +54,8 @@ type Loaded struct {
 // project. It reads only the issues of the projects that readable covers, as LoadAcross does. An
 // issue of a different project lends no rank and is not in the read set, as if it did not exist.
 // When readable does not cover project, Load answers as for a project that does not exist. The
-// caller opens tx with pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}.
-// The caller also validates the key syntax, uniqueness and MaxCandidates.
+// caller opens tx with store.Pool.Snapshot or store.SnapshotOn, a repeatable-read read-only
+// transaction. The caller also validates the key syntax, uniqueness and MaxCandidates.
 func Load(ctx context.Context, tx pgx.Tx, project string, returned, starting, holding []string, readable Readable) (Loaded, error) {
 	return load(ctx, tx, project, returned, starting, holding, readable, MaxClosure)
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -37,11 +36,11 @@ func importsFirst(ctx context.Context) bool {
 }
 
 // Read reads r's page of the reader's Inbox on pool and answers its rows. Its two halves (build)
-// read one snapshot: the ask half's repeatable-read transaction exports its snapshot, and the
-// thread half runs on a second connection that imports it, or, where that connection is not yet
-// held when the ask statement ends, on the exporter's own transaction; Read refuses an answer
-// whose halves report two snapshots. A read that counts runs its halves side by side on the pool
-// with no transaction (readCounts). A read at the cut ctx carries is the ask half alone, one
+// read one snapshot: the ask half's Snapshot exports its snapshot, and the thread half runs on a
+// second connection whose Snapshot imports it (store.ImportSnapshot), or, where that connection
+// is not yet held when the ask statement ends, on the exporter's own transaction; Read refuses an
+// answer whose halves report two snapshots. A read that counts runs its halves side by side on the
+// pool with no transaction (readCounts). A read at the cut ctx carries is the ask half alone, one
 // statement on the pool: it answers the asks open at the cut and no thread and no agent
 // conversation, which user_threads and the agent marks keep no history of.
 func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
@@ -73,8 +72,7 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 	if err != nil {
 		return Page{}, err
 	}
-	snapshotOptions := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
-	exporter, err := pool.BeginTx(exportCtx, snapshotOptions)
+	exporter, err := pool.Snapshot(exportCtx)
 	if err != nil {
 		return Page{}, fmt.Errorf("read the inbox: %w", err)
 	}
@@ -82,9 +80,6 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 	var snapshot string
 	if err := exporter.QueryRow(exportCtx, `select pg_export_snapshot()`).Scan(&snapshot); err != nil {
 		return Page{}, fmt.Errorf("export the inbox read's snapshot: %w", err)
-	}
-	if !snapshotID.MatchString(snapshot) {
-		return Page{}, fmt.Errorf("export the inbox read's snapshot: %q is no snapshot id", snapshot)
 	}
 	var askPage, threadPage Page
 	// The importer may import the snapshot only while the exporter's transaction is open. The ask
@@ -114,7 +109,7 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 		if err != nil {
 			return err
 		}
-		importer, err := pool.BeginTx(importCtx, snapshotOptions)
+		importer, err := pool.Snapshot(importCtx)
 		if !importState.CompareAndSwap(importPending, importHeld) {
 			if err == nil {
 				endReadOnly(importCtx, importer)
@@ -126,7 +121,7 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 			return fmt.Errorf("read the inbox: %w", err)
 		}
 		defer endReadOnly(importCtx, importer)
-		_, err = importer.Exec(importCtx, `set transaction snapshot '`+snapshot+`'`)
+		err = store.ImportSnapshot(importCtx, importer, snapshot)
 		done()
 		if err != nil {
 			return fmt.Errorf("import the inbox read's snapshot: %w", err)
@@ -214,10 +209,6 @@ func beside(ctx context.Context, aside, here func(context.Context) error) error 
 	}
 	return hereErr
 }
-
-// snapshotID is what pg_export_snapshot answers, which Read writes into the importer's SET
-// TRANSACTION SNAPSHOT: that statement takes no parameter.
-var snapshotID = regexp.MustCompile(`^[0-9A-F]+-[0-9A-F]+-[0-9]+$`)
 
 // readHalf runs one half's statement on q and reads its one row.
 func readHalf(ctx context.Context, q store.Queryer, built statement) (Page, error) {

@@ -6,8 +6,9 @@
 // package of the module its non-test files import, directly or through another (package
 // program's summary of each package's own imports), and the tests import the fixtures by design.
 // Each import, by a package of that program, of a package in the directory of such a writer's
-// file or below it that declares a function is reported at the import. Counting both fixtures
-// prevents the check from passing without examining either.
+// file or below it that declares a function is reported at the import. Counting both fixtures,
+// and holding the server program to package api, which serves every request, prevents the
+// check from passing without examining either fixture or without reading the server.
 package fixtureimports
 
 import (
@@ -22,17 +23,22 @@ import (
 )
 
 // Analyzer reports, in the pass of cmd/dispatch, each import of the package of a writer
-// issuecolumns.Writers exempts as imported by no server package.
+// issuecolumns.Writers exempts as imported by no server package, and a server program that holds
+// no package api.
 var Analyzer = newAnalyzer(issuecolumns.Writers)
 
-// serverPackage is the server's main package, whose pass judges the rule.
-const serverPackage = report.ModulePath + "/cmd/dispatch"
+// serverPackage is the server's main package, whose pass judges the rule, and apiPackage the
+// package of its routes, which its program must hold.
+const (
+	serverPackage = report.ModulePath + "/cmd/dispatch"
+	apiPackage    = report.ModulePath + "/internal/dispatch/api"
+)
 
 // newAnalyzer is the rule over writers, the census whose exemptions it holds.
 func newAnalyzer(writers []issuecolumns.Writer) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "fixtureimports",
-		Doc:      "reports, in the pass of cmd/dispatch, each import by a non-test file of the server program of the package of a writer that issuecolumns.Writers exempts as imported by no package of the server",
+		Doc:      "reports, in the pass of cmd/dispatch, each import by a non-test file of the server program of the package of a writer that issuecolumns.Writers exempts as imported by no package of the server, and a server program that holds no internal/dispatch/api",
 		Requires: []*analysis.Analyzer{program.Analyzer},
 		Run:      func(pass *analysis.Pass) (any, error) { return nil, run(pass, writers) },
 	}
@@ -71,6 +77,9 @@ func run(pass *analysis.Pass, writers []issuecolumns.Writer) error {
 				queue = append(queue, pkg)
 			}
 		}
+	}
+	if !held[apiPackage] {
+		report.Absence(pass, token.NoPos, "the rule reads no internal/dispatch/api in the server program, the packages cmd/dispatch's non-test files import, so it would pass by seeing nothing")
 	}
 	for _, pkg := range p.Packages {
 		if !held[pkg.Path] {

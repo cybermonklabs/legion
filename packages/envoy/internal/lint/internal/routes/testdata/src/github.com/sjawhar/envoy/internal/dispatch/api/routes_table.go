@@ -48,6 +48,7 @@ type routeDecl struct {
 	Pattern     string
 	Description string
 	Handler     func(*server, http.ResponseWriter, *http.Request)
+	Recovery    func(*server) recoveryRoute
 	TestHook    bool
 	OAuthScopes routeScopeSet
 	Shape       routeShape
@@ -58,6 +59,7 @@ type routeRow struct {
 	Pattern     string
 	Description string
 	Handler     http.HandlerFunc
+	Recovery    recoveryRoute
 	Versions    routeVersions
 	OfINFRA979  bool
 	OAuthScopes routeScopeSet

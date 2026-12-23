@@ -171,8 +171,9 @@ type testHooks struct {
 	holds map[string]time.Time
 	// flushHolds is, per document whose hold another process's flush query ends
 	// (HoldRoomPersistenceUntilFlush), the channel that query closes (releaseFlushHold).
-	flushHolds map[string]chan struct{}
-	pauses     map[livePauseKey]*livePause
+	flushHolds    map[string]chan struct{}
+	pauses        map[livePauseKey]*livePause
+	recoveryHolds map[string]func()
 	// taskProgress is the task progress worker's state (testhooks_task_progress.go).
 	taskProgress *taskProgressWorker
 }
@@ -206,6 +207,35 @@ func newTestHooks() *testHooks {
 		flushHolds:    make(map[string]chan struct{}),
 		pauses:        make(map[livePauseKey]*livePause),
 		taskProgress:  newTaskProgressWorker(),
+	}
+}
+
+// HoldFailedEviction runs hold before the next failed eviction of artifactID on this process.
+// A nil hold clears one that has not been used.
+func (s *Service) HoldFailedEviction(artifactID string, hold func()) error {
+	if s.hooks == nil {
+		return ErrTestHooksOff
+	}
+	s.hooks.mu.Lock()
+	defer s.hooks.mu.Unlock()
+	if hold == nil {
+		delete(s.hooks.recoveryHolds, artifactID)
+		return nil
+	}
+	if s.hooks.recoveryHolds == nil {
+		s.hooks.recoveryHolds = make(map[string]func())
+	}
+	s.hooks.recoveryHolds[artifactID] = hold
+	return nil
+}
+
+func (s *Service) waitForFailedEvictionHold(room string) {
+	s.hooks.mu.Lock()
+	hold := s.hooks.recoveryHolds[room]
+	delete(s.hooks.recoveryHolds, room)
+	s.hooks.mu.Unlock()
+	if hold != nil {
+		hold()
 	}
 }
 

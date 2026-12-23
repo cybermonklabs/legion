@@ -130,7 +130,7 @@ func readPopulation(ctx context.Context, db store.Queryer, scope Scope, window W
 	var tx pgx.Tx
 	if beginner, ok := db.(txBeginner); ok {
 		var err error
-		tx, err = beginner.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		tx, err = store.SnapshotOn(ctx, beginner)
 		if err != nil {
 			return nil, fmt.Errorf("begin repeatable-read snapshot of %s: %w", scope.Project, err)
 		}

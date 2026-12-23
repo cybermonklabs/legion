@@ -16,13 +16,16 @@ go_library(
 
 go_analysis_test(
     name = "keyedwrite_test",
-    srcs = ["keyedwrite_test.go"],
+    srcs = [
+        "keyedwrite_test.go",
+        "writing_call_test.go",
+    ],
     # The census test, which stats each file or package directory of the module the analyzer's
     # data names: it runs on this test's binary with the module's paths alone (go_analysis_test).
     census = ["TestEveryEntryNamesAFileOfTheModule"],  # keep
     data = glob(["testdata/**"]),
+    embed = [":keyedwrite"],
     deps = [
-        ":keyedwrite",
         "//packages/envoy/internal/lint/internal/linttest",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],

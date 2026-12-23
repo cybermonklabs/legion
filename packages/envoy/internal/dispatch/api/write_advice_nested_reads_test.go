@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -44,7 +45,7 @@ func TestALateCancelOnANestedAdviceReadsEndCostsThatReadAlone(t *testing.T) {
 
 			served.adviceQueryHook = func(_ context.Context, tx pgx.Tx, query string) error {
 				if query == read {
-					late.next.Store(tx.Conn())
+					late.next.Store(store.InnerConnForTest(tx))
 				}
 				return nil
 			}
@@ -163,10 +164,11 @@ func (l *lateCancel) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx
 // rather than the advice's 500 ms, and takes its next statement. The one line logged names the
 // nested read.
 //
-// The test calls the advice itself, on a transaction of its own whose nested end fails
-// (failingNestedEnd), rather than through a write route. A route's transaction comes from the
+// The test calls the advice itself, on a store transaction of its own whose driver fails the nested
+// end (failingNestedEnd), rather than through a write route. A route's transaction comes from the
 // server's pool, where nothing can replace a statement, and what fails an end in production, a
 // second cancel on the repeated rollback or a connection lost under it, comes on no test's demand.
+// The driver is under the store's type, where the type sends its savepoints' ends.
 func TestANestedAdviceReadWhoseEndFailsGivesTheWriteItsTransactionBack(t *testing.T) {
 	t.Parallel()
 	for _, read := range nestedAdviceReads {
@@ -179,7 +181,13 @@ func TestANestedAdviceReadWhoseEndFailsGivesTheWriteItsTransactionBack(t *testin
 			issueKey, _, _ := issueWithADeclinedAsk(t, handler, "LOST", "session-lost")
 
 			ctx := testwait.Context(t)
-			write, err := database.Pool.Begin(ctx)
+			conn, err := database.Pool.Acquire(ctx)
+			if err != nil {
+				t.Fatalf("take a connection for the write's transaction: %v", err)
+			}
+			defer conn.Release()
+			driver := &failingNestedEnd{conn: conn}
+			write, err := store.SnapshotOn(ctx, driver)
 			if err != nil {
 				t.Fatalf("begin the write's transaction: %v", err)
 			}
@@ -188,16 +196,15 @@ func TestANestedAdviceReadWhoseEndFailsGivesTheWriteItsTransactionBack(t *testin
 			if _, err := write.Exec(ctx, "set local statement_timeout = '"+ownBound+"'"); err != nil {
 				t.Fatalf("set the write's own statement_timeout: %v", err)
 			}
-			tx := &failingNestedEnd{Tx: write}
 			served.adviceQueryHook = func(_ context.Context, _ pgx.Tx, query string) error {
 				if query == read {
-					tx.armed = true
+					driver.armed = true
 				}
 				return nil
 			}
-			advice := served.writeAdvice(ctx, tx, "POST /api/v1/issues/{key}/asks", issueKey, model.Actor{Kind: "session", ID: "session-lost"},
+			advice := served.writeAdvice(ctx, write, "POST /api/v1/issues/{key}/asks", issueKey, model.Actor{Kind: "session", ID: "session-lost"},
 				adviceAsks{}, model.IssueStatusTriage, "ask.opened", true)
-			if !tx.failed {
+			if !driver.failed {
 				t.Fatalf("the %s read never sent its end", read)
 			}
 			omitted := logs.Lines(`msg="dispatch: write advice omitted"`)
@@ -214,9 +221,9 @@ func TestANestedAdviceReadWhoseEndFailsGivesTheWriteItsTransactionBack(t *testin
 			if strings.Count(omitted, "\n") != 1 || !strings.Contains(omitted, "query="+read+" ") || !strings.Contains(omitted, "SQLSTATE 22012") {
 				t.Fatalf("the server logged these omitted advice lines, want one naming the %s read and its failed end:\n%s", read, omitted)
 			}
-			_, err = write.Exec(ctx, "release savepoint "+tx.outer)
+			_, err = driver.Tx.Exec(ctx, "release savepoint "+driver.outer)
 			if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "3B001" {
-				t.Fatalf("release savepoint %s after the advice: %v, want 3B001: the advice left its savepoint open", tx.outer, err)
+				t.Fatalf("release savepoint %s after the advice: %v, want 3B001: the advice left its savepoint open", driver.outer, err)
 			}
 		})
 	}
@@ -226,14 +233,25 @@ func TestANestedAdviceReadWhoseEndFailsGivesTheWriteItsTransactionBack(t *testin
 // aborts the read's savepoint and leaves it in place, as an end Postgres failed leaves it.
 const failingEnd = "select 1/0"
 
-// failingNestedEnd is a write's transaction on which one read's savepoint end fails: once armed, it
-// sends failingEnd in place of the next rollback to a savepoint, and every other statement as it
-// came. outer is the first savepoint opened on it, the advice's own.
+// failingNestedEnd is the driver of a write's transaction, under the store's type, on which one
+// read's savepoint end fails: it begins a real transaction on conn and, once armed, sends
+// failingEnd in place of the next rollback to a savepoint, and every other statement as it came.
+// outer is the first savepoint opened on it, the advice's own.
 type failingNestedEnd struct {
 	pgx.Tx
+	conn   *pgxpool.Conn
 	armed  bool
 	failed bool
 	outer  string
+}
+
+func (f *failingNestedEnd) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	inner, err := f.conn.BeginTx(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	f.Tx = inner
+	return f, nil
 }
 
 func (f *failingNestedEnd) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {

@@ -526,7 +526,7 @@ func askBatchTransaction(ctx context.Context, tx pgx.Tx) (pid uint32, xid string
 	if err := tx.QueryRow(ctx, `select pg_current_xact_id()::text`).Scan(&xid); err != nil {
 		return 0, "", fmt.Errorf("read the ask batch's transaction identity: %w", err)
 	}
-	return tx.Conn().PgConn().PID(), xid, nil
+	return store.BackendPID(tx), xid, nil
 }
 
 // logAskBatchWrite is called only after commit. Backend and transaction together join this

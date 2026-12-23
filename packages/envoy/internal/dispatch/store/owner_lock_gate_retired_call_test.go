@@ -134,7 +134,7 @@ func TestTheGateRetirementAndARetiredBuildReadBothFinish(t *testing.T) {
 	// This is api/dashboard_builds.go's retiredBuild SELECT. Even a false retirement predicate
 	// needs both relation locks during analysis, before the executor can short-circuit it.
 	read := make(chan error, 1)
-	readerPID := reader.Conn().PgConn().PID()
+	readerPID := InnerConnForTest(reader).PgConn().PID()
 	readerCtx, cancelReader := context.WithCancel(ctx)
 	readFinished := make(chan struct{})
 	readerHandedOff = true

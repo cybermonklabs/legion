@@ -64,7 +64,7 @@ func TestTheGateRetirementAndAHeartbeatBothFinish(t *testing.T) {
 	go func() { migrated <- database.migrate(ctx, through) }()
 	migrationDone, migrationErr := awaitGateRetirementOrLock(t, ctx, database, "server_processes", migrated)
 
-	heartbeatPID := heartbeat.Conn().PgConn().PID()
+	heartbeatPID := InnerConnForTest(heartbeat).PgConn().PID()
 	updated, heartbeatErr := heartbeat.Exec(ctx, `update server_processes set heartbeat_at = now() where instance = $1`, instance)
 	if heartbeatErr == nil {
 		if updated.RowsAffected() != 1 {
