@@ -108,6 +108,27 @@ func readWorkRecord(ctx context.Context, tx pgx.Tx, issue engineIssue) (engineev
 		if err := readWorkRecordFacts(ctx, tx, &record); err != nil {
 			return record, err
 		}
+		acceptances, err := readWorkAcceptances(ctx, tx, key)
+		if err != nil {
+			return record, err
+		}
+		for _, row := range acceptances {
+			row.Standing.Standing = row.Stored
+			if row.Standing.Standing == "" {
+				row.Standing.Standing = "unread"
+			}
+			record.Acceptances = append(record.Acceptances, row.Standing)
+		}
+		reviews, err := readReviewRounds(ctx, tx, key)
+		if err != nil {
+			return record, err
+		}
+		for _, row := range reviews {
+			record.ReviewVerdicts = append(record.ReviewVerdicts, row.Standing)
+		}
+		if err := readWorkReportChecks(ctx, tx, &record); err != nil {
+			return record, err
+		}
 	}
 	if err := readWorkTasks(ctx, tx, &record); err != nil {
 		return record, err
@@ -118,7 +139,10 @@ func readWorkRecord(ctx context.Context, tx pgx.Tx, issue engineIssue) (engineev
 
 func readWorkRecordFacts(ctx context.Context, tx pgx.Tx, record *engineevent.EngineWorkRecord) error {
 	key := record.IssueKey
-	for _, source := range []struct { sql string; target any }{
+	for _, source := range []struct {
+		sql    string
+		target any
+	}{
 		{`select coalesce(jsonb_agg(payload order by payload->>'recorded_at', report_id), '[]'::jsonb) from work_reports where issue_key = $1 and state <> 'awaiting_receipt'`, &record.Reports},
 		{`select coalesce(jsonb_agg(payload order by recorded_at, fact_id), '[]'::jsonb) from issue_session_facts where issue_key = $1`, &record.SessionFacts},
 		{`select coalesce(jsonb_agg(to_jsonb(o) order by o.owed_since, o.obligation_id), '[]'::jsonb) from (

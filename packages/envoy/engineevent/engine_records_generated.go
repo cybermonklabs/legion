@@ -91,22 +91,28 @@ type EngineRuntimeFixInput struct {
 
 type EngineRuntimeInput = json.RawMessage
 
+type EngineRuntimeReviewRound struct {
+	RoundID      UUID                    `json:"round_id"`
+	PullRequests []EnginePullRequestHead `json:"pull_requests"`
+}
+
 type EngineRuntimeHandle struct {
-	RuntimeHandle  RuntimeHandleKey     `json:"runtime_handle"`
-	IssueKey       IssueKey             `json:"issue_key"`
-	RequestID      UUID                 `json:"request_id"`
-	TaskID         TaskKey              `json:"task_id"`
-	StepID         *StepKey             `json:"step_id"`
-	Role           RoleKey              `json:"role"`
-	RoleDefinition *EnginePlanRole      `json:"role_definition"`
-	Model          *string              `json:"model"`
-	Brief          *string              `json:"brief"`
-	TaskText       *string              `json:"task_text"`
-	Inputs         []EngineRuntimeInput `json:"inputs"`
-	Checkout       *EngineCheckout      `json:"checkout"`
-	RunEpoch       int64                `json:"run_epoch"`
-	ModeEpoch      int64                `json:"mode_epoch"`
-	State          string               `json:"state"`
+	RuntimeHandle  RuntimeHandleKey          `json:"runtime_handle"`
+	ReviewRound    *EngineRuntimeReviewRound `json:"review_round,omitempty"`
+	IssueKey       IssueKey                  `json:"issue_key"`
+	RequestID      UUID                      `json:"request_id"`
+	TaskID         TaskKey                   `json:"task_id"`
+	StepID         *StepKey                  `json:"step_id"`
+	Role           RoleKey                   `json:"role"`
+	RoleDefinition *EnginePlanRole           `json:"role_definition"`
+	Model          *string                   `json:"model"`
+	Brief          *string                   `json:"brief"`
+	TaskText       *string                   `json:"task_text"`
+	Inputs         []EngineRuntimeInput      `json:"inputs"`
+	Checkout       *EngineCheckout           `json:"checkout"`
+	RunEpoch       int64                     `json:"run_epoch"`
+	ModeEpoch      int64                     `json:"mode_epoch"`
+	State          string                    `json:"state"`
 }
 
 type EngineWorkPlan struct {
@@ -292,6 +298,7 @@ type EngineWorkCheck struct {
 	TaskID          TaskKey                `json:"task_id"`
 	WorkRound       int64                  `json:"work_round"`
 	Repo            RepositoryKey          `json:"repo"`
+	PullRequest     *int64                 `json:"pull_request,omitempty"`
 	Commit          CommitKey              `json:"commit"`
 	EvidenceID      UUID                   `json:"evidence_id"`
 	State           string                 `json:"state"`

@@ -150,6 +150,10 @@ current record and approved verification. Use `dispatch work report --issue KEY 
 to report the outcome of the attempt assigned to your session.
 After a write loses its reply, resend the same JSON body and request ID.
 
+When your runtime handle includes a review round, report that `round_id` and the exact pull request heads it names.
+In `evidence.pull_requests`, name each pull request whose head you tested.
+`dispatch work read` shows acceptance, review, and check standing separately: a changed head may need new evidence even when the old report still appears.
+
 `dispatch work close --issue KEY --result verified` closes only on current checks and delivery.
 If Dispatch refuses the close, it lists each unmet condition. A managing parent's architect
 can cancel its child with `--child CHILD --result cancelled --reason TEXT`.
