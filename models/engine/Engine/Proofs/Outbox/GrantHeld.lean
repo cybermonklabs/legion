@@ -113,13 +113,17 @@ private theorem heldSlotStaysAtTodo {s t : Fleet.State} (delta : SlotChange s t)
 /-- Before the first answer, any later canonically successful reservation
 has held its exact original slot from allocation through that cut. The
 admission basis cannot be restored by a later resume or another status edit. -/
-theorem successfulPendingGrantHeldThroughout (r : Runner Original) (boot : Boots r)
+theorem successfulPendingGrantHistory (r : Runner Original) (boot : Boots r)
     (n id : Nat) (res : Admission.Reservation) (grant : V3.Grant)
     (stored : (fleet (r.state n)).grants id = some res) (route : res.route = .needsGrant)
     (unanswered : (fleet (r.state n)).grantReplies id = none)
     (success : ((fleet (r.state n)).admission.answer res).1 = .committed grant) :
-    ∃ source < n, (r.event source).capturedFleet = some (.base (.admission (.reserve id))) ∧
-      ∀ j, source+1 ≤ j → j ≤ n → NativeDrain.HeldPendingGrant (timed (r.state j)) res.key.issue id := by
+    ∃ source < n, ∃ first, (r.event source).capturedFleet = some (.base (.admission (.reserve id))) ∧
+      (fleet (r.state source)).grants id = none ∧ (fleet (r.state (source+1))).grants id = some res ∧
+      (world (r.state source)).dispatch.issues res.key.issue = some first ∧
+      (∀ j, source+1 ≤ j → j ≤ n → NativeDrain.HeldPendingGrant (timed (r.state j)) res.key.issue id) ∧
+      (∀ j, source ≤ j → j ≤ n → ∃ row, (world (r.state j)).dispatch.issues res.key.issue = some row ∧
+        row.row.status = .todo) := by
   obtain ⟨source, earlier, _, label, fresh, allocated, _⟩ := Ownership.reservationOrigin r boot n id res stored
   obtain ⟨identity, held, first, initial, basis, scope, firstRoute⟩ := allocationOnWrite r source id res fresh allocated
   obtain ⟨last, seen, lastBasis, _, _⟩ := committedGrantHasTodoBasis (fleet (r.state n)).admission res grant success
@@ -144,12 +148,26 @@ theorem successfulPendingGrantHeldThroughout (r : Runner Original) (boot : Boots
         obtain ⟨row, current, exactRun, todo⟩ := frozen j (by omega) before
         exact heldSlotStaysAtTodo (slotChangeAt r j) (bootedUniqueSlots r boot j) res (ih after before)
           row current exactRun todo (identity.symm ▸ unansweredGrantEarlier r before unanswered)
-  refine ⟨source, earlier, label, ?_⟩
-  intro j lower upper
-  obtain ⟨row, current, sameRun, todo⟩ := frozen j (by omega) upper
-  exact ⟨res, kept j lower upper, identity, rfl, route,
-    (R9.canonicalRequestsPersist r (source+1)).1 id res allocated j lower,
-    unansweredGrantEarlier r upper unanswered, row, current, sameRun, Or.inl todo⟩
+  refine ⟨source, earlier, first, label, fresh, allocated, initial, ?_, ?_⟩
+  · intro j lower upper
+    obtain ⟨row, current, sameRun, todo⟩ := frozen j (by omega) upper
+    exact ⟨res, kept j lower upper, identity, rfl, route,
+      (R9.canonicalRequestsPersist r (source+1)).1 id res allocated j lower,
+      unansweredGrantEarlier r upper unanswered, row, current, sameRun, Or.inl todo⟩
+  · intro j lower upper
+    obtain ⟨row, current, _, todo⟩ := frozen j lower upper
+    exact ⟨row, current, todo⟩
+
+theorem successfulPendingGrantHeldThroughout (r : Runner Original) (boot : Boots r)
+    (n id : Nat) (res : Admission.Reservation) (grant : V3.Grant)
+    (stored : (fleet (r.state n)).grants id = some res) (route : res.route = .needsGrant)
+    (unanswered : (fleet (r.state n)).grantReplies id = none)
+    (success : ((fleet (r.state n)).admission.answer res).1 = .committed grant) :
+    ∃ source < n, (r.event source).capturedFleet = some (.base (.admission (.reserve id))) ∧
+      ∀ j, source+1 ≤ j → j ≤ n → NativeDrain.HeldPendingGrant (timed (r.state j)) res.key.issue id := by
+  obtain ⟨source, earlier, _, label, _, _, _, held, _⟩ :=
+    successfulPendingGrantHistory r boot n id res grant stored route unanswered success
+  exact ⟨source, earlier, label, held⟩
 
 theorem occupiedReservationsAgree (r : Runner Original) (boot : Boots r) (n : Nat)
     (a b : Admission.Reservation) (heldA : a ∈ (fleet (r.state n)).occupied)

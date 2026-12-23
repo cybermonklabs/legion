@@ -3,6 +3,7 @@ import Engine.Proofs.Outbox.GrantReceipts
 import Engine.Proofs.Outbox.DrainQueueSupport
 import Engine.Proofs.Outbox.DrainProgress
 import Engine.Proofs.Outbox.GrantStamp
+import Engine.Proofs.Outbox.GrantWindow
 import Engine.Proofs.Outbox.WorkProgress
 import Engine.Proofs.Ownership.FiniteRows
 import Engine.Proofs.R9.OutboxQuiet

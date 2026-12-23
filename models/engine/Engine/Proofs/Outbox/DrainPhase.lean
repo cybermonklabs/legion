@@ -162,23 +162,27 @@ theorem stepKeepsDrainingPhase {s t : RuleRunner.State} {p e i old target limits
     case ingress => cases ‹RuleRunner.Ingress› <;> exact sameControlKeepsPhase phase rfl
     case releaseEndInput => unfold RuleRunner.NativeState.recordReleaseEnd; split <;> exact sameControlKeepsPhase phase rfl
 
-theorem keepsDrainingUntilConclusion (r : Runner Original) (limits : Limits)
+theorem keepsDrainingThrough (r : Runner Original) (limits : Limits)
     (configured : (r.state 0).native.limits = some limits) (k i epoch : Nat) (old target : Mode)
     (phase : ((r.state k).native.drain.ledger (timed (r.state k)) i).phase = .draining old target)
     (stamp : ((r.state k).native.drain.ledger (timed (r.state k)) i).epoch = epoch)
-    (noExit : ∀ n ≥ k, ¬ DrainExitLabel (r.state n) (r.event n) i) :
-    ∀ n ≥ k, ((r.state n).native.drain.ledger (timed (r.state n)) i).phase = .draining old target ∧
+    (n : Nat) (later : k ≤ n)
+    (noExit : ∀ j, k ≤ j → j < n → ¬ DrainExitLabel (r.state j) (r.event j) i) :
+    ((r.state n).native.drain.ledger (timed (r.state n)) i).phase = .draining old target ∧
       ((r.state n).native.drain.ledger (timed (r.state n)) i).epoch = epoch := by
-  intro n later
   obtain ⟨steps, rfl⟩ := Nat.exists_eq_add_of_le later
   clear later
+  revert noExit
   induction steps with
-  | zero => exact ⟨phase, stamp⟩
-  | succ j prior =>
+  | zero => intro _; exact ⟨phase, stamp⟩
+  | succ j ih =>
+    intro noExit
     let n := k+j
+    have prior := ih (fun h lo hi => noExit h lo (by omega))
     cases sender : r.senderEvent n with
     | some action =>
-      change _ = _ ∧ _ = _
+      change ((r.state (n+1)).native.drain.ledger (timed (r.state (n+1))) i).phase = .draining old target ∧
+        ((r.state (n+1)).native.drain.ledger (timed (r.state (n+1))) i).epoch = epoch
       rw [((r.senderMoveAt n action).mp sender).2.1]
       exact prior
     | none =>
@@ -187,9 +191,20 @@ theorem keepsDrainingUntilConclusion (r : Runner Original) (limits : Limits)
       have step : RuleRunner.Step Original (r.state n) (r.owner n) (r.event n) (r.state (n+1)) :=
         by simpa only [Runner.policy, ite_self] using valid.1
       have cfg : (r.state n).native.limits = some limits := by rwa [r.configurationIsImmutable]
-      have stable := stepKeepsDrainingPhase step cfg prior.1 (noExit n (by dsimp [n]; omega))
+      have stable := stepKeepsDrainingPhase step cfg prior.1 (noExit n (by dsimp [n]; omega) (by dsimp [n]; omega))
       exact ⟨stable.1.trans prior.1, stable.2.trans prior.2⟩
 
+theorem keepsDrainingUntilConclusion (r : Runner Original) (limits : Limits)
+    (configured : (r.state 0).native.limits = some limits) (k i epoch : Nat) (old target : Mode)
+    (phase : ((r.state k).native.drain.ledger (timed (r.state k)) i).phase = .draining old target)
+    (stamp : ((r.state k).native.drain.ledger (timed (r.state k)) i).epoch = epoch)
+    (noExit : ∀ n ≥ k, ¬ DrainExitLabel (r.state n) (r.event n) i) :
+    ∀ n ≥ k, ((r.state n).native.drain.ledger (timed (r.state n)) i).phase = .draining old target ∧
+      ((r.state n).native.drain.ledger (timed (r.state n)) i).epoch = epoch :=
+  fun n later => keepsDrainingThrough r limits configured k i epoch old target phase stamp n later
+    (fun j lower _ => noExit j lower)
+
+#print axioms keepsDrainingThrough
 #print axioms stepKeepsDrainingPhase
 #print axioms keepsDrainingUntilConclusion
 
