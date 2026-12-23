@@ -67,9 +67,10 @@ func newIssuerReads(set *oidc.IssuerSet, issuers []oidc.NamedIssuer) *issuerRead
 }
 
 // boot tries each issuer of the set once, all at the same time (IssuerSet.Boot, each try bounded
-// at 10 seconds), and logs a line for each, naming it and whether it was read. It marks each one it
-// could not read as unreadable, so that a key of it answered oidc.ErrIssuerUnavailable writes
-// nothing more, and the issuer's next line is the one issuerReadableMessage its recovery writes.
+// at 10 seconds or by Config.WaitArm), and logs a line for each, naming it and whether it
+// was read. It marks each one it could not read as unreadable, so that a key of it answered
+// oidc.ErrIssuerUnavailable writes nothing more, and the issuer's next line is the one
+// issuerReadableMessage its recovery writes.
 func (r *issuerReads) boot(ctx context.Context) {
 	for _, read := range r.set.Boot(ctx) {
 		slog.Info(issuerBootMessage, append(issuerAttrs(read.Issuer), "read", read.Read)...)
@@ -112,8 +113,6 @@ func (r *issuerReads) note(ctx context.Context, issuer oidc.NamedIssuer, err err
 	switch {
 	case unreadable == nil || ctx.Err() != nil:
 	case errors.Is(err, oidc.ErrIssuerUnavailable):
-		// Of the tokens a burst answers at once, one alone swaps false for true, so the burst
-		// writes one line.
 		if unreadable.CompareAndSwap(false, true) {
 			slog.Warn(issuerUnreadableMessage, append(issuerAttrs(issuer), "error", err)...)
 		}

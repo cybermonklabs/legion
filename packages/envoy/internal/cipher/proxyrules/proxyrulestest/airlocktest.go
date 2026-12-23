@@ -158,8 +158,6 @@ func (a *Authority) Leaf(hosts []string) (*tls.Certificate, []byte, error) {
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
-	// An address goes in the IP SAN and a name in the DNS SAN: a verifier reads an address out
-	// of the one and a name out of the other, and never out of the other one.
 	for _, host := range hosts {
 		if ip := net.ParseIP(host); ip != nil {
 			template.IPAddresses = append(template.IPAddresses, ip)
@@ -252,9 +250,7 @@ func NewService(o ServiceOptions) (*Service, error) {
 		s.listener = tls.NewListener(listener, &tls.Config{
 			Certificates: []tls.Certificate{*certificate},
 			MinVersion:   tls.VersionTLS12,
-			// So a command may reach a stand-in over HTTP/2 as it reaches the service it
-			// stands in for, which is what the proxy's own upstream transport negotiates.
-			NextProtos: []string{"h2", "http/1.1"},
+			NextProtos:   []string{"h2", "http/1.1"},
 		})
 	}
 	s.server = &http.Server{Handler: http.HandlerFunc(s.serve), ReadHeaderTimeout: 30 * time.Second}

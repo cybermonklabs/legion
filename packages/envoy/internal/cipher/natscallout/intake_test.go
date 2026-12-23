@@ -44,8 +44,6 @@ func TestAnIntakeServiceIsAnsweredWithItsGrant(t *testing.T) {
 			_, err = js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bus.CIStateBucket})
 			require.NoError(t, err)
 
-			// Observe the real decision handed to the answerer, not a second call to serviceGrant.
-			// The server then admits that answer and enforces its distinct allowed and refused calls.
 			answered := make(chan Decision, 4)
 			settings := serviceSettings(t, url, keys)
 			settings.Services = listed
@@ -75,7 +73,6 @@ func TestAnIntakeServiceIsAnsweredWithItsGrant(t *testing.T) {
 			client.Close()
 			service.Close()
 
-			// An unlisted receiver token must not fall back to a listener or host grant.
 			var omitted []config.NATSService
 			for _, entry := range listed {
 				if entry.Kind != row.kind {

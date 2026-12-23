@@ -54,37 +54,27 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	// deliveryPackage is the package whose source and test files the rule reads.
-	deliveryPackage = "github.com/sjawhar/envoy/internal/dispatch/delivery"
-	// requestAnswers is the type the reads of the results path take one request's answers in: the
-	// heads its read-throughs learned from GitHub and stored nowhere.
-	requestAnswers = "HeadAnswers"
-	// headsStatementType is the type of a read's statement held in a struct's field.
+	deliveryPackage    = "github.com/sjawhar/envoy/internal/dispatch/delivery"
+	requestAnswers     = "HeadAnswers"
 	headsStatementType = "headsStatement"
-	// The test files' censuses.
-	readsCensus    = "resultsHeadsReads"
-	answeredCensus = "answeredReads"
-	shapesCensus   = "answerShapes"
-	holdsCensus    = "processHolds"
+	readsCensus        = "resultsHeadsReads"
+	answeredCensus     = "answeredReads"
+	shapesCensus       = "answerShapes"
+	holdsCensus        = "processHolds"
 )
 
-// censusNames are the four censuses, in the order a missing one is reported.
 var censusNames = []string{readsCensus, answeredCensus, shapesCensus, holdsCensus}
 
-// headsRead is one row of resultsHeadsReads: the read's name, its one function and the name of
-// its statement, each with where the row says it.
 type headsRead struct {
 	read, function, statement       string
 	readAt, functionAt, statementAt token.Pos
 }
 
-// named is one name a census holds, with where it holds it.
 type named struct {
 	name string
 	at   token.Pos
 }
 
-// processHold is one entry of processHolds: a type and the fields it holds.
 type processHold struct {
 	named
 	fields []named
@@ -224,8 +214,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// stringList is each string constant of a census that is a list of names. An element the rule
-// cannot read is reported where it is.
 func stringList(pass *analysis.Pass, census string, value ast.Expr) ([]named, bool) {
 	literal, ok := astread.Composite(pass, value, census, "the names it holds")
 	if !ok {
@@ -243,7 +231,6 @@ func stringList(pass *analysis.Pass, census string, value ast.Expr) ([]named, bo
 	return names, true
 }
 
-// holdEntries is each entry of processHolds, a map of a type's name to the fields it holds.
 func holdEntries(pass *analysis.Pass, value ast.Expr) ([]processHold, bool) {
 	literal, ok := astread.Composite(pass, value, holdsCensus, "the names it holds")
 	if !ok {
@@ -260,7 +247,6 @@ func holdEntries(pass *analysis.Pass, value ast.Expr) ([]processHold, bool) {
 			report.Reportf(pass, element.Pos(), "an entry of %s whose type the rule cannot read as a string constant", holdsCensus)
 			continue
 		}
-		// A field list the rule cannot read is the entry's, not the census's.
 		fields, ok := stringList(pass, holdsCensus+"'s fields of "+name, pair.Value)
 		if !ok {
 			continue
@@ -270,8 +256,6 @@ func holdEntries(pass *analysis.Pass, value ast.Expr) ([]processHold, bool) {
 	return holds, true
 }
 
-// readRows is each row of resultsHeadsReads, by its read, function and statement fields, keyed or
-// in their places. A row whose field the rule cannot read as a string constant is reported.
 func readRows(pass *analysis.Pass, value ast.Expr) ([]headsRead, bool) {
 	literal, ok := astread.Composite(pass, value, readsCensus, "the names it holds")
 	if !ok {
@@ -330,32 +314,19 @@ func readRows(pass *analysis.Pass, value ast.Expr) ([]headsRead, bool) {
 	return reads, true
 }
 
-// source is the package's non-test files as the rule reads them: every function and method in
-// source order, every package-level constant, variable and type, and the names each function,
-// method, constant and variable refers to.
 type source struct {
 	functions []packageFunction
-	// values is every package-level constant and variable, by name.
-	values map[string]bool
-	// types is every package-level type, by name.
-	types map[string]*ast.TypeSpec
-	// refers is the names each function, method, constant, variable and headsStatement field a
-	// literal sets (declare) refers to, by its key.
-	refers map[string]map[string]bool
-	// declared is the keys a name may refer to: a function, a constant or a variable of that
-	// name, every method of that name, and every headsStatement field of that name a literal sets.
-	declared map[string][]string
+	values    map[string]bool
+	types     map[string]*ast.TypeSpec
+	refers    map[string]map[string]bool
+	declared  map[string][]string
 }
 
-// packageFunction is one function or method of the package, with its key: its name, or
-// Type.Method for a method.
 type packageFunction struct {
 	key  string
 	decl *ast.FuncDecl
 }
 
-// readSource reads files, every file's types before any function or value, so declare finds the
-// struct type of a literal whichever file declares it.
 func readSource(files []*ast.File) *source {
 	s := &source{
 		values:   map[string]bool{},
@@ -401,9 +372,6 @@ func readSource(files []*ast.File) *source {
 	return s
 }
 
-// declare records key, which name refers to, and the names node refers to as key's: every
-// identifier in it, but the field and the value of a headsStatement field a literal sets, which
-// is a declaration of its own, keyed Type.field under the field's name.
 func (s *source) declare(name, key string, node ast.Node) {
 	s.declared[name] = append(s.declared[name], key)
 	refers := map[string]bool{}
@@ -437,8 +405,6 @@ func (s *source) declare(name, key string, node ast.Node) {
 	s.refers[key] = refers
 }
 
-// holdsHeadsStatement is whether typeName is a struct type of the package that declares field a
-// headsStatement.
 func (s *source) holdsHeadsStatement(typeName, field string) bool {
 	spec, declared := s.types[typeName]
 	if !declared {
@@ -457,7 +423,6 @@ func (s *source) holdsHeadsStatement(typeName, field string) bool {
 	return false
 }
 
-// function is the function or method of the package whose key is key, or nil.
 func (s *source) function(key string) *packageFunction {
 	for index := range s.functions {
 		if s.functions[index].key == key {
@@ -467,10 +432,6 @@ func (s *source) function(key string) *packageFunction {
 	return nil
 }
 
-// reaches is whether from refers to target, directly or through the package's functions,
-// methods, constants, variables and the headsStatement fields its literals set (declare), never
-// through the declaration keyed avoid ("" avoids none). A name is read as every declaration of the
-// package it could refer to: the rule asks whether the statement is run at all, not by which path.
 func (s *source) reaches(from, target, avoid string) bool {
 	seen := map[string]bool{from: true, avoid: true}
 	next := []string{from}
@@ -492,8 +453,6 @@ func (s *source) reaches(from, target, avoid string) bool {
 	return false
 }
 
-// keepingTypes is every type of the package but the answer shapes whose fields hold an answer
-// shape, directly or through another such type, each with the shape or the type it holds.
 func (s *source) keepingTypes(answerShapes []named) map[string]string {
 	keeping := map[string]string{}
 	shapes := map[string]bool{}
@@ -518,8 +477,6 @@ func (s *source) keepingTypes(answerShapes []named) map[string]string {
 	return keeping
 }
 
-// takes is the first of names that a parameter of the function mentions in its type, or its
-// receiver where receiver is true, and "" where none does.
 func (f packageFunction) takes(names map[string]string, receiver bool) string {
 	fields := slices.Clone(f.decl.Type.Params.List)
 	if receiver && f.decl.Recv != nil {
@@ -535,8 +492,6 @@ func (f packageFunction) takes(names map[string]string, receiver bool) string {
 	return ""
 }
 
-// typeMentions is every name a type expression mentions, the names of a struct's fields left out:
-// the types it is made of, a pointer, a slice, a map and a type argument read through.
 func typeMentions(expr ast.Expr) map[string]bool {
 	mentioned := map[string]bool{}
 	ast.Inspect(expr, func(node ast.Node) bool {
@@ -552,8 +507,6 @@ func typeMentions(expr ast.Expr) map[string]bool {
 	return mentioned
 }
 
-// typeName is the name of the type expr names, without its pointer or its type parameters; empty
-// for a type of any other form.
 func typeName(expr ast.Expr) string {
 	switch expr := expr.(type) {
 	case *ast.StarExpr:
@@ -568,8 +521,6 @@ func typeName(expr ast.Expr) string {
 	return ""
 }
 
-// fieldNames is the names a struct field declares: its names, or for an embedded field the name
-// of its type.
 func fieldNames(field *ast.Field) []string {
 	if len(field.Names) > 0 {
 		names := make([]string, len(field.Names))

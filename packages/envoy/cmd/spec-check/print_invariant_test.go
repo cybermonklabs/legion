@@ -47,8 +47,6 @@ func TestPrintKeepsTheInvariant(t *testing.T) {
 	seeds := printSeeds(t)
 	var mu sync.Mutex
 	seen := map[string]bool{}
-	// Each seed is a parallel subtest of seeds. The group returns after the last of them ends, so
-	// seen holds the answers of every seed when the test reads it.
 	t.Run("seeds", func(t *testing.T) {
 		for seed := uint64(1); seed <= seeds; seed++ {
 			t.Run(strconv.FormatUint(seed, 10), func(t *testing.T) {
@@ -78,12 +76,8 @@ func TestPrintKeepsTheInvariant(t *testing.T) {
 	}
 }
 
-// defaultPrintSeeds is the count of seeds of TestPrintKeepsTheInvariant: five times the seed at
-// which the last of its answers first occurs (92), and at least 100.
 const defaultPrintSeeds = 460
 
-// printSeeds is the count of seeds of TestPrintKeepsTheInvariant: SPEC_CHECK_PRINT_SEEDS when it is
-// set, a whole number of at least defaultPrintSeeds, else defaultPrintSeeds.
 func printSeeds(t *testing.T) uint64 {
 	t.Helper()
 	value, set := os.LookupEnv("SPEC_CHECK_PRINT_SEEDS")
@@ -97,12 +91,6 @@ func printSeeds(t *testing.T) uint64 {
 	return seeds
 }
 
-// printSeed runs the printer over the random approved set of seed, and answers each answer that
-// a node got. After a run that print refuses, it puts a file with a planted fault back. Print waits
-// no time for the lock of the directory: the directory is the seed's own, so no other run takes its
-// lock, and a run that ends releases its lock at once, even while a child that another test forks
-// holds a copy of its descriptor (TestReleaseEndsTheLockWhileACopyOfItsDescriptorIsOpen). Its sync
-// does not flush (noFlushFS): no assertion here can see a flush.
 func printSeed(t *testing.T, seed uint64, limit int64) map[string]bool {
 	r := rand.New(rand.NewPCG(seed, seed))
 	g := newPrintSet(r)
@@ -148,8 +136,6 @@ func printSeed(t *testing.T, seed uint64, limit int64) map[string]bool {
 		}
 		switch code {
 		case 2:
-			// No other run takes the lock of the seed's own directory, so a refusal for the lock is
-			// a fault of the lock, not an answer of print.
 			if refusedForLock(stderr.String()) {
 				t.Fatalf("seed %d: print refused a run for the lock of a directory that no other run uses: %s", seed, stderr.String())
 			}
@@ -174,33 +160,14 @@ func printSeed(t *testing.T, seed uint64, limit int64) map[string]bool {
 	return answers
 }
 
-// refusedForLock is whether stderr, what a run of print wrote there, holds lockSpecDir's refusal
-// in lock.go for a lock of the directory that another run holds. print_stop_test.go, which builds
-// on linux and darwin alone, reads it too, so it lives in this file, which builds everywhere.
 func refusedForLock(stderr string) bool {
 	return strings.Contains(stderr, "holds the lock of the directory")
 }
 
-// noFlushFS is the file system of the process with a sync that does not flush: it answers nil and
-// puts nothing on the disk. Three users pass it in place of osFileSystem, so they do not wait on
-// the disk: printSeed, which runs print for TestPrintKeepsTheInvariant, and in print_stop_test.go
-// stopTree, which prints the directory that a row of
-// TestAStopAfterEachCallOfPrintLeavesTheFilesBeforeOrAfter starts from, and stopFS, the file
-// system of each run of that test. No assertion of theirs can see a flush: a flush matters only
-// after a power loss, and a run that ends or a run that stops loses no page cache, so each checks
-// what it checked with osFileSystem
-// (dispatch://INFRA-6355/comment/ae7b2e86-59d3-4f3b-99a2-d59050ea6136). The binary passes
-// osFileSystem, which syncs each file that print writes, and every other test of print keeps the
-// sync of osFileSystem. print_stop_test.go, which builds on linux and darwin alone, reads it too,
-// so it lives in this file, which builds everywhere.
 type noFlushFS struct{ osFileSystem }
 
 func (noFlushFS) sync(*os.File) error { return nil }
 
-// plantFault is content, a file that print wrote, as an editor or another tool can leave it, and
-// whether yaml.v3 stops reading it: the same documents with a carriage return or CR LF as each
-// line end; a term in front whose name holds U+0085, U+2028 or U+2029 as yaml.v3 writes it, a
-// line break in a single-quoted scalar; or a fault of the YAML after the documents.
 func plantFault(r *rand.Rand, content []byte) ([]byte, bool) {
 	switch r.IntN(4) {
 	case 0:
@@ -215,8 +182,6 @@ func plantFault(r *rand.Rand, content []byte) ([]byte, bool) {
 	return append(slices.Clone(content), "---\ntype: [\n"...), true
 }
 
-// placeAnswer places node into l and names its answer: "<kind> new|replaced W|M|T", or S or P;
-// ok is false for a refusal, after which print places no more nodes.
 func placeAnswer(l *specgraph.Layout, node specgraph.Node, limit int64) (string, bool) {
 	id := node.NodeID()
 	home, replaced := "", false
@@ -282,8 +247,6 @@ func placeAnswer(l *specgraph.Layout, node specgraph.Node, limit int64) (string,
 	}
 }
 
-// holdsTheInvariant fails the test when the files of dir break the invariant of print after a run
-// that wrote the nodes of run into the files before.
 func holdsTheInvariant(t *testing.T, seed uint64, dir string, limit int64, before map[string][]byte, run []specgraph.Node) {
 	t.Helper()
 	files := readDir(t, dir)
@@ -300,8 +263,6 @@ func holdsTheInvariant(t *testing.T, seed uint64, dir string, limit int64, befor
 	if problems = append(problems, specgraph.Validate(tree, specgraph.Options{})...); len(problems) > 0 {
 		t.Fatalf("seed %d: tree refuses the files that print wrote: %+v", seed, problems)
 	}
-	// The nodes as yaml.v3 reads them: each node of the files before the run, with each node of
-	// the run in place of its id's.
 	want := yamlNodes(t, before)
 	for id, data := range yamlNodes(t, map[string][]byte{"run.yaml": printed(t, run...)}) {
 		want[id] = data
@@ -317,7 +278,6 @@ func holdsTheInvariant(t *testing.T, seed uint64, dir string, limit int64, befor
 			t.Fatalf("seed %d: node %s: the files hold %q, and want %q", seed, id, got[id], want[id])
 		}
 	}
-	// The nodes of each file in their order, from the line of each.
 	type held struct {
 		line int
 		node specgraph.Node
@@ -356,19 +316,13 @@ func holdsTheInvariant(t *testing.T, seed uint64, dir string, limit int64, befor
 	}
 }
 
-// printSet is a random approved set: a forest of statements, the checks of each, components with
-// parents, an interface, terms, and the versions of each node.
 type printSet struct {
 	ids      []string
 	versions map[string][]specgraph.Node
 	text     func(r *rand.Rand) string
-	// spec is the approved spec of versions, written again only after a change, since each run
-	// reads it and each version prints once.
-	spec specgraph.Approved
+	spec     specgraph.Approved
 }
 
-// printWords are the words of the texts of printSet: plain words, so that no rule of the texts
-// refuses a node.
 var printWords = strings.Fields("a an the order message claim session listener store keeps each reads after starts again before " +
 	"customer service billing page shows sends gets only through part holds every that it of to")
 
@@ -440,7 +394,6 @@ func newPrintSet(r *rand.Rand) *printSet {
 	return g
 }
 
-// change gives each node a new version with probability 15 in 100: a new text.
 func (g *printSet) change(r *rand.Rand) {
 	for _, id := range g.ids {
 		if r.IntN(100) >= 15 {
@@ -468,8 +421,6 @@ func (g *printSet) change(r *rand.Rand) {
 	}
 }
 
-// approve adds node, the next version of id, to the approved spec of g, its document as Print
-// writes it.
 func (g *printSet) approve(id string, node specgraph.Node) {
 	document, err := node.Print()
 	if err != nil {
@@ -486,7 +437,6 @@ func (g *printSet) approve(id string, node specgraph.Node) {
 	g.spec = specgraph.Approved{Nodes: nodes}
 }
 
-// approved is the approved spec of g: each version of each node.
 func (g *printSet) approved() specgraph.Approved {
 	return g.spec
 }
