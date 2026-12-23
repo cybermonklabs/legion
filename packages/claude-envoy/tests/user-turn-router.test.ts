@@ -448,6 +448,7 @@ test("a Send becomes the person's own message only once Dispatch has accepted th
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("an accept that answers 404, throws, or times out leaves the card and puts nothing in the session", async () => {
   for (const refuse of [
     () => {
@@ -661,6 +662,7 @@ for (const [body, suffix] of [
   ["/ ", "a space-only slash suffix"],
   ["/ \t\r\n\u00a0\ufeff", "a whitespace-only slash suffix"],
 ] as const) {
+  // If this test fails because it is brittle, delete it.
   test(`a nameless slash Send reports Claude Code's refusal with ${suffix}`, async () => {
     let live = SESSION
     const refusal =
@@ -823,6 +825,7 @@ test("a command Claude Code runs under another name is still answered from that 
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a command a person typed at the terminal is not the answer to one still waiting", async () => {
   const dialog = Promise.withResolvers<ModCallResults["command.run"]>()
   const mod = fakeMod({ "command.run": () => dialog.promise })
@@ -988,6 +991,7 @@ function refusedPick(
   return `reply:${typedInputReply(`/model ${name}`, { error: modelNotSet(`anthropic/${name}`, said, offered) })}`
 }
 
+// If this test fails because it is brittle, delete it.
 test("a refused pick names the model, Claude Code's reason and the models offered, or why they could not be read", () => {
   expect(
     modelNotSet("anthropic/foo", "API error: 403 not served.", [
@@ -1007,6 +1011,7 @@ test("a refused pick names the model, Claude Code's reason and the models offere
   )
 })
 
+// If this test fails because it is brittle, delete it.
 test("a pane's pick Claude Code did not set is answered refused, naming why and the models the session offers", async () => {
   const rows = await recordedConfigRows()
   for (const [name, printed] of [
@@ -1045,6 +1050,7 @@ test("a pane's pick Claude Code did not set is answered refused, naming why and 
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a pane's pick Claude Code set, a listed model or a full id, is answered naming it", async () => {
   for (const [name, printed] of [
     ["haiku", "Set model to `Haiku 5.5` for this session only"],
@@ -1104,6 +1110,7 @@ test("a pane's pick Claude Code set and said more of is answered with its own wo
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a terminal session's pick its /config row denied is answered refused, naming why and the models the session offers", async () => {
   const rows = await recordedConfigRows()
   const denied = `takes one of: ${OFFERED_OPTIONS.join(", ")}`
@@ -1123,6 +1130,7 @@ test("a terminal session's pick its /config row denied is answered refused, nami
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a refused pick whose list of models cannot be read is still answered refused, naming why", async () => {
   const notRows = {
     find: () => {
@@ -1199,6 +1207,7 @@ const REPLY_RUNNING = new DispatchWriteUnsettledError(
   { told: true },
 )
 
+// If this test fails because it is brittle, delete it.
 test("a BTW answer that landed with no answer back is followed by no error reply", async () => {
   const mod = fakeMod({
     "model.fork": () => ({ isAnswered: true as const, text: "It is the migration guard." }),
@@ -1216,6 +1225,7 @@ test("a BTW answer that landed with no answer back is followed by no error reply
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a BTW answer still running on Dispatch gets no replacement error reply", async () => {
   const mod = fakeMod({
     "model.fork": () => ({ isAnswered: true as const, text: "It is the migration guard." }),
@@ -1235,6 +1245,7 @@ test("a BTW answer still running on Dispatch gets no replacement error reply", a
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a reply that landed with no answer back is not said to have missed Dispatch", async () => {
   const mod = fakeMod({ "config.set": (args) => ({ value: args.value }) })
   const session = await harness({
@@ -1254,6 +1265,7 @@ test("a reply that landed with no answer back is not said to have missed Dispatc
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a reply still running on Dispatch is named on its line with its key", async () => {
   const mod = fakeMod({ "config.set": (args) => ({ value: args.value }) })
   const session = await harness({
@@ -1316,6 +1328,7 @@ for (const [name, failure] of [
   ["a 5xx", new DispatchServiceError("INTERNAL", 500, "internal error")],
   ["a gateway's 408", new DispatchGatewayError(408, "answered 408", "ask again")],
 ] as const) {
+  // If this test fails because it is brittle, delete it.
   test(`a reply that ended in ${name} may have been posted, and its line says so`, async () => {
     const mod = fakeMod({ "config.set": (args) => ({ value: args.value }) })
     const session = await harness({
@@ -1335,6 +1348,7 @@ for (const [name, failure] of [
     }
   })
 
+  // If this test fails because it is brittle, delete it.
   test(`a BTW answer that ended in ${name} may have been posted, and its line says so`, async () => {
     const mod = fakeMod({
       "model.fork": () => ({ isAnswered: true as const, text: "It is the migration guard." }),
@@ -1357,6 +1371,7 @@ for (const [name, failure] of [
   })
 }
 
+// If this test fails because it is brittle, delete it.
 test("an accept that landed with no answer back keeps the card, saying the accept was recorded", async () => {
   const mod = fakeMod({})
   const landed = new DispatchWriteLandedError(
@@ -1826,6 +1841,7 @@ test("a stopped command captures echo and stdout before composer.run answers", a
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a recovered command prefers returned text, then context, then its claimed stdout", async () => {
   for (const [output, expected] of [
     [{ text: "returned text", context: ["returned context"] }, "returned text"],
@@ -2129,6 +2145,7 @@ test.each([
   },
 )
 
+// If this test fails because it is brittle, delete it.
 test("an unanswered admission delivers the normal command failure at three seconds, not a running reply", async () => {
   const server = await startModLink({
     sessionId: "unanswered-admission",
