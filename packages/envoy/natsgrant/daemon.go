@@ -32,6 +32,7 @@ type DaemonConsumer struct {
 	Dispatch     bool   // Its progress counts toward Dispatch admission.
 	Probe        bool   // Intake reads waiting metadata on <Name>-probe.
 	StartsAfter  string // The old durable whose ack floor seeds this new row.
+	MoveFailures bool   // This filter matched the predecessor; carry its open retry records.
 }
 
 func DaemonConsumers(project string) ([]DaemonConsumer, error) {
@@ -50,22 +51,25 @@ func DaemonConsumers(project string) ([]DaemonConsumer, error) {
 	if err != nil {
 		return nil, err
 	}
-	name := func(kind string) string { return daemonConsumerPrefix + project + "-" + kind }
+	name := func(kind consumernames.DaemonConsumerKind) string {
+		return consumernames.DaemonConsumerName(project, kind)
+	}
+	dispatch := name(consumernames.DaemonDispatch)
 	privatePrefix := "private." + project + "."
 	issues := contracts.DispatchIssueTopicPrefix + ">"
 	updated := func(key string) string { return bus.DispatchTopicPrefix + "project." + key + ".project.updated" }
 	return []DaemonConsumer{
-		{Name: name("dispatch"), Filter: issues, Intake: true, Dispatch: true, Probe: true},
-		{Name: name("project"), Filter: updated("*"), Intake: true, Dispatch: true, Probe: true, StartsAfter: name("dispatch")},
-		{Name: name("project-access"), Filter: bus.DispatchTopicPrefix + "project.*.project.access_changed", Intake: true, Dispatch: true, Probe: true, StartsAfter: name("dispatch")},
-		{Name: name("github"), Filter: contracts.GithubTopicPrefix + ">", Intake: true, Probe: true},
-		{Name: name("wake"), Filter: bus.LegionWakeTopic, Intake: true, Probe: true},
-		{Name: name("private-dispatch"), Filter: privatePrefix + issues, Intake: true, Dispatch: true, Probe: true},
-		{Name: name("private-project"), Filter: privatePrefix + updated(project), Intake: true, Dispatch: true, Probe: true},
-		{Name: name("private-wake"), Filter: privatePrefix + bus.LegionWakeTopic, Intake: true, Probe: true},
-		{Name: name("wake-project"), Filter: plain, Probe: true},
-		{Name: name("wake-project"), Filter: private, Probe: true},
-		{Name: daemonConsumerPrefix + token + "-answers", Filter: listenerwire.LegionHandoffSubject(token, ">")},
+		{Name: dispatch, Filter: issues, Intake: true, Dispatch: true, Probe: true},
+		{Name: name(consumernames.DaemonProject), Filter: updated("*"), Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch, MoveFailures: true},
+		{Name: name(consumernames.DaemonProjectAccess), Filter: bus.DispatchTopicPrefix + "project.*.project.access_changed", Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch, MoveFailures: true},
+		{Name: name(consumernames.DaemonGitHub), Filter: contracts.GithubTopicPrefix + ">", Intake: true, Probe: true},
+		{Name: name(consumernames.DaemonWake), Filter: bus.LegionWakeTopic, Intake: true, Probe: true},
+		{Name: name(consumernames.DaemonPrivateDispatch), Filter: privatePrefix + issues, Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch},
+		{Name: name(consumernames.DaemonPrivateProject), Filter: privatePrefix + updated(project), Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch},
+		{Name: name(consumernames.DaemonPrivateWake), Filter: privatePrefix + bus.LegionWakeTopic, Intake: true, Probe: true, StartsAfter: dispatch},
+		{Name: name(consumernames.DaemonProjectWake), Filter: plain, Probe: true},
+		{Name: name(consumernames.DaemonProjectWake), Filter: private, Probe: true},
+		{Name: consumernames.DaemonHandoffName(token), Filter: listenerwire.LegionHandoffSubject(token, ">")},
 	}, nil
 }
 

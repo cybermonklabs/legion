@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -338,5 +339,5 @@ func handoffOn(subject, token string, data []byte) (Handoff, error) {
 // handoffConsumerName is the name of the durable hand-off consumer of the Legion project whose
 // token is token (claim.ProjectToken), as its subjects name the project.
 func handoffConsumerName(token string) string {
-	return "legion-go-" + token + "-answers"
+	return consumernames.DaemonHandoffName(token)
 }

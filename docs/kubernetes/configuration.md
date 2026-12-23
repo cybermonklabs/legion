@@ -664,7 +664,7 @@ The proof verifies the running build and reply inbox, stores one wake for each p
 As the control, run a release without the scoped calls on the same grant in a fresh scratch instance. It must fail before the proof reports a pass.
 
 The narrower grant keeps the shared wake and public role-delivery exceptions. It reads public Dispatch issue and rank events and public GitHub events across projects, and private Dispatch and wake subjects only for the account's exchange projects.
-Each intake consumer has one filter. Boot creates the added public rank and access-change consumers at the old Dispatch consumer's acknowledgement floor plus one, then updates the Dispatch and GitHub filters without changing their positions.
+Each intake consumer has one filter. Boot creates the new public rank, public access-change, and private intake consumers at the old Dispatch consumer's acknowledgement floor plus one, then updates the Dispatch and GitHub filters without changing their positions.
 For waiting-message metadata, the daemon opens a short-lived, bounded probe on the consumer's own filter. It still reads stream metadata on `ENVOY_NOTIFICATIONS`, which can disclose subject names, and publishes GitHub rate telemetry.
 Before turning private project intake on, move every daemon sharing the account off the `*` grant.
 A daemon still on `*` can read other clients' replies through `_INBOX.>`. The listener family retains that access until its account is separate.

@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -22,6 +23,27 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
 )
+
+func TestEveryDaemonGrantRowIsAcceptedByFreshNaming(t *testing.T) {
+	t.Parallel()
+	const project = "ACME1"
+	family, err := consumernames.DaemonFamily(project)
+	require.NoError(t, err)
+	rows, err := natsgrant.DaemonConsumers(project)
+	require.NoError(t, err)
+	var names []string
+	for _, row := range rows {
+		names = append(names, row.Name)
+		_, err := consumernames.FamilyNaming(family, row.Name)
+		require.NoError(t, err, "grant row %s", row.Name)
+	}
+	require.ElementsMatch(t, []string{
+		"legion-go-ACME1-dispatch", "legion-go-ACME1-project", "legion-go-ACME1-project-access",
+		"legion-go-ACME1-github", "legion-go-ACME1-wake", "legion-go-ACME1-private-dispatch",
+		"legion-go-ACME1-private-project", "legion-go-ACME1-private-wake",
+		"legion-go-ACME1-wake-project", "legion-go-ACME1-wake-project", "legion-go-acme1-answers",
+	}, names)
+}
 
 func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 	t.Parallel()

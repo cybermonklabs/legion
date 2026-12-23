@@ -555,3 +555,84 @@ func TestScopedDispatchDeliveryUsesTheLegacyInterests(t *testing.T) {
 		})
 	}
 }
+
+func TestScopedDaemonPrivateLanesStartAfterLegacyDispatchFloor(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	spec := consumerSpec(&lockedBuffer{})
+	hub := testnatscallout.Start(t, "daemon/-/-="+daemonGrantAccount, readDaemonGrantToken,
+		testnatscallout.DaemonProjects(daemonGrantAccount, spec.Project))
+	admin, err := jetstream.New(hub.Admin(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := admin.CreateStream(ctx, jetstream.StreamConfig{
+		Name: notificationStream, Subjects: []string{"notifications.>", "private.*.notifications.>"},
+		Retention: jetstream.LimitsPolicy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := stream.CreateConsumer(ctx, dispatchConsumerConfig(spec, []string{spec.Project}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := []struct{ name, subject string }{
+		{"legion-go-CAPTURE-private-dispatch", "private.CAPTURE.notifications.dispatch.issue.CAPTURE-3.issue.updated"},
+		{"legion-go-CAPTURE-private-project", "private.CAPTURE.notifications.dispatch.project.CAPTURE.project.updated"},
+		{"legion-go-CAPTURE-private-wake", "private.CAPTURE.notifications.legion.wake"},
+	}
+	for _, row := range rows {
+		publish(t, admin, row.subject, []byte("before the floor"))
+	}
+	public := publish(t, admin, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte("prior public issue"))
+	msg, err := old.Next(jetstream.FetchContext(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := msg.DoubleAck(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if info := consumerInfo(t, stream, dispatchConsumerName(spec.Project)); info.AckFloor.Stream != public.Sequence {
+		t.Fatalf("old Dispatch floor = %d, want %d", info.AckFloor.Stream, public.Sequence)
+	}
+	after := make([]uint64, len(rows))
+	for i, row := range rows {
+		after[i] = publish(t, admin, row.subject, []byte("after the floor")).Sequence
+	}
+	spec.Scoped = true
+	conn, err := natsauth.ConnectService([]string{hub.URL()}, daemonGrantTokenFile(t),
+		natsauth.ServiceTokenFileKey, t.Name(), nats.CustomInboxPrefix(natsgrant.InboxPrefix(daemonGrantAccount)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Close)
+	scoped, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := OpenConsumers(ctx, scoped, testpg.ForProject(migratedPool(t)), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(opened.Close)
+	for i, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			if _, err := stream.GetMsg(ctx, after[i]); err != nil {
+				t.Fatalf("the stream did not retain the fixture: %v", err)
+			}
+			lane, err := scoped.Consumer(ctx, notificationStream, row.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			msg, err := lane.Next(jetstream.FetchMaxWait(3 * time.Second))
+			if err != nil {
+				t.Fatalf("the lane skipped retained sequence %d above the old floor: %v", after[i], err)
+			}
+			meta, err := msg.Metadata()
+			if err != nil || msg.Subject() != row.subject || meta.Sequence.Stream != after[i] {
+				t.Fatalf("got %s, %v, %v; want %s at stream sequence %d", msg.Subject(), meta, err, row.subject, after[i])
+			}
+		})
+	}
+}

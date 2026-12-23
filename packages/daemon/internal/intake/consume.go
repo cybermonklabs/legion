@@ -511,9 +511,8 @@ func (c *Consumers) openScoped(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// Open the split rank lane before narrowing Dispatch. Nothing consumes from
-	// either lane until boot completes. A restart keeps the rank lane's first
-	// start rather than replacing it with a later reading of the old floor.
+	// Seed every new intake lane before narrowing Dispatch. A restart keeps
+	// existing cursors instead of applying a later reading of the old floor.
 	for _, split := range []bool{true, false} {
 		for _, row := range rows {
 			if !row.Intake || (row.StartsAfter != "") != split {
@@ -522,14 +521,14 @@ func (c *Consumers) openScoped(ctx context.Context) error {
 			config := jetstream.ConsumerConfig{Durable: row.Name, FilterSubject: row.Filter,
 				AckPolicy: jetstream.AckExplicitPolicy, AckWait: c.spec.AckWait}
 			if split {
-				if err := c.seedRankLane(ctx, &config, row.StartsAfter); err != nil {
+				if err := c.seedScopedLane(ctx, &config, row.StartsAfter); err != nil {
 					return err
 				}
 			}
 			if err := c.openLane(ctx, config, row.Dispatch); err != nil {
 				return err
 			}
-			if split {
+			if row.MoveFailures {
 				if err := c.moveRankFailures(ctx, row); err != nil {
 					return err
 				}
@@ -539,7 +538,7 @@ func (c *Consumers) openScoped(ctx context.Context) error {
 	return nil
 }
 
-func (c *Consumers) seedRankLane(ctx context.Context, config *jetstream.ConsumerConfig, predecessor string) error {
+func (c *Consumers) seedScopedLane(ctx context.Context, config *jetstream.ConsumerConfig, predecessor string) error {
 	_, err := c.consumerInfo(ctx, config.Durable)
 	switch {
 	case err == nil, errors.Is(err, errSelectedConsumerMissing):
@@ -548,16 +547,16 @@ func (c *Consumers) seedRankLane(ctx context.Context, config *jetstream.Consumer
 		return nil
 	case errors.Is(err, errNoConsumerSelection), errors.Is(err, jetstream.ErrConsumerNotFound):
 	default:
-		return fmt.Errorf("read %s before seeding the rank consumer: %w", config.Durable, err)
+		return fmt.Errorf("read %s before seeding its cursor: %w", config.Durable, err)
 	}
 	before, err := c.consumerInfo(ctx, predecessor)
 	switch {
 	case err == nil:
 		start := before.AckFloor.Stream + 1
 		if before.Config.FilterSubject == "notifications.dispatch.issue.>" {
-			// Dispatch already split. Its floor no longer says which rank
-			// events were handled. Replay retained rank from the start if
-			// the rank lane has no checkpoint; the fact store drops repeats.
+			// The predecessor was already narrowed. Its floor says nothing
+			// about other subjects. Replay retained events if the new lane
+			// has no checkpoint; the fact store drops repeats.
 			start = 1
 		}
 		config.DeliverPolicy, config.OptStartSeq = jetstream.DeliverByStartSequencePolicy, start
@@ -2345,18 +2344,18 @@ func GitHubRepositoryPrefix(repo ghrepo.Repository) string {
 }
 
 func dispatchConsumerName(project string) string {
-	return "legion-go-" + project + "-dispatch"
+	return consumernames.DaemonConsumerName(project, consumernames.DaemonDispatch)
 }
 
 func githubConsumerName(project string) string {
-	return "legion-go-" + project + "-github"
+	return consumernames.DaemonConsumerName(project, consumernames.DaemonGitHub)
 }
 
 // WakeConsumerName is the durable consumer of project's daemon that reads the listener's wake
 // reports (legionWakeSubject). A test that waits for the daemon to have taken a wake report reads
 // this consumer's acknowledgement floor.
 func WakeConsumerName(project string) string {
-	return "legion-go-" + project + "-wake"
+	return consumernames.DaemonConsumerName(project, consumernames.DaemonWake)
 }
 
 // previousConsumerNames are the durable consumers of the notification stream that earlier releases

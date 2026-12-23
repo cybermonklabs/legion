@@ -541,7 +541,7 @@ func wakeOnGiveUps(ctx context.Context, spec ConsumerSpec, given []record.Intake
 		return
 	}
 	dispatch := dispatchConsumerName(spec.Project)
-	privateDispatch := "legion-go-" + spec.Project + "-private-dispatch"
+	privateDispatch := consumernames.DaemonConsumerName(spec.Project, consumernames.DaemonPrivateDispatch)
 	var issues []string
 	for _, failure := range given {
 		// The issue an event's subject names, read in both forms by the one reader the decoder reads
