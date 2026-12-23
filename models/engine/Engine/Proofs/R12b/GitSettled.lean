@@ -401,7 +401,7 @@ private theorem rawDispatchQuiet {n : Nat} {e t}
       exact noDrain n _ (by assumption)
   case openChoice =>
     expose_names
-    obtain ⟨_, held, _, _⟩ := (‹NativeChoice.idleScope (idle n).fleet key›).2.1
+    obtain ⟨_, held, _, _⟩ := idle.2.1
     cases held
   case creditWrongDelivery =>
     expose_names
