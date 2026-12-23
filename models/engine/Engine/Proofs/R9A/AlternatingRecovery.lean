@@ -2334,6 +2334,307 @@ theorem delayedBackoffAlternationCore (merge : OpaqueMerge.State) :
     exact ⟨phaseNoOverlap _ _, (congrArg Fleet.State.release same).trans rfl,
       (congrArg (fun f : Fleet.State => f.engine.world) same).trans rfl⟩
 
+private theorem delayedBackoffHasNoSend (merge : OpaqueMerge.State) (n id : Nat) (late : 16 ≤ n) :
+    ¬ Seen (delayedBackoffAlternation merge) n (.send id) := by
+  intro seen
+  obtain ⟨k, rfl⟩ : ∃ k, n = 16+k := ⟨n-16, by omega⟩
+  change timedEvent ((delayedBackoffAlternation merge).event (16+k)) = some (.send id) at seen
+  have label : (delayedBackoffAlternation merge).event (16+k) = (backoffTail merge).event k :=
+    (backoffPrefix merge).joinEventAtTail (backoffTail merge) rfl rfl rfl k
+  rw [label] at seen
+  change timedEvent (phaseEvent _ (k%5)) = some (.send id) at seen
+  generalize k%5 = phase at seen
+  rcases phase with _ | _ | _ | _ | tail <;> cases seen
+
+private def delayedClear (r : Runner Original) (n : Nat) : Prop :=
+  (IssueReplaced r n root ∨
+    ∃ x y, (world (r.state 15)).dispatch.issues root.issue = some x ∧
+      (world (r.state n)).dispatch.issues root.issue = some y ∧ x.modeEpoch ≠ y.modeEpoch) ∨
+  (world (r.state n)).openPersonWait root
+
+private theorem delayedBackoffNeverClears (merge : OpaqueMerge.State) (n : Nat) (late : 15 ≤ n) :
+    ¬ delayedClear (delayedBackoffAlternation merge) n := by
+  let r := delayedBackoffAlternation merge
+  have stable : world (r.state n) = world (r.state 15) := by
+    by_cases begins : n = 15
+    · subst n; rfl
+    · exact ((delayedBackoffAlternationCore merge).2.2.2.2 n (by omega)).2.2
+  let row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+  have known : (world (r.state 15)).dispatch.issues root.issue = some row := rfl
+  intro cleared
+  rcases cleared with (⟨x, found, replaced⟩ | ⟨x, y, start, found, changed⟩) | ⟨id, ask, intent, _⟩
+  · rw [stable, known] at found
+    have eq := Option.some.inj found
+    subst x
+    rcases replaced with closed | ⟨_, stopped, _⟩ | different
+    · cases closed
+    · cases stopped
+    · exact different rfl
+  · rw [known] at start
+    rw [stable, known] at found
+    have eqX := Option.some.inj start
+    have eqY := Option.some.inj found
+    subst x
+    subst y
+    exact changed rfl
+  · rw [stable] at intent
+    cases intent
+
+/-- The real delayed prefix and legal no-overlap cycle falsify the raw gap
+predicate. This does not by itself refute the theorem under Temporal and
+CausalInputs: those hypotheses must be checked on this same run. -/
+theorem delayedBackoffFailsRawReleaseGap (merge : OpaqueMerge.State) (input : InputTrace) :
+    ¬ ReleaseGap (delayedBackoffAlternation merge) (project (delayedBackoffAlternation merge) input) := by
+  obtain ⟨seen, ready, owed, laterDue, _⟩ := delayedBackoffAlternationCore merge
+  intro claimed
+  have due := ((claimed.2 14 1 seen ready).1 root owed).2 laterDue
+  rcases due with ⟨m, later, cleared, _⟩ | ⟨begin, later, _, eligible, _, m, after, _, cleared | started⟩
+  · exact delayedBackoffNeverClears merge m later cleared
+  · exact delayedBackoffNeverClears merge m (Nat.le_trans later after) cleared
+  · have afterOpen : 16 ≤ begin := by
+      by_cases first : begin = 15
+      · subst begin
+        exact (Nat.not_le_of_lt laterDue eligible.1).elim
+      · omega
+    obtain ⟨_, id, _, _, _, _, _, _, sent⟩ := started
+    exact delayedBackoffHasNoSend merge m id (Nat.le_trans afterOpen after) sent.1
+
+#print axioms delayedBackoffFailsRawReleaseGap
+
+private inductive DelayedExtraLabel : RuleRunner.Event → Prop where
+  | start : DelayedExtraLabel (.gap (.fleet (.start root 3)))
+  | send : DelayedExtraLabel (.gap (.fleet (.send 3)))
+  | timeout : DelayedExtraLabel (.gap (.fleet (.timeout 3)))
+
+private theorem delayedExtraBoundary {event : RuleRunner.Event} (extra : DelayedExtraLabel event) :
+    BoundaryFacts .daemon event none := by
+  cases extra <;> constructor <;>
+    simp [entryFor, nativeInputAt, Input.isNativeIntake, timedEvent, RuleRunner.Event.capturedFleet, DispatchCommand]
+  all_goals intro i native equal; cases equal; cases native
+
+private theorem delayedBoundary (merge : OpaqueMerge.State) (n : Nat) :
+    let r := delayedBackoffAlternation merge
+    BoundaryFacts (r.owner n) (r.event n) (r.senderEvent n) := by
+  let p := backoffPrefix merge
+  let t := backoffTail merge
+  change BoundaryFacts ((p.join t rfl rfl rfl).owner n) ((p.join t rfl rfl rfl).event n)
+    ((p.join t rfl rfl rfl).senderEvent n)
+  by_cases early : n < 16
+  · have before := (p.joinBefore t rfl rfl rfl).2 n early
+    rw [before.1, before.2.1, before.2.2]
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+    · exact fixtureBoundary .create
+    · exact fixtureBoundary (.eligible _)
+    · exact fixtureBoundary .reserve
+    · exact fixtureBoundary .grant
+    · exact fixtureBoundary .offer
+    · exact fixtureBoundary .arrive
+    · exact fixtureBoundary .receive
+    · exact fixtureBoundary (.reconnect 3)
+    · exact delayedExtraBoundary .start
+    · exact delayedExtraBoundary .send
+    · exact fixtureBoundary .begin
+    · exact fixtureBoundary .tick
+    · exact delayedExtraBoundary .timeout
+    · exact fixtureBoundary .rawEnd
+    · exact fixtureBoundary .finish
+    · exact fixtureBoundary .disconnect
+    · omega
+  · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_gt early)
+    rw [p.joinOwnerAtTail t rfl rfl rfl k, p.joinEventAtTail t rfl rfl rfl k,
+      p.joinSenderEventAtTail t rfl rfl rfl k]
+    change BoundaryFacts (phaseOwner (k%5)) (phaseEvent (backoffWindows merge (k/5)) (k%5)) none
+    have small : k%5 < 5 := Nat.mod_lt k (by decide)
+    generalize k%5 = phase at small ⊢
+    rcases phase with _ | _ | _ | _ | rest
+    · exact fixtureBoundary .crash
+    · exact fixtureBoundary (.reconnect _)
+    · exact fixtureBoundary .tick
+    · exact fixtureBoundary .disconnect
+    · cases rest with
+      | zero => exact fixtureBoundary .boot
+      | succ _ => omega
+
+private theorem delayedArrivedGrantAtFive (merge : OpaqueMerge.State) {n : Nat} {req : RuleRunner.RequestRef}
+    (taken : (delayedBackoffAlternation merge).senderEvent n = some (.arrive req)) : n = 5 ∧ req = grantRef := by
+  let p := backoffPrefix merge
+  let t := backoffTail merge
+  change (p.join t rfl rfl rfl).senderEvent n = _ at taken
+  by_cases early : n < 16
+  · rw [((p.joinBefore t rfl rfl rfl).2 n early).2.2] at taken
+    rcases n with _ | _ | _ | _ | _ | _ | n <;> try cases taken
+    exact ⟨rfl, rfl⟩
+  · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_gt early)
+    rw [p.joinSenderEventAtTail t rfl rfl rfl k] at taken
+    cases taken
+
+def delayedBackoffInputs (merge : OpaqueMerge.State) : InputTrace :=
+  FairContinuation.sampleScript (fun n => entryFor ((delayedBackoffAlternation merge).event n)) (fun _ => true) {}
+
+theorem delayedBackoffCausal (merge : OpaqueMerge.State) :
+    CausalInputs (delayedBackoffAlternation merge) (delayedBackoffInputs merge) := by
+  let r := delayedBackoffAlternation merge
+  let input := delayedBackoffInputs merge
+  have atEntry (n : Nat) : input.at n = entryFor (r.event n) := by simp [input, delayedBackoffInputs, r]
+  have fact (n : Nat) := delayedBoundary merge n
+  refine ⟨⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+    FairContinuation.sampleScriptDelivers (by intro _ _ _ _; rfl),
+    FairContinuation.sampleScriptListed, FairContinuation.sampleScriptOrdered, ?_⟩, ?_, ?_, ?_⟩
+  · intro n i seen
+    rw [atEntry]
+    exact (fact n).nativeRead i seen
+  · intro n i native seen
+    rw [atEntry] at seen
+    exact (fact n).nativeWrite i native seen
+  · intro n id
+    rw [atEntry]
+    exact ⟨fun seen => ((fact n).noReady id).1 seen |>.elim,
+      fun seen => ((fact n).noReady id).2 seen |>.elim⟩
+  · intro n stop
+    rw [atEntry]
+    exact ⟨fun seen => ((fact n).noStopFeed stop).1 seen |>.elim,
+      fun seen => ((fact n).noStopFeed stop).2 seen |>.elim⟩
+  · intro n id seen
+    exact ((fact n).noConnected id seen).elim
+  · intro n ask seen
+    exact ((fact n).noPersonAnswer ask seen).elim
+  · intro n id raw
+    rw [atEntry]
+    exact Or.inl ((fact n).beginRecorded id raw)
+  · intro n id
+    rw [atEntry]
+    exact (fact n).endRecorded id
+  · intro n id lost
+    exact ((fact n).noWireLoss id lost).elim
+  · intro n seen
+    rw [atEntry]
+    exact (fact n).disconnectRecorded seen
+  · intro n _ _ byAgent _
+    exact ((fact n).notAgent byAgent).elim
+  · intro n req seen
+    rw [atEntry]
+    exact (fact n).arrivedRecorded req seen
+  · intro n req seen
+    exact ((fact n).noReplyLoss req seen).elim
+  · intro n req seen
+    exact ((fact n).noSilence req seen).elim
+  · intro n _ byController _
+    exact ((fact n).notController byController).elim
+  · intro n e owner seen what
+    rw [atEntry]
+    exact (fact n).dispatchRecorded e owner seen what
+  · rfl
+  · intro n id ready
+    exact ((fact n).noReady id).2 ready |>.elim
+  · intro n stop raw
+    exact ((fact n).noStopFeed stop).2 raw |>.elim
+  · intro n req accepted
+    rw [atEntry] at accepted
+    obtain ⟨rfl, rfl⟩ := delayedArrivedGrantAtFive merge ((fact n).arrivedOnly req accepted)
+    exact ⟨5, Nat.le_refl _, by intro impossible; cases impossible⟩
+
+theorem delayedBackoffBoot (merge : OpaqueMerge.State) : Boots (delayedBackoffAlternation merge) := by
+  refine ⟨⟨1, 1, 1, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩
+  · intro cursor tracked
+    exact (Option.some.inj tracked).symm
+  · intro cursor impossible
+    cases impossible
+
+#print axioms delayedBackoffCausal
+#print axioms delayedBackoffBoot
+
+theorem delayedTailClockRuns (merge : OpaqueMerge.State) : ClockRuns (backoffTail merge) := by
+  have atWindow (k : Nat) : (timed (backoffWindows merge k).state).now = 1 + k := by
+    induction k with
+    | zero => rfl
+    | succ k ih =>
+      change (timed (backoffWindows merge k).state).now + 1 = 1 + (k+1)
+      rw [ih]
+      omega
+  intro n due
+  refine ⟨5 * (n + due), by omega, ?_⟩
+  change due ≤ (timed (phaseState (backoffWindows merge (5 * (n+due) / 5)) ((5 * (n+due)) % 5))).now
+  rw [show 5 * (n+due) / 5 = n+due by omega, show (5 * (n+due)) % 5 = 0 by omega]
+  change due ≤ (timed (backoffWindows merge (n+due)).state).now
+  rw [atWindow]
+  omega
+
+theorem delayedTailRecoveryCadence (merge : OpaqueMerge.State) :
+    (∀ n, ∃ m ≥ n, (backoffTail merge).owner m = .daemon ∧
+      ∃ mark, (backoffTail merge).event m = .gap (.reconnect mark)) ∧
+    (∀ n, ∃ m ≥ n, (backoffTail merge).owner m = .dispatch ∧
+      (backoffTail merge).event m = .drain (.boot 0)) := by
+  constructor
+  · intro n
+    refine ⟨5*n+1, by omega, ?_, (downCursor (backoffWindows merge n)).published, ?_⟩
+    · change phaseOwner ((5*n+1)%5) = _
+      rw [show (5*n+1)%5 = 1 by omega]
+      rfl
+    · change phaseEvent (backoffWindows merge ((5*n+1)/5)) ((5*n+1)%5) = _
+      rw [show (5*n+1)/5 = n by omega, show (5*n+1)%5 = 1 by omega]
+      rfl
+  · intro n
+    refine ⟨5*n+4, by omega, ?_, ?_⟩
+    · change phaseOwner ((5*n+4)%5) = _
+      rw [show (5*n+4)%5 = 4 by omega]
+      rfl
+    · change phaseEvent (backoffWindows merge ((5*n+4)/5)) ((5*n+4)%5) = _
+      rw [show (5*n+4)/5 = n by omega, show (5*n+4)%5 = 4 by omega]
+      rfl
+
+private theorem backoffTailFiles (merge : OpaqueMerge.State) (n : Nat) :
+    quietFiles ((backoffTail merge).state n) = quietFiles (backoffReleased merge) := by
+  have window (k : Nat) : quietFiles (backoffWindows merge k).state = quietFiles (backoffReleased merge) := by
+    induction k with
+    | zero => exact quietGapFiles (backoffReleased merge) .disconnect _ (Or.inl rfl) rfl
+    | succ k ih => exact (phaseFiles (backoffWindows merge k) 4).trans ih
+  exact (phaseFiles (backoffWindows merge (n/5)) (n%5)).trans (window _)
+
+private theorem backoffTailResults (merge : OpaqueMerge.State) (n : Nat) :
+    ((backoffTail merge).state n).fleet.results = (backoffReleased merge).fleet.results := by
+  have phase (w : OfflineWindow) (p : Nat) : (phaseState w p).fleet.results = w.state.fleet.results := by
+    rcases p with _ | _ | _ | _ | _ <;> rfl
+  have window (k : Nat) : (backoffWindows merge k).state.fleet.results = (backoffReleased merge).fleet.results := by
+    induction k with
+    | zero => rfl
+    | succ k ih => exact ih
+  exact (phase (backoffWindows merge (n/5)) (n%5)).trans (window _)
+
+/-- The old architect ticket remains in the clock table after timeout.
+Neither send nor queue expiry may treat it as pending again. -/
+theorem delayedTailHasNoPendingTicket (merge : OpaqueMerge.State) (n id : Nat) (ticket : StartClock) :
+    ¬ ((backoffTail merge).state n).fleet.pending id ticket := by
+  intro pending
+  have starts := congrArg (fun files : QuietFiles => files.starts id) (backoffTailFiles merge n)
+  by_cases same : id = 3
+  · subst id
+    have settled := congrFun (backoffTailResults merge n) 3
+    have clash : some (.timedOut 1) = (none : Option StartResult) := settled.symm.trans pending.2.1
+    cases clash
+  · have notWritten : (backoffReleased merge).fleet.starts id = none := by
+      change put (fun _ => none) 3 (some pendingTicket) id = none
+      simp only [put, ite_eq_right same]
+    rw [notWritten] at starts
+    cases starts.symm.trans pending.1
+
+theorem delayedTailAttemptsAreEnded (merge : OpaqueMerge.State) (n id : Nat) (attempt : Attempt)
+    (known : (world ((backoffTail merge).state n)).daemon.attempts id = some attempt) :
+    attempt = ⟨root, .architect, .ended⟩ := by
+  change (fleet ((backoffTail merge).state n)).engine.world.daemon.attempts id = some attempt at known
+  rw [backoffTailFleet] at known
+  change put (put (fun _ : SessionId => (none : Option Attempt)) 3 (some ⟨root, .architect, .pending⟩))
+    3 (some ⟨root, .architect, .ended⟩) id = some attempt at known
+  by_cases same : id = 3
+  · subst id
+    exact (Option.some.inj (by simpa only [put, ite_true] using known)).symm
+  · simp [put, same] at known
+
+#print axioms delayedTailHasNoPendingTicket
+#print axioms delayedTailAttemptsAreEnded
+
+#print axioms delayedTailClockRuns
+#print axioms delayedTailRecoveryCadence
+
 #print axioms delayedBackoffAlternationCore
 
 #print axioms alternatingRecoveryService
