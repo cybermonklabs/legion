@@ -3572,35 +3572,53 @@ test.each([["before"], ["after"]] as const)(
   },
 )
 
-test("in a terminal session, a Send whose bound passed before a Stop left it unknown gets its cannot-tell reply from the first pass after the Stop, and a row of its words after it is no Send's", async () => {
-  let clock = 1_000_000
-  const directory = turnDirectory()
-  const { takes, taken } = markedTakes(directory)
-  const write = lateAnswer()
-  const live = await sameWordsSession([write.answer], { directory, taken, now: () => clock })
-  const channel = stopChannel(live.session)
-  try {
-    const sending = live.send(MESSAGE)
-    await waitFor(async () => live.mod.madeOf("session.message").length === 1, "the write")
-    write.late()
-    await expect(sending).rejects.toThrow(ModRequestUnansweredError)
-    clock += UNKNOWN_SEND_BOUND_MS + 1
-    const stop = channel.markWaitingPersonMessages()
-    expect(await stop.ids?.()).toEqual([])
-    expect(await stop.finish([])).toEqual([])
-    await live.session.recover()
-    await live.session.router.idle()
-    expect(cannotTellOn(live, MESSAGE)).toBe(1)
-    live.append("row-late")
-    await live.session.recover()
-    await live.session.router.idle()
-    expect(live.receipts).toEqual([])
-    expect(takes).toEqual([])
-    expect(cannotTellOn(live, MESSAGE)).toBe(1)
-  } finally {
-    await live.session.close()
-  }
-})
+test.each([
+  [
+    "whose bound passed before a Stop left it unknown",
+    "after the Stop",
+    UNKNOWN_SEND_BOUND_MS + 1,
+    UNKNOWN_SEND_BOUND_MS + 1,
+  ],
+  // A Stop within ROW_SYNC_WAIT_MS of the bound: a words wait timed from the Stop would outlast it.
+  [
+    "a Stop left unknown 5 s before its bound",
+    "at its bound",
+    UNKNOWN_SEND_BOUND_MS - 5_000,
+    UNKNOWN_SEND_BOUND_MS,
+  ],
+] as const)(
+  "in a terminal session, a Send %s gets its cannot-tell reply from the first pass %s, and a row of its words after it is no Send's",
+  async (_send, _pass, stopAt, passAt) => {
+    let clock = 1_000_000
+    const directory = turnDirectory()
+    const { takes, taken } = markedTakes(directory)
+    const write = lateAnswer()
+    const live = await sameWordsSession([write.answer], { directory, taken, now: () => clock })
+    const channel = stopChannel(live.session)
+    try {
+      const sending = live.send(MESSAGE)
+      await waitFor(async () => live.mod.madeOf("session.message").length === 1, "the write")
+      write.late()
+      await expect(sending).rejects.toThrow(ModRequestUnansweredError)
+      clock = 1_000_000 + stopAt
+      const stop = channel.markWaitingPersonMessages()
+      expect(await stop.ids?.()).toEqual([])
+      expect(await stop.finish([])).toEqual([])
+      clock = 1_000_000 + passAt
+      await live.session.recover()
+      await live.session.router.idle()
+      expect(cannotTellOn(live, MESSAGE)).toBe(1)
+      live.append("row-late")
+      await live.session.recover()
+      await live.session.router.idle()
+      expect(live.receipts).toEqual([])
+      expect(takes).toEqual([])
+      expect(cannotTellOn(live, MESSAGE)).toBe(1)
+    } finally {
+      await live.session.close()
+    }
+  },
+)
 
 async function markedThenEnded(directory: string, now?: () => number): Promise<void> {
   const write = lateAnswer()
@@ -3873,10 +3891,13 @@ test("in a terminal session, a restored reservation whose frame hands it over an
   }
 })
 
-async function twoWriting(directory: string) {
+async function twoWriting(directory: string, now?: () => number) {
   const first = pendingAnswer()
   const second = pendingAnswer()
-  const session = await sameWordsSession([first.answer, second.answer], { directory })
+  const session = await sameWordsSession([first.answer, second.answer], {
+    directory,
+    ...(now === undefined ? {} : { now }),
+  })
   const firstSend = session.send(MESSAGE).catch(() => "rejected")
   await waitFor(async () => session.mod.madeOf("session.message").length === 1, "the first write")
   const secondSend = session.send(SAME_WORDS_SECOND).catch(() => "rejected")
@@ -4070,24 +4091,33 @@ test("in a terminal session, a recovery pass in the process that holds a row lea
   }
 })
 
-test("in a terminal session, a recovery pass leaves a link made in its own process of a Send no longer awaited past the bound", async () => {
-  const directory = turnDirectory()
-  const { session, first, firstSend } = await twoWriting(directory)
-  try {
-    first.settle({ as: "prompt" })
-    expect(await firstSend).toBe(true)
-    for (let index = 0; index < AWAITED_ROWS_MAX; index++) {
-      const later = `66666666-6666-4666-8666-${String(index).padStart(12, "0")}`
-      expect(await session.send(later)).toBe(true)
+test.each([
+  ["", 0],
+  [", also after the Send's own bound", UNKNOWN_SEND_BOUND_MS + 1],
+] as const)(
+  "in a terminal session, a recovery pass leaves a link made in its own process of a Send no longer awaited past the bound%s",
+  async (_bound, elapsed) => {
+    let clock = 1_000_000
+    const directory = turnDirectory()
+    const { session, first, firstSend } = await twoWriting(directory, () => clock)
+    try {
+      first.settle({ as: "prompt" })
+      expect(await firstSend).toBe(true)
+      // The later Sends start after the clock moves, so that the first Send's bound alone passes.
+      clock += elapsed
+      for (let index = 0; index < AWAITED_ROWS_MAX; index++) {
+        const later = `66666666-6666-4666-8666-${String(index).padStart(12, "0")}`
+        expect(await session.send(later)).toBe(true)
+      }
+      expect(session.session.nativeRouter.holdsAttempt(`${MESSAGE}#1`)).toBe(false)
+      expect(session.session.state.record(`${MESSAGE}#1`)?.links).toEqual(["row-first"])
+      await session.session.recover()
+      expect(session.session.replies).toEqual([])
+    } finally {
+      await session.session.close()
     }
-    expect(session.session.nativeRouter.holdsAttempt(`${MESSAGE}#1`)).toBe(false)
-    expect(session.session.state.record(`${MESSAGE}#1`)?.links).toEqual(["row-first"])
-    await session.session.recover()
-    expect(session.session.replies).toEqual([])
-  } finally {
-    await session.session.close()
-  }
-})
+  },
+)
 
 test("in a terminal session, a restart after a Send's row was recorded by identity, before its write was, hands the Send over no second time", async () => {
   const directory = turnDirectory()
@@ -5852,6 +5882,31 @@ test("in a terminal session, a lone Send the mod took as a prompt whose row neve
     expect(session.mod.madeOf("session.message")).toHaveLength(1)
   } finally {
     await session.session.close()
+  }
+})
+
+test("in a terminal session, a Send the mod took as a prompt is handed over no second time by its frame after a restart within its bound, and gets the cannot-tell reply at its bound", async () => {
+  let clock = 1_000_000
+  const directory = turnDirectory()
+  const first = await sameWordsSession([], { directory, now: () => clock })
+  try {
+    expect(await first.send(MESSAGE)).toBe(true)
+  } finally {
+    await first.session.close()
+  }
+  resetUserTurnAcceptsForTests()
+  const restarted = await sameWordsSession([], { directory, now: () => clock })
+  try {
+    const outcome = await restarted.send(MESSAGE).catch((error: unknown) => error)
+    expect(handedOver(restarted)).toEqual([])
+    expect(outcome).toBeInstanceOf(Error)
+    clock += UNKNOWN_SEND_BOUND_MS
+    await restarted.session.recover()
+    await restarted.session.router.idle()
+    expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
+    expect(handedOver(restarted)).toEqual([])
+  } finally {
+    await restarted.session.close()
   }
 })
 
