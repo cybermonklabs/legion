@@ -31,10 +31,13 @@ type stepFRig struct {
 	lost   []uint64
 }
 
-func newStepFRig(t *testing.T, anchorTTL string) *stepFRig {
+func newStepFRig(t *testing.T, anchorTTL string, retainedPush ...bool) *stepFRig {
 	t.Helper()
 	r := &stepFRig{repairRig: newRepairRigWithOptions(t, ciRigOptions{maxAge: 72 * time.Hour, limitsTTL: true}), sha: repairSHA(121)}
 	r.openHead(121, r.sha)
+	if len(retainedPush) > 0 && retainedPush[0] {
+		r.publish(stepFPush("step-f-retained-older-than-checkpoint"))
+	}
 	_, stop := r.start()
 	r.awaitBound()
 	// A completed status at another, untracked head does not invent ordinary repair debt.
@@ -249,32 +252,141 @@ func TestStepFPrefixRecoveryReadsCanonicalObjectsOnce(t *testing.T) {
 	}
 }
 
-func TestStepFInteriorHoleDoesNotAuthorizeRecovery(t *testing.T) {
+func stepFPush(guid string) contracts.Envelope {
+	push := ciEnvelope("push", guid, `{}`)
+	push.Topic = contracts.GithubSubject("octo-org", "octo-repo", "push.branch.unrelated")
+	return push
+}
+
+func TestStepFInteriorExpiryRecoversOneCanonicalObjectAcrossRestart(t *testing.T) {
 	t.Parallel()
-	r := newStepFRig(t, "2m")
+	r := newStepFRig(t, "2m", true)
 	receipt := r.missedRun(72001, "step-f-interior")
-	tail := r.receipt(receipt)
+	// Scale 12h and 24h to 3s and 6s. The older push keeps the stream's 72h MaxAge.
+	tail := publishTTLItem(t, r.repairRig, receipt, receipt.DedupeKey, "6s")
 	state := r.expire(false)
-	// The gap evidence must not masquerade as a FirstSeq trigger, or as clean.
-	lost := r.lost[0]
-	if _, err := r.pool.Exec(t.Context(), `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
-		values ($1, $2, $2, $3, $4)`, state.Epoch, int64(lost), r.origin, state.Now); err != nil {
+	older, err := r.js.GetMsg(bus.Stream, state.FirstSeq)
+	if err != nil || state.FirstSeq >= r.floor || state.MaxAge != 72*time.Hour ||
+		older.Subject != stepFPush("unused").Topic {
+		t.Fatalf("first retained message must be the non-CI push older than checkpoint %d: state=%+v message=%+v err=%v",
+			r.floor, state, older, err)
+	}
+	if _, err := r.js.GetMsg(bus.Stream, tail); err != nil {
+		t.Fatalf("the 24h-scaled receipt must outlive the 12h-scaled raw copy: %v", err)
+	}
+	_, stop := r.start()
+	r.awaitAckFloor(tail)
+	if held, answered := r.debts(); held != 1 || answered != 0 {
+		t.Fatalf("real surviving receipt must be committed but never applied: got %d/%d", held, answered)
+	}
+	r.pass(r.stream().Now)
+	stop()
+	_, stop = r.start()
+	defer stop()
+	r.step = r.newStep()
+	r.pass(r.stream().Now)
+	if got := r.paths(); !slices.Equal(got, []string{runRead(72001)}) {
+		t.Errorf("expired interior copy must cause exactly one canonical read across restart: got %v", got)
+	}
+	if _, answered := r.debts(); answered != 1 {
+		t.Errorf("canonical response must durably answer the surviving receipt: got %d", answered)
+	}
+}
+
+func TestStepFRetainedUnappliedCopyDoesNotSendHTTP(t *testing.T) {
+	t.Parallel()
+	r := newStepFRig(t, "2m", true)
+	run := runSeed{id: 72002, suite: 70002, sha: r.sha, status: "completed", conclusion: "success", at: r.origin}
+	raw := publishTTLCheck(t, r.repairRig, run, "step-f-retained-unapplied", "2m")
+	tail := publishTTLReceipt(t, r.repairRig, contracts.GithubCheckRun, raw)
+	// Model a retained raw sequence the durable will not deliver again, without
+	// forging a receipt row or moving the database's checkpoint.
+	sub, err := r.js.PullSubscribe("", "", natsgo.Bind(bus.Stream, bus.DispatchCIDurable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err := sub.Fetch(1, natsgo.Context(t.Context()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, err := batch[0].Metadata()
+	if err != nil || meta.Sequence.Stream != raw {
+		t.Fatalf("skip only the retained raw sequence %d: metadata=%+v err=%v", raw, meta, err)
+	}
+	if err := batch[0].AckSync(natsgo.Context(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	if err := sub.Unsubscribe(); err != nil {
 		t.Fatal(err)
 	}
 	_, stop := r.start()
 	defer stop()
 	r.awaitAckFloor(tail)
-	if held, _ := r.debts(); held != 1 {
-		t.Fatalf("interior receipt did not commit: %d", held)
+	if held, answered := r.debts(); held != 1 || answered != 0 {
+		t.Fatalf("retained raw copy must have a committed but unanswered receipt: got %d/%d", held, answered)
 	}
-	// The legacy age-only rule would now read this copy; the broker never proved
-	// checkpoint+1 below FirstSeq. The scheduler clock cannot change that fact.
-	r.pass(state.Now.Add(13 * time.Hour))
-	if got := r.paths(); len(got) != 0 {
-		t.Errorf("retained checkpoint does not authorize an interior-hole read: got %v", got)
+	r.pass(r.stream().Now.Add(13 * time.Hour))
+	if _, err := r.js.GetMsg(bus.Stream, raw); err != nil {
+		t.Fatalf("the exact unapplied raw sequence must still be retained: %v", err)
 	}
-	if !r.unknown("interior_gap_unproved") {
-		t.Error("an interior gap with evidence must remain explicitly unknown, not clean")
+	if got := r.gh.Requests(); len(got) != 0 {
+		t.Errorf("retained copy must not send any HTTP request, even with scheduler time advanced: got %v", got)
+	}
+}
+
+func TestStepFStatusReceiptDoesNotHoldASameNameCheckRun(t *testing.T) {
+	t.Parallel()
+	r := newStepFRig(t, "2m")
+	run := runSeed{id: 72003, suite: 70003, sha: r.sha, status: "completed", conclusion: "success", at: r.origin}
+	check := r.publishDelivery(contracts.GithubCheckRun, "step-f-same-name-check", run.delivery("completed"))
+	const name = "job-72003"
+	tail := r.receipt(r.miss(contracts.GithubStatusKind, "step-f-same-name-status",
+		receiptStatusBody(r.sha, name, "failure", r.origin)))
+	r.expire(false)
+	_, stop := r.start()
+	defer stop()
+	r.awaitAckFloor(tail)
+	head := r.head(r.sha)
+	if !hasReceiptGap(head, name) || len(head.Runs) != 1 || head.Runs[0].Name != name || head.Runs[0].Conclusion != "success" {
+		t.Fatalf("need a real successful check after sequence %d and an unapplied status receipt of %q: %+v", check, name, head)
+	}
+	if hasReceiptGap(head.Checks(), name) {
+		t.Errorf("the status receipt must remain a gap only in the full record, not in check selection for %q", name)
+	}
+}
+
+func TestStepFStaleUnrelatedPrefixDoesNotPageOnEveryWatch(t *testing.T) {
+	t.Parallel()
+	r := newStepFRig(t, stepFExpiredTTL)
+	if _, err := r.pool.Exec(t.Context(), `update ci_event_positions set last_applied_published_at = $1
+		where durable = $2 and worker = 0`, r.stream().Now.Add(-73*time.Hour), bus.DispatchCIDurable); err != nil {
+		t.Fatal(err)
+	}
+	var unrelated []uint64
+	for i := range 4 {
+		unrelated = append(unrelated, r.publish(stepFPush(fmt.Sprintf("step-f-stale-unrelated-%d", i))))
+	}
+	testwait.Until(t, "broker to expire the saved checkpoint", func() (error, bool) {
+		_, err := r.js.GetMsg(bus.Stream, r.floor)
+		return err, errors.Is(err, natsgo.ErrMsgNotFound)
+	})
+	_, stop := r.start()
+	defer stop()
+	r.awaitBound()
+	for _, seq := range unrelated[:3] {
+		if state := r.stream(); state.FirstSeq != seq {
+			t.Fatalf("only unrelated traffic has advanced FirstSeq: got %d, want %d", state.FirstSeq, seq)
+		}
+		if err := r.js.DeleteMsg(bus.Stream, seq); err != nil {
+			t.Fatal(err)
+		}
+		r.awaitFetches(2)
+	}
+	if count := r.coverageAlarms(); count > 1 {
+		t.Errorf("a stale position with only unrelated traffic must not page on each advancing FirstSeq: got %d coverage alarms", count)
+	}
+	if got := r.gh.Requests(); len(got) != 0 {
+		t.Errorf("unrelated traffic must not name a CI recovery request: got %v", got)
 	}
 }
 
