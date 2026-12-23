@@ -165,6 +165,40 @@ func TestTheOutboxGaugeAdvancesOnlyAfterASweepWhoseReadsAnswered(t *testing.T) {
 	}
 }
 
+func TestTheOutboxWakesUnfinishedLanesWhenTheAgeReadFails(t *testing.T) {
+	t.Parallel()
+	r, now, _ := outboxGaugeFixture(t)
+	const stamp = "owner_loop_last_run_timestamp_seconds"
+	const age = "owner_outbox_oldest_overdue_seconds"
+	*now = now.Add(time.Minute)
+	assertOutboxAge(t, r, 60)
+	lastRun := outboxSample(t, r, stamp)
+
+	key := record.LaneKey{Issue: "LEGION-208", Lane: record.LaneLifecycle}
+	lane := &outboxLane{key: key, wake: make(chan struct{}, 1)}
+	r.running = true
+	r.lanes = map[record.LaneKey]*outboxLane{key: lane}
+
+	if _, err := r.pool.Exec(t.Context(), `alter table outbox rename column failing_since to unavailable_since`); err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(time.Minute)
+	if r.sweep(t.Context()) {
+		t.Fatal("sweep reported success after the overdue age read failed")
+	}
+	select {
+	case <-lane.wake:
+	default:
+		t.Fatal("the overdue age read failed and the sweep did not wake the unfinished lifecycle lane")
+	}
+	if got := outboxSample(t, r, stamp); got != lastRun {
+		t.Errorf("failed age read moved last run from %g to %g", lastRun, got)
+	}
+	if got := outboxSample(t, r, age); got != 60 {
+		t.Errorf("failed age read published %g seconds, want the last age of 60", got)
+	}
+}
+
 func TestAPauseHeldRowIsNotOverdue(t *testing.T) {
 	t.Parallel()
 	r, now, _ := outboxGaugeFixture(t)

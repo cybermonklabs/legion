@@ -204,22 +204,23 @@ func (s *Postgres) FinishStateRows(ctx context.Context, tx pgx.Tx, head OutboxRo
 	return nil
 }
 
-// RetryOutbox returns row id to the outbox, due again at nextAt, while leaseToken holds it, a lease
-// an enqueue marked queued again (queuedAgainMark) included: one more attempt, its lease cleared,
-// and lastErr as its last error. The run failed whatever it carried, so a row queued again waits
-// its backoff as any other. lastErr is a far side's error text, so the row holds
-// storetext.FarSideError of it, and the caller logs the whole text (storetext.LogWhole).
-//
-// awaitsPodAt is the moment, by the daemon's clock, of a try that ended in a wait for the issue's
-// pod (runtime.ErrAwaitsPodUpdate), nil for a try that ended any other way. The same statement
-// writes the row's awaits_pod_since from it: a first wait sets the column to awaitsPodAt, a later
-// one keeps the moment the first set, and any other end clears it. That column, and never the
-// text of lastErr, is what every reader of such a wait tests (pods.StartWaitsForPodSQL).
-func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt, failedAt *time.Time) error {
+type OutboxRetry struct {
+	NextAt      time.Time
+	LastError   string
+	AwaitsPodAt *time.Time
+	FailedAt    *time.Time
+}
+
+// RetryOutbox returns a row to the queue while leaseToken holds it, even if an enqueue marked
+// it queued again. It records another attempt and sets the next due time and bounded error text.
+// AwaitsPodAt and FailedAt keep the first time of a pod wait or failure, respectively.
+// A nil field clears its column, ending that run of waits or failures.
+func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, retry OutboxRetry) error {
 	if _, err := tx.Exec(ctx, `update outbox set attempts = attempts + 1, next_at = $3, last_error = $4,
 		awaits_pod_since = case when $5::timestamptz is null then null else coalesce(awaits_pod_since, $5::timestamptz) end,
 		failing_since = case when $6::timestamptz is null then null else coalesce(failing_since, $6::timestamptz) end,
-		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, storetext.FarSideError(lastErr), awaitsPodAt, failedAt); err != nil {
+		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"),
+		id, leaseToken, retry.NextAt, storetext.FarSideError(retry.LastError), retry.AwaitsPodAt, retry.FailedAt); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", id, err)
 	}
 	return nil

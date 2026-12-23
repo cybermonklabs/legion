@@ -225,51 +225,57 @@ func (r *outbox) sweep(ctx context.Context) bool {
 	if r.ownerFaults != "" && r.waitForOwnerFault(ctx, "block-outbox", "") != nil {
 		return false
 	}
-	pauseOK := true
+	var pauseErr error
 	if r.refreshPause != nil {
-		if err := r.refreshPause(ctx); err != nil {
-			pauseOK = false
-			if ctx.Err() == nil {
-				r.log.Error("pause: the outbox sweep could not read whether the project is paused; the flag keeps what it held until the next sweep", "error", err)
-			}
-		}
+		pauseErr = r.refreshPause(ctx)
 	}
-	overdue, ok := r.wakeUnfinished(ctx, pauseOK)
-	if pauseOK && ok && r.ownerMetrics != nil {
+	if pauseErr != nil && ctx.Err() == nil {
+		r.log.Error("pause: the outbox sweep could not read whether the project is paused; the flag keeps what it held until the next sweep", "error", pauseErr)
+	}
+	readOverdue := pauseErr == nil && r.ownerMetrics != nil
+	overdue, ok := r.wakeUnfinished(ctx, readOverdue)
+	if readOverdue && ok {
 		r.ownerMetrics.OutboxRan(r.now(), overdue)
 	}
-	return pauseOK && ok
+	return pauseErr == nil && ok
 }
 
 // wakeUnfinished wakes every lane of the project with a row still in the outbox: due, running,
 // backing off or held. A lane that has nothing to run goes back to waiting, so it costs an idle
 // lane one list; a lane whose rows a lapsed lease held back is the one it is for, and so is every
 // lane a resume lets its held rows out on (decision 22).
-func (r *outbox) wakeUnfinished(ctx context.Context, pauseOK bool) (float64, bool) {
+func (r *outbox) wakeUnfinished(ctx context.Context, readOverdue bool) (float64, bool) {
 	var lanes []record.LaneKey
 	var overdue float64
+	var ageErr error
 	options := pgx.TxOptions{AccessMode: pgx.ReadOnly}
-	observe := pauseOK && r.ownerMetrics != nil
-	if observe {
+	if readOverdue {
 		options.IsoLevel = pgx.RepeatableRead
 	}
 	if err := store.TransactWith(ctx, r.pool, options, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		lanes, err = r.records.UnfinishedLanes(ctx, tx, r.dispatchProject)
-		if err == nil && observe {
-			overdue, err = record.OldestOverdueLifecycle(ctx, tx, r.dispatchProject, r.now().UTC())
+		if err == nil && readOverdue {
+			overdue, ageErr = record.OldestOverdueLifecycle(ctx, tx, r.dispatchProject, r.now().UTC())
+			return ageErr
 		}
 		return err
 	}); err != nil {
-		if ctx.Err() == nil {
-			r.log.Error("outbox sweep failed; the next tick tries again", "error", err)
+		if ctx.Err() != nil {
+			return 0, false
 		}
-		return 0, false
+		if ageErr == nil {
+			r.log.Error("outbox sweep failed; the next tick tries again", "error", err)
+			return 0, false
+		}
+		// The lane read finished before the age query failed. The read-only transaction has
+		// closed, so the sweep can recover those lanes without publishing a partial sample.
+		r.log.Error("outbox overdue age read failed; waking the lanes already read", "error", ageErr)
 	}
 	for _, key := range lanes {
 		r.wakeLane(key)
 	}
-	return overdue, true
+	return overdue, ageErr == nil
 }
 
 // wake tells the lane that runs kind for issue that a row of it was written or made due. Before

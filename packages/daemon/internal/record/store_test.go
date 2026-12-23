@@ -1765,7 +1765,7 @@ func TestClaimRowLeasesADueRowExactlyOnceUntilItsLeaseLapses(t *testing.T) {
 			t.Fatalf("due rows while leased = %#v, want none", due)
 		}
 		must(t, records.FinishOutbox(ctx, tx, row.ID, "stale-lease"))
-		must(t, records.RetryOutbox(ctx, tx, row.ID, "stale-lease", now.Add(24*time.Hour), "stale", nil, nil))
+		must(t, records.RetryOutbox(ctx, tx, row.ID, "stale-lease", OutboxRetry{NextAt: now.Add(24 * time.Hour), LastError: "stale"}))
 	})
 
 	lapsed := now.Add(2 * time.Minute)
@@ -1824,7 +1824,7 @@ func TestHoldOutboxPutsARowBackWithoutCountingAnAttempt(t *testing.T) {
 	first := claim(now)
 	now = now.Add(time.Second)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.RetryOutbox(ctx, tx, id, first.LeaseToken, now, "GitHub answered 502", nil, nil))
+		must(t, records.RetryOutbox(ctx, tx, id, first.LeaseToken, OutboxRetry{NextAt: now, LastError: "GitHub answered 502"}))
 	})
 
 	const held = "the project release holds every start until the daemon's next boot"
@@ -2266,7 +2266,7 @@ func TestAStatusWriteWaitsBehindItsIssuesOlderCloseWaitPublish(t *testing.T) {
 		for _, row := range claimEachDue(t, records, tx, "LEGION", now) {
 			switch row.Kind {
 			case OutboxKindCloseWaitPublish:
-				must(t, records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, now.Add(time.Minute), "Dispatch unavailable", nil, nil))
+				must(t, records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, OutboxRetry{NextAt: now.Add(time.Minute), LastError: "Dispatch unavailable"}))
 			default:
 				must(t, records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken))
 			}
@@ -2859,7 +2859,7 @@ func (r *catchUpDrop) claim(id int64) OutboxRow {
 func (r *catchUpDrop) retry(row OutboxRow) {
 	r.t.Helper()
 	inTx(r.t, r.st, func(tx pgx.Tx) {
-		must(r.t, r.records.RetryOutbox(context.Background(), tx, row.ID, row.LeaseToken, r.claimedAt, "the listener did not answer", nil, nil))
+		must(r.t, r.records.RetryOutbox(context.Background(), tx, row.ID, row.LeaseToken, OutboxRetry{NextAt: r.claimedAt, LastError: "the listener did not answer"}))
 	})
 }
 
@@ -3103,7 +3103,7 @@ func TestPendingStatusWritesListsEveryUnfinishedStatusEffect(t *testing.T) {
 			switch {
 			case row.Kind != OutboxKindDispatchStatus:
 			case row.Issue == "LEGION-208":
-				must(t, records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, backoffUntil, "Dispatch unavailable", nil, nil))
+				must(t, records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, OutboxRetry{NextAt: backoffUntil, LastError: "Dispatch unavailable"}))
 			default:
 				must(t, records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken))
 			}

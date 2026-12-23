@@ -103,7 +103,7 @@ func (r *podUpdateRig) startTried(id int64, lastError string, waits bool) {
 		if _, err := tx.Exec(ctx, `update outbox set lease_token = 'tried', lease_until = now() + interval '1 minute' where id = $1`, id); err != nil {
 			return err
 		}
-		return r.records.RetryOutbox(ctx, tx, id, "tried", time.Now().Add(24*time.Hour), lastError, awaitsPodAt, nil)
+		return r.records.RetryOutbox(ctx, tx, id, "tried", record.OutboxRetry{NextAt: time.Now().Add(24 * time.Hour), LastError: lastError, AwaitsPodAt: awaitsPodAt})
 	}); err != nil {
 		r.t.Fatalf("end a try of the start row %d: %v", id, err)
 	}

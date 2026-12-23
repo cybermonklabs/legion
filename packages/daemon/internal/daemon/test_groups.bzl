@@ -581,6 +581,7 @@ GROUPS = [
         "TestTheOrphanSweepKeepsASuspendedControllersSandboxAndDeletesARetiredOnes",
         "TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired",
         "TestTheOutboxGaugeAdvancesOnlyAfterASweepWhoseReadsAnswered",
+        "TestTheOutboxWakesUnfinishedLanesWhenTheAgeReadFails",
         "TestTheOverdueAgeCountsFromTheFirstFailureThroughRetriesAndAHeldAttempt",
         "TestThePendingBasisSeedOpensOrEndsTheWaitAsDispatchShowsIt",
         "TestThePerIssueReadFindsThePullRequestOfTheIssuesBranch",

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -51,12 +52,8 @@ func (r *outbox) executeOwnerFixture(ctx context.Context, row record.OutboxRow) 
 		return errors.New("staging fixture failed a lifecycle effect")
 	}
 	if r.hasOwnerFault("slow-outbox-row", row.Issue) {
-		timer := time.NewTimer(240 * time.Second)
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-		case <-ctx.Done():
-			return ctx.Err()
+		if err := backoff.Sleep(ctx, 240*time.Second); err != nil {
+			return err
 		}
 	}
 	return r.execute(ctx, row)

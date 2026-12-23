@@ -14,22 +14,28 @@ import (
 
 const Address = ":9464"
 
+const (
+	resumeLoop = "resume"
+	timerLoop  = "timer"
+	outboxLoop = "outbox"
+)
+
 var active atomic.Pointer[Gauges]
 
 // Gauges is a single daemon's view of completed owner passes.
 type Gauges struct {
-	owner, deployment string
-	mu                sync.Mutex
-	resume, timer     time.Time
-	outbox            time.Time
-	overdue           float64
+	escapedOwner, escapedDeployment string
+	mu                              sync.Mutex
+	resume, timer                   time.Time
+	outbox                          time.Time
+	overdue                         float64
 }
 
 func New(actors bool, project, deployment string) *Gauges {
 	if !actors {
 		return nil
 	}
-	return &Gauges{owner: "legion-" + project, deployment: deployment}
+	return &Gauges{escapedOwner: labelEscaper.Replace("legion-" + project), escapedDeployment: labelEscaper.Replace(deployment)}
 }
 
 // Serve makes g the process's owner metrics until the returned function closes the listener.
@@ -51,7 +57,23 @@ func (g *Gauges) Serve(listener net.Listener, log *slog.Logger) func() {
 }
 
 // Ran records a completed pass of the resume, timer or outbox loop.
-func Ran(loop string) { active.Load().ran(loop, time.Now()) }
+func Ran(loop string) {
+	g := active.Load()
+	if g == nil {
+		return
+	}
+	at := time.Now()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	switch loop {
+	case resumeLoop:
+		g.resume = at
+	case timerLoop:
+		g.timer = at
+	case outboxLoop:
+		g.outbox = at
+	}
+}
 
 // SetOverdue records the age read on a successful outbox sweep.
 func SetOverdue(seconds float64) {
@@ -59,22 +81,6 @@ func SetOverdue(seconds float64) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		g.overdue = seconds
-	}
-}
-
-func (g *Gauges) ran(loop string, at time.Time) {
-	if g == nil {
-		return
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	switch loop {
-	case "resume":
-		g.resume = at
-	case "timer":
-		g.timer = at
-	case "outbox":
-		g.outbox = at
 	}
 }
 
@@ -102,18 +108,17 @@ func (g *Gauges) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	resume, timer, outbox, overdue := g.resume, g.timer, g.outbox, g.overdue
 	g.mu.Unlock()
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-	owner, deployment := labelEscaper.Replace(g.owner), labelEscaper.Replace(g.deployment)
 	_, _ = fmt.Fprintln(w, "# TYPE owner_loop_last_run_timestamp_seconds gauge")
 	for _, loop := range [...]struct {
 		name string
 		at   time.Time
-	}{{"resume", resume}, {"timer", timer}, {"outbox", outbox}} {
+	}{{resumeLoop, resume}, {timerLoop, timer}, {outboxLoop, outbox}} {
 		if !loop.at.IsZero() {
-			_, _ = fmt.Fprintf(w, "owner_loop_last_run_timestamp_seconds{owner=\"%s\",loop=\"%s\",deployment=\"%s\"} %d\n", owner, loop.name, deployment, loop.at.Unix())
+			_, _ = fmt.Fprintf(w, "owner_loop_last_run_timestamp_seconds{owner=\"%s\",loop=\"%s\",deployment=\"%s\"} %d\n", g.escapedOwner, loop.name, g.escapedDeployment, loop.at.Unix())
 		}
 	}
 	_, _ = fmt.Fprintln(w, "# TYPE owner_outbox_oldest_overdue_seconds gauge")
 	if !outbox.IsZero() {
-		_, _ = fmt.Fprintf(w, "owner_outbox_oldest_overdue_seconds{owner=\"%s\",deployment=\"%s\"} %g\n", owner, deployment, overdue)
+		_, _ = fmt.Fprintf(w, "owner_outbox_oldest_overdue_seconds{owner=\"%s\",deployment=\"%s\"} %g\n", g.escapedOwner, g.escapedDeployment, overdue)
 	}
 }

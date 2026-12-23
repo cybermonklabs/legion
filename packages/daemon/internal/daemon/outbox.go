@@ -1334,7 +1334,7 @@ func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) e
 		r.log.Debug("outbox row waits until", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "until", nextAt)
 	}
 	var failedAt *time.Time
-	if record.LaneOf(row.Kind) == record.LaneLifecycle && !errors.Is(cause, wait.ErrWaiting) && supervise.DecisionErrorLevel(cause) >= slog.LevelError {
+	if record.LaneOf(row.Kind) == record.LaneLifecycle && !errors.Is(cause, wait.ErrWaiting) && !wait.OnlyRoutine(cause) {
 		failedAt = &now
 	}
 	return r.retryAt(ctx, row, nextAt, cause, failedAt)
@@ -1376,7 +1376,9 @@ func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.
 		awaitsPodAt = &now
 	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), awaitsPodAt, failedAt)
+		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, record.OutboxRetry{
+			NextAt: nextAt, LastError: cause.Error(), AwaitsPodAt: awaitsPodAt, FailedAt: failedAt,
+		})
 	}); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", row.ID, err)
 	}

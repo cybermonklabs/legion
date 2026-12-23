@@ -611,7 +611,7 @@ func (r *rig) outboxPoints(runner *workflowRunner, project string, now time.Time
 					first = err
 				}
 				r.write(func(ctx context.Context, tx pgx.Tx) error {
-					return records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, now.Add(fault.Backoff(row.Attempts)), err.Error(), nil, nil)
+					return records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, record.OutboxRetry{NextAt: now.Add(fault.Backoff(row.Attempts)), LastError: err.Error()})
 				})
 				continue
 			}

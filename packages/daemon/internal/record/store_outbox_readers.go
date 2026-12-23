@@ -409,12 +409,14 @@ func (s *Postgres) UnfinishedLanes(ctx context.Context, tx pgx.Tx, project strin
 	return lanes, nil
 }
 
+var oldestOverdueLifecycleSQL builtSQL = `select coalesce(extract(epoch from ($2::timestamptz - min(coalesce(failing_since, next_at)))), 0)::double precision
+	from outbox where project = $1 and kind in ` + lifecycleKindInList + `
+	and coalesce(failing_since, next_at) <= $2
+	and (lease_until > $2 or ` + outboxPauseFree + `)`
+
 func OldestOverdueLifecycle(ctx context.Context, tx pgx.Tx, project string, now time.Time) (float64, error) {
 	var seconds float64
-	err := tx.QueryRow(ctx, `select coalesce(extract(epoch from ($2::timestamptz - min(coalesce(failing_since, next_at)))), 0)::double precision
-		from outbox where project = $1 and kind = any($3::text[])
-		and coalesce(failing_since, next_at) <= $2
-		and (lease_until > $2 or `+string(outboxPauseFree)+`)`, project, now, lifecycleKindNames).Scan(&seconds)
+	err := tx.QueryRow(ctx, string(oldestOverdueLifecycleSQL), project, now).Scan(&seconds)
 	if err != nil {
 		return 0, fmt.Errorf("read the oldest overdue lifecycle row of %s: %w", project, err)
 	}
