@@ -71,27 +71,45 @@ func wtobFxPresentedToken(c *identifierWToBCase) (identifierWindowToken, bool) {
 	return tokens[i], true
 }
 
+// wtobWB54TokenNames is, by personal credential, the fixture token a stack mints for it and its
+// requests present (signInAndMintTokens).
+var wtobWB54TokenNames = map[identifierCredentialKind]string{credPersonalPerson: "idref-person", credPersonalRead: "idref-read"}
+
 // wtobWB54Answer permits B's Dispatch-Token-Expires on the answer to a request a personal token
 // sent, where W's answer has none: one line, an RFC 3339 time equal to the expires_at of B's row
 // of that token (WB-55), which the limited-token gate names before any answer, a refusal's too
 // (nameTokenExpiry, api/agent_tokens.go:579-583, called at api/server.go:2688 at B ccd91893). The
-// header on W, two lines or another time fails naming WB-54; on an answer to another credential it
-// stays a difference no entry names.
+// row is the one the minting stack read by the token's hash (identifierTokenExpiries): a window
+// may read no token row, and a database stacks share holds each stack's row of the same name. The
+// header on W, two lines, another time or another fixture token's expiry fails naming WB-54; on an
+// answer to another credential it stays a difference no entry names.
 func wtobWB54Answer(c *identifierWToBCase, out *identifierWToBRules) error {
-	if _, named := c.B.Header[wtobWB54Header]; !named {
+	values, named := c.B.Header[wtobWB54Header]
+	name := wtobWB54TokenNames[c.Request.Credential]
+	if !named || name == "" {
 		return nil
 	}
-	if c.Request.Credential != credPersonalPerson && c.Request.Credential != credPersonalRead {
-		return nil
+	if len(values) != 1 {
+		return fmt.Errorf("WB-54: B's answer names %d token expiries, where the header must be one line on B", len(values))
 	}
-	token, ok := wtobFxPresentedToken(c)
-	if !ok {
-		return errors.New("WB-54: B's answer names a token expiry, and B's window holds no row of the personal token the request presented")
-	}
-	want, err := time.Parse(time.RFC3339Nano, token.ExpiresAt)
+	token, err := identifierTokenExpiries.token(values[0])
 	if err != nil {
-		return fmt.Errorf("WB-54: B's row of the request's token holds expires_at %q, which is no RFC 3339 time", token.ExpiresAt)
+		return fmt.Errorf("WB-54: B's %s is not the expires_at of B's row of the request's token: %w", wtobWB54Header, err)
 	}
+	if token.Name != name {
+		return fmt.Errorf("WB-54: B's %s %s is the expires_at of fixture token %s of stack %s, where the request presented %s", wtobWB54Header, values[0], token.Name, token.Role, name)
+	}
+	want, err := time.Parse(time.RFC3339Nano, values[0])
+	if err != nil {
+		return fmt.Errorf("WB-54: B's %s %q is no RFC 3339 time", wtobWB54Header, values[0])
+	}
+	out.Answer = append(out.Answer, wtobWB54Rule(want, values[0]))
+	return nil
+}
+
+// wtobWB54Rule holds B's Dispatch-Token-Expires to want, written wantText, where W's answer has
+// none.
+func wtobWB54Rule(want time.Time, wantText string) identifierCompatibilityRule {
 	rule := wtobRule("WB-54")
 	rule.HeaderChecks[wtobWB54Header] = func(lVals []string, lPresent bool, rVals []string, rPresent bool, res *identifierComparisonResult) bool {
 		fail := func(why string) bool {
@@ -105,13 +123,12 @@ func wtobWB54Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 			return fail("must be one line on B")
 		}
 		if at, err := time.Parse(time.RFC3339Nano, rVals[0]); err != nil || !at.Equal(want) {
-			return fail("must be " + token.ExpiresAt + ", the expires_at of B's row of the request's token")
+			return fail("must be " + wantText + ", the expires_at of B's row of the request's token")
 		}
 		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "header:" + wtobWB54Header, Kind: "compat", Source: "WB-54"})
 		return true
 	}
-	out.Answer = append(out.Answer, rule)
-	return nil
+	return rule
 }
 
 func wtobWB54Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
