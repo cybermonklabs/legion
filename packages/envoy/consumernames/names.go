@@ -49,6 +49,9 @@ const (
 	OutcomeConflict Outcome = "conflict"
 	// OutcomeLimit is a create refused at the stream's max_consumers.
 	OutcomeLimit Outcome = "limit"
+	// OutcomeKept is a retired name a cleanup did not delete, because its read reported a pull
+	// request waiting on it (Config.RequestWaiting).
+	OutcomeKept  Outcome = "kept"
 	OutcomeError Outcome = "error"
 )
 
@@ -146,6 +149,12 @@ type Config struct {
 	// slot. Such a family calls no Replace, Delete or Cleanup, each of which needs the server's
 	// delete: the daemon's durables, whose grant holds none.
 	NoDelete bool
+	// RequestWaiting, when set, is the family's reading of a retired name's info as a consumer a
+	// pull request still waits on, which another process can be pulling. Cleanup and a launch at
+	// the stream's max_consumers delete a retired name only after a read of it that succeeded and
+	// that this reports false for: one it reports true for stays retired for a later cleanup, and a
+	// name whose read failed stays too.
+	RequestWaiting func(*jetstream.ConsumerInfo) bool
 	// Reserved, when set, runs after each write that reserves a candidate (a create, a replace,
 	// and Step 0's or a retry's fresh candidate), before any server call or create of that
 	// operation, with the operation as written. An error ends the call with the operation open
@@ -289,6 +298,16 @@ func (n *Names) observeErr(op Operation, err error) {
 	default:
 		n.observe(op, OutcomeError)
 	}
+}
+
+// observeCleanupDelete counts the answer of Cleanup's delete of a retired name: OutcomeOK, or
+// OutcomeError for any error.
+func (n *Names) observeCleanupDelete(op Operation, err error) {
+	if err != nil {
+		n.observe(op, OutcomeError)
+		return
+	}
+	n.observe(op, OutcomeOK)
 }
 
 // Select settles logical's record and returns it: it admits the call (Admit, lost selection
@@ -613,9 +632,10 @@ func (n *Names) Replace(ctx context.Context, sel Selection, start uint64, create
 // is settled with an info: a candidate the server holds is adopted, and one it does not is
 // retired, kept named while its client may still wait for its create (rereserve), with a fresh
 // candidate tried once in its place, by start sequence. At the stream's max_consumers the retired
-// names the server holds are deleted and those it does not hold dropped (settleRetired), and a
-// fresh candidate tried in place of the refused one, then a replace's predecessor, whose start is
-// saved; a family that cannot delete (Config.NoDelete) is answered the cap at once. A candidate the
+// names the server holds are deleted, but one a pull request waits on (Config.RequestWaiting), and
+// those it does not hold dropped (settleRetired), and a fresh candidate tried in place of the
+// refused one, then a replace's predecessor, whose start is saved; a family that cannot delete
+// (Config.NoDelete) is answered the cap at once. A candidate the
 // server refused at the cap is not retired: the server answered its create, so it names no
 // consumer, now or later, and a key whose every call meets the cap keeps a record of one size. A
 // refusal the server answered leaves the operation open for Step 0.
@@ -842,31 +862,53 @@ func (n *Names) publish(ctx context.Context, sel Selection, info *jetstream.Cons
 	return next, nil
 }
 
-// settleRetired is record, logical's, with each retired name the server does not hold dropped by
-// DropRetired's rule (an abandoned candidate read absent stays until its create can no longer
-// land, and this process's settle age after, the clock skew it allows), and, with deleteHeld, each
-// name the server holds deleted to free its slot and dropped once the server confirms the delete.
-// A name whose read fails, or that another key owns, stays for Cleanup. It reads each retired name
-// once, so its reads are as many as the names the record keeps.
+// settleRetired is record, logical's, with each retired name but the current settled by one read
+// of it (settleName), which deletes a name the server holds only with deleteHeld. A name whose read
+// fails, or that another key owns, stays for Cleanup. It reads each retired name once, so its reads
+// are as many as the names the record keeps.
 func (n *Names) settleRetired(ctx context.Context, logical string, record Record, deleteHeld bool) Record {
 	now := n.cfg.Now()
 	for _, name := range slices.Clone(record.Retired) {
 		if name == record.Current {
 			continue
 		}
-		_, err := n.info(ctx, logical, name)
-		switch {
-		case err == nil && deleteHeld:
-			err := n.cfg.Server.Delete(ctx, name)
-			n.observeErr(OperationCleanup, err)
-			if err == nil {
-				record, _ = record.DropRetired(name, true, now)
-			}
-		case errors.Is(err, ErrNotFound):
-			record, _ = record.dropRetired(name, false, now, n.cfg.SettleAge)
-		}
+		record, _, _, _ = n.settleName(ctx, logical, name, record, now, deleteHeld, n.observeErr)
 	}
 	return record
+}
+
+// settleName reads name, one of record's retired names, logical's, and settles it by that read: a
+// name the server holds is, with deleteHeld, kept, counted OutcomeKept, where the read reports a
+// pull request waiting on it (Config.RequestWaiting), and otherwise deleted to free its slot, the
+// delete's answer counted by count, and dropped once the server confirms the delete; a name the
+// server does not hold is dropped by DropRetired's rule (an abandoned candidate read absent stays
+// until its create can no longer land, and this process's settle age after, the clock skew it
+// allows). A name whose read or delete fails stays. It answers record with name dropped or not,
+// whether it deleted name, whether it dropped it, and the read's error, ErrMalformedRecord for a
+// name another key owns.
+func (n *Names) settleName(ctx context.Context, logical, name string, record Record, now time.Time, deleteHeld bool, count func(Operation, error)) (settled Record, deleted, dropped bool, err error) {
+	info, err := n.info(ctx, logical, name)
+	switch {
+	case err == nil && deleteHeld && n.requestWaiting(info):
+		n.observe(OperationCleanup, OutcomeKept)
+	case err == nil && deleteHeld:
+		deleteErr := n.cfg.Server.Delete(ctx, name)
+		count(OperationCleanup, deleteErr)
+		if deleteErr == nil {
+			settled, dropped = record.DropRetired(name, true, now)
+			return settled, true, dropped, nil
+		}
+	case errors.Is(err, ErrNotFound):
+		settled, dropped = record.dropRetired(name, false, now, n.cfg.SettleAge)
+		return settled, false, dropped, err
+	}
+	return record, false, false, err
+}
+
+// requestWaiting reports whether info, a successful read of a retired name, shows a pull request
+// waiting on it by the family's rule (Config.RequestWaiting).
+func (n *Names) requestWaiting(info *jetstream.ConsumerInfo) bool {
+	return n.cfg.RequestWaiting != nil && n.cfg.RequestWaiting(info)
 }
 
 // Delete deletes logical's current consumer: it reserves the delete, reads the consumer's floor
@@ -966,13 +1008,16 @@ func (n *Names) RecordLastFloor(ctx context.Context, logical, name string, floor
 // Cleanup deletes logical's retired names that the server holds, and drops from the record each
 // retired name the server no longer holds. It answers how many it deleted. Only retired names are
 // deleted, never the current, never by name pattern, and never a consumer of another key (Owns),
-// which refuses the call as a malformed record. A retired candidate whose create may still land
-// (Record.Abandoned) is dropped only once it is read absent at or after the time its client's wait
-// for the create ends and this process's settle age after it (Config.SettleAge, the skew it allows
-// between the retirer's clock, which wrote that time, and its own); until then it stays named, so
-// a create that lands within its bound leaves a consumer the record names, which a later cleanup
-// deletes. A refused write of the record leaves the names for the next cleanup, which finds them
-// gone.
+// which refuses the call as a malformed record. A name is deleted only after a read of it that
+// succeeded and does not report a pull request waiting on it (Config.RequestWaiting): one that
+// does is kept, counted OutcomeKept, one whose read failed is left, and one whose delete failed is
+// left, counted OutcomeError whatever its error, each for a later cleanup.
+// A retired candidate whose create may still land (Record.Abandoned) is dropped only once it is
+// read absent at or after the time its client's wait for the create ends and this process's
+// settle age after it (Config.SettleAge, the skew it allows between the retirer's clock, which
+// wrote that time, and its own); until then it stays named, so a create that lands within its
+// bound leaves a consumer the record names, which a later cleanup deletes. A refused write of the
+// record leaves the names for the next cleanup, which finds them gone.
 func (n *Names) Cleanup(ctx context.Context, logical string) (int, error) {
 	sel, err := n.selectRecord(ctx, logical, nil, nil, 0, skipCurrent)
 	if err != nil || len(sel.Record.Retired) == 0 {
@@ -985,22 +1030,14 @@ func (n *Names) Cleanup(ctx context.Context, logical string) (int, error) {
 		if name == sel.Record.Current {
 			continue
 		}
-		_, err := n.info(ctx, logical, name)
-		var gone bool
-		switch {
-		case err == nil:
-			if err := n.cfg.Server.Delete(ctx, name); err != nil {
-				n.observe(OperationCleanup, OutcomeError)
-				continue
-			}
-			deleted++
-			n.observe(OperationCleanup, OutcomeOK)
-			record, gone = record.DropRetired(name, true, now)
-		case errors.Is(err, ErrMalformedRecord):
+		var deletedName, gone bool
+		record, deletedName, gone, err = n.settleName(ctx, logical, name, record, now, true, n.observeCleanupDelete)
+		if errors.Is(err, ErrMalformedRecord) {
 			n.observe(OperationCleanup, OutcomeRefused)
 			return deleted, err
-		case errors.Is(err, ErrNotFound):
-			record, gone = record.dropRetired(name, false, now, n.cfg.SettleAge)
+		}
+		if deletedName {
+			deleted++
 		}
 		dropped = dropped || gone
 	}

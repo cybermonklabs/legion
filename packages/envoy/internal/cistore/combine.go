@@ -10,8 +10,8 @@ import (
 )
 
 // keyCombiner queues one record's pending mutations while one of their callers writes a batch. A
-// record has a combiner exactly while a writer is writing it, or while a caller it named the next
-// writer has yet to start.
+// record has a combiner exactly while a writer holds the role of writing it (writerRole), or while
+// a caller it named the next writer has yet to start.
 type keyCombiner struct {
 	queue []*pendingMutation
 }
@@ -21,13 +21,18 @@ type keyCombiner struct {
 // most one message, so a send never blocks. status is the context of the commit status the
 // mutation records (recordStatus), and empty for a check run's or a check suite's: at the record's
 // bounds a status gives way (write). heldOnly is a held write's (Store.RecordHeld, updateHeld),
-// which a write applies to a record it read and to no new one (batch.apply).
+// which a write applies to a record it read and to no new one (batch.apply). One with no mutate
+// is a writer's turn (writerRole.retake): a writer that let the role go waits there to be named
+// the next writer, and no batch carries it.
 type pendingMutation struct {
 	mutate   func(*State) bool
 	status   string
 	heldOnly bool
 	done     chan combineOutcome
 }
+
+// turn reports whether p is a writer's turn rather than a caller's mutation.
+func (p *pendingMutation) turn() bool { return p.mutate == nil }
 
 type combineOutcome struct {
 	err     error
@@ -39,7 +44,9 @@ type combineOutcome struct {
 // and a check_run burst is many concurrent webhooks, so concurrent calls for a record are combined:
 // one caller at a time writes, applying every mutation queued when its write starts, in arrival
 // order, in one compare-and-swap, and every caller in that batch returns the write's outcome; the
-// first caller that queued during the write then writes the next batch. Written one at a time, N
+// first caller that queued during the write then writes the next batch. A write waiting for its
+// connection lets the writer's role go across that wait and takes it back after (writerRole), so
+// a caller queued behind it writes a batch of its own meanwhile. Written one at a time, N
 // concurrent observations cost O(N) rounds in which every writer decodes, hashes and re-encodes the
 // whole record and only one wins, and the last ones run out of the budget. Each mutation's own
 // rules still decide whether it applies, so a batch leaves the record as the same mutations written
@@ -161,13 +168,14 @@ func (s *Store) queueChanged(key string) {
 
 // writeBatch writes every mutation queued for the record in one compare-and-swap within ctx, tells
 // each queued caller the outcome, and hands the writer's role to the first caller that queued
-// since. It reports and hands over even when the write panics, so no queued caller waits forever.
-// ownChanged is own's own answer out of the batch's answers (batch.answer), and nothing when the
-// write failed; each queued caller is told its own in the same way.
+// since, unless the write let the role go and could not take it back (writerRole). It reports and
+// hands over even when the write panics, so no queued caller waits forever. ownChanged is own's
+// own answer out of the batch's answers (batch.answer), and nothing when the write failed; each
+// queued caller is told its own in the same way.
 func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own *pendingMutation, identity State) (ownChanged bool, err error) {
+	b := batch{role: &writerRole{s: s, key: key, c: c, held: true}}
 	s.combineMu.Lock()
-	b := batch{pending: c.queue, changed: make([]bool, len(c.queue))}
-	c.queue = nil
+	b.take(c)
 	s.combineMu.Unlock()
 	s.queueChanged(key)
 	// written is the write's own outcome, which every caller's answer is taken from.
@@ -184,7 +192,9 @@ func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own 
 				pending.done <- combineOutcome{err: failed, changed: changed}
 			}
 		}
-		s.handOverLocked(key, c)
+		if b.role.held {
+			s.handOverLocked(key, b.role.c)
+		}
 		s.combineMu.Unlock()
 		if recovered != nil {
 			panic(recovered)
@@ -192,6 +202,72 @@ func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own 
 	}()
 	written = s.write(ctx, identity, &b)
 	return b.answer(slices.Index(b.pending, own), written)
+}
+
+// writerRole is the role of writing one record as the write of a batch holds it (writeBatch):
+// from the batch's take to the write's end, but across a wait of the write's for its connection,
+// which it lets go and takes back (write). c is the record's combiner while the role is held.
+type writerRole struct {
+	s    *Store
+	key  string
+	c    *keyCombiner
+	held bool
+}
+
+// letGo hands the role over as the end of a write does (handOverLocked), with the write's batch
+// not yet answered, so a caller queued behind the write is not held by its wait for the
+// connection: it writes a batch of its own meanwhile.
+func (r *writerRole) letGo() {
+	r.s.combineMu.Lock()
+	r.s.handOverLocked(r.key, r.c)
+	r.held = false
+	r.s.combineMu.Unlock()
+	r.s.queueChanged(r.key)
+}
+
+// retake takes the role back for b within ctx: at once where no write holds it, and otherwise
+// through a turn queued behind the callers already waiting, which the write holding the role names
+// the next writer as it names a caller (handOverLocked). Named, it takes into b the callers queued
+// behind its turn, as a batch's take does. It reports false when ctx ended first, holding nothing
+// and leaving the queue as leave leaves it.
+func (r *writerRole) retake(ctx context.Context, b *batch) bool {
+	turn := &pendingMutation{done: make(chan combineOutcome, 1)}
+	r.s.combineMu.Lock()
+	c := r.s.combiners[r.key]
+	if c == nil {
+		c = &keyCombiner{}
+		r.s.combiners[r.key] = c
+		r.c, r.held = c, true
+		r.s.combineMu.Unlock()
+		return true
+	}
+	c.queue = append(c.queue, turn)
+	r.s.combineMu.Unlock()
+	r.s.queueChanged(r.key)
+	named := false
+	select {
+	case <-turn.done:
+		named = true
+	case <-ctx.Done():
+	}
+	r.s.combineMu.Lock()
+	if !named {
+		select {
+		case <-turn.done:
+			r.s.passLeadLocked(r.key, c, turn)
+		default:
+			c.queue = slices.DeleteFunc(c.queue, func(p *pendingMutation) bool { return p == turn })
+		}
+		r.s.combineMu.Unlock()
+		r.s.queueChanged(r.key)
+		return false
+	}
+	c.queue = slices.DeleteFunc(c.queue, func(p *pendingMutation) bool { return p == turn })
+	b.take(c)
+	r.c, r.held = c, true
+	r.s.combineMu.Unlock()
+	r.s.queueChanged(r.key)
+	return true
 }
 
 // batch is the mutations one write carries, in arrival order, and each one's own answer.
@@ -205,6 +281,24 @@ type batch struct {
 	// writing the batch, which is the only one that may read or write them, so a caller that has
 	// left the queue races nobody for its own.
 	changed []bool
+	// role is the role of writing the record, which the batch's write holds (writeBatch).
+	role *writerRole
+}
+
+// take moves into b the callers queued in c up to the first turn (writerRole.retake), which no
+// batch carries, in arrival order. combineMu must be held.
+func (b *batch) take(c *keyCombiner) {
+	n := slices.IndexFunc(c.queue, (*pendingMutation).turn)
+	if n < 0 {
+		n = len(c.queue)
+	}
+	if b.pending == nil && n == len(c.queue) {
+		b.pending, c.queue = c.queue, nil
+	} else {
+		b.pending = append(b.pending, c.queue[:n]...)
+		c.queue = slices.Delete(c.queue, 0, n)
+	}
+	b.changed = make([]bool, len(b.pending))
 }
 
 // apply applies the batch's mutations to st in arrival order, a commit status's only when

@@ -62,6 +62,7 @@ go_test(
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/commitfaulttest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",

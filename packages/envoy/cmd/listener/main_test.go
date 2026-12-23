@@ -4109,13 +4109,35 @@ func newListenerDeliveryHarnessAt(t *testing.T, client *bus.Client, now func() t
 // registry's reads fail and leaves the session registry's writes up.
 func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests *natsgo.Conn, now func() time.Time, stores []store.OpenOption, sessionOptions ...session.SessionRegistryOption) listenerDeliveryHarness {
 	t.Helper()
+	return openListenerDeliveryHarness(t, client, interests, now, true, stores, sessionOptions...)
+}
+
+// newListenerDeliveryHarnessOnProductWaits is newListenerDeliveryHarnessAt with no request wait of
+// the harness's on either registry: each opens with no store.WithRequestWait or
+// session.WithSessionRequestWait, as the listener's main opens them in a deployed build, so each
+// keeps its own. It is for a rig whose verdict rests on the product's bounds (heldReconnectRig).
+func newListenerDeliveryHarnessOnProductWaits(t *testing.T, client *bus.Client, now func() time.Time) listenerDeliveryHarness {
+	t.Helper()
+	return openListenerDeliveryHarness(t, client, client.Conn, now, false, nil)
+}
+
+// openListenerDeliveryHarness builds the harness of newListenerDeliveryHarnessOver. Where
+// giveUpWaits is set, each registry's request wait is the time left to the shared give-up
+// (untilGiveUp), read as that registry opens, before the caller's options; where it is not,
+// neither registry is given one.
+func openListenerDeliveryHarness(t *testing.T, client *bus.Client, interests *natsgo.Conn, now func() time.Time, giveUpWaits bool, stores []store.OpenOption, sessionOptions ...session.SessionRegistryOption) listenerDeliveryHarness {
+	t.Helper()
 	sessionClock := clocktest.New(time.Now())
 	if now == nil {
 		now = sessionClock.Now
 	}
 	// The stores below create the buckets they find missing, on a fixture's connections.
 	bustest.Fixture(client.Conn)
-	registry, err := store.Open(t.Context(), bustest.Fixture(interests), append([]store.OpenOption{store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithClock(now)}, stores...)...)
+	storeOptions := []store.OpenOption{store.WithReplicas(1), store.WithClock(now)}
+	if giveUpWaits {
+		storeOptions = append(storeOptions, store.WithRequestWait(untilGiveUp(t)))
+	}
+	registry, err := store.Open(t.Context(), bustest.Fixture(interests), append(storeOptions, stores...)...)
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
@@ -4123,11 +4145,11 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 	// first read completes, the role claim view refuses RolesHeldBy and the session routes answer
 	// their refilling 503 (waitForRegistry, waitForSessions).
 	waitForRegistry(t, registry)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, append([]session.SessionRegistryOption{
-		session.WithSessionReplicas(1),
-		session.WithSessionRequestWait(untilGiveUp(t)),
-		session.WithSessionClock(now),
-	}, sessionOptions...)...)
+	registryOptions := []session.SessionRegistryOption{session.WithSessionReplicas(1), session.WithSessionClock(now)}
+	if giveUpWaits {
+		registryOptions = append(registryOptions, session.WithSessionRequestWait(untilGiveUp(t)))
+	}
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, append(registryOptions, sessionOptions...)...)
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}

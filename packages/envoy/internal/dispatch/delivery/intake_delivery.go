@@ -106,16 +106,17 @@ type intakeMessage struct {
 }
 
 // subscribe subscribes the intake's handling to its durable's push deliveries at deliverSubject
-// (subscribeDurable), for a caller that makes the durable deliver to it right after (takeOver). The
-// subscription's callback only routes each message (receive); its handler runs on the goroutine of
-// the message's key (keyedRunner) and acknowledges it there. StopDelivering stops the subscription
-// this made last, so a caller subscribing again stops the one before first. The owner's callback
-// for a new subscription (subscribing) runs before the subscription is sent, so before the server
-// can deliver it any message. A subscribe that fails gives up its handling and the registration
-// the client kept of it (bus.Client.ReleaseFailed): a reconnect would bind that registration
-// otherwise, and its callback, its handling given up, would hand back every message until the
-// intake's next subscribe replaced it.
-func (d *heldDurable) subscribe(deliverSubject string) (*natsgo.Subscription, error) {
+// (subscribeDurable), for a take-over that makes the durable deliver to it right after (attempt,
+// takeOver). The subscription's callback only routes each message (receive); its handler runs on
+// the goroutine of the message's key (keyedRunner) and acknowledges it there. The take-over adopts
+// the delivery subscribe answers before it creates or updates the durable (adopt); endTakeOver says
+// when subscribe runs and what becomes of a delivery the take-over did not adopt. The owner's
+// callback for a new subscription (subscribing) runs before the subscription is sent, so before the
+// server can deliver it any message. A subscribe that fails gives up its handling and the
+// registration the client kept of it (bus.Client.ReleaseFailed): a reconnect would bind that
+// registration otherwise, and its callback, its handling given up, would hand back every message
+// until the intake's next subscribe replaced it.
+func (d *heldDurable) subscribe(deliverSubject string) (*intakeDelivery, error) {
 	handling, abandon := context.WithCancel(context.Background())
 	delivery := &intakeDelivery{
 		nats: d.nats, key: d.key, hold: d.hold, holdClock: d.holdClock, settled: d.settled, subject: deliverSubject,
@@ -139,6 +140,12 @@ func (d *heldDurable) subscribe(deliverSubject string) (*natsgo.Subscription, er
 		return nil, err
 	}
 	delivery.sub = sub
+	return delivery, nil
+}
+
+// adopt makes delivery, a subscription subscribe made, the one StopDelivering stops, and watches it
+// for the loss of the hold it was made under (watchLoss).
+func (d *heldDurable) adopt(delivery *intakeDelivery) {
 	d.mu.Lock()
 	d.delivering = delivery
 	d.mu.Unlock()
@@ -146,7 +153,15 @@ func (d *heldDurable) subscribe(deliverSubject string) (*natsgo.Subscription, er
 		d.lossWatchers.Add(1)
 		go d.watchLoss(delivery, delivery.hold)
 	}
-	return sub, nil
+}
+
+// dropFresh stops fresh, a subscription a take-over did not adopt (endTakeOver), within
+// intakeHoldRenew on the hold's clock as stopDeliveringWithin does. The durable never delivered to
+// it, so the stop hands nothing back, and the delivery StopDelivering stops is left as it is.
+func (d *heldDurable) dropFresh(fresh *intakeDelivery) {
+	ctx, cancel := d.holdClock.WithTimeout(context.Background(), intakeHoldRenew)
+	defer cancel()
+	fresh.stop(ctx)
 }
 
 // markSettled records that the hold this delivery delivers under is being released with every
@@ -409,8 +424,10 @@ const drainCheckEvery = 10 * time.Millisecond
 // callNATS waits for one NATS call at most the intake's callWait on tuning.callClock, so a
 // reconnect's handshake or a stalled write cannot keep the stop waiting for its lock.
 // The call always starts and keeps running after a timeout, so its bookkeeping still completes.
-// Failures and calls left running are logged with attrs; a closed connection or a reconnect's
-// refused publish logs at INFO. Connection-status reads use natsConnected outside this wrapper:
+// Failures and calls left running are logged with attrs; a closed connection, which a running
+// client answers as its loss (bus.ErrRequestLostWithConnection, as DrainSubscription does) and a
+// stopped one as nats.ErrConnectionClosed, or a reconnect's refused publish logs at INFO.
+// Connection-status reads use natsConnected outside this wrapper:
 // a timeout here would discard the bus's answer from the connection's reported status.
 func callNATS[T any](tuning *intakeTuning, what string, call func() (T, error), attrs ...any) (value T, answered bool) {
 	answers := make(chan T, 1)
@@ -418,7 +435,7 @@ func callNATS[T any](tuning *intakeTuning, what string, call func() (T, error), 
 		v, err := call()
 		switch {
 		case err == nil:
-		case errors.Is(err, natsgo.ErrConnectionClosed):
+		case errors.Is(err, natsgo.ErrConnectionClosed), errors.Is(err, bus.ErrRequestLostWithConnection):
 			tuning.log.Info("dispatch delivery: "+what+": the connection had closed", append(attrs, "error", err)...)
 		case errors.Is(err, natsgo.ErrReconnectBufExceeded):
 			tuning.log.Info("dispatch delivery: "+what+": the connection is reconnecting, so the message is left with the durable for its ack wait", append(attrs, "error", err)...)

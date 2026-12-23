@@ -401,6 +401,30 @@ func storeRequestWaitOr(bound time.Duration) time.Duration {
 	return bound
 }
 
+// sessionPullExpiresBuild is a test build's L, as time.ParseDuration reads it: the expiry of each
+// session consumer pull and the MaxRequestExpires every session consumer carries, and so the base
+// of a fence's pause (bus.WithPullExpires, bus.SessionConsumers.Fence). A rig that runs two
+// listener processes and waits for a frame after a move between them shortens it, with -ldflags
+// "-X main.sessionPullExpiresBuild=10s" (edge_replica_claim_test.go), so a fence fits inside that
+// wait. Every deployed build leaves it empty and keeps L a constant of the binary: no environment
+// sets it, since an L one deployment could set would make its consumers refuse the longer pulls of
+// another listener.
+var sessionPullExpiresBuild string
+
+// sessionPullExpiresOptions is the session-consumer connection's option for sessionPullExpiresBuild
+// in a test build that set it, and none otherwise. A build that set it to anything but a positive
+// duration is a broken build, and stops.
+func sessionPullExpiresOptions() []bus.ConnectOption {
+	if sessionPullExpiresBuild == "" {
+		return nil
+	}
+	expires, err := time.ParseDuration(sessionPullExpiresBuild)
+	if err != nil || expires <= 0 {
+		panic("main.sessionPullExpiresBuild is " + strconv.Quote(sessionPullExpiresBuild) + ", which is no positive duration")
+	}
+	return []bus.ConnectOption{bus.WithPullExpires(expires)}
+}
+
 // warnIgnoredEnv writes one WARN naming an environment variable this listener no longer reads,
 // for each such variable present in the environment at all - an empty value is a variable an
 // operator still sets, so it is still reported. reason says what the listener stopped doing, so
@@ -791,6 +815,34 @@ func checkSelfHealth(caches []listenerCache, roleLane *bus.Client, durable func(
 		}
 	}
 	return roleLaneErr
+}
+
+// probeSelfHealth is the self-health monitor's probe (runSelfHealthMonitor), run once a tick. It
+// reads whether every copied bucket still exists first, so a cache whose bucket is gone is left out
+// of the checks and the rebuild (bucketMissing), and logs missingBucketLine for the alarm while it
+// stays gone (checkMonitoredBuckets). A bucket deleted after that read makes its cache's ping find
+// the bucket's stream missing, a failure the monitor rebuilds (isUnrecoverableSelfHealthFailure),
+// and no rebuild opens a missing bucket. So a check that fails on a missing stream reads the copied
+// buckets again, and when that read finds missing a cache's bucket the first read did not, the
+// probe answers the missing buckets (bucketsMissingError), which the monitor never rebuilds: a
+// delete before the first read and one after it are reported alike. The checks after the one that
+// failed wait for the next tick, as after any failure.
+func probeSelfHealth(ctx context.Context, logger *logging.Logger, js nats.JetStreamContext, copied []string, known *session.KnownSessions, missing *missingBuckets, caches []listenerCache, roleLane *bus.Client, durable func() error) error {
+	checkMonitoredBuckets(ctx, logger, js, copied, known, missing)
+	err := checkSelfHealth(caches, roleLane, durable)
+	if errors.Is(err, nats.ErrStreamNotFound) {
+		held := missing.list()
+		checkMonitoredBuckets(ctx, logger, js, copied, known, missing)
+		for _, c := range caches {
+			if c.bucketMissing() && !c.readsAnyOf(held) {
+				return missing.err()
+			}
+		}
+	}
+	if err != nil {
+		return err
+	}
+	return missing.err()
 }
 
 // sessionHealthFields is the session cache's state as /healthz reports it. Kept separate from the
@@ -2840,14 +2892,7 @@ func main() {
 			clock.Real(),
 			logger,
 			func() error {
-				// Each tick reads whether every copied bucket still exists first, so a cache whose
-				// bucket is gone is left out of the checks and the rebuild (bucketMissing), and
-				// logs missingBucketLine for the alarm while it stays gone (checkMonitoredBuckets).
-				checkMonitoredBuckets(monitorCtx, logger, client.JS(), copied, known, missing)
-				if err := checkSelfHealth(caches, lane.client, probeDurable); err != nil {
-					return err
-				}
-				return missing.err()
+				return probeSelfHealth(monitorCtx, logger, client.JS(), copied, known, missing, caches, lane.client, probeDurable)
 			},
 			func(err error) bool {
 				return isUnrecoverableSelfHealthFailure(err, client, caches)

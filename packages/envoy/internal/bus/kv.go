@@ -421,14 +421,30 @@ func (kv KeyValue) Bucket() string {
 // kvwatch.ScanExistingKeys does. The watcher closes its updates only when its subscription ends.
 // Whoever stops it keeps reading until then, since nats.go's delivery blocks on a full 256-entry
 // buffer. The watcher is the bus's own (KeyWatcher), whose Stop ends at its connection's loss.
+//
+// A running client's close of its own connection is a loss its caller retries once the connection
+// is back, as a drop is, so a create that nats.go answers with that close answers the loss
+// (lostIfClosed). On a handle of a connection the owner had already replaced, nats.go's close error
+// stays: no retry on that handle can succeed (heldConn).
 func (kv KeyValue) WatchKeys(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (*KeyWatcher, error) {
 	if err := kv.check(keys, watchOverhead(kv.Bucket())); err != nil {
 		return nil, err
 	}
+	conn := kv.heldConn()
 	watcher, err := kv.watchRefused(ctx, kv.watchCreate([]string{keys}), func(ctx context.Context) (jetstream.KeyWatcher, error) {
 		return kv.watch.Watch(ctx, keys, opts...)
 	})
-	return watcher, kvAnswer(keys, err)
+	return watcher, kv.owner.lostIfClosed(kvAnswer(keys, err), conn, false)
+}
+
+// heldConn is kv's connection while it is still its owner's, and nil otherwise. It is read before
+// the create, since the owner can replace a closed connection while the create is answered, and a
+// close of a connection the owner had already left behind is no loss of the owner's.
+func (kv KeyValue) heldConn() *nats.Conn {
+	if kv.owner == nil || kv.owner.Connection() != kv.Conn() {
+		return nil
+	}
+	return kv.Conn()
 }
 
 // WatchFilteredKeys is WatchKeys over several key patterns at once, the watch a caller that reads
@@ -441,10 +457,11 @@ func (kv KeyValue) WatchFilteredKeys(ctx context.Context, keys []string, opts ..
 			return nil, err
 		}
 	}
+	conn := kv.heldConn()
 	watcher, err := kv.watchRefused(ctx, kv.watchCreate(keys), func(ctx context.Context) (jetstream.KeyWatcher, error) {
 		return kv.watch.WatchFiltered(ctx, keys, opts...)
 	})
-	return watcher, kvAnswer(keys, err)
+	return watcher, kv.owner.lostIfClosed(kvAnswer(keys, err), conn, false)
 }
 
 // watchWithin runs create under ctx, held to the request wait of the client that owns kv's
@@ -1054,12 +1071,13 @@ func endedOnly(err, ended error) bool {
 // that wait sends nothing and answers `bus: NATS is reconnecting` with ctx's error; on a stopped
 // client it answers nats.ErrConnectionClosed. A request nats.go refuses while it reconnects the
 // connection, which drops between that wait and the send, sent nothing, and is made again the same
-// way (sentNothingWhileDown). On a client that answers a request made while its connection is down
-// with the loss at once (withLossAtOnce), and under a context its caller marks as made under a
-// lock (WithLockHeld), such a request, made at first or again, sends nothing and answers the loss,
-// unsent, rather than wait (connForRequest). The watch's read of the connection waits for
-// nats.go's connection lock, so it is made within ctx (watchConnectionWithin): a read ctx ends
-// first sends nothing and answers as a wait for a reconnecting connection that ctx ended.
+// way (sentNothingWhileDown), as is one whose read of the connection just before the send finds it
+// down (RequestOnConnectionWithoutWait). On a client that answers a request made while its
+// connection is down with the loss at once (withLossAtOnce), and under a context its caller marks
+// as made under a lock (WithLockHeld), such a request, made at first or again, sends nothing and
+// answers the loss, unsent, rather than wait (connForRequest). The watch's read of the connection
+// waits for nats.go's connection lock, so it is made within ctx (watchConnectionWithin): a read
+// ctx ends first sends nothing and answers as a wait for a reconnecting connection that ctx ended.
 func RequestOnConnection[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
 	for {
 		if client.Connection() != nil {
@@ -1075,22 +1093,39 @@ func RequestOnConnection[T any](ctx context.Context, client *Client, request fun
 	}
 }
 
+// requestOnConnectionOnce is RequestOnConnection's admission and one send, with no send again: a
+// send nats.go refuses while it reconnects answers that refusal (RequestOnConnectionWithoutWait),
+// where RequestOnConnection waits for the connection and sends again. Under a context its caller
+// marks as made under a lock (WithLockHeld) the admission answers the loss, unsent, at once on a
+// connection that is down, a reconnect whose handshake holds nats.go's connection lock included
+// (connForRequest, upWithinLockWait), where a send would wait behind that lock. So neither answer
+// waits for the connection: the caller lets go of what it holds before it waits (keepBuckets'
+// probe slot).
+func requestOnConnectionOnce[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
+	if client.Connection() != nil {
+		if err := client.connForRequest(ctx); err != nil {
+			var zero T
+			return zero, closedIfStopped(err)
+		}
+	}
+	return RequestOnConnectionWithoutWait(ctx, client, request)
+}
+
 // RequestOnConnectionWithoutWait makes one request under the same pre-send connection watch as
 // RequestOnConnection, without its admission wait or retry of a send nats.go refused while
 // reconnecting. A caller holding a consumer lease uses it to release that lease at the refusal or
 // loss, before waiting for a reconnect outside the lease. The request's native reconnect refusal
 // is returned unchanged; a request lost in flight keeps RequestOnConnection's loss error, which
 // names the client a retry waits for (Reconnected). A connection already down when the send is
-// due, nats.go connecting or reconnecting it (connecting), has no request of this call's in flight
-// to lose, so the request follows nothing then and answers what nats.go answers it, its refusal of
-// a send while it reconnects among them: RequestOnConnection's loop sends that one again once the
-// connection is back (sentNothingWhileDown). A watch whose life ended with that drop would
-// otherwise race nats.go's refusal and could answer a request nothing sent as lost in flight, as a
-// bus JetStream context's request made while the connection is down can (watchedRequest). A
-// request whose connection is up when the send is due follows the watch taken before the send
-// hook, so a reconnect or a close since then is the loss. Watch acquisition and the read of the
-// connection's status still read nats.go's connection lock within ctx, so this is not a guarantee
-// of immediate return while a reconnect handshake holds that lock.
+// due, nats.go connecting or reconnecting it (connecting), sends nothing and answers nats.go's
+// refusal of a send while it reconnects (sentNothingWhileDown): a send made then would queue
+// behind nats.go's connection lock through the reconnect's handshake and go out on the connection
+// that came back, which the watch taken before the drop does not follow, so a drop after it would
+// leave the request to its deadline. RequestOnConnection's loop waits for the connection and sends
+// it then under a watch of its own. A request whose connection is up when the send is due follows
+// the watch taken before the send hook, so a reconnect or a close since then is the loss. Watch
+// acquisition and the read of the connection's status still read nats.go's connection lock within
+// ctx, so this is not a guarantee of immediate return while a reconnect handshake holds that lock.
 func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
 	var zero T
 	if client.jetStreamWatchTaken != nil {
@@ -1111,7 +1146,7 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 		return zero, reconnectWaitEnded(ctx)
 	}
 	if down {
-		watch = connWatch{}
+		return zero, reconnectingOn(watch.conn, nats.ErrConnectionReconnecting)
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
@@ -1195,9 +1230,10 @@ func watchOwnedConnection(conn *nats.Conn) (connWatch, bool) {
 // loss of conn cut off is ErrRequestLostWithConnection at the loss, on a running client, its close
 // included (closedUnder), and nats.ErrConnectionClosed on a stopped one. Nothing waits for the
 // connection before the send: a call made while nats.go reconnects conn is refused at once, and
-// both returns name that refusal ErrReconnecting (Reconnecting), so every call of a bucket's
-// handle answers it by that name, a watcher's stop among them, and the named error still unwraps
-// to nats.go's refusal. The name is not read from conn's state (namedOn): that read waits for
+// both returns name that refusal ErrReconnecting with conn (reconnectingOn), so every call of a
+// bucket's handle answers it by that name, a watcher's stop among them, the named error still
+// unwraps to nats.go's refusal, and a caller that sends again waits for conn (awaitReconnect).
+// The name is not read from conn's state (namedOn): that read waits for
 // nats.go's connection lock through a reconnect's handshake, and a watcher's stop, made under a
 // context that never ends, must answer at the loss. A loss that call answers already, a call of
 // another place made inside it (an edge listener's stream message reads, namedRequests), is
@@ -1220,14 +1256,14 @@ func watchOwnedConnection(conn *nats.Conn) (connWatch, bool) {
 func watchedOn[T any](ctx context.Context, owner *Client, conn *nats.Conn, call func() (T, error)) (T, error) {
 	if owner == nil || alreadyWatched(ctx) || ctx.Err() != nil {
 		value, err := call()
-		return value, Reconnecting(err)
+		return value, reconnectingOn(conn, err)
 	}
 	current := clientOwning(conn)
 	value, err := watchedBy(namedRequests{conn: conn}, ctx, current, call)
 	if closeAnswer(err) && (current != owner || clientOwning(conn) != owner) {
 		err = owner.lostIfClosed(err, conn, current != owner)
 	}
-	return value, Reconnecting(onHandle(err, conn))
+	return value, reconnectingOn(conn, onHandle(err, conn))
 }
 
 // watched is call, a request kv makes of its bucket or its stream, as a request waited for beside

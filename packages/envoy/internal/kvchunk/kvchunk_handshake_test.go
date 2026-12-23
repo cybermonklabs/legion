@@ -27,7 +27,7 @@ const heldBound = 300 * time.Millisecond
 // A chunked write begun while nats.go holds its connection lock through a reconnect's handshake
 // answers at its ctx's end, names the reconnect, and writes nothing. Write lays the record out by
 // the server's max payload, and that read (bus.KeyValue.MaxPayload, nats.Conn.MaxPayload) takes
-// nats.go's connection lock, so Write makes it through bus.Bounded, as it makes each bucket call.
+// nats.go's connection lock, so Write makes it through bus.BoundedOn, as it makes each bucket call.
 // A read made on the caller's goroutine would hold the write until the handshake attempt ends, at
 // the client's connect timeout (5 s), long past the write's bound.
 //

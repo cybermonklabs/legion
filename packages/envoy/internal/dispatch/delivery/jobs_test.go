@@ -809,7 +809,7 @@ func TestAJobEventHandledAfterTheIntakeStoppedIsHandedBackToTheNextHolderAtOnce(
 	// The intake's own subscription, so each event takes the path a holder's takes: the
 	// callback routes it (receive) and the goroutine of its key handles it (deliver). Every job
 	// message keys alike (jobKey), so the event under test queues behind the one in hand.
-	sub, err := jobs.subscribe(wanted.DeliverSubject)
+	sub, err := jobs.subscribeAdopted(wanted.DeliverSubject)
 	if err != nil {
 		t.Fatalf("subscribe to the job durable: %v", err)
 	}

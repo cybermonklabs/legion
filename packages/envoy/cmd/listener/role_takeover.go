@@ -461,7 +461,7 @@ func runTakenRoleDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 	}
 	ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
 	defer cancel()
-	guard := &keptRoleGuard{take: func(ctx context.Context) (func(), bool) { return cfg.roleKeepDrains.hold(ctx, role) }}
+	guard := newKeptRoleGuard(cfg.roleKeepDrains, role, cfg.logger, true)
 	if !guard.retake(ctx) {
 		return
 	}
@@ -607,8 +607,8 @@ type takeoverPassResult struct {
 //
 // Otherwise, on the record's first pass it finds where to start (takeoverStart): the floor of the
 // previous holder's session consumer, else the floor the listener recorded when it deleted that
-// consumer, else - on the sweep's pass after one that found neither, since a relay's restart
-// deletes a consumer and creates it again within moments - the first message stored maxRoleKeepWindow
+// consumer, else - on the sweep's pass after one that found neither, since a relay's repair of a
+// consumer past the stream's end deletes it and creates it again within moments - the first message stored maxRoleKeepWindow
 // before the record's base time: the claim's time, or the last time a pass found the previous
 // holder holding the role again (HolderSeenAt) where that is later, since it read its messages
 // until then. It then reads the previous holder's agent subject from there, at most the
@@ -766,8 +766,9 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		if missed {
 			// The next read of the consumer is the sweep's next pass, not this handover's next
-			// one: a relay's restart creates the consumer again within moments, and a read
-			// inside them would start from three hours before the claim needlessly.
+			// one: a relay's repair of a consumer past the stream's end creates it again within
+			// moments, and a read inside them would start from three hours before the claim
+			// needlessly.
 			record.FloorMissed = true
 			return settle(record, true, nil)
 		}

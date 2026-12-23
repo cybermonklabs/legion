@@ -3,14 +3,19 @@ package bus
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -265,7 +270,7 @@ func TestEveryStartAndKeeperCallWhoseReplyTheDropLostRecovers(t *testing.T) {
 			err := answeredOnceBack(t, hold, "a keeper's read of a bucket it raises", heldNow(hold, streamRead), runHeld(func() error {
 				ctx := testwait.Context(t)
 				var err error
-				if info, err = readBucketStream(ctx, client.log(), client.JS(), bucket); err != nil {
+				if info, err = readBucketStream(ctx, client.log(), client, client.JS(), bucket); err != nil {
 					return err
 				}
 				_, err = raiseStream(ctx, client.log(), client.JS(), info, 2)
@@ -360,11 +365,237 @@ func TestEveryStartAndKeeperCallWhoseReplyTheDropLostRecovers(t *testing.T) {
 	}
 }
 
+// redialGate holds a client's reconnect at its first wait between attempts once armed
+// (WithRedialWait). nats.go makes that wait before its first redial, with its connection lock let
+// go, so while the gate holds, the connection reads reconnecting, a send is refused at once
+// (nats.ErrReconnectBufExceeded, the client keeping no reconnect buffer), and no attempt reports
+// anything that ends the life a send took.
+type redialGate struct {
+	armed   atomic.Bool
+	entered chan struct{}
+	enter   sync.Once
+	release chan struct{}
+	opened  sync.Once
+}
+
+func newRedialGate() *redialGate {
+	return &redialGate{entered: make(chan struct{}), release: make(chan struct{})}
+}
+
+func (g *redialGate) take(_ int, wait time.Duration) time.Duration {
+	if !g.armed.Load() {
+		return wait
+	}
+	g.enter.Do(func() { close(g.entered) })
+	<-g.release
+	return 0
+}
+
+func (g *redialGate) open() {
+	g.opened.Do(func() {
+		g.armed.Store(false)
+		close(g.release)
+	})
+}
+
+func redialGatedClient(t *testing.T, options ...ConnectOption) (*Client, *testnats.ReplyHold, *redialGate) {
+	t.Helper()
+	hold := testnats.StartReplyHold(t, testnats.URL(t))
+	gate := newRedialGate()
+	// No pass of the client's own keeper or subject read runs beside a row's steps, and no bound of
+	// nats.go's or the bus's ends a read before the row's give-up, nor at all under -timeout 0
+	// (answeredToTheGiveUp), so the row's steps alone order its reads.
+	own := []ConnectOption{WithReplicas(1), WithPromptReconnect(), WithRedialWait(gate.take), WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour)}
+	client, err := ConnectOwningStream([]string{hold.URL()}, answeredToTheGiveUp(t, append(own, options...)...)...)
+	if err != nil {
+		t.Fatalf("connect through the hold: %v", err)
+	}
+	t.Cleanup(client.Close)
+	// The gate opens before the close, so nats.go's reconnect goroutine does not outlive the row.
+	t.Cleanup(gate.open)
+	if followedLife(client.Connection()) == nil {
+		t.Fatal("nothing follows the client's connection, so no drop ends a life a send could take")
+	}
+	return client, hold, gate
+}
+
+// dropAtGate arms gate, drops every connection hold relays, and returns once the drop has ended
+// the life conn had and nats.go waits at gate: a send made from then until gate opens takes the
+// life that follows, which nothing ends, so nats.go's refusal comes before any loss. It runs on
+// the goroutine of the code under test (a log handler, a client hook), where a test may not fail,
+// so a drop that never comes leaves the row to give up on its own wait.
+func dropAtGate(hold *testnats.ReplyHold, gate *redialGate, conn *nats.Conn) {
+	old := followedLife(conn)
+	gate.armed.Store(true)
+	hold.Drop()
+	<-old
+	<-gate.entered
+}
+
+// cutAtSendAgain is a log handler that runs cut once, on the step's goroutine, at the step's line
+// for its send again of request (sentAgainLine): sentAgain writes it between a send that drew no
+// answer and the send again, so what cut does lands between the two.
+type cutAtSendAgain struct {
+	slog.Handler
+	request string
+	cut     func()
+	once    *sync.Once
+}
+
+func (h cutAtSendAgain) Handle(ctx context.Context, record slog.Record) error {
+	if record.Message == sentAgainLine && loggedRequest(record, h.request) {
+		h.once.Do(h.cut)
+	}
+	return h.Handler.Handle(ctx, record)
+}
+
+func (h cutAtSendAgain) WithAttrs(attrs []slog.Attr) slog.Handler {
+	h.Handler = h.Handler.WithAttrs(attrs)
+	return h
+}
+
+func (h cutAtSendAgain) WithGroup(name string) slog.Handler {
+	h.Handler = h.Handler.WithGroup(name)
+	return h
+}
+
+func loggedRequest(record slog.Record, request string) bool {
+	named := false
+	record.Attrs(func(attr slog.Attr) bool {
+		named = attr.Key == "request" && attr.Value.String() == request
+		return !named
+	})
+	return named
+}
+
+// recordedStreamInfo keeps the answer of each StreamInfo call at the JetStream call itself,
+// numbered in the order the calls began: a read its step abandoned at its limit answers later, and
+// the number keeps that answer from passing for the send again's.
+type recordedStreamInfo struct {
+	nats.JetStreamContext
+	record *streamInfoAnswers
+}
+
+type streamInfoAnswers struct {
+	mu    sync.Mutex
+	calls int
+	errs  map[int]error
+}
+
+type streamInfoAnswer struct{ err error }
+
+func (j recordedStreamInfo) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	j.record.mu.Lock()
+	j.record.calls++
+	call := j.record.calls
+	j.record.mu.Unlock()
+	info, err := j.JetStreamContext.StreamInfo(stream, opts...)
+	j.record.mu.Lock()
+	j.record.errs[call] = err
+	j.record.mu.Unlock()
+	return info, err
+}
+
+func (r *streamInfoAnswers) answer(call int) (streamInfoAnswer, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	err, ok := r.errs[call]
+	return streamInfoAnswer{err}, ok
+}
+
+func requireRefusedOn(t *testing.T, what string, err, refusal error, conn *nats.Conn) {
+	t.Helper()
+	var refused reconnectingSend
+	if !errors.As(err, &refused) || !errors.Is(err, refusal) || errors.Is(err, ErrRequestLostWithConnection) || refused.conn != conn {
+		t.Fatalf("%s answered %v, refused on %p, want %v named ErrReconnecting on the connection %p and no loss", what, err, refused.conn, refusal, conn)
+	}
+}
+
+func awaitWithheldBefore[A any](t *testing.T, held *testnats.HeldReplies, step string, answered <-chan A) {
+	t.Helper()
+	testwait.UntilBeforeAnswer(t, "the hold to withhold the reply of the first read of "+step, step, answered, func() (bool, bool) {
+		select {
+		case <-held.Withheld():
+			return true, true
+		default:
+			return false, false
+		}
+	})
+}
+
+// A keeper's read of the stream (keepStream) that drew no answer within its read limit, and whose
+// send again nats.go refuses because the connection dropped in between, waits for the connection
+// it was refused on and is answered once that connection is back, rather than end the pass on the
+// refusal (ErrReconnecting). The order is forced, not raced: the read limit runs on a clock of the
+// row's own, which the row moves past the first read's limit once the hold has withheld that
+// read's reply and which no later limit passes; the drop comes at the step's line for its send
+// again (cutAtSendAgain), and returns only once the connection's life has ended and the redial
+// gate holds the reconnect (dropAtGate), so nats.go refuses the send again and nothing reads it
+// lost.
+func TestAKeepersReadSentAgainIntoAnOutageWaitsForTheReconnect(t *testing.T) {
+	t.Parallel()
+	client, hold, gate := redialGatedClient(t)
+	conn := client.Connection()
+	reads := clocktest.New(time.Now())
+	giveUp, cancel := clock.WithShownDeadline(testwait.Context(t))
+	defer cancel()
+	ctx := withReadLimit(withWaitClock(giveUp, reads))
+	record := &streamInfoAnswers{errs: map[int]error{}}
+	logger := slog.New(cutAtSendAgain{Handler: captureLogs().logger.Handler(), request: Stream + " STREAM.INFO", once: &sync.Once{},
+		cut: func() { dropAtGate(hold, gate, conn) }})
+	held := hold.Hold(streamInfoSubject)
+	cfg := *client.streamConfig
+	step := runHeld(func() error {
+		_, err := keepStream(ctx, logger, recordedStreamInfo{client.JS(), record}, &cfg, serverDefaultsAnUnsetCap(conn.ConnectedServerVersion()))
+		return err
+	})
+	awaitWithheldBefore(t, held, "the keeper's pass", step)
+	limit := reads.Now().Add(firstReadLimit)
+	reads.AwaitArmedAt(t, "the limit of the keeper's first read", limit)
+	reads.Set(limit)
+	resent := testwait.UntilBeforeAnswer(t, "the answer of the keeper's read sent again", "the keeper's pass", step, func() (streamInfoAnswer, bool) {
+		return record.answer(2)
+	})
+	requireRefusedOn(t, "the keeper's read sent again into the outage", resent.err, nats.ErrReconnectBufExceeded, conn)
+	waitCap := limit.Add(RequestTimeout)
+	testwait.UntilBeforeAnswer(t, "the read refused while NATS reconnects to wait for its connection (awaitReconnect's cap armed on the read clock)", "the keeper's pass", step, func() ([]time.Time, bool) {
+		armed := reads.Armed()
+		return armed, slices.ContainsFunc(armed, waitCap.Equal)
+	})
+	gate.open()
+	if err := testwait.Receive(t, "the keeper's pass once the connection was back", step); err != nil {
+		t.Fatalf("the keeper's pass whose read was sent again into the outage answered %v once the connection was back, want its read answered", err)
+	}
+}
+
+// A bucket handle's open (WrapKeyValue) that nats.go refuses while it reconnects answers the
+// refusal named with the connection the handle is opened on, which watchedOn holds and finds
+// without reading nats.go's state, so a start's open sent again (readAgain) waits for that
+// connection (awaitReconnect) where it would send again at each pause through the outage. The open
+// is made once the drop has ended the connection's life and the redial gate holds the reconnect
+// (dropAtGate), so nats.go refuses it and nothing reads it lost.
+func TestABucketHandleOpenRefusedWhileNATSReconnectsNamesItsConnection(t *testing.T) {
+	t.Parallel()
+	client, hold, gate := redialGatedClient(t)
+	legacy, err := client.JS().KeyValue(heldBucket(t, client, "envoy_refused_open").Bucket())
+	if err != nil {
+		t.Fatalf("look the bucket up: %v", err)
+	}
+	conn := client.Connection()
+	testwait.Receive(t, "the drop to end the connection's life with the reconnect held at the gate", runHeld(func() error {
+		dropAtGate(hold, gate, conn)
+		return nil
+	}))
+	_, err = WrapKeyValue(conn, legacy)
+	requireRefusedOn(t, "the bucket handle's open while NATS reconnects", err, nats.ErrReconnectBufExceeded, conn)
+}
+
 // A read or a compound write of a bucket, or a read of the stream, whose reply the drop of its
 // connection lost answers the loss while the client is still disconnected, and the call made again
 // once the connection is back is answered: a fenced delete (KeyValue.DeleteAt), the delete of a
 // key the handle may not read (KeyValue.DeleteAtRead), a read of a revision from the leader
-// (KeyValue.GetRevisionFromLeader), the marker read of a key a get found none of (newestMessage,
+// (KeyValue.GetRevisionFromLeader), the leader's read of the newest record of a pattern of keys
+// (KeyValue.LastRevisionFromLeader), the marker read of a key a get found none of (newestMessage,
 // under KeyValue.GetLatest's newestMarker), the read of a key and its revision (KeyValue.GetLatest),
 // the read of what a bucket holds (KeyValue.HeldEntries), a stream message read of an edge
 // listener's handle, of a key's newest value and of a revision (streamMessageReads.read), the read
@@ -425,6 +656,16 @@ func TestEveryKeyValueAndStreamReadWhoseReplyTheDropLostAnswersTheLoss(t *testin
 			lostWhileCut(t, hold, client, "a leader read of a revision", heldNow(hold, leaderRead), noFlush, runHeld(read))
 			if err := read(); err != nil {
 				t.Fatalf("the read made again once the connection was back: %v", err)
+			}
+		}},
+		{"KeyValue.LastRevisionFromLeader", nil, func(t *testing.T, client *Client, hold *testnats.ReplyHold, kv KeyValue) {
+			revision := put(t, kv, "pattern.newest")
+			lostWhileCut(t, hold, client, "a leader read of a pattern of keys", heldNow(hold, leaderRead), noFlush, runHeld(func() error {
+				_, err := kv.LastRevisionFromLeader(testwait.Context(t), "pattern.*")
+				return err
+			}))
+			if newest, err := kv.LastRevisionFromLeader(testwait.Context(t), "pattern.*"); err != nil || newest != revision {
+				t.Fatalf("the read made again once the connection was back = %d (%v), want %d", newest, err, revision)
 			}
 		}},
 		{"KeyValue.newestMessage, under newestMarker", nil, func(t *testing.T, client *Client, hold *testnats.ReplyHold, kv KeyValue) {

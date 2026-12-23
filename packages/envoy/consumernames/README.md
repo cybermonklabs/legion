@@ -216,6 +216,10 @@ revision:
   refused candidate is not retired: the server answered its create, so it names no consumer, now
   or later. The cap is never updated (`Config.NoDelete` answers at once for a family that cannot
   delete).
+- **A retired name's delete** (`Cleanup`, and the delete at a full cap) is sent only after a read
+  of that name that succeeded and that the family's `Config.RequestWaiting` does not read as a pull
+  request waiting on it, the session family's rule. A name whose read reports one is kept retired,
+  counted `kept`; one whose read failed is left. Either is read again by a later cleanup.
 - **A missing current:** a record whose current the server no longer holds is created again at its
   `last_floor` plus one when that floor was read from that consumer on this stream, else at its
   saved start. With neither, the call is refused (`ErrNoSafeStart`). It never searches the

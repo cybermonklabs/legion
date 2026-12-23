@@ -88,7 +88,7 @@ const (
 //   - The filter write that settles a registration the route did not answer (registerSession)
 //     also has this timeout. So does an unsubscribe's filter write (refollow), inside its route's
 //     sendRequestBudget.
-const sessionConsumerCallTimeout = 5 * time.Second
+const sessionConsumerCallTimeout = bus.SessionConsumerCallBound
 
 // noGrantBackoff is how long, after a consumer call the server refused for want of a grant, every
 // registration that asks for a consumer is refused no_grant without a call to the server; the next
@@ -121,9 +121,9 @@ type deliveryRefusal struct {
 	// is not answered then holds the filter to the row the bucket holds before it returns
 	// (registerSession). Every other refusal is decided before anything is sent.
 	filtered bool
-	// unanswered holds the error of a registration whose consumer call brought no answer because
-	// NATS is reconnecting (bus.ErrReconnecting), or its request was lost with the connection and
-	// the connection was not back within the registration's budget
+	// unanswered holds the error of a registration whose consumer call brought no answer within
+	// the registration's budget because NATS was reconnecting (bus.ErrReconnecting), or its request
+	// was lost with the connection and the connection was not back within that budget
 	// (bus.ErrRequestLostWithConnection); status, Error and Reason are then unset. Such a
 	// registration is not refused by name, since the bus did not answer it. The route answers the
 	// error as it answers store work the bus did not answer (registerSession, writeStoreError):
@@ -300,7 +300,8 @@ type sessionDelivery struct {
 	registrationCallBudget time.Duration
 	// locks keeps the consumer calls made for one session one at a time: a registration's create or
 	// filter update, an unsubscribe's filter update, the relay's restart at the ack floor, which
-	// deletes the consumer and creates it again when a message awaits an ack, and the one delete
+	// resets the consumer when a message awaits an ack and deletes it and creates it again only past
+	// the stream's end, and the one delete
 	// a reaped session's record, a deregistration, the sweep or the retry of a failed delete by
 	// name asks for, which reads the bucket
 	// under the lock, removes the consumer only where it holds no record of the session, and
@@ -320,10 +321,11 @@ type sessionDelivery struct {
 	// which is read before the lock is taken (registerSession, api.go): a pass whose plan predates
 	// another registration's write stores a row that is not the plan it filtered on, and that pass
 	// plans and filters again, so the filter of the pass that answers is the row it wrote. A create
-	// landing between that delete and create would start the consumer at that registration's own
-	// position - its resume point, or else what the stream holds for the session - rather than at
-	// the floor the restart read. Under the lock a restart that read the floor and failed after its
-	// delete or create leaves that floor pending, and the next call that finds the consumer missing,
+	// landing between a past-end repair's delete and create would start the consumer at that
+	// registration's own position - its resume point, or else what the stream holds for the session
+	// - rather than at the floor the restart read. Under the lock a repair that read the floor and
+	// failed after its delete or create leaves that floor pending, and the next call that finds
+	// the consumer missing,
 	// a registration's create or the relay's retry, creates it there
 	// (bus.SessionConsumers.RestartAtFloor), so in this process no restart loses the session's
 	// position. A registration's hold runs on past its consumer call, until the session's entry
@@ -441,12 +443,13 @@ func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stre
 	// (bus.SessionConsumers.SetNarrowed): a topic of the row the filter now leaves out, which an
 	// earlier build's filter carried or a later registration turned into the fifth kind. Those
 	// messages were counted for the session at their publish, so the loss is named here, at every
-	// change that makes it (leftOutByNarrowing), a restart's once its delete landed and before its
-	// create, and in the fresh naming mode once its fresh replacement is published: the dropped
+	// change that makes it (leftOutByNarrowing), a restart's update once its RESET landed, a
+	// past-end repair's once its delete landed and before its create, and in the fresh naming mode
+	// a past-end repair's once its fresh replacement is published: the dropped
 	// subjects (topics), the messages on each (pending_by_topic), and their sum
 	// (pending_passed_over). Each count is read on its subject just before the change, an
 	// observation that a message stored on the subject or delivered from it between the read and
-	// the change makes differ from the real loss by one. A restart whose delete went unanswered
+	// the change makes differ from the real loss by one. A repair whose delete went unanswered
 	// and whose read back of the consumer failed too reports the loss with delete_confirmed false:
 	// the delete may or may not have made it. A create where no consumer stands counts nothing,
 	// since nothing records the filter of the one it replaces (SetNarrowed states the bound).
@@ -574,6 +577,42 @@ func (m *sessionDelivery) relockAfterReconnect(ctx context.Context, sessionID st
 	}
 	*unlock = relocked
 	return true
+}
+
+// refusedWhileReconnecting reports whether err is a call nats.go refused while it reconnected the
+// call's connection (bus.ErrReconnecting), with ctx still running: nothing of it was sent, so
+// making it again means what the first meant. A wait for the connection that ctx ended is
+// ErrReconnecting too, and so is a loss whose wait ctx ended (lostWaitEnded); neither is made
+// again.
+func refusedWhileReconnecting(ctx context.Context, err error) bool {
+	return errors.Is(err, bus.ErrReconnecting) && !errors.Is(err, bus.ErrRequestLostWithConnection) && ctx.Err() == nil
+}
+
+// callAgainIfRefused makes call, a consumer call of a registration, and makes it once more when
+// nats.go refused it while it reconnected the call's connection (refusedWhileReconnecting). The bus
+// reads that connection before each send of a consumer call and answers a call made while it is
+// down with the loss, unsent, at once (bus.RequestUnsent), so a refusal is a send the connection
+// dropped under after that read. The call made again on a connection still down answers that
+// loss, whose wait for the connection its caller makes with the session's lock let go
+// (bus.Reconnected, relockAfterReconnect), and on a connection back up it goes out. A second
+// refusal is returned as it is: the connection came back and dropped again in between.
+func callAgainIfRefused(ctx context.Context, call func() error) error {
+	if err := call(); !refusedWhileReconnecting(ctx, err) {
+		return err
+	}
+	return call()
+}
+
+// callAgainOnceBack makes call, a consumer call of a registration, through callAgainIfRefused, and
+// makes it so again each time back reports the connection back within ctx after the call's loss:
+// bus.Reconnected, or relockAfterReconnect for a call made under the session's lock. It answers
+// the last call's error.
+func callAgainOnceBack(ctx context.Context, call func() error, back func(context.Context, error) bool) error {
+	err := callAgainIfRefused(ctx, call)
+	for back(ctx, err) {
+		err = callAgainIfRefused(ctx, call)
+	}
+	return err
 }
 
 // registrationCallBudgetOr is the bound on a registration's own consumer call
@@ -1100,9 +1139,11 @@ func versionPart(version string, i int) (int, bool) {
 // (bus.ErrRequestLostWithConnection) is made again once the connection is back, inside the calls'
 // own budget, and the session's lock is released while it waits (bus.Reconnected,
 // relockAfterReconnect): a relay restart or a registration of the session waiting for that lock
-// would otherwise wait the outage out behind this one. The consumer call is a create or an update
-// to this registration's filter, so making it again after one whose answer the loss took is the
-// call the registration would make anyway.
+// would otherwise wait the outage out behind this one. One that nats.go refused while it
+// reconnected the connection sent nothing and is made again at once, which on a connection still
+// down answers that loss (callAgainIfRefused). The consumer call is a create or an update to this
+// registration's filter, so making it again after one whose answer the loss took is the call the
+// registration would make anyway.
 //
 // In the fixed naming mode a create of a missing consumer does not hold the registration for as
 // long as the hub takes over it (sendCreate): its start is fixed under the session's lock
@@ -1155,11 +1196,11 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	var streamID string
 	var lastSeq uint64
 	if err := m.retryLeaderless(ctx, body.SessionID, func() (err error) {
-		streamID, lastSeq, err = m.consumers.StreamIDAndLastSequence(ctx)
-		for bus.Reconnected(ctx, err) {
+		read := func() (err error) {
 			streamID, lastSeq, err = m.consumers.StreamIDAndLastSequence(ctx)
+			return err
 		}
-		return err
+		return callAgainOnceBack(ctx, read, bus.Reconnected)
 	}); err != nil {
 		return sessionDeliveryOutcome{}, m.refused(body.SessionID, lostWaitEnded(ctx, err)), noUnlock
 	}
@@ -1205,10 +1246,13 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	// have made it, so no later answer, a read's or another 10008, takes it back.
 	mayHaveWritten := false
 	if err := m.retryLeaderless(ctx, body.SessionID, func() (err error) {
-		start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, wasStopped)
-		for m.relockAfterReconnect(ctx, body.SessionID, &unlock, err) {
+		prepare := func() (err error) {
 			start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, wasStopped)
+			return err
 		}
+		err = callAgainOnceBack(ctx, prepare, func(ctx context.Context, err error) bool {
+			return m.relockAfterReconnect(ctx, body.SessionID, &unlock, err)
+		})
 		mayHaveWritten = mayHaveWritten || errors.Is(err, bus.ErrConsumerWriteUnconfirmed)
 		return err
 	}); err != nil {
@@ -1483,8 +1527,9 @@ func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessi
 }
 
 // runCreate sends create within ctx, the create's own bound, on the create's goroutine: again
-// after each answer 10008 (retryLeaderless), and again after a send whose connection was lost once
-// that connection is back (bus.Reconnected), each time the same create
+// after each answer 10008 (retryLeaderless), again at once after a send nats.go refused while it
+// reconnected the connection (callAgainIfRefused), and again after a send whose connection was
+// lost once that connection is back (bus.Reconnected), each time the same create
 // (bus.SessionConsumerCreate.Send). These are the sends a registration's own create makes, so the
 // create adds no hub call. A create whose answer is unknown - 10008 on its last send, a reply that
 // did not come back, its bound, or a consumer another call created first - is settled by one read
@@ -1500,10 +1545,11 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 	// made it, so no later answer takes it back, and the read below settles it.
 	mayHaveWritten := false
 	err := m.retryLeaderless(sendCtx, sessionID, func() (err error) {
-		landed, err = create.Send(sendCtx)
-		for bus.Reconnected(sendCtx, err) {
+		send := func() (err error) {
 			landed, err = create.Send(sendCtx)
+			return err
 		}
+		err = callAgainOnceBack(sendCtx, send, bus.Reconnected)
 		mayHaveWritten = mayHaveWritten || errors.Is(err, bus.ErrConsumerWriteUnconfirmed)
 		return err
 	})

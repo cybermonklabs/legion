@@ -127,8 +127,7 @@ func (f *reconnectWaitFixture) requireNothingReceived(t *testing.T, what string,
 // deadline still ahead, sends nothing even when the reconnect lands right after the cancel. What
 // answers it here is ensureConnWithContext's wait, whose select consults the context while it
 // waits and so returns the cancellation while the connection is still down; publishConfirmed's
-// read of the context immediately before the publish is the backstop, pinned on its own by
-// TestAPublishCancelledAsTheReconnectCompletesSendsNothing.
+// read of the context immediately before the publish is the backstop behind it.
 //
 // The cancel lands only once the publish is inside the wait: the wait's first tick closes waiting,
 // and the test cancels once waiting is closed, then lets the link forward again so the reconnect
@@ -188,17 +187,13 @@ func TestAPublishCancelledWhileWaitingForAReconnectSendsNothing(t *testing.T) {
 	}
 }
 
-// A core publish whose context is cancelled at the moment its wait for a reconnect ends, after the
-// wait's last look at the context and with the connection already back, sends nothing.
-// ensureConnWithContext then returns nil, since a usable connection is all it checks once its wait
-// has ended; publishConfirmed's read of the context immediately before the publish is the only
-// thing that can refuse it. Without that read the message goes out to a caller that had been told
-// nothing and had gone.
-//
-// The wait's first tick is where it happens: the tick lets the link forward again, waits until the
+// A core publish whose context is cancelled as its wait for a reconnect ends, with the connection
+// already back, sends nothing. The wait's first tick lets the link forward again, waits until the
 // client has reconnected and reported the reconnect (ConnectionChanged), and then cancels. The wait
-// takes that report as a change of the connection, so it reads the connection again rather than
-// its context, finds it connected and returns.
+// takes that report as a change of the connection and, before it reads the connection again, finds
+// its context ended and answers the cancellation (ensureConnWithContext), with the connection back.
+// publishConfirmed's read of the context immediately before the publish is a backstop behind that
+// answer, which no tick of the wait reaches.
 // The control is the same publish with the same tick and no cancel: it must be received, so the
 // cancelled case's silence is the cancel's doing and not a publish that never got past the wait.
 func TestAPublishCancelledAsTheReconnectCompletesSendsNothing(t *testing.T) {
@@ -269,4 +264,50 @@ func TestAPublishCancelledAsTheReconnectCompletesSendsNothing(t *testing.T) {
 	if _, err := f.received.NextMsgWithContext(testwait.Context(t)); err != nil {
 		t.Fatalf("the subscriber received nothing from the live publish as the reconnect completed: %v", err)
 	}
+}
+
+// A core publish waiting for a reconnect whose context ends answers the cancellation at once, though
+// connection events keep coming. The wait's tick (bus.WithReconnectWaitTick) cancels the context and
+// reports a connection event (ReportConnectionEventForTest) at every pass of the wait, so each pass
+// that reads the connection again finds the context ended and another event waiting; the tick's
+// event is read before the wait's select, as an event that wakes the wait is. The row waits until
+// the publish answers or the wait makes a second pass, whichever comes first, and requires the one
+// pass whose tick ended the context; then the publish's answer names the cancellation and
+// bus.ErrReconnecting, and nothing was sent. Every read of nats.go's state made within a context
+// waits for its answer in this row (bus.WaitForEveryReadForTest), so a second pass's read of the
+// connection is never cut short at its floor and taken for the wait's end, which would answer the
+// publish after one counted pass.
+//
+// The control is this head with only the fix's two hunks of nats.go taken out, the wait's read of
+// its context before each pass past the first (ensureConnWithContext): the wait reads the
+// connection again at every event, ended context or not, its second pass's tick comes, and the row
+// fails at its check of one pass.
+//
+//nolint:paralleltest // it makes every read within a context wait for its answer, which every client in the process reads.
+func TestAReconnectWaitWhoseContextEndedAnswersThoughConnectionEventsKeepComing(t *testing.T) {
+	bus.WaitForEveryReadForTest(t)
+	f := newReconnectWaitFixture(t, "ended-wait-events")
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	var passes atomic.Int64
+	answer := f.startPublishWhileReconnecting(t, ctx, func() {
+		passes.Add(1)
+		cancel()
+		f.client.ReportConnectionEventForTest()
+	})
+	defer f.onTick.Store(nil)
+	testwait.Until(t, "the publish to answer, or its reconnect wait to make a second pass", func() (int64, bool) {
+		got := passes.Load()
+		return got, len(answer) > 0 || got > 1
+	})
+	if got := passes.Load(); got != 1 {
+		t.Fatalf("the wait made %d passes, want the one whose tick ended its context: a later pass read the connection again with its context ended", got)
+	}
+	publishErr := f.awaitAnswer(t, answer)
+	if !errors.Is(publishErr, context.Canceled) || !errors.Is(publishErr, bus.ErrReconnecting) {
+		t.Fatalf("the publish whose context ended in its reconnect wait = %v, want an error naming %v and %v", publishErr, context.Canceled, bus.ErrReconnecting)
+	}
+	f.proxy.refuse.Store(false)
+	waitFor(t, "the client to reconnect", f.client.Conn.IsConnected)
+	f.requireNothingReceived(t, "a publish whose context ended in its reconnect wait", publishErr)
 }

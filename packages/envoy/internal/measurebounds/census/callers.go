@@ -45,6 +45,7 @@ var requestHelpers = []helper{
 	{pkg: busPackage, name: "BoundedOnConnection", label: "BoundedOnConnection"},
 	{pkg: busPackage, name: "RequestOnConnection", label: "RequestOnConnection"},
 	{pkg: busPackage, name: "RequestOnConnectionWithoutWait", label: "RequestOnConnectionWithoutWait"},
+	{pkg: busPackage, name: "requestOnConnectionOnce", label: "requestOnConnectionOnce"},
 	// The helpers I1's routed sites go through: the form for a connection no bus client owns,
 	// which the records copy (internal/bus/kvrecords) and the key list of a KeyValue no client
 	// owns ask through, and the room request, whose wait the routing ends at a replacement or a
@@ -117,6 +118,7 @@ var leftAlone = []struct{ pkg, function, reason string }{
 	{"internal/bus", "Client.KeptRoleForLaneSubjects", ownRead},
 	{"loadtest/...", "*", "a load test, which builds its JetStream contexts outside JetStreamOn: no listener's or relay's request"},
 	{"internal/testnats/cmd/refillrig", "*", "a test rig, which builds its JetStream contexts outside JetStreamOn: no listener's or relay's request"},
+	{"internal/intake/...", "*", "the intake receiver's stores, which cmd/intake-receiver alone reaches, on a JetStream context it builds outside JetStreamOn with MaxWait 7 s, each call also within the start's 10 s or a webhook route's bound: no listener's or relay's request"},
 	{"testnatsstream", "*", "a test fixture, which provisions the stream for a test and closes its client before it returns: no listener's or relay's request"},
 }
 

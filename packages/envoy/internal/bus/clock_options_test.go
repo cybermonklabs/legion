@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -755,6 +756,23 @@ func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 	}
 	left := time.Until(end)
 	return append([]ConnectOption{WithStartHangGuard(left), WithRequestWait(left)}, options...)
+}
+
+const unreachable = time.Duration(math.MaxInt64)
+
+// answeredToTheGiveUp is answered with the bound of a bucket read the bus arms itself
+// (WithBucketReadTimeout) put first too, for a row whose verdict rests on the order it forces
+// between its client's reads and its own steps. Under -timeout 0, where answered leaves the bus's
+// request wait and step guard and RequestTimeout bounds a bucket read, each of the three is put at
+// unreachable instead: armed on the wall clock, any of them could end a read the row holds before
+// the row's own step comes, on a runner paused past it, and so decide that order in the row's
+// place.
+func answeredToTheGiveUp(t *testing.T, options ...ConnectOption) []ConnectOption {
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		return append([]ConnectOption{WithStartHangGuard(unreachable), WithRequestWait(unreachable), WithBucketReadTimeout(unreachable)}, options...)
+	}
+	return answered(t, append([]ConnectOption{WithBucketReadTimeout(time.Until(end))}, options...)...)
 }
 
 // movedAtTheGiveUp is fake, for a client whose own clock (WithClock) a row holds or moves itself,

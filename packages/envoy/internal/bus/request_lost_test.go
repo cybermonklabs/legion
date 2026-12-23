@@ -391,9 +391,11 @@ func TestARoleReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T)
 // read to recordWait (GetRevisionFromLeader), but all answer a lost reply at the drop. A leader read
 // is a stream message get, `$JS.API.STREAM.MSG.GET.KV_<bucket>` (NewestFromLeader), whose answer
 // nats.go waits for on its shared response subscription. The bus ends that wait at the loss even
-// though nats.go leaves a bare request waiting out its bound. The read is GetFromLeader of a role's
-// claim on a handle opened on the client's connection; the relay drops its request, and the cut
-// comes once that request is out.
+// though nats.go leaves a bare request waiting out its bound. The read is NewestFromLeader of a
+// role's claim on a handle opened on the client's connection, called with no wait of the row's
+// around it, so its own answer is the one checked; the relay drops its request, and the cut comes
+// once that request is out. With the read's watch taken out (an unwatched JetStream context in
+// NewestFromLeader), the read waits out its context and the row fails at its RequireLost.
 func TestALeaderReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T) {
 	t.Parallel()
 	const (
@@ -419,19 +421,14 @@ func TestALeaderReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.
 	if _, err := kv.Put(role, []byte(claim)); err != nil {
 		t.Fatalf("write the claim the row reads: %v", err)
 	}
-	read := func(ctx context.Context) (nats.KeyValueEntry, bool, error) {
-		return BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, role) })
-	}
-
 	relay.RequireLost(t, client.Connection(), "a leader read", ErrRequestLostWithConnection, func(ctx context.Context) error {
-		_, _, err := read(ctx)
+		_, err := kv.NewestFromLeader(ctx, role)
 		return err
 	})
 
 	// The read made again on the connection that came back is answered.
-	ctx := testwait.Context(t)
-	if entry, answered, err := read(ctx); err != nil || !answered || string(entry.Value()) != claim {
-		t.Fatalf("the leader read again after the reconnect = %v, answered %t; want the claim", err, answered)
+	if entry, err := kv.NewestFromLeader(testwait.Context(t), role); err != nil || string(entry.Value()) != claim {
+		t.Fatalf("the leader read again after the reconnect = %v; want the claim", err)
 	}
 }
 
@@ -730,8 +727,9 @@ func TestAPullWhoseWatchReadTheDisconnectEndsAtTheDrop(t *testing.T) {
 	requireAnsweredBeforeTheReconnect(t, "the pull", answers, ErrSessionPullReconnected)
 }
 
-// A read made under a consumer lease must return its native reconnect refusal without admission
-// or a resend, so the caller can release the lease before waiting for the connection.
+// A read made under a consumer lease while its connection is down sends nothing and answers a
+// reconnect refusal at once, without admission or a resend, so the caller can release the lease
+// before waiting for the connection.
 func TestARequestWithoutAdmissionReturnsItsReconnectRefusalWithoutWaitingOrSending(t *testing.T) {
 	t.Parallel()
 	const durable = "without-admission"
@@ -755,7 +753,6 @@ func TestARequestWithoutAdmissionReturnsItsReconnectRefusalWithoutWaitingOrSendi
 	t.Cleanup(cancel)
 	waited := client.reconnectWaits.Load()
 	var calls atomic.Int64
-	var native error
 	returned := make(chan error, 1)
 	done := make(chan struct{})
 	t.Cleanup(func() {
@@ -767,15 +764,13 @@ func TestARequestWithoutAdmissionReturnsItsReconnectRefusalWithoutWaitingOrSendi
 		defer close(done)
 		_, err := RequestOnConnectionWithoutWait(ctx, client, func(call context.Context) (*nats.ConsumerInfo, error) {
 			calls.Add(1)
-			info, err := client.JS().ConsumerInfo(Stream, durable, nats.Context(call))
-			native = err
-			return info, err
+			return client.JS().ConsumerInfo(Stream, durable, nats.Context(call))
 		})
 		returned <- err
 	}()
 	err = testwait.Receive(t, "the no-admission read to refuse while its connection is still down", returned)
-	if !errors.Is(err, ErrReconnecting) || err != native || errors.Is(err, ErrRequestLostWithConnection) {
-		t.Fatalf("the no-admission read answered %v, native %v; want the unchanged reconnect refusal, not an in-flight loss", err, native)
+	if !errors.Is(err, ErrReconnecting) || !sentNothingWhileDown(ctx, err) || errors.Is(err, ErrRequestLostWithConnection) {
+		t.Fatalf("the no-admission read answered %v; want a reconnect refusal that sent nothing, not an in-flight loss", err)
 	}
 	if ctx.Err() != nil || conn.Status() != nats.RECONNECTING {
 		t.Fatalf("control: the caller ended (%v) or the connection returned (%s) before the read refused", ctx.Err(), conn.Status())
@@ -783,8 +778,8 @@ func TestARequestWithoutAdmissionReturnsItsReconnectRefusalWithoutWaitingOrSendi
 	if got := client.reconnectWaits.Load(); got != waited {
 		t.Fatalf("the no-admission read entered the reconnect wait: count %d, was %d", got, waited)
 	}
-	if got := calls.Load(); got != 1 {
-		t.Fatalf("the no-admission read invoked its request %d times, want one native refusal", got)
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("the no-admission read made its request %d times while its connection was down, want none", got)
 	}
 	if got := relay.Sent(); got != 0 {
 		t.Fatalf("the disconnected no-admission read sent %d requests, want none", got)
@@ -803,7 +798,7 @@ func TestARequestWithoutAdmissionKeepsItsWatchAcrossAReconnectBeforeSend(t *test
 	var hookConn atomic.Pointer[nats.Conn]
 	var cut sync.Once
 	client, err := Connect([]string{relay.URL()}, answered(t, WithStreamSubjectsRefresh(time.Hour),
-		withBeforeRequestSend(func() {
+		WithBeforeRequestSend(func() {
 			conn := hookConn.Load()
 			if conn == nil {
 				return

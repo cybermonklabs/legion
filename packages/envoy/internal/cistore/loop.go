@@ -133,16 +133,17 @@ const (
 // keepExpiry is the store's expiry sweep, which the summary loop starts and its context ends. It
 // reads the bucket's MaxAge (learnMaxAge) off the listener's start path, asking again each
 // expiryRetry until a read answers, and drops no row for its age until one has (Store.expired);
-// then each expirySweep it reads MaxAge again and drops every expired row (sweepExpired). A read
-// that fails is logged at WARN, and a MaxAge already read stays in force.
+// then each expirySweep it reads MaxAge again and drops every expired row (sweepExpired). Both
+// waits run on the store's clock (Store.clock). A read that fails is logged at WARN, and a MaxAge
+// already read stays in force.
 func (s *Store) keepExpiry(ctx context.Context) {
-	timer := time.NewTimer(0)
+	timer := s.clock.NewTimer(0)
 	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-timer.C:
+		case <-timer.C():
 		}
 		if err := s.learnMaxAge(); err != nil {
 			if s.maxAge.Load() == 0 {
@@ -778,7 +779,8 @@ const (
 // a role message is shown to have left the listener; a publication refused or failed logs no such
 // line. A mark that did not apply (MarkSettled, whose decline the stream leader's read confirmed)
 // logs `checks settlement not marked` at WARN: the claim it marks is gone, so another pass may
-// publish the head again.
+// publish the head again. A settlement NATS refuses at every attempt lets the claim go too, and
+// marks the record overflowed.
 func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha string, generation uint64, snapshot string, claimedAt int64, requested uint64, now int64) publishOutcome {
 	store := z.store
 	var claimID string
@@ -812,12 +814,20 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 	if err := pub.Publish(env); err != nil {
 		if errors.Is(err, bus.ErrRefused) {
 			// NATS refuses this settlement at every attempt, so the commit never settles from here: its
-			// record is marked overflowed, as one past its bounds is, and the refusal logged once.
+			// claim is let go and its record marked overflowed, as one past its bounds is, and the
+			// refusal logged once. The release comes first: no pass attempts an overflowed record, so
+			// none would let go a claim left on it, and its held line would name the claim for good;
+			// while the mark has not landed the record stays ready, and a later pass claims it again,
+			// is refused again and lets it go.
 			logger.Error("checks settlement refused",
 				slog.String("error", err.Error()),
 				slog.String("topic", env.Topic),
 				slog.String("sha", state.SHA),
 			)
+			if _, releaseErr := store.ReleaseClaim(key, state.Generation, claimID, claimedAt); releaseErr != nil {
+				logger.Warn("checks release failed", slog.String("error", releaseErr.Error()), slog.String("sha", state.SHA))
+				return publishEnded
+			}
 			if err := store.markOverflowed(key); err != nil {
 				logger.Warn("checks overflow not recorded", slog.String("error", err.Error()), slog.String("sha", state.SHA))
 			}

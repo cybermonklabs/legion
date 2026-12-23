@@ -393,14 +393,39 @@ func TestADrainStopsWhenTheRoleChangesHolderUnderIt(t *testing.T) {
 // a few dozen rather than roleKeepScanMax for each walk.
 func TestAHandoverWalksPastMoreExpiredCopiesThanItsIdleWalksAllow(t *testing.T) {
 	t.Parallel()
+	walkPastExpiredCopies(t, "kept-handover-expired", false)
+}
+
+// The same lane, where one copy is judged twice: the first copy names a sender session, so its
+// expiry ends with a dead letter, and the dead letter's first publish fails. That walk ends with
+// the copy's claim left, and the walk after the handover's pause takes the claim over and judges
+// the copy again, as a walk whose window ends inside a copy's writes, or whose write a lost
+// connection cut, does. A copy judged past the keep window is past it on any later judgement, so
+// the same copies are forwarded. The row wants the dead letter published twice, which only a
+// second judgement of the copy does, so it cannot pass without one.
+//
+// The control is a walk clock that counts its own reads and answers each read by its place in the
+// count rather than by the copy's age: the second judgement and the read of the claim's age move
+// the count, the last expired copies are judged fresh and forwarded, and the row fails at its
+// check of the forwards.
+func TestAHandoverWalksPastExpiredCopiesThoughOneIsJudgedTwice(t *testing.T) {
+	t.Parallel()
+	walkPastExpiredCopies(t, "kept-handover-expired-rejudged", true)
+}
+
+// walkPastExpiredCopies keeps more expired copies of role than a handover's idle walks read and a
+// few fresh ones behind them, hands the lane over, and wants the fresh ones forwarded, and only
+// they. With rejudge set, the first copy's dead letter fails its first publish, so that copy is
+// judged twice.
+func walkPastExpiredCopies(t *testing.T, role string, rejudge bool) {
+	t.Helper()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	const (
-		role    = "kept-handover-expired"
-		holder  = "ses_kept_handover_expired"
 		scan    = 4
 		expired = (roleKeepDrainIdleRounds + 1) * scan
 		fresh   = 3
 	)
+	holder := "ses_" + strings.ReplaceAll(role, "-", "_")
 	cfg := harness.config
 	cfg.keptScanMax = scan
 	var forwarded []string
@@ -408,36 +433,64 @@ func TestAHandoverWalksPastMoreExpiredCopiesThanItsIdleWalksAllow(t *testing.T) 
 		forwarded = append(forwarded, item.DedupeKey)
 		return nil
 	})
-	var want []string
-	for i := range expired + fresh {
-		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, fmt.Sprintf("kept-handover-expired-%04d", i))
-		if _, err := keepRoleMessage(cfg, role, item, bus.Keep{}); err != nil {
+	var letters atomic.Int32
+	if rejudge {
+		cfg.publishDeadLetter = func(context.Context, string, contracts.Envelope, string) error {
+			if letters.Add(1) == 1 {
+				return errors.New("the dead letter's first publish, which ends the walk that judged its copy")
+			}
+			return nil
+		}
+	}
+	ctx := testwait.Context(t)
+	key := func(i int) string { return fmt.Sprintf("%s-%04d", role, i) }
+	keep := func(i int) bus.StoredMessage {
+		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, key(i))
+		if rejudge && i == 0 {
+			item.SourceSession = holder + "_sender"
+		}
+		kept, err := keepRoleMessage(cfg, role, item, bus.Keep{})
+		if err != nil {
 			t.Fatalf("keep copy %d; the listener log says why:\n%s", i, harness.logs.String())
 		}
-		if i >= expired {
-			want = append(want, roleForwardDedupePrefix+item.DedupeKey)
+		stored, err := harness.client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
+		if err != nil || stored.Sequence != kept.sequence {
+			t.Fatalf("read copy %d back from role %s's kept lane: sequence %d, %v; want sequence %d", i, role, stored.Sequence, err, kept.sequence)
 		}
+		return stored
 	}
-	// The drain's clock, read once for each copy it judges and in the order the copies lie on the
-	// lane: the first expired of them are read as past the keep window, the rest as fresh. The
-	// age is the stream's own store time, which no caller may choose, so the clock moves rather
-	// than the copies aging.
-	judged := 0
-	now := func() time.Time {
-		judged++
-		if judged <= expired {
-			return time.Now().Add(roleKeepWindow + time.Minute)
-		}
-		return time.Now()
+	var lastExpired bus.StoredMessage
+	for i := range expired {
+		lastExpired = keep(i)
 	}
+	firstFresh := keep(expired)
+	want := []string{roleForwardDedupePrefix + key(expired)}
+	for i := expired + 1; i < expired+fresh; i++ {
+		keep(i)
+		want = append(want, roleForwardDedupePrefix+key(i))
+	}
+	// The age of a copy is the stream's own store time, which no caller may choose, so the clock
+	// moves rather than the copies aging. Every read of it is the end of the first fresh copy's
+	// keep window: each copy stored before that copy is past its own window then, and each copy
+	// from it on is inside its own, so every judgement of a copy reads the copy's own age however
+	// many times that copy is judged.
+	at := keptCopyDeadline(firstFresh)
+	if !keptCopyExpired(at, lastExpired) {
+		t.Fatalf("the stream stored the last expired copy at %s and the first fresh one at %s: no reading of the clock is past the first's keep window and inside the second's",
+			lastExpired.Time, firstFresh.Time)
+	}
+	now := func() time.Time { return at }
 	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
 
-	if err := drainKeptRole(testwait.Context(t), cfg, role, now); err != nil {
+	if err := drainKeptRole(ctx, cfg, role, now); err != nil {
 		t.Fatalf("drain role %s's kept lane: %v", role, err)
 	}
 
 	if !slices.Equal(forwarded, want) {
 		t.Fatalf("the handover forwarded %v, want the %d copies lying behind %d expired ones: %v", forwarded, fresh, expired, want)
+	}
+	if got := letters.Load(); rejudge && got != 2 {
+		t.Fatalf("the first copy's dead letter was published %d times, want 2: the first publish fails and ends its walk, and the next walk judges the copy again and publishes it once more", got)
 	}
 }
 
@@ -1126,4 +1179,161 @@ func TestAKeptLaneGuardStopsWaitingWhenTheHandoversContextEnds(t *testing.T) {
 			t.Fatalf("role %s's guard is free while its first hold still holds it", role)
 		}
 	})
+}
+
+// A shutdown made while a handover is under way ends the handover and waits for it to return, with
+// what it owes reported: the walk's forward ends with the context the set hands the handover
+// (roleKeepGuards.run), which the stop's end cancels (roleKeepGuards.end), and the stop's wait
+// (roleKeepGuards.await) returns only once the handover has, the refused copy's report run by then
+// (keptRoleGuard.letGo). The forward is held until its context ends, and then until the stop's
+// wait begins (roleKeepGuards.awaiting), so the handover is still running, whatever the machine's
+// pace, at every moment before that wait. Every wait of the row is bounded only by the test's
+// give-up.
+//
+// The controls are roleKeepGuards.run handing the handover a context the end does not cancel: the
+// forward is held for good, and the row fails at its check of the stop's wait; and the row's end
+// with no wait after it: nothing lets the forward go, the handover still runs, and the row fails
+// at its check that no handover runs.
+func TestAShutdownMidHandoverEndsItAndKeepsItsReports(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	cfg := harness.config
+	guards := newRoleKeepGuards()
+	cfg.roleKeepDrains = guards
+	const (
+		role   = "kept-shutdown-mid-handover"
+		holder = "ses_kept_shutdown_mid_handover"
+	)
+	refused := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-refused")
+	refused.Payload = `{"delivery":{"mode":"steer"}}`
+	for _, item := range []contracts.Envelope{refused, listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-1")} {
+		if _, err := keepRoleMessage(cfg, role, item, bus.Keep{}); err != nil {
+			t.Fatalf("keep %s; the listener log says why:\n%s", item.DedupeKey, harness.logs.String())
+		}
+	}
+	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: []string{"btw"}})
+	exceptions := subscribeRoleExceptions(t, harness.client.Conn, role)
+	forwarding, waiting := make(chan struct{}), make(chan struct{})
+	var entered sync.Once
+	letGo := sync.OnceFunc(func() { close(waiting) })
+	t.Cleanup(letGo)
+	guards.awaiting = letGo
+	cfg.forwardRole = func(ctx context.Context, _ string, _ contracts.Envelope, _ string, _ time.Duration, _ bus.Keep) (func() (bus.StoredAck, error), error) {
+		return func() (bus.StoredAck, error) {
+			entered.Do(func() { close(forwarding) })
+			<-ctx.Done()
+			<-waiting
+			return bus.StoredAck{}, ctx.Err()
+		}, nil
+	}
+
+	startHandover(cfg, role, runKeptRoleDrain)
+	testwait.Receive(t, "the walk's forward of the copy after the refused one", forwarding)
+	guards.end()
+	if !guards.await(testwait.Context(t)) {
+		t.Fatalf("the handover had not returned by the test's give-up after the stop ended it; log:\n%s", harness.logs.String())
+	}
+	assertDeliveryException(t, exceptions, refused, "delivery_failed")
+	guards.running.mu.Lock()
+	running := guards.running.n
+	guards.running.mu.Unlock()
+	if running != 0 {
+		t.Fatalf("the stop's wait returned with %d handovers still running", running)
+	}
+}
+
+// A kept copy the role's holder refuses for its delivery mode is reported - its line, its count
+// and its delivery_failed exception - before the copies that follow it on the lane are forwarded:
+// the walk owes the report once its cursor write has landed, and the handover runs it at once, off
+// the guard (keptRoleGuard.owe), while the walk goes on. The row holds the forward of the next copy
+// until the refusal's exception has gone out, bounded only by the test's give-up, and then reads
+// the order of the lines.
+//
+// The control is owe holding each report until the handover lets the guard go (letGo,
+// awaitReports): the exception does not go out while the next forward waits for it, and the row
+// fails at its check of that forward once the test's give-up has ended the wait.
+func TestAKeptCopysRefusalIsReportedBeforeTheForwardsThatFollowIt(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	cfg := harness.config
+	const (
+		role   = "kept-report-order"
+		holder = "ses_kept_report_order"
+	)
+	refused := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-refused")
+	refused.Payload = `{"delivery":{"mode":"steer"}}`
+	for _, item := range []contracts.Envelope{
+		refused,
+		listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-1"),
+		listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-2"),
+		listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-3"),
+	} {
+		if _, err := keepRoleMessage(cfg, role, item, bus.Keep{}); err != nil {
+			t.Fatalf("keep %s; the listener log says why:\n%s", item.DedupeKey, harness.logs.String())
+		}
+	}
+	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: []string{"btw"}})
+	exceptions := subscribeRoleExceptions(t, harness.client.Conn, role)
+	var (
+		first     sync.Once
+		reported  atomic.Bool
+		forwarded atomic.Int32
+	)
+	cfg.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error {
+		first.Do(func() {
+			if _, err := exceptions.NextMsgWithContext(testwait.Context(t)); err == nil {
+				reported.Store(true)
+			}
+		})
+		forwarded.Add(1)
+		return nil
+	})
+
+	err := drainKeptRole(testwait.Context(t), cfg, role, time.Now)
+	// The order is read first: a handover that held the report while its forward waited for it
+	// runs out the test's give-up there, and its answer says only that.
+	if !reported.Load() {
+		t.Fatalf("the refused copy's exception had not gone out when the next copy was forwarded, by the test's give-up (the handover answered %v); log:\n%s", err, harness.logs.String())
+	}
+	if err != nil {
+		t.Fatalf("the handover answered %v", err)
+	}
+	logs := harness.logs.String()
+	refusal := strings.Index(logs, keptRoleRefusalLines.modeUnadvertised)
+	forward := strings.Index(logs, "listener role forwarded")
+	if n := forwarded.Load(); refusal < 0 || forward < 0 || refusal > forward || n != 3 {
+		t.Fatalf("the refusal's line is at %d and the first forward's at %d, with %d copies forwarded; want the refusal first and 3 forwarded:\n%s", refusal, forward, n, logs)
+	}
+}
+
+// The reports a handover owes run as they are owed (keptRoleGuard.owe), with the guard still
+// held, so what the handover holds back does not grow with the copies its walks end: each of a
+// hundred reports runs before the next is owed. The wait for each is bounded only by the test's
+// give-up.
+//
+// The control is owe holding each report until the handover lets the guard go (letGo,
+// awaitReports): the first report never runs, and the row fails at its wait for it.
+func TestAHandoversReportsRunAsTheyAreOwed(t *testing.T) {
+	t.Parallel()
+	guard := newKeptRoleGuard(newRoleKeepGuards(), "kept-reports-as-owed", logging.New("test"), true)
+	for i := range 100 {
+		ran := make(chan struct{})
+		guard.owe(func() { close(ran) })
+		testwait.Receive(t, fmt.Sprintf("report %d to run before the next is owed", i), ran)
+	}
+	guard.awaitReports()
+}
+
+// subscribeRoleExceptions subscribes on conn to the exceptions of role's messages, and flushes the
+// subscription so none published after it returns is missed.
+func subscribeRoleExceptions(t *testing.T, conn *natsgo.Conn, role string) *natsgo.Subscription {
+	t.Helper()
+	exceptions, err := conn.SubscribeSync(bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + role)
+	if err != nil {
+		t.Fatalf("subscribe to role %s's exceptions: %v", role, err)
+	}
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the exception subscription: %v", err)
+	}
+	return exceptions
 }

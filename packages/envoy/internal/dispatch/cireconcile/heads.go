@@ -69,10 +69,12 @@ type Writer interface {
 }
 
 // headRecord, bucketMarks and headCarriage are what the Writer's ReadHead, ReadMarks and
-// CarriesHead answer (cistore's HeadRecord, Marks and Carriage), and the two functions below read
-// cistore's retirement outcomes and stream refusal. These boundary helpers keep cistore's package
-// import in heads.go beside Writer, so pass.go, start.go and verify.go stay inside the boundary
-// linter's allow list (packages/envoy/.golangci-boundaries.yml) without widening it.
+// CarriesHead answer (cistore's HeadRecord, Marks and Carriage), the functions below read
+// cistore's retirement outcomes and stream refusal, and underHeadLock marks the context of the
+// writes made under the lock of a pull request's head (bus.WithLockHeld). These boundary helpers
+// keep cistore's and bus's package imports in heads.go beside Writer, so pass.go, start.go and
+// verify.go stay inside the boundary linter's allow list (packages/envoy/.golangci-boundaries.yml)
+// without widening it.
 type (
 	headRecord   = cistore.HeadRecord
 	bucketMarks  = cistore.Marks
@@ -93,6 +95,10 @@ func retirementStopped(outcome cistore.Retirement) bool {
 
 func streamChanged(err error) bool {
 	return cistore.IsStreamChanged(err)
+}
+
+func underHeadLock(ctx context.Context) context.Context {
+	return bus.WithLockHeld(ctx)
 }
 
 // pullHead is one pull request's head, as a read takes it: the installation token and the shared
@@ -291,23 +297,29 @@ func (r *Reconciler) statusesUnread(ctx context.Context, head pullHead, cause er
 //
 // A head whose runs did not land is written nothing more: a completed suite or a status written
 // after it would re-arm a record that lacks the runs GitHub holds, and the listener would settle
-// the head on what the record held before.
-func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, answer headAnswer) (changedRecord, ok bool) {
-	changedRuns, runsOK := r.recordRuns(ctx, writer, head, answer.runs)
+// the head on what the record held before. Nor is anything written after a write that met its
+// connection down (connectionDown): every later write would meet it too, and down is that write's
+// answer, for the caller to write the head again once the connection is back (writeUnderHeadLock).
+func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, answer headAnswer) (changedRecord, ok bool, down error) {
+	changedRuns, runsOK, down := r.recordRuns(ctx, writer, head, answer.runs)
 	if !runsOK {
-		return changedRuns, false
+		return changedRuns, false, down
 	}
-	changedSuites, suitesOK := r.recordSuites(ctx, writer, head, answer.suites)
-	changedStatuses, statusesOK := r.recordStatuses(ctx, writer, head, answer.statuses)
-	return changedRuns || changedSuites || changedStatuses, suitesOK && statusesOK
+	changedSuites, suitesOK, down := r.recordSuites(ctx, writer, head, answer.suites)
+	if down != nil {
+		return changedRuns || changedSuites, false, down
+	}
+	changedStatuses, statusesOK, down := r.recordStatuses(ctx, writer, head, answer.statuses)
+	return changedRuns || changedSuites || changedStatuses, suitesOK && statusesOK, down
 }
 
 // recordStatuses writes each commit status GitHub answered whose state the record keeps. A pending
 // status maps to no observation (contracts.NormalizeStatusObservation) and is not recorded, so a
 // context that stays pending holds no head back. A status named legion-verdict is an
 // ordinary status, not a verdict check run. The store reports refused statuses as no
-// change and no error, so a write error here is one a later read can retry.
-func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pullHead, items []github.RepoStatus) (changedRecord, ok bool) {
+// change and no error, so a write error here is one a later read can retry. A write that met its
+// connection down ends the writes, and down is its answer (record).
+func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pullHead, items []github.RepoStatus) (changedRecord, ok bool, down error) {
 	ok = true
 	for i := range items {
 		observation, mapped := githubRepoStatusObservation(&items[i], head.owner, head.repo, head.number, head.sha)
@@ -316,15 +328,18 @@ func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pul
 		}
 		changed, err := writer.RecordStatus(ctx, observation)
 		if err != nil {
-			ok = false
 			r.Logger.Warn("ci reconcile did not record a commit status",
 				"context", observation.Context, "repository", head.repository(),
 				"pr", head.number, "sha", head.sha, "error", err)
+			if down := connectionDown(err); down != nil {
+				return changedRecord, false, down
+			}
+			ok = false
 			continue
 		}
 		changedRecord = changedRecord || changed
 	}
-	return changedRecord, ok
+	return changedRecord, ok, nil
 }
 
 // recordRuns writes every check run GitHub answered, finished or not, in one write of the head's
@@ -342,8 +357,8 @@ func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pul
 // one beside it, or the finished runs without the unfinished ones -- which the listener would
 // settle as a head greener, or further along, than GitHub holds it. A write past the record's
 // bound is refused whole, and cistore writes the record marked Overflowed, so the head never
-// settles (refused).
-func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHead, items []github.CheckRun) (changedRecord, ok bool) {
+// settles (refused). down is the write's answer where it met its connection down (record).
+func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHead, items []github.CheckRun) (changedRecord, ok bool, down error) {
 	runs := make([]contracts.CIObservation, 0, len(items))
 	for i := range items {
 		observation, mapped := githubCheckRunObservation(&items[i], head.owner, head.repo, head.number)
@@ -353,22 +368,23 @@ func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHea
 		runs = append(runs, observation)
 	}
 	if len(runs) == 0 {
-		return false, true
+		return false, true, nil
 	}
 	changed, err := writer.RecordRuns(ctx, runs)
 	if err != nil {
 		r.Logger.Warn("ci reconcile did not record the check runs of a head",
 			"runs", len(runs), "repository", head.repository(),
 			"pr", head.number, "sha", head.sha, "error", err)
-		return false, refused(err)
+		return false, refused(err), connectionDown(err)
 	}
-	return changed, true
+	return changed, true, nil
 }
 
 // recordSuites writes completed suites whose App can hold a head. An unfinished suite already
 // holds the head (suiteHolds). Suites of other Apps add no CI result, and recording one on
-// completion would re-arm a settled head. Check runs themselves still come from every App.
-func (r *Reconciler) recordSuites(ctx context.Context, writer Writer, head pullHead, items []github.CheckSuite) (changedRecord, ok bool) {
+// completion would re-arm a settled head. Check runs themselves still come from every App. A write
+// that met its connection down ends the writes, and down is its answer (record).
+func (r *Reconciler) recordSuites(ctx context.Context, writer Writer, head pullHead, items []github.CheckSuite) (changedRecord, ok bool, down error) {
 	ok = true
 	for i := range items {
 		observation, mapped := githubCheckSuiteObservation(&items[i], head.owner, head.repo, head.number)
@@ -378,17 +394,20 @@ func (r *Reconciler) recordSuites(ctx context.Context, writer Writer, head pullH
 		}
 		changed, err := writer.RecordSuite(ctx, observation)
 		if err != nil {
-			if !refused(err) {
-				ok = false
-			}
 			r.Logger.Warn("ci reconcile did not record a check suite",
 				"suite", observation.SuiteID, "repository", head.repository(),
 				"pr", head.number, "sha", head.sha, "error", err)
+			if down := connectionDown(err); down != nil {
+				return changedRecord, false, down
+			}
+			if !refused(err) {
+				ok = false
+			}
 			continue
 		}
 		changedRecord = changedRecord || changed
 	}
-	return changedRecord, ok
+	return changedRecord, ok, nil
 }
 
 // recordVerdict applies the App rule to check runs, not commit statuses.
@@ -423,6 +442,16 @@ func (r *Reconciler) recordVerdict(observation contracts.CIObservation, head pul
 // no error, and records nothing of it.
 func refused(err error) bool {
 	return errors.Is(err, bus.ErrTooLarge)
+}
+
+// connectionDown is err when it is a write that met its connection down: one the connection's loss
+// cut off (bus.ErrRequestLostWithConnection), or one nats.go refused while it reconnected the
+// connection (bus.ErrReconnecting), which sent nothing. It is nil for any other err.
+func connectionDown(err error) error {
+	if errors.Is(err, bus.ErrRequestLostWithConnection) || errors.Is(err, bus.ErrReconnecting) {
+		return err
+	}
+	return nil
 }
 
 func githubCheckRunObservation(run *github.CheckRun, owner, repo, number string) (contracts.CIObservation, bool) {

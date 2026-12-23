@@ -106,16 +106,20 @@ func (r *edgeRig) heals(t *testing.T, token, sessionID string, standIn *sessionS
 	return frames[0].seq
 }
 
-// relayStops is how many relay runs of sessionID have stopped: each run that loses its session
-// while it holds a pull writes one hand-over line, whatever the reason (sessionRelays.handOver).
+// relayStops is how many relay runs of sessionID have stopped having given the server back every
+// message they held: each run that loses its session while it holds a pull writes one hand-over
+// line, whatever the reason (sessionRelays.handOver), and the whole line only after its detach
+// has taken the pull's subscription away, so no delivery can still reach that pull.
 func (r *edgeRig) relayStops(sessionID string) int {
+	gone, _ := relayHandOverLines(relayCancelSessionGone)
+	other, _ := relayHandOverLines(relayCancelBindingLost)
 	stops := 0
 	for line := range strings.SplitSeq(r.harness.logs.String(), "\n") {
 		var record map[string]any
 		if json.Unmarshal([]byte(line), &record) != nil || record["session_id"] != sessionID {
 			continue
 		}
-		if message, _ := record["msg"].(string); strings.HasPrefix(message, "session relay stopped;") {
+		if message, _ := record["msg"].(string); message == gone || message == other {
 			stops++
 		}
 	}

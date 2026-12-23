@@ -170,8 +170,8 @@ func TestARegistrationEarnsAPausedRelayOneProbe(t *testing.T) {
 // A registration that follows a new topic while the relay is paused changes the messages between
 // the ack floor and the probe, so it takes the full restart rather than the probe. The followed
 // topic's message here was stored above the floor and below e1, before the session followed it:
-// a probe would send e1 ahead of it. The restart at the floor, on a consumer created again there,
-// sends it first, then e1 and e2, in stream order.
+// a probe would send e1 ahead of it. The restart RESETs the consumer to its floor and sends the
+// followed message first, then e1 and e2, in stream order, without replacing the consumer.
 func TestARegistrationThatFollowsATopicDuringAPauseRestartsAtTheAckFloor(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_follows_in_probe"
@@ -186,9 +186,7 @@ func TestARegistrationThatFollowsATopicDuringAPauseRestartsAtTheAckFloor(t *test
 
 	requireFrames(t, silent.receive(t, 1), followed)
 	requireFrames(t, silent.receive(t, 2), e1, e2)
-	if after := rig.sessionConsumer(t, sessionID); after.Name == before.Name && after.Created.Equal(before.Created) {
-		t.Fatalf("a registration that followed %s kept consumer %s (created %s) rather than restarting it at its ack floor", topic, before.Name, before.Created)
-	}
+	requireSameConsumer(t, "a restart after following a topic during the pause", before, rig.sessionConsumer(t, sessionID))
 	requireRewinds(t, rig, sessionID, "wake_filter_changed")
 }
 

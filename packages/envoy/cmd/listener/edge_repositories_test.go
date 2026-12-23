@@ -291,9 +291,8 @@ func awaitEdgeAckOnFirstDelivery(t *testing.T, rig *edgeRig, sessionID string, s
 // delivered - the session's done for a frame, the relay's own for a GitHub event it withheld - and
 // then for the consumer's stored state (awaitSessionConsumerStored), before a row's registration
 // under a new delivery epoch restarts the relay at the ack floor. A restart that finds a delivery
-// still awaiting its ack deletes the consumer and creates it again at the floor, which sends the
-// withheld event once more, and a delete that soon after a delivery or an ack can meet the
-// consumer's state write still under way, which fails the create.
+// still awaiting its ack resets the consumer to the floor (bus.SessionConsumers.RestartAtFloor),
+// which sends the withheld event once more.
 func awaitConsumerSettled(t *testing.T, rig *edgeRig, sessionID string) {
 	t.Helper()
 	info, err := rig.consumers.Info(t.Context(), sessionID)
@@ -744,13 +743,20 @@ type givenBackEvent struct {
 // shortenEdgeNakLadder speeds up server redelivery without setting a limit on any wait.
 func shortenEdgeNakLadder(relay *sessionRelays) { relay.nakDelay = 20 * time.Millisecond }
 
-// watchEdgeNaks watches the relay's ACKs and NAKs without answering them. A marker on the relay's
+// watchEdgeNaks watches the relay's ACKs and NAKs without answering them, on the listener's main
+// connection (watchEdgeNaksOn).
+func watchEdgeNaks(t *testing.T, rig *edgeRig, sessionID string) (requireNakChain, requireAck func(uint64, uint64)) {
+	t.Helper()
+	return watchEdgeNaksOn(t, rig, rig.harness.client.Conn, sessionID)
+}
+
+// watchEdgeNaksOn watches the relay's ACKs and NAKs on conn without answering them: a row that cuts
+// the listener's main connection watches on a connection of its own. A marker on the relay's
 // connection follows every acknowledgment the relay has already sent. When the marker reaches
 // the observer, those acknowledgments are queued there, so a missing one fails without waiting
 // for redelivery.
-func watchEdgeNaks(t *testing.T, rig *edgeRig, sessionID string) (requireNakChain, requireAck func(uint64, uint64)) {
+func watchEdgeNaksOn(t *testing.T, rig *edgeRig, conn *natsgo.Conn, sessionID string) (requireNakChain, requireAck func(uint64, uint64)) {
 	t.Helper()
-	conn := rig.harness.client.Conn
 	name, _ := bus.SessionConsumerName(sessionID)
 	acks, err := conn.SubscribeSync("$JS.ACK." + bus.Stream + "." + name + ".>")
 	if err != nil {

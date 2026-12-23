@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The Envoy listener's self-health monitor no longer rebuilds over a copied bucket that is deleted
+  between a tick's read of the copied buckets and its check of the caches. When a cache's check
+  finds its bucket's stream missing, the tick now reads the copied buckets again. When that read
+  finds a cache's bucket missing, the tick reports the missing bucket, which the monitor never
+  rebuilds, and logs the bucket-missing ERROR line the alarm pages on. Before, the tick took the
+  missing stream for a fault that a rebuild repairs: the rebuild read every other cache again,
+  could not open the missing bucket, and logged `self-health rebuild failed` at ERROR.
+time: 2026-12-22T11:07:37Z
+custom:
+    Issue: INFRA-8447

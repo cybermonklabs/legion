@@ -618,7 +618,7 @@ func TestRestartAtFloorNeverDeliversWhatTheStreamHeldBeforeTheConsumer(t *testin
 	}
 	var start SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		start, err = consumers.RestartAtFloor(ctx, session, filters)
+		start, err = consumers.RestartAtFloor(ctx, session, filters, SessionFence{})
 		return err
 	}); err != nil {
 		t.Fatalf("restart at floor: %v", err)
@@ -646,7 +646,7 @@ func TestRestartAtFloorNeverDeliversWhatTheStreamHeldBeforeTheConsumer(t *testin
 	}
 	waitForStoredState(t, owner, session)
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		start, err = consumers.RestartAtFloor(ctx, session, filters)
+		start, err = consumers.RestartAtFloor(ctx, session, filters, SessionFence{})
 		return err
 	}); err != nil {
 		t.Fatalf("restart at floor: %v", err)
@@ -671,7 +671,7 @@ func TestRestartAtFloorNeverDeliversWhatTheStreamHeldBeforeTheConsumer(t *testin
 	again.Stop()
 	waitForAckFloor(t, consumers, session, marker.StreamSeq)
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		start, err = consumers.RestartAtFloor(ctx, session, filters)
+		start, err = consumers.RestartAtFloor(ctx, session, filters, SessionFence{})
 		return err
 	}); err != nil || start.StartSeq != marker.StreamSeq+1 {
 		t.Fatalf("RestartAtFloor with everything acked = %+v, %v; want a start at %d, right after the marker, the last delivery", start, err, marker.StreamSeq+1)
@@ -740,7 +740,7 @@ func TestRestartAtFloorRedeliversTheUnackedInStreamOrder(t *testing.T) {
 
 	var start SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		start, err = consumers.RestartAtFloor(ctx, session, filters)
+		start, err = consumers.RestartAtFloor(ctx, session, filters, SessionFence{})
 		return err
 	}); err != nil {
 		t.Fatalf("restart at floor: %v", err)
@@ -800,7 +800,7 @@ func TestRestartAtFloorWithNothingAwaitingAnAckKeepsTheConsumer(t *testing.T) {
 	followed := []string{agent, "notifications.github.o.r.>"}
 	var start SessionConsumerStart
 	err := madeAgainOnceBack(ctx, func() (err error) {
-		start, err = consumers.RestartAtFloor(ctx, session, followed)
+		start, err = consumers.RestartAtFloor(ctx, session, followed, SessionFence{})
 		return err
 	})
 	consumers.SetCreateFault(nil)
@@ -839,15 +839,13 @@ func TestRestartAtFloorWithNothingAwaitingAnAckKeepsTheConsumer(t *testing.T) {
 	requireMarkerNext(t, owner, again, agent)
 }
 
-// A restart of a consumer with a message awaiting an ack still deletes and creates it at the floor:
-// the consumer is a new one, and it delivers the unacked message again, then the next, in stream
-// order, and nothing more ahead of a marker stored after them (requireMarkerNext). The restart
-// waits until the delivery is in the consumer's state file (waitForStoredState), and until then
-// the delete could race the server's own write of it. Both consumers carry an ack wait past the
-// test binary's deadline (pastTheDeadline, checked by requireAckWait), so the deliveries the row
-// holds unacked come again only by the restart, and not ahead of the marker however long the
-// machine takes.
-func TestRestartAtFloorWithAMessageAwaitingAnAckCreatesTheConsumerAgain(t *testing.T) {
+// A restart of a consumer with a message awaiting an ack resets it to its floor and keeps it: the
+// consumer keeps its creation time, and it delivers the unacked message again with a delivery
+// count of 1, then the next, in stream order, and nothing more ahead of a marker stored after them
+// (requireMarkerNext). The consumer carries an ack wait past the test binary's deadline
+// (pastTheDeadline, checked by requireAckWait), so the delivery the row holds unacked comes again
+// only by the restart, and not ahead of the marker however long the machine takes.
+func TestRestartAtFloorWithAMessageAwaitingAnAckResetsTheConsumer(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
 	ctx := testwait.Context(t)
@@ -876,16 +874,15 @@ func TestRestartAtFloorWithAMessageAwaitingAnAckCreatesTheConsumerAgain(t *testi
 		t.Fatalf("the consumer has %d awaiting an ack, want the held message", before.NumAckPending)
 	}
 
-	waitForStoredState(t, owner, session)
 	var start SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		start, err = consumers.RestartAtFloor(ctx, session, []string{agent})
+		start, err = consumers.RestartAtFloor(ctx, session, []string{agent}, SessionFence{})
 		return err
 	}); err != nil {
 		t.Fatalf("restart at floor: %v", err)
 	}
-	if start != (SessionConsumerStart{Name: fixedName(t, session), CreatedAt: consumerCreatedAt(t, consumers, session), Created: true, StartSeq: held, StreamID: streamIDOf(t, consumers)}) {
-		t.Fatalf("RestartAtFloor with a message awaiting an ack = %+v, want the consumer created again at %d", start, held)
+	if start != (SessionConsumerStart{Name: fixedName(t, session), CreatedAt: consumerCreatedAt(t, consumers, session), StartSeq: held, AckFloor: held - 1, StreamID: streamIDOf(t, consumers)}) {
+		t.Fatalf("RestartAtFloor with a message awaiting an ack = %+v, want the consumer kept and reset to %d", start, held)
 	}
 	var after *jetstream.ConsumerInfo
 	if err := madeAgainOnceBack(ctx, func() (err error) {
@@ -894,15 +891,15 @@ func TestRestartAtFloorWithAMessageAwaitingAnAckCreatesTheConsumerAgain(t *testi
 	}); err != nil {
 		t.Fatalf("info after the restart: %v", err)
 	}
-	if after.Created.Equal(before.Created) {
-		t.Fatalf("the consumer created at %s was kept, want it created again", before.Created)
+	if !after.Created.Equal(before.Created) {
+		t.Fatalf("the consumer created at %s was created again at %s, want it kept", before.Created, after.Created)
 	}
 	requireAckWait(t, consumers, session, consumers.ackWait)
 	later := publishStored(t, owner, agent, "later")
 	again := pullSession(t, consumers, session)
 	for _, want := range []uint64{held, later} {
-		if msg := next(t, again); msg.StreamSeq != want {
-			t.Fatalf("after the restart got seq %d, want %d", msg.StreamSeq, want)
+		if msg := next(t, again); msg.StreamSeq != want || msg.Delivered != 1 {
+			t.Fatalf("after the restart got seq %d as delivery %d, want %d as delivery 1", msg.StreamSeq, msg.Delivered, want)
 		}
 	}
 	requireMarkerNext(t, owner, again, agent)
@@ -937,10 +934,10 @@ func TestRestartAtFloorWithAMessageAwaitingAnAckCreatesTheConsumerAgain(t *testi
 // again and puts the message back on the redelivery queue without delivering it (5532-5548). So
 // across the ack waits the reading does not move, and a delivery there is one made while no pull
 // had interest, as a Stop that left the pull's interest in place makes; and the next pull is
-// handed the message as exactly one delivery more than the reading. Last, after the restart, the
-// consumer created again can deliver the message nobody answered once more on its own ack wait
-// before it delivers the acked one; the row skips such a redelivery, since no product defect makes
-// it.
+// handed the message as exactly one delivery more than the reading. Last, after the restart, which
+// resets the consumer to its floor, the consumer can deliver the message nobody answered once more
+// on its own ack wait before it delivers the acked one; the row skips such a redelivery, since no
+// product defect makes it.
 func TestAMessageWhoseAckWaitPassedStillAwaitsAnAck(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -1044,16 +1041,15 @@ func TestAMessageWhoseAckWaitPassedStillAwaitsAnAck(t *testing.T) {
 		t.Fatalf("ackFloor reads %d after the later ack, want %d, the sequence before the message nobody answered", floor, unanswered-1)
 	}
 
-	waitForStoredState(t, owner, session)
 	var start SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		start, err = consumers.RestartAtFloor(ctx, session, filters)
+		start, err = consumers.RestartAtFloor(ctx, session, filters, SessionFence{})
 		return err
 	}); err != nil {
 		t.Fatalf("restart at floor: %v", err)
 	}
-	if !start.Created || start.StartSeq != unanswered {
-		t.Fatalf("RestartAtFloor = %+v, want the consumer created again at %d, the message nobody answered", start, unanswered)
+	if start.Created || start.StartSeq != unanswered {
+		t.Fatalf("RestartAtFloor = %+v, want the consumer kept and reset to %d, the message nobody answered", start, unanswered)
 	}
 	restarted := pullSession(t, consumers, session)
 	if msg := next(t, restarted); msg.StreamSeq != unanswered || msg.Delivered != 1 {
@@ -1062,8 +1058,8 @@ func TestAMessageWhoseAckWaitPassedStillAwaitsAnAck(t *testing.T) {
 	for {
 		msg := next(t, restarted)
 		if msg.StreamSeq == unanswered && msg.Delivered > 1 {
-			// The consumer created again delivered it once more on its own ack wait before it
-			// delivered the acked one; no product defect makes that.
+			// The consumer, reset, delivered it once more on its own ack wait before it delivered
+			// the acked one; no product defect makes that.
 			continue
 		}
 		if msg.StreamSeq != later || msg.Delivered != 1 {
@@ -1182,7 +1178,7 @@ func TestAStartBelowTheStreamsFirstSequenceIsAGap(t *testing.T) {
 	}
 	var start SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		start, err = consumers.RestartAtFloor(ctx, session, []string{agent})
+		start, err = consumers.RestartAtFloor(ctx, session, []string{agent}, SessionFence{})
 		return err
 	}); err != nil {
 		t.Fatalf("restart at floor: %v", err)
@@ -1244,7 +1240,7 @@ func TestRestartsAtOnceReportEachGap(t *testing.T) {
 	for i := range ids {
 		wg.Go(func() {
 			errs[i] = madeAgainOnceBack(ctx, func() (err error) {
-				starts[i], err = consumers.RestartAtFloor(ctx, ids[i], []string{contracts.LegacyAgentSubject(ids[i])})
+				starts[i], err = consumers.RestartAtFloor(ctx, ids[i], []string{contracts.LegacyAgentSubject(ids[i])}, SessionFence{})
 				return err
 			})
 		})
@@ -2299,7 +2295,7 @@ func TestSessionsWithoutAConsumer(t *testing.T) {
 		t.Fatalf("info of a session with no consumer = %v, want ErrSessionConsumerNotFound", err)
 	}
 	if err := madeAgainOnceBack(ctx, func() error {
-		_, err := consumers.RestartAtFloor(ctx, "ses_absent", []string{contracts.LegacyAgentSubject("ses_absent")})
+		_, err := consumers.RestartAtFloor(ctx, "ses_absent", []string{contracts.LegacyAgentSubject("ses_absent")}, SessionFence{})
 		return err
 	}); !errors.Is(err, ErrSessionConsumerNotFound) {
 		t.Fatalf("RestartAtFloor of a missing consumer = %v, want ErrSessionConsumerNotFound", err)
@@ -3633,43 +3629,34 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 	})
 }
 
-// A restart whose create faulted leaves the consumer's pending start behind, and every later call
-// would create the consumer there whatever it was asked for. Delete drops it, recording the floor
-// before it on the session's resume lane, so the next registration creates the consumer from that
-// record rather than from the pending start of a restart of a session that has since ended: its
-// resume point past the floor is lowered to the floor plus one (create), which hands the session
-// everything the dropped start held.
+// A repair of a consumer past the stream's end whose create faulted leaves the consumer's pending
+// start behind, and every later call would create the consumer there whatever it was asked for.
+// Delete drops it, recording the floor before it on the session's resume lane, the sequence before
+// the stream's first where that floor is past the end (recordResumeFloorAt), so the next
+// registration creates the consumer from that record rather than from the pending start of a
+// restart of a session that has since ended: its resume point past the floor is lowered to the
+// floor plus one (create), which hands the session everything the stream holds. The consumer is
+// past the end as an earlier build created one (createAsAnEarlierBuild), the one restart that
+// still deletes and creates (repairPastEnd).
 func TestDeleteAfterAFaultedRestartLeavesNoPendingStart(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
 	ctx := testwait.Context(t)
 	const session = "ses_delete_pending"
 	agent := contracts.LegacyAgentSubject(session)
-	if err := madeAgainOnceBack(ctx, func() error {
-		_, err := consumers.Ensure(ctx, session, []string{agent}, 0)
-		return err
-	}); err != nil {
-		t.Fatalf("ensure: %v", err)
-	}
 	held := publishStored(t, owner, agent, "held")
-	pull := pullSession(t, consumers, session)
-	if msg := next(t, pull); msg.StreamSeq != held {
-		t.Fatalf("first message = %d, want %d", msg.StreamSeq, held)
-	}
-	pull.Stop()
-	waitForAckPending(t, consumers, session, 1)
-	waitForStoredState(t, owner, session)
+	lastSeq := createAsAnEarlierBuild(t, consumers, session, []string{agent}, 3)
 
 	consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })
 	if err := madeAgainOnceBack(ctx, func() error {
-		_, err := consumers.RestartAtFloor(ctx, session, []string{agent})
+		_, err := consumers.RestartAtFloor(ctx, session, []string{agent}, SessionFence{})
 		return err
 	}); err == nil {
 		t.Fatal("RestartAtFloor whose create faulted reported no error")
 	}
 	consumers.SetCreateFault(nil)
-	if start, ok := consumers.pendingStart("s-" + session); !ok || start != held {
-		t.Fatalf("the pending start after the faulted create = %d, %t; want %d", start, ok, held)
+	if start, ok := consumers.pendingStart("s-" + session); !ok || start != lastSeq+3 {
+		t.Fatalf("the pending start after the faulted create = %d, %t; want %d", start, ok, lastSeq+3)
 	}
 
 	if err := madeAgainOnceBack(ctx, func() error {
@@ -3966,58 +3953,38 @@ func TestADeleteFromListedInfoRecordsAndAnswersThatInfosFloor(t *testing.T) {
 	}
 }
 
-// A delete that finds no consumer finds one a restart deleted and did not create again
-// (RestartAtFloor), and the pending start that restart left is the only position anyone holds
-// for the session. So the delete records the sequence before it on the resume lane before it
-// drops that start: dropping it with nothing recorded would leave the session's position
+// A delete that finds no consumer finds one a repair of a consumer past the stream's end deleted
+// and did not create again (RestartAtFloor, repairPastEnd), and the pending start that repair left
+// is the only position anyone holds for the session. So the delete records the sequence before it
+// on the resume lane before it drops that start, the sequence before the stream's first since that
+// start is past the end: dropping it with nothing recorded would leave the session's position
 // nowhere, and the next registration would create its consumer at the stream's end, past every
-// message stored since the floor. The floor it answers is that same sequence, so the caller
-// that gives the consumer back gives it back there, and the consumer created from that record
-// hands over what was stored since it and then a marker stored after them (requireMarkerNext). A
-// session that never had a consumer has no position to record, and that delete is still no
-// error, writes nothing and answers 0.
+// message stored since. The floor it answers is that same sequence, so the caller that gives the
+// consumer back gives it back there, and the consumer created from that record hands over what the
+// stream holds and then a marker stored after it (requireMarkerNext). A session that never had a
+// consumer has no position to record, and that delete is still no error, writes nothing and
+// answers 0.
 func TestADeleteThatFindsNoConsumerRecordsThePendingStartItDrops(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
 	ctx := testwait.Context(t)
 	const session = "ses_delete_missing"
 	agent := contracts.LegacyAgentSubject(session)
-	if err := madeAgainOnceBack(ctx, func() error {
-		_, err := consumers.Ensure(ctx, session, []string{agent}, 0)
-		return err
-	}); err != nil {
-		t.Fatalf("ensure: %v", err)
-	}
-	acked := publishStored(t, owner, agent, "acked")
 	held := publishStored(t, owner, agent, "held")
-	pull := pullSession(t, consumers, session)
-	first := next(t, pull)
-	if first.StreamSeq != acked {
-		t.Fatalf("first message = %d, want %d", first.StreamSeq, acked)
-	}
-	if err := first.Ack(); err != nil {
-		t.Fatalf("ack: %v", err)
-	}
-	if msg := next(t, pull); msg.StreamSeq != held {
-		t.Fatalf("second message = %d, want %d left unacked", msg.StreamSeq, held)
-	}
-	pull.Stop()
-	waitForAckPending(t, consumers, session, 1)
-	waitForAckFloor(t, consumers, session, acked)
-	waitForStoredState(t, owner, session)
+	lastSeq := createAsAnEarlierBuild(t, consumers, session, []string{agent}, 3)
 
-	// A restart whose create faults leaves the consumer deleted and its start pending, which is
+	// A repair whose create faults leaves the consumer deleted and its start pending, which is
 	// the state a listener killed between the two is in when the sweep reaches that session.
 	consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })
 	if err := madeAgainOnceBack(ctx, func() error {
-		_, err := consumers.RestartAtFloor(ctx, session, []string{agent})
+		_, err := consumers.RestartAtFloor(ctx, session, []string{agent}, SessionFence{})
 		return err
 	}); err == nil {
 		t.Fatal("RestartAtFloor whose create faulted reported no error")
 	}
 	consumers.SetCreateFault(nil)
-	if start, ok := consumers.pendingStart("s-" + session); !ok || start != held {
-		t.Fatalf("the pending start after the faulted create = %d, %t; want %d", start, ok, held)
+	if start, ok := consumers.pendingStart("s-" + session); !ok || start != lastSeq+3 {
+		t.Fatalf("the pending start after the faulted create = %d, %t; want %d", start, ok, lastSeq+3)
 	}
 	if err := madeAgainOnceBack(ctx, func() error {
 		_, err := consumers.Info(ctx, session)
@@ -4031,7 +3998,7 @@ func TestADeleteThatFindsNoConsumerRecordsThePendingStartItDrops(t *testing.T) {
 		deleted, err = consumers.Delete(ctx, session, nil)
 		return err
 	}); err != nil || deleted != held-1 {
-		t.Fatalf("a delete that found no consumer = %d, %v; want the floor %d it recorded, the sequence before the pending start it dropped", deleted, err, held-1)
+		t.Fatalf("a delete that found no consumer = %d, %v; want the floor %d it recorded, the sequence before the stream's first, since the pending start it dropped is past the end", deleted, err, held-1)
 	}
 	streamID := streamIDOf(t, consumers)
 	var floor uint64
@@ -4051,7 +4018,7 @@ func TestADeleteThatFindsNoConsumerRecordsThePendingStartItDrops(t *testing.T) {
 		start, err = consumers.Ensure(ctx, session, []string{agent}, 0)
 		return err
 	}); err != nil || !start.Created || start.StartSeq != held {
-		t.Fatalf("Ensure after the delete = %+v, %v; want the consumer created at %d, the sequence after the recorded floor", start, err, held)
+		t.Fatalf("Ensure after the delete = %+v, %v; want the consumer created at %d, the sequence after the recorded floor, the stream's first", start, err, held)
 	}
 	again := pullSession(t, consumers, session)
 	for _, want := range []uint64{held, away} {
@@ -4218,12 +4185,14 @@ func TestGitHubWildcardNarrowingCountsOnlyNamedKindsPassedOver(t *testing.T) {
 // A narrowing whose count of passed-over messages loses its connection before the counting
 // consumer's create is sent returns that loss, unsent, and changes nothing, through each call
 // that narrows a session consumer's filter: the filter update (update), the fixed mode's restart
-// at the ack floor (restartAtFloor) and the fresh mode's (freshRestartAtFloor). Each row cuts the
+// at the ack floor (RestartAtFloor) and the fresh mode's (freshRestartAtFloor). Each row cuts the
 // connection just before the create sends, reads the loss as the create's, reads the session's
 // consumer unchanged and no report made, and once the connection is back makes the same call
 // again, as its caller's retry does: the filter is narrowed and both messages on the dropped
 // subject are reported once. The restart rows leave the messages unacknowledged, so the restart
-// replaces the consumer rather than keep it.
+// resets the consumer rather than keep it, and counts what it passes over from its own read of
+// the consumer before its RESET (resetAtFloor): the cut is armed at that read, and the count's
+// create is the second request after it.
 //
 // The control is pendingOn answering a lost create as 0 again: the narrowing goes on and fails
 // at a later request on the down connection, or reports a count without the dropped subject, and
@@ -4264,7 +4233,7 @@ func TestAPassedOverCountKeepsAnUnsentConnectionLoss(t *testing.T) {
 			var sendsUntilCut atomic.Int32
 			// The restart rows' pulls run on a held clock (WithPullClock), so no stall judged on the
 			// machine's clock ends them.
-			options := answered(t, WithStreamSubjectsRefresh(time.Hour), WithPullClock(clocktest.Held()), withBeforeRequestSend(func() {
+			options := answered(t, WithStreamSubjectsRefresh(time.Hour), WithPullClock(clocktest.Held()), WithBeforeRequestSend(func() {
 				if sendsUntilCut.Add(-1) != 0 {
 					return
 				}
@@ -4315,19 +4284,19 @@ func TestAPassedOverCountKeepsAnUnsentConnectionLoss(t *testing.T) {
 			filters := SessionConsumerFilters([]string{agent})
 			call := func() error {
 				if row.fresh {
-					_, err := consumers.freshRestartAtFloor(ctx, session, []string{agent}, false)
+					_, err := consumers.freshRestartAtFloor(ctx, session, []string{agent}, SessionFence{})
 					return err
 				}
 				if row.restart {
-					_, err := consumers.restartAtFloor(ctx, session, []string{agent}, false)
+					_, err := consumers.RestartAtFloor(ctx, session, []string{agent}, SessionFence{})
 					return err
 				}
 				_, err := consumers.update(ctx, session, start.Name, info, filters)
 				return err
 			}
 			if row.restart {
-				if mayKeepAtFloor(info, false) {
-					t.Fatal("the restart would keep the consumer, want its unacknowledged messages to require a replacement")
+				if info.NumAckPending == 0 {
+					t.Fatal("the restart would keep the consumer, want its unacknowledged messages to require a reset")
 				}
 				streamRequests := make(chan *nats.Msg, 1)
 				if _, err := observer.ChanSubscribe("$JS.API.STREAM.INFO."+Stream, streamRequests); err != nil {

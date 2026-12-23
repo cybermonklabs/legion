@@ -97,21 +97,22 @@ func ciGet(key string) string {
 	return "$JS.API.DIRECT.GET.KV_" + bus.CIStateBucket + "." + ciWrites + key
 }
 
-// Every bucket call of the CI store and of Dispatch's writer whose reply the drop of its
+// Every bucket call of the CI store and of Dispatch's writer and reader whose reply the drop of its
 // connection lost answers its caller while the connection is still down, and the call made again
 // once the connection is back carries on from what the lost one left: a record's read and its
 // compare-and-swap (Store.casState) answer the loss, and the next one reads the update the lost
-// one landed; the read of the bucket's age (Store.learnMaxAge) answers it and keeps no age; a read
-// request's create (Store.requestRead) answers it, and the create made again is the conflict of
-// the one that landed; a verify request's put (Store.requestVerify) answers it; a verify request's
-// delete (Store.dropRequest) is logged at WARN, naming the loss; a record's read for Dispatch
-// (Writer.CarriesHead, Writer.ReadHead), and of a stopped record its stream read
-// (streamIdentity), a read request's and a verify request's delete (Writer.DoneReading,
-// Writer.DoneVerifying), the stream read of a marks read (Writer.ReadMarks) and of a verify
-// answer's stream check (Writer.checkStream, under Writer.MarkVerified) answer it; a retirement's
-// stop (Writer.RetireVerify) and a stop's clear (Writer.ClearVerifyStop) answer it, and the call
-// made again reads the record the lost one landed; and a listing of the
-// read requests whose watch's stop the loss cut off (Writer.ReadRequests) answers its listing.
+// one landed; the read of the bucket's age (Store.learnMaxAge, and Reader.bucketMaxAge under a
+// settler's Reader.Head) answers it and keeps no age; a read request's create (Store.requestRead)
+// answers it, and the create made again is the conflict of the one that landed; a verify
+// request's put (Store.requestVerify) answers it; a verify request's delete (Store.dropRequest) is
+// logged at WARN, naming the loss; a record's read for Dispatch (Writer.CarriesHead,
+// Writer.ReadHead), and of a stopped record its stream read (streamIdentity), a read request's and
+// a verify request's delete (Writer.DoneReading, Writer.DoneVerifying), the stream read of a marks
+// read (Writer.ReadMarks) and of a verify answer's stream check (Writer.checkStream, under
+// Writer.MarkVerified) answer it; a retirement's stop (Writer.RetireVerify) and a stop's clear
+// (Writer.ClearVerifyStop) answer it, and the call made again reads the record the lost one
+// landed; and a listing of the read requests (Writer.ReadRequests) and a scan of a head's keys
+// (headKeys, under Writer.HasRecord) whose watch's stop the loss cut off answer what they read.
 // Each row's hold withholds one reply, then cuts the connection and refuses every reconnect until
 // the call has answered, so a call that waited for the reconnect never answers and the row gives
 // up.
@@ -155,6 +156,29 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 			}
 			if err := w.store.learnMaxAge(); err != nil || w.store.maxAge.Load() != time.Hour.Milliseconds() {
 				t.Fatalf("the read made again once the connection was back kept %d ms (%v), want the bucket's hour", w.store.maxAge.Load(), err)
+			}
+		}},
+		{"Reader.bucketMaxAge under a settler's Reader.Head", func(t *testing.T, r *ciLossRig) {
+			recorded(t, r.store)
+			js, err := r.conn.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatalf("jetstream: %v", err)
+			}
+			reader, err := OpenReader(r.conn, js, WithSettlerLookup())
+			if err != nil {
+				t.Fatalf("open a settler's reader: %v", err)
+			}
+			read := func() error {
+				_, _, err := reader.Head(r.ctx, h.owner, h.repo, h.number, h.sha)
+				return err
+			}
+			requireLost(t, "a settler's read whose read of the bucket's age the drop lost", r.lose(t, ciStreamRead, read))
+			if age := reader.maxAge.Load(); age != 0 {
+				t.Fatalf("after the lost read the reader keeps the age %s, want none", time.Duration(age))
+			}
+			if _, found, err := reader.Head(r.ctx, h.owner, h.repo, h.number, h.sha); err != nil || !found || reader.maxAge.Load() != int64(time.Hour) {
+				t.Fatalf("the read made again once the connection was back answered found %v and kept the age %s (%v), want the record and the bucket's hour",
+					found, time.Duration(reader.maxAge.Load()), err)
 			}
 		}},
 		{"Store.requestRead", func(t *testing.T, r *ciLossRig) {
@@ -215,6 +239,17 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 			}))
 			if carriage, err := w.CarriesHead(h.owner, h.repo, h.number, h.sha); err != nil || !carriage.Carried {
 				t.Fatalf("the record read made again once the connection was back answered %+v (%v), want the head carried", carriage, err)
+			}
+		}},
+		{"Writer.ReadHead's record read", func(t *testing.T, r *ciLossRig) {
+			recorded(t, r.store)
+			w := dispatchWriter(t, r.conn)
+			requireLost(t, "a record read whose reply the drop lost", r.lose(t, ciGet(h.key()), func() error {
+				_, err := w.ReadHead(h.owner, h.repo, h.number, h.sha)
+				return err
+			}))
+			if record, err := w.ReadHead(h.owner, h.repo, h.number, h.sha); err != nil || !record.Found {
+				t.Fatalf("the read made again once the connection was back answered found %v (%v), want the record found", record.Found, err)
 			}
 		}},
 		{"Writer.DoneReading", func(t *testing.T, r *ciLossRig) {
@@ -338,6 +373,18 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 				return err
 			}); err != nil || listed != 1 {
 				t.Fatalf("a listing whose watch's stop the drop lost answered %d requests (%v), want the one the bucket holds", listed, err)
+			}
+		}},
+		{"headKeys' watch stop under Writer.HasRecord", func(t *testing.T, r *ciLossRig) {
+			recorded(t, r.store)
+			w := dispatchWriter(t, r.conn)
+			var exists bool
+			if err := r.lose(t, "$JS.API.CONSUMER.DELETE.KV_"+bus.CIStateBucket+".", func() error {
+				var err error
+				exists, _, err = w.HasRecord(r.ctx, h.owner, h.repo, h.number, h.sha)
+				return err
+			}); err != nil || !exists {
+				t.Fatalf("a record lookup whose watch's stop the drop lost answered %v (%v), want the head's key it read", exists, err)
 			}
 		}},
 	} {

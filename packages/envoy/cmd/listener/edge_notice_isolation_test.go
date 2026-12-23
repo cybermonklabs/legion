@@ -79,17 +79,29 @@ func TestAnEdgeSessionGetsTheTooLargeNoticeOfAGitHubEventOnlyForItsProjectsRepos
 // relayRigOver) on a connection to NATS held to limit, and the socket replica
 // (newRelaySocketReplica) on a connection of its own held to the same limit, which judges what it
 // forwards by a repository reader of its own, counted in met. bare is whether limit leaves a
-// session's frame room for the bare notice alone.
+// session's frame room for the bare notice alone. relayClock is the owner's relay clock, which
+// nothing moves but a row: a frame's receipt wait and the pause after it pass only when the row
+// moves it.
 type noticeIsolationRig struct {
-	owner  *edgeRig
-	socket *relaySocketRig
-	met    *metrics.Registry
-	limit  int64
-	bare   bool
-	window noticeAckWindow
+	owner      *edgeRig
+	socket     *relaySocketRig
+	met        *metrics.Registry
+	limit      int64
+	bare       bool
+	window     noticeAckWindow
+	relayClock *clocktest.Fake
 }
 
 func newNoticeIsolationRig(t *testing.T, limit int64, bare bool) *noticeIsolationRig {
+	t.Helper()
+	return newNoticeIsolationRigVia(t, limit, bare, testnats.URL(t))
+}
+
+// newNoticeIsolationRigVia is newNoticeIsolationRig whose socket replica reaches the rig's server at
+// socketURL, with socketOptions beside the limit: a testnats.ReplyHold's URL in front of the
+// server testnats.URL gives the test, which is the rig's, since a test gets one account however
+// often it asks.
+func newNoticeIsolationRigVia(t *testing.T, limit int64, bare bool, socketURL string, socketOptions ...bus.ConnectOption) *noticeIsolationRig {
 	t.Helper()
 	url := testnats.URL(t)
 	grant, err := newEdgeGrant("test-machine", []string{"PRIV"}, metrics.New())
@@ -102,14 +114,14 @@ func newNoticeIsolationRig(t *testing.T, limit int64, bare bool) *noticeIsolatio
 	fake := clocktest.New(time.Unix(0, 0))
 	owner := newEdgeRigServingOn(t, []string{"PRIV"}, relay, window.configure, shortenEdgeNakLadder, func(relays *sessionRelays) { relays.clock = fake })
 	owner.tick(t)
-	socket := newRelaySocketReplica(t, url, relaySocketRigConfig{checkEvery: relaySocketTestCheck, connectOptions: held})
+	socket := newRelaySocketReplica(t, socketURL, relaySocketRigConfig{checkEvery: relaySocketTestCheck, connectOptions: slices.Concat(held, socketOptions)})
 	met := metrics.New()
 	at := time.Now()
 	socket.sockets.repositories = &edgeRepositories{now: func() time.Time { return at }, withheld: newEdgeWithheldCounter(met), answers: map[string]repositoryAnswer{
 		"PRIV":  {repositories: []string{"acme/pub", "acme/two"}, readAt: at},
 		"OTHER": {repositories: []string{"acme/priv"}, readAt: at},
 	}}
-	return &noticeIsolationRig{owner: owner, socket: socket, met: met, limit: limit, bare: bare, window: window}
+	return &noticeIsolationRig{owner: owner, socket: socket, met: met, limit: limit, bare: bare, window: window, relayClock: fake}
 }
 
 // open opens session's relay socket on the socket replica with a token listing projects,
@@ -197,8 +209,23 @@ func (rig *noticeIsolationRig) requireNotice(t *testing.T, frame relayFrameRead,
 // answers the marker done, and requireMarkerNext returns the marker's stream sequence.
 func (rig *noticeIsolationRig) requireMarkerNext(t *testing.T, client *relaySocketClient, session string) uint64 {
 	t.Helper()
+	return rig.requireMarkerNextBy(t, client, session, func() relayFrameRead { return client.next(listenerWaitBound(t)) })
+}
+
+// requireMarkerNextByTheGiveUp is requireMarkerNext whose wait for the next frame ends at the test's
+// give-up (testwait.Receive), not at listenerWaitBound's minute, for a row whose verdict no bound
+// of its own may decide. A socket that closes leaves that wait to the give-up.
+func (rig *noticeIsolationRig) requireMarkerNextByTheGiveUp(t *testing.T, client *relaySocketClient, session string) uint64 {
+	t.Helper()
+	return rig.requireMarkerNextBy(t, client, session, func() relayFrameRead {
+		return testwait.Receive(t, "the socket's client to receive the marker on "+session+"'s agent subject", client.frames)
+	})
+}
+
+func (rig *noticeIsolationRig) requireMarkerNextBy(t *testing.T, client *relaySocketClient, session string, next func() relayFrameRead) uint64 {
+	t.Helper()
 	marker, seq := rig.owner.storeEvent(t, contracts.LegacyAgentSubject(session))
-	frame := client.next(listenerWaitBound(t))
+	frame := next()
 	var item contracts.Envelope
 	if frame.Op != "msg" || json.Unmarshal(frame.data(t), &item) != nil || item.EventID != marker.EventID {
 		t.Fatalf("the socket sent %.300s before the marker %s, want nothing before it", frame.raw, marker.EventID)

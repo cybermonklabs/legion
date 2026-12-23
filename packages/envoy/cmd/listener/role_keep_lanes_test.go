@@ -345,7 +345,7 @@ func startLaneLookup(t *testing.T, ctx context.Context, cfg listenerDeliveryHand
 // of the handover directly, which runs under a guard its caller holds.
 func heldKeptRoleGuard(t *testing.T, guards *roleKeepGuards, role string) *keptRoleGuard {
 	t.Helper()
-	guard := &keptRoleGuard{take: func(ctx context.Context) (func(), bool) { return guards.hold(ctx, role) }}
+	guard := newKeptRoleGuard(guards, role, logging.New("test"), true)
 	if !guard.retake(testwait.Context(t)) {
 		t.Fatalf("take role %s's guard", role)
 	}

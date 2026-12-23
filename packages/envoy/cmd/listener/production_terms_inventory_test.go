@@ -88,7 +88,7 @@ var bucketWriterTerms = []bucketWriterTerm{
 	{member: "session.SessionRegistry.PutAt", term: termUnchangedRegistration, series: `Registrations{path="unchanged"}`},
 	{member: "session.SessionRegistry.PutWithin", caller: "main.listenerDeps.registerPass", term: termFullRegistrationWrites, series: `FullRegistrationWrites{bucket="sessions"}`},
 	{member: "session.SessionRegistry.Put", caller: writerOnlyMembersCall, term: termFullRegistrationWrites},
-	{member: "session.KnownSessions.AdmitRegistration", caller: "main.subscribeHandler", term: termFullRegistrationWrites, series: `FullRegistrationWrites{bucket="known_sessions"}`},
+	{member: "session.KnownSessions.AdmitRegistration", caller: "main.listenerDeps.admitRegistration", term: termFullRegistrationWrites, series: `FullRegistrationWrites{bucket="known_sessions"}`},
 	{member: "store.Registry.UpsertPlanned", caller: "main.listenerDeps.registerPass", term: termFullRegistrationWrites, series: `FullRegistrationWrites{bucket="interests"}`},
 	{member: "session.KnownSessions.RecordRegistrationWithin", caller: "main.answerRegistration", term: termFullRegistrationWrites, series: `FullRegistrationWrites{bucket="known_sessions"}`},
 	{member: "session.KnownSessions.RecordRegistrationAgainWithin", caller: "main.answerRegistration", term: termFullRegistrationWrites, series: `FullRegistrationWrites{bucket="known_sessions"}`},

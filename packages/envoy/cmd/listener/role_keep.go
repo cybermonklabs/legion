@@ -763,13 +763,16 @@ func roleKeepWriteFailed(err error) (roleKeepDrainEnd, error) {
 // every handover startHandover starts runs under it. A sweep's handover leaves that context unused
 // and runs under the sweep's loop context, which the stop cancels earlier, with the sweep's loop
 // (listenerLoops.stop). The stop then joins the admitted handovers before draining the clients
-// they use for cursors, forwards and dead letters.
+// they use for cursors, forwards and dead letters. A wait for them that its context ends first
+// marks the set gone (await, gone): a report a handover owes from then on is dropped, not started
+// against those drains (keptRoleGuard.owe).
 type roleKeepGuards struct {
 	guards    sync.Map
 	started   sync.Map
 	handovers context.Context
 	cancel    context.CancelFunc
 	running   inflight
+	abandoned atomic.Bool
 	// awaiting, nil outside tests, runs immediately before await waits.
 	awaiting func()
 }
@@ -820,7 +823,8 @@ func (g *roleKeepGuards) end() {
 	}
 }
 
-// await waits within ctx for tracked handovers to return.
+// await waits within ctx for tracked handovers to return, and marks the set gone where ctx ends
+// first.
 func (g *roleKeepGuards) await(ctx context.Context) bool {
 	if g == nil {
 		return true
@@ -828,7 +832,16 @@ func (g *roleKeepGuards) await(ctx context.Context) bool {
 	if g.awaiting != nil {
 		g.awaiting()
 	}
-	return g.running.wait(ctx)
+	if g.running.wait(ctx) {
+		return true
+	}
+	g.abandoned.Store(true)
+	return false
+}
+
+// gone reports whether the stop's wait for the handovers ended before they returned (await).
+func (g *roleKeepGuards) gone() bool {
+	return g.abandoned.Load()
 }
 
 // guard is role's own guard, made on the first handover of that role: a channel of one, which the
@@ -889,6 +902,26 @@ type keptRoleGuard struct {
 	// reported closes once every report owed so far has run (owe), nil while none is owed. Only
 	// the handover's own goroutine reads or writes it.
 	reported chan struct{}
+	// owe needs guards to learn whether the listener's stop gave up its wait (roleKeepGuards.gone),
+	// and role and logger to name a report it drops.
+	role   string
+	guards *roleKeepGuards
+	logger *logging.Logger
+}
+
+// A nil guards panics: only the set tells owe that the listener's stop gave up its wait, and without
+// it every report would race the drains that stop makes next.
+func newKeptRoleGuard(guards *roleKeepGuards, role string, logger *logging.Logger, waits bool) *keptRoleGuard {
+	if guards == nil {
+		panic("listener kept role guard built without its set of guards (roleKeepGuards)")
+	}
+	var take func(context.Context) (func(), bool)
+	if waits {
+		take = func(ctx context.Context) (func(), bool) { return guards.hold(ctx, role) }
+	} else {
+		take = func(context.Context) (func(), bool) { return guards.tryHold(role) }
+	}
+	return &keptRoleGuard{take: take, role: role, guards: guards, logger: logger}
 }
 
 // letGo gives the guard back where the handover holds it, and then waits for the reports it owes
@@ -905,7 +938,11 @@ func (g *keptRoleGuard) letGo() {
 // owe runs report, a report of a copy a walk ended that publishes (keptCopyVerdict.publishes), in
 // a goroutine of its own once every report owed before it has run, so the reports keep the order
 // of their copies and the walk goes on under the guard while the publish waits for the main
-// client's connection.
+// client's connection. A report reached once the listener's stop has given up its wait for the
+// handovers (roleKeepGuards.gone) is dropped with a warning that names the stop: the stop goes on
+// to drain the role lane and then the main client the report publishes through (stopLaneDrain,
+// stopListener), so a report started then races those drains and the process's exit and may reach
+// nothing.
 func (g *keptRoleGuard) owe(report func()) {
 	previous, reported := g.reported, make(chan struct{})
 	g.reported = reported
@@ -913,6 +950,11 @@ func (g *keptRoleGuard) owe(report func()) {
 		defer close(reported)
 		if previous != nil {
 			<-previous
+		}
+		if g.guards.gone() {
+			g.logger.LogEvent(slog.LevelWarn, "listener kept role report dropped: the listener's stop gave up its wait for the role's handover before the report ran",
+				slog.String("role", g.role))
+			return
 		}
 		report()
 	}()
@@ -1522,7 +1564,7 @@ func drainKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role 
 	if cfg.edge != nil {
 		return nil
 	}
-	guard := &keptRoleGuard{take: func(ctx context.Context) (func(), bool) { return cfg.roleKeepDrains.hold(ctx, role) }}
+	guard := newKeptRoleGuard(cfg.roleKeepDrains, role, cfg.logger, true)
 	if !guard.retake(ctx) {
 		return nil
 	}

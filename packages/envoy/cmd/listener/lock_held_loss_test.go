@@ -9,11 +9,16 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -24,12 +29,12 @@ import (
 )
 
 // lockLetGoBound is how soon a call made under a session's lock, or a role's keep guard, while the
-// listener's main connection is down must let that lock go: half of sendRequestBudget (3.5 s), the
-// shortest budget any of the paths these rows drive runs under (a registration's; a consumer
-// delete's and a relay restart's are 5 s). A path that waits for the connection with the lock held
-// keeps it to its budget's end at least, past this bound; one that answers the loss at once, unsent,
-// lets it go within bus.ConnLockWait of its call, which the bound leaves seventeen times over for a
-// loaded machine.
+// listener's main connection is down must let that lock go: half of sendRequestBudget (3.5 s), a
+// registration's budget (a consumer delete's and a relay restart's are 5 s), and below the 2 s a
+// relay probe's read of a role's claim is bounded by (listenerClaimReadTimeout). A path that waits
+// for the connection with the lock held keeps it to its budget's end at least, past this bound; one
+// that answers the loss at once, unsent, lets it go within bus.ConnLockWait of its call, which the
+// bound leaves seventeen times over for a loaded machine.
 const lockLetGoBound = sendRequestBudget / 2
 
 // mainHeldRig is a listener's /v1 routes and session consumers whose main client - the one its
@@ -57,12 +62,30 @@ func cutMainConnection(t *testing.T, hold *testnats.ReplyHold, client *bus.Clien
 	})
 }
 
+// cutConnection is a connection a row cuts: a bus client's, or the session consumers'
+// (sessionConsumersConnection).
+type cutConnection interface{ Connected() bool }
+
+// sessionConsumersConnection reads whether the session consumers' connection is up. Their handle
+// shows no caller its client, so it asks a consumer call, which that client answers with the loss
+// at once, unsent, while its connection is down (bus.SessionConsumers.ProbeConsumerCalls).
+type sessionConsumersConnection struct {
+	ctx       context.Context
+	consumers *bus.SessionConsumers
+}
+
+func (c sessionConsumersConnection) Connected() bool {
+	err := c.consumers.ProbeConsumerCalls(c.ctx)
+	return !errors.Is(err, bus.ErrRequestLostWithConnection) || !bus.RequestUnsent(err)
+}
+
 // sessionLockLetGo takes sessionID's lock ahead of path, starts path on a goroutine of its own,
 // waits for path to wait for that lock behind it, and lets it go, so path takes it: path is then the
 // lock's one user, and the lock has no user once path lets it go. It requires path to let the lock
 // go within lockLetGoBound of that, and another caller to take the lock within bus.ConnLockWait once
-// it has, with the main connection still down. It returns the channel closed once path returns.
-func sessionLockLetGo(t *testing.T, locks *sessionLocks, client *bus.Client, sessionID string, path func()) <-chan struct{} {
+// it has, with conn, the connection the row cut, still down. It returns the channel closed once path
+// returns.
+func sessionLockLetGo(t *testing.T, locks *sessionLocks, conn cutConnection, sessionID string, path func()) <-chan struct{} {
 	t.Helper()
 	unlock := locks.lock(sessionID)
 	returned := make(chan struct{})
@@ -75,7 +98,7 @@ func sessionLockLetGo(t *testing.T, locks *sessionLocks, client *bus.Client, ses
 	handed := time.Now()
 	for users := lockUsers(locks, sessionID); users != 0; users = lockUsers(locks, sessionID) {
 		if time.Since(handed) > lockLetGoBound {
-			t.Fatalf("%d callers still held or waited for %s's lock %s after it was handed to the path with the main connection down, past %s: the path waits for the connection with the lock held",
+			t.Fatalf("%d callers still held or waited for %s's lock %s after it was handed to the path with the connection down, past %s: the path waits for the connection with the lock held",
 				users, sessionID, time.Since(handed).Round(time.Millisecond), lockLetGoBound)
 		}
 		time.Sleep(time.Millisecond)
@@ -93,33 +116,49 @@ func sessionLockLetGo(t *testing.T, locks *sessionLocks, client *bus.Client, ses
 	if err := testwait.Receive(t, "another caller's take of the session's lock", taken); err != nil {
 		t.Fatalf("another caller could not take %s's lock within bus.ConnLockWait (%s) once the path had let it go: %v", sessionID, bus.ConnLockWait, err)
 	}
-	if client.Connected() {
-		t.Fatal("the main connection read up again while the hold still refused every reconnect, so the row cannot tell a lock let go from a connection back")
+	if conn.Connected() {
+		t.Fatal("the cut connection read up again while the hold still refused every reconnect, so the row cannot tell a lock let go from a connection back")
 	}
 	return returned
 }
 
-// A call the listener makes on its main client while it holds a session's lock, with that
-// connection down, sends nothing and answers the loss at once (bus.WithLockHeld): the lock is let go
-// rather than held across a wait for the connection, so a registration or a relay restart of the
-// session takes it within bus.ConnLockWait. Each of the four paths that hold the lock across such a
-// call is driven with the main connection cut and every reconnect refused: a registration's pass
+// A call the listener makes while it holds a session's lock, with its connection down, sends
+// nothing and answers the loss at once (bus.WithLockHeld): the lock is let go rather than held
+// across a wait for the connection, so a registration or a relay restart of the session takes it
+// within bus.ConnLockWait. Each path that holds the lock across such a call is driven with that
+// connection cut and every reconnect refused. On the main connection: a registration's pass
 // (registerPass, whose row write is its first main-client call under the lock), a consumer delete
 // (deleteConsumer, whose leader read of the session's record is), a relay restart
-// (sessionRelays.restart, whose read of the session's interests is) and a write of the filter the
-// stored row asks for (storedFilterWrite, whose read of that row is). The row holds the lock first,
-// starts the path, which waits for it, and hands it over; the path must let it go within
-// lockLetGoBound, and another caller then takes it within bus.ConnLockWait while the connection is
-// still down. The registration answers the loss, which its caller waits for holding nothing
-// (registersAgain), and the restart answers relayReconnected with the loss, which the relay's loop
-// waits for holding nothing. The filter write waits for the connection holding nothing
-// (relockAfterReconnect) and, once the connection is back, takes the lock again and filters the
-// consumer on a topic a writer that sets no filter stored on the row before the cut.
+// (sessionRelays.restart, whose read of the session's interests is), a write of the filter the
+// stored row asks for (storedFilterWrite, whose read of that row is) and a paused relay's probe of a
+// role message (probeNATS, whose read of the role's claim is, made once its other reads have
+// answered, so the row cuts the connection from that read's seam, takeoverFaultSet.relayClaimRead).
+// On the session-consumer connection: the same probe's send of its frame (sessionRelays.sendFrame,
+// through bus.SessionConsumers.Publish), its call after that claim read, so the row cuts that
+// connection from the same seam. The probe's clear of the repository gap mark its frame carried is
+// a row of TestASessionEntryWriteTheDropLostIsAnsweredAndEachCallerThatActsAgainRecovers. The row
+// holds the lock first, starts the path, which waits for it, and hands it over; the path must let it
+// go within lockLetGoBound, and another caller then takes it within bus.ConnLockWait while the
+// connection is still down. The registration answers the loss, which its caller waits for holding
+// nothing (registersAgain), and
+// the restart answers relayReconnected with the loss, which the relay's loop waits for holding
+// nothing. The filter write waits for the connection holding nothing (relockAfterReconnect) and,
+// once the connection is back, takes the lock again and filters the consumer on a topic a writer
+// that sets no filter stored on the row before the cut. The probe whose claim read lost its
+// connection gives the role message back to the server (takeOverFrame) and leaves its probe for the
+// full restart, which waits out the give-back's delay holding nothing (settleProbeBeforeRewind). The
+// probe whose send found its connection down leaves its probe for the full restart, whose first
+// consumer call answers the loss, so the relay's loop waits for the connection holding nothing
+// (relayReconnected) and restarts the session's consumer once it is back.
 //
 // The negative control is request_lost.go and kv.go before the mark (no WithLockHeld wait in
 // connForRequest nor BoundedOn): each path waits for the connection with the lock held until its
 // budget ends, and each subtest fails at its lockLetGoBound check. The filter write's subtest fails
-// there too with its own mark taken out (storedFilterWrite's bus.WithLockHeld).
+// there too with its own mark taken out (storedFilterWrite's bus.WithLockHeld); the claim read's
+// probe with probeNATS handing takeOverFrame its unmarked call context, whose claim read waits for
+// the connection until its bound (listenerClaimReadTimeout, 2 s); and the send's probe with Publish
+// reading no mark (ensureConnWithContext alone) and the probe sending its frame under its unmarked
+// call context, which waits for the connection until it is back.
 func TestASessionLockIsNotHeldWhileWaitingForTheMainConnection(t *testing.T) {
 	t.Parallel()
 	t.Run("registerPass", func(t *testing.T) {
@@ -207,6 +246,123 @@ func TestASessionLockIsNotHeldWhileWaitingForTheMainConnection(t *testing.T) {
 		}
 		requireFilteredOnStoredRow(t, rig, sessionID)
 	})
+	t.Run("probeNATS", func(t *testing.T) {
+		t.Parallel()
+		rig, hold, client := mainHeldRig(t)
+		const sessionID = "ses_lock_held_probe"
+		fake, backoff := pausedOnRoleMessage(t, rig, sessionID, "lock-held-probe")
+		cut := cutAtProbeClaimRead(t, rig.harness.config, hold, client, "the listener's main connection")
+		// The path is the pause's end, at which the relay probes its frame and waits for the lock.
+		sessionLockLetGo(t, &rig.deps.consumers.locks, client, sessionID, func() { fake.Set(backoff) })
+		if err := testwait.Receive(t, "the probe's claim read to cut the main connection", cut); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(edgeSessionLogLines(rig.harness.logs.String(), "WARN", "listener session relay gave a role message back to the server: its role's claim could not be read", sessionID), func(line map[string]any) bool {
+			text, _ := line["error"].(string)
+			return strings.Contains(text, bus.ErrRequestLostWithConnection.Error())
+		}) {
+			t.Fatalf("the probe logged no give-back of the role message naming its claim read's loss (%v)", bus.ErrRequestLostWithConnection)
+		}
+		requireProbeRewound(t, rig, sessionID, relayRewindRoleTakenOver)
+	})
+	t.Run("probeNATS sendFrame", func(t *testing.T) {
+		t.Parallel()
+		url := testnats.URL(t)
+		hold := testnats.StartReplyHold(t, url)
+		rig := newSessionConsumerRigWithConnections(t, setupPublishTestClientOn(t, url), url, hold.URL(), nil, nil)
+		const sessionID = "ses_lock_held_probe_send"
+		fake, backoff := pausedOnRoleMessage(t, rig, sessionID, "lock-held-probe-send")
+		consumers := sessionConsumersConnection{testwait.Context(t), rig.deps.consumers.consumers}
+		// The claim read goes on the main connection, which stays up, so the probe goes on to send
+		// its frame.
+		cut := cutAtProbeClaimRead(t, rig.harness.config, hold, consumers, "the session-consumer connection")
+		sessionLockLetGo(t, &rig.deps.consumers.locks, consumers, sessionID, func() { fake.Set(backoff) })
+		if err := testwait.Receive(t, "the probe's claim read to cut the session-consumer connection", cut); err != nil {
+			t.Fatal(err)
+		}
+		requireProbeRewound(t, rig, sessionID, relayRewindSendFailed)
+		hold.Restore()
+		testwait.Until(t, "the relay to restart the session's consumer once the session-consumer connection was back", func() (int, bool) {
+			started := len(edgeSessionLogLines(rig.harness.logs.String(), "INFO", "session relay started", sessionID))
+			return started, started >= 2
+		})
+	})
+}
+
+// pausedOnRoleMessage starts rig's relays on a fake clock, has sessionID claim role and stores a
+// role message on the session's agent subject. No session answers the relay's frames, so the
+// relay's frame of that message goes unanswered: it returns once the relay has paused on it, with
+// the clock and the pause's end, at which the relay probes the frame.
+func pausedOnRoleMessage(t *testing.T, rig *sessionConsumerRig, sessionID, role string) (*clocktest.Fake, time.Time) {
+	t.Helper()
+	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config)
+	if err != nil {
+		t.Fatalf("start the session relays: %v", err)
+	}
+	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
+	fake := clocktest.New(time.Unix(0, 0))
+	relays.clock = fake
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	grantRoleClaim(t, rig.mux, sessionID, role, "", false)
+	agent := contracts.LegacyAgentSubject(sessionID)
+	message := listenerTestEnvelope(agent, role+"-"+id.New())
+	message.Role = role
+	if _, err := rig.harness.client.JS().Publish(agent, marshalListenerEnvelope(t, message)); err != nil {
+		t.Fatalf("store the role message on %s: %v", agent, err)
+	}
+	relays.setOwned(true)
+	expireReceiptWait(t, fake)
+	backoff := fake.Now().Add(relayPauseFirst)
+	fake.AwaitArmedAt(t, "the relay's pause on the unanswered role message", backoff)
+	return fake, backoff
+}
+
+// cutAtProbeClaimRead cuts hold at the relay's next read of a role's claim
+// (takeoverFaultSet.relayClaimRead), which a probe makes once its reads of the consumer, the stored
+// message and the stored filter have answered and before it sends its frame, and lets that read go
+// on once conn, which names which, reads down. The channel it returns carries that wait's failure,
+// or nil.
+func cutAtProbeClaimRead(t *testing.T, cfg listenerDeliveryHandlerConfig, hold *testnats.ReplyHold, conn cutConnection, which string) <-chan error {
+	t.Helper()
+	cut := make(chan error, 1)
+	var once sync.Once
+	t.Cleanup(hold.Restore)
+	setTakeoverFaults(t, cfg, takeoverFaultSet{relayClaimRead: func(string) error {
+		once.Do(func() {
+			hold.Cut()
+			cut <- testwait.InHelper("the probe's claim read", which+" to read down once the hub was cut", func() bool { return !conn.Connected() })
+		})
+		return nil
+	}})
+	return cut
+}
+
+// cutOnConnStreams is a bucket's stream context whose first read of its connection once armed runs
+// cut, before it answers that connection: a bucket call reads its connection (bus.KeyValue.Conn)
+// before it waits for it (bus.BoundedOn), so a cut made there leaves the call to find the
+// connection down.
+type cutOnConnStreams struct {
+	jetstream.JetStream
+	armed *atomic.Bool
+	cut   func()
+}
+
+func (s cutOnConnStreams) Conn() *natsgo.Conn {
+	if s.armed.CompareAndSwap(true, false) {
+		s.cut()
+	}
+	return s.JetStream.Conn()
+}
+
+// requireProbeRewound fails t unless the relay logged that sessionID's probe left its pause for the
+// full restart, naming cause (logRewind).
+func requireProbeRewound(t *testing.T, rig *sessionConsumerRig, sessionID string, cause relayRewindCause) {
+	t.Helper()
+	if !slices.ContainsFunc(edgeSessionLogLines(rig.harness.logs.String(), "INFO", "session relay ends its pause probe and restarts at the ack floor", sessionID), func(line map[string]any) bool {
+		return line["cause"] == cause.String()
+	}) {
+		t.Fatalf("the probe logged no rewind naming %s", cause)
+	}
 }
 
 // A handover of a role's kept lane whose read of the lane on the main client lost its connection

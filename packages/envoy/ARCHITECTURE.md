@@ -108,6 +108,9 @@ The three share one module, which pins their dependency versions, and one image;
   The notification stream keeps non-CI messages for up to 72 hours, including while a session consumer is absent.
   With interest retention enabled, the session listener's retention durable keeps every non-CI message to that age; a CI copy is stored only while a consumer covers it, and leaves once every consumer that covers it acknowledges it, or with the last deleted consumer that wanted it.
 
+- No restart, and no clean-up of a retired predecessor, deletes a session consumer while the server reports a pull request waiting on it, except a fixed-mode consumer past the stream's end, which only the holder of that consumer's repair claim deletes, and the fresh mode's past-end replace, which deletes only the predecessor's name.
+  A step that gives messages back after a lost pull fences the consumer when a request waits, and RESETs it when messages await an ack, which gives back a delivery the consumer selected before the pause (`internal/bus`, `SessionConsumers.Fence`).
+
 - A task subagent has an exact private agent subject on its parent's consumer, not a separate login.
   For a direct send, the listener checks the parent's credential and the child's exact registered subject.
   A child subject confers no subscription to siblings or to a parent that did not register it.

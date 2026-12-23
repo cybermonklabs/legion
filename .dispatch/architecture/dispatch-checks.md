@@ -1,7 +1,7 @@
 ---
 title: Dispatch checks and results
 parent: dispatch-server
-depends_on: [dispatch-issues, dispatch-github, dispatch-legion, dispatch-lib, dispatch-platform, envoy-listener, envoy-ci-evidence, daemon, pi-legion, dispatch-documents]
+depends_on: [dispatch-github, dispatch-legion, dispatch-lib, dispatch-platform, envoy-listener, envoy-ci-evidence, daemon, clock, contracts, dispatch-delivery, dispatch-refs, pi-legion, dispatch-documents]
 paths:
   - packages/envoy/internal/dispatch/checkapply
   - packages/envoy/internal/dispatch/cireconcile

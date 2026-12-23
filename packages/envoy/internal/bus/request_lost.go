@@ -161,10 +161,10 @@ func (w *connWatch) lost() bool {
 // server still held the one the drop cut off would draw the server's answer to both, a message it
 // delivered to the lost pull waiting out the consumer's ack wait; so a caller that answers the loss
 // by sending again sends nothing before the reconnect. The server can still hold the old request
-// after the reconnect, through the old connection's subscription, which is why the relay's restart
-// after such a pull does not keep a consumer the server holds a waiting request for
-// (SessionConsumers.RestartAtFloorDroppingRequests). Its reads of the connection's state wait for
-// nats.go's connection lock, which nats.go holds through a reconnect's dial and handshake, so a
+// after the reconnect, through the old connection's subscription, which is why the step after
+// such a pull fences the consumer before it restarts it or gives back what the pull held
+// (SessionPull.ConnectionEvent, SessionConsumers.Fence). Its reads of the connection's state wait
+// for nats.go's connection lock, which nats.go holds through a reconnect's dial and handshake, so a
 // watch makes them beside the life (lostAtEvent).
 func (w *connWatch) lostRequest() bool {
 	return !lifeCurrent(w.life) || w.client.Connection() != w.conn || !w.conn.IsConnected() ||
@@ -385,9 +385,9 @@ func RequestUnsent(err error) bool {
 	return errors.As(err, &lost) && lost.unsent
 }
 
-// connForRequest is the wait a request on c makes for its connection before it is sent:
-// ensureConnWithContext's, which waits within ctx for a connection nats.go is reconnecting
-// and dials a replacement for one nats.go has closed, except for a request
+// connForRequest is the wait a request on c, or a core publish (PublishCoreContext), makes for its
+// connection before it is sent: ensureConnWithContext's, which waits within ctx for a connection
+// nats.go is reconnecting and dials a replacement for one nats.go has closed, except for a request
 // whose caller holds something across it: every request on a client every
 // caller of which holds something across its requests
 // (withLossAtOnce), the session consumers' client, whose callers hold a session's lock, the shared
@@ -417,6 +417,7 @@ func (c *Client) connForRequest(ctx context.Context) error {
 			if !upWithinLockWait(conn) {
 				return &connectionLost{client: c, unsent: true}
 			}
+			c.requestReadUpForTest()
 			return nil
 		}
 	}
@@ -430,10 +431,11 @@ type lockHeldKey struct{}
 // its own across them: a session's lock (cmd/listener's sessionLocks), a role's keep guard
 // (roleKeepGuards). A call made under it while its connection is down sends nothing and answers the
 // loss at once, unsent, rather than wait for the connection with that lock held: a request's wait
-// for its connection (connForRequest), a stored forward's (startStoredForward), BoundedOn's and
-// BoundedOnConnection's, and the resend a stored publish makes once its connection is back
-// (sendStored), which it leaves to its caller. The caller lets its lock go, waits for the
-// connection (Reconnected) and takes the lock again before it makes the call again.
+// for its connection (connForRequest), a core publish's (PublishCoreContext), a stored forward's
+// (startStoredForward), BoundedOn's and BoundedOnConnection's, and the resend a stored publish
+// makes once its connection is back (sendStored), which it leaves to its caller. The caller lets
+// its lock go, waits for the connection (Reconnected) and takes the lock again before it makes the
+// call again.
 // Every request on the session consumers' client answers so, marked or not,
 // since every caller of that client holds such a lock (withLossAtOnce). The mark is a value of ctx,
 // so a context made from ctx carries it, context.WithoutCancel's among them.
@@ -453,14 +455,16 @@ func LockHeld(ctx context.Context) bool {
 // the client's, rather than through a request that watches it: the loss of that connection
 // (connectionLost, unsent when nats.go refused the call before writing anything, and with err as
 // its cause) when err is nats.go's answer for a close (closeAnswer) on a running client, and err
-// as it is otherwise. Three such calls read it: the dial of a closed connection's replacement that
-// found no server (ensureConnWithContext), a core publish whose publish or flush nats.go answered
-// for a close (PublishCoreContext), and a bucket handle's call on the connection it was built on,
-// once the client has replaced that connection (watchedOn). A running client's close is a loss its
-// caller retries once the connection is back (Reconnected), as a request answers it (lostOrClosed).
-// A stopped client's close stays nats.go's error, which its caller reads as lasting, and so does a
-// call made with no connection to lose (a nil conn), and any call on a nil c, a connection no
-// client owns.
+// as it is otherwise. Its callers are calls the bus makes directly on a running client's
+// connection, outside a request that watches it, each giving the connection it was made on: a dial
+// that replaces a closed connection, a publish, a subscribe or the end of a subscription, an answer
+// to a pulled message, a call through a bucket handle. A caller whose retry would be made on the
+// same closed connection, with nothing that moves it to the client's next one, gives it only while
+// that connection is still the client's (SessionPull.lostIfClosed). A running client's close is a
+// loss its caller retries once the connection is back (Reconnected), as a request answers it
+// (lostOrClosed). A stopped client's close stays nats.go's error, which its caller reads as
+// lasting, and so does a call made with no connection to lose (a nil conn), and any call on a nil
+// c, a connection no client owns.
 func (c *Client) lostIfClosed(err error, conn *nats.Conn, unsent bool) error {
 	if c == nil || conn == nil || !closeAnswer(err) || c.stopped() {
 		return err

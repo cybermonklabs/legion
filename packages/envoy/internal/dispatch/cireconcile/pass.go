@@ -3,6 +3,7 @@ package cireconcile
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -513,11 +514,30 @@ func (r *Reconciler) stillCurrent(ctx context.Context, q rowQuerier, head unread
 // returns; a write the caller gave up on that still lands on the NATS server after it returned is
 // the one write it does not order (the accepted boundary of this serialization: such a write lands
 // on the former head as a late webhook does). No GitHub request is made while it is held.
-func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number int, sha string, check func(pgx.Tx) (bool, error), write func()) (bool, error) {
+//
+// Nor is NATS waited for while it is held, nor under the duty lease the pass holds across it (the
+// reconcile pass's Lease, the verify pass's VerifyLease): write runs under ctx marked as made
+// under a lock (underHeadLock), so a record write that meets its connection down answers at once
+// rather than wait for it (cistore's Store.write), and write answers such an answer
+// (connectionDown), nil for any other end: a call the connection's loss cut off, or one nats.go
+// refused while it reconnected the connection, which sent nothing. On it the lock is let go and
+// writeUnderHeadLock answers errWriteMetConnectionDown, on which its caller ends the pass, which
+// frees its lease, with no failure counted against the head; the next pass, on whichever replica
+// takes the lease, reads the head again and writes it: a write the record already holds applies as
+// no change, so what the first try landed is not written twice.
+func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number int, sha string, check func(pgx.Tx) (bool, error), write func(context.Context) error) (bool, error) {
 	tx, err := r.Pool.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
+	var down error
+	// Deferred before the rollback, so it runs after it: the lock covers the writes alone.
+	defer func() {
+		if down != nil {
+			r.Logger.Warn("ci reconcile ends its pass: a write of a head met its connection down; the next pass writes the head again",
+				"repository", repo, "pr", number, "sha", sha, "error", down)
+		}
+	}()
 	defer rollbackOnItsOwnContext(ctx, tx)
 	if err := delivery.LockPullRequestHead(ctx, tx, repo, number); err != nil {
 		return false, err
@@ -529,9 +549,15 @@ func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number
 	if hooks := r.hooks; hooks != nil && hooks.headLocked != nil {
 		hooks.headLocked(repo, number, sha)
 	}
-	write()
+	if down = write(underHeadLock(ctx)); down != nil {
+		return true, fmt.Errorf("%w: %w", errWriteMetConnectionDown, down)
+	}
 	return true, nil
 }
+
+// errWriteMetConnectionDown is what writeUnderHeadLock answers, wrapping the write's own answer,
+// for a write that met its connection down: its caller ends the pass on it.
+var errWriteMetConnectionDown = errors.New("ci reconcile: a write met its connection down")
 
 // headLockRelease bounds the rollback that lets a head's lock go (rollbackOnItsOwnContext): the
 // transaction holds the lock and a read, so ending it is one round trip.
@@ -824,22 +850,26 @@ func (r *Reconciler) Pass(ctx context.Context) {
 	}
 	heads := r.headsToTakeUp(ctx, writer, &c, !c.marks && r.knowsTheLastHour(now), marks)
 	// The heads until headsUntil, then the CI-results runs, then the heads headsUntil left, in what
-	// is left of the bound. A rate limit ends all three where it stands.
+	// is left of the bound. A rate limit ends all three where it stands, and so does a write that
+	// met its connection down (takeUp).
 	var rest []unreadHead
 	var where string
-	rest, at, where = r.takeUp(ctx, writer, heads, &c, headsUntil, expired)
-	if at == nil {
+	var lost bool
+	rest, at, where, lost = r.takeUp(ctx, writer, heads, &c, headsUntil, expired)
+	if at == nil && !lost {
 		at, where = r.readCIResultsRuns(ctx, &c)
 	}
-	if at == nil && len(rest) > 0 {
-		_, at, where = r.takeUp(ctx, writer, rest, &c, time.Time{}, expired)
+	if at == nil && !lost && len(rest) > 0 {
+		_, at, where, lost = r.takeUp(ctx, writer, rest, &c, time.Time{}, expired)
 	}
 	// A head whose record was gone that a rate limit stopped the pass short of marks the issues
 	// that hold its pull request now, so no state computed from a record that is gone waits for a
-	// later pass (leftUnstamped); a pass that its own bound ended marks nothing, and leaves the
-	// head's deadline passed for the next pass to find.
-	for _, head := range expired {
-		r.leftUnstamped(ctx, writer, head)
+	// later pass (leftUnstamped); a pass that its own bound or a write that met its connection down
+	// ended marks nothing, and leaves the head's deadline passed for the next pass to find.
+	if !lost {
+		for _, head := range expired {
+			r.leftUnstamped(ctx, writer, head)
+		}
 	}
 	if at != nil {
 		// A limit GitHub answered is noted already by the client, and stays the cause; a limit
@@ -880,27 +910,28 @@ func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts
 }
 
 // takeUp takes up heads in turn (takeUpHead), until the last of them, the pass's own bound, a rate
-// limit or, where until is not zero, the moment until on the pass's clock (deadlineClock), which
-// leaves a share of the bound to the CI-results runs (Pass). It answers the heads until left, which
-// the pass takes up after the runs, and the limit that ended the pass with the head it ended at.
-// A head under way at until is taken up whole, as one under way at the bound is cut short. Each
-// head it takes up leaves expired, the heads whose record checkExpired found gone, so what is left
-// there once the pass's last takeUp returns is the heads it did not reach.
-func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHead, c *counts, until time.Time, expired map[headKey]unreadHead) (rest []unreadHead, at *stop, where string) {
+// limit, a write that met its connection down or, where until is not zero, the moment until on the
+// pass's clock (deadlineClock), which leaves a share of the bound to the CI-results runs (Pass). It
+// answers the heads until left, which the pass takes up after the runs, the limit that ended the
+// pass with the head it ended at, and lost, set where a write that met its connection down ended
+// the pass. A head under way at until is taken up whole, as one under way at the bound is cut
+// short. Each head it takes up leaves expired, the heads whose record checkExpired found gone, so
+// what is left there once the pass's last takeUp returns is the heads it did not reach.
+func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHead, c *counts, until time.Time, expired map[headKey]unreadHead) (rest []unreadHead, at *stop, where string, lost bool) {
 	for i, head := range heads {
 		if r.cutShort(ctx, c) {
-			return nil, nil, ""
+			return nil, nil, "", false
 		}
 		if !until.IsZero() && !r.deadlineClock().Now().Before(until) {
-			return heads[i:], nil, ""
+			return heads[i:], nil, "", false
 		}
 		c.unread++
 		delete(expired, head.key())
-		if at := r.takeUpHead(ctx, writer, head, c); at != nil {
-			return nil, at, head.repo + "#" + strconv.Itoa(head.number)
+		if at, lost := r.takeUpHead(ctx, writer, head, c); at != nil || lost {
+			return nil, at, head.repo + "#" + strconv.Itoa(head.number), lost
 		}
 	}
-	return nil, nil, ""
+	return nil, nil, "", false
 }
 
 // takeUpHead takes up one head: it stamps a head whose records carry it on by itself, and reads
@@ -919,7 +950,9 @@ func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHe
 // the round, named by no line of its own, beside the older listener, where such heads are some
 // hundreds a pass. A refused verify-stop clear instead leaves the head with no wait, so the next
 // pass reads it again. It answers the rate limit that ended the pass at this head, which leaves the
-// head as it was, and nil for every other outcome.
+// head as it was, and nil for every other outcome; and true where its write of what GitHub answered
+// met its connection down (writeUnderHeadLock), which ends the pass with the head left as it stands
+// and no failure counted against it.
 //
 // The head is read from GitHub, and what GitHub answered written, only while it is still the head
 // of its open pull request by the row that wins across the case spellings of its repository
@@ -934,11 +967,11 @@ func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHe
 // A stopped carriage is retained from before the whole read. Only a fresh named-pull read after
 // that whole read can clear that exact stop (reactivateHead); the stored open row is candidacy,
 // not currentness evidence.
-func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadHead, c *counts) *stop {
+func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadHead, c *counts) (*stop, bool) {
 	if _, held := r.givenUp[head.key()]; held {
 		c.gaveUp++
 		r.giveUp(ctx, writer, head)
-		return nil
+		return nil, false
 	}
 	owner, name, err := refs.SplitGitHubRepo(r.githubName(head.repo))
 	if err != nil {
@@ -946,22 +979,22 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		c.gaveUp++
 		r.Logger.Warn("ci reconcile gave up a head whose repository name GitHub does not allow", "repository", head.repo, "pr", head.number, "error", err)
 		r.giveUp(ctx, writer, head)
-		return nil
+		return nil, false
 	}
 	number := strconv.Itoa(head.number)
 	first, carried, ok := r.carriesHead(writer, owner, name, number, head, c)
 	if !ok {
 		r.leftUnstamped(ctx, writer, head)
-		return nil
+		return nil, false
 	}
 	if carried && !head.readCarried {
 		c.recorded++
 		r.stampRead(ctx, writer, head, c.marks, first.Created)
-		return nil
+		return nil, false
 	}
 	if at := r.limited(ctx, githubapp.AppScope); at != nil {
 		r.leftUnstamped(ctx, writer, head)
-		return at
+		return at, false
 	}
 	if current, err := r.stillCurrent(ctx, r.Pool, head); err != nil || !current {
 		if err != nil && !r.cutShort(ctx, c) {
@@ -970,7 +1003,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 			r.Logger.Warn("ci reconcile did not read whether a head is still its pull request's", "repository", head.repo, "pr", head.number, "sha", head.sha,
 				"retry_in", retry.String(), "error", err)
 		}
-		return nil
+		return nil, false
 	}
 	fail := func(err error) {
 		githubreads.NoteFailure(ctx, err)
@@ -990,30 +1023,30 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	token, statuses, err := r.GitHub.RepositoryTokenWithStatuses(ctx, owner, name)
 	if at := r.stopAt(err, githubapp.AppScope); at != nil {
 		r.leftUnstamped(ctx, writer, head)
-		return at
+		return at, false
 	}
 	if err != nil {
 		if !r.cutShort(ctx, c) {
 			fail(err)
 		}
-		return nil
+		return nil, false
 	}
 	scope := r.GitHub.TokenScope(token)
 	if at := r.limited(ctx, scopes(scope)...); at != nil {
 		r.leftUnstamped(ctx, writer, head)
-		return at
+		return at, false
 	}
 	pull := pullHead{token: token, scope: scope, owner: owner, repo: name, number: number, sha: head.sha, statuses: statuses}
 	answer, err := r.readWhole(ctx, pull, c)
 	if err != nil {
 		if at := r.stopAt(err, scope); at != nil {
 			r.leftUnstamped(ctx, writer, head)
-			return at
+			return at, false
 		}
 		if !r.cutShort(ctx, c) {
 			fail(err)
 		}
-		return nil
+		return nil, false
 	}
 	// The record is keyed by the name GitHub gave the repository in its answer, the name the
 	// listener's webhook records are keyed by, which the row may spell in another case.
@@ -1034,9 +1067,16 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	var changed, landed bool
 	wrote, err := r.writeUnderHeadLock(ctx, head.repo, head.number, head.sha, func(tx pgx.Tx) (bool, error) {
 		return r.stillCurrent(ctx, tx, head)
-	}, func() {
-		changed, landed = r.record(ctx, writer, pull, answer)
+	}, func(locked context.Context) error {
+		changedNow, ok, down := r.record(locked, writer, pull, answer)
+		changed, landed = changedNow, ok
+		return down
 	})
+	// The head is left as it stands, with no failure counted against it, for the next pass to read
+	// and write again.
+	if errors.Is(err, errWriteMetConnectionDown) {
+		return nil, true
+	}
 	if err != nil {
 		if !r.cutShort(ctx, c) {
 			c.failed++
@@ -1045,12 +1085,12 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 				"repository", head.repo, "pr", head.number, "sha", head.sha, "retry_in", retry.String(), "error", err)
 			r.leftUnstamped(ctx, writer, head)
 		}
-		return nil
+		return nil, false
 	}
 	if !wrote {
 		r.Logger.Info("ci reconcile wrote nothing of a head it read: its pull request moved on while GitHub answered",
 			"repository", head.repo, "pr", head.number, "sha", head.sha)
-		return nil
+		return nil, false
 	}
 	if changed {
 		c.records++
@@ -1061,7 +1101,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		c.failed++
 		r.headFailed(head, r.clock())
 		r.leftUnstamped(ctx, writer, head)
-		return nil
+		return nil, false
 	}
 	var clearRefused bool
 	if first.Stopped {
@@ -1069,17 +1109,17 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		stopped := contracts.CIHead{Owner: owner, Repo: name, Number: number, SHA: head.sha}
 		var at *stop
 		if clearRefused, at = r.reactivateHead(ctx, writer, stopped, first, pull, c); at != nil {
-			return at
+			return at, false
 		}
 		if r.cutShort(ctx, c) {
-			return nil
+			return nil, false
 		}
 	}
 	// The head is stamped once its records carry it on by itself (cistore's CarriesHead), which
 	// the bucket decides and keeps across a restart.
 	last, carried, ok := r.carriesHead(writer, pull.owner, pull.repo, number, head, c)
 	if !ok {
-		return nil
+		return nil, false
 	}
 	candidate := !carried && c.marks && !first.Stopped
 	var how string
@@ -1117,7 +1157,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 			c.answered++
 			r.Logger.Info("ci reconcile stamped a head from its read",
 				"repository", head.repo, "pr", head.number, "sha", head.sha, "answer", how, "expires", deadlineText(expires))
-			return nil
+			return nil, false
 		}
 	}
 	// Otherwise the head is left unread for the pass to read again (waits.go), and a stamp a pass
@@ -1130,17 +1170,17 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		}
 		if clearRefused {
 			r.headRetryNextPass(head)
-			return nil
+			return nil, false
 		}
 		if retry := r.headUnrecorded(head, r.clock(), c.marks); retry > 0 {
 			r.Logger.Info("ci reconcile reads a head again later: its record carries nothing on by itself",
 				"repository", head.repo, "pr", head.number, "sha", head.sha, "retry_in", retry.String())
 		}
 		r.leftUnstamped(ctx, writer, head)
-		return nil
+		return nil, false
 	}
 	r.stampRead(ctx, writer, head, c.marks, last.Created)
-	return nil
+	return nil, false
 }
 
 func deadlineText(at pgtype.Timestamptz) string {

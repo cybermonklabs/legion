@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Dispatch's merge bot runner-event reader no longer waits for a NATS reconnect before it reports
+  a failed bind. When its read of the stream's identity fails after it has bound the runner durable,
+  as when the connection drops, the bind now reports the failure at once and ends the subscription
+  in the background. Before, ending the subscription waited for the NATS connection's lock, which a
+  reconnect holds through its handshake, so the bind's failure, and the retry after it, waited for
+  the reconnect.
+time: 2026-12-22T22:45:56Z
+custom:
+    Issue: INFRA-8447

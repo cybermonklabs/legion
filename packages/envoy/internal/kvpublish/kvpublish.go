@@ -13,7 +13,8 @@
 // A write fails as an outage, which asking again can clear (IsOutage), or as a refusal, which
 // asking again cannot. Among the refusals, a conditional write whose revision is not the key's is
 // a conflict, for which errors.Is(err, jetstream.ErrKeyRevisionMismatch) holds. A write whose
-// context carries no deadline ends within nats.go's JetStream default timeout (defaultTimeout).
+// context carries no deadline ends within nats.go's JetStream default timeout (defaultTimeout),
+// and one whose connection is lost while it waits for its reply ends at that loss.
 package kvpublish
 
 import (
@@ -28,6 +29,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // operationHeader is the header that marks a KV delete or purge marker, and deleteOperation the
@@ -39,8 +42,8 @@ const (
 
 // defaultTimeout bounds a write whose context carries no deadline: the default timeout of nats.go's
 // JetStream client (nats.go v1.55.0 jetstream/jetstream.go:460-461), which bounds each of its
-// requests made under such a context, presence.ReadSession's among them. A publish the
-// connection's grant does not cover draws no reply, so without it such a write would never end.
+// requests made under such a context, presence.ReadSession's among them. A reply that never comes,
+// as to a publish whose denial the confirmation could not read, would otherwise never end it.
 const defaultTimeout = 5 * time.Second
 
 // Put publishes value as the entry of the key whose subject is subject, $KV.<bucket>.<key>,
@@ -79,12 +82,15 @@ func expectedAt(revision uint64) nats.Header {
 }
 
 // publish sends msg on conn as a request under ctx, or within defaultTimeout where ctx carries no
-// deadline, and reads its reply as a publish acknowledgement (acknowledged). A publish conn's grant
-// does not cover draws no reply: the server drops it and tells conn alone, by a permissions
-// violation naming the subject, so the request ends only as its bound does, and the violation conn
-// received meanwhile makes that end a refusal (GrantRefusal). Otherwise a request that ends
-// unanswered - no responders, the end of its bound, the connection closed - is an outage, and a
-// message the client itself refuses to send is a refusal.
+// deadline, and reads its reply as a publish acknowledgement (acknowledged). It sends through
+// bus.RequestConfirmedMsgOnConn, since conn is a connection no bus client owns: nats.go's own
+// request would wait out its bound through a drop that lost the reply, where this one answers the
+// loss as it happens, and it confirms its publish, so a publish conn's grant does not cover, which
+// the server drops unanswered and tells conn alone by a permissions violation naming the subject,
+// is refused at once (bus.ErrPublishDenied) rather than at the end of the bound. That violation,
+// read since before the request (GrantRefusal), makes the failure a refusal too. Otherwise a
+// request that ends unanswered - no responders, the end of its bound, the connection lost or
+// closed - is an outage, and a message the client itself refuses to send is a refusal.
 func publish(ctx context.Context, conn *nats.Conn, msg *nats.Msg) (uint64, error) {
 	if _, bounded := ctx.Deadline(); !bounded {
 		var cancel context.CancelFunc
@@ -92,13 +98,13 @@ func publish(ctx context.Context, conn *nats.Conn, msg *nats.Msg) (uint64, error
 		defer cancel()
 	}
 	before := conn.LastError()
-	reply, err := conn.RequestMsgWithContext(ctx, msg)
+	reply, err := bus.RequestConfirmedMsgOnConn(ctx, conn, msg)
 	if err != nil {
 		err = fmt.Errorf("publish to %s: %w", msg.Subject, err)
 		if violation := GrantRefusal(conn, before, msg.Subject); violation != nil {
 			return 0, fmt.Errorf("%w (%w)", violation, err)
 		}
-		if errors.Is(err, nats.ErrBadSubject) || errors.Is(err, nats.ErrMaxPayload) || errors.Is(err, nats.ErrHeadersNotSupported) {
+		if errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, nats.ErrBadSubject) || errors.Is(err, nats.ErrMaxPayload) || errors.Is(err, nats.ErrHeadersNotSupported) {
 			return 0, err
 		}
 		return 0, &outage{err: err}
@@ -187,10 +193,10 @@ func (e *outage) Unwrap() error { return e.err }
 
 // IsOutage reports whether err, the failure of a write of this package, is one asking again can
 // clear: a request no reply answered with no permissions violation of its subject - no
-// responders, the end of its context or of defaultTimeout, the connection closed - or a stream's
-// refusal whose code is Unavailable. Every other failure is a refusal: a publish the connection's
-// grant does not cover, every other code a stream refuses with, a conflict among them, a reply
-// that is no acknowledgement, and a write refused before it was sent.
+// responders, the end of its context or of defaultTimeout, the connection lost or closed - or a
+// stream's refusal whose code is Unavailable. Every other failure is a refusal: a publish the
+// connection's grant does not cover, every other code a stream refuses with, a conflict among
+// them, a reply that is no acknowledgement, and a write refused before it was sent.
 func IsOutage(err error) bool {
 	var o *outage
 	return errors.As(err, &o)

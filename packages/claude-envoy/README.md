@@ -1248,7 +1248,7 @@ revision that commits `dist/envoy-channel.js`. It needs `bun`, `curl`, `jq`, `go
 `nats-server`
 (`GOWORK=off go -C packages/envoy build -o "$(go env GOPATH)/bin/nats-server" github.com/nats-io/nats-server/v2`
 builds the version `packages/envoy/go.mod` pins, from that module's go.mod and go.sum: the listener
-refuses a nats-server below v2.11.12, v2.12.4 or v2.14.0), and no Claude
+refuses a nats-server below v2.14.0), and no Claude
 authentication: the two hook payloads are written by the script, and that the field arrives
 at all rests on Claude Code's documentation. A host without `/proc/net/tcp` also needs `lsof`,
 which reads the port the base listener bound. Claude Code is not installed in an issue pod's

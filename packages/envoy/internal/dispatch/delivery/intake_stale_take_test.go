@@ -64,7 +64,8 @@ func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing
 		t.Fatalf("the hold's row as the standby's take was sent: absent %t, error %v; want none, as the read before the take found", absent, err)
 	}
 
-	other, err := duty.TryHold(ctx, deliveryTestLeases(t, pool), holdName, uuid.New(), duty.HoldOptions{
+	otherLeases := deliveryTestLeases(t, pool)
+	other, err := duty.TryHold(ctx, otherLeases, holdName, uuid.New(), duty.HoldOptions{
 		TTL: testwait.PastTheRun, Renew: testwait.PastTheRun / 2, Margin: intakeHoldMargin,
 	})
 	if err != nil || other == nil {
@@ -73,7 +74,7 @@ func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing
 	// Ends the other process's renewals when the row fails before the lapse; after the standby's
 	// take, the release finds no row of the other process's.
 	t.Cleanup(func() { _ = other.Release(context.Background()) })
-	if err := other.SetToken(ctx, intakeHoldToken{start: start}.String()); err != nil {
+	if err := other.SetToken(ctx, otherLeases, intakeHoldToken{start: start}.String(), takeOverCallTimeout); err != nil {
 		t.Fatalf("record the other process's take-over start: %v", err)
 	}
 	if err := publisher.JS().DeleteConsumer(bus.Stream, bus.DispatchDeliveryDurable); err != nil {

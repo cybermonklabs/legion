@@ -44,6 +44,7 @@ go_test(
     srcs = [
         "burst_test.go",
         "callers_loss_recovery_test.go",
+        "callers_recovery_drive_test.go",
         "ci_ok_end_test.go",
         "cistore_test.go",
         "claim_takeover_test.go",
@@ -94,6 +95,8 @@ go_test(
         "whole_reads_test.go",
         "write_close_test.go",
         "write_loss_recovery_test.go",
+        "write_read_back_test.go",
+        "write_role_test.go",
         "writer_test.go",
     ],
     # The alone row runs in cistore_alone_test; the skip takes only that row. cistore_memory_test

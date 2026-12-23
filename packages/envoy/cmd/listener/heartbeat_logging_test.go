@@ -31,14 +31,15 @@ import (
 // its stores' (the interest and role claim registry's, the session registry's and the
 // known-session store's, which main hands the same logger, store.WithLogger), each into a buffer
 // the race detector reads safely (logtest.Buffer). A full registration writes its one Info line,
-// listener subscribe; an unchanged heartbeat writes no Info line about its session in three rows: a
-// plain heartbeat, a heartbeat whose renewal loses its compare-and-swap to a claim another process
-// of the session landed under it (store.Registry's dropped-renewal line), and a heartbeat on an
-// edge listener whose role claim view cannot be served, so its release of the roles of other
-// projects scans the role bucket (store.Registry's scan line). Each row requires its heartbeat to
-// take the unchanged path by registerBody's two oracles, and that the event its row is about
-// happened: the renewal's one conditional update lost to the claim that now stands, and the scan's
-// read of the role bucket on the wire.
+// listener subscribe, beside the start line of the relay it starts; an unchanged heartbeat writes
+// no Info line about its session in three rows: a plain heartbeat, a heartbeat whose renewal loses
+// its compare-and-swap to a claim another process of the session landed under it
+// (store.Registry's dropped-renewal line), and a heartbeat on an edge listener whose role claim view
+// cannot be served, so its release of the roles of other projects scans the role bucket
+// (store.Registry's scan line). Each row requires its heartbeat to take the unchanged path by
+// registerBody's two oracles, and that the event its row is about happened: the renewal's one
+// conditional update lost to the claim that now stands, and the scan's read of the role bucket on
+// the wire.
 func TestAnUnchangedHeartbeatLogsNoInfoLine(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -93,13 +94,31 @@ func storesLogged(logs io.Writer) causeRigConfig {
 	}
 }
 
-// requireOneSubscribeLine fails the row unless logs took, past from, exactly one Info line naming
-// sessionID, the registration's own listener subscribe.
-func requireOneSubscribeLine(t *testing.T, logs heartbeatLogs, from [2]int, sessionID, what string) {
+// relayStartLine opens the Info line a session's relay writes each time it starts to pull the
+// session's consumer (sessionRelays.relayNATS).
+const relayStartLine = `"msg":"session relay started`
+
+// awaitRelayStart waits until logs took, past from, the start line of sessionID's relay, and
+// answers every Info line naming sessionID they took past from by then. The relay writes that line
+// on its own goroutine, before or after the registration that starts it answers, so a read at the
+// answer finds it in one order and not in the other, and in the other a later window takes it.
+func awaitRelayStart(t *testing.T, logs heartbeatLogs, from [2]int, sessionID string) []string {
 	t.Helper()
-	lines := logs.infoSince(from, sessionID)
-	if len(lines) != 1 || !strings.Contains(lines[0], `"msg":"listener subscribe"`) {
-		t.Errorf("%s of %s wrote the Info lines %q, want its one listener subscribe line", what, sessionID, lines)
+	return testwait.Until(t, "the relay of "+sessionID+" to write its start line", func() ([]string, bool) {
+		lines := logs.infoSince(from, sessionID)
+		return lines, slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, relayStartLine) })
+	})
+}
+
+// requireFullRegistrationLines fails the row unless logs took, past from, exactly two Info lines
+// naming sessionID: the registration's own listener subscribe, and the start line of the relay it
+// starts (awaitRelayStart).
+func requireFullRegistrationLines(t *testing.T, logs heartbeatLogs, from [2]int, sessionID, what string) {
+	t.Helper()
+	lines := awaitRelayStart(t, logs, from, sessionID)
+	subscribe := slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, `"msg":"listener subscribe"`) })
+	if len(lines) != 2 || !subscribe {
+		t.Errorf("%s of %s wrote the Info lines %q, want its one listener subscribe line and its relay's one start line", what, sessionID, lines)
 	}
 }
 
@@ -119,7 +138,7 @@ func logsRowPlain(t *testing.T) {
 	s := newCauseSession(t, "logs_plain", "notifications.team.logs")
 	from := logs.mark()
 	c.register(t, s, "the first registration", wantFullPath)
-	requireOneSubscribeLine(t, logs, from, s.id, "the first registration")
+	requireFullRegistrationLines(t, logs, from, s.id, "the first registration")
 	awaitPulled(t, c.a.consumers, []string{s.id})
 	for _, what := range []string{"the heartbeat that finds the session kept", "the heartbeat after it"} {
 		from = logs.mark()
@@ -152,7 +171,9 @@ func logsRowRenewalRaced(t *testing.T) {
 		held, err := registry.RolesHeldBy(s.id)
 		return fmt.Sprintf("%s holds %v (%v)", s.id, held, err), err == nil && slices.Equal(held, []string{key})
 	})
+	kept := logs.mark()
 	c.keep(t, s)
+	awaitRelayStart(t, logs, kept, s.id)
 
 	winner := lapsedClaimAt(s.id, secondProcess, time.Now())
 	winner.ClaimedAt, winner.RenewedAt = time.Now().UnixMilli(), time.Now().UnixMilli()
@@ -199,7 +220,7 @@ func logsRowEdgeScan(t *testing.T) {
 
 	from := logs.mark()
 	edgeRegistration(t, rig, met, wire, s, token, "the first registration at the edge", wantFullPath)
-	requireOneSubscribeLine(t, logs, from, s.id, "the first registration at the edge")
+	requireFullRegistrationLines(t, logs, from, s.id, "the first registration at the edge")
 	awaitPulled(t, rig.consumers, []string{s.id})
 	edgeRegistration(t, rig, met, wire, s, token, "the heartbeat that finds the session kept", wantUnchangedPath)
 

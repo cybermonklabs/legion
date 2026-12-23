@@ -8,6 +8,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A token write that an earlier hold of a held durable gave up on must not change the row a later
@@ -81,11 +82,11 @@ func TestATokenWriteOfAnEarlierHoldLeavesTheStartALaterHoldOfTheSameDurableRecor
 				}
 				second := d.hold
 				t.Cleanup(func() { _ = second.Release(context.Background()) })
-				if err := second.SetToken(ctx, pending.String()); err != nil {
+				if err := second.SetToken(ctx, d.leases, pending.String(), testwait.PastTheRun); err != nil {
 					t.Fatalf("record the second hold's take-over start: %v", err)
 				}
 
-				late := first.SetToken(ctx, intakeHoldToken{subject: config.DeliverSubject}.String())
+				late := first.SetToken(ctx, d.leases, intakeHoldToken{subject: config.DeliverSubject}.String(), testwait.PastTheRun)
 				token, _, err := duty.HoldToken(ctx, pool, holdName)
 				if err != nil {
 					t.Fatalf("read the hold's token: %v", err)

@@ -101,9 +101,9 @@ const (
 	// past the stream's end in the fixed naming mode: one key per repair, under the session's id,
 	// so two listeners that each find the consumer past the end do not both delete it. It is
 	// created only, never updated, with a fixed age of one hour, one value per key and the
-	// notification stream's copies. No listener of this build opens it yet. Like ListenerStateBucket
-	// it is in no ListenerBuckets list: no listener copies, watches or keeps it, and its grant is
-	// narrower than KVWrite (natsgrant.ConsumerRepairs).
+	// notification stream's copies, by the first past-end restart that finds it missing. Like
+	// ListenerStateBucket it is in no ListenerBuckets list: no listener copies, watches or keeps
+	// it, and its grant is narrower than KVWrite (natsgrant.ConsumerRepairs).
 	ConsumerRepairsBucket = "envoy_consumer_repairs"
 	// PrivateProjectsBucket holds one key for each private Dispatch project, the project's key,
 	// present exactly while Dispatch's database holds the project private and deleted once it is

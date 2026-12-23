@@ -427,16 +427,18 @@ func countingOn(kv bus.KeyValue, sent Sent) bus.KeyValue {
 // head's write under (bus.KeyValue's CreateWithin, UpdateWithin or PutWithin), so no part of a
 // write ctx gave up on is sent once ctx has ended, while the lag of a deadline's timer stays under
 // 100 ms. Each call also waits within ctx for kv's connection while nats.go reconnects it, so a
-// call ctx ends in that wait was never sent. The read of the server's max payload that lays the
-// record out is one of those calls (bus.Bounded): it takes nats.go's connection lock
-// (bus.KeyValue.MaxPayload), which nats.go holds through a reconnect's handshake, so a write begun
-// during a handshake that ctx ends first sends nothing and answers the error Bounded gives, which
-// names the reconnect. now is the store's clock, and WriteBound is read off its wall time, so a
-// host that slept between the chunks and the head counts the sleep. what names the record in the
-// line a chunk left behind logs (Delete). sent counts each write it sends (Sent): each send of each
-// chunk's create, of the head, and of each delete of a chunk it leaves unnamed, the deletes after a
-// refused head included, and each send again of one no stream took; a nil sent counts them on kv's
-// own series, none where kv counts none.
+// call ctx ends in that wait was never sent, except under a ctx its caller marks as made under a
+// lock (bus.WithLockHeld): there a call made while its client's connection is down waits for none
+// and answers the loss at once, unsent, so the caller lets its lock go before it waits for the
+// connection. The read of the server's max payload that lays the record out is the first of those
+// calls: it takes nats.go's connection lock (bus.KeyValue.MaxPayload), which nats.go holds through
+// a reconnect's handshake, so a write begun during a handshake that ctx ends first sends nothing
+// and answers the error BoundedOn gives, which names the reconnect. now is the store's clock, and
+// WriteBound is read off its wall time, so a host that slept between the chunks and the head counts
+// the sleep. what names the record in the line a chunk left behind logs (Delete). sent counts each
+// write it sends (Sent): each send of each chunk's create, of the head, and of each delete of a
+// chunk it leaves unnamed, the deletes after a refused head included, and each send again of one
+// no stream took; a nil sent counts them on kv's own series, none where kv counts none.
 //
 // view is the store's view of the record for a reader that does not join chunks - an earlier
 // build - which the manifest carries beside its layout (layOut): called only for a record past one
@@ -448,7 +450,7 @@ func Write(ctx context.Context, kv bus.KeyValue, key string, record []byte, view
 	if IsChunkKey(key) {
 		return Written{}, ReservedKey(key)
 	}
-	maxPayload, answered, err := bus.Bounded(ctx, kv.Conn(), func() (int, error) { return kv.MaxPayload(), nil })
+	maxPayload, answered, err := bus.BoundedOn(ctx, kv, func() (int, error) { return kv.MaxPayload(), nil })
 	if !answered {
 		return Written{}, fmt.Errorf("write the %s %s: read the server's max payload: %w", what, key, err)
 	}

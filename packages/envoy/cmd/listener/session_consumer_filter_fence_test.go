@@ -261,10 +261,10 @@ func TestARefollowKeepsTheTopicStoredBeforeItsReadWhereTheFenceReadsNoFurther(t 
 }
 
 // A relay restart keeps the topic a registration on another listener added before the restart
-// read the session's topics. The restart rebuilds the filter from the stored row and recreates
-// the consumer on it (sessionRelays.restart, storedFilter), so it reads the bucket rather than
-// this listener's cache, which the watch stopped below stands for one that has not delivered that
-// row yet, and its write is fenced on the row it read (settleFilter).
+// read the session's topics. The restart rebuilds the filter from the stored row and updates the
+// consumer's filter to it in place (sessionRelays.restart, storedFilter), so it reads the bucket
+// rather than this listener's cache, which the watch stopped below stands for one that has not
+// delivered that row yet, and its write is fenced on the row it read (settleFilter).
 func TestARelayRestartKeepsTheTopicARegistrationOnAnotherListenerAddedUnderItsRead(t *testing.T) {
 	t.Parallel()
 	a := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)

@@ -108,6 +108,15 @@ func shortenRepairPull(payload []byte) ([]byte, error) {
 
 func newRepairRewriteRow(t *testing.T, setup repairRewriteSetup) *repairRewriteRow {
 	t.Helper()
+	return newRepairRewriteRowWith(t, setup, func(url string) *rewriteRig {
+		return newRewriteRig(t, url, false, setup == shortRepairPullsWithDeleteProxy)
+	})
+}
+
+// newRepairRewriteRowWith is newRepairRewriteRow with the deleting listener B that deleter builds
+// on the server at url.
+func newRepairRewriteRowWith(t *testing.T, setup repairRewriteSetup, deleter func(url string) *rewriteRig) *repairRewriteRow {
+	t.Helper()
 	s := newCauseSession(t, "repair-rewrite", "notifications.team.repair-rewrite")
 	url := testnats.URL(t)
 	var config causeRigConfig
@@ -124,7 +133,7 @@ func newRepairRewriteRow(t *testing.T, setup repairRewriteSetup) *repairRewriteR
 		info, err := c.a.consumers.Info(testwait.Context(t), s.id)
 		return err == nil && info.AckFloor.Stream >= acked
 	})
-	b := newRewriteRig(t, c.url, false, setup == shortRepairPullsWithDeleteProxy)
+	b := deleter(c.url)
 	fake := clocktest.New(time.Now())
 	b.deps.consumers.clock = fake
 	return &repairRewriteRow{causeCase: c, deleter: b, s: s, store: openSessionStore(t, c.url), clock: fake, oldStart: old}

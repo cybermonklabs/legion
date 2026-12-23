@@ -59,3 +59,72 @@ const (
 // answer where that wait reads it, and once the wait has taken a report, so a test can choose
 // which of the two the wait takes first. Only tests set it.
 var streamReadStepHook atomic.Pointer[func(*Client, streamReadStep)]
+
+// reconnectReportHook runs at the top of each client's reconnect callback (Client.queueReconnect),
+// on the connection's callback goroutine, once nats.go has reported the connection up and the
+// client has set its connected flag, and before the client wakes a caller waiting on the event.
+// Only tests set it (OnReconnectReportForTest); it is nil otherwise, and the callback calls
+// nothing.
+var reconnectReportHook atomic.Pointer[func(*Client)]
+
+// OnReconnectReportForTest makes the reconnect callback of every client from here on call report
+// with that client, in the callback itself, until the function it answers puts the hook it found
+// back. The callback also reports a connection a client made in the background for the first
+// time. report runs on the connection's callback goroutine, so it must not wait. It is for tests
+// alone: a row that times a client's report of its reconnect takes the time where the report is
+// made, and not on a goroutine the report wakes, whose start a loaded machine delays.
+func OnReconnectReportForTest(report func(*Client)) (restore func()) {
+	previous := reconnectReportHook.Swap(&report)
+	return func() { reconnectReportHook.Store(previous) }
+}
+
+// reconnectReportedForTest runs reconnectReportHook for c, when a test has set it.
+func (c *Client) reconnectReportedForTest() {
+	if hook := reconnectReportHook.Load(); hook != nil {
+		(*hook)(c)
+	}
+}
+
+// requestReadUpHook runs in a request's wait for its connection (connForRequest) once that wait
+// has read the connection up for a caller that holds something across the request, and before the
+// request is sent. Only tests set it (AfterRequestReadUpForTest); it is nil otherwise, and the wait
+// calls nothing.
+var requestReadUpHook atomic.Pointer[func(*Client)]
+
+// AfterRequestReadUpForTest makes every such request of every client from here on call readUp
+// with that client once it has read the connection up and before it sends, on the caller's
+// goroutine, until the function it answers puts the hook it found back. It is for tests alone: a
+// row that drops the connection in readUp makes nats.go refuse the send that follows, as it refuses
+// a send the connection dropped under just after that read, which no wait for a fact outside the
+// bus can place.
+func AfterRequestReadUpForTest(readUp func(*Client)) (restore func()) {
+	previous := requestReadUpHook.Swap(&readUp)
+	return func() { requestReadUpHook.Store(previous) }
+}
+
+// requestReadUpForTest runs requestReadUpHook for c, when a test has set it.
+func (c *Client) requestReadUpForTest() {
+	if hook := requestReadUpHook.Load(); hook != nil {
+		(*hook)(c)
+	}
+}
+
+// WithLifeEndGateForTest has the client run gate right before each of its connection watches ends
+// its request at the loss of the connection (connWatch.bound), on the watch's goroutine. It is for
+// tests alone: a row holds that end until the request has had nats.go's own answer, so the answer
+// and not the loss is what the request's caller reads.
+func WithLifeEndGateForTest(gate func()) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.lifeEndGate = gate })
+}
+
+// WithBeforeRequestSend runs before on a request's goroutine (requestConfirmed, RequestCore,
+// RequestOnConnection, RequestOnConnectionWithoutWait), after any default-policy connection wait
+// (ensureConnWithContext) and after the connection watch is taken, before the send begins. It is
+// for tests alone; it is exported because a test of another package needs it too: Dispatch's
+// take-over (internal/dispatch/delivery) drops the connection in the moment between
+// RequestOnConnection's read of the connection and its watch's read, which nothing outside the
+// client reaches, to show that a kept durable's update made under its consumer lease then waits
+// for no connection.
+func WithBeforeRequestSend(before func()) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.beforeRequestSend = before })
+}

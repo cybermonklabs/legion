@@ -280,6 +280,12 @@ func (r refusalReads) DeleteConsumer(stream, consumer string, opts ...nats.JSOpt
 // consumer, and one of another configuration with JSConsumerAlreadyExists (10148), changing
 // nothing. AddConsumer instead reads the consumer and then sends a create with no action, which
 // two concurrent callers turn into a create and an update of a consumer still being created.
+//
+// The create goes through the request helper (requestConsumerCreate), which waits for a connection
+// nats.go is reconnecting and sends once it is back. So the server's version, which picks the
+// subject, is read before it and must be there (ServerVersion): a connection that reports none
+// would pick an older server's subject (CONSUMER.DURABLE.CREATE), which no grant natsgrant builds
+// admits, and ends the create with ErrNoServerVersion, unsent.
 func (r refusalReads) createConsumer(ctx context.Context, stream string, cfg nats.ConsumerConfig) (*nats.ConsumerInfo, error) {
 	name := cmp.Or(cfg.Name, cfg.Durable)
 	if name == "" {
@@ -290,9 +296,13 @@ func (r refusalReads) createConsumer(ctx context.Context, stream string, cfg nat
 		return nil, err
 	}
 	return refusalCall(r, ctx, func(r refusalReads) (*nats.ConsumerInfo, error) {
-		subject := consumerCreateSubject(r.conn.ConnectedServerVersion(), stream, &cfg)
+		version, err := ServerVersion(r.conn)
+		if err != nil {
+			return nil, fmt.Errorf("create consumer %s of %s: %w", name, stream, err)
+		}
+		subject := consumerCreateSubject(version, stream, &cfg)
 		return refusedVia(r, []string{subject}, func() (*nats.ConsumerInfo, error) {
-			reply, err := r.conn.RequestWithContext(ctx, subject, data)
+			reply, err := requestConsumerCreate(ctx, r.conn, subject, data)
 			if err != nil {
 				return nil, fmt.Errorf("create consumer %s of %s: %w", name, stream, err)
 			}
@@ -303,6 +313,20 @@ func (r refusalReads) createConsumer(ctx context.Context, stream string, cfg nat
 			return info, nil
 		})
 	})
+}
+
+// requestConsumerCreate sends data, a consumer's create, to subject on conn through the request
+// helper: the requestConfirmed of the client that owns conn, and RequestConfirmedOnConn for a
+// connection no client owns. The owner is found by clientOwning, not refusalReads.owner, which
+// names the client while the constructor ensures the stream on a connection the client does not own
+// yet (install), whose requestConfirmed would wait for a connection of its own. So a create whose
+// answer the connection's loss dropped answers ErrRequestLostWithConnection at that loss, which
+// ensureRetentionDurable sends again (sentAgain).
+func requestConsumerCreate(ctx context.Context, conn *nats.Conn, subject string, data []byte) (*nats.Msg, error) {
+	if owner := clientOwning(conn); owner != nil {
+		return owner.requestConfirmed(ctx, subject, data)
+	}
+	return RequestConfirmedOnConn(ctx, conn, subject, data)
 }
 
 // consumerActionBody is the request of a consumer create or update that names its action:
@@ -372,9 +396,13 @@ func (r refusalReads) AccountInfo(opts ...nats.JSOpt) (*nats.AccountInfo, error)
 // nothing is sent. A ctx with no deadline waits c.confirmedWait(), as requestConfirmed's does.
 //
 // The server's version is read once the client has a connection that can take the request
-// (ensureConnWithContext). A connection nats.go is reconnecting reports none, which reads as a
-// server older than 2.9.0, so a version read then would send the update, once the connection is
-// back, to an older server's create subject, which Dispatch's grant does not admit.
+// (connForRequest). A connection nats.go is reconnecting reports none, which reads as a server
+// older than 2.9.0, so a version read then would send the update, once the connection is back, to
+// an older server's create subject, which Dispatch's grant does not admit. Under a context marked
+// as made under a lock (WithLockHeld), as Dispatch's take-over marks the update of a durable it
+// keeps, and on a client that answers every request so (withLossAtOnce), a connection that is down
+// answers the loss at once, unsent, rather than wait for the connection with that lock held; any
+// other call waits for the connection within ctx.
 func (c *Client) UpdateExistingConsumer(ctx context.Context, stream string, config nats.ConsumerConfig) (*nats.ConsumerInfo, error) {
 	name := cmp.Or(config.Name, config.Durable)
 	if name == "" {
@@ -389,7 +417,7 @@ func (c *Client) UpdateExistingConsumer(ctx context.Context, stream string, conf
 		ctx, cancel = context.WithTimeout(ctx, c.confirmedWait())
 		defer cancel()
 	}
-	if err := c.ensureConnWithContext(ctx); err != nil {
+	if err := c.connForRequest(ctx); err != nil {
 		return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, err)
 	}
 	subject := consumerCreateSubject(c.Connection().ConnectedServerVersion(), stream, &config)

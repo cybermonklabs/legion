@@ -570,9 +570,13 @@ stream captures: the role publish is the `404` above, with its exception, and a 
 marks with a role is the `503` with `Retry-After: 1` that says the message bus did not answer. Each
 costs the sender one, for the role's wake report. If the holder does not take
 the message's delivery mode, the refusal is
-`403`; and if the stream has not stored the forward to a live holder within four seconds, it is
-`504` naming the holder, with the reason `delivery_failed`, and that message is not kept: send it
-again, and the listener reads the holder again. A forward stored so long after the listener read
+`403`; and if within four seconds the stream has not stored the forward to a live holder and no
+forward went out that it may hold, it is `504` naming the holder, with the reason
+`delivery_failed`, and that message is not kept: send it again, and the listener reads the holder
+again. When a forward went out and the stream did not acknowledge it, or it ended while an earlier
+forward of the same message was still being stored, the stream may hold it, and the answer is
+instead the `503` with `code: "maybe_stored"` and `Retry-After: 1`, also when a later forward
+stored nothing. A forward stored so long after the listener read
 the role's holder that the holder may have lost the role meanwhile is answered by what the
 listener finds: `200` when the role's claim still names that holder, which reads the forward
 itself; `504` when the claim names another session or none and the listener withdrew the
@@ -1443,8 +1447,8 @@ limit is not a security boundary.
 A counted message costs one when the listener stores it, may have stored it or reports a wake for
 it, whatever the answer is, except where this section says it costs nothing. A role send answered
 `504` costs one whether or not a forward went out, also when the window ended before the first
-forward. The listener does not tell a `504` that forwarded nothing from one whose forward the
-stream may hold. A `503` after the listener sent the
+forward, and so does its `503` with `code: "maybe_stored"` after a forward the stream may hold. A
+`503` after the listener sent the
 message to the stream, such as a write whose acknowledgement did not arrive in time, costs one
 too, since the stream may hold it. So does a write whose acknowledgement the connection's loss
 took and no resend answered. When the connection's loss takes a publish's acknowledgement, the
@@ -1642,14 +1646,15 @@ which starts 2.15.4 on the same volume, and the listener's next start sets the c
 written by nats-server 2.10.29 opens on 2.15.4 with its stream, its messages and its consumers
 intact.
 
-**The listener and the Legion daemon need nats-server v2.11.12, v2.12.4, or v2.14.0 and later**,
-and refuse to start against any other, naming its version and those releases. From v2.10.26, and
-in 2.11 before v2.11.12 and 2.12 before v2.12.4, nats-server can skip a message on a consumer that
+**The listener and the Legion daemon need nats-server v2.14.0 and later**,
+and refuse to start against any other, naming its version and that floor. Before v2.14.0
+nats-server has no consumer reset API, which a session relay sends to give a session's messages
+that await an ack back to its live pull request after a lost pull. From v2.10.26, and in 2.11
+before v2.11.12 and 2.12 before v2.12.4, nats-server can also skip a message on a consumer that
 filters on a wildcard and a literal at the same token, and a session's consumer does (its inbox in
-both forms of its name), so on such a server a session would lose messages with no error. No 2.10
-release has the fix, so every 2.10 is refused, and so are the first fixed releases' own
-candidates. The 2.15.4 this file pins is past all of them; a machine still on an earlier file's
-2.10 moves to it as above.
+both forms of its name), so on such a server a session would lose messages with no error. Every
+2.10, 2.11 and 2.12 is refused, and so are v2.14.0's own candidates. The 2.15.4 this file pins is
+past all of them; a machine still on an earlier file's 2.10 moves to it as above.
 
 1. Write the machine's settings:
 

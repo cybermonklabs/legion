@@ -681,8 +681,9 @@ func (w *Writer) ClearVerifyStop(ctx context.Context, head contracts.CIHead, sto
 // which says how long the head has waited; how many verifyTimeouts in a row the request has gone
 // with neither an answer nor a hold of Dispatch's (verifyTimeoutsPerError); the record's
 // VerifyHeldAt at the last hold of the request the wait counted, which a later hold must move to
-// count again; and, after an authorization read, a publication or a claim taken again that failed,
-// when it looks again (authorizationRetry), zero otherwise.
+// count again; after an authorization read, a publication, a claim taken again, a release or a
+// give-up's stop that failed, when it looks again (authorizationRetry), zero otherwise; and the
+// reason of a give-up whose stop failed, empty otherwise.
 type verifyWait struct {
 	generation uint64
 	hash       string
@@ -695,6 +696,7 @@ type verifyWait struct {
 	timeouts   int
 	heldAt     int64
 	retryAt    int64
+	givingUp   string
 }
 
 // waitFor is the wait for the claim state carries, which this loop took or took over at now
@@ -781,13 +783,17 @@ func (z *summarizer) ask(ctx context.Context, logger *logging.Logger, key string
 // wait last wrote it is dropped: the answer to it authorizes nothing. Where the change that took
 // the claim moved the record on, it files the record afresh, whose next claim, of a new episode,
 // asks again; where another listener took the claim over (TakeOverClaim), that listener waits on
-// the episode's request, which the drop leaves in the bucket (dropWait). A wait whose claim has run
+// the episode's request, which the drop leaves in the bucket (dropWait); where the change was this
+// loop's own give-up, whose stop failed after it landed (stopLanded), the look logs the give-up's
+// ERROR (giveUp). A wait whose claim has run
 // out its life, or is within claimMargin of it (claimLive), as across a stall of the loop or after
 // a refresh that failed, takes its claim again (refreshClaim) while the record still carries it as
 // the wait last wrote it: nothing has changed the record since the claim's request, so the wait
 // keeps its request and its answer still counts. A take that fails is tried again after
 // authorizationRetry, and one the record refuses, as after another listener's takeover, drops the
-// wait. A wait whose request is not written yet asks for it (ask). A wait the cached row answers
+// wait. A wait whose record overflowed under its claim lets the claim go (ReleaseClaim) and is
+// dropped; a release that fails is tried again after authorizationRetry. A wait whose request is
+// not written yet asks for it (ask). A wait the cached row answers
 // -- VerifiedRev at or past the episode's request, however long after it Dispatch answered, the
 // record still ready on what the answer merged -- publishes (authorize); one the authorization
 // point's fresh read refuses waits on as for no answer.
@@ -812,6 +818,10 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 	st, cached := z.store.cached(key)
 	if !cached || !claimHeldFor(st, wait) {
 		z.dropWait(ctx, key, wait)
+		// A stop whose reply was lost may have landed, and nothing else logs that give-up.
+		if cached && wait.givingUp != "" && stopLanded(st, wait) {
+			logGaveUp(logger, st.CIHead, st.VerifiedRev, st.VerifyStops, st.VerifyRetryAt, wait, now, wait.givingUp)
+		}
 		return
 	}
 	retaken := false
@@ -835,11 +845,17 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 	}
 	if !st.ready {
 		// The record overflowed under the claim, which moves no snapshot: it never settles, so
-		// the claim is let go rather than asked about for ever.
-		z.dropWait(ctx, key, wait)
+		// the claim is let go rather than asked about for ever. A claim a failed release left
+		// would be named holding the head for good (oweHeldLocked), so the wait stays for the
+		// look that releases it; where the lost reply's release landed, that look finds no
+		// claim and drops the wait (claimHeldFor).
 		if _, err := z.store.ReleaseClaim(key, wait.generation, wait.claimID, wait.claimedAt); err != nil {
 			logger.Warn("checks release failed", slog.String("error", err.Error()), slog.String("sha", st.SHA))
+			wait.retryAt = now + authorizationRetry.Milliseconds()
+			z.keepWait(key, wait)
+			return
 		}
+		z.dropWait(ctx, key, wait)
 		return
 	}
 	wait.retryAt = 0
@@ -935,12 +951,13 @@ func (z *summarizer) authorize(ctx context.Context, pub Publisher, logger *loggi
 // once a new observation that moves its snapshot, or Dispatch's clear (Writer.ClearVerifyStop),
 // ends the stop and the head is ready and quiet again (due); a give-up at the TTL waits for such
 // an observation or clear. A mark that did not land is tried again after authorizationRetry, with
-// the claim held.
+// the claim held, and the look that finds the mark landed, its reply lost, logs the ERROR then
+// (checkVerify).
 func (z *summarizer) giveUp(ctx context.Context, logger *logging.Logger, key string, st cachedRecord, wait verifyWait, now int64, reason string) {
 	stopped, marked, err := z.store.stopVerify(key, wait.generation, wait.hash, wait.claimID, wait.claimedAt, now)
 	if err != nil {
 		logger.Warn("checks verify give-up not written", slog.String("sha", st.SHA), slog.String("error", err.Error()))
-		wait.retryAt = now + authorizationRetry.Milliseconds()
+		wait.retryAt, wait.givingUp = now+authorizationRetry.Milliseconds(), reason
 		z.keepWait(key, wait)
 		return
 	}
@@ -948,20 +965,33 @@ func (z *summarizer) giveUp(ctx context.Context, logger *logging.Logger, key str
 	if !marked {
 		return
 	}
+	logGaveUp(logger, stopped.head(), stopped.VerifiedRev, stopped.VerifyStops, stopped.VerifyRetryAt, wait, now, reason)
+}
+
+// stopLanded reports whether st is the record a stop of wait's episode left (stopEpisode): its
+// claim gone, its generation one past the episode's, and the episode's snapshot stopped. Dispatch's
+// retirement of the episode leaves the same record.
+func stopLanded(st cachedRecord, wait verifyWait) bool {
+	return st.Claim == nil && st.Generation == wait.generation+1 && st.stopped && st.Hash() == wait.hash
+}
+
+// logGaveUp's values come from the record the stop left, not the listener's copy of it, which is
+// behind the bucket when Dispatch's answer lands just before the stop.
+func logGaveUp(logger *logging.Logger, head contracts.CIHead, verified uint64, stops int, retryAt int64, wait verifyWait, now int64, reason string) {
 	next := "at its next observation"
-	if stopped.VerifyRetryAt != 0 {
-		next = "in " + (time.Duration(stopped.VerifyRetryAt-now) * time.Millisecond).String() + " or at its next observation"
+	if retryAt != 0 {
+		next = "in " + (time.Duration(retryAt-now) * time.Millisecond).String() + " or at its next observation"
 	}
 	logger.Error("checks verify gave up; the head is not announced until Dispatch answers a later episode",
-		slog.String("owner", st.Owner),
-		slog.String("repo", st.Repo),
-		slog.String("number", st.Number),
-		slog.String("sha", st.SHA),
+		slog.String("owner", head.Owner),
+		slog.String("repo", head.Repo),
+		slog.String("number", head.Number),
+		slog.String("sha", head.SHA),
 		slog.String("reason", reason),
 		slog.Uint64("request", wait.requested),
-		slog.Uint64("verified", st.VerifiedRev),
+		slog.Uint64("verified", verified),
 		slog.String("waited", (time.Duration(now-wait.since)*time.Millisecond).String()),
-		slog.Int("given_up", stopped.VerifyStops),
+		slog.Int("given_up", stops),
 		slog.String("next_episode", next))
 }
 

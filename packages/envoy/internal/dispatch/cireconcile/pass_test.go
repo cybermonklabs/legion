@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -2009,6 +2010,41 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 			}
 		})
 	}
+
+	// A look at a stamped head whose deadline has passed (cistore's Writer.CarriesHead) that lost
+	// the read of the bucket's stream it makes for the head's own key (streamIdentity) with its
+	// connection is named at WARN and moves the head's deadline an Interval on, so a pass once that
+	// deadline has passed looks again, finds the record carrying the head and moves the deadline to
+	// the record's expiry. The row's own write of a passed deadline stands for the Interval the
+	// database's clock would take. The control is a failed look that leaves the deadline as it was,
+	// under which the deadline after the loss has passed still.
+	t.Run("a look whose stream read the drop of its connection lost is made again once its new deadline has passed", func(t *testing.T) {
+		t.Parallel()
+		d := newDropHarness(t, false)
+		d.besideAListenerThatMarksRecords()
+		due := head(2700)
+		run := runAt(due, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z")
+		d.github.setCheckRuns(gitHubRepository, due.sha, run)
+		d.post("check_run", webhookFor("check_run", run, due.number), "probe-loss")
+		d.storeHeads(gitHubRepository, due.number, due.number, true, `now() - interval '1 second'`)
+		carry := newLossGate(t, d, "$JS.API.STREAM.INFO.KV_"+bus.CIStateBucket)
+		d.gate(t, &gatedWriter{carry: carry})
+
+		carry.lose(t, "the expiry look's stream read", d.pass)
+		if lines := d.lines("ci reconcile did not read whether a head's CI record is still in the bucket"); len(lines) != 1 || lines[0]["level"] != "WARN" ||
+			!strings.Contains(lines[0]["error"].(string), bus.ErrRequestLostWithConnection.Error()) {
+			t.Fatalf("checkExpired logged %v, want one WARN naming %q", lines, bus.ErrRequestLostWithConnection)
+		}
+		if row := d.ciRow(gitHubRepository, due.number); !row.expiresWithin(Interval-time.Minute, Interval+time.Minute) {
+			t.Fatalf("after the lost look the head's row is %+v, want its deadline an Interval on", row)
+		}
+
+		d.exec(`update pull_request_heads set ci_record_expires_at = now() - interval '1 second' where repo = $1 and number = $2`, gitHubRepository, due.number)
+		d.pass()
+		if row := d.ciRow(gitHubRepository, due.number); !row.expiresWithin(55*time.Minute, 65*time.Minute) {
+			t.Fatalf("the pass once the new deadline had passed left the head's row %+v, want the record's expiry", row)
+		}
+	})
 }
 
 // A pass writes nothing of a head its pull request moved away from: it checks, against the row

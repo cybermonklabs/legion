@@ -8,6 +8,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // publisher publishes asynchronously, with at most Config.PublishWindow publishes waiting for
@@ -73,7 +75,10 @@ func (p *publisher) close() error {
 
 // snapshot reads stream's snapshot as a backup does, through the JetStream API
 // ($JS.API.STREAM.SNAPSHOT, which nats.go does not wrap), acknowledging each chunk and keeping
-// none, and returns how many bytes it received. The stream's leader writes the snapshot.
+// none, and returns how many bytes it received. The stream's leader writes the snapshot. The
+// request goes through the bus's request helper for a connection no bus client owns
+// (bus.RequestConfirmedOnConn), so a request whose reply the connection's loss dropped fails at
+// that loss with bus.ErrRequestLostWithConnection rather than at apiTimeout.
 func snapshot(ctx context.Context, nc *nats.Conn, stream string) (int64, error) {
 	inbox := nats.NewInbox()
 	chunks, err := nc.SubscribeSync(inbox)
@@ -86,7 +91,7 @@ func snapshot(ctx context.Context, nc *nats.Conn, stream string) (int64, error) 
 		return 0, fmt.Errorf("snapshot %s: %w", stream, err)
 	}
 	askCtx, cancel := context.WithTimeout(ctx, apiTimeout)
-	answer, err := nc.RequestWithContext(askCtx, "$JS.API.STREAM.SNAPSHOT."+stream, request)
+	answer, err := bus.RequestConfirmedOnConn(askCtx, nc, "$JS.API.STREAM.SNAPSHOT."+stream, request)
 	cancel()
 	if err != nil {
 		return 0, fmt.Errorf("snapshot %s: %w", stream, err)

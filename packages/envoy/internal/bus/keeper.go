@@ -51,6 +51,18 @@ func WithPullClock(c clock.Clock) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.pullClock = c })
 }
 
+// WithPullExpires replaces L, the expiry of each pull request a SessionConsumers over this client
+// sends and the MaxRequestExpires every session consumer it creates or updates carries
+// (sessionPullExpires, 30 s), with d; zero or less keeps sessionPullExpires. L bounds the pause a
+// fence sets (SessionConsumers.Fence), so a test of a program that connects through this package
+// shortens it to fit a fence inside the bound of a wait it has. It is exported for those tests:
+// cmd/listener's main sets it only from its test-build variable (sessionPullExpiresBuild), empty in
+// every deployed build, and reads no environment for it, since an L one deployment could set would
+// make its consumers refuse the longer pulls of another listener through MaxRequestExpires.
+func WithPullExpires(d time.Duration) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.pullExpires = d })
+}
+
 // withKeeperStepGuard sets the hang guard of each step of the keeper's passes in place of the
 // start's hang guard (startHangGuard, unless WithStartHangGuard set another). It is a seam for this
 // package's tests whose own work runs inside a step: a test that holds the keeper's update until
@@ -209,6 +221,13 @@ func (c *Client) keeperStep(ctx context.Context, run func(ctx context.Context) e
 // An unanswered request leaves the episode open but does not extend the wait. A read that
 // finds the bucket at its copies or missing sends no update, so it leaves an update's
 // episode open. The backoff is timed on the client's clock (WithReconnectErrClock).
+//
+// The read runs in the bucket's probe slot (probeCopiedBucket), which every other probe of the
+// bucket waits on, so it holds no wait for the connection: a read lost with its connection, or
+// refused while nats.go reconnects it, and one made while a reconnect's handshake holds nats.go's
+// connection lock, which the client's admission answers as the loss (readBucketStream), answers at
+// once (WithLockHeld, sentAgain), the slot is let go, and the read is made again in a slot of its
+// own once the connection is back (Reconnected, reconnectedAfterRefusal).
 func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buckets []string, replicas int) {
 	if replicas <= 1 {
 		return
@@ -227,10 +246,15 @@ func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buck
 		var from int
 		var readBefore time.Time
 		err := c.keeperStep(ctx, func(ctx context.Context) (err error) {
-			info, err = probeCopiedBucket(ctx, c, read, func() (*nats.StreamInfo, error) {
-				readBefore = c.bucketRefusalDeadline(read)
-				return readBucketStream(ctx, c.log(), js, bucket)
-			})
+			for {
+				info, err = probeCopiedBucket(ctx, c, read, func() (*nats.StreamInfo, error) {
+					readBefore = c.bucketRefusalDeadline(read)
+					return readBucketStream(WithLockHeld(ctx), c.log(), c, js, bucket)
+				})
+				if !Reconnected(ctx, err) && !c.reconnectedAfterRefusal(ctx, err) {
+					break
+				}
+			}
 			if err != nil {
 				return err
 			}
@@ -281,6 +305,10 @@ func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buck
 			c.log().Warn("envoy nats keeper raised a bucket", slog.String("name", c.name), slog.String("bucket", bucket), slog.String("replicas", fmt.Sprintf("%d -> %d", from, replicas)))
 		}
 	}
+}
+
+func (c *Client) reconnectedAfterRefusal(ctx context.Context, err error) bool {
+	return errors.Is(err, ErrReconnecting) && ctx.Err() == nil && c.ensureConnWithContext(ctx) == nil
 }
 
 // answeredRequests identifies the bucket requests the server answered during a raise.

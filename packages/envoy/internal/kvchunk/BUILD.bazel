@@ -24,6 +24,7 @@ go_test(
         "kvchunk_handshake_test.go",
         "kvchunk_read_test.go",
         "kvchunk_test.go",
+        "lock_held_test.go",
         "purge_test.go",
     ],
     embed = [":kvchunk"],

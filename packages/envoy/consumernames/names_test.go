@@ -875,6 +875,42 @@ func TestTheCountersCallbackHearsEachStep(t *testing.T) {
 	})
 }
 
+// Cleanup counts each delete of a retired name that fails as OutcomeError, whatever its error: a
+// delete whose error wraps one the counters keep for another step, a record write's conflict
+// (ErrConflict), counts as an error too, and the names stay retired and held. The control is
+// Cleanup counting its deletes by observeErr, as Step 0's settle of the retired names does: the
+// second delete counts as a conflict.
+func TestACleanupCountsEachFailedDeleteAsAnError(t *testing.T) {
+	const key = "ses-1"
+	h := newHarness()
+	retired := []string{"session~A", "session~B"}
+	for _, name := range retired {
+		h.server.consumers[name] = &fakeConsumer{logic: key}
+	}
+	h.store.put(key, Record{Current: "session~C", Start: 3, Retired: retired})
+	refusals := map[string]error{
+		"session~A": errors.New("the server refused the delete"),
+		"session~B": fmt.Errorf("the delete met a conflict: %w", ErrConflict),
+	}
+	h.server.deleteFault = func(name string) error { return refusals[name] }
+	names := h.names("p1")
+	var heard []string
+	names.cfg.Observe = func(op Operation, outcome Outcome) {
+		if op == OperationCleanup {
+			heard = append(heard, string(outcome))
+		}
+	}
+	if deleted, err := names.Cleanup(context.Background(), key); err != nil || deleted != 0 {
+		t.Fatalf("Cleanup = %d, %v; want no name deleted and no error", deleted, err)
+	}
+	if want := []string{string(OutcomeError), string(OutcomeError)}; strings.Join(heard, ",") != strings.Join(want, ",") {
+		t.Fatalf("Cleanup counted its failed deletes %v, want %v", heard, want)
+	}
+	if rec := h.store.record(t, key); strings.Join(rec.Retired, ",") != strings.Join(retired, ",") || !h.server.holds(retired[0]) || !h.server.holds(retired[1]) {
+		t.Fatalf("after the failed deletes the record retires %v and the server holds %s: %t, %s: %t; want both retired and held", rec.Retired, retired[0], h.server.holds(retired[0]), retired[1], h.server.holds(retired[1]))
+	}
+}
+
 func TestTheLogicalNameIsThePhysicalNameCutAtItsLastTilde(t *testing.T) {
 	for physical, logical := range map[string]string{
 		"legion-go-p-github~abc": "legion-go-p-github",

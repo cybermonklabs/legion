@@ -4,14 +4,13 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -181,21 +180,20 @@ func plantConsumerMissingOffRelay(t *testing.T) {
 	c.fullThenUnchangedAfterRestart(t, s, "a second listener's repair whose Ensure the server refused")
 }
 
-// The consumer created again at a new start: the relay's restart at the ack floor, which the
-// session's answer to the paused relay's probe of an unanswered frame after an answered one makes,
-// creates the consumer again at the unanswered frame's sequence; and a second listener's
-// registration of the session whose repair creates the consumer again after a delete raced it.
+// The consumer created again at a new start: the relay's restart at the ack floor, which repairs a
+// consumer past the stream's end by creating it again at the stream's first sequence
+// (recreatePastTheEnd); and a second listener's registration of the session whose repair creates
+// the consumer again after a delete raced it.
 func plantConsumerRecreated(t *testing.T) {
-	relayClock := clocktest.New(time.Now())
-	c := newCauseCase(t, causeRigConfig{relayClock: relayClock})
+	c := newCauseCase(t, causeRigConfig{})
 	s := newCauseSession(t, "recreated", "notifications.team.causes")
 	c.keep(t, s)
 	ctx := testwait.Context(t)
-	unanswered := c.recreateAtFloor(t, s, relayClock)
+	start := c.recreatePastTheEnd(t, s)
 	awaitPulled(t, c.a.consumers, []string{s.id})
 	answer := c.register(t, s, "the registration after the relay's restart created the consumer again at a new start", wantFullPath)
-	if answer.Delivery == nil || answer.Delivery.ConsumerStart != unanswered {
-		t.Errorf("the full registration after the restart answered %s, want consumer_start %d", answer.raw, unanswered)
+	if answer.Delivery == nil || answer.Delivery.ConsumerStart != start {
+		t.Errorf("the full registration after the restart answered %s, want consumer_start %d", answer.raw, start)
 	}
 	c.register(t, s, "the heartbeat after that full registration", wantUnchangedPath)
 
@@ -223,64 +221,53 @@ func plantConsumerRecreated(t *testing.T) {
 	c.register(t, s, "the heartbeat after that full registration", wantUnchangedPath)
 }
 
-// recreateAtFloor has the relay of s on rig A, whose relay clock is relayClock, create its consumer
-// again at a new start, as its restart at the ack floor does once the session answers the probe of
-// an unanswered frame that follows an answered one: a stand-in of the session answers one frame and
-// leaves the next unanswered, the relay pauses once that frame's receipt wait passes, and once its
-// first backoff does it sends that frame again as its probe, on the consumer it has
-// (sessionRelays.probeNATS). The stand-in answers the probe with its receipt alone, which takes the
-// restart (relayRewindReply) and acknowledges nothing, so the restart finds the frame still awaiting
-// its ack and creates the consumer at the frame's sequence. A done could reach the server first, and
-// a restart that finds nothing awaiting an ack keeps the consumer
-// (bus.SessionConsumers.RestartAtFloor). The stand-in then answers the frame the restart sends
-// again, and the call returns once the consumer has acknowledged it, answering that sequence, the
-// consumer's new start.
-func (c *causeCase) recreateAtFloor(t *testing.T, s *causeSession, relayClock *clocktest.Fake) uint64 {
+// recreatePastTheEnd has the relay of s on rig A create its consumer again at a new start, as its
+// restart at the ack floor does when it repairs a consumer past the stream's end
+// (bus.SessionConsumers.RestartAtFloor). That repair creates the consumer at the stream's first
+// sequence, which is where the consumer of a session first registered on an empty stream starts
+// already, so the row first moves that sequence past the consumer's start: it stores two messages
+// on another session's agent subject and purges the first. Then, holding the session's lock, it
+// deletes the consumer under the relay's pull, waits for the relay to hear the delete, and creates
+// the consumer again past the stream's end (leavePastTheEndAfter). The restart that follows the
+// pull's end takes that lock before it reads the consumer (sessionRelays.restart), so once the row
+// lets the lock go the restart reads the consumer past the end, and its repair creates it again at
+// the stream's first sequence. The pull's end restarts the relay with no mark of its own
+// (pullEnded), and the restart finds a consumer, so the create's mark is the only one the row
+// makes. It returns once the consumer starts at that sequence, the consumer's new start, which it
+// answers; a restart that found no consumer fails the row.
+func (c *causeCase) recreatePastTheEnd(t *testing.T, s *causeSession) uint64 {
 	t.Helper()
 	ctx := testwait.Context(t)
-	var answering atomic.Bool
-	answering.Store(true)
-	standIn := startSessionStandIn(t, c.url, s.id, func(frame relayedFrame) []string {
-		if answering.Load() {
-			return answerDone(frame)
-		}
-		return nil
-	})
-	acked := func(seq uint64) {
-		t.Helper()
-		testwait.Until(t, fmt.Sprintf("the consumer of %s to ack through %d", s.id, seq), func() (string, bool) {
-			info, err := c.a.consumers.Info(ctx, s.id)
-			if err != nil {
-				return err.Error(), false
-			}
-			return fmt.Sprintf("ack floor %d", info.AckFloor.Stream), info.AckFloor.Stream >= seq
-		})
+	old := c.a.startSeq(t, s.id)
+	elsewhere := contracts.LegacyAgentSubject(s.id + "_elsewhere")
+	c.a.storeEvent(t, elsewhere)
+	_, kept := c.a.storeEvent(t, elsewhere)
+	if err := c.js(t).PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Subject: elsewhere, Sequence: kept}); err != nil {
+		t.Fatalf("purge the stream's messages on %s below %d: %v", elsewhere, kept, err)
 	}
-	agent := contracts.LegacyAgentSubject(s.id)
-	_, first := c.a.storeEvent(t, agent)
-	acked(first)
-	standIn.receive(t, 1)
-	answering.Store(false)
-	missed, unanswered := c.a.storeEvent(t, agent)
-	standIn.receive(t, 1)
-	relayClock.AwaitArmedAt(t, "the unanswered frame's receipt deadline", relayClock.Now().Add(relayReceiptWait))
-	relayClock.Advance(relayReceiptWait)
-	relayClock.AwaitArmedAt(t, "the paused relay's probe deadline", relayClock.Now().Add(relayPauseFirst))
-	relayClock.Advance(relayPauseFirst)
-	probe := standIn.receive(t, 1)[0]
-	requireFrames(t, []relayedFrame{probe}, missed)
-	answering.Store(true)
-	standIn.reply(probe, relayReplyReceived)
-	testwait.Until(t, fmt.Sprintf("the session's answer to the probe to create the consumer of %s again at %d", s.id, unanswered), func() (string, bool) {
+	locks := &c.a.deps.consumers.locks
+	unlock := sync.OnceFunc(locks.lock(s.id))
+	defer unlock()
+	heard, paused := c.a.logCount(causeRelayPullEnded, s.id), c.a.logCount(causeRelayPaused, s.id)
+	start := leavePastTheEndAfter(t, c.conn(t), c.a.consumers, s.id, func() {
+		awaitCauseLog(t, c.a, s, causeRelayPullEnded, heard)
+	})
+	if start <= old {
+		t.Fatalf("the plant did not take: the stream's first sequence %d, where the repair creates the consumer of %s, is not past its start %d", start, s.id, old)
+	}
+	awaitLockUsers(t, locks, s.id, 2)
+	unlock()
+	testwait.Until(t, fmt.Sprintf("the relay's restart to create the consumer of %s again at %d", s.id, start), func() (string, bool) {
 		info, err := c.a.consumers.Info(ctx, s.id)
 		if err != nil {
 			return err.Error(), false
 		}
-		return fmt.Sprintf("start %d", info.Config.OptStartSeq), info.Config.OptStartSeq == unanswered
+		return fmt.Sprintf("start %d", info.Config.OptStartSeq), info.Config.OptStartSeq == start
 	})
-	requireFrames(t, standIn.receive(t, 1), missed)
-	acked(unanswered)
-	return unanswered
+	if c.a.logCount(causeRelayPaused, s.id) > paused {
+		t.Fatalf("the plant did not take: the relay's restart found no consumer of %s and paused", s.id)
+	}
+	return start
 }
 
 // The consumer deleted and created again by another listener: a second listener's session reaper

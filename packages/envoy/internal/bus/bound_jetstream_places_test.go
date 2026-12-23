@@ -366,7 +366,14 @@ func jetStreamPlaceProxied(t *testing.T) (*Client, *testnats.Proxy) {
 // moment it returns, as a second connection directly to the server receives it.
 func jetStreamPlaceArrivals(t *testing.T, subject string) <-chan struct{} {
 	t.Helper()
-	observer := testnats.Connect(t, testnats.URL(t))
+	return arrivalsAt(t, testnats.URL(t), subject)
+}
+
+// arrivalsAt reports each request on subject that reaches the server at uri from the moment it
+// returns, as a second connection directly to that server receives it.
+func arrivalsAt(t *testing.T, uri, subject string) <-chan struct{} {
+	t.Helper()
+	observer := testnats.Connect(t, uri)
 	arrived := make(chan struct{}, 1)
 	if _, err := observer.Subscribe(subject, func(*nats.Msg) {
 		select {

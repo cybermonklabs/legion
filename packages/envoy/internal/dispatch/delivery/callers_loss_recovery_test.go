@@ -99,6 +99,18 @@ func (r *takeOverLossRig) bound(t *testing.T) {
 	}
 }
 
+// takeOver runs one take-over of the intake as attempt does, on a fresh subscription it adopts or
+// drops (endTakeOver), but outside the consumer lease, and answers the subscribe's error.
+func (r *takeOverLossRig) takeOver(ctx context.Context) error {
+	wanted := r.d.config(r.d.tuning)
+	fresh, err := r.d.subscribe(wanted.DeliverSubject)
+	if err != nil {
+		return err
+	}
+	r.d.endTakeOver(fresh, r.d.takeOver(ctx, wanted, fresh))
+	return nil
+}
+
 // A take-over's read whose reply the drop of its connection lost ends the attempt it is part of
 // while the connection is still down, holding nothing and binding nothing, and the next attempt,
 // once the connection is back, takes the durable over: the attempt's read of the durable
@@ -132,11 +144,17 @@ func TestATakeOverReadLostWithItsConnectionEndsTheAttemptAndTheNextAttemptBinds(
 			if r.d.takeHold(ctx); !r.d.holds() {
 				t.Fatal("take the intake's hold, though the test's database is its own")
 			}
-			r.lose(t, durableRead, func() { r.d.takeOver(ctx) })
+			var subscribed error
+			r.lose(t, durableRead, func() { subscribed = r.takeOver(ctx) })
+			if subscribed != nil {
+				t.Fatalf("subscribe the take-over's fresh deliver subject: %v", subscribed)
+			}
 			if got, ok := r.loggedError("dispatch delivery: look up NATS consumer"); !ok || !strings.Contains(got, lost) || r.d.subject != "" {
 				t.Fatalf("the take-over whose read of the durable the drop lost logged %q (%v) and bound %q, want an ERROR naming %q and nothing bound", got, ok, r.d.subject, lost)
 			}
-			r.d.takeOver(ctx)
+			if err := r.takeOver(ctx); err != nil {
+				t.Fatalf("subscribe the next take-over's fresh deliver subject: %v", err)
+			}
 			r.bound(t)
 		}},
 		{"heldDurable.readStreamEnds", func(t *testing.T, r *takeOverLossRig) {
@@ -144,11 +162,17 @@ func TestATakeOverReadLostWithItsConnectionEndsTheAttemptAndTheNextAttemptBinds(
 			if r.d.takeHold(ctx); !r.d.holds() {
 				t.Fatal("take the intake's hold, though the test's database is its own")
 			}
-			r.lose(t, "$JS.API.STREAM.INFO."+bus.Stream, func() { r.d.takeOver(ctx) })
+			var subscribed error
+			r.lose(t, "$JS.API.STREAM.INFO."+bus.Stream, func() { subscribed = r.takeOver(ctx) })
+			if subscribed != nil {
+				t.Fatalf("subscribe the take-over's fresh deliver subject: %v", subscribed)
+			}
 			if got, ok := r.loggedError("dispatch delivery: read the stream's ends to take NATS consumer over"); !ok || !strings.Contains(got, lost) || r.d.subject != "" {
 				t.Fatalf("the take-over whose read of the stream's ends the drop lost logged %q (%v) and bound %q, want an ERROR naming %q and nothing bound", got, ok, r.d.subject, lost)
 			}
-			r.d.takeOver(ctx)
+			if err := r.takeOver(ctx); err != nil {
+				t.Fatalf("subscribe the next take-over's fresh deliver subject: %v", err)
+			}
 			r.bound(t)
 		}},
 	} {
@@ -160,53 +184,43 @@ func TestATakeOverReadLostWithItsConnectionEndsTheAttemptAndTheNextAttemptBinds(
 }
 
 // A take-over that keeps the durable (keepDurable) whose update (bus.Client.UpdateExistingConsumer)
-// the drop of its connection lost waits for that connection, holding nothing, and sends the same
-// update again the moment it is back (retryHeld), so the durable delivers on the kept subject. The
-// hold withholds the update's answer, then cuts the connection and lets it back once nats.go reads
-// it down. A try lost with its connection runs no retry hook (tuning.retrying); an update whose wait
-// the loss did not end waits out its call's bound and backs off, which runs it, and the row fails.
-func TestAKeptDurablesUpdateLostWithItsConnectionIsSentAgainOnceTheConnectionIsBack(t *testing.T) {
+// the drop of its connection lost takes the durable over again once the connection is back, from
+// an attempt of its own: the lost update ends its take-over, and with it the pass of the consumer
+// lease it ran in; the attempt waits for the connection holding no lease, and the moment the
+// connection is back takes the lease in a second pass and takes the durable over from its own read
+// of it (requireBoundOnce says why that take-over may keep it or create it again), with no wait
+// between tries (tuning.retrying). The hold withholds the update's answer, then cuts the
+// connection and lets it back once nats.go reads it down; the intake's hold clock, a fake the row
+// never moves, ends no wait meanwhile.
+//
+// The control is the update tried again in place under the lease (retryHeld waiting for the
+// reconnect): the durable is bound in the one pass of the lease that lost the update, and the row
+// fails at its count of passes.
+func TestAKeptDurablesUpdateLostWithItsConnectionIsTakenOverAgainOnceTheConnectionIsBack(t *testing.T) {
 	t.Parallel()
-	r := newTakeOverLossRig(t)
+	r := newLeaseLossRig(t)
 	ctx := testwait.Context(t)
-	if r.d.takeHold(ctx); !r.d.holds() {
-		t.Fatal("take the intake's hold, though the test's database is its own")
-	}
-	js := r.d.nats.JS()
-	if _, err := js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: r.d.name, DeliverSubject: r.conn.NewInbox(), AckPolicy: natsgo.AckExplicitPolicy}); err != nil {
-		t.Fatalf("create the durable the take-over keeps: %v", err)
-	}
-	deployed, err := js.ConsumerInfo(bus.Stream, r.d.name)
-	if err != nil {
-		t.Fatalf("read the durable: %v", err)
-	}
-	kept := deployed.Config
-	kept.DeliverSubject = r.conn.NewInbox()
+	r.keptDurable(t)
+	wanted := r.d.config(r.d.tuning)
 	var backedOff atomic.Int32
 	retrying := func(*heldDurable, time.Duration) { backedOff.Add(1) }
 	r.d.tuning.retrying.Store(&retrying)
 
-	held := r.hold.Hold("$JS.API.CONSUMER.CREATE." + bus.Stream + "." + r.d.name)
-	kepts := make(chan struct{})
-	go func() {
-		defer close(kepts)
-		r.d.keepDurable(kept, deployed, deployed.AckFloor.Stream+1)
-	}()
-	testwait.Receive(t, "the hold to withhold the update's answer", held.Withheld())
-	r.hold.Cut()
-	testwait.Until(t, "nats.go to read the connection down through the cut", func() (bool, bool) {
-		connected := r.conn.IsConnected()
-		return connected, !connected
-	})
+	attempted := r.cutAt(t, ctx, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+r.d.name)
 	r.hold.Restore()
-	testwait.Receive(t, "the take-over that keeps the durable to end once the connection was back", kepts)
+	testwait.Receive(t, "the attempt whose update the drop lost to end once the connection was back", attempted)
 	if n := backedOff.Load(); n != 0 {
-		t.Fatalf("the update whose answer the drop lost waited out %d backoffs, want it tried again at the reconnect", n)
+		t.Fatalf("the take-over whose update the drop lost waited out %d backoffs, want it taken over again at the reconnect", n)
 	}
-	if r.d.subject != kept.DeliverSubject {
-		t.Fatalf("the intake delivers on %q after the take-over, want the kept subject %q", r.d.subject, kept.DeliverSubject)
+	var passes int
+	for _, record := range r.logs() {
+		if record["msg"] == "dispatch duty: leased pass ran" && record["lease"] == consumerLease(r.d.name) {
+			passes++
+		}
 	}
-	if info, err := js.ConsumerInfo(bus.Stream, r.d.name); err != nil || info.Config.DeliverSubject != kept.DeliverSubject {
-		t.Fatalf("the durable after the take-over = %+v (%v), want it delivering on %q", info, err, kept.DeliverSubject)
+	if passes != 2 {
+		t.Fatalf("the intake ran %d passes of its consumer lease, want 2: the one whose update the drop lost, and the one the attempt made once the connection was back; its lines: %v",
+			passes, loggedMessages(r.logs()))
 	}
+	r.requireBoundOnce(t, wanted)
 }

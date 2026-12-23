@@ -151,9 +151,10 @@ func openListenerBus(cfg config.Service, edge *edgeGrant, instance string, start
 // client, stream, and, on an edge listener, its inbox prefix (edgeGrant.connectOptions), waiting out
 // a refusal of the credential under the start's bound (natsStart.options), which /healthz reports
 // while it lasts, and forgotten once its connect gets in, before the check of the server's version
-// that follows it.
+// that follows it; and with a test build's L (sessionPullExpiresOptions).
 func startSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, stream *bus.Client, logger *logging.Logger, edge *edgeGrant, start *natsStart) (*sessionDelivery, error) {
-	return connectSessionDelivery(cfg.NATSURLs, inactiveThreshold, stream, logger, append(edge.connectOptions(), start.options()...)...)
+	options := append(append(edge.connectOptions(), start.options()...), sessionPullExpiresOptions()...)
+	return connectSessionDelivery(cfg.NATSURLs, inactiveThreshold, stream, logger, options...)
 }
 
 // healthz is next, answering /healthz, behind the start's own answer while it waits out a refusal

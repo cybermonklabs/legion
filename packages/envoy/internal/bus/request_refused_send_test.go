@@ -13,15 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// withBeforeRequestSend runs on a request's goroutine (requestConfirmed, RequestCore,
-// RequestOnConnection, RequestOnConnectionWithoutWait). It runs after any default-policy
-// connection wait (ensureConnWithContext) and after the connection watch is taken, before the
-// send begins. RequestOnConnectionWithoutWait skips admission but retains the watch.
-// Nothing outside a test sets it.
-func withBeforeRequestSend(before func()) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.beforeRequestSend = before })
-}
-
 // A request whose send nats.go refuses while it reconnects the connection waits for the connection
 // and goes out once it is back, in each of the three request forms (requestConfirmed, RequestCore,
 // RequestOnConnection), whether the call begins while the connection is already down or the
@@ -100,7 +91,7 @@ func TestARequestRefusedBeforeItsSendWaitsForTheConnectionAndSendsOnce(t *testin
 						WithReconnectWait(shortReconnectWait),
 					}
 					if tc.droppedAfterWait {
-						options = append(options, withBeforeRequestSend(func() {
+						options = append(options, WithBeforeRequestSend(func() {
 							conn := hookConn.Load()
 							if conn == nil {
 								return

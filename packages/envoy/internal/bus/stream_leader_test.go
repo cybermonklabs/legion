@@ -116,11 +116,14 @@ func hasLeader(t *testing.T, ctx context.Context, js nats.JetStreamContext, stre
 }
 
 // raiseAsAnotherProgram raises bucket to three copies as another program's keeper does: the read
-// of its stream (readBucketStream), then the update that raises it (raiseStream); both calls run
-// within ctx, the row's deadline.
+// of its stream, sent again while unanswered as the keeper's is (readAgain), then the update that
+// raises it (raiseStream); both calls run within ctx, the row's deadline. js is a context no bus
+// client owns, so the read is made on it straight, where the keeper's goes through its client's
+// admission (readBucketStream).
 func raiseAsAnotherProgram(t *testing.T, ctx context.Context, js nats.JetStreamContext, bucket string) {
 	t.Helper()
-	info, err := readBucketStream(ctx, slog.Default(), js, bucket)
+	stream := "KV_" + bucket
+	info, err := readAgain(ctx, slog.Default(), stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(stream) })
 	if err != nil {
 		t.Fatalf("another program's read of %s: %v", bucket, err)
 	}

@@ -63,7 +63,15 @@ type delivererRig struct {
 func newDelivererRig(t *testing.T) *delivererRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
+	return newDelivererRigDialing(t, url, url)
+}
+
+// newDelivererRigDialing is newDelivererRig whose listener's main client dials clientURL, the
+// server at url or a relay in front of it, on options besides its own; the session consumers and
+// the stand-ins reach url itself.
+func newDelivererRigDialing(t *testing.T, url, clientURL string, options ...bus.ConnectOption) *delivererRig {
+	t.Helper()
+	client, err := bus.ConnectOwningStream([]string{clientURL}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -215,9 +223,7 @@ func (rig *delivererRig) ackedThrough(t *testing.T, sessionID string, seq uint64
 
 // awaitAckedThrough waits until sessionID's consumer has every message through seq acknowledged,
 // with the test binary's deadline as its only bound (testwait.Until), whose failure names the ack
-// floor it last read, or the read's error: a registration with a new epoch restarts the relay at
-// the ack floor, which deletes the consumer and creates it again, so a read between the two finds
-// none and is asked again.
+// floor it last read, or the read's error: a read that fails is asked again.
 func (rig *delivererRig) awaitAckedThrough(t *testing.T, sessionID string, seq uint64) {
 	t.Helper()
 	ctx := testwait.Context(t)

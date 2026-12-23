@@ -437,14 +437,14 @@ func TestAHandBackAnEarlierDeliveryLeftUnconfirmedKeepsTheHoldAtTheStop(t *testi
 		t.Fatal("control: the holder did not take the delivery durable's hold")
 	}
 	first := durable.config(durable.tuning)
-	if _, err := durable.subscribe(first.DeliverSubject); err != nil {
+	if _, err := durable.subscribeAdopted(first.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's first delivery at %s: %v", first.DeliverSubject, err)
 	}
 	if _, err := publisher.JS().AddConsumer(bus.Stream, &first); err != nil {
 		t.Fatalf("create the delivery durable: %v", err)
 	}
 	token := intakeHoldToken{subject: first.DeliverSubject}
-	if err := durable.hold.SetToken(ctx, token.String()); err != nil {
+	if err := durable.hold.SetToken(ctx, durable.leases, token.String(), testwait.PastTheRun); err != nil {
 		t.Fatalf("record the holder's deliver subject: %v", err)
 	}
 	durable.recorded, durable.subject = token, first.DeliverSubject
@@ -491,7 +491,7 @@ func TestAHandBackAnEarlierDeliveryLeftUnconfirmedKeepsTheHoldAtTheStop(t *testi
 
 	durable.StopDelivering(cancelled())
 	second := durable.config(durable.tuning)
-	if _, err := durable.subscribe(second.DeliverSubject); err != nil {
+	if _, err := durable.subscribeAdopted(second.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's second delivery at %s: %v", second.DeliverSubject, err)
 	}
 	if latest := delivering(&durable); latest == earlier || latest.hold != earlier.hold || latest.handedBack() {
@@ -584,14 +584,14 @@ func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop
 		t.Fatal("control: the holder did not take the delivery durable's hold")
 	}
 	first := durable.config(durable.tuning)
-	if _, err := durable.subscribe(first.DeliverSubject); err != nil {
+	if _, err := durable.subscribeAdopted(first.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's first delivery at %s: %v", first.DeliverSubject, err)
 	}
 	if _, err := client.JS().AddConsumer(bus.Stream, &first); err != nil {
 		t.Fatalf("create the delivery durable: %v", err)
 	}
 	token := intakeHoldToken{subject: first.DeliverSubject}
-	if err := durable.hold.SetToken(ctx, token.String()); err != nil {
+	if err := durable.hold.SetToken(ctx, durable.leases, token.String(), testwait.PastTheRun); err != nil {
 		t.Fatalf("record the holder's deliver subject: %v", err)
 	}
 	durable.recorded, durable.subject = token, first.DeliverSubject
@@ -652,7 +652,7 @@ func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop
 	}
 
 	second := durable.config(durable.tuning)
-	if _, err := durable.subscribe(second.DeliverSubject); err != nil {
+	if _, err := durable.subscribeAdopted(second.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's second delivery at %s: %v", second.DeliverSubject, err)
 	}
 	if latest := delivering(&durable); latest == earlier || latest.hold != earlier.hold || latest.handedBack() {
@@ -740,14 +740,14 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 		t.Fatal("control: the holder did not take the delivery durable's hold")
 	}
 	first := durable.config(durable.tuning)
-	if _, err := durable.subscribe(first.DeliverSubject); err != nil {
+	if _, err := durable.subscribeAdopted(first.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's first delivery at %s: %v", first.DeliverSubject, err)
 	}
 	if _, err := publisher.JS().AddConsumer(bus.Stream, &first); err != nil {
 		t.Fatalf("create the delivery durable: %v", err)
 	}
 	token := intakeHoldToken{subject: first.DeliverSubject}
-	if err := durable.hold.SetToken(ctx, token.String()); err != nil {
+	if err := durable.hold.SetToken(ctx, durable.leases, token.String(), testwait.PastTheRun); err != nil {
 		t.Fatalf("record the holder's deliver subject: %v", err)
 	}
 	durable.recorded, durable.subject = token, first.DeliverSubject
@@ -798,7 +798,7 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 	}
 	relay.AwaitParked(t)
 	second := durable.config(durable.tuning)
-	if _, err := durable.subscribe(second.DeliverSubject); err != nil {
+	if _, err := durable.subscribeAdopted(second.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's second delivery at %s: %v", second.DeliverSubject, err)
 	}
 	if latest := delivering(&durable); latest == earlier || latest.hold != earlier.hold || latest.handedBack() {

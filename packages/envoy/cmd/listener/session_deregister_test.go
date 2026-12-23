@@ -15,8 +15,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -132,13 +130,9 @@ func TestDeregistrationOfAnotherInstanceKeepsTheSessionConsumer(t *testing.T) {
 	rig.requireConsumer(t, sessionID)
 }
 
-// A restart whose create failed leaves its start pending. Deregistering after that failure
-// stops the run and clears the pending start. Even a retry already past its ownership check
-// must then find no consumer, instead of creating one at the old start.
-//
-// The silent session's pause resends its oldest frame as a probe and keeps the consumer
-// (probeNATS). The session's reply to that probe takes the full restart, and that restart's
-// create is the one that fails.
+// A repair of a consumer past the stream's end whose create failed leaves its start pending.
+// Deregistering after that failure stops the run and clears the pending start. Even a retry already
+// past its ownership check must then find no consumer, instead of creating one at the old start.
 //
 // No heartbeat runs during the DELETE here, and that is what the row rests on: a registration
 // behind the delete writes the entry again and creates the consumer again by design, since the
@@ -146,33 +140,20 @@ func TestDeregistrationOfAnotherInstanceKeepsTheSessionConsumer(t *testing.T) {
 // retry bringing back the consumer of a session that registered no more.
 func TestADeletedSessionsConsumerIsNotBroughtBackByTheRelaysRetry(t *testing.T) {
 	t.Parallel()
-	rig, fake := newRelayRigOnFakeClock(t)
-	sessionID := "ses_deregister_retry_" + id.New()
-	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
-	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-	stored, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
-	frames := standIn.receive(t, 1)
-	requireFrames(t, frames, stored)
-	var run *relayRun
-	withHeldRelayFrame(t, rig, frames[0], func(frame *relayFrame) { run = frame.run })
-
-	expireReceiptWait(t, fake)
-	pause := fake.Now().Add(relayPauseFirst)
-	fake.AwaitArmedAt(t, "the unresponsive relay's pause backoff", pause)
+	rig, fake, sessionID, _, _ := sessionPastTheEnd(t, "ses_deregister_retry_")
 	failed := failCreates(t, rig, sessionID, 1)
-	fake.Set(pause)
-	probe := standIn.receive(t, 1)
-	requireFrames(t, probe, stored)
-	standIn.reply(probe[0], relayReplyReceived)
+	rig.relays.setOwned(true)
 	awaitCreateFailure(t, failed)
-	fake.AwaitArmedAt(t, "the relay's retry after its failed create", pause.Add(relayRetryFirst))
+	fake.AwaitArmedAt(t, "the relay's retry after its failed create", fake.Now().Add(relayRetryFirst))
 
 	rig.deregisterWithoutWaiting(t, sessionID, "")
 	ctx := testwait.Context(t)
 	if !rig.deps.consumers.deletes.wait(ctx) {
 		t.Fatal("the consumer delete did not finish")
 	}
-	testwait.Receive(t, "the deregistered session's relay to end", run.done)
+	if !rig.relays.runs.wait(ctx) {
+		t.Fatal("the deregistered session's relay did not end")
+	}
 
 	// Model a retry that already passed its ownership check by calling its restart step.
 	// This reads the same pending start the failed create left on the delivery connection.

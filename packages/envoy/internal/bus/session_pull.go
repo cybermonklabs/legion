@@ -86,19 +86,26 @@ var ErrSessionPullStalled = errors.New("bus: the session consumer's pull heard n
 // handshake's, connLife), disconnected or closed - or a
 // connection event of the client (Client.ConnectionChanged) that found it lost: a reconnect in
 // place, a close, or a connection dialled to replace a closed one (connWatch). The pull sends
-// nothing more for that request. The server does not drop it with its connection: it keeps a
-// waiting pull request while a subscription on its reply inbox is left, and the connection the
-// request was sent on keeps its subscription until the server reads that connection's close, which
-// a proxy or load balancer that keeps the server's end of the old connection open puts off, so the
-// request can stand until it expires (sessionPullExpires). So the restart after such a pull does
-// not keep a consumer the server still holds a waiting request for
-// (SessionConsumers.RestartAtFloorDroppingRequests). A disconnect alone ends the pull, at nats.go's
+// nothing more for that request. The server drops a waiting pull request only when no
+// subscription on its reply inbox is left, or at its expiry: for the connection the request was
+// sent on, that subscription goes when the server reads that connection's close, which a proxy or
+// load balancer that keeps the server's end of the old connection open puts off, so the request
+// can stand until it expires (sessionPullExpires). Such a pull reports its connection event
+// (SessionPull.ConnectionEvent), and the step that follows it fences the consumer before it
+// restarts it or gives back what the pull held (SessionConsumers.Fence), so a message is not
+// handed to that request. A disconnect alone ends the pull, at nats.go's
 // report of it rather than at the reconnect that follows or at the silence of twice
 // sessionPullHeartbeat (ErrSessionPullStalled); its caller pulls again once the connection is
 // back. On a running client the error is that client's ErrRequestLostWithConnection too, so the
 // caller waits for the connection as it does after any request the loss cut off, holding nothing
 // (Reconnected); a stopped client's pull ends with ErrSessionPullReconnected alone.
 var ErrSessionPullReconnected = errors.New("bus: the session consumer's pull request was lost with its connection")
+
+// ErrSessionConsumerDeleted is matched by the error of a pull whose request the server ended with
+// its consumer-deleted answer (409 Consumer Deleted): something deleted the consumer under the
+// pull. The error names the consumer and the server's answer, its status and description as the
+// reply carried them.
+var ErrSessionConsumerDeleted = errors.New("bus: the session consumer was deleted under its pull")
 
 // errSessionPullLateConfirmation identifies a drain whose initial-flush bound passed
 // before Detach read the server's answer. Pending callbacks have no such deadline.
@@ -348,8 +355,10 @@ const (
 	pullStatusConflict     = "409"
 	pullStatusNoResponders = "503"
 	// pullLeadershipChange is the description of the 409 that ends a waiting pull request when the
-	// consumer's leader changes; the consumer still exists.
+	// consumer's leader changes; the consumer still exists. pullConsumerDeleted is the description
+	// of the 409 that ends each waiting pull request of a consumer being deleted.
 	pullLeadershipChange = "Leadership Change"
+	pullConsumerDeleted  = "Consumer Deleted"
 )
 
 // pullStatus is the status code and description of msg, a status the server sent on a pull's
@@ -364,20 +373,22 @@ func pullStatus(msg *nats.Msg) (status, description string) {
 
 // pull sends a pull request for sessionPullBatch messages. It waits for no connection: a request
 // nats.go refuses while it reconnects the connection fails at once as ErrReconnecting
-// (Reconnecting), and its caller restarts the pull.
+// (Reconnecting), and its caller restarts the pull. One nats.go refuses for the close of the pull's
+// connection is that connection's loss (lostIfClosed).
 func (p *SessionPull) pull() error {
 	p.mu.Lock()
 	p.heard = p.clock.Now()
 	p.mu.Unlock()
 	if err := p.watch.conn.PublishRequest(p.next, p.inbox, p.request); err != nil {
-		return Reconnecting(err)
+		return p.lostIfClosed(Reconnecting(err))
 	}
 	p.remaining = sessionPullBatch
 	return nil
 }
 
 // Next returns the next message the pull holds, waiting for one until ctx ends. It returns
-// ErrSessionConsumerNotFound once the stream holds no such consumer, ErrSessionPullReconnected
+// ErrSessionConsumerNotFound once the stream holds no such consumer, ErrSessionConsumerDeleted once
+// the server ends the pull's request because the consumer was deleted, ErrSessionPullReconnected
 // once the connection the pull request was sent on is lost, and ErrSessionPullStalled once the
 // server has sent nothing for twice sessionPullHeartbeat.
 func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
@@ -398,12 +409,14 @@ func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 		switch status, description := pullStatus(msg); {
 		case status == "":
 			p.remaining--
-			return sessionMessageOf(msg)
+			return sessionMessageOf(msg, p)
 		case status == pullStatusExpired, status == pullStatusConflict && description == pullLeadershipChange:
 			// The request ended; the next round sends another.
 			p.remaining = 0
 		case status == pullStatusNoResponders:
 			return SessionMessage{}, fmt.Errorf("%w: %s", ErrSessionConsumerNotFound, p.name)
+		case status == pullStatusConflict && description == pullConsumerDeleted:
+			return SessionMessage{}, fmt.Errorf("%w: %s (%s %s)", ErrSessionConsumerDeleted, p.name, status, description)
 		default:
 			return SessionMessage{}, fmt.Errorf("bus: pull of session consumer %s: %s %s", p.name, status, description)
 		}
@@ -462,9 +475,9 @@ func (p *SessionPull) lostErr() error {
 	return ErrSessionPullReconnected
 }
 
-// sessionMessageOf is the message the server delivered as msg, whose reply subject carries its
-// delivery (the JetStream ack subject).
-func sessionMessageOf(msg *nats.Msg) (SessionMessage, error) {
+// sessionMessageOf is the message the server delivered to pull as msg, whose reply subject carries
+// its delivery (the JetStream ack subject).
+func sessionMessageOf(msg *nats.Msg, pull *SessionPull) (SessionMessage, error) {
 	meta, err := msg.Metadata()
 	if err != nil {
 		return SessionMessage{}, err
@@ -476,20 +489,38 @@ func sessionMessageOf(msg *nats.Msg) (SessionMessage, error) {
 		StreamSeq:    meta.Sequence.Stream,
 		Delivered:    meta.NumDelivered,
 		StoredAt:     meta.Timestamp,
-		SessionAcker: sessionAck{msg},
+		SessionAcker: sessionAck{msg: msg, pull: pull},
 	}, nil
 }
 
-// sessionAck answers a pulled message on the connection it arrived on, by publishing to its reply
-// subject; Ack and NakWithDelay are sent once. An answer waits for no connection: one nats.go
-// refuses while it reconnects the connection fails at once as ErrReconnecting (Reconnecting), and
-// the server delivers the message again once its ack wait has passed.
-type sessionAck struct{ msg *nats.Msg }
+// sessionAck answers a message pull delivered on the connection it arrived on, the pull's, by
+// publishing to its reply subject; Ack and NakWithDelay are sent once. An answer waits for no
+// connection: one nats.go refuses while it reconnects the connection fails at once as
+// ErrReconnecting (Reconnecting), and the server delivers the message again once its ack wait has
+// passed. One nats.go refuses for the close of that connection is the pull's lostIfClosed's.
+type sessionAck struct {
+	msg  *nats.Msg
+	pull *SessionPull
+}
 
-func (a sessionAck) Ack() error        { return Reconnecting(a.msg.Ack()) }
-func (a sessionAck) InProgress() error { return Reconnecting(a.msg.InProgress()) }
+func (a sessionAck) Ack() error        { return a.pull.lostIfClosed(Reconnecting(a.msg.Ack())) }
+func (a sessionAck) InProgress() error { return a.pull.lostIfClosed(Reconnecting(a.msg.InProgress())) }
 func (a sessionAck) NakWithDelay(delay time.Duration) error {
-	return Reconnecting(a.msg.NakWithDelay(delay))
+	return a.pull.lostIfClosed(Reconnecting(a.msg.NakWithDelay(delay)))
+}
+
+// lostIfClosed is err, nats.go's answer for a call made on the pull's connection: while that
+// connection is still its running client's, nats.go's answer for its close is the loss, unsent,
+// since nats.go refuses such a call before it writes anything (Conn.publish, Conn.unsubscribe),
+// as the client's lostIfClosed names it, so its caller waits for the connection (Reconnected).
+// Once the client has replaced the connection it is err as it is: a message answered there
+// answers nats.ErrConnectionClosed, which no retry answers, since a retry would answer on the same
+// closed connection.
+func (p *SessionPull) lostIfClosed(err error) error {
+	if c := p.watch.client; c != nil && closeAnswer(err) && c.Connection() == p.watch.conn {
+		return c.lostIfClosed(err, p.watch.conn, true)
+	}
+	return err
 }
 
 // Stop ends the pull and leaves the messages it held and Next had not returned where they are:
@@ -499,17 +530,16 @@ func (a sessionAck) NakWithDelay(delay time.Duration) error {
 // On a live connection it waits, at most sessionPullStopFlush, for the server to confirm the
 // unsubscribe (a flush), so the pull's inbox has no subscription left on this connection by the
 // time Stop returns. nats-server drops a waiting pull request once no subscription on its reply
-// subject is left (nats-server v2.15.1 server/consumer.go, nextWaiting and processWaiting), which
-// is what lets the caller's restart keep a consumer with nothing awaiting an ack (RestartAtFloor)
-// and pull again. Without the wait, the server could take a message stored after Stop for the old
-// request while the unsubscribe was still on its way, and that message would wait out the
-// consumer's ack wait. That happens after a reconnect in place, whose resend gave the old inbox a
-// subscription on the new connection. The unsubscribe takes away that connection's subscription
-// only: an earlier connection's stays at the server until it reads that connection's close, and a
-// request of this pull can take a message until then, which is why the restart after a pull lost
-// with its connection does not keep a consumer the server holds a waiting request for
-// (SessionConsumers.RestartAtFloorDroppingRequests). On a connection that is down the unsubscribe
-// only drops the subscription from the client, which then sends it to no server.
+// subject is left (nats-server v2.15.1 server/consumer.go, nextWaiting and processWaiting), so the
+// caller's restart reads no request of this pull's as waiting and pulls again. Without the wait,
+// the server could take a message stored after Stop for the old request while the unsubscribe was
+// still on its way, and that message would wait out the consumer's ack wait. The unsubscribe takes
+// away this connection's subscription only: after a reconnect in place, an earlier connection's
+// stays at the server until it reads that connection's close, and a request of this pull can take
+// a message until then, which is why a pull that reports its connection event
+// (ConnectionEvent) is not stopped but kept for its hand-over or for a restart that fences the
+// consumer first (SessionConsumers.Fence). On a connection that is down the unsubscribe only
+// drops the subscription from the client, which then sends it to no server.
 func (p *SessionPull) Stop() {
 	_ = p.sub.Unsubscribe()
 	if p.watch.conn.IsConnected() {
@@ -557,6 +587,27 @@ func (p *SessionPull) WaitConnected(ctx context.Context) bool {
 	return p.watch.client.ensureConnWithContext(ctx) == nil && p.Connected()
 }
 
+// ConnectionEvent reports whether the connection the pull's requests go out on had an event since
+// the pull sent its first request: nats.go reported it dropped, it reconnected in place, or the
+// client closed it or replaced it with another it dialled. A pull that reports one may have left a
+// request standing at the server that no detach on the client can take away, the old
+// connection's subscription on the pull's inbox holding it until the server reads that
+// connection's close (ErrSessionPullReconnected), so its caller keeps it as the run's lost pull
+// whatever ended its relay's loop, and the step after it fences the consumer
+// (SessionConsumers.Fence) and gives back by a RESET what it held (ResetHandedOver). A read of the
+// connection's reconnect count that cannot take nats.go's connection lock within ConnLockWait is
+// read as an event, so a held reconnect handshake cannot hold the caller.
+func (p *SessionPull) ConnectionEvent() bool {
+	w := p.watch
+	if !lifeCurrent(w.life) || (w.client != nil && w.client.Connection() != w.conn) {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ConnLockWait)
+	defer cancel()
+	reconnects, answered := readWithin(ctx, func() uint64 { return w.conn.Stats().Reconnects })
+	return !answered || reconnects != w.reconnects
+}
+
 // Lost is what a caller that gave up waiting for the pull's connection (WaitConnected) waits out
 // before it tries again (Reconnected): the pull's loss of its connection (lostErr), naming the
 // running client whose reconnect subscribes the pull's inbox again. It is nil on a stopped client
@@ -582,12 +633,14 @@ func (p *SessionPull) Lost() error {
 // request. An earlier connection's subscription on the inbox stays until the server reads that
 // connection's close: nats.go subscribes the inbox again on the new connection at a reconnect, and
 // a detach there takes away only that new subscription, so after a reconnect in place a request of
-// this pull can still take a message (SessionConsumers.RestartAtFloorDroppingRequests). A caller
+// this pull can still take a message, which the fence after it holds off (ConnectionEvent,
+// SessionConsumers.Fence). A caller
 // that holds messages of this pull's consumer elsewhere -- a relay holding frames it published --
 // detaches first, so that naking those does not deliver them straight back into the pull it is
 // giving up, from where they reach the next owner only once Release naks them again, as a further
-// delivery and out of stream order. Release detaches by itself, so a caller that only returns what
-// the pull holds needs this not at all.
+// delivery and out of stream order; and so that the fence after it reads no request of this pull's
+// that only the new connection's subscription reaches as waiting. Release and Leave detach by
+// themselves, so a caller that only returns what the pull holds needs this not at all.
 //
 // The first call begins the drain of the pull's inbox subscription, and no call drains it again.
 // Each call then waits under its own ctx: for the first Drain call to return before it can flush,
@@ -637,14 +690,15 @@ func (p *SessionPull) Detach(ctx context.Context) error {
 		}
 		if err != nil {
 			// Drain fails only on a closed connection (nats.go v1.55.0: ErrConnectionClosed; its
-			// other error, a subscription with no connection, cannot arise here). The close has
+			// other error, a subscription with no connection, cannot arise here), which is the
+			// connection's loss while it is still the running client's (lostIfClosed). The close has
 			// already ended the subscription and thrown away what nats.go held unread, so those
 			// messages reach neither Release nor the server and are delivered again only once their
 			// ack wait has passed. The wait below would end at once on the invalid subscription and
 			// report nothing, so the failure is the drain's outcome instead. Stop is kept as a guard
 			// for any other drain failure; on a closed connection it does nothing.
 			p.Stop()
-			err = p.detachEnded(fmt.Errorf("bus: the inbox subscription of the pull of consumer %q could not be drained, so the messages nats.go held unread are lost: %w", p.name, err))
+			err = p.detachEnded(fmt.Errorf("bus: the inbox subscription of the pull of consumer %q could not be drained, so the messages nats.go held unread are lost: %w", p.name, p.lostIfClosed(err)))
 			close(initiated)
 			return err
 		}
@@ -786,21 +840,35 @@ func flushEndOf(caller context.Context, err error) SessionPullFlushEnd {
 // them failed and the first of their errors. Every message is tried whatever the others did.
 func (p *SessionPull) Release(ctx context.Context) (int, error) {
 	detachErr := p.Detach(ctx)
+	returned, nakErr := ReturnMessages(fmt.Sprintf("the pull of consumer %q", p.name), p.takeHeld())
+	return returned, errors.Join(detachErr, nakErr)
+}
+
+// Leave ends the pull as Release does, detaching it (Detach, under ctx), and drops every message
+// it holds that Next did not read without naking any, reporting how many it dropped and the
+// detach's error. A caller that gives them back by a RESET of the consumer
+// (SessionConsumers.ResetHandedOver) leaves them to it: the RESET sends again every message the
+// consumer delivered and was not acked for, these among them.
+func (p *SessionPull) Leave(ctx context.Context) (int, error) {
+	detachErr := p.Detach(ctx)
+	return len(p.takeHeld()), detachErr
+}
+
+// takeHeld takes every message the pull holds that Next did not read, leaving it none: each the
+// consumer delivered. A pull request's status (408, 409, 503) carries no ack subject, so there is
+// nothing to return to the server for it.
+func (p *SessionPull) takeHeld() []SessionAcker {
 	p.mu.Lock()
 	queue := p.queue
 	p.queue = nil
 	p.mu.Unlock()
 	held := make([]SessionAcker, 0, len(queue))
 	for _, msg := range queue {
-		if status, _ := pullStatus(msg); status != "" {
-			// A pull request's status (408, 409, 503) carries no ack subject: there is nothing to
-			// return to the server.
-			continue
+		if status, _ := pullStatus(msg); status == "" {
+			held = append(held, sessionAck{msg: msg, pull: p})
 		}
-		held = append(held, sessionAck{msg})
 	}
-	returned, nakErr := ReturnMessages(fmt.Sprintf("the pull of consumer %q", p.name), held)
-	return returned, errors.Join(detachErr, nakErr)
+	return held
 }
 
 // ReturnMessages naks every one of ackers with no delay, so the server delivers those messages

@@ -8,6 +8,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvpublish"
 )
 
@@ -58,13 +59,13 @@ func serverRefused(err error) bool {
 // requests went out on, nil where the caller handed op none, before the asynchronous error it held
 // when op began, and subjects the subjects of the requests that failed. A permissions violation
 // conn received since, naming a publish to one of subjects, is the server's refusal of that
-// request, which it drops unanswered, so the request itself ends only as its context does
-// (kvpublish.GrantRefusal).
+// request, which it drops unanswered (kvpublish.GrantRefusal); a request that confirms its publish
+// answers that refusal itself (bus.ErrPublishDenied).
 func failure(op string, err error, conn *nats.Conn, before error, subjects ...string) error {
 	if violation := kvpublish.GrantRefusal(conn, before, subjects...); violation != nil {
 		return &Refused{Op: op, Err: fmt.Errorf("%w (%w)", violation, err)}
 	}
-	if serverRefused(err) || errors.Is(err, jetstream.ErrBucketNotFound) || errors.Is(err, jetstream.ErrInvalidKey) {
+	if serverRefused(err) || errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, jetstream.ErrBucketNotFound) || errors.Is(err, jetstream.ErrInvalidKey) {
 		return &Refused{Op: op, Err: err}
 	}
 	return &Outage{Op: op, Err: err}

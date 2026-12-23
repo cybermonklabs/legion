@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A role publish through `POST /v1/messages/publish` whose window ends after a forward that ended
+  while an earlier forward under the same message id was still in process, and after a later
+  forward that stored nothing, is now answered `503` with `code: "maybe_stored"` and
+  `Retry-After: 1`, under the prefix `envoy: an earlier attempt of this message is still being
+  stored` and recorded `earlier_attempt_in_process`, since the stream may yet store the earlier
+  forward. Before, the send kept that forward's error for its own pass alone, so the later forward
+  turned the answer into the `504` `delivery_failed`, which tells its sender nothing was stored.
+time: 2026-12-22T02:49:27Z
+custom:
+    Issue: INFRA-8447

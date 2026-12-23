@@ -120,10 +120,13 @@ func CopiedBucketStreamConfig(bucket string, replicas int, serverVersion string)
 // `envoy-infra buckets create` judges a bucket the server holds by it.
 //
 // It answers as a JetStream context of this package answers StreamInfo: nats.ErrStreamNotFound for
-// a stream the server does not hold, the server's *nats.APIError for any other refusal, a refusal
-// under the connection's grant as ErrPublishDenied when a client owns conn (refusedBy), and a
-// request made while conn reconnects as ErrReconnecting (namedOn). It ends with ctx, and at
-// RequestTimeout when ctx has no deadline.
+// a stream the server does not hold, the server's *nats.APIError for any other refusal, and a
+// refusal under the connection's grant as ErrPublishDenied (refusedBy, and the request helper's
+// confirmed publish). It asks through the request helper: the owning client's requestConfirmed, and
+// RequestConfirmedOnConn for a connection no client owns. So a request made while conn reconnects
+// waits for it within ctx and answers ErrReconnecting when ctx ends first, and a read whose reply
+// the connection's loss dropped answers ErrRequestLostWithConnection at that loss. It ends with
+// ctx, and at RequestTimeout when ctx has no deadline.
 func ServedStreamConfig(ctx context.Context, conn *nats.Conn, stream string) (jetstream.StreamConfig, error) {
 	if _, bounded := ctx.Deadline(); !bounded {
 		var cancel context.CancelFunc
@@ -131,10 +134,17 @@ func ServedStreamConfig(ctx context.Context, conn *nats.Conn, stream string) (je
 		defer cancel()
 	}
 	subject := jsAPI("STREAM.INFO", stream)
-	return refusedBy(clientOwning(conn), []string{subject}, func() (jetstream.StreamConfig, error) {
-		answer, err := conn.RequestWithContext(ctx, subject, nil)
+	owner := clientOwning(conn)
+	return refusedBy(owner, []string{subject}, func() (jetstream.StreamConfig, error) {
+		var answer *nats.Msg
+		var err error
+		if owner != nil {
+			answer, err = owner.requestConfirmed(ctx, subject, nil)
+		} else {
+			answer, err = RequestConfirmedOnConn(ctx, conn, subject, nil)
+		}
 		if err != nil {
-			return jetstream.StreamConfig{}, namedOn(ctx, conn, err)
+			return jetstream.StreamConfig{}, err
 		}
 		return servedStreamConfig(answer.Data)
 	})

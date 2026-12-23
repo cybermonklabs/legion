@@ -398,21 +398,16 @@ func TestATaskWithoutTheDurableBindingRunsTheFullPath(t *testing.T) {
 }
 
 // TestAConsumerARestartRecreatedIsAnsweredAtItsNewStart has a kept session's relay create its
-// consumer again at a new start through its restart at the ack floor (recreateAtFloor). The next
-// heartbeat takes the full path, and its answer and the entry it writes name the consumer's actual
-// new start; the heartbeat after takes the unchanged path and answers that start too.
+// consumer again at a new start through its restart at the ack floor, which repairs a consumer past
+// the stream's end (recreatePastTheEnd). The next heartbeat takes the full path, and its answer and
+// the entry it writes name the consumer's actual new start; the heartbeat after takes the unchanged
+// path and answers that start too.
 func TestAConsumerARestartRecreatedIsAnsweredAtItsNewStart(t *testing.T) {
 	t.Parallel()
-	relayClock := clocktest.New(time.Now())
-	c := newHeartbeatCase(t, causeRigConfig{relayClock: relayClock})
+	c := newHeartbeatCase(t, causeRigConfig{})
 	s := newCauseSession(t, "restart_start", "notifications.team.restart-start")
 	c.keep(t, s)
-	old := c.a.startSeq(t, s.id)
-	c.recreateAtFloor(t, s, relayClock)
-	start := c.a.startSeq(t, s.id)
-	if start <= old {
-		t.Fatalf("the plant did not take: the restart left the consumer of %s at %d, want a start past %d", s.id, start, old)
-	}
+	start := c.recreatePastTheEnd(t, s)
 	awaitPulled(t, c.a.consumers, []string{s.id})
 	answer := c.register(t, s, "the heartbeat after the relay's restart created the consumer again", wantFullPath)
 	requireConsumerStart(t, answer, start, "the full registration after the restart")
@@ -484,7 +479,7 @@ func (w *lockWindowCase) held(t *testing.T, body causeBody, what string, act fun
 // kept session after it has released the session's lock and before it keeps its result
 // (listenerDeps.afterRegistrationUnlock), and in that window plants a cause on the answering
 // listener: in one row its relay's restart at the ack floor creates the consumer again at a new
-// start (recreateAtFloor); in the other a write of the consumer's filter ends on an older interest
+// start (recreatePastTheEnd); in the other a write of the consumer's filter ends on an older interest
 // row than the bucket holds. Its first direct read returns the row from before the held
 // registration, and its corrective read fails, so the fence leaves that older filter standing.
 // Neither bucket's revision moves in this window: the generation check, rather than a revision
@@ -507,18 +502,12 @@ func TestACauseAfterTheLockIsReleasedIsNotErasedByTheFullRegistration(t *testing
 }
 
 func lockWindowRestart(t *testing.T) {
-	relayClock := clocktest.New(time.Now())
-	w := newLockWindowCase(t, "restart", causeRigConfig{relayClock: relayClock})
-	old := w.a.startSeq(t, w.s.id)
+	w := newLockWindowCase(t, "restart", causeRigConfig{})
 	var start uint64
 	body := w.s.body.with("title", "a session whose registration is held past its lock")
 	held := w.held(t, body, "the full registration held past its lock", func() {
-		w.recreateAtFloor(t, w.s, relayClock)
-		start = w.a.startSeq(t, w.s.id)
+		start = w.recreatePastTheEnd(t, w.s)
 	})
-	if start <= old {
-		t.Fatalf("the plant did not take: the restart in the window left the consumer of %s at %d, want a start past %d", w.s.id, start, old)
-	}
 	t.Logf("the held registration answered %s, with the consumer at %d once it answered", held.raw, start)
 	awaitPulled(t, w.a.consumers, []string{w.s.id})
 	answer := w.register(t, w.s, "the heartbeat after the held registration answered", wantFullPath)

@@ -502,35 +502,12 @@ func (d *heldDurable) stopDeliveringWithin(budget time.Duration) {
 	d.StopDelivering(ctx)
 }
 
-// attempt tries to make this intake the one delivering from the durable: it takes the hold when
-// no other process holds it live, then takes the durable over under it (takeOver). A durable
-// bound to a subject no hold recorded is read first outside the consumer lease, so a holder that
-// waits for a process of the build before holds to let go takes no lease on every poll. It
-// answers what takeHold answers while this intake does not hold the hold, and zero once it does.
-func (d *heldDurable) attempt(ctx context.Context) (left time.Duration) {
-	if d.hold == nil {
-		if left = d.takeHold(ctx); d.hold == nil {
-			return left
-		}
-	}
-	info, err := d.lookupDurable(ctx)
-	if err == nil && d.boundElsewhere(info) {
-		return 0
-	}
-	// The take-over asked for mutual exclusion and nothing else, and no tick is due (the zero time).
-	// The lease's lines are the intake's, so they go to its logger.
-	duty.Exclusive(ctx, d.tuning.log, d.leases, consumerLease(d.name), time.Time{}, 0, d.takeOver)
-	return 0
-}
-
 // lookupDurable reads the durable's state from the server, bounded by intakeHoldRenew and the current
 // hold's loss deadline on the hold's clock (holdClock), by ctx, and by the connection it goes out on
 // (onConnection).
 func (d *heldDurable) lookupDurable(ctx context.Context) (*natsgo.ConsumerInfo, error) {
-	bounded, cancel := d.withinHold(ctx, intakeHoldRenew)
+	lookup, cancel := d.withinHoldShown(ctx, intakeHoldRenew)
 	defer cancel()
-	// nats.go is shown a deadline it can read; the view arms no timer of its own.
-	lookup, _ := clock.WithShownDeadline(bounded)
 	return onConnection(lookup, d.nats, d.consumerInfo)
 }
 
@@ -545,6 +522,14 @@ func (d *heldDurable) withinHold(parent context.Context, within time.Duration) (
 		}
 	}
 	return d.holdClock.WithDeadline(parent, deadline)
+}
+
+// withinHoldShown is parent bounded as withinHold bounds it, shown to nats.go as a deadline it can
+// read; the view arms no timer of its own (clock.WithShownDeadline).
+func (d *heldDurable) withinHoldShown(parent context.Context, within time.Duration) (context.Context, context.CancelFunc) {
+	bounded, cancel := d.withinHold(parent, within)
+	shown, _ := clock.WithShownDeadline(bounded)
+	return shown, cancel
 }
 
 // heldElsewhere is the standby line of an intake whose durable's hold another process holds live.
@@ -683,14 +668,15 @@ func (d *heldDurable) check(ctx context.Context) {
 }
 
 // recordLoss says at ERROR that the durable this intake had bound is gone, and records resumeAt as
-// the start in the hold's token, where the next take-over reads it (check). A token write that
-// fails is logged and leaves the start in this intake's own record, so its own next take-over under
-// the same hold creates the durable there all the same; a take-over under a later hold, this
-// intake's or another holder's, reads the token and would not.
+// the start in the hold's token, where the next take-over reads it (check), within intakeHoldRenew
+// as check's lookup is (setToken). A token write that fails is logged and leaves the start in
+// this intake's own record, so its own next take-over under the same hold creates the durable there
+// all the same; a take-over under a later hold, this intake's or another holder's, reads the token
+// and would not.
 func (d *heldDurable) recordLoss(ctx context.Context) {
 	d.tuning.log.Error(durableLost, "name", d.name, "start_seq", d.resumeAt)
 	pending := intakeHoldToken{subject: d.recorded.subject, start: d.resumeAt}
-	if err := d.hold.SetToken(ctx, pending.String()); err != nil {
+	if err := d.setToken(ctx, pending.String(), intakeHoldRenew); err != nil {
 		d.tuning.log.Error("dispatch delivery: record the lost NATS consumer's start", "name", d.name, "start_seq", d.resumeAt, "error", err)
 	}
 	d.recorded = pending

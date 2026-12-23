@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"sync"
 	"time"
 
@@ -23,7 +24,7 @@ const HoldReleasedChannel = "dispatch_duty_holds"
 // Holds is the slice of a connection pool a hold needs, named here so this package depends on no
 // store: *pgxpool.Pool and *store.Pool both satisfy it. Every statement a hold sends is one
 // statement in a transaction of its own, so a hold needs neither a connection of its own nor an
-// explicit transaction.
+// explicit transaction; SetToken alone runs one, on a connection its caller hands it.
 type Holds interface {
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -160,11 +161,13 @@ type Hold struct {
 	expired  bool
 	lost     chan struct{}
 
-	// tokenMu serializes SetToken and guards write and unanswered: write is the id of the write of
+	// tokenGate serializes SetToken and guards write and unanswered: a SetToken holds its one slot
+	// while it runs, and waits for the slot only until its context ends, so a SetToken queued behind
+	// another still returns within its budget plus SetTokenMargin. write is the id of the write of
 	// this hold's token it last saw land, the take's and then each SetToken's that answered, and
-	// unanswered the ids of the SetTokens since then that ended with an error, whose statements may
-	// still land: an error can be an answer that was lost.
-	tokenMu    sync.Mutex
+	// unanswered the ids of the SetTokens since then whose commit ended with an error, which may
+	// have landed: an error can be an answer that was lost.
+	tokenGate  chan struct{}
 	write      uuid.UUID
 	unanswered []uuid.UUID
 }
@@ -191,15 +194,16 @@ func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts 
 	}
 	renewing, stop := context.WithCancel(context.Background())
 	h := &Hold{
-		db:       db,
-		name:     name,
-		holder:   holder,
-		opts:     opts,
-		stop:     stop,
-		done:     make(chan struct{}),
-		deadline: sent.Add(opts.TTL - opts.Margin),
-		lost:     make(chan struct{}),
-		write:    write,
+		db:        db,
+		name:      name,
+		holder:    holder,
+		opts:      opts,
+		stop:      stop,
+		done:      make(chan struct{}),
+		deadline:  sent.Add(opts.TTL - opts.Margin),
+		lost:      make(chan struct{}),
+		tokenGate: make(chan struct{}, 1),
+		write:     write,
 	}
 	h.mu.Lock()
 	h.timer = opts.Clock.AfterFunc(h.deadline.Sub(opts.Clock.Now()), h.expire)
@@ -224,29 +228,89 @@ func (h *Hold) Deadline() time.Time {
 	return h.deadline
 }
 
+// SetTokenMargin is how far past its budget SetToken's context ends: the last guard, for the
+// waits no statement_timeout covers, the wait for the hold's earlier SetToken, the acquire of a
+// connection and the begin.
+const SetTokenMargin = time.Second
+
+// errTokenBudgetSpent is SetToken finding less than a millisecond of its budget left before a
+// statement, which it then does not send: a statement_timeout of 0 turns the timeout off.
+var errTokenBudgetSpent = errors.New("less than 1ms of the token write's budget is left")
+
 // SetToken records token as the hold's token, guarded on the row naming this holder and recording
 // the id of a write of this hold: the one it last saw land, the take's or a SetToken's, or one whose
-// SetToken ended with no answer since then and may have landed, so a write tried again after no
-// answer still lands. Each write records an id of its own, so a statement this hold sent and gave up
-// on that reaches the database after a later write of the same hold, or after a later take of the
-// same holder, finds an id it did not expect and changes nothing, whatever token that later write
-// recorded: a later write that puts back the very token the late one expected leaves it no way in.
-// A row of this holder's that has lapsed is written while nobody has taken it since: its token is
-// what the next holder reads. A row that names another holder, or records a write this hold did not
-// make, answers ErrHoldLost and closes Lost.
-func (h *Hold) SetToken(ctx context.Context, token string) error {
-	h.tokenMu.Lock()
-	defer h.tokenMu.Unlock()
+// commit ended with an error since then and may have landed, so a write tried again after a commit
+// that got no answer still lands. Each write records an id of its own, so a write that carries an
+// older guard, as a SetToken of an earlier hold of the same holder does after a later take, finds
+// an id it did not expect and changes nothing, whatever token the later write recorded: a later
+// write that puts back the very token the earlier one expected leaves it no way in. A row of this
+// holder's that has lapsed is written while nobody has taken it since: its token is what the next
+// holder reads. A row that names another holder, or records a write this hold did not make,
+// answers ErrHoldLost and closes Lost.
+//
+// The write must not land once within has passed, or once the hold's loss deadline has, on the
+// hold's clock (HoldOptions.Clock). A write that is still waiting for the row when its caller gives
+// up, as one queued behind another transaction's lock on the row is, would otherwise commit once
+// that lock is let go, unless the cancel request pgx sends as it closes the write's connection
+// reaches the database: that request goes out on a connection of its own, which the network that
+// kept the write from answering can refuse. So it runs in a transaction of its own, on a connection
+// of conns, and its statements share one budget, the lesser of within and what is left of the
+// hold, taken once as the call begins: each runs under a statement_timeout of what is left of the
+// budget, read on the hold's clock just before it, so the database ends a statement that has not
+// answered by then and nothing commits the write later. A statement_timeout of the whole budget
+// would not hold it: Postgres starts each statement's timer only when that statement starts, after
+// the acquire, the begin and the statements before it have waited. The call's context ends
+// SetTokenMargin past the budget, the last guard for the wait for the hold's earlier SetToken, the
+// acquire and the begin, which no statement_timeout covers.
+func (h *Hold) SetToken(ctx context.Context, conns Leases, token string, within time.Duration) error {
+	started := h.opts.Clock.Now()
+	budget := min(within, h.Deadline().Sub(started))
+	ctx, cancel := h.opts.Clock.WithTimeout(ctx, budget+SetTokenMargin)
+	defer cancel()
+	select {
+	case h.tokenGate <- struct{}{}:
+	case <-ctx.Done():
+		return fmt.Errorf("set hold %q token: wait for the hold's earlier token write: %w", h.name, ctx.Err())
+	}
+	defer func() { <-h.tokenGate }()
+	conn, err := conns.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("set hold %q token: %w", h.name, err)
+	}
+	defer conn.Release()
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("set hold %q token: %w", h.name, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	spend := func() error {
+		left := (budget - h.opts.Clock.Now().Sub(started)).Milliseconds()
+		if left < 1 {
+			return errTokenBudgetSpent
+		}
+		_, err := tx.Exec(ctx, `select set_config('statement_timeout', $1, true)`, strconv.FormatInt(left, 10)+"ms")
+		return err
+	}
+	if err := spend(); err != nil {
+		return fmt.Errorf("set hold %q token: %w", h.name, err)
+	}
 	write := uuid.New()
 	expected := append([]uuid.UUID{h.write}, h.unanswered...)
-	tag, err := h.db.Exec(ctx, setHoldToken, h.name, h.holder, token, expected, write)
+	tag, err := tx.Exec(ctx, setHoldToken, h.name, h.holder, token, expected, write)
 	if err != nil {
-		h.unanswered = append(h.unanswered, write)
 		return fmt.Errorf("set hold %q token: %w", h.name, err)
 	}
 	if tag.RowsAffected() == 0 {
 		h.lose()
 		return fmt.Errorf("set hold %q token: %w", h.name, ErrHoldLost)
+	}
+	if err := spend(); err != nil {
+		return fmt.Errorf("set hold %q token: %w", h.name, err)
+	}
+	// Only the commit can land the write, and one that ended with an error may have.
+	if err := tx.Commit(ctx); err != nil {
+		h.unanswered = append(h.unanswered, write)
+		return fmt.Errorf("set hold %q token: %w", h.name, err)
 	}
 	h.write, h.unanswered = write, nil
 	return nil

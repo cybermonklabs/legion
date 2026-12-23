@@ -98,14 +98,14 @@ func callbackHandBackAsTheStopEnds(t *testing.T, heldPastTheStop bool) {
 	if durable.takeHold(ctx); !durable.holds() {
 		t.Fatal("control: the holder did not take the delivery durable's hold")
 	}
-	if _, err := durable.subscribe(wanted.DeliverSubject); err != nil {
+	if _, err := durable.subscribeAdopted(wanted.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder at %s: %v", wanted.DeliverSubject, err)
 	}
 	if _, err := client.JS().AddConsumer(bus.Stream, &wanted); err != nil {
 		t.Fatalf("create the delivery durable: %v", err)
 	}
 	token := intakeHoldToken{subject: wanted.DeliverSubject}
-	if err := durable.hold.SetToken(ctx, token.String()); err != nil {
+	if err := durable.hold.SetToken(ctx, durable.leases, token.String(), testwait.PastTheRun); err != nil {
 		t.Fatalf("record the holder's deliver subject: %v", err)
 	}
 	durable.recorded, durable.subject = token, wanted.DeliverSubject

@@ -31,7 +31,8 @@ import (
 // another send's refusal of its subject while the call still waited on an earlier request
 // (TestABucketCreateTakesOnlyTheRefusalOfTheStepItIsOn).
 //
-// It answers the errors CreateKeyValue answers, and no handle: nats.go builds the handle from the
+// It answers the errors CreateKeyValue answers, and the loss of the read of a stream whose name is
+// in use, which CreateKeyValue drops; and no handle: nats.go builds the handle from the
 // stream's info with a function it does not export, so EnsureKeyValue looks the bucket up once the
 // stream is there (awaitBucketApplied). The checks nats.go makes before it sends anything are made
 // first, in its order, and answer its errors, but a connection reporting no server version, where
@@ -45,8 +46,15 @@ func createBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamC
 	answer, err := addBucketStream(ctx, conn, js, config, openOrCreate)
 	stream := answer.stream
 	if errors.Is(err, nats.ErrStreamNameAlreadyInUse) && ctx.Err() == nil {
-		// nats.go drops the read's own error: a stream it cannot read stays "already in use".
-		if info, _ := js.StreamInfo(stream.Name); info != nil && ctx.Err() == nil {
+		// nats.go drops the read's own error: a stream it cannot read stays "already in use". A
+		// read the connection's loss cut off is answered as that loss instead, so the caller sends
+		// the whole step again once the connection is back (openKeyValue's sentAgain), where the
+		// "already in use" would have it look the bucket up on a connection still down.
+		info, readErr := js.StreamInfo(stream.Name)
+		if errors.Is(readErr, ErrRequestLostWithConnection) {
+			return answer.sent, readErr
+		}
+		if info != nil && ctx.Err() == nil {
 			info.Config.Discard = stream.Discard
 			info.Config.AllowDirect = stream.AllowDirect
 			if reflect.DeepEqual(&info.Config, stream) {
@@ -150,6 +158,10 @@ func createStream(js nats.JetStreamContext, cfg *nats.StreamConfig) (streamCreat
 
 // requestStreamCreate sends a copied bucket's stream configuration to the default JetStream
 // API. Copied buckets have no sources, mirrors or transforms for AddStream to adapt or check.
+// It sends through the request helper: the owning client's requestConfirmed, and
+// RequestConfirmedOnConn for a connection no client owns. So a create whose answer the
+// connection's loss dropped answers ErrRequestLostWithConnection at that loss, which openKeyValue
+// sends again once the connection is back (sentAgain), as it does a create left unanswered.
 func requestStreamCreate(conn *nats.Conn, wait time.Duration, cfg *nats.StreamConfig) (streamCreateOutcome, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
@@ -157,7 +169,13 @@ func requestStreamCreate(conn *nats.Conn, wait time.Duration, cfg *nats.StreamCo
 	if err != nil {
 		return streamCreateUnconfirmed, err
 	}
-	msg, err := conn.RequestWithContext(ctx, jsAPI("STREAM.CREATE", cfg.Name), payload)
+	subject := jsAPI("STREAM.CREATE", cfg.Name)
+	var msg *nats.Msg
+	if owner := clientOwning(conn); owner != nil {
+		msg, err = owner.requestConfirmed(ctx, subject, payload)
+	} else {
+		msg, err = RequestConfirmedOnConn(ctx, conn, subject, payload)
+	}
 	if err != nil {
 		return streamCreateUnconfirmed, err
 	}
@@ -198,12 +216,13 @@ var ErrNoServerVersion = errors.New("the connection reports no server version, a
 var ErrStreamCreateSent = errors.New("a STREAM.CREATE of this create was sent, and may have landed")
 
 // ServerVersion is the version of the server conn is connected to, for a read that chooses a
-// configuration by it: the stream a bucket's create makes (addBucketStream) and the one
-// `envoy-infra buckets create` judges a bucket against (bus.CopiedBucketStreamConfig). A connection
-// that is not connected - reconnecting, or closed - reports none (nats.go@v1.55.0
-// nats.go:2820-2832), and nats.go and natsServerMinVersion read none as a version older than any
-// minimum, so a configuration chosen by it would be one made for a server older than any the
-// deployment runs. No version is ErrNoServerVersion instead.
+// configuration or a subject by it: the stream a bucket's create makes (addBucketStream), the one
+// `envoy-infra buckets create` judges a bucket against (bus.CopiedBucketStreamConfig), and the
+// subject a consumer's create goes to (refusalReads.createConsumer, which requestConsumerCreate
+// sends). A connection that is not connected - reconnecting, or closed - reports none
+// (nats.go@v1.55.0 nats.go:2820-2832), and nats.go and natsServerMinVersion read none as a version
+// older than any minimum, so a configuration or subject chosen by it would be one made for a
+// server older than any the deployment runs. No version is ErrNoServerVersion instead.
 func ServerVersion(conn *nats.Conn) (string, error) {
 	if version := conn.ConnectedServerVersion(); version != "" {
 		return version, nil

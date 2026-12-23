@@ -77,7 +77,7 @@ func TestARemovedSessionConsumerAfterARestartHandsNothingAtOrBelowTheResumePoint
 			// finds no consumer and creates none, in either mode.
 			var start SessionConsumerStart
 			if err := madeAgainOnceBack(ctx, func() (err error) {
-				start, err = consumers.RestartAtFloor(ctx, session, filters)
+				start, err = consumers.RestartAtFloor(ctx, session, filters, SessionFence{})
 				return err
 			}); !errors.Is(err, ErrSessionConsumerNotFound) {
 				t.Fatalf("the relay restart = %+v, %v; want ErrSessionConsumerNotFound and no consumer created", start, err)

@@ -1,9 +1,12 @@
 package cistore
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // verifyHeld is the summary loop's INFO line at a verifyTimeout of a request Dispatch held its
@@ -423,6 +427,14 @@ func TestAHoldOfAnEarlierBucketDoesNotDelayANewWaitsError(t *testing.T) {
 // fails, the wait reads the stream again at its next look, so Dispatch's holds, one a minute, count
 // from then on and no ERROR comes. The listener passes every 30 seconds of the fake for 30 minutes
 // after it asked.
+//
+// Ask's stream read whose reply the drop of its connection lost (waitStream) is logged at WARN, and
+// the request is written once the connection is back, with no stream: the rig's hold withholds the
+// read's reply and cuts the connection, and the pass logging the loss waits for the client to
+// reconnect, as after an outage shorter than the pass. Dispatch then holds the request, and the
+// look at the wait's timeout reads the stream again and counts the hold. Its control is a look
+// that does not read again a stream ask could not read (verify.go), under which that look counts
+// no hold.
 func TestAStreamTheListenerCannotReadLeavesTheHeadAlerting(t *testing.T) {
 	const minute = time.Minute
 	for _, tc := range []struct {
@@ -488,4 +500,73 @@ func TestAStreamTheListenerCannotReadLeavesTheHeadAlerting(t *testing.T) {
 			}
 		})
 	}
+	t.Run("ask's stream read lost with its connection, Dispatch holding the request", func(t *testing.T) {
+		r := newRecoveryRig(t, true)
+		h := head{"example-org", "example-repo", "51", "5151515151515151515151515151515151515151"}
+		r.ready(t, h)
+		r.fake.Advance(recoveryDebounce)
+		lost := &pausingLog{Writer: r.logs, at: "checks verify stream not read", paused: make(chan struct{}), resume: make(chan struct{})}
+		held := r.hold.Hold(ciStreamRead)
+		asked := make(chan struct{})
+		go func() {
+			defer close(asked)
+			r.z.pass(context.Background(), r.pub, logging.NewWithWriter("test", lost), r.fake.Now().UnixMilli())
+		}()
+		testwait.Receive(t, "the hold to withhold the reply of ask's stream read", held.Withheld())
+		r.hold.Cut()
+		testwait.Receive(t, "ask's WARN for the stream read the drop lost", lost.paused)
+		if r.conn.IsConnected() {
+			t.Fatal("the connection was back before ask answered the lost stream read")
+		}
+		r.requireWarnedLoss(t, "checks verify stream not read")
+		r.hold.Restore()
+		testwait.Until(t, "the client to reconnect once the hold was restored", func() (string, bool) {
+			return r.conn.Status().String(), r.conn.IsConnected()
+		})
+		testwait.Receive(t, "the reconnect hook's Rewatch of the store", r.rewatched)
+		close(lost.resume)
+		testwait.Receive(t, "the end of the pass whose stream read the drop lost", asked)
+		wait, waiting := r.z.waitOf(h.key())
+		if !waiting || wait.requested == 0 || wait.stream != 0 {
+			t.Fatalf("the pass whose stream read the drop lost holds the wait %+v (%v), want its request written with no stream", wait, waiting)
+		}
+
+		direct, closeDirect := connectNATS(t)
+		t.Cleanup(closeDirect)
+		writer := dispatchWriter(t, direct, WithWriterClock(stampsOn(t, r.fake)))
+		stream := streamOf(t, writer)
+		ciHead := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
+		if marked, err := writer.MarkHeld(context.Background(), ciHead, wait.requested, stream); err != nil || !marked {
+			t.Fatalf("Dispatch's hold of request %d: marked %v, %v", wait.requested, marked, err)
+		}
+		waitCached(t, r.store, h.key(), func(st State) bool { return st.VerifyHeldRev >= wait.requested })
+		r.fake.Set(time.UnixMilli(wait.askedAt).Add(verifyTimeout))
+		r.pass(r.pub)
+		looked, _ := r.z.waitOf(h.key())
+		if lines := warnings(r.logs, verifyHeld); len(lines) != 1 || looked.stream != stream {
+			t.Fatalf("the look at the wait's timeout logged %d held lines and left the wait on stream %d, want one held line and the stream %d read again:\n%s",
+				len(lines), looked.stream, stream, r.logs)
+		}
+	})
+}
+
+// pausingLog writes each log line to its Writer, and holds the pass that writes the first line
+// naming at, once it has closed paused, until resume is closed: so the pass goes on past a loss it
+// logged only once the row has its connection back, as after an outage shorter than the pass.
+type pausingLog struct {
+	io.Writer
+	at             string
+	paused, resume chan struct{}
+	once           sync.Once
+}
+
+func (l *pausingLog) Write(p []byte) (int, error) {
+	n, err := l.Writer.Write(p)
+	if bytes.Contains(p, []byte(l.at)) {
+		l.once.Do(func() {
+			close(l.paused)
+			<-l.resume
+		})
+	}
+	return n, err
 }

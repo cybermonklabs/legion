@@ -243,10 +243,12 @@ type roleSend struct {
 	// the message for the holder it went to (sendToRole), so a copy a later duplicate verdict names
 	// may be that forward's (heldCopy).
 	unanswered bool
-	// unacknowledged is the error of the send's last forward that went out and was not
-	// acknowledged (forwardMayHaveStored), judged by the holder it went to (shownForwardError), and
-	// nil while no forward of the send could have stored the message: the stream may store such a
-	// forward after the send's window ends, so that end answers maybe_stored (windowEnded).
+	// unacknowledged is the error of the send's last forward the stream may hold, judged by the
+	// holder it went to (shownForwardError): one that went out and was not acknowledged
+	// (forwardMayHaveStored), or one that ended while an earlier forward under its Nats-Msg-Id was
+	// still in process (earlierAttemptInProcess). It is nil while no forward of the send could have
+	// stored the message, and a later forward that stored nothing leaves it: the stream may store
+	// such a forward after the send's window ends, so that end answers maybe_stored (windowEnded).
 	unacknowledged error
 }
 
@@ -811,12 +813,14 @@ func (s *roleSend) timedOut() {
 // was stored. Four ends give it, and none marks the charge here, since the forward that may have
 // stored the message marked it (sendToRole):
 //   - The window ended after a forward of the send ended while an earlier forward under the same
-//     Nats-Msg-Id was still in process (earlierAttemptInProcess, windowEnded), answered under
-//     earlierAttemptInProcessPrefix and recorded earlier_attempt_in_process. err is the error as
-//     sendToRole kept it, already judged by the holder its forward went to (shownForwardError), so
-//     a holder the send resolved since judges nothing.
-//   - The window ended after a forward went out and the stream did not acknowledge it
-//     (roleSend.unacknowledged, windowEnded): the stream may store it after the answer.
+//     Nats-Msg-Id was still in process, and no later forward went out unacknowledged
+//     (earlierAttemptInProcess, windowEnded), answered under earlierAttemptInProcessPrefix and
+//     recorded earlier_attempt_in_process. err is the error as sendToRole kept it, already judged
+//     by the holder its forward went to (shownForwardError), so a holder the send resolved since
+//     judges nothing.
+//   - The window ended after a forward went out and the stream did not acknowledge it, and no
+//     later forward ended in process (roleSend.unacknowledged, windowEnded): the stream may store
+//     it after the answer.
 //   - A forward stored past its fence by the listener's clock that could not be read back
 //     (answeredLateForward).
 //   - A late forward the listener cannot confirm (errLateFrameUnsettled), recorded as
@@ -828,17 +832,19 @@ func (s *roleSend) maybeStored(err error) {
 }
 
 // windowEnded answers a send whose window ended with no forward the stream stored for its holder:
-// maybeStored when a forward of it ended in process (inProcess, the last such forward's error) or
-// when a forward of it went out unacknowledged (unacknowledged), and the 504 (timedOut) otherwise.
-func (s *roleSend) windowEnded(inProcess error) {
+// maybeStored when the stream may hold a forward of it (unacknowledged), and the 504 (timedOut)
+// otherwise. A last such forward that ended in process is answered with its own error, as an
+// earlier attempt still in process; one that went out unacknowledged is answered under
+// bus.ErrUnacknowledged.
+func (s *roleSend) windowEnded() {
 	switch {
-	case inProcess != nil:
-		s.maybeStored(inProcess)
-	case s.unacknowledged != nil:
+	case s.unacknowledged == nil:
+		s.timedOut()
+	case earlierAttemptInProcess(s.unacknowledged):
+		s.maybeStored(s.unacknowledged)
+	default:
 		s.maybeStored(fmt.Errorf("%w: role %s: event %s may be stored for its holder %s: a forward went out within %s and the stream did not acknowledge it: %w",
 			bus.ErrUnacknowledged, s.role, s.item.EventID, cmp.Or(s.shown.Holder, "(none)"), publishDeliveryWindow, s.unacknowledged))
-	default:
-		s.timedOut()
 	}
 }
 
@@ -959,8 +965,9 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 // next attempt. An unclaimed role is answered as the first resolution answers it. A holder that
 // stopped answering keeps its claim; a connected-only request is then refused 409. Otherwise
 // that holder fails only that attempt, as a failed read does. A holder that comes back inside
-// the window can still get the message. If the window ends on such attempts, the listener
-// answers 504, naming the holder its first resolution found live, and keeps nothing.
+// the window can still get the message. If the window ends on such attempts with no forward the
+// stream may hold, the listener answers 504, naming the holder its first resolution found live,
+// and keeps nothing.
 // Each attempt forwards the same envelope, until the send meets a withdrawn frame (below), under
 // the role forward's dedupe key and under one Nats-Msg-Id, the key and the holder's subject
 // (bus.ForwardMsgID), and waits what is left of the send, at most roleForwardTimeout or the
@@ -969,10 +976,10 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 // the stored copy from its session consumer (startRoleForward).
 // The stream, which captures agent subjects, therefore keeps one copy of the forward however many
 // attempts there are. Every read takes ctx, the send's window, so none outlasts it: a send whose
-// window ends is answered 504, unless a forward of it ended while an earlier forward under its
-// Nats-Msg-Id was still in process, or went out unacknowledged, which is the 503 maybe_stored
-// (windowEnded): that uncertainty is kept for the rest of the send, past later forwards that sent
-// nothing, and a later size refusal answers it too.
+// window ends is answered 504, unless a forward of it went out unacknowledged or ended while an
+// earlier forward under its Nats-Msg-Id was still in process: the stream may hold that forward,
+// so the answer is the 503 maybe_stored (windowEnded). That uncertainty is kept for the rest of
+// the send, past later forwards that sent nothing, and a later size refusal answers it too.
 // A duplicate acknowledgement names a forward the stream already held under that id: an earlier
 // attempt's, or an earlier send's of the same key. It is read back with the time the stream stored
 // it (heldCopy) and answered as that forward (deliveredCopy), at once for a frame no withdrawal
@@ -1025,11 +1032,6 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 	checked := send.holder
 	forwarded := send.forwarded()
 	resolved := first
-	// inProcess is the error of the send's last forward that ended while an earlier forward under
-	// its Nats-Msg-Id was still in process, and nil while none did (windowEnded). It is kept for the
-	// rest of the send, as unacknowledged is: a later forward, to that holder or another, that
-	// stores nothing settles nothing of that earlier one, which the stream may still store.
-	var inProcess error
 	past := pastWithdrawn{keep: retention}
 	// pastLate is set once a forward of this send was stored past its fence and withdrawn, and
 	// the send went on past it in a window of its own (answeredLateForward): a second such store
@@ -1062,7 +1064,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 			}
 			window := forwardWindow(ctx, d.client)
 			if window <= 0 {
-				send.windowEnded(inProcess)
+				send.windowEnded()
 				return
 			}
 			subject := contracts.LegacyAgentSubject(send.holder)
@@ -1091,8 +1093,8 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 			// and not 413: a later pass can resolve a holder whose longer subject leaves the frame
 			// less room, while the earlier copy may still reach its holder.
 			if err := d.client.RelayFrameTooLarge(subject, attempt, msgID, keep); err != nil {
-				if inProcess != nil || send.unacknowledged != nil {
-					send.windowEnded(inProcess)
+				if send.unacknowledged != nil {
+					send.windowEnded()
 					return
 				}
 				send.refused(err)
@@ -1174,12 +1176,13 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 			send.unanswered = true
 			// The error is kept as the answer may give it, judged now by the holder this forward
 			// went to (shownForwardError): a later pass may hold another holder, one the edge
-			// shows, while the error names this one's agent subject.
-			if earlierAttemptInProcess(err) {
-				inProcess = send.shownForwardError("edge listener's role send ended while an earlier forward was in process; its answer names no holder", err)
-			} else if forwardMayHaveStored(err) {
-				// The stream may store this forward after the send answers, so a window that
-				// ends now is the 503 maybe_stored (windowEnded), not the 504.
+			// shows, while the error names this one's agent subject. The stream may store this
+			// forward, or the earlier one still in process under its Nats-Msg-Id, after the send
+			// answers, so a window that ends now is the 503 maybe_stored (windowEnded), not the 504.
+			switch {
+			case earlierAttemptInProcess(err):
+				send.unacknowledged = send.shownForwardError("edge listener's role send ended while an earlier forward was in process; its answer names no holder", err)
+			case forwardMayHaveStored(err):
 				send.unacknowledged = send.shownForwardError("edge listener's role forward went unacknowledged; its answer names no holder", err)
 			}
 		}
@@ -1189,7 +1192,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 			break
 		}
 	}
-	send.windowEnded(inProcess)
+	send.windowEnded()
 }
 
 // forwarded is the envelope this send forwards to a holder: its own, under the role forward's

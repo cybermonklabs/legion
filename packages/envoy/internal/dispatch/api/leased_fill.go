@@ -66,7 +66,7 @@ type fillLoop struct {
 // through duty_passes (duty/exclusive.go, readPeriod), and a pass made once in the life of a
 // release serves no interval, which is why the period here is zero: a lease and no period, the
 // pairing the delivery consumers' bind takes for its own non-periodic work
-// (delivery/held_durable.go, heldDurable.attempt). So what duty gives this loop is the gate
+// (delivery/held_durable_takeover.go, heldDurable.attempt). So what duty gives this loop is the gate
 // (Exclusive) and the jitter (Jittered), and the stop is the one thing written here.
 //
 // A duty.Hold is the other primitive and is still the wrong one: a hold is for a duty one

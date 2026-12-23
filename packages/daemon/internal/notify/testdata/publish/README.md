@@ -5,10 +5,13 @@ publish request, saved beside the request that drew it. The requests carry
 `Authorization: Bearer`, a role topic (`notifications.role.<token>`), `message`, `payload`,
 `dedupe_key`, `keep: false` and `handoff: false`, and no `source_session`.
 
-The captured-answer rules require 21 answers: 18 from the confirming listener at
+The captured-answer rules require 22 answers: 18 from the confirming listener at
 `1917c68c619e8ead89046ff83011df4e392d5810`, the physical and relay-room 413s from
-`69d535656cbbd4b0138e0e5fd0f265ccd727a8bf`, and the `receipt_timeout` 504 from the older listener at
-`d05a4bb416e691aafc56df0016894fd367116e2a`, which waited for its holder's receipt.
+`69d535656cbbd4b0138e0e5fd0f265ccd727a8bf`, the `503` `maybe_stored` of a later listener at
+`e5375e6a912fe64418c26a4eb388bb0b069423e1` to a send whose window ends after a forward the stream
+left unanswered, which the confirming listener answers with the `504`, and the `receipt_timeout`
+504 from the older listener at `d05a4bb416e691aafc56df0016894fd367116e2a`, which waited for its
+holder's receipt.
 They cover each answer the route can give this request (the files and functions
 `capturedAnswerRules` names), except `400-forward-refused`, which the route never gives it (below).
 Each fixture must be the answer as its pinned listener gave it, saved by the capture program
@@ -95,6 +98,7 @@ own issue, so its own role: `ACME-9001` is the role a live holder holds.
 | `500-claim-unreadable` | `nats kv put envoy_roles <role> '{}'`: a claim that names no holder. |
 | `503-bus-unanswered` | The NATS server stopped under the listener after `/v1` opened. |
 | `503-maybe-stored-in-process` | Three NATS servers. The listener is connected to `n1` alone; its stream is held in three copies led by `n1`, and each of its buckets in one copy on `n1` (a bucket elsewhere is raised to three copies, led by `n1`, and lowered to one, which keeps the leader), since a bucket's direct get may be answered by any copy. `n2` and `n3` are stopped (`SIGSTOP`) for the send: the first forward waits out its 2 s with no answer, and the next is refused as in process under the same `Nats-Msg-Id` until the 4 s window ends. |
+| `503-maybe-stored-unacknowledged` | The listener at `e5375e6a912fe64418c26a4eb388bb0b069423e1`, its stream set to acknowledge no publish (`no_ack`, through the JetStream API) for the send: the stream stores each forward to the live holder and sends no answer, so each forward waits out its 2 s unanswered until the 4 s window ends. `no_ack` is set back after it. |
 | `503-stored-copy-unreadable` | A publish stored for the holder, its stored message removed (`nats stream rmm`), and the same key again: the listener's record of that forward names the removed copy. |
 | `503-stored-copy-unreadable-maybe-stored` | A publish stored for holder B and its stored message removed, the role then claimed by holder A, and the listener started again, which keeps no record of the forward to B. The stream is filled to its `ENVOY_STREAM_MAX_BYTES`, and the same key sent: each forward to A fails with no refusal, the stream being full. A second into the send, B's claim record is written back with `nats kv put` (the listener's own claim route refuses a takeover while the stream is full, since it first stores a takeover record there), and the forward to B meets the stream's duplicate verdict, which names the removed copy. |
 | `504-delivery-failed` | A stream at its `ENVOY_STREAM_MAX_BYTES` (1 MiB), filled with `nats pub`: every forward is refused as full until the 4 s window ends. |
@@ -148,7 +152,8 @@ cp "$CAPTURE_OUT/413-forward-too-large.json" \
 ```
 
 It takes the listener's commit and optional answer ids.
-With none it attempts every confirming-listener answer.
+With none it attempts every confirming-listener answer: every answer but
+`503-maybe-stored-unacknowledged` and `504-receipt-timeout`, which it attempts only when named.
 Scratch captures are judged against the supplied listener commit and every other rule of their
 answer (below), while committed fixtures must match the listener each rule pins, so use explicit
 ids for this mixed-provenance set.
@@ -156,7 +161,8 @@ Against the confirming listener both size answers are mismatches: its physical 4
 `its headers included`, so the relay-room search stops at its upper input (below), and the run
 still makes every later answer it was given before it exits 1.
 To recapture a historical answer, name only that answer and the listener its rule pins;
-`504-receipt-timeout` still uses `d05a4bb416e691aafc56df0016894fd367116e2a`.
+`504-receipt-timeout` still uses `d05a4bb416e691aafc56df0016894fd367116e2a`, and
+`503-maybe-stored-unacknowledged` uses `e5375e6a912fe64418c26a4eb388bb0b069423e1`.
 It builds `packages/envoy/cmd/listener` at the supplied commit in a worktree of its own,
 and in the same worktree that commit's `fixturebuckets` where its tree holds one (below),
 `nats-server` at the version that commit's `packages/envoy/go.mod` requires, and, at the
@@ -186,9 +192,10 @@ Readonly exported variables and exported functions can remain.
 This does not guarantee an empty environment.
 Its output goes to `logs/<server>.fixturebuckets.log` in `CAPTURE_WORK`. A failed build of it fails the run, and a
 failed provisioning stops the run with that output, in which the command names the server by its
-host and port alone. A commit whose tree holds no `fixturebuckets`, such as the three listener commits above,
-built a listener that creates its own buckets: the script builds no such command for it and starts
-its listeners on bare servers, as when these fixtures were captured. It never builds the command
+host and port alone. A commit whose tree holds no `fixturebuckets`, such as the listeners at
+`1917c68c`, `69d53565` and `d05a4bb4`, built a listener that creates its own buckets: the script
+builds no such command for it and starts its listeners on bare servers, as when their fixtures
+were captured; the listener at `e5375e6a` holds one. It never builds the command
 from the checkout for another commit's listener. A commit whose `fixturebuckets` cannot read
 `FIXTUREBUCKETS_URL`, and answers with its usage (`usage: fixturebuckets -url ...`) where the
 variable is set, stops the run at its first provisioning with a message that says so, its output
@@ -242,7 +249,8 @@ against the listener it was asked to capture from. The test takes the two variab
 not at all. It refuses a directory without a revision, a revision that is not a full lowercase
 commit, and a revision without a directory, so no revision changes the listener a fixture here is
 held to: run without either, the test holds each fixture here to the commit the list pins for its
-answer (`capturedListener`, `capturedSizeListener` for the two size answers, or
+answer (`capturedListener`, `capturedSizeListener` for the two size answers,
+`capturedUnacknowledgedListener` for `503-maybe-stored-unacknowledged`, or
 `capturedReceiptListener` for `504-receipt-timeout`).
 
 ### Relay-room sizing evidence

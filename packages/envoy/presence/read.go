@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -54,7 +55,10 @@ const kvOperationHeader = "KV-Operation"
 // which sends the stream message get unless it is asked for a direct get (nats.go v1.55.0
 // jsm.go:1304-1334), as internal/bus's KeyValue.NewestFromLeader reads a key for a conditional
 // stop. Both go out under js's API prefix, within ctx, or within js's default timeout where ctx
-// carries no deadline. A permissions violation is the read's refusal only where it names the
+// carries no deadline. The stream info goes through bus.RequestConfirmedOnConn, so a page whose
+// reply a drop of js's connection lost ends at that loss rather than at the read's bound; the
+// legacy context is the bus's (bus.JetStreamOn), which names a get made while the connection
+// reconnects as that. A permissions violation is the read's refusal only where it names the
 // subject of the request that failed: one of another subject is another request's on the same
 // connection.
 func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) ([]PresenceEntry, error) {
@@ -79,7 +83,7 @@ func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) ([
 			instances = append(instances, PresenceEntry{ClientInstanceID: id, InstanceMissing: missing})
 		}
 	}
-	legacy, err := conn.JetStream(nats.APIPrefix(prefix))
+	legacy, err := bus.JetStreamOn(conn, nats.APIPrefix(prefix))
 	if err != nil {
 		return nil, failure(op, err, nil, nil)
 	}
@@ -216,7 +220,7 @@ var errNoLeader = errors.New("a page of the presence stream's info names no lead
 // leaderPage is the answer to the stream info request, $JS.API.STREAM.INFO.<stream>, with body: the
 // stream's refusal is its error, and an answer that names no leader is errNoLeader.
 func leaderPage(ctx context.Context, conn *nats.Conn, request string, body []byte) (streamInfoPage, error) {
-	reply, err := conn.RequestWithContext(ctx, request, body)
+	reply, err := bus.RequestConfirmedOnConn(ctx, conn, request, body)
 	if err != nil {
 		return streamInfoPage{}, err
 	}

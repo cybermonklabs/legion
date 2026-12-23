@@ -1,0 +1,63 @@
+kind: Fixed
+body: |-
+  A registration whose admission read of its known-session record at the bucket's leader is lost
+  with the listener's main NATS connection now makes the read again once the connection is back,
+  within the registration's budget and after the store's handle has moved off a connection the
+  client replaced. A read NATS refused while it reconnected is made again at once, and waits within
+  that budget for the connection before it sends. Before, both answered 503 with `Retry-After: 1`.
+  A registration whose clear of another principal was tried still answers as before.
+
+  A stored forward whose publish went out and that then ended with no answer from the server, at
+  the loss of its connection, at a stopped client's closed connection or at the end of its window,
+  now ends with `bus.ErrUnacknowledged`: the stream may hold it. A kept lane's walk that meets such
+  an end releases its claim of the copy naming it as maybe forwarded, and the walk after the pause
+  forwards it again under the same message id, so the stream keeps one copy. A forward that never
+  left the process is still released as not forwarded.
+
+  A heartbeat on the unchanged registration path, and a consumer delete's rewrite of the session's
+  entry after its repair, no longer wait for the main NATS connection while they hold the session's
+  lock: with the connection down, their calls answer the loss at once. The heartbeat then lets the
+  lock go and takes the full path in the same request, which waits for the connection holding
+  nothing and answers 200 once it is back; before, it answered 503. The delete lets the lock go and
+  hands the rewrite to the pending rewrites, which write the entry back once the connection is back.
+
+  A bucket open (`bus.EnsureKeyValue`) whose stream create finds the name in use, and whose read of
+  that stream the loss of the connection cut off, now sends the whole create step again once the
+  connection is back, instead of looking the bucket up on a connection that is still down.
+
+  A start's or the stream keeper's read of a stream that drew no answer within its read limit now
+  waits for NATS to reconnect when the connection drops before the read is sent again, and is sent
+  again once connected; an unlocked resend refused while NATS reconnects logs `envoy nats stream
+  request refused while NATS reconnects; sending it again once connected` at WARN. Before, it was
+  sent into the outage, where nats.go refused it, and the step ended with `bus: NATS is
+  reconnecting`. A first read refused while NATS reconnects still answers at once. The keeper's
+  read of a bucket it raises, which holds the bucket's probe slot, takes no such wait in the slot:
+  a read refused while NATS reconnects, or made while a reconnect's handshake is held, lets the
+  slot go and is made again once NATS is connected. Before, the refused read ended with the keeper
+  logging that it could not raise the bucket, and the read made during a held handshake kept the
+  slot, and every other probe of that bucket waiting, until the handshake ended.
+
+  The CI store's expiry sweep times its reads on the store's clock instead of the wall clock. In
+  production that clock is the real one, so only a store given a test clock behaves differently.
+
+  A listener's verify claim whose record overflowed under it, and whose release failed, as when the
+  loss of the listener's NATS connection cut off its reply, is now released again a second later:
+  the summary loop keeps the claim's wait, and its next look lets the claim go, or finds that the
+  lost reply's release landed and drops the wait. Before, the loop dropped the wait at the failure
+  and the claim stayed on the record for good, so the record's `checks held a head` line named it
+  claimed.
+
+  A settlement NATS refuses at every attempt now lets the claim of its record go before it marks the
+  record overflowed, so the record's `checks held a head` line names no claim. A release or an
+  overflow mark that fails leaves the record ready, and a later summary pass claims it, is refused
+  again and lets it go. Before, the claim stayed on the overflowed record for good.
+
+  A listener's give-up of a verify episode whose stop landed while the loss of the NATS connection
+  cut off its reply now logs its `checks verify gave up` ERROR once, at the look a second later
+  that finds the stop landed. Before, that look only dropped the wait, and the give-up logged no
+  ERROR. Each `checks verify gave up` line now gives `verified` as the record the stop wrote holds
+  it. Before, the line the give-up logs at once gave it from the listener's copy of the record,
+  which is behind the bucket when Dispatch's answer lands just before the stop.
+time: 2026-12-21T20:23:46Z
+custom:
+    Issue: INFRA-8447

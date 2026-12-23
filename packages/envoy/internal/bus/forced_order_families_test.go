@@ -192,9 +192,10 @@ func createdTwice(names []string) string {
 	return ""
 }
 
-// Family 2. A relay restart killed after it chose the replacement's start and before its create
-// left the session no consumer to deliver from, or its record an open replace: another process's
-// registration must recover it, and every message after the floor arrive.
+// Family 2. A repair of a consumer past the stream's end killed after it chose the replacement's
+// start and before its create left the session's record an open replace: another process's
+// registration must recover it, and every message after the floor arrive. The repair is the one
+// restart that creates (freshRestartAtFloor); a restart of a consumer inside the stream RESETs it.
 //
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once.
 func TestForcedOrderARestartKilledBeforeItsCreateDeliversEveryMessageAfterRecoveryInAnotherProcess(t *testing.T) {
@@ -205,6 +206,7 @@ func aRestartKilledBeforeItsCreate(t *testing.T, topo forcedTopology) {
 	r := newForcedRig(t, topo)
 	ctx := testwait.Context(t)
 	s := r.pendingSession(t, "ses_forced_killed_restart")
+	freshCurrentPastTheEnd(t, r.owner, r.consumers, s.id, forcedName(s.start, s.id), []string{s.agent})
 	killed := errors.New("the process was killed before its create")
 	var fired atomic.Int32
 	r.consumers.SetCreateFault(func(string) error {
@@ -212,7 +214,7 @@ func aRestartKilledBeforeItsCreate(t *testing.T, topo forcedTopology) {
 		return killed
 	})
 	if err := madeAgainOnceBack(ctx, func() error {
-		_, err := r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
+		_, err := r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent}, SessionFence{})
 		return err
 	}); !errors.Is(err, killed) {
 		t.Fatalf("the restart = %v, want the kill", err)
@@ -290,7 +292,8 @@ func aPausedCreator(t *testing.T, topo forcedTopology) {
 }
 
 // Family 3. A replacement removed right after its publish, before any floor of its own was read:
-// the record's saved start governs, and every message after the predecessor's floor arrives.
+// the record's saved start governs, and every message after the predecessor's floor arrives. The
+// replacement is the past-end repair's (freshRestartAtFloor), the one restart that makes one.
 //
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once.
 func TestForcedOrderAReplacementLostRightAfterItsPublishStartsAtTheSavedStart(t *testing.T) {
@@ -301,9 +304,10 @@ func aReplacementLostRightAfterItsPublish(t *testing.T, topo forcedTopology) {
 	r := newForcedRig(t, topo)
 	ctx := testwait.Context(t)
 	s := r.pendingSession(t, "ses_forced_lost_after_publish")
+	freshCurrentPastTheEnd(t, r.owner, r.consumers, s.id, forcedName(s.start, s.id), []string{s.agent})
 	var restarted SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		restarted, err = r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
+		restarted, err = r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent}, SessionFence{})
 		return err
 	}); err != nil {
 		t.Fatalf("restart: %v", err)
@@ -340,7 +344,7 @@ func TestForcedOrderARegistrationAnsweredBeforeItsConsumerIsLedIsReadOnceItIs(t 
 	s := r.pendingSession(t, "ses_forced_answered_unled")
 	var restarted SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		restarted, err = r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
+		restarted, err = r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent}, SessionFence{})
 		return err
 	}); err != nil {
 		t.Fatalf("restart: %v", err)
@@ -589,8 +593,9 @@ func lostSelectionStateRefusesToCreate(t *testing.T, topo forcedTopology) {
 
 // Family 5. A full consumer cap, with no cap update: a relay restart, a deregistration followed at
 // once by a registration, and a filter change each answer, and the pending messages arrive, while
-// no request updates the stream. The control is a raw create on the full cap, which the server
-// refuses.
+// no request updates the stream. The restart is the repair of a consumer past the stream's end,
+// the one restart that creates at the cap. The control is a raw create on the full cap, which the
+// server refuses.
 //
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once.
 func TestForcedOrderAFullCapServesEverySessionCallWithNoCapUpdate(t *testing.T) {
@@ -602,6 +607,7 @@ func aFullCap(t *testing.T, topo forcedTopology) {
 	r := newForcedRig(t, topo, WithKeepInterval(time.Hour))
 	ctx := testwait.Context(t)
 	s := r.pendingSession(t, "ses_forced_full_cap")
+	freshCurrentPastTheEnd(t, r.owner, r.consumers, s.id, forcedName(s.start, s.id), []string{s.agent})
 	js, err := r.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
@@ -633,7 +639,7 @@ func aFullCap(t *testing.T, topo forcedTopology) {
 
 	var restarted SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		restarted, err = r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent})
+		restarted, err = r.consumers.RestartAtFloor(ctx, s.id, []string{s.agent}, SessionFence{})
 		return err
 	}); err != nil {
 		t.Fatalf("the restart at a full cap: %v", err)
@@ -641,7 +647,7 @@ func aFullCap(t *testing.T, topo forcedTopology) {
 	got := deliveredAfter(t, s.pulledAt, s.seqs[forcedAcked:], func(ctx context.Context) (*SessionPull, error) {
 		return forcedPull(t, ctx, r.consumers, restarted, s.id)
 	})
-	requireDelivered(t, got, s.seqs[forcedAcked:], "the consumer restarted at a full cap")
+	requireDeliveredFrom(t, got, s.seqs[forcedAcked:], s.seqs, "the consumer the repair created at a full cap")
 	// The deregistration records the consumer's ack floor as the server reports it, and the
 	// registration after it starts at the sequence after that floor (Delete, Ensure). The read
 	// above acks each message without waiting for the server (deliveredAfter), and on a cluster the
@@ -715,7 +721,7 @@ func outOfOrderAcks(t *testing.T, topo forcedTopology) {
 	waitForAckPending(t, r.consumers, id, 1)
 	var restarted SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		restarted, err = r.consumers.RestartAtFloor(ctx, id, []string{agent})
+		restarted, err = r.consumers.RestartAtFloor(ctx, id, []string{agent}, SessionFence{})
 		return err
 	}); err != nil {
 		t.Fatal(err)
