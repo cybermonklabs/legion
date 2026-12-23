@@ -12,6 +12,13 @@ test("an icon button is named by its label and draws only its icon", () => {
   expect(press).toHaveBeenCalledTimes(1);
 });
 
+test("a navigation icon preserves the real link and its accessible name", () => {
+  render(<IconButton icon="question" label="Ask about this issue" href="/ask?root=DEMO-1" />);
+  const link = screen.getByRole("link", { name: "Ask about this issue" });
+  expect(link.getAttribute("href")).toBe("/ask?root=DEMO-1");
+  expect(link.textContent).toBe("");
+});
+
 test("an icon button's type requires its label", () => {
   // @ts-expect-error: an icon button with no label has no accessible name.
   const unnamed = <IconButton icon="more" />;

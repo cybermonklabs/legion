@@ -100,11 +100,7 @@ export function AskAbout({ issue, session, pull }: RecordTarget) {
   return (
     <span className="activity-ask-action inline-flex">
       <Tooltip label="Ask about this">
-        <IconButton
-          label={`Ask about ${subject}`}
-          icon="question"
-          onClick={() => globalThis.location.assign(`/ask?${params}`)}
-        />
+        <IconButton label={`Ask about ${subject}`} icon="question" href={`/ask?${params}`} />
       </Tooltip>
     </span>
   );

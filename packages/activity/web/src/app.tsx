@@ -77,6 +77,10 @@ function TreePicker({
   const [error, setError] = useState("");
   const discovery = address.view?.id === "discovery";
   const [discoveryScope, setDiscoveryScope] = useState(address.discoveryScope);
+  const allProjects = discovery && address.discoveryScope === "all";
+  const scopeLabel = allProjects
+    ? "All projects"
+    : `${address.rootKey}${address.related.length ? ` +${address.related.length}` : ""}`;
   function submit(event: FormEvent) {
     event.preventDefault();
     if (discovery && discoveryScope === "all") {
@@ -113,15 +117,9 @@ function TreePicker({
       }}
     >
       <PopoverTrigger
-        render={
-          <Button variant="secondary">
-            {discovery && address.discoveryScope === "all"
-              ? "All projects ▾"
-              : `${address.rootKey}${address.related.length ? ` +${address.related.length}` : ""} ▾`}
-          </Button>
-        }
+        render={<Button variant="secondary">{`${scopeLabel} ▾`}</Button>}
         className="min-h-11"
-        aria-label="Choose issue trees"
+        aria-label={`${scopeLabel} — ${discovery ? "Discovery scope" : "Choose issue trees"}`}
       />
       <PopoverPopup className="w-72 p-4">
         <form className="grid gap-3" onSubmit={submit}>
