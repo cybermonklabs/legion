@@ -26,8 +26,9 @@ import (
 // waits at most 2 s each for the agent-stream connection and the publisher to close, in that
 // order, leaving 1 s for process exit. Each close that reaches its bound logs the client name.
 // The process's Log, stopped last (stopLines), writes what it still holds queued until half a
-// second before stopGrace has passed since the signal (eventline.StopBefore), so the exit keeps
-// that much of the second.
+// second before stopGrace has passed since the signal (eventline.StopWindow), so the exit keeps
+// that much of the second. A stop that began with no signal, a Serve failure among them, writes
+// until 5 s after it began, which a signal during it only brings sooner.
 const stopGrace = 30 * time.Second
 
 const natsExitCloseBound = 2 * time.Second

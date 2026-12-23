@@ -31,26 +31,33 @@ const iapFixtureKeySetEnv = "DISPATCH_E2E_IAP_KEY_SET_URL"
 
 // serveIAPFixture is the test-only signed-IAP process entry: the real Dispatch application
 // (runDispatch, which main runs), resolved from the process's settings as main resolves them
-// (prepareStartup), with one change, bootConfig.IAPKeySetURL, which no setting can make and which
-// iapBoot sets in the package's in-process IAP tests: IAP's keys are read from the harness's
-// loopback key set instead of Google's. Everything else IAP verification checks stays
-// production's: IAP's issuer, the DISPATCH_IAP_AUDIENCE audience, ES256 alone and the expiry
-// with IAP's skew (oidc.NewIAPVerifier). It refuses a key set that is not a loopback http URL, and
-// a process whose settings name no IAP identity, before anything connects. Only this test binary
-// holds it: a production build has no entry that names a key set.
+// (mustBuildSettings, a subcommand its arguments name, prepareStartup), with one change,
+// bootConfig.IAPKeySetURL, which no setting can make and which iapBoot sets in the package's
+// in-process IAP tests: IAP's keys are read from the harness's loopback key set instead of
+// Google's. Everything else IAP verification checks stays production's: IAP's issuer, the
+// DISPATCH_IAP_AUDIENCE audience, ES256 alone and the expiry with IAP's skew
+// (oidc.NewIAPVerifier). It refuses a key set that is not a loopback http URL, and a process whose
+// settings name no IAP identity, before anything connects. Only this test binary holds it: a
+// production build has no entry that names a key set.
 func serveIAPFixture() {
 	keySet, err := iapFixtureKeySet(os.Getenv(iapFixtureKeySetEnv))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch IAP fixture: %v\n", err)
 		os.Exit(2)
 	}
-	startup := prepareStartup()
-	if startup.boot.IAPAudience == "" {
-		fmt.Fprintln(os.Stderr, "dispatch IAP fixture: the settings name no IAP identity; set DISPATCH_IDENTITY=iap with DISPATCH_IAP_AUDIENCE")
-		os.Exit(2)
+	build := mustBuildSettings()
+	// Apart, as main's arms are, for copylockorder's walk.
+	if len(os.Args) > 1 {
+		os.Exit(subcommandMain(os.Args[1:], build.marks))
+	} else {
+		startup := prepareStartup(build)
+		if startup.boot.IAPAudience == "" {
+			fmt.Fprintln(os.Stderr, "dispatch IAP fixture: the settings name no IAP identity; set DISPATCH_IDENTITY=iap with DISPATCH_IAP_AUDIENCE")
+			os.Exit(2)
+		}
+		startup.boot.IAPKeySetURL = keySet
+		runDispatch(startup)
 	}
-	startup.boot.IAPKeySetURL = keySet
-	runDispatch(startup)
 }
 
 // iapFixtureKeySet is value, the key set the fixture role is told to trust, when it is an http
@@ -95,8 +102,8 @@ func TestTheIAPFixtureTakesALoopbackKeySetAlone(t *testing.T) {
 }
 
 // A copy started with iapFixtureServeEnv=1 and a loopback key set runs the real entry: given -h,
-// prepareStartup reads it as a subcommand it does not know and refuses it, exit 2, exactly as
-// main does. In a build without TestMain, the testing package reads -h before any test runs,
+// it reads it as a subcommand it does not know and refuses it, exit 2, exactly as main does. In a
+// build without TestMain, the testing package reads -h before any test runs,
 // prints its own flag usage and exits 0, so this test fails there by name and its copy starts no
 // copy of its own. A copy with no key set refuses before it reads a setting.
 func TestACopyStartedAsTheIAPFixtureRunsTheRealEntry(t *testing.T) {

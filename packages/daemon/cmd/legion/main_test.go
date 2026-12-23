@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -687,32 +688,41 @@ func startOnDescriptor(t *testing.T, config string, descriptor *os.File) (int, s
 }
 
 // A start whose Log's output takes nothing exits inside its stop window. The run as `legion` holds
-// the Log's writer from the Log's start, takes the test's window as its pod's grace, and stands
-// daemon.Run in with a run whose stop takes standInStop once its context ends and queues lines
+// the Log's writer from the Log's start, takes the row's grace as its pod's grace, and stands
+// daemon.Run in with a run that serves until its context ends or a SIGUSR2 fails it as a Serve
+// failure would, then tells its caller its stop began and stops in standInStop, queueing lines
 // behind the held writer as it goes (startWithItsLinesHeld). A SIGTERM, to a serving daemon or to
 // one whose start is held reading its configuration from a FIFO, exits from half a second before
-// the window has passed since the SIGTERM until then: the kill is stamped as the SIGTERM arrives
-// (killAfterSIGTERM), and the Log's write ends half a second before it (eventline.StopBefore). A
-// SIGINT, which no runtime's kill follows, exits as eventline.Stop's five seconds after the stop.
-// The window is seven seconds more than the stand-in's stop, so a write of five seconds after the
-// stop, or a kill stamped as the stop ends, exits outside it.
+// the grace has passed since the SIGTERM until then: the kill goes into the start's stop window as
+// the SIGTERM arrives (killAfterSIGTERM), and the Log's write ends half a second before it
+// (eventline.StopWindow). A SIGINT, which no runtime's kill follows, and a Serve failure each end
+// the write five seconds after the stop they began, and a SIGTERM a second into a failure's stop
+// only brings that end to half a second before the SIGTERM's kill where that comes first: with
+// the window's grace, seven seconds more than the stand-in's stop, the failure's five seconds
+// stand, and with a grace of 3.5 seconds the kill's end comes first. A write of five seconds after
+// the stand-in's stop, or a kill stamped as the stop ends, exits outside each.
 //
 //nolint:paralleltest // it sets environment variables of the whole process (legionState).
 func TestAStartsLogDrainEndsInsideItsStopWindowWhileItsOutputIsHeld(t *testing.T) {
 	const (
-		window    = standInStop + 7*time.Second
-		heldStart = 3 * time.Second
-		exitAfter = 500 * time.Millisecond
+		window      = standInStop + 7*time.Second
+		heldStart   = 3 * time.Second
+		exitAfter   = 500 * time.Millisecond
+		failedWrite = 5 * time.Second
 	)
 	for _, row := range []struct {
-		name     string
-		signal   syscall.Signal
-		held     bool
-		from, to time.Duration
+		name   string
+		signal syscall.Signal
+		held   bool
+		// fails has the stand-in fail as a Serve failure would a second before the signal.
+		fails bool
+		grace time.Duration
 	}{
-		{name: "a SIGTERM to a serving daemon", signal: syscall.SIGTERM, from: window - exitAfter, to: window},
-		{name: "a SIGINT to a serving daemon", signal: syscall.SIGINT, from: standInStop + 5*time.Second - exitAfter, to: standInStop + 5*time.Second + exitAfter},
-		{name: "a SIGTERM while its start reads its configuration", signal: syscall.SIGTERM, held: true, from: window - exitAfter, to: window},
+		{name: "a SIGTERM to a serving daemon", signal: syscall.SIGTERM, grace: window},
+		{name: "a SIGINT to a serving daemon", signal: syscall.SIGINT, grace: window},
+		{name: "a SIGTERM while its start reads its configuration", signal: syscall.SIGTERM, held: true, grace: window},
+		{name: "a Serve failure, then a SIGTERM whose kill comes later", signal: syscall.SIGTERM, fails: true, grace: window},
+		{name: "a Serve failure, then a SIGTERM whose kill comes sooner", signal: syscall.SIGTERM, fails: true, grace: 3500 * time.Millisecond},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			legionState(t)
@@ -728,7 +738,7 @@ func TestAStartsLogDrainEndsInsideItsStopWindowWhileItsOutputIsHeld(t *testing.T
 				}
 			}
 			command := exec.Command(legionCopy(t), "start", "--config", config)
-			command.Env = append(os.Environ(), testMainEnv+"=1", testHeldLinesEnv+"="+window.String())
+			command.Env = append(os.Environ(), testMainEnv+"=1", testHeldLinesEnv+"="+row.grace.String())
 			var logs testlog.Buffer
 			command.Stdout, command.Stderr = &logs, &logs
 			if err := command.Start(); err != nil {
@@ -761,6 +771,14 @@ func TestAStartsLogDrainEndsInsideItsStopWindowWhileItsOutputIsHeld(t *testing.T
 			} else {
 				testwait.Eventually(t, "legion start to serve", func() bool { return running() && strings.Contains(logs.String(), standInServes) })
 			}
+			var failed time.Time
+			if row.fails {
+				failed = time.Now()
+				if err := command.Process.Signal(syscall.SIGUSR2); err != nil {
+					t.Fatalf("fail legion start's stand-in: %v", err)
+				}
+				testwait.Eventually(t, "a second of the stop the Serve failure began", func() bool { return running() && time.Since(failed) >= time.Second })
+			}
 			signalled := time.Now()
 			if err := command.Process.Signal(row.signal); err != nil {
 				t.Fatalf("signal legion start: %v", err)
@@ -775,19 +793,30 @@ func TestAStartsLogDrainEndsInsideItsStopWindowWhileItsOutputIsHeld(t *testing.T
 				}
 			}
 			testwait.Receive(t, "legion start to exit after its signal", exited)
-			took := time.Since(signalled)
-			if code := command.ProcessState.ExitCode(); code != 0 {
-				t.Fatalf("legion start exited %d after its %s, want 0: %s", code, row.signal, logs.String())
+			at := time.Now()
+			want := 0
+			if row.fails {
+				want = 1
 			}
-			if took < row.from || took >= row.to {
-				t.Fatalf("legion start exited %s after its %s, want from %s to %s: %s", took, row.signal, row.from, row.to, logs.String())
+			if code := command.ProcessState.ExitCode(); code != want {
+				t.Fatalf("legion start exited %d after its %s, want %d: %s", code, row.signal, want, logs.String())
+			}
+			end := signalled.Add(failedWrite)
+			if row.signal == syscall.SIGTERM {
+				end = signalled.Add(row.grace - exitAfter)
+			}
+			if row.fails && failed.Add(failedWrite).Before(end) {
+				end = failed.Add(failedWrite)
+			}
+			if at.Before(end) || !at.Before(end.Add(exitAfter)) {
+				t.Fatalf("legion start exited %s after its %s, want from %s to %s: %s", at.Sub(signalled), row.signal, end.Sub(signalled), end.Add(exitAfter).Sub(signalled), logs.String())
 			}
 		})
 	}
 }
 
 // standInServes is the line daemon.Run's stand-in logs once it serves, and standInStop how long
-// its stop takes once its context ends (startWithItsLinesHeld).
+// its stop takes once it begins (startWithItsLinesHeld).
 const (
 	standInServes = "legion daemon stand-in serves until its stop"
 	standInStop   = 3 * time.Second
@@ -797,8 +826,9 @@ const (
 // os.Stderr, which eventline.Start writes the Log to, is a pipe that is full and that nothing
 // reads, so the Log's writer waits in its first mark's write from the start, and the run's own log
 // goes to the process's standard error, which the test reads. The pod's grace is window, a Go
-// duration, and daemon.Run's stand-in serves until its context ends, then stops in standInStop,
-// writing a line every tenth of a second, which the held writer queues.
+// duration, and daemon.Run's stand-in serves until its context ends, or until a SIGUSR2, which it
+// returns as serve's error, then tells its caller its stop began, as daemon.Run does at its halt,
+// and stops in standInStop, writing a line every tenth of a second, which the held writer queues.
 func startWithItsLinesHeld(window string) int {
 	logs := os.Stderr
 	grace, err := time.ParseDuration(window)
@@ -806,16 +836,24 @@ func startWithItsLinesHeld(window string) int {
 		fmt.Fprintf(logs, "TestMain: %s is %q, which is no duration\n", testHeldLinesEnv, window)
 		return 2
 	}
-	runDaemon = func(ctx context.Context, _ configpkg.Config, log *slog.Logger, _ net.Listener, _ string) error {
+	runDaemon = func(ctx context.Context, _ configpkg.Config, log *slog.Logger, _ net.Listener, _ string, stopBegan func()) error {
+		failure := make(chan os.Signal, 1)
+		signal.Notify(failure, syscall.SIGUSR2)
 		log.Info(standInServes)
-		<-ctx.Done()
+		var served error
+		select {
+		case <-ctx.Done():
+		case <-failure:
+			served = errors.New("serve the API on the stand-in's address: its socket failed")
+		}
+		stopBegan()
 		lines := time.NewTicker(100 * time.Millisecond)
 		defer lines.Stop()
 		stopped := time.After(standInStop)
 		for {
 			select {
 			case <-stopped:
-				return nil
+				return served
 			case <-lines.C:
 				eventline.APIErrorCode("standInStop", "CONSUMER.INFO", 10014)
 			}
@@ -828,7 +866,7 @@ func startWithItsLinesHeld(window string) int {
 	}
 	os.Stderr = held
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	stopKill = killAfterSIGTERM(ctx, grace)
+	startLines.Watch(ctx, killAfterSIGTERM(ctx, grace))
 	code := run(ctx, os.Args, os.Stdout, logs)
 	stop()
 	runtime.KeepAlive(read)

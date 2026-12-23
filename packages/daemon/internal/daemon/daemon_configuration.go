@@ -204,6 +204,10 @@ type overrides struct {
 	// revision): what the daemon's Dispatch client names itself with (dispatch.Release). Empty, in a
 	// test, names none, which the client sends as `legion-daemon/(devel)`.
 	release string
+	// stopBegan runs once as the daemon's stop begins (supervision.halt), whichever way it begins:
+	// Run's caller counts the bound of its own last step from then (cmd/legion's stop window). nil
+	// tells no one.
+	stopBegan func()
 	// paneLegion is the legion executable a tmux daemon's boot hands workerbin.Install, which every
 	// script of the panes' launcher directory execs: bin/legion, bin/gh, bin/git and bin/jj. Empty,
 	// in production, is this process's own executable. A test whose panes run these scripts (a live
@@ -634,6 +638,8 @@ type plan struct {
 	claimIndexRetry func(attempt int) time.Duration
 	// stopBudget is how long the stop waits for the daemon's own work once it begins (stopBudget).
 	stopBudget time.Duration
+	// stopBegan is overrides.stopBegan.
+	stopBegan func()
 	// secretsEnroller is the daemon's agent-secrets token login as the machines' Enroller
 	// (newSecretsLogin); nil when the deployment enrolls no pod.
 	secretsEnroller supervise.Enroller
@@ -805,7 +811,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(),
 		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
-		tools: reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop,
+		tools: reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop, stopBegan: o.stopBegan,
 		bootCall: o.bootCall, bootCallBegan: o.bootCallBegan,
 		releaseTiming:   o.releaseTiming,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,

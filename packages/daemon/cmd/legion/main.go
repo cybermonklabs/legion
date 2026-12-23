@@ -51,9 +51,9 @@ const (
 	// the close of the workflow's NATS connection, the boot's stamp, the store's close and, last,
 	// the release of the project's hold (the daemon package's stopBudget and lockReleaseTimeout).
 	// Its Log's write of what it holds queued then ends half a second before stopTimeout has
-	// passed since the SIGTERM (stopKill, eventline.StopBefore). A signal before then waits out
-	// the boot step under way first, each bounded by the boot's own 30 s, and then the stamp of a
-	// boot it recorded already (the daemon package's Run).
+	// passed since the SIGTERM (killAfterSIGTERM, eventline.StopWindow). A signal before then
+	// waits out the boot step under way first, each bounded by the boot's own 30 s, and then the
+	// stamp of a boot it recorded already (the daemon package's Run).
 	stopTimeout = 30 * time.Second
 	// aliveInterval is how often a wait re-asks whether a process is gone.
 	aliveInterval = 20 * time.Millisecond
@@ -606,10 +606,10 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 	// Start in one process panics. The replica is the project, which every line the daemon logs
 	// about itself names, since one daemon serves a project.
 	eventline.Start(eventline.Daemon, cfg.Project)
-	err = runDaemon(ctx, cfg, log, inherited, dispatchRelease())
-	// The Log's write of what it holds queued ends before the kill a SIGTERM stamped; with no
-	// SIGTERM, as eventline.Stop's does.
-	eventline.StopBefore(stopKill())
+	err = runDaemon(ctx, cfg, log, inherited, dispatchRelease(), func() { stopBegan(ctx) })
+	// The Log's write of what it holds queued ends by the start's stop window: before the kill a
+	// SIGTERM stamped, or five seconds after a stop it did not begin.
+	startLines.StopLog()
 	if err != nil {
 		printRefusal(stderr, "legion start", err)
 		return 1
@@ -617,35 +617,35 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 	return 0
 }
 
-// runDaemon runs the daemon, daemon.Run, and stopKill answers when the runtime kills this process
-// (killAfterSIGTERM), zero where main did not stamp it, as in a test's in-process run. A test of
-// this package stands in the one and stamps the other with a grace of its own in a run of its
-// binary as `legion` (TestMain).
+// runDaemon runs the daemon, daemon.Run, and startLines is the stop window of the start's Log
+// (eventline.StopWindow), which main has watch for a SIGTERM's kill (killAfterSIGTERM) and which
+// opens as the daemon's stop begins otherwise (stopBegan). A test of this package stands in the one
+// and has the other watch with a grace of its own in a run of its binary as `legion` (TestMain).
 var (
-	runDaemon = daemon.Run
-	stopKill  = func() time.Time { return time.Time{} }
+	runDaemon  = daemon.Run
+	startLines eventline.StopWindow
 )
 
-// killAfterSIGTERM stamps, as the signal that ends ctx arrives, grace after it where that signal
-// is SIGTERM, a pod's stop and `legion stop`'s, wherever the process is then, `legion restart`'s
-// wait for the old daemon among them, and answers it once ctx has ended. A SIGINT, a Ctrl-C to a
-// foreground daemon that no runtime kills, answers zero, and so does ctx while it has not ended.
-func killAfterSIGTERM(ctx context.Context, grace time.Duration) func() time.Time {
-	var kill time.Time
-	stamped := make(chan struct{})
-	context.AfterFunc(ctx, func() {
-		at := time.Now()
+// killAfterSIGTERM is when the runtime kills this process, grace after the SIGTERM that ended ctx,
+// a pod's stop and `legion stop`'s, from its arrival, wherever the process was then, `legion
+// restart`'s wait for the old daemon among them. A SIGINT, a Ctrl-C to a foreground daemon that no
+// runtime kills, answers zero.
+func killAfterSIGTERM(ctx context.Context, grace time.Duration) func(arrived time.Time) time.Time {
+	return func(arrived time.Time) time.Time {
 		if status, ok := signalled(ctx); ok && status == 128+int(syscall.SIGTERM) {
-			kill = at.Add(grace)
+			return arrived.Add(grace)
 		}
-		close(stamped)
-	})
-	return func() time.Time {
-		if ctx.Err() == nil {
-			return time.Time{}
-		}
-		<-stamped
-		return kill
+		return time.Time{}
+	}
+}
+
+// stopBegan opens the start's stop window as the daemon's stop begins (daemon.Run's stopBegan),
+// unless a SIGTERM began it, whose kill the window takes as it arrives: a Serve failure, a start
+// that failed and a SIGINT each give the Log's write five seconds from the stop's start, which a
+// later SIGTERM only brings sooner.
+func stopBegan(ctx context.Context) {
+	if status, ok := signalled(ctx); !ok || status != 128+int(syscall.SIGTERM) {
+		startLines.Begin()
 	}
 }
 
@@ -2185,6 +2185,6 @@ func environmentOf(environ []string) map[string]string {
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	stopKill = killAfterSIGTERM(ctx, stopTimeout)
+	startLines.Watch(ctx, killAfterSIGTERM(ctx, stopTimeout))
 	os.Exit(run(ctx, os.Args, os.Stdout, os.Stderr))
 }

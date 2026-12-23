@@ -116,15 +116,24 @@ _EVENT_LINES = {
     "main.headWriteRedeliverAfterBuild": "10ms",
 }
 
-# The build of envoy-dispatch TestASignalledStopExitsByItsBudgetWithStandardErrorHeld asks cmdtest
-# for (log_exit_test.go, heldLinesCommand), by the main variables it sets with -X: a short mark
-# interval, the Log's writer held from the first mark on, and the runtime's grace in stopGrace's
-# place.
+# The build of envoy-dispatch the held-lines stop tests ask cmdtest for (log_exit_test.go,
+# heldLinesCommand), by the main variables it sets with -X: a short mark interval, the Log's writer
+# held from the first mark on, a shorter grace in stopGrace's place, and a served socket SIGUSR2
+# closes.
 # keep
 _HELD_LINES = {
     "main.eventMarkIntervalBuild": "100ms",
     "main.holdLinesBuild": "on",
     "main.stopGraceBuild": "4s",
+    "main.serveFailureBuild": "on",
+}
+
+# The held-lines build with the runtime's own grace (log_exit_test.go, failedServeLinesCommand).
+# keep
+_FAILED_SERVE_LINES = {
+    "main.eventMarkIntervalBuild": "100ms",
+    "main.holdLinesBuild": "on",
+    "main.serveFailureBuild": "on",
 }
 
 # The build tag serverTag (main_test.go) gives cmdtest.
@@ -195,6 +204,18 @@ _TEST_BINARIES = [
             "path": "$(rlocationpath :dispatch_test_held_lines)",
         }],
         "command": "envoy-dispatch-held-lines",
+    },
+    {
+        "binaries": [{
+            "flags": [
+                "-tags",
+                _SERVER_TAG,
+                "-ldflags",
+                " ".join(["-X %s=%s" % (name, value) for name, value in _FAILED_SERVE_LINES.items()]),
+            ],
+            "path": "$(rlocationpath :dispatch_test_failed_serve_lines)",
+        }],
+        "command": "envoy-dispatch-failed-serve-lines",
     },
 ]
 
@@ -440,6 +461,15 @@ go_binary(
     x_defs = _HELD_LINES,
 )
 
+# keep
+go_binary(
+    name = "dispatch_test_failed_serve_lines",
+    embed = [":dispatch_lib"],
+    gotags = [_SERVER_TAG],
+    race = "off",
+    x_defs = _FAILED_SERVE_LINES,
+)
+
 # The sources of the server's package and of every package of this repository it imports
 # (bazel/go:srcs.bzl), which :checkout_builds and :dispatch_go_sources build from.
 # keep
@@ -473,6 +503,7 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     ":dispatch_test_c2",
     ":dispatch_test_decisions_b",
     ":dispatch_test_event_lines",
+    ":dispatch_test_failed_serve_lines",
     ":dispatch_test_facts_c1",
     ":dispatch_test_facts_c2",
     ":dispatch_test_held_lines",

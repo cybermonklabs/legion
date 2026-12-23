@@ -116,12 +116,13 @@ func closeStore(st *store.Store, log *slog.Logger) {
 }
 
 // halt begins the stop, once. It sets when the stop and the API's drain must end by (stopBy,
-// drainBy), and then, before anything else of the stop, stops the check of the project's hold
-// (projectHold.stopCheck), whichever way the stop begins — the signal, serve's end, or a start
-// that failed: while a deleted pod drains, its replacement waits on the hold, and a proxy sidecar
-// that ends during the pod's termination must not be read as a lost hold, which would end the
-// process unstamped. It says the daemon is stopping, why (cause) and which claims are deciding,
-// and ends stopping, which tells awaitStop the stop has begun, and the API's routes too
+// drainBy), tells Run's caller the stop began (plan.stopBegan), and then, before anything else of
+// the stop, stops the check of the project's hold (projectHold.stopCheck), whichever way the stop
+// begins — the signal, serve's end, or a start that failed: while a deleted pod drains, its
+// replacement waits on the hold, and a proxy sidecar that ends during the pod's termination must
+// not be read as a lost hold, which would end the process unstamped. It says the daemon is
+// stopping, why (cause) and which claims are deciding, and ends stopping, which tells awaitStop
+// the stop has begun, and the API's routes too
 // (api.Options.Stopping), from when an operator's request that would change a claim is refused.
 // Then, in this order:
 //
@@ -156,6 +157,9 @@ func (s *supervision) halt(cause error) {
 	s.haltOnce.Do(func() {
 		now := time.Now()
 		s.stopBy, s.drainBy = now.Add(s.plan.stopBudget), now.Add(drainOf(s.plan.stopBudget))
+		if s.plan.stopBegan != nil {
+			s.plan.stopBegan()
+		}
 		if s.plan.projectHold != nil {
 			s.plan.projectHold.stopCheck("stop")
 		}

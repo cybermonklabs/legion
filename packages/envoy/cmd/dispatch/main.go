@@ -13,8 +13,8 @@ import (
 )
 
 // The settings a test build of the server sets with -ldflags -X (cmd/dispatch/BUILD.bazel's
-// dispatch_test_event_lines and dispatch_test_held_lines); each is empty in every other build,
-// which keeps production's value.
+// dispatch_test_event_lines, dispatch_test_held_lines and dispatch_test_failed_serve_lines); each is
+// empty in every other build, which keeps production's value.
 var (
 	// eventMarkIntervalBuild is the interval between the marks of the process's Log
 	// (eventline.MarkEvery), a duration.
@@ -32,16 +32,22 @@ var (
 	// after a signal (startupState.grace), so that a test sees the Log's drain end by it without
 	// waiting out stopGrace.
 	stopGraceBuild string
+	// serveFailureBuild, set to on, closes the socket the server is served on at SIGUSR2
+	// (startupState.listen), which ends Serve with an error as a socket that fails does, so that a
+	// test sees the stop a Serve failure begins.
+	serveFailureBuild string
 )
 
 // buildOptions are what the build's settings ask of the process: the options of its Log, whether
-// its writer is held (holdLinesBuild), the delivery intake's limits, and the runtime's grace after
-// a signal, stopGrace unless the build sets stopGraceBuild.
+// its writer is held (holdLinesBuild), the delivery intake's limits, the runtime's grace after a
+// signal, stopGrace unless the build sets stopGraceBuild, and whether SIGUSR2 closes the served
+// socket (serveFailureBuild).
 type buildOptions struct {
-	marks     []eventline.Option
-	holdLines bool
-	limits    delivery.IntakeLimits
-	grace     time.Duration
+	marks        []eventline.Option
+	holdLines    bool
+	limits       delivery.IntakeLimits
+	grace        time.Duration
+	serveFailure bool
 }
 
 // buildSettings is what the build's settings ask for, or why a setting does not parse.
@@ -81,7 +87,24 @@ func buildSettings() (buildOptions, error) {
 		}
 		build.grace = grace
 	}
+	if serveFailureBuild != "" {
+		if serveFailureBuild != "on" {
+			return buildOptions{}, fmt.Errorf("main.serveFailureBuild=%q is not on", serveFailureBuild)
+		}
+		build.serveFailure = true
+	}
 	return build, nil
+}
+
+// mustBuildSettings is buildSettings, or the process's exit with 1 naming the setting that does not
+// parse.
+func mustBuildSettings() buildOptions {
+	build, err := buildSettings()
+	if err != nil {
+		slog.Error("dispatch: read the build's settings", "error", err)
+		os.Exit(1)
+	}
+	return build
 }
 
 // Background work is classified at each start in this command. Woken loops run on a wake,
@@ -93,7 +116,21 @@ func buildSettings() (buildOptions, error) {
 // once the registry of live servers admits the process (a step-on process: once its readiness
 // gate opens), until a pass of it reports that it needs no more attempts on this process.
 func main() {
-	startup := prepareStartup()
+	build := mustBuildSettings()
+	// The arms stay apart, though the first exits: copylockorder's walk ends no path at os.Exit, so
+	// a subcommand's event appends falling through to the server would read as taken before the
+	// server's copy lock.
+	if len(os.Args) > 1 {
+		os.Exit(subcommandMain(os.Args[1:], build.marks))
+	} else {
+		serveDispatch(build)
+	}
+}
+
+// serveDispatch serves Dispatch (runDispatch) inside the process's Log, which stops as it returns
+// (stopLines); each exit that does not return stops it first (exit).
+func serveDispatch(build buildOptions) {
+	startup := prepareStartup(build)
 	startLines(startup.marks)
 	if startup.holdLines {
 		eventline.HoldWriter(nil, nil)
@@ -102,11 +139,11 @@ func main() {
 	runDispatch(startup)
 }
 
-// subcommandMain runs the subcommand args names in place of the server, as prepareStartup finds
-// one in the process's arguments. A subcommand that connects to NATS (writesLines) runs inside the
-// process's Log, which stops before the process exits with the subcommand's code. The Log starts
-// here and not in runSubcommand, since a process starts one Log in its life and the tests run
-// subcommands in theirs.
+// subcommandMain runs the subcommand args names in place of the server, as main finds one in the
+// process's arguments. A subcommand that connects to NATS (writesLines) runs inside the process's
+// Log, which stops before the process exits with the subcommand's code. The Log starts here and not
+// in runSubcommand, since a process starts one Log in its life and the tests run subcommands in
+// theirs.
 func subcommandMain(args []string, marks []eventline.Option) int {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	if sub, ok := subcommandNamed(args[0]); ok && sub.writesLines {
@@ -127,10 +164,10 @@ func startLines(marks []eventline.Option) {
 	eventline.Start(eventline.Dispatch, replica, marks...)
 }
 
-// stopLines stops the server's Log before the runtime's kill (eventline.StopBefore), writing what
+// stopLines stops the server's Log by the server's stop window (startupState.lines), writing what
 // it still holds queued.
 func (state *startupState) stopLines() {
-	eventline.StopBefore(state.killAt())
+	state.lines.StopLog()
 }
 
 // exit stops the server's Log (stopLines) and exits with code. Each exit of the server after its
@@ -140,19 +177,25 @@ func (state *startupState) exit(code int) {
 	os.Exit(code)
 }
 
-// killAt is when the runtime kills the process a signal stopped, grace after the signal, and zero
-// where no signal stopped it. The first call after the signal takes the time, and prepareStartup
-// makes one as the signal ends signals (context.AfterFunc), so every later call reads that time
-// and not its own.
-func (state *startupState) killAt() time.Time {
+// killAfter is when the runtime kills the process a signal stopped, grace after the signal
+// arrived, and zero where stopSignals ended signals, which no kill follows.
+func (state *startupState) killAfter(arrived time.Time) time.Time {
 	// By identity: stopSignals leaves context.Canceled itself as the cause, and a signal leaves
 	// os/signal's error, which errors.Is also reports as context.Canceled.
-	if cause := context.Cause(state.signals); cause == nil || cause == context.Canceled {
+	if context.Cause(state.signals) == context.Canceled {
 		return time.Time{}
 	}
-	kill := time.Now().Add(state.grace)
-	state.kill.CompareAndSwap(nil, &kill)
-	return *state.kill.Load()
+	return arrived.Add(state.grace)
+}
+
+// stopBegan opens the server's stop window as the process context ends with no signal: a Serve
+// failure, a refusal by the registry of live server processes or an exit of the boot, each of which
+// cancels it. A signal leaves its own error as the context's cause, and puts its kill into the
+// window itself (killAfter).
+func (state *startupState) stopBegan() {
+	if context.Cause(state.ctx) == context.Canceled {
+		state.lines.Begin()
+	}
 }
 
 // runDispatch serves Dispatch from startup, the state prepareStartup resolved, until it stops:

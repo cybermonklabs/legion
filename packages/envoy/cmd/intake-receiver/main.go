@@ -70,35 +70,25 @@ func main() {
 	os.Exit(serve(os.Args[1:], os.Environ(), os.Stdout, os.Stderr))
 }
 
-// serve runs the receiver under its signal context, with the kill that a signal stamps as it
-// arrives (killAfter).
+// serve runs the receiver under its signal context, with the stop window a signal puts Cloud Run's
+// kill into as it arrives (stopWindowOf).
 func serve(args, environ []string, stdout, stderr io.Writer) int {
 	// Register before settings, listeners or a NATS connection can hold boot.
 	ctx, stop := serviceboot.SignalContext(context.Background())
 	defer stop()
-	return run(ctx, killAfter(ctx), args, environ, stdout, stderr)
+	return run(ctx, stopWindowOf(ctx), args, environ, stdout, stderr)
 }
 
-// killAfter answers when Cloud Run kills the receiver: stopGrace after the signal that ended
-// signalled, stamped as it arrives, whatever the receiver was doing then, a settings read, a start
-// or a drain that a failure began among them; zero while no signal has come.
-func killAfter(signalled context.Context) func() time.Time {
-	var kill time.Time
-	stamped := make(chan struct{})
-	context.AfterFunc(signalled, func() {
-		kill = time.Now().Add(stopGrace)
-		close(stamped)
-	})
-	return func() time.Time {
-		if signalled.Err() == nil {
-			return time.Time{}
-		}
-		<-stamped
-		return kill
-	}
+// stopWindowOf is the receiver's stop window (eventline.StopWindow), into which Cloud Run's kill,
+// stopGrace after the signal that ends signalled, goes as the signal arrives, whatever the receiver
+// is doing then: a settings read, a start, or a drain that a failure began.
+func stopWindowOf(signalled context.Context) *eventline.StopWindow {
+	lines := &eventline.StopWindow{}
+	lines.Watch(signalled, func(arrived time.Time) time.Time { return arrived.Add(stopGrace) })
+	return lines
 }
 
-func run(parent context.Context, kill func() time.Time, args, environ []string, stdout, stderr io.Writer) int {
+func run(parent context.Context, lines *eventline.StopWindow, args, environ []string, stdout, stderr io.Writer) int {
 	logger := slog.New(slog.NewJSONHandler(stderr, nil))
 	slog.SetDefault(logger)
 	var flagOutput bytes.Buffer
@@ -151,6 +141,7 @@ func run(parent context.Context, kill func() time.Time, args, environ []string, 
 			if ctx.Err() == nil {
 				logger.Error("receiver start failed", "error", err)
 				failed = true
+				lines.Begin()
 			}
 			cancel()
 		}
@@ -160,6 +151,7 @@ func run(parent context.Context, kill func() time.Time, args, environ []string, 
 			case err := <-server.Errors():
 				logger.Error("receiver listener failed", "error", err)
 				failed = true
+				lines.Begin()
 				cancel()
 			}
 		}
@@ -167,16 +159,16 @@ func run(parent context.Context, kill func() time.Time, args, environ []string, 
 	case err := <-server.Errors():
 		logger.Error("receiver listener failed", "error", err)
 		failed = true
+		lines.Begin()
 		cancel()
 	}
 	err = serviceboot.Run(ctx, buildDuration("drainLimitBuild", drainLimitBuild, receiver.DrainLimit), server.Stop)
 	if err != nil {
 		logger.Error("receiver stop failed", "error", err)
 	}
-	// The Log's write of what it holds queued ends before the kill, whether the drain ended in
-	// time or at its limit, since it waits on no part of the drain; with no signal, as
-	// eventline.Stop's does.
-	eventline.StopBefore(kill())
+	// The Log's write of what it holds queued ends by the stop window, whether the drain ended in
+	// time or at its limit, since it waits on no part of the drain.
+	lines.StopLog()
 	if err != nil || failed {
 		return 1
 	}

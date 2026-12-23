@@ -613,10 +613,12 @@ type stopSteps struct {
 	failed []error
 	// heldAfterStop is the session holding the project's key three checks after the "stop" step
 	// ended the hold's session; tookAtRelease is whether a foreign take succeeded at "release";
-	// stampedAtRelease whether the boot was stamped by then.
+	// stampedAtRelease whether the boot was stamped by then; beganAtStop how many times the stop
+	// had told run's caller it began (overrides.stopBegan) when the "stop" step came.
 	heldAfterStop    int32
 	tookAtRelease    bool
 	stampedAtRelease bool
+	beganAtStop      int32
 }
 
 func (s *stopSteps) record(step string, err error) {
@@ -631,7 +633,9 @@ func (s *stopSteps) record(step string, err error) {
 // A daemon's stop stops its hold's check before anything else of the stop, and lets the hold go
 // after everything else: a hold lost at the stop's first step goes unread, whether or not another
 // session takes the key, and at the release the boot is stamped while the key is still the
-// daemon's. A stop that begins at serve's end, which cancels no context, stops the check too.
+// daemon's. A stop that begins at serve's end, which cancels no context, stops the check too. Each
+// tells run's caller once that it began, before its first step, so the caller counts a bound of
+// its own from the stop's start.
 func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 	t.Parallel()
 	const check = 50 * time.Millisecond
@@ -690,14 +694,19 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 			steps := &stopSteps{}
 			var exits atomic.Int32
 			var holder atomic.Int32
+			var began atomic.Int32
 			var taken <-chan error
 			o := fakeRuntime(fake.NewRuntime(), &built{})
 			o.projectLockCheck = check
 			o.exitProcess = func(int, string) { exits.Add(1) }
+			o.stopBegan = func() { began.Add(1) }
 			o.holdStep = func(step string) {
 				var err error
 				switch step {
 				case "stop":
+					steps.mu.Lock()
+					steps.beganAtStop = began.Load()
+					steps.mu.Unlock()
 					if row.atStop != nil {
 						err = row.atStop(cfg.Project, stopReader, taken, holder.Load(), steps)
 					}
@@ -768,6 +777,12 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 			}
 			if row.servesEnd && steps.heldAfterStop != 0 {
 				t.Errorf("server session %d took the key again three checks after the stop's first step, want the check stopped", steps.heldAfterStop)
+			}
+			if steps.beganAtStop != 1 {
+				t.Errorf("the stop had told run's caller %d times that it began by its first step, want once", steps.beganAtStop)
+			}
+			if n := began.Load(); n != 1 {
+				t.Errorf("the stop told run's caller %d times that it began, want once", n)
 			}
 		})
 	}

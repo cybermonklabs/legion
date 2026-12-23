@@ -1,18 +1,100 @@
 package eventline
 
-import "time"
+import (
+	"context"
+	"sync"
+	"time"
+)
 
 // exitAfterLines is how much of a runtime's grace a stop keeps after the Log's drain gives up:
 // half a second, for the process to exit before the runtime kills it.
 const exitAfterLines = 500 * time.Millisecond
 
-// StopBefore stops the Log as StopBy does, before the runtime's kill: the drain gives up
-// exitAfterLines before kill, so the exit still comes before the kill. A zero kill, for an exit no
-// signal began, gives the drain drainWait from now, as Stop does.
-func StopBefore(kill time.Time) {
-	if kill.IsZero() {
-		Stop()
-		return
+// A StopWindow is when a program's stop ends its Log's write of what it holds queued (StopLog).
+// The stop's first cause opens it: a stop that no signal of a runtime's kill began (Begin) ends the
+// write drainWait after it began, and a signal that a runtime's kill follows (Watch) ends it
+// exitAfterLines before that kill. A signal that comes once the window is open brings the end to
+// exitAfterLines before its own kill where that comes sooner and never moves it later, so a signal
+// during a stop that a failure began cannot give that stop the signal's own window. The zero value
+// is a window no cause has opened.
+type StopWindow struct {
+	mu sync.Mutex
+	// by is when the write ends, and timer closes ended then; both are zero until a cause opens
+	// the window.
+	by      time.Time
+	ended   chan struct{}
+	timer   *time.Timer
+	watched []watch
+}
+
+// watch is a context a StopWindow watches, with stamped, closed once its end is in the window.
+type watch struct {
+	ctx     context.Context
+	stamped <-chan struct{}
+}
+
+// Begin opens the window drainWait from now, for a stop that no signal of a runtime's kill began:
+// a failure, or an exit. A window that a cause opened already keeps its end.
+func (w *StopWindow) Begin() {
+	w.open(time.Now().Add(drainWait), false)
+}
+
+// Watch puts the end of signals into the window as it comes. kill answers the runtime's kill after
+// a signal that arrived at arrived, which opens the window exitAfterLines before it or brings the
+// end there; it answers zero for an end that no runtime's kill follows, such as the stop of the
+// program's signal handling, which leaves the window as it is.
+func (w *StopWindow) Watch(signals context.Context, kill func(arrived time.Time) time.Time) {
+	stamped := make(chan struct{})
+	w.mu.Lock()
+	w.watched = append(w.watched, watch{ctx: signals, stamped: stamped})
+	w.mu.Unlock()
+	context.AfterFunc(signals, func() {
+		defer close(stamped)
+		if at := kill(time.Now()); !at.IsZero() {
+			w.open(at.Add(-exitAfterLines), true)
+		}
+	})
+}
+
+// open ends the window at by where no cause opened it, and, where earlier is set, where by comes
+// before the end it has.
+func (w *StopWindow) open(by time.Time, earlier bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.timer != nil {
+		// A timer that has fired has closed ended: the write has ended, and no end comes sooner.
+		if !earlier || !by.Before(w.by) || !w.timer.Stop() {
+			return
+		}
 	}
-	StopBy(kill.Add(-exitAfterLines))
+	w.by = by
+	ended := w.endedLocked()
+	w.timer = time.AfterFunc(time.Until(by), func() { close(ended) })
+}
+
+func (w *StopWindow) endedLocked() chan struct{} {
+	if w.ended == nil {
+		w.ended = make(chan struct{})
+	}
+	return w.ended
+}
+
+// StopLog stops the process's Log as StopBy does, until the window's end. It first waits for the
+// end of each watched context that has ended to be in the window, since a signal's kill is put in
+// by a goroutine of its own, and then opens the window as Begin does where no cause has. A signal
+// that brings the end sooner while it waits ends the wait then.
+func (w *StopWindow) StopLog() {
+	w.mu.Lock()
+	watched := w.watched
+	w.mu.Unlock()
+	for _, each := range watched {
+		if each.ctx.Err() != nil {
+			<-each.stamped
+		}
+	}
+	w.Begin()
+	w.mu.Lock()
+	ended := w.endedLocked()
+	w.mu.Unlock()
+	stopUntil(ended)
 }

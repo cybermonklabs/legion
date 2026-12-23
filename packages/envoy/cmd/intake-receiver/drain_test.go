@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -51,10 +52,11 @@ func TestBuiltReceiverStopsAtItsDeadlineWhenNATSIsSilent(t *testing.T) {
 // With its Log's output taking nothing, a receiver stopped by a signal exits from half a second
 // before Cloud Run's kill until the kill, 10 seconds after the signal, whether its drain ends in
 // time or at its limit, and whether the signal came while it served or while its start read its
-// settings: the kill is stamped as the signal arrives (killAfter), and the Log's write ends half a
-// second before it (eventline.StopBefore). The receiver runs in a copy of this test binary with the
-// Log's writer blocked (receiverWithItsLinesHeld). A start is held in its settings read by a FIFO
-// as its GitHub secret's file, which the row writes heldStart after the signal.
+// settings: the kill goes into the receiver's stop window as the signal arrives (stopWindowOf), and
+// the Log's write ends half a second before it (eventline.StopWindow). The receiver runs in a copy
+// of this test binary with the Log's writer blocked (receiverWithItsLinesHeld). A start is held in
+// its settings read by a FIFO as its GitHub secret's file, which the row writes heldStart after the
+// signal.
 //
 //nolint:paralleltest // it asserts real processes' exits against Cloud Run's kill, so it runs beside no other test; its rows, each with its own NATS server and process, run beside each other.
 func TestAReceiverWhoseLogTakesNothingExitsBeforeCloudRunsKill(t *testing.T) {
@@ -90,7 +92,7 @@ func TestAReceiverWhoseLogTakesNothingExitsBeforeCloudRunsKill(t *testing.T) {
 			}
 			testwait.Receive(t, "the receiver to exit after its signal", process.Exited)
 			took := time.Since(at)
-			// eventline.StopBefore keeps half a second of the grace for the exit.
+			// eventline.StopWindow keeps half a second of the grace for the exit.
 			if from := stopGrace - 500*time.Millisecond; took < from || took >= stopGrace {
 				t.Fatalf("receiver exited %s after its signal, want from %s to %s: %s", took, from, stopGrace, process.Output.String())
 			}
@@ -103,6 +105,41 @@ func TestAReceiverWhoseLogTakesNothingExitsBeforeCloudRunsKill(t *testing.T) {
 			}
 		})
 	}
+}
+
+// failedStopWrite is how long the Log's write of a stop no signal began may last from that stop's
+// start (eventline.StopWindow.Begin).
+const failedStopWrite = 5 * time.Second
+
+// With its Log's output taking nothing, a receiver whose start failed writes its Log's queue until
+// failedStopWrite after the failure at the latest, and a SIGTERM a second later does not give the
+// write the window to Cloud Run's kill that a stop the signal began would have. The start finds no
+// intake stores, which fails it at once, and the receiver runs in a copy of this test binary with
+// the Log's writer blocked (receiverWithItsLinesHeld), so the write runs to its end. The failure's
+// time is the one the receiver's line of it carries.
+//
+//nolint:paralleltest // it asserts a real process's exit against its stop window, so it runs beside no other test.
+func TestAReceiverWhoseStartFailedEndsItsWriteByTheFailureThoughASignalFollows(t *testing.T) {
+	_, url := testnats.Start(t)
+	process, _, _ := receiverProcessOf(t, receiverCopy(t), url, false, heldLinesEnv+"=1", "GORACE="+copyGORACE())
+	line := testwait.Next(t, "the receiver's line of its failed start", process.Output.Stream(), func(line string) bool {
+		return strings.Contains(line, `"msg":"receiver start failed"`)
+	})
+	var logged struct {
+		Time time.Time `json:"time"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(line), &logged), line)
+	failed := logged.Time
+	testwait.Quiet(t, "the receiver's exit", process.Exited, time.Until(failed.Add(time.Second)),
+		"the write of the Log's queue after the failure runs behind the held writer, which marks no moment of it")
+	signalled := process.Terminate(t)
+	testwait.Receive(t, "the receiver to exit after its failed start and SIGTERM", process.Exited)
+	took := time.Since(failed)
+	t.Logf("receiver exited %s after its failed start and %s after SIGTERM", took, time.Since(signalled))
+	if took < failedStopWrite || took >= failedStopWrite+500*time.Millisecond {
+		t.Fatalf("receiver exited %s after its failed start, want from %s to %s: %s", took, failedStopWrite, failedStopWrite+500*time.Millisecond, process.Output.String())
+	}
+	require.Equal(t, 1, process.Cmd.ProcessState.ExitCode(), process.Output.String())
 }
 
 // signalWhileSettingsRead starts the receiver's copy with its GitHub secret's file a FIFO, sends it

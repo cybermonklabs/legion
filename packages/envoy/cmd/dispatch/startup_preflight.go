@@ -17,15 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-func prepareStartup() *startupState {
-	build, err := buildSettings()
-	if err != nil {
-		slog.Error("dispatch: read the build's settings", "error", err)
-		os.Exit(1)
-	}
-	if len(os.Args) > 1 {
-		os.Exit(subcommandMain(os.Args[1:], build.marks))
-	}
+func prepareStartup(build buildOptions) *startupState {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	env := processSettings()
 	boot, err := resolveBootConfig(env)
@@ -115,6 +107,7 @@ func prepareStartup() *startupState {
 		grace:        build.grace,
 		marks:        build.marks,
 		holdLines:    build.holdLines,
+		serveFailure: build.serveFailure,
 		ctx:          ctx,
 		cancel:       cancel,
 		intakeLimits: build.limits,
@@ -122,7 +115,8 @@ func prepareStartup() *startupState {
 		// it (listenWhileStarting) before the parts that count on it are built.
 		met: metrics.New(),
 	}
-	context.AfterFunc(signals, func() { state.killAt() })
+	state.lines.Watch(signals, state.killAfter)
+	context.AfterFunc(ctx, state.stopBegan)
 	return state
 }
 

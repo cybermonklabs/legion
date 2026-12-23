@@ -54,16 +54,19 @@ type startupState struct {
 	// at every exit of the boot, so only signals says whether a signal stopped the process.
 	signals     context.Context
 	stopSignals context.CancelFunc
-	// kill is when the runtime kills the process a signal stopped (killAt), nil before the signal;
-	// grace is how long after the signal that comes: stopGrace, or a test build's stopGraceBuild.
-	kill  atomic.Pointer[time.Time]
+	// lines is the stop window of the process's Log (eventline.StopWindow), which a signal opens at
+	// the runtime's kill (killAfter) and any other stop as it begins (stopBegan); grace is how long
+	// after a signal the kill comes: stopGrace, or a test build's stopGraceBuild.
+	lines eventline.StopWindow
 	grace time.Duration
 	// marks are the options of the process's Log, which main starts (startLines) and whose writer
-	// it holds where holdLines is set (holdLinesBuild).
-	marks     []eventline.Option
-	holdLines bool
-	ctx       context.Context
-	cancel    context.CancelFunc
+	// it holds where holdLines is set (holdLinesBuild). serveFailure says whether SIGUSR2 closes the
+	// served socket (serveFailureBuild).
+	marks        []eventline.Option
+	holdLines    bool
+	serveFailure bool
+	ctx          context.Context
+	cancel       context.CancelFunc
 
 	// In step-on mode (DISPATCH_MIGRATE_STEP=on) listenWhileStarting makes the listener, the
 	// server, its request observer and the readiness gate after the publisher's stream check, and

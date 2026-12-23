@@ -221,8 +221,12 @@ func storeOpenLongest(retry bootprobe.Retry) time.Duration {
 //
 // release names the build the daemon runs in every request its Dispatch client makes
 // (`legion-daemon/<release>`); empty names none.
-func Run(ctx context.Context, cfg config.Config, log *slog.Logger, listener net.Listener, release string) error {
-	return run(ctx, cfg, log, overrides{listen: handed(listener), release: release})
+//
+// stopBegan, when not nil, runs once as the daemon's stop begins, whichever way it begins (halt),
+// so the caller counts the bound of what it does after Run from the stop's start; a return before
+// the stop can begin calls it not at all.
+func Run(ctx context.Context, cfg config.Config, log *slog.Logger, listener net.Listener, release string, stopBegan func()) error {
+	return run(ctx, cfg, log, overrides{listen: handed(listener), release: release, stopBegan: stopBegan})
 }
 
 // handed is the listen of a daemon handed listener: it takes listener, whatever address it is
