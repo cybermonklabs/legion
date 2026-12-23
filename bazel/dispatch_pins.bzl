@@ -30,6 +30,10 @@ def parse_pins(text, path):
 def _dispatch_build_pins_impl(rctx):
     path = str(rctx.attr.pins)
     pins = parse_pins(rctx.read(rctx.attr.pins), path)
+    newest = rctx.getenv("DISPATCH_NEWEST_RELEASE_COMMIT", "") or pins["PREVIOUS_RELEASE_COMMIT"]
+    if len(newest) != 40 or not all([c in "0123456789abcdef" for c in newest.elems()]):
+        fail("DISPATCH_NEWEST_RELEASE_COMMIT must name a full lowercase commit SHA, got %r" % newest)
+    pins["NEWEST_RELEASE_COMMIT"] = newest
     rctx.file("BUILD.bazel", "")
     rctx.file("pins.bzl", "\"\"\"The values of %s (bazel/dispatch_pins.bzl).\"\"\"\n\nPINS = %s\n" % (path, json.encode_indent(pins, indent = "    ")))
 

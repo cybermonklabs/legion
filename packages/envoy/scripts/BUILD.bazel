@@ -514,7 +514,6 @@ filegroup(
     ],
     visibility = [
         "//.github/scripts:__pkg__",
-        "//packages/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
     ],
 )
@@ -544,7 +543,9 @@ sh_binary(
             name = "dispatch_%s_release" % build,
             source = ":dispatch_%s_release_source" % build,
             tags = ["manual"],
-            visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+            visibility = ["//packages/envoy/cmd/dispatch:__pkg__"] + (
+                ["//packages/dispatch:__pkg__"] if build == "previous" else []
+            ),
         ),
     ]
     for build, pin in [
@@ -557,6 +558,25 @@ sh_binary(
         ("rollback_floor", "ROLLBACK_FLOOR_COMMIT"),
     ]
 ]
+
+[
+    dispatch_release_source(
+        name = "dispatch_newest_release_source",
+        commit = PINS["NEWEST_RELEASE_COMMIT"],
+        floor = PINS["FLOOR_COMMIT"],
+        remote = "https://github.com/cybermonklabs/legion.git",
+    ),
+    dispatch_release_build(
+        name = "dispatch_newest_release_build",
+        source = ":dispatch_newest_release_source",
+    ),
+] if PINS["NEWEST_RELEASE_COMMIT"] != PINS["PREVIOUS_RELEASE_COMMIT"] else []
+
+alias(
+    name = "dispatch_newest_release",
+    actual = ":dispatch_previous_release" if PINS["NEWEST_RELEASE_COMMIT"] == PINS["PREVIOUS_RELEASE_COMMIT"] else ":dispatch_newest_release_build",
+    visibility = ["//packages/dispatch:__pkg__"],
+)
 
 dispatch_release_source(
     name = "issue_create_producer_source",

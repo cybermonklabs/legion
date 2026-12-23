@@ -548,6 +548,12 @@ cmd_prepare() {
   # with the Go SDK's test2json this step builds for it.
   mkdir -p "$legdir"
   go_tests > "$legdir/go-tests"
+  if [ "$job" = test-x86_64 ] && grep -Fxq '//packages/dispatch:e2e_cross_build_previous' "$part"; then
+    local previous
+    previous=$(packages/envoy/scripts/dispatch-build-prepare.sh resolve previous) ||
+      fail "could not resolve the earlier Dispatch release for the browser comparison"
+    printf 'DISPATCH_NEWEST_RELEASE_COMMIT=%s\n' "$previous" > "$legdir/dispatch-release"
+  fi
   if [ -s "$legdir/go-tests" ]; then
     prepare_test2json
   fi
@@ -739,7 +745,7 @@ prepare_omp() {
 # or Oh My Pi's path, to the tests that inherit its variable.
 export_prepared() {
   local record assignment
-  for record in "$legdir/images" "$legdir/envoy-stack" "$legdir/omp"; do
+  for record in "$legdir/images" "$legdir/envoy-stack" "$legdir/omp" "$legdir/dispatch-release"; do
     [ -f "$record" ] || continue
     while read -r assignment _; do
       export "${assignment?}"

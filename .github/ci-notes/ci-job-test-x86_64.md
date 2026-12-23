@@ -18,6 +18,8 @@ Other legs do not resolve or restore those builds.
 A release dispatch names `two-builds-previous` and starts `targets` and `test-x86_64`.
 Only `release-comparison` targets run, with the input inherited as `TWO_BUILDS_PREVIOUS`.
 Of the two-build scenarios, only `dispatch_twobuild_newest_release_test` carries that tag: it builds the previous release from git history, the one the dispatch names or else the newest in the history, and runs uncached.
+The browser target `e2e_cross_build_previous` resolves the same release from the checkout's history,
+but Bazel builds it as an input. The test checks the output's `COMMIT` before starting either process.
 `dispatch_twobuild_previous_test` and `dispatch_twobuild_same_test` hold their earlier builds as Bazel outputs (the release `dispatch-build-pins.txt` pins, and this tree's own build), run in the sandbox with a Postgres server of their own, and Bazel reuses their result while their inputs do not change; the release workflow moves that pin ([release-pin](release-envoy-listener.md#why-release_publish-pushes-the-release-pin-branch)).
 The newest-release scenario is also `merge-group-excluded`, so the scheduled run is where main is compared with the newest release every day.
 A merge group, train or daily run, and a dispatch of `main` or of `test-x86_64`, runs the two-build work where the graph reaches it, except the newest-release scenario in a merge group or train; a pull request leaves it out, as each scenario's timeout is eternal ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)).
@@ -42,7 +44,7 @@ Each run's go-envoy-test restore log shows whether that held: no `Cannot open: F
 
 ## The listener image
 
-The x86_64 class, `test-x86_64`, holds the tests tagged x86_64 and not browser, among them the release route's release-comparison population and the Dispatch Playwright targets that take their Chromium and Postgres from the leg (tagged leg-prepare:dispatch-host).
+The x86_64 class, `test-x86_64`, holds tests tagged `x86_64` without `browser`, including the release comparisons and the Dispatch browser tests that declare their own Chromium and PostgreSQL.
 Its matrix is the legs `targets` says the selection needs (at most 15, at least one).
 Where the selection holds a test that reads the listener image, its last leg, the image leg, holds every such test and builds that image for them in its prepare step, so no other leg, nor any job, waits for the build.
 A leg whose part is empty skips its setup, as on the arm64 legs.
