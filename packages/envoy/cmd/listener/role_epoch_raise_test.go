@@ -1,9 +1,3 @@
-// The raise operation: `envoy-listener raise-holder-epochs`
-// gives each standing claim of the role bucket a raise in one conditional write, as the rehearsed
-// restore runs it before a listener serves the restored store, prints one line of what it raised
-// and what it left, names each raise that failed on standard error, and exits 0 only when it left
-// nothing.
-
 package main
 
 import (
@@ -28,10 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// raiseWaitReads is how many readings of its clock the registry makes, once a raise has started,
-// before a row ends the raise's context: a raise waiting on a claim ahead of the clock reads the
-// clock again at least every 10 ms, and a raise of a claim behind the clock reads it once or
-// twice, so at this count the raise is waiting on the first claim ahead.
 const raiseWaitReads = 50
 
 // errResultLineRefused is the error refusingWriter answers each write with.
@@ -42,13 +32,10 @@ type refusingWriter struct{}
 
 func (refusingWriter) Write([]byte) (int, error) { return 0, errResultLineRefused }
 
-// raiseLine is the one line the raise operation prints.
 func raiseLine(raised, changed, unreadable, failed int) string {
 	return fmt.Sprintf("raised %d; left %d that a write changed first; left %d unreadable; failed %d", raised, changed, unreadable, failed)
 }
 
-// runRaiseCommand runs binary's raise-holder-epochs with args in the environment env alone, and
-// answers what it wrote to its standard output, to its standard error, and its exit status.
 func runRaiseCommand(t *testing.T, binary string, env []string, args ...string) (stdout, stderr string, exit int) {
 	t.Helper()
 	cmd := exec.CommandContext(testwait.Context(t), binary, append([]string{"raise-holder-epochs"}, args...)...)
@@ -63,8 +50,6 @@ func runRaiseCommand(t *testing.T, binary string, env []string, args ...string) 
 	return out.String(), errOut.String(), cmd.ProcessState.ExitCode()
 }
 
-// grantRaiseRoles grants each of roles to a session of its own through registry and answers each
-// role's claim as the role bucket stream's leader then holds it.
 func grantRaiseRoles(t *testing.T, registry *store.Registry, roles ...string) map[string]store.RoleClaim {
 	t.Helper()
 	claims := make(map[string]store.RoleClaim, len(roles))
@@ -74,8 +59,6 @@ func grantRaiseRoles(t *testing.T, registry *store.Registry, roles ...string) ma
 	return claims
 }
 
-// requireRaised fails the row unless each claim of before was raised: the leader holds a claim of
-// the same holder and process at an epoch above the one it had.
 func requireRaised(t *testing.T, registry *store.Registry, before map[string]store.RoleClaim) {
 	t.Helper()
 	for role, claim := range before {
@@ -86,8 +69,6 @@ func requireRaised(t *testing.T, registry *store.Registry, before map[string]sto
 	}
 }
 
-// requireRaiseAnswer fails the row unless the in-process raise printed want, its one line, and
-// answered code.
 func requireRaiseAnswer(t *testing.T, out *bytes.Buffer, code int, want string, wantCode int) {
 	t.Helper()
 	if out.String() != want+"\n" || code != wantCode {
@@ -104,10 +85,6 @@ func requireNothingOnStderr(t *testing.T, stderr *bytes.Buffer) {
 	}
 }
 
-// The raise operation. The command runs through the real built binary, against the test's
-// NATS with the settings the listener reads for it (NATS_URLS, ENVOY_MACHINE_ID), and raises
-// every standing claim; the rows of what it leaves run its body in process (raiseHolderEpochs)
-// over a registry whose bucket or clock the row holds.
 func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing.T) {
 	t.Parallel()
 
@@ -133,8 +110,6 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 		const changed, raised = "raise-changed-a", "raise-changed-b"
 		registry := openEpochListenerStore(t, setupPublishTestClient(t))
 		before := grantRaiseRoles(t, registry, changed, raised)
-		// The holder's renewal lands on changed's claim just before the raise's conditional write
-		// of it, so that write is made over a revision the bucket no longer holds.
 		var renewal atomic.Uint64
 		racing := &racingRoleClaimUpdate{KeyValue: registryRoleKV(t, registry)}
 		racing.beforeFirstUpdate = func(kv natsgo.KeyValue) {
@@ -213,11 +188,6 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 		t.Parallel()
 		const aheadFirst, aheadSecond = "raise-wait-y", "raise-wait-z"
 		client := setupPublishTestClient(t)
-		// The raising registry's epoch clock stands a second behind the moment it is moved to, so the
-		// claims it grants are behind that moment and raised at once; the two claims another listener
-		// granted an hour ahead of it come after them in role order. The raise waits on the first of
-		// those until its context ends, and the second then fails at once. Its readings are counted
-		// once the raise starts, and the raise's context ends at raiseWaitReads of them.
 		held := &listenerClock{now: time.Now().Add(-time.Second)}
 		var armed atomic.Bool
 		var reads atomic.Int64
@@ -288,12 +258,8 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 
 	t.Run("its help prints once on standard output and exits 0", func(t *testing.T) {
 		t.Parallel()
-		// No setting at all: the command is read off its arguments before config.Load, which
-		// refuses an environment without NATS_URLS.
 		stdout, stderr, exit := runRaiseCommand(t, cmdtest.Build(t, "envoy-listener"), []string{}, "--help")
 
-		// The flag package prints a flag set's usage to the set's output before Parse answers
-		// flag.ErrHelp, so a command that also prints its help itself writes a usage twice.
 		if exit != 0 || stderr != "" || stdout != raiseHolderEpochsHelp {
 			t.Fatalf("raise-holder-epochs --help exited %d and wrote %q to standard output and %q to standard error, want 0, the help %q on standard output and nothing on standard error", exit, stdout, stderr, raiseHolderEpochsHelp)
 		}

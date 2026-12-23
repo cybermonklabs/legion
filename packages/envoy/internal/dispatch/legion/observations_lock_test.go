@@ -13,17 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAnObservationWaitsForTheWriterBeforeItSoNoCursorSkipsIt: the intake applies each project's
-// messages on that project's own runner, so the writers of two projects insert into
-// legion_observations at once. A write of BRAVO that comes while a write of ALPHA holds its
-// transaction open after its insert waits on the observations' lock (ObservationsLockKey) until
-// ALPHA commits, so it cannot commit an id above ALPHA's while ALPHA's row is still open: a reader
-// that pages the table by id (legionfacts' readObservationPage) never passes ALPHA's row before
-// that row lands. ALPHA writes as a batch of state events does (recordEvents) and BRAVO as a whole
-// read does (recordObservations), the intake's two writers.
-//
-// Without the lock BRAVO commits at once while ALPHA's row is open: a reader at that moment reads
-// BRAVO's row alone, and its cursor passes ALPHA's id, which commits after it.
 func TestAnObservationWaitsForTheWriterBeforeItSoNoCursorSkipsIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -34,8 +23,6 @@ func TestAnObservationWaitsForTheWriterBeforeItSoNoCursorSkipsIt(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from legion_observations`).Scan(&before); err != nil {
 		t.Fatalf("read the newest observation: %v", err)
 	}
-	// written is the project of each observation committed after before, in id order: what a
-	// reader that pages the table by id reads.
 	written := func() []string {
 		t.Helper()
 		rows, err := database.Pool.Query(ctx, `select project from legion_observations where id > $1 order by id`, before)
@@ -77,8 +64,6 @@ func TestAnObservationWaitsForTheWriterBeforeItSoNoCursorSkipsIt(t *testing.T) {
 		}()
 	}()
 
-	// BRAVO's write either waits on the observations' lock while ALPHA's transaction is open, or
-	// has committed past it.
 	type moment struct {
 		committed bool
 		err       error

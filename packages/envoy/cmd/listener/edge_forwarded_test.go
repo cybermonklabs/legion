@@ -22,32 +22,19 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-// The edge listener behind Google's global external Application Load Balancer. Every request
-// reaches it from a Google Front End proxy in 35.191.0.0/16 or 130.211.0.0/22, with the caller's
-// address as the second-to-last entry of the one X-Forwarded-For line the balancer writes, and
-// the balancer sends a body-less request that got a 502, 503 or 504 once more, with the same
-// headers, its DPoP proof included.
-
 const (
-	// edgeLBProject is the project the edge of these rows serves.
 	edgeLBProject = "PRIV"
-	// edgeLBAddress is the balancer's own address, the last entry Google appends.
 	edgeLBAddress = "34.120.0.1"
-	// edgeLBToken is the collaborator's live token, of edgeLBProject.
-	edgeLBToken = "access-token-of-the-collaborator"
+	edgeLBToken   = "access-token-of-the-collaborator"
 )
 
-// forwardedFor is the X-Forwarded-For line Google's balancer writes for a client at address.
 func forwardedFor(address string) string { return address + ", " + edgeLBAddress }
 
-// edgeLBPresentation is one request a caller signed: its Authorization and its DPoP proof, which a
-// retry of the request sends again unchanged.
 type edgeLBPresentation struct {
 	method, path, body   string
 	authorization, proof string
 }
 
-// presentEdgeLB is the request caller's client signs for method and path under token.
 func presentEdgeLB(t *testing.T, caller *ciphertokentest.Caller, method, path, token, body string) edgeLBPresentation {
 	t.Helper()
 	signed := caller.Signed(t, method, listenerBrokerOrigin+path, token)
@@ -55,8 +42,6 @@ func presentEdgeLB(t *testing.T, caller *ciphertokentest.Caller, method, path, t
 		authorization: signed.Header.Get("Authorization"), proof: signed.Header.Get("DPoP")}
 }
 
-// through is the presentation as it reaches the listener over a connection from peer, carrying
-// each of forwarded as one X-Forwarded-For line.
 func (p edgeLBPresentation) through(peer string, forwarded ...string) *http.Request {
 	request := httptest.NewRequest(p.method, p.path, strings.NewReader(p.body))
 	request.Host = "127.0.0.1:9020"
@@ -70,8 +55,6 @@ func (p edgeLBPresentation) through(peer string, forwarded ...string) *http.Requ
 	return request
 }
 
-// edgeLBBroker is a stub broker that calls edgeLBToken the collaborator's live token, of
-// edgeLBProject and bound to caller's key.
 func edgeLBBroker(t *testing.T, caller *ciphertokentest.Caller) *ciphertokentest.StubBroker {
 	t.Helper()
 	broker := ciphertokentest.NewStubBroker(t)
@@ -81,10 +64,6 @@ func edgeLBBroker(t *testing.T, caller *ciphertokentest.Caller) *ciphertokentest
 	return broker
 }
 
-// edgeLBTokens is the broker-token credential over the broker at brokerURL and replay
-// (listenerBrokerTokensOver), with two introspections an address and a clock that does not move:
-// no bucket refills between two requests however slowly the box runs them, so which request a
-// bucket refuses is decided by the requests alone.
 func edgeLBTokens(t *testing.T, brokerURL string, replay rfc9449.DPoPReplayStorage) *brokerTokens {
 	t.Helper()
 	frozen := time.Now()
@@ -94,16 +73,12 @@ func edgeLBTokens(t *testing.T, brokerURL string, replay rfc9449.DPoPReplayStora
 	})
 }
 
-// edgeLBAuth is the edge's admission of edgeLBProject over tokens.
 func edgeLBAuth(tokens *brokerTokens, logger *logging.Logger) listenerAPIAuth {
 	return listenerAPIAuth{brokers: tokens, edgeProjects: []string{edgeLBProject}, logger: logger}
 }
 
-// noContent is a route that serves every request it is handed.
 var noContent = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 
-// edgeLBSender sends GET /v1/sessions as caller through handler, the edge's admission over a
-// stub broker that knows edgeLBToken alone.
 type edgeLBSender struct {
 	t       *testing.T
 	caller  *ciphertokentest.Caller
@@ -112,8 +87,6 @@ type edgeLBSender struct {
 	junk    int
 }
 
-// newEdgeLBSender is an edge over edgeLBTokens and an in-memory spent-proof store, logging to
-// logged (nil discards the log).
 func newEdgeLBSender(t *testing.T, logged io.Writer) *edgeLBSender {
 	t.Helper()
 	if logged == nil {
@@ -125,9 +98,6 @@ func newEdgeLBSender(t *testing.T, logged io.Writer) *edgeLBSender {
 	return &edgeLBSender{t: t, caller: caller, broker: broker, handler: handler}
 }
 
-// send is one request under token, or under a token the broker never issued, a fresh one each
-// call, when token is empty, from peer with each of forwarded as one X-Forwarded-For line. It
-// answers the response.
 func (s *edgeLBSender) send(token, peer string, forwarded ...string) *httptest.ResponseRecorder {
 	s.t.Helper()
 	if token == "" {
@@ -139,13 +109,6 @@ func (s *edgeLBSender) send(token, peer string, forwarded ...string) *httptest.R
 	return recorder
 }
 
-// A stranger behind Google's proxies spends the introspection bucket of its own address, the
-// second-to-last X-Forwarded-For entry, and no other caller's: tokens the broker never issued,
-// sent through one proxy, leave the collaborator behind the same proxy its own bucket, and the
-// stranger's bucket follows it to a proxy of the other range. An IPv6 caller is keyed by its /64,
-// as the broker's own edge keys it, so one host cannot take a fresh bucket from each of its
-// addresses, and an IPv4 address written as IPv6 is that IPv4 address, the proxy's and the
-// caller's alike.
 func TestEdgeForwardedAddressKeysEachCallersOwnBucket(t *testing.T) {
 	t.Parallel()
 	sender := newEdgeLBSender(t, nil)
@@ -175,11 +138,6 @@ func TestEdgeForwardedAddressKeysEachCallersOwnBucket(t *testing.T) {
 	}
 }
 
-// A peer outside Google's ranges is keyed by its own connection, as every request was before the
-// edge read a forwarded address, and its X-Forwarded-For chooses nothing: naming the
-// collaborator's address spends the peer's own bucket and not the collaborator's, naming another
-// address does not give it a fresh one, and two lines or one entry are not refused, since nothing
-// is read from them.
 func TestEdgeForwardedAddressFromAnyOtherPeerChoosesNothing(t *testing.T) {
 	t.Parallel()
 	sender := newEdgeLBSender(t, nil)
@@ -202,12 +160,6 @@ func TestEdgeForwardedAddressFromAnyOtherPeerChoosesNothing(t *testing.T) {
 	}
 }
 
-// A request from a forwarding proxy whose X-Forwarded-For is not the one line the balancer writes -
-// none, two lines, one entry, or an entry there that is no address - is refused 400 before anything
-// of it is judged: the broker is asked nothing and no bucket is spent, since such a request names no
-// caller to charge, and reading the wrong entry would hand the choice of a bucket to the caller.
-// That holds from Google's front ends at the edge, and from ENVOY_TRUSTED_PROXY_RANGES on a listener
-// that is no edge.
 func TestEdgeForwardedAddressRefusesWhatGoogleDidNotForward(t *testing.T) {
 	t.Parallel()
 	var edgeLogged, trustedLogged markedLog
@@ -243,17 +195,12 @@ func TestEdgeForwardedAddressRefusesWhatGoogleDidNotForward(t *testing.T) {
 				t.Errorf("%s, %s: the refusal logged no line saying why: %s", behind.name, tc.name, behind.logged.String())
 			}
 		}
-		// The control: the same request with the balancer's one line is served, in the form Google
-		// writes it, CLIENT_IP,FORWARDING_RULE_IP with no space.
 		if recorder := behind.sender.send(edgeLBToken, net.JoinHostPort(behind.peer, "40100"), "203.0.113.9,"+edgeLBAddress); recorder.Code != http.StatusNoContent {
 			t.Errorf("%s, the balancer's own line: status %d body %s, want 204", behind.name, recorder.Code, recorder.Body.String())
 		}
 	}
 }
 
-// A listener that is no edge and names no trusted proxy reads no forwarded address, whoever its
-// peer is: a request from Google's ranges is keyed on its connection, its X-Forwarded-For chooses
-// nothing, and a header of two lines is no refusal.
 func TestEdgeForwardedAddressIsReadByTheEdgeAlone(t *testing.T) {
 	t.Parallel()
 	sender := newEdgeLBSender(t, nil)
@@ -276,13 +223,8 @@ func TestEdgeForwardedAddressIsReadByTheEdgeAlone(t *testing.T) {
 	}
 }
 
-// trustedProxyRange is the proxies a listener that is no edge trusts in the rows below, as it would
-// an internal Application Load Balancer's proxy-only subnet.
 var trustedProxyRange = netip.MustParsePrefix("10.129.0.0/23")
 
-// newTrustedProxySender is newEdgeLBSender's sender with a listener that is no edge in its place:
-// it serves every caller, and reads its caller from the X-Forwarded-For of a peer in
-// trustedProxyRange alone (ENVOY_TRUSTED_PROXY_RANGES), logging to logged (nil discards the log).
 func newTrustedProxySender(t *testing.T, logged io.Writer) *edgeLBSender {
 	t.Helper()
 	if logged == nil {
@@ -294,11 +236,6 @@ func newTrustedProxySender(t *testing.T, logged io.Writer) *edgeLBSender {
 	return sender
 }
 
-// Behind a trusted proxy, a listener that is no edge keys the introspection bucket on the entry the
-// proxy appended to X-Forwarded-For, the second-to-last, and on nothing its caller wrote: a stranger
-// that writes the collaborator's address left of its own still spends its own bucket, and the
-// collaborator keeps its own. A peer outside the ranges, Google's front ends among them on a
-// listener that is no edge, is keyed on its connection whatever its X-Forwarded-For names.
 func TestATrustedProxysForwardedAddressKeysEachCallersOwnBucket(t *testing.T) {
 	t.Parallel()
 	sender := newTrustedProxySender(t, nil)
@@ -323,12 +260,6 @@ func TestATrustedProxysForwardedAddressKeysEachCallersOwnBucket(t *testing.T) {
 	}
 }
 
-// The address a trusted proxy appended is the caller the request's record names, and never an
-// entry left of it, which the caller wrote: the publish's caller record names it whether the
-// listener serves the request (on a broker token) or refuses it (with no credential, which the
-// listener refuses from a trusted proxy, and whose refusal line names the same caller). The control
-// is a broker token with the same line from a peer outside the ranges, whose record names its
-// connection.
 func TestATrustedProxysForwardedAddressIsTheRecordedCaller(t *testing.T) {
 	t.Parallel()
 	const (
@@ -375,14 +306,6 @@ func TestATrustedProxysForwardedAddressIsTheRecordedCaller(t *testing.T) {
 	}
 }
 
-// A listener behind a trusted proxy serves a request from it on a broker token alone. One with no
-// credential, one with the shared Envoy bearer, and one with a DPoP token the broker does not know
-// is refused 401 before its route runs, and counted by route in envoy_listener_proxy_refusals_total
-// and logged with its forwarded caller. The same requests from a peer that is no trusted proxy, as
-// through the tailnet door, are served or refused as before and counted nowhere, and the health
-// paths through the proxy take no credential. Each refusal's line names the class of what the
-// request presented and the reason, and no byte of its Authorization or DPoP header: a header of
-// one word is a credential, not a scheme.
 func TestATrustedProxyServesABrokerTokenAlone(t *testing.T) {
 	t.Parallel()
 	const shared = "shared-envoy-bearer"
@@ -467,9 +390,6 @@ func TestATrustedProxyServesABrokerTokenAlone(t *testing.T) {
 	}
 }
 
-// ENVOY_TRUSTED_PROXY_RANGES is read as Dispatch reads DISPATCH_TRUSTED_PROXY_RANGES: CIDRs, each
-// the network it names, none /0 and none IPv4-mapped, so no setting trusts more than it says; each
-// refusal names the variable and the entry's position, and a blank value trusts none.
 func TestTrustedProxyRangesAreReadAndRefusedNamingTheEntry(t *testing.T) {
 	t.Parallel()
 	ranges, err := parseTrustedProxyRanges(" 10.129.0.0/23 , 2001:db8::/64")

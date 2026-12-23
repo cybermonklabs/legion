@@ -47,8 +47,8 @@ def main():
         descriptors.append(descriptor)
 
     with open(arguments.out, "w") as handle:
-        # Two spaces and a trailing newline: the repository's JSON formatter (`bunx biome check`)
-        # reads this file too.
+
+
         json.dump(descriptors, handle, indent=2)
         handle.write("\n")
 
@@ -96,9 +96,9 @@ def describe(case, documents, asks):
             return None, "question no longer yields the query"
         common["source"] = {"kind": "ask", "ask_id": ask["id"], "offset": 0, "length": length}
         return common, "described from an ask"
-    # Kind 2, a reworded title: a paraphrase is written text no document holds, so there is no
-    # item to name, no range to read back and nothing to re-extract, and the paraphrase itself
-    # names an issue's subject, which this public repository may not carry.
+
+
+
     return None, "a reworded title is nobody's text: not measurable here"
 
 
