@@ -336,6 +336,20 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 		overlays[idle2] = wakePluginOverlay(r, idle2Model)
 		seeds = append(seeds, rigSeed{issue: idle2Key, phase: phase.Implementing, role: claim.RoleImplementer, task: "OLD-IDLE-TWO-SEED"})
 	}
+	// The managed-controller variant also adopts a worker that has registered and is not yet
+	// ready: the observing proxy holds its genuine old plugin's `claims/ready` until after the
+	// new-contract boot, so the stop and the adoption both find it registered (v-wake-refresh:
+	// an idle managed controller, an idle worker, a registered worker and a worker in a turn,
+	// each on an older plugin, in one boot).
+	var registered claim.Token
+	if controller {
+		registeredKey := r.cfg.Project + "-4"
+		registeredModel := newWakePluginModel(t, "wake-registered")
+		registered = r.token(registeredKey, claim.RoleImplementer)
+		models = append(models, registeredModel)
+		overlays[registered] = wakePluginOverlay(r, registeredModel)
+		seeds = append(seeds, rigSeed{issue: registeredKey, phase: phase.Implementing, role: claim.RoleImplementer, task: "OLD-REGISTERED-SEED"})
+	}
 	wakePluginProfiles(r, r.home, r.profile, models...)
 	wakePluginProfiles(r, oldHome, oldProfile, models...)
 	r.rt.overlays = func(token claim.Token) []string { return []string{overlays[token]} }
@@ -356,6 +370,9 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 	}
 	observer := newWakePluginHTTP(t, r.cfg.DaemonURL)
 	r.rt.daemonURL = observer.url
+	if controller {
+		observer.holdReady(registered)
+	}
 	r.seed(seeds...)
 	if controller {
 		r.cfg.ControllerLaunch = config.ControllerLaunchDaemon
@@ -384,6 +401,13 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 	if controller {
 		r.awaitReady(controllerToken)
 		wakePluginReadBuild(r, controllerToken, controllerModel, oldContract, "BOOTSTRAP-CONTROLLER")
+	}
+	if controller {
+		wakePluginAwait(r, "registered-worker-ready-held", time.Minute, func() bool {
+			pane := r.rt.current(registered)
+			return observer.heldReadies(registered) > 0 && r.claim(registered).Session != "" && pane != nil && pane.running()
+		})
+		stales = append(stales, registered)
 	}
 	for _, token := range stales {
 		c := r.claim(token)
@@ -416,11 +440,38 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 	for token := range idles {
 		sessions[token] = r.claim(token).Session
 	}
-	var oldController *localPane
-	var controllerBefore api.OperatorClaim
+	var oldController, oldRegistered *localPane
+	var controllerBefore, registeredBefore api.OperatorClaim
 	if controller {
 		oldController = r.rt.current(controllerToken)
 		controllerBefore = r.claim(controllerToken)
+		oldRegistered = r.rt.current(registered)
+		registeredBefore = r.claim(registered)
+	}
+	// adoptedKept says whether every adopted session but the working one still runs on the process,
+	// session and launch generation it had at the stop, with no boot relaunch decided since mark: the
+	// idle workers, and the managed controller and the registered worker where the variant has them.
+	adoptedKept := func(mark int) bool {
+		for token, pane := range idles {
+			c := r.claim(token)
+			if !pane.running() || r.rt.current(token) != pane || c.Session != sessions[token] || c.PluginContract != oldContract {
+				return false
+			}
+		}
+		if controller {
+			for _, kept := range []struct {
+				token  claim.Token
+				pane   *localPane
+				before api.OperatorClaim
+			}{{controllerToken, oldController, controllerBefore}, {registered, oldRegistered, registeredBefore}} {
+				c := r.claim(kept.token)
+				if !kept.pane.running() || r.rt.current(kept.token) != kept.pane || c.Generation != kept.before.Generation ||
+					c.Session != kept.before.Session || c.PluginContract != oldContract || wakePluginRelaunchDecided(r, mark, kept.token, "boot") {
+					return false
+				}
+			}
+		}
+		return r.claim(idle).Generation == idleBefore.Generation
 	}
 	r.d.stop()
 	profileMu.Lock()
@@ -438,21 +489,8 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 			r.fails("no-controller-boot", "the operator-configured boot launched a controller")
 		}
 		wakePluginStable(r, "idle-process-session-generation-preserved", 2*localObserveInterval, func() bool {
-			for token, pane := range idles {
-				c := r.claim(token)
-				if !pane.running() || r.rt.current(token) != pane || c.Session != sessions[token] || c.PluginContract != oldContract {
-					return false
-				}
-			}
-			if controller {
-				c := r.claim(controllerToken)
-				if !oldController.running() || r.rt.current(controllerToken) != oldController || c.Generation != controllerBefore.Generation ||
-					c.Session != controllerBefore.Session || c.PluginContract != oldContract || wakePluginRelaunchDecided(r, mark, controllerToken, "boot") {
-					return false
-				}
-			}
 			_, prompted := idleModel.firstTurnAfter(measured)
-			return !prompted && r.claim(idle).Generation == idleBefore.Generation && (controller || len(r.rt.LaunchesOf(controllerToken)) == 0)
+			return adoptedKept(mark) && !prompted && (controller || len(r.rt.LaunchesOf(controllerToken)) == 0)
 		})
 		if !oldWorking.running() || r.rt.current(working) != oldWorking || r.claim(working).Generation != workingBefore.Generation || !wakePluginInTurn(r.claim(working)) {
 			r.fails("working-turn-not-cut", "the held real old-model request did not retain its old process/generation")
@@ -460,9 +498,32 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 		if controller {
 			wakePluginReadBuild(r, controllerToken, controllerModel, oldContract, "ADOPTED-CONTROLLER")
 		}
-		wakePluginEvidence(r, "measured-boot.json", map[string]any{"began": measured, "idlePid": oldIdle.pid, "workingPid": oldWorking.pid,
-			"idle": r.claim(idle), "working": r.claim(working), "enabledPluginSource": r.cfg.Runtime.Kubernetes.Plugins, "logs": wakePluginLogEvidence(r, mark)})
+		boot := map[string]any{"began": measured, "idlePid": oldIdle.pid, "workingPid": oldWorking.pid,
+			"idle": r.claim(idle), "working": r.claim(working), "enabledPluginSource": r.cfg.Runtime.Kubernetes.Plugins, "logs": wakePluginLogEvidence(r, mark)}
+		if controller {
+			boot["registered"], boot["registeredPid"] = r.claim(registered), oldRegistered.pid
+		}
+		wakePluginEvidence(r, "measured-boot.json", boot)
 	})
+	if controller {
+		r.step("registered-old-worker-completes-its-start-on-its-process", func() {
+			// The registration the old daemon took is adopted: the old process's held ready now
+			// reaches the new daemon, which takes it on the same process and launch generation.
+			observer.releaseReady(registered)
+			wakePluginAwait(r, "registered-worker-ready-on-its-process", time.Minute, func() bool {
+				c := r.claim(registered)
+				return c.State == string(api.ClaimRunning) && oldRegistered.running() && r.rt.current(registered) == oldRegistered &&
+					c.Generation == registeredBefore.Generation && c.Session == registeredBefore.Session && c.PluginContract == oldContract
+			})
+			if !slices.ContainsFunc(observer.callsSince(measured, registeredBefore.Session), func(call wakePluginHTTPCall) bool {
+				return call.Route == "/legion/v1/claims/ready" && call.Status >= 200 && call.Status < 300
+			}) {
+				r.fails("registered-ready-served", "the new daemon did not take %s's held ready: %+v", registered, observer.callsSince(measured, registeredBefore.Session))
+			}
+			wakePluginEvidence(r, "registered-after-ready.json", map[string]any{"before": registeredBefore, "after": r.claim(registered), "pid": oldRegistered.pid,
+				"calls": observer.callsSince(time.Time{}, registeredBefore.Session)})
+		})
+	}
 	if v.register {
 		r.step("a-stale-idle-sessions-calls-are-served-right-after-the-boot", func() {
 			// A build that relaunches idle sessions at boot runs one relaunch at once and leaves
@@ -488,6 +549,7 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 				c.Session == workingBefore.Session && c.PluginContract == oldContract && !wakePluginInTurn(c) && c.Pending == nil
 		})
 		wakePluginReadBuild(r, working, workModel, oldContract, "ADOPTED-WORKER-AFTER-TURN")
+		wakePluginStable(r, "adopted-processes-kept-after-the-turn", 2*localObserveInterval, func() bool { return adoptedKept(mark) })
 	})
 	r.step("idle-old-plugin-calls-are-served-before-its-next-task", func() {
 		wakePluginOldCalls(r, observer, idle, idleModel, idleBefore.Session, oldIdle, oldContract, "old-caller")
@@ -1415,12 +1477,56 @@ type wakePluginActivityReport struct {
 }
 
 // This proxy observes the actual plugin calls without changing requests, responses
-// or registration contracts, including during the degraded bootstrap.
+// or registration contracts, including during the degraded bootstrap. The one thing it can do
+// beside observing is hold a claim's `claims/ready` (holdReady) until releaseReady: the request
+// is forwarded unchanged then, so the claim stays registered and not ready meanwhile.
 type wakePluginHTTP struct {
 	url   string
 	proxy *httputil.ReverseProxy
 	mu    sync.Mutex
 	calls []wakePluginHTTPCall
+	// readyGates holds the ready of each claim held, until its channel is closed; readyHeld
+	// counts the ready calls each gate has held.
+	readyGates map[claim.Token]chan struct{}
+	readyHeld  map[claim.Token]int
+}
+
+// holdReady holds every `claims/ready` of token from now until releaseReady.
+func (o *wakePluginHTTP) holdReady(token claim.Token) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.readyGates == nil {
+		o.readyGates, o.readyHeld = map[claim.Token]chan struct{}{}, map[claim.Token]int{}
+	}
+	o.readyGates[token] = make(chan struct{})
+}
+
+// releaseReady lets token's held ready calls, and every later one, through to the daemon.
+func (o *wakePluginHTTP) releaseReady(token claim.Token) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if gate, ok := o.readyGates[token]; ok {
+		close(gate)
+		delete(o.readyGates, token)
+	}
+}
+
+// heldReadies is how many ready calls of token the proxy has held.
+func (o *wakePluginHTTP) heldReadies(token claim.Token) int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.readyHeld[token]
+}
+
+// readyGate answers the gate a ready call of token waits on, counting the call, or nil.
+func (o *wakePluginHTTP) readyGate(token claim.Token) chan struct{} {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	gate := o.readyGates[token]
+	if gate != nil {
+		o.readyHeld[token]++
+	}
+	return gate
 }
 
 func newWakePluginHTTP(t *testing.T, target string) *wakePluginHTTP {
@@ -1468,6 +1574,15 @@ func (o *wakePluginHTTP) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		activity = &wakePluginActivityReport{At: identity.Activity.At, Running: identity.Activity.BackgroundWork.Running, Kinds: identity.Activity.BackgroundWork.Kinds}
 	}
 	req.Body = io.NopCloser(bytes.NewReader(body))
+	if req.URL.Path == "/legion/v1/claims/ready" {
+		if gate := o.readyGate(claim.Token(identity.Claim)); gate != nil {
+			select {
+			case <-gate:
+			case <-req.Context().Done():
+				return
+			}
+		}
+	}
 	capture := &wakePluginStatus{ResponseWriter: w, status: http.StatusOK}
 	o.proxy.ServeHTTP(capture, req)
 	o.mu.Lock()

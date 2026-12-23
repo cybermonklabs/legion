@@ -98,6 +98,9 @@ Its named steps check:
 
 3. Genuine older loaded idle and working sessions at the measured restart, with a daemon-managed controller and separately with an operator-managed controller.
    The idle worker and managed controller keep their processes, sessions and generations; the working worker also keeps its process when its actual turn ends without new work.
+   With the daemon-managed controller the boot also adopts a worker that has registered and is not yet ready: the observing proxy holds its genuine old plugin's `claims/ready` from the first boot until after the new-contract boot.
+   That worker keeps its process, session and generation through the boot (`idle-process-session-generation-preserved`), and its held ready then reaches the new daemon, which takes it on the same process and generation (`registered-old-worker-completes-its-start-on-its-process`).
+   After the working turn ends, the idle workers, the managed controller and the registered worker are read again on the same process, session and generation (`adopted-processes-kept-after-the-turn`).
 
 4. Successful old-plugin activity, owed and turn-outcome calls before the idle session's next task, every call the old plugin's message turn makes included.
    In the registration case the old plugin first starts an owned job that outlives its message turn.
@@ -161,6 +164,6 @@ There the copies, which leave the rate out, load the control's default of 8: the
 The control writes no restore line, so it also fails `restored-rows-woken`, and where its boot relaunches the idle old-plugin sessions eagerly, as in the cutover cases, it fails `no-boot-refresh`; `every-owed-launch-matched` can pass at rate 8.
 A failure at `settings-copy-input` or at an `old-start-` assertion is a setup failure, not a control.
 
-Accept the control only when it reaches the named runtime assertions and fails on the changed behavior: paced waits, pause refused at explicit rate zero, eager idle relaunch, refused stale activity, a refused or failed registration of the older replacement (`old-plugin-registration-answered-200`, `owed-work-line-names-both-contracts`), a missing combined first prompt, missing restored-row logging, or a paced first start on the settings copies.
+Accept the control only when it reaches the named runtime assertions and fails on the changed behavior: paced waits, pause refused at explicit rate zero, eager relaunch of an idle or registered worker, refused stale activity, a refused or failed registration of the older replacement (`old-plugin-registration-answered-200`, `owed-work-line-names-both-contracts`), a missing combined first prompt, missing restored-row logging, or a paced first start on the settings copies.
 A compile error, missing input, skipped test or nonzero wrapper status alone is not a behavioral control.
 Keep the complete positive and control evidence separately.
