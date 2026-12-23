@@ -3497,7 +3497,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// come back here instead, after the releases, so that a root the releases took out of the
 	// workflow is not read as running, and before the line is promoted, so that a member's owed
 	// start stands in this pass's own line (returnMembersOfRunningTrees, dispatch://INFRA-5471).
-	wrote, err := a.returnMembersOfRunningTrees(ctx, tx, issues, slots, facts, heldKeys)
+	wrote, err := a.returnMembersOfRunningTrees(ctx, tx, issues, slots, facts, heldKeys, gate.flow)
 	if err != nil {
 		return 0, released, err
 	}
@@ -3886,10 +3886,19 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				if err := a.engine.StartPromotedArchitect(ctx, tx, issue); err != nil {
 					return admitted, released, fmt.Errorf("start the architect of %s: %w", issue.Key, err)
 				}
-				if err := a.returnOwedMembers(ctx, tx, issue, issues, facts.OwedRows, carriedSlot, now); err != nil {
+				if err := a.returnOwedMembers(ctx, tx, issue, issues, facts.OwedRows, carriedSlot, now, gate.flow); err != nil {
 					return admitted, released, err
 				}
 				opened = opened || facts.Gates[issue.Tree].Open()
+			case record.LineMemberRestart:
+				root, found := record.IssueInLineRead(issues, facts, issue.Tree)
+				if !found {
+					return admitted, released, fmt.Errorf("restart member %s: tree root %s is missing from the admission line's read", issue.Key, issue.Tree)
+				}
+				if err := a.startMidPhaseMembers(ctx, tx, root, []record.Issue{issue}, facts.OwedRows, false, now,
+					memberReturnPolicy{gate: gate.flow, ranked: true}); err != nil {
+					return admitted, released, err
+				}
 			case record.LineFirstPhase:
 				if err := a.engine.StartFirstPhase(ctx, tx, issue, rows[issue.Key].Blockers); err != nil {
 					return admitted, released, err
@@ -4544,9 +4553,9 @@ func (a *Admission) markSlotWaits(ctx context.Context, tx pgx.Tx, issues []recor
 // (returnMembersOfRunningTrees). Only a root that carries the mark is written, so a fresh root's
 // promotion costs no statement.
 func (a *Admission) returnOwedMembers(ctx context.Context, tx pgx.Tx, root record.Issue, issues []record.Issue,
-	owedRows []record.OwedStart, carriedSlot bool, now time.Time,
+	owedRows []record.OwedStart, carriedSlot bool, now time.Time, gate *flowPassGate,
 ) error {
-	if err := a.startMidPhaseMembers(ctx, tx, root, issues, owedRows, carriedSlot, now); err != nil {
+	if err := a.startMidPhaseMembers(ctx, tx, root, issues, owedRows, carriedSlot, now, memberReturnPolicy{gate: gate}); err != nil {
 		return err
 	}
 	if err := a.reenterStrandedChildren(ctx, tx, root, issues); err != nil {
@@ -4608,7 +4617,7 @@ func slottedIssues(slots []record.Slot) map[string]struct{} {
 // A marked root an earlier release's promotion left (promotedByEarlierRelease) has its mark
 // cleared and nothing started: that generation's members came back already.
 func (a *Admission) returnMembersOfRunningTrees(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
-	facts record.LineFacts, heldKeys func(string) bool,
+	facts record.LineFacts, heldKeys func(string) bool, gate *flowPassGate,
 ) (bool, error) {
 	slotted := slottedIssues(slots)
 	wrote := false
@@ -4625,10 +4634,10 @@ func (a *Admission) returnMembersOfRunningTrees(ctx context.Context, tx pgx.Tx, 
 				"issue", root.Key, "generation", root.Generation)
 			continue
 		}
-		if _, err := a.store.OpenFlowRun(ctx, tx, root, a.now(), "admission", false); err != nil {
+		if err := a.openAdmissionFlowRun(ctx, tx, gate, root, a.now(), false); err != nil {
 			return wrote, err
 		}
-		if err := a.returnOwedMembers(ctx, tx, root, issues, facts.OwedRows, false, a.now()); err != nil {
+		if err := a.returnOwedMembers(ctx, tx, root, issues, facts.OwedRows, false, a.now(), gate); err != nil {
 			return wrote, err
 		}
 		a.logOnCommit(ctx, "admission brings back the members of a re-admitted tree that runs before its promotion",
@@ -4726,13 +4735,13 @@ func promotedByEarlierRelease(root record.Issue, holds bool) bool {
 // carry that root as the pass read it. The caller passes both and appends nothing: the root is
 // read from the parameter and its copy among the records is passed over.
 func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root record.Issue, issues []record.Issue,
-	owedRows []record.OwedStart, carriedSlot bool, now time.Time,
+	owedRows []record.OwedStart, carriedSlot bool, now time.Time, policy memberReturnPolicy,
 ) error {
 	project, err := claim.ProjectToken(a.project)
 	if err != nil {
 		return err
 	}
-	if root.Phase == phase.Held && root.Hold != nil {
+	if !policy.ranked && root.Phase == phase.Held && root.Hold != nil {
 		notice, err := workflow.HeldNotice(ctx, a.store, tx, root)
 		if err != nil {
 			return err
@@ -4859,8 +4868,10 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			return err
 		}
 	}
-	if err := walk(root, carriedSlot); err != nil {
-		return err
+	if !policy.ranked {
+		if err := walk(root, carriedSlot); err != nil {
+			return err
+		}
 	}
 	// A member whose key yields no claim token names no role run, and its branch row is still
 	// the promotion's to queue, so the read is skipped rather than the pass.
@@ -4875,6 +4886,19 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 	owed := owedStartsByIssue(owedRows)
 	for _, standing := range members {
 		member := standing.issue
+		if !policy.ranked && member.Key != root.Key {
+			if member.FlowRestartOwed {
+				continue
+			}
+			if policy.gate.ranksMemberRestart(member) && slices.ContainsFunc(standing.owners, func(owner workflow.OpenStepWorker) bool {
+				return workflow.StartFor(runs[owner.Token], root, member.GenerationOf("start", owner.Step.Role), owner.Step.Phase)
+			}) {
+				if err := a.store.SetFlowRestartOwed(ctx, tx, member.Key, true); err != nil {
+					return err
+				}
+				continue
+			}
+		}
 		if member.Key != root.Key {
 			if err := a.enqueue(ctx, tx, member.Key, record.IssueBranchOf(member), now); err != nil {
 				return err
@@ -4899,7 +4923,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			return err
 		}
 		if started {
-			if _, err := a.store.OpenFlowRun(ctx, tx, member, now, "admission", standing.carriedSlot); err != nil {
+			if err := a.openAdmissionFlowRun(ctx, tx, policy.gate, member, now, standing.carriedSlot); err != nil {
 				return err
 			}
 		}

@@ -30,6 +30,11 @@ func (s *Postgres) OpenFlowRun(ctx context.Context, tx pgx.Tx, issue Issue, at t
 		return 0, fmt.Errorf("open flow run of %s: %w", issue.Key, err)
 	}
 	noteRecordWrite(ctx)
+	if issue.FlowRestartOwed {
+		if err := s.SetFlowRestartOwed(ctx, tx, issue.Key, false); err != nil {
+			return 0, err
+		}
+	}
 	return id, nil
 }
 
@@ -70,6 +75,15 @@ func (s *Postgres) FlowOpeningsTx(ctx context.Context, tx pgx.Tx, project string
 	return openings, rows.Err()
 }
 
+func (s *Postgres) SetFlowRestartOwed(ctx context.Context, tx pgx.Tx, key string, owed bool) error {
+	tag, err := tx.Exec(ctx, `update issues set flow_restart_owed=$2 where key=$1 and flow_restart_owed<>$2`, key, owed)
+	if err != nil {
+		return fmt.Errorf("record the restart obligation of %s: %w", key, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
 func (s *Postgres) EndFlowRun(ctx context.Context, tx pgx.Tx, issue Issue, at time.Time, by string) error {
 	tag, err := tx.Exec(ctx, `update flow_runs set ended_at=$3, ended_by=$4
 		where project=$1 and issue=$2 and ended_at is null`, issue.Project, issue.Key, at, by)
@@ -78,6 +92,9 @@ func (s *Postgres) EndFlowRun(ctx context.Context, tx pgx.Tx, issue Issue, at ti
 	}
 	if tag.RowsAffected() != 0 {
 		noteRecordWrite(ctx)
+	}
+	if err := s.SetFlowRestartOwed(ctx, tx, issue.Key, false); err != nil {
+		return err
 	}
 	return s.forgetUnseededFlowRun(ctx, tx, issue, false, at)
 }
@@ -92,6 +109,11 @@ func (s *Postgres) EndTreeFlowRuns(ctx context.Context, tx pgx.Tx, root Issue, a
 	if tag.RowsAffected() != 0 {
 		noteRecordWrite(ctx)
 	}
+	cleared, err := tx.Exec(ctx, `update issues set flow_restart_owed=false where project=$1 and tree=$2 and flow_restart_owed`, root.Project, root.Tree)
+	if err != nil {
+		return fmt.Errorf("clear restart obligations of tree %s: %w", root.Tree, err)
+	}
+	noteRowsWritten(ctx, cleared)
 	return s.forgetUnseededFlowRun(ctx, tx, root, true, at)
 }
 

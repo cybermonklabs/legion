@@ -72,7 +72,7 @@ func (g *flowPassGate) repository(repo string) string {
 }
 
 func (g *flowPassGate) holds(entry record.LineEntry) bool {
-	if g == nil || entry.Issue.Repo == "" || !promotedFlowKind(entry.Kind) {
+	if g == nil || entry.Issue.Repo == "" || (!promotedFlowKind(entry.Kind) && entry.Kind != record.LineMemberRestart) {
 		return false
 	}
 	position, on := g.positions[g.repository(entry.Issue.Repo)]
@@ -102,6 +102,19 @@ func (a *Admission) openAdmissionFlowRun(ctx context.Context, tx pgx.Tx, gate *f
 		gate.positions[repo] = position
 	}
 	return nil
+}
+
+type memberReturnPolicy struct {
+	gate   *flowPassGate
+	ranked bool
+}
+
+func (g *flowPassGate) ranksMemberRestart(issue record.Issue) bool {
+	if g == nil || issue.Repo == "" {
+		return false
+	}
+	_, on := g.positions[g.repository(issue.Repo)]
+	return on && g.openings[issue.Key].Opens(issue, false)
 }
 
 func (a *Admission) FlowPendingVersion() uint64 {

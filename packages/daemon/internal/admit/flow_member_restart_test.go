@@ -48,15 +48,20 @@ func TestFlowReadmittedMemberCompetesInRankOrder(t *testing.T) {
 				t.Fatalf("lower ranked %s: got line %v, want it listed with an outstanding restart", row.member, line)
 			}
 			// A fresh Admission uses the same database but keeps none of the prior pass's memory.
-			a, _ = readmittedAdmission(t, 8)
+			restarted, logs := readmittedAdmission(t, 8)
+			a = restarted
 			flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(48, 1)}, nil)
 			applyFact(t, db, a, "after-restart", intake.ProjectResumed{})
 			if got := openMemberFlowRun(t, db, row.member); got != 0 {
 				t.Fatalf("still at the limit after admission restarts: got run %d, want no run", got)
 			}
 			apply(t, db, a, "higher-leaves", intake.DispatchIssue{Key: higher, ResolvedRepo: flowRepoA, Seq: 2, Type: "issue.updated", Status: "backlog", Title: higher, Rank: "0"}, a.engine)
+			if got := openMemberFlowRun(t, db, higher); got != 0 {
+				t.Fatalf("closing the rank winner: got open run %d and issue status %s, want the run ended", got, issue(t, db, higher).Status)
+			}
 			if got := openMemberFlowRun(t, db, row.member); got == 0 || outstandingFlowMember(t, db, row.member) {
-				t.Fatalf("member after a place opens: got run %d and pending=%t, want a run and no obligation", got, outstandingFlowMember(t, db, row.member))
+				t.Fatalf("member after a place opens: got run %d and pending=%t, want a run and no obligation\nline=%v slots=%v starts=%v\n%s",
+					got, outstandingFlowMember(t, db, row.member), waitingLine(t, db, testProject, nil), slots(t, db), memberStarts(t, db, row.member), logs)
 			}
 		})
 	}
@@ -106,6 +111,10 @@ func flowReadmittedTree(t *testing.T, dbMember string, usesFlow bool) (*pgxpool.
 		t.Fatal(err)
 	}
 	flowQueue(t, db, testProject, higher, flowRepoA, "0")
+	// Keep the selected member ahead of other fixture members, but behind the ordinary start.
+	if _, err := db.Exec(t.Context(), `update issues set rank='1' where key=$1`, dbMember); err != nil {
+		t.Fatal(err)
+	}
 	a.cap = 8
 	if usesFlow {
 		flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(48, 1)}, nil)

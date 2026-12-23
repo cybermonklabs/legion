@@ -243,6 +243,8 @@ type Issue struct {
 	// released_for_wait_at: every write site that records the root holds a copy read before its own
 	// fact, and a copy read before the clear would otherwise owe the members a second return.
 	MembersOwed bool
+	// FlowRestartOwed keeps a new run of a readmitted mid-phase member in the ranked line.
+	FlowRestartOwed bool
 	// TreeGeneration is the tree's run, read on a tree root: what fences each member's idle
 	// release, its suspension and its design-news credits, and the run of the tree's architect.
 	// A root's next change raises the root's Generation and leaves it, so the members and the

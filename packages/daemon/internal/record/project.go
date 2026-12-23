@@ -630,6 +630,12 @@ func passOver(issues []Issue, facts LineFacts) *passChain {
 	return &passChain{issues: issues, above: facts.Parents}
 }
 
+// IssueInLineRead returns a record from the same project read that supplies the line.
+func IssueInLineRead(issues []Issue, facts LineFacts, key string) (Issue, bool) {
+	issue, found := passOver(issues, facts).own()[key]
+	return issue, found
+}
+
 // LineKind is why an issue stands in the waiting line, which is also what its promotion does with
 // it: the line is a line of issues now that the admission cap counts issues rather than trees, and
 // each reason an issue can be in it is promoted its own way (admit's promoteHolds).
@@ -668,6 +674,7 @@ const (
 	// while the wait lasts the entry says what it waits on (Waits, WaitingOn) and the promotion
 	// passes over it, as it passes over every candidate that waits on an issue.
 	LineWaitingOnIssue
+	LineMemberRestart
 )
 
 // String is the word the wire carries for this kind (api.WaitingLineView.Kind): `returning`,
@@ -688,6 +695,8 @@ func (k LineKind) String() string {
 		return "first_phase"
 	case LineWaitingOnIssue:
 		return "waiting_on_issue"
+	case LineMemberRestart:
+		return "member_restart"
 	}
 	return ""
 }
@@ -1728,6 +1737,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		id    int64
 	}
 	var returned []timed
+	var starting []LineEntry
 	// The issues this first loop puts in the line as LineWaitingOnIssue, which the branches
 	// below skip so that the line carries each issue once: an issue released for a wait stands
 	// at admitted as often as not, where the first-phase branch would reach it again.
@@ -1752,6 +1762,17 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		// its tree had opened (dispatch://INFRA-5471).
 		if _, waitingAsRoot := queuedKeys[issue.Key]; waitingAsRoot || inUnopenedTree(issue) {
 			hold(issue)
+			continue
+		}
+		if issue.FlowRestartOwed {
+			root := byKey[issue.Tree]
+			_, running := live[issue.Tree]
+			if running && !root.Lingers() && !root.AwaitingPerson() && facts.Gates[issue.Tree].Open() && InWorkflow(issue) {
+				_, holds := slotted[issue.Key]
+				starting = append(starting, LineEntry{Issue: issue, Kind: LineMemberRestart, Holds: holds})
+			} else {
+				hold(issue)
+			}
 			continue
 		}
 		// An issue that already holds a row waits for nothing here: the row is what releases
@@ -1806,7 +1827,6 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineReturning}, at: owed.CreatedAt, id: owed.ID})
 	}
 
-	var starting []LineEntry
 	for _, issue := range queued {
 		if issue.Answered() {
 			hold(issue)
@@ -1846,6 +1866,9 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		starting = append(starting, LineEntry{Issue: issue, Kind: LineQueuedRoot, Holds: holds})
 	}
 	for _, issue := range issues {
+		if issue.FlowRestartOwed {
+			continue
+		}
 		// An issue the first loop has already put in the line, waiting on another issue, stands
 		// there once: its promotion grants it the row back and nothing else, and the pass that
 		// reads the line after it offers the first phase this branch would. It is passed over

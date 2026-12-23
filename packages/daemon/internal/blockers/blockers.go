@@ -131,7 +131,7 @@ func LineWaitsOn(rows map[string]Row, entry record.LineEntry) []string {
 	switch entry.Kind {
 	case record.LineQueuedRoot:
 		return WaitsOn(rows, entry.Issue)
-	case record.LineFirstPhase:
+	case record.LineFirstPhase, record.LineMemberRestart:
 		return Holds(rows, entry.Issue)
 	case record.LineWaitingOnIssue:
 		return entry.Waits
