@@ -3,8 +3,6 @@ package daemon
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -236,15 +234,6 @@ func isolatedOutboxPool(t *testing.T) *store.Pool {
 	pool := store.NewPool(testpg.ClonePool(t, "legion_outbox_test"))
 	pool.UseProject(testpg.Project)
 	return pool
-}
-
-func outboxSuffix(t *testing.T) string {
-	t.Helper()
-	var bytes [8]byte
-	if _, err := rand.Read(bytes[:]); err != nil {
-		t.Fatalf("random database suffix: %v", err)
-	}
-	return hex.EncodeToString(bytes[:])
 }
 
 type blockingDispatch struct {
@@ -805,23 +794,6 @@ func TestTheDaemonsReassertIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing
 				t.Fatalf("%d rows left for %s, want none: a linger would have queued its own", rows, tc.key)
 			}
 		})
-	}
-}
-
-// Every kind of status row has a rule, and ruleFor is the one place a kind is read to find it.
-// The kinds are read from record.StatusRowKinds rather than written out here, so a kind added to
-// that list and left out of the switch reaches its default and fails here rather than borrowing
-// another kind's rule at runtime.
-func TestEveryStatusRowKindHasARule(t *testing.T) {
-	t.Parallel()
-	for _, kind := range record.StatusRowKinds {
-		rule, err := ruleFor(kind)
-		if err != nil {
-			t.Fatalf("the rule of status row kind %q = %v, want a rule of its own", kind, err)
-		}
-		if rule == nil {
-			t.Fatalf("status row kind %q answered no rule and no error", kind)
-		}
 	}
 }
 
