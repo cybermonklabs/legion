@@ -292,10 +292,10 @@ In that case, a consumer reads `check_runs` as each App's newest run.
 Older consumers ignore the field; older listeners send none and drop the extra App runs when they next write the record.
 
 The optional `verification_updates` object maps each verification run's ID to its CI record's repository spelling and generation, GitHub observation time when available, and the recorder's update time in Unix microseconds.
-Completed unmarked copies can carry the same metadata after the App setting is unset, with `unmarked: true`.
+The same metadata carries `unmarked: true` for a completed copy recorded with the App setting unset, or for a dated unmarked copy when the reader does not honor marks.
 For a run with results from multiple CI records, the merge window keeps the highest-generation result from each record, including records whose results did not win.
-The window and the CI record reader order dated copies by GitHub time, breaking ties by recorder time and then preferring a non-pass.
-Across records, an undated result that is not a pass blocks a dated success, and an undated marked success cannot establish a pass.
+The window and the CI record reader rank undated non-passes first, then dated copies by GitHub time, then undated passes.
+Recorder time breaks ties, followed by a preference for a non-pass.
 A marked run with only undated copies has no usable conclusion for this read.
 A later GitHub observation of a finished marked run publishes again even when its conclusion is unchanged.
 None of these fields changes the CI snapshot or groups.
