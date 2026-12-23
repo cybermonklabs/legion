@@ -1,7 +1,8 @@
 // Command registryinputs projects the Git facts the registry test needs. Of a move map an entry
 // adds it reads only the fields that name what lies outside the entry's two trees: patches_base,
-// a commit of main that the test reads, and a module_merge map's sources, whose go mod tidy reads
-// module versions that their go.sum files, the root go.work.sum and the head's root go.sum name.
+// a commit of main that the test reads, a module_merge map's sources, whose go mod tidy reads
+// module versions that their go.sum files, the root go.work.sum and the head's root go.sum name,
+// and bazel_format, which runs the head tree's own Bazel on the inputs that tree pins.
 package main
 
 import (
@@ -74,6 +75,10 @@ type projection struct {
 	// versions a module_merge map's go mod tidy can read; run writes them beside the comparison,
 	// and inputs.bzl downloads those versions into the declared module tree.
 	sums map[string][]byte
+	// bazelTrees holds, by the SHA-256 of its paths and bytes, the files of each head tree a
+	// bazel_format map runs Bazel in that inputs.bzl makes the sealed nested Bazel's inputs from,
+	// each by its path in the tree.
+	bazelTrees map[string]map[string][]byte
 }
 
 // addedMap is what the projection reads of a map an entry adds.
@@ -81,6 +86,7 @@ type addedMap struct {
 	Kind        string   `json:"kind"`
 	PatchesBase string   `json:"patches_base"`
 	Sources     []string `json:"sources"`
+	BazelFormat bool     `json:"bazel_format"`
 }
 
 type gitRepo struct {
@@ -220,6 +226,74 @@ func (r gitRepo) moduleMergeSums(m addedMap, span endpoints, patchesBase string,
 		}
 	}
 	return nil
+}
+
+// bazelTreeFiles are the files of a tree from which inputs.bzl makes the inputs of a nested Bazel
+// that runs in it with no network (tools/moves/internal/sealedbazel/repository_cache.bzl).
+var bazelTreeFiles = []string{"MODULE.bazel.lock", ".bazelversion", ".github/ci-tools.yaml", "go.work.sum", "go.sum"}
+
+// bazelTree adds to trees, by the SHA-256 of its paths and bytes, the files of rev that a nested
+// Bazel's inputs are made from: bazelTreeFiles, go.work, or the root go.mod whose go line names
+// the Go SDK where rev has no go.work, and the go.sum of each module go.work uses, which with the
+// root's sums name the module versions the tree's go_deps can fetch. A bazel_format map runs
+// Bazel in the tree it makes, which is the head's wherever the map regenerates; patches_base
+// takes the kind transform alone, which runs no Bazel.
+func (r gitRepo) bazelTree(rev string, trees map[string]map[string][]byte) error {
+	files := map[string][]byte{}
+	read := func(p string) ([]byte, bool, error) {
+		raw, present, err := r.file(rev, p)
+		if present {
+			files[p] = raw
+		}
+		return raw, present, err
+	}
+	for _, p := range bazelTreeFiles {
+		if _, _, err := read(p); err != nil {
+			return err
+		}
+	}
+	work, present, err := read("go.work")
+	if err != nil {
+		return err
+	}
+	if !present {
+		if _, _, err := read("go.mod"); err != nil {
+			return err
+		}
+	}
+	for _, dir := range workModules(work) {
+		if _, _, err := read(path.Join(dir, "go.sum")); err != nil {
+			return err
+		}
+	}
+	key := sha256.New()
+	for _, p := range slices.Sorted(maps.Keys(files)) {
+		fmt.Fprintf(key, "%s\x00%d\x00", p, len(files[p]))
+		key.Write(files[p])
+	}
+	trees[hex.EncodeToString(key.Sum(nil))] = files
+	return nil
+}
+
+// workModules is the directory, from the tree's root, of each module the go.work file work uses.
+func workModules(work []byte) []string {
+	var dirs []string
+	block := false
+	for line := range strings.Lines(string(work)) {
+		line, _, _ = strings.Cut(line, "//")
+		fields := strings.Fields(line)
+		switch {
+		case block && len(fields) == 1 && fields[0] == ")":
+			block = false
+		case block && len(fields) == 1:
+			dirs = append(dirs, path.Clean(strings.Trim(fields[0], "\"`")))
+		case len(fields) == 2 && fields[0] == "use" && fields[1] == "(":
+			block = true
+		case len(fields) == 2 && fields[0] == "use":
+			dirs = append(dirs, path.Clean(strings.Trim(fields[1], "\"`")))
+		}
+	}
+	return dirs
 }
 
 func (r gitRepo) watch(mode string, paths io.Writer) error {
@@ -390,7 +464,7 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 	}
 	entries := []comparison{}
 	trees, commits := map[string]bool{}, map[string]bool{}
-	sums := map[string][]byte{}
+	sums, bazelTrees := map[string][]byte{}, map[string]map[string][]byte{}
 	for _, span := range ranges {
 		atBase, err := ids(span.before)
 		if err != nil {
@@ -473,11 +547,16 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 						return data, err
 					}
 				}
+				if m.BazelFormat {
+					if err := r.bazelTree(span.after, bazelTrees); err != nil {
+						return data, err
+					}
+				}
 			}
 		}
 		entries = append(entries, entry)
 	}
-	data = projection{State: "base", Mode: mode, Entries: &entries, sums: sums}
+	data = projection{State: "base", Mode: mode, Entries: &entries, sums: sums, bazelTrees: bazelTrees}
 	if len(trees) != 0 {
 		data.ObjectFormat, err = r.line("rev-parse", "--show-object-format")
 		if err != nil {
@@ -586,6 +665,17 @@ func run(checkout, out string) error {
 		}
 		if err := os.WriteFile(filepath.Join(dir, "go.sum"), content, 0o644); err != nil {
 			return err
+		}
+	}
+	for key, files := range data.bazelTrees {
+		for p, content := range files {
+			file := filepath.Join(out, "bazel_format", key, filepath.FromSlash(p))
+			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+				return err
+			}
+			if err := os.WriteFile(file, content, 0o644); err != nil {
+				return err
+			}
 		}
 	}
 	raw, err := json.Marshal(data)

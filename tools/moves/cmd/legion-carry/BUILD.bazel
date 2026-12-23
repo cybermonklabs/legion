@@ -56,6 +56,7 @@ go_test(
         "//tools/moves/internal/check",
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",
+        "//tools/moves/internal/sealedbazel",
         "//tools/moves/internal/splittest",
         "//tools/moves/internal/testrepo",
         "//tools/moves/internal/vcs",
@@ -102,6 +103,7 @@ alias(
         "@platforms//cpu:arm64": "@native_clock_bazel_linux_arm64//file",
         "//conditions:default": "@native_clock_bazel_linux_amd64//file",
     }),
+    visibility = ["//tools/moves/registry:__pkg__"],
 )
 
 # The module versions the native clock fixture's sums files and its Gazelle's go.sum name, as a
@@ -111,6 +113,7 @@ go_module_proxy(
     name = "native_clock_modules",
     srcs = ["@native_clock_inputs//:sums"],
     mode = "sums",
+    visibility = ["//tools/moves/registry:__pkg__"],
 )
 
 # The sealed native clock scenario (TestNativeClockBuild; tools/moves/README.md, "Native clock

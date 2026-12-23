@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 load(":inputs.bzl", "registry_test_files")
 
 registry_test_files(
@@ -14,6 +14,7 @@ go_test(
     name = "registry_test",
     size = "small",  # keep
     srcs = [
+        "bazelformat_test.go",
         "declared_maps_test.go",
         "declared_test.go",
         "registry_test.go",
@@ -28,20 +29,31 @@ go_test(
         "//tools/moves/internal/registryinputs:testdata/fold/patches-base/go.sum",
         "//tools/moves/internal/registryinputs:testdata/fold/patches-base/go.work.sum",
         "//tools/moves/internal/registryinputs:testdata/fold/workspace/go.work.sum",
+        "@com_github_bazelbuild_buildtools//buildifier",
+        "@com_github_bazelbuild_buildtools//buildozer",
+        "@registry_inputs//:bazel",
+        "@registry_inputs//:bazel_modules",
         "@registry_inputs//:bun",
         "@registry_inputs//:comparison.json",
         "@registry_inputs//:modules",
+        "@registry_inputs//:repository_cache",
+        "@registry_inputs//:repository_cache_listing",
         "@registry_inputs//:trees.pack",
         "@registry_inputs//:typescript",
     ],  # keep
     deadline = 30,  # keep
     env = {
+        "LEGION_REGISTRY_BAZEL": "$(rlocationpath @registry_inputs//:bazel)",
+        "LEGION_REGISTRY_BAZEL_MODULES": "$(rlocationpath @registry_inputs//:bazel_modules)",
+        "LEGION_REGISTRY_BUILDIFIER": "$(rlocationpath @com_github_bazelbuild_buildtools//buildifier)",
+        "LEGION_REGISTRY_BUILDOZER": "$(rlocationpath @com_github_bazelbuild_buildtools//buildozer)",
         "LEGION_REGISTRY_BUN": "$(rlocationpath @registry_inputs//:bun)",
         "LEGION_REGISTRY_COMPARISON": "$(rlocationpath @registry_inputs//:comparison.json)",
         "LEGION_REGISTRY_FIXTURE_MODULES": "$(rlocationpath //tools/moves/internal/registryinputs:fixture_modules)",
         "LEGION_REGISTRY_GO": "$(rlocationpath //bazel/tools:go)",
         "LEGION_REGISTRY_MODULES": "$(rlocationpath @registry_inputs//:modules)",
         "LEGION_REGISTRY_PROJECTOR": "$(rlocationpath //tools/moves/internal/registryinputs)",
+        "LEGION_REGISTRY_REPOSITORY_CACHE": "$(rlocationpath @registry_inputs//:repository_cache_listing)",
         "LEGION_REGISTRY_TYPESCRIPT": "$(rlocationpath @registry_inputs//:typescript)",
     },  # keep
     deps = [
@@ -49,7 +61,49 @@ go_test(
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",
         "//tools/moves/internal/refuse",
+        "//tools/moves/internal/sealedbazel",
         "//tools/moves/internal/testrepo",
         "//tools/moves/internal/tsbridge",
     ],
+)
+
+# The declared comparison of a bazel_format map on the native clock fixture's whole tree
+# (TestDeclaredRegistryRegeneratesABazelFormatMapSealed). Its nested Bazel reads the Bazel,
+# repository cache and module tree of that tree, which
+# //tools/moves/cmd/legion-carry:native_clock.bzl makes from pins, with downloads off, so it runs
+# in the sandbox with no network, and Bazel's cache answers it while none of its inputs changes.
+go_test_part(
+    name = "bazel_format_test",
+    size = "large",
+    of = "registry_test",
+    args = [
+        "-test.run",
+        anchored(["TestDeclaredRegistryRegeneratesABazelFormatMapSealed"]),
+        "-test.v",
+    ],
+    data = [
+        "//bazel/tools:go",
+        "//tools/moves/cmd/legion-carry:native_clock_bazel",
+        "//tools/moves/cmd/legion-carry:native_clock_modules",
+        "//tools/moves/internal/registryinputs",
+        "@com_github_bazelbuild_buildtools//buildifier",
+        "@com_github_bazelbuild_buildtools//buildozer",
+        "@native_clock_inputs//:fixture.tar",
+        "@native_clock_inputs//:repository-cache.txt",
+        "@native_clock_inputs//:repository_cache",
+        "@registry_inputs//:bun",
+    ],
+    deadline = 900,
+    env = {
+        "LEGION_REGISTRY_BUILDIFIER": "$(rlocationpath @com_github_bazelbuild_buildtools//buildifier)",
+        "LEGION_REGISTRY_BUILDOZER": "$(rlocationpath @com_github_bazelbuild_buildtools//buildozer)",
+        "LEGION_REGISTRY_BUN": "$(rlocationpath @registry_inputs//:bun)",
+        "LEGION_REGISTRY_FORMAT_BAZEL": "$(rlocationpath //tools/moves/cmd/legion-carry:native_clock_bazel)",
+        "LEGION_REGISTRY_FORMAT_FIXTURE": "$(rlocationpath @native_clock_inputs//:fixture.tar)",
+        "LEGION_REGISTRY_FORMAT_MODULES": "$(rlocationpath //tools/moves/cmd/legion-carry:native_clock_modules)",
+        "LEGION_REGISTRY_FORMAT_REPOSITORY_CACHE": "$(rlocationpath @native_clock_inputs//:repository-cache.txt)",
+        "LEGION_REGISTRY_GO": "$(rlocationpath //bazel/tools:go)",
+        "LEGION_REGISTRY_PROJECTOR": "$(rlocationpath //tools/moves/internal/registryinputs)",
+    },
+    tags = ["cpu:2"],
 )

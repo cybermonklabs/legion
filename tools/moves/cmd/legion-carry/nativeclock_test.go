@@ -1,12 +1,8 @@
 package main
 
 import (
-	"archive/tar"
-	"bufio"
-	"compress/gzip"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -20,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
+	"github.com/sjawhar/legion/tools/moves/internal/sealedbazel"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 	"golang.org/x/mod/modfile"
 )
@@ -100,62 +97,25 @@ func TestNativeClockBuild(t *testing.T) {
 	work := t.TempDir()
 	// The carry runs go with GOFLAGS empty, so the module cache it fills is read-only.
 	t.Cleanup(func() { nativeClockWritable(t, filepath.Join(work, "go-mod-cache")) })
-	cache := filepath.Join(work, "repository-cache")
-	nativeClockRepositoryCache(t, runfiles["the repository cache"], cache)
 	declaredCache := filepath.Join(filepath.Dir(runfiles["the repository cache"]), "repository-cache")
 	sdk := filepath.Join(declaredCache, strings.TrimSpace(testrepo.Read(t, filepath.Dir(runfiles["the Go SDK"]), filepath.Base(runfiles["the Go SDK"]))))
-	nativeClockExtract(t, sdk, filepath.Join(work, "go-sdk"))
+	sealedbazel.Unpack(t, sdk, filepath.Join(work, "go-sdk"))
 	fixture := filepath.Join(work, "fixture")
-	nativeClockExtract(t, runfiles["the fixture"], fixture)
-	tools := filepath.Join(work, "tools")
-	if err := os.MkdirAll(tools, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, program := range []string{"bazel", "buildozer", "buildifier"} {
-		if err := os.Symlink(runfiles[program], filepath.Join(tools, program)); err != nil {
-			t.Fatal(err)
-		}
-	}
+	sealedbazel.Unpack(t, runfiles["the fixture"], fixture)
 	// The carry's go commands, go mod tidy among them, run the fixture's own Go.
-	t.Setenv("PATH", strings.Join([]string{tools, filepath.Join(work, "go-sdk", "go", "bin"), os.Getenv("PATH")}, string(os.PathListSeparator)))
+	t.Setenv("PATH", filepath.Join(work, "go-sdk", "go", "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("GOROOT", "")
-	modules := "file://" + runfiles["the Go modules"]
-	// The fixture's @bun_deps runs bun install against npm's registry. No Go target of the
-	// scenario reads an npm package, and the query loads the repository only for the
-	// package.json label of the Bun tests, so a repository that exports that one file stands in.
-	bunDeps := filepath.Join(work, "bun-deps")
-	testrepo.Write(t, bunDeps, map[string]string{
-		"REPO.bazel":   "",
-		"BUILD.bazel":  "exports_files([\"package.json\"], visibility = [\"//visibility:public\"])\n",
-		"package.json": "{}\n",
+	cache := sealedbazel.Setup(t, work, sealedbazel.Inputs{
+		Bazel: runfiles["bazel"], Buildozer: runfiles["buildozer"], Buildifier: runfiles["buildifier"],
+		RepositoryCache: runfiles["the repository cache"], Modules: runfiles["the Go modules"], CPUs: nativeClockCPUs,
 	})
-	home := filepath.Join(work, "home")
-	testrepo.Write(t, home, map[string]string{".bazelrc": strings.Join([]string{
-		"startup --host_jvm_args=-Xmx3g",
-		"common --repository_cache=" + cache,
-		"common --repo_env=GOPROXY=" + modules,
-		"common --repo_env=GOSUMDB=off",
-		"common --override_repository=bun_deps=" + bunDeps,
-		// A download the cache cannot answer fails, naming its URL, also where the network is
-		// open.
-		"common --repository_disable_download",
-		// http_archive keys a download in the repository cache by its URLs as well as by its
-		// digest, unless this variable is 0 (@bazel_tools//tools/build_defs/repo:cache.bzl,
-		// get_default_canonical_id), and the declared cache holds each file by its digest alone.
-		"common --repo_env=BAZEL_HTTP_RULES_URLS_AS_DEFAULT_CANONICAL_ID=0",
-		"build --local_resources=cpu=" + nativeClockCPUs,
-		// The carry runs Gazelle in a scratch checkout of its own, as tools/moves/README.md says,
-		// whose Bazel then reuses the Gazelle the fixture's checkout built.
-		"build --disk_cache=" + filepath.Join(work, "disk-cache"),
-		"",
-	}, "\n")})
-	t.Setenv("HOME", home)
+	modules := "file://" + runfiles["the Go modules"]
 	t.Setenv(bazelGraphSource, filepath.Join(fixture, "fixture.git"))
 	for name, value := range map[string]string{"GOPROXY": modules, "GOSUMDB": "off", "GOWORK": "off", "GOTOOLCHAIN": "local", "GOENV": "off",
 		"GOFLAGS": "-modcacherw -p=" + nativeClockCPUs, "GOMAXPROCS": nativeClockCPUs, "GOMODCACHE": filepath.Join(work, "go-mod-cache"), "GOCACHE": filepath.Join(work, "go-cache")} {
 		t.Setenv(name, value)
 	}
-	cached := nativeClockCached(t, cache)
+	cached := sealedbazel.Cached(t, cache)
 
 	c := newNative(t)
 	t.Cleanup(func() { nativeClockSnapshot(t, c, out, "final") })
@@ -400,7 +360,7 @@ func TestNativeClockBuild(t *testing.T) {
 	c.requireGazelleClean(t)
 	stage("fresh Gazelle gives the moved packages their names")
 
-	if added := slices.DeleteFunc(nativeClockCached(t, cache), func(f string) bool { return slices.Contains(cached, f) }); len(added) > 0 {
+	if added := slices.DeleteFunc(sealedbazel.Cached(t, cache), func(f string) bool { return slices.Contains(cached, f) }); len(added) > 0 {
 		t.Fatalf("the nested Bazel downloaded into its repository cache: %q", added)
 	}
 	t.Logf("the nested Bazel downloaded nothing: its repository cache holds the %d files it was given", len(cached))
@@ -427,21 +387,6 @@ func nativeClockPrerequisiteControls(t *testing.T) {
 	}
 }
 
-// nativeClockRepositoryCache copies each file the listing names, a path under the declared
-// repository cache beside it, into dir, where Bazel may write.
-func nativeClockRepositoryCache(t *testing.T, listing, dir string) {
-	t.Helper()
-	declared := filepath.Join(filepath.Dir(listing), "repository-cache")
-	files := map[string]string{}
-	for _, p := range strings.Fields(testrepo.Read(t, filepath.Dir(listing), filepath.Base(listing))) {
-		files[p] = testrepo.Read(t, declared, p)
-	}
-	if len(files) == 0 {
-		t.Fatalf("the repository cache's listing %s names no file", listing)
-	}
-	testrepo.Write(t, dir, files)
-}
-
 // nativeClockWritable gives every directory under dir its owner's write bit, so that its files can
 // be removed.
 func nativeClockWritable(t *testing.T, dir string) {
@@ -454,72 +399,6 @@ func nativeClockWritable(t *testing.T, dir string) {
 	})
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		t.Error(err)
-	}
-}
-
-// nativeClockCached lists the files of the repository cache's content-addressed store, each by its
-// path there: a download adds one.
-func nativeClockCached(t *testing.T, cache string) []string {
-	t.Helper()
-	var files []string
-	store := filepath.Join(cache, "content_addressable")
-	err := filepath.WalkDir(store, func(p string, d os.DirEntry, err error) error {
-		if err == nil && !d.IsDir() {
-			files = append(files, strings.TrimPrefix(p, store+string(filepath.Separator)))
-		}
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return files
-}
-
-// nativeClockExtract unpacks the tar archive at archive, gzipped where its first bytes say so, into
-// dir, with each file's mode.
-func nativeClockExtract(t *testing.T, archive, dir string) {
-	t.Helper()
-	file, err := os.Open(archive)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	buffered := bufio.NewReader(file)
-	var stream io.Reader = buffered
-	if magic, err := buffered.Peek(2); err == nil && magic[0] == 0x1f && magic[1] == 0x8b {
-		if stream, err = gzip.NewReader(buffered); err != nil {
-			t.Fatalf("read %s: %v", archive, err)
-		}
-	}
-	reader := tar.NewReader(stream)
-	for {
-		header, err := reader.Next()
-		if err == io.EOF {
-			return
-		}
-		if err != nil {
-			t.Fatalf("read %s: %v", archive, err)
-		}
-		target := filepath.Join(dir, filepath.FromSlash(header.Name))
-		if !strings.HasPrefix(target, dir+string(filepath.Separator)) {
-			t.Fatalf("%s holds %q, outside the directory it unpacks into", archive, header.Name)
-		}
-		switch header.Typeflag {
-		case tar.TypeDir:
-			err = os.MkdirAll(target, 0o755)
-		case tar.TypeReg:
-			var data []byte
-			if data, err = io.ReadAll(reader); err == nil {
-				if err = os.MkdirAll(filepath.Dir(target), 0o755); err == nil {
-					err = os.WriteFile(target, data, header.FileInfo().Mode().Perm()|0o200)
-				}
-			}
-		default:
-			err = fmt.Errorf("%s holds %q of type %c, which is no file or directory", archive, header.Name, header.Typeflag)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
 	}
 }
 

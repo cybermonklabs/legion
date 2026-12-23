@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/check"
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
+	"github.com/sjawhar/legion/tools/moves/internal/sealedbazel"
 	"github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 )
 
@@ -87,6 +88,7 @@ func checkDeclared(t *testing.T) {
 	var r *gitx.Repo
 	if data.ObjectFormat != "" {
 		setupMoveTools(t, runfile(t, "LEGION_REGISTRY_MODULES"))
+		setupSealedBazel(t)
 		var stopBridge func() error
 		ctx, stopBridge = tsbridge.With(tsbridge.WithTypeScript(ctx, runfile(t, "LEGION_REGISTRY_TYPESCRIPT")))
 		t.Cleanup(func() {
@@ -151,6 +153,37 @@ func setupMoveTools(t *testing.T, modules string) {
 	t.Setenv("PATH", strings.Join([]string{filepath.Dir(bun), filepath.Dir(goBin), os.Getenv("PATH")}, string(os.PathListSeparator)))
 	t.Setenv("GOROOT", filepath.Dir(filepath.Dir(goBin)))
 	declaredGo(t, modules)
+}
+
+// registryCPUs is the CPUs a nested build runs on, the cpu tag of
+// //tools/moves/registry:bazel_format_test.
+const registryCPUs = "2"
+
+// setupSealedBazel gives the rest of the test the sealed nested Bazel that @registry_inputs made
+// for the head trees of the comparison's bazel_format maps. Where the comparison adds no such map,
+// its Bazel is the empty file @registry_inputs//:unused, and no Bazel runs.
+func setupSealedBazel(t *testing.T) {
+	t.Helper()
+	bazel := runfile(t, "LEGION_REGISTRY_BAZEL")
+	info, err := os.Stat(bazel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() == 0 {
+		return
+	}
+	sealedBazel(t, bazel, runfile(t, "LEGION_REGISTRY_REPOSITORY_CACHE"), runfile(t, "LEGION_REGISTRY_BAZEL_MODULES"))
+}
+
+// sealedBazel gives the rest of the test the nested Bazel of the program bazel, the repository
+// cache whose listing is cache and the module tree modules, with the declared buildozer and
+// buildifier (sealedbazel.Setup), and returns the repository cache that Bazel writes.
+func sealedBazel(t *testing.T, bazel, cache, modules string) string {
+	t.Helper()
+	return sealedbazel.Setup(t, t.TempDir(), sealedbazel.Inputs{
+		Bazel: bazel, Buildozer: runfile(t, "LEGION_REGISTRY_BUILDOZER"), Buildifier: runfile(t, "LEGION_REGISTRY_BUILDIFIER"),
+		RepositoryCache: cache, Modules: modules, CPUs: registryCPUs,
+	})
 }
 
 // declaredGo sets go's environment for the rest of the test: offline (GOPROXY=off, and GOSUMDB=off,
