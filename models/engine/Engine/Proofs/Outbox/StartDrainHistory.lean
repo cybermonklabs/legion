@@ -1,5 +1,5 @@
 import Engine.Proofs.Outbox.ReceiptEpoch
-import Engine.Proofs.Outbox.GrantActiveReply
+import Engine.Proofs.Outbox.QueueEpoch
 import Engine.Proofs.R9A.SendOrigin
 
 namespace Engine.V7.Contracts.Proofs.Outbox
@@ -28,6 +28,49 @@ theorem sentStartHasReceipt (r : Runner Original) (boot : Boots r) (limits : Lim
     simp [NativeDrain.State.afterFleet, committed, remains]
   exact ⟨row.modeEpoch, nativeReceiptPersists r boot limits configured (send+1) ticket.key.issue (.start, id) _ receipt n
     (Nat.succ_le_of_lt earlier)⟩
+
+private theorem capturedStartWasSent {label : RuleRunner.Event} {id : Nat}
+    (tag : label.capturedFleet = some (.send id)) : timedEvent label = some (.send id) := by
+  cases label <;> first | exact tag | cases tag
+
+/-- A native start receipt names an actual send and the exact execution
+grant it created. A later drain does not create either record. -/
+theorem startReceiptHasExactSend (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (limits : Limits) (configured : (r.state 0).native.limits = some limits)
+    (n issue id stamp : Nat) (intent : OpaqueModeDrain.Effect)
+    (recorded : ((r.state n).native.drain.rows issue).receipts (.start, id) = some stamp)
+    (queued : ((r.state n).native.drain.rows issue).effects (.start, id) = some intent) :
+    ∃ j < n, ∃ ticket, ticket.key.issue = issue ∧ (timed (r.state j)).pending id ticket ∧
+      Seen r j (.send id) ∧ (timed (r.state (j+1))).sent id = some () ∧
+      ((r.state (j+1)).native.drain.rows issue).effects (.executionGrant, id) =
+        some { intent with kind := .executionGrant } ∧ stamp = intent.epoch := by
+  obtain ⟨j, earlier, event, effect, tag, taken, row, epoch⟩ :=
+    nativeReceiptHasCapture r boot limits configured n issue (.start, id) stamp recorded
+  have persistent := R9.queuedEffectPersists r j issue (.start, id) effect row n (Nat.le_of_lt earlier)
+  have same := Option.some.inj (persistent.symm.trans queued)
+  subst effect
+  cases event <;> try contradiction
+  case base =>
+    cases ‹Fleet.Action› <;> simp [NativeDrain.captureCommit] at taken
+    all_goals first | contradiction | (split at taken <;> contradiction)
+  case send actual =>
+    have guard : (decide (actual = id ∧ (timed (r.state (j+1))).sent id = some ()) &&
+      (((world (r.state j)).daemon.attempts id).any fun a =>
+        decide (a.key.issue = issue ∧ (world (r.state (j+1))).daemon.runtimeOutbox id = some a.key))) = true := taken
+    obtain ⟨identity, consumed⟩ := Bool.and_eq_true_iff.mp guard
+    have actualId : actual = id := (of_decide_eq_true identity).1
+    subst actual
+    have seen : Seen r j (.send id) := capturedStartWasSent tag
+    obtain ⟨ticket, pending, sent, _⟩ := Ownership.sendWrites r j id seen
+    rw [pending.2.2] at consumed
+    have scope : ticket.key.issue = issue := (of_decide_eq_true consumed).1
+    have shape := (nativeQueueEpochBound r boot limits configured j issue (.start, id) intent row).1.address
+    have cfg : (r.state j).native.limits.isSome = true := by rw [r.configurationIsImmutable, configured]; rfl
+    have grant := (Ownership.sendConsumesStartStamp r input j issue id intent
+      (congrArg Prod.fst shape) (congrArg Prod.snd shape) cfg seen ⟨_, pending.2.2, scope⟩ row).2
+    exact ⟨j, earlier, ticket, scope, pending, seen, sent, grant, epoch.symm⟩
+
+#print axioms startReceiptHasExactSend
 
 private def AuthWrite (s t : RuleRunner.State) (e : RuleRunner.Event) (i id : Nat) : Prop :=
   (t.native.drain.rows i).startCancellation id = (s.native.drain.rows i).startCancellation id ∨
