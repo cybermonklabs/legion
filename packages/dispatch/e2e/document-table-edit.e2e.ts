@@ -225,7 +225,7 @@ test("insert: Escape and unmatched queries keep their text and leave the referen
 });
 
 // SLOW(>=2s): A live editor draws a GFM table and two typed blocks before their menus are read.
-test("insert: Table is offered in a callout but not in a cell or a requirement", async ({
+test("insert: Table is offered in a callout and a requirement but not in a cell", async ({
   page,
 }) => {
   const markdown = [
@@ -247,7 +247,7 @@ test("insert: Table is offered in a callout but not in a cell or a requirement",
   await emptyLineAfter(page, "Requirement text.");
   await page.keyboard.press("/");
   await expect(item(insertMenu(page), "Image")).toBeVisible();
-  await expect(item(insertMenu(page), "Table")).toHaveCount(0);
+  await expect(item(insertMenu(page), "Table")).toBeVisible();
   await page.keyboard.press("Escape");
 
   await emptyLineAfter(page, "Callout text.");
