@@ -130,11 +130,11 @@ theorem configuredUndrainedReleaseFork (merge : OpaqueMerge.State) :
   refine ⟨finishing merge, reopened merge, sent merge, repaused merge, ?_, finishFirst merge, rfl, rfl,
     ⟨rfl, rfl, rfl, rfl⟩, ⟨issue, rfl, rfl, Or.inl rfl⟩, sendOriginal merge, rfl,
     beginSecond merge, rfl, ⟨rfl, rfl, rfl, rfl⟩⟩
-  have prefix := RuleRunner.Path.next (RuleRunner.Path.next (RuleRunner.Path.next (RuleRunner.Path.next
+  have reaches := RuleRunner.Path.next (RuleRunner.Path.next (RuleRunner.Path.next (RuleRunner.Path.next
     (RuleRunner.Path.next RuleRunner.Path.initial (grantLaunchStep merge 0 (by decide)))
     (grantLaunchStep merge 1 (by decide))) (grantLaunchStep merge 2 (by decide)))
     (grantLaunchStep merge 3 (by decide))) (grantLaunchStep merge 4 (by decide)))
-  exact .next (.next (.next prefix (beginFirst merge)) (.queueRelease _ 1 2 actor rfl (by decide) rfl))
+  exact .next (.next (.next reaches (beginFirst merge)) (.queueRelease _ 1 2 actor rfl (by decide) rfl))
     (.releaseEndInput _ 1)
 
 #print axioms configuredUndrainedReleaseFork

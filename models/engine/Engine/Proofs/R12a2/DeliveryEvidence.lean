@@ -49,7 +49,7 @@ private theorem basisStep (merge : OpaqueMerge.State) :
       exact ⟨unchecked, rfl, rfl, rfl⟩
     · refine ⟨x, ?_, rfl, rfl⟩
       change put (world s).dispatch.issues 0 (some unchecked) i = some x
-      rw [put, if_neg same]
+      rw [put, ite_eq_right same]
       exact found
   · rintro _ ⟨kind, _⟩ _ impossible
     cases kind <;> cases impossible
@@ -75,22 +75,24 @@ private def chose (merge : OpaqueMerge.State) : RuleRunner.State :=
   { s with fleet := f, native := { s.native with finalization := z } }
 private theorem selection (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (check merge) .dispatch (.trainInput (.select key)) (chose merge) :=
-  .trainInput _ (.accept trivial (.select _ _ _ checked rfl (by intro impossible; cases impossible)))
+  .trainInput _ (.accept (e := .select key) trivial (.select _ _ key checked rfl (by intro impossible; cases impossible)))
     (by intro _ impossible; cases impossible)
 
 private theorem throughSelection (merge : OpaqueMerge.State) :
     RuleRunner.Path Original (grantLaunchState merge 0) (chose merge) := by
-  obtain ⟨_, _, prefix, ingressed, ready, _⟩ := configuredReadyPrefix merge
-  exact .next (.next (.next (.next (.next prefix ingressed) ready) (basisStep merge)) (checkStep merge)) (selection merge)
+  obtain ⟨_, _, reaches, ingressed, ready, _⟩ := configuredReadyPrefix merge
+  exact .next (.next (.next (.next (.next reaches ingressed) ready) (basisStep merge)) (checkStep merge)) (selection merge)
 
 private def openSeen (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := chose merge
   let z := s.native.finalization
-  { s with fleet := NativeFinalization.observeOpenFleet z s.fleet key selected,
-    native := { s.native with finalization := { z with openObserved := put z.openObserved key (some ()) } } }
+  let f := NativeFinalization.observeOpenFleet z s.fleet key selected
+  { s with fleet := f, native := { s.native with finalization := { z with
+    openObserved := put z.openObserved key (some ()) } } }
 private theorem throughOpen (merge : OpaqueMerge.State) :
     RuleRunner.Path Original (grantLaunchState merge 0) (openSeen merge) :=
-  .next (throughSelection merge) (.trainInput _ (.accept trivial (.observeOpen _ _ _ selected rfl rfl rfl rfl))
+  .next (throughSelection merge) (.trainInput _
+    (.accept (e := .observeOpen key) trivial (.observeOpen _ _ key selected rfl rfl rfl rfl))
     (by intro _ impossible; cases impossible))
 
 private def outsideResult (merge : OpaqueMerge.State) : RuleRunner.State :=
@@ -111,7 +113,8 @@ private theorem throughOutside (merge : OpaqueMerge.State) :
     RuleRunner.Path Original (grantLaunchState merge 0) (outsideRecorded merge) := by
   have arrived : RuleRunner.Step Original (chose merge) .agent
       (.trainInput (.outcome key .landedOutsideProtected)) (outsideResult merge) :=
-    .trainInput _ (.accept trivial (.outcome _ _ _ _ rfl)) (by intro _ impossible; cases impossible)
+    .trainInput _ (.accept (e := .outcome key .landedOutsideProtected) trivial (.outcome _ _ key _ rfl))
+      (by intro _ impossible; cases impossible)
   have finalized : RuleRunner.Step Original (outsideResult merge) .dispatch
       (.duties (.finalized key .landedOutsideProtected 11)) (outsideRecorded merge) :=
     .duties _ trivial (.finalized _ _ _ _ _ _ selected _ _ rfl (.record _ _ _ _ _ rfl rfl rfl) ⟨rfl, rfl⟩)
