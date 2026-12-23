@@ -291,6 +291,32 @@ func TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting(t *testing
 	}
 }
 
+func TestShortCardRunsAreOnlyServedOnV2(t *testing.T) {
+	t.Parallel()
+	rig := newGoingRoutesRig(t, &fakeAnswerer{frames: []going.Event{
+		going.Text("The ferry left."), going.End(3, 0),
+	}})
+	question := map[string]any{"words": "When did the ferry leave?"}
+	v2 := keyedRequest(t, rig.handler, http.MethodPost, "/api/v2/going-requests", question, "alice", "card-v2-only")
+	if v2.Code != http.StatusCreated {
+		t.Fatalf("v2 create: status=%d body=%s, want 201", v2.Code, v2.Body.String())
+	}
+	id := decodeBody[askedRun](t, v2).ID
+	rig.awaitTerminal(t, id)
+	v2Stream := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/going-requests/"+id+"/stream", nil, "alice")
+	if v2Stream.Code != http.StatusOK || !strings.Contains(v2Stream.Body.String(), "The ferry left.") {
+		t.Fatalf("v2 stream: status=%d body=%s, want completed ferry answer", v2Stream.Code, v2Stream.Body.String())
+	}
+	v1 := keyedRequest(t, rig.handler, http.MethodPost, "/api/v1/going/requests", question, "alice", "card-v1-retired")
+	if v1.Code != http.StatusNotFound {
+		t.Errorf("v1 create: status=%d, want 404", v1.Code)
+	}
+	v1Stream := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/going/requests/"+id+"/stream", nil, "alice")
+	if v1Stream.Code != http.StatusNotFound {
+		t.Errorf("v1 stream: status=%d, want 404", v1Stream.Code)
+	}
+}
+
 // One key, one run (INFRA-258): the same POST sent twice under one Idempotency-Key records one
 // question and answers that one run's id both times, the repeat replayed from the key rather than
 // run again, so a double press or a client's retry never starts a second answer.
