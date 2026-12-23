@@ -177,6 +177,45 @@ func TestATriggersPinHoldsItsEnabledMode(t *testing.T) {
 	}
 }
 
+// A rule's pin holds the mode the latest alter of its table's enable or disable rule leaves it in:
+// disabled, replica and always each pin apart from the mode a create gives, and an enable gives
+// that mode back; a replace of the rule keeps its mode, as Postgres keeps it.
+func TestARulesPinHoldsItsEnabledMode(t *testing.T) {
+	t.Parallel()
+	const created = "create or replace rule tokens_quiet as on delete to agent_tokens do instead nothing;\n"
+	pin := func(migration string) string {
+		t.Helper()
+		faults := writeRunFaultsOf(t, migration, admittedWrites, nil)
+		if len(faults) != 1 {
+			t.Fatalf("%q gives the faults %q, want one of the rule", migration, faults)
+		}
+		return pins(faults)["rule agent_tokens.tokens_quiet"]
+	}
+	enabled := pin(created)
+	modes := map[string]string{
+		"disabled": pin(created + "alter table agent_tokens disable rule tokens_quiet;"),
+		"replica":  pin(created + "alter table agent_tokens enable replica rule tokens_quiet;"),
+		"always":   pin(created + "alter table only public.agent_tokens enable always rule tokens_quiet;"),
+	}
+	for mode, code := range modes {
+		for other, otherCode := range modes {
+			if mode != other && code == otherCode {
+				t.Errorf("the rule pins %s and %s alike, as %s", mode, other, code)
+			}
+		}
+		if code == enabled {
+			t.Errorf("the rule pins %s as it pins the mode a create gives, %s", mode, code)
+		}
+	}
+	if again := pin(created + "alter table agent_tokens disable rule tokens_quiet;\nalter table agent_tokens enable rule tokens_quiet;"); again != enabled {
+		t.Errorf("the rule disabled and enabled again pins %s, want %s, as created", again, enabled)
+	}
+	replaced := pin("create rule tokens_quiet as on delete to agent_tokens do also nothing;\nalter table agent_tokens disable rule tokens_quiet;\n" + created)
+	if replaced != modes["disabled"] {
+		t.Errorf("the rule disabled and then replaced pins %s, want %s, as disabled", replaced, modes["disabled"])
+	}
+}
+
 // A trigger on a partition or an inheritance child, at any depth, of a table an entry of
 // Census.Resolution writes reports by its own name where it can fire on such an entry's write, as
 // one on the entry's table does, and the child's pin holds no trigger on the child, so a trigger
@@ -279,6 +318,13 @@ var triggerModes = map[pg_query.AlterTableType]string{
 	pg_query.AlterTableType_AT_DisableTrigUser: "disabled",
 }
 
+// ruleModes are the modes an alter of a table's enable or disable rule sets
+// (pg_rewrite.ev_enabled), as triggerModes are a trigger's.
+var ruleModes = map[pg_query.AlterTableType]string{
+	pg_query.AlterTableType_AT_EnableRule: "", pg_query.AlterTableType_AT_EnableReplicaRule: "replica",
+	pg_query.AlterTableType_AT_EnableAlwaysRule: "always", pg_query.AlterTableType_AT_DisableRule: "disabled",
+}
+
 // The events a trigger fires on, as CreateTrigStmt.Events holds them (Postgres's pg_trigger.h).
 const (
 	triggerInsert = 1 << 2
@@ -317,9 +363,10 @@ func (trigger migrationTrigger) addLines(lines map[string]bool) {
 }
 
 // migrationRule is a rule the migrations leave on a table, as the latest create, rename and drop
-// of it and of its table leave it: its table, its name and its statement.
+// of it and of its table leave it: its table, its name, its statement, and the mode the latest
+// alter of its table's enable or disable rule leaves it in (ruleModes).
 type migrationRule struct {
-	table, name, statement string
+	table, name, statement, enabled string
 }
 
 // key is rule's table and name, "<table>.<rule>".
@@ -412,6 +459,9 @@ func writeRunFaults(read migrationsRead, writes []ResolutionWrite, named map[str
 		key := "rule " + rule.key()
 		unnamed[key] = "the rule " + rule.key() + " runs where a write of " + rule.table + " runs, and the census does not read what it does"
 		lines := map[string]bool{"rule " + rule.key() + " " + rule.statement: true}
+		if rule.enabled != "" {
+			lines["rule "+rule.key()+" enabled "+rule.enabled] = true
+		}
 		addWrites(lines, rule.table)
 		codes[key] = linesHash(lines)
 	}
@@ -454,15 +504,15 @@ func writeRunFaults(read migrationsRead, writes []ResolutionWrite, named map[str
 
 // writeRuns reads, by Postgres's parser, a statement of a migration into state where it changes
 // what runs where a write of a table runs: a create, a rename or a drop of a trigger or of a rule;
-// an alter of a table's enable or disable trigger (triggerModes); a create of a partition or of an
-// inheritance child, a foreign table's among them, an attach, an inherit, a detach and a no
-// inherit; a rename of a column, whose triggers' OF lists keep to it; a rename of a table, whose
-// triggers, rules and children keep to it, or a drop of one, which drops its triggers and rules;
-// and a do block or a create of a function, each statement of whose body it reads so (bodyRuns).
-// Where body is set, statement is one of a do block's, an execute's or a function's body, which
-// need not run: there it reads what adds a trigger, a rule or a child, and answers the fault of
-// what would take away or change one state holds. It answers the fault of a statement the parser
-// does not read, since the census then cannot tell what it changes.
+// an alter of a table's enable or disable trigger or rule (triggerModes, ruleModes); a create of a
+// partition or of an inheritance child, a foreign table's among them, an attach, an inherit, a
+// detach and a no inherit; a rename of a column, whose triggers' OF lists keep to it; a rename of
+// a table, whose triggers, rules and children keep to it, or a drop of one, which drops its
+// triggers and rules; and a do block or a create of a function, each statement of whose body it
+// reads so (bodyRuns). Where body is set, statement is one of a do block's, an execute's or a
+// function's body, which need not run: there it reads what adds a trigger, a rule or a child, and
+// answers the fault of what would take away or change one state holds. It answers the fault of a
+// statement the parser does not read, since the census then cannot tell what it changes.
 func (state migrationState) writeRuns(statement string, body bool) string {
 	tree, err := pgquery.Parse(statement)
 	if err != nil || len(tree.GetStmts()) != 1 {
@@ -491,10 +541,12 @@ func (state migrationState) writeRuns(statement string, body bool) string {
 		state.triggers[trigger.key()] = trigger
 	case *pg_query.Node_RuleStmt:
 		rule := migrationRule{table: node.RuleStmt.GetRelation().GetRelname(), name: node.RuleStmt.GetRulename(), statement: statement}
-		if _, ok := state.rules[rule.key()]; ok {
+		if held, ok := state.rules[rule.key()]; ok {
 			if fault := changes("replaces the rule " + rule.key()); fault != "" {
 				return fault
 			}
+			// Postgres's replace of a rule keeps its mode, where a replace of a trigger resets it.
+			rule.enabled = held.enabled
 		}
 		state.rules[rule.key()] = rule
 	case *pg_query.Node_CreateStmt, *pg_query.Node_CreateForeignTableStmt:
@@ -592,8 +644,8 @@ func (state migrationState) writeRuns(statement string, body bool) string {
 
 // alterTable reads into state each command of statement, an alter of table, that changes what
 // runs where a write of a table runs (writeRuns): an attach, a detach, an inherit and a no inherit,
-// and an enable or a disable of a trigger. changes is the fault of a command that takes away or
-// changes what state holds, "" where state reads it.
+// and an enable or a disable of a trigger or of a rule. changes is the fault of a command that
+// takes away or changes what state holds, "" where state reads it.
 func (state migrationState) alterTable(table string, commands []*pg_query.Node, statement string, changes func(what string) string) string {
 	for _, command := range commands {
 		altered := command.GetAlterTableCmd()
@@ -617,20 +669,27 @@ func (state migrationState) alterTable(table string, commands []*pg_query.Node, 
 				state.disinherit(table, parent)
 			}
 		default:
-			mode, ok := triggerModes[subtype]
-			if !ok {
-				continue
+			if mode, ok := triggerModes[subtype]; ok {
+				for _, key := range slices.Sorted(maps.Keys(state.triggers)) {
+					trigger := state.triggers[key]
+					if trigger.table != table || altered.GetName() != "" && trigger.name != altered.GetName() || trigger.enabled == mode {
+						continue
+					}
+					if fault := changes("enables or disables a trigger on " + table); fault != "" {
+						return fault
+					}
+					trigger.enabled = mode
+					state.triggers[key] = trigger
+				}
 			}
-			for _, key := range slices.Sorted(maps.Keys(state.triggers)) {
-				trigger := state.triggers[key]
-				if trigger.table != table || altered.GetName() != "" && trigger.name != altered.GetName() || trigger.enabled == mode {
-					continue
+			if mode, ok := ruleModes[subtype]; ok {
+				if rule, held := state.rules[table+"."+altered.GetName()]; held && rule.enabled != mode {
+					if fault := changes("enables or disables a rule on " + table); fault != "" {
+						return fault
+					}
+					rule.enabled = mode
+					state.rules[rule.key()] = rule
 				}
-				if fault := changes("enables or disables a trigger on " + table); fault != "" {
-					return fault
-				}
-				trigger.enabled = mode
-				state.triggers[key] = trigger
 			}
 		}
 	}
